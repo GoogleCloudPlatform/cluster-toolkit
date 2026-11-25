@@ -443,7 +443,7 @@ func (s *MySuite) TestExplainInstalledExampleTellsToCopyDeploymentFile(c *C) {
 	c.Assert(err, IsNil)
 	// gcluster won't read -d examples/... from here, so explain names a local
 	// copy and says where to copy it from.
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentPath, Equals, "hpc-test-deployment.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
@@ -461,7 +461,7 @@ func (s *MySuite) TestExplainKeepsLocalDeploymentFile(c *C) {
 
 	res, err := explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -490,7 +490,7 @@ func (s *MySuite) TestExplainFromCheckoutSubfolderDoesNotCopyOntoItself(c *C) {
 	for _, target := range []string{"hpc-test.yaml", "examples/hpc-test.yaml"} {
 		res, err := explainJSON(c, target)
 		c.Assert(err, IsNil, Commentf("target %q", target))
-		c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
+		c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
 		c.Check(res.DeploymentCopyFrom, Equals, "", Commentf("target %q", target))
 	}
 }
@@ -512,7 +512,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	// Paths are shown as examples/..., not as paths inside the install folder,
 	// and the deployment file is copied first.
 	c.Check(res.Path, Equals, "examples/hpc-test.yaml")
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
 	// If the user already has a file with that name here, it is used, not
@@ -520,7 +520,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	c.Assert(os.WriteFile("hpc-test-deployment.yaml", []byte("vars:\n  project_id: mine\n"), 0o644), IsNil)
 	res, err = explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -540,6 +540,6 @@ func (s *MySuite) TestExplainInstalledFileShadowedByCheckout(c *C) {
 	res, err := explainJSON(c, installedBP)
 	c.Assert(err, IsNil)
 	c.Check(res.Path, Equals, filepath.ToSlash(installedBP))
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
 	c.Check(res.DeploymentCopyFrom, Equals, installedDepl)
 }
