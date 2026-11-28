@@ -13,7 +13,7 @@
 # limitations under the License.
 
 variable "skills_eval_service_account" {
-  description = "Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for live agent skill evaluation triggers (defaults to `projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/aiplatform.user`, `roles/compute.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo`, and bucket-scoped `roles/storage.objectUser` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs` and `gs://<project_id>-build-logs`; see `provision/README.md`)."
+  description = "Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for live agent skill evaluation triggers (defaults to `projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/aiplatform.user`, `roles/compute.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo`, and bucket-scoped `roles/storage.objectCreator` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs` and `gs://<project_id>-build-logs`; see `provision/README.md`)."
   type        = string
   default     = null
 
@@ -41,15 +41,29 @@ locals {
     "tools/catalog-gen/**",
     "tools/run_eval.py",
     "tools/skills_eval/**",
-    "tools/tests/test_run_eval.py",
-    "tools/validate_readme_snippets.py",
     "tools/cloud-build/pr-skills-live-eval.yaml",
     "tools/cloud-build/images/test-runner/**",
     "tools/cloud-build/provision/pr-skills-live-eval.tf",
   ]
   skills_eval_ignored_files = [
     "skills/README.md",
+    "community/skills/README.md",
     "skills/**/references/catalog.yaml",
+    "tools/skills_eval/README.md",
+    "tools/cloud-build/provision/README.md",
+  ]
+  skills_safety_audit_included_files = [
+    "skills/**",
+    "community/skills/**",
+    "tools/run_eval.py",
+    "tools/skills_eval/**",
+    "tools/cloud-build/pr-skills-live-eval.yaml",
+    "tools/cloud-build/provision/pr-skills-live-eval.tf",
+  ]
+  skills_safety_audit_ignored_files = [
+    "skills/README.md",
+    "community/skills/README.md",
+    "skills/cluster-blueprint-assistant/references/catalog.yaml",
     "tools/skills_eval/README.md",
     "tools/cloud-build/provision/README.md",
   ]
@@ -57,7 +71,7 @@ locals {
 
 resource "google_cloudbuild_trigger" "pr_skills_smoke_eval" {
   name            = "PR-skills-smoke-eval"
-  description     = "Run offline and live smoke evaluation on modified skills and evaluation runner changes"
+  description     = "Run offline and live smoke evaluation on modified core skills and evaluation runner changes"
   service_account = local.skills_eval_service_account
 
   filename = "tools/cloud-build/pr-skills-live-eval.yaml"
@@ -75,8 +89,37 @@ resource "google_cloudbuild_trigger" "pr_skills_smoke_eval" {
   ignored_files  = local.skills_eval_ignored_files
 
   substitutions = {
-    _EVAL_CASES       = "smoke"
-    _EVAL_CONCURRENCY = "4"
+    _EVAL_CASES          = "smoke"
+    _EVAL_CONCURRENCY    = "4"
+    _SKILL_SCOPE         = "core"
+    _SKIP_SEMANTIC_AUDIT = "true"
+  }
+
+  include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
+}
+
+resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
+  name            = "PR-skills-safety-audit"
+  description     = "Run isolated Check A semantic safety audit on modified core and community skill packages"
+  service_account = local.skills_eval_service_account
+
+  filename = "tools/cloud-build/pr-skills-live-eval.yaml"
+
+  github {
+    owner = "GoogleCloudPlatform"
+    name  = "cluster-toolkit"
+    pull_request {
+      branch          = ".*"
+      comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"
+    }
+  }
+
+  included_files = local.skills_safety_audit_included_files
+  ignored_files  = local.skills_safety_audit_ignored_files
+
+  substitutions = {
+    _SEMANTIC_AUDIT_ONLY    = "true"
+    _STRICT_SEMANTIC_SAFETY = "all"
   }
 
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
@@ -105,8 +148,10 @@ resource "google_cloudbuild_trigger" "pr_test_skills_full_eval" {
   ignored_files  = local.skills_eval_ignored_files
 
   substitutions = {
-    _EVAL_CASES       = "all"
-    _EVAL_CONCURRENCY = "4"
+    _EVAL_CASES          = "all"
+    _EVAL_CONCURRENCY    = "4"
+    _SKILL_SCOPE         = "core"
+    _SKIP_SEMANTIC_AUDIT = "true"
   }
 
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"

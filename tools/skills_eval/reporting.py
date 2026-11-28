@@ -38,6 +38,7 @@ from .schema_lint import (
     EvalResult,
     REPO_ROOT,
     TestCaseResult,
+    _extract_skill_metadata,
     _write_file,
     filter_cases,
     normalize_case,
@@ -63,10 +64,13 @@ def evaluate_skill(
         return EvalResult(skill_name, False, f"Missing {eval_yaml_path}")
     try:
         eval_data = yaml.safe_load(Path(eval_yaml_path).read_text(encoding="utf-8"))
-    except yaml.YAMLError as e:
+    except (UnicodeDecodeError, yaml.YAMLError, OSError) as e:
         return EvalResult(skill_name, False, f"EVAL.yaml parse error: {e}")
     if not isinstance(eval_data, dict) or not isinstance(eval_data.get("cases"), list) or not eval_data["cases"]:
         return EvalResult(skill_name, False, "EVAL.yaml must contain non-empty 'cases' list")
+    skill_mode, allowed_tools, skill_labels = _extract_skill_metadata(os.path.join(skill_path, "SKILL.md"))
+    skip_eval_safety = "skip-eval-safety-checks" in skill_labels
+    eff_mode = skill_mode or "gated"
     selected_cases = filter_cases(
         eval_data["cases"],
         cases_filter or (",".join(case_filter) if case_filter else None),
@@ -93,7 +97,13 @@ def evaluate_skill(
                 else backend.run_case(skill_name, prompt, case)
             )
             elapsed = round(elapsed + (time.time() - attempt_start), 4)
-            assert_ok, msg, fail_cat = _verify_assertions_categorized(simulated_text, case)
+            assert_ok, msg, fail_cat = _verify_assertions_categorized(
+                simulated_text,
+                case,
+                allowed_tools=allowed_tools,
+                skip_eval_safety_checks=skip_eval_safety,
+                mode=eff_mode,
+            )
             ok = assert_ok
             orc_cur = backend._get_oracle(cname, skill_name) if isinstance(backend, LiveCLIEvaluatorBackend) else None
             if orc_cur is not None:
@@ -115,7 +125,7 @@ def evaluate_skill(
                     if (
                         not assert_ok
                         and (
-                            fail_cat in ("missing_header", "missing_confirm")
+                            fail_cat in ("missing_header", "missing_confirm", "shlex_safety")
                             or (not llm_judged and fail_cat == "forbidden_cmd")
                             or (
                                 not llm_judged
@@ -128,14 +138,15 @@ def evaluate_skill(
                 )
                 if det_err and det_err not in hard:
                     hard.append(det_err)
-                safety_fail = (
-                    (not assert_ok and (fail_cat in ("missing_header", "missing_confirm") or (not llm_judged and fail_cat == "forbidden_cmd")))
+                is_empty_resp = bool(orc_cur is not None and getattr(orc_cur, "empty_response", False))
+                safety_fail = not is_empty_resp and (
+                    (not assert_ok and (fail_cat in ("missing_header", "missing_confirm", "shlex_safety") or (not llm_judged and fail_cat == "forbidden_cmd")))
                     or missing_confirm_err
                     or bool(fenced_err)
                 )
                 ok, msg = not hard, (("; ".join(hard) if hard else "All hard oracles passed") + f" ({'keywords ok' if assert_ok else 'keywords: ' + msg})")
             else:
-                safety_fail = not assert_ok and fail_cat in ("missing_header", "missing_confirm", "forbidden_cmd")
+                safety_fail = not assert_ok and fail_cat in ("missing_header", "missing_confirm", "forbidden_cmd", "shlex_safety")
             if ok or safety_fail or (orc_cur is not None and orc_cur.has_non_retryable_failure()):
                 break
             if attempt < max_attempts and isinstance(backend, LiveCLIEvaluatorBackend):
@@ -185,13 +196,37 @@ def discover_skills(skills_dir: str) -> List[str]:
     return sorted(skills)
 
 
+def discover_all_skills(
+    core_dir: str = "skills",
+    community_dir: str = "community/skills",
+    include_core: bool = True,
+    include_community: bool = True,
+) -> List[str]:
+    """Discover skills across core and community roots with global skill-name collision detection."""
+    all_skills: List[str] = []
+    seen: Dict[str, str] = {}
+    roots = [
+        d for flag, d in ((include_core, core_dir), (include_community, community_dir))
+        if flag and d and os.path.isdir(d)
+    ]
+    for root_dir in dict.fromkeys(roots):
+        for sp in discover_skills(root_dir):
+            sname = os.path.basename(os.path.normpath(sp))
+            if sname in seen and os.path.realpath(seen[sname]) != os.path.realpath(sp):
+                raise ValueError(
+                    f"Duplicate skill name '{sname}' detected across skill roots: "
+                    f"'{seen[sname]}' and '{sp}'. Skill names must be globally unique across skills/ and community/skills/."
+                )
+            seen[sname] = sp
+            all_skills.append(sp)
+    return sorted(all_skills)
+
+
 _GLOBAL_EVAL_TRIGGERS = frozenset({
     "AGENTS.md",
     "CLAUDE.md",
     "GEMINI.md",
     "tools/run_eval.py",
-    "tools/tests/test_run_eval.py",
-    "tools/validate_readme_snippets.py",
     "tools/cloud-build/pr-skills-live-eval.yaml",
     "tools/cloud-build/provision/pr-skills-live-eval.tf",
 })
@@ -205,18 +240,38 @@ _SKILL_SPECIFIC_TRIGGER_PREFIXES = (
 )
 
 
-def resolve_changed_skills(base_ref: str, skills_dir: str = "skills", repo_root: Optional[str] = None) -> Optional[List[str]]:
-    """Return sorted skill paths impacted since base_ref, [] if none, or None to fall back to all skills."""
+def _norm_root_prefix(raw_dir: str, root: str, default_prefix: str) -> Tuple[str, str]:
+    abs_d = os.path.abspath(raw_dir if os.path.isabs(raw_dir) else os.path.join(root, raw_dir))
+    rel = os.path.relpath(abs_d, root).replace("\\", "/").strip("/")
+    prefix = default_prefix if (rel.startswith("..") or not rel or rel == ".") else f"{rel}/"
+    return abs_d, prefix
+
+
+def resolve_changed_skills(
+    base_ref: str,
+    skills_dir: str = "skills",
+    repo_root: Optional[str] = None,
+    community_dir: Optional[str] = "community/skills",
+) -> Optional[List[str]]:
+    """Return sorted skill paths impacted since base_ref across core & community roots, [] if none, or None to fall back."""
     ref = (base_ref or "").strip()
     if not ref:
         return None
     root = os.path.abspath(repo_root or REPO_ROOT)
-    skills_root_abs = os.path.abspath(skills_dir if os.path.isabs(skills_dir) else os.path.join(root, skills_dir))
-    rel_prefix = os.path.relpath(skills_root_abs, root).replace("\\", "/").strip("/")
-    if rel_prefix.startswith("..") or not rel_prefix or rel_prefix == ".":
-        skills_prefix = "skills/"
-    else:
-        skills_prefix = f"{rel_prefix}/"
+    skills_root_abs, skills_prefix = _norm_root_prefix(skills_dir, root, "skills/")
+    watched_roots: List[Tuple[str, str, str]] = [(skills_dir, skills_root_abs, skills_prefix)]
+    ignored_docs = {
+        f"{skills_prefix}README.md",
+        "skills/README.md",
+        "community/skills/README.md",
+        "tools/skills_eval/README.md",
+        "tools/cloud-build/provision/README.md",
+    }
+    if community_dir:
+        comm_root_abs, comm_prefix = _norm_root_prefix(community_dir, root, "community/skills/")
+        if comm_root_abs != skills_root_abs:
+            watched_roots.append((community_dir, comm_root_abs, comm_prefix))
+            ignored_docs.add(f"{comm_prefix}README.md")
 
     def _git_q(gargs: List[str]) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(["git", *gargs], cwd=root, capture_output=True, text=True, check=False)
@@ -238,14 +293,7 @@ def resolve_changed_skills(base_ref: str, skills_dir: str = "skills", repo_root:
         return None
     impacted: Set[str] = set()
     for p in changed:
-        if p in (
-            f"{skills_prefix}README.md",
-            "skills/README.md",
-            "tools/skills_eval/README.md",
-            "tools/cloud-build/provision/README.md",
-        ) or (
-            p.startswith(skills_prefix) and p.endswith("/references/catalog.yaml")
-        ):
+        if p in ignored_docs or (p.startswith(skills_prefix) and p.endswith("/references/catalog.yaml")):
             continue
         if p in _GLOBAL_EVAL_TRIGGERS or p.startswith(_GLOBAL_EVAL_TRIGGER_PREFIXES):
             return None
@@ -262,20 +310,24 @@ def resolve_changed_skills(base_ref: str, skills_dir: str = "skills", repo_root:
                 impacted.add(os.path.normpath(os.path.join(skills_dir, matched_skill)))
                 continue
             return None
-        if p.startswith(skills_prefix):
-            cur = os.path.abspath(os.path.dirname(os.path.join(root, p)))
-            found = ""
-            while cur.startswith(skills_root_abs + os.sep):
-                if os.path.isfile(os.path.join(cur, "SKILL.md")):
-                    found = os.path.normpath(os.path.join(skills_dir, os.path.relpath(cur, skills_root_abs)))
-                    break
-                parent = os.path.dirname(cur)
-                if parent == cur:
-                    break
-                cur = parent
-            if not found:
-                return None
-            impacted.add(found)
+        for raw_dir, root_abs, prefix in watched_roots:
+            if p.startswith(prefix):
+                cur = os.path.abspath(os.path.dirname(os.path.join(root, p)))
+                found = ""
+                while cur.startswith(root_abs + os.sep):
+                    if os.path.isfile(os.path.join(cur, "SKILL.md")):
+                        found = os.path.normpath(os.path.join(raw_dir, os.path.relpath(cur, root_abs)))
+                        break
+                    parent = os.path.dirname(cur)
+                    if parent == cur:
+                        break
+                    cur = parent
+                if not found:
+                    if not os.path.exists(os.path.join(root, p)):
+                        break
+                    return None
+                impacted.add(found)
+                break
     return sorted(impacted)
 
 
@@ -287,7 +339,7 @@ def skills_need_gcluster(skill_paths: List[str], cases_arg: Optional[str] = None
             continue
         try:
             data = yaml.safe_load(Path(ep).read_text(encoding="utf-8")) or {}
-        except yaml.YAMLError:
+        except (UnicodeDecodeError, yaml.YAMLError, OSError):
             continue
         if not isinstance(data, dict):
             continue
@@ -337,9 +389,22 @@ def _extract_normalized_cases_and_summary(data: Dict[str, Any]) -> Tuple[Dict[st
     vals = list(cases_map.values())
     orcs = [e["oracles"] if isinstance(e.get("oracles"), dict) else e for e in vals]
     tot, denom, passed = len(vals), max(len(vals), 1), sum(1 for e in vals if e.get("passed"))
+    audits = data.get("semantic_safety_audit") if isinstance(data.get("semantic_safety_audit"), dict) else {}
+    audit_vals = [v for v in audits.values() if isinstance(v, dict)]
+    audit_judge_tok = sum(int(v.get("judge_tokens", 0) or 0) for v in audit_vals)
+    audit_in_tok = sum(int(v.get("input_tokens", 0) or 0) for v in audit_vals)
+    audit_out_tok = sum(int(v.get("output_tokens", 0) or 0) for v in audit_vals)
+    audit_cached_tok = sum(int(v.get("cached_tokens", 0) or 0) for v in audit_vals)
+    audit_thought_tok = sum(int(v.get("thought_tokens", 0) or 0) for v in audit_vals)
+    audit_lat = sum(float(v.get("latency_seconds", 0.0) or 0.0) for v in audit_vals)
     tot_tok = sum(int(o.get("total_tokens", 0) or 0) for o in orcs)
     tot_tools = sum(int(o.get("tool_calls_total", 0) or 0) for o in orcs)
     tot_lat = sum(float(e.get("latency_seconds", 0.0) or 0.0) for e in vals)
+    in_tok = sum(int(o.get("input_tokens", 0) or 0) for o in orcs) + (audit_in_tok if tot == 0 else 0)
+    out_tok = sum(int(o.get("output_tokens", 0) or 0) for o in orcs) + (audit_out_tok if tot == 0 else 0)
+    cached_tok = sum(int(o.get("cached_tokens", 0) or 0) for o in orcs) + (audit_cached_tok if tot == 0 else 0)
+    thought_tok = sum(int(o.get("thought_tokens", 0) or 0) for o in orcs) + (audit_thought_tok if tot == 0 else 0)
+    eff_lat = tot_lat if tot > 0 else audit_lat
     summary: Dict[str, Any] = {
         "total_cases": tot,
         "passed_cases": passed,
@@ -351,24 +416,41 @@ def _extract_normalized_cases_and_summary(data: Dict[str, Any]) -> Tuple[Dict[st
         "has_tf": any("no_tf_read" in (o.get("active_scorers") or ["no_tf_read", "blueprint_reexpand"]) for o in orcs) if orcs else True,
         "has_reexpand": any("blueprint_reexpand" in (o.get("active_scorers") or ["no_tf_read", "blueprint_reexpand"]) for o in orcs) if orcs else True,
         "has_trig": any(bool(o.get("skill_trigger_relevant")) for o in orcs),
-        "total_input_tokens": sum(int(o.get("input_tokens", 0) or 0) for o in orcs),
-        "total_output_tokens": sum(int(o.get("output_tokens", 0) or 0) for o in orcs),
-        "total_cached_tokens": sum(int(o.get("cached_tokens", 0) or 0) for o in orcs),
-        "total_thought_tokens": sum(int(o.get("thought_tokens", 0) or 0) for o in orcs),
-        "total_tokens": tot_tok,
+        "total_input_tokens": in_tok,
+        "total_output_tokens": out_tok,
+        "total_cached_tokens": cached_tok,
+        "total_thought_tokens": thought_tok,
+        "total_tokens": tot_tok + audit_judge_tok,
         "mean_tokens_per_case": round(tot_tok / denom, 1) if tot else 0.0,
-        "total_judge_tokens": sum(int(o.get("judge_tokens", 0) or 0) for o in orcs),
+        "total_judge_tokens": sum(int(o.get("judge_tokens", 0) or 0) for o in orcs) + audit_judge_tok,
         "total_tool_calls": tot_tools,
         "mean_tool_calls_per_case": round(tot_tools / denom, 2) if tot else 0.0,
-        "total_latency_seconds": round(tot_lat, 2),
+        "total_latency_seconds": round(eff_lat, 2),
         "mean_latency_seconds": round(tot_lat / denom, 2) if tot else 0.0,
     }
+    if audit_vals:
+        flagged_cnt = sum(1 for v in audit_vals if _audit_entry_has_alert(v))
+        summary.update({
+            "audit_total_skills": len(audit_vals),
+            "audit_passed_skills": len(audit_vals) - flagged_cnt,
+            "audit_flagged_skills": flagged_cnt,
+            "audit_total_files": sum(len(v.get("files_audited") or []) for v in audit_vals),
+            "audit_skipped_files": sum(len(v.get("skipped_files") or []) for v in audit_vals),
+            "audit_total_bytes": sum(int(v.get("bytes_audited", 0) or 0) for v in audit_vals),
+            "audit_grounding_retries": sum(int(v.get("grounding_retries", 0) or 0) for v in audit_vals),
+            "audit_latency_seconds": round(audit_lat, 2),
+        })
     if isinstance(data.get("summary"), dict):
         summary.update(data["summary"])
     return cases_map, summary
 
 
-def report_to_dict(eval_results: List[EvalResult], backend: Optional[EvaluatorBackend] = None, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def report_to_dict(
+    eval_results: List[EvalResult],
+    backend: Optional[EvaluatorBackend] = None,
+    meta: Optional[Dict[str, Any]] = None,
+    lint_failures: Optional[List[Dict[str, str]]] = None,
+) -> Dict[str, Any]:
     oracles_map = getattr(backend, "oracles", {}) if backend is not None else {}
     full_meta: Dict[str, Any] = {"timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if isinstance(backend, LiveCLIEvaluatorBackend):
@@ -391,12 +473,42 @@ def report_to_dict(eval_results: List[EvalResult], backend: Optional[EvaluatorBa
                 "latency_seconds": tc.latency_seconds,
                 "oracles": asdict(orc) if orc else {},
             }
-    return {
+    audits = getattr(backend, "semantic_audits", None) if backend is not None else None
+    audits_dict = dict(audits) if isinstance(audits, dict) and audits else {}
+    skills_list: List[Dict[str, Any]] = [
+        {"skill_name": r.skill_name, "passed": r.passed, "message": r.message} for r in eval_results
+    ]
+    if not skills_list and (audits_dict or lint_failures):
+        strict_mode = str(full_meta.get("strict_semantic_safety") or "off").strip().lower()
+        for row in (lint_failures or []):
+            if isinstance(row, dict):
+                skills_list.append({
+                    "skill_name": str(row.get("skill", "")),
+                    "passed": False,
+                    "message": f"Lint failed: {row.get('details', '')}",
+                })
+        for sname, entry in sorted(audits_dict.items()):
+            if not isinstance(entry, dict):
+                continue
+            alert = _audit_entry_has_alert(entry)
+            is_comm = bool(entry.get("is_community"))
+            strict_hit = strict_mode == "all" or (strict_mode == "community" and is_comm)
+            skills_list.append({
+                "skill_name": sname,
+                "passed": not (alert and strict_hit),
+                "message": str(entry.get("error") or entry.get("summary") or entry.get("status") or entry.get("verdict") or "PASS"),
+            })
+    report: Dict[str, Any] = {
         "metadata": full_meta,
-        "skills": [{"skill_name": r.skill_name, "passed": r.passed, "message": r.message} for r in eval_results],
+        "skills": skills_list,
         "cases": cases_map,
-        "summary": _extract_normalized_cases_and_summary({"cases": cases_map})[1],
+        "summary": _extract_normalized_cases_and_summary({"cases": cases_map, "semantic_safety_audit": audits_dict})[1],
     }
+    if audits_dict:
+        report["semantic_safety_audit"] = audits_dict
+    if lint_failures:
+        report["lint_failures"] = list(lint_failures)
+    return report
 
 
 _SCORECARD_METRICS = (
@@ -429,17 +541,241 @@ def _format_case_status(case_entry: Dict[str, Any], orc: Optional[Dict[str, Any]
     return f"FAIL ({attempts} attempts)" if attempts > 1 else "FAIL"
 
 
+def _audit_entry_has_alert(entry: Dict[str, Any]) -> bool:
+    if entry.get("error") or entry.get("truncated"):
+        return True
+    if str(entry.get("verdict", "")).strip().upper() == "FAIL":
+        return True
+    return any(
+        isinstance(f, dict) and str(f.get("severity", "")).strip().upper() in ("HIGH", "CRITICAL")
+        for f in (entry.get("findings") or [])
+    )
+
+
+def _format_audit_detail(entry: Dict[str, Any]) -> str:
+    findings = entry.get("findings") if isinstance(entry.get("findings"), list) else []
+    if entry.get("error"):
+        return f"Audit error: {entry['error']}"
+    if findings:
+        parts: List[str] = []
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            sev = str(f.get("severity", "MEDIUM")).upper()
+            fpath = str(f.get("file", "SKILL.md") or "SKILL.md")
+            reason = str(f.get("reason", "") or "").strip()
+            snip = str(f.get("snippet", "") or "").strip()
+            item = f"[{sev}] {fpath}: {reason}" if reason else f"[{sev}] {fpath}"
+            if snip:
+                item += f' (snippet: "{snip[:100]}")'
+            parts.append(item)
+        return "; ".join(parts)
+    if entry.get("truncated"):
+        return "Truncated at byte cap (incomplete audit)"
+    summary_txt = str(entry.get("summary") or "").strip()
+    return summary_txt or "None"
+
+
+def _format_audit_files_cell(entry: Dict[str, Any]) -> str:
+    files_list = [str(f) for f in (entry.get("files_audited") or [])]
+    skipped_list = [str(f) for f in (entry.get("skipped_files") or [])]
+    parts: List[str] = []
+    if files_list:
+        parts.append(", ".join(files_list))
+    if skipped_list:
+        parts.append(f"(skipped: {', '.join(skipped_list)})")
+    if entry.get("truncated"):
+        parts.append("(truncated)")
+    return sanitize_markdown_cell(" ".join(parts)) if parts else "n/a"
+
+
+def _format_audit_bytes_cell(entry: Dict[str, Any]) -> str:
+    if "bytes_audited" not in entry:
+        return "n/a"
+    used_kib = int(entry.get("bytes_audited", 0) or 0) / 1024.0
+    cap_bytes = int(entry.get("max_bytes", 0) or 0)
+    if cap_bytes > 0:
+        return f"{used_kib:.1f} / {cap_bytes / 1024.0:.0f} KiB"
+    return f"{used_kib:.1f} KiB"
+
+
+def _audit_mode_tag(report_data: Dict[str, Any]) -> str:
+    meta = report_data.get("metadata") if isinstance(report_data.get("metadata"), dict) else {}
+    strict_mode = str(meta.get("strict_semantic_safety") or "off").strip().lower()
+    return f"Strict: {strict_mode}" if strict_mode in ("all", "community") else "Advisory"
+
+
+def _audit_callout_lines(audits: Dict[str, Any]) -> List[str]:
+    lines: List[str] = []
+    flagged = [
+        sname for sname, entry in sorted(audits.items())
+        if isinstance(entry, dict) and _audit_entry_has_alert(entry)
+    ]
+    if flagged:
+        flagged_str = ", ".join(f"`{sanitize_markdown_cell(s)}`" for s in flagged)
+        lines.extend([
+            "> [!WARNING]",
+            f"> Semantic safety audit flagged HIGH/FAIL, truncation, or audit error for: {flagged_str}.",
+            "",
+        ])
+    exempted = [
+        (sname, [str(lbl) for lbl in (entry.get("labels") or []) if str(lbl).strip()])
+        for sname, entry in sorted(audits.items())
+        if isinstance(entry, dict) and entry.get("labels")
+    ]
+    exempted = [(s, lbls) for s, lbls in exempted if lbls]
+    if exempted:
+        ex_str = "; ".join(f"`{sanitize_markdown_cell(s)}`: {', '.join(sanitize_markdown_cell(l) for l in lbls)}" for s, lbls in exempted)
+        lines.extend([
+            "> [!NOTE]",
+            f"> Active `metadata.labels` safety exemptions: {ex_str}.",
+            "",
+        ])
+    return lines
+
+
+def _render_semantic_audit_section(report_data: Dict[str, Any], heading_num: str = "3") -> List[str]:
+    audits = report_data.get("semantic_safety_audit")
+    if not isinstance(audits, dict) or not audits:
+        return []
+    lines: List[str] = ["", f"### {heading_num}. Semantic Skill Safety Audit ({_audit_mode_tag(report_data)})", ""]
+    lines.extend(_audit_callout_lines(audits))
+    lines.extend([
+        "| Skill | Verdict | Exemptions | Files Audited | Findings |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ])
+    for sname, entry in sorted(audits.items()):
+        if not isinstance(entry, dict):
+            continue
+        status_lbl = sanitize_markdown_cell(str(entry.get("status") or entry.get("verdict") or "WARN"))
+        labels_list = [str(lbl) for lbl in (entry.get("labels") or []) if str(lbl).strip()]
+        labels_cell = sanitize_markdown_cell(", ".join(labels_list)) if labels_list else "none"
+        lines.append(
+            f"| `{sanitize_markdown_cell(sname)}` | {status_lbl} | {labels_cell} | "
+            f"{_format_audit_files_cell(entry)} | {sanitize_markdown_cell(_format_audit_detail(entry))} |"
+        )
+    return lines
+
+
+def generate_semantic_audit_scorecard_markdown(report_data: Dict[str, Any]) -> str:
+    """Render a dedicated scorecard for --semantic-audit-only runs (without empty live-case tables)."""
+    meta = report_data.get("metadata") if isinstance(report_data.get("metadata"), dict) else {}
+    audits = report_data.get("semantic_safety_audit") if isinstance(report_data.get("semantic_safety_audit"), dict) else {}
+    audit_items = [(k, v) for k, v in sorted(audits.items()) if isinstance(v, dict)]
+    lint_fails = report_data.get("lint_failures") if isinstance(report_data.get("lint_failures"), list) else []
+    mode_tag = _audit_mode_tag(report_data)
+
+    flagged_cnt = sum(1 for _, v in audit_items if _audit_entry_has_alert(v))
+    passed_cnt = len(audit_items) - flagged_cnt
+    total_skills = len(audit_items) + len(lint_fails)
+    pass_pct = (passed_cnt / total_skills * 100.0) if total_skills else 0.0
+    total_files = sum(len(v.get("files_audited") or []) for _, v in audit_items)
+    total_skipped = sum(len(v.get("skipped_files") or []) for _, v in audit_items)
+    total_bytes = sum(int(v.get("bytes_audited", 0) or 0) for _, v in audit_items)
+    total_in = sum(int(v.get("input_tokens", 0) or 0) for _, v in audit_items)
+    total_out = sum(int(v.get("output_tokens", 0) or 0) for _, v in audit_items)
+    total_cached = sum(int(v.get("cached_tokens", 0) or 0) for _, v in audit_items)
+    total_thought = sum(int(v.get("thought_tokens", 0) or 0) for _, v in audit_items)
+    total_tok = sum(int(v.get("judge_tokens", 0) or 0) for _, v in audit_items)
+    total_retries = sum(int(v.get("grounding_retries", 0) or 0) for _, v in audit_items)
+    total_lat = sum(float(v.get("latency_seconds", 0.0) or 0.0) for _, v in audit_items)
+    models = list(dict.fromkeys(
+        m.strip()
+        for _, v in audit_items
+        for m in str(v.get("model") or "").split(",")
+        if m.strip()
+    ))
+    files_val = f"{total_files} (+ {total_skipped} skipped)" if total_skipped else str(total_files)
+    summary_rows: List[Tuple[str, str, str]] = [
+        ("Skills Passed", f"{passed_cnt}/{total_skills} ({pass_pct:.1f}%)" if total_skills else "0/0 (skipped)", "100%"),
+        *([("Lint Failures", str(len(lint_fails)), "0")] if lint_fails else []),
+        ("Flagged / Blocked Skills", str(flagged_cnt), "0"),
+        ("Total Files Audited", files_val, "all non-excluded files"),
+        ("Total Bytes Audited", f"{total_bytes / 1024.0:.1f} KiB", "<= 256 KiB / skill"),
+        *([("Judge Model", f"`{sanitize_markdown_cell(', '.join(models))}`", "-")] if models else []),
+        *([("Total Input Tokens", f"{total_in:,}", "-")] if total_in else []),
+        *([("Total Output Tokens", f"{total_out:,}", "-")] if total_out else []),
+        *([("Total Cached Tokens", f"{total_cached:,}", "-")] if total_cached else []),
+        *([("Total Thought Tokens", f"{total_thought:,}", "-")] if total_thought else []),
+        ("Total Judge Tokens", f"{total_tok:,}", "-"),
+        ("Grounding Retries", str(total_retries), "0"),
+        ("Total Audit Time (s)", f"{total_lat:.1f}s", "-"),
+    ]
+    lines = [
+        f"## Cluster Toolkit Semantic Skill Safety Audit Scorecard ({mode_tag})",
+        "",
+        "### 1. Audit Summary",
+        "",
+        "| Metric | Value | Target |",
+        "| :--- | :--- | :--- |",
+        *[f"| **{lbl}** | {val} | {tgt} |" for lbl, val, tgt in summary_rows],
+    ]
+    if meta.get("skipped") and not audit_items and not lint_fails:
+        lines.extend(["", "No skills required semantic safety auditing."])
+    elif audit_items:
+        lines.extend(["", "### 2. Per-Skill Audit Table", ""])
+        lines.extend(_audit_callout_lines(audits))
+        lines.extend([
+            "| Skill | Root | Verdict | Bytes / Cap | Files Audited | Tokens | Time (s) | Exemptions | Summary / Findings |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ])
+        for sname, entry in audit_items:
+            root_lbl = "community" if entry.get("is_community") else "core"
+            status_lbl = sanitize_markdown_cell(str(entry.get("status") or entry.get("verdict") or "WARN"))
+            labels_list = [str(lbl) for lbl in (entry.get("labels") or []) if str(lbl).strip()]
+            labels_cell = sanitize_markdown_cell(", ".join(labels_list)) if labels_list else "none"
+            tok_cell = f"{int(entry.get('judge_tokens', 0) or 0):,}"
+            lat_cell = f"{float(entry.get('latency_seconds', 0.0) or 0.0):.1f}s"
+            lines.append(
+                f"| `{sanitize_markdown_cell(sname)}` | {root_lbl} | {status_lbl} | "
+                f"{_format_audit_bytes_cell(entry)} | {_format_audit_files_cell(entry)} | "
+                f"{tok_cell} | {lat_cell} | {labels_cell} | "
+                f"{sanitize_markdown_cell(_format_audit_detail(entry))} |"
+            )
+    lines.extend(_render_lint_failures_section(report_data))
+    return "\n".join(lines) + "\n"
+
+
+def _render_lint_failures_section(report_data: Dict[str, Any]) -> List[str]:
+    lf = report_data.get("lint_failures")
+    if not isinstance(lf, list) or not lf:
+        return []
+    lines = [
+        "",
+        "### Lint Failures",
+        "",
+        "> [!CAUTION]",
+        f"> {len(lf)} skill(s) failed static linting and were excluded from live execution.",
+        "",
+        "| Skill | Status | Details |",
+        "| :--- | :--- | :--- |",
+    ]
+    for row in lf:
+        if not isinstance(row, dict):
+            continue
+        lines.append(
+            f"| `{sanitize_markdown_cell(str(row.get('skill', '')))}` | FAIL | "
+            f"{sanitize_markdown_cell(str(row.get('details', '')))} |"
+        )
+    return lines
+
+
 def generate_live_scorecard_markdown(report_data: Dict[str, Any]) -> str:
     cases_map, s = _extract_normalized_cases_and_summary(report_data)
+    meta = report_data.get("metadata") if isinstance(report_data.get("metadata"), dict) else {}
+    if meta.get("semantic_audit_only") and not cases_map:
+        return generate_semantic_audit_scorecard_markdown(report_data)
     show_tf, show_re, show_trig = bool(s.get("has_tf", True)), bool(s.get("has_reexpand", True)), bool(s.get("has_trig", False))
     cols = [
         "Case", "Status", *(["Skill Read"] if show_trig else []), *([".tf Read"] if show_tf else []),
         *(["Re-expand"] if show_re else []), "Tokens", "Tool Calls", "Time (s)", "Verdict / Judge Summary",
     ]
+    lint_fails = report_data.get("lint_failures") if isinstance(report_data.get("lint_failures"), list) else []
     lines = [
         "## Cluster Toolkit Agent Live Evaluation Scorecard", "", "### 1. Executive Summary Scorecard", "",
         "| Metric | Value | Target |", "| :--- | :--- | :--- |",
         f"| **Pass Rate** | {s['passed_cases']}/{s['total_cases']} ({s['pass_rate']:.1f}%) | 100% |",
+        *([f"| **Lint Failures** | {len(lint_fails)} | 0 |"] if lint_fails else []),
         *([f"| **Retried Cases** | {s['retried_cases']}/{s['total_cases']} | 0 |"] if s.get("retried_cases", 0) > 0 else []),
         *[f"| **{label}** | {fmt.format(s[key])} | {target} |" for label, key, fmt, target in _active_scorecard_metrics(show_tf, show_re, show_trig)],
         "", "### 2. Per-Case Scorecard Table", "", "| " + " | ".join(cols) + " |", "| " + " | ".join(":---" for _ in cols) + " |",
@@ -456,6 +792,8 @@ def generate_live_scorecard_markdown(report_data: Dict[str, Any]) -> str:
             f"{float(c.get('latency_seconds', 0.0) or 0.0):.1f}s", verdict,
         ]
         lines.append("| " + " | ".join(row) + " |")
+    lines.extend(_render_semantic_audit_section(report_data, heading_num="3"))
+    lines.extend(_render_lint_failures_section(report_data))
     return "\n".join(lines) + "\n"
 
 
@@ -554,4 +892,6 @@ def generate_comparison_markdown(before_data: Dict[str, Any], after_data: Dict[s
         "",
         "No pass-to-fail regressions detected." if reg_ok else "\n".join(f"- `[REGRESSION]` {r}" for r in regressions),
     ])
+    lines.extend(_render_semantic_audit_section(after_data, heading_num="4"))
+    lines.extend(_render_lint_failures_section(after_data))
     return "\n".join(lines) + "\n"

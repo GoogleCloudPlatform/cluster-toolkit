@@ -79,6 +79,11 @@ elif [ "$n" -ge 2 ]; then
 				verb_idx="$i"
 			fi
 			;;
+		read)
+			if [ "$verb_idx" -lt 0 ] && { [ "$f" = "logging" ] || [ "$f" = "monitoring" ]; }; then
+				verb_idx="$i"
+			fi
+			;;
 		esac
 	done
 	if [ "$bad" = 0 ] && [ "$verb_idx" -ge 1 ]; then

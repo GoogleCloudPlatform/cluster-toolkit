@@ -57,7 +57,7 @@ if [ "$#" -eq 0 ] || { [ "$help" = 1 ] && [ "$bad_help" = 0 ] && [ "$sub1" != "_
 	ro=1
 else
 	case "$sub1" in
-	get | describe | logs | top | events | explain | api-resources | api-versions | version | cluster-info | help) ro=1 ;;
+	get | describe | logs | top | events | explain | diff | api-resources | api-versions | version | cluster-info | help) ro=1 ;;
 	auth)
 		case "$sub2" in
 		can-i | whoami) ro=1 ;;
