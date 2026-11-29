@@ -70,7 +70,7 @@ def test_verify_exported_success_and_saves_state(tmp_path):
             "deployment_name": "e2e-abc123",
         },
     )
-    state_file = tmp_path / "state.json"
+    state_file = tmp_path / "nested" / "dir" / "state.json"
 
     with mock.patch.object(
         vcd, "get_cluster", return_value=(200, _valid_cluster_body("e2e-abc123"))
@@ -89,6 +89,14 @@ def test_verify_exported_success_and_saves_state(tmp_path):
         "cluster_name": "e2eabc123",
     }
     assert json.loads(state_file.read_text(encoding="utf-8")) == state
+
+
+def test_get_access_token_handles_oserror():
+    with mock.patch.object(vcd, "subprocess") as mock_sub:
+        mock_sub.run.side_effect = FileNotFoundError("gcloud not found")
+        with pytest.raises(RuntimeError, match="failed to execute"):
+            vcd.get_access_token()
+    assert mock_sub.run.call_count == 2
 
 
 def test_verify_exported_missing_marker(tmp_path):
@@ -251,9 +259,9 @@ def test_deployment_verifies_cd_export_when_enabled(tmp_path):
         "cluster_name": "cabc1234",
     }
 
-    with mock.patch.object(depl, "create_deployment_directory"), mock.patch(
-        "subprocess.run"
-    ), mock.patch.object(
+    with mock.patch.object(depl, "create_deployment_directory"), mock.patch.object(
+        deployment, "subprocess"
+    ) as mock_sub, mock.patch.object(
         vcd, "verify_exported", return_value=expected_state
     ) as mock_exp, mock.patch.object(
         vcd, "verify_deleted"
@@ -269,6 +277,7 @@ def test_deployment_verifies_cd_export_when_enabled(tmp_path):
             region="us-central1",
             cluster_name="cabc1234",
         )
+    assert mock_sub.run.call_count == 2
     assert not depl_dir.exists()
     assert not tgz_path.exists()
 
@@ -290,12 +299,15 @@ def test_deployment_skips_cd_export_when_disabled(tmp_path):
     depl_dir.mkdir()
     (tmp_path / f"{depl.deployment_name}.tgz").write_bytes(b"")
 
-    with mock.patch.object(depl, "create_deployment_directory"), mock.patch(
-        "subprocess.run"
-    ), mock.patch.object(vcd, "verify_exported") as mock_exp, mock.patch.object(
+    with mock.patch.object(depl, "create_deployment_directory"), mock.patch.object(
+        deployment, "subprocess"
+    ) as mock_sub, mock.patch.object(
+        vcd, "verify_exported"
+    ) as mock_exp, mock.patch.object(
         vcd, "verify_deleted"
     ) as mock_del:
         depl.deploy()
         depl.destroy()
         mock_exp.assert_not_called()
         mock_del.assert_not_called()
+    assert mock_sub.run.call_count == 2
