@@ -1335,4 +1335,7 @@ func TestCmdErrorText_AvoidsNilString(t *testing.T) {
 	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}); got != "permission denied" {
 		t.Errorf("cmdErrorText(stderr + err) = %q, want %q", got, "permission denied")
 	}
+	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}); got != "boom" {
+		t.Errorf("cmdErrorText(whitespace stderr + err) = %q, want %q", got, "boom")
+	}
 }

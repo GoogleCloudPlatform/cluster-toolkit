@@ -62,6 +62,7 @@ const (
 	kueueNamespace            = "kueue-system"
 	kueueCRDName              = "clusterqueues.kueue.x-k8s.io"
 	kueueControllerDeployment = "kueue-controller-manager"
+	kueueWebhookService       = "kueue-webhook-service"
 
 	// kueueAPIVersion is the primary GVR version used for Kueue resources (Kueue v0.15+).
 	kueueAPIVersion = "v1beta2"
@@ -720,7 +721,7 @@ func kueueManifestFile(kubeContext string) string {
 }
 
 func (g *GKEOrchestrator) injectKueueControllerTolerations(data map[interface{}]interface{}) {
-	podSpec, _, ok := matchDeploymentPodSpec(data, "kueue-controller-manager")
+	podSpec, _, ok := matchDeploymentPodSpec(data, kueueControllerDeployment)
 	if !ok {
 		return
 	}
@@ -836,8 +837,8 @@ func (g *GKEOrchestrator) partialKueueInstallError(crdInstalled bool) error {
 	return fmt.Errorf("Kueue is only partly installed: %s exists (or could not be read), but %s was not found. gcluster made no changes.\n"+
 		"Verify your Kueue installation ('%s' / '%s'), ask your cluster administrator to restore or remove the partial install, or set %s=1 to submit without Kueue",
 		present, missing,
-		kubectl("get", "deployments", "-n", "kueue-system"),
-		kubectl("get", "crd", "clusterqueues.kueue.x-k8s.io"),
+		kubectl("get", "deployments", "-n", kueueNamespace),
+		kubectl("get", "crd", kueueCRDName),
 		disableKueueEnvVar)
 }
 
@@ -962,7 +963,7 @@ func (g *GKEOrchestrator) verifyKueueWebhookReady(dep *appsv1.Deployment, depFor
 		err = g.waitForKueueWebhookFast(dep)
 	}
 	if err != nil {
-		cmd := kubectlCommandLine(g.kubeContext, "get", "deployment", "kueue-controller-manager", "-n", "kueue-system")
+		cmd := kubectlCommandLine(g.kubeContext, "get", "deployment", kueueControllerDeployment, "-n", kueueNamespace)
 		if depForbidden {
 			return fmt.Errorf("kueue is installed but currently unhealthy. Ask a cluster administrator to check deployment health with '%s': %w", cmd, err)
 		}
@@ -1063,7 +1064,7 @@ func parseVersion(v string) (int, int, int, bool) {
 // DeleteKueueDeployment deletes the kueue-controller-manager deployment from the cluster.
 func (g *GKEOrchestrator) DeleteKueueDeployment() error {
 	logging.Info("Deleting Kueue deployment...")
-	res := g.kubectl("delete", "deployment", "kueue-controller-manager", "-n", "kueue-system", "--ignore-not-found")
+	res := g.kubectl("delete", "deployment", kueueControllerDeployment, "-n", kueueNamespace, "--ignore-not-found")
 	if res.ExitCode != 0 {
 		return fmt.Errorf("failed to delete Kueue deployment: %s\n%s", res.Stderr, res.Stdout)
 	}
@@ -1092,7 +1093,7 @@ func (g *GKEOrchestrator) DeleteAllKueueResources() error {
 func (g *GKEOrchestrator) waitForKueueWebhookFast(dep *appsv1.Deployment) error {
 	if !isKueueDeploymentRolledOut(dep) {
 		logging.Info("Waiting up to 10 minutes for the Kueue controller to roll out...")
-		res := g.kubectl("rollout", "status", "deployment/kueue-controller-manager", "-n", "kueue-system", kueueControllerRolloutTimeout)
+		res := g.kubectl("rollout", "status", "deployment/"+kueueControllerDeployment, "-n", kueueNamespace, kueueControllerRolloutTimeout)
 		if res.ExitCode != 0 {
 			if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
 				logging.Warn("Insufficient RBAC permissions to check Kueue deployment rollout status in kueue-system (403 Forbidden). Skipping rollout status check.")
@@ -1127,7 +1128,7 @@ func (g *GKEOrchestrator) waitForKueueEndpoints() error {
 			}
 			time.Sleep(kueueEndpointPollInterval)
 		}
-		ready, _, err := g.checkServiceEndpointsReady(kueueNamespace, "kueue-webhook-service")
+		ready, _, err := g.checkServiceEndpointsReady(kueueNamespace, kueueWebhookService)
 		if err != nil && !errors.Is(err, errEndpointsUnreadable) {
 			return err
 		}
@@ -1196,14 +1197,6 @@ func (g *GKEOrchestrator) getKueuePodDetails() string {
 		}
 	}
 	return b.String()
-}
-
-func (g *GKEOrchestrator) checkKueueEndpoints() (bool, error) {
-	ready, _, err := g.checkServiceEndpointsReady("kueue-system", "kueue-webhook-service")
-	if errors.Is(err, errEndpointsUnreadable) {
-		return false, nil
-	}
-	return ready, err
 }
 
 // -----------------------------------------------------------------------------
@@ -1406,8 +1399,8 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 		// Omit instance-specific slice and topology labels to keep ResourceFlavor generic across TPU node pools.
 		for k, v := range nodeLabels {
 			if k != tpuTopologyLabel &&
-				!strings.HasPrefix(k, "cloud.google.com/gke-tpu-slice-") &&
-				!strings.HasPrefix(k, "cloud.google.com/gke-tpu-partition-") {
+				!strings.HasPrefix(k, tpuSliceLabelPrefix) &&
+				!strings.HasPrefix(k, tpuPartitionLabelPrefix) {
 				filteredLabels[k] = v
 			}
 		}

@@ -377,8 +377,8 @@ func TestDecodeUnstructured(t *testing.T) {
 
 	t.Run("type mismatch returns error", func(t *testing.T) {
 		bad := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"accessModes": "not-a-slice"}}}
-		if _, err := decodeUnstructured[corev1.PersistentVolumeClaim](bad); err == nil || !strings.Contains(err.Error(), "cannot unmarshal") {
-			t.Fatalf("decodeUnstructured(malformed) err = %v, want unmarshal error", err)
+		if _, err := decodeUnstructured[corev1.PersistentVolumeClaim](bad); err == nil {
+			t.Fatalf("decodeUnstructured(malformed) err = nil, want conversion error")
 		}
 	})
 }

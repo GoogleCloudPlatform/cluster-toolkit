@@ -48,7 +48,7 @@ func isCPUOnlyNodePool(np gkeJobNodePool) bool {
 }
 
 // prepareClusterMetadata populates pure in-memory cluster metadata (Pathways head pool,
-// threads-per-core, node-pool service accounts, and attached GPU mappings) without making
+// threads-per-core, node-pool service accounts, and known accelerator mappings) without making
 // GCE Compute API calls. Full cluster capacity calculation runs lazily via ensureClusterCapacity
 // only when Kueue queue/flavor sizing or unknown integrated accelerator resolution requires it.
 func (g *GKEOrchestrator) prepareClusterMetadata(job *orchestrator.JobDefinition) error {

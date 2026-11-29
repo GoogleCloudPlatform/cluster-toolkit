@@ -362,7 +362,7 @@ func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, pro
 	region := shell.ExtractRegion(location)
 	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "describe", shortPolicyName, "--region="+region, "--project="+projectID, "--format=json")
 	if res.ExitCode != 0 || res.Err != nil {
-		stderr := cmp.Or(res.Stderr, fmt.Sprint(res.Err))
+		stderr := cmdErrorText(res)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
 			return nil, nil // Policy does not exist
@@ -480,7 +480,7 @@ func topologyHasSlicingLevel(obj map[string]any) bool {
 			continue
 		}
 		nodeLabel, _, _ := unstructured.NestedString(level, "nodeLabel")
-		if (strings.HasPrefix(nodeLabel, "cloud.google.com/gke-tpu-slice-") || strings.HasPrefix(nodeLabel, "cloud.google.com/gke-tpu-partition-")) && strings.HasSuffix(nodeLabel, "-id") {
+		if (strings.HasPrefix(nodeLabel, tpuSliceLabelPrefix) || strings.HasPrefix(nodeLabel, tpuPartitionLabelPrefix)) && strings.HasSuffix(nodeLabel, "-id") {
 			return true
 		}
 	}
@@ -608,23 +608,48 @@ func (g *GKEOrchestrator) resolveJobMachineType(computeType, napProvisioning, na
 	return machineName, nil
 }
 
-var knownGCECPUMachinePrefixes = []string{
+// GenerateGKENodeSelectorLabel maps a GCE machine type or shorthand to its GKE accelerator node-selector label,
+// returning acceleratorType unchanged when no mapping applies.
+func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) string {
+	resolvedLower := strings.ToLower(acceleratorType)
+
+	parts := strings.Split(resolvedLower, "-")
+
+	// Try matching first two parts (e.g., "g2-standard").
+	if len(parts) >= 2 {
+		family := parts[0] + "-" + parts[1]
+		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
+			return label
+		}
+	}
+
+	// Try matching first part (e.g., "v6e").
+	if len(parts) >= 1 {
+		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
+			return label
+		}
+	}
+
+	return acceleratorType
+}
+
+var gceCPUMachinePrefixes = []string{
 	"e2-", "f1-", "g1-",
 	"n1-", "n2-", "n2d-", "n4-", "n4a-",
 	"c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
 	"t2a-", "t2d-",
 	"m1-", "m2-", "m3-", "m4-",
 	"h3-", "h4d-", "x4-", "z3-",
-	"custom-",
+}
+
+func hasGCECPUPrefix(lower string) bool {
+	return slices.ContainsFunc(gceCPUMachinePrefixes, func(prefix string) bool {
+		return strings.HasPrefix(lower, prefix)
+	})
 }
 
 func isKnownGCECPUMachineSeries(lower string) bool {
-	if isCustomMachineType(lower) {
-		return true
-	}
-	return slices.ContainsFunc(knownGCECPUMachinePrefixes, func(prefix string) bool {
-		return strings.HasPrefix(lower, prefix)
-	})
+	return isCustomMachineType(lower) || hasGCECPUPrefix(lower)
 }
 
 func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasComputeClass bool) (string, error) {
@@ -1385,7 +1410,7 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 
 	kc, err := g.requireKubeClient()
 	if err != nil {
-		return nil, fmt.Errorf("failed to query Nodes for topology: %w", err)
+		return nil, fmt.Errorf("failed to initialize Kubernetes client for topology discovery: %w", err)
 	}
 
 	var discovered []string

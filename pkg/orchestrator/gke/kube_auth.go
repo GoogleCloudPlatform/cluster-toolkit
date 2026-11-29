@@ -683,6 +683,33 @@ func kubectlCommandError(prefix string, res shell.CommandResult) error {
 	return fmt.Errorf("%s: %s", prefix, detail)
 }
 
+// cmdErrorText returns the most informative failure text from a subprocess result,
+// preferring stderr over execution error and falling back to the exit code.
+func cmdErrorText(res shell.CommandResult) string {
+	if strings.TrimSpace(res.Stderr) != "" {
+		return res.Stderr
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
+}
+
+// kubectlFailureDetail returns a trimmed failure summary for kubectl commands,
+// falling back to stdout before res.Err and exit code.
+func kubectlFailureDetail(res shell.CommandResult) string {
+	if s := strings.TrimSpace(res.Stderr); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(res.Stdout); s != "" {
+		return s
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
+}
+
 // kubectlIn runs kubectl with DefaultLocalCommandTimeout against an explicit non-blank kubeContext,
 // refusing a blank context so probes never silently fall back to current-context.
 func (g *GKEOrchestrator) kubectlIn(kubeContext string, args ...string) shell.CommandResult {

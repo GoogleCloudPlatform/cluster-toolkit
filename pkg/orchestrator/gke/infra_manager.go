@@ -962,6 +962,9 @@ func (g *GKEOrchestrator) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonPro
 		if raw.epForbidden {
 			logging.Warn("Insufficient RBAC permissions to read %s endpoints in %s (403 Forbidden). Skipping endpoint readiness check.", jobSetWebhookServiceName, jobSetNamespace)
 		}
+		if raw.svcForbidden {
+			logging.Warn("Insufficient RBAC permissions to read service %s (403 Forbidden). Assuming it exists.", jobSetWebhookServiceName)
+		}
 		return raw.probe
 	}
 	crdExists, serviceExists := raw.crdExists, raw.svcExists
@@ -1656,21 +1659,6 @@ func nodeSelectorMatchesPool(crName string, nodeSelector map[string]string, np *
 	return nil
 }
 
-// normalizeGKETaintEffect maps GKE Container REST API NodeTaint.Effect enum values
-// (NO_SCHEDULE, NO_EXECUTE, PREFER_NO_SCHEDULE) to Kubernetes taint effect names.
-func normalizeGKETaintEffect(effect string) string {
-	switch strings.TrimSpace(effect) {
-	case "NO_SCHEDULE", "NoSchedule":
-		return "NoSchedule"
-	case "NO_EXECUTE", "NoExecute":
-		return "NoExecute"
-	case "PREFER_NO_SCHEDULE", "PreferNoSchedule":
-		return "PreferNoSchedule"
-	default:
-		return strings.TrimSpace(effect)
-	}
-}
-
 // checkpointConfigCoversPool returns an error if the CheckpointConfiguration's nodeSelector or
 // tolerations keep the multitier driver off the node pool (np is nil when no pool is known).
 func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector map[string]string, tolerations []interface{}, np *gkeJobNodePool, machineType, location string) error {
@@ -1682,8 +1670,8 @@ func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector
 		}
 		for _, t := range np.Config.Taints {
 			effect := normalizeGKETaintEffect(t.Effect)
-			if effect == "NoSchedule" || effect == "NoExecute" {
-				t.Effect = effect
+			if effect == corev1.TaintEffectNoSchedule || effect == corev1.TaintEffectNoExecute {
+				t.Effect = string(effect)
 				taints = append(taints, t)
 			}
 		}

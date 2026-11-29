@@ -1536,16 +1536,17 @@ func TestCheckKueueInstallPermissions_MissingPermission(t *testing.T) {
 
 func TestCheckKueueEndpoints_EndpointSlice(t *testing.T) {
 	tests := []struct {
-		name      string
-		items     []unstructured.Unstructured
-		listErr   error
-		wantReady bool
-		wantErr   bool
+		name           string
+		items          []unstructured.Unstructured
+		listErr        error
+		wantReady      bool
+		wantErr        bool
+		wantUnreadable bool
 	}{
-		{name: "ready endpoint", items: []unstructured.Unstructured{testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")}, wantReady: true},
+		{name: "ready endpoint", items: []unstructured.Unstructured{testEndpointSliceObject(kueueNamespace, kueueWebhookService, true, "10.0.0.1")}, wantReady: true},
 		{name: "no ready endpoint"},
-		{name: "forbidden skips the check", listErr: apierrors.NewForbidden(endpointSliceGVR.GroupResource(), "kueue-webhook-service", errors.New("denied")), wantReady: true},
-		{name: "failed read is retried by the caller", listErr: errors.New("Unable to connect to the server")},
+		{name: "forbidden skips the check", listErr: apierrors.NewForbidden(endpointSliceGVR.GroupResource(), kueueWebhookService, errors.New("denied")), wantReady: true},
+		{name: "failed read is retried by the caller", listErr: errors.New("Unable to connect to the server"), wantErr: true, wantUnreadable: true},
 		{name: "malformed response is an error", items: []unstructured.Unstructured{{Object: map[string]any{"endpoints": "not-a-list"}}}, wantErr: true},
 	}
 	for _, tc := range tests {
@@ -1558,18 +1559,21 @@ func TestCheckKueueEndpoints_EndpointSlice(t *testing.T) {
 			}
 			orc := &GKEOrchestrator{kubeClient: kc}
 
-			ready, err := orc.checkKueueEndpoints()
-			if kc.ListNamespaces["endpointslices"] != "kueue-system" || kc.ListLabelSelectors["endpointslices"] != "kubernetes.io/service-name=kueue-webhook-service" {
+			ready, _, err := orc.checkServiceEndpointsReady(kueueNamespace, kueueWebhookService)
+			if kc.ListNamespaces["endpointslices"] != kueueNamespace || kc.ListLabelSelectors["endpointslices"] != "kubernetes.io/service-name="+kueueWebhookService {
 				t.Errorf("unexpected endpointslice query ns=%q sel=%q", kc.ListNamespaces["endpointslices"], kc.ListLabelSelectors["endpointslices"])
 			}
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("checkKueueEndpoints() error = %v, wantErr %v", err, tc.wantErr)
+				t.Fatalf("checkServiceEndpointsReady() error = %v, wantErr %v", err, tc.wantErr)
 			}
-			if tc.wantErr && !strings.Contains(err.Error(), "endpoints") {
-				t.Errorf("checkKueueEndpoints() error = %q, want malformed endpoints context", err.Error())
+			if tc.wantUnreadable && !errors.Is(err, errEndpointsUnreadable) {
+				t.Errorf("checkServiceEndpointsReady() error = %v, want wrapping errEndpointsUnreadable", err)
+			}
+			if tc.wantErr && !tc.wantUnreadable && !strings.Contains(err.Error(), "EndpointSlices") {
+				t.Errorf("checkServiceEndpointsReady() error = %q, want malformed EndpointSlices context", err.Error())
 			}
 			if ready != tc.wantReady {
-				t.Errorf("checkKueueEndpoints() = %v, want %v", ready, tc.wantReady)
+				t.Errorf("checkServiceEndpointsReady() = %v, want %v", ready, tc.wantReady)
 			}
 		})
 	}

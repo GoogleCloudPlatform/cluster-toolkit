@@ -46,6 +46,9 @@ import (
 const (
 	// tpuTopologyLabel is the GKE label for TPU topology.
 	tpuTopologyLabel = k8s.GKETPUTopologyLabel
+	// tpuSliceLabelPrefix and tpuPartitionLabelPrefix identify GKE TPU slice and TPU 7x partition topology labels.
+	tpuSliceLabelPrefix     = "cloud.google.com/gke-tpu-slice-"
+	tpuPartitionLabelPrefix = "cloud.google.com/gke-tpu-partition-"
 	// nodePoolLabel is the GKE label for the node pool name.
 	nodePoolLabel = k8s.GKENodePoolLabel
 	// machineFamilyLabel is the GKE label selecting a GCE machine family (used by NAP).
@@ -387,25 +390,27 @@ func (c gkeClusterDescribe) String() string {
 	return sb.String()
 }
 
-// Types for ListVolumes unmarshaling
-type gkePVC struct {
-	Metadata struct {
-		Name   string            `json:"name"`
-		Labels map[string]string `json:"labels"`
-	} `json:"metadata"`
-	Spec struct {
-		StorageClassName *string `json:"storageClassName"`
-	} `json:"spec"`
-}
-
-type gkePVCList struct {
-	Items []gkePVC `json:"items"`
-}
-
 // permissionCheck is one `kubectl auth can-i <verb> <resource>` query.
 type permissionCheck struct {
 	verb     string
 	resource string
+}
+
+type SchedulingOptions struct {
+	PlacementPolicy     string
+	Topology            string
+	Scheduler           string
+	MachineType         string
+	IsTPU               bool
+	IsNAP               bool
+	ClusterNAPEnabled   bool
+	PinCPUMachine       bool
+	ExcludeAccelerators bool
+	NodeAffinityLabels  map[string]string
+	ExcludedNodePools   []string
+	IsDynamicSlicing    bool
+	IsStaticSlicing     bool
+	OmitGKENodePool     bool
 }
 
 type JobProfile struct {
@@ -653,7 +658,7 @@ type ClusterCapacity struct {
 	Flavors  map[string]FlavorCapacity
 }
 
-// Types for initializeJobSubmission unmarshaling
+// Types for GKE cluster metadata unmarshaling (gcloud container clusters describe)
 
 type gkeAccelerator struct {
 	AcceleratorCount json.Number `json:"acceleratorCount"`
@@ -934,31 +939,6 @@ type sliceTeardownState struct {
 	lastLogElapsed  time.Duration
 }
 
-// Types for parsing kubectl get nodes -o json
-
-type kubernetesNodeList struct {
-	Items []kubernetesNode `json:"items"`
-}
-
-type kubernetesNode struct {
-	Metadata kubernetesNodeMetadata `json:"metadata"`
-	Status   kubernetesNodeStatus   `json:"status"`
-}
-
-type kubernetesNodeMetadata struct {
-	Name   string            `json:"name"`
-	Labels map[string]string `json:"labels"`
-}
-
-type kubernetesNodeStatus struct {
-	Conditions []kubernetesNodeCondition `json:"conditions"`
-}
-
-type kubernetesNodeCondition struct {
-	Type   string `json:"type"`
-	Status string `json:"status"`
-}
-
 type kueueWorkloadCondition struct {
 	Type               string `json:"type"`
 	Status             string `json:"status"`
@@ -1015,7 +995,7 @@ type parsedResourcePolicy struct {
 	Name    string
 }
 
-// reservationListItem represents an entry in the JSON response from gcloud compute reservations list.
+// reservationListItem represents the JSON response from gcloud compute reservations describe/list.
 type reservationListItem struct {
 	Zone                string `json:"zone"`
 	SpecificReservation struct {

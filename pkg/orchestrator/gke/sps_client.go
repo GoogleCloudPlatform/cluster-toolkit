@@ -92,7 +92,7 @@ func parseSPSClientTarget(name string, data []byte) (spsInstance, error) {
 }
 
 func parseSPSClientTargetHead(name string, pod *spsPodSpecView, inst *spsInstance) error {
-	inst.HeadNodePool = pod.NodeSelector["cloud.google.com/gke-nodepool"]
+	inst.HeadNodePool = pod.NodeSelector[nodePoolLabel]
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		switch {
 		case c.Name == "pathways-rm":
@@ -514,7 +514,7 @@ func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, error) 
 		if rawErr, isAuth := isKubectlAuthError(res); isAuth {
 			return "", fmt.Errorf("failed to list SPS proxy pods in namespace %q: %w", ns, rawErr)
 		}
-		logging.Warn("Transient error listing SPS proxy pods in namespace %q: %s", ns, strings.TrimSpace(res.Stderr))
+		logging.Warn("Transient error listing SPS proxy pods in namespace %q: %s", ns, kubectlFailureDetail(res))
 		return "", nil
 	}
 	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {

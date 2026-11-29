@@ -25,18 +25,9 @@ import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 )
-
-func cmdErrorText(res shell.CommandResult) string {
-	if res.Stderr != "" {
-		return res.Stderr
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
 
 func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (bool, error) {
 	if !g.napEnabled {
@@ -181,13 +172,7 @@ func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expect
 		return fmt.Errorf("failed to describe reservation %q: %s", name, stderr)
 	}
 
-	var rData struct {
-		SpecificReservation struct {
-			InstanceProperties struct {
-				MachineType string `json:"machineType"`
-			} `json:"instanceProperties"`
-		} `json:"specificReservation"`
-	}
+	var rData reservationListItem
 	if err := json.Unmarshal([]byte(resCmd.Stdout), &rData); err != nil {
 		return fmt.Errorf("failed to parse reservation describe json: %w", err)
 	}
@@ -396,12 +381,12 @@ func resolveFlavorFromResource(resName string) (string, map[string]string, error
 	case strings.HasPrefix(resName, "nvidia-"):
 		flavorName = "flavor-" + resName
 		nodeLabels = map[string]string{
-			"cloud.google.com/gke-accelerator": resName,
+			k8s.GKEAcceleratorLabel: resName,
 		}
 	case isSpecificTPUKey(resName):
 		flavorName = "flavor-" + resName
 		nodeLabels = map[string]string{
-			"cloud.google.com/gke-tpu-accelerator": resName,
+			k8s.GKETPUAcceleratorLabel: resName,
 		}
 	default:
 		return "", nil, fmt.Errorf("unknown accelerator label %q", resName)

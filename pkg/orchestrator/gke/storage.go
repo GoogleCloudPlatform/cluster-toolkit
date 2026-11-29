@@ -137,19 +137,6 @@ func hasSupportedMountScheme(src string) bool {
 	return strings.HasPrefix(src, "gs://") || strings.HasPrefix(src, "filestore://") || strings.HasPrefix(src, "nfs://")
 }
 
-func kubectlFailureDetail(res shell.CommandResult) string {
-	if s := strings.TrimSpace(res.Stderr); s != "" {
-		return s
-	}
-	if s := strings.TrimSpace(res.Stdout); s != "" {
-		return s
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
 func selectPVCProvisioner(candidates ...string) string {
 	var provisioner string
 	for _, ann := range candidates {

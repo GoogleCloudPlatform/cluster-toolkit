@@ -30,6 +30,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 const spacer = "========================================================"
@@ -209,8 +211,8 @@ func (g *GKEOrchestrator) logKueueResources(writer *inspectWriter) {
 	writer.runAndLog("Kueue: ClusterQueue Details", "kubectl", "describe", "ClusterQueue")
 	writer.runAndLog("Kueue: LocalQueue Details", "kubectl", "describe", "LocalQueue", "-A")
 	writer.runAndLog("Kueue: ResourceFlavor Details", "kubectl", "describe", "ResourceFlavor")
-	writer.runAndLog("Kueue: Kueue Deployment Details", "kubectl", "describe", "Deployment", "kueue-controller-manager", "-n", "kueue-system")
-	writer.runAndLog("Kueue: Kueue Controller Manager Logs (tail 100)", "kubectl", "logs", "deployment/kueue-controller-manager", "-n", "kueue-system", "-c", "manager", "--tail=100")
+	writer.runAndLog("Kueue: Kueue Deployment Details", "kubectl", "describe", "Deployment", kueueControllerDeployment, "-n", kueueNamespace)
+	writer.runAndLog("Kueue: Kueue Controller Manager Logs (tail 100)", "kubectl", "logs", "deployment/"+kueueControllerDeployment, "-n", kueueNamespace, "-c", "manager", "--tail=100")
 }
 
 func (g *GKEOrchestrator) logSliceControllerResources(writer *inspectWriter) {
@@ -353,13 +355,13 @@ func (g *GKEOrchestrator) logNodeCounts(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "\n%s\n\n", spacer)
 }
 
-func (g *GKEOrchestrator) fetchNodeList() (*kubernetesNodeList, error) {
+func (g *GKEOrchestrator) fetchNodeList() (*corev1.NodeList, error) {
 	res := g.kubectl("get", "nodes", "-o", "json", kubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("kubectl get nodes failed (%d): %s", res.ExitCode, res.Stderr)
 	}
 
-	var nodeList kubernetesNodeList
+	var nodeList corev1.NodeList
 	if err := json.Unmarshal([]byte(res.Stdout), &nodeList); err != nil {
 		return nil, fmt.Errorf("failed to parse node JSON: %w", err)
 	}
@@ -379,17 +381,17 @@ func inspectNodeGroup(labels map[string]string) string {
 	return "unknown"
 }
 
-func countNodes(nodeList *kubernetesNodeList) (map[string]int, map[string]int) {
+func countNodes(nodeList *corev1.NodeList) (map[string]int, map[string]int) {
 	totalNodesPerPool := make(map[string]int)
 	healthyNodesPerPool := make(map[string]int)
 
 	for _, node := range nodeList.Items {
-		nodepool := inspectNodeGroup(node.Metadata.Labels)
+		nodepool := inspectNodeGroup(node.Labels)
 		totalNodesPerPool[nodepool]++
 
 		isReady := false
 		for _, cond := range node.Status.Conditions {
-			if cond.Type == "Ready" && cond.Status == "True" {
+			if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
 				isReady = true
 				break
 			}

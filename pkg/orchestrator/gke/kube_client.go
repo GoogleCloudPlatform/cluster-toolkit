@@ -19,7 +19,6 @@ package gke
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -34,6 +33,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -189,8 +189,7 @@ func (g *GKEOrchestrator) getDynamicClientLocked() (dynamic.Interface, error) {
 	return g.dynClient, nil
 }
 
-// restConfig builds a client-go config for the pinned context from the same kubeconfig
-// loader the rest of the orchestrator uses; an empty context means current-context.
+// restConfig builds a client-go config for the pinned kubeContext using the orchestrator's kubeconfig loader.
 func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
 	cfg, err := g.loadKubeconfig()
 	if err != nil {
@@ -246,12 +245,8 @@ func decodeUnstructured[T any](obj *unstructured.Unstructured) (*T, error) {
 	if obj == nil {
 		return nil, fmt.Errorf("nil Kubernetes object")
 	}
-	raw, err := obj.MarshalJSON()
-	if err != nil {
-		return nil, err
-	}
 	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

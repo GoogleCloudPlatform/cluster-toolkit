@@ -3784,6 +3784,34 @@ func TestClassifyAddons_ForbiddenFallsBackToAPIGroupDiscovery(t *testing.T) {
 	})
 }
 
+func TestFinalizeJobSetProbe_ServiceForbiddenWarns(t *testing.T) {
+	svcForbidden := apierrors.NewForbidden(serviceGVR.GroupResource(), jobSetWebhookServiceName, errors.New("forbidden"))
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeContext = "k8s-ctx"
+	orc.kubeClient = &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"customresourcedefinitions": {{Object: map[string]interface{}{
+				"apiVersion": "apiextensions.k8s.io/v1",
+				"kind":       "CustomResourceDefinition",
+				"metadata":   map[string]interface{}{"name": jobSetCRDName},
+			}}},
+		},
+		GetErrs: map[string]error{
+			"services/" + jobSetNamespace + "/" + jobSetWebhookServiceName: svcForbidden,
+		},
+	}
+	snap, restore := logging.CaptureForTesting(t)
+	probe, err := classifyJobSetAddonForTest(orc)
+	_, warnOut := snap()
+	restore()
+	if err != nil || probe.state != addonStateInstalled {
+		t.Fatalf("classifyJobSetAddonForTest(CRD 200 + Svc 403) = (%+v, %v), want Installed", probe, err)
+	}
+	if !strings.Contains(warnOut, jobSetWebhookServiceName) {
+		t.Errorf("expected warning mentioning %s when service GET is forbidden, got:\n%s", jobSetWebhookServiceName, warnOut)
+	}
+}
+
 func TestClassifyAddons_ForbiddenCRDWithPresentCompanionStaysPartial(t *testing.T) {
 	crdForbidden := apierrors.NewForbidden(crdGVR.GroupResource(), "crd", errors.New("forbidden"))
 	apiMissing := shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}

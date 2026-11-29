@@ -906,3 +906,26 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 		t.Errorf("expected NAP full-node CPU job to pin when only matching static pool is tainted")
 	}
 }
+
+func TestNormalizeGKETaintEffect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want corev1.TaintEffect
+	}{
+		{"NO_SCHEDULE", corev1.TaintEffectNoSchedule},
+		{"NoSchedule", corev1.TaintEffectNoSchedule},
+		{"  noschedule  ", corev1.TaintEffectNoSchedule},
+		{"PREFER_NO_SCHEDULE", corev1.TaintEffectPreferNoSchedule},
+		{"PreferNoSchedule", corev1.TaintEffectPreferNoSchedule},
+		{"NO_EXECUTE", corev1.TaintEffectNoExecute},
+		{"NoExecute", corev1.TaintEffectNoExecute},
+		{"  CustomEffect  ", corev1.TaintEffect("CustomEffect")},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeGKETaintEffect(tc.in); got != tc.want {
+			t.Errorf("normalizeGKETaintEffect(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
