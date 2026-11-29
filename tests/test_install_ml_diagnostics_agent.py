@@ -197,6 +197,15 @@ echo "MOCK-DEARMORED-KEY" >"${out}"
             """#!/bin/bash
 echo "apt-get $*" >>"${MOCK_LOG}"
 if [[ "$*" == *" update"* ]]; then
+  if [[ -f "${MOCK_STATE}/apt_lists_lock_failures" ]]; then
+    rem="$(cat "${MOCK_STATE}/apt_lists_lock_failures")"
+    if [[ "${rem}" == "always" ]] || ((rem > 0)); then
+      [[ "${rem}" != "always" ]] && echo "$((rem - 1))" >"${MOCK_STATE}/apt_lists_lock_failures"
+      echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 897 (apt-get)" >&2
+      echo "E: Unable to lock directory /var/lib/apt/lists/" >&2
+      exit 100
+    fi
+  fi
   if [[ -f "${MOCK_STATE}/fail_apt_update" ]]; then
     echo "E: simulated apt update failure" >&2
     exit 100
@@ -881,6 +890,67 @@ esac
         self.assertIn("systemctl daemon-reload", drift_calls)
         self.assertIn("systemctl restart diagon-daemon.service", drift_calls)
         self.assertNotIn("apt-get", drift_calls)
+
+    def test_apt_update_retries_transient_lists_lock_and_logs_once(self) -> None:
+        (self.state / "apt_lists_lock_failures").write_text(
+            "2\n", encoding="utf-8"
+        )
+        res = self._run_sourced(
+            "APT_LISTS_LOCK_TIMEOUT=10\n"
+            "APT_LISTS_LOCK_POLL_SECS=0\n"
+            "main\n"
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(
+            (self.state / "pkg_mldiagnostics-daemon")
+            .read_text(encoding="utf-8")
+            .strip(),
+            "install ok installed",
+        )
+        self.assertEqual(
+            res.stdout.count("Waiting for APT lists lock to be released"), 1
+        )
+        self.assertNotIn("Could not get lock", res.stderr)
+
+    def test_apt_update_stops_after_lists_lock_timeout_and_fails_open(
+        self,
+    ) -> None:
+        (self.state / "apt_lists_lock_failures").write_text(
+            "always\n", encoding="utf-8"
+        )
+        res = self._run_sourced(
+            "APT_LISTS_LOCK_TIMEOUT=1\n"
+            "APT_LISTS_LOCK_POLL_SECS=1\n"
+            "main\n"
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("Could not get lock /var/lib/apt/lists/lock", res.stderr)
+        self.assertIn("fail-open", res.stderr)
+        self.assertFalse(
+            (self.root / "etc/apt/sources.list.d/google-cloud-ar-transport.list").exists()
+        )
+        self.assertFalse(
+            (self.root / "etc/apt/sources.list.d/diagon-daemon.list").exists()
+        )
+        self.assertEqual(
+            res.stdout.count("Waiting for APT lists lock to be released"), 1
+        )
+
+    def test_apt_update_does_not_retry_non_lock_errors(self) -> None:
+        (self.state / "fail_apt_update").write_text("1\n", encoding="utf-8")
+        res = self._run_sourced(
+            "APT_LISTS_LOCK_TIMEOUT=10\n"
+            "APT_LISTS_LOCK_POLL_SECS=0\n"
+            "run_apt_update\n"
+        )
+        self.assertEqual(res.returncode, 100)
+        update_calls = [
+            line
+            for line in self.log_file.read_text(encoding="utf-8").splitlines()
+            if line.startswith("apt-get ") and line.endswith(" update")
+        ]
+        self.assertEqual(len(update_calls), 1)
+        self.assertNotIn("Waiting for APT lists lock", res.stdout)
 
 
 if __name__ == "__main__":

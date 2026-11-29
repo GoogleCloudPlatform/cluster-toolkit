@@ -37,6 +37,7 @@ CHANNEL="${DIAGON_CHANNEL:-hypercomputecluster.googleapis.com/diagnostics}"
 # System paths (unconditionally initialized so runtime invocations ignore env
 # overrides, while sourced unit tests can redirect to temp directories).
 APT_SOURCES_LIST="/etc/apt/sources.list" APT_SOURCES_DIR="/etc/apt/sources.list.d"
+APT_LISTS_LOCK_TIMEOUT="60" APT_LISTS_LOCK_POLL_SECS="2"
 OS_RELEASE_FILE="/etc/os-release"
 AR_TRANSPORT_KEYRING="/usr/share/keyrings/google-cloud-ar-transport.gpg"
 AR_TRANSPORT_LIST="/etc/apt/sources.list.d/google-cloud-ar-transport.list"
@@ -286,8 +287,40 @@ run_apt_get() {
 		-o Acquire::https::Timeout="${APT_HTTP_TIMEOUT}" -o Acquire::Retries="${APT_RETRIES}" "$@"
 }
 
+# DPkg::Lock::Timeout only waits on dpkg locks, not /var/lib/apt/lists/lock.
+# Retry update briefly when another boot process holds the APT lists lock.
+run_apt_update() {
+	local deadline=$((SECONDS + APT_LISTS_LOCK_TIMEOUT)) waited=0 err_file="" rc=0
+	while :; do
+		if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
+			err_file="$(mktemp "${TMP_DIR}/apt-update.XXXXXX" 2>/dev/null || true)"
+		else
+			err_file="$(mktemp 2>/dev/null || true)"
+		fi
+		if [[ -z "${err_file}" ]]; then
+			LC_ALL=C run_apt_get "$@" update
+			return $?
+		fi
+		if LC_ALL=C run_apt_get "$@" update 2>"${err_file}"; then rc=0; else rc=$?; fi
+		if [[ "${rc}" -ne 0 ]] && grep -qE 'Could not get lock|Unable to lock directory' "${err_file}" && ((SECONDS < deadline)); then
+			if [[ "${waited}" -eq 0 ]]; then
+				log_info "Waiting for APT lists lock to be released (up to ${APT_LISTS_LOCK_TIMEOUT}s)..."
+				waited=1
+			fi
+			rm -f -- "${err_file}" || true
+			sleep "${APT_LISTS_LOCK_POLL_SECS}"
+			continue
+		fi
+		if [[ -s "${err_file}" ]]; then
+			cat "${err_file}" >&2 || true
+		fi
+		rm -f -- "${err_file}" || true
+		return "${rc}"
+	done
+}
+
 apt_install() { run_apt_get -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" install -y --no-install-recommends "$@"; }
-apt_update_list() { run_apt_get -o Dir::Etc::sourcelist="sources.list.d/$(basename "$1")" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" update; }
+apt_update_list() { run_apt_update -o Dir::Etc::sourcelist="sources.list.d/$(basename "$1")" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"; }
 run_apt_mark() { apt-mark -o DPkg::Lock::Timeout="${APT_LOCK_TIMEOUT}" "$@"; }
 pkg_status() { dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null || true; }
 is_pkg_installed() { case "$(pkg_status "$1")" in "install ok installed" | "hold ok installed") return 0 ;; *) return 1 ;; esac }
@@ -398,12 +431,12 @@ refresh_matched_apt_sources() {
 				log_warn "Failed to stage scoped sourceparts directory for ${file}."
 				return 1
 			fi
-			run_apt_get -o Dir::Etc::sourcelist="-" -o Dir::Etc::sourceparts="${sourceparts_dir}" -o APT::Get::List-Cleanup="0" update || return 1
+			run_apt_update -o Dir::Etc::sourcelist="-" -o Dir::Etc::sourceparts="${sourceparts_dir}" -o APT::Get::List-Cleanup="0" || return 1
 		else
 			need_full_update=1
 		fi
 	done
-	[[ "${need_full_update}" -eq 0 ]] || run_apt_get update
+	[[ "${need_full_update}" -eq 0 ]] || run_apt_update
 }
 
 # --- Package Installation ---
@@ -417,7 +450,7 @@ ensure_prereq_packages() {
 	[[ "${#missing_pkgs[@]}" -eq 0 ]] && return 0
 
 	log_info "Installing missing prerequisite packages: ${missing_pkgs[*]}"
-	run_apt_get update || log_warn "apt-get update failed while installing prerequisites (${missing_pkgs[*]}); continuing with cached metadata."
+	run_apt_update || log_warn "apt-get update failed while installing prerequisites (${missing_pkgs[*]}); continuing with cached metadata."
 	run_or_warn "Failed to install prerequisite packages: ${missing_pkgs[*]}" apt_install "${missing_pkgs[@]}"
 }
 
@@ -510,7 +543,7 @@ ensure_diagon_package() {
 			return 1
 		fi
 		log_info "Initial install of ${pkg_spec} failed; refreshing APT cache for dependency resolution and retrying once."
-		run_apt_get update || log_warn "apt-get update failed during dependency cache refresh; continuing with cached metadata."
+		run_apt_update || log_warn "apt-get update failed during dependency cache refresh; continuing with cached metadata."
 		run_or_warn "Failed to install ${pkg_spec}." apt_install "${apt_args[@]}" || return 1
 	fi
 	# Commit APT files once installed so later hold/systemd errors keep them.
