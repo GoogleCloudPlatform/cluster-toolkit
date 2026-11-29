@@ -39,7 +39,11 @@ def get_access_token() -> str:
     ]
     errors = []
     for cmd in commands:
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        except OSError as err:
+            errors.append(f"{' '.join(cmd)} failed to execute: {err}")
+            continue
         token = res.stdout.strip()
         if res.returncode == 0 and token:
             return token
@@ -166,6 +170,9 @@ def verify_exported(
         "cluster_name": cluster_name,
     }
     if save_state_path:
+        parent_dir = os.path.dirname(save_state_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         with open(save_state_path, "w", encoding="utf-8") as f:
             json.dump(state, f)
 

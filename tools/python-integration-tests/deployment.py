@@ -154,9 +154,10 @@ class Deployment:
                 )
                 self._cd_export_state = None
         finally:
-            tgz_path = os.path.join(self.workspace, f"{self.deployment_name}.tgz")
-            if os.path.exists(tgz_path):
-                os.remove(tgz_path)
-            depl_path = os.path.join(self.workspace, self.deployment_name)
-            if os.path.exists(depl_path):
-                shutil.rmtree(depl_path)
+            if self.workspace and self.deployment_name:
+                tgz_path = os.path.join(self.workspace, f"{self.deployment_name}.tgz")
+                if os.path.exists(tgz_path):
+                    os.remove(tgz_path)
+                depl_path = os.path.join(self.workspace, self.deployment_name)
+                if os.path.exists(depl_path):
+                    shutil.rmtree(depl_path)
