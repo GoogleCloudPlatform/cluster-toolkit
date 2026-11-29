@@ -368,8 +368,11 @@ func TestGetMachineType_ConcurrentInitErrorsAndRecovery(t *testing.T) {
 	wantErr := errors.New("adc unavailable")
 	var calls atomic.Int32
 	newComputeService = func(ctx context.Context) (*compute.Service, error) {
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			t.Error("expected bounded context deadline on compute service init")
+		if _, hasDeadline := ctx.Deadline(); hasDeadline {
+			t.Error("expected long-lived context without deadline on compute service init")
+		}
+		if ctx.Done() != nil {
+			t.Error("expected non-cancellable context on compute service init so OAuth2 token refreshes stay live")
 		}
 		calls.Add(1)
 		return nil, wantErr
@@ -441,5 +444,42 @@ func TestParseTPUCount_CaseInsensitive(t *testing.T) {
 	}
 	if got := ParseTPUCount("TPU7X-STANDARD-4T"); got != 4 {
 		t.Errorf("ParseTPUCount(TPU7X-STANDARD-4T) = %d, want 4", got)
+	}
+}
+
+func TestGetComputeService_KeepsContextLiveAfterReturn(t *testing.T) {
+	resetComputeServiceForTest(t)
+
+	var capturedCtx context.Context
+	var calls atomic.Int32
+	fakeSvc := &compute.Service{}
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		capturedCtx = ctx
+		calls.Add(1)
+		return fakeSvc, nil
+	}
+
+	svc1, err := getComputeService()
+	if err != nil {
+		t.Fatalf("first getComputeService() unexpected err = %v", err)
+	}
+	svc2, err := getComputeService()
+	if err != nil {
+		t.Fatalf("second getComputeService() unexpected err = %v", err)
+	}
+	if svc1 != fakeSvc || svc2 != fakeSvc {
+		t.Fatalf("getComputeService() did not return cached service instance")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("newComputeService calls = %d, want 1", got)
+	}
+	if capturedCtx == nil {
+		t.Fatal("newComputeService did not receive a context")
+	}
+	if _, hasDeadline := capturedCtx.Deadline(); hasDeadline {
+		t.Error("compute service init context must not carry a deadline")
+	}
+	if capturedCtx.Done() != nil || capturedCtx.Err() != nil {
+		t.Errorf("compute service init context must remain live after return (done=%v, err=%v)", capturedCtx.Done(), capturedCtx.Err())
 	}
 }

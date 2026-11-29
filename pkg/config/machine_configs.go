@@ -169,9 +169,11 @@ func getComputeService() (*compute.Service, error) {
 	if computeService != nil {
 		return computeService, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), machineTypeAPITimeout)
-	defer cancel()
-	s, err := newComputeService(ctx)
+	// Pass a long-lived background context: compute.NewService binds ctx to the
+	// underlying OAuth2 TokenSource, so cancelling a short-lived context on return
+	// would break subsequent token fetches/refreshes. Per-RPC timeouts are enforced
+	// on MachineTypes.Get(...).Context(ctx).
+	s, err := newComputeService(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize compute service: %w", err)
 	}
