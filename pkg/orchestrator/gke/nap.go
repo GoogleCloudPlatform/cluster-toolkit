@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +70,7 @@ func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap MachineTy
 	if strings.EqualFold(key, resolvedType) {
 		key = strings.ToLower(g.GenerateGKENodeSelectorLabel(cap.Accelerators[0].Type))
 	}
-	if !isKnownGKEAccelerator(key) {
+	if !isKnownGKEAccelerator(key) && !isSpecificGPUKey(key) {
 		return false, fmt.Errorf("unknown accelerator label: %q", cap.Accelerators[0].Type)
 	}
 	if limit, exists := g.napLimits[key]; exists {
@@ -157,17 +158,18 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 }
 
 func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expectedMachineType string) error {
-	resCmd := g.executor.ExecuteCommand("gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
-	if resCmd.ExitCode != 0 {
-		stderrLower := strings.ToLower(resCmd.Stderr)
+	resCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
+	if resCmd.ExitCode != 0 || resCmd.Err != nil {
+		stderr := cmp.Or(resCmd.Stderr, fmt.Sprint(resCmd.Err))
+		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
 			return fmt.Errorf("reservation %q does not exist in zone %s (project %s)", name, zone, projectID)
 		}
 		if isPermissionDenied(stderrLower) {
-			logging.Warn("Permission denied querying reservation %q in zone %s (project %s): %s. Proceeding without reservation validation.", name, zone, projectID, resCmd.Stderr)
+			logging.Warn("Permission denied querying reservation %q in zone %s (project %s): %s. Proceeding without reservation validation.", name, zone, projectID, stderr)
 			return nil
 		}
-		return fmt.Errorf("failed to describe reservation %q: %s", name, resCmd.Stderr)
+		return fmt.Errorf("failed to describe reservation %q: %s", name, stderr)
 	}
 
 	var rData struct {
@@ -196,13 +198,14 @@ func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expect
 
 func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, projectID, expectedMachineType string) error {
 	filter := fmt.Sprintf("name=( '%s' )", name)
-	listCmd := g.executor.ExecuteCommand("gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
-	if listCmd.ExitCode != 0 {
-		if isPermissionDenied(strings.ToLower(listCmd.Stderr)) {
-			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, listCmd.Stderr)
+	listCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
+	if listCmd.ExitCode != 0 || listCmd.Err != nil {
+		stderr := cmp.Or(listCmd.Stderr, fmt.Sprint(listCmd.Err))
+		if isPermissionDenied(strings.ToLower(stderr)) {
+			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, stderr)
 			return nil
 		}
-		return fmt.Errorf("failed to list reservations for %q: %s", name, listCmd.Stderr)
+		return fmt.Errorf("failed to list reservations for %q: %s", name, stderr)
 	}
 
 	var listData []reservationListItem
@@ -242,7 +245,7 @@ func findRegionalReservationMismatches(listData []reservationListItem, clusterRe
 	var foundInRegion bool
 	var mismatched []string
 	for _, item := range listData {
-		if item.Zone == "" || (clusterRegion != "" && !strings.HasPrefix(path.Base(item.Zone), clusterRegion)) {
+		if item.Zone == "" || (clusterRegion != "" && !strings.EqualFold(shell.ExtractRegion(path.Base(item.Zone)), clusterRegion)) {
 			continue
 		}
 		foundInRegion = true
@@ -325,7 +328,7 @@ func isSpecificGPUKey(key string) bool {
 }
 
 func isSpecificTPUKey(key string) bool {
-	return strings.HasPrefix(key, "tpu-") || strings.HasPrefix(key, "tpu7")
+	return strings.HasPrefix(key, "tpu-") || (len(key) > 3 && strings.HasPrefix(key, "tpu") && key[3] >= '0' && key[3] <= '9')
 }
 
 func isKnownGKEAccelerator(key string) bool {
@@ -386,7 +389,7 @@ func resolveFlavorFromResource(resName string) (string, map[string]string, error
 		nodeLabels = map[string]string{
 			"cloud.google.com/gke-accelerator": resName,
 		}
-	case strings.HasPrefix(resName, "tpu-") || strings.HasPrefix(resName, "tpu7"):
+	case isSpecificTPUKey(resName):
 		flavorName = "flavor-" + resName
 		nodeLabels = map[string]string{
 			"cloud.google.com/gke-tpu-accelerator": resName,
@@ -475,12 +478,8 @@ func (g *GKEOrchestrator) resolveWorkloadPolicy(machineType, topology, clusterLo
 		return policy, nil
 	}
 
-	if !isDryRun {
-		if err := g.createWorkloadPolicy(canonicalPolicyName, region, resolvedProjID, topology); err != nil {
-			return "", err
-		}
-	} else {
-		logging.Info("Dry-run: Workload policy %q for topology %s was not found. Please ensure it exists before applying the manifest, or create it using:\n  gcloud compute resource-policies create workload-policy %s --region=%s --project=%s --type=HIGH_THROUGHPUT --accelerator-topology=%s", canonicalPolicyName, topology, canonicalPolicyName, region, resolvedProjID, topology)
+	if err := g.createWorkloadPolicy(canonicalPolicyName, region, resolvedProjID, topology); err != nil {
+		return "", err
 	}
 
 	return canonicalPolicyName, nil
@@ -599,35 +598,46 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 	}
 
 	filter := fmt.Sprintf("region:( %s ) AND workloadPolicy.acceleratorTopology=%s AND workloadPolicy.type=HIGH_THROUGHPUT", region, topology)
-	listRes := g.executor.ExecuteCommand("gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
-	if listRes.ExitCode == 0 && strings.TrimSpace(listRes.Stdout) != "" {
-		for _, line := range strings.Split(strings.TrimSpace(listRes.Stdout), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) == 0 {
-				continue
-			}
-			name := fields[0]
-			mode := ""
-			if len(fields) > 1 {
-				mode = fields[1]
-			}
-			if isStaticWorkloadPolicyMode(mode) {
-				if g.resourcePolicyCache == nil {
-					g.resourcePolicyCache = make(map[string]*GCEWorkloadPolicy)
-				}
-				g.resourcePolicyCache[name] = &GCEWorkloadPolicy{
-					Name:                    name,
-					Region:                  region,
-					AcceleratorTopology:     topology,
-					AcceleratorTopologyMode: mode,
-					Type:                    "HIGH_THROUGHPUT",
-				}
-				logging.Info("Discovered matching workload policy %q for topology %s in region %s", name, topology, region)
-				return name, nil
-			}
+	listRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
+	if listRes.ExitCode != 0 || listRes.Err != nil {
+		stderr := cmp.Or(listRes.Stderr, fmt.Sprint(listRes.Err))
+		if isPermissionDenied(stderr) {
+			return "", fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
 		}
+		return "", fmt.Errorf("failed to list workload policies in region %s: %s", region, strings.TrimSpace(stderr))
+	}
+	if name, mode, ok := firstStaticWorkloadPolicy(listRes.Stdout); ok {
+		if g.resourcePolicyCache == nil {
+			g.resourcePolicyCache = make(map[string]*GCEWorkloadPolicy)
+		}
+		g.resourcePolicyCache[name] = &GCEWorkloadPolicy{
+			Name:                    name,
+			Region:                  region,
+			AcceleratorTopology:     topology,
+			AcceleratorTopologyMode: mode,
+			Type:                    "HIGH_THROUGHPUT",
+		}
+		logging.Info("Discovered matching workload policy %q for topology %s in region %s", name, topology, region)
+		return name, nil
 	}
 	return "", nil
+}
+
+func firstStaticWorkloadPolicy(stdout string) (name, mode string, ok bool) {
+	for line := range strings.SplitSeq(strings.TrimSpace(stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		m := ""
+		if len(fields) > 1 {
+			m = fields[1]
+		}
+		if isStaticWorkloadPolicyMode(m) {
+			return fields[0], m, true
+		}
+	}
+	return "", "", false
 }
 
 // createWorkloadPolicy executes 'gcloud compute resource-policies create workload-policy'
@@ -635,9 +645,10 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 // Handles concurrent creation (HTTP 409 / already exists) gracefully.
 func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, projectID, topology string) error {
 	logging.Info("Workload policy for topology %s not found. Creating workload policy %q...", topology, canonicalPolicyName)
-	createRes := g.executor.ExecuteCommand("gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
-	if createRes.ExitCode != 0 {
-		stderrLower := strings.ToLower(createRes.Stderr)
+	createRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
+	if createRes.ExitCode != 0 || createRes.Err != nil {
+		stderr := cmp.Or(createRes.Stderr, fmt.Sprint(createRes.Err))
+		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
 			if cached := g.resourcePolicyCache[canonicalPolicyName]; cached != nil && (!strings.EqualFold(cached.Type, "HIGH_THROUGHPUT") || cached.AcceleratorTopology != topology || !isStaticWorkloadPolicyMode(cached.AcceleratorTopologyMode)) {
 				return fmt.Errorf("a resource policy named %q already exists in region %s with incompatible settings (type=%q, topology=%q, mode=%q); expected HIGH_THROUGHPUT, static auto-connected, and %s. Please remove or rename the existing policy, or specify an existing valid placement policy via --placement-policy",
@@ -646,7 +657,7 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 			logging.Info("Workload policy %q was concurrently created.", canonicalPolicyName)
 		} else {
 			return fmt.Errorf("failed to create required workload policy %q in region %s: %s\nRemediation: Ensure your GCP credentials have 'compute.resourcePolicies.create' permission (e.g. 'roles/compute.admin') or create the policy manually:\n  gcloud compute resource-policies create workload-policy %s --region=%s --project=%s --type=HIGH_THROUGHPUT --accelerator-topology=%s",
-				canonicalPolicyName, region, createRes.Stderr, canonicalPolicyName, region, projectID, topology)
+				canonicalPolicyName, region, stderr, canonicalPolicyName, region, projectID, topology)
 		}
 	} else {
 		logging.Info("Successfully created workload policy %q in region %s", canonicalPolicyName, region)

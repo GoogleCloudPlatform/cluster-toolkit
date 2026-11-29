@@ -864,30 +864,14 @@ func TestValidateConsumptionForStaticCluster(t *testing.T) {
 					MemoryMb:  16000,
 				},
 				"my-unknown-gpu-machine:": {
-					GuestCpus: 8,
-					MemoryMb:  32000,
-					Accelerators: []struct {
-						Count int    `json:"guestAcceleratorCount"`
-						Type  string `json:"guestAcceleratorType"`
-					}{
-						{
-							Count: 1,
-							Type:  "unknown-gpu",
-						},
-					},
+					GuestCpus:    8,
+					MemoryMb:     32000,
+					Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "unknown-gpu"}},
 				},
 				"g2-standard-12:": {
-					GuestCpus: 12,
-					MemoryMb:  48000,
-					Accelerators: []struct {
-						Count int    `json:"guestAcceleratorCount"`
-						Type  string `json:"guestAcceleratorType"`
-					}{
-						{
-							Count: 1,
-							Type:  "nvidia-l4",
-						},
-					},
+					GuestCpus:    12,
+					MemoryMb:     48000,
+					Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "nvidia-l4"}},
 				},
 			}
 
@@ -1086,6 +1070,22 @@ func TestValidateNAPReservation(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "Regional cluster reservation in europe-west10-a does not match europe-west1 prefix",
+			job: &orchestrator.JobDefinition{
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  "reg-res",
+				MachineType:        "ct5p-hightpu-4t",
+				ClusterLocation:    "europe-west1",
+				ProjectID:          "my-project",
+			},
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute reservations list": {
+					{ExitCode: 0, Stdout: `[{"zone":"projects/my-project/zones/europe-west10-a","specificReservation":{"instanceProperties":{"machineType":"ct5p-hightpu-4t"}}}]`},
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "Regional cluster multi-zone reservation with all zones mismatched returns error",
 			job: &orchestrator.JobDefinition{
 				GKENAPProvisioning: "reservation",
@@ -1118,4 +1118,208 @@ func TestValidateNAPReservation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPopulateNAPFlavors(t *testing.T) {
+	tests := []struct {
+		name            string
+		napEnabled      bool
+		napLimits       map[string]int64
+		wantFlavors     map[string]FlavorCapacity
+		wantErr         bool
+		wantErrContains string
+	}{
+		{
+			name:       "NAP disabled returns nil without populating flavors",
+			napEnabled: false,
+			napLimits: map[string]int64{
+				"cpu":       100,
+				"nvidia-l4": 8,
+			},
+			wantFlavors: map[string]FlavorCapacity{},
+			wantErr:     false,
+		},
+		{
+			name:       "Zero maxLimit and non-accelerator resources are skipped",
+			napEnabled: true,
+			napLimits: map[string]int64{
+				"cpu":               100,
+				"memory":            0,
+				"ephemeral-storage": 500,
+				"nvidia-l4":         0,
+				"nvidia.com/gpu":    4,
+			},
+			wantFlavors: map[string]FlavorCapacity{
+				"flavor-default":        {},
+				"flavor-nvidia-generic": {NodeLabels: nil},
+			},
+			wantErr: false,
+		},
+		{
+			name:       "Populate flavor-default for cpu/memory, generic tpu and model specific gpu",
+			napEnabled: true,
+			napLimits: map[string]int64{
+				"cpu":            100,
+				"memory":         1024,
+				"google.com/tpu": 4,
+				"nvidia-l4":      8,
+			},
+			wantFlavors: map[string]FlavorCapacity{
+				"flavor-default": {},
+				"flavor-tpu-generic": {
+					NodeLabels: nil,
+				},
+				"flavor-nvidia-l4": {
+					NodeLabels: map[string]string{
+						"cloud.google.com/gke-accelerator": "nvidia-l4",
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:       "Populate tpu7x and digit-prefixed tpu6x generation",
+			napEnabled: true,
+			napLimits: map[string]int64{
+				"tpu7x": 4,
+				"tpu6x": 8,
+			},
+			wantFlavors: map[string]FlavorCapacity{
+				"flavor-tpu7x": {
+					NodeLabels: map[string]string{
+						"cloud.google.com/gke-tpu-accelerator": "tpu7x",
+					},
+				},
+				"flavor-tpu6x": {
+					NodeLabels: map[string]string{
+						"cloud.google.com/gke-tpu-accelerator": "tpu6x",
+					},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name:       "Unknown accelerator label returns error",
+			napEnabled: true,
+			napLimits: map[string]int64{
+				"unknown-gpu": 2,
+			},
+			wantFlavors:     nil,
+			wantErr:         true,
+			wantErrContains: "unknown accelerator label",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orc := &GKEOrchestrator{
+				napEnabled: tt.napEnabled,
+				napLimits:  tt.napLimits,
+			}
+			flavors := make(map[string]FlavorCapacity)
+			err := orc.populateNAPFlavors(flavors)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("populateNAPFlavors() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				if tt.wantErrContains != "" && !strings.Contains(err.Error(), tt.wantErrContains) {
+					t.Errorf("populateNAPFlavors() error = %q, want containing %q", err.Error(), tt.wantErrContains)
+				}
+				return
+			}
+			if len(flavors) != len(tt.wantFlavors) {
+				t.Errorf("expected %d flavors, got %d", len(tt.wantFlavors), len(flavors))
+			}
+			for fName, expectedCapacity := range tt.wantFlavors {
+				gotCapacity, ok := flavors[fName]
+				if !ok {
+					t.Errorf("missing expected flavor %s", fName)
+					continue
+				}
+				if len(gotCapacity.NodeLabels) != len(expectedCapacity.NodeLabels) {
+					t.Errorf("expected %d node labels, got %d", len(expectedCapacity.NodeLabels), len(gotCapacity.NodeLabels))
+				}
+				for k, v := range expectedCapacity.NodeLabels {
+					if gotCapacity.NodeLabels[k] != v {
+						t.Errorf("expected label %s=%s, got %s", k, v, gotCapacity.NodeLabels[k])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T) {
+	t.Run("preserves_existing_flavor_default_capacity", func(t *testing.T) {
+		orc := &GKEOrchestrator{
+			napEnabled: true,
+			napLimits:  map[string]int64{"cpu": 256, "memory": 1024},
+		}
+		existing := FlavorCapacity{CPUs: 64, MemoryGi: 256}
+		flavors := map[string]FlavorCapacity{"flavor-default": existing}
+		if err := orc.populateNAPFlavors(flavors); err != nil {
+			t.Fatalf("populateNAPFlavors() err = %v", err)
+		}
+		if got := flavors["flavor-default"]; got.CPUs != 64 || got.MemoryGi != 256 {
+			t.Errorf("flavor-default = %+v, want preserved %+v", got, existing)
+		}
+	})
+
+	t.Run("adds_flavor_default_for_memory_only_nap_limit", func(t *testing.T) {
+		orc := &GKEOrchestrator{
+			napEnabled: true,
+			napLimits:  map[string]int64{"memory": 512},
+		}
+		flavors := map[string]FlavorCapacity{}
+		if err := orc.populateNAPFlavors(flavors); err != nil {
+			t.Fatalf("populateNAPFlavors() err = %v", err)
+		}
+		if _, ok := flavors["flavor-default"]; !ok {
+			t.Errorf("expected flavor-default to be added when napLimits[memory] > 0, got %+v", flavors)
+		}
+	})
+}
+
+func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T) {
+	t.Run("transient list failure returns error without calling create", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
+				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
+			},
+			"gcloud compute resource-policies list": {
+				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.list) 503 Backend Error"},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		_, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
+		if err == nil || !strings.Contains(err.Error(), "failed to list workload policies") {
+			t.Fatalf("resolveWorkloadPolicy() err = %v, want failed to list workload policies", err)
+		}
+		for _, call := range mockExec.calls {
+			if strings.Contains(call, "resource-policies create") {
+				t.Errorf("must not call resource-policies create after list failure, got calls: %v", mockExec.calls)
+			}
+		}
+	})
+
+	t.Run("403 on list falls back to canonical name without calling create", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
+				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
+			},
+			"gcloud compute resource-policies list": {
+				{ExitCode: 1, Stderr: "ERROR: 403 Forbidden: compute.resourcePolicies.list permission required"},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		got, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
+		if err != nil || got != "tpu7x-16-2x2x2-placement-policy" {
+			t.Fatalf("resolveWorkloadPolicy(403 list) = (%q, %v), want canonical policy", got, err)
+		}
+		for _, call := range mockExec.calls {
+			if strings.Contains(call, "resource-policies create") {
+				t.Errorf("must not call resource-policies create after 403 list, got calls: %v", mockExec.calls)
+			}
+		}
+	})
 }

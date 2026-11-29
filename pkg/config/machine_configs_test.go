@@ -15,9 +15,14 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
@@ -336,5 +341,105 @@ func TestGetOutputConfig_FallbackLookupErrors(t *testing.T) {
 	m := mod()
 	if _, err := GetOutputConfig(&m, Blueprint{}); err == nil {
 		t.Error("expected primary machine type 404 to fail")
+	}
+}
+
+func resetComputeServiceForTest(t *testing.T) {
+	t.Helper()
+	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", "")
+	ClearMachineTypeCache()
+	computeMu.Lock()
+	origNew := newComputeService
+	origSvc := computeService
+	computeService = nil
+	computeMu.Unlock()
+	t.Cleanup(func() {
+		computeMu.Lock()
+		newComputeService = origNew
+		computeService = origSvc
+		computeMu.Unlock()
+		ClearMachineTypeCache()
+	})
+}
+
+func TestGetMachineType_ConcurrentInitErrorsAndRecovery(t *testing.T) {
+	resetComputeServiceForTest(t)
+
+	wantErr := errors.New("adc unavailable")
+	var calls atomic.Int32
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			t.Error("expected bounded context deadline on compute service init")
+		}
+		calls.Add(1)
+		return nil, wantErr
+	}
+
+	const goroutines = 4
+	errs := make([]error, goroutines)
+	var wg sync.WaitGroup
+	for i := range goroutines {
+		wg.Go(func() {
+			_, errs[i] = GetMachineType("proj", "us-central1-a", fmt.Sprintf("n2-standard-%d", i+2))
+		})
+	}
+	wg.Wait()
+
+	if got := calls.Load(); got != goroutines {
+		t.Fatalf("newComputeService calls = %d, want %d (transient init errors must remain retryable)", got, goroutines)
+	}
+	for i, err := range errs {
+		if err == nil || !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "failed to initialize compute service") {
+			t.Errorf("call %d err = %v, want wrapped %v", i, err, wantErr)
+		}
+	}
+}
+
+func TestGetMachineType_HandlesNilComputeServiceWithoutError(t *testing.T) {
+	resetComputeServiceForTest(t)
+
+	newComputeService = func(context.Context) (*compute.Service, error) {
+		return nil, nil
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if _, err := GetMachineType("proj", "us-central1-a", "n2-standard-8"); err == nil || !strings.Contains(err.Error(), "compute service is not initialized") {
+			t.Fatalf("attempt %d: GetMachineType() with (nil, nil) service = %v, want not-initialized error", attempt, err)
+		}
+	}
+}
+
+func TestGetMachineType_SynthesizesCustomMachineTypes(t *testing.T) {
+	resetComputeServiceForTest(t)
+	newComputeService = func(context.Context) (*compute.Service, error) {
+		t.Fatal("custom machine type must not call Compute API")
+		return nil, nil
+	}
+
+	tests := []struct {
+		mt      string
+		wantCPU int64
+		wantMem int64
+	}{
+		{mt: "custom-6-20480", wantCPU: 6, wantMem: 20480},
+		{mt: "e2-custom-4-16384-ext", wantCPU: 4, wantMem: 16384},
+		{mt: "N2-Custom-8-32768", wantCPU: 8, wantMem: 32768},
+	}
+	for _, tc := range tests {
+		got, err := GetMachineType("proj", "us-central1-a", tc.mt)
+		if err != nil {
+			t.Fatalf("GetMachineType(%q) unexpected err = %v", tc.mt, err)
+		}
+		if got.GuestCpus != tc.wantCPU || got.MemoryMb != tc.wantMem {
+			t.Errorf("GetMachineType(%q) = (%d vCPU, %d MiB), want (%d, %d)", tc.mt, got.GuestCpus, got.MemoryMb, tc.wantCPU, tc.wantMem)
+		}
+	}
+}
+
+func TestParseTPUCount_CaseInsensitive(t *testing.T) {
+	if got := ParseTPUCount("CT6E-STANDARD-4T"); got != 4 {
+		t.Errorf("ParseTPUCount(CT6E-STANDARD-4T) = %d, want 4", got)
+	}
+	if got := ParseTPUCount("TPU7X-STANDARD-4T"); got != 4 {
+		t.Errorf("ParseTPUCount(TPU7X-STANDARD-4T) = %d, want 4", got)
 	}
 }

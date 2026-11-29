@@ -358,9 +358,7 @@ func TestGenerateGKEManifest_OlderTPU_Default(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -419,9 +417,7 @@ func TestGenerateGKEManifest_OlderTPU_UserSpecifiedPlacement(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -465,9 +461,7 @@ func TestGenerateGKEManifest_GPU_Placement(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: ""}},
-		"gcloud compute machine-types describe a3-highgpu-8g --zone=us-central1-a --format=json":                                {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 8, "guestAcceleratorType": "nvidia-h100-80gb"}]}`}},
+		"gcloud compute machine-types describe a3-highgpu-8g --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 8, "guestAcceleratorType": "nvidia-h100-80gb"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -525,9 +519,7 @@ func TestGenerateGKEManifest_GPU_Placement(t *testing.T) {
 func TestGenerateGKEManifest_A4X_WorkloadPolicy(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: ""}},
-		"gcloud compute machine-types describe a4x-highgpu-4g --zone=us-central1-a --format=json":                               {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-gb200"}]}`}},
+		"gcloud compute machine-types describe a4x-highgpu-4g --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-gb200"}]}`}},
 	}
 	render := func(t *testing.T, orc *GKEOrchestrator, job orchestrator.JobDefinition) string {
 		t.Helper()
@@ -610,9 +602,7 @@ func TestGenerateGKEManifest_DefaultDevShm(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -658,8 +648,6 @@ func TestGenerateGKEManifest_DefaultDevShm_ParallelContainers(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -2303,16 +2291,15 @@ func TestGenerateManifest_CustomGCSFusePVCAnnotation(t *testing.T) {
 			{ExitCode: 0, Stdout: `{"guestCpus": 2}`},
 			{ExitCode: 0, Stdout: `{"guestCpus": 2}`},
 		},
-		fmt.Sprintf("kubectl get pvc -n default --ignore-not-found --request-timeout=10s -o %s -- ub-verify-dataset-pvc", pvcGCSFuseJSONPath): {
-			{ExitCode: 0, Stdout: "ub-verify-dataset-pv\t\t\t"},
-			{ExitCode: 0, Stdout: "ub-verify-dataset-pv\t\t\t"},
-		},
-		fmt.Sprintf("kubectl get pv ub-verify-dataset-pv --ignore-not-found --request-timeout=10s -o %s", pvCSIDriverTemplate): {
-			{ExitCode: 0, Stdout: "gcsfuse.csi.storage.gke.io"},
-			{ExitCode: 0, Stdout: "gcsfuse.csi.storage.gke.io"},
-		},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"persistentvolumeclaims": {testPVCObject("default", "ub-verify-dataset-pvc", "ub-verify-dataset-pv", "", "")},
+			"persistentvolumes":      {testPVObject("ub-verify-dataset-pv", gcsFuseCSIDriver)},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterZones = []string{"us-central1-a"}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
@@ -2661,14 +2648,18 @@ func TestGeneratePathwaysManifest_DynamicSlicing(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors":                   {{ExitCode: 0, Stdout: ""}},
-		"kubectl get topologies.kueue.x-k8s.io -o json": {{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-partition-4x4x4-id"}]}}]}`}},
-		"kubectl get admissioncheck":                    {{ExitCode: 0, Stdout: `{"items": [{"spec": {"controllerName": "accelerator.gke.io/slice"}}]}`}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu7x": {{ExitCode: 0, Stdout: "8x8x8"}},
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json":                                                                          {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x-standard-4t"}]}`}},
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x-standard-4t"}]}`}},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")},
+			"nodes":           {testTPUNodeObject("n-0", "tpu7x", "8x8x8")},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{
@@ -2738,12 +2729,16 @@ func TestGeneratePathwaysManifest_CustomEnv(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "16x16"}},
-		"gcloud compute machine-types describe tpu-v5-lite-podslice --zone=us-central1-a --format=json":                         {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5-lite-podslice"}]}`}},
+		"gcloud compute machine-types describe tpu-v5-lite-podslice --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5-lite-podslice"}]}`}},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"nodes": {testTPUNodeObject("n-0", "tpu-v5-lite-podslice", "16x16")},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{Config: gkeNodePoolConfig{MachineType: "tpu-v5-lite-podslice"}},
@@ -3240,9 +3235,6 @@ func TestGeneratePathwaysManifest_MaxSliceRestarts(t *testing.T) {
 			}
 
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors":                   {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":                             {{ExitCode: 0, Stdout: "4x8\n"}},
-				"kubectl get topologies.kueue.x-k8s.io -o json": {{ExitCode: 0, Stdout: `{"items":[]}`}},
 				"gcloud compute machine-types describe ct6e-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v6e-slice"}]}`},
 				},
@@ -3467,8 +3459,6 @@ func TestGenerateGKEManifest_ExclusiveTopology(t *testing.T) {
 	for _, tc := range tpuTests {
 		t.Run(tc.name, func(t *testing.T) {
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 				},
@@ -3565,8 +3555,6 @@ func TestGeneratePathwaysManifest_ExclusiveTopology(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupMockMachineConfig(t)
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 				},
@@ -3887,8 +3875,6 @@ func TestGenerateGKEManifest_CoordinatorEnv(t *testing.T) {
 func TestGenerateGKEManifest_CoordinatorEnv_TPU7xParallelContainers(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -4230,8 +4216,6 @@ func TestGeneratePathwaysManifest_DeploySPS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupMockMachineConfig(t)
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe ct5p-hightpu-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5p-slice"}]}`},
 				},
@@ -4666,9 +4650,6 @@ func newGPUDerivationTestOrc(t *testing.T) *GKEOrchestrator {
 		"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 		},
-		"kubectl get pvc shared-data -o jsonpath={.metadata.name}": {
-			{ExitCode: 0, Stdout: "shared-data"},
-		},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
@@ -4787,8 +4768,6 @@ func assertTPUv7xDerivedJob(t *testing.T, jobDef orchestrator.JobDefinition, svc
 func TestGenerateJobManifest_TPUv7xDerivationPipeline(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -5287,11 +5266,11 @@ func newCachedTestOrchestrator() *GKEOrchestrator {
 }
 
 func testMachineCapCache() map[string]MachineTypeCap {
-	tpuCap := MachineTypeCap{GuestCpus: 112, MemoryMb: 196608}
-	tpuCap.Accelerators = append(tpuCap.Accelerators, struct {
-		Count int    `json:"guestAcceleratorCount"`
-		Type  string `json:"guestAcceleratorType"`
-	}{Count: 4, Type: "tpu-v6e-slice"})
+	tpuCap := MachineTypeCap{
+		GuestCpus:    112,
+		MemoryMb:     196608,
+		Accelerators: []MachineAcceleratorCap{{Count: 4, Type: "tpu-v6e-slice"}},
+	}
 	return map[string]MachineTypeCap{
 		"n2-standard-4:us-central1-a": {GuestCpus: 4, MemoryMb: 16000},
 		"tpu-v6e-slice:us-central1-a": tpuCap,
@@ -7150,7 +7129,6 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 
 func TestFractionalCPUJobManifest_GCSFuseHeadroomWarnings(t *testing.T) {
 	setupMockMachineConfig(t)
-	pvcCmd := "kubectl get pvc -n default --ignore-not-found --request-timeout=10s -o " + pvcGCSFuseJSONPath + " -- gcs-pvc"
 	exactMemBudget := calculateAllocatableMemoryBytes(262144) - gcsFuseMemoryBytes
 	for _, tc := range []struct {
 		name        string
@@ -7215,10 +7193,13 @@ func TestFractionalCPUJobManifest_GCSFuseHeadroomWarnings(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-				pvcCmd: {{ExitCode: 0, Stdout: "pv-gcs\t\tgcsfuse.csi.storage.gke.io\t"}},
-			})
-			orc := newTestGKEOrchestrator(mockExec)
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"persistentvolumeclaims": {testPVCObject("default", "gcs-pvc", "pv-gcs", "", gcsFuseCSIDriver)},
+				},
+			}
 			orc.machineCapCache = map[string]MachineTypeCap{
 				"n2d-standard-64:us-central1-a": {GuestCpus: tc.profile.CapacityCount, MemoryMb: tc.profile.MemoryMb},
 			}

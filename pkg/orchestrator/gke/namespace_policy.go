@@ -15,17 +15,18 @@
 package gke
 
 import (
-	"encoding/json"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 var (
@@ -48,6 +49,8 @@ func (s limitRangeSummary) satisfies(res corev1.ResourceName, requireLimit bool)
 	return s.known && (s.defaults[res] || (!requireLimit && s.defaultReqs[res]))
 }
 
+const customTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
+
 func formatPolicyNamespace(ns string) string {
 	if ns == "" {
 		return "the current namespace"
@@ -63,19 +66,79 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 		return
 	}
 	ns := strings.TrimSpace(g.namespace)
-	nsDesc := formatPolicyNamespace(ns)
+	kc, listNS, ok := g.policyPreflightTarget(ns)
+	if !ok {
+		return
+	}
+	nsDesc := formatPolicyNamespace(listNS)
+
+	var (
+		lrItems []corev1.LimitRange
+		lrWarn  string
+		lrOK    bool
+		rqItems []corev1.ResourceQuota
+		rqWarn  string
+		rqOK    bool
+		wg      sync.WaitGroup
+	)
+	wg.Go(func() {
+		lrItems, lrWarn, lrOK = fetchNamespacePolicyList[corev1.LimitRange](kc, limitRangeGVR, "limitrange", listNS, nsDesc)
+	})
+	wg.Go(func() {
+		rqItems, rqWarn, rqOK = fetchNamespacePolicyList[corev1.ResourceQuota](kc, resourceQuotaGVR, "resourcequota", listNS, nsDesc)
+	})
+	wg.Wait()
 
 	var lrSummary limitRangeSummary
 	var warnings []string
-	if lrItems, ok := fetchNamespacePolicyList[corev1.LimitRange](g, "limitrange", "LimitRangeList", ns, nsDesc); ok {
+	if lrWarn != "" {
+		logging.Warn("%s", lrWarn)
+	}
+	if lrOK {
 		lrSummary, warnings = evaluateLimitRanges(nsDesc, lrItems, pods)
 	}
-	if rqItems, ok := fetchNamespacePolicyList[corev1.ResourceQuota](g, "resourcequota", "ResourceQuotaList", ns, nsDesc); ok {
+	if rqWarn != "" {
+		logging.Warn("%s", rqWarn)
+	}
+	if rqOK {
 		warnings = append(warnings, evaluateResourceQuotas(nsDesc, rqItems, pods, lrSummary)...)
 	}
 	for _, w := range warnings {
 		logging.Warn("%s", w)
 	}
+}
+
+func (g *GKEOrchestrator) policyPreflightTarget(ns string) (KubeClient, string, bool) {
+	kc := g.usableKubeClient()
+	if kc == nil {
+		return nil, "", false
+	}
+	if ns != "" {
+		return kc, ns, true
+	}
+	if strings.TrimSpace(g.kubeContext) != "" {
+		pinned, ok := g.pinnedContextNamespace()
+		if !ok || strings.TrimSpace(pinned) == "" {
+			logging.Warn("Could not resolve namespace for pinned context %q during resource policy preflight; skipping LimitRange and ResourceQuota preflight checks.", g.kubeContext)
+			return nil, "", false
+		}
+		return kc, strings.TrimSpace(pinned), true
+	}
+	if d, ok := kc.(*DefaultKubeClient); ok && d.kubeconfigLoader == nil {
+		logging.Warn("Could not resolve namespace for resource policy preflight (no kubeconfig context configured); skipping LimitRange and ResourceQuota preflight checks.")
+		return nil, "", false
+	}
+	resolved, err := kc.GetCurrentNamespace("", "", "")
+	if err != nil {
+		logging.Warn("Could not resolve namespace for resource policy preflight (%v); skipping LimitRange and ResourceQuota preflight checks.", err)
+		return nil, "", false
+	}
+	listNS := strings.TrimSpace(resolved)
+	if listNS == "" {
+		logging.Warn("Could not resolve namespace for resource policy preflight (empty namespace); skipping LimitRange and ResourceQuota preflight checks.")
+		return nil, "", false
+	}
+	return kc, listNS, true
 }
 
 func collectWorkloadPods(manifestContent string) []*corev1.PodSpec {
@@ -158,44 +221,24 @@ func anyPodHasUnboundedCPUMem(pods []*corev1.PodSpec) bool {
 	return false
 }
 
-func parseNamespacePolicyList[Item any](stdout, expectedListKind string) ([]Item, error) {
-	trimmed := strings.TrimSpace(stdout)
-	if trimmed == "" || trimmed == "null" {
-		return nil, fmt.Errorf("unexpected empty/null JSON payload")
-	}
-	var payload policyListPayload[Item]
-	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		return nil, err
-	}
-	if payload.Items == nil || (payload.Kind != "" && payload.Kind != "List" && payload.Kind != expectedListKind) {
-		return nil, fmt.Errorf("unexpected JSON payload")
-	}
-	return payload.Items, nil
-}
-
-func fetchNamespacePolicyList[Item any](g *GKEOrchestrator, kind, expectedListKind, ns, nsDesc string) ([]Item, bool) {
-	if g == nil || g.executor == nil {
-		return nil, false
-	}
-	args := []string{"get", kind}
-	if ns != "" {
-		args = append(args, "-n", ns)
-	}
-	res := g.kubectl(append(args, "-o", "json", kubectlReadTimeout)...)
-	if res.ExitCode != 0 || res.Err != nil {
-		reason := kubectlFailureDetail(res)
-		if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
+func fetchNamespacePolicyList[Item any](kc KubeClient, gvr schema.GroupVersionResource, kind, ns, nsDesc string) ([]Item, string, bool) {
+	rawItems, err := kc.ListResources(gvr, ns, "", "")
+	if err != nil {
+		reason := err.Error()
+		if k8s.IsForbiddenError(err) {
 			reason = "403 Forbidden"
 		}
-		logging.Warn("Could not read %s in %s (%s); skipping %s preflight check.", kind, nsDesc, reason, kind)
-		return nil, false
+		return nil, fmt.Sprintf("Could not read %s in %s (%s); skipping %s preflight check.", kind, nsDesc, reason, kind), false
 	}
-	items, err := parseNamespacePolicyList[Item](res.Stdout, expectedListKind)
-	if err != nil {
-		logging.Warn("Could not parse %s list in %s (%v); skipping %s preflight check.", kind, nsDesc, err, kind)
-		return nil, false
+	items := make([]Item, 0, len(rawItems))
+	for i := range rawItems {
+		decoded, err := decodeUnstructured[Item](&rawItems[i])
+		if err != nil {
+			return nil, fmt.Sprintf("Could not parse %s list in %s (%v); skipping %s preflight check.", kind, nsDesc, err, kind), false
+		}
+		items = append(items, *decoded)
 	}
-	return items, true
+	return items, "", true
 }
 
 func effectiveLimitRangeDefaults(lr corev1.LimitRange) (defLim, defReq corev1.ResourceList) {
@@ -244,7 +287,7 @@ func checkLimitRangeDefault(nsDesc, lrName string, resName corev1.ResourceName, 
 	var exceeding []string
 	for _, c := range missing {
 		if reqQty, hasReq := c.Resources.Requests[resName]; hasReq && reqQty.Cmp(defQty) > 0 {
-			exceeding = append(exceeding, fmt.Sprintf("Container %q requests %s %s, which exceeds LimitRange %q default %s limit (%s) in %s; Pod creation may be rejected unless a mutating admission webhook overrides limits, the LimitRange default is raised/removed, or explicit limits are set via --gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>').", c.Name, resName, reqQty.String(), lrName, resName, defQty.String(), nsDesc))
+			exceeding = append(exceeding, fmt.Sprintf("Container %q requests %s %s, which exceeds LimitRange %q default %s limit (%s) in %s; Pod creation may be rejected unless a mutating admission webhook overrides limits, the LimitRange default is raised/removed, or explicit limits are set via %s.", c.Name, resName, reqQty.String(), lrName, resName, defQty.String(), nsDesc, customTemplatesExtractHint))
 		}
 	}
 	if len(exceeding) > 0 {
@@ -356,9 +399,9 @@ func formatQuotaWarning(nsDesc, rqName string, chk quotaRequirementCheck, contai
 	if mayExcludeDefaultPriority {
 		exceptionHint += " or a globalDefault PriorityClass excludes this quota"
 	}
-	remediation := "Add a namespace LimitRange with defaults or set explicit resources via --gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')."
+	remediation := "Add a namespace LimitRange with defaults or set explicit resources via " + customTemplatesExtractHint + "."
 	if !chk.requireLimit {
-		remediation = "Pass both --cpu and --memory (for CPU-only jobs), add a namespace LimitRange with defaults, or set explicit resources via --gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')."
+		remediation = "Pass both --cpu and --memory (for CPU-only jobs), add a namespace LimitRange with defaults, or set explicit resources via " + customTemplatesExtractHint + "."
 	}
 	return fmt.Sprintf("ResourceQuota %q in %s requires explicit %s, but container(s) (%s) omit it and no LimitRange sets a default; Pod creation may be rejected unless %s. %s", rqName, nsDesc, chk.hardKey, containerNames, exceptionHint, remediation)
 }

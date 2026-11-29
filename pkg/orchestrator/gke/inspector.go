@@ -156,7 +156,7 @@ func (g *GKEOrchestrator) prepareInspectKubectl(opts orchestrator.InspectOptions
 		}
 		return nil
 	}
-	g.resetStorageCaches()
+	g.resetClusterContextCaches()
 	if err := g.configureK8sKubectl(opts.ClusterName); err != nil {
 		return fmt.Errorf("failed to configure kubectl: %w", err)
 	}
@@ -214,7 +214,7 @@ func (g *GKEOrchestrator) logKueueResources(writer *inspectWriter) {
 }
 
 func (g *GKEOrchestrator) logSliceControllerResources(writer *inspectWriter) {
-	cResult := g.kubectl("get", "crd", "topologies.kueue.x-k8s.io")
+	cResult := g.kubectl("get", "crd", "topologies.kueue.x-k8s.io", kubectlReadTimeout)
 	if cResult.ExitCode == 0 {
 		writer.runAndLog("Slice Controller: Deployment Details", "kubectl", "describe", "deployment", "slice-controller-controller-manager", "-n", "slice-controller-system")
 		writer.runAndLog("Slice Controller: Logs (tail 100)", "kubectl", "logs", "deployment/slice-controller-controller-manager", "-n", "slice-controller-system", "-c", "manager", "--tail=100")
@@ -310,10 +310,7 @@ func (g *GKEOrchestrator) inspectKueueWorkload(writer *inspectWriter, workloadNa
 	if isBatchJob {
 		targetWorkload = fmt.Sprintf("job-%s", workloadName)
 	}
-	if g.needsDynamicClientInit() {
-		_, _ = g.getDynamicClient()
-	}
-	if g.kubeClient != nil {
+	if g.usableKubeClient() != nil {
 		if tw, err := g.findTargetWorkloadForKind(workloadNamespace, workloadName, 2*time.Second, isBatchJob); err == nil {
 			targetWorkload = tw
 		}
@@ -357,7 +354,7 @@ func (g *GKEOrchestrator) logNodeCounts(w io.Writer) {
 }
 
 func (g *GKEOrchestrator) fetchNodeList() (*kubernetesNodeList, error) {
-	res := g.kubectl("get", "nodes", "-o", "json")
+	res := g.kubectl("get", "nodes", "-o", "json", kubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("kubectl get nodes failed (%d): %s", res.ExitCode, res.Stderr)
 	}
@@ -464,7 +461,7 @@ func (g *GKEOrchestrator) logWorkloadList(w io.Writer, filterStatus string, filt
 	} else {
 		args = append(args, "-A")
 	}
-	args = append(args, "-o", "json")
+	args = append(args, "-o", "json", kubectlReadTimeout)
 	res := g.kubectl(args...)
 	if res.ExitCode != 0 {
 		errStr := fmt.Sprintf("Error listing workloads (%d):\n%s\n", res.ExitCode, res.Stderr)

@@ -215,7 +215,7 @@ func GetTopologyAnnotation(topology string, machineType string, numSlices int, n
 		"cloud.google.com/gke-tpu-slice-topology": topology,
 	}
 	partitionValue := fmt.Sprintf("cloud.google.com/gke-tpu-slice-%s-id", topology)
-	if strings.Contains(machineType, "tpu7x") {
+	if strings.Contains(strings.ToLower(machineType), "tpu7x") {
 		partitionValue = fmt.Sprintf("cloud.google.com/gke-tpu-partition-%s-id", topology)
 	}
 	if numSlices > 1 {
@@ -308,7 +308,7 @@ func (g *GKEOrchestrator) hasStaticNodePoolForMachineType(machineType, provision
 }
 
 func (g *GKEOrchestrator) isEligibleStaticCPUPool(np gkeJobNodePool, machineType, prov, reservationName string) bool {
-	if np.Name == "default-pool" || g.isSystemPool(np) || len(np.Config.Accelerators) > 0 ||
+	if np.Name == "default-pool" || isSystemPool(np) || len(np.Config.Accelerators) > 0 ||
 		g.getNodeCount(np) == 0 || !strings.EqualFold(np.Config.MachineType, machineType) {
 		return false
 	}
@@ -446,9 +446,8 @@ func provisioningMismatchesPool(prov, reservationName string, np gkeJobNodePool)
 
 func (g *GKEOrchestrator) isCandidatePathwaysHeadPool(np gkeJobNodePool) bool {
 	return (np.Name == "cpu-np" || np.Name == "pathways-np") &&
-		len(np.Config.Accelerators) == 0 &&
-		!config.IsTPU(np.Config.MachineType) &&
-		!g.isSystemPool(np)
+		isCPUOnlyNodePool(np) &&
+		!isSystemPool(np)
 }
 
 func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts *SchedulingOptions, prov, reservationName string) bool {

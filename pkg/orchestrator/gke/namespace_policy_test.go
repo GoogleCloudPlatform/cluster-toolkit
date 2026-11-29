@@ -15,14 +15,22 @@
 package gke
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const burstableJobSetManifest = `apiVersion: jobset.x-k8s.io/v1alpha2
@@ -589,7 +597,7 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 			},
 		},
 		{
-			name:      "non-403 kubectl failure with empty stderr falls back to Err and warns",
+			name:      "non-403 API read failure warns",
 			namespace: "ml-ns",
 			manifest:  burstableJobSetManifest,
 			lrRes:     shell.CommandResult{ExitCode: -1, Err: errors.New("exec timeout")},
@@ -597,28 +605,20 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 			wantWarns: []string{"exec timeout"},
 		},
 		{
-			name:      "empty LimitRange JSON degrades to warning even with enforced ResourceQuota",
+			name:      "malformed LimitRange object degrades to warning even with enforced ResourceQuota",
 			namespace: "ml-ns",
 			manifest:  burstableJobSetManifest,
-			lrRes:     shell.CommandResult{ExitCode: 0, Stdout: ""},
+			lrRes:     shell.CommandResult{Stdout: `{"items":[{"metadata":{"name":"bad-lr"},"spec":{"limits":"not-a-list"}}]}`},
 			rqRes:     shell.CommandResult{Stdout: `{"items":[{"metadata":{"name":"ns-quota"},"spec":{"hard":{"limits.memory":"500Gi"}}}]}`},
 			wantWarns: []string{"Could not parse limitrange list", "LimitRange could not be inspected"},
 		},
 		{
-			name:      "null JSON stdout is rejected as unparsable rather than empty list",
+			name:      "malformed ResourceQuota object degrades to warning",
 			namespace: "ml-ns",
 			manifest:  burstableJobSetManifest,
-			lrRes:     shell.CommandResult{ExitCode: 0, Stdout: "null\n"},
-			rqRes:     shell.CommandResult{Stdout: `{"items":[{"metadata":{"name":"ns-quota"},"spec":{"hard":{"limits.memory":"500Gi"}}}]}`},
-			wantWarns: []string{"Could not parse limitrange list", "unexpected empty/null JSON payload", "LimitRange could not be inspected"},
-		},
-		{
-			name:      "empty object or wrong-kind JSON stdout is rejected as unexpected payload",
-			namespace: "ml-ns",
-			manifest:  burstableJobSetManifest,
-			lrRes:     shell.CommandResult{ExitCode: 0, Stdout: "{}"},
-			rqRes:     shell.CommandResult{ExitCode: 0, Stdout: `{"kind":"Status","status":"Failure","items":[]}`},
-			wantWarns: []string{"Could not parse limitrange list", "Could not parse resourcequota list"},
+			lrRes:     emptyList,
+			rqRes:     shell.CommandResult{Stdout: `{"items":[{"metadata":{"name":"bad-rq"},"spec":{"hard":"not-a-map"}}]}`},
+			wantWarns: []string{"Could not parse resourcequota list"},
 		},
 		{
 			name:      "unscoped quota omits globalDefault PriorityClass caveat and requests quota includes --cpu/--memory hint",
@@ -638,12 +638,12 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 			wantWarns: []string{"globalDefault PriorityClass excludes this quota"},
 		},
 		{
-			name:      "whitespace-only namespace omits -n flag and formats as unquoted current namespace",
+			name:      "whitespace-only namespace resolves context namespace and formats it explicitly",
 			namespace: "  ",
 			manifest:  burstableJobSetManifest,
 			lrRes:     emptyList,
 			rqRes:     shell.CommandResult{Stdout: `{"items":[{"metadata":{"name":"cur-q"},"spec":{"hard":{"limits.memory":"500Gi"}}}]}`},
-			wantWarns: []string{`ResourceQuota "cur-q" in the current namespace requires explicit limits.memory`},
+			wantWarns: []string{`ResourceQuota "cur-q" in namespace "default" requires explicit limits.memory`},
 			forbidLog: `namespace "current"`,
 		},
 		{
@@ -666,18 +666,35 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ns := strings.TrimSpace(tc.namespace)
-			nsArg := ""
-			if ns != "" {
-				nsArg = " -n " + ns
+			kc := &MockKubeClient{
+				Namespace:      "default",
+				Objects:        map[string][]unstructured.Unstructured{},
+				ListErrs:       map[string]error{},
+				ListCounts:     map[string]int{},
+				ListNamespaces: map[string]string{},
 			}
-			lrCmd := "kubectl get limitrange" + nsArg + " -o json " + kubectlReadTimeout
-			rqCmd := "kubectl get resourcequota" + nsArg + " -o json " + kubectlReadTimeout
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-				lrCmd: {tc.lrRes},
-				rqCmd: {tc.rqRes},
-			})
-			orc := newTestGKEOrchestrator(mockExec)
+			applyPolicyResult := func(resource string, gvr schema.GroupVersionResource, res shell.CommandResult) {
+				if res.Err != nil {
+					kc.ListErrs[resource] = res.Err
+					return
+				}
+				if res.ExitCode != 0 {
+					if strings.Contains(res.Stderr, "Forbidden") {
+						kc.ListErrs[resource] = apierrors.NewForbidden(gvr.GroupResource(), "", errors.New("forbidden"))
+					} else {
+						kc.ListErrs[resource] = errors.New(res.Stderr)
+					}
+					return
+				}
+				if strings.TrimSpace(res.Stdout) != "" {
+					kc.Objects[resource] = testUnstructuredListFromJSON(t, res.Stdout)
+				}
+			}
+			applyPolicyResult("limitranges", limitRangeGVR, tc.lrRes)
+			applyPolicyResult("resourcequotas", resourceQuotaGVR, tc.rqRes)
+
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = kc
 			orc.namespace = tc.namespace
 			snapshot, restore := logging.CaptureForTesting(t)
 			defer restore()
@@ -686,15 +703,25 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 			restore()
 			_, gotLogs := snapshot()
 
-			assertPolicyCheckOutcome(t, gotLogs, mockExec.calls, tc.wantWarns, tc.forbidLog, tc.checkCallCount, tc.wantCalls)
+			totalCalls := kc.ListCounts["limitranges"] + kc.ListCounts["resourcequotas"]
+			assertPolicyCheckOutcome(t, gotLogs, totalCalls, tc.wantWarns, tc.forbidLog, tc.checkCallCount, tc.wantCalls)
+			if totalCalls > 0 {
+				wantNS := strings.TrimSpace(tc.namespace)
+				if wantNS == "" {
+					wantNS = "default"
+				}
+				if kc.ListNamespaces["limitranges"] != wantNS || kc.ListNamespaces["resourcequotas"] != wantNS {
+					t.Errorf("list namespaces = %v, want %q for both", kc.ListNamespaces, wantNS)
+				}
+			}
 		})
 	}
 }
 
-func assertPolicyCheckOutcome(t *testing.T, gotLogs string, calls []string, wantWarns []string, forbidLog string, checkCalls bool, wantCalls int) {
+func assertPolicyCheckOutcome(t *testing.T, gotLogs string, gotCalls int, wantWarns []string, forbidLog string, checkCalls bool, wantCalls int) {
 	t.Helper()
-	if checkCalls && len(calls) != wantCalls {
-		t.Errorf("kubectl calls = %d (%v), want %d", len(calls), calls, wantCalls)
+	if checkCalls && gotCalls != wantCalls {
+		t.Errorf("policy API list calls = %d, want %d", gotCalls, wantCalls)
 	}
 	if forbidLog != "" && strings.Contains(gotLogs, forbidLog) {
 		t.Errorf("unexpected %q in logs:\n%s", forbidLog, gotLogs)
@@ -712,14 +739,45 @@ func assertPolicyCheckOutcome(t *testing.T, gotLogs string, calls []string, want
 	}
 }
 
+func TestCheckNamespaceResourcePolicies_UnresolvedNamespaceSkipsWithoutClusterWideList(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kc   *MockKubeClient
+	}{
+		{
+			name: "GetCurrentNamespace returns error",
+			kc:   &MockKubeClient{ExplicitEmpty: true, Err: errors.New("kubeconfig unreadable"), ListCounts: map[string]int{}},
+		},
+		{
+			name: "GetCurrentNamespace returns empty string",
+			kc:   &MockKubeClient{ExplicitEmpty: true, ListCounts: map[string]int{}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = tc.kc
+			orc.namespace = ""
+			snap, restore := logging.CaptureForTesting(t)
+			defer restore()
+
+			orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
+			restore()
+			_, errLogs := snap()
+			if tc.kc.ListCounts["limitranges"] != 0 || tc.kc.ListCounts["resourcequotas"] != 0 {
+				t.Errorf("must never issue cluster-wide policy list when namespace is unresolved; got counts=%v", tc.kc.ListCounts)
+			}
+			if !strings.Contains(errLogs, "Could not resolve namespace") {
+				t.Errorf("expected warning when namespace cannot be resolved, got: %q", errLogs)
+			}
+		})
+	}
+}
+
 func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 	setupMockMachineConfig(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-
-	lrCmd := "kubectl get limitrange -n ml-ns -o json " + kubectlReadTimeout
-	rqCmd := "kubectl get resourcequota -n ml-ns -o json " + kubectlReadTimeout
 
 	job := orchestrator.JobDefinition{
 		WorkloadName:              "pw-policy",
@@ -738,14 +796,16 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 		},
 	}
 	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		lrCmd: {{Stdout: `{"items":[]}`}, {Stdout: `{"items":[]}`}},
-		rqCmd: {
-			{Stdout: `{"items":[{"metadata":{"name":"unscoped-q"},"spec":{"hard":{"limits.memory":"100Gi"}}}]}`},
-			{Stdout: `{"items":[{"metadata":{"name":"nb-q"},"spec":{"scopes":["NotBestEffort"],"hard":{"limits.memory":"100Gi"}}}]}`},
-		},
 		"kubectl apply": {{ExitCode: 0}, {ExitCode: 0}},
 	})
+	kc := &MockKubeClient{
+		Namespace: "ml-ns",
+		Objects: map[string][]unstructured.Unstructured{
+			"resourcequotas": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"unscoped-q"},"spec":{"hard":{"limits.memory":"100Gi"}}}]}`),
+		},
+	}
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = kc
 	orc.namespace = "ml-ns"
 	orc.machineCapCache["ct6e-standard-4t:us-central1-a"] = MachineTypeCap{GuestCpus: 180, MemoryMb: 737280}
 	manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", JobProfile{CapacityCount: 4}, false, false)
@@ -764,6 +824,7 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 		t.Errorf("unscoped quota warnings = %q, want both pathways-proxy and pathways-worker", warn1)
 	}
 
+	kc.Objects["resourcequotas"] = testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"nb-q"},"spec":{"scopes":["NotBestEffort"],"hard":{"limits.memory":"100Gi"}}}]}`)
 	snap2, restore2 := logging.CaptureForTesting(t)
 	if err := orc.ApplyManifest(manifest, "", job.WorkloadName); err != nil {
 		restore2()
@@ -785,9 +846,6 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	lrCmd := "kubectl get limitrange -n ml-ns -o json " + kubectlReadTimeout
-	rqCmd := "kubectl get resourcequota -n ml-ns -o json " + kubectlReadTimeout
-
 	t.Run("rendered fractional CPU manifest warns on tight and burst-capping LimitRanges and proceeds to kubectl apply", func(t *testing.T) {
 		opts := ManifestOptions{
 			WorkloadName:    "cpu-policy",
@@ -802,14 +860,16 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 			MemoryRequest:   "16Gi",
 		}
 		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			lrCmd: {
-				{Stdout: `{"items":[{"metadata":{"name":"tight-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"8Gi"}}]}}]}`},
-				{Stdout: `{"items":[{"metadata":{"name":"cap-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"64Gi"}}]}}]}`},
-			},
-			rqCmd:           {{Stdout: `{"items":[]}`}, {Stdout: `{"items":[]}`}},
 			"kubectl apply": {{ExitCode: 0}, {ExitCode: 0}},
 		})
+		kc := &MockKubeClient{
+			Namespace: "ml-ns",
+			Objects: map[string][]unstructured.Unstructured{
+				"limitranges": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"tight-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"8Gi"}}]}}]}`),
+			},
+		}
 		orc := newTestGKEOrchestrator(mockExec)
+		orc.kubeClient = kc
 		orc.namespace = "ml-ns"
 		manifest, err := orc.GenerateGKEManifest(opts, JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144})
 		if err != nil {
@@ -827,6 +887,7 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 			t.Errorf("expected tight LimitRange warning in logs, got:\n%s", warnTight)
 		}
 
+		kc.Objects["limitranges"] = testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"cap-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"64Gi"}}]}}]}`)
 		snapCap, restoreCap := logging.CaptureForTesting(t)
 		if err := orc.ApplyManifest(manifest, "", opts.WorkloadName); err != nil {
 			restoreCap()
@@ -843,15 +904,119 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 	})
 
 	t.Run("dry-run skips cluster policy queries", func(t *testing.T) {
+		kc := &MockKubeClient{Namespace: "ml-ns", ListCounts: map[string]int{}}
 		mockExec := NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
+		orc.kubeClient = kc
 		orc.namespace = "ml-ns"
 		outPath := filepath.Join(t.TempDir(), "out.yaml")
 		if err := orc.ApplyManifest(burstableJobSetManifest, outPath, "policy-test"); err != nil {
 			t.Fatalf("ApplyManifest(dry-run) unexpected err: %v", err)
 		}
-		if len(mockExec.calls) != 0 {
-			t.Errorf("expected 0 kubectl calls on dry-run, got %v", mockExec.calls)
+		if len(mockExec.calls) != 0 || len(kc.ListCounts) != 0 {
+			t.Errorf("expected 0 cluster calls on dry-run, got exec=%v kc=%v", mockExec.calls, kc.ListCounts)
+		}
+	})
+}
+
+func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
+	t.Run("missing pinned kubeContext never falls back to current-context of another cluster", func(t *testing.T) {
+		cfg := clientcmdapi.NewConfig()
+		cfg.CurrentContext = "ctx-b"
+		cfg.Contexts["ctx-b"] = &clientcmdapi.Context{Cluster: "cluster-b", Namespace: "other-cluster-ns"}
+		kc := &MockKubeClient{Namespace: "other-cluster-ns", ListCounts: map[string]int{}}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.kubeContext = "ctx-a"
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
+		restore()
+		_, errLogs := snap()
+		if len(kc.ListCounts) != 0 {
+			t.Errorf("missing pinned context must not query another cluster's namespace; got lists=%v", kc.ListCounts)
+		}
+		if !strings.Contains(errLogs, `pinned context "ctx-a"`) {
+			t.Errorf("expected pinned-context warning, got %q", errLogs)
+		}
+	})
+
+	t.Run("SetDynamicClient without kubeContext or loader does not read host KUBECONFIG", func(t *testing.T) {
+		hostKube := filepath.Join(t.TempDir(), "host-kubeconfig")
+		content := "apiVersion: v1\nkind: Config\ncurrent-context: host-ctx\nclusters:\n- name: host-c\n  cluster:\n    server: https://127.0.0.1:6443\ncontexts:\n- name: host-ctx\n  context:\n    cluster: host-c\n    namespace: leaked-host-ns\nusers: []\n"
+		if err := os.WriteFile(hostKube, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("KUBECONFIG", hostKube)
+
+		listCalls := 0
+		// Use NewGKEOrchestrator (nil kubeconfigLoader) so the d.kubeconfigLoader == nil guard actually executes.
+		orc := NewGKEOrchestrator()
+		orc.SetDynamicClient(&mockDynamicClient{
+			listFunc: func(_ context.Context, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+				listCalls++
+				return &unstructured.UnstructuredList{}, nil
+			},
+		})
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
+		restore()
+		_, errLogs := snap()
+		if listCalls != 0 {
+			t.Errorf("SetDynamicClient without loader leaked host KUBECONFIG and issued %d list calls", listCalls)
+		}
+		if !strings.Contains(errLogs, "no kubeconfig context configured") {
+			t.Errorf("expected no-kubeconfig-context warning from guard, got %q", errLogs)
+		}
+	})
+
+	t.Run("pinned context namespace takes precedence over MockKubeClient.Namespace", func(t *testing.T) {
+		cfg := clientcmdapi.NewConfig()
+		cfg.Contexts["ctx-a"] = &clientcmdapi.Context{Cluster: "cluster-a", Namespace: "pinned-ns"}
+		kc := &MockKubeClient{
+			Namespace:      "fallback-ns",
+			ListCounts:     map[string]int{},
+			ListNamespaces: map[string]string{},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.kubeContext = "ctx-a"
+		orc.kubeconfigLoader = staticLoader(cfg)
+		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
+		if kc.ListNamespaces["limitranges"] != "pinned-ns" || kc.ListNamespaces["resourcequotas"] != "pinned-ns" {
+			t.Errorf("namespaces = %v, want pinned-ns", kc.ListNamespaces)
+		}
+	})
+
+	t.Run("concurrent LimitRange and ResourceQuota errors log in deterministic order", func(t *testing.T) {
+		rqDone := make(chan struct{})
+		kc := &MockKubeClient{
+			Namespace: "ml-ns",
+			ListFunc: func(gvr schema.GroupVersionResource, _, _, _ string) ([]unstructured.Unstructured, error) {
+				if gvr.Resource == "resourcequotas" {
+					defer close(rqDone)
+					return nil, apierrors.NewForbidden(resourceQuotaGVR.GroupResource(), "", errors.New("denied"))
+				}
+				// Force LimitRange to complete strictly AFTER ResourceQuota to prove post-wait ordering.
+				<-rqDone
+				return nil, apierrors.NewForbidden(limitRangeGVR.GroupResource(), "", errors.New("denied"))
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.namespace = "ml-ns"
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
+		restore()
+		_, errLogs := snap()
+		lrIdx := strings.Index(errLogs, "Could not read limitrange")
+		rqIdx := strings.Index(errLogs, "Could not read resourcequota")
+		if lrIdx < 0 || rqIdx < 0 || lrIdx > rqIdx {
+			t.Errorf("expected LimitRange warning before ResourceQuota warning even when ResourceQuota finishes first, got:\n%s", errLogs)
 		}
 	})
 }
