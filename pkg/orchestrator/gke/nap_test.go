@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -1322,4 +1323,16 @@ func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T
 			}
 		}
 	})
+}
+
+func TestCmdErrorText_AvoidsNilString(t *testing.T) {
+	if got := cmdErrorText(shell.CommandResult{ExitCode: 2}); got != "exit code 2" || strings.Contains(got, "<nil>") {
+		t.Errorf("cmdErrorText(empty stderr, nil err) = %q, want %q", got, "exit code 2")
+	}
+	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Err: errors.New("boom")}); got != "boom" {
+		t.Errorf("cmdErrorText(empty stderr, err) = %q, want %q", got, "boom")
+	}
+	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}); got != "permission denied" {
+		t.Errorf("cmdErrorText(stderr + err) = %q, want %q", got, "permission denied")
+	}
 }

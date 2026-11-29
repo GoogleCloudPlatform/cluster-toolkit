@@ -98,9 +98,9 @@ func (g *GKEOrchestrator) resetClusterAPICaches() {
 	g.kueueVersionMu.Lock()
 	g.kueueAPIVer = ""
 	g.kueueTopologyAPIVer = ""
+	g.localQueueClusterQueues = make(map[string]string)
 	g.kueueVersionMu.Unlock()
 	g.inventory = nil
-	g.localQueueClusterQueues = make(map[string]string)
 	g.discoveredTopologiesCache = make(map[string]map[string]bool)
 	g.slicingTopologiesChecked = false
 	g.slicingTopologiesDetected = false

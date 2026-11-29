@@ -15,7 +15,6 @@
 package gke
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,16 @@ import (
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 )
+
+func cmdErrorText(res shell.CommandResult) string {
+	if res.Stderr != "" {
+		return res.Stderr
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
+}
 
 func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (bool, error) {
 	if !g.napEnabled {
@@ -160,7 +169,7 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expectedMachineType string) error {
 	resCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
 	if resCmd.ExitCode != 0 || resCmd.Err != nil {
-		stderr := cmp.Or(resCmd.Stderr, fmt.Sprint(resCmd.Err))
+		stderr := cmdErrorText(resCmd)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
 			return fmt.Errorf("reservation %q does not exist in zone %s (project %s)", name, zone, projectID)
@@ -200,7 +209,7 @@ func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, pro
 	filter := fmt.Sprintf("name=( '%s' )", name)
 	listCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
 	if listCmd.ExitCode != 0 || listCmd.Err != nil {
-		stderr := cmp.Or(listCmd.Stderr, fmt.Sprint(listCmd.Err))
+		stderr := cmdErrorText(listCmd)
 		if isPermissionDenied(strings.ToLower(stderr)) {
 			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, stderr)
 			return nil
@@ -600,7 +609,7 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 	filter := fmt.Sprintf("region:( %s ) AND workloadPolicy.acceleratorTopology=%s AND workloadPolicy.type=HIGH_THROUGHPUT", region, topology)
 	listRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
 	if listRes.ExitCode != 0 || listRes.Err != nil {
-		stderr := cmp.Or(listRes.Stderr, fmt.Sprint(listRes.Err))
+		stderr := cmdErrorText(listRes)
 		if isPermissionDenied(stderr) {
 			return "", fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
 		}
@@ -647,7 +656,7 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 	logging.Info("Workload policy for topology %s not found. Creating workload policy %q...", topology, canonicalPolicyName)
 	createRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
 	if createRes.ExitCode != 0 || createRes.Err != nil {
-		stderr := cmp.Or(createRes.Stderr, fmt.Sprint(createRes.Err))
+		stderr := cmdErrorText(createRes)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
 			if cached := g.resourcePolicyCache[canonicalPolicyName]; cached != nil && (!strings.EqualFold(cached.Type, "HIGH_THROUGHPUT") || cached.AcceleratorTopology != topology || !isStaticWorkloadPolicyMode(cached.AcceleratorTopologyMode)) {

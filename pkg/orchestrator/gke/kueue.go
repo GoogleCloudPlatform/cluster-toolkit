@@ -204,6 +204,8 @@ func (g *GKEOrchestrator) setLocalQueueClusterQueue(ns, lqName, cqName string) {
 	if lqName == "" {
 		return
 	}
+	g.kueueVersionMu.Lock()
+	defer g.kueueVersionMu.Unlock()
 	if g.localQueueClusterQueues == nil {
 		g.localQueueClusterQueues = make(map[string]string)
 	}
@@ -611,7 +613,10 @@ func requiredResourceLabel(needCPU, needMem bool) string {
 // getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
 // reusing the per-submission cache populated during LocalQueue discovery when available.
 func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
-	if cached, ok := g.localQueueClusterQueues[ns+"/"+localQueueName]; ok && cached != "" {
+	g.kueueVersionMu.Lock()
+	cached, ok := g.localQueueClusterQueues[ns+"/"+localQueueName]
+	g.kueueVersionMu.Unlock()
+	if ok && cached != "" {
 		return cached, nil
 	}
 	kc, err := g.requireKubeClient()
@@ -842,15 +847,16 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	primaryGVR := kueueGVR(kueueAPIVersion, "workloads")
-	wlList, err := client.Resource(primaryGVR).Namespace(ns).List(ctx, listOpts)
+	list := func(ver string) (*unstructured.UnstructuredList, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+		defer cancel()
+		return client.Resource(kueueGVR(ver, "workloads")).Namespace(ns).List(ctx, listOpts)
+	}
+	wlList, err := list(kueueAPIVersion)
 	if err == nil || !k8s.IsNotFoundOrNoMatchError(err) {
 		return wlList, err
 	}
-	fallbackGVR := kueueGVR(kueueFallbackAPIVersion, "workloads")
-	return client.Resource(fallbackGVR).Namespace(ns).List(ctx, listOpts)
+	return list(kueueFallbackAPIVersion)
 }
 
 func (g *GKEOrchestrator) classifyKueueRaw(kc KubeClient) (kueueRawProbe, error) {

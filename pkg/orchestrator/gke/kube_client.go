@@ -119,10 +119,14 @@ func (g *GKEOrchestrator) syncKubeClientLocked() {
 		if loader == nil && defaultClient != nil {
 			loader = defaultClient.kubeconfigLoader
 		}
+		jobSetEnabled := g.jobSetEnabled
+		if defaultClient != nil && defaultClient.jobSetEnabled != nil {
+			jobSetEnabled = defaultClient.jobSetEnabled
+		}
 		g.kubeClient = &DefaultKubeClient{
 			dynClient:        g.dynClient,
 			kubeconfigLoader: loader,
-			jobSetEnabled:    g.jobSetEnabled,
+			jobSetEnabled:    jobSetEnabled,
 		}
 	}
 }

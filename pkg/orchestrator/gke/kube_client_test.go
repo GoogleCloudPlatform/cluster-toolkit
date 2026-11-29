@@ -565,3 +565,26 @@ func TestDefaultKubeClient_ResolveWorkloadOwnerUID_Branches(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncKubeClientLocked_PreservesInjectedJobSetEnabled(t *testing.T) {
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	called := false
+	injected := func() bool {
+		called = true
+		return false
+	}
+	orc.SetKubeClient(&DefaultKubeClient{jobSetEnabled: injected})
+	orc.SetDynamicClient(&versionTrackingDynamicClient{})
+
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		t.Fatalf("requireKubeClient() err = %v", err)
+	}
+	dc, ok := kc.(*DefaultKubeClient)
+	if !ok {
+		t.Fatalf("requireKubeClient() type = %T, want *DefaultKubeClient", kc)
+	}
+	if !dc.isJobSetDisabled() || !called {
+		t.Fatalf("syncKubeClientLocked lost injected jobSetEnabled hook (called=%v)", called)
+	}
+}

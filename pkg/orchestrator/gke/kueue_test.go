@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -3432,6 +3433,31 @@ func TestGetClusterQueueName_NilObjectAndConcurrentPinning(t *testing.T) {
 				items, err := orc.listKueueResource(kc, "localqueues", "default", "")
 				if err != nil || len(items) != 1 {
 					t.Errorf("concurrent listKueueResource() = (%d, %v), want (1, nil)", len(items), err)
+				}
+			})
+		}
+		wg.Wait()
+	})
+
+	t.Run("concurrent localQueueClusterQueues reads, writes, and resets are race-free", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(nil)
+		orc.kubeClient = &MockKubeClient{
+			GetFunc: func(_ schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+				obj := testLocalQueueObject(ns, name, "cq-"+name)
+				return &obj, nil
+			},
+		}
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				lq := fmt.Sprintf("lq-%d", i%3)
+				orc.setLocalQueueClusterQueue("default", lq, "cq-"+lq)
+				got, err := orc.getClusterQueueName(lq, "default")
+				if err != nil || got != "cq-"+lq {
+					t.Errorf("getClusterQueueName(%s) = (%q, %v), want cq-%s", lq, got, err, lq)
+				}
+				if i%4 == 0 {
+					orc.resetSubmissionSession()
 				}
 			})
 		}
