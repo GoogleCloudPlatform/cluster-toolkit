@@ -58,7 +58,7 @@ install: install-user
 
 endif
 
-tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway
+tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer
 
 format: warn-go-version warn-terraform-version warn-packer-version terraform-format packer-format
 	$(info **************** formatting go code *******************)
@@ -295,3 +295,7 @@ test-agentgateway:
 # Requires Helm >= 3.12 and Python packages PyYAML and jsonschema.
 agentgateway-static:
 	python3 tools/validate_configs/agentgateway/validate_static.py
+
+.PHONY: test-ml-diagnostics-installer
+test-ml-diagnostics-installer:
+	python3 -m unittest tests.test_install_ml_diagnostics_agent
