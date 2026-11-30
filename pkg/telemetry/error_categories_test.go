@@ -125,3 +125,94 @@ func TestUpdatedRegexAndLocalExecOrdering(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterDirectorErrorCategories(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  string
+		want string
+	}{
+		{
+			name: "API disabled with AccessHint",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 403 PERMISSION_DENIED: SERVICE_DISABLED\n\nThe Cluster Director API is not enabled in project \"p\".",
+			want: ErrTypeClusterDirectorApiDisabled,
+		},
+		{
+			name: "API disabled raw SERVICE_DISABLED",
+			msg:  "POST https://hypercomputecluster.googleapis.com/v1alpha/projects/p/locations/us-central1/clusters: 403: SERVICE_DISABLED",
+			want: ErrTypeClusterDirectorApiDisabled,
+		},
+		{
+			name: "PERMISSION_DENIED on export",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 403 PERMISSION_DENIED: denied",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "USER_PROJECT_DENIED on inspect",
+			msg:  "could not inspect existing Cluster Director cluster \"demo\": 403: USER_PROJECT_DENIED\n\nYour account lacks `serviceusage.services.use` on quota project \"p\".",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "non-JSON 403 with Permission denied AccessHint",
+			msg:  "could not export \"demo\" to Cluster Director: 403: forbidden\n\nPermission denied in project \"p\". Check that your account can create and manage Cluster Director clusters.",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "UNAUTHENTICATED on update",
+			msg:  "could not update the Cluster Director export for \"demo\": 401 UNAUTHENTICATED: token expired",
+			want: ErrTypeClusterDirectorAuthFailed,
+		},
+		{
+			name: "missing ADC initializing client",
+			msg:  "could not initialize Cluster Director client: could not find Application Default Credentials, run `gcloud auth application-default login`",
+			want: ErrTypeClusterDirectorAuthFailed,
+		},
+		{
+			name: "ownership conflict",
+			msg:  "cluster \"demo\" in Cluster Director belongs to deployment \"other\", not \"demo\"; refusing to modify or delete it",
+			want: ErrTypeClusterDirectorConflict,
+		},
+		{
+			name: "LRO timeout",
+			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: timed out waiting for operation op-1: context deadline exceeded",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "HTTP client timeout",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/... failed: context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "LRO canceled",
+			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: canceled waiting for operation op-1: context canceled",
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "generic API validation failure",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 400 INVALID_ARGUMENT: bad network resource",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "malformed export marker",
+			msg:  "could not read /tmp/demo/.ghpc/artifacts/cluster-director-export.json: invalid character 'n'",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "non-CD permission denied stays generic",
+			msg:  "permission denied error",
+			want: ErrTypePermissionDenied,
+		},
+		{
+			name: "flag conflict does not misclassify as CD failure",
+			msg:  "cannot combine --export-to-cluster-director with --only or --skip",
+			want: ErrTypeUnknown,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := getErrorType(errors.New(tc.msg)); got != tc.want {
+				t.Errorf("getErrorType(%q) = %s, want %s", tc.msg, got, tc.want)
+			}
+		})
+	}
+}

@@ -144,6 +144,9 @@ func (c *Collector) CollectMetrics(errorCode int, err error) {
 	if _, exists := c.metadata[EXPORT_TO_CLUSTER_DIRECTOR]; !exists {
 		c.metadata[EXPORT_TO_CLUSTER_DIRECTOR] = strconv.FormatBool(isExportToClusterDirector(c.blueprint, c.eventCmd))
 	}
+	if _, exists := c.metadata[CLUSTER_DIRECTOR_STATUS]; !exists {
+		c.metadata[CLUSTER_DIRECTOR_STATUS] = ""
+	}
 	if _, exists := c.metadata[EXPLAIN_TARGET]; !exists {
 		c.metadata[EXPLAIN_TARGET] = ""
 	}
