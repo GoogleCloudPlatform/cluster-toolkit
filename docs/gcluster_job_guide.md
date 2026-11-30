@@ -1164,11 +1164,11 @@ GKE Dynamic Slicing provides flexible TPU capacity scheduling by letting you log
 
 Dynamic slicing provides the following scheduling capabilities:
 
-* **Dynamic superslicing:** Aggregate multiple physical TPU v7x cubes together into a larger logical slice (such as combining multiple `4x4x4` cubes into `4x4x8` or `4x4x16` topologies) dynamically for large-scale distributed training.
+* **Dynamic superslicing:** Aggregate multiple physical TPU v7x cubes together into a larger logical slice (such as combining multiple `4x4x4` cubes into `4x4x8` or `4x4x16` topologies) dynamically for large-scale distributed training. TPU v7x dynamic slicing also supports twisted torus super-slice topologies via the `*_twisted` suffix (`4x4x8_twisted`, `4x8x8_twisted`, `8x8x16_twisted`, `8x16x16_twisted`, `12x12x24_twisted`, `12x24x24_twisted`, and `16x16x32_twisted`) at job submission time (`--topology 4x4x8_twisted`); deploy untwisted `4x4x4` cubes on the cluster and select `*_twisted` per job.
 * **Dynamic subslicing:** Partition a single physical TPU cube into smaller fractional topologies (such as slicing a `4x4x4` cube into `2x2x4` or `2x4x4` sub-slices) dynamically, enabling efficient bin-packing and co-tenancy for smaller workloads.
 * **Latency optimization:** Kueue Topology-Aware Scheduling (TAS) places TPU pods with minimal network hop latency across the physical TPU interconnect mesh, maximizing distributed training throughput.
 * **Multi-slice synchronization:** For multi-slice jobs (`--num-slices > 1`), Cluster Toolkit coordinates slice-level reservations to ensure that all slices are acquired concurrently, preventing mismatched scaling.
-* **Internal scheduling annotations:** Cluster Toolkit automatically translates high-level TPU requests into partition-level requirements (`cloud.google.com/gke-tpu-partition-TOPOLOGY-id`) and switches between single-slice (`kueue.x-k8s.io/podset-required-topology`) and multi-slice (`kueue.x-k8s.io/podset-slice-required-topology`) admission annotation keys.
+* **Internal scheduling annotations:** Cluster Toolkit emits `cloud.google.com/gke-tpu-slice-topology` on dynamic-slicing workloads; for sub-slices and single cubes it also sets Kueue partition annotations (`cloud.google.com/gke-tpu-partition-TOPOLOGY-id`), while for TPU v7x super-slices and `*_twisted` topologies the Kueue slice controller webhook populates the cube-level TAS annotations automatically.
 
 #### Example CLI command
 

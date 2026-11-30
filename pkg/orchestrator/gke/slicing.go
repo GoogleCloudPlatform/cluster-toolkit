@@ -472,7 +472,11 @@ func validateTPU7xTopology(topology string, machineType string) error {
 	if topology == "" {
 		return fmt.Errorf("topology must be specified explicitly via --topology flag for TPU 7x dynamic slicing")
 	}
-	if !config.TopologyRegex.MatchString(topology) {
+	baseTopology, err := config.ValidateTPU7xTwistedTopology(topology, machineType)
+	if err != nil {
+		return err
+	}
+	if !config.TopologyRegex.MatchString(baseTopology) {
 		return fmt.Errorf("invalid topology format %s", topology)
 	}
 	return config.Validate3DTopology(topology, machineType, true)
