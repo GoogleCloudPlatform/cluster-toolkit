@@ -1285,3 +1285,28 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 		}
 	})
 }
+
+func TestIsWindowsSystemBash(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		bashPath   string
+		systemRoot string
+		windir     string
+		want       bool
+	}{
+		{name: "System32 shim via SystemRoot", bashPath: `C:\Windows\System32\bash.exe`, systemRoot: `C:\Windows`, want: true},
+		{name: "SysWOW64 shim case-insensitive", bashPath: `c:\windows\syswow64\bash.exe`, systemRoot: `C:\Windows\`, want: true},
+		{name: "WINDIR fallback when SystemRoot unset", bashPath: `C:\Windows\System32\bash.exe`, windir: `C:\Windows`, want: true},
+		{name: "Unset SystemRoot and WINDIR does not match relative System32", bashPath: `System32\bash.exe`, want: false},
+		{name: "Git for Windows bash is allowed", bashPath: `C:\Program Files\Git\bin\bash.exe`, systemRoot: `C:\Windows`, want: false},
+		{name: "Forward-slash System32 shim", bashPath: `C:/Windows/System32/bash.exe`, systemRoot: `C:\Windows`, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isWindowsSystemBash(tc.bashPath, tc.systemRoot, tc.windir); got != tc.want {
+				t.Errorf("isWindowsSystemBash(%q, %q, %q) = %v, want %v", tc.bashPath, tc.systemRoot, tc.windir, got, tc.want)
+			}
+		})
+	}
+}

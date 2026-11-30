@@ -1434,7 +1434,7 @@ func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns st
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	podList, err := client.Resource(podGVR).Namespace(ns).List(ctx, listOpts)
 	if err != nil {
@@ -1495,7 +1495,7 @@ func (g *GKEOrchestrator) getJobStatus(name string) (string, error) {
 }
 
 func (g *GKEOrchestrator) lookupJobSetConflict(client dynamic.Interface, name string, strict bool) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	if g.namespace != "" && (!strict || g.mode == orchestrator.TypeK8s) {
 		return g.lookupNamespacedJobSetConflict(ctx, client, g.namespace, name, strict)

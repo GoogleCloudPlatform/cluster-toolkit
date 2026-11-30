@@ -17,6 +17,7 @@ package gke
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,9 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -623,14 +622,20 @@ func keepPortForwardAlive(ctx context.Context, cmd *exec.Cmd, pipeDone <-chan st
 	}
 }
 
-func localShellCommand(command string) *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		if bashPath, err := exec.LookPath("bash"); err == nil && !strings.EqualFold(filepath.Dir(bashPath), filepath.Join(os.Getenv("SystemRoot"), "System32")) {
-			return exec.Command(bashPath, "-c", command)
-		}
-		return exec.Command("cmd.exe", "/C", command)
+// isWindowsSystemBash reports whether bashPath points at the Windows System32 or SysWOW64 WSL shim.
+func isWindowsSystemBash(bashPath, systemRoot, windir string) bool {
+	root := strings.TrimSpace(cmp.Or(systemRoot, windir))
+	if root == "" {
+		return false
 	}
-	return exec.Command("bash", "-c", command)
+	norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(bashPath, "/", `\`), `\`))
+	idx := strings.LastIndex(norm, `\`)
+	if idx < 0 {
+		return false
+	}
+	dir := norm[:idx]
+	root = strings.ToLower(strings.TrimRight(strings.ReplaceAll(root, "/", `\`), `\`))
+	return dir == root+`\system32` || dir == root+`\syswow64`
 }
 
 func runLocalCommand(command string, port int, env map[string]string, sigCh <-chan os.Signal) error {
@@ -655,11 +660,7 @@ func runLocalCommand(command string, port int, env map[string]string, sigCh <-ch
 		case s := <-sigCh:
 			// Ctrl-C reaches the command directly (same process group), e.g. inside pdb; forward only SIGTERM.
 			if s == syscall.SIGTERM {
-				if runtime.GOOS == "windows" {
-					_ = cmd.Process.Kill()
-				} else {
-					_ = cmd.Process.Signal(s)
-				}
+				terminateLocalProcess(cmd.Process, s)
 			}
 		}
 	}

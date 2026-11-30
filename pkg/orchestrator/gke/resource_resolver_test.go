@@ -3960,3 +3960,84 @@ func TestFetchMachineCapabilities_CandidateZoneErrorSelectionAndMultiZoneZonalRe
 		t.Errorf("FetchMachineCapabilities() error = %q, want multi-zone candidate list on zonal cluster", err)
 	}
 }
+
+func TestQueryDiscoveredTopologies_MixedPinnedAndUnpinnedResourceFlavors(t *testing.T) {
+	pinnedRF := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{"name": "tpu-v6e-2x4"},
+		"spec": map[string]interface{}{
+			"nodeLabels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+				tpuTopologyLabel:           "2x4",
+			},
+		},
+	}}
+	unpinnedRF := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{"name": "flavor-tpu-v6e-slice"},
+		"spec": map[string]interface{}{
+			"nodeLabels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+			},
+		},
+	}}
+	node1x1 := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"name": "node-1x1",
+			"labels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+				tpuTopologyLabel:           "1x1",
+			},
+		},
+	}}
+
+	t.Run("mixed pinned and generic flavors merge live Nodes", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"resourceflavors": {pinnedRF, unpinnedRF},
+				"nodes":           {node1x1},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: true}
+
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-1t")
+		if err != nil {
+			t.Fatalf("queryDiscoveredTopologies() unexpected err = %v", err)
+		}
+		want := map[string]bool{"2x4": true, "1x1": true}
+		if !maps.Equal(got, want) {
+			t.Errorf("queryDiscoveredTopologies() = %v, want %v", got, want)
+		}
+		if kc.ListCounts["nodes"] != 1 {
+			t.Errorf("Nodes list calls = %d, want 1 when an unpinned ResourceFlavor exists", kc.ListCounts["nodes"])
+		}
+	})
+
+	t.Run("all-pinned flavors skip Nodes list", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"resourceflavors": {pinnedRF},
+				"nodes":           {node1x1},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: true}
+
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+		if err != nil {
+			t.Fatalf("queryDiscoveredTopologies() unexpected err = %v", err)
+		}
+		want := map[string]bool{"2x4": true}
+		if !maps.Equal(got, want) {
+			t.Errorf("queryDiscoveredTopologies() = %v, want %v", got, want)
+		}
+		if kc.ListCounts["nodes"] != 0 {
+			t.Errorf("Nodes list calls = %d, want 0 when all matching ResourceFlavors pin topology", kc.ListCounts["nodes"])
+		}
+	})
+}

@@ -424,8 +424,13 @@ func TestGetMachineType_SynthesizesCustomMachineTypes(t *testing.T) {
 		wantMem int64
 	}{
 		{mt: "custom-6-20480", wantCPU: 6, wantMem: 20480},
+		{mt: "n1-custom-4-16384", wantCPU: 4, wantMem: 16384},
 		{mt: "e2-custom-4-16384-ext", wantCPU: 4, wantMem: 16384},
 		{mt: "N2-Custom-8-32768", wantCPU: 8, wantMem: 32768},
+		{mt: "n2d-custom-8-32768", wantCPU: 8, wantMem: 32768},
+		{mt: "n4-custom-8-20480", wantCPU: 8, wantMem: 20480},
+		{mt: "n4a-custom-8-32768", wantCPU: 8, wantMem: 32768},
+		{mt: "n4d-custom-8-32768", wantCPU: 8, wantMem: 32768},
 	}
 	for _, tc := range tests {
 		got, err := GetMachineType("proj", "us-central1-a", tc.mt)
@@ -434,6 +439,27 @@ func TestGetMachineType_SynthesizesCustomMachineTypes(t *testing.T) {
 		}
 		if got.GuestCpus != tc.wantCPU || got.MemoryMb != tc.wantMem {
 			t.Errorf("GetMachineType(%q) = (%d vCPU, %d MiB), want (%d, %d)", tc.mt, got.GuestCpus, got.MemoryMb, tc.wantCPU, tc.wantMem)
+		}
+	}
+}
+
+func TestGetMachineType_DoesNotSynthesizeGPUOrUnknownCustomTypes(t *testing.T) {
+	resetComputeServiceForTest(t)
+	var apiCalls atomic.Int32
+	sentinelErr := errors.New("reached compute API")
+	newComputeService = func(context.Context) (*compute.Service, error) {
+		apiCalls.Add(1)
+		return nil, sentinelErr
+	}
+
+	for _, mt := range []string{"g2-custom-48-196608", "g4-custom-48-196608", "foo-custom-4-16384"} {
+		before := apiCalls.Load()
+		_, err := GetMachineType("proj", "us-central1-a", mt)
+		if !errors.Is(err, sentinelErr) {
+			t.Errorf("GetMachineType(%q) err = %v, want Compute API call (%v)", mt, err, sentinelErr)
+		}
+		if apiCalls.Load() != before+1 {
+			t.Errorf("GetMachineType(%q) Compute API calls delta = %d, want 1", mt, apiCalls.Load()-before)
 		}
 	}
 }

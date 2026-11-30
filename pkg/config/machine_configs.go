@@ -34,9 +34,10 @@ import (
 
 const machineTypeAPITimeout = 30 * time.Second
 
-// gceCustomMachineTypeRegex matches GCE custom machine types ([series-]custom-<vcpus>-<memoryMb>[-ext])
+// gceCustomMachineTypeRegex matches GCE CPU-only custom machine types
+// ([series-]custom-<vcpus>-<memoryMb>[-ext]) for general-purpose custom-capable series,
 // which are dynamically constructed at instance creation and return 404 from compute.v1.machineTypes.get.
-var gceCustomMachineTypeRegex = regexp.MustCompile(`^(?:[a-z0-9]+-)?custom-(\d+)-(\d+)(?:-ext)?$`)
+var gceCustomMachineTypeRegex = regexp.MustCompile(`^(?:(?:e2|n1|n2|n2d|n4|n4a|n4d)-)?custom-(\d+)-(\d+)(?:-ext)?$`)
 
 var (
 	machineTypeCache sync.Map // map[string]*compute.MachineType

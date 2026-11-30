@@ -849,7 +849,7 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
 	list := func(ver string) (*unstructured.UnstructuredList, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 		defer cancel()
 		return client.Resource(kueueGVR(ver, "workloads")).Namespace(ns).List(ctx, listOpts)
 	}

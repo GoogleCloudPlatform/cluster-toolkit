@@ -658,7 +658,7 @@ func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) s
 
 var gceCPUMachinePrefixes = []string{
 	"e2-", "f1-", "g1-",
-	"n1-", "n2-", "n2d-", "n4-", "n4a-",
+	"n1-", "n2-", "n2d-", "n4-", "n4a-", "n4d-",
 	"c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
 	"t2a-", "t2d-",
 	"m1-", "m2-", "m3-", "m4-",
@@ -672,7 +672,7 @@ func hasGCECPUPrefix(lower string) bool {
 }
 
 func isKnownGCECPUMachineSeries(lower string) bool {
-	return isCustomMachineType(lower) || hasGCECPUPrefix(lower)
+	return strings.HasPrefix(lower, "custom-") || hasGCECPUPrefix(lower)
 }
 
 func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasComputeClass bool) (string, error) {
@@ -682,7 +682,7 @@ func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasCom
 	}
 	lower := strings.ToLower(strings.TrimSpace(computeType))
 	napPassthrough := g.napEnabled && !config.IsKnownAccelerator(computeType) && strings.Contains(computeType, "-")
-	if !isKnownGCECPUMachineSeries(lower) || !napPassthrough {
+	if !isKnownGCECPUMachineSeries(lower) {
 		lazyResolved, ok, capErr := g.resolveMachineTypeViaLazyCapacity(computeType)
 		if capErr != nil {
 			return "", fmt.Errorf("%w (failed to inspect cluster node pool machine capabilities: %w)", shortErr, capErr)
@@ -1372,22 +1372,23 @@ func (g *GKEOrchestrator) nodePoolTopologiesForMachine(machineType string) []str
 	return topologies
 }
 
-func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, error) {
+func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, bool, error) {
 	// ResourceFlavors store accelerator selectors under spec.nodeLabels (not metadata.labels),
 	// so server-side metadata labelSelector misses standard Kueue flavors; filter client-side.
 	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):
-			return nil, nil
+			return nil, false, nil
 		case k8s.IsForbiddenError(err):
 			logging.Warn("Could not query Kueue ResourceFlavors for topology (%v); falling back to Nodes.", err)
-			return nil, nil
+			return nil, false, nil
 		default:
-			return nil, fmt.Errorf("failed to query Kueue ResourceFlavors for topology: %w", err)
+			return nil, false, fmt.Errorf("failed to query Kueue ResourceFlavors for topology: %w", err)
 		}
 	}
 	var topos []string
+	hasUnpinned := false
 	for _, item := range items {
 		rfAccel, _, _ := unstructured.NestedString(item.Object, "spec", "nodeLabels", k8s.GKETPUAcceleratorLabel)
 		if rfAccel == "" {
@@ -1398,9 +1399,11 @@ func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabe
 		}
 		if topo, _, _ := unstructured.NestedString(item.Object, "spec", "nodeLabels", tpuTopologyLabel); strings.TrimSpace(topo) != "" {
 			topos = append(topos, strings.TrimSpace(topo))
+		} else {
+			hasUnpinned = true
 		}
 	}
-	return topos, nil
+	return topos, hasUnpinned, nil
 }
 
 func toTopologySet(values ...[]string) map[string]bool {
@@ -1431,14 +1434,15 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 	}
 
 	var discovered []string
+	hasUnpinned := false
 	if g.kueueEnabled() {
-		discovered, err = g.queryResourceFlavorTopologies(kc, accelLabel)
+		discovered, hasUnpinned, err = g.queryResourceFlavorTopologies(kc, accelLabel)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	if len(discovered) == 0 {
+	if len(discovered) == 0 || hasUnpinned {
 		selector := fmt.Sprintf("%s=%s", k8s.GKETPUAcceleratorLabel, accelLabel)
 		nodes, err := kc.ListResources(k8s.NodeGVR, "", selector, "")
 		if err != nil {

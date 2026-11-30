@@ -1297,3 +1297,34 @@ func TestPathwaysHeadPool_RejectsIntegratedAcceleratorPools(t *testing.T) {
 		t.Errorf("validatePathwaysHeadNodePool(pathways-np-tpu) err = %v, want not a CPU node pool", err)
 	}
 }
+
+func TestResolveUnmatchedComputeType_AbsentCPUOnNonNAPSkipsLazyCapacity(t *testing.T) {
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			t.Errorf("unexpected Compute API lookup for %q on absent CPU compute-type", mt)
+			return nil, errors.New("should not call Compute API")
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.capacityLocation = "us-central1-a"
+	orc.machineTypeClient = mtClient
+	orc.napEnabled = false
+	orc.clusterDesc = gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: []gkeJobNodePool{
+			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+		},
+	}
+
+	_, err := orc.resolveUnmatchedComputeType("n2-standard-64", false)
+	if err == nil {
+		t.Fatal("resolveUnmatchedComputeType(absent CPU on non-NAP) = nil, want error")
+	}
+	if strings.Contains(err.Error(), "failed to inspect cluster node pool machine capabilities") {
+		t.Errorf("resolveUnmatchedComputeType() error = %q, must not wrap lazy-capacity failure", err)
+	}
+	if got := mtClient.total.Load(); got != 0 {
+		t.Errorf("GetMachineType calls = %d, want 0 for known GCE CPU series on non-NAP cluster", got)
+	}
+}
