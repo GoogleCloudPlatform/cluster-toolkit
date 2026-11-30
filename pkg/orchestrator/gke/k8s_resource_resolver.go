@@ -1391,6 +1391,11 @@ func (g *GKEOrchestrator) populateSliceTopology(job *orchestrator.JobDefinition,
 			job.Topology = shorthandTopo
 		}
 	}
+	if job.Topology != "" {
+		if err := validateK8sTPUTopology(job.MachineType, job.Topology); err != nil {
+			return err
+		}
+	}
 	if err := g.validateSliceHardwareMatch(job, sliceName, s); err != nil {
 		return err
 	}
@@ -1402,9 +1407,9 @@ func (g *GKEOrchestrator) populateSliceTopology(job *orchestrator.JobDefinition,
 			job.Topology = derived
 			logging.Info("Derived topology %q from TPU slice %q (%d nodes).", job.Topology, sliceName, s.NodesPerSlice)
 		}
-	}
-	if job.Topology != "" {
-		return validateK8sTPUTopology(job.MachineType, job.Topology)
+		if job.Topology != "" {
+			return validateK8sTPUTopology(job.MachineType, job.Topology)
+		}
 	}
 	return nil
 }

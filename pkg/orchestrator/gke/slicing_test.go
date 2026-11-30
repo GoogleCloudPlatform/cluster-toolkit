@@ -349,3 +349,59 @@ func TestResolveTPURequirements_MixedClusterStaticTPU7xNotStaticSlicing(t *testi
 		t.Errorf("dyn-lq PlacementPolicy = %q, want empty", dynJob.PlacementPolicy)
 	}
 }
+
+func TestValidateTPU7xTopology_TwistedAndWhitespace(t *testing.T) {
+	tests := []struct {
+		name        string
+		topology    string
+		machineType string
+		wantErr     string
+	}{
+		{name: "valid_twisted", topology: "4x4x8_twisted", machineType: "tpu7x-standard-4t"},
+		{name: "valid_twisted_mixed_case_padded", topology: " 4X8X8_TWISTED ", machineType: "tpu7x-standard-4t"},
+		{name: "whitespace_only_prompts_flag", topology: "   ", machineType: "tpu7x-standard-4t", wantErr: "must be specified explicitly via --topology"},
+		{name: "invalid_twisted_shape", topology: "4x4x4_twisted", machineType: "tpu7x-standard-4t", wantErr: "not a supported twisted torus shape"},
+		{name: "single_chip_tpu7x_1t_rejected", topology: "4x4x8_twisted", machineType: "tpu7x-standard-1t", wantErr: "TPU 7x 4-chip machine types"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateTPU7xTopology(tc.topology, tc.machineType)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateTPU7xTopology(%q, %q) unexpected error: %v", tc.topology, tc.machineType, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateTPU7xTopology(%q, %q) err = %v, want substring %q", tc.topology, tc.machineType, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestVerifyDynamicSlicingActive_RejectsTPU7x1tAndNormalizesCache(t *testing.T) {
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.namespace = "default"
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckWithActive("ds-ac", sliceAdmissionCheckController, "True")},
+			"localqueues":     {testLocalQueueObject("default", "dyn-lq", "dyn-cq")},
+			"clusterqueues":   {testCQSpec("dyn-cq", map[string]any{"admissionChecks": []any{"ds-ac"}})},
+		},
+	}
+
+	active1t, err := orc.verifyDynamicSlicingActive("tpu7x-standard-1t", "tpu7x-standard-1t", "4x4x8_twisted", "us-central1-a", "my-proj", "dyn-lq")
+	if err != nil || active1t {
+		t.Fatalf("tpu7x-standard-1t verifyDynamicSlicingActive = (%v, %v), want (false, nil)", active1t, err)
+	}
+
+	active4t, err := orc.verifyDynamicSlicingActive("tpu7x-standard-4t", "tpu7x-standard-4t", " 4X4X8_TWISTED ", "us-central1-a", "my-proj", "dyn-lq")
+	if err != nil || !active4t {
+		t.Fatalf("tpu7x-standard-4t mixed-case verifyDynamicSlicingActive = (%v, %v), want (true, nil)", active4t, err)
+	}
+	if _, ok := orc.dynamicSlicingCache[dynamicSlicingCacheKey("tpu7x-standard-4t", "4x4x8_twisted", "default", "dyn-lq")]; !ok {
+		t.Errorf("expected normalized lowercase topology key in dynamicSlicingCache, got keys: %v", orc.dynamicSlicingCache)
+	}
+}

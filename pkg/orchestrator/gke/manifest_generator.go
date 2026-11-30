@@ -292,6 +292,7 @@ func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition,
 func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (ManifestOptions, error) {
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
+	job.Topology = strings.ToLower(strings.TrimSpace(job.Topology))
 	originalAccelType := job.ComputeType
 
 	schedOpts := g.buildSchedulingOptions(job, profile, originalAccelType, isDynamicSlicing, isStaticSlicing)
