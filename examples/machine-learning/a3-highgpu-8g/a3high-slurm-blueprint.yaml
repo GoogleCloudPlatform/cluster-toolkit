@@ -26,8 +26,8 @@ vars:
 
   # Maximum throughput of the lustre instance in MBps per TiB
   per_unit_storage_throughput: 500
-  source_image_project_id: ubuntu-os-cloud
-  source_image_family: ubuntu-2204-lts
+  source_image_project_id: advanced-compute-images
+  source_image_family: aci-gpu-u2204-cuda-130-nvidia-580-amd64
   local_mount_homefs: /home
   instance_image:
     project: $(vars.project_id)
@@ -212,8 +212,10 @@ deployment_groups:
               distribution: "{{ ansible_distribution | lower }}{{ ansible_distribution_version | replace('.','') }}"
               package_url: https://developer.download.nvidia.com/compute/cuda/repos/{{ distribution }}/x86_64/cuda-keyring_1.1-1_all.deb
               package_filename: /tmp/{{ package_url | basename }}
+              # CUDA toolkit 13.0 is provided by the base image (/usr/local/cuda-13.0).
+              # The image ships NVIDIA modules prebuilt for its stock kernel only, so
+              # the DKMS driver is still installed to build modules for the TCPX kernel.
               nvidia_packages:
-              - cuda-toolkit-12-8
               - nvidia-dkms-580-server-open
               - nvidia-driver-580-server-open
               - datacenter-gpu-manager-4-core=1:4.6.1-1
@@ -236,7 +238,7 @@ deployment_groups:
                 update_cache: yes
                 allow_downgrade: yes
 
-            - name: Freeze NVIDIA drivers and CUDA
+            - name: Freeze NVIDIA drivers
               ansible.builtin.dpkg_selections:
                 name: "{{ item.split('=')[0] }}"
                 selection: hold
@@ -310,6 +312,11 @@ deployment_groups:
           set -e -o pipefail
           DEBIAN_FRONTEND=noninteractive
 
+          # The base image already provides the Google Cloud CLI and its apt source.
+          if command -v gcloud >/dev/null 2>&1; then
+            exit 0
+          fi
+
           apt-get -y install apt-transport-https ca-certificates gnupg curl
           curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
           echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | tee -a /etc/apt/sources.list.d/google-cloud-sdk.list
@@ -335,6 +342,11 @@ deployment_groups:
         content: |
           #!/bin/bash
           set -e -o pipefail
+          # The base image pins Ubuntu's HDF5 packages out of apt; the Slurm build
+          # needs libhdf5-dev.
+          rm -f /etc/apt/preferences.d/block-hdf5
+          # Run the playbook with the Ansible that the startup-script module installs.
+          export PATH=/usr/local/ghpc-venv/bin:$PATH
           ansible-galaxy role install googlecloudplatform.google_cloud_ops_agents
           ansible-pull \
               -U https://github.com/GoogleCloudPlatform/slurm-gcp -C $(vars.build_slurm_from_git_ref) \
@@ -348,8 +360,11 @@ deployment_groups:
           #!/bin/bash
           set -e -o pipefail
           export DEBIAN_FRONTEND=noninteractive
-          curl -fsSL https://us-apt.pkg.dev/doc/repo-signing-key.gpg | gpg --yes --dearmor -o /usr/share/keyrings/lustre-client.gpg
-          echo "deb [signed-by=/usr/share/keyrings/lustre-client.gpg] https://us-apt.pkg.dev/projects/lustre-client-binaries lustre-client-ubuntu-jammy main" > /etc/apt/sources.list.d/artifact-registry.list
+          # The base image already configures the Managed Lustre client apt source.
+          if ! grep -rqs lustre-client-binaries /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            curl -fsSL https://us-apt.pkg.dev/doc/repo-signing-key.gpg | gpg --yes --dearmor -o /usr/share/keyrings/lustre-client.gpg
+            echo "deb [signed-by=/usr/share/keyrings/lustre-client.gpg] https://us-apt.pkg.dev/projects/lustre-client-binaries lustre-client-ubuntu-jammy main" > /etc/apt/sources.list.d/artifact-registry.list
+          fi
           apt-get update
           TCPX_KERNEL_VERSION=`(ls -d /lib/modules/*tcpx* 2>/dev/null || true) | sort -V | tail -n 1 | xargs -r basename`
           if [ -n "${TCPX_KERNEL_VERSION}" ]; then
@@ -476,6 +491,12 @@ deployment_groups:
               register: gcp_kernel_packages
               changed_when: false
               check_mode: no # Always run this check, even in check mode
+            - name: Release holds on the standard GCP kernel packages
+              ansible.builtin.dpkg_selections:
+                name: "{{ item }}"
+                selection: install
+              loop: [linux-gcp, linux-image-gcp, linux-headers-gcp]
+              when: gcp_kernel_packages.stdout_lines | length > 0
             - name: Remove all standard GCP kernel packages
               ansible.builtin.package:
                 name: "{{ ['linux-gcp', 'linux-image-gcp', 'linux-headers-gcp'] + gcp_kernel_packages.stdout_lines }}"
