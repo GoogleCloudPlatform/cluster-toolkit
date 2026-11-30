@@ -125,7 +125,7 @@ while true; do
 	# Dynamically extract the failed zone from the job logs if failure was due to capacity exhaustion.
 	# Route Managed Lustre resource exhaustion to LUSTRE_EXCLUDE_ZONES so a working compute ZONE is preserved.
 	FAILED_LUSTRE_ZONE=""
-	if grep -A 6 -i -E "resource exhausted|not enough resources|stockout" "$JOB_LOGS" | grep -q -i -E "with[[:space:]]+.*(google_lustre_instance|module\.homefs)"; then
+	if grep -A 6 -i -E "resource[_ ]?exhausted|not enough resources|stockout" "$JOB_LOGS" | grep -q -i -E "with[[:space:]]+.*google_lustre_instance"; then
 		FAILED_LUSTRE_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
 		if [ -z "$FAILED_LUSTRE_ZONE" ]; then
 			FAILED_LUSTRE_ZONE=$(sed -n 's/.*LUSTRE_ZONE: \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
@@ -151,7 +151,7 @@ while true; do
 			FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
 			if [ -z "$FAILED_ZONE" ]; then
 				# Only fall back to deployed zone if the logs confirm a VM/TPU/NetApp capacity or stockout error
-				if grep -q -i -E "ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available|not enough resources available|resource exhausted|resource pool is currently exhausted|stockout" "$JOB_LOGS"; then
+				if grep -q -i -E "ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available|not enough resources available|resource[_ ]?exhausted|resource pool is currently exhausted|stockout" "$JOB_LOGS"; then
 					FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
 				fi
 			fi
