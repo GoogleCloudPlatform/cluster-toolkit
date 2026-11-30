@@ -42,6 +42,10 @@ const (
 	GKENodePoolLabel       = "cloud.google.com/gke-nodepool"
 	GKEAcceleratorLabel    = "cloud.google.com/gke-accelerator"
 	NvidiaGPUProductLabel  = "nvidia.com/gpu.product"
+	AMDGPUProductLabel     = "amd.com/gpu.product-name"
+	// BetaAMDGPUProductLabel is the legacy product-name label emitted alongside
+	// AMDGPUProductLabel by the AMD GPU Operator / ROCm/k8s-device-plugin Node Labeller.
+	BetaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
 
 	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
 	BetaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
@@ -273,6 +277,9 @@ func (inv *Inventory) gpuSummaryLines() []string {
 		}
 		lines = append(lines, formatGPUSummaryLine(name, pool))
 	}
+	if len(inv.PoolNames) == 0 && inv.GPUPoolCap != nil && inv.GPUPoolCap.IsGPU {
+		lines = append(lines, formatGPUSummaryLine("", *inv.GPUPoolCap))
+	}
 	return lines
 }
 
@@ -363,14 +370,14 @@ func countMatchingSlices(sliceList []SliceInfo, tpu *TPUInventory) (int, bool) {
 }
 
 func formatGPUSummaryLine(poolKey string, pool PoolCapacity) string {
-	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, poolKey)
+	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, poolKey, pool.GPUType, pool.GPUResourceName, "gpu")
 	details := []string{
 		fmt.Sprintf("%d/%d ready %s", pool.ReadyNodes, pool.TotalNodes, pluralize(pool.TotalNodes, "node", "nodes")),
 	}
 	if pool.NodePoolName != "" && pool.NodePoolName != label {
 		details = append(details, "pool="+pool.NodePoolName)
 	}
-	if pool.GPUType != "" {
+	if pool.GPUType != "" && pool.GPUType != label {
 		details = append(details, "gpu="+pool.GPUType)
 	}
 	if pool.GPUsPerNode > 0 {
@@ -583,7 +590,7 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	hasGKE := hasGKELabels(labels)
 
 	observedInstanceLabel := strings.TrimSpace(labels[InstanceTypeLabel])
-	observedGPUProductLabel := strings.TrimSpace(labels[NvidiaGPUProductLabel])
+	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
 	rawInstance := firstNonEmpty(observedInstanceLabel, labels[BetaInstanceTypeLabel])
@@ -603,30 +610,69 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	poolKey := firstNonEmpty(machineType, nodePool, fallbackClassPoolKey(isTPU, isGPU))
 
 	return nodeSnapshot{
-		ready:             isNodeReady(node),
-		cpuMilli:          cpuMilli,
-		memMiB:            memMiB,
-		tpus:              tpus,
-		gpus:              gpus,
-		isTPU:             isTPU,
-		isGPU:             isGPU,
-		tpuType:           tpuType,
-		gpuType:           gpuType,
-		gpuResourceName:   gpuResourceName,
-		instanceTypeLabel: observedInstanceLabel,
-		gpuProductLabel:   observedGPUProductLabel,
-		gkeAccelLabel:     observedGKEAccelLabel,
-		gkeTPUAccelLabel:  observedGKETPUAccelLabel,
-		machineType:       machineType,
-		poolKey:           poolKey,
-		nodePool:          nodePool,
-		topology:          topology,
-		sliceName:         sliceName,
-		hasTPUSlice:       hasTPUSlice,
-		hasGKE:            hasGKE,
-		hasPartition:      hasPartition,
-		controlPlane:      isControlPlaneNode(labels),
-		systemPool:        isSystemPoolNode(node, nodePool),
+		ready:              isNodeReady(node),
+		cpuMilli:           cpuMilli,
+		memMiB:             memMiB,
+		tpus:               tpus,
+		gpus:               gpus,
+		isTPU:              isTPU,
+		isGPU:              isGPU,
+		tpuType:            tpuType,
+		gpuType:            gpuType,
+		gpuResourceName:    gpuResourceName,
+		instanceTypeLabel:  observedInstanceLabel,
+		gpuProductLabelKey: observedGPUProductKey,
+		gpuProductLabel:    observedGPUProductLabel,
+		gkeAccelLabel:      observedGKEAccelLabel,
+		gkeTPUAccelLabel:   observedGKETPUAccelLabel,
+		machineType:        machineType,
+		poolKey:            poolKey,
+		nodePool:           nodePool,
+		topology:           topology,
+		sliceName:          sliceName,
+		hasTPUSlice:        hasTPUSlice,
+		hasGKE:             hasGKE,
+		hasPartition:       hasPartition,
+		controlPlane:       isControlPlaneNode(labels),
+		systemPool:         isSystemPoolNode(node, nodePool),
+	}
+}
+
+// DefaultGPUProductLabelKey returns the standard vendor GPU product node label key for a known
+// gpuResourceName vendor prefix when a caller provides GPUProductLabel without GPUProductLabelKey.
+// Returns "" for empty or unrecognized vendors so callers fail closed rather than guessing a vendor label.
+func DefaultGPUProductLabelKey(gpuResourceName string) string {
+	res := strings.TrimSpace(gpuResourceName)
+	switch {
+	case strings.HasPrefix(res, "nvidia.com/"):
+		return NvidiaGPUProductLabel
+	case strings.HasPrefix(res, "amd.com/"):
+		return AMDGPUProductLabel
+	default:
+		return ""
+	}
+}
+
+func firstMatchingLabel(labels map[string]string, keys ...string) (key, val string) {
+	for _, k := range keys {
+		if v := strings.TrimSpace(labels[k]); v != "" {
+			return k, v
+		}
+	}
+	return "", ""
+}
+
+func pickNodeGPUProductLabel(labels map[string]string, gpuResourceName string) (key, val string) {
+	res := strings.TrimSpace(gpuResourceName)
+	switch {
+	case strings.HasPrefix(res, "nvidia.com/"):
+		return firstMatchingLabel(labels, NvidiaGPUProductLabel)
+	case strings.HasPrefix(res, "amd.com/"):
+		return firstMatchingLabel(labels, AMDGPUProductLabel, BetaAMDGPUProductLabel)
+	case res == "":
+		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel)
+	default:
+		return "", ""
 	}
 }
 
@@ -718,6 +764,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	b.allTPUType = minNonEmpty(b.allTPUType, snap.tpuType)
 	b.allGPUType = minNonEmpty(b.allGPUType, snap.gpuType)
 	b.allInstanceLabel.observe(snap.instanceTypeLabel)
+	b.allGPUProductKey.observe(snap.gpuProductLabelKey)
 	b.allGPUProductLabel.observe(snap.gpuProductLabel)
 	b.allGKEAccelLabel.observe(snap.gkeAccelLabel)
 	b.allGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
@@ -732,6 +779,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 		b.readyTPUType = minNonEmpty(b.readyTPUType, snap.tpuType)
 		b.readyGPUType = minNonEmpty(b.readyGPUType, snap.gpuType)
 		b.readyInstanceLabel.observe(snap.instanceTypeLabel)
+		b.readyGPUProductKey.observe(snap.gpuProductLabelKey)
 		b.readyGPUProductLabel.observe(snap.gpuProductLabel)
 		b.readyGKEAccelLabel.observe(snap.gkeAccelLabel)
 		b.readyGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
@@ -748,6 +796,14 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	}
 }
 
+func resolveObservedGPUProduct(keyObs, valObs observedLabel) (string, string) {
+	k, v := keyObs.resolved(), valObs.resolved()
+	if k == "" || v == "" {
+		return "", ""
+	}
+	return k, v
+}
+
 func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 	c := b.cap
 	c.MachineType = firstNonEmpty(b.readyMachineType, b.allMachineType)
@@ -756,12 +812,12 @@ func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 	c.GPUResourceName = b.key.gpuResourceName
 	if b.cap.ReadyNodes > 0 {
 		c.InstanceTypeLabel = b.readyInstanceLabel.resolved()
-		c.GPUProductLabel = b.readyGPUProductLabel.resolved()
+		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.readyGPUProductKey, b.readyGPUProductLabel)
 		c.GKEAcceleratorLabel = b.readyGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.readyGKETPUAccelLabel.resolved()
 	} else {
 		c.InstanceTypeLabel = b.allInstanceLabel.resolved()
-		c.GPUProductLabel = b.allGPUProductLabel.resolved()
+		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.allGPUProductKey, b.allGPUProductLabel)
 		c.GKEAcceleratorLabel = b.allGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.allGKETPUAccelLabel.resolved()
 	}
@@ -887,6 +943,7 @@ func finalizePools(inv *Inventory, builders map[poolGroupKey]*poolBuilder) {
 		inv.Pools[name] = finalizeBuilderCapacity(b)
 	}
 	inv.CPUPoolCap = selectCPUPoolCap(inv)
+	inv.GPUPoolCap = selectGPUPoolCap(inv)
 }
 
 func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
@@ -905,6 +962,43 @@ func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
 		}
 	}
 	return best
+}
+
+func selectGPUPoolCap(inv *Inventory) *PoolCapacity {
+	var best *PoolCapacity
+	bestName := ""
+
+	for _, name := range inv.PoolNames {
+		pool := inv.Pools[name]
+		if !pool.IsGPU {
+			continue
+		}
+		if best == nil || isBetterGPUPool(name, pool, bestName, *best) {
+			p := pool
+			best = &p
+			bestName = name
+		}
+	}
+	return best
+}
+
+func isBetterGPUPool(candName string, cand PoolCapacity, curName string, cur PoolCapacity) bool {
+	if c := cmp.Compare(PoolPreferenceScore(cand), PoolPreferenceScore(cur)); c != 0 {
+		return c > 0
+	}
+	if c := cmp.Compare(cand.ReadyNodes, cur.ReadyNodes); c != 0 {
+		return c > 0
+	}
+	if c := cmp.Compare(cand.TotalNodes, cur.TotalNodes); c != 0 {
+		return c > 0
+	}
+	if c := cmp.Compare(cand.GPUsPerNode, cur.GPUsPerNode); c != 0 {
+		return c > 0
+	}
+	if c := cmp.Compare(cand.AllocatableCPUMilli, cur.AllocatableCPUMilli); c != 0 {
+		return c > 0
+	}
+	return candName < curName
 }
 
 // HasUsableCapacity reports whether the pool is usable for scheduling: CPU pools are always usable,

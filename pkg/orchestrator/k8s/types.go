@@ -154,6 +154,7 @@ type PoolCapacity struct {
 	GPUType                string
 	GPUResourceName        string
 	InstanceTypeLabel      string
+	GPUProductLabelKey     string
 	GPUProductLabel        string
 	GKEAcceleratorLabel    string
 	GKETPUAcceleratorLabel string
@@ -223,9 +224,10 @@ type Inventory struct {
 	Pools     map[string]PoolCapacity
 	PoolNames []string
 
-	// CPUPoolCap and TPUPoolCap are tracked separately so mixed CPU control-plane + TPU worker
-	// clusters never let small CPU nodes override TPU worker pod sizing.
+	// CPUPoolCap, GPUPoolCap, and TPUPoolCap are tracked separately so mixed CPU control-plane +
+	// accelerator worker clusters never let small CPU nodes override accelerator pod sizing.
 	CPUPoolCap *PoolCapacity
+	GPUPoolCap *PoolCapacity
 	TPUPoolCap *PoolCapacity
 
 	TPU            *TPUInventory
@@ -313,6 +315,8 @@ type poolBuilder struct {
 	readyGPUType          string
 	allInstanceLabel      observedLabel
 	readyInstanceLabel    observedLabel
+	allGPUProductKey      observedLabel
+	readyGPUProductKey    observedLabel
 	allGPUProductLabel    observedLabel
 	readyGPUProductLabel  observedLabel
 	allGKEAccelLabel      observedLabel
@@ -332,30 +336,31 @@ type poolBuilder struct {
 }
 
 type nodeSnapshot struct {
-	ready             bool
-	cpuMilli          int64
-	memMiB            int
-	tpus              int
-	gpus              int
-	isTPU             bool
-	isGPU             bool
-	tpuType           string
-	gpuType           string
-	gpuResourceName   string
-	instanceTypeLabel string
-	gpuProductLabel   string
-	gkeAccelLabel     string
-	gkeTPUAccelLabel  string
-	machineType       string
-	poolKey           string
-	nodePool          string
-	topology          string
-	sliceName         string
-	hasTPUSlice       bool
-	hasGKE            bool
-	hasPartition      bool
-	controlPlane      bool
-	systemPool        bool
+	ready              bool
+	cpuMilli           int64
+	memMiB             int
+	tpus               int
+	gpus               int
+	isTPU              bool
+	isGPU              bool
+	tpuType            string
+	gpuType            string
+	gpuResourceName    string
+	instanceTypeLabel  string
+	gpuProductLabelKey string
+	gpuProductLabel    string
+	gkeAccelLabel      string
+	gkeTPUAccelLabel   string
+	machineType        string
+	poolKey            string
+	nodePool           string
+	topology           string
+	sliceName          string
+	hasTPUSlice        bool
+	hasGKE             bool
+	hasPartition       bool
+	controlPlane       bool
+	systemPool         bool
 }
 
 type crdDiscoveryResult struct {

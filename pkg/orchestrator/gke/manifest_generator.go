@@ -468,13 +468,59 @@ func (g *GKEOrchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts S
 
 	opts.TopologyAnnotation = g.buildTopologyAnnotation(*opts)
 
-	tolerationsStr, err := g.resolveTolerationsForWorkload(job.MachineType, schedOpts.IsTPU, job.GKENAPProvisioning, job.GKENAPReservation, 16)
+	isTPU := g.isK8sManifestTPU(schedOpts, job, profile)
+	gpuResourceName := g.resolveK8sGPUWorkloadTolerationResource(*opts, job, profile, isTPU)
+	tolerationsStr, err := g.resolveTolerationsForWorkload(job.MachineType, isTPU, gpuResourceName, job.GKENAPProvisioning, job.GKENAPReservation, 16)
 	if err != nil {
 		return err
 	}
 	opts.Tolerations = tolerationsStr
 
 	return nil
+}
+
+func (g *GKEOrchestrator) isK8sManifestTPU(schedOpts SchedulingOptions, job orchestrator.JobDefinition, profile JobProfile) bool {
+	if schedOpts.IsTPU {
+		return true
+	}
+	if g.mode != orchestrator.TypeK8s || profile.IsCPUMachine {
+		return false
+	}
+	if profile.K8sPool != nil {
+		return profile.K8sPool.IsTPU
+	}
+	return defaultTPUHardwareResolver.IsTPUMachine(cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType)))
+}
+
+func (g *GKEOrchestrator) hasK8sGPUTarget(job orchestrator.JobDefinition, profile JobProfile) bool {
+	if profile.K8sPool != nil {
+		return profile.K8sPool.IsGPU
+	}
+	if strings.TrimSpace(profile.GPUResourceName) != "" {
+		return true
+	}
+	if pool, ok := g.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok {
+		return pool.IsGPU
+	}
+	if profile.CapacityCount > 0 {
+		return true
+	}
+	target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
+	if target == "" {
+		return false
+	}
+	if k8s.IsGPUResourceName(target) {
+		return true
+	}
+	_, isGPU, _ := inferFallbackGPUCount(target)
+	return isGPU
+}
+
+func (g *GKEOrchestrator) resolveK8sGPUWorkloadTolerationResource(opts ManifestOptions, job orchestrator.JobDefinition, profile JobProfile, isTPU bool) string {
+	if g.mode != orchestrator.TypeK8s || profile.IsCPUMachine || isTPU || job.CPURequest != "" || job.MemoryRequest != "" || !g.hasK8sGPUTarget(job, profile) {
+		return ""
+	}
+	return strings.TrimSpace(g.resolveGPUResourceName(opts, profile))
 }
 
 func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservationName string) []corev1.Toleration {
@@ -507,7 +553,31 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 	return tolerations
 }
 
-func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, isTPU bool, consumptionModel string, reservationName string, indent int) (string, error) {
+func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
+	res := strings.TrimSpace(gpuResourceName)
+	if res == "" {
+		return nil
+	}
+	tolerations := []corev1.Toleration{
+		{
+			Key:      res,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
+	}
+	// NVIDIA GPU Operator and cluster admins commonly taint MIG and time-sliced GPU nodes
+	// with nvidia.com/gpu:NoSchedule rather than the per-profile resource key.
+	if strings.HasPrefix(res, "nvidia.com/") && res != "nvidia.com/gpu" {
+		tolerations = append(tolerations, corev1.Toleration{
+			Key:      "nvidia.com/gpu",
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		})
+	}
+	return tolerations
+}
+
+func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, isTPU bool, gpuResourceName string, consumptionModel string, reservationName string, indent int) (string, error) {
 	var tolerations []corev1.Toleration
 	if g.mode == orchestrator.TypeK8s {
 		if isTPU {
@@ -516,6 +586,8 @@ func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, 
 				Operator: corev1.TolerationOpExists,
 				Effect:   corev1.TaintEffectNoSchedule,
 			})
+		} else if gpuResourceName != "" {
+			tolerations = append(tolerations, k8sGPUTolerations(gpuResourceName)...)
 		}
 	} else {
 		// Copy the slice to avoid mutating any shared underlying array returned by GetTolerations

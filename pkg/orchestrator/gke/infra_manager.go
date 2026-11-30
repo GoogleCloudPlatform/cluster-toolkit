@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -551,7 +552,7 @@ func (g *GKEOrchestrator) injectTolerationsAndLabels(data map[interface{}]interf
 	if !ok {
 		return
 	}
-	appendControllerTolerations(podSpec)
+	g.appendControllerTolerations(podSpec)
 
 	if podMeta, ok := template["metadata"].(map[interface{}]interface{}); ok {
 		labels, ok := podMeta["labels"].(map[interface{}]interface{})
@@ -591,25 +592,67 @@ func matchDeploymentPodSpec(data map[interface{}]interface{}, deployNames ...str
 	return podSpec, template, ok
 }
 
-func appendControllerTolerations(podSpec map[interface{}]interface{}) {
-	tolerations := []interface{}{
-		map[interface{}]interface{}{
-			"key":      "nvidia.com/gpu",
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
-		map[interface{}]interface{}{
-			"key":      k8s.GKESystemTaintKey,
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
+func (g *GKEOrchestrator) discoveredControllerGPUResources() []string {
+	if g == nil || g.inventory == nil {
+		return nil
 	}
+	seen := make(map[string]struct{})
+	addResource := func(pool k8s.PoolCapacity) {
+		if !pool.IsGPU {
+			return
+		}
+		res := strings.TrimSpace(pool.GPUResourceName)
+		if res == "" || res == "nvidia.com/gpu" || res == k8s.GKESystemTaintKey {
+			return
+		}
+		seen[res] = struct{}{}
+	}
+	for _, name := range g.inventory.PoolNames {
+		addResource(g.inventory.Pools[name])
+	}
+	if len(g.inventory.PoolNames) == 0 && g.inventory.GPUPoolCap != nil {
+		addResource(*g.inventory.GPUPoolCap)
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
 
-	if existingTolerations, ok := podSpec["tolerations"].([]interface{}); ok {
-		podSpec["tolerations"] = append(existingTolerations, tolerations...)
-	} else {
-		podSpec["tolerations"] = tolerations
+func hasNoScheduleExistsToleration(existing []interface{}, key string) bool {
+	for _, raw := range existing {
+		m, ok := raw.(map[interface{}]interface{})
+		if !ok {
+			continue
+		}
+		k, _ := m["key"].(string)
+		op, _ := m["operator"].(string)
+		eff, _ := m["effect"].(string)
+		val, _ := m["value"].(string)
+		if k == key && op == "Exists" && (eff == "" || eff == "NoSchedule") && val == "" {
+			return true
+		}
 	}
+	return false
+}
+
+func (g *GKEOrchestrator) appendControllerTolerations(podSpec map[interface{}]interface{}) {
+	keys := []string{"nvidia.com/gpu", k8s.GKESystemTaintKey}
+	keys = append(keys, g.discoveredControllerGPUResources()...)
+
+	existing, _ := podSpec["tolerations"].([]interface{})
+	result := append([]interface{}(nil), existing...)
+	for _, key := range keys {
+		if key == "" || hasNoScheduleExistsToleration(result, key) {
+			continue
+		}
+		result = append(result, map[interface{}]interface{}{
+			"key":      key,
+			"operator": "Exists",
+			"effect":   "NoSchedule",
+		})
+	}
+	podSpec["tolerations"] = result
 }
 
 // applyManifests saves manifests under ~/.gcluster/generated and applies them. A non-empty namespace is passed

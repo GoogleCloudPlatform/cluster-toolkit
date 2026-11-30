@@ -5309,14 +5309,14 @@ func TestSchemeGenericNodeSelectorAndCrossTierCollisions(t *testing.T) {
 				LabelScheme: k8s.SchemeGeneric,
 				PoolNames:   []string{"h100", "l4"},
 				Pools: map[string]k8s.PoolCapacity{
-					"h100": {MachineType: "a3-highgpu-8g", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "a3-highgpu-8g", GPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
-					"l4":   {MachineType: "g2-standard-96", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "g2-standard-96", GPUProductLabel: "NVIDIA-L4"},
+					"h100": {MachineType: "a3-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a3-highgpu-8g", GPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
+					"l4":   {MachineType: "g2-standard-96", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "g2-standard-96", GPUProductLabel: "NVIDIA-L4"},
 				},
 			},
 		},
 	}
 	sel := map[string]string{}
-	if err := genOrc.applyPlatformNodeSelectorLabels(sel, SchedulingOptions{}, JobProfile{}, "nvidia-h100-80gb", "a3-highgpu-8g", false, true, false); err != nil {
+	if err := genOrc.applyPlatformNodeSelectorLabels(sel, SchedulingOptions{}, JobProfile{}, "nvidia-h100-80gb", "", "a3-highgpu-8g", false, true, false); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(SchemeGeneric) err = %v", err)
 	}
 	if sel[k8s.InstanceTypeLabel] != "a3-highgpu-8g" || sel[k8s.NvidiaGPUProductLabel] != "NVIDIA-H100-80GB-HBM3" {
@@ -6050,7 +6050,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 				LabelScheme: k8s.SchemeTPUSlice,
 				PoolNames:   []string{"gpu-a100", "cpu-pool"},
 				Pools: map[string]k8s.PoolCapacity{
-					"gpu-a100": {MachineType: "a2-highgpu-8g", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "a2-highgpu-8g", GPUProductLabel: "NVIDIA-A100-SXM4-80GB", ReadyNodes: 2},
+					"gpu-a100": {MachineType: "a2-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a2-highgpu-8g", GPUProductLabel: "NVIDIA-A100-SXM4-80GB", ReadyNodes: 2},
 					"cpu-pool": {MachineType: "n2-standard-16", InstanceTypeLabel: "n2-standard-16", ReadyNodes: 2},
 				},
 			},
@@ -6064,7 +6064,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	schedOpts := SchedulingOptions{
 		NodeAffinityLabels: map[string]string{k8s.InstanceTypeLabel: "a2-highgpu-8g|a2-ultragpu-8g"},
 	}
-	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "a2-highgpu-8g", false, true, false)
+	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "", "a2-highgpu-8g", false, true, false)
 	if err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(GPU on SchemeTPUSlice) err = %v", err)
 	}
@@ -6078,7 +6078,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	// CPU job on SchemeTPUSlice cluster emits observed instance-type selector.
 	cpuPool := tpuSliceOrc.inventory.Pools["cpu-pool"]
 	cpuSel := map[string]string{}
-	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, SchedulingOptions{}, JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "n2-standard-16", false, false, true); err != nil {
+	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, SchedulingOptions{}, JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "", "n2-standard-16", false, false, true); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(CPU on SchemeTPUSlice) err = %v", err)
 	}
 	if cpuSel[k8s.InstanceTypeLabel] != "n2-standard-16" {
@@ -6537,6 +6537,107 @@ func TestFindTargetWorkloadForKind_FailFastOnAuthErrors(t *testing.T) {
 			}
 			if kc.WorkloadCallCount != 1 {
 				t.Errorf("findTargetWorkloadForKind(%s) ListWorkloads calls = %d, want 1", tc.name, kc.WorkloadCallCount)
+			}
+		})
+	}
+}
+
+func TestGenericObservedNodeSelector_AMDAndVendorFallback(t *testing.T) {
+	amdPool := k8s.PoolCapacity{
+		MachineType:        "mi300x-bm",
+		IsGPU:              true,
+		GPUType:            "AMD_INSTINCT_MI300X",
+		GPUResourceName:    "amd.com/gpu",
+		InstanceTypeLabel:  "mi300x-bm",
+		GPUProductLabelKey: k8s.AMDGPUProductLabel,
+		GPUProductLabel:    "AMD_INSTINCT_MI300X",
+		GPUsPerNode:        8,
+		ReadyNodes:         2,
+	}
+	orc := &GKEOrchestrator{
+		mode: orchestrator.TypeK8s,
+		submissionSession: submissionSession{
+			inventory: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				PoolNames:   []string{"amd-pool"},
+				Pools:       map[string]k8s.PoolCapacity{"amd-pool": amdPool},
+			},
+		},
+	}
+
+	// Emits amd.com/gpu.product-name and finds pool via job.ComputeType when K8sPool is nil.
+	selYAML, err := orc.buildNodeSelectorWithProfile(SchedulingOptions{}, orchestrator.JobDefinition{ComputeType: "AMD_INSTINCT_MI300X"}, JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"})
+	if err != nil {
+		t.Fatalf("buildNodeSelectorWithProfile(AMD) err = %v", err)
+	}
+	if !strings.Contains(selYAML, "amd.com/gpu.product-name: AMD_INSTINCT_MI300X") || strings.Contains(selYAML, "nvidia.com/gpu.product") {
+		t.Errorf("AMD nodeSelector = %q, want amd.com/gpu.product-name and no nvidia label", selYAML)
+	}
+
+	// Empty GPUProductLabelKey falls back by vendor: AMD -> amd.com/gpu.product-name, Intel/unknown -> none.
+	amdNoKey := amdPool
+	amdNoKey.GPUProductLabelKey = ""
+	selNoKey := map[string]string{}
+	orc.applyGenericObservedNodeSelector(selNoKey, nil, JobProfile{K8sPool: &amdNoKey}, "", "", true)
+	if selNoKey[k8s.AMDGPUProductLabel] != "AMD_INSTINCT_MI300X" || selNoKey[k8s.NvidiaGPUProductLabel] != "" {
+		t.Errorf("AMD fallback key selector = %v, want amd.com/gpu.product-name only", selNoKey)
+	}
+
+	// Empty pool GPUResourceName uses profile.GPUResourceName when present, and fails closed (no NVIDIA leak) when unknown.
+	amdNoRes := amdNoKey
+	amdNoRes.GPUResourceName = ""
+	selFromProfile := map[string]string{}
+	orc.applyGenericObservedNodeSelector(selFromProfile, nil, JobProfile{K8sPool: &amdNoRes, GPUResourceName: "amd.com/gpu"}, "", "", true)
+	if selFromProfile[k8s.AMDGPUProductLabel] != "AMD_INSTINCT_MI300X" || selFromProfile[k8s.NvidiaGPUProductLabel] != "" {
+		t.Errorf("AMD profile-resource fallback selector = %v, want amd.com/gpu.product-name only", selFromProfile)
+	}
+	selUnknownVendor := map[string]string{}
+	orc.applyGenericObservedNodeSelector(selUnknownVendor, nil, JobProfile{K8sPool: &amdNoRes}, "", "", true)
+	if selUnknownVendor[k8s.NvidiaGPUProductLabel] != "" || selUnknownVendor[k8s.AMDGPUProductLabel] != "" {
+		t.Errorf("unknown vendor resource leaked product label: %v", selUnknownVendor)
+	}
+
+	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Intel-Max"}
+	selIntel := map[string]string{}
+	orc.applyGenericObservedNodeSelector(selIntel, nil, JobProfile{K8sPool: &intelPool}, "", "", true)
+	if len(selIntel) != 0 {
+		t.Errorf("Intel pool with empty product key emitted unexpected selector: %v", selIntel)
+	}
+}
+
+func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.T) {
+	amdPool := k8s.PoolCapacity{
+		MachineType:        "mi300x-bm",
+		IsGPU:              true,
+		GPUType:            "AMD_INSTINCT_MI300X",
+		GPUResourceName:    "amd.com/gpu",
+		GPUProductLabelKey: k8s.AMDGPUProductLabel,
+		GPUProductLabel:    "AMD_INSTINCT_MI300X",
+		GPUsPerNode:        8,
+		ReadyNodes:         2,
+	}
+	amdBetaPool := amdPool
+	amdBetaPool.GPUProductLabelKey = k8s.BetaAMDGPUProductLabel
+	orc := &GKEOrchestrator{mode: orchestrator.TypeK8s}
+
+	// Constraining beta.amd.com/gpu.product-name suppresses GA sibling, and GA constrains beta sibling symmetrically.
+	for _, tc := range []struct {
+		name      string
+		pool      k8s.PoolCapacity
+		sel       map[string]string
+		aff       map[string]string
+		forbidKey string
+	}{
+		{"beta_aff_suppresses_ga", amdPool, map[string]string{}, map[string]string{k8s.BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, k8s.AMDGPUProductLabel},
+		{"beta_sel_suppresses_ga", amdPool, map[string]string{k8s.BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, k8s.AMDGPUProductLabel},
+		{"ga_aff_suppresses_beta", amdBetaPool, map[string]string{}, map[string]string{k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, k8s.BetaAMDGPUProductLabel},
+		{"ga_sel_suppresses_beta", amdBetaPool, map[string]string{k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, k8s.BetaAMDGPUProductLabel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.pool
+			orc.applyGenericObservedNodeSelector(tc.sel, tc.aff, JobProfile{K8sPool: &p}, "", "", true)
+			if _, leaked := tc.sel[tc.forbidKey]; leaked {
+				t.Errorf("%s leaked despite sibling constraint: %v", tc.forbidKey, tc.sel)
 			}
 		})
 	}

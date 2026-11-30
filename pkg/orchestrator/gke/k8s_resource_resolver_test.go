@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 )
@@ -607,5 +608,127 @@ func TestResolveK8sHardwareRequirements_CustomTPUTypePools(t *testing.T) {
 		{name: "unknown_name_does_not_match_tpu_pool", inv: customTPUAndCPU, job: orchestrator.JobDefinition{ComputeType: "tpu-custom", NumSlices: 1}, wantCPU: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { runK8sPoolResolutionCase(t, tc) })
+	}
+}
+
+func TestResolveK8sHardwareRequirements_SummaryGPUPoolCapAndQueryMatching(t *testing.T) {
+	gpuCap := &k8s.PoolCapacity{
+		MachineType:        "g5.4xlarge",
+		IsGPU:              true,
+		GPUType:            "NVIDIA-A10G",
+		GPUResourceName:    "nvidia.com/gpu",
+		GPUProductLabelKey: k8s.NvidiaGPUProductLabel,
+		GPUProductLabel:    "NVIDIA-A10G",
+		GPUsPerNode:        4,
+		ReadyNodes:         2,
+	}
+	summaryGPUInv := &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, GPUPoolCap: gpuCap}
+	for _, tc := range []k8sPoolResolutionCase{
+		{name: "summary_gpu_autodiscover", inv: summaryGPUInv, job: orchestrator.JobDefinition{NumSlices: 1}, wantCap: 4},
+		{name: "summary_gpu_by_machine_type", inv: summaryGPUInv, job: orchestrator.JobDefinition{ComputeType: "g5.4xlarge", NumSlices: 1}, wantCap: 4},
+		{name: "summary_gpu_by_product_label", inv: summaryGPUInv, job: orchestrator.JobDefinition{ComputeType: "NVIDIA-A10G", NumSlices: 1}, wantCap: 4},
+		{name: "summary_gpu_by_resource_name", inv: summaryGPUInv, job: orchestrator.JobDefinition{ComputeType: "nvidia.com/gpu", NumSlices: 1}, wantCap: 4},
+		{name: "summary_gpu_does_not_match_cpu_machine", inv: summaryGPUInv, job: orchestrator.JobDefinition{ComputeType: "n2-standard-8", NumSlices: 1}, wantCPU: true, wantCap: 8},
+		{name: "summary_gpu_does_not_match_other_vendor", inv: summaryGPUInv, job: orchestrator.JobDefinition{ComputeType: "amd.com/gpu", NumSlices: 1}, wantCap: 1},
+		{
+			name: "summary_2way_gpu_and_cpu_ambiguous",
+			inv: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				GPUPoolCap:  gpuCap,
+				CPUPoolCap:  &k8s.PoolCapacity{MachineType: "m6i.4xlarge", AllocatableCPUMilli: 16000, ReadyNodes: 2},
+			},
+			job:     orchestrator.JobDefinition{NumSlices: 1},
+			wantErr: "discovered: g5.4xlarge (NVIDIA-A10G), m6i.4xlarge",
+		},
+		{
+			name: "summary_3way_tpu_gpu_cpu_ambiguous",
+			inv: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				TPU:         &k8s.TPUInventory{TPUType: "v6e"},
+				GPUPoolCap:  gpuCap,
+				CPUPoolCap:  &k8s.PoolCapacity{MachineType: "m6i.4xlarge", AllocatableCPUMilli: 16000, ReadyNodes: 2},
+			},
+			job:     orchestrator.JobDefinition{NumSlices: 1},
+			wantErr: "discovered: g5.4xlarge (NVIDIA-A10G), m6i.4xlarge, v6e",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { runK8sPoolResolutionCase(t, tc) })
+	}
+
+	// matchingK8sGPUPoolsByQuery matches GPUProductLabel/GKEAcceleratorLabel, rejects empty query, and ignores NodePoolName.
+	queryOrc := &GKEOrchestrator{
+		mode: orchestrator.TypeK8s,
+		submissionSession: submissionSession{
+			inventory: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGKE,
+				PoolNames:   []string{"a3-pool"},
+				Pools: map[string]k8s.PoolCapacity{
+					"a3-pool": {
+						MachineType:         "a3-highgpu-8g",
+						NodePoolName:        "gpu-pool-a",
+						IsGPU:               true,
+						GPUType:             "nvidia-h100-80gb",
+						GKEAcceleratorLabel: "nvidia-h100-80gb",
+						GPUProductLabelKey:  k8s.NvidiaGPUProductLabel,
+						GPUProductLabel:     "NVIDIA-H100-80GB-HBM3",
+						GPUResourceName:     "nvidia.com/gpu",
+						GPUsPerNode:         8,
+						ReadyNodes:          2,
+					},
+				},
+			},
+		},
+	}
+	if matches := queryOrc.matchingK8sGPUPoolsByQuery(""); len(matches) != 0 {
+		t.Errorf("matchingK8sGPUPoolsByQuery(\"\") = %+v, want empty", matches)
+	}
+	if matches := queryOrc.matchingK8sGPUPoolsByQuery("gpu-pool-a"); len(matches) != 0 {
+		t.Errorf("matchingK8sGPUPoolsByQuery(NodePoolName) = %+v, want empty", matches)
+	}
+	for _, q := range []string{"NVIDIA-H100-80GB-HBM3", "nvidia-h100-80gb"} {
+		if matches := queryOrc.matchingK8sGPUPoolsByQuery(q); len(matches) != 1 {
+			t.Errorf("matchingK8sGPUPoolsByQuery(%q) len = %d, want 1", q, len(matches))
+		}
+	}
+}
+
+func TestBuildK8sJobProfile_FallbackGPUWarningOnlyWhenDefaulted(t *testing.T) {
+	explicitOrc := &GKEOrchestrator{
+		mode:              orchestrator.TypeK8s,
+		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, ExplicitMode: true}},
+	}
+	unmatchedOrc := &GKEOrchestrator{
+		mode:              orchestrator.TypeK8s,
+		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGeneric}},
+	}
+
+	for _, tc := range []struct {
+		name        string
+		orc         *GKEOrchestrator
+		computeType string
+		wantWarn    string
+		forbidWarn  string
+	}{
+		{"exact_g2_1gpu_no_warn", explicitOrc, "g2-standard-12", "", "requesting 1"},
+		{"exact_a2_1gpu_no_warn", explicitOrc, "a2-highgpu-1g", "", "requesting 1"},
+		{"explicit_mode_amd_warns", explicitOrc, "amd.com/gpu", "explicit mode); requesting 1 amd.com/gpu per pod", "--gpus"},
+		{"unmatched_inventory_warns", unmatchedOrc, "custom-gpu-box", "No matching GPU pool found for \"custom-gpu-box\"", "--gpus"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, restore := logging.CaptureForTesting(t)
+			job := orchestrator.JobDefinition{ComputeType: tc.computeType, NumSlices: 1}
+			_, _, _, err := tc.orc.resolveK8sHardwareRequirements(&job)
+			_, logs := snap()
+			restore()
+			if err != nil {
+				t.Fatalf("resolveK8sHardwareRequirements(%q) err = %v", tc.computeType, err)
+			}
+			if tc.wantWarn != "" && !strings.Contains(logs, tc.wantWarn) {
+				t.Errorf("logs = %q, want substring %q", logs, tc.wantWarn)
+			}
+			if tc.forbidWarn != "" && strings.Contains(logs, tc.forbidWarn) {
+				t.Errorf("logs = %q, must not contain %q", logs, tc.forbidWarn)
+			}
+		})
 	}
 }

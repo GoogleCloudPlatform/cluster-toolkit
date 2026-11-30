@@ -732,7 +732,7 @@ func (g *GKEOrchestrator) injectKueueControllerTolerations(data map[interface{}]
 	if !ok {
 		return
 	}
-	appendControllerTolerations(podSpec)
+	g.appendControllerTolerations(podSpec)
 }
 
 func (g *GKEOrchestrator) prepareKueueManifest(targetVersion string) (string, error) {
