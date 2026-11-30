@@ -848,6 +848,11 @@ controllerManager:
 	if len(tols) != 1 || tols[0].(map[string]any)["effect"] != "PreferNoSchedule" {
 		t.Fatalf("expected explicit GKE toleration override without duplication, got %#v", tols)
 	}
+	gates := extractFeatureGateMap(t, merged)
+	draEnabled, hasDRA := gates["KueueDRAIntegration"]
+	if len(gates) != 5 || !gates["TopologyAwareScheduling"] || !hasDRA || draEnabled {
+		t.Fatalf("expected default 0.19.6 featureGates (TopologyAwareScheduling=true + 4 DRA disables) when user omits featureGates, got %#v", gates)
+	}
 }
 
 func TestKueueHelmValuesPathwaysPartialAndNullSections(t *testing.T) {
@@ -1029,6 +1034,21 @@ managerConfig:
 			assertVersionBoundaryDefaults(t, parsed, partialPath, tc)
 		})
 	}
+
+	t.Run("0.17.1_manager_config_only", func(t *testing.T) {
+		mcOnlyPath := writeTempValuesFile(t, "mc-only.yaml", "managerConfig:\n  controllerManagerConfigYaml: |\n    manageJobsWithoutQueueName: true\n")
+		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.17.1", helmValuesPath: mcOnlyPath})
+		if len(errs) > 0 {
+			t.Fatalf("unexpected validation errors: %v", errs)
+		}
+		if len(layers) != 3 {
+			t.Fatalf("got %d values_yaml layers (want 3: base, user, managerConfig with no extra featureGates layer):\n%v", len(layers), layers)
+		}
+		gates := extractFeatureGateMap(t, simulateHelmValuesMerge(t, layers))
+		if len(gates) != 1 || !gates["TopologyAwareScheduling"] {
+			t.Fatalf("expected only base TopologyAwareScheduling=true on 0.17.1 without user featureGates, got %#v", gates)
+		}
+	})
 }
 
 type versionBoundaryExpectation struct {
@@ -1083,14 +1103,14 @@ func assertVersionBoundaryFrameworks(t *testing.T, cfg map[string]any, want vers
 	for _, f := range cfg["integrations"].(map[string]any)["frameworks"].([]any) {
 		fws = append(fws, f.(string))
 	}
-	if slices.Contains(fws, "pod") != want.wantPod {
-		t.Fatalf("%s pod integration = %t, want %t (%v)", want.ver, !want.wantPod, want.wantPod, fws)
+	if got := slices.Contains(fws, "pod"); got != want.wantPod {
+		t.Fatalf("%s pod integration = %t, want %t (%v)", want.ver, got, want.wantPod, fws)
 	}
-	if slices.Contains(fws, "ray.io/rayservice") != want.wantRayService {
-		t.Fatalf("%s rayservice = %t, want %t (%v)", want.ver, !want.wantRayService, want.wantRayService, fws)
+	if got := slices.Contains(fws, "ray.io/rayservice"); got != want.wantRayService {
+		t.Fatalf("%s rayservice = %t, want %t (%v)", want.ver, got, want.wantRayService, fws)
 	}
-	if slices.Contains(fws, "kubeflow.org/pytorchjob") != want.wantKubeflowV1 {
-		t.Fatalf("%s kubeflow.org/pytorchjob = %t, want %t (%v)", want.ver, !want.wantKubeflowV1, want.wantKubeflowV1, fws)
+	if got := slices.Contains(fws, "kubeflow.org/pytorchjob"); got != want.wantKubeflowV1 {
+		t.Fatalf("%s kubeflow.org/pytorchjob = %t, want %t (%v)", want.ver, got, want.wantKubeflowV1, fws)
 	}
 }
 
