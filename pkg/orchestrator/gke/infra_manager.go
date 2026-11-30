@@ -637,6 +637,9 @@ func hasNoScheduleExistsToleration(existing []interface{}, key string) bool {
 }
 
 func (g *GKEOrchestrator) appendControllerTolerations(podSpec map[interface{}]interface{}) {
+	if podSpec == nil {
+		return
+	}
 	keys := []string{"nvidia.com/gpu", k8s.GKESystemTaintKey}
 	keys = append(keys, g.discoveredControllerGPUResources()...)
 

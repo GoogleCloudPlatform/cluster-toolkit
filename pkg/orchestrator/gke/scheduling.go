@@ -661,6 +661,9 @@ func resolveVendorGPUResourceName(pool k8s.PoolCapacity, profile JobProfile, com
 }
 
 func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, computeType, machineType string, isGPU bool) {
+	if nodeSelector == nil {
+		return
+	}
 	var pool k8s.PoolCapacity
 	if profile.K8sPool != nil {
 		pool = *profile.K8sPool
