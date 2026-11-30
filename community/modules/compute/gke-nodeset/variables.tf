@@ -141,9 +141,11 @@ variable "create_nfs_firewall_rule" {
     111, 2049 and 20048) from this nodeset's GKE node VMs (matched via
     node_network_tags) to the Slurm controller, so GKE nodes can mount the Slurm
     key directory without opening controller NFS ports to untagged VMs in a
-    shared subnetwork. Set to false if you manage firewall rules yourself. If the
-    GKE subnetwork is not one of the controller's subnetworks, also add its range
-    to the controller's extra_nfs_client_cidrs.
+    shared subnetwork. Note that GKE's default `gke-<cluster>-<hash>-node` tag
+    is shared across all node pools in the GKE cluster. Set to false if you
+    manage firewall rules yourself. If the GKE subnetwork is not one of the
+    controller's subnetworks, also add its range to the controller's
+    extra_nfs_client_cidrs.
     EOD
   type        = bool
   default     = true

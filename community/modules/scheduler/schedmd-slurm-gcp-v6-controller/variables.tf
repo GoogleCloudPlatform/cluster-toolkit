@@ -668,8 +668,8 @@ variable "extra_nfs_client_cidrs" {
   nullable    = false
 
   validation {
-    condition     = alltrue([for c in var.extra_nfs_client_cidrs : can(cidrhost(c, 0))])
-    error_message = "Each entry in extra_nfs_client_cidrs must be a valid CIDR range, e.g. 10.0.0.0/16."
+    condition     = alltrue([for c in var.extra_nfs_client_cidrs : try(cidrsubnet(c, 0, 0) == c, false)])
+    error_message = "Each entry in extra_nfs_client_cidrs must be a canonical CIDR range with no leading zeros or host bits set, e.g. 10.0.0.0/16."
   }
 
   validation {
@@ -680,7 +680,7 @@ variable "extra_nfs_client_cidrs" {
   validation {
     condition = alltrue([
       for c in var.extra_nfs_client_cidrs :
-      can(regex(":", c)) || try(tonumber(split("/", c)[1]), 0) >= 8
+      !try(cidrsubnet(c, 0, 0) == c, false) || can(regex(":", c)) || try(tonumber(split("/", c)[1]), 0) >= 8
     ])
     error_message = "extra_nfs_client_cidrs must not contain ranges broader than /8; such ranges would export controller storage to (nearly) every host."
   }

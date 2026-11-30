@@ -202,15 +202,17 @@ To limit access to these shares to cluster instances, the module:
   traffic. Nodesets created by the `gke-nodeset` module add their own priority
   998 allow rule matching their GKE node network tags (`node_network_tags`).
 
-The controller sets its exports during first-boot setup. After changing the
-cluster's subnetworks (for example, adding a nodeset in a new subnetwork) or
+The controller sets its exports during first-boot setup (and pins `rpc.mountd`
+to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
+Rocky images alike match the firewall rules). After changing the cluster's
+subnetworks (for example, adding a nodeset in a new subnetwork) or
 `extra_nfs_client_cidrs` on a running cluster, re-deploy and then run this as
 root on the controller to update the exports:
 
 ```shell
-# Optional: check active NFS client connections and preview the new export list
-# (warns if any currently connected client IP would lose access).
-ss -Htn state established '( sport = :2049 )'
+# Optional: preview the new export list and check active TCP :2049 clients
+# (warns if any currently connected client IP would lose access; note that
+# idle NFSv3 mounts without an established TCP socket will not appear here).
 sudo /slurm/scripts/setup_network_storage.py --refresh-exports --dry-run
 
 # Apply the updated exports.
@@ -224,12 +226,18 @@ not change permissions on existing directories.
 Things to check:
 
 * **Existing clusters**: first-boot setup does not run again on an existing
-  controller. After re-deploying with this version, either recreate the
-  controller, or reboot it (which loads the new scripts) and then run the
-  refresh command above once. Because `exportfs -ra` immediately cuts off
-  mounted clients outside the new export list, run `--refresh-exports --dry-run`
-  (or inspect `ss -Htn state established '( sport = :2049 )'`) first to verify
-  active clients are covered.
+  controller, and `gcluster deploy` activates the priority-999 deny firewall
+  rule immediately. Before re-deploying, check connected clients on the
+  running controller (`ss -Htn state established '( sport = :2049 )'`, noting
+  that idle NFSv3 mounts may not have an open TCP socket) and configure
+  `extra_nfs_client_cidrs` or `create_nfs_firewall_rules: false` as needed so
+  existing clients are not cut off during `deploy`. After re-deploying, either
+  recreate the controller, or reboot it (which loads the new scripts, dropping
+  existing TCP sockets) and then run `--refresh-exports --dry-run` followed by
+  `--refresh-exports` once. On existing Debian or Ubuntu controllers upgraded
+  in place, also write `[mountd]\nport = 20048` to
+  `/etc/nfs.conf.d/slurm-mountd.conf` and restart `nfs-server` so `rpc.mountd`
+  uses port `20048`.
 * **Dynamic nodesets**: `schedmd-slurm-gcp-v6-nodeset-dynamic` passes its
   subnetwork to the controller and tags its instances with the Slurm cluster
   name automatically. Dynamic nodes managed outside that module must use one of
@@ -237,24 +245,36 @@ Things to check:
   carry the Slurm cluster name as a network tag (or be in
   `extra_nfs_client_cidrs`) to pass the firewall.
 * **GKE nodesets**: `gke-nodeset` allows NFS from its GKE node network tags
-  (`node_network_tags`, wired from `gke-node-pool`). If the GKE subnetwork is
-  not one of the controller's subnetworks, also add its range to
-  `extra_nfs_client_cidrs` so the controller exports to it.
+  (`node_network_tags`, wired from `gke-node-pool`; note that GKE's default
+  `gke-<cluster>-<hash>-node` tag is shared across all node pools in the GKE
+  cluster). When upgrading an existing `slurm-gke` cluster in place, do a
+  two-step apply (first deploy with `create_nfs_firewall_rules: false` on the
+  controller so `gke-nodeset`'s allow rule is created, then re-deploy with
+  `create_nfs_firewall_rules: true`), because `controller_nfs_deny` does not
+  wait on downstream `gke-nodeset` modules. If the GKE subnetwork is not one of
+  the controller's subnetworks, also add its range to `extra_nfs_client_cidrs`
+  so the controller exports to it (note that `extra_nfs_client_cidrs` creates a
+  CIDR-wide priority-998 allow rule for that range).
 * **Existing firewall rules**: the deny rule (priority 999) overrides any of
   your own rules that allow NFS to the controller with a priority number of 999
   or more (at equal priority, deny wins). Give such rules a priority number of
   998 or less, or list their sources in `extra_nfs_client_cidrs`.
 * **Shared VPC**: creating the firewall rules requires permission to create
   firewall rules in the host project. If you manage firewall rules yourself, set
-  `create_nfs_firewall_rules: false`, create equivalent rules in the host
-  project (and consider `nfs_export_root_squash: true` if root writes are not
-  needed):
+  `create_nfs_firewall_rules: false` on the controller (and
+  `create_nfs_firewall_rule: false` on any `gke-nodeset` modules), create
+  equivalent rules in the host project (where `CLUSTER` is the controller's
+  `slurm_cluster_name`, plus optional allow rules for GKE node tags or
+  `extra_nfs_client_cidrs`), and consider `nfs_export_root_squash: true` if
+  root writes are not needed:
 
   ```shell
   gcloud compute firewall-rules create CLUSTER-controller-nfs-allow --project=HOST_PROJECT --network=NETWORK \
     --direction=INGRESS --priority=998 --action=ALLOW \
     --rules=tcp:111,tcp:2049,tcp:20048,udp:111,udp:2049,udp:20048 \
     --source-tags=CLUSTER --target-tags=CLUSTER-controller
+  # Optional: add --source-tags=GKE_NODE_TAG or --source-ranges=EXTRA_CIDR
+  # priority-998 allow rules if GKE nodesets or extra_nfs_client_cidrs are used.
   gcloud compute firewall-rules create CLUSTER-controller-nfs-deny --project=HOST_PROJECT --network=NETWORK \
     --direction=INGRESS --priority=999 --action=DENY \
     --rules=tcp:111,tcp:2049,tcp:20048,udp:111,udp:2049,udp:20048 \
@@ -262,10 +282,13 @@ Things to check:
   ```
 
 * **Scope**: the tag-based allow rule only matches instances in the
-  controller's VPC network; nodes in a peered VPC need `extra_nfs_client_cidrs`.
-  The rules and `extra_nfs_client_cidrs` cover IPv4 only. Network tags can be
-  added by anyone allowed to set tags on instances in the network, so restrict
-  that permission (`compute.instances.setTags`) accordingly.
+  controller's VPC network; nodes in a peered VPC or reaching the controller
+  via a Private Service Connect `controller_network_attachment` need
+  `extra_nfs_client_cidrs` (and, for PSC consumer networks, firewall rules in
+  the consumer VPC as well). The rules and `extra_nfs_client_cidrs` cover IPv4
+  only. Network tags can be added by anyone allowed to set tags on instances in
+  the network, so restrict that permission (`compute.instances.setTags`)
+  accordingly.
 * **Root squashing**: `/home`, `/opt/apps` and other controller-hosted storage
   are exported with `no_root_squash` by default, because login and compute nodes
   write to them as root (for example, to create a user's home directory on first

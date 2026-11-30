@@ -17,6 +17,7 @@
 
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
 
+import argparse
 import ipaddress
 import os
 import posixpath
@@ -25,6 +26,7 @@ import re
 import socket
 import sys
 import stat
+import tempfile
 import time
 import logging
 import uuid
@@ -517,19 +519,21 @@ def _controller_subnet_cidr() -> Optional[str]:
 # are at most /8 (IPv4), so anything broader (e.g. 0.0.0.0/0, or 0.0.0.0/1 plus
 # 128.0.0.0/1) is a misconfiguration that would export to (nearly) every host.
 _MIN_CLIENT_PREFIXLEN = {4: 8, 6: 32}
+_IPV4_MAPPED_NET = ipaddress.IPv6Network("::ffff:0.0.0.0/96")
 
 
 def nfs_export_clients() -> List[str]:
     """Return the NFS client specs (CIDRs) that controller exports are limited to.
 
     Never returns the wildcard '*' or ranges broader than /8 (IPv4) or /32
-    (IPv6). Uses `nfs_export_clients` from the cluster
-    config, which Terraform fills with the CIDR ranges of the controller, login
-    and nodeset subnetworks plus any operator-supplied extra ranges. If the
-    config has no ranges, falls back to the controller's own subnetwork.
+    (IPv6), nor IPv6 ranges that overlap the IPv4-mapped prefix
+    ::ffff:0.0.0.0/96. Uses `nfs_export_clients` from the cluster config, which
+    Terraform fills with the CIDR ranges of the controller, login and nodeset
+    subnetworks plus any operator-supplied extra ranges. If the config has no
+    ranges, falls back to the controller's own subnetwork.
     """
     lkp = util.lookup()
-    configured = lkp.cfg.nfs_export_clients
+    configured = lkp.cfg.get("nfs_export_clients")
     clients: List[str] = []
     if isinstance(configured, (list, tuple)):
         for c in configured:
@@ -545,6 +549,11 @@ def nfs_export_clients() -> List[str]:
                 log.warning(
                     f"Ignoring NFS export client range '{c}': broader than "
                     f"/{_MIN_CLIENT_PREFIXLEN[net.version]}"
+                )
+                continue
+            if isinstance(net, ipaddress.IPv6Network) and net.overlaps(_IPV4_MAPPED_NET):
+                log.warning(
+                    f"Ignoring NFS export client range '{c}': overlaps IPv4-mapped space {_IPV4_MAPPED_NET}"
                 )
                 continue
             c = str(net)
@@ -566,14 +575,27 @@ def nfs_export_clients() -> List[str]:
     )
 
 
-def _export_line(path, clients: List[str], options: str) -> str:
-    return f"{path}  " + " ".join(f"{c}({options})" for c in clients)
+_UNSAFE_EXPORT_PATH_RE = re.compile(r"[\s\"'\\#\x00-\x1f\x7f]")
 
 
+def _validate_export_path(path: Union[str, Path]) -> str:
+    """Validate and normalize an absolute export directory path for exports(5)."""
+    path_str = str(path)
+    if not path_str.startswith("/") or _UNSAFE_EXPORT_PATH_RE.search(path_str):
+        raise ValueError(f"Unsafe NFS export path: {path_str!r}")
+    return str(Path(path_str))
+
+
+def _export_line(path: Union[str, Path], clients: List[str], options: str) -> str:
+    safe_path = _validate_export_path(path)
+    return f"{safe_path}  " + " ".join(f"{c}({options})" for c in clients)
+
+
+ETC_EXPORTS_FILE = Path("/etc/exports")
 SLURM_EXPORTS_FILE = Path("/etc/exports.d/slurm.exports")
 
 
-def _existing_fsid(path) -> Optional[str]:
+def _existing_fsid(path: Union[str, Path]) -> Optional[str]:
     """Return the fsid of `path` in the current slurm exports file, if any."""
     try:
         text = SLURM_EXPORTS_FILE.read_text()
@@ -589,7 +611,52 @@ def _existing_fsid(path) -> Optional[str]:
     return None
 
 
-def _compute_nfs_exports() -> Tuple[List[str], Dict[str, str], str]:
+def _strip_paths_from_etc_exports(paths: Iterable[Path]) -> None:
+    """Remove entries matching exact normalized export paths from /etc/exports."""
+    if not ETC_EXPORTS_FILE.exists():
+        return
+    targets = {str(Path(p)) for p in paths}
+    try:
+        original = ETC_EXPORTS_FILE.read_text()
+    except OSError as e:
+        log.warning(f"Failed to read {ETC_EXPORTS_FILE}: {e}")
+        return
+    kept: List[str] = []
+    changed = False
+    for line in original.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            first = stripped.split(None, 1)[0]
+            if first.startswith("/") and str(Path(first)) in targets:
+                changed = True
+                continue
+        kept.append(line)
+    if not changed:
+        return
+    _write_file_atomic(ETC_EXPORTS_FILE, "".join(kept))
+
+
+def _write_file_atomic(dest: Path, content: str, mode: int = 0o644) -> None:
+    """Atomically write text to `dest` via temp file + fsync + os.replace."""
+    util.mkdirp(dest.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=str(dest.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, dest)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _compute_nfs_exports() -> Tuple[List[str], Dict[Path, str], str]:
     """Compute the allowed NFS client CIDRs, exported path options, and exports file content."""
     lkp = util.lookup()
     assert lkp.is_controller
@@ -599,24 +666,28 @@ def _compute_nfs_exports() -> Tuple[List[str], Dict[str, str], str]:
     # The controller only needs to set up exports for cluster-internal mounts
     exported_mounts = [m for m in resolve_network_storage() if is_controller_mount(m)]
 
-    squash = "root_squash" if lkp.cfg.nfs_export_root_squash is True else "no_root_squash"
+    squash = "root_squash" if lkp.cfg.get("nfs_export_root_squash") is True else "no_root_squash"
     # key by remote mount path since that is what needs exporting
-    to_export: Dict[str, str] = {
-        m.remote_mount: f"rw,no_subtree_check,{squash}" for m in exported_mounts
+    to_export: Dict[Path, str] = {
+        Path(_validate_export_path(m.remote_mount)): f"rw,no_subtree_check,{squash}"
+        for m in exported_mounts
     }
 
     key_mount = lkp.slurm_key_mount if lkp.cfg.enable_slurm_auth else lkp.munge_mount
     if is_controller_mount(key_mount):
         # Export key mount as read-only
-        to_export[key_mount.remote_mount] = "ro,no_subtree_check,no_root_squash"
+        to_export[Path(_validate_export_path(key_mount.remote_mount))] = (
+            "ro,no_subtree_check,no_root_squash"
+        )
 
     if util.should_mount_slurm_bucket():
         mnt = get_slurm_bucket_mount()
         # FSID is required for virtual filesystem that is not based on a device
         # Also export it as read-only. Reuse an existing FSID so re-exporting
         # (e.g. on reconfigure) does not leave clients with stale file handles.
-        fsid = _existing_fsid(mnt.local_mount) or str(uuid.uuid4())
-        to_export[mnt.local_mount] = f"ro,no_subtree_check,no_root_squash,fsid={fsid}"
+        bucket_path = Path(_validate_export_path(mnt.local_mount))
+        fsid = _existing_fsid(bucket_path) or str(uuid.uuid4())
+        to_export[bucket_path] = f"ro,no_subtree_check,no_root_squash,fsid={fsid}"
 
     lines = [_export_line(path, clients, options) for path, options in to_export.items()]
     content = "\n" + "\n".join(lines)
@@ -648,38 +719,60 @@ def setup_nfs_exports(prepare_paths: bool = True):
 
     # export path if corresponding selector boolean is True
     for path in to_export:
-        util.mkdirp(Path(path))
+        util.mkdirp(path)
         if prepare_paths:
             try:
-                os.chmod(Path(path), 0o755)
+                os.chmod(path, 0o755)
             except OSError as e:
                 log.warning(f"Failed to set permissions for {path}: {e}")
-            run(rf"sed -i '\#{path}#d' /etc/exports", timeout=30)
+    if prepare_paths:
+        _strip_paths_from_etc_exports(to_export.keys())
 
-    if not prepare_paths:
-        try:
-            if SLURM_EXPORTS_FILE.read_text() == content:
-                log.info("Controller NFS exports are unchanged")
-                return
-        except OSError:
-            pass
-    util.mkdirp(SLURM_EXPORTS_FILE.parent)
-    with SLURM_EXPORTS_FILE.open("w") as f:
-        f.write(content)
-    run("exportfs -ra", timeout=30)
-
-
-def _connected_nfs_clients() -> List[str]:
-    """Return unique peer IP addresses with established TCP connections to local port 2049."""
+    previous: Optional[str] = None
     try:
-        res = run("ss -Htn state established '( sport = :2049 )'", check=False, timeout=10)
+        previous = SLURM_EXPORTS_FILE.read_text()
+    except OSError:
+        pass
+
+    if not prepare_paths and previous == content:
+        log.info("Controller NFS exports are unchanged")
+        return
+
+    _write_file_atomic(SLURM_EXPORTS_FILE, content)
+    try:
+        run("exportfs -ra", timeout=30)
+    except Exception:
+        # Roll back the exports file so a subsequent retry does not see the
+        # failed content as "unchanged" and skip exportfs.
+        try:
+            if previous is None:
+                SLURM_EXPORTS_FILE.unlink(missing_ok=True)
+            else:
+                _write_file_atomic(SLURM_EXPORTS_FILE, previous)
+                run("exportfs -ra", check=False, timeout=30)
+        except Exception as rb_err:
+            log.warning(f"Failed to roll back {SLURM_EXPORTS_FILE}: {rb_err}")
+        raise
+
+
+def _connected_nfs_clients() -> List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    """Return unique peer IP addresses with established TCP connections to local port 2049."""
+    path_env = f"/usr/sbin:/sbin:{os.environ.get('PATH', '')}"
+    env = {**os.environ, "LC_ALL": "C", "PATH": path_env}
+    try:
+        res = run("ss -Htn state established '( sport = :2049 )'", check=False, timeout=10, env=env)
     except Exception as e:
         log.warning(f"Unable to inspect active NFS connections via ss: {e}")
         return []
-    if not res or res.returncode != 0 or not res.stdout:
+    if not res or res.returncode != 0:
+        rc = getattr(res, "returncode", "unknown")
+        stderr = (getattr(res, "stderr", "") or "").strip()
+        log.warning(f"ss exited with status {rc} while inspecting active NFS connections: {stderr}")
+        return []
+    if not res.stdout:
         return []
 
-    peers: List[str] = []
+    peers: List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]] = []
     for line in res.stdout.splitlines():
         parts = line.split()
         if len(parts) < 4:
@@ -687,33 +780,25 @@ def _connected_nfs_clients() -> List[str]:
         host, sep, _ = parts[-1].rpartition(":")
         if not sep:
             continue
-        host = host.strip("[]").split("%", 1)[0]
+        # Linux ss places %<iface> outside brackets, e.g. [::ffff:10.9.0.5]%eth0:833
+        host = host.split("%", 1)[0].strip("[]")
         try:
             addr = ipaddress.ip_address(host)
         except ValueError:
             continue
         if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
-        ip_str = str(addr)
-        if ip_str not in peers:
-            peers.append(ip_str)
+        if addr not in peers:
+            peers.append(addr)
     return peers
-
-
-def _ip_in_any_network(
-    ip_str: str, networks: List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]
-) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(addr.version == net.version and addr in net for net in networks)
 
 
 def refresh_exports(dry_run: bool = False) -> None:
     """Re-apply (or preview when dry_run=True) controller NFS exports from the latest config in GCS."""
     if os.geteuid() != 0:
         sys.exit("--refresh-exports must be run as root")
+    if not util.lookup().is_controller:
+        sys.exit("--refresh-exports must be run on the Slurm controller")
     # Read the latest config from the bucket so the refresh does not depend
     # on slurmsync having fetched it yet. Do not write the local config or
     # its hash, so slurmsync still detects and applies the change itself.
@@ -725,7 +810,7 @@ def refresh_exports(dry_run: bool = False) -> None:
         print(content.lstrip("\n"))
         networks = [ipaddress.ip_network(c, strict=False) for c in clients]
         uncovered = [
-            ip for ip in _connected_nfs_clients() if not _ip_in_any_network(ip, networks)
+            str(ip) for ip in _connected_nfs_clients() if not any(ip in net for net in networks)
         ]
         if uncovered:
             log.warning(
@@ -736,12 +821,7 @@ def refresh_exports(dry_run: bool = False) -> None:
     setup_nfs_exports(prepare_paths=False)
 
 
-if __name__ == "__main__":
-    # Manual refresh, run as root on the controller after changes to the
-    # cluster's subnetworks or extra_nfs_client_cidrs, or once after upgrading
-    # an existing controller (first-boot setup does not run again).
-    import argparse
-
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--refresh-exports",
@@ -753,8 +833,47 @@ if __name__ == "__main__":
         action="store_true",
         help="With --refresh-exports, print proposed exports and warn about uncovered active NFS clients without applying changes",
     )
-    args = util.init_log_and_parse(parser)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    """CLI entrypoint for manual controller NFS export refresh."""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # Pre-check flags and root before util.init_log_and_parse(), which opens and
+    # chowns /var/log/slurm/setup_network_storage.log (failing as non-root).
+    # Pass -h/--help through to init_log_and_parse() so --debug/--trace-api show.
+    if "-h" not in raw_argv and "--help" not in raw_argv:
+        pre = _build_parser()
+        pre.add_argument("--debug", "-d", action="store_true")
+        pre.add_argument("--trace-api", "-t", action="store_true")
+        pre_args = pre.parse_args(raw_argv)
+        if pre_args.dry_run and not pre_args.refresh_exports:
+            pre.error("--dry-run requires --refresh-exports")
+        if not pre_args.refresh_exports:
+            pre.error("specify --refresh-exports")
+        if os.geteuid() != 0:
+            sys.exit("--refresh-exports must be run as root")
+
+    parser = _build_parser()
+    if argv is None:
+        args = util.init_log_and_parse(parser)
+    else:
+        old_argv = sys.argv
+        try:
+            sys.argv = [old_argv[0], *raw_argv]
+            args = util.init_log_and_parse(parser)
+        finally:
+            sys.argv = old_argv
+
     if args.dry_run and not args.refresh_exports:
         parser.error("--dry-run requires --refresh-exports")
-    if args.refresh_exports:
-        refresh_exports(dry_run=args.dry_run)
+    if not args.refresh_exports:
+        parser.error("specify --refresh-exports")
+    refresh_exports(dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    # Manual refresh, run as root on the controller after changes to the
+    # cluster's subnetworks or extra_nfs_client_cidrs, or once after upgrading
+    # an existing controller (first-boot setup does not run again).
+    main()
