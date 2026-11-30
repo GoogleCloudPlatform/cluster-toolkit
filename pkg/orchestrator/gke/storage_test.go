@@ -2145,7 +2145,7 @@ func TestGCSFuseProfile_ManifestRendering(t *testing.T) {
 	assertProfilePVCSpec(t, findDoc(t, docs, "PersistentVolumeClaim"), wantPV, wantPVC)
 }
 
-func renderGCSFuseGateway(t *testing.T, params GCSFusePVPVCTemplateParams) string {
+func renderGCSFuseGateway(t *testing.T, params gcsFusePVPVCTemplateParams) string {
 	t.Helper()
 	tmpl, err := k8s.ParseTextTemplate("", "gcs_fuse_pv_pvc.tmpl")
 	if err != nil {
@@ -2161,7 +2161,7 @@ func renderGCSFuseGateway(t *testing.T, params GCSFusePVPVCTemplateParams) strin
 func TestGCSFuseProfile_TemplateQuotesInjectedValues(t *testing.T) {
 	// text/template applies no escaping, so every injection point must be %q-quoted.
 	hostileNS := "evil\n    name: hijacked-pvc\n  # "
-	manifest := renderGCSFuseGateway(t, GCSFusePVPVCTemplateParams{
+	manifest := renderGCSFuseGateway(t, gcsFusePVPVCTemplateParams{
 		PVName:           "gcluster-gcsfuse-b-training-default",
 		PVCName:          "gcluster-gcsfuse-b-training",
 		Namespace:        hostileNS,
@@ -2187,6 +2187,67 @@ func TestGCSFuseProfile_TemplateQuotesInjectedValues(t *testing.T) {
 
 	if got := nestedString(t, findDoc(t, docs, "PersistentVolumeClaim"), "metadata", "namespace"); got != hostileNS {
 		t.Errorf("PVC namespace = %q, want the hostile value preserved verbatim as one scalar", got)
+	}
+}
+
+func renderFilestoreGatewayTemplate(t *testing.T, params filestoreTemplateParams) string {
+	t.Helper()
+	tmpl, err := k8s.ParseTextTemplate("", "filestore.tmpl")
+	if err != nil {
+		t.Fatalf("failed to parse filestore template: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, params); err != nil {
+		t.Fatalf("failed to execute filestore template: %v", err)
+	}
+	return buf.String()
+}
+
+func TestFilestore_TemplateQuotesInjectedValues(t *testing.T) {
+	// text/template applies no escaping, so every injection point must be %q-quoted.
+	hostileNS := "evil\n    name: hijacked-pvc\n  # "
+	hostileShare := "share\"\n    server: evil.example.com\n  # "
+	manifest := renderFilestoreGatewayTemplate(t, filestoreTemplateParams{
+		PVName:    "gcluster-nfs-share-default",
+		PVCName:   "gcluster-nfs-share",
+		Namespace: hostileNS,
+		Share:     hostileShare,
+		IP:        "10.0.0.1",
+		Capacity:  "1Ti",
+		GatewayMetadataParams: GatewayMetadataParams{
+			ManagedByLabel:   managedByLabel,
+			ManagedByValue:   managedByValue,
+			StorageTypeLabel: storageTypeLabel,
+			StorageType:      storageTypeNFS,
+		},
+	})
+
+	docs := splitManifestDocs(t, manifest)
+	if len(docs) != 2 {
+		t.Fatalf("expected 2 documents (PV + PVC), got %d:\n%s", len(docs), manifest)
+	}
+
+	pv := findDoc(t, docs, "PersistentVolume")
+	claimRef, ok := nested(t, pv, "spec", "claimRef").(map[string]interface{})
+	if !ok {
+		t.Fatalf("claimRef is not a map:\n%s", manifest)
+	}
+	wantClaimRef := map[string]interface{}{"namespace": hostileNS, "name": "gcluster-nfs-share"}
+	if !reflect.DeepEqual(claimRef, wantClaimRef) {
+		t.Errorf("claimRef = %#v, want %#v; an injected key means a value escaped its scalar", claimRef, wantClaimRef)
+	}
+
+	nfsSpec, ok := nested(t, pv, "spec", "nfs").(map[string]interface{})
+	if !ok {
+		t.Fatalf("spec.nfs is not a map:\n%s", manifest)
+	}
+	wantNFS := map[string]interface{}{"path": "/" + hostileShare, "server": "10.0.0.1"}
+	if !reflect.DeepEqual(nfsSpec, wantNFS) {
+		t.Errorf("spec.nfs = %#v, want %#v; an injected key means Share escaped its scalar", nfsSpec, wantNFS)
+	}
+
+	if got := nestedString(t, findDoc(t, docs, "PersistentVolumeClaim"), "metadata", "namespace"); got != hostileNS {
+		t.Errorf("PVC namespace = %q, want %q preserved verbatim as one scalar", got, hostileNS)
 	}
 }
 
@@ -3552,8 +3613,13 @@ func TestValidateStorageClassExists(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("validateStorageClassExists() error = %v, wantErr %v", err, tt.wantErr)
 			}
-			if tt.wantErr && !strings.Contains(err.Error(), minGCSFuseProfileGKEVersion) {
-				t.Errorf("validateStorageClassExists() error %q should mention the minimum GKE version", err)
+			if tt.wantErr {
+				if !strings.Contains(err.Error(), minGCSFuseProfileGKEVersion) {
+					t.Errorf("validateStorageClassExists() error %q should mention the minimum GKE version", err)
+				}
+				if !strings.Contains(err.Error(), `--mount "nfs://<server>/<export>;<dest>"`) {
+					t.Errorf("validateStorageClassExists() error %q should mention nfs:// fallback guidance", err)
+				}
 			}
 			if len(exec.calls) != 1 || !strings.Contains(exec.calls[0], kubectlReadTimeout) {
 				t.Errorf("expected single kubectl call with %s, got %v", kubectlReadTimeout, exec.calls)
@@ -3564,7 +3630,8 @@ func TestValidateStorageClassExists(t *testing.T) {
 
 func TestRunStorageProfilePreflightDryRunDoesNotBlock(t *testing.T) {
 	executor := NewMockExecutor(scResponses(shell.CommandResult{ExitCode: 0, Stdout: ""}))
-	sm := newPreflightStorageManager(executor, &fakePreflightClient{number: 1234})
+	client := &fakePreflightClient{number: 1234}
+	sm := newPreflightStorageManager(executor, client)
 
 	job := orchestrator.JobDefinition{
 		ProjectID:       "proj",
@@ -3575,6 +3642,14 @@ func TestRunStorageProfilePreflightDryRunDoesNotBlock(t *testing.T) {
 
 	if err := sm.RunStorageProfilePreflight(job.RawMounts, job.ProjectID, job.ClusterLocation, job.DryRunManifest != ""); err != nil {
 		t.Fatalf("RunStorageProfilePreflight() must not block a dry run, got: %v", err)
+	}
+	if len(executor.calls) != 1 {
+		t.Errorf("RunStorageProfilePreflight() kubectl calls = %d (%v), want 1", len(executor.calls), executor.calls)
+	}
+	if len(client.numberRequests) != 0 || len(client.bindingRequests) != 0 || len(client.locationRequests) != 0 ||
+		len(client.projectIAMRequests) != 0 || len(client.roleRequests) != 0 {
+		t.Errorf("RunStorageProfilePreflight() cloud calls = (numbers=%v, bindings=%v, locations=%v, projectIAM=%v, roles=%v), want 0 when StorageClass is absent",
+			client.numberRequests, client.bindingRequests, client.locationRequests, client.projectIAMRequests, client.roleRequests)
 	}
 }
 
@@ -4917,6 +4992,39 @@ func TestProcessMounts_CustomFilestoreTemplateDiagnostics(t *testing.T) {
 	withNS := manifests[0] + "  namespace: \"default\"\n"
 	if warn, err := validateRenderedFilestoreGateway("pv-test", "default", withNS); err != nil || warn != "" {
 		t.Errorf("validateRenderedFilestoreGateway(with-ns) = (%q, %v), want empty warning and nil error", warn, err)
+	}
+}
+
+func TestProcessMounts_CustomFilestoreTemplateParseAndExecuteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "parse_error",
+			body:    "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: {{ .Unclosed\n",
+			wantErr: "failed to parse filestore template",
+		},
+		{
+			name:    "execute_error",
+			body:    "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: {{ .NoSuchField }}\n",
+			wantErr: "failed to execute filestore template",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "filestore.tmpl"), []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write custom filestore.tmpl: %v", err)
+			}
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.gkeCustomTemplatesPath = dir
+			sm := &StorageManager{orchestrator: orc}
+			_, _, err := sm.ProcessMounts([]string{"nfs://10.0.0.1/share;/data"}, orchestrator.JobDefinition{DryRunManifest: "out.yaml"})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ProcessMounts() error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

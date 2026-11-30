@@ -561,7 +561,7 @@ type filestoreTemplateParams struct {
 	GatewayMetadataParams
 }
 
-type GCSFusePVPVCTemplateParams struct {
+type gcsFusePVPVCTemplateParams struct {
 	PVName           string
 	PVCName          string
 	Namespace        string

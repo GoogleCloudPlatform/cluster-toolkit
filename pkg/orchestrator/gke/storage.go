@@ -1527,7 +1527,7 @@ func (sm *StorageManager) generateGCSFuseProfileResources(pm parsedMount, idx in
 	if err != nil {
 		return MountInfo{}, "", fmt.Errorf("failed to parse GCSFuse PV/PVC template: %w", err)
 	}
-	params := GCSFusePVPVCTemplateParams{
+	params := gcsFusePVPVCTemplateParams{
 		Namespace:             ns,
 		StorageClassName:      pm.Profile,
 		Capacity:              gcsFuseGatewayCapacity,
