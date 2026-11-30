@@ -2207,12 +2207,13 @@ func TestFilestore_TemplateQuotesInjectedValues(t *testing.T) {
 	// text/template applies no escaping, so every injection point must be %q-quoted.
 	hostileNS := "evil\n    name: hijacked-pvc\n  # "
 	hostileShare := "share\"\n    server: evil.example.com\n  # "
+	hostileIP := "10.0.0.1\"\n    readOnly: true\n  # "
 	manifest := renderFilestoreGatewayTemplate(t, filestoreTemplateParams{
 		PVName:    "gcluster-nfs-share-default",
 		PVCName:   "gcluster-nfs-share",
 		Namespace: hostileNS,
 		Share:     hostileShare,
-		IP:        "10.0.0.1",
+		IP:        hostileIP,
 		Capacity:  "1Ti",
 		GatewayMetadataParams: GatewayMetadataParams{
 			ManagedByLabel:   managedByLabel,
@@ -2241,9 +2242,9 @@ func TestFilestore_TemplateQuotesInjectedValues(t *testing.T) {
 	if !ok {
 		t.Fatalf("spec.nfs is not a map:\n%s", manifest)
 	}
-	wantNFS := map[string]interface{}{"path": "/" + hostileShare, "server": "10.0.0.1"}
+	wantNFS := map[string]interface{}{"path": "/" + hostileShare, "server": hostileIP}
 	if !reflect.DeepEqual(nfsSpec, wantNFS) {
-		t.Errorf("spec.nfs = %#v, want %#v; an injected key means Share escaped its scalar", nfsSpec, wantNFS)
+		t.Errorf("spec.nfs = %#v, want %#v; an injected key means Share or IP escaped its scalar", nfsSpec, wantNFS)
 	}
 
 	if got := nestedString(t, findDoc(t, docs, "PersistentVolumeClaim"), "metadata", "namespace"); got != hostileNS {

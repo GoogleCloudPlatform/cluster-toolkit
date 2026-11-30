@@ -273,7 +273,7 @@ The shorthand `v6e-16` resolves to machine type `ct6e-standard-4t` and topology 
 Replace separate `xpk storage attach` commands and storage options with inline `--mount` flags:
 
 ```bash
-# Mount Cloud Storage with read-write mode and custom GCS Fuse options:
+# Mount Cloud Storage (with custom GCS Fuse options), NFS, and PVC volumes:
 gcluster job submit \
   --name data-job \
   --cluster my-tpu-cluster \
@@ -283,7 +283,9 @@ gcluster job submit \
   --image us-docker.pkg.dev/my-project/my-repo/train:v1 \
   --command 'python3 train.py --data_dir=/mnt/gcs_data' \
   --mount 'gs://my-gcs-bucket/dataset;/mnt/gcs_data;rw;options=implicit-dirs' \
-  --mount 'my-pvc-claim;/mnt/pvc_data;ro'
+  --mount 'nfs://10.0.0.10/exports/datasets;/mnt/nfs_data;ro' \
+  --mount 'my-pvc-claim;/mnt/pvc_data;ro' \
+  --mount 'my-pvc-claim/checkpoints;/mnt/checkpoints;rw'
 ```
 
 > [!WARNING]
