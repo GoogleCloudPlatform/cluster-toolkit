@@ -20,10 +20,13 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/ext/tryfunc"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
@@ -36,7 +39,12 @@ import (
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
-const defaultMLDiagnosticsDaemonImage = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
+const (
+	defaultMLDiagnosticsDaemonImage = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
+	pinnedMLDiagnosticsDaemonImage  = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:1.0.1"
+	gkeClusterDir                   = "../modules/scheduler/gke-cluster"
+	serviceAccountDir               = "../modules/project/service-account"
+)
 
 func exprReferencesVar(expr hclsyntax.Expression, varName string) bool {
 	for _, variable := range expr.Variables() {
@@ -81,132 +89,189 @@ func ctyAllTrueFunc() function.Function {
 	})
 }
 
+// ctyLengthFunc mirrors Terraform's length(), which (unlike stdlib.LengthFunc)
+// also accepts objects such as the result of a `{ for ... }` expression.
+func ctyLengthFunc() function.Function {
+	return function.New(&function.Spec{
+		Params: []function.Parameter{
+			{Name: "value", Type: cty.DynamicPseudoType},
+		},
+		Type: function.StaticReturnType(cty.Number),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			v := args[0]
+			switch {
+			case v.Type() == cty.String:
+				return stdlib.Strlen(v)
+			case v.Type().IsObjectType():
+				return cty.NumberIntVal(int64(len(v.Type().AttributeTypes()))), nil
+			default:
+				return cty.NumberIntVal(int64(v.LengthInt())), nil
+			}
+		},
+	})
+}
+
 func hclEvalFunctions() map[string]function.Function {
 	return map[string]function.Function{
 		"alltrue":    ctyAllTrueFunc(),
+		"can":        tryfunc.CanFunc,
+		"contains":   stdlib.ContainsFunc,
+		"distinct":   stdlib.DistinctFunc,
 		"jsonencode": stdlib.JSONEncodeFunc,
-		"length":     stdlib.LengthFunc,
+		"length":     ctyLengthFunc(),
+		"lower":      stdlib.LowerFunc,
+		"merge":      stdlib.MergeFunc,
+		"regex":      stdlib.RegexFunc,
 		"replace":    stdlib.ReplaceFunc,
 		"startswith": ctyStartsWithFunc(),
 		"trimspace":  stdlib.TrimSpaceFunc,
 	}
 }
 
-func findBlockByType(t *testing.T, blocks []*hclsyntax.Block, kind string) *hclsyntax.Block {
+// findLabeledBlock returns the single block matching kind and all labels.
+func findLabeledBlock(t *testing.T, blocks []*hclsyntax.Block, kind string, labels ...string) *hclsyntax.Block {
 	t.Helper()
+	var match *hclsyntax.Block
 	for _, b := range blocks {
-		if b.Type == kind {
-			return b
+		if b.Type != kind || !slices.Equal(b.Labels, labels) {
+			continue
 		}
+		if match != nil {
+			t.Fatalf("found multiple %s %v blocks, want 1", kind, labels)
+		}
+		match = b
 	}
-	t.Fatalf("missing %s block", kind)
-	return nil
+	if match == nil {
+		t.Fatalf("missing %s %v block", kind, labels)
+	}
+	return match
 }
 
-func findBlockByLabel(t *testing.T, blocks []*hclsyntax.Block, kind, label string) *hclsyntax.Block {
+// validationsPass evaluates every validation rule and reports whether all pass.
+// Any evaluation error (e.g. a null value reaching trimspace) fails the test,
+// because Terraform would show a raw error instead of the friendly message.
+func validationsPass(t *testing.T, label string, rules []validationRule, ctx *hcl.EvalContext) bool {
 	t.Helper()
-	for _, b := range blocks {
-		if b.Type == kind && len(b.Labels) > 0 && b.Labels[0] == label {
-			return b
+	pass := true
+	for i, rule := range rules {
+		got, diags := rule.condition.Value(ctx)
+		if diags.HasErrors() {
+			t.Fatalf("%s: validation %d raised an error instead of returning false: %v", label, i, diags)
 		}
+		if !got.IsKnown() || got.IsNull() || got.Type() != cty.Bool {
+			t.Fatalf("%s: validation %d = %#v, want known bool", label, i, got)
+		}
+		pass = pass && got.True()
 	}
-	t.Fatalf("missing %s %q", kind, label)
-	return nil
+	return pass
 }
 
-func findTwoLabelBlock(t *testing.T, blocks []*hclsyntax.Block, kind, first, second string) *hclsyntax.Block {
-	t.Helper()
-	for _, b := range blocks {
-		if b.Type == kind && len(b.Labels) == 2 && b.Labels[0] == first && b.Labels[1] == second {
-			return b
-		}
+func varCtx(vars map[string]cty.Value) *hcl.EvalContext {
+	return &hcl.EvalContext{
+		Functions: hclEvalFunctions(),
+		Variables: map[string]cty.Value{"var": cty.ObjectVal(vars)},
 	}
-	t.Fatalf("missing %s %q %q", kind, first, second)
-	return nil
-}
-
-func findValidationCondition(t *testing.T, block *hclsyntax.Block) hclsyntax.Expression {
-	t.Helper()
-	for _, nested := range block.Body.Blocks {
-		if nested.Type == "validation" && nested.Body.Attributes["condition"] != nil {
-			return nested.Body.Attributes["condition"].Expr
-		}
-	}
-	t.Fatalf("missing validation block on %s", strings.Join(block.Labels, " "))
-	return nil
-}
-
-func findPreconditionExpr(t *testing.T, resBlock *hclsyntax.Block) hclsyntax.Expression {
-	t.Helper()
-	lifecycle := findBlockByType(t, resBlock.Body.Blocks, "lifecycle")
-	precond := findBlockByType(t, lifecycle.Body.Blocks, "precondition")
-	attr := precond.Body.Attributes["condition"]
-	if attr == nil {
-		t.Fatalf("missing precondition.condition in %v", resBlock.Labels)
-	}
-	return attr.Expr
 }
 
 func TestMLDiagnosticsDaemonVariables(t *testing.T) {
-	blocks := flattenBlocks(parseHCLFile(t, "../modules/scheduler/gke-cluster/variables.tf"))
+	body := parseHCLFile(t, gkeClusterDir+"/variables.tf")
 
-	enableBlock := findBlockByLabel(t, blocks, "variable", "enable_ml_diagnostics_daemon")
-	enableNullable, diags := findAttribute(t, []*hclsyntax.Block{enableBlock}, "variable", "enable_ml_diagnostics_daemon", "nullable").Value(nil)
-	if diags.HasErrors() || enableNullable.True() {
-		t.Fatalf("enable_ml_diagnostics_daemon nullable = %v (diags: %v), want false", enableNullable, diags)
+	for _, name := range []string{"enable_ml_diagnostics_daemon", "ml_diagnostics_daemon_image"} {
+		assertRawEquals(t, name+".nullable", evalExpr(t, findBlockAttribute(t, body.Blocks, "variable", "nullable", name), nil), cty.False)
+		for i, rule := range extractValidations(t, body, name) {
+			assertNonEmptyStringExpr(t, fmt.Sprintf("%s validation %d error_message", name, i), rule.errorMessage)
+		}
 	}
-	enableDefault, diags := findAttribute(t, []*hclsyntax.Block{enableBlock}, "variable", "enable_ml_diagnostics_daemon", "default").Value(nil)
-	if diags.HasErrors() || enableDefault.True() {
-		t.Fatalf("enable_ml_diagnostics_daemon default = %v (diags: %v), want false", enableDefault, diags)
-	}
+	assertRawEquals(t, "enable_ml_diagnostics_daemon.default",
+		evalExpr(t, findBlockAttribute(t, body.Blocks, "variable", "default", "enable_ml_diagnostics_daemon"), nil), cty.False)
+	assertRawEquals(t, "ml_diagnostics_daemon_image.default",
+		evalExpr(t, findBlockAttribute(t, body.Blocks, "variable", "default", "ml_diagnostics_daemon_image"), nil), cty.StringVal(defaultMLDiagnosticsDaemonImage))
 
-	imageBlock := findBlockByLabel(t, blocks, "variable", "ml_diagnostics_daemon_image")
-	imageNullable, diags := findAttribute(t, []*hclsyntax.Block{imageBlock}, "variable", "ml_diagnostics_daemon_image", "nullable").Value(nil)
-	if diags.HasErrors() || imageNullable.True() {
-		t.Fatalf("ml_diagnostics_daemon_image nullable = %v (diags: %v), want false", imageNullable, diags)
-	}
-	imageDefault, diags := findAttribute(t, []*hclsyntax.Block{imageBlock}, "variable", "ml_diagnostics_daemon_image", "default").Value(nil)
-	if diags.HasErrors() || imageDefault.AsString() != defaultMLDiagnosticsDaemonImage {
-		t.Fatalf("ml_diagnostics_daemon_image default = %v (diags: %v), want %q", imageDefault, diags, defaultMLDiagnosticsDaemonImage)
-	}
+	t.Run("enable_ml_diagnostics_daemon", func(t *testing.T) {
+		rules := extractValidations(t, body, "enable_ml_diagnostics_daemon")
+		if len(rules) != 2 {
+			t.Fatalf("got %d validations, want 2", len(rules))
+		}
+		cases := []struct {
+			name      string
+			daemon    bool
+			mlDiag    cty.Value
+			namespace string
+			want      bool
+		}{
+			{name: "disabled", daemon: false, mlDiag: cty.False, namespace: "default", want: true},
+			{name: "disabled_with_diagon_namespace", daemon: false, mlDiag: cty.False, namespace: "diagon", want: true},
+			{name: "enabled_with_ml_diagnostics", daemon: true, mlDiag: cty.True, namespace: "default", want: true},
+			{name: "enabled_without_ml_diagnostics", daemon: true, mlDiag: cty.False, namespace: "default", want: false},
+			{name: "enabled_with_null_ml_diagnostics", daemon: true, mlDiag: cty.NullVal(cty.Bool), namespace: "default", want: false},
+			{name: "enabled_with_diagon_namespace", daemon: true, mlDiag: cty.True, namespace: "diagon", want: false},
+		}
+		for _, tc := range cases {
+			ctx := varCtx(map[string]cty.Value{
+				"enable_ml_diagnostics_daemon": cty.BoolVal(tc.daemon),
+				"enable_ml_diagnostics":        tc.mlDiag,
+				"namespace":                    cty.StringVal(tc.namespace),
+			})
+			if got := validationsPass(t, tc.name, rules, ctx); got != tc.want {
+				t.Errorf("%s: validations pass = %t, want %t", tc.name, got, tc.want)
+			}
+		}
+	})
 
-	assertDaemonImageValidation(t, findValidationCondition(t, imageBlock))
+	t.Run("ml_diagnostics_daemon_image", func(t *testing.T) {
+		rules := extractValidations(t, body, "ml_diagnostics_daemon_image")
+		cases := []struct {
+			image string
+			want  bool
+		}{
+			{image: defaultMLDiagnosticsDaemonImage, want: true},
+			{image: pinnedMLDiagnosticsDaemonImage, want: true},
+			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:abc123", want: true},
+			{image: "", want: false},
+			{image: "   ", want: false},
+			{image: "  " + defaultMLDiagnosticsDaemonImage + "  ", want: false},
+			{image: "repo/img :latest", want: false},
+			{image: defaultMLDiagnosticsDaemonImage + "\n", want: false},
+		}
+		for _, tc := range cases {
+			ctx := varCtx(map[string]cty.Value{"ml_diagnostics_daemon_image": cty.StringVal(tc.image)})
+			if got := validationsPass(t, fmt.Sprintf("%q", tc.image), rules, ctx); got != tc.want {
+				t.Errorf("image %q: validations pass = %t, want %t", tc.image, got, tc.want)
+			}
+		}
+	})
 }
 
-func assertDaemonImageValidation(t *testing.T, condExpr hclsyntax.Expression) {
-	t.Helper()
-	cases := []struct {
-		image string
-		want  bool
-	}{
-		{image: defaultMLDiagnosticsDaemonImage, want: true},
-		{image: "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:1.0.1", want: true},
-		{image: "", want: false},
-		{image: "   ", want: false},
-		{image: "  " + defaultMLDiagnosticsDaemonImage + "  ", want: false},
+func TestMLDiagnosticsDaemonMetadataValidator(t *testing.T) {
+	data, err := os.ReadFile(gkeClusterDir + "/metadata.yaml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		ctx := &hcl.EvalContext{
-			Functions: hclEvalFunctions(),
-			Variables: map[string]cty.Value{
-				"var": cty.ObjectVal(map[string]cty.Value{
-					"ml_diagnostics_daemon_image": cty.StringVal(tc.image),
-				}),
-			},
-		}
-		got, diags := condExpr.Value(ctx)
-		if diags.HasErrors() {
-			t.Fatalf("validation eval failed for %q: %v", tc.image, diags)
-		}
-		if got.True() != tc.want {
-			t.Fatalf("validation for %q = %t, want %t", tc.image, got.True(), tc.want)
+	var md struct {
+		Ghpc struct {
+			Validators []struct {
+				Validator string         `yaml:"validator"`
+				Inputs    map[string]any `yaml:"inputs"`
+			} `yaml:"validators"`
+		} `yaml:"ghpc"`
+	}
+	if err := yaml.Unmarshal(data, &md); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range md.Ghpc.Validators {
+		if v.Validator == "conditional" && v.Inputs["trigger"] == "enable_ml_diagnostics_daemon" {
+			if v.Inputs["trigger_value"] != true || v.Inputs["dependent"] != "enable_ml_diagnostics" || v.Inputs["dependent_value"] != true {
+				t.Fatalf("unexpected conditional validator inputs: %#v", v.Inputs)
+			}
+			return
 		}
 	}
+	t.Fatal("missing conditional validator: enable_ml_diagnostics_daemon requires enable_ml_diagnostics")
 }
 
 func extractDaemonManifestArg(t *testing.T, mainBlocks []*hclsyntax.Block) hclsyntax.Expression {
 	t.Helper()
-	manifests := findAttribute(t, mainBlocks, "module", "kubectl_apply", "apply_manifests")
+	manifests := findBlockAttribute(t, mainBlocks, "module", "apply_manifests", "kubectl_apply")
 	call, ok := manifests.(*hclsyntax.FunctionCallExpr)
 	if !ok || call.Name != "concat" {
 		t.Fatal("expected kubectl_apply.apply_manifests to call concat()")
@@ -227,7 +292,7 @@ func extractDaemonManifestArg(t *testing.T, mainBlocks []*hclsyntax.Block) hclsy
 	return daemonArg
 }
 
-func assertDaemonManifestValue(t *testing.T, gotManifests cty.Value, enabled bool) {
+func assertDaemonManifestValue(t *testing.T, gotManifests cty.Value, enabled bool, wantImage string) {
 	t.Helper()
 	if !enabled {
 		if gotManifests.LengthInt() != 0 {
@@ -245,220 +310,278 @@ func assertDaemonManifestValue(t *testing.T, gotManifests cty.Value, enabled boo
 	if got := item.GetAttr("source").AsString(); got != "./templates/diagon-daemon.yaml.tftpl" {
 		t.Fatalf("manifest source = %q, want ./templates/diagon-daemon.yaml.tftpl", got)
 	}
-	if waitRollout := item.GetAttr("wait_for_rollout"); waitRollout.True() {
+	if item.GetAttr("wait_for_rollout").True() {
 		t.Fatal("expected wait_for_rollout = false on diagon-daemon manifest")
 	}
-	if img := item.GetAttr("template_vars").GetAttr("image").AsString(); img != defaultMLDiagnosticsDaemonImage {
-		t.Fatalf("template_vars.image = %q, want %q", img, defaultMLDiagnosticsDaemonImage)
+	if img := item.GetAttr("template_vars").GetAttr("image").AsString(); img != wantImage {
+		t.Fatalf("template_vars.image = %q, want %q", img, wantImage)
 	}
 }
 
-func assertDaemonScenario(t *testing.T, daemonEnabled, diag10Enabled, versionOK bool, minVer cty.Value, exprs map[string]hcl.Expression) {
-	t.Helper()
-	ctx := &hcl.EvalContext{
-		Functions: hclEvalFunctions(),
-		Variables: map[string]cty.Value{
-			"path":  cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal(".")}),
-			"local": cty.ObjectVal(map[string]cty.Value{"mldiagnostics_daemon_wlm_minimum_version": minVer}),
-			"module": cty.ObjectVal(map[string]cty.Value{
-				"mldiagnostics_daemon_version_check": cty.ObjectVal(map[string]cty.Value{
-					"is_greater_than_or_equal": cty.BoolVal(versionOK),
-				}),
-			}),
-			"var": cty.ObjectVal(map[string]cty.Value{
-				"enable_ml_diagnostics":        cty.BoolVal(diag10Enabled),
-				"enable_ml_diagnostics_daemon": cty.BoolVal(daemonEnabled),
-				"ml_diagnostics_daemon_image":  cty.StringVal(defaultMLDiagnosticsDaemonImage),
-			}),
-		},
+func TestMLDiagnosticsDaemonManifestsAndVersionCheck(t *testing.T) {
+	mainBody := parseHCLFile(t, gkeClusterDir+"/main.tf")
+	outBody := parseHCLFile(t, gkeClusterDir+"/outputs.tf")
+
+	// The enable_ml_diagnostics requirement is a variable validation; an
+	// unconditional terraform_data precondition would add a Day-2 diff to every
+	// existing cluster.
+	for _, b := range mainBody.Blocks {
+		if b.Type == "resource" && slices.Equal(b.Labels, []string{"terraform_data", "validate_ml_diagnostics_daemon"}) {
+			t.Fatal("terraform_data.validate_ml_diagnostics_daemon must not exist")
+		}
 	}
 
-	gotManifests, diags := exprs["manifests"].Value(ctx)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-	assertDaemonManifestValue(t, gotManifests, daemonEnabled)
+	minVer := evalExpr(t, findBlockAttribute(t, mainBody.Blocks, "locals", "mldiagnostics_daemon_wlm_minimum_version"), nil)
+	assertRawEquals(t, "mldiagnostics_daemon_wlm_minimum_version", minVer, cty.StringVal("1.36.4-gke.1247000"))
 
-	gotCheck, diags := exprs["check"].Value(ctx)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-	if gotCheck.True() != (!daemonEnabled || versionOK) {
-		t.Fatalf("version check = %t, want %t", gotCheck.True(), !daemonEnabled || versionOK)
-	}
-
-	gotPrecond, diags := exprs["precond"].Value(ctx)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-	if gotPrecond.True() != (!daemonEnabled || diag10Enabled) {
-		t.Fatalf("enable_ml_diagnostics precondition = %t, want %t", gotPrecond.True(), !daemonEnabled || diag10Enabled)
-	}
-
-	gotMsg, diags := exprs["outMsg"].Value(ctx)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-	if (gotMsg.AsString() != "") != daemonEnabled {
-		t.Fatalf("mldiagnostics_daemon_message non-empty = %t, want %t (%q)", gotMsg.AsString() != "", daemonEnabled, gotMsg.AsString())
-	}
-}
-
-func TestMLDiagnosticsDaemonManifestsChecksAndPrecondition(t *testing.T) {
-	mainBlocks := flattenBlocks(parseHCLFile(t, "../modules/scheduler/gke-cluster/main.tf"))
-	outBlocks := flattenBlocks(parseHCLFile(t, "../modules/scheduler/gke-cluster/outputs.tf"))
-
-	minVer, diags := findAttribute(t, mainBlocks, "locals", "", "mldiagnostics_daemon_wlm_minimum_version").Value(nil)
-	if diags.HasErrors() || minVer.AsString() != "1.36.4-gke.1247000" {
-		t.Fatalf("mldiagnostics_daemon_wlm_minimum_version = %v (diags: %v), want 1.36.4-gke.1247000", minVer, diags)
-	}
-
-	checkBlock := findBlockByLabel(t, mainBlocks, "check", "ml_diagnostics_daemon_gke_version")
-	precondRes := findTwoLabelBlock(t, mainBlocks, "resource", "terraform_data", "validate_ml_diagnostics_daemon")
+	checkBlock := findLabeledBlock(t, mainBody.Blocks, "check", "ml_diagnostics_daemon_gke_version")
 	exprs := map[string]hcl.Expression{
-		"manifests": extractDaemonManifestArg(t, mainBlocks),
-		"check":     findAttribute(t, checkBlock.Body.Blocks, "assert", "", "condition"),
-		"precond":   findPreconditionExpr(t, precondRes),
-		"outMsg":    findAttribute(t, outBlocks, "locals", "", "mldiagnostics_daemon_message"),
+		"manifests": extractDaemonManifestArg(t, mainBody.Blocks),
+		"check":     findBlockAttribute(t, checkBlock.Body.Blocks, "assert", "condition"),
+		"outMsg":    findBlockAttribute(t, outBody.Blocks, "locals", "mldiagnostics_daemon_message"),
 	}
 
-	for _, daemonEnabled := range []bool{false, true} {
-		for _, diag10Enabled := range []bool{false, true} {
+	for _, image := range []string{defaultMLDiagnosticsDaemonImage, pinnedMLDiagnosticsDaemonImage} {
+		for _, daemonEnabled := range []bool{false, true} {
 			for _, versionOK := range []bool{false, true} {
-				name := fmt.Sprintf("daemon_%t_diag10_%t_verOK_%t", daemonEnabled, diag10Enabled, versionOK)
+				name := fmt.Sprintf("image_%s_daemon_%t_verOK_%t", image[strings.LastIndex(image, ":")+1:], daemonEnabled, versionOK)
 				t.Run(name, func(t *testing.T) {
-					assertDaemonScenario(t, daemonEnabled, diag10Enabled, versionOK, minVer, exprs)
+					ctx := &hcl.EvalContext{
+						Functions: hclEvalFunctions(),
+						Variables: map[string]cty.Value{
+							"path":  cty.ObjectVal(map[string]cty.Value{"module": cty.StringVal(".")}),
+							"local": cty.ObjectVal(map[string]cty.Value{"mldiagnostics_daemon_wlm_minimum_version": minVer}),
+							"module": cty.ObjectVal(map[string]cty.Value{
+								"mldiagnostics_daemon_version_check": cty.ObjectVal(map[string]cty.Value{
+									"is_greater_than_or_equal": cty.BoolVal(versionOK),
+								}),
+							}),
+							"var": cty.ObjectVal(map[string]cty.Value{
+								"enable_ml_diagnostics_daemon": cty.BoolVal(daemonEnabled),
+								"ml_diagnostics_daemon_image":  cty.StringVal(image),
+							}),
+						},
+					}
+					assertDaemonManifestValue(t, evalExpr(t, exprs["manifests"], ctx), daemonEnabled, image)
+					if got := evalExpr(t, exprs["check"], ctx).True(); got != (!daemonEnabled || versionOK) {
+						t.Fatalf("version check = %t, want %t", got, !daemonEnabled || versionOK)
+					}
+					msg := evalExpr(t, exprs["outMsg"], ctx).AsString()
+					if (msg != "") != daemonEnabled {
+						t.Fatalf("mldiagnostics_daemon_message non-empty = %t, want %t (%q)", msg != "", daemonEnabled, msg)
+					}
+					if daemonEnabled && !strings.Contains(msg, image) {
+						t.Fatalf("mldiagnostics_daemon_message does not mention image %q: %q", image, msg)
+					}
 				})
 			}
 		}
 	}
 }
 
-func TestServiceAccountConditionalProjectRoles(t *testing.T) {
-	varBlocks := flattenBlocks(parseHCLFile(t, "../modules/project/service-account/variables.tf"))
-	mainBlocks := flattenBlocks(parseHCLFile(t, "../modules/project/service-account/main.tf"))
+var saRoleType = cty.Object(map[string]cty.Type{
+	"enable":      cty.Bool,
+	"role":        cty.String,
+	"title":       cty.String,
+	"description": cty.String,
+	"expression":  cty.String,
+})
 
-	condVar := findBlockByLabel(t, varBlocks, "variable", "conditional_project_roles")
-	defaultVal, diags := findAttribute(t, []*hclsyntax.Block{condVar}, "variable", "conditional_project_roles", "default").Value(nil)
-	if diags.HasErrors() || defaultVal.LengthInt() != 0 {
-		t.Fatalf("conditional_project_roles default = %v (diags: %v), want []", defaultVal, diags)
-	}
-
-	valExpr := findValidationCondition(t, condVar)
-	assertConditionalRolesValidation(t, valExpr)
-
-	enabledLocal := findAttribute(t, mainBlocks, "locals", "", "enabled_conditional_roles")
-	projCountExpr := findAttribute(t, mainBlocks, "data", "google_project", "count")
-	iamBlock := findTwoLabelBlock(t, mainBlocks, "resource", "google_project_iam_member", "conditional_project_roles")
-	condBlock := findBlockByType(t, iamBlock.Body.Blocks, "condition")
-	roleAttr := iamBlock.Body.Attributes["role"].Expr
-	exprAttr := condBlock.Body.Attributes["expression"].Expr
-
-	assertConditionalRolesEvaluation(t, enabledLocal, projCountExpr, roleAttr, exprAttr)
+func saRole(enable bool, role, title, description, expression cty.Value) cty.Value {
+	return cty.ObjectVal(map[string]cty.Value{
+		"enable":      cty.BoolVal(enable),
+		"role":        role,
+		"title":       title,
+		"description": description,
+		"expression":  expression,
+	})
 }
 
-func assertConditionalRolesValidation(t *testing.T, valExpr hclsyntax.Expression) {
-	t.Helper()
-	roleObj := func(role, title, expr string) cty.Value {
-		return cty.ObjectVal(map[string]cty.Value{
-			"enable":      cty.True,
-			"role":        cty.StringVal(role),
-			"title":       cty.StringVal(title),
-			"description": cty.StringVal(""),
-			"expression":  cty.StringVal(expr),
-		})
+func saRoles(items ...cty.Value) cty.Value {
+	if len(items) == 0 {
+		return cty.ListValEmpty(saRoleType)
 	}
+	return cty.ListVal(items)
+}
+
+const diagonBucketExpr = `resource.name.startsWith("projects/_/buckets/diagon-{project_number}-")`
+
+func TestServiceAccountConditionalProjectRolesValidation(t *testing.T) {
+	body := parseHCLFile(t, serviceAccountDir+"/variables.tf")
+	assertRawEquals(t, "conditional_project_roles.nullable",
+		evalExpr(t, findBlockAttribute(t, body.Blocks, "variable", "nullable", "conditional_project_roles"), nil), cty.False)
+	if got := evalExpr(t, findBlockAttribute(t, body.Blocks, "variable", "default", "conditional_project_roles"), nil); got.LengthInt() != 0 {
+		t.Fatalf("conditional_project_roles default = %#v, want []", got)
+	}
+	rules := extractValidations(t, body, "conditional_project_roles")
+	for i, rule := range rules {
+		assertNonEmptyStringExpr(t, fmt.Sprintf("conditional_project_roles validation %d error_message", i), rule.errorMessage)
+	}
+
+	s := cty.StringVal
+	null := cty.NullVal(cty.String)
+	ok := func(role string) cty.Value { return saRole(true, s(role), s("t-"+role), s(""), s(diagonBucketExpr)) }
 	cases := []struct {
-		name string
-		val  cty.Value
-		want bool
+		name  string
+		roles cty.Value
+		want  bool
 	}{
-		{name: "empty", val: cty.ListValEmpty(roleObj("a", "b", "c").Type()), want: true},
-		{name: "valid", val: cty.ListVal([]cty.Value{roleObj("storage.objectUser", "diagon", "expr")}), want: true},
-		{name: "blank_role", val: cty.ListVal([]cty.Value{roleObj(" ", "diagon", "expr")}), want: false},
-		{name: "blank_expr", val: cty.ListVal([]cty.Value{roleObj("storage.objectUser", "diagon", "")}), want: false},
+		{name: "empty", roles: saRoles(), want: true},
+		{name: "all_role_formats", roles: saRoles(
+			ok("storage.objectUser"),
+			ok("roles/storage.bucketViewer"),
+			ok("projects/example-project/roles/diagonCustom"),
+			ok("organizations/123456789/roles/diagonOrg"),
+		), want: true},
+		{name: "same_role_different_titles", roles: saRoles(
+			saRole(true, s("storage.objectUser"), s("a"), s(""), s("true")),
+			saRole(true, s("storage.objectUser"), s("b"), s(""), s("true")),
+		), want: true},
+		{name: "null_entry", roles: saRoles(cty.NullVal(saRoleType), ok("storage.objectUser")), want: false},
+		{name: "null_role", roles: saRoles(saRole(true, null, s("t"), s(""), s("true"))), want: false},
+		{name: "null_title", roles: saRoles(saRole(true, s("storage.objectUser"), null, s(""), s("true"))), want: false},
+		{name: "null_expression", roles: saRoles(saRole(true, s("storage.objectUser"), s("t"), s(""), null)), want: false},
+		{name: "basic_role_short", roles: saRoles(ok("editor")), want: false},
+		{name: "basic_role_prefixed", roles: saRoles(ok("roles/Owner")), want: false},
+		{name: "padded_role", roles: saRoles(ok(" storage.objectUser")), want: false},
+		{name: "empty_roles_prefix", roles: saRoles(ok("roles/")), want: false},
+		{name: "malformed_custom_role", roles: saRoles(ok("projects/foo")), want: false},
+		{name: "padded_title", roles: saRoles(saRole(true, s("storage.objectUser"), s(" t "), s(""), s("true"))), want: false},
+		{name: "blank_expression", roles: saRoles(saRole(true, s("storage.objectUser"), s("t"), s(""), s("  "))), want: false},
+		{name: "duplicate_after_normalization", roles: saRoles(
+			saRole(true, s("storage.objectUser"), s("t"), s(""), s("a")),
+			saRole(false, s("roles/storage.objectUser"), s("t"), s(""), s("b")),
+		), want: false},
 	}
 	for _, tc := range cases {
-		ctx := &hcl.EvalContext{
-			Functions: hclEvalFunctions(),
-			Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"conditional_project_roles": tc.val})},
-		}
-		got, diags := valExpr.Value(ctx)
-		if diags.HasErrors() || got.True() != tc.want {
-			t.Fatalf("validation case %s = %v (diags: %v), want %t", tc.name, got, diags, tc.want)
+		ctx := varCtx(map[string]cty.Value{"conditional_project_roles": tc.roles})
+		if got := validationsPass(t, tc.name, rules, ctx); got != tc.want {
+			t.Errorf("%s: validations pass = %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }
 
-func assertConditionalRolesEvaluation(t *testing.T, enabledLocal, projCountExpr, roleAttr, exprAttr hcl.Expression) {
+type saExprs struct {
+	normalized, enabled, count, role, description, expression hcl.Expression
+}
+
+func readServiceAccountExprs(t *testing.T) saExprs {
 	t.Helper()
-	rolesInput := cty.TupleVal([]cty.Value{
-		cty.ObjectVal(map[string]cty.Value{
-			"enable":      cty.False,
-			"role":        cty.StringVal("storage.objectUser"),
-			"title":       cty.StringVal("disabled_role"),
-			"description": cty.StringVal(""),
-			"expression":  cty.StringVal(`resource.name.startsWith("projects/_/buckets/diagon-{project_number}-")`),
-		}),
-		cty.ObjectVal(map[string]cty.Value{
-			"enable":      cty.True,
-			"role":        cty.StringVal("storage.bucketViewer"),
-			"title":       cty.StringVal("diagon_bucket_viewer"),
-			"description": cty.StringVal("Bucket metadata read"),
-			"expression":  cty.StringVal(`resource.name.startsWith("projects/_/buckets/diagon-{project_number}-")`),
-		}),
-	})
-	ctx := &hcl.EvalContext{
-		Functions: hclEvalFunctions(),
-		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"conditional_project_roles": rolesInput})},
-	}
-	enabledVal, diags := enabledLocal.Value(ctx)
-	if diags.HasErrors() || enabledVal.LengthInt() != 1 {
-		t.Fatalf("enabled_conditional_roles = %v (diags: %v), want length 1", enabledVal, diags)
-	}
-
-	ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{"enabled_conditional_roles": enabledVal})
-	countVal, diags := projCountExpr.Value(ctx)
-	if diags.HasErrors() || countVal.AsBigFloat().String() != "1" {
-		t.Fatalf("data.google_project.project count = %v (diags: %v), want 1", countVal, diags)
-	}
-
-	entry := enabledVal.GetAttr("1-storage.bucketViewer-diagon_bucket_viewer")
-	ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{"value": entry})
-	ctx.Variables["data"] = cty.ObjectVal(map[string]cty.Value{
-		"google_project": cty.ObjectVal(map[string]cty.Value{
-			"project": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"number": cty.StringVal("123456789012")})}),
-		}),
-	})
-
-	roleCases := []struct {
-		input string
-		want  string
-	}{
-		{input: "storage.bucketViewer", want: "roles/storage.bucketViewer"},
-		{input: "roles/storage.objectUser", want: "roles/storage.objectUser"},
-		{input: "projects/example-project/roles/diagonCustom", want: "projects/example-project/roles/diagonCustom"},
-		{input: "organizations/123456789/roles/diagonOrg", want: "organizations/123456789/roles/diagonOrg"},
-	}
-	for _, rc := range roleCases {
-		ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{
-			"value": cty.ObjectVal(map[string]cty.Value{"role": cty.StringVal(rc.input)}),
-		})
-		roleVal, diags := roleAttr.Value(ctx)
-		if diags.HasErrors() || roleVal.AsString() != rc.want {
-			t.Fatalf("normalized role for %q = %v (diags: %v), want %q", rc.input, roleVal, diags, rc.want)
-		}
-	}
-	ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{"value": entry})
-	exprVal, diags := exprAttr.Value(ctx)
-	wantExpr := `resource.name.startsWith("projects/_/buckets/diagon-123456789012-")`
-	if diags.HasErrors() || exprVal.AsString() != wantExpr {
-		t.Fatalf("substituted expression = %v (diags: %v), want %q", exprVal, diags, wantExpr)
+	body := parseHCLFile(t, serviceAccountDir+"/main.tf")
+	iam := findLabeledBlock(t, body.Blocks, "resource", "google_project_iam_member", "conditional_project_roles")
+	return saExprs{
+		normalized:  findBlockAttribute(t, body.Blocks, "locals", "normalized_conditional_roles"),
+		enabled:     findBlockAttribute(t, body.Blocks, "locals", "enabled_conditional_roles"),
+		count:       findBlockAttribute(t, body.Blocks, "data", "count", "google_project", "project"),
+		role:        findBlockAttribute(t, []*hclsyntax.Block{iam}, "resource", "role", "google_project_iam_member", "conditional_project_roles"),
+		description: findBlockAttribute(t, iam.Body.Blocks, "condition", "description"),
+		expression:  findBlockAttribute(t, iam.Body.Blocks, "condition", "expression"),
 	}
 }
 
-func TestGKETPU7xBlueprintDaemonOptIn(t *testing.T) {
-	data, err := os.ReadFile("../examples/gke-tpu-7x/gke-tpu-7x.yaml")
+// evalServiceAccountLocals evaluates the module locals in dependency order and
+// returns (enabled_conditional_roles, data.google_project.project count).
+func evalServiceAccountLocals(t *testing.T, e saExprs, roles cty.Value) (cty.Value, int64) {
+	t.Helper()
+	ctx := varCtx(map[string]cty.Value{"conditional_project_roles": roles})
+	normalized := evalExpr(t, e.normalized, ctx)
+	ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{"normalized_conditional_roles": normalized})
+	enabled := evalExpr(t, e.enabled, ctx)
+	ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{"normalized_conditional_roles": normalized, "enabled_conditional_roles": enabled})
+	count, _ := evalExpr(t, e.count, ctx).AsBigFloat().Int64()
+	return enabled, count
+}
+
+func objectKeys(v cty.Value) []string {
+	var keys []string
+	for k := range v.Type().AttributeTypes() {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestServiceAccountConditionalProjectRolesEvaluation(t *testing.T) {
+	e := readServiceAccountExprs(t)
+	s := cty.StringVal
+
+	t.Run("no_project_lookup_when_nothing_enabled", func(t *testing.T) {
+		for name, roles := range map[string]cty.Value{
+			"empty":        saRoles(),
+			"all_disabled": saRoles(saRole(false, s("storage.objectUser"), s("a"), s(""), s(diagonBucketExpr))),
+		} {
+			enabled, count := evalServiceAccountLocals(t, e, roles)
+			if count != 0 || len(objectKeys(enabled)) != 0 {
+				t.Errorf("%s: count = %d, enabled keys = %v; want 0 and none", name, count, objectKeys(enabled))
+			}
+		}
+	})
+
+	t.Run("normalized_roles_and_stable_keys", func(t *testing.T) {
+		objUser := saRole(true, s("storage.objectUser"), s("diagon_bucket_object_user"), s(""), s(diagonBucketExpr))
+		viewer := saRole(true, s("storage.bucketViewer"), s("diagon_bucket_viewer"), s("Bucket metadata read"), s(diagonBucketExpr))
+		custom := saRole(true, s("projects/example-project/roles/diagonCustom"), s("custom"), s(""), s("true"))
+		org := saRole(true, s("organizations/123456789/roles/diagonOrg"), s("org"), s(""), s("true"))
+		disabled := saRole(false, s("storage.admin"), s("disabled"), s(""), s("true"))
+
+		enabled, count := evalServiceAccountLocals(t, e, saRoles(objUser, disabled, viewer, custom, org))
+		wantKeys := []string{
+			"organizations/123456789/roles/diagonOrg::org",
+			"projects/example-project/roles/diagonCustom::custom",
+			"roles/storage.bucketViewer::diagon_bucket_viewer",
+			"roles/storage.objectUser::diagon_bucket_object_user",
+		}
+		if got := objectKeys(enabled); !reflect.DeepEqual(got, wantKeys) || count != 1 {
+			t.Fatalf("enabled keys = %v (count %d), want %v (count 1)", got, count, wantKeys)
+		}
+
+		// Removing or reordering entries, or spelling a role with its "roles/"
+		// prefix, must not rename the remaining bindings (no Day-2 re-creation).
+		viewerPrefixed := saRole(true, s("roles/storage.bucketViewer"), s("diagon_bucket_viewer"), s("Bucket metadata read"), s(diagonBucketExpr))
+		reordered, _ := evalServiceAccountLocals(t, e, saRoles(org, viewerPrefixed, custom))
+		for _, k := range objectKeys(reordered) {
+			if !slices.Contains(wantKeys, k) {
+				t.Fatalf("key %q changed after removing/reordering entries", k)
+			}
+		}
+
+		ctx := varCtx(map[string]cty.Value{})
+		ctx.Variables["data"] = cty.ObjectVal(map[string]cty.Value{
+			"google_project": cty.ObjectVal(map[string]cty.Value{
+				"project": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"number": s("123456789012")})}),
+			}),
+		})
+		for _, k := range wantKeys {
+			ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{"value": enabled.GetAttr(k)})
+			wantRole := k[:strings.Index(k, "::")]
+			assertRawEquals(t, k+" role", evalExpr(t, e.role, ctx), s(wantRole))
+		}
+
+		ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{"value": enabled.GetAttr("roles/storage.bucketViewer::diagon_bucket_viewer")})
+		assertRawEquals(t, "substituted expression", evalExpr(t, e.expression, ctx),
+			s(`resource.name.startsWith("projects/_/buckets/diagon-123456789012-")`))
+		assertRawEquals(t, "non-blank description", evalExpr(t, e.description, ctx), s("Bucket metadata read"))
+	})
+
+	t.Run("blank_description_becomes_null", func(t *testing.T) {
+		for _, desc := range []cty.Value{s(""), s("   "), cty.NullVal(cty.String)} {
+			ctx := varCtx(map[string]cty.Value{})
+			ctx.Variables["each"] = cty.ObjectVal(map[string]cty.Value{
+				"value": cty.ObjectVal(map[string]cty.Value{"description": desc}),
+			})
+			if got := evalExpr(t, e.description, ctx); !got.IsNull() {
+				t.Errorf("description %#v -> %#v, want null", desc, got)
+			}
+		}
+	})
+}
+
+const daemonToggleRef = "$(vars.enable_ml_diagnostics_daemon)"
+
+// loadBlueprintModuleSettings returns the blueprint vars and module settings keyed by module ID.
+func loadBlueprintModuleSettings(t *testing.T, path string) (map[string]any, map[string]map[string]any) {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,22 +597,50 @@ func TestGKETPU7xBlueprintDaemonOptIn(t *testing.T) {
 	if err := yaml.Unmarshal(data, &bp); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := bp.Vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
-		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", bp.Vars["enable_ml_diagnostics_daemon"])
-	}
-
 	settingsByID := map[string]map[string]any{}
 	for _, g := range bp.DeploymentGroups {
 		for _, m := range g.Modules {
 			settingsByID[m.ID] = m.Settings
 		}
 	}
-	if got := settingsByID["gke-tpu-7x-cluster"]["enable_ml_diagnostics_daemon"]; got != "$(vars.enable_ml_diagnostics_daemon)" {
-		t.Fatalf("gke-tpu-7x-cluster.enable_ml_diagnostics_daemon = %#v", got)
-	}
-	condRoles, ok := settingsByID["node_pool_service_account"]["conditional_project_roles"].([]any)
+	return bp.Vars, settingsByID
+}
+
+func assertDiagonConditionalRoles(t *testing.T, raw any) {
+	t.Helper()
+	condRoles, ok := raw.([]any)
 	if !ok || len(condRoles) != 2 {
-		t.Fatalf("node_pool_service_account.conditional_project_roles = %#v, want 2 entries", settingsByID["node_pool_service_account"]["conditional_project_roles"])
+		t.Fatalf("node_pool_service_account.conditional_project_roles = %#v, want 2 entries", raw)
+	}
+	var gotRoles []string
+	for _, r := range condRoles {
+		entry, _ := r.(map[string]any)
+		if entry["enable"] != daemonToggleRef || entry["expression"] != diagonBucketExpr {
+			t.Fatalf("unexpected conditional role entry: %#v", entry)
+		}
+		role, _ := entry["role"].(string)
+		gotRoles = append(gotRoles, role)
+	}
+	if want := []string{"storage.objectUser", "storage.bucketViewer"}; !reflect.DeepEqual(gotRoles, want) {
+		t.Fatalf("conditional roles = %v, want %v", gotRoles, want)
+	}
+}
+
+func TestGKETPU7xBlueprintsDaemonOptIn(t *testing.T) {
+	for _, path := range []string{
+		"../examples/gke-tpu-7x/gke-tpu-7x.yaml",
+		"../examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml",
+	} {
+		t.Run(path[strings.LastIndex(path, "/")+1:], func(t *testing.T) {
+			vars, settingsByID := loadBlueprintModuleSettings(t, path)
+			if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
+				t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
+			}
+			if got := settingsByID["gke-tpu-7x-cluster"]["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
+				t.Fatalf("gke-tpu-7x-cluster.enable_ml_diagnostics_daemon = %#v, want %q", got, daemonToggleRef)
+			}
+			assertDiagonConditionalRoles(t, settingsByID["node_pool_service_account"]["conditional_project_roles"])
+		})
 	}
 }
 
@@ -499,10 +650,7 @@ func renderDiagonDaemonDocs(t *testing.T, expr hclsyntax.Expression, img string)
 		Functions: hclEvalFunctions(),
 		Variables: map[string]cty.Value{"image": cty.StringVal(img)},
 	}
-	val, diags := expr.Value(ctx)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
+	val := evalExpr(t, expr, ctx)
 	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(val.AsString()), 4096)
 	var docs []json.RawMessage
 	for {
@@ -542,6 +690,25 @@ func assertDiagonNamespace(t *testing.T, raw json.RawMessage) {
 	}
 }
 
+func assertDiagonResourceQuota(t *testing.T, raw json.RawMessage) {
+	t.Helper()
+	rq := decodeK8sDoc[corev1.ResourceQuota](t, raw, "ResourceQuota")
+	if rq.Namespace != "diagon" {
+		t.Fatalf("ResourceQuota namespace = %q, want diagon", rq.Namespace)
+	}
+	if pods, ok := rq.Spec.Hard[corev1.ResourcePods]; !ok || pods.Cmp(resource.MustParse("1000")) < 0 {
+		t.Fatalf("ResourceQuota hard pods = %v, want a generous limit", rq.Spec.Hard)
+	}
+	want := []corev1.ScopedResourceSelectorRequirement{{
+		ScopeName: corev1.ResourceQuotaScopePriorityClass,
+		Operator:  corev1.ScopeSelectorOpIn,
+		Values:    []string{"system-node-critical"},
+	}}
+	if rq.Spec.ScopeSelector == nil || !reflect.DeepEqual(rq.Spec.ScopeSelector.MatchExpressions, want) {
+		t.Fatalf("ResourceQuota scopeSelector = %+v, want %+v", rq.Spec.ScopeSelector, want)
+	}
+}
+
 func assertDiagonServiceAccount(t *testing.T, raw json.RawMessage) {
 	t.Helper()
 	sa := decodeK8sDoc[corev1.ServiceAccount](t, raw, "ServiceAccount")
@@ -576,6 +743,17 @@ func assertDiagonNodeAffinity(t *testing.T, affinity *corev1.Affinity) {
 	}
 }
 
+func assertDiagonTolerations(t *testing.T, tolerations []corev1.Toleration) {
+	t.Helper()
+	want := []corev1.Toleration{
+		{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+		{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
+	}
+	if !reflect.DeepEqual(tolerations, want) {
+		t.Fatalf("tolerations = %+v, want %+v", tolerations, want)
+	}
+}
+
 func assertDiagonContainer(t *testing.T, containers []corev1.Container, wantImage string) {
 	t.Helper()
 	if len(containers) != 1 {
@@ -597,16 +775,9 @@ func assertDiagonContainer(t *testing.T, containers []corev1.Container, wantImag
 	if !reflect.DeepEqual(c.Command, wantCmd) {
 		t.Fatalf("container command mismatch: got %v, want %v", c.Command, wantCmd)
 	}
-	assertDiagonResources(t, c.Resources)
-}
-
-func assertDiagonResources(t *testing.T, res corev1.ResourceRequirements) {
-	t.Helper()
-	if !res.Requests.Cpu().Equal(resource.MustParse("10m")) {
-		t.Fatalf("cpu request = %s, want 10m", res.Requests.Cpu().String())
-	}
-	if !res.Requests.Memory().Equal(resource.MustParse("32Mi")) {
-		t.Fatalf("memory request = %s, want 32Mi", res.Requests.Memory().String())
+	res := c.Resources
+	if !res.Requests.Cpu().Equal(resource.MustParse("10m")) || !res.Requests.Memory().Equal(resource.MustParse("32Mi")) {
+		t.Fatalf("requests = %v, want cpu 10m and memory 32Mi", res.Requests)
 	}
 	if !res.Limits.Memory().Equal(resource.MustParse("256Mi")) {
 		t.Fatalf("memory limit = %s, want 256Mi", res.Limits.Memory().String())
@@ -629,18 +800,19 @@ func assertDiagonDaemonSet(t *testing.T, raw json.RawMessage, wantImage string) 
 	if podSpec.ServiceAccountName != "diagon-daemon-sa" {
 		t.Fatalf("serviceAccountName = %q, want diagon-daemon-sa", podSpec.ServiceAccountName)
 	}
+	if podSpec.PriorityClassName != "system-node-critical" {
+		t.Fatalf("priorityClassName = %q, want system-node-critical", podSpec.PriorityClassName)
+	}
 	if podSpec.TerminationGracePeriodSeconds == nil || *podSpec.TerminationGracePeriodSeconds != 30 {
 		t.Fatalf("terminationGracePeriodSeconds = %v, want 30", podSpec.TerminationGracePeriodSeconds)
 	}
-	if len(podSpec.Tolerations) != 2 {
-		t.Fatalf("expected 2 tolerations, got %d", len(podSpec.Tolerations))
-	}
+	assertDiagonTolerations(t, podSpec.Tolerations)
 	assertDiagonNodeAffinity(t, podSpec.Affinity)
 	assertDiagonContainer(t, podSpec.Containers, wantImage)
 }
 
 func TestDiagonDaemonTemplateYAML(t *testing.T) {
-	tmplBytes, err := os.ReadFile("../modules/scheduler/gke-cluster/templates/diagon-daemon.yaml.tftpl")
+	tmplBytes, err := os.ReadFile(gkeClusterDir + "/templates/diagon-daemon.yaml.tftpl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,19 +821,16 @@ func TestDiagonDaemonTemplateYAML(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	images := []string{
-		defaultMLDiagnosticsDaemonImage,
-		"us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:1.0.1",
-	}
-	for _, img := range images {
+	for _, img := range []string{defaultMLDiagnosticsDaemonImage, pinnedMLDiagnosticsDaemonImage} {
 		t.Run(img, func(t *testing.T) {
 			docs := renderDiagonDaemonDocs(t, expr, img)
-			if len(docs) != 3 {
-				t.Fatalf("decoded %d Kubernetes documents, want 3", len(docs))
+			if len(docs) != 4 {
+				t.Fatalf("decoded %d Kubernetes documents, want 4", len(docs))
 			}
 			assertDiagonNamespace(t, docs[0])
-			assertDiagonServiceAccount(t, docs[1])
-			assertDiagonDaemonSet(t, docs[2], img)
+			assertDiagonResourceQuota(t, docs[1])
+			assertDiagonServiceAccount(t, docs[2])
+			assertDiagonDaemonSet(t, docs[3], img)
 		})
 	}
 }

@@ -19,6 +19,23 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: privileged
 ---
+# GKE only admits system-node-critical pods outside kube-system when a
+# PriorityClass-scoped ResourceQuota exists in the namespace.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: diagon-critical-pods
+  namespace: diagon
+spec:
+  hard:
+    pods: "100000"
+  scopeSelector:
+    matchExpressions:
+    - operator: In
+      scopeName: PriorityClass
+      values:
+      - system-node-critical
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -45,6 +62,7 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       serviceAccountName: diagon-daemon-sa
+      priorityClassName: system-node-critical
       terminationGracePeriodSeconds: 30
       tolerations:
       - operator: Exists

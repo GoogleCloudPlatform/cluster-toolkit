@@ -88,7 +88,7 @@ locals {
 
   mldiagnostics_daemon_message = !var.enable_ml_diagnostics_daemon ? "" : trimspace(
     <<-EOT
-      Diagon 2.0 ML Diagnostics daemon has been deployed:
+      Google Cloud ML Diagnostics daemon has been deployed:
         - DaemonSet 'diagon-daemon' is deployed in namespace 'diagon' (targeting x86 GPU and TPU nodes with image '${var.ml_diagnostics_daemon_image}').
         - Verify daemon health: kubectl logs -n diagon -l name=diagon-daemon --tail=50
         - Ensure the '_Default' log bucket has Log Analytics enabled and the node pool service account has 'roles/storage.objectUser' and 'roles/storage.bucketViewer' on Diagon's bucket ('diagon-<project_number>-*') for host-network profiling uploads.

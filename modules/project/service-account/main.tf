@@ -17,15 +17,24 @@
 locals {
   display_name = "${var.display_name} (${var.deployment_name})"
   description  = "${var.description} (${var.deployment_name})"
-  enabled_conditional_roles = {
-    for idx, item in var.conditional_project_roles :
-    "${idx}-${item.role}-${item.title}" => item
+  normalized_conditional_roles = [
+    for item in var.conditional_project_roles : merge(item, {
+      normalized_role = (
+        startswith(item.role, "roles/") ||
+        startswith(item.role, "projects/") ||
+        startswith(item.role, "organizations/")
+      ) ? item.role : "roles/${item.role}"
+    })
     if item.enable
+  ]
+  enabled_conditional_roles = {
+    for item in local.normalized_conditional_roles :
+    "${item.normalized_role}::${item.title}" => item
   }
 }
 
 data "google_project" "project" {
-  count      = length([for r in var.conditional_project_roles : r if r.enable]) > 0 ? 1 : 0
+  count      = length(local.enabled_conditional_roles) > 0 ? 1 : 0
   project_id = var.project_id
 }
 
@@ -50,17 +59,15 @@ resource "google_project_iam_member" "conditional_project_roles" {
   for_each = local.enabled_conditional_roles
 
   project = var.project_id
-  role = (
-    startswith(each.value.role, "roles/") ||
-    startswith(each.value.role, "projects/") ||
-    startswith(each.value.role, "organizations/")
-  ) ? each.value.role : "roles/${each.value.role}"
-  member = module.service_account.iam_email
+  role    = each.value.normalized_role
+  member  = module.service_account.iam_email
 
   condition {
-    title       = each.value.title
-    description = each.value.description
-    expression  = replace(each.value.expression, "{project_number}", data.google_project.project[0].number)
+    title = each.value.title
+    description = each.value.description == null ? null : (
+      trimspace(each.value.description) == "" ? null : each.value.description
+    )
+    expression = replace(each.value.expression, "{project_number}", data.google_project.project[0].number)
   }
 }
 

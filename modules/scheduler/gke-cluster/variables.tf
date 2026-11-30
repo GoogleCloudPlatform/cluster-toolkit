@@ -770,21 +770,31 @@ variable "enable_ml_diagnostics" {
 }
 
 variable "enable_ml_diagnostics_daemon" {
-  description = "Enables the self-managed Diagon 2.0 ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `artifactregistry.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+."
+  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `artifactregistry.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
   type        = bool
   default     = false
   nullable    = false
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.enable_ml_diagnostics == true
+    error_message = "Enabling 'enable_ml_diagnostics_daemon' requires 'enable_ml_diagnostics' to be true."
+  }
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.namespace != "diagon"
+    error_message = "'namespace' must not be \"diagon\" when 'enable_ml_diagnostics_daemon' is enabled; the daemon manages its own \"diagon\" namespace."
+  }
 }
 
 variable "ml_diagnostics_daemon_image" {
-  description = "Container image reference for the Diagon 2.0 ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest` and supports pinning a specific `x.y.z` tag or digest."
+  description = "Container image reference for the Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest` and supports pinning a specific `x.y.z` tag or digest."
   type        = string
   default     = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
   nullable    = false
 
   validation {
-    condition     = trimspace(var.ml_diagnostics_daemon_image) != "" && var.ml_diagnostics_daemon_image == trimspace(var.ml_diagnostics_daemon_image)
-    error_message = "ml_diagnostics_daemon_image must be a non-empty container image reference without leading or trailing whitespace."
+    condition     = can(regex("^[!-~]+$", var.ml_diagnostics_daemon_image))
+    error_message = "ml_diagnostics_daemon_image must be a non-empty container image reference without whitespace or control characters."
   }
 }
 

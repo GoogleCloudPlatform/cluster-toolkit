@@ -194,7 +194,7 @@ module "mldiagnostics_daemon_version_check" {
 check "ml_diagnostics_daemon_gke_version" {
   assert {
     condition     = !var.enable_ml_diagnostics_daemon || module.mldiagnostics_daemon_version_check.is_greater_than_or_equal
-    error_message = "Diagon 2.0 Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher (detected ${local.master_version}). Continuous profiling and on-demand profiling still operate via the Diagon daemon on older GKE versions."
+    error_message = "Google Cloud ML Diagnostics Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher (detected ${local.master_version}). Continuous profiling and on-demand profiling still operate via the ML Diagnostics daemon on older GKE versions."
   }
 }
 
@@ -903,15 +903,6 @@ resource "terraform_data" "validate_ml_diagnostics_version" {
     precondition {
       condition     = !var.enable_ml_diagnostics || module.mldiagnostics_version_check.is_greater_than_or_equal
       error_message = "GKE-managed ML Diagnostics requires a GKE version of ${local.mldiagnostics_minimum_version} or higher. Please update 'version_prefix' or 'min_master_version'."
-    }
-  }
-}
-
-resource "terraform_data" "validate_ml_diagnostics_daemon" {
-  lifecycle {
-    precondition {
-      condition     = !var.enable_ml_diagnostics_daemon || var.enable_ml_diagnostics
-      error_message = "Enabling 'enable_ml_diagnostics_daemon' requires 'enable_ml_diagnostics' to be true."
     }
   }
 }
