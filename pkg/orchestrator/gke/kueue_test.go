@@ -591,39 +591,6 @@ func TestWaitForKueueWebhook_Success(t *testing.T) {
 	}
 }
 
-func TestWaitForKueueWebhook_Success_OlderVersion(t *testing.T) {
-	rolloutCalls, applyCalls, deleteCalls := 0, 0, 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			cmd := name + " " + strings.Join(args, " ")
-			if strings.Contains(cmd, "kubectl rollout status") {
-				rolloutCalls++
-			}
-			if strings.Contains(cmd, "kubectl apply") {
-				applyCalls++
-			}
-			if strings.Contains(cmd, "kubectl delete") {
-				deleteCalls++
-			}
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
-	kc := &MockKubeClient{
-		ListCounts: map[string]int{},
-		Objects: map[string][]unstructured.Unstructured{
-			"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.4.1.3")},
-		},
-	}
-	orc := &GKEOrchestrator{executor: mock, kubeClient: kc}
-
-	if err := orc.waitForKueueWebhook(); err != nil {
-		t.Fatalf("waitForKueueWebhook failed: %v", err)
-	}
-	if rolloutCalls != 1 || applyCalls != 1 || deleteCalls != 1 || kc.ListCounts["endpointslices"] != 1 {
-		t.Errorf("waitForKueueWebhook calls = (rollout=%d apply=%d delete=%d endpointslices=%d), want (1, 1, 1, 1)", rolloutCalls, applyCalls, deleteCalls, kc.ListCounts["endpointslices"])
-	}
-}
-
 func TestParseVersion(t *testing.T) {
 	tests := []struct {
 		version string

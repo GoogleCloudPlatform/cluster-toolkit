@@ -437,9 +437,6 @@ func validateSPSClientManifest(jobSet, endpoint string) error {
 // runSPSWorkloadLocally works like pathwaysutils run_workload: it starts a proxy in the cluster, port-forwards
 // to it and runs the command on this machine with the terminal attached, so pdb works. The proxy is deleted on exit.
 func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, inst spsInstance, ns string) error {
-	if len(job.RawMounts) > 0 {
-		return fmt.Errorf("--mount requires --image or --base-image when used with --pathways-run-sps-workload")
-	}
 	manifest, err := g.generateSPSClientManifest(job, inst, "")
 	if err != nil {
 		return err

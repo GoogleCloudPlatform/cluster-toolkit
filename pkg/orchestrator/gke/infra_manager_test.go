@@ -2746,6 +2746,37 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "GKE NO_SCHEDULE node pool taint without matching toleration is rejected",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-tainted",
+					InitialNodeCount: 1,
+					Config: gkeNodePoolConfig{
+						MachineType: "ct6e-standard-4t",
+						Taints: []gkeTaint{
+							{Key: "google.com/tpu", Value: "present", Effect: "NO_SCHEDULE"},
+						},
+					},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "google.com/tpu=present:NoSchedule",
+		},
 	}
 
 	for _, tt := range tests {

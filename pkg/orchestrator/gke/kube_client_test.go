@@ -543,6 +543,26 @@ func TestDefaultKubeClient_ResolveWorkloadOwnerUID_Branches(t *testing.T) {
 	})
 
 	t.Run("JobSet 404 falls back to managed batch Job and rejects unmanaged Job", func(t *testing.T) {
+		managed := &versionTrackingDynamicClient{
+			getByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+				if gvr == jobSetGVR {
+					return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+				}
+				return &unstructured.Unstructured{Object: map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"name":      name,
+						"namespace": ns,
+						"uid":       "u-managed",
+						"labels":    map[string]interface{}{workloadLabel: name},
+					},
+				}}, nil
+			},
+		}
+		clientManaged := &DefaultKubeClient{dynClient: managed, jobSetEnabled: func() bool { return true }}
+		if uid, err := clientManaged.resolveWorkloadOwnerUID("ml", "w1"); err != nil || uid != "u-managed" {
+			t.Fatalf("resolveWorkloadOwnerUID(jobSetEnabled + managed) = (%q, %v), want (%q, nil)", uid, err, "u-managed")
+		}
+
 		unmanaged := &versionTrackingDynamicClient{
 			getByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
 				if gvr == jobSetGVR {
@@ -564,6 +584,25 @@ func TestDefaultKubeClient_ResolveWorkloadOwnerUID_Branches(t *testing.T) {
 			t.Fatalf("resolveWorkloadOwnerUID(jobSetDisabled + unmanaged) err = %v, want unmanaged error", err)
 		}
 	})
+}
+
+func TestRestConfig_AppliesDefaultQPSAndBurst(t *testing.T) {
+	t.Parallel()
+	cfg := kubeconfigWith("https://127.0.0.1:6443", nil, nil, "other-ctx")
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeContext = testContext
+	orc.kubeconfigLoader = staticLoader(cfg)
+
+	restCfg, err := orc.restConfig()
+	if err != nil {
+		t.Fatalf("restConfig() err = %v", err)
+	}
+	if restCfg.Host != "https://127.0.0.1:6443" {
+		t.Errorf("restConfig() Host = %q, want %q", restCfg.Host, "https://127.0.0.1:6443")
+	}
+	if restCfg.QPS != defaultKubeClientQPS || restCfg.Burst != defaultKubeClientBurst {
+		t.Errorf("restConfig() QPS/Burst = (%v, %d), want (%v, %d)", restCfg.QPS, restCfg.Burst, defaultKubeClientQPS, defaultKubeClientBurst)
+	}
 }
 
 func TestSyncKubeClientLocked_PreservesInjectedJobSetEnabled(t *testing.T) {

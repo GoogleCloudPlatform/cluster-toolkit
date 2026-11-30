@@ -51,13 +51,6 @@ func (s limitRangeSummary) satisfies(res corev1.ResourceName, requireLimit bool)
 
 const customTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
 
-func formatPolicyNamespace(ns string) string {
-	if ns == "" {
-		return "the current namespace"
-	}
-	return fmt.Sprintf("namespace %q", ns)
-}
-
 // checkNamespaceResourcePolicies warns on namespace LimitRange/ResourceQuota conflicts for pods
 // with unbounded CPU/memory; warn-only so mutating webhooks or globalDefault PriorityClasses are never blocked.
 func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string) {
@@ -70,7 +63,7 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 	if !ok {
 		return
 	}
-	nsDesc := formatPolicyNamespace(listNS)
+	nsDesc := fmt.Sprintf("namespace %q", listNS)
 
 	var (
 		lrItems []corev1.LimitRange

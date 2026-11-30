@@ -25,12 +25,14 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 
 	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/googleapi"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -160,11 +162,11 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 	for _, z := range zonesToTry {
 		mt, err := g.machineTypeClient.GetMachineType(g.projectID, z, machineType)
 		if err != nil {
-			lastErr = err
+			lastErr = selectCandidateZoneErr(lastErr, err)
 			continue
 		}
 		if mt == nil {
-			lastErr = fmt.Errorf("empty machine type response in zone %s", z)
+			lastErr = selectCandidateZoneErr(lastErr, fmt.Errorf("empty machine type response in zone %s", z))
 			continue
 		}
 
@@ -180,10 +182,31 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 		return cap, z, nil
 	}
 
-	if isRegion {
+	if isRegion || len(zonesToTry) > 1 {
 		return MachineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s across candidate zones %v: %w", machineType, zonesToTry, lastErr)
 	}
 	return MachineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s in zone %s: %w", machineType, zone, lastErr)
+}
+
+func isMachineTypeNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var gerr *googleapi.Error
+	if errors.As(err, &gerr) {
+		return gerr.Code == http.StatusNotFound
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "not found") || strings.Contains(lower, "404")
+}
+
+// selectCandidateZoneErr keeps the first non-404 error so a trailing 404 in another
+// candidate zone does not mask an auth, quota, or transport failure.
+func selectCandidateZoneErr(prev, next error) error {
+	if prev != nil && !isMachineTypeNotFoundErr(prev) {
+		return prev
+	}
+	return next
 }
 
 func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID string) (bool, error) {
@@ -658,7 +681,8 @@ func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasCom
 		return resolved, nil
 	}
 	lower := strings.ToLower(strings.TrimSpace(computeType))
-	if !isKnownGCECPUMachineSeries(lower) {
+	napPassthrough := g.napEnabled && !config.IsKnownAccelerator(computeType) && strings.Contains(computeType, "-")
+	if !isKnownGCECPUMachineSeries(lower) || !napPassthrough {
 		lazyResolved, ok, capErr := g.resolveMachineTypeViaLazyCapacity(computeType)
 		if capErr != nil {
 			return "", fmt.Errorf("%w (failed to inspect cluster node pool machine capabilities: %w)", shortErr, capErr)
@@ -667,18 +691,11 @@ func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasCom
 			return lazyResolved, nil
 		}
 	}
-	if g.napEnabled && !config.IsKnownAccelerator(computeType) && strings.Contains(computeType, "-") {
+	if napPassthrough {
 		if isNAPUnsupportedMachineType(lower, hasComputeClass) {
 			return "", napUnsupportedMachineTypeError(computeType)
 		}
 		return lower, nil
-	}
-	lazyResolved, ok, capErr := g.resolveMachineTypeViaLazyCapacity(computeType)
-	if capErr != nil {
-		return "", fmt.Errorf("%w (failed to inspect cluster node pool machine capabilities: %w)", shortErr, capErr)
-	}
-	if ok {
-		return lazyResolved, nil
 	}
 	return resolved, shortErr
 }
@@ -1425,20 +1442,15 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 		selector := fmt.Sprintf("%s=%s", k8s.GKETPUAcceleratorLabel, accelLabel)
 		nodes, err := kc.ListResources(k8s.NodeGVR, "", selector, "")
 		if err != nil {
-			if k8s.IsForbiddenError(err) {
-				logging.Warn("Insufficient RBAC permissions to query Nodes for topology (403 Forbidden); falling back to node pool metadata topologies.")
-				result := toTopologySet(nodePoolTopologies)
-				if g.discoveredTopologiesCache == nil {
-					g.discoveredTopologiesCache = make(map[string]map[string]bool)
-				}
-				g.discoveredTopologiesCache[cacheKey] = result
-				return maps.Clone(result), nil
+			if !k8s.IsForbiddenError(err) {
+				return nil, fmt.Errorf("failed to query Nodes for topology: %w", err)
 			}
-			return nil, fmt.Errorf("failed to query Nodes for topology: %w", err)
-		}
-		for _, n := range nodes {
-			if topo := strings.TrimSpace(n.GetLabels()[tpuTopologyLabel]); topo != "" {
-				discovered = append(discovered, topo)
+			logging.Warn("Insufficient RBAC permissions to query Nodes for topology (403 Forbidden); falling back to node pool metadata topologies.")
+		} else {
+			for _, n := range nodes {
+				if topo := strings.TrimSpace(n.GetLabels()[tpuTopologyLabel]); topo != "" {
+					discovered = append(discovered, topo)
+				}
 			}
 		}
 	}

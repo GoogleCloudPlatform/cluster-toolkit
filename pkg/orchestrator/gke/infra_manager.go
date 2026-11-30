@@ -344,9 +344,6 @@ func probeServiceEndpointsReadyWithClient(kc KubeClient, namespace, service stri
 }
 
 func endpointSliceHasReadyEndpoint(es *discoveryv1.EndpointSlice) bool {
-	if es == nil {
-		return false
-	}
 	for _, ep := range es.Endpoints {
 		// discovery/v1 treats an omitted or null conditions.ready as ready.
 		if (ep.Conditions.Ready == nil || *ep.Conditions.Ready) && len(ep.Addresses) > 0 {
@@ -977,9 +974,6 @@ func (g *GKEOrchestrator) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonPro
 	}
 	if raw.crdForbidden && !confirmedAbsent {
 		logging.Warn("Insufficient RBAC permissions to read crd %s (403 Forbidden). Assuming it exists.", jobSetCRDName)
-	}
-	if raw.epForbidden {
-		logging.Warn("Insufficient RBAC permissions to read %s endpoints in %s (403 Forbidden). Skipping endpoint readiness check.", jobSetWebhookServiceName, jobSetNamespace)
 	}
 	if raw.svcForbidden && !confirmedAbsent {
 		logging.Warn("Insufficient RBAC permissions to read service %s (403 Forbidden). Assuming it exists.", jobSetWebhookServiceName)

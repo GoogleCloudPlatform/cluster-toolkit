@@ -3929,3 +3929,34 @@ func TestHasSlicingTopologies_ForbiddenCacheAndNonSlicingLevels(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchMachineCapabilities_CandidateZoneErrorSelectionAndMultiZoneZonalReporting(t *testing.T) {
+	orc := newTestGKEOrchestrator(nil)
+	orc.projectID = "test-proj"
+	orc.clusterDesc = gkeCluster{
+		NodePools: []gkeJobNodePool{{
+			Name:      "tpu-pool",
+			Locations: []string{"us-central1-b"},
+			Config:    gkeNodePoolConfig{MachineType: "ct5p-hightpu-4t"},
+		}},
+	}
+	orc.machineTypeClient = &countingMachineTypeClient{
+		lookup: func(project, zone, machineType string) (*compute.MachineType, error) {
+			if zone == "us-central1-a" {
+				return nil, errors.New("403 Forbidden: compute.machineTypes.get denied")
+			}
+			return nil, errors.New("404 not found in zone " + zone)
+		},
+	}
+
+	_, err := orc.FetchMachineCapabilities("ct5p-hightpu-4t", "us-central1-a")
+	if err == nil {
+		t.Fatal("FetchMachineCapabilities() = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Errorf("FetchMachineCapabilities() error = %q, want earlier 403 error preserved over trailing 404", err)
+	}
+	if !strings.Contains(err.Error(), "across candidate zones [us-central1-a us-central1-b]") {
+		t.Errorf("FetchMachineCapabilities() error = %q, want multi-zone candidate list on zonal cluster", err)
+	}
+}

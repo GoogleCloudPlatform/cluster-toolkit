@@ -237,9 +237,9 @@ func unmanagedStorageObject(kind, name string) *unstructured.Unstructured {
 func (m *MockKubeClient) ListWorkloads(namespace string, workloadName string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	idx := m.WorkloadCallCount
+	m.WorkloadCallCount++
 	if len(m.WorkloadsResponses) > 0 {
-		idx := m.WorkloadCallCount
-		m.WorkloadCallCount++
 		if idx < len(m.WorkloadsResponses) {
 			return m.WorkloadsResponses[idx], m.Err
 		}
@@ -6799,15 +6799,24 @@ func TestFindTargetWorkloadForKind_FailFastOnAuthErrors(t *testing.T) {
 		{name: "401 Unauthorized", err: apierrors.NewUnauthorized("token expired")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			origSleep := directAwaitSleep
+			directAwaitSleep = func(time.Duration) {
+				t.Fatalf("unexpected sleep on fail-fast auth error (%s)", tc.name)
+			}
+			t.Cleanup(func() { directAwaitSleep = origSleep })
+
 			kc := &MockKubeClient{
 				Namespace: "ml",
 				Err:       tc.err,
 			}
 			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 			orc.kubeClient = kc
-			_, err := orc.findTargetWorkloadForKind("ml", "my-job", 5, false)
+			_, err := orc.findTargetWorkloadForKind("ml", "my-job", 5*time.Second, false)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("findTargetWorkloadForKind(%s) err = %v, want wrapped %v", tc.name, err, tc.err)
+			}
+			if kc.WorkloadCallCount != 1 {
+				t.Errorf("findTargetWorkloadForKind(%s) ListWorkloads calls = %d, want 1", tc.name, kc.WorkloadCallCount)
 			}
 		})
 	}

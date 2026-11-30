@@ -895,10 +895,11 @@ func TestValidateConsumptionForStaticCluster(t *testing.T) {
 
 func TestValidateNAPReservation(t *testing.T) {
 	tests := []struct {
-		name          string
-		job           *orchestrator.JobDefinition
-		mockResponses map[string][]shell.CommandResult
-		wantErr       bool
+		name            string
+		job             *orchestrator.JobDefinition
+		mockResponses   map[string][]shell.CommandResult
+		wantErr         bool
+		wantErrContains string
 	}{
 		{
 			name: "Valid reservation matching machine type succeeds",
@@ -1084,7 +1085,8 @@ func TestValidateNAPReservation(t *testing.T) {
 					{ExitCode: 0, Stdout: `[{"zone":"projects/my-project/zones/europe-west10-a","specificReservation":{"instanceProperties":{"machineType":"ct5p-hightpu-4t"}}}]`},
 				},
 			},
-			wantErr: true,
+			wantErr:         true,
+			wantErrContains: `do not match cluster region "europe-west1"`,
 		},
 		{
 			name: "Regional cluster multi-zone reservation with all zones mismatched returns error",
@@ -1116,6 +1118,9 @@ func TestValidateNAPReservation(t *testing.T) {
 			err := g.validateNAPReservation(tt.job)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("validateNAPReservation() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErrContains != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrContains)) {
+				t.Errorf("validateNAPReservation() error = %v, want substring %q", err, tt.wantErrContains)
 			}
 		})
 	}
