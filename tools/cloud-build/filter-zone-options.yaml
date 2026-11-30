@@ -35,6 +35,7 @@ steps:
     # Associative arrays to track which test files need which resources
     declare -A NEEDS_FILESTORE
     declare -A NEEDS_LUSTRE
+    declare -A NEEDS_REGIONAL_LUSTRE
     declare -A NEEDS_CPUS
     declare -A FOUND_FILES
 
@@ -76,8 +77,13 @@ steps:
           echo "  Filestore is required"
         fi
         if grep -q "m.managed-lustre" "$$yaml"; then
-          NEEDS_LUSTRE["$$FILE_NAME"]=1
-          echo "  Managed Lustre is required"
+          if grep -q 'name: LUSTRE_OPTIONS_GCS_PATH' "$$yaml"; then
+            NEEDS_REGIONAL_LUSTRE["$$FILE_NAME"]=1
+            echo "  Regional Managed Lustre is required"
+          else
+            NEEDS_LUSTRE["$$FILE_NAME"]=1
+            echo "  Managed Lustre is required"
+          fi
         fi
 
         # Extract CPUs from blueprint dependencies
@@ -109,6 +115,7 @@ steps:
       local file=$$1
       local req_filestore=$${NEEDS_FILESTORE[$$file]:-0}
       local req_lustre=$${NEEDS_LUSTRE[$$file]:-0}
+      local req_regional_lustre=$${NEEDS_REGIONAL_LUSTRE[$$file]:-0}
       local req_cpus=$${NEEDS_CPUS[$$file]:-}
       local ext=""
       if [[ "$$file" == *.txt ]]; then
@@ -161,6 +168,12 @@ steps:
             echo "  Skipping $${zone}: Lustre required but not available."
             continue
           fi
+        elif [[ "$$req_regional_lustre" -eq 1 ]]; then
+          local region="$${zone%-*}"
+          if ! echo "$${AVAILABLE_LUSTRE}" | grep -q -E "^$${region}-[a-z]$$"; then
+            echo "  Skipping $${zone}: Regional Lustre required in $${region} but not available."
+            continue
+          fi
         fi
 
         # If all checks pass, append the zone to the buffer
@@ -176,9 +189,22 @@ steps:
       fi
     }
 
+    # Sync managedlustreoptions.txt with standard GCP Lustre zones from AVAILABLE_LUSTRE
+    sync_lustre_options() {
+      echo "=== Syncing managedlustreoptions.txt ==="
+      echo "$${AVAILABLE_LUSTRE}" | tr -d '\r' | grep -E '^[a-z]+-[a-z0-9]+-[a-z]$$' | sort -u > "lustre_zones.txt" || true
+      if [ -s "lustre_zones.txt" ]; then
+        gcloud storage cp "lustre_zones.txt" "$${GCS_BUCKET}/managedlustreoptions.txt"
+        echo "  Updated $${GCS_BUCKET}/managedlustreoptions.txt"
+      else
+        echo "  WARNING: No standard Lustre zones found. Not updating managedlustreoptions.txt."
+      fi
+    }
+
     # Main execution entry point
     main() {
       fetch_availability
+      sync_lustre_options
       scan_test_requirements
 
       for file in "$${!FOUND_FILES[@]}"; do

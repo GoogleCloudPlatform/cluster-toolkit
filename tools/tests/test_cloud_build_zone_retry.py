@@ -1629,6 +1629,83 @@ spec:
             content = f.read()
         self.assertIn("\t\tset +x\n\t\tsource /workspace/tools/cloud-build/find_available_zone.sh", content)
 
+    def test_filter_zone_options_regional_lustre_and_managedlustre_sync(self):
+        """filter-zone-options.yaml allows regional Lustre for cross-zone builds and syncs managedlustreoptions.txt."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        filter_yaml = os.path.join(repo_dir, "tools", "cloud-build", "filter-zone-options.yaml")
+        with open(filter_yaml, "r", encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+
+        script = doc["steps"][0]["args"][1]
+        script = script.replace("${_GCS_BUCKET}", "gs://hpc-ctk1357").replace("$$", "$")
+
+        work_dir = os.path.join(self.test_dir, "work")
+        builds_dir = os.path.join(work_dir, "tools", "cloud-build", "daily-tests", "builds")
+        gcs_dir = os.path.join(self.test_dir, "gcs")
+        mock_bin = os.path.join(self.test_dir, "filter_mock_bin")
+        os.makedirs(builds_dir, exist_ok=True)
+        os.makedirs(gcs_dir, exist_ok=True)
+        os.makedirs(mock_bin, exist_ok=True)
+
+        with open(os.path.join(builds_dir, "ml-a4-highgpu-onspot-slurm.yaml"), "w", encoding="utf-8") as f:
+            f.write(
+                "tags:\n- m.managed-lustre\nenv:\n"
+                "- name: OPTIONS_GCS_PATH\n  value: \"gs://${OPTIONS_BUCKET}/a4highoptions.txt\"\n"
+                "- name: LUSTRE_OPTIONS_GCS_PATH\n  value: \"gs://hpc-ctk1357/managedlustreoptions.txt\"\n"
+            )
+        with open(os.path.join(builds_dir, "pfs-managed-lustre-vm.yaml"), "w", encoding="utf-8") as f:
+            f.write(
+                "tags:\n- m.managed-lustre\nenv:\n"
+                "- name: OPTIONS_GCS_PATH\n  value: \"gs://hpc-ctk1357/exactoptions.txt\"\n"
+            )
+
+        with open(os.path.join(gcs_dir, "a4highoptions.txt"), "w", encoding="utf-8") as f:
+            f.write("europe-north1-b\nasia-east1-a\n")
+        with open(os.path.join(gcs_dir, "exactoptions.txt"), "w", encoding="utf-8") as f:
+            f.write("europe-north1-a\neurope-north1-b\n")
+
+        gcloud_mock = os.path.join(mock_bin, "gcloud")
+        with open(gcloud_mock, "w", encoding="utf-8") as f:
+            f.write(
+                f"""#!/bin/bash
+if [[ "$1 $2 $3" == "filestore locations list" ]]; then
+    printf "europe-north1-b\\n"
+elif [[ "$1 $2 $3" == "lustre locations list" ]]; then
+    printf "europe-north1-a\\neurope-north1-c\\nus-west3-c\\nus-central1\\n"
+elif [[ "$1 $2" == "storage cp" ]]; then
+    src="$3"
+    dst="$4"
+    src="${{src#gs://hpc-ctk1357/}}"
+    dst="${{dst#gs://hpc-ctk1357/}}"
+    [[ "$src" != /* ]] && [[ -f "{gcs_dir}/$src" ]] && cp "{gcs_dir}/$src" "$dst" && exit 0
+    cp "$src" "{gcs_dir}/$dst"
+fi
+"""
+            )
+        os.chmod(gcloud_mock, 0o755)
+
+        env = dict(os.environ)
+        env["PATH"] = f"{mock_bin}:{env['PATH']}"
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=work_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        with open(os.path.join(gcs_dir, "a4highoptions.txt"), "r", encoding="utf-8") as f:
+            a4_zones = f.read().splitlines()
+        with open(os.path.join(gcs_dir, "exactoptions.txt"), "r", encoding="utf-8") as f:
+            exact_zones = f.read().splitlines()
+        with open(os.path.join(gcs_dir, "managedlustreoptions.txt"), "r", encoding="utf-8") as f:
+            lustre_zones = f.read().splitlines()
+
+        self.assertEqual(a4_zones, ["europe-north1-b"])
+        self.assertEqual(exact_zones, ["europe-north1-a"])
+        self.assertEqual(lustre_zones, ["europe-north1-a", "europe-north1-c", "us-west3-c"])
+
 
 if __name__ == "__main__":
     unittest.main()
