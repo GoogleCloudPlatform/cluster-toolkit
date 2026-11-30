@@ -119,7 +119,7 @@ spec:
   - name: config-volume
     configMap:
       name: nccl-configmap
-      defaultMode: 0777
+      defaultMode: 0755
   - name: libraries
     hostPath:
       path: /home/kubernetes/bin/nvidia/lib64
@@ -221,7 +221,7 @@ spec:
   - name: config-volume
     configMap:
       name: nccl-configmap
-      defaultMode: 0777
+      defaultMode: 0755
   - name: libraries
     hostPath:
       path: /home/kubernetes/bin/nvidia/lib64
