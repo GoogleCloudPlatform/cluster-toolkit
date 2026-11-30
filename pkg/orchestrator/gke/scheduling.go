@@ -550,10 +550,11 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts SchedulingOptio
 
 func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
 	if g.mode == orchestrator.TypeK8s {
-		isTPU = profile.IsTPU || (profile.K8sPool != nil && profile.K8sPool.IsTPU) || (!profile.IsCPUMachine && profile.K8sPool == nil && defaultTPUHardwareResolver.IsTPUMachine(cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))))
+		target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
+		isTPU = profile.IsTPU || (profile.K8sPool != nil && profile.K8sPool.IsTPU) || (!profile.IsCPUMachine && profile.K8sPool == nil && defaultTPUHardwareResolver.IsTPUMachine(target))
 		isGPU = !profile.IsCPUMachine && !isTPU
 		if !profile.IsCPUMachine {
-			accelLabel = g.resolveK8sGKEAcceleratorLabel(job.MachineType, profile, isTPU)
+			accelLabel = g.resolveK8sGKEAcceleratorLabel(target, profile, isTPU)
 		}
 		return accelLabel, isTPU, isGPU, nil
 	}

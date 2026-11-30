@@ -6642,3 +6642,29 @@ func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.
 		})
 	}
 }
+
+func TestResolveNodeSelectorAccelerator_K8sComputeTypeFallback(t *testing.T) {
+	orc := &GKEOrchestrator{mode: orchestrator.TypeK8s}
+	for _, tc := range []struct {
+		name      string
+		compute   string
+		wantLabel string
+		wantTPU   bool
+		wantGPU   bool
+	}{
+		{"tpu_shorthand_only", "v6e-4", "tpu-v6e-slice", true, false},
+		{"gke_gpu_label_only", "nvidia-h100-80gb", "nvidia-h100-80gb", false, true},
+		{"non_gke_gpu_resource_ignored", "amd.com/gpu", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotLabel, gotTPU, gotGPU, err := orc.resolveNodeSelectorAccelerator(orchestrator.JobDefinition{ComputeType: tc.compute}, JobProfile{})
+			if err != nil {
+				t.Fatalf("resolveNodeSelectorAccelerator(%q) err = %v", tc.compute, err)
+			}
+			if gotLabel != tc.wantLabel || gotTPU != tc.wantTPU || gotGPU != tc.wantGPU {
+				t.Errorf("resolveNodeSelectorAccelerator(%q) = (%q, tpu=%v, gpu=%v), want (%q, tpu=%v, gpu=%v)",
+					tc.compute, gotLabel, gotTPU, gotGPU, tc.wantLabel, tc.wantTPU, tc.wantGPU)
+			}
+		})
+	}
+}
