@@ -62,7 +62,7 @@ RETRIABLE_ERRORS_LIST=(
 	"Failed to create cluster"
 	"An internal exception occurred"
 	"'serviceAccount' was not found"
-	"Error waiting for Create Service Networking Connection.*Compute Engine API has not been used"
+	"Error waiting for (Create|Update) Service Networking Connection.*Compute Engine API has not been used"
 )
 RETRIABLE_ERRORS=$(
 	IFS="|"

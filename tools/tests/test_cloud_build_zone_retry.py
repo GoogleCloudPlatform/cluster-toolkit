@@ -126,21 +126,24 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             os.path.join(os.path.dirname(__file__), "../cloud-build")
         )
         check_script = os.path.join(cloud_build_dir, "check_retriable_error.sh")
-        error_msg = (
-            "Error: Error waiting for Create Service Networking Connection: "
-            "Error code 7, message: Compute Engine API has not been used in "
-            "project 1080449625822 before or it is disabled.\n"
-        )
-        log_file = os.path.join(self.test_dir, "psa_compute_api_race_log.txt")
-        with open(log_file, "w", encoding="utf-8") as f:
-            f.write(error_msg)
+        for action in ("Create", "Update"):
+            error_msg = (
+                f"Error: Error waiting for {action} Service Networking Connection: "
+                "Error code 7, message: Compute Engine API has not been used in "
+                "project 1080449625822 before or it is disabled.\n"
+            )
+            log_file = os.path.join(
+                self.test_dir, f"psa_compute_api_race_{action.lower()}_log.txt"
+            )
+            with open(log_file, "w", encoding="utf-8") as f:
+                f.write(error_msg)
 
-        res = subprocess.run(
-            ["bash", check_script, log_file],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res.returncode, 0)
+            res = subprocess.run(
+                ["bash", check_script, log_file],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0)
 
         non_psa_log = os.path.join(self.test_dir, "non_psa_compute_api_log.txt")
         with open(non_psa_log, "w", encoding="utf-8") as f:
@@ -222,6 +225,50 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             ["bash", "-c", script], capture_output=True, text=True, check=True
         )
         self.assertEqual(result.stdout.strip(), "us-central1-b")
+
+    def test_submit_script_does_not_extract_zone_on_psa_compute_api_propagation(self):
+        """Verify PSA Compute API propagation retries keep FAILED_ZONE empty."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        submit_script = os.path.join(
+            repo_dir, "tools", "cloud-build", "submit_and_monitor_kueue_job.sh"
+        )
+        with open(submit_script, "r", encoding="utf-8") as f:
+            submit_content = f.read()
+
+        capacity_grep_line = next(
+            line.strip()
+            for line in submit_content.splitlines()
+            if "ZONE_RESOURCE_POOL_EXHAUSTED" in line and "grep -q -i -E" in line
+        )
+
+        for action in ("Create", "Update"):
+            log_content = (
+                "+ echo 'Deploying in ZONE: us-central1-b'\n"
+                "Deploying in ZONE: us-central1-b\n"
+                f"Error: Error waiting for {action} Service Networking Connection: "
+                "Error code 7, message: Compute Engine API has not been used in "
+                "project 1080449625822 before or it is disabled.\n"
+            )
+            log_file = os.path.join(
+                self.test_dir, f"netapp_psa_{action.lower()}_job_logs.txt"
+            )
+            with open(log_file, "w", encoding="utf-8") as f:
+                f.write(log_content)
+
+            script = f"""
+            JOB_LOGS="{log_file}"
+            FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+            if [ -z "$FAILED_ZONE" ]; then
+                {capacity_grep_line}
+                    FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
+                fi
+            fi
+            echo "$FAILED_ZONE"
+            """
+            result = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, check=True
+            )
+            self.assertEqual(result.stdout.strip(), "")
 
     def test_netapp_volumes_build_zone_selection_and_exclude_zones(self):
         """Test netapp-volumes.yaml candidate zone selection and EXCLUDE_ZONES injection."""
