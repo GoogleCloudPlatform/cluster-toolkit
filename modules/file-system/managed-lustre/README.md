@@ -315,7 +315,10 @@ delivered through cloud-init:
 
 * finds every non-primary NIC in the same VPC as nic0;
 * adds a policy route for each (`ip rule from <nic IP> lookup lustre_table_<nic>`
-  with a default route via that NIC's gateway);
+  with a default route via that NIC's gateway). The kernel deletes these routes
+  whenever the network manager briefly removes the NIC's address (for example
+  on the guest agent's netplan reload at boot), so
+  `multi-nic-lustre-check.timer` re-adds any that are missing every 10 seconds;
 * sets `rp_filter=2` on it;
 * writes `options lnet networks="tcp0(<nic0>,<nicN>...)" <lnet_options>` to
   `/etc/modprobe.d/lustre.conf` before Lustre is mounted.
@@ -375,20 +378,32 @@ Either merge at the blueprint level (the later map wins, so put
 ```
 
 or pass the existing cloud-config keys through `multinic.extra_cloud_config`.
-`write_files` and `runcmd` passed there are kept, and the module's own entries
-are appended after them.
+`bootcmd`, `write_files` and `runcmd` passed there are kept, and the module's
+own entries are appended after them.
 
 The module's own runcmd starts the unit from `cloud-final` on first boot.
-From the second boot onward, systemd orders it before remote mounts and
+Because `cloud-final` runs concurrently with `google-startup-scripts.service`,
+the module also adds a `bootcmd` that installs a drop-in for
+`google-startup-scripts.service`. The drop-in makes startup scripts, and any
+mounts they perform (such as the slurm-gcp mount), wait for the unit to finish.
+From the second boot onward, systemd orders the unit before remote mounts and
 `google-startup-scripts.service`. If LNet was already loaded when the unit ran,
 it logs a warning and the rails apply from the next boot. The module is never
 unloaded, so an in-progress mount is not disrupted.
+
+On reboot the Lustre mount comes from `/etc/fstab`. If it fails because LNet
+started while the guest agent's netplan reload had briefly removed a NIC's
+address, `multi-nic-lustre-check.timer` restarts the failed Lustre mount unit
+within about 10 seconds. Only mount units in the failed state are retried; a
+file system that was unmounted on purpose is left alone.
 
 To verify on a client:
 
 ```bash
 systemctl status multi-nic-lustre       # active (exited)
 journalctl -u multi-nic-lustre          # "configured tcp0(...)" and no WARNING
+systemctl is-active multi-nic-lustre-check.timer  # active
+journalctl -t multi-nic-lustre          # route repairs and mount retries by the timer, if any
 cat /etc/modprobe.d/lustre.conf
 cat /sys/module/lnet/parameters/networks /sys/module/lnet/parameters/lnet_numa_range /sys/module/lnet/parameters/lnet_peer_discovery_disabled
 ip rule show                            # from <nicN IP> lookup lustre_table_<nicN>

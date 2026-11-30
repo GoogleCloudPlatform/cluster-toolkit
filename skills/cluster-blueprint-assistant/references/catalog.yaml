@@ -3198,6 +3198,7 @@ blueprints:
     controller_machine_type: t2a-standard-2
     deployment_name: null
     disk_size_gb: 100
+    enable_multinic: true
     instance_image:
       family: aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-arm64
       project: advanced-compute-images
@@ -3205,18 +3206,17 @@ blueprints:
     login_machine_type: t2a-standard-2
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"
     lustre_size_gib: 36000
-    net0_range: 192.168.0.0/19
-    net1_range: 192.168.64.0/19
+    multinic_client_tag: "$(\"${vars.deployment_name}-multinic-client\")"
+    network_address_range: 172.16.0.0/16
     per_unit_storage_throughput: 500
+    primary_subnet: 172.16.0.0/20
     project_id: null
     rdma_net_range: 192.168.128.0/18
     region: null
+    secondary_subnet: 172.16.16.0/20
     zone: null
   modules:
   - id: a4x-slurm-net-0
-    source: modules/network/vpc
-    settings: [enable_internal_traffic, firewall_rules, mtu, network_name, subnetworks]
-  - id: a4x-slurm-net-1
     source: modules/network/vpc
     settings: [enable_internal_traffic, firewall_rules, mtu, network_name, subnetworks]
   - id: a4x-slurm-rdma-net
@@ -3228,7 +3228,7 @@ blueprints:
   - id: homefs
     source: modules/file-system/managed-lustre
     use: [a4x-slurm-net-0, private_service_access]
-    settings: [local_mount, name, per_unit_storage_throughput, remote_mount, size_gib]
+    settings: [local_mount, multinic, name, per_unit_storage_throughput, remote_mount, size_gib]
   - id: gcs_bucket
     source: modules/file-system/cloud-storage-bucket
     settings: [enable_hierarchical_namespace, local_mount, mount_options, random_suffix]
@@ -3247,7 +3247,7 @@ blueprints:
   - id: a4x_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [a4x-slurm-net-0, a4x_startup]
-    settings: [accelerator_topology, additional_networks, advanced_machine_features, bandwidth_tier, disk_size_gb, disk_type, enable_placement, enable_public_ips, instance_image_custom, machine_type, node_conf, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name]
+    settings: [accelerator_topology, additional_networks, advanced_machine_features, bandwidth_tier, disk_size_gb, disk_type, enable_placement, enable_public_ips, instance_image_custom, machine_type, metadata, node_conf, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name, tags]
   - id: a4x_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [a4x_nodeset]
@@ -3284,16 +3284,19 @@ blueprints:
     controller_machine_type: c4a-highcpu-16
     deployment_name: null
     disk_size_gb: 100
+    enable_multinic: true
     image_build_disk_type: hyperdisk-balanced
     image_build_machine_type: c4a-highcpu-16
     image_disk_size_gb: 100
     instance_image:
       family: $(vars.built_image_family)
       project: $(vars.project_id)
+    lnet_primary_nic_user_data: "#cloud-config\nruncmd:\n- |\n  INTERFACE=`ip route | grep default | awk '{print $5}' | head -n 1`\n  if [ -z \"$INTERFACE\" ]; then\n    INTERFACE=`ip -o link show | awk -F': ' '{print $2}' | grep -v lo | head -n 1`\n  fi\n  if [ -n \"$INTERFACE\" ]; then\n    echo \"options lnet networks=\\\"tcp($INTERFACE)\\\"\" | tee /etc/modprobe.d/lnet.conf\n  else\n    echo \"ERROR: Could not detect primary interface\"\n  fi\n"
     local_ssd_mountpoint: /mnt/localssd
     login_machine_type: c4a-standard-4
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"
     lustre_size_gib: 18000
+    multinic_client_tag: "$(\"${vars.deployment_name}-multinic-client\")"
     nccl_plugin_image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-gib-a4x-max-arm64
     nccl_plugin_version: v1.1.1
     net0_range: 10.1.1.0/24
@@ -3318,9 +3321,6 @@ blueprints:
   - id: a4x-max-slurm-net-0
     source: modules/network/vpc
     settings: [enable_ipv6_ula, firewall_rules, mtu, network_name, subnetworks]
-  - id: a4x-max-slurm-net-1
-    source: modules/network/vpc
-    settings: [enable_ipv6_ula, firewall_rules, mtu, network_name, subnetworks]
   - id: a4x-max-rdma-net
     source: modules/network/gpu-rdma-vpc
     settings: [network_name, network_profile, subnetworks_template]
@@ -3331,7 +3331,7 @@ blueprints:
   - id: homefs
     source: modules/file-system/managed-lustre
     use: [a4x-max-slurm-net-0, private_service_access]
-    settings: [local_mount, name, per_unit_storage_throughput, remote_mount, size_gib]
+    settings: [local_mount, multinic, name, per_unit_storage_throughput, remote_mount, size_gib]
   - id: gcs_bucket
     source: modules/file-system/cloud-storage-bucket
     settings: [enable_hierarchical_namespace, local_mount, mount_options, random_suffix]
@@ -3350,7 +3350,7 @@ blueprints:
   - id: a4x_max_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [a4x-max-slurm-net-0, a4x_max_startup]
-    settings: [accelerator_topology, additional_networks, advanced_machine_features, disk_type, enable_placement, enable_public_ips, guest_accelerator, instance_image_custom, machine_type, node_conf, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name]
+    settings: [accelerator_topology, additional_networks, advanced_machine_features, disk_type, enable_placement, enable_public_ips, guest_accelerator, instance_image_custom, machine_type, metadata, node_conf, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name, tags]
   - id: a4x_max_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [a4x_max_nodeset]
@@ -3358,7 +3358,7 @@ blueprints:
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
     use: [a4x-max-slurm-net-0]
-    settings: [disk_type, enable_login_public_ips, instance_image_custom, machine_type]
+    settings: [disk_type, enable_login_public_ips, instance_image_custom, machine_type, metadata]
   - id: controller_startup
     source: modules/scripts/startup-script
     settings: [runners]

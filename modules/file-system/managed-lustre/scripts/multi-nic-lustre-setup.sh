@@ -23,14 +23,99 @@
 set -u
 
 MD="http://metadata.google.internal/computeMetadata/v1/instance"
-# Retries cover transient failures (connection refused, timeouts, 5xx) during
-# early boot. A 404 is not retried, so walking network-interfaces/<idx> still
-# stops at the first missing index.
+# All waits and retries share one deadline so the script stays inside the
+# unit's TimeoutStartSec=180.
+DEADLINE=$((SECONDS + 150))
+
+# Prints the metadata value and returns 0. Returns 1 on any permanent HTTP error
+# (e.g. 404 for a missing key) or when the deadline passes.
+#
+# Retried until the deadline: connection errors and timeouts (code 000), plus
+# the HTTP codes curl --retry treats as transient (408, 429, 5xx). On first boot
+# google-guest-agent applies netplan after network-online.target, and
+# systemd-networkd briefly drops nic0's DHCP lease. During that window curl
+# fails with "network unreachable" or a DNS error, which curl --retry does not
+# retry. So the retry loop is done here.
+#
+# A 404 is returned at once, so walking network-interfaces/<idx> still stops at
+# the first missing index.
 md_get() {
-	curl -s -f --retry 5 --retry-connrefused --retry-delay 2 \
-		--connect-timeout 2 --max-time 5 -H "Metadata-Flavor: Google" \
-		"${MD}/$1" 2>/dev/null || true
+	local resp code
+	while :; do
+		resp="$(curl -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
+			-H "Metadata-Flavor: Google" "${MD}/$1" 2>/dev/null)"
+		code="${resp##*$'\n'}"
+		case "$code" in
+		200)
+			printf '%s' "${resp%$'\n'*}"
+			return 0
+			;;
+		000 | 408 | 429 | 5??) ;;
+		*) return 1 ;;
+		esac
+		((SECONDS >= DEADLINE)) && return 1
+		sleep 1
+	done
 }
+
+# Prints the interface holding the main-table default route (nic0), waiting
+# until the deadline for DHCP to restore it. Prints nothing on timeout.
+primary_nic() {
+	local nic
+	while :; do
+		nic="$(ip route show default 2>/dev/null | awk '/default/ {print $5}' | head -n 1)"
+		if [[ -n "$nic" ]] || ((SECONDS >= DEADLINE)); then
+			printf '%s' "$nic"
+			return 0
+		fi
+		sleep 1
+	done
+}
+
+# --check: run periodically by multi-nic-lustre-check.timer. When a rail NIC
+# loses its IPv4 address, the kernel deletes every route through it in all
+# tables. Network managers drop and re-acquire the address on every reconfigure
+# (e.g. the guest agent's netplan reload on each boot, a systemd-networkd
+# restart, DHCP lease loss) and restore only the routes they own. This puts
+# back the default route and source rule of each rail recorded by the last
+# full run. Logs (at notice level) only when it repairs something.
+if [[ "${1:-}" == "--check" ]]; then
+	[[ -r /run/multi-nic-lustre/rails ]] || exit 0
+	while read -r nic table gw; do
+		[[ -n "$nic" && -n "$table" && -n "$gw" ]] || continue
+		ip="$(ip -4 -o addr show dev "$nic" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)"
+		# No address yet: the network manager is mid-reconfigure; next run.
+		[[ -n "$ip" ]] || continue
+		if ! ip route show table "$table" 2>/dev/null | grep -q '^default '; then
+			ip route replace default via "$gw" dev "$nic" table "$table" &&
+				logger -t multi-nic-lustre -p daemon.notice "restored default route for ${nic} in ${table}"
+		fi
+		# Drop rules left for a previous address, then ensure the current one.
+		ip rule show | awk -v t="$table" -v ip="$ip" \
+			'$2 == "from" && $4 == "lookup" && $5 == t && $3 != ip { print $3 }' |
+			while read -r old; do ip rule del from "$old" table "$table"; done
+		if ! ip rule show | grep -qE "from ${ip//./\\.} lookup ${table}( |\$)"; then
+			ip rule add from "$ip" table "$table" &&
+				logger -t multi-nic-lustre -p daemon.notice "restored rule from ${ip} for ${nic}"
+		fi
+	done </run/multi-nic-lustre/rails
+	# systemd does not retry a failed mount. A boot-time Lustre mount fails if
+	# LNet starts while the guest agent's netplan reload has briefly removed a
+	# NIC's address. Retry only Lustre mount units in the failed state: a mount
+	# the user unmounted is inactive, not failed, and is left alone.
+	systemctl list-units --type=mount --state=failed --no-legend --plain 2>/dev/null |
+		awk '{print $1}' | while read -r unit; do
+		[[ "$(systemctl show -p Type --value "$unit" 2>/dev/null)" == "lustre" ]] || continue
+		if systemctl restart "$unit"; then
+			logger -t multi-nic-lustre -p daemon.notice "remounted ${unit} after a failed mount"
+			# remote-fs.target failed with the mount; re-activate it.
+			systemctl start --no-block remote-fs.target
+		else
+			logger -t multi-nic-lustre -p daemon.warning "retry of failed mount ${unit} failed"
+		fi
+	done
+	exit 0
+fi
 
 # shellcheck source=/dev/null
 [[ -r /etc/google/multinic-lustre.env ]] && . /etc/google/multinic-lustre.env
@@ -43,6 +128,9 @@ RPF="${MULTINIC_RP_FILTER:-2}"
 RT_TABLES=/etc/iproute2/rt_tables
 mkdir -p /etc/iproute2
 touch "$RT_TABLES"
+MARKER="# Managed by multi-nic-lustre-setup.sh"
+RAILS_STATE=/run/multi-nic-lustre/rails
+{ mkdir -p "${RAILS_STATE%/*}" && : >"$RAILS_STATE"; } 2>/dev/null || true
 
 # Configure one secondary rail: $1 = Linux ifname, $2 = gateway from metadata.
 # Returns non-zero if the rail cannot be used.
@@ -70,17 +158,31 @@ setup_rail() {
 	for _ in $(seq 1 60); do
 		ip="$(ip -4 -o addr show dev "$nic" | awk '{print $4}' | cut -d/ -f1 | head -n 1)"
 		[[ -n "$ip" ]] && break
+		((SECONDS >= DEADLINE)) && break
 		sleep 1
 	done
 	[[ -n "$ip" && -n "$gw" ]] || return 1
 
 	# Safe to re-run: the route is replaced and the rule is added only if
 	# missing. Nothing is deleted, so a restart does not interrupt Lustre traffic.
-	ip route replace default via "$gw" dev "$nic" table "$table" || return 1
+	# Retried until the deadline: the address is a /32, so the kernel rejects the
+	# gateway ("Nexthop has invalid gateway") until systemd-networkd installs its
+	# on-link route. On first boot the guest-agent netplan reload removes and
+	# re-adds that route seconds after the address comes back.
+	until ip route replace default via "$gw" dev "$nic" table "$table"; do
+		((SECONDS >= DEADLINE)) && return 1
+		sleep 1
+	done
 	ip rule show | grep -qE "from ${ip//./\\.} lookup ${table}( |\$)" ||
 		ip rule add from "$ip" table "$table"
+
+	# Recorded for --check (see above). Best effort: never fail the rail.
+	echo "${nic} ${table} ${gw}" 2>/dev/null >>"$RAILS_STATE" || true
 }
 
+# Wait for nic0 to have its default route back before reading metadata. This
+# covers the DHCP gap on first boot described above md_get().
+PRIMARY_NIC="$(primary_nic)"
 PRIMARY_VPC="$(md_get network-interfaces/0/network)"
 if [[ -z "$PRIMARY_VPC" ]]; then
 	echo "multi-nic-lustre: no nic0 metadata"
@@ -108,7 +210,6 @@ while NIC_VPC="$(md_get "network-interfaces/${IDX}/network")" && [[ -n "$NIC_VPC
 done
 
 LUSTRE_CONF=/etc/modprobe.d/lustre.conf
-MARKER="# Managed by multi-nic-lustre-setup.sh"
 if [[ -z "$RAILS" ]]; then
 	# Drop rails written on an earlier boot so LNet does not try NICs that are
 	# no longer usable. The file is removed only if this script created it.
@@ -117,7 +218,7 @@ if [[ -z "$RAILS" ]]; then
 	exit 0
 fi
 
-PRIMARY_NIC="$(ip route show default | awk '/default/ {print $5}' | head -n 1)"
+PRIMARY_NIC="${PRIMARY_NIC:-$(primary_nic)}"
 NETWORKS="tcp0(${PRIMARY_NIC:-eth0}${RAILS})"
 mkdir -p /etc/modprobe.d
 printf '%s\noptions lnet networks="%s" %s\n' "$MARKER" "$NETWORKS" "$LNET_OPTIONS" >"$LUSTRE_CONF"
