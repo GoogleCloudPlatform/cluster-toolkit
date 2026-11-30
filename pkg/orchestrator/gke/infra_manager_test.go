@@ -1280,7 +1280,7 @@ func TestInitialize_LocationFallback(t *testing.T) {
 	if err := orc.prepareClusterMetadata(job); err != nil {
 		t.Fatalf("prepareClusterMetadata failed: %v", err)
 	}
-	if err := orc.ensureClusterCapacity(job.ClusterLocation); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("ensureClusterCapacity failed: %v", err)
 	}
 

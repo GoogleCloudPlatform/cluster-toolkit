@@ -34,7 +34,6 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
-	"github.com/google/go-cmp/cmp"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1864,76 +1863,6 @@ func TestGPUTopologyAwareScheduling(t *testing.T) {
 	}
 }
 
-func TestGetNodeCount(t *testing.T) {
-	tests := []struct {
-		name      string
-		locations []string
-		np        gkeJobNodePool
-		expected  int
-	}{
-		{
-			name:      "Autoscaling disabled, zonal",
-			locations: []string{"zone-1"},
-			np: gkeJobNodePool{
-				InitialNodeCount: 5,
-				Autoscaling: gkeAutoscaling{
-					Enabled: false,
-				},
-			},
-			expected: 5,
-		},
-		{
-			name:      "Autoscaling disabled, regional",
-			locations: []string{"zone-1", "zone-2", "zone-3"},
-			np: gkeJobNodePool{
-				InitialNodeCount: 5,
-				Autoscaling: gkeAutoscaling{
-					Enabled: false,
-				},
-			},
-			expected: 15,
-		},
-		{
-			name:      "Autoscaling enabled, uses TotalMaxNodeCount",
-			locations: []string{"zone-1", "zone-2", "zone-3"},
-			np: gkeJobNodePool{
-				InitialNodeCount: 5,
-				Autoscaling: gkeAutoscaling{
-					Enabled:           true,
-					MaxNodeCount:      10,
-					TotalMaxNodeCount: 20,
-				},
-			},
-			expected: 20,
-		},
-		{
-			name:      "Autoscaling enabled, falls back to MaxNodeCount (regional)",
-			locations: []string{"zone-1", "zone-2"},
-			np: gkeJobNodePool{
-				InitialNodeCount: 5,
-				Autoscaling: gkeAutoscaling{
-					Enabled:           true,
-					MaxNodeCount:      10,
-					TotalMaxNodeCount: 0,
-				},
-			},
-			expected: 20,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{
-				clusterZones: tt.locations,
-			}
-			result := orc.getNodeCount(tt.np)
-			if result != tt.expected {
-				t.Errorf("getNodeCount() = %d, expected %d", result, tt.expected)
-			}
-		})
-	}
-}
-
 func TestGenerateGKEManifest_DynamicSlicingActive_TPU7x(t *testing.T) {
 	setupMockMachineConfig(t)
 
@@ -2080,51 +2009,6 @@ func TestGenerateGKEManifest_StaticSlicingActive_v6e(t *testing.T) {
 	}
 	if !strings.Contains(manifest, "cloud.google.com/gke-tpu-slice-topology: 2x2") {
 		t.Errorf("Expected manifest to contain gke-tpu-slice-topology annotation, but it was missing\nManifest: %s", manifest)
-	}
-}
-
-func TestGenerateGKENodeSelectorLabel(t *testing.T) {
-	orc := &GKEOrchestrator{}
-	tests := []struct {
-		input string
-		want  string
-	}{
-		// Mapped families (2 parts)
-		{"g2-standard-48", "nvidia-l4"},
-		{"a3-highgpu-8g", "nvidia-h100-80gb"},
-		{"a2-highgpu-1g", "nvidia-tesla-a100"},
-		{"g4-standard-4", "nvidia-rtx-pro-6000"},
-		{"ct6e-standard-8t", "tpu-v6e-slice"},
-
-		// Mapped families (1 part)
-		{"v6e-standard", "tpu-v6e-slice"},
-		{"v5litepod-slice", "tpu-v5-lite-podslice"},
-		{"v4-podslice", "tpu-v4-podslice"},
-		{"l4-standard", "nvidia-l4"},
-
-		// Old switch fallbacks (unmapped directly, but should return as is)
-		{"nvidia-tesla-a100", "nvidia-tesla-a100"},
-		{"tpu-v4-podslice", "tpu-v4-podslice"},
-		{"tpu-v6e-slice", "tpu-v6e-slice"},
-		{"tpu-v5p-slice", "tpu-v5p-slice"},
-		{"tpu-v5-lite-podslice", "tpu-v5-lite-podslice"},
-
-		// Unmapped values
-		{"unknown-accelerator", "unknown-accelerator"},
-		{"h100", "h100"},
-
-		// Case insensitivity
-		{"G2-STANDARD-48", "nvidia-l4"},
-		{"NVIDIA-TESLA-A100", "NVIDIA-TESLA-A100"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
-			got := orc.GenerateGKENodeSelectorLabel(tc.input)
-			if got != tc.want {
-				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want %q", tc.input, got, tc.want)
-			}
-		})
 	}
 }
 
@@ -3210,129 +3094,6 @@ func TestCheckJobSetWarningEvents(t *testing.T) {
 				t.Errorf("checkJobSetWarningEvents() = %q, want %q", got, tc.expected)
 			}
 		})
-	}
-}
-
-func TestGeneratePodFailurePolicy(t *testing.T) {
-	orc := &GKEOrchestrator{}
-
-	tests := []struct {
-		name           string
-		exitCodes      []int
-		containerNames []string
-		expectErr      bool
-		wantEmpty      bool
-		wantSubstr     string
-	}{
-		{
-			name:      "nil slice",
-			exitCodes: nil,
-			wantEmpty: true,
-		},
-		{
-			name:      "empty slice",
-			exitCodes: []int{},
-			wantEmpty: true,
-		},
-		{
-			name:      "only zero exit code",
-			exitCodes: []int{0},
-			expectErr: true,
-		},
-		{
-			name:       "valid exit codes",
-			exitCodes:  []int{137, 143},
-			wantSubstr: "values:\n    - 137\n    - 143",
-		},
-		{
-			name:       "valid with duplicates and unsorted order sorted ascending",
-			exitCodes:  []int{143, 42, 143, 137},
-			wantSubstr: "values:\n    - 42\n    - 137\n    - 143",
-		},
-		{
-			name:           "scoped to single workload container",
-			exitCodes:      []int{42},
-			containerNames: []string{"workload-container"},
-			wantSubstr:     "containerName: workload-container",
-		},
-		{
-			name:           "scoped to dual parallel workload containers",
-			exitCodes:      []int{143, 42},
-			containerNames: []string{"workload-container-1", "workload-container-2"},
-			wantSubstr:     "containerName: workload-container-2",
-		},
-		{
-			name:       "boundary valid min (1) and max (255)",
-			exitCodes:  []int{1, 255},
-			wantSubstr: "values:\n    - 1\n    - 255",
-		},
-		{
-			name:      "boundary invalid above 255 (256)",
-			exitCodes: []int{256},
-			expectErr: true,
-		},
-		{
-			name:      "mixed valid and invalid codes",
-			exitCodes: []int{137, -1, 143},
-			expectErr: true,
-		},
-		{
-			name:      "negative exit code",
-			exitCodes: []int{-1},
-			expectErr: true,
-		},
-		{
-			name:      "exit code above 255",
-			exitCodes: []int{300},
-			expectErr: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			res, err := orc.generatePodFailurePolicy(tc.exitCodes, tc.containerNames...)
-			if tc.expectErr {
-				if err == nil {
-					t.Fatalf("expected error, got nil with result: %s", res)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("expected no error, got: %v", err)
-			}
-			if tc.wantEmpty && res != "" {
-				t.Errorf("expected empty result, got %q", res)
-			}
-			if tc.wantSubstr != "" && !strings.Contains(res, tc.wantSubstr) {
-				t.Errorf("expected result to contain %q, got:\n%s", tc.wantSubstr, res)
-			}
-			if !tc.wantEmpty {
-				assertStrictPodFailurePolicyYAML(t, res, tc.containerNames)
-			}
-		})
-	}
-}
-
-func assertStrictPodFailurePolicyYAML(t *testing.T, res string, containerNames []string) {
-	t.Helper()
-	var pfp batchv1.PodFailurePolicy
-	if err := k8syaml.UnmarshalStrict([]byte(res), &pfp); err != nil {
-		t.Fatalf("failed strict unmarshal into batchv1.PodFailurePolicy: %v\n%s", err, res)
-	}
-	wantRules := max(1, len(containerNames))
-	if len(pfp.Rules) != wantRules {
-		t.Fatalf("got %d rules, want %d", len(pfp.Rules), wantRules)
-	}
-	for i, r := range pfp.Rules {
-		if r.OnExitCodes == nil || !slices.IsSorted(r.OnExitCodes.Values) {
-			t.Errorf("rule[%d] values not sorted ascending: %+v", i, r.OnExitCodes)
-		}
-		if i < len(containerNames) && (r.OnExitCodes.ContainerName == nil || *r.OnExitCodes.ContainerName != containerNames[i]) {
-			t.Errorf("rule[%d] containerName = %v, want %q", i, r.OnExitCodes.ContainerName, containerNames[i])
-		}
-	}
-	if len(containerNames) == 2 && cmp.Diff([]int32{42, 143}, pfp.Rules[0].OnExitCodes.Values) != "" {
-		t.Errorf("unexpected sorted values: %+v", pfp.Rules[0].OnExitCodes.Values)
 	}
 }
 
@@ -6110,24 +5871,6 @@ func TestAwaitDirectPermanentFailFastAndParseBatchJobInfo(t *testing.T) {
 	}
 }
 
-func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
-	t.Setenv(disableJobSetEnvVar, "1")
-	dyn := &versionTrackingDynamicClient{
-		getByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == jobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u-1", "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	kc := &DefaultKubeClient{dynClient: dyn}
-	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
-	}
-}
-
 func TestStrictTier3ConflictAgainstJobSetOwnedObjects(t *testing.T) {
 	dyn := &versionTrackingDynamicClient{
 		getByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
@@ -6485,28 +6228,6 @@ func TestInitializeK8sJobSubmission_ValidatesResolvedCustomTemplate(t *testing.T
 	}
 }
 
-func TestResolveK8sGKETPUAcceleratorLabel_NoPoolFallbackNeverEmitsRawMachineType(t *testing.T) {
-	orc := &GKEOrchestrator{
-		mode:              orchestrator.TypeK8s,
-		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}},
-	}
-	for machineType, want := range map[string]string{
-		"ct5l-hightpu-8t":   "",
-		"bm-host":           "",
-		"ct5lp-hightpu-4t":  "tpu-v5-lite-podslice",
-		"ct6e-standard-4t":  "tpu-v6e-slice",
-		"tpu7x-standard-4t": "tpu7x",
-	} {
-		if got := orc.resolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
-			t.Errorf("resolveK8sGKEAcceleratorLabel(%q, no pool) = %q, want %q", machineType, got, want)
-		}
-	}
-	observed := JobProfile{K8sPool: &k8s.PoolCapacity{IsTPU: true, GKETPUAcceleratorLabel: "tpu-v5-lite-device"}}
-	if got := orc.resolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
-		t.Errorf("resolveK8sGKEAcceleratorLabel(ct5l-hightpu-8t, observed pool) = %q, want tpu-v5-lite-device", got)
-	}
-}
-
 func TestGKELocalPreflight_RejectsTPUNumNodesBeforeClusterAccess(t *testing.T) {
 	mockExec := NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
@@ -6724,7 +6445,6 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	t.Parallel()
 	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 	orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"f": {CPUs: 4}}}
-	orc.nodePoolSAs = []string{"sa@proj.iam.gserviceaccount.com"}
 	orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: true}
 	orc.inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE}
 	orc.jobSetAPIProbed = true

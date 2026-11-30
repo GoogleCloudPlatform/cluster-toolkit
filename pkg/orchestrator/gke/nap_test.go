@@ -15,11 +15,11 @@
 package gke
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 
@@ -1286,8 +1286,8 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 	})
 }
 
-func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T) {
-	t.Run("transient list failure returns error without calling create", func(t *testing.T) {
+func TestResolveWorkloadPolicy_ListFailureFallback(t *testing.T) {
+	t.Run("transient list failure warns and continues to policy creation", func(t *testing.T) {
 		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
@@ -1295,16 +1295,30 @@ func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T
 			"gcloud compute resource-policies list": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.list) 503 Backend Error"},
 			},
+			"gcloud compute resource-policies create workload-policy tpu7x-16-2x2x2-placement-policy": {
+				{ExitCode: 0},
+			},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		_, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
-		if err == nil || !strings.Contains(err.Error(), "failed to list workload policies") {
-			t.Fatalf("resolveWorkloadPolicy() err = %v, want failed to list workload policies", err)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		got, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
+		restore()
+		_, warnOut := snap()
+		if err != nil || got != "tpu7x-16-2x2x2-placement-policy" {
+			t.Fatalf("resolveWorkloadPolicy(list 503) = (%q, %v), want canonical policy", got, err)
 		}
+		if !strings.Contains(warnOut, "Failed to list existing workload policies") {
+			t.Errorf("expected list failure warning, got:\n%s", warnOut)
+		}
+		created := false
 		for _, call := range mockExec.calls {
 			if strings.Contains(call, "resource-policies create") {
-				t.Errorf("must not call resource-policies create after list failure, got calls: %v", mockExec.calls)
+				created = true
 			}
+		}
+		if !created {
+			t.Errorf("expected resource-policies create fallback after transient list failure, got calls: %v", mockExec.calls)
 		}
 	})
 
@@ -1330,17 +1344,47 @@ func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T
 	})
 }
 
-func TestCmdErrorText_AvoidsNilString(t *testing.T) {
-	if got := cmdErrorText(shell.CommandResult{ExitCode: 2}); got != "exit code 2" || strings.Contains(got, "<nil>") {
-		t.Errorf("cmdErrorText(empty stderr, nil err) = %q, want %q", got, "exit code 2")
+func TestParseNAPLimits_LoopOrderPreservesMaxSpecificLimit(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	// Mock JSON with specific limit (nvidia-l4: 16) and generic limit (nvidia.com/gpu: 4).
+	// The order doesn't matter since generic limits are computed in a second pass.
+	mockDescribeOutput := `{
+		"locations": ["us-central1-a"],
+		"nodePools": [],
+		"autoscaling": {
+			"enableNodeAutoprovisioning": true,
+			"resourceLimits": [
+				{
+					"resourceType": "nvidia-l4",
+					"maximum": "16"
+				},
+				{
+					"resourceType": "nvidia.com/gpu",
+					"maximum": "4"
+				}
+			]
+		}
+	}`
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud container clusters describe": {
+			{
+				ExitCode: 0,
+				Stdout:   mockDescribeOutput,
+			},
+		},
 	}
-	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(empty stderr, err) = %q, want %q", got, "boom")
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	if _, err := orc.Initialize("my-cluster", "us-central1-a", "my-project"); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
 	}
-	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}); got != "permission denied" {
-		t.Errorf("cmdErrorText(stderr + err) = %q, want %q", got, "permission denied")
-	}
-	if got := cmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(whitespace stderr + err) = %q, want %q", got, "boom")
+
+	// The generic limit "nvidia.com/gpu" must be the MAXIMUM of specific limits (16),
+	// NOT overwritten by the lower generic limit (4).
+	const expectedGPULimit = int64(16)
+	if limit := orc.napLimits["nvidia.com/gpu"]; limit != expectedGPULimit {
+		t.Errorf("expected napLimits[nvidia.com/gpu] to be %d, got %d", expectedGPULimit, limit)
 	}
 }

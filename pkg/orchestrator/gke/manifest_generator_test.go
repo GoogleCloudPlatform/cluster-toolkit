@@ -7677,3 +7677,126 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 		})
 	})
 }
+
+func TestGeneratePodFailurePolicy(t *testing.T) {
+	orc := &GKEOrchestrator{}
+
+	tests := []struct {
+		name           string
+		exitCodes      []int
+		containerNames []string
+		expectErr      bool
+		wantEmpty      bool
+		wantSubstr     string
+	}{
+		{
+			name:      "nil slice",
+			exitCodes: nil,
+			wantEmpty: true,
+		},
+		{
+			name:      "empty slice",
+			exitCodes: []int{},
+			wantEmpty: true,
+		},
+		{
+			name:      "only zero exit code",
+			exitCodes: []int{0},
+			expectErr: true,
+		},
+		{
+			name:       "valid exit codes",
+			exitCodes:  []int{137, 143},
+			wantSubstr: "values:\n    - 137\n    - 143",
+		},
+		{
+			name:       "valid with duplicates and unsorted order sorted ascending",
+			exitCodes:  []int{143, 42, 143, 137},
+			wantSubstr: "values:\n    - 42\n    - 137\n    - 143",
+		},
+		{
+			name:           "scoped to single workload container",
+			exitCodes:      []int{42},
+			containerNames: []string{"workload-container"},
+			wantSubstr:     "containerName: workload-container",
+		},
+		{
+			name:           "scoped to dual parallel workload containers",
+			exitCodes:      []int{143, 42},
+			containerNames: []string{"workload-container-1", "workload-container-2"},
+			wantSubstr:     "containerName: workload-container-2",
+		},
+		{
+			name:       "boundary valid min (1) and max (255)",
+			exitCodes:  []int{1, 255},
+			wantSubstr: "values:\n    - 1\n    - 255",
+		},
+		{
+			name:      "boundary invalid above 255 (256)",
+			exitCodes: []int{256},
+			expectErr: true,
+		},
+		{
+			name:      "mixed valid and invalid codes",
+			exitCodes: []int{137, -1, 143},
+			expectErr: true,
+		},
+		{
+			name:      "negative exit code",
+			exitCodes: []int{-1},
+			expectErr: true,
+		},
+		{
+			name:      "exit code above 255",
+			exitCodes: []int{300},
+			expectErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := orc.generatePodFailurePolicy(tc.exitCodes, tc.containerNames...)
+			if tc.expectErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil with result: %s", res)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if tc.wantEmpty && res != "" {
+				t.Errorf("expected empty result, got %q", res)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(res, tc.wantSubstr) {
+				t.Errorf("expected result to contain %q, got:\n%s", tc.wantSubstr, res)
+			}
+			if !tc.wantEmpty {
+				assertStrictPodFailurePolicyYAML(t, res, tc.containerNames)
+			}
+		})
+	}
+}
+
+func assertStrictPodFailurePolicyYAML(t *testing.T, res string, containerNames []string) {
+	t.Helper()
+	var pfp batchv1.PodFailurePolicy
+	if err := k8syaml.UnmarshalStrict([]byte(res), &pfp); err != nil {
+		t.Fatalf("failed strict unmarshal into batchv1.PodFailurePolicy: %v\n%s", err, res)
+	}
+	wantRules := max(1, len(containerNames))
+	if len(pfp.Rules) != wantRules {
+		t.Fatalf("got %d rules, want %d", len(pfp.Rules), wantRules)
+	}
+	for i, r := range pfp.Rules {
+		if r.OnExitCodes == nil || !slices.IsSorted(r.OnExitCodes.Values) {
+			t.Errorf("rule[%d] values not sorted ascending: %+v", i, r.OnExitCodes)
+		}
+		if i < len(containerNames) && (r.OnExitCodes.ContainerName == nil || *r.OnExitCodes.ContainerName != containerNames[i]) {
+			t.Errorf("rule[%d] containerName = %v, want %q", i, r.OnExitCodes.ContainerName, containerNames[i])
+		}
+	}
+	if len(containerNames) == 2 && cmp.Diff([]int32{42, 143}, pfp.Rules[0].OnExitCodes.Values) != "" {
+		t.Errorf("unexpected sorted values: %+v", pfp.Rules[0].OnExitCodes.Values)
+	}
+}

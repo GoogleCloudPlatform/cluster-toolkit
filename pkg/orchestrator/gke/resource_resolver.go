@@ -704,7 +704,7 @@ func (g *GKEOrchestrator) resolveMachineTypeViaLazyCapacity(computeType string) 
 	if g.capacityResolved || g.capacityLocation == "" || len(g.clusterDesc.NodePools) == 0 {
 		return "", false, nil
 	}
-	if err := g.ensureClusterCapacity(""); err != nil {
+	if err := g.ensureClusterCapacity(); err != nil {
 		return "", false, err
 	}
 	mt, ok := g.acceleratorToMachineType[strings.ToLower(computeType)]
@@ -1372,20 +1372,15 @@ func (g *GKEOrchestrator) nodePoolTopologiesForMachine(machineType string) []str
 	return topologies
 }
 
-func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, bool, error) {
+func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, bool) {
 	// ResourceFlavors store accelerator selectors under spec.nodeLabels (not metadata.labels),
 	// so server-side metadata labelSelector misses standard Kueue flavors; filter client-side.
 	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
 	if err != nil {
-		switch {
-		case k8s.IsNotFoundOrNoMatchError(err):
-			return nil, false, nil
-		case k8s.IsForbiddenError(err):
+		if !k8s.IsNotFoundOrNoMatchError(err) {
 			logging.Warn("Could not query Kueue ResourceFlavors for topology (%v); falling back to Nodes.", err)
-			return nil, false, nil
-		default:
-			return nil, false, fmt.Errorf("failed to query Kueue ResourceFlavors for topology: %w", err)
 		}
+		return nil, false
 	}
 	var topos []string
 	hasUnpinned := false
@@ -1403,7 +1398,7 @@ func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabe
 			hasUnpinned = true
 		}
 	}
-	return topos, hasUnpinned, nil
+	return topos, hasUnpinned
 }
 
 func toTopologySet(values ...[]string) map[string]bool {
@@ -1436,10 +1431,7 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 	var discovered []string
 	hasUnpinned := false
 	if g.kueueEnabled() {
-		discovered, hasUnpinned, err = g.queryResourceFlavorTopologies(kc, accelLabel)
-		if err != nil {
-			return nil, err
-		}
+		discovered, hasUnpinned = g.queryResourceFlavorTopologies(kc, accelLabel)
 	}
 
 	if len(discovered) == 0 || hasUnpinned {

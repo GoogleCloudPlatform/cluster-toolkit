@@ -55,7 +55,6 @@ var (
 // SetDynamicClient injects a dynamic.Interface, marks it unmanaged so context switches preserve test
 // doubles, synchronizes kubeClient, and clears cached cluster API discovery state.
 func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
-	g.kubeClientMu.Lock()
 	g.dynClient = c
 	g.dynClientManaged = false
 	g.dynClientContext = ""
@@ -65,15 +64,13 @@ func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
 	if c == nil {
 		g.kubeClient = nil
 	} else {
-		g.syncKubeClientLocked()
+		g.syncKubeClient()
 	}
-	g.kubeClientMu.Unlock()
 	g.resetClusterAPICaches()
 }
 
 // SetKubeClient injects a KubeClient (clearing managed dynamic state and cached cluster API state).
 func (g *GKEOrchestrator) SetKubeClient(c KubeClient) {
-	g.kubeClientMu.Lock()
 	if d, ok := c.(*DefaultKubeClient); ok && d == nil {
 		c = nil
 	}
@@ -89,23 +86,20 @@ func (g *GKEOrchestrator) SetKubeClient(c KubeClient) {
 		g.dynClientContext = ""
 		g.kubeClient = v
 	default:
-		g.resetManagedDynamicClientLocked()
+		g.resetManagedDynamicClient()
 		g.kubeClient = c
 	}
-	g.kubeClientMu.Unlock()
 	g.resetClusterAPICaches()
 }
 
 func (g *GKEOrchestrator) getKubeClient() KubeClient {
-	g.kubeClientMu.Lock()
-	defer g.kubeClientMu.Unlock()
-	g.syncKubeClientLocked()
+	g.syncKubeClient()
 	return g.kubeClient
 }
 
-// syncKubeClientLocked publishes a fresh immutable *DefaultKubeClient whenever kubeClient is unset
-// or backed by *DefaultKubeClient so concurrent readers never race with in-place field writes.
-func (g *GKEOrchestrator) syncKubeClientLocked() {
+// syncKubeClient publishes a fresh *DefaultKubeClient whenever kubeClient is unset or backed by
+// *DefaultKubeClient so existing snapshots passed to concurrent read probes are never mutated in place.
+func (g *GKEOrchestrator) syncKubeClient() {
 	if g.kubeClient == nil {
 		g.kubeClient = &DefaultKubeClient{
 			dynClient:        g.dynClient,
@@ -131,7 +125,7 @@ func (g *GKEOrchestrator) syncKubeClientLocked() {
 	}
 }
 
-func (g *GKEOrchestrator) needsDynamicClientInitLocked() bool {
+func (g *GKEOrchestrator) needsDynamicClientInit() bool {
 	if g.kubeClient == nil {
 		return true
 	}
@@ -142,35 +136,23 @@ func (g *GKEOrchestrator) needsDynamicClientInitLocked() bool {
 }
 
 func (g *GKEOrchestrator) resetManagedDynamicClient() {
-	g.kubeClientMu.Lock()
-	defer g.kubeClientMu.Unlock()
-	g.resetManagedDynamicClientLocked()
-}
-
-func (g *GKEOrchestrator) resetManagedDynamicClientLocked() {
 	if !g.dynClientManaged {
 		return
 	}
 	g.dynClient = nil
 	g.dynClientManaged = false
 	g.dynClientContext = ""
-	g.syncKubeClientLocked()
+	g.syncKubeClient()
 }
 
 // getDynamicClient builds the client for the context set by configureKubectl and caches it,
 // rebuilding automatically if a managed client's pinned kubeContext changes.
 func (g *GKEOrchestrator) getDynamicClient() (dynamic.Interface, error) {
-	g.kubeClientMu.Lock()
-	defer g.kubeClientMu.Unlock()
-	return g.getDynamicClientLocked()
-}
-
-func (g *GKEOrchestrator) getDynamicClientLocked() (dynamic.Interface, error) {
 	if g.dynClient != nil && (!g.dynClientManaged || g.dynClientContext == g.kubeContext) {
-		g.syncKubeClientLocked()
+		g.syncKubeClient()
 		return g.dynClient, nil
 	}
-	g.resetManagedDynamicClientLocked()
+	g.resetManagedDynamicClient()
 	if strings.TrimSpace(g.kubeContext) == "" {
 		return nil, errDynClientUninitialized
 	}
@@ -185,7 +167,7 @@ func (g *GKEOrchestrator) getDynamicClientLocked() (dynamic.Interface, error) {
 	g.dynClient = dynClient
 	g.dynClientManaged = true
 	g.dynClientContext = g.kubeContext
-	g.syncKubeClientLocked()
+	g.syncKubeClient()
 	return g.dynClient, nil
 }
 
@@ -213,14 +195,12 @@ func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
 }
 
 func (g *GKEOrchestrator) requireKubeClient() (KubeClient, error) {
-	g.kubeClientMu.Lock()
-	defer g.kubeClientMu.Unlock()
-	if g.needsDynamicClientInitLocked() {
-		g.resetManagedDynamicClientLocked()
+	if g.needsDynamicClientInit() {
+		g.resetManagedDynamicClient()
 		if g.dynClient == nil && strings.TrimSpace(g.kubeContext) == "" {
 			return nil, errKubeClientUninitialized
 		}
-		if _, err := g.getDynamicClientLocked(); err != nil {
+		if _, err := g.getDynamicClient(); err != nil {
 			return nil, err
 		}
 	}

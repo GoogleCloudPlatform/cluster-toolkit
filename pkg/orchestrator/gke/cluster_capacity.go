@@ -18,7 +18,6 @@
 package gke
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -33,14 +32,6 @@ import (
 
 const maxMachineCapConcurrency = 8
 
-func normalizeNodePoolSA(sa string) string {
-	sa = strings.TrimSpace(sa)
-	if sa == "default" {
-		return ""
-	}
-	return sa
-}
-
 func isCPUOnlyNodePool(np gkeJobNodePool) bool {
 	return len(np.Config.Accelerators) == 0 &&
 		!config.IsTPU(np.Config.MachineType) &&
@@ -48,8 +39,8 @@ func isCPUOnlyNodePool(np gkeJobNodePool) bool {
 }
 
 // prepareClusterMetadata populates pure in-memory cluster metadata (Pathways head pool,
-// threads-per-core, node-pool service accounts, and known accelerator mappings) without making
-// GCE Compute API calls. Full cluster capacity calculation runs lazily via ensureClusterCapacity
+// threads-per-core, and known accelerator mappings) without making GCE Compute API calls.
+// Full cluster capacity calculation runs lazily via ensureClusterCapacity
 // only when Kueue queue/flavor sizing or unknown integrated accelerator resolution requires it.
 func (g *GKEOrchestrator) prepareClusterMetadata(job *orchestrator.JobDefinition) error {
 	g.resolvedHeadNodePool = ""
@@ -58,7 +49,6 @@ func (g *GKEOrchestrator) prepareClusterMetadata(job *orchestrator.JobDefinition
 	g.capacityLocation = job.ClusterLocation
 	g.machineTypeToThreadsPerCore = make(map[string]string)
 	g.acceleratorToMachineType = make(map[string]string)
-	g.nodePoolSAs = nil
 
 	if job.IsPathwaysJob {
 		if err := g.resolveAndValidatePathwaysHeadPool(job); err != nil {
@@ -72,9 +62,6 @@ func (g *GKEOrchestrator) prepareClusterMetadata(job *orchestrator.JobDefinition
 		}
 		if np.Config.AdvancedMachineFeatures != nil {
 			g.machineTypeToThreadsPerCore[np.Config.MachineType] = np.Config.AdvancedMachineFeatures.ThreadsPerCore
-		}
-		if sa := normalizeNodePoolSA(np.Config.ServiceAccount); sa != "" {
-			g.nodePoolSAs = append(g.nodePoolSAs, sa)
 		}
 		if g.getNodeCount(np) > 0 && strings.TrimSpace(np.Config.MachineType) != "" {
 			g.recordPoolAccelerators(np)
@@ -112,7 +99,7 @@ func (g *GKEOrchestrator) resolveAndValidatePathwaysHeadPool(job *orchestrator.J
 }
 
 // ensureClusterCapacity computes g.capacity lazily at most once per submission.
-func (g *GKEOrchestrator) ensureClusterCapacity(location string) error {
+func (g *GKEOrchestrator) ensureClusterCapacity() error {
 	if g.capacityResolved {
 		return nil
 	}
@@ -124,13 +111,11 @@ func (g *GKEOrchestrator) ensureClusterCapacity(location string) error {
 		g.capacityResolved = true
 		return nil
 	}
-	loc := cmp.Or(strings.TrimSpace(location), g.capacityLocation)
-	capacity, nodePoolSAs, err := g.calculateClusterCapacity(g.clusterDesc, loc)
+	capacity, err := g.calculateClusterCapacity(g.clusterDesc, g.capacityLocation)
 	if err != nil {
 		return err
 	}
 	g.capacity = capacity
-	g.nodePoolSAs = nodePoolSAs
 	g.capacityResolved = true
 	logging.Info("Calculated cluster capacity: %+v", g.capacity)
 	return nil
@@ -239,7 +224,7 @@ func (g *GKEOrchestrator) prefetchPoolMachineCapabilities(clusterDesc gkeCluster
 	return failed
 }
 
-func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, location string) (ClusterCapacity, []string, error) {
+func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, location string) (ClusterCapacity, error) {
 	prefetchErrs := g.prefetchPoolMachineCapabilities(clusterDesc, location)
 
 	newTPC := make(map[string]string)
@@ -249,7 +234,6 @@ func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, locat
 	}
 
 	var totalCPUs, totalMemoryMb, totalGPUs, totalTPUs int
-	var nodePoolSAs []string
 	flavors := make(map[string]FlavorCapacity)
 
 	for _, np := range clusterDesc.NodePools {
@@ -259,24 +243,21 @@ func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, locat
 		if np.Config.AdvancedMachineFeatures != nil {
 			newTPC[np.Config.MachineType] = np.Config.AdvancedMachineFeatures.ThreadsPerCore
 		}
-		cpus, memMb, gpus, tpus, flavor, nodeLabels, sa, err := g.processNodePoolCapacity(np, location, prefetchErrs, newAccel)
+		cpus, memMb, gpus, tpus, flavor, nodeLabels, err := g.processNodePoolCapacity(np, location, prefetchErrs, newAccel)
 		if err != nil {
-			return ClusterCapacity{}, nil, fmt.Errorf("failed to determine capacity for node pool '%s': %w; this may cause job scheduling to fail due to inaccurate cluster capacity calculations—verify that the cluster is accessible and that you have correct permissions", np.Name, err)
+			return ClusterCapacity{}, fmt.Errorf("failed to determine capacity for node pool '%s': %w; this may cause job scheduling to fail due to inaccurate cluster capacity calculations—verify that the cluster is accessible and that you have correct permissions", np.Name, err)
 		}
 		totalCPUs += cpus
 		totalMemoryMb += memMb
 		totalGPUs += gpus
 		totalTPUs += tpus
-		if sa != "" {
-			nodePoolSAs = append(nodePoolSAs, sa)
-		}
 		if cpus > 0 || memMb > 0 || gpus > 0 || tpus > 0 {
 			accumulateFlavorCapacity(flavors, flavor, cpus, memMb, gpus, tpus, nodeLabels)
 		}
 	}
 
 	if err := g.populateNAPFlavors(flavors); err != nil {
-		return ClusterCapacity{}, nil, fmt.Errorf("failed to populate GKE Node Auto-Provisioning (NAP) flavors: %w", err)
+		return ClusterCapacity{}, fmt.Errorf("failed to populate GKE Node Auto-Provisioning (NAP) flavors: %w", err)
 	}
 
 	g.machineTypeToThreadsPerCore = newTPC
@@ -287,7 +268,7 @@ func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, locat
 		GPUs:     totalGPUs,
 		TPUs:     totalTPUs,
 		Flavors:  flavors,
-	}, nodePoolSAs, nil
+	}, nil
 }
 
 func accumulateFlavorCapacity(flavors map[string]FlavorCapacity, flavor string, cpus, memMb, gpus, tpus int, nodeLabels map[string]string) {
@@ -302,23 +283,21 @@ func accumulateFlavorCapacity(flavors map[string]FlavorCapacity, flavor string, 
 	flavors[flavor] = fc
 }
 
-func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location string, prefetchErrs map[string]error, accelMap map[string]string) (cpus, memMb, gpus, tpus int, flavor string, nodeLabels map[string]string, sa string, err error) {
-	sa = normalizeNodePoolSA(np.Config.ServiceAccount)
-
+func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location string, prefetchErrs map[string]error, accelMap map[string]string) (cpus, memMb, gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {
 	nodeCount := g.getNodeCount(np)
 	nodeLabels = make(map[string]string)
 	mt := strings.TrimSpace(np.Config.MachineType)
 
 	if nodeCount == 0 || mt == "" {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, nil
+		return 0, 0, 0, 0, "flavor-default", nodeLabels, nil
 	}
 	if prefetchErr := prefetchErrs[mt]; prefetchErr != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, prefetchErr
+		return 0, 0, 0, 0, "flavor-default", nodeLabels, prefetchErr
 	}
 
 	cap, err := g.FetchMachineCapabilities(mt, location)
 	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, err
+		return 0, 0, 0, 0, "flavor-default", nodeLabels, err
 	}
 
 	poolTPC := ""
@@ -335,7 +314,7 @@ func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location st
 
 	accGpus, accTpus, accFlavor, accLabels, err := resolveAccelerators(np, cap, nodeCount, accelMap)
 	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, err
+		return 0, 0, 0, 0, "flavor-default", nodeLabels, err
 	}
 
 	gpus = accGpus
@@ -349,7 +328,7 @@ func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location st
 		nodeLabels[k8s.GKENodePoolLabel] = np.Name
 	}
 
-	return cpus, memMb, gpus, tpus, flavor, nodeLabels, sa, nil
+	return cpus, memMb, gpus, tpus, flavor, nodeLabels, nil
 }
 
 func resolveAccelerators(np gkeJobNodePool, cap MachineTypeCap, nodeCount int, accelMap map[string]string) (gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {

@@ -221,17 +221,24 @@ func (g *GKEOrchestrator) cacheLocalQueueClusterQueue(ns string, obj *unstructur
 	g.setLocalQueueClusterQueue(ns, obj.GetName(), specCQ)
 }
 
+func (g *GKEOrchestrator) clearQueueIfKueueDisabled(job *orchestrator.JobDefinition) bool {
+	if g.kueueEnabled() {
+		return false
+	}
+	if job.KueueQueueName != "" {
+		logging.Warn("--queue %q was specified, but Kueue is not installed or is disabled; omitting kueue.x-k8s.io/queue-name.", job.KueueQueueName)
+		job.KueueQueueName = ""
+	}
+	return true
+}
+
 func (g *GKEOrchestrator) configureClusterEnvironment(job *orchestrator.JobDefinition) error {
 	ns, err := g.getCurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
 	if err != nil {
 		return err
 	}
 
-	if !g.kueueEnabled() {
-		if job.KueueQueueName != "" {
-			logging.Warn("--queue %q was specified, but Kueue is not installed or is disabled; omitting kueue.x-k8s.io/queue-name.", job.KueueQueueName)
-			job.KueueQueueName = ""
-		}
+	if g.clearQueueIfKueueDisabled(job) {
 		return nil
 	}
 
@@ -574,7 +581,7 @@ func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, 
 }
 
 func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, needMem bool) error {
-	if err := g.ensureClusterCapacity(""); err != nil {
+	if err := g.ensureClusterCapacity(); err != nil {
 		return err
 	}
 	covered := g.calculateCoveredResources()
@@ -917,6 +924,11 @@ func (g *GKEOrchestrator) buildKueueAddonProbe(crdInstalled, depInstalled, depFo
 			logging.Info("Kueue deployment found.")
 			if v, errVer := g.getKueueVersion(dep); errVer == nil {
 				ver = v
+				if g.mode != orchestrator.TypeK8s && ver != "" {
+					if _, _, _, ok := parseVersion(ver); !ok {
+						logging.Info("Installed Kueue tag %q is not a semantic version; skipping automatic version upgrade check.", ver)
+					}
+				}
 			} else {
 				logging.Info("Warning: Unable to determine installed Kueue version: %v", errVer)
 			}
@@ -1021,9 +1033,6 @@ func (g *GKEOrchestrator) isVersionBelow(current, target string) bool {
 	curMajor, curMinor, curPatch, curOK := parseVersion(current)
 	defMajor, defMinor, defPatch, defOK := parseVersion(target)
 	if !curOK || !defOK {
-		if !curOK {
-			logging.Info("Installed Kueue tag %q is not a semantic version; skipping automatic version upgrade check.", current)
-		}
 		return false
 	}
 
@@ -1333,7 +1342,7 @@ func (g *GKEOrchestrator) ensureAndValidatePriorityClass(requested string) error
 // EnsureResourceFlavors ensures that Kueue ResourceFlavors exist for all cluster capacity flavors.
 func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 	logging.Info("Ensuring Kueue ResourceFlavors exist...")
-	if err := g.ensureClusterCapacity(""); err != nil {
+	if err := g.ensureClusterCapacity(); err != nil {
 		return err
 	}
 	kc, err := g.requireKubeClient()

@@ -39,7 +39,6 @@ import (
 	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 const (
@@ -220,9 +219,7 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if err := g.validateJobConflicts(*job); err != nil {
 		return err
 	}
-	if err := g.applySPSKueueAndHeadDefaults(job, inst); err != nil {
-		return err
-	}
+	g.applySPSKueueAndHeadDefaults(job, inst)
 	resolved, err := resolveSPSClientPathways(job.Pathways, *inst)
 	if err != nil {
 		return err
@@ -231,52 +228,43 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	return nil
 }
 
-func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
+func (g *GKEOrchestrator) hasKueueInstalledForSPS() bool {
 	if !g.kueueEnabled() {
-		return false, nil
+		return false
 	}
 	kc := g.usableKubeClient()
 	if kc == nil {
-		return g.hasKueueInstalled(), nil
+		return g.hasKueueInstalled()
 	}
 	exists, forbidden, err := probeGVRResourceExists(kc, crdGVR, "Kueue CRD", kueueCRDName, "")
 	if err != nil {
-		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
+		logging.Warn("Could not verify Kueue CRD for SPS workload (%v); assuming Kueue is installed.", err)
+		return true
 	}
 	if forbidden {
 		if present, checked := g.probeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
-			return present, nil
+			return present
 		}
 	}
-	return exists, nil
+	return exists
 }
 
-func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) error {
+func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) {
 	job.KueueQueueName = strings.TrimSpace(job.KueueQueueName)
 	inst.KueueQueueName = strings.TrimSpace(inst.KueueQueueName)
 	if !g.addons.resolved && (job.KueueQueueName != "" || inst.KueueQueueName != "") {
-		hasKueue, err := g.hasKueueInstalledForSPS()
-		if err != nil {
-			return err
-		}
 		g.addons = addonPlan{
 			resolved:      true,
 			jobSetEnabled: true,
-			kueueEnabled:  hasKueue,
+			kueueEnabled:  g.hasKueueInstalledForSPS(),
 		}
 	}
-	if !g.kueueEnabled() {
-		if job.KueueQueueName != "" {
-			logging.Warn("--queue %q was specified, but Kueue is not installed or is disabled; omitting kueue.x-k8s.io/queue-name.", job.KueueQueueName)
-		}
-		job.KueueQueueName = ""
-	} else if job.KueueQueueName == "" {
+	if !g.clearQueueIfKueueDisabled(job) && job.KueueQueueName == "" {
 		job.KueueQueueName = inst.KueueQueueName
 	}
 	if inst.HeadNodePool == "" {
 		inst.HeadNodePool = g.autoDetectCPUNodePool()
 	}
-	return nil
 }
 
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
@@ -471,11 +459,13 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 	logging.Info("Waiting for the SPS proxy to start (Kueue admission and CPU node scale-up can take a few minutes)...")
 	selector := "jobset.sigs.k8s.io/jobset-name=" + name
 	deadline := time.Now().Add(spsProxyStartTimeout)
+	var lastTransientErr string
 	for time.Now().Before(deadline) {
-		pod, err := g.readySPSProxyPod(ns, selector)
+		pod, transientErr, err := g.readySPSProxyPod(ns, selector)
 		if err != nil {
 			return "", err
 		}
+		lastTransientErr = logTransientSPSProxyWarning(ns, transientErr, lastTransientErr)
 		if pod != "" {
 			return pod, nil
 		}
@@ -492,26 +482,35 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 	return "", fmt.Errorf("timed out after %s waiting for the SPS proxy of %q%s", spsProxyStartTimeout, name, warnSuffix)
 }
 
-func isKubectlAuthError(res shell.CommandResult) (error, bool) {
-	rawErr := kubectlOutputError(res)
-	if rawErr == nil {
-		return nil, false
+func logTransientSPSProxyWarning(ns, detail, lastDetail string) string {
+	if detail == "" {
+		return ""
 	}
-	if k8s.IsForbiddenError(rawErr) || apierrors.IsUnauthorized(rawErr) {
-		return rawErr, true
+	if detail != lastDetail {
+		logging.Warn("Transient error listing SPS proxy pods in namespace %q: %s", ns, detail)
 	}
-	lower := strings.ToLower(rawErr.Error())
-	return rawErr, strings.Contains(lower, "unauthorized") || strings.Contains(lower, "must be logged in")
+	return detail
 }
 
-func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, error) {
+func kubectlAuthError(res shell.CommandResult) error {
+	rawErr := kubectlOutputError(res)
+	if rawErr == nil {
+		return nil
+	}
+	lower := strings.ToLower(rawErr.Error())
+	if k8s.IsForbiddenError(rawErr) || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "must be logged in") {
+		return rawErr
+	}
+	return nil
+}
+
+func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, string, error) {
 	res := g.kubectl("get", "pods", "-n", ns, "-l", selector, "-o", `jsonpath={range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}`, kubectlReadTimeout)
 	if res.ExitCode != 0 {
-		if rawErr, isAuth := isKubectlAuthError(res); isAuth {
-			return "", fmt.Errorf("failed to list SPS proxy pods in namespace %q: %w", ns, rawErr)
+		if authErr := kubectlAuthError(res); authErr != nil {
+			return "", "", fmt.Errorf("failed to list SPS proxy pods in namespace %q: %w", ns, authErr)
 		}
-		logging.Warn("Transient error listing SPS proxy pods in namespace %q: %s", ns, kubectlFailureDetail(res))
-		return "", nil
+		return "", kubectlFailureDetail(res), nil
 	}
 	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 		fields := strings.Fields(line)
@@ -522,20 +521,20 @@ func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, error) 
 		case "Running":
 			logs := g.kubectl("logs", "-n", ns, fields[0], "-c", "pathways-proxy", kubectlReadTimeout)
 			if logs.ExitCode != 0 {
-				if rawErr, isAuth := isKubectlAuthError(logs); isAuth {
-					return "", fmt.Errorf("failed to read SPS proxy logs for pod %s: %w", fields[0], rawErr)
+				if authErr := kubectlAuthError(logs); authErr != nil {
+					return "", "", fmt.Errorf("failed to read SPS proxy logs for pod %s: %w", fields[0], authErr)
 				}
 				continue
 			}
 			if strings.Contains(logs.Stdout+logs.Stderr, spsProxyReadyLog) {
-				return fields[0], nil
+				return fields[0], "", nil
 			}
 		case "Failed", "Succeeded":
 			logs := g.kubectl("logs", "-n", ns, fields[0], "-c", "pathways-proxy", "--tail=50", kubectlReadTimeout)
-			return "", fmt.Errorf("SPS proxy pod %s exited (%s):\n%s", fields[0], fields[1], strings.TrimSpace(logs.Stdout+logs.Stderr))
+			return "", "", fmt.Errorf("SPS proxy pod %s exited (%s):\n%s", fields[0], fields[1], strings.TrimSpace(logs.Stdout+logs.Stderr))
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 var portForwardRe = regexp.MustCompile(`(?:127\.0\.0\.1|\[::1\]):(\d+)`)

@@ -2236,14 +2236,14 @@ func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, fi
 }
 
 func (sm *StorageManager) validateGCSFuseCSIDriverInstalled(mountSrc string) error {
-	kc, err := sm.optionalFailClosedKubeClient()
-	if err != nil {
-		return fmt.Errorf("failed to initialize Kubernetes client for CSI driver %q check: %w", gcsFuseCSIDriver, err)
+	if sm.orchestrator == nil {
+		return nil
 	}
+	kc := sm.orchestrator.usableKubeClient()
 	if kc == nil {
 		return nil
 	}
-	_, err = kc.GetResource(csiDriverGVR, "", gcsFuseCSIDriver)
+	_, err := kc.GetResource(csiDriverGVR, "", gcsFuseCSIDriver)
 	if err == nil {
 		return nil
 	}
@@ -2255,12 +2255,9 @@ func (sm *StorageManager) validateGCSFuseCSIDriverInstalled(mountSrc string) err
 				"--mount \"nfs://<server>/<export>;<dest>\", or --mount \"/host/path;<dest>\"",
 			mountSrc, gcsFuseCSIDriver)
 	}
-	if k8s.IsForbiddenError(err) {
-		logging.Warn("Could not verify CSI driver %q for mount %q (%v); proceeding with job submission.",
-			gcsFuseCSIDriver, mountSrc, err)
-		return nil
-	}
-	return fmt.Errorf("failed to verify CSI driver %q for mount %q: %w", gcsFuseCSIDriver, mountSrc, err)
+	logging.Warn("Could not verify CSI driver %q for mount %q (%v); proceeding with job submission.",
+		gcsFuseCSIDriver, mountSrc, err)
+	return nil
 }
 
 func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string) error {

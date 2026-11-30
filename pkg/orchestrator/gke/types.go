@@ -256,7 +256,6 @@ type cachedTopology struct {
 // Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
 // add-on decisions, slicing flags, or cluster-scoped caches across submissions.
 type submissionSession struct {
-	nodePoolSAs                 []string
 	capacity                    ClusterCapacity
 	acceleratorToMachineType    map[string]string
 	resolvedHeadNodePool        string
@@ -308,12 +307,13 @@ func newSubmissionSession() submissionSession {
 }
 
 type GKEOrchestrator struct {
-	mode              orchestrator.Type
-	executor          Executor
-	projectID         string
-	clusterZones      []string
-	clusterDesc       gkeCluster
-	kubeClientMu      sync.Mutex
+	mode         orchestrator.Type
+	executor     Executor
+	projectID    string
+	clusterZones []string
+	clusterDesc  gkeCluster
+	// dynClient and kubeClient are initialized and mutated from a single goroutine;
+	// concurrent read fan-outs receive an already-resolved KubeClient value.
 	dynClient         dynamic.Interface
 	kubeClient        KubeClient
 	namespace         string
@@ -682,7 +682,6 @@ type gkeReservationAffinity struct {
 }
 
 type gkeNodePoolConfig struct {
-	ServiceAccount          string                      `json:"serviceAccount"`
 	MachineType             string                      `json:"machineType"`
 	Accelerators            []gkeAccelerator            `json:"accelerators"`
 	AdvancedMachineFeatures *gkeAdvancedMachineFeatures `json:"advancedMachineFeatures,omitempty"`

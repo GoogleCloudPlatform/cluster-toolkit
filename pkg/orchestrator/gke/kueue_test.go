@@ -631,6 +631,33 @@ func TestParseVersion(t *testing.T) {
 	}
 }
 
+func TestBuildKueueAddonProbe_NonSemverLogsOnce(t *testing.T) {
+	// Non-semver Kueue tag logs once during probe construction, not on repeated needsKueueUpgrade calls.
+	orc := &GKEOrchestrator{}
+	dep := &appsv1.Deployment{
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "manager", Image: "registry.k8s.io/kueue/kueue:latest"}},
+				},
+			},
+		},
+	}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	probe := orc.buildKueueAddonProbe(true, true, false, dep)
+	for range 3 {
+		if orc.needsKueueUpgrade(probe) {
+			t.Errorf("needsKueueUpgrade(latest) = true, want false")
+		}
+	}
+	restore()
+	infoOut, _ := snap()
+	if got := strings.Count(infoOut, "not a semantic version"); got != 1 {
+		t.Errorf("non-semver log count = %d, want 1; logs:\n%s", got, infoOut)
+	}
+}
+
 func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -17,7 +17,6 @@ package gke
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,7 +124,7 @@ func TestProcessNodePoolCapacity_Hyperthreading(t *testing.T) {
 				orc.machineTypeToThreadsPerCore[tt.np.Config.MachineType] = tt.np.Config.AdvancedMachineFeatures.ThreadsPerCore
 			}
 
-			cpus, _, _, _, _, _, _, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
+			cpus, _, _, _, _, _, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
 			t.Logf("Test case %s: cpus=%d, err=%v", tt.name, cpus, err)
 
 			if tt.wantErr {
@@ -230,64 +229,6 @@ func TestAutoDetectCPUNodePool(t *testing.T) {
 				t.Errorf("autoDetectCPUNodePool() = %v, want %v", got, tt.wantPool)
 			}
 		})
-	}
-}
-
-func TestPopulateClusterMetadata_NAPLimitsLoopOrder(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	// Mock JSON with specific limit (nvidia-l4: 16) and generic limit (nvidia.com/gpu: 4).
-	// The order doesn't matter now since we compute generic limits in a second pass.
-	mockDescribeOutput := `{
-		"locations": ["us-central1-a"],
-		"nodePools": [],
-		"autoscaling": {
-			"enableNodeAutoprovisioning": true,
-			"resourceLimits": [
-				{
-					"resourceType": "nvidia-l4",
-					"maximum": "16"
-				},
-				{
-					"resourceType": "nvidia.com/gpu",
-					"maximum": "4"
-				}
-			]
-		}
-	}`
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud container clusters describe": {
-			{
-				ExitCode: 0,
-				Stdout:   mockDescribeOutput,
-			},
-		},
-	}
-
-	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
-	job := &orchestrator.JobDefinition{
-		ProjectID:       "my-project",
-		ClusterName:     "my-cluster",
-		ClusterLocation: "us-central1-a",
-	}
-
-	_, err := orc.Initialize(job.ClusterName, job.ClusterLocation, job.ProjectID)
-	if err != nil {
-		t.Fatalf("Initialize failed: %v", err)
-	}
-
-	if err := orc.prepareClusterMetadata(job); err != nil {
-		t.Fatalf("prepareClusterMetadata failed: %v", err)
-	}
-	if err := orc.ensureClusterCapacity(job.ClusterLocation); err != nil {
-		t.Fatalf("ensureClusterCapacity failed: %v", err)
-	}
-
-	// The generic limit "nvidia.com/gpu" must be the MAXIMUM of specific limits (16), NOT overwritten by the lower generic limit (4)
-	expectedGPULimit := int64(16)
-	if limit := orc.napLimits["nvidia.com/gpu"]; limit != expectedGPULimit {
-		t.Errorf("expected napLimits[nvidia.com/gpu] to be %d, got %d", expectedGPULimit, limit)
 	}
 }
 
@@ -407,7 +348,7 @@ func TestProcessNodePoolCapacity_FlavorsAndLabels(t *testing.T) {
 			orc.projectID = "mock-project"
 			orc.resolvedHeadNodePool = tt.resolvedHeadNodePool
 
-			_, _, _, _, flavor, labels, _, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
+			_, _, _, _, flavor, labels, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
 
 			if tt.wantErr {
 				if err == nil {
@@ -475,7 +416,7 @@ func TestCalculateClusterCapacity_MultipleCPUPools(t *testing.T) {
 		},
 	}
 
-	cap, _, err := orc.calculateClusterCapacity(cluster, "us-central1-b")
+	cap, err := orc.calculateClusterCapacity(cluster, "us-central1-b")
 	if err != nil {
 		t.Fatalf("calculateClusterCapacity failed: %v", err)
 	}
@@ -614,7 +555,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolCapacity(t *testing.T) {
 		if err := orc.prepareClusterMetadata(job); err != nil {
 			t.Fatalf("prepareClusterMetadata() err = %v", err)
 		}
-		if err := orc.ensureClusterCapacity(job.ClusterLocation); err != nil {
+		if err := orc.ensureClusterCapacity(); err != nil {
 			t.Fatalf("expected scale-to-zero head node pool to succeed, got error: %v", err)
 		}
 		pwFlavor, ok := orc.capacity.Flavors["pathways-flavor"]
@@ -674,7 +615,7 @@ func TestPopulateClusterMetadata_ResetsStateAcrossSubmissions(t *testing.T) {
 	if err := orc.prepareClusterMetadata(&pwJob); err != nil {
 		t.Fatalf("prepareClusterMetadata(pathways) err = %v", err)
 	}
-	if err := orc.ensureClusterCapacity(pwJob.ClusterLocation); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("ensureClusterCapacity(pathways) err = %v", err)
 	}
 	if orc.resolvedHeadNodePool != "cpu-np" || orc.acceleratorToMachineType["nvidia-tesla-t4"] != "n1-standard-8" {
@@ -690,7 +631,7 @@ func TestPopulateClusterMetadata_ResetsStateAcrossSubmissions(t *testing.T) {
 	if err := orc.prepareClusterMetadata(&cpuJob); err != nil {
 		t.Fatalf("prepareClusterMetadata(cpu) err = %v", err)
 	}
-	if err := orc.ensureClusterCapacity(cpuJob.ClusterLocation); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("ensureClusterCapacity(cpu) err = %v", err)
 	}
 	if orc.resolvedHeadNodePool != "" {
@@ -740,9 +681,8 @@ func TestPrepareClusterMetadata_ZeroMachineTypeAPICalls(t *testing.T) {
 				Name:             "system-pool",
 				InitialNodeCount: 2,
 				Config: gkeNodePoolConfig{
-					MachineType:    "e2-standard-8",
-					ServiceAccount: "sys@test-proj.iam.gserviceaccount.com",
-					Taints:         []gkeTaint{{Key: "components.gke.io/gke-managed-components", Value: "true", Effect: "NoSchedule"}},
+					MachineType: "e2-standard-8",
+					Taints:      []gkeTaint{{Key: "components.gke.io/gke-managed-components", Value: "true", Effect: "NoSchedule"}},
 				},
 			},
 			{
@@ -750,7 +690,6 @@ func TestPrepareClusterMetadata_ZeroMachineTypeAPICalls(t *testing.T) {
 				InitialNodeCount: 2,
 				Config: gkeNodePoolConfig{
 					MachineType:             "n2-standard-32",
-					ServiceAccount:          "cpu-sa@test-proj.iam.gserviceaccount.com",
 					AdvancedMachineFeatures: &gkeAdvancedMachineFeatures{ThreadsPerCore: "1"},
 				},
 			},
@@ -758,9 +697,8 @@ func TestPrepareClusterMetadata_ZeroMachineTypeAPICalls(t *testing.T) {
 				Name:             "gpu-np",
 				InitialNodeCount: 1,
 				Config: gkeNodePoolConfig{
-					MachineType:    "g2-standard-48",
-					ServiceAccount: "gpu-sa@test-proj.iam.gserviceaccount.com",
-					Accelerators:   []gkeAccelerator{{AcceleratorType: "nvidia-l4", AcceleratorCount: "4"}},
+					MachineType:  "g2-standard-48",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-l4", AcceleratorCount: "4"}},
 				},
 			},
 			{
@@ -793,10 +731,6 @@ func TestPrepareClusterMetadata_ZeroMachineTypeAPICalls(t *testing.T) {
 	}
 	if got := orc.acceleratorToMachineType["nvidia-l4"]; got != "g2-standard-48" {
 		t.Errorf("acceleratorToMachineType[nvidia-l4] = %q, want g2-standard-48", got)
-	}
-	wantSAs := []string{"cpu-sa@test-proj.iam.gserviceaccount.com", "gpu-sa@test-proj.iam.gserviceaccount.com"}
-	if !slices.Equal(orc.nodePoolSAs, wantSAs) {
-		t.Errorf("nodePoolSAs = %v, want %v (system pool SA excluded)", orc.nodePoolSAs, wantSAs)
 	}
 }
 
@@ -834,11 +768,11 @@ func TestCalculateClusterCapacity_ConcurrentPrefetchDeduplicates(t *testing.T) {
 	if err := orc.prepareClusterMetadata(job); err != nil {
 		t.Fatalf("prepareClusterMetadata() err = %v", err)
 	}
-	if err := orc.ensureClusterCapacity("us-central1-a"); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("ensureClusterCapacity() err = %v", err)
 	}
 	// Second call must be a cached no-op.
-	if err := orc.ensureClusterCapacity("us-central1-a"); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("second ensureClusterCapacity() err = %v", err)
 	}
 	for _, mt := range []string{"n2-standard-32", "ct6e-standard-4t", "a3-highgpu-8g"} {
@@ -890,7 +824,7 @@ func TestCalculateClusterCapacity_ErrorRollbackPreservesMetadata(t *testing.T) {
 	if err := orc.prepareClusterMetadata(job); err != nil {
 		t.Fatalf("prepareClusterMetadata() err = %v", err)
 	}
-	err := orc.ensureClusterCapacity("us-central1-a")
+	err := orc.ensureClusterCapacity()
 	if err == nil || !strings.Contains(err.Error(), "GCE quota exceeded") {
 		t.Fatalf("ensureClusterCapacity() err = %v, want GCE quota exceeded error", err)
 	}
@@ -911,7 +845,7 @@ func TestCalculateClusterCapacity_ErrorRollbackPreservesMetadata(t *testing.T) {
 func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 	setupMockMachineConfig(t)
 
-	t.Run("empty location falls back to capacityLocation", func(t *testing.T) {
+	t.Run("uses capacityLocation populated by prepareClusterMetadata", func(t *testing.T) {
 		var gotZone string
 		mtClient := &countingMachineTypeClient{
 			lookup: func(_, zone, mt string) (*compute.MachineType, error) {
@@ -928,8 +862,8 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 		if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-b"}); err != nil {
 			t.Fatalf("prepareClusterMetadata() err = %v", err)
 		}
-		if err := orc.ensureClusterCapacity(""); err != nil {
-			t.Fatalf("ensureClusterCapacity(\"\") err = %v", err)
+		if err := orc.ensureClusterCapacity(); err != nil {
+			t.Fatalf("ensureClusterCapacity() err = %v", err)
 		}
 		if gotZone != "us-central1-b" {
 			t.Errorf("GetMachineType zone = %q, want us-central1-b", gotZone)
@@ -944,7 +878,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 		orc.clusterDesc = gkeCluster{
 			NodePools: []gkeJobNodePool{{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}}},
 		}
-		if err := orc.ensureClusterCapacity("us-central1-a"); err != nil {
+		if err := orc.ensureClusterCapacity(); err != nil {
 			t.Fatalf("ensureClusterCapacity() err = %v", err)
 		}
 		if !orc.capacityResolved || mtClient.total.Load() != 0 {
@@ -956,7 +890,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 		mtClient := &countingMachineTypeClient{}
 		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 		orc.machineTypeClient = mtClient
-		if err := orc.ensureClusterCapacity("us-central1-a"); err != nil {
+		if err := orc.ensureClusterCapacity(); err != nil {
 			t.Fatalf("ensureClusterCapacity() err = %v", err)
 		}
 		if !orc.capacityResolved || mtClient.total.Load() != 0 {
@@ -1034,7 +968,7 @@ func TestPrefetchPoolMachineCapabilities_ConcurrencyBoundAndLogOrder(t *testing.
 	if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1"}); err != nil {
 		t.Fatalf("prepareClusterMetadata() err = %v", err)
 	}
-	if err := orc.ensureClusterCapacity("us-central1"); err != nil {
+	if err := orc.ensureClusterCapacity(); err != nil {
 		t.Fatalf("ensureClusterCapacity() err = %v", err)
 	}
 	if got := maxInflight.Load(); got != maxMachineCapConcurrency {
@@ -1064,7 +998,7 @@ func assertDiscoveryLogsInOrder(t *testing.T, out string, poolCount int, zones [
 	}
 }
 
-func TestPrepareClusterMetadata_FiltersDefaultSAZeroNodesAndSeedsIntegratedAccelerators(t *testing.T) {
+func TestPrepareClusterMetadata_SkipsZeroNodesAndSeedsIntegratedAccelerators(t *testing.T) {
 	setupMockMachineConfig(t)
 	mtClient := &countingMachineTypeClient{}
 	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
@@ -1075,25 +1009,22 @@ func TestPrepareClusterMetadata_FiltersDefaultSAZeroNodesAndSeedsIntegratedAccel
 				Name:             "zero-gpu",
 				InitialNodeCount: 0,
 				Config: gkeNodePoolConfig{
-					MachineType:    "g2-standard-48",
-					ServiceAccount: "default",
-					Accelerators:   []gkeAccelerator{{AcceleratorType: "nvidia-l4", AcceleratorCount: "4"}},
+					MachineType:  "g2-standard-48",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-l4", AcceleratorCount: "4"}},
 				},
 			},
 			{
 				Name:             "tpu-v6e",
 				InitialNodeCount: 1,
 				Config: gkeNodePoolConfig{
-					MachineType:    "ct6e-standard-4t",
-					ServiceAccount: "default",
+					MachineType: "ct6e-standard-4t",
 				},
 			},
 			{
 				Name:             "h100-pool",
 				InitialNodeCount: 1,
 				Config: gkeNodePoolConfig{
-					MachineType:    "a3-highgpu-8g",
-					ServiceAccount: "custom-sa@proj.iam.gserviceaccount.com",
+					MachineType: "a3-highgpu-8g",
 				},
 			},
 		},
@@ -1113,63 +1044,6 @@ func TestPrepareClusterMetadata_FiltersDefaultSAZeroNodesAndSeedsIntegratedAccel
 	}
 	if got := orc.acceleratorToMachineType["nvidia-h100-80gb"]; got != "a3-highgpu-8g" {
 		t.Errorf("acceleratorToMachineType[nvidia-h100-80gb] = %q, want a3-highgpu-8g", got)
-	}
-	wantSAs := []string{"custom-sa@proj.iam.gserviceaccount.com"}
-	if !slices.Equal(orc.nodePoolSAs, wantSAs) {
-		t.Errorf("nodePoolSAs = %v, want %v ('default' SA excluded)", orc.nodePoolSAs, wantSAs)
-	}
-}
-
-func TestGetNodeCount_PerPoolLocationsAndTotalMaxNodeCount(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.clusterZones = []string{"us-central1-a", "us-central1-b", "us-central1-c"}
-
-	tests := []struct {
-		name string
-		np   gkeJobNodePool
-		want int
-	}{
-		{
-			name: "1-zone pool in 3-zone regional cluster uses pool locations not clusterZones",
-			np: gkeJobNodePool{
-				InitialNodeCount: 4,
-				Locations:        []string{"us-central1-a"},
-			},
-			want: 4,
-		},
-		{
-			name: "pool without explicit Locations inherits clusterZones",
-			np: gkeJobNodePool{
-				InitialNodeCount: 4,
-			},
-			want: 12,
-		},
-		{
-			name: "autoscaling TotalMaxNodeCount is already cluster-wide",
-			np: gkeJobNodePool{
-				InitialNodeCount: 1,
-				Locations:        []string{"us-central1-a", "us-central1-b"},
-				Autoscaling:      gkeAutoscaling{Enabled: true, TotalMaxNodeCount: 5, MaxNodeCount: 10},
-			},
-			want: 5,
-		},
-		{
-			name: "autoscaling per-zone MaxNodeCount multiplies by pool locations",
-			np: gkeJobNodePool{
-				InitialNodeCount: 1,
-				Locations:        []string{"us-central1-a", "us-central1-b"},
-				Autoscaling:      gkeAutoscaling{Enabled: true, MaxNodeCount: 2},
-			},
-			want: 4,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := orc.getNodeCount(tt.np); got != tt.want {
-				t.Errorf("getNodeCount() = %d, want %d", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -1193,7 +1067,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				{Name: "head-pool", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-16"}},
 			},
 		}
-		cap, _, err := orc.calculateClusterCapacity(cluster, "us-central1-a")
+		cap, err := orc.calculateClusterCapacity(cluster, "us-central1-a")
 		if err != nil {
 			t.Fatalf("calculateClusterCapacity() err = %v", err)
 		}
@@ -1236,7 +1110,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				},
 			},
 		}
-		cap, _, err := orc.calculateClusterCapacity(cluster, "us-central1-a")
+		cap, err := orc.calculateClusterCapacity(cluster, "us-central1-a")
 		if err != nil {
 			t.Fatalf("calculateClusterCapacity() err = %v", err)
 		}
@@ -1265,7 +1139,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				{Name: "cpu-pool", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-16"}},
 			},
 		}
-		if _, _, err := orc.calculateClusterCapacity(cluster, "us-central1-a"); err == nil || !strings.Contains(err.Error(), "unknown accelerator label") {
+		if _, err := orc.calculateClusterCapacity(cluster, "us-central1-a"); err == nil || !strings.Contains(err.Error(), "unknown accelerator label") {
 			t.Fatalf("calculateClusterCapacity() err = %v, want unknown accelerator label error", err)
 		}
 		if orc.acceleratorToMachineType["nvidia-h100-80gb"] != "a3-highgpu-8g" {
@@ -1298,33 +1172,101 @@ func TestPathwaysHeadPool_RejectsIntegratedAcceleratorPools(t *testing.T) {
 	}
 }
 
-func TestResolveUnmatchedComputeType_AbsentCPUOnNonNAPSkipsLazyCapacity(t *testing.T) {
-	mtClient := &countingMachineTypeClient{
-		lookup: func(_, _, mt string) (*compute.MachineType, error) {
-			t.Errorf("unexpected Compute API lookup for %q on absent CPU compute-type", mt)
-			return nil, errors.New("should not call Compute API")
+func TestGetNodeCount(t *testing.T) {
+	tests := []struct {
+		name      string
+		locations []string
+		np        gkeJobNodePool
+		expected  int
+	}{
+		{
+			name:      "Autoscaling disabled, zonal",
+			locations: []string{"zone-1"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 5,
+				Autoscaling: gkeAutoscaling{
+					Enabled: false,
+				},
+			},
+			expected: 5,
 		},
-	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.projectID = "test-proj"
-	orc.capacityLocation = "us-central1-a"
-	orc.machineTypeClient = mtClient
-	orc.napEnabled = false
-	orc.clusterDesc = gkeCluster{
-		Locations: []string{"us-central1-a"},
-		NodePools: []gkeJobNodePool{
-			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+		{
+			name:      "Autoscaling disabled, regional",
+			locations: []string{"zone-1", "zone-2", "zone-3"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 5,
+				Autoscaling: gkeAutoscaling{
+					Enabled: false,
+				},
+			},
+			expected: 15,
+		},
+		{
+			name:      "Autoscaling enabled, uses TotalMaxNodeCount",
+			locations: []string{"zone-1", "zone-2", "zone-3"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 5,
+				Autoscaling: gkeAutoscaling{
+					Enabled:           true,
+					MaxNodeCount:      10,
+					TotalMaxNodeCount: 20,
+				},
+			},
+			expected: 20,
+		},
+		{
+			name:      "Autoscaling enabled, falls back to MaxNodeCount (regional)",
+			locations: []string{"zone-1", "zone-2"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 5,
+				Autoscaling: gkeAutoscaling{
+					Enabled:           true,
+					MaxNodeCount:      10,
+					TotalMaxNodeCount: 0,
+				},
+			},
+			expected: 20,
+		},
+		{
+			name:      "1-zone pool in 3-zone regional cluster uses pool locations not clusterZones",
+			locations: []string{"us-central1-a", "us-central1-b", "us-central1-c"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 4,
+				Locations:        []string{"us-central1-a"},
+			},
+			expected: 4,
+		},
+		{
+			name:      "Autoscaling TotalMaxNodeCount ignores per-pool locations because it is cluster-wide",
+			locations: []string{"us-central1-a", "us-central1-b", "us-central1-c"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 1,
+				Locations:        []string{"us-central1-a", "us-central1-b"},
+				Autoscaling:      gkeAutoscaling{Enabled: true, TotalMaxNodeCount: 5, MaxNodeCount: 10},
+			},
+			expected: 5,
+		},
+		{
+			name:      "Autoscaling per-zone MaxNodeCount multiplies by pool locations",
+			locations: []string{"us-central1-a", "us-central1-b", "us-central1-c"},
+			np: gkeJobNodePool{
+				InitialNodeCount: 1,
+				Locations:        []string{"us-central1-a", "us-central1-b"},
+				Autoscaling:      gkeAutoscaling{Enabled: true, MaxNodeCount: 2},
+			},
+			expected: 4,
 		},
 	}
 
-	_, err := orc.resolveUnmatchedComputeType("n2-standard-64", false)
-	if err == nil {
-		t.Fatal("resolveUnmatchedComputeType(absent CPU on non-NAP) = nil, want error")
-	}
-	if strings.Contains(err.Error(), "failed to inspect cluster node pool machine capabilities") {
-		t.Errorf("resolveUnmatchedComputeType() error = %q, must not wrap lazy-capacity failure", err)
-	}
-	if got := mtClient.total.Load(); got != 0 {
-		t.Errorf("GetMachineType calls = %d, want 0 for known GCE CPU series on non-NAP cluster", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orc := &GKEOrchestrator{
+				clusterZones: tt.locations,
+			}
+			result := orc.getNodeCount(tt.np)
+			if result != tt.expected {
+				t.Errorf("getNodeCount() = %d, expected %d", result, tt.expected)
+			}
+		})
 	}
 }

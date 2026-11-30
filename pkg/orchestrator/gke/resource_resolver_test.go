@@ -3455,7 +3455,7 @@ func TestResolveJobMachineType_LazyCapacityFallback(t *testing.T) {
 	}
 }
 
-func TestResolveJobMachineType_LazyCapacityErrorWarnsAndPreservesOriginalError(t *testing.T) {
+func TestResolveJobMachineType_LazyCapacityErrorWrapsWithoutDuplicateWarning(t *testing.T) {
 	setupMockMachineConfig(t)
 	mtClient := &countingMachineTypeClient{
 		lookup: func(_, _, mt string) (*compute.MachineType, error) {
@@ -3648,20 +3648,53 @@ func TestQueryDiscoveredTopologies_FallbackAndFailFast(t *testing.T) {
 		}
 	})
 
-	t.Run("503 on ResourceFlavors fails fast without falling back to Nodes or caching", func(t *testing.T) {
+	t.Run("503 on ResourceFlavors warns and falls back to Nodes", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:    "default",
+			ListCounts:   map[string]int{},
+			FilterLabels: true,
+			ListErrs:     map[string]error{"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy")},
+			Objects: map[string][]unstructured.Unstructured{
+				"nodes": {testTPUNodeObject("tpu-node-0", "tpu-v6e-slice", "4x4")},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+		restore()
+		_, warnOut := snap()
+
+		if err != nil || !maps.Equal(got, map[string]bool{"4x4": true}) {
+			t.Fatalf("queryDiscoveredTopologies(RF 503 -> Node fallback) = (%v, %v), want (map[4x4:true], nil)", got, err)
+		}
+		if kc.ListCounts["nodes"] != 1 {
+			t.Errorf("expected 1 fallback Nodes list call, got %v", kc.ListCounts)
+		}
+		if !strings.Contains(warnOut, "Could not query Kueue ResourceFlavors for topology") {
+			t.Errorf("expected warning on ResourceFlavors 503, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("503 on both ResourceFlavors and Nodes returns error without caching", func(t *testing.T) {
 		kc := &MockKubeClient{
 			Namespace:  "default",
 			ListCounts: map[string]int{},
-			ListErrs:   map[string]error{"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy")},
+			ListErrs: map[string]error{
+				"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy"),
+				"nodes":           apierrors.NewServiceUnavailable("apiserver busy"),
+			},
 		}
 		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 		orc.kubeClient = kc
 
 		if _, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t"); !apierrors.IsServiceUnavailable(err) {
-			t.Fatalf("queryDiscoveredTopologies(RF 503) err = %v, want ServiceUnavailable", err)
+			t.Fatalf("queryDiscoveredTopologies(RF+Nodes 503) err = %v, want ServiceUnavailable", err)
 		}
-		if kc.ListCounts["nodes"] != 0 || len(orc.discoveredTopologiesCache) != 0 {
-			t.Errorf("RF 503 must not fall back to Nodes or cache empty result: lists=%v cache=%v", kc.ListCounts, orc.discoveredTopologiesCache)
+		if kc.ListCounts["nodes"] != 1 || len(orc.discoveredTopologiesCache) != 0 {
+			t.Errorf("expected Nodes fallback without caching on error: lists=%v cache=%v", kc.ListCounts, orc.discoveredTopologiesCache)
 		}
 	})
 }
@@ -4040,4 +4073,80 @@ func TestQueryDiscoveredTopologies_MixedPinnedAndUnpinnedResourceFlavors(t *test
 			t.Errorf("Nodes list calls = %d, want 0 when all matching ResourceFlavors pin topology", kc.ListCounts["nodes"])
 		}
 	})
+}
+
+func TestResolveUnmatchedComputeType_AbsentCPUOnNonNAPSkipsLazyCapacity(t *testing.T) {
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			t.Errorf("unexpected Compute API lookup for %q on absent CPU compute-type", mt)
+			return nil, errors.New("should not call Compute API")
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.capacityLocation = "us-central1-a"
+	orc.machineTypeClient = mtClient
+	orc.napEnabled = false
+	orc.clusterDesc = gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: []gkeJobNodePool{
+			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+		},
+	}
+
+	_, err := orc.resolveUnmatchedComputeType("n2-standard-64", false)
+	if err == nil {
+		t.Fatal("resolveUnmatchedComputeType(absent CPU on non-NAP) = nil, want error")
+	}
+	if strings.Contains(err.Error(), "failed to inspect cluster node pool machine capabilities") {
+		t.Errorf("resolveUnmatchedComputeType() error = %q, must not wrap lazy-capacity failure", err)
+	}
+	if got := mtClient.total.Load(); got != 0 {
+		t.Errorf("GetMachineType calls = %d, want 0 for known GCE CPU series on non-NAP cluster", got)
+	}
+}
+
+func TestGenerateGKENodeSelectorLabel(t *testing.T) {
+	orc := &GKEOrchestrator{}
+	tests := []struct {
+		input string
+		want  string
+	}{
+		// Mapped families (2 parts)
+		{"g2-standard-48", "nvidia-l4"},
+		{"a3-highgpu-8g", "nvidia-h100-80gb"},
+		{"a2-highgpu-1g", "nvidia-tesla-a100"},
+		{"g4-standard-4", "nvidia-rtx-pro-6000"},
+		{"ct6e-standard-8t", "tpu-v6e-slice"},
+
+		// Mapped families (1 part)
+		{"v6e-standard", "tpu-v6e-slice"},
+		{"v5litepod-slice", "tpu-v5-lite-podslice"},
+		{"v4-podslice", "tpu-v4-podslice"},
+		{"l4-standard", "nvidia-l4"},
+
+		// Old switch fallbacks (unmapped directly, but should return as is)
+		{"nvidia-tesla-a100", "nvidia-tesla-a100"},
+		{"tpu-v4-podslice", "tpu-v4-podslice"},
+		{"tpu-v6e-slice", "tpu-v6e-slice"},
+		{"tpu-v5p-slice", "tpu-v5p-slice"},
+		{"tpu-v5-lite-podslice", "tpu-v5-lite-podslice"},
+
+		// Unmapped values
+		{"unknown-accelerator", "unknown-accelerator"},
+		{"h100", "h100"},
+
+		// Case insensitivity
+		{"G2-STANDARD-48", "nvidia-l4"},
+		{"NVIDIA-TESLA-A100", "NVIDIA-TESLA-A100"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got := orc.GenerateGKENodeSelectorLabel(tc.input)
+			if got != tc.want {
+				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
 }

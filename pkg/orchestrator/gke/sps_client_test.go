@@ -903,13 +903,13 @@ func TestReadySPSProxyPod(t *testing.T) {
 				{ExitCode: 0, Stdout: "I1105 IFRT proxy server started on 29000\n"},
 			},
 		}))
-		pod, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
-		if err != nil || pod != "" {
-			t.Fatalf("first poll = (%q, %v), want (\"\", nil)", pod, err)
+		pod, transientErr, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
+		if err != nil || pod != "" || transientErr != "" {
+			t.Fatalf("first poll = (%q, %q, %v), want (\"\", \"\", nil)", pod, transientErr, err)
 		}
-		pod, err = orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
-		if err != nil || pod != "proxy-pod-0" {
-			t.Fatalf("second poll = (%q, %v), want (\"proxy-pod-0\", nil)", pod, err)
+		pod, transientErr, err = orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
+		if err != nil || pod != "proxy-pod-0" || transientErr != "" {
+			t.Fatalf("second poll = (%q, %q, %v), want (\"proxy-pod-0\", \"\", nil)", pod, transientErr, err)
 		}
 	})
 
@@ -920,11 +920,15 @@ func TestReadySPSProxyPod(t *testing.T) {
 				{ExitCode: 0, Stderr: "F1105 invalid flag --bad_arg\n"},
 			},
 		}))
-		_, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
+		_, _, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
 		if err == nil || !strings.Contains(err.Error(), "SPS proxy pod proxy-pod-0 exited (Failed)") || !strings.Contains(err.Error(), "invalid flag --bad_arg") {
 			t.Errorf("got err = %v, want Failed proxy pod error with logs", err)
 		}
 	})
+}
+
+func TestReadySPSProxyPod_AuthAndTransientErrors(t *testing.T) {
+	const listCmd = `kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=sps-client -o jsonpath={range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end} --request-timeout=10s`
 
 	t.Run("fails fast on 403 Forbidden and 401 Unauthorized from kubectl get pods", func(t *testing.T) {
 		for _, stderr := range []string{
@@ -934,21 +938,41 @@ func TestReadySPSProxyPod(t *testing.T) {
 			orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
 				listCmd: {{ExitCode: 1, Stderr: stderr}},
 			}))
-			if _, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client"); err == nil || !strings.Contains(err.Error(), "failed to list SPS proxy pods") {
+			if _, _, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client"); err == nil || !strings.Contains(err.Error(), "failed to list SPS proxy pods") {
 				t.Errorf("readySPSProxyPod(%q) err = %v, want fail-fast auth error", stderr, err)
 			}
 		}
 	})
 
-	t.Run("transient non-zero exit from kubectl get pods retries cleanly", func(t *testing.T) {
+	t.Run("transient non-zero exit from kubectl get pods returns detail without failing", func(t *testing.T) {
+		const timeoutDetail = "Unable to connect to the server: net/http: TLS handshake timeout"
 		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-			listCmd: {{ExitCode: 1, Stderr: "Unable to connect to the server: net/http: TLS handshake timeout"}},
+			listCmd: {{ExitCode: 1, Stderr: timeoutDetail}},
 		}))
-		pod, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
-		if err != nil || pod != "" {
-			t.Fatalf("readySPSProxyPod(transient timeout) = (%q, %v), want (\"\", nil)", pod, err)
+		pod, transientErr, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
+		if err != nil || pod != "" || !strings.Contains(transientErr, timeoutDetail) {
+			t.Fatalf("readySPSProxyPod(transient timeout) = (%q, %q, %v), want (\"\", %q, nil)", pod, transientErr, err, timeoutDetail)
 		}
 	})
+}
+
+func TestLogTransientSPSProxyWarning_DeduplicatesAndResets(t *testing.T) {
+	const timeoutDetail = "Unable to connect to the server: net/http: TLS handshake timeout"
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	last := logTransientSPSProxyWarning("default", timeoutDetail, "")
+	last = logTransientSPSProxyWarning("default", timeoutDetail, last) // duplicate suppressed
+	last = logTransientSPSProxyWarning("default", "connection reset by peer", last)
+	last = logTransientSPSProxyWarning("default", "", last) // reset after clean poll
+	_ = logTransientSPSProxyWarning("default", timeoutDetail, last)
+	restore()
+	_, warnOut := snap()
+	if got := strings.Count(warnOut, timeoutDetail); got != 2 {
+		t.Errorf("timeout warning count = %d, want 2 (initial + after reset); logs:\n%s", got, warnOut)
+	}
+	if got := strings.Count(warnOut, "connection reset by peer"); got != 1 {
+		t.Errorf("changed warning count = %d, want 1; logs:\n%s", got, warnOut)
+	}
 }
 
 func TestValidateSPSClientManifest(t *testing.T) {
@@ -1214,7 +1238,7 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 }
 
 func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
-	t.Run("503 on CRD Get fails fast without raw discovery or poisoning kueueEnabled", func(t *testing.T) {
+	t.Run("503 on CRD Get warns and assumes Kueue is installed without raw discovery", func(t *testing.T) {
 		mockExec := NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.kubeClient = &MockKubeClient{
@@ -1222,9 +1246,16 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewServiceUnavailable("apiserver busy"),
 			},
 		}
-		installed, err := orc.hasKueueInstalledForSPS()
-		if installed || !apierrors.IsServiceUnavailable(err) {
-			t.Fatalf("hasKueueInstalledForSPS(503) = (%v, %v), want (false, ServiceUnavailable)", installed, err)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		installed := orc.hasKueueInstalledForSPS()
+		restore()
+		_, warnOut := snap()
+		if !installed {
+			t.Fatalf("hasKueueInstalledForSPS(503) = false, want true (assume Kueue installed on transient error)")
+		}
+		if !strings.Contains(warnOut, "assuming Kueue is installed") {
+			t.Errorf("expected Kueue assumption warning on 503, got:\n%s", warnOut)
 		}
 		if len(mockExec.calls) != 0 {
 			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.calls)
@@ -1242,9 +1273,8 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		installed, err := orc.hasKueueInstalledForSPS()
-		if err != nil || !installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = (%v, %v), want (true, nil)", installed, err)
+		if installed := orc.hasKueueInstalledForSPS(); !installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = false, want true")
 		}
 		if len(mockExec.calls) != 1 {
 			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.calls)
@@ -1262,9 +1292,8 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		installed, err := orc.hasKueueInstalledForSPS()
-		if err != nil || installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 404) = (%v, %v), want (false, nil)", installed, err)
+		if installed := orc.hasKueueInstalledForSPS(); installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 404) = true, want false")
 		}
 	})
 
@@ -1279,9 +1308,8 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		installed, err := orc.hasKueueInstalledForSPS()
-		if err != nil || !installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis EOF) = (%v, %v), want conservative (true, nil)", installed, err)
+		if installed := orc.hasKueueInstalledForSPS(); !installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis EOF) = false, want conservative true")
 		}
 	})
 }
