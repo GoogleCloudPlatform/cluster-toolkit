@@ -19,6 +19,7 @@ import (
 	"errors"
 	cdapi "hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/telemetry"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -83,12 +84,17 @@ func inheritExportToClusterDirector(cmd *cobra.Command, bp *config.Blueprint) {
 	}
 }
 
+func recordClusterDirectorStatus(status string) {
+	setTelemetryMetadata(telemetry.CLUSTER_DIRECTOR_STATUS, status)
+}
+
 func exportClusterDirector(cmd *cobra.Command, deplRoot string, artifactsDir string, bp config.Blueprint) error {
 	return cdapi.Export(commandContext(cmd), cdapi.ExportOptions{
 		DeplRoot:     deplRoot,
 		ArtifactsDir: artifactsDir,
 		Blueprint:    bp,
 		Override:     clusterDirectorOverridePtr(cmd),
+		OnStatus:     recordClusterDirectorStatus,
 	})
 }
 
@@ -100,5 +106,6 @@ func deleteClusterDirector(cmd *cobra.Command, deplRoot string, artifactsDir str
 		Override:        clusterDirectorOverridePtr(cmd),
 		IsGroupSelected: isGroupSelected,
 		SkippedGroups:   skippedGroups,
+		OnStatus:        recordClusterDirectorStatus,
 	})
 }
