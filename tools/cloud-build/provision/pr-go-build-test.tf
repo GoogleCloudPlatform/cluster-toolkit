@@ -18,13 +18,14 @@ resource "google_cloudbuild_trigger" "pr_go_build_test" {
 
   name            = "PR-Go-${replace(each.key, ".", "-")}-build-test"
   description     = "Test that the PR builds with Go ${each.key}"
-  service_account = var.pr_validation_service_account
+  service_account = local.pr_validation_service_account
 
   build {
-    timeout = "1200s"
+    # Required for custom service accounts and GitHub inline check logs.
+    logs_bucket = "gs://${var.project_id}-pr-checks-logs"
+    timeout     = "1200s"
     options {
       machine_type = "N1_HIGHCPU_8"
-      logging      = "CLOUD_LOGGING_ONLY"
     }
     step {
       name       = "golang:${each.key}"
