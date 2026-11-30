@@ -229,3 +229,11 @@ Replace `DEPLOYMENT_NAME` with the `deployment_name` used in the blueprint's
 ```bash
 ./gcluster destroy DEPLOYMENT_NAME
 ```
+
+If you reached desktops through a load balancer, `gcluster destroy` leaves the
+global address you reserved before deploying. Release it, and remove the DNS
+records pointing at it:
+
+```bash
+gcloud compute addresses delete DEPLOYMENT_NAME-desktops --global
+```
