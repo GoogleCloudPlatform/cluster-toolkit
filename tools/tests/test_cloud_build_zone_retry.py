@@ -1546,8 +1546,9 @@ spec:
         )
         with open(call_log, "r", encoding="utf-8") as f:
             calls = f.read()
-        self.assertNotIn("compute instances bulk-insert --zone=us-west3-b", calls)
-        self.assertNotIn("zone us-west3-b", calls)
+        before_us_central1 = calls.split("--zone=us-central1-b")[0]
+        self.assertNotRegex(calls, r"compute instances bulk create.*--zone=us-west3-b")
+        self.assertNotIn("beta quotas info", before_us_central1)
 
     def test_support_machine_type_fails_open_on_transient_gcloud_error(self):
         """Transient machine-types describe failures warn and fail-open."""
@@ -1591,6 +1592,42 @@ spec:
         )
         self.assertIn("OUT_ZONE=us-central1-c", res.stdout)
         self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
+
+    def test_submit_script_e2e_filestore_homefs_exhaustion_routes_to_exclude_zones(self):
+        """E2E: Filestore exhaustion under module.homefs routes to EXCLUDE_ZONES, not Lustre."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "Error: Error waiting for creating Instance: Error code 8, message: "
+            "RESOURCE_EXHAUSTED: not enough resources available\n"
+            "  with module.homefs.google_filestore_instance.filestore_instance,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("EXCLUDE_ZONES"), "us-central1-b")
+        self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_map)
+
+    def test_submit_script_e2e_grpc_resource_exhausted_underscore_routes_to_lustre(self):
+        """E2E: Uppercase RESOURCE_EXHAUSTED with google_lustre_instance routes to Lustre."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: RESOURCE_EXHAUSTED: quota or stockout\n"
+            "  with module.lustrefs.google_lustre_instance.lustre,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_map)
+
+    def test_wait_for_available_zone_disables_xtrace_in_subshell(self):
+        """wait_for_available_zone.sh disables xtrace in subshell without mutating caller."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        wait_script = os.path.join(
+            repo_dir, "tools", "cloud-build", "wait_for_available_zone.sh"
+        )
+        with open(wait_script, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("\t\tset +x\n\t\tsource /workspace/tools/cloud-build/find_available_zone.sh", content)
 
 
 if __name__ == "__main__":
