@@ -115,7 +115,7 @@ steps:
               cd /workspace
 
               DEPLOYMENT_NAME="ubun-v6-$$BUILD_ID_SHORT"
-              BLUEPRINT="community/examples/hpc-slurm-ubuntu2204.yaml"
+              BLUEPRINT="examples/hpc-slurm.yaml"
               # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
               # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
               RUN_CLEANUP=false
