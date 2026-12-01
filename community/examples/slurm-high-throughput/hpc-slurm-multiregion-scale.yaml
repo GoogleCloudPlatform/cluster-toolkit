@@ -28,7 +28,6 @@ vars:
   node_count_dynamic_max_per_region: 500
   login_machine_type: n2-standard-4
   controller_machine_type: n2-standard-16 # Sized for 1,500-node multi-region RPC traffic & accounting
-  staged_configs: $(ghpc_stage("../../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc"))
 
   # Multi-Zonal Lists per Region
   central_zones:
@@ -174,7 +173,9 @@ deployment_groups:
     settings:
       machine_type: $(vars.controller_machine_type)
       enable_controller_public_ips: true
-      slurm_conf_tpl: $(vars.staged_configs)/htc-slurm.conf.tpl
+      # The controller module's own copy in the deployment folder, so the
+      # blueprint works outside a repo checkout too.
+      slurm_conf_tpl: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc/htc-slurm.conf.tpl
       cloud_parameters:
         resume_rate: 300               # Staggers VM boot to protect Filestore NFS
         scheduler_parameters:          # Native first-class scheduler batching

@@ -5908,7 +5908,6 @@ blueprints:
     n2s4_node_count_dynamic_max: 10
     project_id: null
     region: us-west4
-    staged_configs: "$(ghpc_stage(\"../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc\"))"
     zone: us-west4-c
   modules:
   - id: network
@@ -6272,7 +6271,6 @@ blueprints:
     node_count_dynamic_max_per_region: 500
     project_id: null
     region: us-central1
-    staged_configs: "$(ghpc_stage(\"../../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc\"))"
     west_zones:
     - us-west1-a
     - us-west1-b
@@ -6333,7 +6331,6 @@ blueprints:
     node_count_dynamic_max: 800
     project_id: null
     region: us-central1
-    staged_configs: "$(ghpc_stage(\"../../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc\"))"
     zone: us-central1-a
   modules:
   - id: network

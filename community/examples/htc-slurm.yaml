@@ -30,9 +30,6 @@ vars:
   # By default, public IPs are set in the login and controller to allow easier
   # SSH access. To turn this behavior off, set this to false.
   enable_public_ips: true
-  # Stage `community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc/*` into the deployment folder.
-  # If you move the blueprint, make sure the relative path is correct.
-  staged_configs: $(ghpc_stage("../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc"))
   # Optional overrides (defaults shown)
   # Maximum number of dynamically provisioned nodes in the c2s60 nodeset (compute partition).
   c2s60_node_count_dynamic_max: 200
@@ -157,8 +154,10 @@ deployment_groups:
     settings:
       machine_type: $(vars.controller_machine_type)
       enable_controller_public_ips: $(vars.enable_public_ips)
-      slurm_conf_tpl: $(vars.staged_configs)/htc-slurm.conf.tpl
-      slurmdbd_conf_tpl: $(vars.staged_configs)/htc-slurmdbd.conf.tpl
+      # The controller module's own copy in the deployment folder, so the
+      # blueprint works outside a repo checkout too.
+      slurm_conf_tpl: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc/htc-slurm.conf.tpl
+      slurmdbd_conf_tpl: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc/htc-slurmdbd.conf.tpl
       cloud_parameters:
         scheduler_parameters: ["defer", "salloc_wait_nodes", "batch_sched_delay=20", "bf_continue", "bf_interval=300", "bf_min_age_reserve=10800", "bf_resolution=600", "bf_yield_interval=1000000", "partition_job_depth=500", "sched_max_job_start=200", "sched_min_interval=2000000"]
 
