@@ -90,7 +90,13 @@ variable "instance_templates" {
 }
 
 variable "node_network_tags" {
-  description = "Network tags on the GKE node VMs, used as source_tags for the controller NFS allow firewall rule."
+  description = <<-EOD
+    Network tags on the GKE node VMs, used as source_tags for the controller NFS
+    allow firewall rule. When any tag matches `^gke-.*-node$`, only those tags
+    are used so shared custom tags (such as `allow-ssh`) do not widen access.
+    Otherwise all provided tags are used; because firewall `source_tags` use OR
+    logic, avoid passing tags shared with unrelated VMs.
+    EOD
   type        = list(string)
   default     = []
   nullable    = false
@@ -144,7 +150,7 @@ variable "create_nfs_firewall_rule" {
     shared subnetwork. Note that GKE's default `gke-<cluster>-<hash>-node` tag
     is shared across all node pools in the GKE cluster. Set to false if you
     manage firewall rules yourself. If the GKE subnetwork is not one of the
-    controller's subnetworks, also add its range to the controller's
+    cluster's exported subnetworks, also add its range to the controller's
     extra_nfs_client_cidrs.
     EOD
   type        = bool

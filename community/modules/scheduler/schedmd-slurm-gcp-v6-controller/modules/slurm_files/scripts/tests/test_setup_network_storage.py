@@ -17,8 +17,8 @@ import pytest
 import socket
 import sys
 from pathlib import Path
-from typing import Optional
-from unittest.mock import MagicMock, mock_open, patch
+from typing import Optional, Set
+from unittest.mock import MagicMock, call, mock_open, patch
 
 PARENT_DIR = str(Path(__file__).resolve().parent.parent)
 if PARENT_DIR not in sys.path:
@@ -230,10 +230,16 @@ def _controller_lkp(**cfg):
     return lkp
 
 
-def test_nfs_export_clients_uses_config_and_drops_wildcard():
-    lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24", "*", "", "10.0.0.5/24", "bogus", "10.1.0.0/16"])
+def test_nfs_export_clients_uses_config_and_drops_wildcard(caplog):
+    lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24", "*", "", "10.9.0.5/24", "bogus", "10.1.0.0/16"])
     with patch("util.lookup", return_value=lkp):
         assert setup_network_storage.nfs_export_clients() == ["10.0.0.0/24", "10.1.0.0/16"]
+    assert "Ignoring wildcard NFS export client range '*'" in caplog.text
+    assert "Ignoring invalid NFS export client range '10.9.0.5/24'" in caplog.text
+
+    lkp_host = _controller_lkp(nfs_export_clients=["10.2.3.4"])
+    with patch("util.lookup", return_value=lkp_host):
+        assert setup_network_storage.nfs_export_clients() == ["10.2.3.4/32"]
 
 
 @pytest.mark.parametrize(
@@ -273,6 +279,22 @@ def test_nfs_export_clients_falls_back_to_controller_subnet():
         assert setup_network_storage.nfs_export_clients() == ["10.2.0.0/20"]
 
 
+def test_nfs_export_clients_psc_fallback_uses_last_interface(caplog):
+    lkp = _controller_lkp(
+        nfs_export_clients=["*"],
+        controller_network_attachment="projects/p/regions/us-central1/networkAttachments/na",
+    )
+    md = {
+        "network-interfaces": "0/\n1/\n",
+        "network-interfaces/1/ip": "10.50.1.5",
+        "network-interfaces/1/subnetmask": "255.255.255.0",
+    }
+    with patch("util.lookup", return_value=lkp), \
+         patch("util.instance_metadata", side_effect=lambda p, silent=False: md[p]):
+        assert setup_network_storage.nfs_export_clients() == ["10.50.1.0/24"]
+    assert "No valid NFS export client ranges configured" in caplog.text
+
+
 def test_nfs_export_clients_never_wildcard_when_unknown():
     lkp = _controller_lkp(nfs_export_clients=["*"])
     with patch("util.lookup", return_value=lkp), \
@@ -281,7 +303,16 @@ def test_nfs_export_clients_never_wildcard_when_unknown():
             setup_network_storage.nfs_export_clients()
 
 
-def _run_setup_nfs_exports(lkp, mounts, tmp_path, existing=None, prepare_paths=True, bucket=None, etc_exports=None):
+def _run_setup_nfs_exports(
+    lkp,
+    mounts,
+    tmp_path,
+    existing=None,
+    prepare_paths=True,
+    bucket=None,
+    etc_exports=None,
+    existing_paths: Optional[Set[Path]] = None,
+):
     exports_file = tmp_path / "exports.d" / "slurm.exports"
     exports_file.parent.mkdir(parents=True, exist_ok=True)
     if existing is not None:
@@ -293,6 +324,13 @@ def _run_setup_nfs_exports(lkp, mounts, tmp_path, existing=None, prepare_paths=T
     def is_ctrl(m):
         return bool(m) and not m.server_ip
 
+    orig_exists = Path.exists
+
+    def fake_exists(self: Path, *args, **kwargs) -> bool:
+        if existing_paths is not None and not str(self).startswith(str(tmp_path)):
+            return self in existing_paths
+        return orig_exists(self, *args, **kwargs)
+
     with patch("util.lookup", return_value=lkp), \
          patch("setup_network_storage.lookup", return_value=lkp), \
          patch("setup_network_storage.SLURM_EXPORTS_FILE", exports_file), \
@@ -301,6 +339,7 @@ def _run_setup_nfs_exports(lkp, mounts, tmp_path, existing=None, prepare_paths=T
          patch("setup_network_storage.is_controller_mount", side_effect=is_ctrl), \
          patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=(existing is not None) if bucket is None else bucket), \
          patch("setup_network_storage.get_slurm_bucket_mount", return_value=_mnt(server=None, path="/slurm/bucket", fs_type="gcsfuse")), \
+         patch("pathlib.Path.exists", fake_exists), \
          patch("setup_network_storage.util.mkdirp") as mock_mkdirp, \
          patch("setup_network_storage.os.chmod") as mock_chmod, \
          patch("setup_network_storage.run") as mock_run:
@@ -347,11 +386,19 @@ def test_refresh_does_not_touch_permissions_or_etc_exports(tmp_path):
     old = "\n/home  10.0.0.0/24(rw,no_subtree_check,no_root_squash)"
     mounts = [_mnt(server=None, path="/home"), _mnt(server=None, path="/scratch")]
     text, mock_run = _run_setup_nfs_exports(
-        lkp, mounts, tmp_path, existing=old, prepare_paths=False, bucket=False)
+        lkp,
+        mounts,
+        tmp_path,
+        existing=old,
+        prepare_paths=False,
+        bucket=False,
+        etc_exports="/home *(rw)\n",
+        existing_paths={Path("/home"), Path("/slurm/key_distribution")},
+    )
     mock_run.mkdirp.assert_any_call(Path("/home"))
     mock_run.mkdirp.assert_any_call(Path("/scratch"))
-    mock_run.chmod.assert_not_called()
-    assert not any("sed" in str(c) for c in mock_run.call_args_list)
+    mock_run.chmod.assert_called_once_with(Path("/scratch"), 0o755)
+    assert mock_run.etc_exports_file.read_text() == "/home *(rw)\n"
     assert "10.99.0.0/24(rw" in text
     assert "/scratch  10.0.0.0/24(rw,no_subtree_check,no_root_squash)" in text
     mock_run.assert_any_call("exportfs -ra", timeout=30)
@@ -386,6 +433,7 @@ def test_refresh_exports_requires_controller():
 
 
 def test_main_prevalidates_flags_and_root_before_init_log():
+    assert setup_network_storage._build_parser().description
     with patch("setup_network_storage.util.init_log_and_parse") as mock_init, \
          patch("setup_network_storage.os.geteuid", return_value=1000):
         with pytest.raises(SystemExit, match="must be run as root"):
@@ -425,6 +473,7 @@ def test_refresh_exports_fetches_from_gcs_without_writing_local_config(tmp_path)
          patch("setup_network_storage.is_controller_mount", side_effect=is_ctrl), \
          patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False), \
          patch("setup_network_storage.util.mkdirp"), \
+         patch("setup_network_storage.os.chmod"), \
          patch("setup_network_storage.run") as mock_run, \
          patch("setup_network_storage.util._fetch_config", return_value=(new_cfg, "new-hash")) as mock_fetch, \
          patch("setup_network_storage.util.update_config", side_effect=apply_cfg) as mock_update:
@@ -440,7 +489,16 @@ def test_refresh_exports_fetches_from_gcs_without_writing_local_config(tmp_path)
 
 def test_setup_nfs_exports_filters_etc_exports_by_exact_path(tmp_path):
     lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24"])
-    etc_content = "# keep comment\n/home *(rw)\n/home2 *(rw)\n/home/  10.0.0.0/24(rw)\n"
+    etc_content = (
+        "# keep comment\n"
+        "/home *(rw)\n"
+        "\"/home\" 10.0.0.0/24(rw)\n"
+        "/home \\\n"
+        "  10.1.0.0/16(rw) \\\n"
+        "  10.2.0.0/16(rw)\n"
+        "/home2 *(rw)\n"
+        "/home/  10.0.0.0/24(rw)\n"
+    )
     _, mock_run = _run_setup_nfs_exports(
         lkp, [_mnt(server=None, path="/home")], tmp_path, bucket=False, etc_exports=etc_content
     )
@@ -448,10 +506,23 @@ def test_setup_nfs_exports_filters_etc_exports_by_exact_path(tmp_path):
     assert not any("sed" in str(c) for c in mock_run.call_args_list)
 
 
-@pytest.mark.parametrize("bad_path", ["relative/path", "/home *(rw)", "/home\n/etc *(rw)", "/home#x", "/home'x"])
+@pytest.mark.parametrize(
+    "bad_path",
+    ["relative/path", "/home *(rw)", "/home\n/etc *(rw)", "/home#x", "/home'x", "/home/../etc", "/.."],
+)
 def test_validate_export_path_rejects_unsafe_paths(bad_path):
     with pytest.raises(ValueError):
         setup_network_storage._export_line(bad_path, ["10.0.0.0/24"], "rw")
+
+
+def test_validate_export_path_normalizes_and_deduplicates_key_mount(tmp_path):
+    assert setup_network_storage._validate_export_path("//slurm/key_distribution/") == "/slurm/key_distribution"
+    lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24"])
+    text, _ = _run_setup_nfs_exports(
+        lkp, [_mnt(server=None, path="//slurm/key_distribution")], tmp_path, bucket=False
+    )
+    lines = [l for l in text.splitlines() if l.strip()]
+    assert lines == ["/slurm/key_distribution  10.0.0.0/24(ro,no_subtree_check,no_root_squash)"]
 
 
 def test_setup_nfs_exports_rolls_back_on_exportfs_failure(tmp_path):
@@ -471,12 +542,66 @@ def test_setup_nfs_exports_rolls_back_on_exportfs_failure(tmp_path):
          patch("setup_network_storage.is_controller_mount", side_effect=is_ctrl), \
          patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False), \
          patch("setup_network_storage.util.mkdirp"), \
+         patch("setup_network_storage.os.chmod"), \
          patch("setup_network_storage.run", side_effect=[RuntimeError("exportfs failed"), MagicMock()]) as mock_run:
         with pytest.raises(RuntimeError, match="exportfs failed"):
             setup_network_storage.setup_nfs_exports(prepare_paths=False)
 
     assert exports_file.read_text() == old_content
     assert mock_run.call_count == 2
+
+
+def test_setup_nfs_exports_rolls_back_when_no_previous_file(tmp_path):
+    lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24"])
+    exports_file = tmp_path / "exports.d" / "slurm.exports"
+    exports_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def is_ctrl(m):
+        return bool(m) and not m.server_ip
+
+    with patch("util.lookup", return_value=lkp), \
+         patch("setup_network_storage.lookup", return_value=lkp), \
+         patch("setup_network_storage.SLURM_EXPORTS_FILE", exports_file), \
+         patch("setup_network_storage.resolve_network_storage", return_value=[_mnt(server=None, path="/home")]), \
+         patch("setup_network_storage.is_controller_mount", side_effect=is_ctrl), \
+         patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False), \
+         patch("setup_network_storage.util.mkdirp"), \
+         patch("setup_network_storage.os.chmod"), \
+         patch("setup_network_storage.run", side_effect=[RuntimeError("exportfs failed"), MagicMock()]) as mock_run:
+        with pytest.raises(RuntimeError, match="exportfs failed"):
+            setup_network_storage.setup_nfs_exports(prepare_paths=False)
+
+    assert not exports_file.exists()
+    assert mock_run.call_args_list == [
+        call("exportfs -ra", timeout=30),
+        call("exportfs -ra", check=False, timeout=30),
+    ]
+
+
+def test_setup_nfs_exports_propagates_read_oserror():
+    lkp = _controller_lkp(nfs_export_clients=["10.0.0.0/24"])
+    bad_file = MagicMock()
+    bad_file.read_text.side_effect = PermissionError("denied")
+
+    def is_ctrl(m):
+        return bool(m) and not m.server_ip
+
+    with patch("setup_network_storage.SLURM_EXPORTS_FILE", bad_file):
+        with pytest.raises(PermissionError, match="denied"):
+            setup_network_storage._existing_fsid("/slurm/bucket")
+
+    with patch("util.lookup", return_value=lkp), \
+         patch("setup_network_storage.lookup", return_value=lkp), \
+         patch("setup_network_storage.SLURM_EXPORTS_FILE", bad_file), \
+         patch("setup_network_storage.resolve_network_storage", return_value=[_mnt(server=None, path="/home")]), \
+         patch("setup_network_storage.is_controller_mount", side_effect=is_ctrl), \
+         patch("setup_network_storage.util.should_mount_slurm_bucket", return_value=False), \
+         patch("setup_network_storage.util.mkdirp"), \
+         patch("setup_network_storage.os.chmod"), \
+         patch("setup_network_storage.run") as mock_run:
+        with pytest.raises(PermissionError, match="denied"):
+            setup_network_storage.setup_nfs_exports(prepare_paths=False)
+    mock_run.assert_not_called()
 
 
 def test_refresh_exports_dry_run_previews_and_warns_uncovered_clients(tmp_path, capsys, caplog):

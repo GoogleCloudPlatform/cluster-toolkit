@@ -504,10 +504,15 @@ def slurm_key_mount_handler():
 
 
 def _controller_subnet_cidr() -> Optional[str]:
-    """Return the CIDR of the controller's primary subnetwork, from instance metadata."""
+    """Return the CIDR of the controller's active subnetwork, from instance metadata."""
     try:
-        ip = util.instance_metadata("network-interfaces/0/ip", silent=True)
-        mask = util.instance_metadata("network-interfaces/0/subnetmask", silent=True)
+        idx = "0/"
+        if util.lookup().cfg.get("controller_network_attachment"):
+            ifaces = util.instance_metadata("network-interfaces", silent=True)
+            if ifaces and ifaces.split():
+                idx = ifaces.split()[-1].rstrip("/") + "/"
+        ip = util.instance_metadata(f"network-interfaces/{idx}ip", silent=True)
+        mask = util.instance_metadata(f"network-interfaces/{idx}subnetmask", silent=True)
         if ip and mask:
             return str(ipaddress.ip_network(f"{ip}/{mask}", strict=False))
     except Exception as e:
@@ -530,7 +535,7 @@ def nfs_export_clients() -> List[str]:
     ::ffff:0.0.0.0/96. Uses `nfs_export_clients` from the cluster config, which
     Terraform fills with the CIDR ranges of the controller, login and nodeset
     subnetworks plus any operator-supplied extra ranges. If the config has no
-    ranges, falls back to the controller's own subnetwork.
+    valid ranges, falls back to the controller's own subnetwork.
     """
     lkp = util.lookup()
     configured = lkp.cfg.get("nfs_export_clients")
@@ -538,10 +543,13 @@ def nfs_export_clients() -> List[str]:
     if isinstance(configured, (list, tuple)):
         for c in configured:
             c = str(c).strip() if c else ""
-            if not c or c == "*":
+            if not c:
+                continue
+            if c == "*":
+                log.warning("Ignoring wildcard NFS export client range '*'")
                 continue
             try:
-                net = ipaddress.ip_network(c, strict=False)
+                net = ipaddress.ip_network(c, strict=True)
             except ValueError:
                 log.warning(f"Ignoring invalid NFS export client range '{c}'")
                 continue
@@ -565,7 +573,7 @@ def nfs_export_clients() -> List[str]:
     fallback = _controller_subnet_cidr()
     if fallback:
         log.warning(
-            "No NFS export client ranges configured; limiting controller NFS exports "
+            "No valid NFS export client ranges configured; limiting controller NFS exports "
             f"to the controller subnetwork {fallback}"
         )
         return [fallback]
@@ -581,9 +589,13 @@ _UNSAFE_EXPORT_PATH_RE = re.compile(r"[\s\"'\\#\x00-\x1f\x7f]")
 def _validate_export_path(path: Union[str, Path]) -> str:
     """Validate and normalize an absolute export directory path for exports(5)."""
     path_str = str(path)
-    if not path_str.startswith("/") or _UNSAFE_EXPORT_PATH_RE.search(path_str):
+    if (
+        not path_str.startswith("/")
+        or _UNSAFE_EXPORT_PATH_RE.search(path_str)
+        or ".." in Path(path_str).parts
+    ):
         raise ValueError(f"Unsafe NFS export path: {path_str!r}")
-    return str(Path(path_str))
+    return posixpath.normpath("/" + path_str.lstrip("/"))
 
 
 def _export_line(path: Union[str, Path], clients: List[str], options: str) -> str:
@@ -599,7 +611,7 @@ def _existing_fsid(path: Union[str, Path]) -> Optional[str]:
     """Return the fsid of `path` in the current slurm exports file, if any."""
     try:
         text = SLURM_EXPORTS_FILE.read_text()
-    except OSError:
+    except FileNotFoundError:
         return None
     for line in text.splitlines():
         parts = line.split()
@@ -615,7 +627,7 @@ def _strip_paths_from_etc_exports(paths: Iterable[Path]) -> None:
     """Remove entries matching exact normalized export paths from /etc/exports."""
     if not ETC_EXPORTS_FILE.exists():
         return
-    targets = {str(Path(p)) for p in paths}
+    targets = {posixpath.normpath("/" + str(p).lstrip("/")) for p in paths}
     try:
         original = ETC_EXPORTS_FILE.read_text()
     except OSError as e:
@@ -623,12 +635,19 @@ def _strip_paths_from_etc_exports(paths: Iterable[Path]) -> None:
         return
     kept: List[str] = []
     changed = False
+    skipping_continuation = False
     for line in original.splitlines(keepends=True):
+        if skipping_continuation:
+            skipping_continuation = line.rstrip("\r\n").endswith("\\")
+            continue
         stripped = line.strip()
         if stripped and not stripped.startswith("#"):
             first = stripped.split(None, 1)[0]
-            if first.startswith("/") and str(Path(first)) in targets:
+            if len(first) >= 2 and first[0] == '"' and first[-1] == '"':
+                first = first[1:-1]
+            if first.startswith("/") and posixpath.normpath("/" + first.lstrip("/")) in targets:
                 changed = True
+                skipping_continuation = line.rstrip("\r\n").endswith("\\")
                 continue
         kept.append(line)
     if not changed:
@@ -697,12 +716,12 @@ def _compute_nfs_exports() -> Tuple[List[str], Dict[Path, str], str]:
 def setup_nfs_exports(prepare_paths: bool = True):
     """nfs export all needed directories
 
-    Exported directories are always created with `mkdirp` (without changing
-    existing permissions). When `prepare_paths` is True (first boot), each path
-    is also set to 0755 and removed from `/etc/exports`. A manual refresh
-    (`--refresh-exports`, `prepare_paths=False`) skips the `chmod` and
-    `/etc/exports` edit so it does not undo permissions an admin has changed
-    since, and only re-exports if `/etc/exports.d/slurm.exports` changes.
+    Exported directories are always created with `mkdirp`. When `prepare_paths`
+    is True (first boot), each path is set to 0755 and removed from
+    `/etc/exports`. A manual refresh (`--refresh-exports`, `prepare_paths=False`)
+    sets 0755 only on newly created directories (leaving existing directory
+    permissions untouched), skips editing `/etc/exports`, and only re-exports if
+    `/etc/exports.d/slurm.exports` changes.
 
     Exports are limited to the cluster's subnetwork ranges (see
     nfs_export_clients) instead of any host ('*'):
@@ -719,8 +738,9 @@ def setup_nfs_exports(prepare_paths: bool = True):
 
     # export path if corresponding selector boolean is True
     for path in to_export:
+        existed = path.exists()
         util.mkdirp(path)
-        if prepare_paths:
+        if prepare_paths or not existed:
             try:
                 os.chmod(path, 0o755)
             except OSError as e:
@@ -731,7 +751,7 @@ def setup_nfs_exports(prepare_paths: bool = True):
     previous: Optional[str] = None
     try:
         previous = SLURM_EXPORTS_FILE.read_text()
-    except OSError:
+    except FileNotFoundError:
         pass
 
     if not prepare_paths and previous == content:
@@ -749,7 +769,7 @@ def setup_nfs_exports(prepare_paths: bool = True):
                 SLURM_EXPORTS_FILE.unlink(missing_ok=True)
             else:
                 _write_file_atomic(SLURM_EXPORTS_FILE, previous)
-                run("exportfs -ra", check=False, timeout=30)
+            run("exportfs -ra", check=False, timeout=30)
         except Exception as rb_err:
             log.warning(f"Failed to roll back {SLURM_EXPORTS_FILE}: {rb_err}")
         raise
@@ -808,7 +828,7 @@ def refresh_exports(dry_run: bool = False) -> None:
     if dry_run:
         clients, _, content = _compute_nfs_exports()
         print(content.lstrip("\n"))
-        networks = [ipaddress.ip_network(c, strict=False) for c in clients]
+        networks = [ipaddress.ip_network(c, strict=True) for c in clients]
         uncovered = [
             str(ip) for ip in _connected_nfs_clients() if not any(ip in net for net in networks)
         ]
@@ -822,7 +842,9 @@ def refresh_exports(dry_run: bool = False) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Configure network storage mounts and controller NFS exports."
+    )
     parser.add_argument(
         "--refresh-exports",
         action="store_true",
@@ -865,10 +887,6 @@ def main(argv: Optional[List[str]] = None) -> None:
         finally:
             sys.argv = old_argv
 
-    if args.dry_run and not args.refresh_exports:
-        parser.error("--dry-run requires --refresh-exports")
-    if not args.refresh_exports:
-        parser.error("specify --refresh-exports")
     refresh_exports(dry_run=args.dry_run)
 
 

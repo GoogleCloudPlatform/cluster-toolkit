@@ -36,7 +36,11 @@ locals {
 
   controller_nfs_network = try(var.slurm_controller_instance.network_interface[0].network, var.subnetwork.network)
   controller_nfs_project = try(regex("(?:^|/)projects/([^/]+)/", local.controller_nfs_network)[0], var.subnetwork.project)
-  gke_node_network_tags  = compact(var.node_network_tags)
+  all_node_network_tags  = compact(var.node_network_tags)
+  gke_default_tags       = [for t in local.all_node_network_tags : t if can(regex("^gke-.*-node$", t))]
+  # source_tags uses OR logic; prefer GKE's per-cluster default node tag when
+  # present so shared custom tags (e.g. allow-ssh) do not widen NFS access.
+  gke_node_network_tags = length(local.gke_default_tags) > 0 ? local.gke_default_tags : local.all_node_network_tags
 }
 
 resource "google_compute_firewall" "controller_nfs_allow_gke" {

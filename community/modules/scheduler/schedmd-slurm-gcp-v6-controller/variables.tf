@@ -657,11 +657,14 @@ variable "extra_nfs_client_cidrs" {
     network storage). By default exports are limited to the primary subnetwork
     ranges of the controller, login nodes, nodesets and dynamic nodesets
     (nodeset_dyn). Add ranges here for clients in other subnetworks, such as GKE
-    nodesets outside the controller's subnetworks, externally managed dynamic
-    nodes, or hosts in peered VPCs that must mount controller storage. Only IPv4
-    ranges of /8 or narrower are accepted. After changing this on a running
-    cluster, run `sudo /slurm/scripts/setup_network_storage.py --refresh-exports`
-    on the controller to update its exports.
+    nodesets outside the cluster's exported subnetworks, externally managed
+    dynamic nodes, or hosts in peered VPCs that must mount controller storage.
+    Entries must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits
+    or leading zeros). When create_nfs_firewall_rules is true, this also opens a
+    CIDR-wide priority-998 firewall allow rule for these ranges. After changing
+    this on a running cluster, redeploy and then run
+    `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
+    controller to update its exports.
     EOD
   type        = list(string)
   default     = []
@@ -693,7 +696,10 @@ variable "nfs_export_root_squash" {
     no_root_squash. Root on login and compute nodes then cannot write to these
     mounts as root, which breaks tasks such as creating home directories on first
     login or installing software into /opt/apps as root. The Slurm key directory
-    is always exported read-only.
+    and GCS bucket mount always remain exported `ro,no_root_squash`. After
+    changing this on a running cluster, redeploy and then run
+    `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
+    controller to update its exports.
     EOD
   type        = bool
   default     = false
