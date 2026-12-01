@@ -1375,7 +1375,7 @@ func (g *GKEOrchestrator) nodePoolTopologiesForMachine(machineType string) []str
 func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, bool, error) {
 	// ResourceFlavors store accelerator selectors under spec.nodeLabels (not metadata.labels),
 	// so server-side metadata labelSelector misses standard Kueue flavors; filter client-side.
-	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
+	items, err := g.listResourceFlavorsCached(kc)
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):

@@ -379,7 +379,7 @@ func TestCheckClusterQueueCoverage(t *testing.T) {
 			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 			orc.kubeClient = kc
 
-			gotMissingCPU, gotMissingMem, gotEmpty, err := orc.checkClusterQueueCoverage("default", true, true)
+			gotMissingCPU, gotMissingMem, gotEmpty, _, err := orc.checkClusterQueueCoverage("default", true, true)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("checkClusterQueueCoverage() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -1230,7 +1230,7 @@ func TestCheckClusterQueueCoverage_Forbidden(t *testing.T) {
 		},
 	}
 
-	missingCPU, missingMem, isNew, err := orc.checkClusterQueueCoverage("default", true, true)
+	missingCPU, missingMem, isNew, _, err := orc.checkClusterQueueCoverage("default", true, true)
 	if err != nil {
 		t.Fatalf("checkClusterQueueCoverage should succeed and skip on 403 Forbidden, got: %v", err)
 	}
@@ -1249,7 +1249,7 @@ func TestEnsureClusterQueueCoverage_Covered(t *testing.T) {
 		},
 	}
 
-	if err := orc.ensureClusterQueueCoverage("default", "default", true, true); err != nil {
+	if _, _, err := orc.ensureClusterQueueCoverage("default", "default", true, true); err != nil {
 		t.Fatalf("ensureClusterQueueCoverage failed on covered queue: %v", err)
 	}
 }
@@ -1294,7 +1294,7 @@ func TestEnsureClusterQueueCoverage_FractionalCPUSelectiveResources(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orc := &GKEOrchestrator{kubeClient: queueClient(t, tc.cqName, tc.cqJSON)}
-			err := orc.ensureClusterQueueCoverage("test-lq", "default", tc.needCPU, tc.needMem)
+			_, _, err := orc.ensureClusterQueueCoverage("test-lq", "default", tc.needCPU, tc.needMem)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -1420,7 +1420,7 @@ func TestEnsureClusterQueueCoverage_ContextHintAndErrors(t *testing.T) {
 				},
 			},
 		}
-		err := orc.ensureClusterQueueCoverage("my-lq", "default", true, true)
+		_, _, err := orc.ensureClusterQueueCoverage("my-lq", "default", true, true)
 		if err == nil || !strings.Contains(err.Error(), "kubectl --context gke_p_z_c get clusterqueue my-cq -o yaml") {
 			t.Fatalf("ensureClusterQueueCoverage() err = %v, want context-pinned inspect command", err)
 		}
@@ -1438,7 +1438,7 @@ func TestEnsureClusterQueueCoverage_ContextHintAndErrors(t *testing.T) {
 					},
 				},
 			}
-			if _, _, _, err := orc.checkClusterQueueCoverage("cq-1", true, false); err == nil || !strings.Contains(err.Error(), "unexpected payload") {
+			if _, _, _, _, err := orc.checkClusterQueueCoverage("cq-1", true, false); err == nil || !strings.Contains(err.Error(), "unexpected payload") {
 				t.Fatalf("checkClusterQueueCoverage(%v) err = %v, want unexpected payload", obj, err)
 			}
 		}
@@ -1450,7 +1450,7 @@ func TestEnsureClusterQueueCoverage_ContextHintAndErrors(t *testing.T) {
 				GetErr: apierrors.NewNotFound(kueueGVR("v1beta2", "clusterqueues").GroupResource(), "cq-forbidden"),
 			},
 		}
-		if _, _, _, err := orc.checkClusterQueueCoverage("cq-forbidden", true, false); err == nil || !apierrors.IsNotFound(err) {
+		if _, _, _, _, err := orc.checkClusterQueueCoverage("cq-forbidden", true, false); err == nil || !apierrors.IsNotFound(err) {
 			t.Fatalf("checkClusterQueueCoverage(NotFound cq-forbidden) = %v, want NotFound error (not 403 skip)", err)
 		}
 	})

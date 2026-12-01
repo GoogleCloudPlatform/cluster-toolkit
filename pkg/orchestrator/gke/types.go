@@ -291,6 +291,9 @@ type submissionSession struct {
 	tpuSliceAPIChecked bool
 	tpuSliceAPIPresent bool
 	tpuSliceAPIContext string
+	// resourceFlavorsCached caches successful cluster-wide LIST resourceflavors results for the session.
+	resourceFlavorsCached bool
+	resourceFlavors       []unstructured.Unstructured
 }
 
 func newSubmissionSession() submissionSession {
@@ -1226,4 +1229,10 @@ type quotaRequirementCheck struct {
 	hardKey      corev1.ResourceName
 	resName      corev1.ResourceName
 	requireLimit bool
+}
+
+type cpuResourceGroupMatch struct {
+	rg            map[string]any
+	flavors       []any
+	firstAccelIdx int
 }

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1332,5 +1333,267 @@ func TestIsWindowsSystemBash(t *testing.T) {
 				t.Errorf("isWindowsSystemBash(%q, %q, %q) = %v, want %v", tc.bashPath, tc.systemRoot, tc.windir, got, tc.want)
 			}
 		})
+	}
+}
+
+func kubectlApplyFileArg(args []string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-f" {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+type spsKueueHarness struct {
+	orc          *GKEOrchestrator
+	kc           *MockKubeClient
+	appliedKinds []string
+	appliedRF    string
+	appliedCQ    string
+}
+
+func (h *spsKueueHarness) sawKueueLookup() bool {
+	return h.kc.GetCounts["localqueues"] > 0 || h.kc.GetCounts["clusterqueues"] > 0 || h.kc.ListCounts["resourceflavors"] > 0
+}
+
+func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) shell.CommandResult {
+	path := kubectlApplyFileArg(args)
+	if path == "" {
+		return shell.CommandResult{ExitCode: 0}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return shell.CommandResult{ExitCode: 0}
+	}
+	content := string(data)
+	switch {
+	case strings.Contains(content, "kind: ResourceFlavor"):
+		h.appliedKinds = append(h.appliedKinds, "ResourceFlavor")
+		h.appliedRF = content
+	case strings.Contains(content, "kind: ClusterQueue"):
+		h.appliedKinds = append(h.appliedKinds, "ClusterQueue")
+		h.appliedCQ = content
+	case strings.Contains(content, "kind: JobSet"):
+		h.appliedKinds = append(h.appliedKinds, "JobSet")
+		if stopOnJobSetApply {
+			return shell.CommandResult{ExitCode: 1, Stderr: "stop after proxy apply"}
+		}
+	}
+	return shell.CommandResult{ExitCode: 0}
+}
+
+func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const (
+		cqJSON = `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue"},"spec":{"resourceGroups":[{"coveredResources":["google.com/tpu","cpu","memory"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"google.com/tpu","nominalQuota":"0"},{"name":"cpu","nominalQuota":"480"},{"name":"memory","nominalQuota":"2000G"}]},{"name":"flavor-tpu-v6e-slice","resources":[{"name":"google.com/tpu","nominalQuota":"16"},{"name":"cpu","nominalQuota":"1000"},{"name":"memory","nominalQuota":"4000G"}]}]}]}}`
+		rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
+	)
+	h := &spsKueueHarness{
+		kc: &MockKubeClient{
+			Namespace:  "default",
+			GetCounts:  make(map[string]int),
+			ListCounts: make(map[string]int),
+			Objects: map[string][]unstructured.Unstructured{
+				"jobsets":                   {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
+				"pods":                      {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
+				"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+				"localqueues":               {testLocalQueueObject("default", "cluster-queue", "cluster-queue")},
+				"clusterqueues":             {testUnstructuredFromJSON(t, cqJSON)},
+				"resourceflavors":           testUnstructuredListFromJSON(t, rfJSON),
+			},
+		},
+	}
+	mock := &mockExecutor{
+		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+			fullCmd := name + " " + strings.Join(args, " ")
+			switch {
+			case strings.Contains(fullCmd, " get localqueue"), strings.Contains(fullCmd, " get clusterqueue"), strings.Contains(fullCmd, " get resourceflavor"):
+				t.Errorf("unexpected kubectl read subprocess (expected in-process KubeClient): %s", fullCmd)
+				return shell.CommandResult{ExitCode: 1}
+			case (strings.Contains(fullCmd, " apply ") || strings.Contains(fullCmd, " replace ")) && kubectlApplyFileArg(args) != "":
+				return h.recordApply(args, stopOnJobSetApply)
+			default:
+				return shell.CommandResult{ExitCode: 0}
+			}
+		},
+	}
+	h.orc = newTestGKEOrchestrator(mock)
+	h.orc.kubeClient = h.kc
+	h.orc.dynClient = &mockDynamicClient{}
+	h.orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://10.0.0.1:6443", nil, gkeExec(), "gke_test-project_us-central1-a_test-cluster"))
+	return h
+}
+
+func TestRunSPSWorkload_AlignsKueuePathwaysFlavor(t *testing.T) {
+	t.Run("cluster mode aligns Kueue for custom --pathways-head-np before applying client manifest", func(t *testing.T) {
+		h := newSPSKueueHarness(t, false)
+		job := orchestrator.JobDefinition{
+			WorkloadName:    "sps-client-highmem",
+			ClusterName:     "test-cluster",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-project",
+			ImageName:       "gcr.io/proj/img:v1",
+			CommandToRun:    "python3 train.py",
+			NumSlices:       1,
+			IsPathwaysJob:   true,
+			Pathways: orchestrator.PathwaysJobDefinition{
+				RunSPSWorkload: "sps-j6080103",
+				HeadNodePool:   "highmem-np",
+			},
+		}
+		if err := h.orc.runSPSWorkload(job); err != nil {
+			t.Fatalf("runSPSWorkload() err = %v", err)
+		}
+		wantOrder := []string{"ResourceFlavor", "ClusterQueue", "JobSet"}
+		if !slices.Equal(h.appliedKinds, wantOrder) {
+			t.Fatalf("applied manifest order = %v, want %v", h.appliedKinds, wantOrder)
+		}
+		if !strings.Contains(h.appliedRF, "name: pathways-flavor-highmem-np") || !strings.Contains(h.appliedRF, "cloud.google.com/gke-nodepool: highmem-np") {
+			t.Errorf("unexpected ResourceFlavor manifest:\n%s", h.appliedRF)
+		}
+		if !strings.Contains(h.appliedCQ, "name: pathways-flavor-highmem-np") {
+			t.Errorf("ClusterQueue missing pathways-flavor-highmem-np:\n%s", h.appliedCQ)
+		}
+		if h.orc.capacityLocation != "us-central1-a" {
+			t.Errorf("capacityLocation = %q, want us-central1-a", h.orc.capacityLocation)
+		}
+	})
+
+	t.Run("dry-run skips Kueue alignment", func(t *testing.T) {
+		dryOut := filepath.Join(t.TempDir(), "sps-dry-run.yaml")
+		h := newSPSKueueHarness(t, false)
+		job := orchestrator.JobDefinition{
+			WorkloadName:    "sps-client-dry",
+			ClusterName:     "test-cluster",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-project",
+			ImageName:       "gcr.io/proj/img:v1",
+			CommandToRun:    "python3 train.py",
+			NumSlices:       1,
+			IsPathwaysJob:   true,
+			DryRunManifest:  dryOut,
+			Pathways: orchestrator.PathwaysJobDefinition{
+				RunSPSWorkload: "sps-j6080103",
+				HeadNodePool:   "highmem-np",
+			},
+		}
+		if err := h.orc.runSPSWorkload(job); err != nil {
+			t.Fatalf("runSPSWorkload() err = %v", err)
+		}
+		if h.sawKueueLookup() {
+			t.Errorf("dry-run must not query or mutate Kueue resources")
+		}
+	})
+
+	t.Run("local terminal mode aligns Kueue before applying proxy manifest", func(t *testing.T) {
+		h := newSPSKueueHarness(t, true)
+		job := orchestrator.JobDefinition{
+			WorkloadName:    "sps-local-highmem",
+			ClusterName:     "test-cluster",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-project",
+			CommandToRun:    "python3 train.py",
+			NumSlices:       1,
+			Pathways: orchestrator.PathwaysJobDefinition{
+				RunSPSWorkload: "sps-j6080103",
+				HeadNodePool:   "highmem-np",
+			},
+		}
+		err := h.orc.runSPSWorkload(job)
+		if err == nil || !strings.Contains(err.Error(), "stop after proxy apply") {
+			t.Fatalf("runSPSWorkload() err = %v, want sentinel proxy apply stop", err)
+		}
+		wantOrder := []string{"ResourceFlavor", "ClusterQueue", "JobSet"}
+		if !slices.Equal(h.appliedKinds, wantOrder) {
+			t.Fatalf("applied manifest order = %v, want %v", h.appliedKinds, wantOrder)
+		}
+	})
+}
+
+func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T) {
+	t.Run("typo in --pathways-head-np fails fast before mounts or Kueue even on dry-run", func(t *testing.T) {
+		dryOut := filepath.Join(t.TempDir(), "sps-typo-dry.yaml")
+		h := newSPSKueueHarness(t, false)
+		h.orc.clusterDesc.NodePools = []gkeJobNodePool{
+			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+		}
+		job := orchestrator.JobDefinition{
+			WorkloadName:    "sps-typo-pool",
+			ClusterName:     "test-cluster",
+			ClusterLocation: "us-central1-a",
+			ProjectID:       "test-project",
+			ImageName:       "gcr.io/proj/img:v1",
+			CommandToRun:    "python3 train.py",
+			RawMounts:       []string{"train-pvc;/data"},
+			NumSlices:       1,
+			IsPathwaysJob:   true,
+			DryRunManifest:  dryOut,
+			Pathways: orchestrator.PathwaysJobDefinition{
+				RunSPSWorkload: "sps-j6080103",
+				HeadNodePool:   "typo-np",
+			},
+		}
+		err := h.orc.runSPSWorkload(job)
+		if err == nil || !strings.Contains(err.Error(), "not found in cluster") {
+			t.Fatalf("runSPSWorkload() err = %v, want pool-not-found validation error", err)
+		}
+		if h.kc.GetCounts["persistentvolumeclaims"] != 0 {
+			t.Errorf("invalid head pool must fail before PVC mount checks, got %v", h.kc.GetCounts)
+		}
+		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
+			t.Errorf("invalid head pool must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
+		}
+	})
+
+	t.Run("TypeK8s never queries or mutates Kueue", func(t *testing.T) {
+		h := newSPSKueueHarness(t, false)
+		h.orc.mode = orchestrator.TypeK8s
+		job := orchestrator.JobDefinition{
+			WorkloadName:   "sps-k8s",
+			ClusterName:    "k8s-cluster",
+			KueueQueueName: "cluster-queue",
+			Pathways:       orchestrator.PathwaysJobDefinition{HeadNodePool: "highmem-np"},
+		}
+		if err := h.orc.ensureSPSPathwaysFlavorAlignment(job, "default"); err != nil {
+			t.Fatalf("ensureSPSPathwaysFlavorAlignment(TypeK8s) err = %v", err)
+		}
+		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
+			t.Errorf("TypeK8s must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
+		}
+	})
+}
+
+func TestSubmitSPSClusterWorkload_PropagatesAlignmentError(t *testing.T) {
+	splitCQJSON := `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue"},"spec":{"resourceGroups":[{"coveredResources":["cpu"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"cpu","nominalQuota":"480"}]}]},{"coveredResources":["memory"],"flavors":[{"name":"pathways-flavor-mem","resources":[{"name":"memory","nominalQuota":"2000G"}]}]}]}}`
+	rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-mem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
+	h := newSPSKueueHarness(t, false)
+	h.orc.namespace = "default"
+	h.kc.Objects["clusterqueues"] = []unstructured.Unstructured{testUnstructuredFromJSON(t, splitCQJSON)}
+	h.kc.Objects["resourceflavors"] = testUnstructuredListFromJSON(t, rfJSON)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "sps-align-err",
+		ClusterName:     "test-cluster",
+		ClusterLocation: "us-central1-a",
+		ImageName:       "gcr.io/proj/img:v1",
+		CommandToRun:    "python3 train.py",
+		KueueQueueName:  "cluster-queue",
+		NumSlices:       1,
+		IsPathwaysJob:   true,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			RunSPSWorkload: "sps-j6080103",
+			HeadNodePool:   "highmem-np",
+		},
+	}
+	err := h.orc.submitSPSClusterWorkload(job, spsInstance{Name: "sps-j6080103"})
+	if err == nil || !strings.Contains(err.Error(), "splits cpu and memory") {
+		t.Fatalf("submitSPSClusterWorkload() err = %v, want split resourceGroups error", err)
+	}
+	if slices.Contains(h.appliedKinds, "JobSet") {
+		t.Errorf("submitSPSClusterWorkload must not apply JobSet after Kueue alignment fails")
 	}
 }

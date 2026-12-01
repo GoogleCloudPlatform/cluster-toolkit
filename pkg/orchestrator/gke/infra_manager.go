@@ -63,6 +63,8 @@ const (
 	jobSetWaitLogInterval = 30 * time.Second
 	// kubectlReadTimeout bounds one kubectl read made while diagnosing a webhook or inspecting cluster resources.
 	kubectlReadTimeout = "--request-timeout=10s"
+	// kubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
+	kubectlWriteTimeout = "--request-timeout=30s"
 
 	// disableKueueEnvVar pins Kueue off for the current submission.
 	disableKueueEnvVar = "GCLUSTER_DISABLE_KUEUE"
@@ -658,6 +660,39 @@ func (g *GKEOrchestrator) applyManifestFile(filePath, namespace string) error {
 		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
 	}
 	logging.Info("Manifests applied successfully.")
+	return nil
+}
+
+// replaceManifests writes manifests to a unique temporary file under ~/.gcluster/generated
+// and executes `kubectl replace -f` so concurrent submissions do not overwrite each other's payload.
+func (g *GKEOrchestrator) replaceManifests(manifests []byte, filename string) error {
+	logging.Info("Replacing manifests for %s...", filename)
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("failed to get user home directory: %w", err)
+	}
+	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory for generated manifests at %q: %w", stateDir, err)
+	}
+	tmp, err := os.CreateTemp(stateDir, "replace-*-"+filename)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary manifest file for %s: %w", filename, err)
+	}
+	filePath := tmp.Name()
+	defer func() { _ = os.Remove(filePath) }()
+	if _, err := tmp.Write(manifests); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary manifest file %s: %w", filePath, err)
+	}
+	res := g.kubectl("replace", "-f", filePath, kubectlWriteTimeout)
+	if res.ExitCode != 0 {
+		return kubectlCommandError("kubectl replace failed", res)
+	}
+	logging.Info("Manifests replaced successfully.")
 	return nil
 }
 

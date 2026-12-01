@@ -443,12 +443,6 @@ func provisioningMismatchesPool(prov, reservationName string, np gkeJobNodePool)
 	}
 }
 
-func (g *GKEOrchestrator) isCandidatePathwaysHeadPool(np gkeJobNodePool) bool {
-	return (np.Name == "cpu-np" || np.Name == "pathways-np") &&
-		isCPUOnlyNodePool(np) &&
-		!isSystemPool(np)
-}
-
 func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts *SchedulingOptions, prov, reservationName string) bool {
 	if g.getNodeCount(headNP) == 0 ||
 		!headPoolMatchesUserMachine(headNP.Config.MachineType, schedOpts.MachineType, schedOpts.NodeAffinityLabels) ||
@@ -460,9 +454,9 @@ func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts
 	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints)
 }
 
-// applyCPUHeadPoolAvoidance excludes incompatible Pathways head pools via NotIn so
-// Kueue skips pathways-flavor and falls through to flavor-default on static and NAP clusters.
-func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string) {
+// applyCPUHeadPoolAvoidance excludes incompatible or deleted Pathways head pools via NotIn so
+// Kueue skips pathways-flavor* and falls through to flavor-default on static and NAP clusters.
+func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string, dryRun bool) {
 	if schedOpts == nil ||
 		!g.kueueEnabled() ||
 		!schedOpts.PinCPUMachine ||
@@ -470,12 +464,34 @@ func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions
 		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != "" {
 		return
 	}
+	var customHeadPools map[string]bool
+	if !dryRun {
+		customHeadPools = g.pathwaysFlavorNodePools()
+	}
 	prov := strings.ToLower(strings.TrimSpace(provisioning))
+	existingPools := make(map[string]bool, len(g.clusterDesc.NodePools))
 	for _, headNP := range g.clusterDesc.NodePools {
-		if g.isCandidatePathwaysHeadPool(headNP) && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
+		existingPools[headNP.Name] = true
+		if !isCPUOnlyNodePool(headNP) || isSystemPool(headNP) {
+			continue
+		}
+		isHeadPool := isCandidatePathwaysHeadPool(headNP) || customHeadPools[headNP.Name]
+		if isHeadPool && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
 			schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, headNP.Name)
 		}
 	}
+	schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, missingExcludedHeadPools(customHeadPools, existingPools)...)
+}
+
+func missingExcludedHeadPools(customHeadPools, existingPools map[string]bool) []string {
+	var missing []string
+	for pool := range customHeadPools {
+		if !existingPools[pool] {
+			missing = append(missing, pool)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 func (g *GKEOrchestrator) addTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOptions, isGPU bool, isCPUMachine bool) error {

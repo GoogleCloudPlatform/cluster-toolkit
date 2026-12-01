@@ -162,6 +162,18 @@ steps:
               echo '      name_prefix: remote-node'                                                 >> \$$EXAMPLE_BP
               echo '      add_deployment_name_before_prefix: true'                                  >> \$$EXAMPLE_BP
 
+              # adding secondary CPU node pool to exercise --pathways-head-np dual-pool Kueue alignment
+              echo '  - id: pathways-head-pool'                                                     >> \$$EXAMPLE_BP
+              echo '    source: modules/compute/gke-node-pool'                                      >> \$$EXAMPLE_BP
+              echo '    use: [gke-tpu-v5e-cluster, node_pool_service_account]'                      >> \$$EXAMPLE_BP
+              echo '    settings:'                                                                  >> \$$EXAMPLE_BP
+              echo '      name: pathways-np'                                                        >> \$$EXAMPLE_BP
+              echo '      machine_type: n2-standard-32'                                             >> \$$EXAMPLE_BP
+              echo '      zones: [\$(vars.zone)]'                                                   >> \$$EXAMPLE_BP
+              echo '      autoscaling_total_min_nodes: 0'                                           >> \$$EXAMPLE_BP
+              echo '      autoscaling_total_max_nodes: 2'                                           >> \$$EXAMPLE_BP
+              echo '      auto_upgrade: true'                                                       >> \$$EXAMPLE_BP
+
               ENABLE_SPOT="true"
               GKE_VARS_FILE="tools/cloud-build/daily-tests/tests/gke-tpu-v5e.yml"
               if [[ "\$$PROVISIONING_MODEL" == "STANDARD" ]]; then

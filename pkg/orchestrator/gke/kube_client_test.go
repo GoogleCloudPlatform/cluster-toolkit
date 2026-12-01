@@ -158,13 +158,16 @@ func seedClusterAPICachesForTest(orc *GKEOrchestrator) {
 	orc.discoveredTopologiesCache = map[string]map[string]bool{"a:b": {"2x2": true}}
 	orc.slicingTopologiesChecked = true
 	orc.sliceAdmissionCheckChecked = true
+	orc.resourceFlavorsCached = true
+	orc.resourceFlavors = []unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}}}}
 }
 
 func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step string) {
 	t.Helper()
 	if orc.inventory != nil || orc.kueueAPIVer != "" || orc.kueueTopologyAPIVer != "" ||
 		len(orc.localQueueClusterQueues) != 0 || len(orc.discoveredTopologiesCache) != 0 ||
-		orc.slicingTopologiesChecked || orc.sliceAdmissionCheckChecked {
+		orc.slicingTopologiesChecked || orc.sliceAdmissionCheckChecked ||
+		orc.resourceFlavorsCached || len(orc.resourceFlavors) != 0 {
 		t.Fatalf("%s did not clear cluster API caches", step)
 	}
 }

@@ -38,6 +38,12 @@ func isCPUOnlyNodePool(np gkeJobNodePool) bool {
 		!config.IsKnownAccelerator(np.Config.MachineType)
 }
 
+func isCandidatePathwaysHeadPool(np gkeJobNodePool) bool {
+	return (np.Name == "cpu-np" || np.Name == "pathways-np") &&
+		isCPUOnlyNodePool(np) &&
+		!isSystemPool(np)
+}
+
 // prepareClusterMetadata populates pure in-memory cluster metadata (Pathways head pool,
 // threads-per-core, and known accelerator mappings) without making GCE Compute API calls.
 // Full cluster capacity calculation runs lazily via ensureClusterCapacity
@@ -124,7 +130,7 @@ func (g *GKEOrchestrator) ensureClusterCapacity() error {
 func (g *GKEOrchestrator) autoDetectCPUNodePool() string {
 	var fallback string
 	for _, np := range g.clusterDesc.NodePools {
-		if g.isCandidatePathwaysHeadPool(np) {
+		if isCandidatePathwaysHeadPool(np) {
 			if g.getNodeCount(np) > 0 {
 				return np.Name
 			}

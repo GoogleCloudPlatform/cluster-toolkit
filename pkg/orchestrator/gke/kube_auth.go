@@ -37,6 +37,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -681,6 +682,17 @@ func kubectlCommandError(prefix string, res shell.CommandResult) error {
 		return fmt.Errorf("%s: %s (%w)", prefix, detail, res.Err)
 	}
 	return fmt.Errorf("%s: %s", prefix, detail)
+}
+
+func isKubectlConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apierrors.IsConflict(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "(conflict)") || strings.Contains(msg, "the object has been modified")
 }
 
 // cmdErrorText returns the most informative failure text from a subprocess result,
