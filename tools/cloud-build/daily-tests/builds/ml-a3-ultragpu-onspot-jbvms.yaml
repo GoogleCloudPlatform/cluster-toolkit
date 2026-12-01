@@ -17,6 +17,7 @@ tags:
 - vm
 - m.filestore
 - m.gpu-rdma-vpc
+- m.service-account
 - m.startup-script
 - m.vpc
 - m.vm-instance
