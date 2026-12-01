@@ -428,6 +428,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
         submit_script = os.path.abspath(
@@ -475,6 +476,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
         script = f"""
@@ -561,6 +563,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "does not have enough resources available|"
             "not enough resources available|"
             "resource exhausted|"
+            "resource pool is currently exhausted|"
             "stockout"
         )
         for log_snippet, expected_zone in cases:
