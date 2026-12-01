@@ -245,7 +245,6 @@ the experimental badge (![experimental-badge]).
 | [examples/image-builder.yaml](./image-builder.yaml) | slurm | c2-standard-60 | This blueprint uses the Packer template module to create a custom VM image and uses it to provision an HPC cluster using the Slurm scheduler. By using a custom image, the cluster is able to begin running jobs sooner and more reliably... |
 | [examples/machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml](./machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml) | slurm | a3-highgpu-8g | This document will guide you to successfully provisioning a Slurm cluster with a3-highgpu-8g compute nodes running NVIDIA H100 GPUs. |
 | [examples/machine-learning/a3-megagpu-8g/a3mega-slurm-blueprint.yaml](./machine-learning/a3-megagpu-8g/a3mega-slurm-blueprint.yaml) | slurm | n2-standard-2, a3-megagpu-8g | This directory provides a Cluster Toolkit blueprint (a3mega-slurm-blueprint.yaml) and deployment configuration (a3mega-slurm-deployment.yaml) for provisioning a Slurm cluster with a3-megagpu-8g (8x NVIDIA H100) compute nodes... |
-| [examples/machine-learning/a3-megagpu-8g/a3mega-slurm-gcsfuse-lssd-blueprint.yaml](./machine-learning/a3-megagpu-8g/a3mega-slurm-gcsfuse-lssd-blueprint.yaml) | slurm | n2-standard-2, a3-megagpu-8g | GCSFuse with Local SSD Cache (a3mega-slurm-gcsfuse-lssd-blueprint.yaml): Reflects best practices for using GCSFuse for ML workloads. It is configured to mount GCS buckets on two mountpoints on a3-mega nodes. Use the gcs_bucket variable... |
 | [examples/machine-learning/a3-ultragpu-8g/a3ultra-slurm-blueprint.yaml](./machine-learning/a3-ultragpu-8g/a3ultra-slurm-blueprint.yaml) | slurm | a3-ultragpu-8g | This blueprint provisions an A3 Ultra (a3-ultragpu-8g, 8x NVIDIA H200) Slurm cluster with multi-NIC RoCE GPUDirect RDMA networking (gpu-rdma-vpc), a 36 TiB Google Cloud Managed Lustre filesystem (modules/file-system/managed-lustre)... |
 | [examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml](./machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml) | none | a3-ultragpu-8g | The standalone VM blueprint (a3ultra-vm.yaml) uses a Filestore Zonal instance (2.5 TiB / 2560 GiB default, requiring gcloud services enable file.googleapis.com --project=<PROJECT_ID>), which may require a quota increase request. See... |
 | [examples/machine-learning/a4-highgpu-8g/a4high-slurm-blueprint.yaml](./machine-learning/a4-highgpu-8g/a4high-slurm-blueprint.yaml) | slurm | a4-highgpu-8g | This blueprint provisions an A4 High (a4-highgpu-8g, 8x NVIDIA B200) Slurm cluster with multi-NIC RoCE GPUDirect RDMA networking (gpu-rdma-vpc), a 36 TiB Google Cloud Managed Lustre filesystem (modules/file-system/managed-lustre)... |
@@ -284,7 +283,7 @@ the experimental badge (![experimental-badge]).
 | [community/examples/fsi/ibm-symphony-on-gke/symphony.yaml](../community/examples/fsi/ibm-symphony-on-gke/symphony.yaml) | gke | c2-standard-16, c2-standard-4 | This project provides a blueprint for deploying an IBM Spectrum Symphony cluster on Google Cloud Platform using the Google Cloud Cluster Toolkit and Google Kubernetes Engine (GKE). The blueprint automates infrastructure provisioning... |
 | [community/examples/gcloud-example.yaml](../community/examples/gcloud-example.yaml) | none | - | This blueprint demonstrates how to use the gcloud community module to run arbitrary gcloud commands during deployment and destroy. It shows an example of creating and deleting a network, subnet, and VM instance. |
 | [community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml](../community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml) | gke | g4-standard-48 | This benchmark provisions a GKE cluster with a single-zone Spot G4 node pool (g4-standard-48, 1x NVIDIA RTX PRO 6000), serves google/diffusiongemma-26B-A4B-it with vLLM and runs a vllm bench serve throughput and latency benchmark... |
-| [community/examples/hpc-build-slurm-image.yaml](../community/examples/hpc-build-slurm-image.yaml) | slurm | n2d-standard-2 | This blueprint demonstrates how to use Cluster Toolkit to build a Slurm image on top of an existing image, hpc-rocky-linux-9 in the case of this example. |
+| [community/examples/hpc-build-slurm-image.yaml](../community/examples/hpc-build-slurm-image.yaml) | slurm | n2d-standard-2 | This blueprint demonstrates how to use Cluster Toolkit to build a Slurm image on top of an existing image, aci-cpu-rocky-linux-9-amd64 in the case of this example. |
 | [community/examples/hpc-slinky/hpc-slinky.yaml](../community/examples/hpc-slinky/hpc-slinky.yaml) | slurm-on-gke (slinky) | n2d-standard-8, h3-standard-88 | The SchedMD Slinky Project deploys Slurm on Kubernetes. Slinky is particularly useful for: 1. Those with a prefer a Slurm workload management paradigm, but a cloud-native operational experience 2. Those who want the flexibility of... |
 | [community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml](../community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml) | slurm | c3-standard-8, c3-standard-176 | This directory provides a Cluster Toolkit (gcluster) blueprint (eda-gcd-cluster.yaml) and end-to-end Electronic Design Automation (EDA) workload examples for Google Cloud Dedicated (GCD) environments (*.apis-<location>.goog): |
 | [community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml](../community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml) | slurm | c3-standard-4, c3-standard-176 | Creates a Slurm cluster on C3 machine types for Google Cloud Dedicated (GCD) and sovereign cloud environments using Packer to pre-build a custom Slurm image based on Rocky Linux 9, configured with NFS home directories, SAuth... |
@@ -300,7 +299,7 @@ the experimental badge (![experimental-badge]).
 | [community/examples/hpc-slurm-sharedvpc.yaml](../community/examples/hpc-slurm-sharedvpc.yaml) | slurm | n2-standard-2 | This blueprint demonstrates the use of the Slurm and Filestore modules in the service project of an existing Shared VPC. Before attempting to deploy the blueprint, one must first complete initial setup for provisioning Filestore in a... |
 | [community/examples/hpc-slurm6-apptainer.yaml](../community/examples/hpc-slurm6-apptainer.yaml) | slurm | - | This blueprint creates a custom Apptainer enabled image and builds an auto-scaling Slurm cluster using that image. You can deploy containerized workloads on that cluster as described here. |
 | [community/examples/hpc-slurm6-hybrid.yaml](../community/examples/hpc-slurm6-hybrid.yaml) | slurm | - | This blueprint extends an on-premise Slurm cluster with cloud nodes. It builds a compute image matching the on-premise Slurm installation and generates the configuration the on-premise controller needs to burst into GCP. See the hybrid... |
-| [community/examples/htc-htcondor.yaml](../community/examples/htc-htcondor.yaml) | htcondor | - | This blueprint provisions an auto-scaling HTCondor pool based upon the HPC VM Image. |
+| [community/examples/htc-htcondor.yaml](../community/examples/htc-htcondor.yaml) | htcondor | - | This blueprint provisions an auto-scaling HTCondor pool based upon the Rocky Linux 9 image from Advanced Compute Images. |
 | [community/examples/htc-slurm.yaml](../community/examples/htc-slurm.yaml) | slurm | c2-standard-30, n2-standard-2, n2-standard-4 | This blueprint provisions a cluster using the Slurm scheduler in a configuration tuned for the execution of many short-duration, loosely-coupled (non-MPI) jobs. |
 | [community/examples/kms-key-per-service.yaml](../community/examples/kms-key-per-service.yaml) | slurm | n2-standard-2 | The same CMEK Slurm cluster as kms-key.yaml, but with one key per class of resource instead of one shared key, each granted only to the service agent that uses it: the Compute Engine agent can decrypt the disks and nothing else, the... |
 | [community/examples/kms-key.yaml](../community/examples/kms-key.yaml) | slurm | n2-standard-2 | An end-to-end CMEK Slurm cluster. The kms-key module creates one Cloud KMS key ring and symmetric CryptoKey, kms-key-iam grants the service agents that encrypt with it, and every encrypted resource picks the key up through use... |
@@ -1012,7 +1011,7 @@ For this example the following is needed in the selected region:
 ### [hpc-build-slurm-image.yaml] ![community-badge] ![experimental-badge]
 
 This blueprint demonstrates how to use Cluster Toolkit to build a Slurm image on top
-of an existing image, `hpc-rocky-linux-9` in the case of this example.
+of an existing image, `aci-cpu-rocky-linux-9-amd64` in the case of this example.
 
 The blueprint contains 3 groups:
 
@@ -1635,14 +1634,14 @@ This folder holds multiple GKE blueprint examples that demonstrate different con
 ### [htc-htcondor.yaml] ![community-badge] ![experimental-badge]
 
 This blueprint provisions an auto-scaling [HTCondor][htcondor] pool based upon
-the [HPC VM Image][hpcvmimage].
+the Rocky Linux 9 image from [Advanced Compute Images][aci-images].
 
 Also see the [tutorial](../docs/tutorials/README.md#htcondor-tutorial), which
 walks through the use of this blueprint.
 
 [htcondor]: https://htcondor.org/
 [htc-htcondor.yaml]: ../community/examples/htc-htcondor.yaml
-[hpcvmimage]: https://cloud.google.com/compute/docs/instances/create-hpc-vm
+[aci-images]: https://cloud.google.com/compute/docs/images/workload/aci-images
 
 ### [htc-slurm.yaml] ![community-badge]
 
@@ -2257,6 +2256,7 @@ deployment_groups:
 * **toolkit_modules_url** and **toolkit_modules_version** (optional): The blueprint schema provides the optional fields `toolkit_modules_url` and `toolkit_modules_version` to version a blueprint. When these fields are provided, any module in the blueprint with a reference to an embedded module in its source field will be updated to reference the specified GitHub source and toolkit version in the deployment folder. `toolkit_modules_url` specifies the base URL of the GitHub repository containing the modules and `toolkit_modules_version` specifies the version of the modules to use. `toolkit_modules_url` and `toolkit_modules_version` should be provided together when in use.
 * **terraform_backend_defaults** (optional): Configures a default Terraform state backend (for example, `type: gcs` with `configuration: {bucket: <BUCKET_NAME>}`) inherited by every Terraform deployment group unless overridden on the group's `terraform_backend` field.
 * **validators** (optional): Customizes or skips individual pre-flight checks (see [`docs/blueprint-validation.md`](../docs/blueprint-validation.md)). The validation severity is set with the `-l, --validation-level` CLI flag (`ERROR` (default), `WARNING`, or `IGNORE`), which overrides any blueprint-level `validation_level`.
+* **export_to_cluster_director** (optional): Set to `true` to export the deployed Compute Engine or Slurm cluster to Cluster Director after `gcluster deploy` (default `false`; GKE blueprints are skipped). Can also be set in the deployment file, and the `gcluster deploy --export-to-cluster-director` flag overrides it. See [`docs/cluster-director.md`](../docs/cluster-director.md).
 * **terraform_providers** (optional): Replaces the default `{google, google-beta}` Terraform provider map (`source`, `version`, and `configuration` blocks) across Terraform deployment groups that do not define their own group-level `terraform_providers` (any provider omitted from the map is not generated).
 
 ### Deployment Variables

@@ -80,12 +80,10 @@ spec:
     - test-locks/gke-h4d-onspot
     - test-locks/ml-h4d-onspot-slurm
     - test-locks/tpu-v6e
-    - test-locks/gke-tpu-v6e-flex
     - test-locks/gke-tpu-v6e
     - test-locks/gke-g4-onspot
     - test-locks/ansible-vm
     - test-locks/batch-mpi
-    - test-locks/crd-ubuntu
     - test-locks/netapp-volumes
     - test-locks/crd
     - test-locks/e2e
@@ -178,8 +176,6 @@ spec:
         nominalQuota: 1
       - name: test-locks/tpu-v6e
         nominalQuota: 3
-      - name: test-locks/gke-tpu-v6e-flex
-        nominalQuota: 1
       - name: test-locks/gke-tpu-v6e
         nominalQuota: 1
       - name: test-locks/gke-g4-onspot
@@ -187,8 +183,6 @@ spec:
       - name: test-locks/ansible-vm
         nominalQuota: 1
       - name: test-locks/batch-mpi
-        nominalQuota: 1
-      - name: test-locks/crd-ubuntu
         nominalQuota: 1
       - name: test-locks/netapp-volumes
         nominalQuota: 1
