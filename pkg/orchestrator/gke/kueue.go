@@ -133,6 +133,43 @@ func (g *GKEOrchestrator) recordKueueVersion(resource, version string) {
 	g.kueueVersionMu.Unlock()
 }
 
+func (g *GKEOrchestrator) resolvedKueueAPIVersion() string {
+	g.kueueVersionMu.Lock()
+	ver := g.kueueAPIVer
+	g.kueueVersionMu.Unlock()
+	return cmp.Or(ver, kueueAPIVersion)
+}
+
+func (g *GKEOrchestrator) invalidateResourceFlavorsCache() {
+	g.kueueVersionMu.Lock()
+	g.resourceFlavorsCached = false
+	g.resourceFlavors = nil
+	g.kueueVersionMu.Unlock()
+}
+
+// listResourceFlavorsCached returns cluster-wide Kueue ResourceFlavors, caching successful
+// responses for the submission session (errors are never cached).
+func (g *GKEOrchestrator) listResourceFlavorsCached(kc KubeClient) ([]unstructured.Unstructured, error) {
+	g.kueueVersionMu.Lock()
+	if g.resourceFlavorsCached {
+		cached := slices.Clone(g.resourceFlavors)
+		g.kueueVersionMu.Unlock()
+		return cached, nil
+	}
+	g.kueueVersionMu.Unlock()
+
+	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	g.kueueVersionMu.Lock()
+	g.resourceFlavorsCached = true
+	g.resourceFlavors = slices.Clone(items)
+	g.kueueVersionMu.Unlock()
+	return items, nil
+}
+
 func validateKueueNamespace(resource, namespace string) (string, error) {
 	ns := strings.TrimSpace(namespace)
 	switch resource {
@@ -554,30 +591,36 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 }
 
 // ensureClusterQueueCoverage checks if the parent ClusterQueue covers the required CPU and/or Memory
-// quotas, updating it if empty.
-func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, needCPU, needMem bool) error {
+// quotas, updating it if empty, and returns the resolved ClusterQueue name and object when read.
+func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, needCPU, needMem bool) (string, *unstructured.Unstructured, error) {
 	cqName, err := g.getClusterQueueName(localQueueName, ns)
 	if err != nil || cqName == "" {
-		return err
+		return "", nil, err
 	}
 
-	missingCPU, missingMem, isEmpty, err := g.checkClusterQueueCoverage(cqName, needCPU, needMem)
+	missingCPU, missingMem, isEmpty, cqObj, err := g.checkClusterQueueCoverage(cqName, needCPU, needMem)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	if !missingCPU && !missingMem {
+		if cqObj == nil {
+			return "", nil, nil
+		}
 		logging.Info("Kueue ClusterQueue '%s' covers required resources.", cqName)
-		return nil
+		return cqName, cqObj, nil
 	}
 
 	if isEmpty && g.mode != orchestrator.TypeK8s {
-		return g.populateEmptyClusterQueue(cqName, needCPU, needMem)
+		if err := g.populateEmptyClusterQueue(cqName, needCPU, needMem); err != nil {
+			return "", nil, err
+		}
+		return cqName, nil, nil
 	}
 
 	missingDesc := requiredResourceLabel(missingCPU, missingMem)
 	inspectCmd := kubectlCommandLine(g.kubeContext, "get", "clusterqueue", cqName, "-o", "yaml")
-	return fmt.Errorf("ClusterQueue '%s' is missing required resource coverage for %s; inspect it with '%s' and add %s to spec.resourceGroups[].coveredResources with flavor quotas", cqName, missingDesc, inspectCmd, missingDesc)
+	return "", nil, fmt.Errorf("ClusterQueue '%s' is missing required resource coverage for %s; inspect it with '%s' and add %s to spec.resourceGroups[].coveredResources with flavor quotas", cqName, missingDesc, inspectCmd, missingDesc)
 }
 
 func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, needMem bool) error {
@@ -648,33 +691,34 @@ func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string
 	return resolved, nil
 }
 
-// checkClusterQueueCoverage inspects a ClusterQueue and reports which required resources are missing.
-func (g *GKEOrchestrator) checkClusterQueueCoverage(cqName string, needCPU, needMem bool) (missingCPU, missingMem, isEmpty bool, err error) {
+// checkClusterQueueCoverage inspects a ClusterQueue and reports which required resources are missing,
+// returning the fetched ClusterQueue object so callers can reuse it without a second API read.
+func (g *GKEOrchestrator) checkClusterQueueCoverage(cqName string, needCPU, needMem bool) (missingCPU, missingMem, isEmpty bool, cqObj *unstructured.Unstructured, err error) {
 	kc, err := g.requireKubeClient()
 	if err != nil {
-		return false, false, false, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
+		return false, false, false, nil, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
 	}
 	obj, err := g.getKueueResource(kc, "clusterqueues", "", cqName)
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
 			logging.Warn("Insufficient RBAC permissions to read ClusterQueue %q (403 Forbidden). Skipping resource coverage validation.", cqName)
-			return false, false, false, nil
+			return false, false, false, nil, nil
 		}
-		return false, false, false, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
+		return false, false, false, nil, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
 	}
 	if obj == nil || (obj.GetKind() != "" && obj.GetKind() != "ClusterQueue") {
-		return false, false, false, fmt.Errorf("unexpected payload for clusterqueue %s", cqName)
+		return false, false, false, nil, fmt.Errorf("unexpected payload for clusterqueue %s", cqName)
 	}
 	rgs, found, err := unstructured.NestedSlice(obj.Object, "spec", "resourceGroups")
 	if err != nil {
-		return false, false, false, fmt.Errorf("failed to parse clusterqueue %s spec.resourceGroups: %w", cqName, err)
+		return false, false, false, nil, fmt.Errorf("failed to parse clusterqueue %s spec.resourceGroups: %w", cqName, err)
 	}
 	if !found || len(rgs) == 0 {
-		return needCPU, needMem, true, nil
+		return needCPU, needMem, true, obj, nil
 	}
 
 	hasCPU, hasMem := clusterQueueCoversCPUMem(rgs)
-	return needCPU && !hasCPU, needMem && !hasMem, false, nil
+	return needCPU && !hasCPU, needMem && !hasMem, false, obj, nil
 }
 
 func clusterQueueCoversCPUMem(rgs []any) (hasCPU, hasMem bool) {
@@ -1383,6 +1427,7 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 		if err := g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", name), ""); err != nil {
 			return wrapKueueV1Beta2ApplyError(fmt.Sprintf("ResourceFlavor %s", name), err)
 		}
+		g.invalidateResourceFlavorsCache()
 	}
 	return nil
 }
@@ -1397,7 +1442,7 @@ func wrapKueueV1Beta2ApplyError(resource string, err error) error {
 
 func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[string]string) ([]byte, error) {
 	rfMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + kueueAPIVersion,
+		"apiVersion": "kueue.x-k8s.io/" + g.resolvedKueueAPIVersion(),
 		"kind":       "ResourceFlavor",
 		"metadata": map[string]interface{}{
 			"name": name,

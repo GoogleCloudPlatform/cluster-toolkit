@@ -226,7 +226,14 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if err != nil {
 		return err
 	}
+	if g.mode != orchestrator.TypeK8s {
+		if err := g.validatePathwaysHeadNodePool(resolved.HeadNodePool, job.ClusterName); err != nil {
+			return err
+		}
+	}
 	job.Pathways = resolved
+	g.resolvedHeadNodePool = resolved.HeadNodePool
+	g.capacityLocation = cmp.Or(g.capacityLocation, job.ClusterLocation)
 	return nil
 }
 
@@ -273,12 +280,28 @@ func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefi
 	return nil
 }
 
+func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobDefinition, ns string) error {
+	if job.DryRunManifest != "" || !g.kueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" || g.mode == orchestrator.TypeK8s {
+		return nil
+	}
+	if err := g.validatePathwaysHeadNodePool(job.Pathways.HeadNodePool, job.ClusterName); err != nil {
+		return err
+	}
+	g.resolvedHeadNodePool = job.Pathways.HeadNodePool
+	g.capacityLocation = cmp.Or(g.capacityLocation, job.ClusterLocation)
+	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.namespace), strings.TrimSpace(job.GKENamespace), "default")
+	return g.ensurePathwaysFlavorAlignment(job.KueueQueueName, targetNS)
+}
+
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
 	sm := &StorageManager{orchestrator: g}
 	if err := sm.ValidateClusterMounts(job); err != nil {
 		return err
 	}
 	if err := sm.RunStorageProfilePreflight(job.RawMounts, job.ProjectID, job.ClusterLocation, job.DryRunManifest != ""); err != nil {
+		return err
+	}
+	if err := g.ensureSPSPathwaysFlavorAlignment(job, g.namespace); err != nil {
 		return err
 	}
 	fullImageName, err := g.BuildContainerImage(job)
@@ -430,6 +453,11 @@ func validateSPSClientManifest(jobSet, endpoint string) error {
 // runSPSWorkloadLocally works like pathwaysutils run_workload: it starts a proxy in the cluster, port-forwards
 // to it and runs the command on this machine with the terminal attached, so pdb works. The proxy is deleted on exit.
 func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, inst spsInstance, ns string) error {
+	if job.DryRunManifest == "" {
+		if err := g.ensureSPSPathwaysFlavorAlignment(job, ns); err != nil {
+			return err
+		}
+	}
 	manifest, err := g.generateSPSClientManifest(job, inst, "")
 	if err != nil {
 		return err

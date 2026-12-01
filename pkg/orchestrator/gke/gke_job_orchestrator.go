@@ -95,6 +95,8 @@ func (g *GKEOrchestrator) resetClusterAPICaches() {
 	g.kueueAPIVer = ""
 	g.kueueTopologyAPIVer = ""
 	g.localQueueClusterQueues = make(map[string]string)
+	g.resourceFlavorsCached = false
+	g.resourceFlavors = nil
 	g.kueueVersionMu.Unlock()
 	g.inventory = nil
 	g.discoveredTopologiesCache = make(map[string]map[string]bool)
@@ -198,7 +200,14 @@ func (g *GKEOrchestrator) ensureJobQueueCoverage(job orchestrator.JobDefinition,
 	if !needCPU && !needMem {
 		return nil
 	}
-	return g.ensureClusterQueueCoverage(job.KueueQueueName, g.namespace, needCPU, needMem)
+	cqName, cqObj, err := g.ensureClusterQueueCoverage(job.KueueQueueName, g.namespace, needCPU, needMem)
+	if err != nil {
+		return err
+	}
+	if job.IsPathwaysJob && g.mode != orchestrator.TypeK8s {
+		return g.ensurePathwaysFlavorAlignmentForCQ(cqName, cqObj)
+	}
+	return nil
 }
 
 // workloadTemplateName selects the JobSet workload template assumed before cluster add-on resolution.
