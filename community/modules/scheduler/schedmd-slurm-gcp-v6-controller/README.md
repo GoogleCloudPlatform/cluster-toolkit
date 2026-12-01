@@ -188,26 +188,29 @@ To limit access to these shares to cluster instances, the module:
 
 * Limits NFS exports to the primary subnetwork CIDR ranges of the controller,
   login nodes, nodesets and dynamic nodesets (`nodeset_dyn`), plus any ranges in
-  `extra_nfs_client_cidrs`. Exports are never made to all hosts (`*`), and
-  `extra_nfs_client_cidrs` accepts IPv4 ranges of `/8` or narrower only.
+  `extra_nfs_client_cidrs` and `extra_nfs_export_cidrs`. Exports are never made
+  to all hosts (`*`), and both variables accept canonical IPv4 ranges of `/8` or
+  narrower only.
 * Exports the key directory read-only.
 * Creates VPC firewall rules (when `create_nfs_firewall_rules` is `true`, the
   default) that deny NFS traffic (TCP/UDP ports 111, 2049 and 20048) to the
   controller from all sources at priority 999, and allow it at priority 998
   from instances tagged with the Slurm cluster name and, through a separate rule
-  that exists only when the variable is set, from `extra_nfs_client_cidrs`.
-  The deny rule depends on the allow rules so upgrades never create the deny
-  rule before the allow rules, and is needed because the default "allow internal
-  traffic" rule created by the `vpc` module (priority 1000) admits all internal
-  traffic. Nodesets created by the `gke-nodeset` module add their own priority
-  998 allow rule matching their GKE node network tags (`node_network_tags`).
+  that exists only when the variable is set, from `extra_nfs_client_cidrs`
+  (`extra_nfs_export_cidrs` updates exports only and does not create a CIDR-wide
+  allow rule). The deny rule depends on the allow rules so upgrades never create
+  the deny rule before the allow rules, and is needed because the default "allow
+  internal traffic" rule created by the `vpc` module (priority 1000) admits all
+  internal traffic. Nodesets created by the `gke-nodeset` module add their own
+  priority 998 allow rule matching their GKE node network tags
+  (`node_network_tags`).
 
 The controller sets its exports during first-boot setup (and pins `rpc.mountd`
 to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
 Rocky images alike match the firewall rules). After changing the cluster's
-subnetworks (for example, adding a nodeset in a new subnetwork) or
-`extra_nfs_client_cidrs` on a running cluster, re-deploy and then run this as
-root on the controller to update the exports:
+subnetworks (for example, adding a nodeset in a new subnetwork),
+`extra_nfs_client_cidrs`, or `extra_nfs_export_cidrs` on a running cluster,
+re-deploy and then run this as root on the controller to update the exports:
 
 ```shell
 # Optional: preview the new export list and check active TCP :2049 clients
@@ -233,8 +236,9 @@ Things to check:
   connected clients on the running controller
   (`ss -Htn state established '( sport = :2049 )'`, noting that idle NFSv3
   mounts may not have an open TCP socket), and configure
-  `extra_nfs_client_cidrs` or `create_nfs_firewall_rules: false` as needed so
-  existing clients are not cut off during `deploy`. After re-deploying, either
+  `extra_nfs_client_cidrs`, `extra_nfs_export_cidrs`, or
+  `create_nfs_firewall_rules: false` as needed so existing clients are not cut
+  off during `deploy` or `--refresh-exports`. After re-deploying, either
   recreate the controller, or reboot it (which loads the new scripts, dropping
   existing TCP sockets) and then run `--refresh-exports --dry-run` followed by
   `--refresh-exports` once. On existing Debian or Ubuntu controllers upgraded
@@ -249,10 +253,10 @@ Things to check:
   controllers.
 * **Dynamic nodesets**: `schedmd-slurm-gcp-v6-nodeset-dynamic` passes its
   subnetwork to the controller and tags its instances with the Slurm cluster
-  name automatically. Dynamic nodes managed outside that module must use one of
-  the cluster's subnetworks or be listed in `extra_nfs_client_cidrs`, and must
-  carry the Slurm cluster name as a network tag (or be in
-  `extra_nfs_client_cidrs`) to pass the firewall.
+  name automatically. Dynamic nodes managed outside that module in another
+  subnetwork can use `extra_nfs_export_cidrs` if they carry the Slurm cluster
+  name network tag (keeping the firewall tag-scoped), or
+  `extra_nfs_client_cidrs` if they are untagged.
 * **GKE nodesets**: `gke-nodeset` allows NFS from its GKE node network tags
   (`node_network_tags`, wired from `gke-node-pool`; note that GKE's default
   `gke-<cluster>-<hash>-node` tag is shared across all node pools in the GKE
@@ -262,10 +266,10 @@ Things to check:
   controller so `gke-nodeset`'s allow rule is created, then re-deploy with
   `create_nfs_firewall_rules: true`), because `controller_nfs_deny` does not
   wait on downstream `gke-nodeset` modules. If the GKE subnetwork is not one of
-  the cluster's exported subnetworks, also add its range to
-  `extra_nfs_client_cidrs` so the controller exports to it (note that
-  `extra_nfs_client_cidrs` creates a CIDR-wide priority-998 allow rule for that
-  range).
+  the cluster's exported subnetworks, add its range to `extra_nfs_export_cidrs`
+  so the controller exports to it without opening a CIDR-wide firewall rule
+  (access remains restricted to `gke-nodeset`'s tag-scoped
+  `controller_nfs_allow_gke` rule).
 * **Existing firewall rules**: the deny rule (priority 999) overrides any of
   your own rules that allow NFS to the controller with a priority number of 999
   or more (at equal priority, deny wins). Give such rules a priority number of
@@ -296,10 +300,10 @@ Things to check:
   controller's VPC network; nodes in a peered VPC or reaching the controller
   via a Private Service Connect `controller_network_attachment` need
   `extra_nfs_client_cidrs` (and, for PSC consumer networks, firewall rules in
-  the consumer VPC as well). The rules and `extra_nfs_client_cidrs` cover IPv4
-  only. Network tags can be added by anyone allowed to set tags on instances in
-  the network, so restrict that permission (`compute.instances.setTags`)
-  accordingly.
+  the consumer VPC as well). The rules, `extra_nfs_client_cidrs`, and
+  `extra_nfs_export_cidrs` cover IPv4 only. Network tags can be added by anyone
+  allowed to set tags on instances in the network, so restrict that permission
+  (`compute.instances.setTags`) accordingly.
 * **Root squashing**: `/home`, `/opt/apps` and other controller-hosted storage
   are exported with `no_root_squash` by default, because login and compute nodes
   write to them as root (for example, to create a user's home directory on first
@@ -631,7 +635,7 @@ limitations under the License.
 | <a name="input_controller_startup_scripts_timeout"></a> [controller\_startup\_scripts\_timeout](#input\_controller\_startup\_scripts\_timeout) | The timeout (seconds) applied to each script in controller\_startup\_scripts. If<br/>any script exceeds this timeout, then the instance setup process is considered<br/>failed and handled accordingly.<br/><br/>NOTE: When set to 0, the timeout is considered infinite and thus disabled. | `number` | `300` | no |
 | <a name="input_controller_state_disk"></a> [controller\_state\_disk](#input\_controller\_state\_disk) | A disk that will be attached to the controller instance template to save state of slurm. The disk is created and used by default.<br/>  To disable this feature, set this variable to null.<br/><br/>  NOTE: This will not save the contents at /opt/apps and /home. To preserve those, they must be saved externally. | <pre>object({<br/>    type                        = string<br/>    size                        = number<br/>    storage_pool                = optional(string)<br/>    disk_provisioned_iops       = optional(number)<br/>    disk_provisioned_throughput = optional(number)<br/>    provisioned_iops            = optional(number)<br/>    provisioned_throughput      = optional(number)<br/>  })</pre> | <pre>{<br/>  "size": 50,<br/>  "type": "pd-ssd"<br/>}</pre> | no |
 | <a name="input_create_bucket"></a> [create\_bucket](#input\_create\_bucket) | Create GCS bucket instead of using an existing one. | `bool` | `true` | no |
-| <a name="input_create_nfs_firewall_rules"></a> [create\_nfs\_firewall\_rules](#input\_create\_nfs\_firewall\_rules) | If true, create VPC firewall rules that allow NFS traffic (TCP/UDP ports<br/>111, 2049 and 20048) to the controller only from instances tagged with the<br/>Slurm cluster name and from extra\_nfs\_client\_cidrs, and deny it from all<br/>other sources. Set to false if you manage firewall rules yourself, for<br/>example in a Shared VPC where the deployer cannot create firewall rules in the<br/>host project. | `bool` | `true` | no |
+| <a name="input_create_nfs_firewall_rules"></a> [create\_nfs\_firewall\_rules](#input\_create\_nfs\_firewall\_rules) | If true, create VPC firewall rules that allow NFS traffic (TCP/UDP ports<br/>111, 2049 and 20048) to the controller only from instances tagged with the<br/>Slurm cluster name and from extra\_nfs\_client\_cidrs, and deny it from all<br/>other sources (ranges in extra\_nfs\_export\_cidrs are exported without a<br/>CIDR-wide firewall allow rule). Set to false if you manage firewall rules<br/>yourself, for example in a Shared VPC where the deployer cannot create<br/>firewall rules in the host project. | `bool` | `true` | no |
 | <a name="input_deployment_name"></a> [deployment\_name](#input\_deployment\_name) | Name of the deployment. | `string` | n/a | yes |
 | <a name="input_disable_controller_public_ips"></a> [disable\_controller\_public\_ips](#input\_disable\_controller\_public\_ips) | DEPRECATED: Use `enable_controller_public_ips` instead. | `bool` | `null` | no |
 | <a name="input_disable_default_mounts"></a> [disable\_default\_mounts](#input\_disable\_default\_mounts) | DEPRECATED: Use `enable_default_mounts` instead. | `bool` | `null` | no |
@@ -671,7 +675,8 @@ limitations under the License.
 | <a name="input_epilog_scripts"></a> [epilog\_scripts](#input\_epilog\_scripts) | List of scripts to be used for Epilog. Programs for the slurmd to execute<br/>on every node when a user's job completes.<br/>See https://slurm.schedmd.com/slurm.conf.html#OPT_Epilog. | <pre>list(object({<br/>    filename = string<br/>    content  = optional(string)<br/>    source   = optional(string)<br/>  }))</pre> | `[]` | no |
 | <a name="input_experimental"></a> [experimental](#input\_experimental) | Experimental Slurm settings. These features are subject to change and may be modified in future releases. | <pre>object({<br/>    enable_async_reply = optional(bool, false)<br/>  })</pre> | `{}` | no |
 | <a name="input_extra_logging_flags"></a> [extra\_logging\_flags](#input\_extra\_logging\_flags) | The only available flag is `trace_api` | `map(bool)` | `{}` | no |
-| <a name="input_extra_nfs_client_cidrs"></a> [extra\_nfs\_client\_cidrs](#input\_extra\_nfs\_client\_cidrs) | Additional IPv4 CIDR ranges allowed to mount NFS exports from the controller<br/>(/home, /opt/apps, the Slurm key directory and other controller-hosted<br/>network storage). By default exports are limited to the primary subnetwork<br/>ranges of the controller, login nodes, nodesets and dynamic nodesets<br/>(nodeset\_dyn). Add ranges here for clients in other subnetworks, such as GKE<br/>nodesets outside the cluster's exported subnetworks, externally managed<br/>dynamic nodes, or hosts in peered VPCs that must mount controller storage.<br/>Entries must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits<br/>or leading zeros). When create\_nfs\_firewall\_rules is true, this also opens a<br/>CIDR-wide priority-998 firewall allow rule for these ranges. After changing<br/>this on a running cluster, redeploy and then run<br/>`sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the<br/>controller to update its exports. | `list(string)` | `[]` | no |
+| <a name="input_extra_nfs_client_cidrs"></a> [extra\_nfs\_client\_cidrs](#input\_extra\_nfs\_client\_cidrs) | Additional IPv4 CIDR ranges allowed to mount NFS exports from the controller<br/>(/home, /opt/apps, the Slurm key directory and other controller-hosted<br/>network storage) and allowed through the controller NFS VPC firewall. By<br/>default exports are limited to the primary subnetwork ranges of the<br/>controller, login nodes, nodesets and dynamic nodesets (nodeset\_dyn). Add<br/>ranges here for clients that need both NFS export access and a CIDR-wide<br/>priority-998 firewall allow rule, such as untagged externally managed<br/>dynamic nodes or hosts in peered VPCs or Private Service Connect consumer<br/>networks. For clients already covered by a tag-scoped firewall rule (such as<br/>GKE nodesets in a separate subnetwork or tagged dynamic nodes), use<br/>extra\_nfs\_export\_cidrs instead to avoid opening a CIDR-wide firewall rule.<br/>Entries must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits<br/>or leading zeros). After changing this on a running cluster, redeploy and<br/>then run `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on<br/>the controller to update its exports. | `list(string)` | `[]` | no |
+| <a name="input_extra_nfs_export_cidrs"></a> [extra\_nfs\_export\_cidrs](#input\_extra\_nfs\_export\_cidrs) | Additional IPv4 CIDR ranges added to the controller's NFS exports<br/>(/etc/exports.d/slurm.exports) without creating a CIDR-wide VPC firewall<br/>allow rule. Use this when clients live outside the cluster's exported<br/>subnetworks but already have tag-scoped or operator-managed firewall access<br/>to the controller, such as a `gke-nodeset` in a separate subnetwork (where<br/>`gke-nodeset` creates a tag-scoped allow rule via `node_network_tags`) or<br/>externally managed dynamic nodes tagged with the Slurm cluster name. Entries<br/>must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits or<br/>leading zeros). After changing this on a running cluster, redeploy and then<br/>run `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the<br/>controller to update its exports. | `list(string)` | `[]` | no |
 | <a name="input_gcloud_path_override"></a> [gcloud\_path\_override](#input\_gcloud\_path\_override) | Directory of the gcloud executable to be used during cleanup | `string` | `""` | no |
 | <a name="input_guest_accelerator"></a> [guest\_accelerator](#input\_guest\_accelerator) | List of the type and count of accelerator cards attached to the instance. | <pre>list(object({<br/>    type  = string,<br/>    count = number<br/>  }))</pre> | `[]` | no |
 | <a name="input_health_check"></a> [health\_check](#input\_health\_check) | Health check and autohealing configuration for controller HA instance groups. | <pre>object({<br/>    type                 = optional(string, "tcp")<br/>    port                 = optional(number, 6818)<br/>    initial_delay_sec    = optional(number, 900)<br/>    check_interval_sec   = optional(number, 60)<br/>    timeout_sec          = optional(number, 10)<br/>    healthy_threshold    = optional(number, 2)<br/>    unhealthy_threshold  = optional(number, 5)<br/>    enable_logging       = optional(bool, true)<br/>    request_path         = optional(string, "/healthz")<br/>    create_firewall_rule = optional(bool, true)<br/>    port_name            = optional(string, "slurmctld")<br/>  })</pre> | `{}` | no |
