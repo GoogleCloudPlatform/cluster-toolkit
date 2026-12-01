@@ -678,18 +678,6 @@ func inferFallbackGCECPUCount(machineType string) int {
 	return parsePositiveInt(parts[len(parts)-1])
 }
 
-func hasGCECPUPrefix(lower string) bool {
-	for _, p := range []string{
-		"e2-", "n1-", "n2-", "n2d-", "n4-", "c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
-		"h3-", "h4d-", "m1-", "m2-", "m3-", "m4-", "t2a-", "t2d-", "z3-",
-	} {
-		if strings.HasPrefix(lower, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func parsePositiveInt(s string) int {
 	if n, err := strconv.Atoi(s); err == nil && n > 0 {
 		return n

@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // ListEnvironments discovers all available target environments.
@@ -77,7 +79,7 @@ func (g *GKEOrchestrator) ListVolumes(opts orchestrator.ListOptions) ([]orchestr
 		return nil, fmt.Errorf("kubectl get pvc failed: %s", result.Stderr)
 	}
 
-	var pvcList gkePVCList
+	var pvcList corev1.PersistentVolumeClaimList
 	if err := json.Unmarshal([]byte(result.Stdout), &pvcList); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal PVC list: %w", err)
 	}
@@ -85,14 +87,14 @@ func (g *GKEOrchestrator) ListVolumes(opts orchestrator.ListOptions) ([]orchestr
 	var volumes []orchestrator.VolumeStatus
 	for _, pvc := range pvcList.Items {
 		volType := "Standard"
-		if module, ok := pvc.Metadata.Labels["ghpc_module"]; ok {
+		if module, ok := pvc.Labels["ghpc_module"]; ok {
 			volType = module
 		} else if sc := pvc.Spec.StorageClassName; sc != nil {
 			volType = *sc
 		}
 
 		volumes = append(volumes, orchestrator.VolumeStatus{
-			Name:    pvc.Metadata.Name,
+			Name:    pvc.Name,
 			Type:    volType,
 			Cluster: opts.ClusterName,
 		})
