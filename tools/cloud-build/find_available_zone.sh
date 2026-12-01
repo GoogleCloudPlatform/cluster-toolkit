@@ -14,7 +14,11 @@
 # limitations under the License.
 
 BUILD_ID_SHORT="${BUILD_ID:0:6}"
-PROVISIONING_MODEL="SPOT"
+if [[ "${LUSTRE_ONLY:-false}" == "true" ]]; then
+	PROVISIONING_MODEL="${PROVISIONING_MODEL:-}"
+else
+	PROVISIONING_MODEL="SPOT"
+fi
 TERMINATION_ACTION="DELETE"
 FULL_INSTANCE_PREFIX="${INSTANCE_PREFIX:-}-${BUILD_ID_SHORT}-"
 MIN_NODES="${MIN_NODES:-2}" # Define minimum number of nodes required
@@ -600,14 +604,20 @@ else
 fi
 
 if [[ "${SUCCESS}" == "true" ]]; then
+	model_suffix=""
+	if [[ -n "${PROVISIONING_MODEL:-}" ]]; then
+		model_suffix=", MODEL: ${PROVISIONING_MODEL}"
+	fi
 	if [[ "${CHECK_LUSTRE:-false}" == "true" || "${LUSTRE_ONLY:-false}" == "true" ]]; then
-		echo "Deploying in ZONE: ${SELECTED_ZONE}, LUSTRE_ZONE: ${SELECTED_LUSTRE_ZONE}, MODEL: ${PROVISIONING_MODEL}"
+		echo "Deploying in ZONE: ${SELECTED_ZONE}, LUSTRE_ZONE: ${SELECTED_LUSTRE_ZONE}${model_suffix}"
 		export LUSTRE_ZONE="${SELECTED_LUSTRE_ZONE}"
 	else
-		echo "Deploying in ZONE: ${SELECTED_ZONE}, MODEL: ${PROVISIONING_MODEL}"
+		echo "Deploying in ZONE: ${SELECTED_ZONE}${model_suffix}"
 	fi
 	export ZONE="${SELECTED_ZONE}"
-	export PROVISIONING_MODEL="${PROVISIONING_MODEL}"
+	if [[ -n "${PROVISIONING_MODEL:-}" ]]; then
+		export PROVISIONING_MODEL="${PROVISIONING_MODEL}"
+	fi
 else
 	echo "--- DEPLOYMENT FAILED(Couldn't find a zone to deploy) ---" >&2
 	exit 1

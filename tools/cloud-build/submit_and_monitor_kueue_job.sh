@@ -125,7 +125,32 @@ while true; do
 	# Dynamically extract the failed zone from the job logs if failure was due to capacity exhaustion.
 	# Route Managed Lustre resource exhaustion to LUSTRE_EXCLUDE_ZONES so a working compute ZONE is preserved.
 	FAILED_LUSTRE_ZONE=""
-	LUSTRE_BLOCK=$(grep -A 10 -i -E "resource[_ ]?exhausted|not enough resources|stockout" "$JOB_LOGS" | grep -B 10 -i -E "with[[:space:]]+.*google_lustre_instance" || true)
+	LUSTRE_BLOCK=$(awk '
+	function emit(b, lb) {
+		lb = tolower(b)
+		if (lb ~ /with[ \t]+.*google_lustre_instance/ && lb ~ /(zone_resource_pool_exhausted|resource[_ ]?exhausted|not enough resources|resource pool is currently exhausted|stockout)/) {
+			print b
+		}
+	}
+	/^[ \t]*(│[ \t]*)?(Error|Warning):/ {
+		if (block != "") emit(block)
+		block = $0
+		next
+	}
+	/^[ \t]*╵[ \t]*$/ {
+		if (block != "") {
+			emit(block)
+			block = ""
+		}
+		next
+	}
+	block != "" {
+		block = block "\n" $0
+	}
+	END {
+		if (block != "") emit(block)
+	}
+	' "$JOB_LOGS" || true)
 	if [ -n "$LUSTRE_BLOCK" ]; then
 		FAILED_LUSTRE_ZONE=$(echo "$LUSTRE_BLOCK" | sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \([a-z0-9-]*\).*/\1/p' | tail -n 1 || true)
 		if [ -z "$FAILED_LUSTRE_ZONE" ]; then
