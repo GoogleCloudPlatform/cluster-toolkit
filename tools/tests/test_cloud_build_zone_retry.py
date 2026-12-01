@@ -1472,7 +1472,7 @@ exit 0
         self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_map)
 
     def test_submit_script_e2e_multiline_lustre_error_matches_with_clause(self):
-        """E2E: Wrapped Lustre error still matches 'with module.homefs' within -A 6 lines."""
+        """E2E: Wrapped Lustre error still matches 'with ... google_lustre_instance' within -A 10 lines."""
         attempt1_log = (
             "Deploying in ZONE: us-central1-b\n"
             "LUSTRE_ZONE: us-central1-a\n"
@@ -1480,7 +1480,11 @@ exit 0
             "resource exhausted: not enough resources available to fulfill the request in us-central1-a\n"
             "Details:\n"
             "  internal limit reached\n"
+            "  @type: type.googleapis.com/google.rpc.ErrorInfo\n"
+            "  reason: LUSTRE_CAP_REACHED\n"
+            "  domain: lustre.googleapis.com\n"
             "  help token: xyz\n"
+            "  request id: 12345\n"
             "  zone: us-central1-a\n"
             "  with module.homefs.google_lustre_instance.lustre_instance,\n"
         )
