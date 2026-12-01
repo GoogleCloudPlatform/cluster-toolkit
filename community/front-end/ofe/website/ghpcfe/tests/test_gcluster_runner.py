@@ -18,6 +18,8 @@ Like test_tf_state_backend.py, these tests import no Django.
 """
 
 import importlib.util
+import inspect
+import json
 import subprocess
 import tempfile
 import unittest
@@ -43,16 +45,22 @@ utils = _load_utils()
 class RunGclusterTests(unittest.TestCase):
     """run_gcluster logs to <base>/gcluster.log and fails like the old helpers."""
 
-    def _run(self, returncode, output="out\n"):
-        def fake_run(cmdline, cwd, env, stdout, stderr, check):
-            stdout.write(output)
+    def _run(self, returncode, output="out\n", args=("deploy", "dep",
+                                                     "--auto-approve")):
+        def fake_run(cmdline, cwd=None, env=None, stdout=None, stderr=None,
+                     check=False):
+            if cmdline[0] == "gcloud":
+                self.gcloud_calls.append((cmdline, env))
+                return subprocess.CompletedProcess(cmdline, 0)
+            stdout.write(output.encode("utf-8"))
             self.calls.append((cmdline, cwd, env))
             return subprocess.CompletedProcess(cmdline, returncode)
 
         self.calls = []
+        self.gcloud_calls = []
         with mock.patch.object(utils.subprocess, "run", side_effect=fake_run):
             return utils.run_gcluster(
-                self.dir, "deploy", "dep", "--auto-approve",
+                self.dir, *args,
                 credentials_file=self.dir / "cloud_credentials",
             )
 
@@ -73,8 +81,84 @@ class RunGclusterTests(unittest.TestCase):
         self.assertEqual(env["GOOGLE_APPLICATION_CREDENTIALS"],
                          str(self.dir / "cloud_credentials"))
         self.assertNotIn("SSH_AUTH_SOCK", env)
-        self.assertTrue(env["PATH"].startswith("/usr/bin:"))
         self.assertEqual(log, self.dir / "gcluster.log")
+
+    def test_credential_is_required(self):
+        param = inspect.signature(utils.run_gcluster).parameters[
+            "credentials_file"]
+        self.assertIs(param.default, inspect.Parameter.empty)
+
+    def test_hashicorp_packer_comes_before_cracklib_packer(self):
+        cases = {
+            "/usr/local/bin:/usr/sbin:/usr/bin":
+                "/usr/local/bin:/usr/bin:/usr/sbin:/usr/bin",
+            "/venv/bin:/usr/bin:/usr/sbin": "/venv/bin:/usr/bin:/usr/sbin",
+            "/usr/sbin": "/usr/bin:/usr/sbin",
+            "/usr/local/bin": "/usr/local/bin",
+            "": "",
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(utils._hashicorp_packer_first(path), expected)
+
+    def test_deploy_and_destroy_wait_for_the_state_lock(self):
+        for command, waits in (("deploy", True), ("destroy", True),
+                               ("create", False)):
+            with self.subTest(command=command):
+                self._run(0, args=(command, "dep"))
+                env = self.calls[0][2]
+                for tf_command in ("plan", "apply"):
+                    value = env.get(f"TF_CLI_ARGS_{tf_command}")
+                    if waits:
+                        self.assertEqual(value, "-lock-timeout=45m")
+                    else:
+                        self.assertIsNone(value)
+
+    def test_deploy_uses_its_own_gcloud_config_as_the_credential(self):
+        (self.dir / "cloud_credentials").write_text(
+            json.dumps({"project_id": "p1"}))
+        self._run(0)
+        env = self.calls[0][2]
+        self.assertEqual(env["CLOUDSDK_CONFIG"], str(self.dir / ".gcloud_config"))
+        (gcloud, gcloud_env), = self.gcloud_calls
+        self.assertIn("activate-service-account", gcloud)
+        self.assertIn("--project=p1", gcloud)
+        self.assertEqual(gcloud_env["CLOUDSDK_CONFIG"], env["CLOUDSDK_CONFIG"])
+
+    def test_stale_lock_is_checked_for_each_initialised_group(self):
+        group = self.dir / "dep" / "primary"
+        (group / ".terraform").mkdir(parents=True)
+        (group / ".terraform" / "terraform.tfstate").write_text("{}")
+        (self.dir / "dep" / "packer-image").mkdir()  # not initialised
+        with mock.patch.object(utils, "_check_stale_state_lock") as check:
+            self._run(0)
+        check.assert_called_once()
+        self.assertEqual(check.call_args.args[0], group)
+
+    def test_failure_reports_only_this_commands_output(self):
+        self._run(0, "Error: an older failure\n")
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            self._run(1, "Error: this one\n")
+        self.assertIn(b"this one", ctx.exception.output)
+        self.assertNotIn(b"older failure", ctx.exception.output)
+
+    def test_lock_timeout_becomes_a_lock_error(self):
+        group = self.dir / "dep" / "primary"
+        (group / ".terraform").mkdir(parents=True)
+        (group / ".terraform" / "terraform.tfstate").write_text("{}")
+        lock_output = ("Error: Error acquiring the state lock\n"
+                       "  ID:        1700000000000000\n"
+                       "  Path:      gs://b/ns/vpcs/vpc_7/default.tflock\n"
+                       "  Operation: OperationTypeApply\n")
+        with mock.patch.object(utils, "_check_stale_state_lock"):
+            with self.assertRaises(utils.TerraformStateLockError) as ctx:
+                self._run(1, lock_output)
+            self.assertIn("waited 45m", str(ctx.exception))
+            # A later, unrelated failure is not reported as the old lock.
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                self._run(1, "Error: quota\n")
+            self.assertNotIsInstance(ctx.exception,
+                                     utils.TerraformStateLockError)
 
     def test_appends_every_command_to_one_log(self):
         self._run(0, "first\n")
@@ -88,7 +172,8 @@ class RunGclusterTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmdline, 0)
 
         with mock.patch.object(utils.subprocess, "run", side_effect=fake_run):
-            utils.run_gcluster(self.dir, "create", "my blueprint.yaml", "-w")
+            utils.run_gcluster(self.dir, "create", "my blueprint.yaml", "-w",
+                               credentials_file=None)
         self.assertIn("$ gcluster create 'my blueprint.yaml' -w",
                       (self.dir / "gcluster.log").read_text())
 

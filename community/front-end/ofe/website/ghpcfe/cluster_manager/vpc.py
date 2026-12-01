@@ -34,7 +34,6 @@ editing subnets needs no cloud call until "Apply Cloud Changes".
 import json
 import logging
 import secrets
-import subprocess
 from pathlib import Path
 
 import yaml
@@ -52,9 +51,11 @@ _BLUEPRINT = "vpc.yaml"
 # traffic between private (RFC 1918) addresses, whatever the subnet ranges.
 _INTERNAL_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 # GCP resource names are at most 63 characters, and the vpc module names the
-# network's resources after it. The longest is its Cloud NAT addresses,
-# "<network>-nat-ips-<region>-<index>": region names reach 23 characters
-# ("northamerica-northeast1"); allow 25 for future ones. The firewall rules
+# network's resources after it. The sizing allows for its longest, the
+# static Cloud NAT addresses "<network>-nat-ips-<region>-<index>" (region
+# names reach 23 characters, "northamerica-northeast1"; 25 allowed). OFE
+# networks use AUTO_ONLY NAT, which reserves none, but the bound is kept so
+# no derived name can exceed 63. The firewall rules
 # ("-fw-allow-iap-ingress", 21) are shorter.
 _MAX_REGION_LEN = 25
 _LONGEST_SUFFIX = len("-nat-ips-") + _MAX_REGION_LEN + len("-0")  # 36
@@ -72,8 +73,30 @@ def create_vpc(vpc: VirtualNetwork) -> None:
         fp.write("\n")
 
 
+class VPCDeploymentError(RuntimeError):
+    """OFE cannot run gcluster for this network; the message says why."""
+
+
 def start_vpc(vpc: VirtualNetwork) -> None:
     """Write the blueprint, then `gcluster create` and `gcluster deploy`."""
+    try:
+        _start_vpc(vpc)
+    except Exception as err:
+        logger.error("Deploying VPC %s failed", vpc.id, exc_info=err)
+        output = getattr(err, "stdout", None)  # CalledProcessError's
+        if output:
+            logger.info("gcluster output:\n%s\n", output.decode("utf-8"))
+        # A failed deploy can leave some resources behind. "Unknown" keeps
+        # Edit, Apply Cloud Changes and Destroy available instead of leaving
+        # the network stuck in "Creating".
+        vpc.cloud_state = "um"
+        vpc.save()
+        raise
+
+
+def _start_vpc(vpc: VirtualNetwork) -> None:
+    base_dir = _base_dir(vpc)
+    _refuse_legacy_deployment(vpc, base_dir)
     if not _credentials_file(vpc).exists():
         create_vpc(vpc)
     if not vpc.cloud_id:
@@ -85,31 +108,20 @@ def start_vpc(vpc: VirtualNetwork) -> None:
         vpc.save()
     subnets = [s for s in vpc.subnets.all() if s.is_managed]
     for subnet in subnets:
-        subnet.cloud_id = _subnet_name(vpc, subnet)
-        subnet.save()
+        if not subnet.cloud_id:
+            subnet.cloud_id = _subnet_name(vpc, subnet)
+            subnet.save()
 
-    base_dir = _base_dir(vpc)
     description = _network_description(base_dir / _BLUEPRINT, vpc)
     (base_dir / _BLUEPRINT).write_text(
         yaml.safe_dump(blueprint(vpc, subnets, description), sort_keys=False),
         encoding="utf-8",
     )
     creds = _credentials_file(vpc)
-    try:
-        utils.run_gcluster(base_dir, "create", _BLUEPRINT, "-w",
-                           credentials_file=creds)
-        utils.run_gcluster(base_dir, "deploy", vpc.cloud_id, "--auto-approve",
-                           credentials_file=creds)
-    except subprocess.CalledProcessError as err:
-        logger.error("gcluster deploy failed for VPC %s", vpc.id, exc_info=err)
-        if err.stdout:
-            logger.info("gcluster output:\n%s\n", err.stdout.decode("utf-8"))
-        # A failed deploy can leave some resources behind. "Unknown" keeps
-        # Edit, Apply Cloud Changes and Destroy available instead of leaving
-        # the network stuck in "Creating".
-        vpc.cloud_state = "um"
-        vpc.save()
-        raise
+    utils.run_gcluster(base_dir, "create", _BLUEPRINT, "-w",
+                       credentials_file=creds)
+    utils.run_gcluster(base_dir, "deploy", vpc.cloud_id, "--auto-approve",
+                       credentials_file=creds)
 
     vpc.cloud_state = "m"
     vpc.save()
@@ -119,22 +131,78 @@ def start_vpc(vpc: VirtualNetwork) -> None:
 
 
 def destroy_vpc(vpc: VirtualNetwork) -> None:
-    # A network that was never applied has no deployment to destroy.
-    if vpc.cloud_id and (_base_dir(vpc) / vpc.cloud_id).is_dir():
-        try:
-            utils.run_gcluster(_base_dir(vpc), "destroy", vpc.cloud_id,
-                               "--auto-approve",
-                               credentials_file=_credentials_file(vpc))
-        except subprocess.CalledProcessError:
-            # Some resources may remain. "Unknown" offers Destroy again
-            # rather than leaving the network stuck in "Destroying".
-            vpc.cloud_state = "um"
-            vpc.save()
-            raise
-    else:
-        logger.info("VPC %s was never deployed; nothing to destroy", vpc.id)
+    try:
+        _destroy_vpc(vpc)
+    except Exception:
+        # Some resources may remain. "Unknown" offers Destroy again rather
+        # than leaving the network stuck in "Destroying".
+        vpc.cloud_state = "um"
+        vpc.save()
+        raise
     vpc.cloud_state = "xm"
     vpc.save()
+
+
+def _destroy_vpc(vpc: VirtualNetwork) -> None:
+    base_dir = _base_dir(vpc)
+    _refuse_legacy_deployment(vpc, base_dir)
+    if not vpc.cloud_id:
+        # Never applied: start_vpc names the network before anything else.
+        logger.info("VPC %s was never deployed; nothing to destroy", vpc.id)
+        return
+    if not (base_dir / vpc.cloud_id).is_dir():
+        if not _deploy_ever_run(vpc):
+            # `gcluster create` failed before writing the deployment folder,
+            # so `gcluster deploy` never ran.
+            logger.info("VPC %s was never deployed; nothing to destroy",
+                        vpc.id)
+            return
+        raise _note_error(vpc, (
+            f"VPC {vpc.id} ({vpc.cloud_id}) has no gcluster deployment "
+            f"folder at {base_dir / vpc.cloud_id} (for example after the OFE "
+            f"server was rebuilt), so OFE cannot destroy it. Delete network "
+            f"{vpc.cloud_id} and its resources in the Google Cloud console."
+        ))
+    utils.run_gcluster(base_dir, "destroy", vpc.cloud_id, "--auto-approve",
+                       credentials_file=_credentials_file(vpc))
+
+
+def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
+    """Networks created by OFE before gcluster were a Terraform template in
+    base_dir with the same GCS state prefix as vpc.yaml uses now. Deploying
+    vpc.yaml over that state would replace the live network and subnets, so
+    OFE leaves such networks alone."""
+    if (base_dir / "main.tf").exists() and not (base_dir / _BLUEPRINT).exists():
+        raise _note_error(vpc, (
+            f"VPC {vpc.id} was created by an earlier OFE release from a "
+            f"Terraform template ({base_dir / 'main.tf'}). This release "
+            f"deploys networks with gcluster and cannot take that network "
+            f"over without recreating it. Manage it outside OFE, for example "
+            f"`terraform destroy` in {base_dir} with "
+            f"GOOGLE_APPLICATION_CREDENTIALS={_credentials_file(vpc)}."
+        ))
+
+
+def _note_error(vpc: VirtualNetwork, message: str) -> VPCDeploymentError:
+    """Log message, add it to the network's gcluster.log (shown on its
+    page) and return the error to raise."""
+    logger.error(message)
+    try:
+        with get_log_file(vpc).open("a", encoding="utf-8") as log:
+            log.write(f"\nOFE: {message}\n")
+    except OSError:
+        pass
+    return VPCDeploymentError(message)
+
+
+def _deploy_ever_run(vpc: VirtualNetwork) -> bool:
+    """Whether gcluster.log records a `gcluster deploy`. Without a log there
+    is no telling, so a deploy is assumed."""
+    try:
+        log = get_log_file(vpc).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return "\n$ gcluster deploy " in log
 
 
 def _network_description(blueprint_file: Path, vpc: VirtualNetwork):
@@ -142,9 +210,13 @@ def _network_description(blueprint_file: Path, vpc: VirtualNetwork):
     network name may shorten (_NAME_PREFIX_LEN).
     """
     if blueprint_file.exists():
+        # Errors are not caught on purpose: guessing a description for an
+        # existing network would make the vpc module recreate it.
         bp = yaml.safe_load(blueprint_file.read_text(encoding="utf-8"))
-        settings = bp["deployment_groups"][0]["modules"][0]["settings"]
-        return settings.get("network_description")
+        group = next(g for g in bp["deployment_groups"]
+                     if g["group"] == _GROUP)
+        network = next(m for m in group["modules"] if m["id"] == "network")
+        return network["settings"].get("network_description")
     return f"OFE network {vpc.name}"
 
 
@@ -163,6 +235,9 @@ def blueprint(vpc: VirtualNetwork, subnets: list, description=None) -> dict:
         "allowed_ssh_ip_ranges": ["0.0.0.0/0"],
         # Replaced by the wider rule below.
         "enable_internal_traffic": False,
+        # As the earlier Terraform template: NAT addresses allocated on
+        # demand, not static ones billed while idle.
+        "nat_ip_allocate_option": "AUTO_ONLY",
     }
     if description:
         network_settings["network_description"] = description

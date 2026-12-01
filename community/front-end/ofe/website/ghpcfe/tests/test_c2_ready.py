@@ -73,9 +73,9 @@ class PongMarksReadyTests(unittest.TestCase):
         self.cluster = mock.MagicMock()
         self.c2, self.stubs = _load_c2(self.cluster)
 
-    def _pong(self, source_id):
+    def _pong(self, source_id, ping_id="ready-check-7"):
         with mock.patch.dict(sys.modules, self.stubs):
-            return self.c2.c2_pong({"id": "ready-check-7"}, source_id)
+            return self.c2.c2_pong({"id": ping_id}, source_id)
 
     def test_pong_marks_only_an_initialising_cluster_ready(self):
         self.assertTrue(self._pong("cluster_7"))
@@ -91,6 +91,18 @@ class PongMarksReadyTests(unittest.TestCase):
         self.cluster.objects.filter.assert_not_called()
 
 
+    def test_only_the_ready_check_answer_counts(self):
+        # "initialising" also covers a running Sync.
+        for ping_id in ("other-ping", "ready-check-8", None):
+            with self.subTest(ping_id=ping_id):
+                self._pong("cluster_7", ping_id)
+        self.cluster.objects.filter.assert_not_called()
+
+    def test_database_error_still_acknowledges_the_message(self):
+        self.cluster.objects.filter.side_effect = RuntimeError("db down")
+        self.assertTrue(self._pong("cluster_7"))
+
+
 class PingClusterTests(unittest.TestCase):
 
     def setUp(self):
@@ -102,7 +114,7 @@ class PingClusterTests(unittest.TestCase):
         kwargs = self.c2._C2STATE.send_message.call_args.kwargs
         self.assertEqual(kwargs["command"], "PING")
         self.assertEqual(kwargs["target"], "cluster_7")
-        self.assertIn("id", kwargs["message"])
+        self.assertEqual(kwargs["message"], {"id": "ready-check-7"})
 
     def test_ping_failure_is_not_raised(self):
         self.c2._C2STATE.send_message.side_effect = RuntimeError("pubsub down")

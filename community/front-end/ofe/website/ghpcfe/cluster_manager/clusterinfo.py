@@ -92,9 +92,10 @@ class ClusterInfo:
         self._prepare_bootstrap_gcs()
 
     def start_cluster(self, credentials):
-        # A Retry of a cluster whose earlier apply succeeded must not forget
-        # that its resources exist.
-        if self.cluster.cloud_state != "m":
+        # A Retry of a cluster whose earlier apply succeeded, or whose
+        # destroy failed part-way ("um"), must not forget that its resources
+        # may exist.
+        if self.cluster.cloud_state not in ("m", "um"):
             self.cluster.cloud_state = "nm"
         self.cluster.status = "c"
         self.cluster.save()
@@ -734,13 +735,18 @@ class ClusterInfo:
 
         except subprocess.CalledProcessError as err:
             # We can error during provisioning, in which case Terraform
-            # doesn't tear things down.
-            logger.error("gcluster deploy failed", exc_info=err)
+            # doesn't tear things down. Either gcluster deploy failed (its
+            # output is in stdout) or reading the state back did (stderr).
+            logger.error("Deploying cluster %s failed", self.cluster.id,
+                         exc_info=err)
             if err.stdout:
                 logger.info("gcluster output:\n%s\n", err.stdout.decode("utf-8"))
+            if err.stderr:
+                logger.info("stderr:\n%s\n", err.stderr.decode("utf-8"))
             raise
 
     def _destroy_cluster(self):
+        controller_sa = None
         try:
             logger.info("Invoking gcluster destroy")
             self.cluster.status = "t"
@@ -767,9 +773,10 @@ class ClusterInfo:
                 registry.save(update_fields=["status"])
                 registry_count += 1
 
-            controller_sa = self.cluster.controller_node.service_account
-
-            self.cluster.controller_node.delete()
+            # A cluster whose deploy failed early has no controller node.
+            if self.cluster.controller_node:
+                controller_sa = self.cluster.controller_node.service_account
+                self.cluster.controller_node.delete()
             self.cluster.login_nodes.all().delete()
             # Refresh so our python object gets the SET_NULL's from the above
             # deletes
@@ -782,10 +789,12 @@ class ClusterInfo:
             c2.delete_cluster_subscription(self.cluster.id, controller_sa)
             logger.info("gcluster destroy completed")
 
-        except subprocess.CalledProcessError as err:
-            logger.error("gcluster destroy failed", exc_info=err)
-            if err.stdout:
-                logger.info("gcluster output:\n%s\n", err.stdout.decode("utf-8"))
+        except Exception as err:  # pylint: disable=broad-except
+            logger.error("Destroying cluster %s failed", self.cluster.id,
+                         exc_info=err)
+            output = getattr(err, "stdout", None)  # CalledProcessError's
+            if output:
+                logger.info("gcluster output:\n%s\n", output.decode("utf-8"))
             # Some resources may remain. "Error" offers Destroy again rather
             # than leaving the cluster stuck in "Terminating".
             self.cluster.status = "e"

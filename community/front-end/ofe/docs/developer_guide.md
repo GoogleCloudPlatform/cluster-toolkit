@@ -169,14 +169,20 @@ The directory contains the following:
     collected from the web interface.
   - `\<cluster_name>_\<random_id>/` - the deployment folder written by
     `gcluster create`. OFE runs `gcluster deploy` and `gcluster destroy` on
-    it, never Terraform directly. Should there be a need to manually clean up
-    the associated cloud resources, run `gcluster destroy` on this folder.
+    it, never `terraform apply` or `terraform destroy` directly. Should there
+    be a need to manually clean up the associated cloud resources, run
+    `GOOGLE_APPLICATION_CREDENTIALS=cloud_credentials gcluster destroy
+    <deployment folder>` from `clusters/cluster_\<id>`, so that it runs as
+    the cluster's credential.
   - `gcluster.log` - output of every `gcluster` command run for the cluster,
     shown as the cluster's deployment log.
 - `vpcs/vpc_\<id>` - similar to above but holding run-time data for a virtual
   network: `vpc.yaml`, a blueprint of `modules/network/vpc`,
   `modules/network/private-service-access` (shared by every Cloud SQL
-  cluster on the network) and `modules/network/firewall-rules`.
+  cluster on the network) and `modules/network/firewall-rules`. A folder
+  with a `main.tf` and no `vpc.yaml` holds a network created from the
+  earlier Terraform template; OFE refuses to deploy or destroy it, since
+  `vpc.yaml` would take over its state and recreate the network.
 - `fs/fs_\<id>` - similar to above but holding run-time data for a filesystem.
   Currently only GCP Filestore is supported.
 

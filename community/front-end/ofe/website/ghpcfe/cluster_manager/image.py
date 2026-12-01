@@ -54,7 +54,8 @@ class ImageBackend:
         3. `gcluster create`, then `gcluster deploy`: it applies builder-env,
            passes its outputs (subnetwork, startup script) to the Packer
            group and runs the Packer build.
-        4. `gcluster destroy`: removes the builder network (the image stays).
+        4. `gcluster destroy`: removes the builder network (the image stays),
+           also after a failed build.
 
         Any failure marks the image's status as "error" (status code 'e').
 
@@ -65,8 +66,11 @@ class ImageBackend:
         self._create_image_dir()
         self._create_blueprint()
         self._run_ghpc()
-        self._create_image()
-        self._destroy_builder_env()
+        try:
+            self._create_image()
+        finally:
+            # A failed Packer build can leave builder-env (network, NAT) up.
+            self._destroy_builder_env()
 
     # Image.status -> CloudResource.cloud_state, so images report their
     # cloud state like every other resource.
@@ -216,7 +220,9 @@ deployment_groups:
                 credentials_file=self.credentials_file,
             )
         except subprocess.CalledProcessError as cpe:
-            self.update_image_status("e")
+            # A built image stays usable: only its cleanup failed.
+            if self.image.status != "r":
+                self.update_image_status("e")
             logger.error(f"gcluster destroy failed for image {self.image.id}", exc_info=cpe)
             if cpe.stdout:
                 logger.info("gcluster output:\n%s\n", cpe.stdout.decode("utf-8"))

@@ -172,6 +172,7 @@ def _fake_vpc(cloud_state="cm"):
     vpc.cloud_credential.detail = '{"project_id": "p1"}'
     subnet = mock.MagicMock()
     subnet.id = 3
+    subnet.cloud_id = ""
     subnet.is_managed = True
     subnet.cloud_region = "europe-west4"
     subnet.cidr = "10.0.0.0/24"
@@ -218,6 +219,59 @@ class StartVpcTests(unittest.TestCase):
             self._start(vpc, deploy_error=DEPLOY_FAILED)
         self.assertEqual(vpc.cloud_state, "um")
         vpc.save.assert_called()
+
+    def test_any_error_marks_vpc_unknown_not_creating(self):
+        # e.g. a corrupt vpc.yaml, or gcluster missing.
+        vpc, _ = _fake_vpc()
+        with mock.patch.object(utils, "run_gcluster",
+                               side_effect=FileNotFoundError("gcluster")):
+            with self.assertRaises(FileNotFoundError):
+                vpc_module.start_vpc(vpc)
+        self.assertEqual(vpc.cloud_state, "um")
+
+    def test_saved_subnet_names_are_kept(self):
+        vpc, subnet = _fake_vpc(cloud_state="m")
+        vpc.cloud_id = "net-abc123"
+        subnet.cloud_id = "older-subnet-name"
+        self._start(vpc)
+        self.assertEqual(subnet.cloud_id, "older-subnet-name")
+
+    def test_nat_addresses_are_allocated_on_demand(self):
+        # Static addresses (the module's default) are billed while idle.
+        vpc, _ = _fake_vpc()
+        self._start(vpc)
+        self.assertEqual(self._network_settings()["nat_ip_allocate_option"],
+                         "AUTO_ONLY")
+
+    def _write_legacy_template(self):
+        (self.dir / "main.tf").write_text("# earlier OFE VPC template\n")
+
+    def test_network_from_earlier_terraform_template_is_not_deployed(self):
+        # vpc.yaml uses the same state prefix, so deploying it would replace
+        # the live network.
+        vpc, subnet = _fake_vpc(cloud_state="m")
+        vpc.cloud_id = "projects/p1/global/networks/old"
+        subnet.cloud_id = "old-subnet-3"
+        self._write_legacy_template()
+        with mock.patch.object(utils, "run_gcluster") as run_gcluster:
+            with self.assertRaises(vpc_module.VPCDeploymentError):
+                vpc_module.start_vpc(vpc)
+        run_gcluster.assert_not_called()
+        self.assertEqual(subnet.cloud_id, "old-subnet-3")
+        self.assertFalse((self.dir / "vpc.yaml").exists())
+        self.assertEqual(vpc.cloud_state, "um")
+        self.assertIn("earlier OFE release",
+                      (self.dir / "gcluster.log").read_text())
+
+    def test_network_from_earlier_terraform_template_is_not_destroyed(self):
+        vpc, _ = _fake_vpc(cloud_state="dm")
+        vpc.cloud_id = "projects/p1/global/networks/old"
+        self._write_legacy_template()
+        with mock.patch.object(utils, "run_gcluster") as run_gcluster:
+            with self.assertRaises(vpc_module.VPCDeploymentError):
+                vpc_module.destroy_vpc(vpc)
+        run_gcluster.assert_not_called()
+        self.assertEqual(vpc.cloud_state, "um")
 
     def test_success_creates_then_deploys_and_records_names(self):
         vpc, subnet = _fake_vpc()
@@ -376,16 +430,42 @@ class StartVpcTests(unittest.TestCase):
         vpc.save.assert_called()
 
     def test_destroy_of_never_applied_vpc_just_marks_it_destroyed(self):
-        # Created, then destroyed without "Apply Cloud Changes": no cloud_id
-        # and no deployment folder, so there is nothing for gcluster to do.
-        for cloud_id in (None, "net-abc123"):
+        # Created, then destroyed without "Apply Cloud Changes" (no
+        # cloud_id), or applied but `gcluster create` failed (no deployment
+        # folder, no deploy in the log): nothing for gcluster to do.
+        log = self.dir / "gcluster.log"
+        for cloud_id, log_text in (
+            (None, None),
+            ("net-abc123", "\n$ gcluster create vpc.yaml -w\nError: bad\n"),
+        ):
             with self.subTest(cloud_id=cloud_id):
+                if log_text:
+                    log.write_text(log_text)
                 vpc, _ = _fake_vpc(cloud_state="nm")
                 vpc.cloud_id = cloud_id
                 with mock.patch.object(utils, "run_gcluster") as run_gcluster:
                     vpc_module.destroy_vpc(vpc)
                 run_gcluster.assert_not_called()
                 self.assertEqual(vpc.cloud_state, "xm")
+
+    def test_deployed_vpc_without_its_folder_is_not_marked_destroyed(self):
+        # e.g. a rebuilt server: the network may still exist and bill.
+        log = self.dir / "gcluster.log"
+        for name, log_text in (
+            ("no log", None),
+            ("deployed", "\n$ gcluster deploy net-abc123 --auto-approve\n"),
+        ):
+            with self.subTest(case=name):
+                log.unlink(missing_ok=True)
+                if log_text:
+                    log.write_text(log_text)
+                vpc, _ = _fake_vpc(cloud_state="dm")
+                vpc.cloud_id = "net-abc123"
+                with mock.patch.object(utils, "run_gcluster") as run_gcluster:
+                    with self.assertRaises(vpc_module.VPCDeploymentError):
+                        vpc_module.destroy_vpc(vpc)
+                run_gcluster.assert_not_called()
+                self.assertEqual(vpc.cloud_state, "um")
 
 
 def _cluster_info(cloud_state):
@@ -483,6 +563,41 @@ class ClusterPostApplyTests(unittest.TestCase):
                 info.start_cluster(None)
         c2.ping_cluster.assert_not_called()
 
+    def test_retry_after_failed_destroy_keeps_unknown(self):
+        info = _cluster_info("um")
+        info._run_ghpc.side_effect = RuntimeError("gcluster failed")
+        with self.assertRaises(RuntimeError):
+            info.start_cluster(None)
+        self.assertEqual(info.cluster.cloud_state, "um")
+
+    def test_destroy_of_cluster_without_controller_completes(self):
+        # A deploy that failed early never recorded a controller node.
+        info = _cluster_info("um")
+        info.cluster.controller_node = None
+        info._sweep_orphaned_compute_nodes = mock.MagicMock()
+        destroyed = mock.MagicMock(status="t", cloud_state="dm")
+        with mock.patch.object(utils, "run_gcluster"), \
+                mock.patch.object(clusterinfo, "c2") as c2, \
+                mock.patch.object(clusterinfo, "ContainerRegistry"), \
+                mock.patch.object(clusterinfo, "Cluster") as cluster_model:
+            cluster_model.objects.get.return_value = destroyed
+            info.stop_cluster()
+        self.assertEqual((destroyed.status, destroyed.cloud_state),
+                         ("d", "xm"))
+        c2.delete_cluster_subscription.assert_called_once_with(
+            info.cluster.id, None
+        )
+
+    def test_any_destroy_error_marks_cluster_error(self):
+        # e.g. gcluster missing: never left in "Terminating".
+        info = _cluster_info("m")
+        with mock.patch.object(utils, "run_gcluster",
+                               side_effect=FileNotFoundError("gcluster")):
+            with self.assertRaises(FileNotFoundError):
+                info.stop_cluster()
+        self.assertEqual(info.cluster.status, "e")
+        self.assertEqual(info.cluster.cloud_state, "um")
+
     def test_destroy_failure_marks_cluster_error_so_destroy_is_offered(self):
         # e.g. Service Networking refusing to drop a connection still in use:
         # the cluster must not stay in "Terminating", which offers no Destroy.
@@ -526,6 +641,52 @@ class ImageCloudStateTests(unittest.TestCase):
         backend, image = self._backend()
         backend.update_image_status("e")
         self.assertIsNone(image.cloud_id)
+
+
+class ImageBuilderCleanupTests(unittest.TestCase):
+    """The builder network is removed whether or not the build succeeds."""
+
+    def _backend(self, tmp, deploy_error=None, destroy_error=None):
+        image = mock.MagicMock()
+        image.id = 5
+        image.name = "img"
+        image.status = "n"
+        backend = image_module.ImageBackend.__new__(image_module.ImageBackend)
+        backend.image = image
+        backend.image_dir = Path(tmp)
+        backend.blueprint_name = "image-img"
+        backend.credentials_file = Path(tmp) / "cloud_credentials"
+        (Path(tmp) / "image-img").mkdir()
+        for step in ("_create_image_dir", "_create_blueprint", "_run_ghpc"):
+            setattr(backend, step, mock.MagicMock())
+
+        def run(base_dir, *args, credentials_file=None):
+            if args[0] == "deploy" and deploy_error:
+                raise deploy_error
+            if args[0] == "destroy" and destroy_error:
+                raise destroy_error
+
+        return backend, image, run
+
+    def test_failed_build_still_destroys_builder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend, image, run = self._backend(tmp, deploy_error=DEPLOY_FAILED)
+            with mock.patch.object(utils, "run_gcluster",
+                                   side_effect=run) as run_gcluster:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    backend.prepare()
+        self.assertEqual([c.args[1] for c in run_gcluster.call_args_list],
+                         ["deploy", "destroy"])
+        self.assertEqual(image.status, "e")
+
+    def test_cleanup_failure_keeps_built_image_ready(self):
+        failed = subprocess.CalledProcessError(1, ["gcluster", "destroy"])
+        with tempfile.TemporaryDirectory() as tmp:
+            backend, image, run = self._backend(tmp, destroy_error=failed)
+            with mock.patch.object(utils, "run_gcluster", side_effect=run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    backend.prepare()
+        self.assertEqual(image.status, "r")
 
 
 if __name__ == "__main__":

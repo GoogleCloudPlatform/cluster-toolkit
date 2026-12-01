@@ -77,26 +77,41 @@ def c2_pong(message, source_id):
         )
     else:
         logger.info("Received PONG from cluster %s", source_id)
-    _mark_initialising_cluster_ready(source_id)
+    _mark_initialising_cluster_ready(source_id, message.get("id"))
     return True
 
 
-def _mark_initialising_cluster_ready(source_id):
+def _ready_check_id(cluster_id):
+    return f"ready-check-{cluster_id}"
+
+
+def _mark_initialising_cluster_ready(source_id, ping_id):
     """A PONG proves the controller's C2 daemon is running, which it only
     does once setup has finished: the same thing its one-off "Cluster C2
     Daemon started" status message reports. Count it as that message for a
     cluster still initialising, e.g. one redeployed while its controller was
-    already up (see ping_cluster)."""
+    already up (see ping_cluster).
+
+    Only the answer to ping_cluster counts: "initialising" also covers a
+    running Sync, which another PONG must not end early.
+    """
     from ..models import Cluster
 
     match = re.fullmatch(r"cluster_(\d+)", source_id or "")
-    if not match:
+    if not match or ping_id != _ready_check_id(match.group(1)):
         return
-    # Conditional update: never overrides any status but "initialising".
-    if Cluster.objects.filter(pk=int(match.group(1)), status="i").update(
-        status="r"
-    ):
-        logger.info("Cluster %s answered PING; marked ready", match.group(1))
+    try:
+        # Conditional update: never overrides any status but "initialising".
+        if Cluster.objects.filter(pk=int(match.group(1)), status="i").update(
+            status="r"
+        ):
+            logger.info("Cluster %s answered PING; marked ready",
+                        match.group(1))
+    # As cb_cluster_status: an error here must not stop the message being
+    # acknowledged.
+    except Exception as err:  # pylint: disable=broad-except
+        logger.error("Could not mark cluster %s ready", match.group(1),
+                     exc_info=err)
 
 
 def ping_cluster(cluster_id):
@@ -106,7 +121,7 @@ def ping_cluster(cluster_id):
     try:
         _C2STATE.send_message(
             command="PING",
-            message={"id": f"ready-check-{cluster_id}"},
+            message={"id": _ready_check_id(cluster_id)},
             target=get_cluster_sub_id(cluster_id),
         )
     except Exception as err:  # pylint: disable=broad-except

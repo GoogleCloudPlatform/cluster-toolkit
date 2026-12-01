@@ -101,13 +101,20 @@ def start_filesystem(fs: Filesystem) -> None:
     fs.save()
     base_dir = _base_dir_for_fs(fs)
     creds = _get_credentials_file(fs)
+    deploying = False
     try:
         logger.info("Invoking gcluster create/deploy for fs %s:%s",
                     fs.id, fs.name)
         utils.run_gcluster(base_dir, "create", "filesystem.yaml", "-w",
                            credentials_file=creds)
+        deploying = True
         utils.run_gcluster(base_dir, "deploy", fs.name, "--auto-approve",
                            credentials_file=creds)
+        # The Filestore exists now: keep it managed (Destroy offered) even
+        # if reading its address back below fails.
+        fs.cloud_id = f"network_storage_{fs.name}"
+        fs.cloud_state = "m"
+        fs.save()
 
         logger.info("gcluster deploy complete, getting status for fs %s:%s",
                     fs.id, fs.name)
@@ -116,23 +123,37 @@ def start_filesystem(fs: Filesystem) -> None:
             {"GOOGLE_APPLICATION_CREDENTIALS": str(creds)},
         )
         data = state["outputs"][f"network_storage_{fs.name}"]["value"]
-        fs.cloud_id = f"network_storage_{fs.name}"
         fs.hostname_or_ip = data["server_ip"]
-        fs.cloud_state = "m"
         fs.save()
-    except subprocess.CalledProcessError as cpe:
-        fs.cloud_state = "nm"
-        fs.save()
-        logger.error("gcluster deploy failed", exc_info=cpe)
-        if cpe.stdout:
-            logger.info("gcluster output:\n%s\n", cpe.stdout.decode("utf-8"))
+    except Exception as err:
+        if fs.cloud_state != "m":
+            # Nothing exists if `gcluster create` failed; a failed deploy
+            # may have created some resources, so "Unknown" offers Destroy.
+            fs.cloud_state = "um" if deploying else "nm"
+            fs.save()
+        logger.error("Deploying filesystem %s failed", fs.id, exc_info=err)
+        if isinstance(err, subprocess.CalledProcessError):
+            # gcluster's output is in stdout, `terraform state pull`'s
+            # error in stderr.
+            if err.stdout:
+                logger.info("gcluster output:\n%s\n",
+                            err.stdout.decode("utf-8"))
+            if err.stderr:
+                logger.info("stderr:\n%s\n", err.stderr.decode("utf-8"))
         raise
 
 
 def destroy_filesystem(fs: Filesystem) -> None:
-    utils.run_gcluster(_base_dir_for_fs(fs), "destroy", fs.name,
-                       "--auto-approve",
-                       credentials_file=_get_credentials_file(fs))
+    try:
+        utils.run_gcluster(_base_dir_for_fs(fs), "destroy", fs.name,
+                           "--auto-approve",
+                           credentials_file=_get_credentials_file(fs))
+    except Exception:
+        # Some resources may remain. "Unknown" offers Destroy again rather
+        # than leaving the Filestore stuck in "Destroying".
+        fs.cloud_state = "um"
+        fs.save()
+        raise
 
 
 def get_terraform_dir(fs: Filesystem) -> Path:

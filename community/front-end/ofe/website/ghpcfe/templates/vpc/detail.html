@@ -20,19 +20,20 @@
   {% if "c" in object.cloud_state or "t" in object.cloud_state or "d" in object.cloud_state %}
   <meta http-equiv="refresh" content="15" />
   {% endif %}
-  {% if object.cloud_state != "nm" %}
+  {% if object.is_managed and object.cloud_state != "nm" %}
   <script>
 window.onload = function (event) {
   var xhr_ = new XMLHttpRequest();
   xhr_.open("GET", "{% url 'vpc-log' object.id %}", true);
-  xhr_.onprogress = function () {
-    $('#id_log_1').append(xhr_.responseText);
-    $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+  // responseText is everything received so far, so replace, not append.
+  function showLog() {
+    if (xhr_.status === 200) {
+      $('#id_log_1').val(xhr_.responseText);
+      $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+    }
   }
-  xhr_.onload = function () {
-    $('#id_log_1').val(xhr_.responseText);
-    $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
-  }
+  xhr_.onprogress = showLog;
+  xhr_.onload = showLog;
   xhr_.send()
 }
   </script>
@@ -173,7 +174,7 @@ window.onload = function (event) {
     </div>
     {% endif %}
 
-    {% if object.cloud_state != "nm" %}
+    {% if object.is_managed and object.cloud_state != "nm" %}
     <hr>
     <div><h5>gcluster log...</h5>
         <textarea class="log-file form-control" id="id_log_1" rows=10 disabled readonly></textarea>
