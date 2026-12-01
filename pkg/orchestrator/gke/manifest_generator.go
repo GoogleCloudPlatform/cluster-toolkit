@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -495,7 +496,7 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 			tol := corev1.Toleration{
 				Key:      t.Key,
 				Value:    t.Value,
-				Effect:   gkeTaintEffectToCoreV1(t.Effect),
+				Effect:   normalizeGKETaintEffect(t.Effect),
 				Operator: corev1.TolerationOpEqual,
 			}
 			if !slices.Contains(tolerations, tol) {
@@ -504,19 +505,6 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 		}
 	}
 	return tolerations
-}
-
-func gkeTaintEffectToCoreV1(effect string) corev1.TaintEffect {
-	switch strings.ToUpper(strings.TrimSpace(effect)) {
-	case "NO_SCHEDULE", "NOSCHEDULE":
-		return corev1.TaintEffectNoSchedule
-	case "PREFER_NO_SCHEDULE", "PREFERNOSCHEDULE":
-		return corev1.TaintEffectPreferNoSchedule
-	case "NO_EXECUTE", "NOEXECUTE":
-		return corev1.TaintEffectNoExecute
-	default:
-		return corev1.TaintEffect(effect)
-	}
 }
 
 func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, isTPU bool, consumptionModel string, reservationName string, indent int) (string, error) {
@@ -1263,4 +1251,76 @@ func sortedEnvVars(envMap map[string]string) EnvVars {
 		res[i] = EnvVar{Name: k, Value: envMap[k]}
 	}
 	return res
+}
+
+func (g *GKEOrchestrator) generatePodFailurePolicy(exitCodes []int, containerNames ...string) (string, error) {
+	if len(exitCodes) == 0 {
+		return "", nil
+	}
+
+	validCodes, err := dedupeValidExitCodes(exitCodes)
+	if err != nil || len(validCodes) == 0 {
+		return "", err
+	}
+
+	policy := map[string]interface{}{
+		"rules": buildPodFailureRules(validCodes, containerNames),
+	}
+	b, err := yaml.Marshal(policy)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func dedupeValidExitCodes(exitCodes []int) ([]int, error) {
+	var validCodes []int
+	seen := make(map[int]bool, len(exitCodes))
+	for _, code := range exitCodes {
+		if code < 1 || code > 255 {
+			return nil, fmt.Errorf("invalid exit code %d in restart-on-exit-codes: exit codes must be between 1 and 255", code)
+		}
+		if !seen[code] {
+			seen[code] = true
+			validCodes = append(validCodes, code)
+		}
+	}
+	// batch/v1 declares onExitCodes.values as +listType=set: the API server rejects unordered or duplicate
+	// lists ("must be ordered"), so sorting here is required, not cosmetic.
+	slices.Sort(validCodes)
+	return validCodes, nil
+}
+
+func buildPodFailureRules(validCodes []int, containerNames []string) []map[string]interface{} {
+	if len(containerNames) == 0 {
+		containerNames = []string{""} // one pod-wide rule
+	}
+	rules := make([]map[string]interface{}, 0, len(containerNames))
+	for _, cname := range containerNames {
+		onExitCodes := map[string]interface{}{"operator": "NotIn", "values": validCodes}
+		if cname != "" {
+			onExitCodes["containerName"] = cname
+		}
+		rules = append(rules, map[string]interface{}{"action": "FailJob", "onExitCodes": onExitCodes})
+	}
+	return rules
+}
+
+func (g *GKEOrchestrator) generateImagePullSecrets(secrets string) string {
+	if secrets == "" {
+		return ""
+	}
+	parts := strings.Split(secrets, ",")
+	var secretList []map[string]string
+	for _, s := range parts {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			secretList = append(secretList, map[string]string{"name": s})
+		}
+	}
+	if len(secretList) == 0 {
+		return ""
+	}
+	b, _ := yaml.Marshal(secretList)
+	return string(b)
 }
