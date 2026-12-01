@@ -177,9 +177,10 @@ substitutions:
   _GEMINI_MODEL: "gemini-3.1-pro-preview"
   _COMPARE_REF: ""
   _ARTIFACTS_BUCKET: ""
+# Required for custom service accounts and GitHub inline check logs.
+logsBucket: gs://${PROJECT_ID}-pr-checks-logs
 timeout: 3600s
 options:
   machineType: N1_HIGHCPU_8
   automapSubstitutions: true
   substitutionOption: ALLOW_LOOSE
-  defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET

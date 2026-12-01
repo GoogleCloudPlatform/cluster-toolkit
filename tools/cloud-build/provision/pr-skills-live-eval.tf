@@ -13,12 +13,16 @@
 # limitations under the License.
 
 variable "skills_eval_service_account" {
-  description = "Dedicated least-privilege service account resource name (projects/<project>/serviceAccounts/<email>) for live agent skill evaluation triggers (defaults to projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com when null; requires project-level roles/aiplatform.user, roles/compute.viewer, roles/serviceusage.serviceUsageViewer, roles/serviceusage.serviceUsageConsumer, roles/logging.logWriter, repo-scoped roles/artifactregistry.reader on us-central1/hpc-toolkit-repo, and bucket-scoped roles/storage.objectUser plus roles/storage.legacyBucketReader on the Cloud Build logs and eval artifacts buckets; see provision/README.md)."
+  description = "Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for live agent skill evaluation triggers (defaults to `projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/aiplatform.user`, `roles/compute.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo`, and bucket-scoped `roles/storage.objectUser` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs` and `gs://<project_id>-build-logs`; see `provision/README.md`)."
   type        = string
   default     = null
+
   validation {
-    condition     = var.skills_eval_service_account == null || can(regex("^projects/[^/]+/serviceAccounts/[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", var.skills_eval_service_account))
-    error_message = "skills_eval_service_account must be null or a dedicated custom IAM service account resource name (projects/<project>/serviceAccounts/<name>@<project>.iam.gserviceaccount.com); default Compute Engine and Cloud Build service accounts are rejected."
+    condition = var.skills_eval_service_account == null || (
+      can(regex("^projects/([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)/serviceAccounts/[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", var.skills_eval_service_account)) &&
+      !can(regex("(/serviceAccounts/service-[0-9]+@|@gcp-sa-)", var.skills_eval_service_account))
+    )
+    error_message = "skills_eval_service_account must be null or a custom IAM service account resource name (projects/<project>/serviceAccounts/<name>@<project>.iam.gserviceaccount.com); default and Google-managed service accounts are rejected."
   }
 }
 
