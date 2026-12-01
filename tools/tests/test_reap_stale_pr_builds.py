@@ -23,8 +23,10 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 import urllib.error
@@ -467,6 +469,156 @@ class GitHubTest(unittest.TestCase):
             mock_urlopen.side_effect = err
             self.assertFalse(reaper.is_commit_superseded("o/r", OLD, NEW))
 
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    def test_session_stops_after_403_or_429_and_counts_commits_fallback(self, mock_urlopen):
+        for code in (403, 429):
+            with self.subTest(code=code):
+                mock_urlopen.reset_mock()
+                session = reaper._GitHubSession(max_compare_calls=5)
+                mock_urlopen.side_effect = [_http_error(code, "limited")]
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    self.assertFalse(reaper.is_pr_closed("o/r", "1", session=session))
+                self.assertTrue(session.rate_limited)
+                self.assertIn(f"HTTP {code}", err.getvalue())
+                # Subsequent calls must be zero-network no-ops.
+                self.assertFalse(reaper.is_pr_closed("o/r", "2", session=session))
+                self.assertFalse(reaper.is_commit_superseded("o/r", OLD, NEW, session=session))
+                self.assertEqual(mock_urlopen.call_count, 1)
+
+        # Cap=2: diverged truncated compare consumes 2 calls (compare + commits), blocking the 3rd.
+        mock_urlopen.reset_mock()
+        session = reaper._GitHubSession(max_compare_calls=2)
+        base_commit = {"commit": {"committer": {"date": "2026-12-01T10:00:00Z"}}}
+        newer_commit = {"sha": NEW, "commit": {"committer": {"date": "2026-12-01T10:05:00Z"}}}
+        mock_urlopen.side_effect = [
+            _http_response({"status": "diverged", "base_commit": base_commit, "commits": []}),
+            _http_response(newer_commit),
+        ]
+        self.assertTrue(reaper.is_commit_superseded("o/r", OLD, NEW, session=session))
+        self.assertEqual(session.compare_calls, 2)
+        self.assertFalse(reaper.is_commit_superseded("o/r", MID, NEW, session=session))
+        self.assertEqual(mock_urlopen.call_count, 2)
+
+        # Cap=1: /compare uses call 1, /commits fallback is blocked and marked non-cacheable.
+        mock_urlopen.reset_mock()
+        session = reaper._GitHubSession(max_compare_calls=1)
+        mock_urlopen.side_effect = [
+            _http_response({"status": "diverged", "base_commit": base_commit, "commits": []}),
+        ]
+        outcome = reaper._check_commit_superseded("o/r", OLD, NEW, session=session)
+        self.assertEqual((outcome.superseded, outcome.cacheable), (False, False))
+        self.assertEqual(mock_urlopen.call_count, 1)
+
+
+class CompareCacheTest(unittest.TestCase):
+    """Persistent compare cache safety, TTL, LRU, and failure handling."""
+
+    def test_default_compare_cache_dir_uses_uid_under_tempdir(self):
+        expected = os.path.join(tempfile.gettempdir(), f"reap-stale-pr-builds-{os.getuid()}")
+        self.assertEqual(reaper._default_compare_cache_dir(), expected)
+
+    def test_persists_immutable_decisions_and_isolates_by_repo(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = os.path.join(tmpdir, "cache")
+            cache = reaper._CompareCache(cache_dir)
+            k1 = reaper._CompareCache.make_key("o/r1", OLD, NEW)
+            k2 = reaper._CompareCache.make_key("o/r2", OLD, NEW)
+            cache.set(k1, True, now_ts=1000.0)
+            cache.set(k2, False, now_ts=1000.0)
+            cache.save(now_ts=1000.0)
+
+            reloaded = reaper._CompareCache(cache_dir)
+            self.assertIs(reloaded.get(k1, now_ts=9999999.0), True)
+            self.assertIs(reloaded.get(k2, now_ts=9999999.0), False)
+            st = os.lstat(cache_dir)
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
+
+    def test_404_ttl_expiration(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = reaper._CompareCache(tmpdir, now_ts=1000.0)
+            key = reaper._CompareCache.make_key("o/r", OLD, NEW)
+            cache.set(key, False, ttl_seconds=reaper.NOT_FOUND_CACHE_TTL_SECONDS, now_ts=1000.0)
+            cache.save(now_ts=1000.0)
+
+            reloaded = reaper._CompareCache(tmpdir, now_ts=1000.0)
+            self.assertIs(reloaded.get(key, now_ts=1000.0 + 1799.0), False)
+            self.assertIsNone(reloaded.get(key, now_ts=1000.0 + 1800.0))
+
+    def test_prunes_expired_entries_before_lru_eviction(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = reaper._CompareCache(tmpdir, now_ts=1000.0)
+            expired_key = f"o/r:{0:040x}:{NEW}"
+            first_live_key = f"o/r:{1:040x}:{NEW}"
+            cache.set(expired_key, False, ttl_seconds=10.0, now_ts=1000.0)
+            for i in range(1, reaper.MAX_COMPARE_CACHE_ENTRIES):
+                cache.set(f"o/r:{i:040x}:{NEW}", True, now_ts=1000.0)
+            # After expired_key expires, inserting a new entry must not evict first_live_key.
+            new_key = f"o/r:{9999:040x}:{NEW}"
+            cache.set(new_key, False, now_ts=1020.0)
+            cache.save(now_ts=1020.0)
+
+            reloaded = reaper._CompareCache(tmpdir, now_ts=1020.0)
+            self.assertEqual(len(reloaded._entries), reaper.MAX_COMPARE_CACHE_ENTRIES)
+            self.assertIsNone(reloaded.get(expired_key, now_ts=1020.0))
+            self.assertIs(reloaded.get(first_live_key, now_ts=1020.0), True)
+            self.assertIs(reloaded.get(new_key, now_ts=1020.0), False)
+
+    def test_lru_eviction_caps_entries_at_max(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = reaper._CompareCache(tmpdir)
+            for i in range(reaper.MAX_COMPARE_CACHE_ENTRIES):
+                cache.set(f"o/r:{i:040x}:{NEW}", True, now_ts=1000.0)
+            # Access oldest key (i=0) to promote it, then insert one new entry.
+            k0 = f"o/r:{0:040x}:{NEW}"
+            k1 = f"o/r:{1:040x}:{NEW}"
+            self.assertIs(cache.get(k0, now_ts=1001.0), True)
+            cache.set(f"o/r:{9999:040x}:{NEW}", False, now_ts=1002.0)
+            cache.save(now_ts=1002.0)
+
+            reloaded = reaper._CompareCache(tmpdir)
+            self.assertEqual(len(reloaded._entries), reaper.MAX_COMPARE_CACHE_ENTRIES)
+            self.assertIs(reloaded.get(k0, now_ts=1003.0), True)
+            self.assertIsNone(reloaded.get(k1, now_ts=1003.0))
+
+    def test_rejects_symlink_and_unsafe_permissions_fail_safely(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_dir = os.path.join(tmpdir, "real")
+            os.makedirs(real_dir, mode=0o700)
+            symlink_dir = os.path.join(tmpdir, "sym")
+            os.symlink(real_dir, symlink_dir)
+
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                sym_cache = reaper._CompareCache(symlink_dir)
+                sym_cache.set("k", True, now_ts=100.0)
+                sym_cache.save(now_ts=100.0)
+            self.assertIn("WARNING", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(real_dir, "compare_cache.json")))
+
+            open_dir = os.path.join(tmpdir, "world_writable")
+            os.makedirs(open_dir, mode=0o777)
+            os.chmod(open_dir, 0o777)
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                open_cache = reaper._CompareCache(open_dir)
+                open_cache.set("k", True, now_ts=100.0)
+                open_cache.save(now_ts=100.0)
+            self.assertIn("WARNING", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(open_dir, "compare_cache.json")))
+
+    def test_corrupt_json_fails_safe(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            cache_file = os.path.join(tmpdir, "compare_cache.json")
+            with open(cache_file, "w", encoding="utf-8") as f:
+                f.write("{not valid json")
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                cache = reaper._CompareCache(tmpdir)
+            self.assertIn("WARNING", err.getvalue())
+            self.assertEqual(len(cache._entries), 0)
+            cache.set("k", True, now_ts=100.0)
+            cache.save(now_ts=100.0)
+            self.assertIs(reaper._CompareCache(tmpdir).get("k", now_ts=101.0), True)
+
 
 class GitLsRemoteTest(unittest.TestCase):
     """git ls-remote PR head resolution."""
@@ -619,7 +771,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
     @mock.patch("subprocess.run")
     def test_invalid_repo_rejected_before_any_calls(self, mock_run, mock_urlopen):
         with self.assertRaises(ValueError):
-            reaper.reap_stale_pr_builds("p", "../bad")
+            reaper.reap_stale_pr_builds("p", "../bad", compare_cache_dir=None)
         mock_run.assert_not_called()
         mock_urlopen.assert_not_called()
 
@@ -643,7 +795,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
             _http_response({"status": "ahead"}),
         ]
 
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r"), 2)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=None), 2)
         cancelled = [cmd[3] for cmd, _ in recorded if cmd[:3] == ["gcloud", "builds", "cancel"]]
         self.assertEqual(cancelled, ["pr1-old", "pr2-old"])
         self.assertEqual(
@@ -669,7 +821,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
         )
         mock_urlopen.return_value = _http_response({"state": "open"})
 
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7), 1)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7, compare_cache_dir=None), 1)
         self.assertEqual(
             [c.args[0].full_url for c in mock_urlopen.call_args_list],
             ["https://api.github.com/repos/o/r/pulls/7"],
@@ -688,7 +840,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
         )
         mock_urlopen.return_value = _http_response({"state": "closed"})
 
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7), 1)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7, compare_cache_dir=None), 1)
         self.assertEqual(mock_urlopen.call_count, 1)
         self.assertFalse(any(cmd[0] == "git" for cmd, _ in recorded))
         cancelled = [cmd[3] for cmd, _ in recorded if cmd[:3] == ["gcloud", "builds", "cancel"]]
@@ -704,7 +856,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
             recorded=recorded,
         )
         mock_urlopen.side_effect = _http_error(403, "rate limit exceeded")
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7), 0)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", target_pr=7, compare_cache_dir=None), 0)
         self.assertEqual([cmd[:3] for cmd, _ in recorded], [["gcloud", "builds", "list"]])
 
     @mock.patch.dict(os.environ, {}, clear=True)
@@ -713,7 +865,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
     def test_no_github_or_git_call_without_active_builds(self, mock_run, mock_urlopen):
         recorded = []
         mock_run.side_effect = _fake_subprocess([], recorded=recorded)
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r"), 0)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=None), 0)
         mock_urlopen.assert_not_called()
         self.assertEqual(len(recorded), 1)
 
@@ -724,7 +876,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
         recorded = []
         mock_run.side_effect = _fake_subprocess([_build("b", "1", OLD, create_time=PAST_OLD_TS)], recorded=recorded)
         mock_urlopen.side_effect = _http_error(403, "rate limit exceeded")
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r"), 0)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=None), 0)
         self.assertEqual([cmd[:3] for cmd, _ in recorded], [["gcloud", "builds", "list"]])
 
     @mock.patch.dict(os.environ, {}, clear=True)
@@ -743,7 +895,7 @@ class ReapStalePRBuildsTest(unittest.TestCase):
         )
         mock_urlopen.side_effect = [_http_response([{"number": 1}]), _http_response({"state": "closed"})]
 
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r"), 1)
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=None), 1)
         cancelled = [cmd[3] for cmd, _ in recorded if cmd[:3] == ["gcloud", "builds", "cancel"]]
         self.assertEqual(cancelled, ["closed-b"])
 
@@ -751,13 +903,319 @@ class ReapStalePRBuildsTest(unittest.TestCase):
     @mock.patch("urllib.request.urlopen")
     @mock.patch("subprocess.run")
     def test_dry_run_performs_no_mutations(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_cache_dir = os.path.join(tmpdir, "unused-cache")
+            recorded = []
+            mock_run.side_effect = _fake_subprocess(
+                [_build("b", "1", OLD, create_time=PAST_OLD_TS)], recorded=recorded
+            )
+            mock_urlopen.side_effect = [_http_response([]), _http_response({"state": "closed"})]
+            self.assertEqual(
+                reaper.reap_stale_pr_builds(
+                    "p", "o/r", dry_run=True, compare_cache_dir=missing_cache_dir
+                ),
+                1,
+            )
+            self.assertEqual([cmd[:3] for cmd, _ in recorded], [["gcloud", "builds", "list"]])
+            self.assertFalse(os.path.exists(missing_cache_dir))
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_compare_cache_persists_across_runs_without_consuming_budget(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = os.path.join(tmpdir, "cache")
+            builds = [
+                _build("b1", "1", OLD, create_time=PAST_OLD_TS),
+                _build("b2", "2", MID, create_time=PAST_OLD_TS),
+            ]
+            git_out = f"{NEW}\trefs/pull/1/head\n{NEW}\trefs/pull/2/head\n"
+
+            # Run 1: populates cache with ahead (PR 1) and behind (PR 2).
+            recorded1 = []
+            mock_run.side_effect = _fake_subprocess(builds, git_stdout=git_out, recorded=recorded1)
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}]),
+                _http_response({"status": "ahead"}),
+                _http_response({"status": "behind"}),
+            ]
+            self.assertEqual(
+                reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 1
+            )
+            self.assertEqual([c[0][3] for c in recorded1 if c[0][:3] == ["gcloud", "builds", "cancel"]], ["b1"])
+
+            # Run 2: cached results do not call /compare and do not consume compare budget.
+            recorded2 = []
+            mock_run.reset_mock()
+            mock_urlopen.reset_mock()
+            sha3 = "d" * 40
+            builds2 = builds + [_build("b3", "3", sha3, create_time=PAST_OLD_TS)]
+            git_out2 = git_out + f"{NEW}\trefs/pull/3/head\n"
+            mock_run.side_effect = _fake_subprocess(builds2, git_stdout=git_out2, recorded=recorded2)
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}, {"number": 3}]),
+                _http_response({"status": "ahead"}),
+            ]
+            with mock.patch.object(reaper, "MAX_COMPARE_CALLS_PER_RUN", 1):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 2
+                )
+            self.assertEqual(
+                [c.args[0].full_url for c in mock_urlopen.call_args_list],
+                [
+                    "https://api.github.com/repos/o/r/pulls?state=open&per_page=100&page=1",
+                    f"https://api.github.com/repos/o/r/compare/{sha3}...{NEW}",
+                ],
+            )
+            self.assertEqual(
+                [c[0][3] for c in recorded2 if c[0][:3] == ["gcloud", "builds", "cancel"]],
+                ["b1", "b3"],
+            )
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_compare_cache_404_ttl_and_non_caching_of_transient_errors(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = os.path.join(tmpdir, "cache")
+            builds = [_build("b1", "1", OLD, create_time=PAST_OLD_TS)]
+            git_out = f"{NEW}\trefs/pull/1/head\n"
+
+            # Run 1: 404 is cached with 30-min TTL.
+            mock_run.side_effect = _fake_subprocess(builds, git_stdout=git_out)
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}]),
+                _http_error(404, "not found"),
+            ]
+            with mock.patch("time.time", return_value=1000.0):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 0
+                )
+
+            # Run 2 (before TTL): 0 /compare calls.
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = [_http_response([{"number": 1}])]
+            with mock.patch("time.time", return_value=2000.0):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 0
+                )
+            self.assertEqual(mock_urlopen.call_count, 1)
+
+            # Run 3 (after TTL): retries /compare; 500 error is NOT cached.
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}]),
+                _http_error(500, "server error"),
+            ]
+            with mock.patch("time.time", return_value=2900.0):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 0
+                )
+            self.assertEqual(mock_urlopen.call_count, 2)
+
+            # Run 4: 500 was not cached, so /compare is attempted again and succeeds.
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}]),
+                _http_response({"status": "ahead"}),
+            ]
+            with mock.patch("time.time", return_value=2905.0):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 1
+                )
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_dry_run_reads_existing_cache_without_writing_updates(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = os.path.join(tmpdir, "cache")
+            seed = reaper._CompareCache(cache_dir)
+            seed.set(reaper._CompareCache.make_key("o/r", OLD, NEW), True, now_ts=1000.0)
+            seed.save(now_ts=1000.0)
+            cache_file = os.path.join(cache_dir, "compare_cache.json")
+            with open(cache_file, encoding="utf-8") as f:
+                before = f.read()
+
+            builds = [
+                _build("cached-b", "1", OLD, create_time=PAST_OLD_TS),
+                _build("uncached-b", "2", MID, create_time=PAST_OLD_TS),
+            ]
+            git_out = f"{NEW}\trefs/pull/1/head\n{NEW}\trefs/pull/2/head\n"
+            mock_run.side_effect = _fake_subprocess(builds, git_stdout=git_out)
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}]),
+                _http_response({"status": "ahead"}),
+            ]
+            self.assertEqual(
+                reaper.reap_stale_pr_builds("p", "o/r", dry_run=True, compare_cache_dir=cache_dir),
+                2,
+            )
+            with open(cache_file, encoding="utf-8") as f:
+                self.assertEqual(f.read(), before)
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_403_and_429_stop_all_rest_calls_but_keep_cached_and_fast_path(self, mock_run, mock_urlopen):
+        for code in (403, 429):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmpdir:
+                cache_dir = os.path.join(tmpdir, "cache")
+                seed = reaper._CompareCache(cache_dir)
+                sha4 = "d" * 40
+                seed.set(reaper._CompareCache.make_key("o/r", sha4, NEW), True, now_ts=1000.0)
+                seed.save(now_ts=1000.0)
+
+                builds = [
+                    _build("pr1-miss", "1", OLD, create_time=PAST_OLD_TS),
+                    _build("pr2-miss", "2", MID, create_time=PAST_OLD_TS),
+                    _build("pr3-closed", "3", OLD, create_time=PAST_OLD_TS),
+                    _build("pr4-cached", "4", sha4, create_time=PAST_OLD_TS),
+                    _build("pr5-old-fast", "5", OLD, create_time=PAST_OLD_TS),
+                    _build("pr5-head-fast", "5", NEW, create_time=PAST_NEW_TS),
+                ]
+                git_out = "\n".join(
+                    f"{NEW}\trefs/pull/{n}/head" for n in (1, 2, 4, 5)
+                ) + "\n"
+                recorded = []
+                mock_run.reset_mock()
+                mock_urlopen.reset_mock()
+                mock_run.side_effect = _fake_subprocess(builds, git_stdout=git_out, recorded=recorded)
+                mock_urlopen.side_effect = [
+                    _http_response([{"number": n} for n in (1, 2, 4, 5)]),
+                    _http_error(code, "rate limited"),
+                ]
+
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 2
+                )
+                # Only /pulls?state=open and the single /compare that triggered 403/429 were called.
+                self.assertEqual(
+                    [c.args[0].full_url for c in mock_urlopen.call_args_list],
+                    [
+                        "https://api.github.com/repos/o/r/pulls?state=open&per_page=100&page=1",
+                        f"https://api.github.com/repos/o/r/compare/{OLD}...{NEW}",
+                    ],
+                )
+                cancelled = [c[0][3] for c in recorded if c[0][:3] == ["gcloud", "builds", "cancel"]]
+                self.assertEqual(cancelled, ["pr4-cached", "pr5-old-fast"])
+                # Transient rate-limit must not be cached on disk.
+                self.assertIsNone(
+                    reaper._CompareCache(cache_dir).get(
+                        reaper._CompareCache.make_key("o/r", OLD, NEW), now_ts=1001.0
+                    )
+                )
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_diverged_commits_fallback_caching_and_budget_cap(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = os.path.join(tmpdir, "cache")
+            base_commit = {"commit": {"committer": {"date": "2026-12-01T10:00:00Z"}}}
+            newer_commit = {"sha": NEW, "commit": {"committer": {"date": "2026-12-01T10:05:00Z"}}}
+            older_commit = {"sha": NEW, "commit": {"committer": {"date": "2026-12-01T09:55:00Z"}}}
+            sha3 = "d" * 40
+            builds = [
+                _build("b1", "1", OLD, create_time=PAST_OLD_TS),
+                _build("b2", "2", MID, create_time=PAST_OLD_TS),
+                _build("b3", "3", sha3, create_time=PAST_OLD_TS),
+            ]
+            git_out = f"{NEW}\trefs/pull/1/head\n{NEW}\trefs/pull/2/head\n{NEW}\trefs/pull/3/head\n"
+            mock_run.side_effect = _fake_subprocess(builds, git_stdout=git_out)
+            # PR 1: diverged truncated -> /compare (1) + /commits (2) -> True (cached).
+            # PR 2: budget already 2 -> skipped with 0 REST calls (not cached).
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}, {"number": 3}]),
+                _http_response({"status": "diverged", "base_commit": base_commit, "commits": []}),
+                _http_response(newer_commit),
+            ]
+            with mock.patch.object(reaper, "MAX_COMPARE_CALLS_PER_RUN", 2):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 1
+                )
+            self.assertEqual(mock_urlopen.call_count, 3)
+
+            # Run 2: PR 1 is a cache hit (0 calls). PR 2 hits /compare (1) + /commits 404 (2, not cached).
+            # PR 3 tries /compare -> cap reached.
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}, {"number": 3}]),
+                _http_response({"status": "diverged", "base_commit": base_commit, "commits": []}),
+                _http_error(404, "commit missing"),
+            ]
+            with mock.patch.object(reaper, "MAX_COMPARE_CALLS_PER_RUN", 2):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 1
+                )
+            self.assertEqual(mock_urlopen.call_count, 3)
+            # Verify /commits 404 was NOT cached on disk.
+            reloaded = reaper._CompareCache(cache_dir)
+            self.assertIs(reloaded.get(reaper._CompareCache.make_key("o/r", OLD, NEW)), True)
+            self.assertIsNone(reloaded.get(reaper._CompareCache.make_key("o/r", MID, NEW)))
+
+            # Run 3: PR 2 retries and gets inline older diverged result -> False (cached permanently).
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = [
+                _http_response([{"number": 1}, {"number": 2}, {"number": 3}]),
+                _http_response({"status": "diverged", "base_commit": base_commit, "commits": [older_commit]}),
+                _http_response({"status": "ahead"}),
+            ]
+            with mock.patch.object(reaper, "MAX_COMPARE_CALLS_PER_RUN", 2):
+                self.assertEqual(
+                    reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=cache_dir), 2
+                )
+            self.assertIs(
+                reaper._CompareCache(cache_dir).get(reaper._CompareCache.make_key("o/r", MID, NEW)),
+                False,
+            )
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_403_in_is_pr_closed_stops_subsequent_rest_calls(self, mock_run, mock_urlopen):
+        builds = [
+            _build("closed-1", "1", OLD, create_time=PAST_OLD_TS),
+            _build("closed-2", "2", OLD, create_time=PAST_OLD_TS),
+            _build("open-miss", "3", MID, create_time=PAST_OLD_TS),
+            _build("open-fast-old", "4", OLD, create_time=PAST_OLD_TS),
+            _build("open-fast-head", "4", NEW, create_time=PAST_NEW_TS),
+        ]
         recorded = []
         mock_run.side_effect = _fake_subprocess(
-            [_build("b", "1", OLD, create_time=PAST_OLD_TS)], recorded=recorded
+            builds,
+            git_stdout=f"{NEW}\trefs/pull/3/head\n{NEW}\trefs/pull/4/head\n",
+            recorded=recorded,
         )
-        mock_urlopen.side_effect = [_http_response([]), _http_response({"state": "closed"})]
-        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", dry_run=True), 1)
-        self.assertEqual([cmd[:3] for cmd, _ in recorded], [["gcloud", "builds", "list"]])
+        mock_urlopen.side_effect = [
+            _http_response([{"number": 3}, {"number": 4}]),
+            _http_error(403, "rate limit exceeded"),
+        ]
+        self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r", compare_cache_dir=None), 1)
+        self.assertEqual(
+            [c.args[0].full_url for c in mock_urlopen.call_args_list],
+            [
+                "https://api.github.com/repos/o/r/pulls?state=open&per_page=100&page=1",
+                "https://api.github.com/repos/o/r/pulls/1",
+            ],
+        )
+        cancelled = [c[0][3] for c in recorded if c[0][:3] == ["gcloud", "builds", "cancel"]]
+        self.assertEqual(cancelled, ["open-fast-old"])
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    @mock.patch("urllib.request.urlopen")
+    @mock.patch("subprocess.run")
+    def test_uses_default_compare_cache_dir_when_omitted(self, mock_run, mock_urlopen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            default_dir = os.path.join(tmpdir, "default-cache")
+            mock_run.side_effect = _fake_subprocess(
+                [_build("b1", "1", OLD, create_time=PAST_OLD_TS)],
+                git_stdout=f"{NEW}\trefs/pull/1/head\n",
+            )
+            mock_urlopen.side_effect = [_http_response([{"number": 1}]), _http_response({"status": "ahead"})]
+            with mock.patch.object(reaper, "_default_compare_cache_dir", return_value=default_dir):
+                self.assertEqual(reaper.reap_stale_pr_builds("p", "o/r"), 1)
+            self.assertTrue(os.path.exists(os.path.join(default_dir, "compare_cache.json")))
 
     def test_cli_validation_rejects_bad_repo_and_non_positive_pr(self):
         for bad_args in (
