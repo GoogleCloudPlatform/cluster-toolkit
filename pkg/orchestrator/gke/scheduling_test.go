@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -904,5 +905,50 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 	}}
 	if !orcTaintedNAP.shouldPinCPUMachine(true, "", "", "", "", "n2d-standard-64") {
 		t.Errorf("expected NAP full-node CPU job to pin when only matching static pool is tainted")
+	}
+}
+
+func TestNormalizeGKETaintEffect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want corev1.TaintEffect
+	}{
+		{"NO_SCHEDULE", corev1.TaintEffectNoSchedule},
+		{"NoSchedule", corev1.TaintEffectNoSchedule},
+		{"  noschedule  ", corev1.TaintEffectNoSchedule},
+		{"PREFER_NO_SCHEDULE", corev1.TaintEffectPreferNoSchedule},
+		{"PreferNoSchedule", corev1.TaintEffectPreferNoSchedule},
+		{"NO_EXECUTE", corev1.TaintEffectNoExecute},
+		{"NoExecute", corev1.TaintEffectNoExecute},
+		{"  CustomEffect  ", corev1.TaintEffect("CustomEffect")},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeGKETaintEffect(tc.in); got != tc.want {
+			t.Errorf("normalizeGKETaintEffect(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestResolveK8sGKETPUAcceleratorLabel_NoPoolFallbackNeverEmitsRawMachineType(t *testing.T) {
+	orc := &GKEOrchestrator{
+		mode:              orchestrator.TypeK8s,
+		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}},
+	}
+	for machineType, want := range map[string]string{
+		"ct5l-hightpu-8t":   "",
+		"bm-host":           "",
+		"ct5lp-hightpu-4t":  "tpu-v5-lite-podslice",
+		"ct6e-standard-4t":  "tpu-v6e-slice",
+		"tpu7x-standard-4t": "tpu7x",
+	} {
+		if got := orc.resolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
+			t.Errorf("resolveK8sGKEAcceleratorLabel(%q, no pool) = %q, want %q", machineType, got, want)
+		}
+	}
+	observed := JobProfile{K8sPool: &k8s.PoolCapacity{IsTPU: true, GKETPUAcceleratorLabel: "tpu-v5-lite-device"}}
+	if got := orc.resolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
+		t.Errorf("resolveK8sGKEAcceleratorLabel(ct5l-hightpu-8t, observed pool) = %q, want tpu-v5-lite-device", got)
 	}
 }

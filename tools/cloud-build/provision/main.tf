@@ -22,4 +22,8 @@ locals {
   ref_main        = "refs/heads/main"
   ref_develop     = "refs/heads/develop"
   notify_chat_tag = "notify_chat_on_failure"
+  pr_validation_service_account = coalesce(
+    var.pr_validation_service_account,
+    "projects/${var.project_id}/serviceAccounts/pr-validation-runner@${var.project_id}.iam.gserviceaccount.com",
+  )
 }

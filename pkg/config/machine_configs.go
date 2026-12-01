@@ -21,18 +21,32 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zclconf/go-cty/cty"
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
 )
 
+const machineTypeAPITimeout = 30 * time.Second
+
+// gceCustomMachineTypeRegex matches GCE CPU-only custom machine types
+// ([series-]custom-<vcpus>-<memoryMb>[-ext]) for general-purpose custom-capable series,
+// which are dynamically constructed at instance creation and return 404 from compute.v1.machineTypes.get.
+var gceCustomMachineTypeRegex = regexp.MustCompile(`^(?:(?:e2|n1|n2|n2d|n4|n4a|n4d)-)?custom-(\d+)-(\d+)(?:-ext)?$`)
+
 var (
 	machineTypeCache sync.Map // map[string]*compute.MachineType
+	computeMu        sync.Mutex
 	computeService   *compute.Service
-	computeOnce      sync.Once
+	// newComputeService is overridden in tests.
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		return compute.NewService(ctx)
+	}
 	// getMachineType is overridden in tests.
 	getMachineType = GetMachineType
 )
@@ -100,13 +114,11 @@ func extractMachineParams(m *Module, bp Blueprint) (string, string, string) {
 }
 
 func ParseTPUCount(machineType string) int {
-	if !strings.HasPrefix(machineType, "ct") && !strings.HasPrefix(machineType, "tpu") {
+	lower := strings.ToLower(strings.TrimSpace(machineType))
+	if !strings.HasPrefix(lower, "ct") && !strings.HasPrefix(lower, "tpu") {
 		return 0
 	}
-	parts := strings.Split(machineType, "-")
-	if len(parts) == 0 {
-		return 0
-	}
+	parts := strings.Split(lower, "-")
 	suffix := parts[len(parts)-1]
 	if !strings.HasSuffix(suffix, "t") {
 		return 0
@@ -134,6 +146,45 @@ func ResolveAcceleratorInfo(mt *compute.MachineType, machineType string) (count 
 	return 0, "", isTPU
 }
 
+func parseCustomMachineType(machineType string) (*compute.MachineType, bool) {
+	lower := strings.ToLower(strings.TrimSpace(machineType))
+	m := gceCustomMachineTypeRegex.FindStringSubmatch(lower)
+	if len(m) != 3 {
+		return nil, false
+	}
+	vcpus, err1 := strconv.ParseInt(m[1], 10, 64)
+	memMb, err2 := strconv.ParseInt(m[2], 10, 64)
+	if err1 != nil || err2 != nil || vcpus <= 0 || memMb <= 0 {
+		return nil, false
+	}
+	return &compute.MachineType{
+		Name:      machineType,
+		GuestCpus: vcpus,
+		MemoryMb:  memMb,
+	}, true
+}
+
+func getComputeService() (*compute.Service, error) {
+	computeMu.Lock()
+	defer computeMu.Unlock()
+	if computeService != nil {
+		return computeService, nil
+	}
+	// Pass a long-lived background context: compute.NewService binds ctx to the
+	// underlying OAuth2 TokenSource, so cancelling a short-lived context on return
+	// would break subsequent token fetches/refreshes. Per-RPC timeouts are enforced
+	// on MachineTypes.Get(...).Context(ctx).
+	s, err := newComputeService(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize compute service: %w", err)
+	}
+	if s == nil {
+		return nil, fmt.Errorf("compute service is not initialized")
+	}
+	computeService = s
+	return computeService, nil
+}
+
 // GetMachineType fetches machine type information from GCP Compute API with caching.
 func GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	cacheKey := fmt.Sprintf("%s/%s/%s", project, zone, machineType)
@@ -141,21 +192,19 @@ func GetMachineType(project, zone, machineType string) (*compute.MachineType, er
 		return cached.(*compute.MachineType), nil
 	}
 
-	var initErr error
-	computeOnce.Do(func() {
-		s, err := compute.NewService(context.Background())
-		if err != nil {
-			initErr = fmt.Errorf("failed to initialize compute service: %w", err)
-			return
-		}
-		computeService = s
-	})
-
-	if initErr != nil {
-		return nil, initErr
+	if custom, ok := parseCustomMachineType(machineType); ok {
+		machineTypeCache.Store(cacheKey, custom)
+		return custom, nil
 	}
 
-	res, err := computeService.MachineTypes.Get(project, zone, machineType).Do()
+	svc, err := getComputeService()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), machineTypeAPITimeout)
+	defer cancel()
+	res, err := svc.MachineTypes.Get(project, zone, machineType).Context(ctx).Do()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get machine type info for machine_type=%s zone=%s project=%s: %w", machineType, zone, project, err)
 	}
@@ -321,8 +370,5 @@ func buildOutputConfigStruct(machineType string, mt *compute.MachineType) Output
 
 // ClearMachineTypeCache clears the machine type cache. Used for testing.
 func ClearMachineTypeCache() {
-	machineTypeCache.Range(func(key, value interface{}) bool {
-		machineTypeCache.Delete(key)
-		return true
-	})
+	machineTypeCache.Clear()
 }
