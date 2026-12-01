@@ -6597,11 +6597,17 @@ func TestGenericObservedNodeSelector_AMDAndVendorFallback(t *testing.T) {
 		t.Errorf("unknown vendor resource leaked product label: %v", selUnknownVendor)
 	}
 
-	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Intel-Max"}
+	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Max_1550"}
 	selIntel := map[string]string{}
 	orc.applyGenericObservedNodeSelector(selIntel, nil, JobProfile{K8sPool: &intelPool}, "", "", true)
-	if len(selIntel) != 0 {
-		t.Errorf("Intel pool with empty product key emitted unexpected selector: %v", selIntel)
+	if selIntel[k8s.IntelGPUProductLabel] != "Max_1550" || selIntel[k8s.NvidiaGPUProductLabel] != "" {
+		t.Errorf("Intel fallback key selector = %v, want gpu.intel.com/product only", selIntel)
+	}
+	customPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "example.com/gpu", GPUProductLabel: "Custom-X1"}
+	selCustom := map[string]string{}
+	orc.applyGenericObservedNodeSelector(selCustom, nil, JobProfile{K8sPool: &customPool}, "", "", true)
+	if len(selCustom) != 0 {
+		t.Errorf("unrecognized vendor pool emitted unexpected selector: %v", selCustom)
 	}
 }
 

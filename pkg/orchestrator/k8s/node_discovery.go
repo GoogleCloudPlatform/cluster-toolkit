@@ -46,6 +46,9 @@ const (
 	// BetaAMDGPUProductLabel is the legacy product-name label emitted alongside
 	// AMDGPUProductLabel by the AMD GPU Operator / ROCm/k8s-device-plugin Node Labeller.
 	BetaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
+	// IntelGPUProductLabel is emitted by Intel Device Plugins for Kubernetes / Node Feature Discovery (NFD)
+	// for Intel Data Center GPUs (e.g., Flex_170, Max_1550).
+	IntelGPUProductLabel = "gpu.intel.com/product"
 
 	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
 	BetaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
@@ -648,6 +651,8 @@ func DefaultGPUProductLabelKey(gpuResourceName string) string {
 		return NvidiaGPUProductLabel
 	case strings.HasPrefix(res, "amd.com/"):
 		return AMDGPUProductLabel
+	case strings.HasPrefix(res, "gpu.intel.com/"):
+		return IntelGPUProductLabel
 	default:
 		return ""
 	}
@@ -669,8 +674,10 @@ func pickNodeGPUProductLabel(labels map[string]string, gpuResourceName string) (
 		return firstMatchingLabel(labels, NvidiaGPUProductLabel)
 	case strings.HasPrefix(res, "amd.com/"):
 		return firstMatchingLabel(labels, AMDGPUProductLabel, BetaAMDGPUProductLabel)
+	case strings.HasPrefix(res, "gpu.intel.com/"):
+		return firstMatchingLabel(labels, IntelGPUProductLabel)
 	case res == "":
-		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel)
+		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel, IntelGPUProductLabel)
 	default:
 		return "", ""
 	}
@@ -965,21 +972,25 @@ func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
 }
 
 func selectGPUPoolCap(inv *Inventory) *PoolCapacity {
-	var best *PoolCapacity
+	var best PoolCapacity
 	bestName := ""
+	hasBest := false
 
 	for _, name := range inv.PoolNames {
 		pool := inv.Pools[name]
 		if !pool.IsGPU {
 			continue
 		}
-		if best == nil || isBetterGPUPool(name, pool, bestName, *best) {
-			p := pool
-			best = &p
+		if !hasBest || isBetterGPUPool(name, pool, bestName, best) {
+			best = pool
 			bestName = name
+			hasBest = true
 		}
 	}
-	return best
+	if !hasBest {
+		return nil
+	}
+	return &best
 }
 
 func isBetterGPUPool(candName string, cand PoolCapacity, curName string, cur PoolCapacity) bool {

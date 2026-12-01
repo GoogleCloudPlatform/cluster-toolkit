@@ -1921,10 +1921,19 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 			InstanceTypeLabel:     "intel-box",
 			NvidiaGPUProductLabel: "STRAY_NVIDIA",
 		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
+		makeNode("intel-max", map[string]string{
+			InstanceTypeLabel:     "intel-max-box",
+			IntelGPUProductLabel:  "Max_1550",
+			NvidiaGPUProductLabel: "STRAY_NVIDIA",
+		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
 		makeNode("restarting-amd", map[string]string{
 			InstanceTypeLabel:  "amd-restarting",
 			AMDGPUProductLabel: "AMD_INSTINCT_MI300X",
 		}, map[string]interface{}{"cpu": "64", "amd.com/gpu": "0"}, true),
+		makeNode("restarting-intel", map[string]string{
+			InstanceTypeLabel:    "intel-restarting",
+			IntelGPUProductLabel: "Flex_170",
+		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/i915": "0"}, true),
 	}
 	inv, err := DiscoverInventory(&fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: nodes},
@@ -1938,10 +1947,12 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 	assertVendorProductPool(t, inv, "", "AMD_INSTINCT_MI250X", BetaAMDGPUProductLabel, "AMD_INSTINCT_MI250X")
 	// Mixed GA + beta product keys in the same pool must clear BOTH key and value.
 	assertVendorProductPool(t, inv, "amd-mixed-box", "", "", "")
-	// Intel pool ignores stray NVIDIA product labels.
+	// Intel pool ignores stray NVIDIA product labels and resolves Intel's NFD product label when present.
 	assertVendorProductPool(t, inv, "intel-box", "", "", "")
-	// Restarting 0-GPU node falls back to AMD product label when NVIDIA label is absent.
+	assertVendorProductPool(t, inv, "intel-max-box", "", IntelGPUProductLabel, "Max_1550")
+	// Restarting 0-GPU nodes fall back to AMD/Intel product labels when NVIDIA label is absent.
 	assertVendorProductPool(t, inv, "amd-restarting", "", AMDGPUProductLabel, "AMD_INSTINCT_MI300X")
+	assertVendorProductPool(t, inv, "intel-restarting", "", IntelGPUProductLabel, "Flex_170")
 
 	for _, tc := range []struct {
 		res  string
@@ -1951,7 +1962,9 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 		{"nvidia.com/gpu", NvidiaGPUProductLabel},
 		{"nvidia.com/mig-1g.5gb", NvidiaGPUProductLabel},
 		{"amd.com/gpu", AMDGPUProductLabel},
-		{"gpu.intel.com/xe", ""},
+		{"gpu.intel.com/xe", IntelGPUProductLabel},
+		{"gpu.intel.com/i915", IntelGPUProductLabel},
+		{"example.com/gpu", ""},
 	} {
 		if got := DefaultGPUProductLabelKey(tc.res); got != tc.want {
 			t.Errorf("DefaultGPUProductLabelKey(%q) = %q, want %q", tc.res, got, tc.want)
