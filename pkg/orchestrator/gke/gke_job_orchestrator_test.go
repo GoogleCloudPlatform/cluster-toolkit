@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -6574,40 +6575,59 @@ func TestGenericObservedNodeSelector_AMDAndVendorFallback(t *testing.T) {
 		t.Errorf("AMD nodeSelector = %q, want amd.com/gpu.product-name and no nvidia label", selYAML)
 	}
 
-	// Empty GPUProductLabelKey falls back by vendor: AMD -> amd.com/gpu.product-name, Intel/unknown -> none.
+	// Empty GPUProductLabelKey falls back by vendor: AMD -> amd.com/gpu.product-name, Intel -> gpu.intel.com/product, unknown -> none.
 	amdNoKey := amdPool
 	amdNoKey.GPUProductLabelKey = ""
-	selNoKey := map[string]string{}
-	orc.applyGenericObservedNodeSelector(selNoKey, nil, JobProfile{K8sPool: &amdNoKey}, "", "", true)
-	if selNoKey[k8s.AMDGPUProductLabel] != "AMD_INSTINCT_MI300X" || selNoKey[k8s.NvidiaGPUProductLabel] != "" {
-		t.Errorf("AMD fallback key selector = %v, want amd.com/gpu.product-name only", selNoKey)
-	}
-
-	// Empty pool GPUResourceName uses profile.GPUResourceName when present, and fails closed (no NVIDIA leak) when unknown.
 	amdNoRes := amdNoKey
 	amdNoRes.GPUResourceName = ""
-	selFromProfile := map[string]string{}
-	orc.applyGenericObservedNodeSelector(selFromProfile, nil, JobProfile{K8sPool: &amdNoRes, GPUResourceName: "amd.com/gpu"}, "", "", true)
-	if selFromProfile[k8s.AMDGPUProductLabel] != "AMD_INSTINCT_MI300X" || selFromProfile[k8s.NvidiaGPUProductLabel] != "" {
-		t.Errorf("AMD profile-resource fallback selector = %v, want amd.com/gpu.product-name only", selFromProfile)
-	}
-	selUnknownVendor := map[string]string{}
-	orc.applyGenericObservedNodeSelector(selUnknownVendor, nil, JobProfile{K8sPool: &amdNoRes}, "", "", true)
-	if selUnknownVendor[k8s.NvidiaGPUProductLabel] != "" || selUnknownVendor[k8s.AMDGPUProductLabel] != "" {
-		t.Errorf("unknown vendor resource leaked product label: %v", selUnknownVendor)
-	}
-
 	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Max_1550"}
-	selIntel := map[string]string{}
-	orc.applyGenericObservedNodeSelector(selIntel, nil, JobProfile{K8sPool: &intelPool}, "", "", true)
-	if selIntel[k8s.IntelGPUProductLabel] != "Max_1550" || selIntel[k8s.NvidiaGPUProductLabel] != "" {
-		t.Errorf("Intel fallback key selector = %v, want gpu.intel.com/product only", selIntel)
-	}
 	customPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "example.com/gpu", GPUProductLabel: "Custom-X1"}
-	selCustom := map[string]string{}
-	orc.applyGenericObservedNodeSelector(selCustom, nil, JobProfile{K8sPool: &customPool}, "", "", true)
-	if len(selCustom) != 0 {
-		t.Errorf("unrecognized vendor pool emitted unexpected selector: %v", selCustom)
+
+	for _, tc := range []struct {
+		name        string
+		profile     JobProfile
+		computeType string
+		want        map[string]string
+	}{
+		{
+			name:    "amd_pool_resource_fallback",
+			profile: JobProfile{K8sPool: &amdNoKey},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:    "amd_profile_resource_fallback",
+			profile: JobProfile{K8sPool: &amdNoRes, GPUResourceName: "amd.com/gpu"},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:        "amd_uppercase_computetype_fallback",
+			profile:     JobProfile{K8sPool: &amdNoRes},
+			computeType: "AMD.COM/GPU",
+			want:        map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:    "unknown_vendor_fails_closed",
+			profile: JobProfile{K8sPool: &amdNoRes},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm"},
+		},
+		{
+			name:    "intel_pool_resource_fallback",
+			profile: JobProfile{K8sPool: &intelPool},
+			want:    map[string]string{k8s.IntelGPUProductLabel: "Max_1550"},
+		},
+		{
+			name:    "unrecognized_vendor_omits_product_label",
+			profile: JobProfile{K8sPool: &customPool},
+			want:    map[string]string{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := map[string]string{}
+			orc.applyGenericObservedNodeSelector(sel, nil, tc.profile, tc.computeType, "", true)
+			if !maps.Equal(sel, tc.want) {
+				t.Errorf("selector = %v, want %v", sel, tc.want)
+			}
+		})
 	}
 }
 

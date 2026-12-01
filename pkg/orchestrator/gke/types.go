@@ -357,13 +357,6 @@ type gceTPUFamilySpec struct {
 	tpu7xChipRules bool
 }
 
-type summaryComputeTarget struct {
-	computeType  string
-	source       string
-	displayLabel string
-	unlabeledCPU bool
-}
-
 // Types for GetClusterInfo unmarshaling
 type gkeNodePool struct {
 	Name   string `json:"name"`

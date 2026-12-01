@@ -271,6 +271,19 @@ func (inv *Inventory) explicitSummaryLines() []string {
 	return lines
 }
 
+// HasGPUPools reports whether any discovered pool in the inventory is a GPU pool.
+func (inv *Inventory) HasGPUPools() bool {
+	if inv == nil {
+		return false
+	}
+	for _, name := range inv.PoolNames {
+		if inv.Pools[name].IsGPU {
+			return true
+		}
+	}
+	return false
+}
+
 func (inv *Inventory) gpuSummaryLines() []string {
 	var lines []string
 	for _, name := range inv.PoolNames {
@@ -279,9 +292,6 @@ func (inv *Inventory) gpuSummaryLines() []string {
 			continue
 		}
 		lines = append(lines, formatGPUSummaryLine(name, pool))
-	}
-	if len(inv.PoolNames) == 0 && inv.GPUPoolCap != nil && inv.GPUPoolCap.IsGPU {
-		lines = append(lines, formatGPUSummaryLine("", *inv.GPUPoolCap))
 	}
 	return lines
 }
@@ -373,15 +383,18 @@ func countMatchingSlices(sliceList []SliceInfo, tpu *TPUInventory) (int, bool) {
 }
 
 func formatGPUSummaryLine(poolKey string, pool PoolCapacity) string {
-	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, poolKey, pool.GPUType, pool.GPUResourceName, "gpu")
+	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, pool.GPUType, pool.GPUResourceName, poolKey, "gpu")
 	details := []string{
 		fmt.Sprintf("%d/%d ready %s", pool.ReadyNodes, pool.TotalNodes, pluralize(pool.TotalNodes, "node", "nodes")),
 	}
 	if pool.NodePoolName != "" && pool.NodePoolName != label {
 		details = append(details, "pool="+pool.NodePoolName)
 	}
-	if pool.GPUType != "" && pool.GPUType != label {
+	if pool.GPUType != "" && !strings.EqualFold(pool.GPUType, label) {
 		details = append(details, "gpu="+pool.GPUType)
+	}
+	if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, "nvidia.com/gpu") && !strings.EqualFold(res, label) && !strings.EqualFold(res, pool.GPUType) {
+		details = append(details, "resource="+res)
 	}
 	if pool.GPUsPerNode > 0 {
 		details = append(details, fmt.Sprintf("%d %s/node", pool.GPUsPerNode, pluralize(pool.GPUsPerNode, "GPU", "GPUs")))
@@ -641,21 +654,28 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	}
 }
 
+func gpuProductLabelKeys(gpuResourceName string) []string {
+	res := strings.ToLower(strings.TrimSpace(gpuResourceName))
+	switch {
+	case strings.HasPrefix(res, "nvidia.com/"):
+		return []string{NvidiaGPUProductLabel}
+	case strings.HasPrefix(res, "amd.com/"):
+		return []string{AMDGPUProductLabel, BetaAMDGPUProductLabel}
+	case strings.HasPrefix(res, "gpu.intel.com/"):
+		return []string{IntelGPUProductLabel}
+	default:
+		return nil
+	}
+}
+
 // DefaultGPUProductLabelKey returns the standard vendor GPU product node label key for a known
 // gpuResourceName vendor prefix when a caller provides GPUProductLabel without GPUProductLabelKey.
 // Returns "" for empty or unrecognized vendors so callers fail closed rather than guessing a vendor label.
 func DefaultGPUProductLabelKey(gpuResourceName string) string {
-	res := strings.TrimSpace(gpuResourceName)
-	switch {
-	case strings.HasPrefix(res, "nvidia.com/"):
-		return NvidiaGPUProductLabel
-	case strings.HasPrefix(res, "amd.com/"):
-		return AMDGPUProductLabel
-	case strings.HasPrefix(res, "gpu.intel.com/"):
-		return IntelGPUProductLabel
-	default:
-		return ""
+	if keys := gpuProductLabelKeys(gpuResourceName); len(keys) > 0 {
+		return keys[0]
 	}
+	return ""
 }
 
 func firstMatchingLabel(labels map[string]string, keys ...string) (key, val string) {
@@ -668,19 +688,10 @@ func firstMatchingLabel(labels map[string]string, keys ...string) (key, val stri
 }
 
 func pickNodeGPUProductLabel(labels map[string]string, gpuResourceName string) (key, val string) {
-	res := strings.TrimSpace(gpuResourceName)
-	switch {
-	case strings.HasPrefix(res, "nvidia.com/"):
-		return firstMatchingLabel(labels, NvidiaGPUProductLabel)
-	case strings.HasPrefix(res, "amd.com/"):
-		return firstMatchingLabel(labels, AMDGPUProductLabel, BetaAMDGPUProductLabel)
-	case strings.HasPrefix(res, "gpu.intel.com/"):
-		return firstMatchingLabel(labels, IntelGPUProductLabel)
-	case res == "":
+	if strings.TrimSpace(gpuResourceName) == "" {
 		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel, IntelGPUProductLabel)
-	default:
-		return "", ""
 	}
+	return firstMatchingLabel(labels, gpuProductLabelKeys(gpuResourceName)...)
 }
 
 func pickNodeTPULabels(labels map[string]string, override LabelScheme) (rawType, topology string) {
@@ -950,7 +961,6 @@ func finalizePools(inv *Inventory, builders map[poolGroupKey]*poolBuilder) {
 		inv.Pools[name] = finalizeBuilderCapacity(b)
 	}
 	inv.CPUPoolCap = selectCPUPoolCap(inv)
-	inv.GPUPoolCap = selectGPUPoolCap(inv)
 }
 
 func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
@@ -969,47 +979,6 @@ func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
 		}
 	}
 	return best
-}
-
-func selectGPUPoolCap(inv *Inventory) *PoolCapacity {
-	var best PoolCapacity
-	bestName := ""
-	hasBest := false
-
-	for _, name := range inv.PoolNames {
-		pool := inv.Pools[name]
-		if !pool.IsGPU {
-			continue
-		}
-		if !hasBest || isBetterGPUPool(name, pool, bestName, best) {
-			best = pool
-			bestName = name
-			hasBest = true
-		}
-	}
-	if !hasBest {
-		return nil
-	}
-	return &best
-}
-
-func isBetterGPUPool(candName string, cand PoolCapacity, curName string, cur PoolCapacity) bool {
-	if c := cmp.Compare(PoolPreferenceScore(cand), PoolPreferenceScore(cur)); c != 0 {
-		return c > 0
-	}
-	if c := cmp.Compare(cand.ReadyNodes, cur.ReadyNodes); c != 0 {
-		return c > 0
-	}
-	if c := cmp.Compare(cand.TotalNodes, cur.TotalNodes); c != 0 {
-		return c > 0
-	}
-	if c := cmp.Compare(cand.GPUsPerNode, cur.GPUsPerNode); c != 0 {
-		return c > 0
-	}
-	if c := cmp.Compare(cand.AllocatableCPUMilli, cur.AllocatableCPUMilli); c != 0 {
-		return c > 0
-	}
-	return candName < curName
 }
 
 // HasUsableCapacity reports whether the pool is usable for scheduling: CPU pools are always usable,
@@ -1150,6 +1119,15 @@ func IsGPUResourceName(key string) bool {
 		}
 	}
 	return false
+}
+
+// NormalizeGPUResourceName returns the canonical lowercase GPU extended resource name.
+func NormalizeGPUResourceName(key string) (string, bool) {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if !IsGPUResourceName(k) {
+		return "", false
+	}
+	return k, true
 }
 
 func isIntelGPUMetadataKey(k string) bool {

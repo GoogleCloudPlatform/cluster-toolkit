@@ -224,10 +224,9 @@ type Inventory struct {
 	Pools     map[string]PoolCapacity
 	PoolNames []string
 
-	// CPUPoolCap, GPUPoolCap, and TPUPoolCap are tracked separately so mixed CPU control-plane +
+	// CPUPoolCap and TPUPoolCap are tracked separately so mixed CPU control-plane +
 	// accelerator worker clusters never let small CPU nodes override accelerator pod sizing.
 	CPUPoolCap *PoolCapacity
-	GPUPoolCap *PoolCapacity
 	TPUPoolCap *PoolCapacity
 
 	TPU            *TPUInventory

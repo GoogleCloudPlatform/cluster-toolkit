@@ -597,21 +597,16 @@ func (g *GKEOrchestrator) discoveredControllerGPUResources() []string {
 		return nil
 	}
 	seen := make(map[string]struct{})
-	addResource := func(pool k8s.PoolCapacity) {
+	for _, name := range g.inventory.PoolNames {
+		pool := g.inventory.Pools[name]
 		if !pool.IsGPU {
-			return
+			continue
 		}
-		res := strings.TrimSpace(pool.GPUResourceName)
+		res := strings.ToLower(strings.TrimSpace(pool.GPUResourceName))
 		if res == "" || res == "nvidia.com/gpu" || res == k8s.GKESystemTaintKey {
-			return
+			continue
 		}
 		seen[res] = struct{}{}
-	}
-	for _, name := range g.inventory.PoolNames {
-		addResource(g.inventory.Pools[name])
-	}
-	if len(g.inventory.PoolNames) == 0 && g.inventory.GPUPoolCap != nil {
-		addResource(*g.inventory.GPUPoolCap)
 	}
 	if len(seen) == 0 {
 		return nil

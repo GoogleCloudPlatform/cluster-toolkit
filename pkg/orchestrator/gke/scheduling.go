@@ -548,10 +548,23 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts SchedulingOptio
 	return indentYaml(string(b), 16), nil
 }
 
+func isK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
+	if profile.IsTPU {
+		return true
+	}
+	if profile.K8sPool != nil {
+		return profile.K8sPool.IsTPU
+	}
+	if profile.IsCPUMachine {
+		return false
+	}
+	return defaultTPUHardwareResolver.IsTPUMachine(machineType) || defaultTPUHardwareResolver.IsTPUMachine(computeType)
+}
+
 func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
 	if g.mode == orchestrator.TypeK8s {
 		target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
-		isTPU = profile.IsTPU || (profile.K8sPool != nil && profile.K8sPool.IsTPU) || (!profile.IsCPUMachine && profile.K8sPool == nil && defaultTPUHardwareResolver.IsTPUMachine(target))
+		isTPU = isK8sTPUTarget(job.ComputeType, job.MachineType, profile)
 		isGPU = !profile.IsCPUMachine && !isTPU
 		if !profile.IsCPUMachine {
 			accelLabel = g.resolveK8sGKEAcceleratorLabel(target, profile, isTPU)
@@ -649,13 +662,13 @@ func gpuProductLabelConstraintKeys(prodKey string) []string {
 	return []string{prodKey}
 }
 
-func resolveVendorGPUResourceName(pool k8s.PoolCapacity, profile JobProfile, computeType, machineType string) string {
-	if res := cmp.Or(strings.TrimSpace(pool.GPUResourceName), strings.TrimSpace(profile.GPUResourceName)); res != "" {
+func resolveVendorGPUResourceName(poolGPURes, profileGPURes, computeType, machineType string) string {
+	if res := cmp.Or(strings.TrimSpace(poolGPURes), strings.TrimSpace(profileGPURes)); res != "" {
 		return res
 	}
 	for _, q := range []string{computeType, machineType} {
-		if q = strings.TrimSpace(q); k8s.IsGPUResourceName(q) {
-			return q
+		if res, ok := k8s.NormalizeGPUResourceName(q); ok {
+			return res
 		}
 	}
 	return ""
@@ -681,7 +694,7 @@ func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinit
 		nodeSelector[k8s.InstanceTypeLabel] = pool.InstanceTypeLabel
 	}
 	if isGPU && pool.GPUProductLabel != "" {
-		vendorRes := resolveVendorGPUResourceName(pool, profile, computeType, machineType)
+		vendorRes := resolveVendorGPUResourceName(pool.GPUResourceName, profile.GPUResourceName, computeType, machineType)
 		prodKey := cmp.Or(strings.TrimSpace(pool.GPUProductLabelKey), k8s.DefaultGPUProductLabelKey(vendorRes))
 		if prodKey != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, gpuProductLabelConstraintKeys(prodKey)...) {
 			nodeSelector[prodKey] = pool.GPUProductLabel

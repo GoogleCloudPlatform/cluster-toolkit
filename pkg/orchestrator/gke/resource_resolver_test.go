@@ -2113,6 +2113,20 @@ func TestK8sResourceResolution_SuffixesAndExplicitCPUFallback(t *testing.T) {
 			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (%d, true, %v)", tc.mt, got, ok, defaulted, tc.want, tc.wantDefaulted)
 		}
 	}
+	for _, rejected := range []string{
+		"GPU.INTEL.COM/MILLICORES",
+		"gpu.intel.com/memory.max",
+		"gpu.intel.com/tiles",
+		"gpu.intel.com/xe_monitoring",
+		"gpu.intel.com/",
+		"nvidia.com/mig-",
+		"example.com/gpu",
+		"example.com/gpu-4g",
+	} {
+		if got, ok, defaulted := inferFallbackGPUCount(rejected); ok || got != 0 || defaulted {
+			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (0, false, false)", rejected, got, ok, defaulted)
+		}
+	}
 	for _, tc := range []struct {
 		mt   string
 		want int

@@ -1810,17 +1810,39 @@ func TestDiscoverInventory_OmittedTopologyAndAmbiguousSliceDoNotFabricate4t(t *t
 	}
 }
 
-func TestDiscoverInventory_GPUPoolCapRankingAndSummary(t *testing.T) {
+func TestInventory_HasGPUPools(t *testing.T) {
 	t.Parallel()
-	// Control-plane, 0-GPU unusable, system-pool, unready, and smaller pools must lose to the top ready worker GPU pool.
+	var nilInv *Inventory
+	if nilInv.HasGPUPools() {
+		t.Error("nil Inventory.HasGPUPools() = true, want false")
+	}
+	if (&Inventory{}).HasGPUPools() {
+		t.Error("empty Inventory.HasGPUPools() = true, want false")
+	}
+	cpuOnly := &Inventory{
+		PoolNames: []string{"cpu"},
+		Pools:     map[string]PoolCapacity{"cpu": {MachineType: "n2-standard-32", AllocatableCPUMilli: 31000, ReadyNodes: 1}},
+	}
+	if cpuOnly.HasGPUPools() {
+		t.Error("CPU-only Inventory.HasGPUPools() = true, want false")
+	}
+	tpuOnly := &Inventory{
+		PoolNames: []string{"tpu"},
+		Pools:     map[string]PoolCapacity{"tpu": {IsTPU: true, TPUType: "v6e", TPUsPerNode: 4, ReadyNodes: 1}},
+	}
+	if tpuOnly.HasGPUPools() {
+		t.Error("TPU-only Inventory.HasGPUPools() = true, want false")
+	}
+	restartingGPU := &Inventory{
+		PoolNames: []string{"gpu"},
+		Pools:     map[string]PoolCapacity{"gpu": {IsGPU: true, GPUsPerNode: 0, ReadyNodes: 1}},
+	}
+	if !restartingGPU.HasGPUPools() {
+		t.Error("restarting GPU Inventory.HasGPUPools() = false, want true")
+	}
+
 	nodes := []unstructured.Unstructured{
-		makeNode("ctrl-gpu", map[string]string{ControlPlaneRoleLabel: "", InstanceTypeLabel: "ctrl-gpu-8g"}, map[string]interface{}{"cpu": "64", "nvidia.com/gpu": "8"}, true),
-		makeNode("restarting-gpu", map[string]string{InstanceTypeLabel: "restarting-8g", NvidiaGPUProductLabel: "NVIDIA-H100"}, map[string]interface{}{"cpu": "64", "nvidia.com/gpu": "0"}, true),
-		makeNode("sys-gpu", map[string]string{InstanceTypeLabel: "sys-gpu-8g", GKENodePoolLabel: gkeDefaultPool}, map[string]interface{}{"cpu": "64", "nvidia.com/gpu": "8"}, true),
-		makeNode("unready-gpu", map[string]string{InstanceTypeLabel: "unready-8g"}, map[string]interface{}{"cpu": "64", "nvidia.com/gpu": "8"}, false),
-		makeNode("worker-small-1", map[string]string{InstanceTypeLabel: "worker-small"}, map[string]interface{}{"cpu": "32", "nvidia.com/gpu": "4"}, true),
-		makeNode("worker-big-1", map[string]string{InstanceTypeLabel: "worker-big", NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
-		makeNode("worker-big-2", map[string]string{InstanceTypeLabel: "worker-big", NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
+		makeNode("worker-gpu-1", map[string]string{InstanceTypeLabel: "worker-big", NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
 		makeNode("cpu-worker", map[string]string{InstanceTypeLabel: "cpu-big"}, map[string]interface{}{"cpu": "128"}, true),
 	}
 	inv, err := DiscoverInventory(&fakeDiscoveryLister{
@@ -1829,68 +1851,111 @@ func TestDiscoverInventory_GPUPoolCapRankingAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverInventory() err = %v", err)
 	}
-	if inv.GPUPoolCap == nil || inv.GPUPoolCap.MachineType != "worker-big" || inv.GPUPoolCap.ReadyNodes != 2 || inv.GPUPoolCap.GPUsPerNode != 8 {
-		t.Fatalf("inv.GPUPoolCap = %+v, want worker-big (2 ready, 8 GPUs)", inv.GPUPoolCap)
+	if !inv.HasGPUPools() {
+		t.Fatal("mixed CPU+GPU Inventory.HasGPUPools() = false, want true")
 	}
 	if inv.CPUPoolCap == nil || inv.CPUPoolCap.MachineType != "cpu-big" || inv.CPUPoolCap.IsGPU {
 		t.Fatalf("inv.CPUPoolCap = %+v, want cpu-big isolated from GPU pools", inv.CPUPoolCap)
 	}
-
-	// Tie-breaker checks: TotalNodes > GPUsPerNode > AllocatableCPUMilli > lexicographic pool name.
-	tieCases := []struct {
-		name string
-		a, b PoolCapacity
-		want bool
-	}{
-		{"more_total_nodes", PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 3}, PoolCapacity{IsGPU: true, GPUsPerNode: 8, ReadyNodes: 1, TotalNodes: 2}, true},
-		{"more_gpus_per_node", PoolCapacity{IsGPU: true, GPUsPerNode: 8, ReadyNodes: 1, TotalNodes: 1}, PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 1}, true},
-		{"more_cpu", PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 1, AllocatableCPUMilli: 64000}, PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 1, AllocatableCPUMilli: 32000}, true},
-		{"lexicographic_tiebreak", PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 1, AllocatableCPUMilli: 32000}, PoolCapacity{IsGPU: true, GPUsPerNode: 4, ReadyNodes: 1, TotalNodes: 1, AllocatableCPUMilli: 32000}, true},
-	}
-	for _, tc := range tieCases {
-		if got := isBetterGPUPool("a-pool", tc.a, "b-pool", tc.b); got != tc.want {
-			t.Errorf("isBetterGPUPool(%s) = %v, want %v", tc.name, got, tc.want)
-		}
-	}
 }
 
-func TestInventorySummaryLines_GPUPoolCapFallback(t *testing.T) {
+func TestInventorySummaryLines_GPUPoolFormatting(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name   string
-		pool   PoolCapacity
-		want   string
-		forbid string
+		name    string
+		poolKey string
+		pool    PoolCapacity
+		want    string
+		forbid  []string
 	}{
 		{
-			name: "labeled_machine_type",
-			pool: PoolCapacity{MachineType: "p5.48xlarge", IsGPU: true, GPUType: "NVIDIA-H100-80GB-HBM3", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
-			want: "GPU pool: p5.48xlarge (2/2 ready nodes, gpu=NVIDIA-H100-80GB-HBM3, 8 GPUs/node).",
+			name:    "labeled_machine_type_omits_default_nvidia_resource",
+			poolKey: "p5.48xlarge",
+			pool:    PoolCapacity{MachineType: "p5.48xlarge", IsGPU: true, GPUType: "NVIDIA-H100-80GB-HBM3", GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
+			want:    "GPU pool: p5.48xlarge (2/2 ready nodes, gpu=NVIDIA-H100-80GB-HBM3, 8 GPUs/node).",
+			forbid:  []string{"resource=nvidia.com/gpu"},
 		},
 		{
-			name:   "bare_metal_gpu_type_fallback",
-			pool:   PoolCapacity{IsGPU: true, GPUType: "AMD_INSTINCT_MI300X", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
-			want:   "GPU pool: AMD_INSTINCT_MI300X (2/2 ready nodes, 8 GPUs/node).",
-			forbid: "gpu=AMD_INSTINCT_MI300X",
+			name:    "bare_metal_amd_prefers_gpu_type_over_synthetic_pool_key",
+			poolKey: "gpu/gpu/amd_instinct_mi300x/amd.com/gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "AMD_INSTINCT_MI300X", GPUResourceName: "amd.com/gpu", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
+			want:    "GPU pool: AMD_INSTINCT_MI300X (2/2 ready nodes, resource=amd.com/gpu, 8 GPUs/node).",
+			forbid:  []string{"gpu=AMD_INSTINCT_MI300X", "gpu/gpu/"},
 		},
 		{
-			name: "unlabeled_gpu_fallback",
-			pool: PoolCapacity{IsGPU: true, GPUsPerNode: 4, TotalNodes: 1, ReadyNodes: 1},
-			want: "GPU pool: gpu (1/1 ready node, 4 GPUs/node).",
+			name:    "bare_metal_unlabeled_amd_emits_inferred_type_and_resource",
+			poolKey: "gpu/gpu/amd/amd.com/gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "amd", GPUResourceName: "amd.com/gpu", GPUsPerNode: 8, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: amd (1/1 ready node, resource=amd.com/gpu, 8 GPUs/node).",
+			forbid:  []string{"gpu=amd", "gpu/gpu/"},
+		},
+		{
+			name:    "bare_metal_resource_only_intel_omits_duplicate_gpu_and_resource",
+			poolKey: "gpu/gpu/gpu.intel.com/xe",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "gpu.intel.com/xe", GPUResourceName: "gpu.intel.com/xe", GPUsPerNode: 4, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: gpu.intel.com/xe (1/1 ready node, 4 GPUs/node).",
+			forbid:  []string{"gpu=gpu.intel.com/xe", "resource=gpu.intel.com/xe", "gpu/gpu/"},
+		},
+		{
+			name:    "mig_pool_emits_resource_detail_to_distinguish_profiles",
+			poolKey: "a3-highgpu-8g/gpu/nvidia-h100-80gb-hbm3/nvidia.com/mig-1g.10gb",
+			pool:    PoolCapacity{MachineType: "a3-highgpu-8g", IsGPU: true, GPUType: "NVIDIA-H100-80GB-HBM3", GPUResourceName: "nvidia.com/mig-1g.10gb", GPUsPerNode: 7, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: a3-highgpu-8g (1/1 ready node, gpu=NVIDIA-H100-80GB-HBM3, resource=nvidia.com/mig-1g.10gb, 7 GPUs/node).",
+		},
+		{
+			name:    "unlabeled_gpu_fallback",
+			poolKey: "gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUsPerNode: 4, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: gpu (1/1 ready node, 4 GPUs/node).",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := tc.pool
-			inv := &Inventory{LabelScheme: SchemeGeneric, TotalNodes: p.TotalNodes, ReadyNodes: p.ReadyNodes, GPUPoolCap: &p}
+			inv := &Inventory{
+				LabelScheme: SchemeGeneric,
+				TotalNodes:  tc.pool.TotalNodes,
+				ReadyNodes:  tc.pool.ReadyNodes,
+				PoolNames:   []string{tc.poolKey},
+				Pools:       map[string]PoolCapacity{tc.poolKey: tc.pool},
+			}
 			got := strings.Join(inv.SummaryLines(), "\n")
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("SummaryLines() = %q, want substring %q", got, tc.want)
 			}
-			if tc.forbid != "" && strings.Contains(got, tc.forbid) {
-				t.Errorf("SummaryLines() = %q, must not contain %q", got, tc.forbid)
+			for _, f := range tc.forbid {
+				if strings.Contains(got, f) {
+					t.Errorf("SummaryLines() = %q, must not contain %q", got, f)
+				}
 			}
 		})
+	}
+}
+
+func TestNormalizeGPUResourceName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"nvidia.com/gpu", "nvidia.com/gpu", true},
+		{"  NVIDIA.COM/GPU  ", "nvidia.com/gpu", true},
+		{"NVIDIA.COM/MIG-1G.10GB", "nvidia.com/mig-1g.10gb", true},
+		{"nvidia.com/gpu.shared", "nvidia.com/gpu.shared", true},
+		{"AMD.COM/GPU", "amd.com/gpu", true},
+		{"GPU.INTEL.COM/XE", "gpu.intel.com/xe", true},
+		{"GPU.INTEL.COM/MILLICORES", "", false},
+		{"gpu.intel.com/memory.max", "", false},
+		{"gpu.intel.com/tiles", "", false},
+		{"gpu.intel.com/xe_monitoring", "", false},
+		{"n2-standard-16", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeGPUResourceName(tc.in)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("NormalizeGPUResourceName(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
 	}
 }
 
@@ -1960,9 +2025,12 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 	}{
 		{"", ""},
 		{"nvidia.com/gpu", NvidiaGPUProductLabel},
+		{"NVIDIA.COM/GPU", NvidiaGPUProductLabel},
 		{"nvidia.com/mig-1g.5gb", NvidiaGPUProductLabel},
 		{"amd.com/gpu", AMDGPUProductLabel},
+		{"AMD.COM/GPU", AMDGPUProductLabel},
 		{"gpu.intel.com/xe", IntelGPUProductLabel},
+		{"GPU.INTEL.COM/XE", IntelGPUProductLabel},
 		{"gpu.intel.com/i915", IntelGPUProductLabel},
 		{"example.com/gpu", ""},
 	} {
