@@ -770,7 +770,7 @@ variable "enable_ml_diagnostics" {
 }
 
 variable "enable_ml_diagnostics_daemon" {
-  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
+  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The node pool service account also needs `roles/storage.objectUser` and `roles/storage.bucketViewer` on the project's ML Diagnostics buckets (`diagon-<project_number>-<region>-*`). The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
   type        = bool
   default     = false
   nullable    = false

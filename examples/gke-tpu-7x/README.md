@@ -266,7 +266,11 @@ kubectl get pods -n diagon -l name=diagon-daemon -o wide
 kubectl logs -n diagon ds/diagon-daemon --tail=50
 ```
 
-To pin a specific daemon version instead of `:latest`, set `ml_diagnostics_daemon_image` in the `gke-tpu-7x-cluster` module settings to a full image reference with a tag or digest. Avoid `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling.
+To pin a specific daemon version instead of `:latest`, or if your cluster has restricted registry access and you mirror the image to your own Artifact Registry, set `ml_diagnostics_daemon_image` in the `gke-tpu-7x-cluster` module settings to a full image reference with a tag or digest (avoid `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling):
+
+```yaml
+ml_diagnostics_daemon_image: "us-central1-docker.pkg.dev/<PROJECT_ID>/<REPO>/mldiagnostics-daemon@sha256:<64-hex-digest>"
+```
 
 ## Clean up
 
