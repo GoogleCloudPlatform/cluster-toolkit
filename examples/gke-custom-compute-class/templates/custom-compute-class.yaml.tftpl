@@ -15,15 +15,15 @@
 apiVersion: cloud.google.com/v1
 kind: ComputeClass
 metadata:
-  name: ${class_name}
+  name: ${jsonencode(class_name)}
 spec:
   nodePoolAutoCreation:
     enabled: true
 %{ if description != "" ~}
-  description: "${description}"
+  description: ${jsonencode(description)}
 %{ endif ~}
   priorities:
-    - machineFamily: ${machine_family}
+    - machineFamily: ${jsonencode(machine_family)}
 %{ if spot ~}
       spot: true
 %{ endif ~}
@@ -32,10 +32,10 @@ spec:
 %{ if zone != "" ~}
       location:
         zones:
-          - "${zone}"
+          - ${jsonencode(zone)}
 %{ endif ~}
   nodePoolConfig:
-    imageType: ${lower(image_type)}
+    imageType: ${jsonencode(lower(image_type))}
     gvnic:
       enabled: true
     imageStreaming:
@@ -43,15 +43,15 @@ spec:
 %{ if length(node_labels) > 0 ~}
     nodeLabels:
 %{ for k, v in node_labels ~}
-      ${k}: "${v}"
+      ${jsonencode(k)}: ${jsonencode(v)}
 %{ endfor ~}
 %{ endif ~}
 %{ if length(taints) > 0 ~}
     taints:
 %{ for t in taints ~}
-      - key: "${t.key}"
-        value: "${t.value}"
-        effect: "${t.effect}"
+      - key: ${jsonencode(t.key)}
+        value: ${jsonencode(t.value)}
+        effect: ${jsonencode(t.effect)}
 %{ endfor ~}
 %{ endif ~}
   autoscalingPolicy:
