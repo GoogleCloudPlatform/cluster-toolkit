@@ -602,8 +602,8 @@ func (g *GKEOrchestrator) discoveredControllerGPUResources() []string {
 		if !pool.IsGPU {
 			continue
 		}
-		res := strings.ToLower(strings.TrimSpace(pool.GPUResourceName))
-		if res == "" || res == "nvidia.com/gpu" || res == k8s.GKESystemTaintKey {
+		res := normalizeGPUResourceOrKeep(pool.GPUResourceName)
+		if res == "" || res == "nvidia.com/gpu" || strings.EqualFold(res, k8s.GKESystemTaintKey) {
 			continue
 		}
 		seen[res] = struct{}{}

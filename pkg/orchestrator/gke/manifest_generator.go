@@ -545,7 +545,7 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 }
 
 func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
-	res := strings.ToLower(strings.TrimSpace(gpuResourceName))
+	res := normalizeGPUResourceOrKeep(gpuResourceName)
 	if res == "" {
 		return nil
 	}

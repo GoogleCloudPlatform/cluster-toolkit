@@ -7980,6 +7980,14 @@ func TestK8sGPUWorkloadTolerations(t *testing.T) {
 			wantKeys: nil,
 		},
 		{
+			name:     "k8s_custom_vendor_mixed_case_gpu_resource_preserved",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "custom-gpu", ComputeType: "custom-bm", MachineType: "custom-bm", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4, GPUResourceName: "vendor.example.com/CustomGPU"},
+			wantKeys: []string{"vendor.example.com/CustomGPU"},
+		},
+		{
 			name:     "gke_gpu_unchanged_no_client_toleration",
 			mode:     orchestrator.TypeGKE,
 			job:      orchestrator.JobDefinition{WorkloadName: "gke-gpu", ComputeType: "a3-highgpu-8g", MachineType: "a3-highgpu-8g", ClusterLocation: "us-central1-a", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
@@ -8390,5 +8398,34 @@ func TestPrepareManifestOptions_K8sTPUClassificationConsistency(t *testing.T) {
 				t.Errorf("Tolerations = %q, want google.com/tpu", opts.Tolerations)
 			}
 		})
+	}
+}
+
+func TestK8sGPUCaseConsistency_CustomVendorResource(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(nil)
+	orc.mode = orchestrator.TypeK8s
+	orc.inventory = &k8s.Inventory{
+		LabelScheme: k8s.SchemeGeneric,
+		PoolNames:   []string{"amd-upper", "custom", "gke-sys", "nv-upper"},
+		Pools: map[string]k8s.PoolCapacity{
+			"amd-upper": {IsGPU: true, GPUResourceName: "AMD.COM/GPU", GPUsPerNode: 8},
+			"custom":    {IsGPU: true, GPUResourceName: "vendor.example.com/CustomGPU", GPUsPerNode: 4},
+			"gke-sys":   {IsGPU: true, GPUResourceName: strings.ToUpper(k8s.GKESystemTaintKey), GPUsPerNode: 1},
+			"nv-upper":  {IsGPU: true, GPUResourceName: "NVIDIA.COM/GPU", GPUsPerNode: 8},
+		},
+	}
+
+	gotCtrl := orc.discoveredControllerGPUResources()
+	wantCtrl := []string{"amd.com/gpu", "vendor.example.com/CustomGPU"}
+	if !slices.Equal(gotCtrl, wantCtrl) {
+		t.Errorf("discoveredControllerGPUResources() = %v, want %v", gotCtrl, wantCtrl)
+	}
+
+	gotRes := orc.resolveGPUResourceName("custom", "custom", JobProfile{GPUResourceName: "vendor.example.com/CustomGPU"})
+	gotTols := k8sGPUTolerations(gotRes)
+	wantTols := []corev1.Toleration{{Key: "vendor.example.com/CustomGPU", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	if !slices.Equal(gotTols, wantTols) {
+		t.Errorf("k8sGPUTolerations(%q) = %+v, want %+v", gotRes, gotTols, wantTols)
 	}
 }
