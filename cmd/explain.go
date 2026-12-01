@@ -99,6 +99,10 @@ type ExplainBlueprintResult struct {
 	Variables      []ExplainVariable `json:"variables" yaml:"variables"`
 	Stages         []ExplainStage    `json:"stages" yaml:"stages"`
 	DeployCommand  string            `json:"deploy_command" yaml:"deploy_command"`
+	// DeploymentCopyFrom is set when the companion deployment file is one of the
+	// examples outside the current folder. gcluster doesn't read those with -d,
+	// so it must be copied to DeploymentPath first.
+	DeploymentCopyFrom string `json:"deployment_copy_from,omitempty" yaml:"deployment_copy_from,omitempty"`
 }
 
 // ExplainVariable describes a top-level blueprint or deployment variable.
@@ -344,43 +348,6 @@ func findExplainRepoRoot() string {
 	return "."
 }
 
-func walkUpForExplainRoot(startDir string) string {
-	dir := startDir
-	for {
-		if isExplainRepoRoot(dir) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
-}
-
-func isExplainRepoRoot(dir string) bool {
-	if filepath.Base(dir) == "community" && looksLikeToolkitRoot(filepath.Dir(dir)) {
-		return false
-	}
-	return looksLikeToolkitRoot(dir)
-}
-
-func looksLikeToolkitRoot(dir string) bool {
-	if info, err := os.Stat(filepath.Join(dir, "examples")); err != nil || !info.IsDir() {
-		return false
-	}
-	for _, sub := range []string{"modules", filepath.Join("community", "examples")} {
-		if info, err := os.Stat(filepath.Join(dir, sub)); err == nil && info.IsDir() {
-			return true
-		}
-	}
-	if info, err := os.Stat(filepath.Join(dir, "gcluster")); err == nil && !info.IsDir() {
-		return true
-	}
-	return false
-}
-
 type embeddedModEntry struct {
 	Path     string
 	Category string
@@ -566,7 +533,7 @@ func buildExplainIndex(repoRoot string) (ExplainIndexResult, error) {
 		Blueprints:   bpSummaries,
 		Modules:      groupedMods,
 		Hint:         "Run './gcluster explain <path>' to inspect a blueprint/module, or './gcluster explain <specs...>' (e.g. 'slurm a3u lustre') to find the closest blueprint.",
-		GclusterPath: realExecutable(),
+		GclusterPath: gclusterExecutable(),
 	}
 	if len(bpSummaries) > 0 {
 		if abs, err := filepath.Abs(repoRoot); err == nil {
@@ -650,24 +617,22 @@ func printBlueprintSummaryLine(w io.Writer, bp ExplainBlueprintSummary) {
 	}
 }
 
+// resolveBlueprintTarget finds the blueprint explain should describe, the same
+// way create and deploy do (see resolveBlueprintPath): a path that exists in
+// the current folder, or that isn't a relative path below it, is used as given;
+// otherwise an example path is looked up in exampleRoots. Other paths (folders,
+// files outside the examples) are looked up in repoRoot.
 func resolveBlueprintTarget(repoRoot, target, explicitDepl string) (string, string, bool, error) {
-	candidates := []string{target}
-	cleanRel := strings.TrimPrefix(sourcereader.ToSlash(filepath.Clean(target)), "./")
-	if repoRoot != "" {
-		candidates = append(candidates, filepath.Join(repoRoot, filepath.FromSlash(cleanRel)))
+	if _, err := os.Lstat(target); err == nil || !filepath.IsLocal(target) {
+		return inspectCandidateBlueprintFile(target, explicitDepl)
 	}
-
-	var firstErr error
-	for _, cand := range candidates {
-		bpPath, deplPath, ok, err := inspectCandidateBlueprintFile(cand, explicitDepl)
-		if ok {
-			return bpPath, deplPath, true, nil
-		}
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if found, ok := findExample(target); ok {
+		return inspectCandidateBlueprintFile(found, explicitDepl)
 	}
-	return "", "", false, firstErr
+	if repoRoot == "" {
+		return "", "", false, nil
+	}
+	return inspectCandidateBlueprintFile(filepath.Join(repoRoot, filepath.Clean(target)), explicitDepl)
 }
 
 func inspectCandidateBlueprintFile(cand, explicitDepl string) (string, string, bool, error) {
@@ -840,7 +805,17 @@ func buildExplainBlueprint(repoRoot, bpPath, explicitDeplPath string) (ExplainBl
 
 	varsList := mergeAndFormatBlueprintVars(bp.Vars, ds.Vars)
 	deployCmd := fmt.Sprintf("./gcluster deploy %s", displayBPPath)
+	copyFrom := ""
 	if displayDeplPath != "" {
+		if checkDeploymentFile(displayDeplPath) != nil {
+			// gcluster won't read an example deployment file with -d from here;
+			// tell the user to copy it into the current folder first.
+			copyFrom = displayDeplPath
+			if abs, err := filepath.Abs(explainDeplFile(bpPath, explicitDeplPath, bp.BlueprintName)); err == nil {
+				copyFrom = abs
+			}
+			displayDeplPath = path.Base(displayDeplPath)
+		}
 		deployCmd = fmt.Sprintf("./gcluster deploy -d %s %s", displayDeplPath, displayBPPath)
 	}
 
@@ -853,14 +828,22 @@ func buildExplainBlueprint(repoRoot, bpPath, explicitDeplPath string) (ExplainBl
 		Variables:      varsList,
 		Stages:         stages,
 		DeployCommand:  deployCmd,
+
+		DeploymentCopyFrom: copyFrom,
 	}, nil
 }
 
-func loadCompanionDeployment(repoRoot, bpPath, blueprintName, explicitDeplPath string) (string, config.DeploymentSettings, error) {
-	deplPath := strings.TrimSpace(explicitDeplPath)
-	if deplPath == "" {
-		deplPath = discoverCompanionDeploymentFile(bpPath, blueprintName)
+// explainDeplFile returns the deployment file explain uses for the blueprint at
+// bpPath: the one given with -d, or else its companion deployment file, or "".
+func explainDeplFile(bpPath, explicitDeplPath, blueprintName string) string {
+	if deplPath := strings.TrimSpace(explicitDeplPath); deplPath != "" {
+		return deplPath
 	}
+	return discoverCompanionDeploymentFile(bpPath, blueprintName)
+}
+
+func loadCompanionDeployment(repoRoot, bpPath, blueprintName, explicitDeplPath string) (string, config.DeploymentSettings, error) {
+	deplPath := explainDeplFile(bpPath, explicitDeplPath, blueprintName)
 	if deplPath == "" {
 		return "", config.DeploymentSettings{}, nil
 	}
@@ -1098,6 +1081,10 @@ func printExplainBlueprintText(w io.Writer, res ExplainBlueprintResult) {
 	}
 
 	writeln(w, "\n4. Deploy Command:")
+	if res.DeploymentCopyFrom != "" {
+		writef(w, "   First copy %s to %s in this folder and fill in the values, then run:\n",
+			res.DeploymentCopyFrom, res.DeploymentPath)
+	}
 	writef(w, "   %s\n", res.DeployCommand)
 	if len(res.Stages) > 1 {
 		stageNames := make([]string, 0, len(res.Stages))

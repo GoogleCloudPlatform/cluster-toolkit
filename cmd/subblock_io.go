@@ -49,8 +49,9 @@ func setSubblockIO(cmd *cobra.Command, bp *config.Blueprint, blueprintPath strin
 		file = expandFlags.deploymentFile
 	}
 	bp.SetSubblockIO(&config.SubblockIO{
-		File:    file,
-		Confirm: confirmSubblocks,
+		File:      file,
+		Confirm:   confirmSubblocks,
+		CheckSave: func() error { return checkSubblockFile(file) },
 		Save: func(varName string, m map[string]string) (string, error) {
 			return file, saveSubblockMap(file, varName, m)
 		},
@@ -77,12 +78,22 @@ func confirmSubblocks(question string) (bool, error) {
 	return a == "y" || a == "yes", nil
 }
 
+// checkSubblockFile returns an error if the sub-block map can't be saved to file
+// because it was installed with gcluster.
+func checkSubblockFile(file string) error {
+	if !isInstalledFile(file) {
+		return nil
+	}
+	return fmt.Errorf("cannot save the sub-block map to %s because it was installed with gcluster "+
+		"and is replaced on upgrade. Pass your own deployment file with -d (the map is saved there), "+
+		"or copy the blueprint together with the files in its folder and run gcluster with the copy", file)
+}
+
 // saveSubblockMap writes `varName: m` under vars: of file, keeping the rest of the
 // file. It checks the result, keeps a timestamped backup and prints the diff.
 func saveSubblockMap(file, varName string, m map[string]string) error {
-	if isInstalledFile(file) {
-		return fmt.Errorf("cannot save the sub-block map to %s because it was installed with gcluster "+
-			"and is replaced on upgrade. Copy it to your own folder and run gcluster with the copy", file)
+	if err := checkSubblockFile(file); err != nil {
+		return err
 	}
 	before, err := os.ReadFile(file)
 	if err != nil {

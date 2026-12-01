@@ -62,7 +62,7 @@ func shareDirFor(exe, goos string) string {
 		ups = append(ups, filepath.Join("..", ".."))
 	}
 	for _, up := range ups {
-		dir := filepath.Clean(filepath.Join(bin, up, "share", "cluster-toolkit"))
+		dir := filepath.Join(bin, up, "share", "cluster-toolkit")
 		if looksLikeToolkitRoot(dir) {
 			return dir
 		}
@@ -71,9 +71,8 @@ func shareDirFor(exe, goos string) string {
 }
 
 // installedShareDir returns the folder where the running gcluster's examples
-// were installed (see shareDirFor), or "". It is a variable so tests can
-// replace it.
-var installedShareDir = func() string {
+// were installed (see shareDirFor), or "".
+func installedShareDir() string {
 	exe := gclusterExecutable()
 	if exe == "" {
 		return ""
@@ -122,7 +121,7 @@ func findExample(p string) (string, bool) {
 	if !isExamplePath(p) {
 		return "", false
 	}
-	rel := filepath.FromSlash(filepath.ToSlash(filepath.Clean(p)))
+	rel := filepath.Clean(p)
 	for _, root := range exampleRoots() {
 		candidate := filepath.Join(root, rel)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
@@ -146,8 +145,9 @@ func resolveBlueprintPath(p string) string {
 		return p
 	}
 	if isInstalledFile(found) {
-		logging.Info("Using %s installed with gcluster: %s. It is replaced when gcluster is "+
-			"upgraded; copy it to your own folder before editing it.", p, found)
+		logging.Info("Using %s installed with gcluster: %s. It is replaced when gcluster is upgraded. "+
+			"To change values, use --vars or your own -d file; to change the blueprint, copy it "+
+			"together with the files in its folder.", p, found)
 	} else {
 		logging.Info("Using %s from %s", p, found)
 	}
@@ -187,7 +187,7 @@ func isInstalledFile(path string) bool {
 		return false
 	}
 	rel, err := filepath.Rel(realPath(share), realPath(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // realPath returns the absolute path of p with symlinks resolved, or as much of
@@ -200,4 +200,49 @@ func realPath(p string) string {
 		p = resolved
 	}
 	return p
+}
+
+// walkUpForExplainRoot returns the first of startDir and its parents that is a
+// repo checkout or release bundle (see isExplainRepoRoot), or "".
+func walkUpForExplainRoot(startDir string) string {
+	dir := startDir
+	for {
+		if isExplainRepoRoot(dir) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+// isExplainRepoRoot reports whether dir is a repo checkout or release bundle.
+// community/ inside one is not, though it has an examples/ folder.
+func isExplainRepoRoot(dir string) bool {
+	if filepath.Base(dir) == "community" && looksLikeToolkitRoot(filepath.Dir(dir)) {
+		return false
+	}
+	return looksLikeToolkitRoot(dir)
+}
+
+// looksLikeToolkitRoot reports whether dir has examples/ and either modules/,
+// community/examples/ or a gcluster binary.
+func looksLikeToolkitRoot(dir string) bool {
+	if info, err := os.Stat(filepath.Join(dir, "examples")); err != nil || !info.IsDir() {
+		return false
+	}
+	for _, sub := range []string{"modules", filepath.Join("community", "examples")} {
+		if info, err := os.Stat(filepath.Join(dir, sub)); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	for _, exe := range []string{"gcluster", "gcluster.exe"} {
+		if info, err := os.Stat(filepath.Join(dir, exe)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }

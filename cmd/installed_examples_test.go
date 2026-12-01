@@ -41,8 +41,9 @@ deployment_groups:
 `
 
 // fakeInstall creates <prefix>/share/cluster-toolkit with one core and one
-// community example, makes installedShareDir return it, and changes to an
-// empty working directory. It returns the share folder and a function that
+// community example, makes gcluster run as <prefix>/bin/gcluster (so
+// installedShareDir finds the share folder), and changes to an empty working
+// directory. It returns the share folder and a function that
 // undoes the changes.
 func fakeInstall(c *C) (string, func()) {
 	prefix := c.MkDir()
@@ -57,20 +58,28 @@ func fakeInstall(c *C) (string, func()) {
 		c.Assert(os.WriteFile(full, []byte(installedTestBlueprint), 0o644), IsNil)
 	}
 
-	origShare := installedShareDir
-	installedShareDir = func() string { return share }
+	origExe := gclusterExecutable
+	gclusterExecutable = func() string { return filepath.Join(prefix, "bin", "gcluster") }
 	origWD, err := os.Getwd()
 	c.Assert(err, IsNil)
 	c.Assert(os.Chdir(c.MkDir()), IsNil)
 	return share, func() {
-		installedShareDir = origShare
+		gclusterExecutable = origExe
 		_ = os.Chdir(origWD)
 	}
+}
+
+// noInstall makes gcluster run from a folder without installed examples. The
+// change is undone by the restore function of fakeInstall.
+func noInstall(c *C) {
+	exe := filepath.Join(c.MkDir(), "bin", "gcluster")
+	gclusterExecutable = func() string { return exe }
 }
 
 func (s *MySuite) TestFindExampleInInstall(c *C) {
 	share, restore := fakeInstall(c)
 	defer restore()
+	c.Assert(os.MkdirAll(filepath.Join(share, "examples", "sub"), 0o755), IsNil)
 
 	cases := []struct {
 		in   string
@@ -82,6 +91,7 @@ func (s *MySuite) TestFindExampleInInstall(c *C) {
 		{"community/examples/community-test.yaml", filepath.Join(share, "community", "examples", "community-test.yaml"), true},
 		{"examples/missing.yaml", "", false},
 		{"examples", "", false},                                 // a folder, not a file
+		{"examples/sub", "", false},                             // a folder under examples/
 		{"hpc-test.yaml", "", false},                            // not under examples/
 		{"modules/network/vpc/main.tf", "", false},              // not an example
 		{"examples/../../../etc/passwd", "", false},             // can't leave the examples folders
@@ -98,7 +108,7 @@ func (s *MySuite) TestFindExampleInInstall(c *C) {
 func (s *MySuite) TestFindExampleWithoutInstall(c *C) {
 	_, restore := fakeInstall(c)
 	defer restore()
-	installedShareDir = func() string { return "" }
+	noInstall(c)
 
 	_, ok := findExample("examples/hpc-test.yaml")
 	c.Check(ok, Equals, false)
@@ -157,32 +167,48 @@ func makeShare(c *C, dir string) {
 
 func (s *MySuite) TestShareDirFor(c *C) {
 	share := func(base string) string { return filepath.Join(base, "share", "cluster-toolkit") }
+	unix := []string{"linux", "darwin"}
+	all := []string{"linux", "darwin", "windows"}
 	cases := []struct {
 		name   string
+		goos   []string                 // runtime.GOOS values to check
 		exe    func(root string) string // the gcluster binary, relative to a temp root
 		shares func(root string) []string
 		want   func(root string) string
 	}{
 		{
-			name:   "venv or Python install (bin)",
+			name:   "venv, Python install, pip --user, uv or pipx (bin)",
+			goos:   all,
 			exe:    func(r string) string { return filepath.Join(r, "venv", "bin", "gcluster") },
 			shares: func(r string) []string { return []string{share(filepath.Join(r, "venv"))} },
 			want:   func(r string) string { return share(filepath.Join(r, "venv")) },
 		},
 		{
 			name:   "Windows venv or Python install (Scripts)",
+			goos:   []string{"windows"},
 			exe:    func(r string) string { return filepath.Join(r, "venv", "Scripts", "gcluster.exe") },
 			shares: func(r string) []string { return []string{share(filepath.Join(r, "venv"))} },
 			want:   func(r string) string { return share(filepath.Join(r, "venv")) },
 		},
 		{
 			name:   "Windows pip --user",
+			goos:   []string{"windows"},
 			exe:    func(r string) string { return filepath.Join(r, "Python", "Python311", "Scripts", "gcluster.exe") },
 			shares: func(r string) []string { return []string{share(filepath.Join(r, "Python"))} },
 			want:   func(r string) string { return share(filepath.Join(r, "Python")) },
 		},
 		{
-			name: "the folder next to bin wins",
+			name: "Windows: the folder next to Scripts wins over two folders up",
+			goos: []string{"windows"},
+			exe:  func(r string) string { return filepath.Join(r, "Python", "Python311", "Scripts", "gcluster.exe") },
+			shares: func(r string) []string {
+				return []string{share(filepath.Join(r, "Python", "Python311")), share(filepath.Join(r, "Python"))}
+			},
+			want: func(r string) string { return share(filepath.Join(r, "Python", "Python311")) },
+		},
+		{
+			name: "only the folder next to bin is used",
+			goos: unix,
 			exe:  func(r string) string { return filepath.Join(r, "a", "b", "bin", "gcluster") },
 			shares: func(r string) []string {
 				return []string{share(filepath.Join(r, "a", "b")), share(filepath.Join(r, "a"))}
@@ -191,6 +217,7 @@ func (s *MySuite) TestShareDirFor(c *C) {
 		},
 		{
 			name:   "not installed with examples",
+			goos:   all,
 			exe:    func(r string) string { return filepath.Join(r, "usr", "local", "bin", "gcluster") },
 			shares: func(r string) []string { return nil },
 			want:   func(r string) string { return "" },
@@ -201,7 +228,9 @@ func (s *MySuite) TestShareDirFor(c *C) {
 		for _, d := range tc.shares(root) {
 			makeShare(c, d)
 		}
-		c.Check(shareDirFor(tc.exe(root), "windows"), Equals, tc.want(root), Commentf(tc.name))
+		for _, goos := range tc.goos {
+			c.Check(shareDirFor(tc.exe(root), goos), Equals, tc.want(root), Commentf("%s (%s)", tc.name, goos))
+		}
 	}
 
 	// A share folder without the example folders doesn't count.
@@ -289,10 +318,37 @@ func (s *MySuite) TestSubblockMapIsNotSavedToInstalledFiles(c *C) {
 
 	err := saveSubblockMap(installed, "subblocks", map[string]string{"pool": "block-1"})
 	c.Assert(err, NotNil)
-	c.Check(err.Error(), Matches, ".*installed with gcluster.*Copy it to your own folder.*")
+	c.Check(err.Error(), Matches, ".*installed with gcluster.*your own deployment file with -d.*"+
+		"copy the blueprint together with the files in its folder.*")
 	data, err := os.ReadFile(installed)
 	c.Assert(err, IsNil)
 	c.Check(string(data), Equals, installedTestBlueprint)
+
+	// The same check runs before gcluster asks to save (SubblockIO.CheckSave).
+	c.Check(checkSubblockFile(installed), NotNil)
+	local := filepath.Join(c.MkDir(), "deployment.yaml")
+	c.Check(checkSubblockFile(local), IsNil)
+}
+
+func (s *MySuite) TestTelemetryArgsUseInstalledExample(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	installed := filepath.Join(share, "examples", "hpc-test.yaml")
+
+	args := []string{"examples/hpc-test.yaml", "extra"}
+	got := telemetryArgs(args)
+	c.Check(got, DeepEquals, []string{installed, "extra"})
+	c.Check(args[0], Equals, "examples/hpc-test.yaml") // the caller's args aren't changed
+
+	// Paths that aren't installed examples are passed through.
+	for _, in := range [][]string{nil, {"examples/missing.yaml"}, {"my-blueprint.yaml"}} {
+		c.Check(telemetryArgs(in), DeepEquals, in, Commentf("args %q", in))
+	}
+
+	// A file in the current folder wins, like in resolveBlueprintPath.
+	c.Assert(os.MkdirAll("examples", 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join("examples", "hpc-test.yaml"), []byte(installedTestBlueprint), 0o644), IsNil)
+	c.Check(telemetryArgs([]string{"examples/hpc-test.yaml"}), DeepEquals, []string{"examples/hpc-test.yaml"})
 }
 
 // fakeCheckout creates a repo checkout with one example and returns its root.
@@ -326,7 +382,7 @@ func (s *MySuite) TestCheckoutWinsFromSubfolderForExplainAndExpand(c *C) {
 func (s *MySuite) TestReleaseBundleNextToBinary(c *C) {
 	_, restore := fakeInstall(c)
 	defer restore()
-	installedShareDir = func() string { return "" }
+	noInstall(c)
 	bundle := c.MkDir()
 	c.Assert(os.MkdirAll(filepath.Join(bundle, "examples"), 0o755), IsNil)
 	c.Assert(os.WriteFile(filepath.Join(bundle, "examples", "hpc-test.yaml"), []byte(installedTestBlueprint), 0o644), IsNil)
@@ -357,3 +413,67 @@ func (s *MySuite) TestExampleDeploymentFileIsNotReadFromExamplesFolder(c *C) {
 }
 
 func regexpQuote(s string) string { return regexp.QuoteMeta(s) }
+
+// explainJSON runs `gcluster explain <target> --format json` and decodes the
+// blueprint result.
+func explainJSON(c *C, target string) (ExplainBlueprintResult, error) {
+	explainCacheMu.Lock()
+	explainBlueprintCache = make(map[string][]catalog.BlueprintEntry)
+	explainCacheMu.Unlock()
+	explainFlags.format = "json"
+	defer func() { explainFlags.format = "text" }()
+	var out bytes.Buffer
+	explainCmd.SetOut(&out)
+	defer explainCmd.SetOut(nil)
+	var res ExplainBlueprintResult
+	if err := runExplainCmd(explainCmd, []string{target}); err != nil {
+		return res, err
+	}
+	c.Assert(json.Unmarshal(out.Bytes(), &res), IsNil)
+	return res, nil
+}
+
+func (s *MySuite) TestExplainInstalledExampleTellsToCopyDeploymentFile(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	depl := filepath.Join(share, "examples", "hpc-test-deployment.yaml")
+	c.Assert(os.WriteFile(depl, []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	// gcluster won't read -d examples/... from here, so explain names a local
+	// copy and says where to copy it from.
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeploymentPath, Equals, "hpc-test-deployment.yaml")
+	c.Check(res.DeploymentCopyFrom, Equals, depl)
+
+	var text bytes.Buffer
+	printExplainBlueprintText(&text, res)
+	c.Check(text.String(), Matches, "(?s).*First copy "+regexpQuote(depl)+" to hpc-test-deployment.yaml.*")
+}
+
+func (s *MySuite) TestExplainKeepsLocalDeploymentFile(c *C) {
+	_, restore := fakeInstall(c)
+	defer restore()
+	root := fakeCheckout(c)
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.Chdir(root), IsNil)
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeploymentCopyFrom, Equals, "")
+}
+
+func (s *MySuite) TestExplainReportsBrokenLocalFile(c *C) {
+	_, restore := fakeInstall(c)
+	defer restore()
+	c.Assert(os.MkdirAll("examples", 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join("examples", "hpc-test.yaml"), []byte("deployment_groups: [\n"), 0o644), IsNil)
+
+	// Like deploy, explain uses the local file and reports its error instead of
+	// quietly explaining the installed copy.
+	_, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, "(?s).*failed to parse blueprint examples/hpc-test.yaml.*")
+}
