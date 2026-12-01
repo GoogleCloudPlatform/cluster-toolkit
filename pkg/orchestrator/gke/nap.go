@@ -598,8 +598,7 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 		if isPermissionDenied(stderr) {
 			return "", fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
 		}
-		logging.Warn("Failed to list existing workload policies in region %s (%s); continuing with policy creation.", region, strings.TrimSpace(stderr))
-		return "", nil
+		return "", fmt.Errorf("failed to list workload policies in region %s: %s", region, strings.TrimSpace(stderr))
 	}
 	if name, mode, ok := firstStaticWorkloadPolicy(listRes.Stdout); ok {
 		if g.resourcePolicyCache == nil {

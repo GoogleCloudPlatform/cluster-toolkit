@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"hpc-toolkit/pkg/config"
-	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 
@@ -1286,8 +1285,8 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 	})
 }
 
-func TestResolveWorkloadPolicy_ListFailureFallback(t *testing.T) {
-	t.Run("transient list failure warns and continues to policy creation", func(t *testing.T) {
+func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T) {
+	t.Run("transient list failure returns error without calling create", func(t *testing.T) {
 		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
@@ -1295,30 +1294,16 @@ func TestResolveWorkloadPolicy_ListFailureFallback(t *testing.T) {
 			"gcloud compute resource-policies list": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.list) 503 Backend Error"},
 			},
-			"gcloud compute resource-policies create workload-policy tpu7x-16-2x2x2-placement-policy": {
-				{ExitCode: 0},
-			},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		got, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
-		restore()
-		_, warnOut := snap()
-		if err != nil || got != "tpu7x-16-2x2x2-placement-policy" {
-			t.Fatalf("resolveWorkloadPolicy(list 503) = (%q, %v), want canonical policy", got, err)
+		_, err := orc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-project", false)
+		if err == nil || !strings.Contains(err.Error(), "failed to list workload policies") {
+			t.Fatalf("resolveWorkloadPolicy() err = %v, want failed to list workload policies", err)
 		}
-		if !strings.Contains(warnOut, "Failed to list existing workload policies") {
-			t.Errorf("expected list failure warning, got:\n%s", warnOut)
-		}
-		created := false
 		for _, call := range mockExec.calls {
 			if strings.Contains(call, "resource-policies create") {
-				created = true
+				t.Errorf("must not call resource-policies create after list failure, got calls: %v", mockExec.calls)
 			}
-		}
-		if !created {
-			t.Errorf("expected resource-policies create fallback after transient list failure, got calls: %v", mockExec.calls)
 		}
 	})
 

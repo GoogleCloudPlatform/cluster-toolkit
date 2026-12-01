@@ -219,7 +219,9 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if err := g.validateJobConflicts(*job); err != nil {
 		return err
 	}
-	g.applySPSKueueAndHeadDefaults(job, inst)
+	if err := g.applySPSKueueAndHeadDefaults(job, inst); err != nil {
+		return err
+	}
 	resolved, err := resolveSPSClientPathways(job.Pathways, *inst)
 	if err != nil {
 		return err
@@ -228,35 +230,38 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	return nil
 }
 
-func (g *GKEOrchestrator) hasKueueInstalledForSPS() bool {
+func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
 	if !g.kueueEnabled() {
-		return false
+		return false, nil
 	}
 	kc := g.usableKubeClient()
 	if kc == nil {
-		return g.hasKueueInstalled()
+		return g.hasKueueInstalled(), nil
 	}
 	exists, forbidden, err := probeGVRResourceExists(kc, crdGVR, "Kueue CRD", kueueCRDName, "")
 	if err != nil {
-		logging.Warn("Could not verify Kueue CRD for SPS workload (%v); assuming Kueue is installed.", err)
-		return true
+		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
 	}
 	if forbidden {
 		if present, checked := g.probeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
-			return present
+			return present, nil
 		}
 	}
-	return exists
+	return exists, nil
 }
 
-func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) {
+func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) error {
 	job.KueueQueueName = strings.TrimSpace(job.KueueQueueName)
 	inst.KueueQueueName = strings.TrimSpace(inst.KueueQueueName)
 	if !g.addons.resolved && (job.KueueQueueName != "" || inst.KueueQueueName != "") {
+		hasKueue, err := g.hasKueueInstalledForSPS()
+		if err != nil {
+			return err
+		}
 		g.addons = addonPlan{
 			resolved:      true,
 			jobSetEnabled: true,
-			kueueEnabled:  g.hasKueueInstalledForSPS(),
+			kueueEnabled:  hasKueue,
 		}
 	}
 	if !g.clearQueueIfKueueDisabled(job) && job.KueueQueueName == "" {
@@ -265,6 +270,7 @@ func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefi
 	if inst.HeadNodePool == "" {
 		inst.HeadNodePool = g.autoDetectCPUNodePool()
 	}
+	return nil
 }
 
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {

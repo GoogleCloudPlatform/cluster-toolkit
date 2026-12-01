@@ -3648,53 +3648,20 @@ func TestQueryDiscoveredTopologies_FallbackAndFailFast(t *testing.T) {
 		}
 	})
 
-	t.Run("503 on ResourceFlavors warns and falls back to Nodes", func(t *testing.T) {
-		kc := &MockKubeClient{
-			Namespace:    "default",
-			ListCounts:   map[string]int{},
-			FilterLabels: true,
-			ListErrs:     map[string]error{"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy")},
-			Objects: map[string][]unstructured.Unstructured{
-				"nodes": {testTPUNodeObject("tpu-node-0", "tpu-v6e-slice", "4x4")},
-			},
-		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
-
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
-		restore()
-		_, warnOut := snap()
-
-		if err != nil || !maps.Equal(got, map[string]bool{"4x4": true}) {
-			t.Fatalf("queryDiscoveredTopologies(RF 503 -> Node fallback) = (%v, %v), want (map[4x4:true], nil)", got, err)
-		}
-		if kc.ListCounts["nodes"] != 1 {
-			t.Errorf("expected 1 fallback Nodes list call, got %v", kc.ListCounts)
-		}
-		if !strings.Contains(warnOut, "Could not query Kueue ResourceFlavors for topology") {
-			t.Errorf("expected warning on ResourceFlavors 503, got:\n%s", warnOut)
-		}
-	})
-
-	t.Run("503 on both ResourceFlavors and Nodes returns error without caching", func(t *testing.T) {
+	t.Run("503 on ResourceFlavors fails fast without falling back to Nodes or caching", func(t *testing.T) {
 		kc := &MockKubeClient{
 			Namespace:  "default",
 			ListCounts: map[string]int{},
-			ListErrs: map[string]error{
-				"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy"),
-				"nodes":           apierrors.NewServiceUnavailable("apiserver busy"),
-			},
+			ListErrs:   map[string]error{"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy")},
 		}
 		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 		orc.kubeClient = kc
 
 		if _, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t"); !apierrors.IsServiceUnavailable(err) {
-			t.Fatalf("queryDiscoveredTopologies(RF+Nodes 503) err = %v, want ServiceUnavailable", err)
+			t.Fatalf("queryDiscoveredTopologies(RF 503) err = %v, want ServiceUnavailable", err)
 		}
-		if kc.ListCounts["nodes"] != 1 || len(orc.discoveredTopologiesCache) != 0 {
-			t.Errorf("expected Nodes fallback without caching on error: lists=%v cache=%v", kc.ListCounts, orc.discoveredTopologiesCache)
+		if kc.ListCounts["nodes"] != 0 || len(orc.discoveredTopologiesCache) != 0 {
+			t.Errorf("RF 503 must not fall back to Nodes or cache empty result: lists=%v cache=%v", kc.ListCounts, orc.discoveredTopologiesCache)
 		}
 	})
 }

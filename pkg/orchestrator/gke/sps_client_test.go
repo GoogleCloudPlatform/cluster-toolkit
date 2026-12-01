@@ -1238,7 +1238,7 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 }
 
 func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
-	t.Run("503 on CRD Get warns and assumes Kueue is installed without raw discovery", func(t *testing.T) {
+	t.Run("503 on CRD Get fails fast without raw discovery or poisoning kueueEnabled", func(t *testing.T) {
 		mockExec := NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.kubeClient = &MockKubeClient{
@@ -1246,16 +1246,9 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewServiceUnavailable("apiserver busy"),
 			},
 		}
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		installed := orc.hasKueueInstalledForSPS()
-		restore()
-		_, warnOut := snap()
-		if !installed {
-			t.Fatalf("hasKueueInstalledForSPS(503) = false, want true (assume Kueue installed on transient error)")
-		}
-		if !strings.Contains(warnOut, "assuming Kueue is installed") {
-			t.Errorf("expected Kueue assumption warning on 503, got:\n%s", warnOut)
+		installed, err := orc.hasKueueInstalledForSPS()
+		if installed || !apierrors.IsServiceUnavailable(err) {
+			t.Fatalf("hasKueueInstalledForSPS(503) = (%v, %v), want (false, ServiceUnavailable)", installed, err)
 		}
 		if len(mockExec.calls) != 0 {
 			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.calls)
@@ -1273,8 +1266,9 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		if installed := orc.hasKueueInstalledForSPS(); !installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = false, want true")
+		installed, err := orc.hasKueueInstalledForSPS()
+		if err != nil || !installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = (%v, %v), want (true, nil)", installed, err)
 		}
 		if len(mockExec.calls) != 1 {
 			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.calls)
@@ -1292,8 +1286,9 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		if installed := orc.hasKueueInstalledForSPS(); installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 404) = true, want false")
+		installed, err := orc.hasKueueInstalledForSPS()
+		if err != nil || installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 404) = (%v, %v), want (false, nil)", installed, err)
 		}
 	})
 
@@ -1308,8 +1303,9 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
-		if installed := orc.hasKueueInstalledForSPS(); !installed {
-			t.Fatalf("hasKueueInstalledForSPS(403 + /apis EOF) = false, want conservative true")
+		installed, err := orc.hasKueueInstalledForSPS()
+		if err != nil || !installed {
+			t.Fatalf("hasKueueInstalledForSPS(403 + /apis EOF) = (%v, %v), want conservative (true, nil)", installed, err)
 		}
 	})
 }

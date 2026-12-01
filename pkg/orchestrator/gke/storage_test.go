@@ -6599,39 +6599,37 @@ func TestStorageManager_ClientInitErrorsFailFast(t *testing.T) {
 	}
 }
 
-func TestValidateGCSFuseCSIDriverInstalled_FailOpenAndNotFound(t *testing.T) {
-	// Broken kube client warns and proceeds rather than blocking gs:// submit.
+func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) {
+	// Broken kube client fails fast on live gs:// CSI check.
+	initErr := errors.New("corrupt kubeconfig")
 	brokenOrc := &GKEOrchestrator{
 		namespace:        "default",
 		kubeContext:      "gke_proj_loc_clus",
-		kubeconfigLoader: func() (*clientcmdapi.Config, error) { return nil, errors.New("corrupt kubeconfig") },
+		kubeconfigLoader: func() (*clientcmdapi.Config, error) { return nil, initErr },
 	}
-	snapBroken, restoreBroken := logging.CaptureForTesting(t)
-	errBroken := (&StorageManager{orchestrator: brokenOrc}).ValidateClusterMounts(orchestrator.JobDefinition{ProjectID: "proj", RawMounts: []string{"gs://bkt;/gcs"}, NumSlices: 1, NodesPerSlice: 1})
-	_, brokenWarn := snapBroken()
-	restoreBroken()
-	if errBroken != nil {
-		t.Errorf("broken ValidateClusterMounts(gs://) err = %v, want nil (warn and proceed)", errBroken)
-	}
-	if !strings.Contains(brokenWarn, "Kubernetes API client unavailable") {
-		t.Errorf("expected client-unavailable warning for gs:// CSI check, got:\n%s", brokenWarn)
+	if err := (&StorageManager{orchestrator: brokenOrc}).ValidateClusterMounts(orchestrator.JobDefinition{ProjectID: "proj", RawMounts: []string{"gs://bkt;/gcs"}, NumSlices: 1, NodesPerSlice: 1}); !errors.Is(err, initErr) || !strings.Contains(err.Error(), "CSI driver") {
+		t.Errorf("broken ValidateClusterMounts(gs://) err = %v, want wrapped %v mentioning CSI driver", err, initErr)
 	}
 
-	// Non-NotFound CSI driver lookup error warns and proceeds (matching pre-PR behavior),
-	// while NotFound still fails fast.
+	// Transient 503 fails fast; 403 warns and proceeds; 404 fails with not-installed guidance.
 	orc503 := newTestGKEOrchestrator(NewMockExecutor(nil))
 	orc503.kubeClient = &MockKubeClient{
 		GetErrs: map[string]error{"csidrivers": apierrors.NewServiceUnavailable("apiserver busy")},
 	}
-	snap503, restore503 := logging.CaptureForTesting(t)
-	err503 := (&StorageManager{orchestrator: orc503}).validateGCSFuseCSIDriverInstalled("gs://bkt")
-	_, warn503 := snap503()
-	restore503()
-	if err503 != nil {
-		t.Errorf("validateGCSFuseCSIDriverInstalled(503) err = %v, want nil (warn and proceed)", err503)
+	if err := (&StorageManager{orchestrator: orc503}).validateGCSFuseCSIDriverInstalled("gs://bkt"); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("validateGCSFuseCSIDriverInstalled(503) err = %v, want ServiceUnavailable", err)
 	}
-	if !strings.Contains(warn503, "Could not verify CSI driver") {
-		t.Errorf("expected CSI verification warning on 503, got:\n%s", warn503)
+
+	orc403 := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc403.kubeClient = &MockKubeClient{
+		GetErrs: map[string]error{"csidrivers": apierrors.NewForbidden(csiDriverGVR.GroupResource(), gcsFuseCSIDriver, errors.New("denied"))},
+	}
+	snap403, restore403 := logging.CaptureForTesting(t)
+	err403 := (&StorageManager{orchestrator: orc403}).validateGCSFuseCSIDriverInstalled("gs://bkt")
+	_, warn403 := snap403()
+	restore403()
+	if err403 != nil || !strings.Contains(warn403, "Could not verify CSI driver") {
+		t.Errorf("validateGCSFuseCSIDriverInstalled(403) = (%v, warn=%q), want (nil, warning)", err403, warn403)
 	}
 
 	orc404 := newTestGKEOrchestrator(NewMockExecutor(nil))
