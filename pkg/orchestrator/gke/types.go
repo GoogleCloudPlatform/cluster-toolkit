@@ -681,7 +681,7 @@ type ClusterCapacity struct {
 	Flavors  map[string]FlavorCapacity
 }
 
-// Types for GKE cluster metadata unmarshaling (gcloud container clusters describe)
+// Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).
 
 type gkeAccelerator struct {
 	AcceleratorCount json.Number `json:"acceleratorCount"`

@@ -504,7 +504,8 @@ func (d *DefaultKubeClient) DeleteResource(gvr schema.GroupVersionResource, name
 	return r.Delete(ctx, name, opts)
 }
 
-// ApplyResource applies obj via Server-Side Apply (fieldManager="gcluster", force=true).
+// ApplyResource applies obj via Server-Side Apply (fieldManager="gcluster", force=true),
+// falling back to Create on 403 Forbidden for create-only RBAC roles.
 // An empty namespace applies a cluster-scoped resource.
 func (d *DefaultKubeClient) ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error {
 	if obj == nil || strings.TrimSpace(obj.GetName()) == "" {
