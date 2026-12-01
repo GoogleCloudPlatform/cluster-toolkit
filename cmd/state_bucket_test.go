@@ -60,9 +60,19 @@ func (f *fakeGcs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"name":"bucket"}`))
 }
 
+// clearBackendEnv unsets the Terraform backend environment variables that
+// gcluster reads, so that the tests do not depend on the caller's environment.
+func clearBackendEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range append(append([]string{}, backendCustomEndpointEnv...), backendCredentialEnv...) {
+		t.Setenv(name, "")
+	}
+}
+
 // useFakeGcs points the storage client at a fake GCS server.
 func useFakeGcs(t *testing.T, lookupStatus int) *fakeGcs {
 	t.Helper()
+	clearBackendEnv(t)
 	f := &fakeGcs{lookupStatus: lookupStatus}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -199,6 +209,9 @@ func TestStateBucketMissingNoRegion(t *testing.T) {
 	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if len(*prompts) != 1 {
+		t.Fatalf("got %d prompts; want 1", len(*prompts))
+	}
 	if !strings.Contains((*prompts)[0], "default location") || strings.Contains((*prompts)[0], "--location") {
 		t.Errorf("prompt should mention the default location and no --location flag:\n%s", (*prompts)[0])
 	}
@@ -209,13 +222,21 @@ func TestStateBucketMissingNoRegion(t *testing.T) {
 
 func TestStateBucketMissingNoProject(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusNotFound)
-	prompts := stubConfirm(t, true, true)
+	// Interactive, so that "no prompt" below is a real check: the missing
+	// project_id must be reported before the user is asked anything.
+	prompts := stubConfirm(t, false, true)
 	bp := stateBucketBlueprint(map[string]cty.Value{"region": cty.StringVal("us-central1")},
 		backendGroup("primary", "gcs", map[string]cty.Value{"bucket": cty.StringVal("my-state")}))
 
 	err := createGcsBucketsIfMissing(context.Background(), bp)
-	if err == nil || !strings.Contains(err.Error(), "project_id is missing") {
-		t.Errorf("got error %v; want a missing project_id error", err)
+	if err == nil {
+		t.Fatal("got no error; want a missing project_id error")
+	}
+	for _, want := range []string{"project_id is missing", `"my-state"`,
+		"gcloud storage buckets create gs://my-state --project=<PROJECT_ID> --location=us-central1 --public-access-prevention"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q: %v", want, err)
+		}
 	}
 	if len(gcs.creates) != 0 || len(*prompts) != 0 {
 		t.Errorf("got creates=%v prompts=%v; want none", gcs.creates, *prompts)
@@ -294,7 +315,7 @@ func TestStateBucketSharedWithCustomEndpoint(t *testing.T) {
 }
 
 func TestStateBucketBackendCredentialsStillCreated(t *testing.T) {
-	for _, key := range backendCredentialKeys {
+	for _, key := range []string{"credentials", "access_token", "impersonate_service_account"} {
 		gcs := useFakeGcs(t, http.StatusNotFound)
 		prompts := stubConfirm(t, false, true)
 		bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
@@ -332,55 +353,96 @@ func TestStateBucketNonGcsBackendIgnored(t *testing.T) {
 	}
 }
 
-// Not being able to create a client must not stop create or deploy.
+// Not being able to create a client must not stop create or deploy, and is
+// tried and reported once, not once per bucket.
 func TestStateBucketClientFailureDoesNotBlock(t *testing.T) {
-	prompts := stubConfirm(t, true, true)
+	clearBackendEnv(t)
+	prompts := stubConfirm(t, false, true)
+	attempts := 0
 	orig := newGcsClient
 	newGcsClient = func(context.Context) (*storage.Client, error) {
+		attempts++
 		return nil, errors.New("could not find default credentials")
 	}
 	t.Cleanup(func() { newGcsClient = orig })
-	bp := plainGcsBlueprint()
+	bp := stateBucketBlueprint(nil,
+		backendGroup("one", "gcs", map[string]cty.Value{"bucket": cty.StringVal("state-one")}),
+		backendGroup("two", "gcs", map[string]cty.Value{"bucket": cty.StringVal("state-two")}))
 
 	if err := verifyGcsBuckets(context.Background(), bp); err != nil {
 		t.Errorf("create: unexpected error: %v", err)
 	}
+	if attempts != 1 {
+		t.Errorf("create: got %d client attempts for two buckets; want 1", attempts)
+	}
+	attempts = 0
 	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
 		t.Errorf("deploy: unexpected error: %v", err)
+	}
+	if attempts != 1 {
+		t.Errorf("deploy: got %d client attempts for two buckets; want 1", attempts)
 	}
 	if len(*prompts) != 0 {
 		t.Errorf("got prompts=%v; want none", *prompts)
 	}
 }
 
-func TestCheckBackendConfigType(t *testing.T) {
-	tests := []struct {
-		name        string
-		currentType string
-		flags       []string
-		wantErr     bool
-	}{
-		{"no flag", "s3", nil, false},
-		{"no backend set", "", []string{"bucket=b"}, false},
-		{"gcs backend set", "gcs", []string{"bucket=b"}, false},
-		{"other backend, no type", "s3", []string{"bucket=b"}, true},
-		{"other backend, same type given", "s3", []string{"bucket=b", "type=s3"}, false},
-		{"other backend, gcs type given", "s3", []string{"type=gcs", "bucket=b"}, false},
-		{"type only as a value", "s3", []string{"bucket=type"}, true},
-		{"type only as a key prefix", "s3", []string{"typed=x"}, true},
+// Terraform also takes the custom endpoint from the environment.
+func TestStateBucketCustomEndpointFromEnv(t *testing.T) {
+	for _, name := range []string{"GOOGLE_BACKEND_STORAGE_CUSTOM_ENDPOINT", "GOOGLE_STORAGE_CUSTOM_ENDPOINT"} {
+		gcs := useFakeGcs(t, http.StatusNotFound)
+		prompts := stubConfirm(t, false, true)
+		t.Setenv(name, "https://storage.example.com/storage/v1/b")
+		bp := plainGcsBlueprint()
+
+		if err := verifyGcsBuckets(context.Background(), bp); err != nil {
+			t.Errorf("%s: create: unexpected error: %v", name, err)
+		}
+		if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+			t.Errorf("%s: deploy: unexpected error: %v", name, err)
+		}
+		if len(gcs.lookups) != 0 || len(gcs.creates) != 0 || len(*prompts) != 0 {
+			t.Errorf("%s: got lookups=%v creates=%v prompts=%v; want no GCS calls and no prompt", name, gcs.lookups, gcs.creates, *prompts)
+		}
+		t.Setenv(name, "")
 	}
-	for _, tc := range tests {
-		err := checkBackendConfigType(tc.currentType, tc.flags)
-		if (err != nil) != tc.wantErr {
-			t.Errorf("%s: got error %v; wantErr=%v", tc.name, err, tc.wantErr)
+}
+
+// Terraform also takes backend credentials from the environment. The bucket
+// is still created, and the prompt says which credentials are used.
+func TestStateBucketCredentialsFromEnv(t *testing.T) {
+	for _, name := range []string{"GOOGLE_BACKEND_CREDENTIALS", "GOOGLE_CREDENTIALS", "GOOGLE_OAUTH_ACCESS_TOKEN",
+		"GOOGLE_BACKEND_IMPERSONATE_SERVICE_ACCOUNT", "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"} {
+		gcs := useFakeGcs(t, http.StatusNotFound)
+		prompts := stubConfirm(t, false, true)
+		t.Setenv(name, "some-value")
+
+		if err := createGcsBucketsIfMissing(context.Background(), plainGcsBlueprint()); err != nil {
+			t.Errorf("%s: unexpected error: %v", name, err)
 		}
-		if err == nil {
-			continue
+		if len(gcs.creates) != 1 {
+			t.Errorf("%s: got creates=%v; want one", name, gcs.creates)
 		}
-		for _, want := range []string{"type=s3", "type=gcs"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("%s: error should offer %s: %v", tc.name, want, err)
-			}
+		if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "local credentials") {
+			t.Errorf("%s: prompt should say local credentials are used; got %v", name, *prompts)
 		}
+		t.Setenv(name, "")
+	}
+}
+
+// With --auto-approve and backend credentials the bucket is still created.
+func TestStateBucketAutoApproveWithBackendCredentials(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	prompts := stubConfirm(t, true, true)
+	bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
+		"bucket":                      cty.StringVal("my-state"),
+		"impersonate_service_account": cty.StringVal("sa@my-project.iam.gserviceaccount.com"),
+	}))
+
+	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if len(gcs.creates) != 1 || len(*prompts) != 0 {
+		t.Errorf("got creates=%v prompts=%v; want one creation and no prompt", gcs.creates, *prompts)
 	}
 }

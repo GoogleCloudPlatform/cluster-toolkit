@@ -132,25 +132,41 @@ func setCLIVariables(ds *config.DeploymentSettings, s []string) error {
 	return nil
 }
 
-func setBackendConfig(ds *config.DeploymentSettings, s []string) error {
+// setBackendConfig applies --backend-config. The flag replaces the whole
+// Terraform backend block set in the blueprint or deployment file; it is not
+// merged with it. currentType is the type of that block, or "" if there is none.
+//
+// The flag defaults to the "gcs" type. So that this default cannot silently
+// turn, say, an "s3" backend into a "gcs" one, "type=" is required when
+// currentType is neither empty nor "gcs".
+func setBackendConfig(ds *config.DeploymentSettings, currentType string, s []string) error {
 	if len(s) == 0 {
 		return nil // no op
 	}
 	be := config.TerraformBackend{Type: "gcs"}
+	typeSet := false
 	for _, cfg := range s {
-		arr := strings.SplitN(cfg, "=", 2)
-
-		if len(arr) != 2 {
+		key, value, found := strings.Cut(cfg, "=")
+		if !found {
 			return fmt.Errorf("invalid format: '%s' should follow the 'name=value' format", cfg)
 		}
 
-		key, value := arr[0], arr[1]
 		switch key {
 		case "type":
+			// An empty type would make gcluster drop the whole flag, and
+			// with it the backend set in the deployment file.
+			if strings.TrimSpace(value) == "" {
+				return errors.New("invalid format: 'type=' needs a value, for example 'type=gcs'")
+			}
 			be.Type = value
+			typeSet = true
 		default:
 			be.Configuration = be.Configuration.With(key, cty.StringVal(value))
 		}
+	}
+	if !typeSet && currentType != "" && currentType != "gcs" {
+		return fmt.Errorf("--backend-config has no 'type=' and would replace the %q backend set in the blueprint or deployment file with a \"gcs\" backend; "+
+			"add 'type=%s' to keep that backend type, or 'type=gcs' to switch to a GCS backend", currentType, currentType)
 	}
 	ds.TerraformBackendDefaults = be
 	return nil

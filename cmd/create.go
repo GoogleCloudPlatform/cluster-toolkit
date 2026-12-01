@@ -19,6 +19,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -92,8 +93,9 @@ func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 		if client == nil {
 			client, err = newGcsClient(ctx)
 			if err != nil {
-				logging.Warn("Failed to initialize GCS client to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.", bucketName, err)
-				continue
+				// One warning is enough: the next bucket would fail the same way.
+				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check. Ensure you have the necessary permissions and network access.", err)
+				return nil
 			}
 		}
 
@@ -341,16 +343,10 @@ func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.Yam
 	if err := setCLIVariables(&ds, expandFlags.cliVariables); err != nil {
 		logging.Fatal("Failed to set the variables at CLI: %v", err)
 	}
-	// --backend-config defaults to the "gcs" type; refuse to let that silently
-	// replace a backend of another type set in the blueprint or deployment file.
-	currentBackendType := bp.TerraformBackendDefaults.Type
-	if ds.TerraformBackendDefaults.Type != "" {
-		currentBackendType = ds.TerraformBackendDefaults.Type
-	}
-	if err := checkBackendConfigType(currentBackendType, expandFlags.cliBEConfigVars); err != nil {
-		logging.Fatal("Failed to set the backend config at CLI: %v", err)
-	}
-	if err := setBackendConfig(&ds, expandFlags.cliBEConfigVars); err != nil {
+	// --backend-config replaces the backend set in the deployment file or,
+	// failing that, in the blueprint.
+	currentBackendType := cmp.Or(ds.TerraformBackendDefaults.Type, bp.TerraformBackendDefaults.Type)
+	if err := setBackendConfig(&ds, currentBackendType, expandFlags.cliBEConfigVars); err != nil {
 		logging.Fatal("Failed to set the backend config at CLI: %v", err)
 	}
 

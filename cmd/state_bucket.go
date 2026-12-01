@@ -20,7 +20,7 @@ import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
-	"strings"
+	"os"
 
 	"cloud.google.com/go/storage"
 	"github.com/zclconf/go-cty/cty"
@@ -33,6 +33,28 @@ const backendCustomEndpointKey = "storage_custom_endpoint"
 // backendCredentialKeys are the "gcs" backend settings that make Terraform
 // authenticate differently from the local Application Default Credentials.
 var backendCredentialKeys = []string{"credentials", "access_token", "impersonate_service_account"}
+
+// Terraform's "gcs" backend also reads the settings above from these
+// environment variables when the backend block does not set them. The storage
+// client that gcluster uses reads none of them.
+var (
+	backendCustomEndpointEnv = []string{"GOOGLE_BACKEND_STORAGE_CUSTOM_ENDPOINT", "GOOGLE_STORAGE_CUSTOM_ENDPOINT"}
+	backendCredentialEnv     = []string{
+		"GOOGLE_BACKEND_CREDENTIALS", "GOOGLE_CREDENTIALS",
+		"GOOGLE_OAUTH_ACCESS_TOKEN",
+		"GOOGLE_BACKEND_IMPERSONATE_SERVICE_ACCOUNT", "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT",
+	}
+)
+
+// firstSetEnv returns the first of names that is set to a non-empty value, or "".
+func firstSetEnv(names []string) string {
+	for _, name := range names {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
 
 // newGcsClient creates the client used to look up and create state buckets.
 // It is a variable so that tests can replace it.
@@ -65,9 +87,34 @@ func backendSets(cfg config.Dict, key string) bool {
 	return true
 }
 
+// backendTarget reports where Terraform will find the bucket of a "gcs"
+// backend: inGcs is false if a custom storage endpoint is set, in the backend
+// block or in the environment. ownCredentials is true if Terraform will
+// authenticate differently from gcluster, which uses local credentials.
+func backendTarget(cfg config.Dict) (inGcs, ownCredentials bool) {
+	if backendSets(cfg, backendCustomEndpointKey) || firstSetEnv(backendCustomEndpointEnv) != "" {
+		return false, false
+	}
+	ownCredentials = firstSetEnv(backendCredentialEnv) != ""
+	for _, key := range backendCredentialKeys {
+		if backendSets(cfg, key) {
+			ownCredentials = true
+		}
+	}
+	return true, ownCredentials
+}
+
+// customEndpointReason says why a bucket is not looked up.
+func customEndpointReason() string {
+	if name := firstSetEnv(backendCustomEndpointEnv); name != "" {
+		return "the environment variable " + name + " sets a custom storage endpoint"
+	}
+	return "its backend sets " + backendCustomEndpointKey
+}
+
 // gcsStateBuckets returns the Terraform state buckets that gcluster should
 // look up. A bucket is left out, with a log line, if every "gcs" backend that
-// uses it sets storage_custom_endpoint: such a bucket does not live in Google
+// uses it has a custom storage endpoint: such a bucket does not live in Google
 // Cloud Storage, so a lookup there says nothing about it.
 func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 	// Also validates the bucket names of all "gcs" backends.
@@ -91,14 +138,12 @@ func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 		if uses[name] == nil {
 			uses[name] = &usage{}
 		}
-		if backendSets(cfg, backendCustomEndpointKey) {
-			continue
+		inGcs, ownCredentials := backendTarget(cfg)
+		if inGcs {
+			uses[name].inGcs = true
 		}
-		uses[name].inGcs = true
-		for _, key := range backendCredentialKeys {
-			if backendSets(cfg, key) {
-				uses[name].ownCredentials = true
-			}
+		if ownCredentials {
+			uses[name].ownCredentials = true
 		}
 	}
 
@@ -106,7 +151,7 @@ func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 	for _, name := range names {
 		u := uses[name]
 		if u == nil || !u.inGcs {
-			logging.Info("Not checking Terraform state bucket '%s': its backend sets %s, so it is not looked up or created in Google Cloud Storage.", name, backendCustomEndpointKey)
+			logging.Info("Not checking Terraform state bucket '%s': %s, so it is not looked up or created in Google Cloud Storage.", name, customEndpointReason())
 			continue
 		}
 		buckets = append(buckets, stateBucket{name: name, ownCredentials: u.ownCredentials})
@@ -127,24 +172,28 @@ func describeBucketCreation(bucket stateBucket, projectID, region string) (targe
 	}
 	manualCmd += " --public-access-prevention"
 	if bucket.ownCredentials {
-		target += ", using your local credentials rather than the credentials or impersonation set in the backend configuration"
+		target += ", using your local credentials rather than the credentials or impersonation set for the Terraform backend"
 	}
 	return target, manualCmd
 }
 
-// checkBackendConfigType rejects a --backend-config without "type=" when it
-// would replace a backend of another type. The flag defaults to the "gcs"
-// type, so it would otherwise silently turn, say, an "s3" backend set in the
-// blueprint or deployment file into a "gcs" one.
-func checkBackendConfigType(currentType string, s []string) error {
-	if len(s) == 0 || currentType == "" || currentType == "gcs" {
+// confirmBucketCreation asks before a missing state bucket is created. With
+// --auto-approve it only announces the creation, as a warning if the bucket is
+// created with other credentials than the ones Terraform will use.
+func confirmBucketCreation(bucket stateBucket, projectID, region string) error {
+	target, manualCmd := describeBucketCreation(bucket, projectID, region)
+	if !flagAutoApprove {
+		prompt := fmt.Sprintf("The required Terraform state bucket '%s' is missing. We can create it now in %s. For data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.\nAlternatively, you can create it manually via `%s` and then re-run this command.\nCreate it automatically? [y/N]: ", bucket.name, target, manualCmd)
+		if !confirmActionFunc(prompt) {
+			return fmt.Errorf("user aborted")
+		}
 		return nil
 	}
-	for _, cfg := range s {
-		if key, _, found := strings.Cut(cfg, "="); found && key == "type" {
-			return nil
-		}
+	msg := fmt.Sprintf("The required Terraform state bucket '%s' is missing. Auto-approving creation in %s. Note: for data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.", bucket.name, target)
+	if bucket.ownCredentials {
+		logging.Warn("%s", msg)
+	} else {
+		logging.Info("%s", msg)
 	}
-	return fmt.Errorf("--backend-config has no 'type=' and would replace the %q backend set in the blueprint or deployment file with a \"gcs\" backend; "+
-		"add 'type=%s' to keep that backend type, or 'type=gcs' to switch to a GCS backend", currentType, currentType)
+	return nil
 }

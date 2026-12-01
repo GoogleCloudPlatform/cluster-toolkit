@@ -247,20 +247,14 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 
 		if errors.Is(err, storage.ErrBucketNotExist) {
 			projectID := config.GetKeyFromBlueprint("project_id", bp)
-			if projectID == "" {
-				return fmt.Errorf("cannot create bucket: project_id is missing or invalid in blueprint vars")
-			}
 			region := config.GetKeyFromBlueprint("region", bp)
+			if projectID == "" {
+				_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
+				return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucketName, manualCmd)
+			}
 
-			target, manualCmd := describeBucketCreation(bucket, projectID, region)
-
-			if !flagAutoApprove {
-				prompt := fmt.Sprintf("The required Terraform state bucket '%s' is missing. We can create it now in %s. For data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.\nAlternatively, you can create it manually via `%s` and then re-run this command.\nCreate it automatically? [y/N]: ", bucketName, target, manualCmd)
-				if !confirmActionFunc(prompt) {
-					return fmt.Errorf("user aborted")
-				}
-			} else {
-				logging.Info("The required Terraform state bucket '%s' is missing. Auto-approving creation in %s. Note: for data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.", bucketName, target)
+			if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+				return err
 			}
 
 			// Create the state bucket with Public Access Prevention enforced
