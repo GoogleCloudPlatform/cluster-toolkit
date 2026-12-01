@@ -41,6 +41,7 @@ kind: ServiceAccount
 metadata:
   name: diagon-daemon-sa
   namespace: diagon
+automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -51,6 +52,10 @@ metadata:
     app.kubernetes.io/name: diagon-daemon
     app.kubernetes.io/part-of: diagon
 spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: "25%"
   selector:
     matchLabels:
       name: diagon-daemon
@@ -62,6 +67,7 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       serviceAccountName: diagon-daemon-sa
+      automountServiceAccountToken: false
       priorityClassName: system-node-critical
       terminationGracePeriodSeconds: 30
       tolerations:
@@ -78,6 +84,10 @@ spec:
                 operator: In
                 values:
                 - amd64
+              - key: kubernetes.io/os
+                operator: In
+                values:
+                - linux
               - key: cloud.google.com/gke-tpu-accelerator
                 operator: Exists
             - matchExpressions:
@@ -85,12 +95,15 @@ spec:
                 operator: In
                 values:
                 - amd64
+              - key: kubernetes.io/os
+                operator: In
+                values:
+                - linux
               - key: cloud.google.com/gke-accelerator
                 operator: Exists
       containers:
       - name: diagon-daemon
         image: ${jsonencode(image)}
-        imagePullPolicy: Always
         command:
         - /mldiagnostics_extension_files/bin/mldiagnostics_extension
         - -standalone=true

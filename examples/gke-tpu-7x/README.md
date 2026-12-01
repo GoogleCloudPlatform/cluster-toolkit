@@ -236,19 +236,20 @@ Both `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml` can also deploy the self-m
 
 When enabled:
 
-- `enable_ml_diagnostics` must stay `true` on the `gke-tpu-7x-cluster` module (the blueprint default).
-- The `diagon-daemon` DaemonSet is deployed in its own `diagon` namespace and runs on x86 TPU and GPU nodes. This namespace is created and removed together with the daemon, so don't set the cluster `namespace` (`user_namespace`) to `diagon` or store other workloads in it.
-- The node pool service account is granted `roles/storage.objectUser` and `roles/storage.bucketViewer`, limited by an IAM condition to the project's ML Diagnostics buckets (`diagon-<project_number>-*`), so the daemon can upload profiles.
-- Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher. Continuous and on-demand profiling work on earlier versions.
+- `enable_ml_diagnostics` must stay `true` on the `gke-tpu-7x-cluster` module (the blueprint default). ML Diagnostics requires GKE `1.35.0-gke.3065000` or higher.
+- Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher. Both blueprints default to `version_prefix: "1.35."`, so enabling the daemon prints a non-blocking version warning; continuous and on-demand profiling still work. To use Workload Monitoring and Auto-Capture, set `version_prefix` to `"1.36."` or later.
+- The `diagon-daemon` DaemonSet is deployed in its own `diagon` namespace and runs on x86 TPU and GPU nodes. This namespace is created and removed together with the daemon, so don't set the cluster `namespace` (`user_namespace`) to `diagon` or store other workloads in it. If the cluster already has a manually created `diagon` namespace, make sure nothing else runs in it and delete it first (`kubectl delete namespace diagon`).
+- The node pool service account is granted `roles/storage.objectUser` (read, write, and delete objects) and `roles/storage.bucketViewer`, limited by an IAM condition to the default ML Diagnostics buckets in the cluster's region (`diagon-<project_number>-<region>-*`), which ML Diagnostics creates on the first run. If your workloads write profiles to a custom `gcs_path` bucket, grant `node_pool_service_account` access to that bucket separately.
+- Continuous profiling (TPU only) requires workload pods with `hostNetwork: true` (port `9999`). These pods use the node pool service account instead of Workload Identity, so jobs that use the ML Diagnostics SDK also need `roles/hypercomputecluster.editor` on `node_pool_service_account`, or, on GKE `1.36.4-gke.1247000` or higher, can run without the SDK using Workload Monitoring. Regular pods still get on-demand profiling.
+- Private clusters and clusters inside a VPC Service Controls perimeter need outbound HTTPS access to `us-central1-docker.pkg.dev` (daemon image) and `<region>-agentcommunication.googleapis.com`. Deployment does not wait for the daemon pods to become ready.
 
-Before enabling it, enable these APIs in addition to the ones listed in [Before you begin](#before-you-begin), and turn on Log Analytics for the project's `_Default` log bucket:
+Before enabling it, enable these APIs in addition to the ones listed in [Before you begin](#before-you-begin), and turn on Log Analytics for the project's `_Default` log bucket (a one-time, project-wide change):
 
 ```bash
 gcloud services enable \
   hypercomputecluster.googleapis.com \
   logging.googleapis.com \
   monitoring.googleapis.com \
-  artifactregistry.googleapis.com \
   cloudresourcemanager.googleapis.com \
   --project=<PROJECT_ID>
 
@@ -258,13 +259,14 @@ gcloud logging buckets update _Default \
   --project=<PROJECT_ID>
 ```
 
-To check that the daemon is running after deployment:
+To check that the daemon is running after deployment, confirm there is one `Running` pod per TPU or GPU node and that the logs show `Received successful DaemonRegistrationResponse from backend`:
 
 ```bash
-kubectl logs -n diagon -l name=diagon-daemon --tail=50
+kubectl get pods -n diagon -l name=diagon-daemon -o wide
+kubectl logs -n diagon ds/diagon-daemon --tail=50
 ```
 
-To pin a specific daemon version instead of `:latest`, set `ml_diagnostics_daemon_image` in the `gke-tpu-7x-cluster` module settings.
+To pin a specific daemon version instead of `:latest`, set `ml_diagnostics_daemon_image` in the `gke-tpu-7x-cluster` module settings to a full image reference with a tag or digest. Avoid `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling.
 
 ## Clean up
 

@@ -770,7 +770,7 @@ variable "enable_ml_diagnostics" {
 }
 
 variable "enable_ml_diagnostics_daemon" {
-  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `artifactregistry.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
+  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
   type        = bool
   default     = false
   nullable    = false
@@ -787,14 +787,14 @@ variable "enable_ml_diagnostics_daemon" {
 }
 
 variable "ml_diagnostics_daemon_image" {
-  description = "Container image reference for the Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest` and supports pinning a specific `x.y.z` tag or digest."
+  description = "Full container image reference (registry path plus `:tag` or `@sha256:` digest) for the Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest`. Avoid pinning `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling."
   type        = string
   default     = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
   nullable    = false
 
   validation {
-    condition     = can(regex("^[!-~]+$", var.ml_diagnostics_daemon_image))
-    error_message = "ml_diagnostics_daemon_image must be a non-empty container image reference without whitespace or control characters."
+    condition     = can(regex("^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$", var.ml_diagnostics_daemon_image))
+    error_message = "ml_diagnostics_daemon_image must be a full container image reference with a registry path and a tag or digest, for example us-central1-docker.pkg.dev/PROJECT/REPO/mldiagnostics-daemon:latest."
   }
 }
 

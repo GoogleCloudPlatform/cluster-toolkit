@@ -15,6 +15,7 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,13 +79,18 @@ func ctyAllTrueFunc() function.Function {
 		},
 		Type: function.StaticReturnType(cty.Bool),
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			result := true
 			for it := args[0].ElementIterator(); it.Next(); {
 				_, v := it.Element()
-				if !v.True() {
-					return cty.False, nil
+				if !v.IsKnown() {
+					return cty.UnknownVal(cty.Bool), nil
 				}
+				if v.IsNull() {
+					return cty.NilVal, fmt.Errorf("alltrue: element is null")
+				}
+				result = result && v.True()
 			}
-			return cty.True, nil
+			return cty.BoolVal(result), nil
 		},
 	})
 }
@@ -105,7 +111,7 @@ func ctyLengthFunc() function.Function {
 			case v.Type().IsObjectType():
 				return cty.NumberIntVal(int64(len(v.Type().AttributeTypes()))), nil
 			default:
-				return cty.NumberIntVal(int64(v.LengthInt())), nil
+				return stdlib.LengthFunc.Call(args)
 			}
 		},
 	})
@@ -226,7 +232,12 @@ func TestMLDiagnosticsDaemonVariables(t *testing.T) {
 		}{
 			{image: defaultMLDiagnosticsDaemonImage, want: true},
 			{image: pinnedMLDiagnosticsDaemonImage, want: true},
-			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:abc123", want: true},
+			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:" + strings.Repeat("a1", 32), want: true},
+			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:abc123", want: false},
+			{image: "1.0.1", want: false},
+			{image: "mldiagnostics-daemon:latest", want: false},
+			{image: "us-central1-docker.pkg.dev/p/r/img", want: false},
+			{image: "https://us-central1-docker.pkg.dev/p/r/img:latest", want: false},
 			{image: "", want: false},
 			{image: "   ", want: false},
 			{image: "  " + defaultMLDiagnosticsDaemonImage + "  ", want: false},
@@ -538,11 +549,14 @@ func TestServiceAccountConditionalProjectRolesEvaluation(t *testing.T) {
 		// Removing or reordering entries, or spelling a role with its "roles/"
 		// prefix, must not rename the remaining bindings (no Day-2 re-creation).
 		viewerPrefixed := saRole(true, s("roles/storage.bucketViewer"), s("diagon_bucket_viewer"), s("Bucket metadata read"), s(diagonBucketExpr))
-		reordered, _ := evalServiceAccountLocals(t, e, saRoles(org, viewerPrefixed, custom))
-		for _, k := range objectKeys(reordered) {
-			if !slices.Contains(wantKeys, k) {
-				t.Fatalf("key %q changed after removing/reordering entries", k)
-			}
+		reordered, reorderedCount := evalServiceAccountLocals(t, e, saRoles(org, viewerPrefixed, custom))
+		wantReordered := []string{
+			"organizations/123456789/roles/diagonOrg::org",
+			"projects/example-project/roles/diagonCustom::custom",
+			"roles/storage.bucketViewer::diagon_bucket_viewer",
+		}
+		if got := objectKeys(reordered); !reflect.DeepEqual(got, wantReordered) || reorderedCount != 1 {
+			t.Fatalf("keys after removing/reordering = %v (count %d), want %v (count 1)", got, reorderedCount, wantReordered)
 		}
 
 		ctx := varCtx(map[string]cty.Value{})
@@ -577,6 +591,11 @@ func TestServiceAccountConditionalProjectRolesEvaluation(t *testing.T) {
 }
 
 const daemonToggleRef = "$(vars.enable_ml_diagnostics_daemon)"
+
+const (
+	blueprintBucketTitle = "ml-diagnostics-default-bucket"
+	blueprintBucketExpr  = `resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")`
+)
 
 // loadBlueprintModuleSettings returns the blueprint vars and module settings keyed by module ID.
 func loadBlueprintModuleSettings(t *testing.T, path string) (map[string]any, map[string]map[string]any) {
@@ -615,7 +634,7 @@ func assertDiagonConditionalRoles(t *testing.T, raw any) {
 	var gotRoles []string
 	for _, r := range condRoles {
 		entry, _ := r.(map[string]any)
-		if entry["enable"] != daemonToggleRef || entry["expression"] != diagonBucketExpr {
+		if entry["enable"] != daemonToggleRef || entry["title"] != blueprintBucketTitle || entry["expression"] != blueprintBucketExpr {
 			t.Fatalf("unexpected conditional role entry: %#v", entry)
 		}
 		role, _ := entry["role"].(string)
@@ -673,8 +692,10 @@ func decodeK8sDoc[T any](t *testing.T, raw json.RawMessage, wantKind string) T {
 		t.Fatalf("doc kind = %q (err=%v), want %s", meta.Kind, err, wantKind)
 	}
 	var obj T
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		t.Fatal(err)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&obj); err != nil {
+		t.Fatalf("strict decode of %s failed: %v", wantKind, err)
 	}
 	return obj
 }
@@ -715,6 +736,9 @@ func assertDiagonServiceAccount(t *testing.T, raw json.RawMessage) {
 	if sa.Name != "diagon-daemon-sa" || sa.Namespace != "diagon" {
 		t.Fatalf("ServiceAccount = %s/%s, want diagon/diagon-daemon-sa", sa.Namespace, sa.Name)
 	}
+	if sa.AutomountServiceAccountToken == nil || *sa.AutomountServiceAccountToken {
+		t.Fatal("expected automountServiceAccountToken=false on diagon-daemon-sa")
+	}
 }
 
 func assertDiagonNodeAffinity(t *testing.T, affinity *corev1.Affinity) {
@@ -728,12 +752,14 @@ func assertDiagonNodeAffinity(t *testing.T, affinity *corev1.Affinity) {
 		{
 			MatchExpressions: []corev1.NodeSelectorRequirement{
 				{Key: "kubernetes.io/arch", Operator: corev1.NodeSelectorOpIn, Values: []string{"amd64"}},
+				{Key: "kubernetes.io/os", Operator: corev1.NodeSelectorOpIn, Values: []string{"linux"}},
 				{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpExists},
 			},
 		},
 		{
 			MatchExpressions: []corev1.NodeSelectorRequirement{
 				{Key: "kubernetes.io/arch", Operator: corev1.NodeSelectorOpIn, Values: []string{"amd64"}},
+				{Key: "kubernetes.io/os", Operator: corev1.NodeSelectorOpIn, Values: []string{"linux"}},
 				{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpExists},
 			},
 		},
@@ -760,7 +786,7 @@ func assertDiagonContainer(t *testing.T, containers []corev1.Container, wantImag
 		t.Fatalf("expected 1 container, got %d", len(containers))
 	}
 	c := containers[0]
-	if c.Name != "diagon-daemon" || c.Image != wantImage || c.ImagePullPolicy != corev1.PullAlways {
+	if c.Name != "diagon-daemon" || c.Image != wantImage || c.ImagePullPolicy != "" {
 		t.Fatalf("unexpected container metadata: name=%q image=%q pullPolicy=%q", c.Name, c.Image, c.ImagePullPolicy)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.Privileged == nil || !*c.SecurityContext.Privileged {
@@ -807,8 +833,24 @@ func assertDiagonDaemonSet(t *testing.T, raw json.RawMessage, wantImage string) 
 		t.Fatalf("terminationGracePeriodSeconds = %v, want 30", podSpec.TerminationGracePeriodSeconds)
 	}
 	assertDiagonTolerations(t, podSpec.Tolerations)
+	assertDiagonDaemonSetRollout(t, ds)
 	assertDiagonNodeAffinity(t, podSpec.Affinity)
 	assertDiagonContainer(t, podSpec.Containers, wantImage)
+}
+
+// assertDiagonDaemonSetRollout checks the selector, rollout strategy, and token settings.
+func assertDiagonDaemonSetRollout(t *testing.T, ds appsv1.DaemonSet) {
+	t.Helper()
+	if ds.Spec.Selector == nil || !reflect.DeepEqual(ds.Spec.Selector.MatchLabels, ds.Spec.Template.Labels) {
+		t.Fatalf("selector %v does not match template labels %v", ds.Spec.Selector, ds.Spec.Template.Labels)
+	}
+	ru := ds.Spec.UpdateStrategy.RollingUpdate
+	if ds.Spec.UpdateStrategy.Type != appsv1.RollingUpdateDaemonSetStrategyType || ru == nil || ru.MaxUnavailable == nil || ru.MaxUnavailable.String() != "25%" {
+		t.Fatalf("updateStrategy = %+v, want RollingUpdate with maxUnavailable 25%%", ds.Spec.UpdateStrategy)
+	}
+	if tok := ds.Spec.Template.Spec.AutomountServiceAccountToken; tok == nil || *tok {
+		t.Fatal("expected automountServiceAccountToken=false on the daemon pods")
+	}
 }
 
 func TestDiagonDaemonTemplateYAML(t *testing.T) {

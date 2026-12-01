@@ -194,7 +194,7 @@ module "mldiagnostics_daemon_version_check" {
 check "ml_diagnostics_daemon_gke_version" {
   assert {
     condition     = !var.enable_ml_diagnostics_daemon || module.mldiagnostics_daemon_version_check.is_greater_than_or_equal
-    error_message = "Google Cloud ML Diagnostics Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher (detected ${local.master_version}). Continuous profiling and on-demand profiling still operate via the ML Diagnostics daemon on older GKE versions."
+    error_message = "Google Cloud ML Diagnostics Workload Monitoring and Auto-Capture require GKE ${local.mldiagnostics_daemon_wlm_minimum_version} or higher (configured version resolves to ${local.master_version}). Continuous profiling (TPUs) and on-demand profiling still operate on GKE ${local.mldiagnostics_minimum_version} or higher."
   }
 }
 

@@ -132,14 +132,14 @@ deployment_groups:
       conditional_project_roles:
       - enable: $(vars.enable_ml_diagnostics_daemon)
         role: storage.objectUser
-        title: diagon_bucket_object_user
-        description: Grant the ML Diagnostics daemon write access only on ML Diagnostics project buckets.
-        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-")
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
       - enable: $(vars.enable_ml_diagnostics_daemon)
         role: storage.bucketViewer
-        title: diagon_bucket_viewer
-        description: Grant the ML Diagnostics daemon bucket metadata read access only on ML Diagnostics project buckets.
-        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-")
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
 
   - id: workload_service_account
     source: modules/project/service-account
