@@ -15,14 +15,20 @@
 package gke
 
 import (
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
+	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -646,5 +652,434 @@ func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
 	kc := &DefaultKubeClient{dynClient: dyn}
 	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
+	}
+}
+
+func writeFakeCountingExecPlugin(t *testing.T) (string, string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	countFile := filepath.Join(tmpDir, "exec-count.txt")
+	pluginPath := filepath.Join(tmpDir, "fake-auth-plugin.sh")
+	script := "#!/bin/sh\necho x >> " + countFile + "\n" +
+		`printf '{"apiVersion":"client.authentication.k8s.io/v1beta1","kind":"ExecCredential","status":{"token":"test-exec-token","expirationTimestamp":"2099-01-01T00:00:00Z"}}'` + "\n"
+	if err := os.WriteFile(pluginPath, []byte(script), 0755); err != nil {
+		t.Fatalf("write fake plugin: %v", err)
+	}
+	return pluginPath, countFile
+}
+
+func newTestKubeServerOrchestrator(t *testing.T, srvURL string) (*GKEOrchestrator, KubeClient) {
+	t.Helper()
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srvURL}
+	cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, Namespace: "ml"}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = nil
+	orc.kubeContext = testContext
+	orc.kubeconfigLoader = staticLoader(cfg)
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		t.Fatalf("requireKubeClient() err = %v", err)
+	}
+	return orc, kc
+}
+
+func TestProbeContext_ReusesHTTPTransportAndExecPluginInGetDynamicClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell exec plugin counter test")
+	}
+	var versionHits, listHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			versionHits.Add(1)
+			_, _ = w.Write([]byte(`{"major":"1","minor":"32"}`))
+		case "/apis/jobset.x-k8s.io/v1alpha2/namespaces/ml/jobsets":
+			listHits.Add(1)
+			if got := r.Header.Get("Authorization"); got != "Bearer test-exec-token" {
+				t.Errorf("Authorization header = %q, want Bearer test-exec-token", got)
+			}
+			_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
+		default:
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	pluginPath, countFile := writeFakeCountingExecPlugin(t)
+
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srv.URL, CertificateAuthorityData: caPEM}
+	cfg.AuthInfos["u"] = &clientcmdapi.AuthInfo{Exec: &clientcmdapi.ExecConfig{
+		APIVersion:      "client.authentication.k8s.io/v1beta1",
+		Command:         pluginPath,
+		Args:            []string{"--reuse-check-" + t.Name()},
+		InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+	}}
+	cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, AuthInfo: "u", Namespace: "ml"}
+
+	orc := newTestGKEOrchestrator(newExactExecutor(nil))
+	orc.kubeClient = nil
+	orc.contextProber = nil
+	orc.kubeconfigLoader = staticLoader(cfg)
+
+	if outcome, detail := orc.probeContext(testContext); outcome != probeOK {
+		t.Fatalf("probeContext() = (%v, %q), want probeOK", outcome, detail)
+	}
+	if orc.probedHTTPClient == nil {
+		t.Fatal("probeContext() did not cache probedHTTPClient")
+	}
+	orc.kubeContext = testContext
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		t.Fatalf("requireKubeClient() err = %v", err)
+	}
+	if _, err := kc.ListJobSets("ml", ""); err != nil {
+		t.Fatalf("ListJobSets() err = %v", err)
+	}
+	if versionHits.Load() != 1 || listHits.Load() != 1 {
+		t.Fatalf("hits = (version=%d, list=%d), want (1, 1)", versionHits.Load(), listHits.Load())
+	}
+	rawCount, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatalf("read count file: %v", err)
+	}
+	if lines := strings.Count(string(rawCount), "\n"); lines != 1 {
+		t.Errorf("exec plugin executed %d times across probeContext -> ListJobSets, want 1", lines)
+	}
+}
+
+func newCountingVersionAndListServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"major":"1"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestClearProbedClient_InvalidatesOnResetAndSetters(t *testing.T) {
+	var hits atomic.Int32
+	srv := newCountingVersionAndListServer(t, &hits)
+	cfg := clientcmdapi.NewConfig()
+	cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srv.URL}
+	cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, Namespace: "ml"}
+
+	orc := newTestGKEOrchestrator(newExactExecutor(nil))
+	orc.kubeClient = nil
+	orc.contextProber = nil
+	orc.kubeconfigLoader = staticLoader(cfg)
+
+	if outcome, detail := orc.probeContext(testContext); outcome != probeOK {
+		t.Fatalf("probeContext() = (%v, %q), want probeOK", outcome, detail)
+	}
+	if orc.dynClientManaged || orc.probedHTTPClient == nil {
+		t.Fatalf("precondition failed: dynClientManaged=%v probedHTTPClient=%v", orc.dynClientManaged, orc.probedHTTPClient)
+	}
+
+	// resetManagedDynamicClient must still clear probedHTTPClient when dynClientManaged == false!
+	orc.resetManagedDynamicClient()
+	if orc.probedHTTPClient != nil || orc.probedContext != "" || orc.probedRestCfg != nil {
+		t.Fatalf("resetManagedDynamicClient() leaked probed client while dynClientManaged=false")
+	}
+
+	orc.probedContext = testContext
+	orc.probedHTTPClient = &http.Client{}
+	orc.SetDynamicClient(&versionTrackingDynamicClient{})
+	if orc.probedHTTPClient != nil {
+		t.Errorf("SetDynamicClient() did not clear probedHTTPClient")
+	}
+
+	orc.probedContext = testContext
+	orc.probedHTTPClient = &http.Client{}
+	orc.SetKubeClient(&MockKubeClient{Namespace: "ml"})
+	if orc.probedHTTPClient != nil {
+		t.Errorf("SetKubeClient() did not clear probedHTTPClient")
+	}
+}
+
+func TestClearProbedClient_RegenerateKubeContextSwitchesServer(t *testing.T) {
+	var hitsA, hitsB atomic.Int32
+	srvA := newCountingVersionAndListServer(t, &hitsA)
+	srvB := newCountingVersionAndListServer(t, &hitsB)
+
+	activeURL := srvA.URL
+	cfgLoader := func() (*clientcmdapi.Config, error) {
+		c := clientcmdapi.NewConfig()
+		c.Clusters[testContext] = &clientcmdapi.Cluster{Server: activeURL}
+		c.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, Namespace: "ml"}
+		return c, nil
+	}
+
+	exec := newExactExecutor(map[string][]shell.CommandResult{
+		getCredsIP: {{ExitCode: 0}},
+		"kubectl config set-context " + testContext + " --namespace=ml": {{ExitCode: 0}},
+	})
+	orc := newTestGKEOrchestrator(exec)
+	orc.kubeClient = nil
+	orc.contextProber = nil
+	orc.clusterDesc = testClusterDesc(false, true)
+	orc.kubeconfigLoader = cfgLoader
+
+	if outcome, detail := orc.probeContext(testContext); outcome != probeOK {
+		t.Fatalf("initial probeContext(srvA) = (%v, %q), want probeOK", outcome, detail)
+	}
+	activeURL = srvB.URL
+	if err := orc.regenerateKubeContext(testCluster, testLocation, testProject, endpointModeUnknown); err != nil {
+		t.Fatalf("regenerateKubeContext() err = %v", err)
+	}
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		t.Fatalf("requireKubeClient() err = %v", err)
+	}
+	if _, err := kc.ListJobSets("ml", ""); err != nil {
+		t.Fatalf("ListJobSets() err = %v", err)
+	}
+	if hitsB.Load() != 2 {
+		t.Errorf("srvB hits = %d, want 2 (1 /version probe + 1 ListJobSets after refresh); srvA hits = %d", hitsB.Load(), hitsA.Load())
+	}
+}
+
+func TestDefaultKubeClient_ApplyResource_ServerSideApply(t *testing.T) {
+	type capturedReq struct {
+		method      string
+		path        string
+		query       string
+		contentType string
+	}
+	var got capturedReq
+	var respBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = capturedReq{
+			method:      r.Method,
+			path:        r.URL.Path,
+			query:       r.URL.RawQuery,
+			contentType: r.Header.Get("Content-Type"),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(respBody))
+	}))
+	t.Cleanup(srv.Close)
+
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+
+	t.Run("namespaced SSA PATCH sets fieldManager=gcluster and force=true", func(t *testing.T) {
+		respBody = `{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSet","metadata":{"name":"train-1","namespace":"ml"}}`
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "jobset.x-k8s.io/v1alpha2",
+			"kind":       "JobSet",
+			"metadata":   map[string]any{"name": "train-1", "namespace": "ml"},
+		}}
+		if err := kc.ApplyResource(jobSetGVR, "ml", obj); err != nil {
+			t.Fatalf("ApplyResource(namespaced) err = %v", err)
+		}
+		if got.method != http.MethodPatch || got.path != "/apis/jobset.x-k8s.io/v1alpha2/namespaces/ml/jobsets/train-1" {
+			t.Errorf("request = (%s %s), want PATCH namespaced jobsets URL", got.method, got.path)
+		}
+		if got.contentType != "application/apply-patch+yaml" {
+			t.Errorf("Content-Type = %q, want application/apply-patch+yaml", got.contentType)
+		}
+		if !strings.Contains(got.query, "fieldManager=gcluster") || !strings.Contains(got.query, "force=true") {
+			t.Errorf("query = %q, want fieldManager=gcluster and force=true", got.query)
+		}
+	})
+
+	t.Run("cluster-scoped SSA PATCH omits namespace segment", func(t *testing.T) {
+		respBody = `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ResourceFlavor","metadata":{"name":"pathways-flavor"}}`
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kueue.x-k8s.io/v1beta2",
+			"kind":       "ResourceFlavor",
+			"metadata":   map[string]any{"name": "pathways-flavor"},
+		}}
+		if err := kc.ApplyResource(kueueGVR("v1beta2", "resourceflavors"), "", obj); err != nil {
+			t.Fatalf("ApplyResource(cluster-scoped) err = %v", err)
+		}
+		if got.path != "/apis/kueue.x-k8s.io/v1beta2/resourceflavors/pathways-flavor" {
+			t.Errorf("path = %q, want cluster-scoped ResourceFlavor path", got.path)
+		}
+	})
+}
+
+func TestDefaultKubeClient_ApplyResource_ErrorsAndGuards(t *testing.T) {
+	var statusToReturn int
+	var respBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusToReturn)
+		_, _ = w.Write([]byte(respBody))
+	}))
+	t.Cleanup(srv.Close)
+
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kueue.x-k8s.io/v1beta2",
+		"kind":       "ResourceFlavor",
+		"metadata":   map[string]any{"name": "rf-1"},
+	}}
+
+	statusToReturn = http.StatusNotFound
+	respBody = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"the server could not find the requested resource","reason":"NotFound","code":404}`
+	if err := kc.ApplyResource(kueueGVR("v1beta2", "resourceflavors"), "", obj); !k8s.IsNotFoundOrNoMatchError(err) {
+		t.Fatalf("404 ApplyResource err = %v, want k8s.IsNotFoundOrNoMatchError=true", err)
+	}
+
+	statusToReturn = http.StatusUnprocessableEntity
+	respBody = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"admission webhook \"vjobset.kb.io\" denied the request: spec.replicatedJobs is required","reason":"Invalid","code":422}`
+	if err := kc.ApplyResource(jobSetGVR, "ml", obj); err == nil || !strings.Contains(err.Error(), `admission webhook "vjobset.kb.io" denied the request`) {
+		t.Fatalf("webhook ApplyResource err = %v, want verbatim webhook message", err)
+	}
+
+	emptyClient := &DefaultKubeClient{}
+	if err := emptyClient.ApplyResource(jobSetGVR, "ml", nil); err == nil {
+		t.Errorf("ApplyResource(nil obj) = nil, want error")
+	}
+	if err := emptyClient.ApplyResource(jobSetGVR, "ml", obj); !errors.Is(err, errDynClientUninitialized) {
+		t.Errorf("ApplyResource(nil dynClient) = %v, want errDynClientUninitialized", err)
+	}
+}
+
+func newTestDiscoveryServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/custom.example.com/v1alpha1" {
+			_, _ = w.Write([]byte(`{
+				"kind":"APIResourceList",
+				"groupVersion":"custom.example.com/v1alpha1",
+				"resources":[
+					{"name":"widgets","namespaced":true,"kind":"Widget"},
+					{"name":"widgets/status","namespaced":true,"kind":"Widget"},
+					{"name":"clusterwidgets","namespaced":false,"kind":"ClusterWidget"}
+				]
+			}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDefaultKubeClient_ResolveGVR_SingleGVDiscoveryAndCache(t *testing.T) {
+	var discoveryHits atomic.Int32
+	srv := newTestDiscoveryServer(t, &discoveryHits)
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+
+	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
+	gvr, ns, err := kc.ResolveGVR(widgetGVK)
+	if err != nil || !ns || gvr.Resource != "widgets" {
+		t.Fatalf("ResolveGVR(Widget) = (%v, ns=%v, err=%v), want (widgets, true, nil)", gvr, ns, err)
+	}
+	clusterWidgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "ClusterWidget"}
+	gvr, ns, err = kc.ResolveGVR(clusterWidgetGVK)
+	if err != nil || ns || gvr.Resource != "clusterwidgets" {
+		t.Fatalf("ResolveGVR(ClusterWidget) = (%v, ns=%v, err=%v), want (clusterwidgets, false, nil)", gvr, ns, err)
+	}
+	missingGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "NoSuchKind"}
+	_, _, err = kc.ResolveGVR(missingGVK)
+	var noKind *apimeta.NoKindMatchError
+	if !errors.As(err, &noKind) || !k8s.IsNotFoundOrNoMatchError(err) {
+		t.Fatalf("ResolveGVR(NoSuchKind) err = %v, want *apimeta.NoKindMatchError", err)
+	}
+	if discoveryHits.Load() != 1 {
+		t.Errorf("discovery HTTP hits = %d, want 1 (cached across same GV)", discoveryHits.Load())
+	}
+}
+
+func TestDefaultKubeClient_ResolveGVR_CacheLifecycleAndNilGuard(t *testing.T) {
+	var discoveryHits atomic.Int32
+	srv := newTestDiscoveryServer(t, &discoveryHits)
+	orc, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
+
+	if _, _, err := kc.ResolveGVR(widgetGVK); err != nil {
+		t.Fatalf("initial ResolveGVR err = %v", err)
+	}
+	orc.syncKubeClient()
+	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+		t.Fatalf("ResolveGVR after syncKubeClient err = %v", err)
+	}
+	if discoveryHits.Load() != 1 {
+		t.Errorf("syncKubeClient lost gvrCache; hits = %d, want 1", discoveryHits.Load())
+	}
+	orc.resetClusterAPICaches()
+	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+		t.Fatalf("ResolveGVR after resetClusterAPICaches err = %v", err)
+	}
+	if discoveryHits.Load() != 2 {
+		t.Errorf("resetClusterAPICaches did not clear gvrCache; hits = %d, want 2", discoveryHits.Load())
+	}
+	nilDisc := &DefaultKubeClient{}
+	if _, _, err := nilDisc.ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+		t.Errorf("ResolveGVR(nil discClient) err = %v, want errDiscClientUninitialized", err)
+	}
+}
+
+func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.T) {
+	var hitsA atomic.Int32
+	var gotAccept string
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsA.Add(1)
+		gotAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"kind":"APIResourceList","groupVersion":"custom.example.com/v1alpha1","resources":[{"name":"widgets","namespaced":true,"kind":"Widget"}]}`))
+	}))
+	t.Cleanup(srvA.Close)
+
+	orc, kcA := newTestKubeServerOrchestrator(t, srvA.URL)
+	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
+	if _, _, err := kcA.ResolveGVR(widgetGVK); err != nil {
+		t.Fatalf("ResolveGVR on cluster A err = %v", err)
+	}
+	if !strings.Contains(gotAccept, "application/json") {
+		t.Errorf("discovery Accept header = %q, want application/json", gotAccept)
+	}
+
+	// resetManagedDynamicClient must NOT resurrect cluster A's discClient.
+	orc.resetManagedDynamicClient()
+	orc.resetClusterAPICaches()
+	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+		t.Fatalf("ResolveGVR after resetManagedDynamicClient err = %v, want errDiscClientUninitialized", err)
+	}
+	if hitsA.Load() != 1 {
+		t.Errorf("cluster A discovery hits after reset = %d, want 1", hitsA.Load())
+	}
+
+	// Re-init on cluster A, then SetDynamicClient must clear discClient cleanly too.
+	if _, err := orc.requireKubeClient(); err != nil {
+		t.Fatalf("re-init requireKubeClient err = %v", err)
+	}
+	orc.SetDynamicClient(&versionTrackingDynamicClient{})
+	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+		t.Fatalf("ResolveGVR after SetDynamicClient err = %v, want errDiscClientUninitialized", err)
+	}
+}
+
+func TestGetDynamicClient_FailedContextSwitchDoesNotLeakPriorClient(t *testing.T) {
+	var hitsA atomic.Int32
+	srvA := newCountingVersionAndListServer(t, &hitsA)
+	orc, _ := newTestKubeServerOrchestrator(t, srvA.URL)
+
+	// Switch to a missing context and trigger a failed getDynamicClient().
+	orc.kubeContext = "missing-ctx-b"
+	if _, err := orc.getDynamicClient(); err == nil {
+		t.Fatalf("getDynamicClient(missing-ctx-b) = nil, want error")
+	}
+	// Subsequent requireKubeClient must NOT silently return Cluster A's stale client!
+	if kc, err := orc.requireKubeClient(); err == nil {
+		t.Fatalf("requireKubeClient() after failed context switch succeeded with %T, want error", kc)
+	}
+	if hitsA.Load() != 0 {
+		t.Errorf("cluster A received %d hits after context switch failure, want 0", hitsA.Load())
 	}
 }

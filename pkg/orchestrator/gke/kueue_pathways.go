@@ -360,8 +360,10 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 	if err != nil {
 		return fmt.Errorf("failed to render ResourceFlavor %s: %w", flavorName, err)
 	}
-	if err := g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", flavorName), ""); err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) {
+	err = g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", flavorName), "")
+	g.invalidateResourceFlavorsCache()
+	if err != nil {
+		if isAPIVersionMissing(err) {
 			apiVer := g.resolvedKueueAPIVersion()
 			return fmt.Errorf("failed to apply ResourceFlavor %s for node pool %q (kueue.x-k8s.io/%s): the installed Kueue version does not serve API %s; upgrade Kueue to %s+, pre-create the matching ResourceFlavor and ClusterQueue entry, or set %s=1: %w",
 				flavorName, targetPool, apiVer, apiVer, defaultKueueVersion, disableKueueEnvVar, err)
@@ -371,7 +373,6 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 		}
 		return fmt.Errorf("failed to create ResourceFlavor %s for node pool %q: %w", flavorName, targetPool, err)
 	}
-	g.invalidateResourceFlavorsCache()
 	return nil
 }
 

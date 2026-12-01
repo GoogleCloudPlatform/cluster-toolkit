@@ -78,25 +78,35 @@ func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeF
 			"resourceflavors": testUnstructuredListFromJSON(t, rfListJSON),
 		},
 	}
+	kc.ApplyFunc = func(_ schema.GroupVersionResource, _ string, obj *unstructured.Unstructured) error {
+		b, err := k8syaml.Marshal(obj.Object)
+		if err != nil {
+			return err
+		}
+		content := string(b)
+		writtenVerbs = append(writtenVerbs, "apply")
+		writtenContents = append(writtenContents, content)
+		if writeFn != nil {
+			res := writeFn("apply", content)
+			if res.ExitCode != 0 {
+				return errors.New(strings.TrimSpace(res.Stderr + "\n" + res.Stdout))
+			}
+		}
+		return nil
+	}
 	mock := &mockExecutor{
 		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
-			verb := ""
-			switch {
-			case strings.Contains(fullCmd, "kubectl apply -f"):
-				verb = "apply"
-			case strings.Contains(fullCmd, "kubectl replace -f"):
-				verb = "replace"
-			default:
+			if !strings.Contains(fullCmd, "kubectl replace -f") {
 				t.Errorf("unexpected kubectl subprocess during KubeClient-backed alignment: %q", fullCmd)
 				return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess"}
 			}
 			b, _ := os.ReadFile(kubectlApplyFileArg(args))
 			content := string(b)
-			writtenVerbs = append(writtenVerbs, verb)
+			writtenVerbs = append(writtenVerbs, "replace")
 			writtenContents = append(writtenContents, content)
 			if writeFn != nil {
-				return writeFn(verb, content)
+				return writeFn("replace", content)
 			}
 			return shell.CommandResult{ExitCode: 0}
 		},

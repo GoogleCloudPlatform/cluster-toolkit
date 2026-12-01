@@ -25,7 +25,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +42,7 @@ import (
 	"hpc-toolkit/pkg/shell"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -45,10 +50,11 @@ import (
 const (
 	// refreshCredentialsEnv forces get-credentials even when a reusable context exists.
 	refreshCredentialsEnv = "GCLUSTER_REFRESH_CREDENTIALS"
-	// gkeAuthPluginBinary mints a token per kubectl call, so entries using it never go stale.
+	// gkeAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
 	gkeAuthPluginBinary = "gke-gcloud-auth-plugin"
-	// probeRequestTimeout keeps an unreachable endpoint from blocking for the full kubectl dial timeout.
-	probeRequestTimeout = "5s"
+	// probeRequestTimeoutDuration keeps an unreachable endpoint from blocking for the full dial timeout.
+	probeRequestTimeoutDuration = 5 * time.Second
+	maxProbeErrorBodyBytes      = 4096
 	// gkeVersionProbeTimeout bounds the kubectl version tie-breaker during orchestrator detection on static-token endpoints.
 	gkeVersionProbeTimeout        = "2s"
 	gkeVersionProbeProcessTimeout = 3 * time.Second
@@ -573,55 +579,242 @@ var (
 	}
 )
 
-// classifyProbeFailure maps kubectl stderr to a probeOutcome. Auth and invalid-config
-// markers win because kubectl prefixes plugin failures with "Unable to connect to the server:".
+func containsProbeMarker(lower string, markers []string) bool {
+	for _, m := range markers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyProbeFailure maps error text to a probeOutcome. Auth and invalid-config
+// markers win because client/plugin failures are often wrapped in transport prefixes.
 func classifyProbeFailure(stderr string) probeOutcome {
 	s := strings.ToLower(stderr)
-	contains := func(markers []string) bool {
-		for _, m := range markers {
-			if strings.Contains(s, m) {
-				return true
-			}
-		}
-		return false
-	}
 	switch {
-	case contains(probeInvalidMarkers):
+	case containsProbeMarker(s, probeInvalidMarkers):
 		return probeInvalid
-	case contains(probeAuthMarkers):
+	case containsProbeMarker(s, probeAuthMarkers):
 		return probeAuth
 	case k8s.IsDNSGatewayRejectedText(s):
 		return probeConnectivity
-	case contains(probeForbiddenMarkers):
+	case containsProbeMarker(s, probeForbiddenMarkers):
 		return probeForbidden
-	case contains(probeConnectivityMarkers):
+	case containsProbeMarker(s, probeConnectivityMarkers):
 		return probeConnectivity
 	default:
 		return probeUnknown
 	}
 }
 
-// probeContext runs a bounded read of /version against contextName. Success proves network, TLS and credentials.
+// classifyProbeSetupError classifies kubeconfig/client-setup errors before any HTTP request runs.
+// Auth-provider/exec-version errors map to probeAuth; all other kubeconfig/TLS setup failures
+// (missing CA/cert/token files, invalid PEM, missing context) map to probeInvalid.
+func classifyProbeSetupError(err error) (probeOutcome, string) {
+	msg := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(msg)
+	if containsProbeMarker(lower, probeInvalidMarkers) {
+		return probeInvalid, msg
+	}
+	if containsProbeMarker(lower, probeAuthMarkers) {
+		return probeAuth, msg
+	}
+	return probeInvalid, msg
+}
+
+func formatProbeBodyDiagnostic(code int32, rawBody []byte) string {
+	bodyText := strings.TrimSpace(string(rawBody))
+	if bodyText == "" {
+		return ""
+	}
+	if msg := extractGoogleAPIEnvelopeMessage(rawBody); msg != "" {
+		if code != 0 {
+			return fmt.Sprintf("HTTP %d: %s", code, msg)
+		}
+		return msg
+	}
+	lower := strings.ToLower(bodyText)
+	if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
+		if code != 0 {
+			return fmt.Sprintf("HTTP %d %s (HTML response from proxy/gateway)", code, http.StatusText(int(code)))
+		}
+		return "HTML response from proxy/gateway"
+	}
+	line := firstLine(bodyText)
+	if code != 0 && !strings.Contains(line, fmt.Sprintf("%d", code)) {
+		return fmt.Sprintf("HTTP %d: %s", code, line)
+	}
+	return line
+}
+
+func probeErrorDetail(err error, rawBody []byte) string {
+	msg := strings.TrimSpace(err.Error())
+	var code int32
+	var statusErr apierrors.APIStatus
+	if errors.As(err, &statusErr) {
+		code = statusErr.Status().Code
+	}
+	formattedBody := formatProbeBodyDiagnostic(code, rawBody)
+	if formattedBody != "" && (msg == "" || strings.Contains(strings.ToLower(msg), "unknown") || apierrors.IsUnexpectedServerError(err)) {
+		return formattedBody
+	}
+	return cmp.Or(msg, formattedBody)
+}
+
+func classifyProbeAPIStatus(err error, detail string, rawBody []byte) (probeOutcome, string, bool) {
+	var statusErr apierrors.APIStatus
+	if !errors.As(err, &statusErr) {
+		return probeUnknown, "", false
+	}
+	code := statusErr.Status().Code
+	switch {
+	case apierrors.IsUnauthorized(err) || code == http.StatusUnauthorized:
+		return probeAuth, detail, true
+	case apierrors.IsForbidden(err) || code == http.StatusForbidden:
+		bodyText := strings.TrimSpace(string(rawBody))
+		if k8s.IsDNSGatewayRejectedText(err.Error()) || k8s.IsDNSGatewayRejectedText(bodyText) {
+			return probeConnectivity, cmp.Or(formatProbeBodyDiagnostic(code, rawBody), detail), true
+		}
+		if k8s.IsForbiddenError(err) {
+			return probeForbidden, detail, true
+		}
+		return probeConnectivity, detail, true
+	case isProbeConnectivityHTTPStatus(err, code):
+		return probeConnectivity, detail, true
+	default:
+		return probeUnknown, detail, false
+	}
+}
+
+func isProbeConnectivityHTTPStatus(err error, code int32) bool {
+	switch code {
+	case http.StatusRequestHeaderFieldsTooLarge, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
+}
+
+// classifyProbeRequestError classifies in-process /version request errors.
+// Unlike setup errors, os.ErrNotExist is never mapped to probeInvalid here so missing
+// explicit-path exec credential binaries remain probeAuth and trigger credential refresh.
+func classifyProbeRequestError(err error, rawBody []byte) (probeOutcome, string) {
+	detail := probeErrorDetail(err, rawBody)
+	if errors.Is(err, context.DeadlineExceeded) {
+		timedOut := fmt.Sprintf("timed out after %v", probeRequestTimeoutDuration)
+		if detail != "" {
+			timedOut = fmt.Sprintf("%s: %s", timedOut, detail)
+		}
+		if containsProbeMarker(strings.ToLower(detail), probeAuthMarkers) {
+			return probeAuth, timedOut
+		}
+		return probeConnectivity, timedOut
+	}
+	if outcome, msg, matched := classifyProbeAPIStatus(err, detail, rawBody); matched {
+		return outcome, msg
+	}
+	if outcome := classifyProbeFailure(detail); outcome != probeUnknown {
+		return outcome, detail
+	}
+	if isProbeTransportError(err) {
+		return probeConnectivity, detail
+	}
+	return probeUnknown, detail
+}
+
+func isProbeTransportError(err error) bool {
+	var urlErr *url.Error
+	var netErr net.Error
+	var unknownAuthErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalidErr x509.CertificateInvalidError
+	return errors.As(err, &urlErr) ||
+		errors.As(err, &netErr) ||
+		errors.As(err, &unknownAuthErr) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &certInvalidErr)
+}
+
+func probeAuthPluginName(cfg *rest.Config) string {
+	if cfg != nil && cfg.ExecProvider != nil && strings.TrimSpace(cfg.ExecProvider.Command) != "" {
+		return filepath.Base(cfg.ExecProvider.Command)
+	}
+	if cfg != nil && cfg.AuthProvider != nil && strings.TrimSpace(cfg.AuthProvider.Name) != "" {
+		return cfg.AuthProvider.Name
+	}
+	return gkeAuthPluginBinary
+}
+
+// probeContext runs a bounded in-process read of /version against contextName.
+// Success proves network, TLS and credentials and caches the verified HTTP transport
+// for reuse by getDynamicClient.
 func (g *GKEOrchestrator) probeContext(contextName string) (probeOutcome, string) {
-	res := g.kubectlIn(contextName, "get", "--raw", "/version", "--request-timeout="+probeRequestTimeout)
-	if res.ExitCode == 0 {
+	if strings.TrimSpace(contextName) == "" {
+		return probeInvalid, "internal error: refusing to probe Kubernetes cluster without an explicit --context"
+	}
+	if g.contextProber != nil {
+		return g.contextProber(contextName)
+	}
+	return g.probeContextInProcess(contextName)
+}
+
+func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcome, string) {
+	g.clearProbedClient()
+	cfg, err := g.restConfigForContext(contextName)
+	if err != nil {
+		return classifyProbeSetupError(err)
+	}
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return classifyProbeSetupError(err)
+	}
+	restClient, err := newUnversionedRESTClient(cfg, httpClient)
+	if err != nil {
+		return classifyProbeSetupError(err)
+	}
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), probeRequestTimeoutDuration)
+	defer cancel()
+	ch := make(chan probeCallResult, 1)
+	go func() {
+		res := restClient.Get().AbsPath("/version").MaxRetries(0).Do(reqCtx)
+		rawBody, _ := res.Raw()
+		if len(rawBody) > maxProbeErrorBodyBytes {
+			rawBody = rawBody[:maxProbeErrorBodyBytes]
+		}
+		ch <- probeCallResult{err: res.Error(), rawBody: rawBody}
+	}()
+
+	hardTimeout := cmp.Or(g.probeHardTimeout, shell.DefaultLocalCommandTimeout)
+	timer := time.NewTimer(hardTimeout)
+	defer timer.Stop()
+
+	select {
+	case callRes := <-ch:
+		return g.handleProbeCallResult(contextName, cfg, httpClient, callRes)
+	case <-timer.C:
+		cancel()
+		if cfg.ExecProvider != nil || cfg.AuthProvider != nil {
+			return probeAuth, fmt.Sprintf("timed out after %v waiting for credential plugin %q", hardTimeout, probeAuthPluginName(cfg))
+		}
+		return probeConnectivity, fmt.Sprintf("timed out after %v waiting for server response", hardTimeout)
+	}
+}
+
+func (g *GKEOrchestrator) handleProbeCallResult(contextName string, cfg *rest.Config, httpClient *http.Client, callRes probeCallResult) (probeOutcome, string) {
+	if callRes.err == nil {
+		if !isJSONObject(string(callRes.rawBody)) {
+			snippet := cmp.Or(formatProbeBodyDiagnostic(0, callRes.rawBody), "empty body")
+			return probeConnectivity, fmt.Sprintf("unexpected non-JSON response from /version: %s", snippet)
+		}
+		g.cacheProbedClient(contextName, cfg, httpClient)
 		return probeOK, ""
 	}
-	stderr := strings.TrimSpace(res.Stderr)
-	if errors.Is(res.Err, context.DeadlineExceeded) {
-		timeoutPrefix := fmt.Sprintf("timed out after %v", shell.DefaultLocalCommandTimeout)
-		if stderr == "" {
-			stderr = timeoutPrefix
-		} else {
-			stderr = fmt.Sprintf("%s: %s", timeoutPrefix, stderr)
-		}
-	} else if stderr == "" && res.Err != nil {
-		stderr = strings.TrimSpace(res.Err.Error())
+	outcome, detail := classifyProbeRequestError(callRes.err, callRes.rawBody)
+	if outcome == probeForbidden {
+		g.cacheProbedClient(contextName, cfg, httpClient)
 	}
-	if strings.TrimSpace(contextName) == "" {
-		return probeInvalid, stderr
-	}
-	return classifyProbeFailure(stderr), stderr
+	return outcome, detail
 }
 
 func authFailureError(clusterName, stderr string) error {
@@ -638,8 +831,7 @@ func forceCredentialRefreshEnv(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	v := strings.ToLower(strings.TrimSpace(getenv(refreshCredentialsEnv)))
-	return v != "" && v != "0" && v != "false" && v != "no" && v != "off"
+	return isTruthySetting(getenv(refreshCredentialsEnv))
 }
 
 func (g *GKEOrchestrator) loadKubeconfig() (*clientcmdapi.Config, error) {
@@ -720,16 +912,6 @@ func kubectlFailureDetail(res shell.CommandResult) string {
 		return res.Err.Error()
 	}
 	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
-// kubectlIn runs kubectl with DefaultLocalCommandTimeout against an explicit non-blank kubeContext,
-// refusing a blank context so probes never silently fall back to current-context.
-func (g *GKEOrchestrator) kubectlIn(kubeContext string, args ...string) shell.CommandResult {
-	if strings.TrimSpace(kubeContext) == "" {
-		err := fmt.Errorf("internal error: refusing to run kubectl without an explicit --context")
-		return shell.CommandResult{ExitCode: 1, Stderr: err.Error(), Err: err}
-	}
-	return g.executor.ExecuteCommandWithTimeout(shell.DefaultLocalCommandTimeout, "kubectl", k8s.WithContext(kubeContext, args)...)
 }
 
 // kubectl runs kubectl against the context chosen by configureKubectl.
@@ -953,6 +1135,7 @@ func (g *GKEOrchestrator) regenerateKubeContext(clusterName, clusterLocation, pr
 	var attempts []string
 
 	for i, mode := range modes {
+		g.clearProbedClient()
 		if err := g.refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID, mode); err != nil {
 			return err
 		}

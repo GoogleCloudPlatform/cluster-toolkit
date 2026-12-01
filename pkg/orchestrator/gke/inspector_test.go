@@ -591,7 +591,6 @@ func TestInspectCluster_KueueLessK8s(t *testing.T) {
 		{"metadata":{"name":"ctrl-0","labels":{"node.kubernetes.io/instance-type":"n2-standard-8"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
 	]}`
 	responses := map[string][]shell.CommandResult{
-		"kubectl get --raw /version":                            {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get --raw /apis/kueue.x-k8s.io":                {{ExitCode: 1, Stderr: `Error from server (NotFound): the server could not find the requested resource`}},
 		"kubectl get nodes -o wide":                             {{ExitCode: 0, Stdout: "tpu-0 Ready\ntpu-1 Ready\nctrl-0 Ready"}},
 		"kubectl get nodes -o json":                             {{ExitCode: 0, Stdout: k8sNodesJSON}},

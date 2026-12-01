@@ -655,30 +655,37 @@ func (g *GKEOrchestrator) appendControllerTolerations(podSpec map[interface{}]in
 	podSpec["tolerations"] = result
 }
 
-// applyManifests saves manifests under ~/.gcluster/generated and applies them. A non-empty namespace is passed
-// as `kubectl apply -n`, so objects that declare no metadata.namespace land in the target namespace; add-on
-// manifests that are cluster-scoped or declare their own namespace pass "".
+// applyManifests saves manifests under ~/.gcluster/generated and applies them in-process via
+// Server-Side Apply. A non-empty namespace places objects without metadata.namespace into that
+// namespace (matching `kubectl apply -n`); cluster-scoped or self-namespaced manifests pass "".
 func (g *GKEOrchestrator) applyManifests(manifests []byte, filename, namespace string) error {
 	logging.Info("Applying manifests for %s...", filename)
-	filePath, err := writeGeneratedManifest(manifests, filename)
-	if err != nil {
+	if _, err := writeGeneratedManifest(manifests, filename); err != nil {
 		return err
 	}
-	return g.applyManifestFile(filePath, namespace)
+	_, err := g.applyManifestYAML(manifests, namespace)
+	return err
 }
 
-// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
-func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+// ensureGeneratedManifestDir creates and returns ~/.gcluster/generated.
+func ensureGeneratedManifestDir() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get user home directory: %w", err)
 	}
-
 	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
 	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory for generated manifests at %q. Please check your file system permissions for this path: %w", stateDir, err)
 	}
+	return stateDir, nil
+}
 
+// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
+func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+	stateDir, err := ensureGeneratedManifestDir()
+	if err != nil {
+		return "", err
+	}
 	filePath := filepath.Join(stateDir, filename)
 	if err := os.WriteFile(filePath, manifests, 0644); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
@@ -708,13 +715,9 @@ func (g *GKEOrchestrator) applyManifestFile(filePath, namespace string) error {
 // and executes `kubectl replace -f` so concurrent submissions do not overwrite each other's payload.
 func (g *GKEOrchestrator) replaceManifests(manifests []byte, filename string) error {
 	logging.Info("Replacing manifests for %s...", filename)
-	homeDir, err := os.UserHomeDir()
+	stateDir, err := ensureGeneratedManifestDir()
 	if err != nil {
-		return fmt.Errorf("failed to get user home directory: %w", err)
-	}
-	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
-		return fmt.Errorf("failed to create directory for generated manifests at %q: %w", stateDir, err)
+		return err
 	}
 	tmp, err := os.CreateTemp(stateDir, "replace-*-"+filename)
 	if err != nil {
@@ -1570,51 +1573,13 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	}
 
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-		"--location", location,
-		"--project", g.projectID,
-		"--format=json")
-
-	timeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, location)
-	if err := shell.HandleExecError(res, "gcloud", timeoutMsg); err != nil {
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
+	if err != nil {
 		return "", err
 	}
 
-	if res.ExitCode != 0 {
-		if strings.Contains(res.Stderr, "403") || strings.Contains(strings.ToLower(res.Stderr), "permission denied") {
-			return "", fmt.Errorf("your account lacks the required permission to access cluster '%s' in project '%s'. Please ask your project administrator to grant you the Kubernetes Engine Viewer role (roles/container.viewer)", clusterName, g.projectID)
-		}
-		// If the user specified a zone (location with 3 components, e.g. us-central1-a), try to fallback to the region
-		if len(strings.Split(location, "-")) == 3 {
-			region := shell.ExtractRegion(location)
-			logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", location, region)
-			fallbackRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-				"--location", region,
-				"--project", g.projectID,
-				"--format=json")
-
-			fallbackTimeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in fallback region '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, region)
-			if err := shell.HandleExecError(fallbackRes, "gcloud", fallbackTimeoutMsg); err != nil {
-				return "", err
-			}
-
-			if fallbackRes.ExitCode == 0 {
-				logging.Warn("Cluster '%s' is a regional cluster in '%s'. Found it by falling back from zone '%s'. "+
-					"Note: This does NOT restrict your job to '%s'. To run specifically in '%s', "+
-					"please use the '--node-constraint topology.kubernetes.io/zone=%s' flag.",
-					clusterName, region, location, location, location, location)
-				location = region
-				res = fallbackRes
-			} else {
-				return "", fmt.Errorf("failed to describe GKE cluster %s in zone %s and fallback region %s: %s", clusterName, location, region, res.Stderr)
-			}
-		} else {
-			return "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
-		}
-	}
-
 	var clusterDesc gkeCluster
-	if err := json.Unmarshal([]byte(res.Stdout), &clusterDesc); err != nil {
+	if err := json.Unmarshal(rawDesc, &clusterDesc); err != nil {
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
@@ -1624,7 +1589,7 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
 	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
 
-	return location, nil
+	return resolvedLocation, nil
 }
 
 func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(job *orchestrator.JobDefinition, docRemediationMsg string) error {

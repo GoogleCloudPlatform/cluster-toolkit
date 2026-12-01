@@ -1,0 +1,753 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gke
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/shell"
+
+	"golang.org/x/oauth2"
+	"google.golang.org/api/option"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type fakeClusterDescriber struct {
+	fn func(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+}
+
+func (f fakeClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
+	return f.fn(ctx, projectID, location, clusterName)
+}
+
+func newTestHTTPDescriber(t *testing.T, srv *httptest.Server, env map[string]string) *defaultGKEClusterDescriber {
+	t.Helper()
+	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+	emptyCfgDir := t.TempDir()
+	return &defaultGKEClusterDescriber{
+		getenv: func(k string) string {
+			if env != nil {
+				return env[k]
+			}
+			return ""
+		},
+		gcloudConfigDir: func() string { return emptyCfgDir },
+		extraOpts: []option.ClientOption{
+			option.WithEndpoint(srv.URL),
+			option.WithHTTPClient(srv.Client()),
+			option.WithoutAuthentication(),
+		},
+	}
+}
+
+func TestInitialize_InProcessContainerAPI_SuccessPreservesFields(t *testing.T) {
+	const payload = `{
+		"name": "my-cluster",
+		"endpoint": "gke-abc.gke.goog",
+		"locations": ["us-central1-a", "us-central1-b"],
+		"controlPlaneEndpointsConfig": {
+			"ipEndpointsConfig": {"enabled": false},
+			"dnsEndpointConfig": {"allowExternalTraffic": true, "endpoint": "gke-abc.gke.goog"}
+		},
+		"autoscaling": {
+			"enableNodeAutoprovisioning": true,
+			"resourceLimits": [{"resourceType": "cpu", "maximum": "1000"}]
+		},
+		"nodePools": [{
+			"name": "tpu-pool",
+			"initialNodeCount": 4,
+			"config": {"machineType": "ct6e-standard-4t"},
+			"placementPolicy": {"type": "COMPACT", "tpuTopology": "2x4", "acceleratorTopologyMode": "PROVISION_ONLY"}
+		}]
+	}`
+
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.RawPath
+		if gotPath == "" {
+			gotPath = r.URL.Path
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(srv.Close)
+
+	mockExec := NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+	loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+	if err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+	if loc != "us-central1-a" {
+		t.Errorf("resolved location = %q, want %q", loc, "us-central1-a")
+	}
+	if gotPath != "/v1/projects/my-project/locations/us-central1-a/clusters/my-cluster" {
+		t.Errorf("request path = %q, want Container v1 cluster path", gotPath)
+	}
+	if len(mockExec.calls) != 0 {
+		t.Errorf("expected 0 gcloud subprocess calls, got %v", mockExec.calls)
+	}
+	if orc.clusterDesc.ipEndpointAvailable() {
+		t.Errorf("ipEndpointAvailable() = true, want false (*bool enabled:false must be preserved)")
+	}
+	if !orc.clusterDesc.dnsEndpointAvailable() {
+		t.Errorf("dnsEndpointAvailable() = false, want true")
+	}
+	if len(orc.clusterDesc.NodePools) != 1 || orc.clusterDesc.NodePools[0].PlacementPolicy == nil ||
+		orc.clusterDesc.NodePools[0].PlacementPolicy.AcceleratorTopologyMode != "PROVISION_ONLY" {
+		t.Errorf("AcceleratorTopologyMode not preserved: %+v", orc.clusterDesc.NodePools)
+	}
+	if !orc.napEnabled || orc.napLimits["cpu"] != 1000 {
+		t.Errorf("NAP limits not parsed: enabled=%v limits=%v", orc.napEnabled, orc.napLimits)
+	}
+}
+
+func TestInitialize_InProcessContainerAPI_RegionalFallbackAndClientReuse(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/v1/projects/my-project/locations/us-central1-a/clusters/my-cluster":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"Not found: projects/my-project/locations/us-central1-a/clusters/my-cluster"}}`))
+		case "/v1/projects/my-project/locations/us-central1/clusters/my-cluster":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"locations":["us-central1-a","us-central1-b"],"nodePools":[{"name":"cpu-np"}]}`))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	mockExec := NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	describer := newTestHTTPDescriber(t, srv, nil)
+	orc.clusterDescriber = describer
+
+	loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+	if err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+	if loc != "us-central1" {
+		t.Errorf("resolved location = %q, want %q", loc, "us-central1")
+	}
+	if hits.Load() != 2 {
+		t.Errorf("API hits = %d, want 2 (zone 404 + region 200)", hits.Load())
+	}
+	if len(mockExec.calls) != 0 {
+		t.Errorf("expected 0 gcloud calls on in-process regional fallback, got %v", mockExec.calls)
+	}
+	if describer.httpClient == nil {
+		t.Errorf("expected cached httpClient to remain initialized across regional fallback")
+	}
+}
+
+func TestInitialize_InProcessContainerAPI_NotFoundDoesNotFallbackToGCloud(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":404,"message":"cluster does not exist"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Run("zone and fallback region both 404", func(t *testing.T) {
+		mockExec := NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("missing-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "fallback region us-central1") || !strings.Contains(err.Error(), "cluster does not exist") {
+			t.Fatalf("Initialize() err = %v, want zone+region 404 error", err)
+		}
+		if len(mockExec.calls) != 0 {
+			t.Errorf("404 must not invoke gcloud fallback, got %v", mockExec.calls)
+		}
+	})
+
+	t.Run("regional location 404", func(t *testing.T) {
+		mockExec := NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("missing-cluster", "us-central1", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "failed to describe GKE cluster missing-cluster") {
+			t.Fatalf("Initialize() err = %v, want describe error", err)
+		}
+		if len(mockExec.calls) != 0 {
+			t.Errorf("regional 404 must not invoke gcloud fallback, got %v", mockExec.calls)
+		}
+	})
+}
+
+func TestInitialize_InProcessContainerAPI_AuthDivergenceFallsBackToGCloud(t *testing.T) {
+	for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(statusCode)+" falls back to gcloud success", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(statusCode)
+				_, _ = w.Write([]byte(`{"error":{"message":"permission denied for ADC"}}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+				"gcloud container clusters describe": {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
+			})
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+			loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+			if err != nil {
+				t.Fatalf("Initialize() err = %v, want gcloud fallback success", err)
+			}
+			if loc != "us-central1-a" || len(mockExec.calls) != 1 {
+				t.Errorf("loc=%q calls=%v, want us-central1-a and 1 gcloud call", loc, mockExec.calls)
+			}
+		})
+	}
+
+	t.Run("403 from both API and gcloud preserves roles/container.viewer guidance", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"forbidden"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=403, message=Permission denied"}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("Initialize() err = %v, want roles/container.viewer guidance", err)
+		}
+	})
+
+	t.Run("regional fallback leg returning 403 falls back cleanly to gcloud", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/locations/us-central1-a/") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"message":"not found in zone"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"IAM condition denied region"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe my-cluster --location us-central1-a": {{ExitCode: 1, Stderr: "NOT_FOUND"}},
+			"gcloud container clusters describe my-cluster --location us-central1 ":  {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err != nil {
+			t.Fatalf("Initialize() err = %v, want regional gcloud fallback success", err)
+		}
+		if loc != "us-central1" {
+			t.Errorf("resolved location = %q, want us-central1", loc)
+		}
+	})
+
+	t.Run("OAuth2 RetrieveError during HTTP request falls back to gcloud", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		emptyCfgDir := t.TempDir()
+		failingClient := &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant", ErrorDescription: "Token has been expired or revoked."}
+			}),
+		}
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = &defaultGKEClusterDescriber{
+			httpClient:      failingClient,
+			endpoint:        "https://container.googleapis.com",
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return emptyCfgDir },
+		}
+
+		loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err != nil {
+			t.Fatalf("Initialize() err = %v, want gcloud fallback on oauth2 RetrieveError", err)
+		}
+		if loc != "us-central1-a" || len(mockExec.calls) != 1 {
+			t.Errorf("loc=%q calls=%v, want fallback to gcloud", loc, mockExec.calls)
+		}
+	})
+}
+
+func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testing.T) {
+	t.Run("primary timeout", func(t *testing.T) {
+		mockExec := NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, _, _ string) ([]byte, error) {
+				return nil, context.DeadlineExceeded
+			},
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "timed out after") || !strings.Contains(err.Error(), "my-cluster") {
+			t.Fatalf("Initialize() err = %v, want timeout message", err)
+		}
+		if len(mockExec.calls) != 0 {
+			t.Errorf("timeout must not burn another timeout in gcloud, got %v", mockExec.calls)
+		}
+	})
+
+	t.Run("regional fallback timeout", func(t *testing.T) {
+		mockExec := NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
+				if location == "us-central1-a" {
+					return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "not found"}
+				}
+				return nil, context.DeadlineExceeded
+			},
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "fallback region 'us-central1'") {
+			t.Fatalf("Initialize() err = %v, want regional fallback timeout message", err)
+		}
+		if len(mockExec.calls) != 0 {
+			t.Errorf("regional timeout must not invoke gcloud, got %v", mockExec.calls)
+		}
+	})
+}
+
+func TestClusterDescriber_BypassEnvVars(t *testing.T) {
+	for _, key := range gcloudBypassEnvVars {
+		t.Run(key, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Errorf("in-process API must be bypassed when %s is set", key)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+
+			d := newTestHTTPDescriber(t, srv, map[string]string{key: "override-value"})
+			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c")
+			if !errors.Is(err, errGKEAPIFallbackToGCloud) {
+				t.Fatalf("DescribeCluster with %s set: err = %v, want errGKEAPIFallbackToGCloud", key, err)
+			}
+		})
+	}
+	for _, key := range gcloudBypassBoolEnvVars {
+		t.Run(key+"_true_bypasses", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Errorf("in-process API must be bypassed when %s=true", key)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+
+			d := newTestHTTPDescriber(t, srv, map[string]string{key: "true"})
+			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c")
+			if !errors.Is(err, errGKEAPIFallbackToGCloud) {
+				t.Fatalf("DescribeCluster with %s=true: err = %v, want errGKEAPIFallbackToGCloud", key, err)
+			}
+		})
+		t.Run(key+"_false_does_not_bypass", func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			d := newTestHTTPDescriber(t, srv, map[string]string{key: "false"})
+			if _, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c"); err != nil {
+				t.Fatalf("DescribeCluster with %s=false: err = %v, want nil", key, err)
+			}
+		})
+	}
+}
+
+func TestHasActiveGCloudConfigOverride(t *testing.T) {
+	writeCfg := func(t *testing.T, activeName, cfgName, content string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if activeName != "" {
+			if err := os.WriteFile(filepath.Join(dir, "active_config"), []byte(activeName), 0644); err != nil {
+				t.Fatalf("write active_config: %v", err)
+			}
+		}
+		if cfgName != "" {
+			cfgDir := filepath.Join(dir, "configurations")
+			if err := os.MkdirAll(cfgDir, 0755); err != nil {
+				t.Fatalf("mkdir configurations: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(cfgDir, "config_"+cfgName), []byte(content), 0644); err != nil {
+				t.Fatalf("write config_%s: %v", cfgName, err)
+			}
+		}
+		return dir
+	}
+
+	tests := []struct {
+		name       string
+		activeName string
+		cfgName    string
+		content    string
+		want       bool
+	}{
+		{name: "empty gcloud dir", want: false},
+		{
+			name:    "default project and standard universe domain",
+			cfgName: "default",
+			content: "# comment\n[core]\nproject = my-proj\nuniverse_domain = googleapis.com\n[context_aware]\nuse_client_certificate = false\n",
+			want:    false,
+		},
+		{
+			name:    "container api endpoint override",
+			cfgName: "default",
+			content: "[api_endpoint_overrides]\ncontainer = https://container-override.example.com/\n",
+			want:    true,
+		},
+		{
+			name:    "non-default universe domain",
+			cfgName: "default",
+			content: "[core]\nuniverse_domain = partner.goog\n",
+			want:    true,
+		},
+		{
+			name:    "service account impersonation",
+			cfgName: "default",
+			content: "[auth]\nimpersonate_service_account = bot@proj.iam.gserviceaccount.com\n",
+			want:    true,
+		},
+		{
+			name:    "credential file override",
+			cfgName: "default",
+			content: "[auth]\ncredential_file_override = /tmp/creds.json\n",
+			want:    true,
+		},
+		{
+			name:    "access token file override",
+			cfgName: "default",
+			content: "[auth]\naccess_token_file = /tmp/token.txt\n",
+			want:    true,
+		},
+		{
+			name:    "token host override",
+			cfgName: "default",
+			content: "[auth]\ntoken_host = https://psc-oauth.example.com/token\n",
+			want:    true,
+		},
+		{
+			name:    "disable ssl validation enabled",
+			cfgName: "default",
+			content: "[auth]\ndisable_ssl_validation = true\n",
+			want:    true,
+		},
+		{
+			name:    "disable ssl validation false ignored",
+			cfgName: "default",
+			content: "[auth]\ndisable_ssl_validation = false\n",
+			want:    false,
+		},
+		{
+			name:    "disable credentials enabled",
+			cfgName: "default",
+			content: "[auth]\ndisable_credentials = true\n",
+			want:    true,
+		},
+		{
+			name:    "custom ca certs file",
+			cfgName: "default",
+			content: "[core]\ncustom_ca_certs_file = /etc/ssl/custom-ca.pem\n",
+			want:    true,
+		},
+		{
+			name:    "proxy address",
+			cfgName: "default",
+			content: "[proxy]\naddress = 127.0.0.1\n",
+			want:    true,
+		},
+		{
+			name:    "proxy type",
+			cfgName: "default",
+			content: "[proxy]\ntype = http\n",
+			want:    true,
+		},
+		{
+			name:    "billing quota project",
+			cfgName: "default",
+			content: "[billing]\nquota_project = billing-proj\n",
+			want:    true,
+		},
+		{
+			name:    "context aware client certificate enabled",
+			cfgName: "default",
+			content: "[context_aware]\nuse_client_certificate = true\n",
+			want:    true,
+		},
+		{
+			name:       "non-default active configuration with override",
+			activeName: "staging\n",
+			cfgName:    "staging",
+			content:    "[api_endpoint_overrides]\ncontainer = https://container-override.example.com/\n",
+			want:       true,
+		},
+		{
+			name:       "path traversal in active_config fails safe",
+			activeName: "../escape",
+			want:       true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeCfg(t, tc.activeName, tc.cfgName, tc.content)
+			if got := hasActiveGCloudConfigOverride(dir); got != tc.want {
+				t.Errorf("hasActiveGCloudConfigOverride() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("unreadable config file fails safe", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgAsDir := filepath.Join(dir, "configurations", "config_default")
+		if err := os.MkdirAll(cfgAsDir, 0755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if !hasActiveGCloudConfigOverride(dir) {
+			t.Errorf("unreadable config_default must fail safe (return true)")
+		}
+	})
+}
+
+func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
+	t.Run("normalizeContainerEndpoint strips trailing slashes and /v1", func(t *testing.T) {
+		cases := map[string]string{
+			"https://container.googleapis.com/":         "https://container.googleapis.com",
+			"https://container.googleapis.com/v1/":      "https://container.googleapis.com",
+			"https://container-override.example.com/v1": "https://container-override.example.com",
+		}
+		for in, want := range cases {
+			if got := normalizeContainerEndpoint(in); got != want {
+				t.Errorf("normalizeContainerEndpoint(%q) = %q, want %q", in, got, want)
+			}
+		}
+	})
+
+	t.Run("CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER with trailing /v1 does not double /v1", func(t *testing.T) {
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+		emptyCfgDir := t.TempDir()
+		d := &defaultGKEClusterDescriber{
+			getenv: func(k string) string {
+				if k == "CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER" {
+					return srv.URL + "/v1/"
+				}
+				return ""
+			},
+			gcloudConfigDir: func() string { return emptyCfgDir },
+			extraOpts: []option.ClientOption{
+				option.WithHTTPClient(srv.Client()),
+				option.WithoutAuthentication(),
+			},
+		}
+		if _, err := d.DescribeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
+			t.Fatalf("DescribeCluster() err = %v", err)
+		}
+		if gotPath != "/v1/projects/p/locations/us-central1-a/clusters/c" {
+			t.Errorf("request path = %q, want single /v1 prefix", gotPath)
+		}
+	})
+
+	t.Run("path segments are URL-escaped", func(t *testing.T) {
+		var gotEscaped string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscaped = r.URL.EscapedPath()
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		d := newTestHTTPDescriber(t, srv, nil)
+		if _, err := d.DescribeCluster(context.Background(), "org:proj", "us-central1-a", "my cluster"); err != nil {
+			t.Fatalf("DescribeCluster() err = %v", err)
+		}
+		if gotEscaped != "/v1/projects/org:proj/locations/us-central1-a/clusters/my%20cluster" {
+			t.Errorf("EscapedPath() = %q, want escaped path", gotEscaped)
+		}
+	})
+}
+
+func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
+	t.Run("CLOUDSDK_CORE_UNIVERSE_DOMAIN resolves templated endpoint", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+		d := &defaultGKEClusterDescriber{
+			getenv: func(k string) string {
+				if k == "CLOUDSDK_CORE_UNIVERSE_DOMAIN" {
+					return "example-universe.goog"
+				}
+				return ""
+			},
+			gcloudConfigDir: func() string { return t.TempDir() },
+			extraOpts: []option.ClientOption{
+				option.WithHTTPClient(&http.Client{}),
+				option.WithoutAuthentication(),
+			},
+		}
+		_, endpoint, err := d.clientAndEndpoint()
+		if err != nil || endpoint != "https://container.example-universe.goog" {
+			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.example-universe.goog", endpoint, err)
+		}
+	})
+
+	t.Run("GOOGLE_CLOUD_UNIVERSE_DOMAIN expands default endpoint template", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "env-universe.goog")
+		d := &defaultGKEClusterDescriber{
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return t.TempDir() },
+			extraOpts: []option.ClientOption{
+				option.WithHTTPClient(&http.Client{}),
+				option.WithoutAuthentication(),
+			},
+		}
+		_, endpoint, err := d.clientAndEndpoint()
+		if err != nil || endpoint != "https://container.env-universe.goog" {
+			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.env-universe.goog", endpoint, err)
+		}
+	})
+
+	t.Run("GOOGLE_API_USE_MTLS_ENDPOINT=always resolves exact container mTLS endpoint", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "always")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+		d := &defaultGKEClusterDescriber{
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return t.TempDir() },
+			extraOpts: []option.ClientOption{
+				option.WithHTTPClient(&http.Client{}),
+				option.WithoutAuthentication(),
+			},
+		}
+		_, endpoint, err := d.clientAndEndpoint()
+		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
+			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
+		}
+	})
+
+	t.Run("GOOGLE_API_USE_CLIENT_CERTIFICATE=true with synthetic cert source resolves exact mTLS endpoint hermetically", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "true")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+		d := &defaultGKEClusterDescriber{
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return t.TempDir() },
+			extraOpts: []option.ClientOption{
+				option.WithClientCertSource(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return &tls.Certificate{}, nil
+				}),
+				option.WithoutAuthentication(),
+			},
+		}
+		_, endpoint, err := d.clientAndEndpoint()
+		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
+			t.Fatalf("clientAndEndpoint(synthetic cert) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
+		}
+	})
+}
+
+func TestIsGKEAPIAuthFallbackError_NewAuthLibAndCancel(t *testing.T) {
+	t.Parallel()
+	if !isGKEAPIAuthFallbackError(errors.New(`auth: "access_denied" "token exchange rejected"`)) {
+		t.Errorf("expected cloud.google.com/go/auth error to trigger gcloud fallback")
+	}
+	if !isGKEAPIAuthFallbackError(errors.New("configured universe domain does not match the universe domain found in the credentials")) {
+		t.Errorf("expected universe domain mismatch error to trigger gcloud fallback")
+	}
+	if isGKEAPIAuthFallbackError(context.Canceled) {
+		t.Errorf("context.Canceled must not trigger gcloud fallback")
+	}
+}
+
+func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
+	t.Run("regional non-404 API error is surfaced instead of zone 404", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
+				if location == "us-central1-a" {
+					return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "zone not found"}
+				}
+				return nil, &gkeAPIStatusError{StatusCode: http.StatusServiceUnavailable, Message: "backend overloaded"}
+			},
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "backend overloaded") {
+			t.Fatalf("Initialize() err = %v, want regional 503 error surfaced", err)
+		}
+	})
+
+	t.Run("gcloud regional 403 preserves roles/container.viewer guidance and API fallback avoids duplicate zone log", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe my-cluster --location us-central1-a": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
+			"gcloud container clusters describe my-cluster --location us-central1":   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=403, message=Permission denied"}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
+				if location == "us-central1-a" {
+					return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "zone not found"}
+				}
+				return nil, errGKEAPIFallbackToGCloud
+			},
+		}
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		restore()
+		infoLogs, _ := snap()
+		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("Initialize() err = %v, want roles/container.viewer guidance from regional gcloud 403", err)
+		}
+		if count := strings.Count(infoLogs, "Trying fallback to region us-central1"); count != 1 {
+			t.Errorf("zone-to-region fallback logged %d times, want 1:\n%s", count, infoLogs)
+		}
+	})
+}

@@ -251,11 +251,8 @@ func assertConfigureClearedState(t *testing.T, label string, orc *GKEOrchestrato
 
 func TestConfigureKubectlAndK8sKubectl_InventoryAndDynClientLifecycle(t *testing.T) {
 	t.Parallel()
-	const probeCmd = "kubectl get --raw /version --request-timeout=5s"
 	for _, managed := range []bool{true, false} {
-		exec := NewMockExecutor(map[string][]shell.CommandResult{
-			probeCmd: {{ExitCode: 0, Stdout: `{"gitVersion":"v1.31.0"}`}},
-		})
+		exec := NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(exec)
 		orc.clusterDesc = testClusterDesc(true, true)
 		orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
