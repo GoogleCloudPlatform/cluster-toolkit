@@ -307,7 +307,7 @@ func TestResolveTolerations(t *testing.T) {
 					NodePools: tt.nodePools,
 				},
 			}
-			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, config.IsTPU(tt.acceleratorType), tt.consumptionModel, tt.reservationName, 16)
+			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, config.IsTPU(tt.acceleratorType), "", tt.consumptionModel, tt.reservationName, 16)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -325,13 +325,13 @@ func TestResolveTolerationsDoesNotMutateSharedArray(t *testing.T) {
 	g := &GKEOrchestrator{}
 
 	// Call resolveTolerationsForWorkload for a TPU with Spot (which appends "spot")
-	got1, err := g.resolveTolerationsForWorkload("v5p-8", true, "spot", "", 16)
+	got1, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "spot", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on first call: %v", err)
 	}
 
 	// Call resolveTolerationsForWorkload for a TPU with standard consumption model (no Spot/Reservation)
-	got2, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "", 16)
+	got2, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on second call: %v", err)
 	}

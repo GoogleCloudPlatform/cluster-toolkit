@@ -2086,19 +2086,45 @@ func TestK8sResourceResolution_SliceChipsAndMultiHyphenTopology(t *testing.T) {
 
 func TestK8sResourceResolution_SuffixesAndExplicitCPUFallback(t *testing.T) {
 	for _, tc := range []struct {
-		mt   string
-		want int
+		mt            string
+		want          int
+		wantDefaulted bool
 	}{
-		{"a3-ultragpu-8g-nolocalssd", 8},
-		{"a4-highgpu-8g-nolocalssd", 8},
-		{"a3-highgpu-8g-metal", 8},
-		{"a4x-highgpu-4g-nolssd", 4},
-		{"g4-standard-384-nolocalssd", 8},
-		{"g2-custom-48-196608", 4},
+		{"a3-ultragpu-8g-nolocalssd", 8, false},
+		{"a4-highgpu-8g-nolocalssd", 8, false},
+		{"a5-standard-8g", 8, false},
+		{"a3-highgpu-8g-metal", 8, false},
+		{"a4x-highgpu-4g-nolssd", 4, false},
+		{"a2-highgpu-1g", 1, false},
+		{"g2-standard-4", 1, false},
+		{"g2-standard-12", 1, false},
+		{"g2-standard-32", 1, false},
+		{"g2-standard-192", 1, true},
+		{"g4-standard-48", 1, false},
+		{"g4-standard-384-nolocalssd", 8, false},
+		{"g4-standard-768", 1, true},
+		{"g2-custom-48-196608", 4, false},
+		{"amd.com/gpu", 1, true},
+		{"nvidia.com/mig-1g.5gb", 1, true},
+		{"nvidia-h100-80gb", 1, true},
 	} {
-		got, ok := inferFallbackGPUCount(tc.mt)
-		if !ok || got != tc.want {
-			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v), want (%d, true)", tc.mt, got, ok, tc.want)
+		got, ok, defaulted := inferFallbackGPUCount(tc.mt)
+		if !ok || got != tc.want || defaulted != tc.wantDefaulted {
+			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (%d, true, %v)", tc.mt, got, ok, defaulted, tc.want, tc.wantDefaulted)
+		}
+	}
+	for _, rejected := range []string{
+		"GPU.INTEL.COM/MILLICORES",
+		"gpu.intel.com/memory.max",
+		"gpu.intel.com/tiles",
+		"gpu.intel.com/xe_monitoring",
+		"gpu.intel.com/",
+		"nvidia.com/mig-",
+		"example.com/gpu",
+		"example.com/gpu-4g",
+	} {
+		if got, ok, defaulted := inferFallbackGPUCount(rejected); ok || got != 0 || defaulted {
+			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (0, false, false)", rejected, got, ok, defaulted)
 		}
 	}
 	for _, tc := range []struct {
