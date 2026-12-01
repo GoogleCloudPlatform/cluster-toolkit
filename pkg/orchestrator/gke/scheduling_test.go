@@ -15,11 +15,13 @@
 package gke
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -587,5 +589,366 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	}
 	if !strings.Contains(uriSelectorStr, "cloud.google.com/placement-policy-name: tpu7x-16-2x2x2-placement-policy") {
 		t.Errorf("Expected sanitized placement policy name in %s", uriSelectorStr)
+	}
+}
+
+func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
+	t.Parallel()
+
+	sel, err := getNodeSelector(SchedulingOptions{
+		MachineType:       "C3-Standard-44",
+		PinCPUMachine:     true,
+		ClusterNAPEnabled: true,
+		NodeAffinityLabels: map[string]string{
+			"topology.kubernetes.io/zone": "us-central1-a",
+		},
+	})
+	if err != nil {
+		t.Fatalf("getNodeSelector unexpected err: %v", err)
+	}
+	wantSel := map[string]string{
+		corev1.LabelInstanceTypeStable: "c3-standard-44",
+		machineFamilyLabel:             "c3",
+		"topology.kubernetes.io/zone":  "us-central1-a",
+	}
+	if !reflect.DeepEqual(sel, wantSel) {
+		t.Errorf("getNodeSelector = %v, want %v", sel, wantSel)
+	}
+
+	aff, err := GetAffinity(SchedulingOptions{
+		ExcludeAccelerators: true,
+		ExcludedNodePools:   []string{"", "default-pool", "cpu-np", "cpu-np"},
+	})
+	if err != nil {
+		t.Fatalf("GetAffinity unexpected err: %v", err)
+	}
+	exprs := aff.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
+	wantExprs := []corev1.NodeSelectorRequirement{
+		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool", "cpu-np"}},
+		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+	}
+	if !reflect.DeepEqual(exprs, wantExprs) {
+		t.Errorf("GetAffinity MatchExpressions = %+v, want %+v", exprs, wantExprs)
+	}
+
+	affWithUserGPU, err := GetAffinity(SchedulingOptions{
+		ExcludeAccelerators: true,
+		NodeAffinityLabels:  map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"},
+	})
+	if err != nil {
+		t.Fatalf("GetAffinity(with user GPU constraint) unexpected err: %v", err)
+	}
+	gpuExprs := affWithUserGPU.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
+	wantGPUExprs := []corev1.NodeSelectorRequirement{
+		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
+		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
+	}
+	if !reflect.DeepEqual(gpuExprs, wantGPUExprs) {
+		t.Errorf("GetAffinity(user GPU label) MatchExpressions = %+v, want %+v", gpuExprs, wantGPUExprs)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_ConstraintsTaintsAndSpot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		headNP        gkeJobNodePool
+		machineType   string
+		pinCPUMachine bool
+		provisioning  string
+		reservation   string
+		constraints   map[string]string
+		wantExcluded  bool
+	}{
+		{
+			name:          "pipe instance-type excluding cpu-np still excludes head pool",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "c3-standard-44",
+			pinCPUMachine: true,
+			constraints:   map[string]string{corev1.LabelInstanceTypeStable: "c3-standard-44|c3-highmem-44"},
+			wantExcluded:  true,
+		},
+		{
+			name:          "pipe instance-type including cpu-np keeps head pool",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			constraints:   map[string]string{corev1.LabelInstanceTypeStable: "n2d-standard-64|n2d-highmem-96"},
+			wantExcluded:  false,
+		},
+		{
+			name:          "machine-family mismatching cpu-np excludes head pool",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			constraints:   map[string]string{machineFamilyLabel: "c3"},
+			wantExcluded:  true,
+		},
+		{
+			name: "tainted matching cpu-np is excluded",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Taints:      []gkeTaint{{Key: "dedicated", Value: "pathways", Effect: "NO_SCHEDULE"}},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			wantExcluded:  true,
+		},
+		{
+			name: "spot request keeps matching spot cpu-np with tolerated GKE spot taint",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Spot:        true,
+					Taints:      []gkeTaint{{Key: "cloud.google.com/gke-provisioning", Value: "spot", Effect: "NO_SCHEDULE"}},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "spot",
+			wantExcluded:  false,
+		},
+		{
+			name: "spot request still excludes spot cpu-np with additional untolerated taint",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Spot:        true,
+					Taints: []gkeTaint{
+						{Key: "cloud.google.com/gke-provisioning", Value: "spot", Effect: "NO_SCHEDULE"},
+						{Key: "dedicated", Value: "pathways", Effect: "NO_SCHEDULE"},
+					},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "spot",
+			wantExcluded:  true,
+		},
+		{
+			name:          "0-node matching cpu-np without autoscaling is excluded",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 0, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			wantExcluded:  true,
+		},
+		{
+			name:          "on-demand request excludes spot cpu-np",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64", Spot: true}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "on-demand",
+			wantExcluded:  true,
+		},
+		{
+			name:          "on-demand request keeps on-demand cpu-np",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "on-demand",
+			wantExcluded:  false,
+		},
+		{
+			name:          "reservation request excludes non-reservation cpu-np",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "reservation",
+			reservation:   "my-res",
+			wantExcluded:  true,
+		},
+		{
+			name: "reservation request keeps cpu-np matching reservation label and tolerated taint",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Labels: map[string]string{
+						"cloud.google.com/reservation-name":    "my-res",
+						"cloud.google.com/reservation-project": "p",
+					},
+					Taints: []gkeTaint{{Key: "cloud.google.com/reservation-name", Value: "my-res", Effect: "NO_SCHEDULE"}},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "reservation",
+			reservation:   "projects/p/zones/us-central1-a/reservations/my-res",
+			wantExcluded:  false,
+		},
+		{
+			name: "reservation request keeps cpu-np matching ReservationAffinity without config labels",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					ReservationAffinity: &gkeReservationAffinity{
+						ConsumeReservationType: "SPECIFIC_RESERVATION",
+						Key:                    "compute.googleapis.com/reservation-name",
+						Values:                 []string{"projects/p/zones/us-central1-a/reservations/my-res"},
+					},
+					Taints: []gkeTaint{{Key: "cloud.google.com/reservation-name", Value: "my-res", Effect: "NO_SCHEDULE"}},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "reservation",
+			reservation:   "projects/p/zones/us-central1-a/reservations/my-res",
+			wantExcluded:  false,
+		},
+		{
+			name: "reservation request excludes cpu-np when shared project mismatches",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Labels: map[string]string{
+						"cloud.google.com/reservation-name":    "my-res",
+						"cloud.google.com/reservation-project": "other-proj",
+					},
+				},
+			},
+			machineType:   "n2d-standard-64",
+			pinCPUMachine: true,
+			provisioning:  "reservation",
+			reservation:   "projects/owner-proj/zones/us-central1-a/reservations/my-res",
+			wantExcluded:  true,
+		},
+		{
+			name: "reservation request with pipe constraint excludes cpu-np carrying untolerated extra taint",
+			headNP: gkeJobNodePool{
+				Name:             "cpu-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType: "n2d-standard-64",
+					Labels:      map[string]string{"cloud.google.com/reservation-name": "my-res"},
+					Taints: []gkeTaint{
+						{Key: "cloud.google.com/reservation-name", Value: "my-res", Effect: "NO_SCHEDULE"},
+						{Key: "dedicated", Value: "pathways", Effect: "NO_SCHEDULE"},
+					},
+				},
+			},
+			machineType:   "c3-standard-44",
+			pinCPUMachine: true,
+			constraints:   map[string]string{corev1.LabelInstanceTypeStable: "n2d-standard-64|c3-standard-44"},
+			provisioning:  "reservation",
+			reservation:   "my-res",
+			wantExcluded:  true,
+		},
+		{
+			name:          "PinCPUMachine false skips head pool avoidance",
+			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+			machineType:   "c3-standard-44",
+			pinCPUMachine: false,
+			wantExcluded:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			orc := newTestGKEOrchestrator(nil)
+			orc.clusterDesc.NodePools = []gkeJobNodePool{tc.headNP}
+			schedOpts := SchedulingOptions{MachineType: tc.machineType, PinCPUMachine: tc.pinCPUMachine, NodeAffinityLabels: tc.constraints}
+			orc.applyCPUHeadPoolAvoidance(&schedOpts, tc.provisioning, tc.reservation)
+			gotExcluded := len(schedOpts.ExcludedNodePools) > 0 && schedOpts.ExcludedNodePools[0] == tc.headNP.Name
+			if gotExcluded != tc.wantExcluded {
+				t.Errorf("ExcludedNodePools = %v, wantExcluded = %v", schedOpts.ExcludedNodePools, tc.wantExcluded)
+			}
+		})
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.T) {
+	t.Parallel()
+	pools := []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
+		{Name: "pathways-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+	}
+
+	orc := newTestGKEOrchestrator(nil)
+	orc.clusterDesc.NodePools = pools
+	schedOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&schedOpts, "", "")
+	if !slices.Equal(schedOpts.ExcludedNodePools, []string{"cpu-np", "pathways-np"}) {
+		t.Errorf("ExcludedNodePools = %v, want [cpu-np pathways-np]", schedOpts.ExcludedNodePools)
+	}
+
+	orcNoKueue := newTestGKEOrchestrator(nil)
+	orcNoKueue.clusterDesc.NodePools = pools
+	orcNoKueue.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
+	noKueueOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcNoKueue.applyCPUHeadPoolAvoidance(&noKueueOpts, "", "")
+	if len(noKueueOpts.ExcludedNodePools) != 0 {
+		t.Errorf("expected no exclusions when Kueue is disabled, got %v", noKueueOpts.ExcludedNodePools)
+	}
+
+	orcTaintedNAP := newTestGKEOrchestrator(nil)
+	orcTaintedNAP.napEnabled = true
+	orcTaintedNAP.clusterDesc.NodePools = []gkeJobNodePool{{
+		Name:             "cpu-np",
+		InitialNodeCount: 1,
+		Config: gkeNodePoolConfig{
+			MachineType: "n2d-standard-64",
+			Taints:      []gkeTaint{{Key: "dedicated", Value: "pathways", Effect: "NO_SCHEDULE"}},
+		},
+	}}
+	if !orcTaintedNAP.shouldPinCPUMachine(true, "", "", "", "", "n2d-standard-64") {
+		t.Errorf("expected NAP full-node CPU job to pin when only matching static pool is tainted")
+	}
+}
+
+func TestNormalizeGKETaintEffect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want corev1.TaintEffect
+	}{
+		{"NO_SCHEDULE", corev1.TaintEffectNoSchedule},
+		{"NoSchedule", corev1.TaintEffectNoSchedule},
+		{"  noschedule  ", corev1.TaintEffectNoSchedule},
+		{"PREFER_NO_SCHEDULE", corev1.TaintEffectPreferNoSchedule},
+		{"PreferNoSchedule", corev1.TaintEffectPreferNoSchedule},
+		{"NO_EXECUTE", corev1.TaintEffectNoExecute},
+		{"NoExecute", corev1.TaintEffectNoExecute},
+		{"  CustomEffect  ", corev1.TaintEffect("CustomEffect")},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeGKETaintEffect(tc.in); got != tc.want {
+			t.Errorf("normalizeGKETaintEffect(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestResolveK8sGKETPUAcceleratorLabel_NoPoolFallbackNeverEmitsRawMachineType(t *testing.T) {
+	orc := &GKEOrchestrator{
+		mode:              orchestrator.TypeK8s,
+		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}},
+	}
+	for machineType, want := range map[string]string{
+		"ct5l-hightpu-8t":   "",
+		"bm-host":           "",
+		"ct5lp-hightpu-4t":  "tpu-v5-lite-podslice",
+		"ct6e-standard-4t":  "tpu-v6e-slice",
+		"tpu7x-standard-4t": "tpu7x",
+	} {
+		if got := orc.resolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
+			t.Errorf("resolveK8sGKEAcceleratorLabel(%q, no pool) = %q, want %q", machineType, got, want)
+		}
+	}
+	observed := JobProfile{K8sPool: &k8s.PoolCapacity{IsTPU: true, GKETPUAcceleratorLabel: "tpu-v5-lite-device"}}
+	if got := orc.resolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
+		t.Errorf("resolveK8sGKEAcceleratorLabel(ct5l-hightpu-8t, observed pool) = %q, want tpu-v5-lite-device", got)
 	}
 }

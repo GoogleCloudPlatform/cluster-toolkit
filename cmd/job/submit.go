@@ -27,6 +27,7 @@ import (
 	"slices"
 	"time"
 
+	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -50,6 +51,8 @@ var (
 	kueueQueueName   string
 	numNodes         int
 	numSlices        int
+	cpuRequest       string
+	memoryRequest    string
 	restarts         int
 	ttlAfterFinished string
 	gracePeriodStr   string
@@ -118,6 +121,9 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 		if err := validateWorkloadNameLength(workloadName, isPathwaysJob); err != nil {
 			return err
 		}
+		if err := validateNonNegativeInt32("--restarts", restarts); err != nil {
+			return err
+		}
 		computeType = strings.TrimSpace(computeType)
 		if cmd.Flags().Changed("compute-type") && computeType == "" {
 			return fmt.Errorf("flag \"compute-type\" cannot be empty")
@@ -130,10 +136,15 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 			return fmt.Errorf("required flag \"command\" not set")
 		}
 
-		if err := validateImageFlags(cmd.Context(), projectID, location); err != nil {
-			return err
+		if isPathwaysJob {
+			if err := validateSPSModeFlags(cmd); err != nil {
+				return err
+			}
 		}
 
+		if err := validateCPUResourceFlags(cmd); err != nil {
+			return err
+		}
 		if err := validatePathwaysFlags(cmd); err != nil {
 			return err
 		}
@@ -153,6 +164,10 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 		}
 
 		if err := validateMLDiagnosticsFlags(cmd); err != nil {
+			return err
+		}
+
+		if err := validateImageFlags(cmd.Context(), projectID, location); err != nil {
 			return err
 		}
 
@@ -178,14 +193,16 @@ func init() {
 	SubmitCmd.Flags().StringVarP(&dryRunManifest, "dry-run-out", "o", "", "Path to output the generated Kubernetes manifest instead of applying it.")
 	SubmitCmd.Flags().StringVarP(&platform, "platform", "f", "linux/amd64", "Target platform for the image build (e.g., 'linux/amd64', 'linux/arm64'). Used with --base-image.")
 
-	SubmitCmd.Flags().StringArrayVar(&volumeStr, "mount", nil, "Volumes to mount (format: <src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>], where <src> is gs://<bucket>[/<path>], filestore://<instance-or-ip>/<share>, nfs://<server>/<export>, <pvc-name>[/<sub-path>], or /host/path; mode can be 'ro' or 'rw', default 'ro'). profile= selects a GKE GCSFuse storage profile (training, checkpointing or serving) for gs:// sources and provisions a shared PV/PVC gateway instead of an inline CSI volume.")
+	SubmitCmd.Flags().StringArrayVar(&volumeStr, "mount", nil, "Volumes to mount (format: \"<src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]\", quoted so ';' does not split shell commands; <src> is gs://<bucket>[/<path>], filestore://<instance-or-ip>/<share>, nfs://<server>/<export>, <pvc-name>[/<sub-path>], or /host/path; mode can be 'ro' or 'rw', default 'ro'). profile=, options=, and attributes= apply to gs:// sources only; profile= selects a GKE GCSFuse storage profile (training, checkpointing or serving) and provisions a shared PV/PVC gateway instead of an inline CSI volume.")
 	SubmitCmd.Flags().StringArrayVar(&envVars, "env", []string{}, "Workload container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
 
 	SubmitCmd.Flags().StringVarP(&workloadName, "name", "n", "", "Name of the workload to create. Required.")
 	SubmitCmd.Flags().StringVarP(&kueueQueueName, "queue", "q", "", "Name of the Kueue LocalQueue to submit the workload to. If empty, it will be auto-discovered.")
 	SubmitCmd.Flags().IntVar(&numNodes, "num-nodes", 1, "The number of nodes to use per group/slice. Defaults to 1 for CPU/GPU, or auto-calculated for TPUs.")
 	SubmitCmd.Flags().IntVar(&numSlices, "num-slices", 1, "The number of independent groups/slices to use.")
-	SubmitCmd.Flags().IntVar(&restarts, "restarts", 1, "Maximum number of restarts for the JobSet before failing.")
+	SubmitCmd.Flags().StringVar(&cpuRequest, "cpu", "", "CPU request per pod for CPU-only jobs (e.g. 8, 4500m); sets requests only and enables node sharing.")
+	SubmitCmd.Flags().StringVar(&memoryRequest, "memory", "", "Memory request per pod for CPU-only jobs (e.g. 64Gi, 200G); sets requests only and enables node sharing.")
+	SubmitCmd.Flags().IntVar(&restarts, "restarts", 1, "Max JobSet restarts (0..2147483647; 30 with --pathways-deploy-sps, 0 with --pathways-run-sps-workload, otherwise 1).")
 	SubmitCmd.Flags().StringVar(&ttlAfterFinished, "gke-ttl-after-finished", "1h", "Time to retain the JobSet after it finishes (e.g. 5m, 1h).")
 	SubmitCmd.Flags().StringVar(&gracePeriodStr, "grace-period", "30s", "Pod termination grace period (e.g. 30s, 2m). On Pathways jobs, applies only to worker pods (pathways-head keeps 30s; ignored by --pathways-run-sps-workload).")
 	SubmitCmd.Flags().BoolVar(&gkeDisableParallelContainers, "gke-disable-parallel-containers", false, "Disable parallel containers for TPU7x on GKE.")
@@ -252,6 +269,8 @@ func buildSubmitJobDefinitionBase(cmd *cobra.Command) orchestrator.JobDefinition
 		NumSlices:                   numSlices,
 		NodesPerSlice:               numNodes,
 		NumNodesSpecified:           cmd.Flags().Changed("num-nodes"),
+		CPURequest:                  strings.TrimSpace(cpuRequest),
+		MemoryRequest:               strings.TrimSpace(memoryRequest),
 		MaxRestarts:                 restarts,
 		PlacementPolicy:             placementPolicy,
 		NodeConstraint:              nodeConstraint,
@@ -436,11 +455,8 @@ func validatePathwaysFlags(cmd *cobra.Command) error {
 		if pathways.ElasticSlices < 0 {
 			return fmt.Errorf("--pathways-elastic-slices must be non-negative")
 		}
-		if pathways.MaxSliceRestarts < 0 {
-			return fmt.Errorf("--pathways-max-slice-restarts must be non-negative")
-		}
-		if pathways.MaxSliceRestarts > math.MaxInt32 {
-			return fmt.Errorf("--pathways-max-slice-restarts must be at most %d", math.MaxInt32)
+		if err := validateNonNegativeInt32("--pathways-max-slice-restarts", pathways.MaxSliceRestarts); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -450,9 +466,33 @@ func validatePathwaysFlags(cmd *cobra.Command) error {
 	return nil
 }
 
+// validateNonNegativeInt32 checks that a flag backed by a Kubernetes int32
+// field falls within 0..math.MaxInt32.
+func validateNonNegativeInt32(flagName string, value int) error {
+	if value < 0 {
+		return fmt.Errorf("%s must be non-negative (got %d)", flagName, value)
+	}
+	if int64(value) > math.MaxInt32 {
+		return fmt.Errorf("%s must be at most %d (got %d)", flagName, math.MaxInt32, value)
+	}
+	return nil
+}
+
+func validateCPUResourceFlags(cmd *cobra.Command) error {
+	if cmd.Flags().Changed("cpu") && strings.TrimSpace(cpuRequest) == "" {
+		return fmt.Errorf("--cpu cannot be empty")
+	}
+	if cmd.Flags().Changed("memory") && strings.TrimSpace(memoryRequest) == "" {
+		return fmt.Errorf("--memory cannot be empty")
+	}
+	return k8s.ValidateCPURequestPreflight(computeType, cpuRequest, memoryRequest, isPathwaysJob || pathways.HasMode(), config.IsKnownAccelerator(computeType), detectedOrchestratorType != orchestrator.TypeK8s)
+}
+
 var unsupportedRunSPSWorkloadFlags = []string{
 	"compute-type",
 	"num-nodes",
+	"cpu",
+	"memory",
 	"topology",
 	"gpus",
 	"pathways-server-image",

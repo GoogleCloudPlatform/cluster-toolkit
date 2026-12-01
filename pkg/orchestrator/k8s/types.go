@@ -113,6 +113,16 @@ type dockerConfigJSON struct {
 	Auths map[string]authn.AuthConfig `json:"auths"`
 }
 
+// ImageRef holds the parsed components of an OCI image reference ([registry/]repository[:tag][@digest]).
+type ImageRef struct {
+	RawName   string // Reference with tag and digest stripped, preserving original registry/repo prefix.
+	Host      string // Registry host preserving case ("docker.io" for Docker Hub shorthand or exact "index.docker.io").
+	Repo      string // Repository path (bare Docker Hub names become "library/<name>").
+	Tag       string // Explicit tag without leading ":", or empty if absent.
+	HasTag    bool   // True when a ":" tag separator appeared in the final path segment (Tag is "" for a trailing ":").
+	HasDigest bool   // True when an "@" digest separator was present.
+}
+
 // LabelScheme identifies which Kubernetes node label convention a cluster uses for TPU/accelerator scheduling.
 type LabelScheme string
 
@@ -157,16 +167,24 @@ type PoolCapacity struct {
 
 // SliceInfo describes a discovered slice.tpu.google.com Slice resource or node-derived slice.
 type SliceInfo struct {
-	Name          string
-	Namespace     string
-	TPUType       string
-	MachineType   string
-	Topology      string
-	State         string
-	Ready         bool
-	NodesPerSlice int
-	ChipsPerNode  int
-	PartitionIDs  []string
+	Name               string
+	Namespace          string
+	TPUType            string
+	MachineType        string
+	Topology           string
+	State              string
+	Ready              bool
+	Terminating        bool
+	ReadyMessage       string
+	NodesLabeled       bool
+	NodesLabeledKnown  bool
+	NodesLabeledReason string
+	OwnerName          string
+	OwnerNamespace     string
+	OwnerKind          string
+	NodesPerSlice      int
+	ChipsPerNode       int
+	PartitionIDs       []string
 }
 
 // PartitionTreeInfo describes a discovered partition.tpu.google.com PartitionTree resource.
@@ -228,7 +246,6 @@ type nodeSignals struct {
 	hasTPUSliceLabels  bool
 	hasGKELabels       bool
 	hasPartitionLabels bool
-	poolControlPlane   map[string]bool
 	nodeSlices         map[string]*nodeSliceAgg
 }
 

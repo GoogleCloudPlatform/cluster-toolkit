@@ -45,6 +45,6 @@ spec:
       - name: config-volume
         configMap:
           name: nccl-configmap
-          defaultMode: 0777
+          defaultMode: 493  # 0755
       restartPolicy: Never
   backoffLimit: 0

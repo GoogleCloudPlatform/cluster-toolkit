@@ -205,8 +205,8 @@ deployment_groups:
           # Create host directories
           sudo mkdir -p /var/log/google/asapd-lite/
           sudo mkdir -p /var/lib/google/asapd-lite/
-          sudo chmod 777 /var/log/google/asapd-lite/
-          sudo chmod 777 /var/lib/google/asapd-lite/
+          sudo chmod 0755 /var/log/google/asapd-lite/
+          sudo chmod 0755 /var/lib/google/asapd-lite/
 
           # Create systemd service file
           cat << EOF | sudo tee /etc/systemd/system/asapd-lite.service
@@ -690,6 +690,8 @@ deployment_groups:
           #!/bin/bash
           set -e -x
           echo "Ensuring asapd-lite service is running..."
+          sudo mkdir -p /var/log/google/asapd-lite/ /var/lib/google/asapd-lite/
+          sudo chmod 0755 /var/log/google/asapd-lite/ /var/lib/google/asapd-lite/
           if ! systemctl is-active --quiet asapd-lite.service; then
             echo "asapd-lite.service is not active, attempting to start..."
             sudo systemctl start asapd-lite.service
