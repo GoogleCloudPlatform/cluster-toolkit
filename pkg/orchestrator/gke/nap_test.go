@@ -15,10 +15,16 @@
 package gke
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 
@@ -1371,5 +1377,79 @@ func TestParseNAPLimits_LoopOrderPreservesMaxSpecificLimit(t *testing.T) {
 	const expectedGPULimit = int64(16)
 	if limit := orc.napLimits["nvidia.com/gpu"]; limit != expectedGPULimit {
 		t.Errorf("expected napLimits[nvidia.com/gpu] to be %d, got %d", expectedGPULimit, limit)
+	}
+}
+
+func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
+	pools := make([]gkeJobNodePool, 141)
+	for i := range pools {
+		pools[i] = gkeJobNodePool{Name: fmt.Sprintf("np-%03d", i), Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: "projects/p/regions/us-central1/resourcePolicies/ds-pol"}}
+	}
+	var apiCalls atomic.Int32
+	cmd := "gcloud compute resource-policies describe ds-pol --region=us-central1 --project=my-proj --format=json"
+	mockExec := NewMockExecutor(map[string][]shell.CommandResult{cmd: {{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}}})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	orc.clusterDesc.NodePools = pools
+	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
+		apiCalls.Add(1)
+		return nil, errGKEAPIFallbackToGCloud
+	}}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false)
+	restore()
+	_, warnLogs := snap()
+	if err != nil || got != "" || apiCalls.Load() != 1 || len(mockExec.calls) != 1 {
+		t.Fatalf("got (%q, %v) api=%d gcloud=%d, want empty and 1/1", got, err, apiCalls.Load(), len(mockExec.calls))
+	}
+	if w := strings.Count(warnLogs, "Could not verify placement policy"); w != 1 {
+		t.Errorf("warn count = %d, want 1; log=%q", w, warnLogs)
+	}
+}
+
+func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
+	pool := func(name, topo, pol string) gkeJobNodePool {
+		return gkeJobNodePool{Name: name, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: topo}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: pol}}
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.sliceAdmissionCheckDetected = true
+	orc.clusterDesc.NodePools = []gkeJobNodePool{pool("skip-topo", "8x8x8", "ignored"), pool("ds", "2x2x2", "ds-pol"), pool("st", "2x2x2", "static-pol")}
+	var queried []string
+	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, _, _, name string) ([]byte, error) {
+		queried = append(queried, name)
+		mode := "AUTO_CONNECT"
+		if name == "ds-pol" {
+			mode = "PROVISION_ONLY"
+		}
+		return fmt.Appendf(nil, `{"name":%q,"workloadPolicy":{"type":"HIGH_THROUGHPUT","acceleratorTopologyMode":%q}}`, name, mode), nil
+	}}
+	if got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false); err != nil || got != "static-pol" || !slices.Equal(queried, []string{"ds-pol", "static-pol"}) {
+		t.Fatalf("mixed: got (%q, %v) queried=%v", got, err, queried)
+	}
+
+	// Pure static makes zero calls; slicing-capable 503 fails closed live and skips on dry-run.
+	staticOrc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	staticOrc.clusterDesc.NodePools = []gkeJobNodePool{pool("st", "2x2x2", "static-pol")}
+	staticOrc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
+		return nil, &gkeAPIStatusError{StatusCode: http.StatusServiceUnavailable}
+	}}
+	if got, err := staticOrc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false); err != nil || got != "static-pol" {
+		t.Fatalf("static fast path: got (%q, %v)", got, err)
+	}
+	staticOrc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	if _, err := staticOrc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false); !isGKEAPIStatus(err, http.StatusServiceUnavailable) {
+		t.Fatalf("live resolveWorkloadPolicy err = %v, want HTTP 503", err)
+	}
+	if got, err := staticOrc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", true); err != nil || got != "" {
+		t.Fatalf("dry-run 503: got (%q, %v), want empty", got, err)
+	}
+
+	// Cached 404 followed by createWorkloadPolicy 409 must not panic on nil entry.policy.
+	createCmd := "gcloud compute resource-policies create workload-policy tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-proj --type=HIGH_THROUGHPUT --accelerator-topology=2x2x2"
+	cOrc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{createCmd: {{ExitCode: 1, Stderr: "already exists (409)"}}}))
+	cOrc.setResourcePolicyCache("tpu7x-16-2x2x2-placement-policy", resourcePolicyCacheEntry{})
+	if err := cOrc.createWorkloadPolicy("tpu7x-16-2x2x2-placement-policy", "us-central1", "my-proj", "2x2x2"); err != nil {
+		t.Fatalf("createWorkloadPolicy(409 after cached 404) err = %v", err)
 	}
 }

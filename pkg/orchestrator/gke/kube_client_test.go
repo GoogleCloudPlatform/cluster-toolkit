@@ -165,20 +165,43 @@ func seedClusterAPICachesForTest(orc *GKEOrchestrator) {
 	orc.kueueAPIVer = "v1beta1"
 	orc.kueueTopologyAPIVer = "v1alpha1"
 	orc.localQueueClusterQueues = map[string]string{"ns/lq": "cq"}
+	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x2:default:q": true}
+	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
+	orc.topologyCache = map[string]cachedTopology{"tpu7x:2x2x2:tpu7x-standard-4t:default:q": {topology: "2x2x2", isDynamicSlicing: true}}
 	orc.discoveredTopologiesCache = map[string]map[string]bool{"a:b": {"2x2": true}}
 	orc.slicingTopologiesChecked = true
 	orc.sliceAdmissionCheckChecked = true
+	orc.sliceAdmissionCheckDetected = true
+	orc.sliceAdmissionChecks = map[string]bool{"slice-ac": true}
 	orc.resourceFlavorsCached = true
 	orc.resourceFlavors = []unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}}}}
 }
 
 func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step string) {
 	t.Helper()
-	if orc.inventory != nil || orc.kueueAPIVer != "" || orc.kueueTopologyAPIVer != "" ||
-		len(orc.localQueueClusterQueues) != 0 || len(orc.discoveredTopologiesCache) != 0 ||
-		orc.slicingTopologiesChecked || orc.sliceAdmissionCheckChecked ||
-		orc.resourceFlavorsCached || len(orc.resourceFlavors) != 0 {
-		t.Fatalf("%s did not clear cluster API caches", step)
+	cleared := []struct {
+		name string
+		ok   bool
+	}{
+		{"inventory", orc.inventory == nil},
+		{"kueueAPIVer", orc.kueueAPIVer == ""},
+		{"kueueTopologyAPIVer", orc.kueueTopologyAPIVer == ""},
+		{"localQueueClusterQueues", len(orc.localQueueClusterQueues) == 0},
+		{"discoveredTopologiesCache", len(orc.discoveredTopologiesCache) == 0},
+		{"dynamicSlicingCache", len(orc.dynamicSlicingCache) == 0},
+		{"staticSlicingCache", len(orc.staticSlicingCache) == 0},
+		{"topologyCache", len(orc.topologyCache) == 0},
+		{"slicingTopologiesChecked", !orc.slicingTopologiesChecked},
+		{"sliceAdmissionCheckChecked", !orc.sliceAdmissionCheckChecked},
+		{"sliceAdmissionCheckDetected", !orc.sliceAdmissionCheckDetected},
+		{"sliceAdmissionChecks", len(orc.sliceAdmissionChecks) == 0},
+		{"resourceFlavorsCached", !orc.resourceFlavorsCached},
+		{"resourceFlavors", len(orc.resourceFlavors) == 0},
+	}
+	for _, c := range cleared {
+		if !c.ok {
+			t.Fatalf("%s did not clear cluster API cache %s", step, c.name)
+		}
 	}
 }
 

@@ -679,7 +679,7 @@ func TestHasActiveGCloudConfigOverride(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeCfg(t, tc.activeName, tc.cfgName, tc.content)
-			if got := hasActiveGCloudConfigOverride(dir); got != tc.want {
+			if got := hasActiveGCloudConfigOverride(dir, "container"); got != tc.want {
 				t.Errorf("hasActiveGCloudConfigOverride() = %v, want %v", got, tc.want)
 			}
 		})
@@ -691,22 +691,22 @@ func TestHasActiveGCloudConfigOverride(t *testing.T) {
 		if err := os.MkdirAll(cfgAsDir, 0755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		if !hasActiveGCloudConfigOverride(dir) {
+		if !hasActiveGCloudConfigOverride(dir, "container") {
 			t.Errorf("unreadable config_default must fail safe (return true)")
 		}
 	})
 }
 
 func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
-	t.Run("normalizeContainerEndpoint strips trailing slashes and /v1", func(t *testing.T) {
+	t.Run("normalizeAPIEndpoint strips trailing slashes and /v1", func(t *testing.T) {
 		cases := map[string]string{
 			"https://container.googleapis.com/":         "https://container.googleapis.com",
 			"https://container.googleapis.com/v1/":      "https://container.googleapis.com",
 			"https://container-override.example.com/v1": "https://container-override.example.com",
 		}
 		for in, want := range cases {
-			if got := normalizeContainerEndpoint(in); got != want {
-				t.Errorf("normalizeContainerEndpoint(%q) = %q, want %q", in, got, want)
+			if got := normalizeAPIEndpoint(in, "/v1"); got != want {
+				t.Errorf("normalizeAPIEndpoint(%q, \"/v1\") = %q, want %q", in, got, want)
 			}
 		}
 	})
@@ -902,6 +902,42 @@ func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
 			t.Errorf("zone-to-region fallback logged %d times, want 1:\n%s", count, infoLogs)
 		}
 	})
+}
+
+func TestInitialize_SliceControllerAndGCloudNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"name": "ds-cluster",
+			"locations": ["us-central1-a"],
+			"addonsConfig": {
+				"highScaleCheckpointingConfig": {"enabled": false},
+				"sliceControllerConfig": {"enabled": true}
+			}
+		}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+	if _, err := orc.Initialize("ds-cluster", "us-central1-a", "my-project"); err != nil {
+		t.Fatalf("Initialize() err = %v", err)
+	}
+	if !orc.hasSliceControllerAddon() {
+		t.Errorf("expected hasSliceControllerAddon() = true after unmarshaling addonsConfig.sliceControllerConfig.enabled")
+	}
+
+	for _, stderr := range []string{
+		`Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 404 Response: "No service account scopes specified."`,
+		`Failed to retrieve http://169.254.169.254:80/computeMetadata/v1/instance/service-accounts/default/token Status: 404`,
+		`ERROR: 503 backend error for projects/my-proj-404/regions/us-central1/resourcePolicies/tpu7x-840412-pol`,
+	} {
+		if isGCloudNotFound(stderr) {
+			t.Errorf("isGCloudNotFound(%q) = true, want false", stderr)
+		}
+	}
+	if isGCloudUnauthenticated(`Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 503`) {
+		t.Errorf("transient metadata 503 must not be classified as unauthenticated")
+	}
 }
 
 func TestInitialize_GCloudFallbackMissingBinaryAndUnauth(t *testing.T) {

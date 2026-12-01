@@ -99,11 +99,15 @@ func (g *GKEOrchestrator) resetClusterAPICaches() {
 	g.resourceFlavors = nil
 	g.kueueVersionMu.Unlock()
 	g.inventory = nil
+	g.dynamicSlicingCache = make(map[string]bool)
+	g.staticSlicingCache = make(map[string]bool)
+	g.topologyCache = make(map[string]cachedTopology)
 	g.discoveredTopologiesCache = make(map[string]map[string]bool)
 	g.slicingTopologiesChecked = false
 	g.slicingTopologiesDetected = false
 	g.sliceAdmissionCheckChecked = false
 	g.sliceAdmissionCheckDetected = false
+	g.sliceAdmissionChecks = nil
 	g.jobSetAPIProbed = false
 	g.jobSetAPIPresent = false
 	g.jobSetAPIContext = ""
@@ -118,6 +122,7 @@ func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.clearProbedClient()
 	g.resetStorageCaches()
 	g.resetClusterAPICaches()
+	g.resourcePolicyCache = make(map[string]resourcePolicyCacheEntry)
 	g.addons = addonPlan{}
 }
 

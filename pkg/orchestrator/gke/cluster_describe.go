@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -47,7 +48,7 @@ import (
 
 const (
 	containerDefaultEndpointTemplate = "https://container.UNIVERSE_DOMAIN/"
-	containerDefaultUniverseDomain   = "googleapis.com"
+	googleDefaultUniverseDomain      = "googleapis.com"
 	containerDefaultMTLSEndpoint     = "https://container.mtls.googleapis.com/"
 	maxClusterDescribeResponseBytes  = 16 << 20
 	clusterDescribeMaxAttempts       = 3
@@ -55,10 +56,22 @@ const (
 )
 
 var (
-	// errGKEAPIFallbackToGCloud signals that Initialize should transparently fall back
-	// to `gcloud container clusters describe` (e.g., gcloud-only identity/config overrides,
+	containerRESTSpec = googleRESTSpec{
+		apiService:          "container",
+		apiLabel:            "Container API",
+		endpointTemplate:    containerDefaultEndpointTemplate,
+		defaultUniverse:     googleDefaultUniverseDomain,
+		mtlsEndpoint:        containerDefaultMTLSEndpoint,
+		endpointOverrideEnv: "CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER",
+		pathPrefix:          "/v1",
+		scope:               container.CloudPlatformScope,
+		maxResponseBytes:    maxClusterDescribeResponseBytes,
+	}
+
+	// errGKEAPIFallbackToGCloud signals that an in-process Google Cloud REST call should
+	// transparently fall back to gcloud (e.g., gcloud-only identity/config overrides,
 	// missing/stale ADC, or 401/403 auth divergence).
-	errGKEAPIFallbackToGCloud = errors.New("fallback to gcloud container clusters describe")
+	errGKEAPIFallbackToGCloud = errors.New("fallback to gcloud CLI")
 
 	// gcloudBypassEnvVars lists CLOUDSDK_* environment overrides that ADC does not honor;
 	// when any is set, bypass the in-process API and run gcloud directly.
@@ -137,8 +150,8 @@ func defaultGCloudConfigDir() string {
 }
 
 // hasActiveGCloudConfigOverride inspects the active gcloud INI configuration for properties
-// that alter endpoints, identity, proxies, or TLS trust (which ADC does not read).
-func hasActiveGCloudConfigOverride(configDir string) bool {
+// that alter endpoints (for apiService), identity, proxies, or TLS trust (which ADC does not read).
+func hasActiveGCloudConfigOverride(configDir, apiService string) bool {
 	configDir = strings.TrimSpace(configDir)
 	if configDir == "" {
 		return false
@@ -152,7 +165,7 @@ func hasActiveGCloudConfigOverride(configDir string) bool {
 	if err != nil {
 		return !errors.Is(err, os.ErrNotExist)
 	}
-	return parseGCloudConfigHasOverride(string(data))
+	return parseGCloudConfigHasOverride(string(data), apiService)
 }
 
 func readActiveGCloudConfigName(configDir string) (string, bool) {
@@ -170,7 +183,7 @@ func readActiveGCloudConfigName(configDir string) (string, bool) {
 	return active, true
 }
 
-func parseGCloudConfigHasOverride(content string) bool {
+func parseGCloudConfigHasOverride(content, apiService string) bool {
 	section := ""
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	for scanner.Scan() {
@@ -186,23 +199,23 @@ func parseGCloudConfigHasOverride(content string) bool {
 		if !ok {
 			continue
 		}
-		if hasGCloudINIPropertyOverride(section, strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(val)) {
+		if hasGCloudINIPropertyOverride(section, strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(val), apiService) {
 			return true
 		}
 	}
 	return scanner.Err() != nil
 }
 
-func hasGCloudINIPropertyOverride(section, key, val string) bool {
+func hasGCloudINIPropertyOverride(section, key, val, apiService string) bool {
 	if val == "" {
 		return false
 	}
 	switch section {
 	case "api_endpoint_overrides":
-		return key == "container"
+		return apiService != "" && key == apiService
 	case "core":
 		if key == "universe_domain" {
-			return !strings.EqualFold(val, containerDefaultUniverseDomain)
+			return !strings.EqualFold(val, googleDefaultUniverseDomain)
 		}
 		return key == "custom_ca_certs_file"
 	case "auth":
@@ -234,23 +247,25 @@ func isTruthySetting(val string) bool {
 	return v || (!ok && strings.TrimSpace(val) != "")
 }
 
-func normalizeContainerEndpoint(raw string) string {
+func normalizeAPIEndpoint(raw, pathPrefix string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	return strings.TrimSuffix(trimmed, "/v1")
+	return strings.TrimSuffix(trimmed, pathPrefix)
 }
 
-// buildContainerClientOptions configures raw googlehttp.NewClient with the same universe-domain,
-// mTLS, and auth defaults used by generated container/v1 while preserving raw JSON parity with gcloud.
-func buildContainerClientOptions(getenv func(string) string, extra []option.ClientOption) []option.ClientOption {
+// buildGoogleAPIClientOptions configures raw googlehttp.NewClient with the same universe-domain,
+// mTLS, and auth defaults used by generated clients while preserving raw JSON parity with gcloud.
+func buildGoogleAPIClientOptions(spec googleRESTSpec, getenv func(string) string, extra []option.ClientOption) []option.ClientOption {
 	opts := []option.ClientOption{
-		internaloption.WithDefaultEndpointTemplate(containerDefaultEndpointTemplate),
-		internaloption.WithDefaultUniverseDomain(containerDefaultUniverseDomain),
-		internaloption.WithDefaultMTLSEndpoint(containerDefaultMTLSEndpoint),
+		internaloption.WithDefaultEndpointTemplate(spec.endpointTemplate),
+		internaloption.WithDefaultUniverseDomain(spec.defaultUniverse),
+		internaloption.WithDefaultMTLSEndpoint(spec.mtlsEndpoint),
 		internaloption.EnableNewAuthLibrary(),
-		option.WithScopes(container.CloudPlatformScope),
+		option.WithScopes(spec.scope),
 	}
-	if ep := strings.TrimSpace(getenv("CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER")); ep != "" {
-		opts = append(opts, option.WithEndpoint(ep))
+	if spec.endpointOverrideEnv != "" {
+		if ep := strings.TrimSpace(getenv(spec.endpointOverrideEnv)); ep != "" {
+			opts = append(opts, option.WithEndpoint(ep))
+		}
 	}
 	if ud := strings.TrimSpace(getenv("CLOUDSDK_CORE_UNIVERSE_DOMAIN")); ud != "" {
 		opts = append(opts, option.WithUniverseDomain(ud))
@@ -258,7 +273,20 @@ func buildContainerClientOptions(getenv func(string) string, extra []option.Clie
 	return append(opts, extra...)
 }
 
-func (d *defaultGKEClusterDescriber) clientAndEndpoint() (*http.Client, string, error) {
+func hasIncompatibleEndpointOverridePath(raw, pathPrefix string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" {
+		return true
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	return cleanPath != "" && !strings.HasSuffix(cleanPath, pathPrefix)
+}
+
+func (d *defaultGKEClusterDescriber) clientAndEndpointFor(spec googleRESTSpec) (*http.Client, string, error) {
 	getenv := d.getenv
 	if getenv == nil {
 		getenv = os.Getenv
@@ -267,7 +295,9 @@ func (d *defaultGKEClusterDescriber) clientAndEndpoint() (*http.Client, string, 
 	if configDirFn == nil {
 		configDirFn = defaultGCloudConfigDir
 	}
-	if shouldBypassInProcessGKEAPI(getenv) || hasActiveGCloudConfigOverride(configDirFn()) {
+	if shouldBypassInProcessGKEAPI(getenv) ||
+		hasActiveGCloudConfigOverride(configDirFn(), spec.apiService) ||
+		(spec.endpointOverrideEnv != "" && hasIncompatibleEndpointOverridePath(getenv(spec.endpointOverrideEnv), spec.pathPrefix)) {
 		return nil, "", errGKEAPIFallbackToGCloud
 	}
 
@@ -277,14 +307,14 @@ func (d *defaultGKEClusterDescriber) clientAndEndpoint() (*http.Client, string, 
 		return d.httpClient, d.endpoint, nil
 	}
 
-	opts := buildContainerClientOptions(getenv, d.extraOpts)
+	opts := buildGoogleAPIClientOptions(spec, getenv, d.extraOpts)
 	httpClient, endpoint, err := googlehttp.NewClient(context.Background(), opts...)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
 	}
-	endpoint = normalizeContainerEndpoint(endpoint)
+	endpoint = normalizeAPIEndpoint(endpoint, spec.pathPrefix)
 	if endpoint == "" {
-		return nil, "", fmt.Errorf("%w: empty Container API endpoint", errGKEAPIFallbackToGCloud)
+		return nil, "", fmt.Errorf("%w: empty %s endpoint", errGKEAPIFallbackToGCloud, spec.apiLabel)
 	}
 	httpClient = httpClientWithoutRedirects(httpClient)
 	d.httpClient = httpClient
@@ -417,10 +447,10 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (d *defaultGKEClusterDescriber) describeClusterAttempt(ctx context.Context, httpClient *http.Client, reqURL string) ([]byte, bool, error) {
+func doGoogleRESTGetAttempt(ctx context.Context, httpClient *http.Client, reqURL, apiLabel string, maxBytes int64) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to build Container API request: %w", err)
+		return nil, false, fmt.Errorf("failed to build %s request: %w", apiLabel, err)
 	}
 
 	resp, err := httpClient.Do(req)
@@ -432,9 +462,9 @@ func (d *defaultGKEClusterDescriber) describeClusterAttempt(ctx context.Context,
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxClusterDescribeResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return nil, isRetryableClusterDescribeErr(err), fmt.Errorf("failed to read Container API response: %w", err)
+		return nil, isRetryableClusterDescribeErr(err), fmt.Errorf("failed to read %s response: %w", apiLabel, err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return body, false, nil
@@ -449,18 +479,16 @@ func (d *defaultGKEClusterDescriber) describeClusterAttempt(ctx context.Context,
 	return nil, isRetryableClusterDescribeStatus(resp.StatusCode), statusErr
 }
 
-func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
-	httpClient, endpoint, err := d.clientAndEndpoint()
+func (d *defaultGKEClusterDescriber) clientAndEndpoint() (*http.Client, string, error) {
+	return d.clientAndEndpointFor(containerRESTSpec)
+}
+
+func (d *defaultGKEClusterDescriber) getREST(ctx context.Context, spec googleRESTSpec, resourcePath string) ([]byte, error) {
+	httpClient, endpoint, err := d.clientAndEndpointFor(spec)
 	if err != nil {
 		return nil, err
 	}
-
-	reqURL := fmt.Sprintf("%s/v1/projects/%s/locations/%s/clusters/%s",
-		endpoint,
-		url.PathEscape(strings.TrimSpace(projectID)),
-		url.PathEscape(strings.TrimSpace(location)),
-		url.PathEscape(strings.TrimSpace(clusterName)),
-	)
+	reqURL := endpoint + spec.pathPrefix + resourcePath
 	sleepFn := d.retrySleep
 	if sleepFn == nil {
 		sleepFn = sleepWithContext
@@ -468,18 +496,26 @@ func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projec
 	var lastErr error
 	for attempt := range clusterDescribeMaxAttempts {
 		if attempt > 0 {
-			backoff := clusterDescribeRetryBaseDelay << (attempt - 1)
-			if err := sleepFn(ctx, backoff); err != nil {
+			if err := sleepFn(ctx, clusterDescribeRetryBaseDelay<<(attempt-1)); err != nil {
 				return nil, err
 			}
 		}
-		body, retryable, err := d.describeClusterAttempt(ctx, httpClient, reqURL)
+		body, retryable, err := doGoogleRESTGetAttempt(ctx, httpClient, reqURL, spec.apiLabel, spec.maxResponseBytes)
 		if err == nil || !retryable || ctx.Err() != nil {
 			return body, err
 		}
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
+	resourcePath := fmt.Sprintf("/projects/%s/locations/%s/clusters/%s",
+		url.PathEscape(strings.TrimSpace(projectID)),
+		url.PathEscape(strings.TrimSpace(location)),
+		url.PathEscape(strings.TrimSpace(clusterName)),
+	)
+	return d.getREST(ctx, containerRESTSpec, resourcePath)
 }
 
 func isGKEAPIStatus(err error, statusCode int) bool {
@@ -494,6 +530,24 @@ var gcloudUnauthMarkers = []string{
 	"reauthentication",
 	"invalid_grant",
 	"refreshing your current auth tokens",
+	"no service account scopes",
+	"could not fetch an oauth2 token",
+}
+
+var gcloudHTTP404Pattern = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
+
+func isGCloudMetadataAuthError(lower string) bool {
+	return strings.Contains(lower, "/computemetadata/") &&
+		(gcloudHTTP404Pattern.MatchString(lower) ||
+			strings.Contains(lower, "not found") ||
+			strings.Contains(lower, "401") ||
+			strings.Contains(lower, "unauthorized") ||
+			strings.Contains(lower, "no service account"))
+}
+
+func isGCloudUnauthenticated(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	return containsAnyMarker(lower, gcloudUnauthMarkers) || isGCloudMetadataAuthError(lower)
 }
 
 func (g *GKEOrchestrator) getClusterDescriber() gkeClusterDescriber {
@@ -509,7 +563,10 @@ func clusterDescribeTimeoutMsg(clusterName, locationDesc string) string {
 
 func isGCloudNotFound(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	return strings.Contains(stderr, "404") || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
+	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+		return false
+	}
+	return gcloudHTTP404Pattern.MatchString(stderr) || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
 }
 
 func clusterDescribePermissionErr(clusterName, projectID string) error {
@@ -589,10 +646,6 @@ func formatInProcessFallbackCause(err error) string {
 	return strings.TrimSpace(msg)
 }
 
-func isGCloudUnauth(stderr string) bool {
-	return containsAnyMarker(strings.ToLower(stderr), gcloudUnauthMarkers)
-}
-
 func formatGCloudUnauthErr(clusterName, stderr string, inProcessErr error) error {
 	if cause := formatInProcessFallbackCause(inProcessErr); cause != "" {
 		return fmt.Errorf("failed to describe GKE cluster %s: %s (and gcloud fallback failed: %s)", clusterName, cause, stderr)
@@ -615,7 +668,7 @@ func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, loc
 		return err
 	}
 	if res.ExitCode != 0 {
-		unauth := isGCloudUnauth(res.Stderr)
+		unauth := isGCloudUnauthenticated(res.Stderr)
 		if isPermissionDenied(res.Stderr) || strings.Contains(res.Stderr, "403") || (inProcessForbidden && unauth) {
 			return clusterDescribePermissionErr(clusterName, projectID)
 		}

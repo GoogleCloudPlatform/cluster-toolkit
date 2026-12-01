@@ -16,7 +16,6 @@ package gke
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
@@ -26,7 +25,6 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"maps"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,12 +207,14 @@ func selectCandidateZoneErr(prev, next error) error {
 	return next
 }
 
-func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID string) (bool, error) {
-	if g.mode == orchestrator.TypeK8s {
-		return false, nil
-	}
-	// Return false immediately if not using TPUs.
-	if !config.IsTPU(computeType) {
+const sliceAdmissionCheckController = "accelerator.gke.io/slice"
+
+func dynamicSlicingCacheKey(computeType, topology, namespace, queueName string) string {
+	return computeType + ":" + topology + ":" + namespace + ":" + queueName
+}
+
+func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID, queueName string) (bool, error) {
+	if g.mode == orchestrator.TypeK8s || !config.IsTPU(computeType) {
 		return false, nil
 	}
 
@@ -222,12 +222,13 @@ func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, t
 		g.dynamicSlicingCache = make(map[string]bool)
 	}
 
-	cacheKey := computeType + ":" + topology
+	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
+	queue := strings.TrimSpace(queueName)
+	cacheKey := dynamicSlicingCacheKey(computeType, topology, ns, queue)
 	if val, ok := g.dynamicSlicingCache[cacheKey]; ok {
 		return val, nil
 	}
 
-	// Check discovered node pools for dynamic-slicing
 	requestedMachineName := machineType
 	if requestedMachineName == "" {
 		var err error
@@ -237,34 +238,44 @@ func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, t
 		}
 	}
 
-	isTPU7x := strings.Contains(strings.ToLower(requestedMachineName), "tpu7x")
-	if !isTPU7x {
-		g.dynamicSlicingCache[cacheKey] = false
-		return false, nil
-	}
-	hasTopos, err := g.hasSlicingTopologies()
-	if err != nil {
-		return false, err
-	}
-	if !hasTopos {
-		g.dynamicSlicingCache[cacheKey] = false
-		return false, nil
-	}
-	hasAC, err := g.hasSliceAdmissionCheck()
-	if err != nil {
-		return false, err
-	}
-	if !hasAC {
-		g.dynamicSlicingCache[cacheKey] = false
-		return false, nil
-	}
-
-	active, err := g.checkNodePoolsDynamicSlicing(requestedMachineName, topology, location, projectID)
+	active, err := g.evaluateDynamicSlicing(requestedMachineName, topology, location, projectID, queue, ns)
 	if err != nil {
 		return active, err
 	}
 	g.dynamicSlicingCache[cacheKey] = active
 	return active, nil
+}
+
+func (g *GKEOrchestrator) evaluateDynamicSlicing(requestedMachineName, topology, location, projectID, queue, ns string) (bool, error) {
+	ok, err := g.checkDynamicSlicingPreconditions(requestedMachineName)
+	if err != nil || !ok {
+		return false, err
+	}
+	active, decided, err := g.checkQueueDynamicSlicing(queue, ns, requestedMachineName)
+	if err != nil {
+		return false, err
+	}
+	if decided {
+		if active {
+			if err := validateTPU7xTopology(topology, requestedMachineName); err != nil {
+				return true, err
+			}
+			logging.Info("Dynamic-slicing validated via ClusterQueue AdmissionCheck for %s with topology %s.", requestedMachineName, topology)
+		}
+		return active, nil
+	}
+	return g.checkNodePoolsDynamicSlicing(requestedMachineName, topology, location, projectID)
+}
+
+func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName string) (bool, error) {
+	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") {
+		return false, nil
+	}
+	hasTopos, err := g.hasSlicingTopologies()
+	if err != nil || !hasTopos {
+		return false, err
+	}
+	return g.hasSliceAdmissionCheck()
 }
 
 func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string) (bool, error) {
@@ -320,28 +331,250 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 	return false, nil
 }
 
+func (g *GKEOrchestrator) hasSliceControllerAddon() bool {
+	return g.clusterDesc.AddonsConfig != nil &&
+		g.clusterDesc.AddonsConfig.SliceControllerConfig != nil &&
+		g.clusterDesc.AddonsConfig.SliceControllerConfig.Enabled
+}
+
+func (g *GKEOrchestrator) checkQueueDynamicSlicing(queueName, ns, requestedMachineName string) (active, decided bool, err error) {
+	if queueName == "" || len(g.sliceAdmissionChecks) == 0 {
+		return false, false, nil
+	}
+	cqName, err := g.lookupLocalQueueClusterQueue(queueName, ns)
+	if err != nil {
+		return false, false, classifyQueueSlicingReadErr(err, fmt.Sprintf("LocalQueue %q in namespace %q", queueName, ns))
+	}
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return false, false, fmt.Errorf("failed to query ClusterQueue %q for dynamic slicing check: %w", cqName, err)
+	}
+	cqObj, err := g.getKueueResource(kc, "clusterqueues", "", cqName)
+	if err != nil {
+		return false, false, classifyQueueSlicingReadErr(err, fmt.Sprintf("ClusterQueue %q", cqName))
+	}
+	if cqObj == nil {
+		return false, false, nil
+	}
+	return g.evaluateClusterQueueDynamicSlicing(kc, cqObj, requestedMachineName)
+}
+
+func classifyQueueSlicingReadErr(err error, target string) error {
+	if k8s.IsNotFoundOrNoMatchError(err) {
+		return nil
+	}
+	if k8s.IsForbiddenError(err) {
+		logging.Warn("Insufficient RBAC permissions to read %s (403 Forbidden); falling back to node pool policy check for dynamic slicing.", target)
+		return nil
+	}
+	return fmt.Errorf("failed to query %s for dynamic slicing check: %w", target, err)
+}
+
+func (g *GKEOrchestrator) evaluateClusterQueueDynamicSlicing(kc KubeClient, cqObj *unstructured.Unstructured, requestedMachineName string) (active, decided bool, err error) {
+	entries := clusterQueueACEntries(cqObj)
+	tpuFlavors, hasRGs := clusterQueueTPUFlavors(cqObj)
+	accelLabel := g.GenerateGKENodeSelectorLabel(requestedMachineName)
+	sawInactiveMatch := false
+	sawUndecided := false
+
+	for _, entry := range entries {
+		isActive, ok := g.sliceAdmissionChecks[entry.name]
+		if !ok {
+			continue
+		}
+		covers, decided, err := g.sliceACEntryCoversTPU(kc, entry.onFlavors, tpuFlavors, hasRGs, accelLabel)
+		if err != nil {
+			return false, false, err
+		}
+		if !decided {
+			sawUndecided = true
+			continue
+		}
+		if !covers {
+			continue
+		}
+		if g.hasSliceControllerAddon() || isActive {
+			return true, true, nil
+		}
+		sawInactiveMatch = true
+	}
+
+	if sawInactiveMatch || sawUndecided {
+		return false, false, nil
+	}
+	logging.Info("ClusterQueue %q does not bind a slice AdmissionCheck for %s. Dynamic-slicing not active.", cqObj.GetName(), requestedMachineName)
+	return false, true, nil
+}
+
+func clusterQueueACEntries(cqObj *unstructured.Unstructured) []clusterQueueACEntry {
+	var out []clusterQueueACEntry
+	if names, _, _ := unstructured.NestedStringSlice(cqObj.Object, "spec", "admissionChecks"); len(names) > 0 {
+		for _, name := range names {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				out = append(out, clusterQueueACEntry{name: trimmed})
+			}
+		}
+	}
+	stratChecks, _, _ := unstructured.NestedSlice(cqObj.Object, "spec", "admissionChecksStrategy", "admissionChecks")
+	for _, raw := range stratChecks {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		onFlavors, _, _ := unstructured.NestedStringSlice(m, "onFlavors")
+		out = append(out, clusterQueueACEntry{name: name, onFlavors: onFlavors})
+	}
+	return out
+}
+
+func clusterQueueTPUFlavors(cqObj *unstructured.Unstructured) (map[string]bool, bool) {
+	rgs, _, _ := unstructured.NestedSlice(cqObj.Object, "spec", "resourceGroups")
+	if len(rgs) == 0 {
+		return nil, false
+	}
+	// Support both Kueue v1beta2 (spec.cohortName) and v1beta1 (spec.cohort).
+	cohortName, _, _ := unstructured.NestedString(cqObj.Object, "spec", "cohortName")
+	cohort, _, _ := unstructured.NestedString(cqObj.Object, "spec", "cohort")
+	hasCohort := cmp.Or(strings.TrimSpace(cohortName), strings.TrimSpace(cohort)) != ""
+
+	tpuFlavors := make(map[string]bool)
+	for _, raw := range rgs {
+		rg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		covered, _, _ := unstructured.NestedStringSlice(rg, "coveredResources")
+		if !slices.Contains(covered, "google.com/tpu") {
+			continue
+		}
+		collectEligibleTPUFlavors(rg, hasCohort, tpuFlavors)
+	}
+	return tpuFlavors, true
+}
+
+func collectEligibleTPUFlavors(rg map[string]any, hasCohort bool, out map[string]bool) {
+	flavors, _ := rg["flavors"].([]any)
+	for _, rawFlavor := range flavors {
+		fMap, ok := rawFlavor.(map[string]any)
+		if !ok {
+			continue
+		}
+		fname, _ := fMap["name"].(string)
+		fname = strings.TrimSpace(fname)
+		if fname == "" {
+			continue
+		}
+		if flavorEntryCoversTPU(fname, fMap, hasCohort) {
+			out[fname] = true
+		}
+	}
+}
+
+func flavorEntryCoversTPU(fname string, fMap map[string]any, hasCohort bool) bool {
+	resources, _ := fMap["resources"].([]any)
+	for _, rawRes := range resources {
+		rMap, ok := rawRes.(map[string]any)
+		if !ok {
+			continue
+		}
+		if rName, _ := rMap["name"].(string); rName != "google.com/tpu" {
+			continue
+		}
+		if isNonZeroQuota(rMap["nominalQuota"]) {
+			return true
+		}
+		if !hasCohort || isPathwaysFlavorName(fname) {
+			return false
+		}
+		limit, exists := rMap["borrowingLimit"]
+		return !exists || limit == nil || isNonZeroQuota(limit)
+	}
+	return false
+}
+
+func (g *GKEOrchestrator) sliceACEntryCoversTPU(kc KubeClient, onFlavors []string, tpuFlavors map[string]bool, hasRGs bool, accelLabel string) (covers, decided bool, err error) {
+	if hasRGs && len(tpuFlavors) == 0 {
+		return false, true, nil
+	}
+	if len(onFlavors) == 0 {
+		return true, true, nil
+	}
+	candidates := onFlavors
+	if hasRGs {
+		candidates = intersectFlavors(onFlavors, tpuFlavors)
+		if len(candidates) == 0 {
+			return false, true, nil
+		}
+		if len(candidates) == len(tpuFlavors) {
+			return true, true, nil
+		}
+	}
+	rfLabels, forbidden, err := g.fetchResourceFlavorLabels(kc)
+	if err != nil {
+		if k8s.IsNotFoundOrNoMatchError(err) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("failed to query Kueue ResourceFlavors for dynamic slicing check: %w", err)
+	}
+	if forbidden {
+		logging.Warn("Insufficient RBAC permissions to read Kueue ResourceFlavors (403 Forbidden); falling back to node pool policy check for dynamic slicing.")
+		return false, false, nil
+	}
+	covers, decided = candidateFlavorsMatchAccelerator(candidates, rfLabels, accelLabel)
+	return covers, decided, nil
+}
+
+func intersectFlavors(onFlavors []string, allowed map[string]bool) []string {
+	var out []string
+	seen := make(map[string]bool, len(onFlavors))
+	for _, f := range onFlavors {
+		if name := strings.TrimSpace(f); name != "" && allowed[name] && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func candidateFlavorsMatchAccelerator(candidates []string, rfLabels map[string]map[string]string, accelLabel string) (matches, decided bool) {
+	ambiguous := false
+	for _, rawName := range candidates {
+		fname := strings.TrimSpace(rawName)
+		labels, exists := rfLabels[fname]
+		if !exists {
+			continue
+		}
+		if rfAccel := strings.TrimSpace(labels[k8s.GKETPUAcceleratorLabel]); rfAccel != "" {
+			if strings.EqualFold(rfAccel, accelLabel) {
+				return true, true
+			}
+			continue
+		}
+		if isPathwaysFlavorName(fname) || isGPUFlavor(fname) || strings.TrimSpace(labels[k8s.GKEAcceleratorLabel]) != "" {
+			continue
+		}
+		ambiguous = true
+	}
+	return false, !ambiguous
+}
+
 func (g *GKEOrchestrator) checkNodePoolsDynamicSlicing(requestedMachineName, topology, location, projectID string) (bool, error) {
-	projID := cmp.Or(projectID, g.projectID)
+	region, projID := g.resolvePolicyRegionAndProject(location, projectID)
+	seenPolicies := make(map[string]bool)
 
 	for _, np := range g.clusterDesc.NodePools {
 		if !strings.EqualFold(np.Config.MachineType, requestedMachineName) || np.PlacementPolicy == nil {
 			continue
 		}
-
-		mode := np.PlacementPolicy.AcceleratorTopologyMode
-		if mode == "" && np.PlacementPolicy.PolicyName != "" {
-			policy, err := g.describeResourcePolicyCached(np.PlacementPolicy.PolicyName, location, projID)
-			if err != nil {
-				if errors.Is(err, ErrResourcePolicyPermissionDenied) {
-					logging.Warn("Permission denied querying resource policy %q for node pool %q: %v. Assuming non-dynamic slicing.", np.PlacementPolicy.PolicyName, np.Name, err)
-				} else {
-					return false, fmt.Errorf("failed to fetch compute resource policy %q for node pool %q: %w", np.PlacementPolicy.PolicyName, np.Name, err)
-				}
-			} else if policy != nil {
-				mode = policy.AcceleratorTopologyMode
-			}
+		mode, err := g.nodePoolDynamicTopologyMode(np, region, projID, seenPolicies)
+		if err != nil {
+			return false, err
 		}
-
 		if strings.EqualFold(mode, "PROVISION_ONLY") {
 			if err := validateTPU7xTopology(topology, requestedMachineName); err != nil {
 				return true, err
@@ -355,66 +588,41 @@ func (g *GKEOrchestrator) checkNodePoolsDynamicSlicing(requestedMachineName, top
 	return false, nil
 }
 
-func (g *GKEOrchestrator) checkDynamicSlicingViaGKE() bool {
-	for _, np := range g.clusterDesc.NodePools {
-		if np.PlacementPolicy != nil {
-			mode := np.PlacementPolicy.AcceleratorTopologyMode
-			if strings.EqualFold(mode, "PROVISION_ONLY") {
-				return true
-			}
-		}
+func (g *GKEOrchestrator) nodePoolDynamicTopologyMode(np gkeJobNodePool, region, projID string, seenPolicies map[string]bool) (string, error) {
+	if np.PlacementPolicy.AcceleratorTopologyMode != "" || np.PlacementPolicy.PolicyName == "" {
+		return np.PlacementPolicy.AcceleratorTopologyMode, nil
 	}
-	return false
+	shortName := parseResourcePolicyURI(np.PlacementPolicy.PolicyName).Name
+	if shortName != "" {
+		if seenPolicies[shortName] {
+			return "", nil
+		}
+		seenPolicies[shortName] = true
+	}
+	policy, err := g.describeResourcePolicyCached(np.PlacementPolicy.PolicyName, region, projID)
+	if err != nil {
+		if errors.Is(err, ErrResourcePolicyPermissionDenied) {
+			logging.Warn("Permission denied querying resource policy %q for node pool %q: %v. Assuming non-dynamic slicing.", np.PlacementPolicy.PolicyName, np.Name, err)
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to fetch compute resource policy %q for node pool %q: %w", np.PlacementPolicy.PolicyName, np.Name, err)
+	}
+	if policy == nil {
+		return "", nil
+	}
+	return policy.AcceleratorTopologyMode, nil
 }
 
-// ErrResourcePolicyPermissionDenied indicates the caller lacks GCP IAM permissions to read the compute resource policy.
-var ErrResourcePolicyPermissionDenied = errors.New("permission denied querying compute resource policy")
-
-// describeResourcePolicyCached retrieves GCE resource policy metadata using gcloud compute resource-policies describe,
-// utilizing a local cache to prevent redundant invocations across dynamic slicing and NAP policy resolution.
-func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, projectID string) (*GCEWorkloadPolicy, error) {
-	if g.resourcePolicyCache == nil {
-		g.resourcePolicyCache = make(map[string]*GCEWorkloadPolicy)
+func (g *GKEOrchestrator) checkDynamicSlicingViaGKE() (bool, string) {
+	if g.hasSliceControllerAddon() {
+		return true, "addonsConfig.sliceControllerConfig.enabled is true"
 	}
-
-	shortPolicyName := path.Base(policyName)
-	if policy, found := g.resourcePolicyCache[shortPolicyName]; found {
-		return policy, nil
-	}
-
-	region := shell.ExtractRegion(location)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "describe", shortPolicyName, "--region="+region, "--project="+projectID, "--format=json")
-	if res.ExitCode != 0 || res.Err != nil {
-		stderr := cmdErrorText(res)
-		stderrLower := strings.ToLower(stderr)
-		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
-			return nil, nil // Policy does not exist
+	for _, np := range g.clusterDesc.NodePools {
+		if np.PlacementPolicy != nil && strings.EqualFold(np.PlacementPolicy.AcceleratorTopologyMode, "PROVISION_ONLY") {
+			return true, "found 'PROVISION_ONLY' in node pool placementPolicy"
 		}
-		if isPermissionDenied(stderr) {
-			return nil, fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
-		}
-		return nil, fmt.Errorf("gcloud compute resource-policies describe failed: %s\n"+
-			"To resolve this issue:\n"+
-			"  1. Check IAM: Ensure your GCP credentials have 'compute.resourcePolicies.get' permission (e.g., 'roles/compute.viewer').\n"+
-			"  2. Verify Policy: Test manual access by running:\n"+
-			"     gcloud compute resource-policies describe %s --region=%s --project=%s",
-			stderr, shortPolicyName, region, projectID)
 	}
-
-	var raw gceResourcePolicyRaw
-	if err := json.Unmarshal([]byte(res.Stdout), &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse resource policy json: %w", err)
-	}
-
-	policy := &GCEWorkloadPolicy{
-		Name:                    raw.Name,
-		Region:                  raw.Region,
-		AcceleratorTopology:     raw.WorkloadPolicy.AcceleratorTopology,
-		AcceleratorTopologyMode: raw.WorkloadPolicy.AcceleratorTopologyMode,
-		Type:                    raw.WorkloadPolicy.Type,
-	}
-	g.resourcePolicyCache[shortPolicyName] = policy
-	return policy, nil
+	return false, ""
 }
 
 func validateTPU7xTopology(topology string, machineType string) error {
@@ -456,7 +664,14 @@ func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noM
 	}
 
 	*checked = true
-	if slices.ContainsFunc(items, match) {
+	// Visit every item without short-circuiting so match callbacks can collect all matches.
+	matched := false
+	for _, item := range items {
+		if match(item) {
+			matched = true
+		}
+	}
+	if matched {
 		*detected = true
 		return true, nil
 	}
@@ -467,7 +682,9 @@ func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noM
 }
 
 func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
-	return g.hasMatchingKueueResource(
+	wasChecked := g.sliceAdmissionCheckChecked
+	var checks map[string]bool
+	ok, err := g.hasMatchingKueueResource(
 		"admissionchecks",
 		"Kueue AdmissionChecks",
 		"Kueue AdmissionCheck",
@@ -476,9 +693,23 @@ func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
 		&g.sliceAdmissionCheckDetected,
 		func(item unstructured.Unstructured) bool {
 			controllerName, _, _ := unstructured.NestedString(item.Object, "spec", "controllerName")
-			return controllerName == "accelerator.gke.io/slice"
+			if controllerName != sliceAdmissionCheckController {
+				return false
+			}
+			if name := strings.TrimSpace(item.GetName()); name != "" {
+				if checks == nil {
+					checks = make(map[string]bool)
+				}
+				isActive, _, _, _ := k8s.FindCondition(item.Object, "Active")
+				checks[name] = checks[name] || isActive
+			}
+			return true
 		},
 	)
+	if err == nil && !wasChecked && g.sliceAdmissionCheckChecked {
+		g.sliceAdmissionChecks = checks
+	}
+	return ok, err
 }
 
 func (g *GKEOrchestrator) hasSlicingTopologies() (bool, error) {
@@ -769,15 +1000,22 @@ func (g *GKEOrchestrator) resolveTPUPlacementPolicy(job *orchestrator.JobDefinit
 // - "projects/my-proj/regions/us-central1/resourcePolicies/my-policy" -> Project: "my-proj", Region: "us-central1", Name: "my-policy"
 // - "https://www.googleapis.com/compute/v1/projects/my-proj/regions/us-central1/resourcePolicies/my-policy" -> Project: "my-proj", Region: "us-central1", Name: "my-policy"
 func parseResourcePolicyURI(policyStr string) parsedResourcePolicy {
-	policyStr = strings.TrimSuffix(strings.TrimSpace(policyStr), "/")
+	policyStr = strings.TrimRight(strings.TrimSpace(policyStr), "/")
 	if !strings.Contains(policyStr, "/") {
+		if policyStr == "." || policyStr == ".." {
+			return parsedResourcePolicy{}
+		}
 		return parsedResourcePolicy{Name: policyStr}
 	}
 
+	name := extractURIPart(policyStr, "resourcepolicies")
+	if name == "." || name == ".." {
+		name = ""
+	}
 	return parsedResourcePolicy{
 		Project: extractURIPart(policyStr, "projects"),
 		Region:  extractURIPart(policyStr, "regions"),
-		Name:    extractURIPart(policyStr, "resourcepolicies"),
+		Name:    name,
 	}
 }
 
@@ -836,7 +1074,11 @@ func (g *GKEOrchestrator) resolveGPUPlacementPolicy(job *orchestrator.JobDefinit
 		job.PlacementPolicy = policy
 		return nil
 	}
-	if policy := g.findPolicyInClusterNodePools(job.MachineType, topology); policy != "" {
+	policy, err := g.findPolicyInClusterNodePools(job.MachineType, topology, job.ClusterLocation, job.ProjectID, job.DryRunManifest != "")
+	if err != nil {
+		return err
+	}
+	if policy != "" {
 		job.PlacementPolicy = policy
 		return nil
 	}
@@ -1202,7 +1444,8 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		g.topologyCache = make(map[string]cachedTopology)
 	}
 
-	cacheKey := job.ComputeType + ":" + job.Topology + ":" + job.MachineType
+	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
+	cacheKey := job.ComputeType + ":" + job.Topology + ":" + job.MachineType + ":" + ns + ":" + strings.TrimSpace(job.KueueQueueName)
 	if val, ok := g.topologyCache[cacheKey]; ok {
 		return val.topology, val.isDynamicSlicing, nil
 	}
@@ -1334,7 +1577,7 @@ func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies
 }
 
 func (g *GKEOrchestrator) resolveDynamicSlicingTopology(job *orchestrator.JobDefinition) (string, bool, error) {
-	active, err := g.verifyDynamicSlicingActive(job.ComputeType, job.MachineType, job.Topology, job.ClusterLocation, job.ProjectID)
+	active, err := g.verifyDynamicSlicingActive(job.ComputeType, job.MachineType, job.Topology, job.ClusterLocation, job.ProjectID, job.KueueQueueName)
 	if err != nil {
 		return "", active, err
 	}
@@ -1358,14 +1601,7 @@ func (g *GKEOrchestrator) nodePoolTopologiesForMachine(machineType string) []str
 		if !strings.EqualFold(np.Config.MachineType, machineType) {
 			continue
 		}
-		topo := ""
-		if np.PlacementPolicy != nil {
-			topo = strings.TrimSpace(np.PlacementPolicy.TpuTopology)
-		}
-		if topo == "" && np.Config.Labels != nil {
-			topo = strings.TrimSpace(np.Config.Labels[tpuTopologyLabel])
-		}
-		if topo != "" {
+		if topo := nodePoolTopology(np); topo != "" {
 			topologies = append(topologies, topo)
 		}
 	}

@@ -1172,7 +1172,7 @@ Dynamic slicing provides the following scheduling capabilities:
 
 #### Example CLI command
 
-To submit a dynamic slicing workload targeting TPU v7x nodes, enter the following command:
+To submit a dynamic slicing workload on TPU v7x nodes, run `gcluster job submit` with `--compute-type tpu7x` and your requested `--topology`. Dynamic-slicing detection is scoped to the target queue's Kueue `ClusterQueue` `AdmissionCheck` (falling back to node-pool workload policies when the queue cannot be read), so pass `--queue` explicitly on clusters that mix static and dynamic-slicing pools:
 
 ```shell
 ./gcluster job submit \

@@ -111,6 +111,13 @@ func (gcloudFallbackClusterDescriber) DescribeCluster(_ context.Context, _, _, _
 	return nil, errGKEAPIFallbackToGCloud
 }
 
+// gcloudFallbackResourcePolicyDescriber always delegates to the gcloud CLI fallback in unit tests.
+type gcloudFallbackResourcePolicyDescriber struct{}
+
+func (gcloudFallbackResourcePolicyDescriber) DescribeResourcePolicy(_ context.Context, _, _, _ string) ([]byte, error) {
+	return nil, errGKEAPIFallbackToGCloud
+}
+
 func newTestGKEOrchestrator(executor Executor) *GKEOrchestrator {
 	return &GKEOrchestrator{
 		executor:          executor,
@@ -119,10 +126,11 @@ func newTestGKEOrchestrator(executor Executor) *GKEOrchestrator {
 		machineCapCache:   make(map[string]MachineTypeCap),
 		submissionSession: newSubmissionSession(),
 		// Never read the developer's real kubeconfig in unit tests.
-		kubeconfigLoader: func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil },
-		preflightClient:  &fakePreflightClient{},
-		clusterDescriber: gcloudFallbackClusterDescriber{},
-		contextProber:    func(string) (probeOutcome, string) { return probeOK, "" },
+		kubeconfigLoader:        func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil },
+		preflightClient:         &fakePreflightClient{},
+		clusterDescriber:        gcloudFallbackClusterDescriber{},
+		resourcePolicyDescriber: gcloudFallbackResourcePolicyDescriber{},
+		contextProber:           func(string) (probeOutcome, string) { return probeOK, "" },
 	}
 }
 
@@ -6518,7 +6526,7 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x1": true}
 	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
 	orc.topologyCache = map[string]cachedTopology{"v6e-8::ct6e-standard-4t": {topology: "2x2", isDynamicSlicing: true}}
-	orc.resourcePolicyCache = map[string]*GCEWorkloadPolicy{"pol": {Name: "pol"}}
+	orc.resourcePolicyCache = map[string]resourcePolicyCacheEntry{"pol": {policy: &GCEWorkloadPolicy{Name: "pol"}}}
 	orc.acceleratorToMachineType = map[string]string{"nvidia-l4": "g2-standard-12"}
 	orc.resolvedHeadNodePool = "head-np"
 	orc.machineTypeToThreadsPerCore = map[string]string{"n2-standard-16": "1"}
@@ -6532,6 +6540,7 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.discoveredTopologiesCache["tpu-v6e-slice:ct6e-standard-4t"] = map[string]bool{"2x2": true}
 	orc.sliceAdmissionCheckChecked = true
 	orc.sliceAdmissionCheckDetected = true
+	orc.sliceAdmissionChecks = map[string]bool{"dynamic-slicing-ac": true}
 	orc.slicingTopologiesChecked = true
 	orc.slicingTopologiesDetected = true
 
