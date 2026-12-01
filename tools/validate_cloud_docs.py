@@ -259,7 +259,11 @@ ALL_MONITORED_PAGES: list[str] = [
 # (gcluster-telemetry, gcluster-job-config), not in the parent page's <dt> list,
 # so the exact <dt> match would report them as undocumented: add new ones here.
 EXCLUDED_CMD_NAMES: dict[str, set[str]] = {
-    "cmd": {"gcluster", "show-id"},  # gcluster telemetry show-id
+    "cmd": {
+        "gcluster",
+        "show-id",  # gcluster telemetry show-id
+        "init",  # TODO(b/591600343): remove once /cluster-toolkit/docs/reference/gcluster documents init
+    },
     "cmd/job": {"set", "show"},  # gcluster job config set|show
 }
 

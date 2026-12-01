@@ -195,6 +195,18 @@ class TestValidateCloudDocs(unittest.TestCase):
         self.assertTrue(any("'deploy'" in e for e in dt_errs))
         self.assertTrue(any("documented CLI subcommand 'obsolete-removed-cmd'" in e for e in dt_errs))
 
+    def test_check_cli_reference_page_excludes_unpublished_init(self):
+        # init is temporarily excluded from live Cloud Docs drift checks until
+        # /cluster-toolkit/docs/reference/gcluster publishes it (b/591600343),
+        # while PR impact checks still flag cmd/init.go.
+        self.assertNotIn("init", vcd.extract_cli_subcommands("cmd"))
+        impacts = vcd.match_pr_cloud_docs_impacts(["cmd/init.go"])
+        self.assertEqual(len(impacts), 1)
+        self.assertIn(
+            "https://cloud.google.com/cluster-toolkit/docs/reference/gcluster",
+            impacts[0][1],
+        )
+
     def test_check_github_blob_links_detects_deleted_files(self):
         slug = "/cluster-toolkit/docs/setup/cluster-blueprint-catalog"
         html = (
