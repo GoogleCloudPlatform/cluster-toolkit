@@ -15,11 +15,11 @@
 
 name: cluster-blueprint-assistant
 description: >
-  Create, customize, validate, and debug Cluster Toolkit Slurm/GKE blueprints
-  and modules with gcluster: inspect modules/ or community/modules/ inputs,
+  Create, customize, validate, and debug Cluster Toolkit blueprints (Slurm,
+  GKE, Batch; CPU, GPU, TPU) and modules with gcluster: inspect module inputs,
   outputs, use: wiring, and GCP APIs; tune nodes, machine types, zones,
   Spot/reservations, Lustre/Filestore; or fix expand/create/deploy errors.
-compatibility: "Requires the gcluster binary (built from this repo via `make`) and a Cluster Toolkit checkout."
+compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv), gcluster_bundle, gcluster init, or a Cluster Toolkit source checkout."
 metadata:
   author: GoogleCloudPlatform
   status: experimental
@@ -74,14 +74,15 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
      **only** a **new, untracked** `deployment.yaml` (or `<name>-deployment.yaml`)
      passed with `-d`, containing `ai_assisted: true` and `vars:` (omit `terraform_backend_defaults` (`type: gcs`, `configuration.bucket`)
      unless the user provides a GCS state bucket). Do **not** copy or edit the
-     blueprint `.yaml` file, and **never modify git-tracked companion `*-deployment.yaml`
-     files** under `examples/` or `community/examples/` in place (even if the example's README tells human users to edit it; read them only as a reference for variable names).
+     blueprint `.yaml` file, and **never modify shipped companion `*-deployment.yaml`
+     files** under `examples/` or `community/examples/` in place (whether in a git checkout, release bundle, or PyPI install folder `<install>/share/cluster-toolkit/`, even if the example's README tells human users to edit it; read them only as a reference for variable names). Pass `examples/<blueprint>.yaml` directly (resolved automatically from the checkout, bundle, or PyPI install folder).
    - **Pattern 2 — Promoting a hardcoded or module-default setting to `vars:`:** When a
      requested setting is hardcoded inside a module block (or uses a module default) and is missing from
-     `vars:`, never modify a tracked template under `examples/` or
-     `community/examples/` in place. Instead, copy the template to a new file in
-     the **same directory** with `ai_assisted: true` (or reuse an existing custom
-     copy in place), add the missing knob to `vars:` with a default **equal to
+     `vars:`, never modify a shipped template under `examples/` or
+     `community/examples/` in place (upgrades wipe `<install>/share/cluster-toolkit/`). Instead, copy the template with `ai_assisted: true` (or reuse an existing custom copy in place):
+     - **Inside a git checkout:** copy the template to a new file in the **same directory**.
+     - **From a PyPI install or release bundle:** **never copy into the install folder** and **never copy a single `.yaml` file alone** (which breaks sibling `$(ghpc_stage("./…"))` paths); copy the **entire blueprint folder** from the `Blueprints from:` path printed by `gcluster explain` into the user's current project folder and edit there.
+     Add the missing knob to `vars:` with a default **equal to
      the previously hardcoded value or module default**, reference it in the module via
      `$(vars.<name>)`, and put the user's override value in `deployment.yaml`.
    - **A template only exposes knobs it already set explicitly.** Tracked
@@ -116,14 +117,17 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
      entries for value overrides.
 3. **Only edit module blocks when adding or removing capability** (Pattern 3 — e.g.
    adding a Managed Lustre instance or a second node pool) — and do it on a
-   **copy**, not the shared template: copy the blueprint to a new file in the
-   **same directory** (e.g. `examples/gke-a4/my-gke-a4.yaml`) or copy the whole
-   folder, because blueprints reference sibling files via
-   `$(ghpc_stage("./…"))`. Never modify tracked template files under
-   `examples/` or `community/examples/` in place (once a custom copy
-   exists—identifiable by `ai_assisted: true` or untracked `git status`—edit
-   that copy directly in place for follow-ups rather than copying it a second
-   time). Copy the module block from `./gcluster explain <module>` (or
+   **copy**, not the shared template: inside a git checkout, copy the blueprint
+   to a new file in the **same directory** (e.g. `examples/gke-a4/my-gke-a4.yaml`)
+   or copy the whole folder; from a PyPI install or release bundle, **never copy
+   into `<install>/share/cluster-toolkit/`** and **never copy a single `.yaml`
+   file alone**—copy the **entire blueprint folder** from `gcluster explain`'s
+   `Blueprints from:` path into the current project folder, because blueprints
+   reference sibling files via `$(ghpc_stage("./…"))`. Never modify shipped
+   template files under `examples/` or `community/examples/` in place (once a
+   custom copy exists—identifiable by `ai_assisted: true` or untracked `git
+   status`—edit that copy directly in place for follow-ups rather than copying it
+   a second time). Copy the module block from `./gcluster explain <module>` (or
    `./gcluster explain <module> -f yaml` for optional input types, defaults, and
    descriptions) or a blueprint in the catalog that already has it, keep its `use:`
    list, and check `module_wiring.<source>.required_inputs` (or run
@@ -135,7 +139,7 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
    to validate all module inputs and `use:` wiring.
 4. **Mark agent-authored blueprints and deployment files.** Add `ai_assisted: true` at the top level
    of any new untracked `deployment.yaml` and any blueprint or deployment `.yaml` you create, copy, edit, or fix (if an existing custom
-   file you are updating lacks `ai_assisted: true`, add it). If `./gcluster` reports `field ai_assisted not found in type config.DeploymentSettings`, the binary is older than this field: run `make` and retry instead of removing `ai_assisted`.
+   file you are updating lacks `ai_assisted: true`, add it). If `gcluster` reports `field ai_assisted not found in type config.DeploymentSettings`, the binary is older than this field: in a source checkout run `make` and retry instead of removing `ai_assisted`; for a PyPI/bundle install, inform the user, recommend upgrading `gcluster`, and only omit `ai_assisted: true` if they confirm they need to stay pinned on that version.
 5. **Validate with gcluster, fix the blueprint, never the output.**
    `./gcluster expand` and `./gcluster create` are the validation step. Once
    `./gcluster create` or `./gcluster expand` succeeds, validation is complete—**do
@@ -213,12 +217,16 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
 
 ## Workflow
 
-### 0. Ensure `./gcluster` is built
+### 0. Ensure `gcluster` is available
 
-From the root of the repository, verify that `./gcluster` exists or build it via `make` (run `./gcluster` commands directly in the shell rather than delegating simple checks to subagents):
+Inside a Cluster Toolkit source checkout (where `Makefile`, `cmd/`, and `examples/` exist locally), verify `./gcluster` exists or build it via `make`. Outside a source checkout (PyPI install or release bundle), do **not** run `make` — use `gcluster` on `PATH` (or `./gcluster` inside an extracted bundle directory) (run `gcluster` commands directly in the shell rather than delegating simple checks to subagents):
 
 ```bash
+# Inside a Cluster Toolkit source checkout (Makefile, cmd/, and examples/ present):
 test -x ./gcluster || make
+
+# Outside a source checkout (PyPI install on PATH or extracted release bundle):
+command -v gcluster || test -x ./gcluster
 ```
 
 ### 1. Find the right template
@@ -241,7 +249,8 @@ Use `./gcluster explain` or search [`skills/cluster-blueprint-assistant/referenc
 # For broken blueprints, running expand prints all validator errors and hints directly:
 ./gcluster expand <blueprint.yaml> --vars project_id=<project>
 
-# Or search the catalog directly by scheduler, machine type, storage, or module source:
+# Or search the catalog directly by scheduler, machine type, storage, or module source
+# (in a checkout: skills/...; after `gcluster init`: .agents/skills/... or .claude/skills/...):
 grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog.yaml
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
