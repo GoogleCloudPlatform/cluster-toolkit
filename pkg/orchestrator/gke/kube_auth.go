@@ -37,6 +37,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -629,10 +630,8 @@ func authFailureError(clusterName, stderr string) error {
 }
 
 func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return strings.TrimSpace(s[:i])
-	}
-	return strings.TrimSpace(s)
+	line, _, _ := strings.Cut(s, "\n")
+	return strings.TrimSpace(line)
 }
 
 func forceCredentialRefreshEnv(getenv func(string) string) bool {
@@ -641,11 +640,6 @@ func forceCredentialRefreshEnv(getenv func(string) string) bool {
 	}
 	v := strings.ToLower(strings.TrimSpace(getenv(refreshCredentialsEnv)))
 	return v != "" && v != "0" && v != "false" && v != "no" && v != "off"
-}
-
-// forceCredentialRefresh reports whether the user asked to bypass kubeconfig reuse.
-func forceCredentialRefresh() bool {
-	return forceCredentialRefreshEnv(os.Getenv)
 }
 
 func (g *GKEOrchestrator) loadKubeconfig() (*clientcmdapi.Config, error) {
@@ -688,6 +682,44 @@ func kubectlCommandError(prefix string, res shell.CommandResult) error {
 		return fmt.Errorf("%s: %s (%w)", prefix, detail, res.Err)
 	}
 	return fmt.Errorf("%s: %s", prefix, detail)
+}
+
+func isKubectlConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apierrors.IsConflict(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "(conflict)") || strings.Contains(msg, "the object has been modified")
+}
+
+// cmdErrorText returns the most informative failure text from a subprocess result,
+// preferring stderr over execution error and falling back to the exit code.
+func cmdErrorText(res shell.CommandResult) string {
+	if strings.TrimSpace(res.Stderr) != "" {
+		return res.Stderr
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
+}
+
+// kubectlFailureDetail returns a trimmed failure summary for kubectl commands,
+// falling back to stdout before res.Err and exit code.
+func kubectlFailureDetail(res shell.CommandResult) string {
+	if s := strings.TrimSpace(res.Stderr); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(res.Stdout); s != "" {
+		return s
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
 }
 
 // kubectlIn runs kubectl with DefaultLocalCommandTimeout against an explicit non-blank kubeContext,
@@ -972,9 +1004,7 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
 func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
-	g.resetStorageCaches()
-	g.inventory = nil
-	g.addons = addonPlan{}
+	g.resetClusterContextCaches()
 	if g.mode == orchestrator.TypeK8s {
 		return g.configureK8sKubectl(clusterName)
 	}
@@ -990,7 +1020,7 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 	clusterLocation = strings.TrimSpace(clusterLocation)
 	projectID = strings.TrimSpace(projectID)
 
-	if forceCredentialRefresh() {
+	if forceCredentialRefreshEnv(os.Getenv) {
 		logging.Info("%s is set; refreshing GKE credentials for cluster '%s'...", refreshCredentialsEnv, clusterName)
 		return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 	}
@@ -1024,37 +1054,6 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 		return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", check.contextName, clusterName, firstLine(stderr))
 	}
 	return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
-}
-
-var errKubeClientUninitialized = errors.New("Kubernetes API client is not initialized")
-
-func (g *GKEOrchestrator) requireKubeClient() (KubeClient, error) {
-	if g.needsDynamicClientInit() {
-		g.resetManagedDynamicClient()
-		if g.dynClient == nil && strings.TrimSpace(g.kubeContext) == "" {
-			return nil, errKubeClientUninitialized
-		}
-		if _, err := g.getDynamicClient(); err != nil {
-			return nil, err
-		}
-	}
-	if g.kubeClient == nil {
-		return nil, errKubeClientUninitialized
-	}
-	return g.kubeClient, nil
-}
-
-// usableKubeClient returns the Kubernetes API client for best-effort discovery, or nil when none can be
-// built yet (no pinned context, or an unreadable kubeconfig).
-func (g *GKEOrchestrator) usableKubeClient() KubeClient {
-	kc, err := g.requireKubeClient()
-	if err != nil {
-		if !errors.Is(err, errKubeClientUninitialized) {
-			logging.Warn("Kubernetes API client unavailable (context %q): %v", g.kubeContext, err)
-		}
-		return nil
-	}
-	return kc
 }
 
 // resolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value

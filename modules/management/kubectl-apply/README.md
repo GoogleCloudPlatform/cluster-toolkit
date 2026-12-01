@@ -80,7 +80,7 @@ The `config_path` field in `kueue` installation accepts a template file, too. Yo
 
 When Pathways is active, the TPU worker pods request both TPU and CPU/Memory resources. To prevent Kueue from blocking these pods, the default configuration uses high "unlimited" defaults (`999999` and `999999T`) for CPU and Memory quotas on the TPU flavor.
 
-If you want to enforce strict capacity sharing on the TPU pool, you can override these defaults by specifying `tpu_flavor_cpu_quota` and `tpu_flavor_memory_quota` inside `config_template_vars`:
+If you want to enforce strict capacity sharing on the TPU pool, you can override these defaults by specifying `tpu_flavor_cpu_quota` and `tpu_flavor_memory_quota` inside `config_template_vars`. You can also set `pathways_node_pool` (default `cpu-np`) to pin `pathways-flavor` to a custom Pathways head CPU node pool:
 
 ```yaml
   - id: workload_component_install

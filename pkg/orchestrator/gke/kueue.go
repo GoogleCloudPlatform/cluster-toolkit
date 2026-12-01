@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"hpc-toolkit/pkg/config"
@@ -35,9 +36,11 @@ import (
 	"hpc-toolkit/pkg/shell"
 
 	"gopkg.in/yaml.v2"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 )
@@ -56,10 +59,17 @@ const (
 	defaultClusterQueue  = "default"
 	multisliceLocalQueue = "multislice-queue"
 
+	kueueNamespace            = "kueue-system"
+	kueueCRDName              = "clusterqueues.kueue.x-k8s.io"
+	kueueControllerDeployment = "kueue-controller-manager"
+	kueueWebhookService       = "kueue-webhook-service"
+
 	// kueueAPIVersion is the primary GVR version used for Kueue resources (Kueue v0.15+).
 	kueueAPIVersion = "v1beta2"
 	// kueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
 	kueueFallbackAPIVersion = "v1beta1"
+	// kueueTopologyAlphaAPIVersion is the legacy Topology API version used by Kueue v0.10–v0.14.
+	kueueTopologyAlphaAPIVersion = "v1alpha1"
 
 	clusterQueueManifestFile = "cluster-queue.yaml"
 	localQueueManifestFile   = "local-queue.yaml"
@@ -82,6 +92,333 @@ var kueueCRDs = []string{
 	"topologies.kueue.x-k8s.io",
 	"workloadpriorityclasses.kueue.x-k8s.io",
 	"workloads.kueue.x-k8s.io",
+}
+
+// kueueVersionsFor returns the ordered Kueue API versions to try for resource, putting any
+// session-cached working version first to avoid repeated 404 fallback probes on older clusters.
+func (g *GKEOrchestrator) kueueVersionsFor(resource string) []string {
+	defaults := []string{kueueAPIVersion, kueueFallbackAPIVersion}
+	if resource == "topologies" {
+		defaults = []string{kueueAPIVersion, kueueFallbackAPIVersion, kueueTopologyAlphaAPIVersion}
+	}
+	g.kueueVersionMu.Lock()
+	cached := g.kueueAPIVer
+	if resource == "topologies" {
+		cached = g.kueueTopologyAPIVer
+	}
+	g.kueueVersionMu.Unlock()
+	if cached == "" || cached == defaults[0] {
+		return defaults
+	}
+	ordered := make([]string, 0, len(defaults))
+	ordered = append(ordered, cached)
+	for _, v := range defaults {
+		if v != cached {
+			ordered = append(ordered, v)
+		}
+	}
+	return ordered
+}
+
+func (g *GKEOrchestrator) recordKueueVersion(resource, version string) {
+	if version == "" {
+		return
+	}
+	g.kueueVersionMu.Lock()
+	if resource == "topologies" {
+		g.kueueTopologyAPIVer = version
+	} else {
+		g.kueueAPIVer = version
+	}
+	g.kueueVersionMu.Unlock()
+}
+
+func (g *GKEOrchestrator) resolvedKueueAPIVersion() string {
+	g.kueueVersionMu.Lock()
+	ver := g.kueueAPIVer
+	g.kueueVersionMu.Unlock()
+	return cmp.Or(ver, kueueAPIVersion)
+}
+
+func (g *GKEOrchestrator) invalidateResourceFlavorsCache() {
+	g.kueueVersionMu.Lock()
+	g.resourceFlavorsCached = false
+	g.resourceFlavors = nil
+	g.kueueVersionMu.Unlock()
+}
+
+// listResourceFlavorsCached returns cluster-wide Kueue ResourceFlavors, caching successful
+// responses for the submission session (errors are never cached).
+func (g *GKEOrchestrator) listResourceFlavorsCached(kc KubeClient) ([]unstructured.Unstructured, error) {
+	g.kueueVersionMu.Lock()
+	if g.resourceFlavorsCached {
+		cached := slices.Clone(g.resourceFlavors)
+		g.kueueVersionMu.Unlock()
+		return cached, nil
+	}
+	g.kueueVersionMu.Unlock()
+
+	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	g.kueueVersionMu.Lock()
+	g.resourceFlavorsCached = true
+	g.resourceFlavors = slices.Clone(items)
+	g.kueueVersionMu.Unlock()
+	return items, nil
+}
+
+func validateKueueNamespace(resource, namespace string) (string, error) {
+	ns := strings.TrimSpace(namespace)
+	switch resource {
+	case "localqueues", "workloads":
+		if ns == "" {
+			return "", fmt.Errorf("kueue %s namespace cannot be empty", resource)
+		}
+		return ns, nil
+	default:
+		if ns != "" {
+			return "", fmt.Errorf("kueue %s is cluster-scoped and cannot be queried with namespace %q", resource, ns)
+		}
+		return "", nil
+	}
+}
+
+// listKueueResource lists Kueue resources via KubeClient, falling back across API versions
+// strictly on NotFound/NoMatch (API version absent).
+func (g *GKEOrchestrator) listKueueResource(kc KubeClient, resource, namespace, labelSelector string) ([]unstructured.Unstructured, error) {
+	ns, err := validateKueueNamespace(resource, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, ver := range g.kueueVersionsFor(resource) {
+		items, err := kc.ListResources(kueueGVR(ver, resource), ns, labelSelector, "")
+		if err == nil {
+			g.recordKueueVersion(resource, ver)
+			return items, nil
+		}
+		lastErr = err
+		if !k8s.IsNotFoundOrNoMatchError(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// getKueueResource gets a named Kueue resource via KubeClient, falling back across API versions
+// strictly when the API version itself is absent (never on named-object 404 or 403 Forbidden).
+func (g *GKEOrchestrator) getKueueResource(kc KubeClient, resource, namespace, name string) (*unstructured.Unstructured, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("kueue %s name cannot be empty", resource)
+	}
+	ns, err := validateKueueNamespace(resource, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, ver := range g.kueueVersionsFor(resource) {
+		obj, err := kc.GetResource(kueueGVR(ver, resource), ns, name)
+		if err == nil {
+			g.recordKueueVersion(resource, ver)
+			return obj, nil
+		}
+		lastErr = err
+		if isAPIVersionMissing(err) {
+			continue
+		}
+		if apierrors.IsNotFound(err) {
+			g.recordKueueVersion(resource, ver)
+		}
+		return nil, err
+	}
+	return nil, lastErr
+}
+
+func (g *GKEOrchestrator) setLocalQueueClusterQueue(ns, lqName, cqName string) {
+	lqName = strings.TrimSpace(lqName)
+	if lqName == "" {
+		return
+	}
+	g.kueueVersionMu.Lock()
+	defer g.kueueVersionMu.Unlock()
+	if g.localQueueClusterQueues == nil {
+		g.localQueueClusterQueues = make(map[string]string)
+	}
+	g.localQueueClusterQueues[ns+"/"+lqName] = cmp.Or(strings.TrimSpace(cqName), lqName)
+}
+
+func (g *GKEOrchestrator) cacheLocalQueueClusterQueue(ns string, obj *unstructured.Unstructured) {
+	if obj == nil {
+		return
+	}
+	specCQ, _, _ := unstructured.NestedString(obj.Object, "spec", "clusterQueue")
+	g.setLocalQueueClusterQueue(ns, obj.GetName(), specCQ)
+}
+
+func (g *GKEOrchestrator) clearQueueIfKueueDisabled(job *orchestrator.JobDefinition) bool {
+	if g.kueueEnabled() {
+		return false
+	}
+	if job.KueueQueueName != "" {
+		logging.Warn("--queue %q was specified, but Kueue is not installed or is disabled; omitting kueue.x-k8s.io/queue-name.", job.KueueQueueName)
+		job.KueueQueueName = ""
+	}
+	return true
+}
+
+func (g *GKEOrchestrator) configureClusterEnvironment(job *orchestrator.JobDefinition) error {
+	ns, err := g.getCurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
+	if err != nil {
+		return err
+	}
+
+	if g.clearQueueIfKueueDisabled(job) {
+		return nil
+	}
+
+	if g.mode == orchestrator.TypeK8s {
+		return g.configureK8sKueueEnvironment(job, ns)
+	}
+
+	explicitQueue := job.KueueQueueName != ""
+	localQueue, discovered, err := g.resolveKueueQueue(job.KueueQueueName, ns)
+	if err != nil {
+		if job.DryRunManifest == "" || explicitQueue {
+			return err
+		}
+		logging.Info("Warning: Failed to auto-discover Kueue Queue Name: %v. Falling back to %s for dry-run.", err, defaultLocalQueue)
+		localQueue = defaultLocalQueue
+	}
+	job.KueueQueueName = localQueue
+
+	if job.DryRunManifest != "" {
+		return nil
+	}
+	return g.ensureLocalQueueExists(localQueue, ns, discovered, explicitQueue)
+}
+
+// configureK8sKueueEnvironment resolves Kueue queueing on TypeK8s clusters where Kueue is installed,
+// without creating or mutating ClusterQueues/LocalQueues (ensureJobQueueCoverage later performs
+// read-only coverage checks for queued CPU jobs).
+func (g *GKEOrchestrator) configureK8sKueueEnvironment(job *orchestrator.JobDefinition, ns string) error {
+	if job.KueueQueueName != "" {
+		return g.resolveExplicitK8sLocalQueue(job, ns)
+	}
+
+	queues, err := g.listLocalQueues(ns)
+	if err != nil {
+		if k8s.IsNotFoundOrNoMatchError(err) {
+			logging.Info("Kueue LocalQueue API is not available in namespace %q; omitting kueue.x-k8s.io/queue-name and submitting unqueued.", ns)
+			job.KueueQueueName = ""
+			return nil
+		}
+		if k8s.IsForbiddenError(err) || job.DryRunManifest != "" {
+			logging.Warn("Unable to list Kueue LocalQueues in namespace %q (%s); omitting kueue.x-k8s.io/queue-name.", ns, firstLine(err.Error()))
+			job.KueueQueueName = ""
+			return nil
+		}
+		return fmt.Errorf("failed to query LocalQueues in namespace %s: %w", ns, err)
+	}
+	if len(queues) == 0 {
+		logging.Info("No Kueue LocalQueues found in namespace %q; omitting kueue.x-k8s.io/queue-name and submitting unqueued.", ns)
+		job.KueueQueueName = ""
+		return nil
+	}
+	selected, err := selectDiscoveredLocalQueue(queues)
+	if err != nil {
+		return err
+	}
+	job.KueueQueueName = selected
+	return nil
+}
+
+func (g *GKEOrchestrator) collectAndCacheLocalQueues(ns string, items []unstructured.Unstructured) []string {
+	queues := make([]string, 0, len(items))
+	for i := range items {
+		name := strings.TrimSpace(items[i].GetName())
+		if name == "" {
+			continue
+		}
+		queues = append(queues, name)
+		g.cacheLocalQueueClusterQueue(ns, &items[i])
+	}
+	return queues
+}
+
+func (g *GKEOrchestrator) resolveExplicitK8sLocalQueue(job *orchestrator.JobDefinition, ns string) error {
+	cleanName, err := parseKueueQueueName(job.KueueQueueName)
+	if err != nil {
+		return err
+	}
+	if job.DryRunManifest == "" {
+		if err := g.verifyExplicitK8sLocalQueueExists(cleanName, ns); err != nil {
+			return err
+		}
+	}
+	logging.Info("Using provided Kueue LocalQueue: %s", cleanName)
+	job.KueueQueueName = cleanName
+	return nil
+}
+
+func (g *GKEOrchestrator) verifyExplicitK8sLocalQueueExists(cleanName, ns string) error {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to check if LocalQueue %q exists in namespace %q: %w", cleanName, ns, err)
+	}
+	obj, err := g.getKueueResource(kc, "localqueues", ns, cleanName)
+	switch {
+	case err == nil:
+		g.cacheLocalQueueClusterQueue(ns, obj)
+		return nil
+	case k8s.IsForbiddenError(err):
+		logging.Warn("Insufficient RBAC permissions to read localqueue %s (403 Forbidden). Assuming it exists.", cleanName)
+		return nil
+	case !k8s.IsNotFoundOrNoMatchError(err):
+		return fmt.Errorf("failed to check if LocalQueue %q exists in namespace %q: %w", cleanName, ns, err)
+	}
+	available, listErr := g.listLocalQueues(ns)
+	if listErr != nil && !k8s.IsNotFoundOrNoMatchError(listErr) {
+		logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
+	}
+	if len(available) > 0 {
+		return fmt.Errorf("LocalQueue %q does not exist in namespace %q (available: %s); specify an existing LocalQueue with --queue or ask your cluster administrator to create it", cleanName, ns, strings.Join(available, ", "))
+	}
+	return fmt.Errorf("LocalQueue %q does not exist in namespace %q; ask your cluster administrator to create it or omit --queue to submit unqueued", cleanName, ns)
+}
+
+// ensureLocalQueueExists verifies that the specified LocalQueue exists in the namespace, prompting to create it if missing.
+func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discovered, explicitQueue bool) error {
+	if discovered {
+		return nil
+	}
+	if explicitQueue {
+		exists, err := g.checkLocalQueueExists(localQueue, ns)
+		if err != nil {
+			return fmt.Errorf("failed to check if LocalQueue exists: %w", err)
+		}
+		if exists {
+			return nil
+		}
+	}
+	var availableStr string
+	if explicitQueue {
+		availableQueues, listErr := g.listLocalQueues(ns)
+		if listErr != nil {
+			if !k8s.IsNotFoundOrNoMatchError(listErr) {
+				logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
+			}
+		} else if len(availableQueues) > 0 {
+			availableStr = fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
+		}
+	}
+	promptMsg := fmt.Sprintf("LocalQueue '%s' does not exist in namespace '%s'.%s Do you want gcluster to create default Kueue resources (ClusterQueue and LocalQueue) with calculated cluster capacity?", localQueue, ns, availableStr)
+	if !shell.PromptYesNo(promptMsg) {
+		return fmt.Errorf("LocalQueue '%s' does not exist in namespace '%s' and user declined to create default queues.%s Please create one manually or specify an existing queue using --queue flag", localQueue, ns, availableStr)
+	}
+	return g.createDefaultQueues(localQueue, ns)
 }
 
 // parseKueueQueueName extracts and validates the Kueue LocalQueue name.
@@ -125,18 +462,15 @@ func (g *GKEOrchestrator) resolveKueueQueue(requestedQueueName, ns string) (stri
 		return cleanName, false, nil
 	}
 
-	res := g.kubectl("get", "localqueue", "-n", ns, "-o", "jsonpath={.items[*].metadata.name}")
-	if res.ExitCode != 0 {
-		return "", false, fmt.Errorf("failed to query LocalQueues in namespace %s: %s", ns, res.Stderr)
+	queues, err := g.listLocalQueues(ns)
+	if err != nil {
+		return "", false, fmt.Errorf("failed to query LocalQueues in namespace %s: %w", ns, err)
 	}
-
-	output := strings.TrimSpace(res.Stdout)
-	if output == "" {
+	if len(queues) == 0 {
 		logging.Info("No LocalQueues found. Defaulting to '%s'.", defaultLocalQueue)
 		return defaultLocalQueue, false, nil
 	}
 
-	queues := strings.Fields(output)
 	selected, err := selectDiscoveredLocalQueue(queues)
 	if err != nil {
 		return "", false, err
@@ -161,41 +495,54 @@ func selectDiscoveredLocalQueue(queues []string) (string, error) {
 }
 
 // listLocalQueues returns a slice of existing LocalQueue names in the given namespace.
-func (g *GKEOrchestrator) listLocalQueues(ns string) []string {
-	res := g.kubectl("get", "localqueue", "-n", ns, "-o", "jsonpath={.items[*].metadata.name}")
-	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
-		return nil
+func (g *GKEOrchestrator) listLocalQueues(ns string) ([]string, error) {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return nil, err
 	}
-	return strings.Fields(strings.TrimSpace(res.Stdout))
+	items, err := g.listKueueResource(kc, "localqueues", ns, "")
+	if err != nil {
+		return nil, err
+	}
+	return g.collectAndCacheLocalQueues(ns, items), nil
 }
 
 // checkLocalQueueExists checks if a LocalQueue with the given name exists in the namespace.
+// 403 Forbidden propagates as an error (callers rely on it to surface RBAC restrictions).
 func (g *GKEOrchestrator) checkLocalQueueExists(name, ns string) (bool, error) {
-	res := g.kubectl("get", "localqueue", name, "-n", ns)
-	if res.ExitCode == 0 {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to check localqueue status: %w", err)
+	}
+	obj, err := g.getKueueResource(kc, "localqueues", ns, name)
+	if err == nil {
+		g.cacheLocalQueueClusterQueue(ns, obj)
 		return true, nil
 	}
-	errStr := strings.ToLower(res.Stderr)
-	if strings.Contains(errStr, "notfound") || strings.Contains(errStr, "not found") {
+	if k8s.IsNotFoundOrNoMatchError(err) {
 		return false, nil
 	}
-	return false, fmt.Errorf("failed to check localqueue status: %s", res.Stderr)
+	return false, fmt.Errorf("failed to check localqueue status: %w", err)
 }
 
 // checkClusterQueueExists checks if a ClusterQueue with the given name exists in the cluster.
+// 403 Forbidden propagates as an error so createDefaultQueues can emit an actionable RBAC message.
 func (g *GKEOrchestrator) checkClusterQueueExists(name string) (bool, error) {
-	res := g.kubectl("get", "clusterqueue", name)
-	if res.ExitCode == 0 {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to check clusterqueue status: %w", err)
+	}
+	_, err = g.getKueueResource(kc, "clusterqueues", "", name)
+	if err == nil {
 		return true, nil
 	}
-	errStr := strings.ToLower(res.Stderr)
-	if strings.Contains(errStr, "notfound") || strings.Contains(errStr, "not found") {
+	if k8s.IsNotFoundOrNoMatchError(err) {
 		return false, nil
 	}
-	if strings.Contains(errStr, "forbidden") {
-		return false, fmt.Errorf("insufficient RBAC permissions to read ClusterQueue %q (403 Forbidden)", name)
+	if k8s.IsForbiddenError(err) {
+		return false, fmt.Errorf("insufficient RBAC permissions to read ClusterQueue %q (403 Forbidden): %w", name, err)
 	}
-	return false, fmt.Errorf("failed to check clusterqueue status: %s", res.Stderr)
+	return false, fmt.Errorf("failed to check clusterqueue status: %w", err)
 }
 
 // createDefaultQueues creates a LocalQueue in the target namespace and a corresponding ClusterQueue (defaultClusterQueue).
@@ -238,38 +585,48 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 		return wrapKueueV1Beta2ApplyError("localqueue", err)
 	}
 
+	g.setLocalQueueClusterQueue(ns, localQueueName, cqName)
 	logging.Info("Default queues created successfully.")
 	return nil
 }
 
 // ensureClusterQueueCoverage checks if the parent ClusterQueue covers the required CPU and/or Memory
-// quotas, updating it if empty.
-func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, needCPU, needMem bool) error {
+// quotas, updating it if empty, and returns the resolved ClusterQueue name and object when read.
+func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, needCPU, needMem bool) (string, *unstructured.Unstructured, error) {
 	cqName, err := g.getClusterQueueName(localQueueName, ns)
 	if err != nil || cqName == "" {
-		return err
+		return "", nil, err
 	}
 
-	missingCPU, missingMem, isEmpty, err := g.checkClusterQueueCoverage(cqName, needCPU, needMem)
+	missingCPU, missingMem, isEmpty, cqObj, err := g.checkClusterQueueCoverage(cqName, needCPU, needMem)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	if !missingCPU && !missingMem {
+		if cqObj == nil {
+			return "", nil, nil
+		}
 		logging.Info("Kueue ClusterQueue '%s' covers required resources.", cqName)
-		return nil
+		return cqName, cqObj, nil
 	}
 
 	if isEmpty && g.mode != orchestrator.TypeK8s {
-		return g.populateEmptyClusterQueue(cqName, needCPU, needMem)
+		if err := g.populateEmptyClusterQueue(cqName, needCPU, needMem); err != nil {
+			return "", nil, err
+		}
+		return cqName, nil, nil
 	}
 
 	missingDesc := requiredResourceLabel(missingCPU, missingMem)
 	inspectCmd := kubectlCommandLine(g.kubeContext, "get", "clusterqueue", cqName, "-o", "yaml")
-	return fmt.Errorf("ClusterQueue '%s' is missing required resource coverage for %s; inspect it with '%s' and add %s to spec.resourceGroups[].coveredResources with flavor quotas", cqName, missingDesc, inspectCmd, missingDesc)
+	return "", nil, fmt.Errorf("ClusterQueue '%s' is missing required resource coverage for %s; inspect it with '%s' and add %s to spec.resourceGroups[].coveredResources with flavor quotas", cqName, missingDesc, inspectCmd, missingDesc)
 }
 
 func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, needMem bool) error {
+	if err := g.ensureClusterCapacity(); err != nil {
+		return err
+	}
 	covered := g.calculateCoveredResources()
 	missCPU, missMem := needCPU && !covered["cpu"], needMem && !covered["memory"]
 	if missCPU || missMem {
@@ -304,49 +661,75 @@ func requiredResourceLabel(needCPU, needMem bool) string {
 	}
 }
 
-// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue.
+// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
+// reusing the per-submission cache populated during LocalQueue discovery when available.
 func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
-	res := g.kubectl("get", "localqueue", localQueueName, "-n", ns, "-o", "jsonpath={.spec.clusterQueue}", kubectlReadTimeout)
-	if res.ExitCode != 0 {
-		if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
+	g.kueueVersionMu.Lock()
+	cached, ok := g.localQueueClusterQueues[ns+"/"+localQueueName]
+	g.kueueVersionMu.Unlock()
+	if ok && cached != "" {
+		return cached, nil
+	}
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+	}
+	obj, err := g.getKueueResource(kc, "localqueues", ns, localQueueName)
+	if err != nil {
+		if k8s.IsForbiddenError(err) {
 			logging.Warn("Insufficient RBAC permissions to read LocalQueue %q in namespace %q (403 Forbidden). Skipping ClusterQueue resource coverage validation.", localQueueName, ns)
 			return "", nil
 		}
-		return "", kubectlCommandError(fmt.Sprintf("failed to find clusterqueue for %s in namespace %s", localQueueName, ns), res)
+		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
 	}
-	return cmp.Or(strings.TrimSpace(res.Stdout), localQueueName), nil
+	var specCQ string
+	if obj != nil {
+		specCQ, _, _ = unstructured.NestedString(obj.Object, "spec", "clusterQueue")
+	}
+	resolved := cmp.Or(strings.TrimSpace(specCQ), localQueueName)
+	g.setLocalQueueClusterQueue(ns, localQueueName, resolved)
+	return resolved, nil
 }
 
-// checkClusterQueueCoverage inspects a ClusterQueue and reports which required resources are missing.
-func (g *GKEOrchestrator) checkClusterQueueCoverage(cqName string, needCPU, needMem bool) (missingCPU, missingMem, isEmpty bool, err error) {
-	res := g.kubectl("get", "clusterqueue", cqName, "-o", "json", kubectlReadTimeout)
-	if res.ExitCode != 0 {
-		if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
+// checkClusterQueueCoverage inspects a ClusterQueue and reports which required resources are missing,
+// returning the fetched ClusterQueue object so callers can reuse it without a second API read.
+func (g *GKEOrchestrator) checkClusterQueueCoverage(cqName string, needCPU, needMem bool) (missingCPU, missingMem, isEmpty bool, cqObj *unstructured.Unstructured, err error) {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return false, false, false, nil, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
+	}
+	obj, err := g.getKueueResource(kc, "clusterqueues", "", cqName)
+	if err != nil {
+		if k8s.IsForbiddenError(err) {
 			logging.Warn("Insufficient RBAC permissions to read ClusterQueue %q (403 Forbidden). Skipping resource coverage validation.", cqName)
-			return false, false, false, nil
+			return false, false, false, nil, nil
 		}
-		return false, false, false, kubectlCommandError(fmt.Sprintf("failed to get clusterqueue %s", cqName), res)
+		return false, false, false, nil, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
+	}
+	if obj == nil || (obj.GetKind() != "" && obj.GetKind() != "ClusterQueue") {
+		return false, false, false, nil, fmt.Errorf("unexpected payload for clusterqueue %s", cqName)
+	}
+	rgs, found, err := unstructured.NestedSlice(obj.Object, "spec", "resourceGroups")
+	if err != nil {
+		return false, false, false, nil, fmt.Errorf("failed to parse clusterqueue %s spec.resourceGroups: %w", cqName, err)
+	}
+	if !found || len(rgs) == 0 {
+		return needCPU, needMem, true, obj, nil
 	}
 
-	var cq *kueueClusterQueueDoc
-	if err := json.Unmarshal([]byte(res.Stdout), &cq); err != nil {
-		return false, false, false, fmt.Errorf("failed to parse clusterqueue %s JSON: %w", cqName, err)
-	}
-	if cq == nil || (cq.Kind != "" && cq.Kind != "ClusterQueue") {
-		return false, false, false, fmt.Errorf("unexpected JSON payload for clusterqueue %s", cqName)
-	}
-	if cq.Spec == nil || len(cq.Spec.ResourceGroups) == 0 {
-		return needCPU, needMem, true, nil
-	}
-
-	hasCPU, hasMem := clusterQueueCoversCPUMem(cq.Spec.ResourceGroups)
-	return needCPU && !hasCPU, needMem && !hasMem, false, nil
+	hasCPU, hasMem := clusterQueueCoversCPUMem(rgs)
+	return needCPU && !hasCPU, needMem && !hasMem, false, obj, nil
 }
 
-func clusterQueueCoversCPUMem(rgs []kueueClusterQueueResourceGroup) (hasCPU, hasMem bool) {
-	for _, rg := range rgs {
-		hasCPU = hasCPU || slices.Contains(rg.CoveredResources, "cpu")
-		hasMem = hasMem || slices.Contains(rg.CoveredResources, "memory")
+func clusterQueueCoversCPUMem(rgs []any) (hasCPU, hasMem bool) {
+	for _, raw := range rgs {
+		rg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		covered, _, _ := unstructured.NestedStringSlice(rg, "coveredResources")
+		hasCPU = hasCPU || slices.Contains(covered, "cpu")
+		hasMem = hasMem || slices.Contains(covered, "memory")
 	}
 	return hasCPU, hasMem
 }
@@ -356,12 +739,12 @@ func clusterQueueCoversCPUMem(rgs []kueueClusterQueueResourceGroup) (hasCPU, has
 // -----------------------------------------------------------------------------
 
 // hasFailedDeploymentCondition checks if any of the deployment conditions indicate a failure.
-func hasFailedDeploymentCondition(dep *kueueDeployment) bool {
+func hasFailedDeploymentCondition(dep *appsv1.Deployment) bool {
 	for _, cond := range dep.Status.Conditions {
-		if cond.Type == "Progressing" && (cond.Reason == "ProgressDeadlineExceeded" || cond.Status == "False") {
+		if cond.Type == appsv1.DeploymentProgressing && (cond.Reason == "ProgressDeadlineExceeded" || cond.Status == corev1.ConditionFalse) {
 			return true
 		}
-		if cond.Type == "Available" && cond.Status == "False" {
+		if cond.Type == appsv1.DeploymentAvailable && cond.Status == corev1.ConditionFalse {
 			return true
 		}
 	}
@@ -369,7 +752,7 @@ func hasFailedDeploymentCondition(dep *kueueDeployment) bool {
 }
 
 // isKueueDeploymentRolledOut checks if the Kueue deployment has been fully rolled out and is healthy.
-func isKueueDeploymentRolledOut(dep *kueueDeployment) bool {
+func isKueueDeploymentRolledOut(dep *appsv1.Deployment) bool {
 	if dep == nil || dep.Spec.Paused || hasFailedDeploymentCondition(dep) {
 		return false
 	}
@@ -378,7 +761,7 @@ func isKueueDeploymentRolledOut(dep *kueueDeployment) bool {
 		desired = *dep.Spec.Replicas
 	}
 	return desired > 0 &&
-		dep.Metadata.Generation <= dep.Status.ObservedGeneration &&
+		dep.Generation <= dep.Status.ObservedGeneration &&
 		dep.Status.UpdatedReplicas >= desired &&
 		dep.Status.Replicas <= dep.Status.UpdatedReplicas &&
 		dep.Status.AvailableReplicas >= dep.Status.UpdatedReplicas
@@ -389,11 +772,11 @@ func kueueManifestFile(kubeContext string) string {
 }
 
 func (g *GKEOrchestrator) injectKueueControllerTolerations(data map[interface{}]interface{}) {
-	podSpec, _, ok := matchDeploymentPodSpec(data, "kueue-controller-manager")
+	podSpec, _, ok := matchDeploymentPodSpec(data, kueueControllerDeployment)
 	if !ok {
 		return
 	}
-	appendControllerTolerations(podSpec)
+	g.appendControllerTolerations(podSpec)
 }
 
 func (g *GKEOrchestrator) prepareKueueManifest(targetVersion string) (string, error) {
@@ -505,8 +888,8 @@ func (g *GKEOrchestrator) partialKueueInstallError(crdInstalled bool) error {
 	return fmt.Errorf("Kueue is only partly installed: %s exists (or could not be read), but %s was not found. gcluster made no changes.\n"+
 		"Verify your Kueue installation ('%s' / '%s'), ask your cluster administrator to restore or remove the partial install, or set %s=1 to submit without Kueue",
 		present, missing,
-		kubectl("get", "deployments", "-n", "kueue-system"),
-		kubectl("get", "crd", "clusterqueues.kueue.x-k8s.io"),
+		kubectl("get", "deployments", "-n", kueueNamespace),
+		kubectl("get", "crd", kueueCRDName),
 		disableKueueEnvVar)
 }
 
@@ -516,39 +899,68 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	primaryGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: kueueAPIVersion, Resource: "workloads"}
-	wlList, err := client.Resource(primaryGVR).Namespace(ns).List(ctx, listOpts)
+	list := func(ver string) (*unstructured.UnstructuredList, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
+		defer cancel()
+		return client.Resource(kueueGVR(ver, "workloads")).Namespace(ns).List(ctx, listOpts)
+	}
+	wlList, err := list(kueueAPIVersion)
 	if err == nil || !k8s.IsNotFoundOrNoMatchError(err) {
 		return wlList, err
 	}
-	fallbackGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: kueueFallbackAPIVersion, Resource: "workloads"}
-	return client.Resource(fallbackGVR).Namespace(ns).List(ctx, listOpts)
+	return list(kueueFallbackAPIVersion)
 }
 
-func (g *GKEOrchestrator) classifyKueueAddon() (kueueAddonProbe, error) {
-	if g.isEnvTruthy(disableKueueEnvVar) {
-		logging.Info("%s is set; skipping Kueue queueing.", disableKueueEnvVar)
-		return kueueAddonProbe{state: addonStateDisabled}, nil
+func (g *GKEOrchestrator) classifyKueueRaw(kc KubeClient) (kueueRawProbe, error) {
+	var raw kueueRawProbe
+	var crdErr, depErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		raw.crdInstalled, raw.crdForbidden, crdErr = probeGVRResourceExists(kc, crdGVR, "Kueue CRD", kueueCRDName, "")
+	})
+	wg.Go(func() {
+		raw.dep, raw.depInstalled, raw.depForbidden, depErr = probeKueueDeploymentWithClient(kc)
+	})
+	wg.Wait()
+
+	if crdErr != nil {
+		return kueueRawProbe{}, fmt.Errorf("failed to verify Kueue CRD status: %w", crdErr)
 	}
-	crdInstalled, crdForbidden, err := g.isKueueCRDInstalled()
-	if err != nil {
-		return kueueAddonProbe{}, fmt.Errorf("failed to verify Kueue CRD status: %w", err)
+	if depErr != nil {
+		return kueueRawProbe{}, fmt.Errorf("failed to verify Kueue deployment status: %w", depErr)
 	}
-	dep, depInstalled, depForbidden, err := g.getKueueDeploymentWithStatus()
-	if err != nil {
-		return kueueAddonProbe{}, fmt.Errorf("failed to verify Kueue deployment status: %w", err)
-	}
-	if crdForbidden || depForbidden {
+	return raw, nil
+}
+
+func (g *GKEOrchestrator) finalizeKueueProbe(raw kueueRawProbe) kueueAddonProbe {
+	crdInstalled, depInstalled := raw.crdInstalled, raw.depInstalled
+	confirmedAbsent := false
+	if raw.crdForbidden || raw.depForbidden {
 		if present, checked := g.probeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
-			crdInstalled, depInstalled = resolveForbiddenAddonPresence(present, crdInstalled, crdForbidden, depInstalled, depForbidden)
+			confirmedAbsent = !present
+			crdInstalled, depInstalled = resolveForbiddenAddonPresence(present, crdInstalled, raw.crdForbidden, depInstalled, raw.depForbidden)
 		}
 	}
-	return g.buildKueueAddonProbe(crdInstalled, depInstalled, dep), nil
+	switch {
+	case raw.crdForbidden && !confirmedAbsent:
+		logging.Warn("Insufficient RBAC permissions to read Kueue CRD (403 Forbidden). Assuming Kueue is installed in shared cluster.")
+	case raw.crdForbidden:
+		logging.Info("Kueue API group not registered on this cluster.")
+	case raw.crdInstalled:
+		logging.Info("Kueue CRD found.")
+	default:
+		logging.Info("Kueue CRD not found.")
+	}
+	switch {
+	case raw.depForbidden && !confirmedAbsent:
+		logging.Warn("Insufficient RBAC permissions to read Kueue deployment in kueue-system (403 Forbidden). Assuming Kueue deployment is installed in shared cluster.")
+	case !raw.depInstalled:
+		logging.Info("Kueue deployment not found.")
+	}
+	return g.buildKueueAddonProbe(crdInstalled, depInstalled, raw.depForbidden, raw.dep)
 }
 
-func (g *GKEOrchestrator) buildKueueAddonProbe(crdInstalled, depInstalled bool, dep *kueueDeployment) kueueAddonProbe {
+func (g *GKEOrchestrator) buildKueueAddonProbe(crdInstalled, depInstalled, depForbidden bool, dep *appsv1.Deployment) kueueAddonProbe {
 	switch {
 	case crdInstalled && depInstalled:
 		var ver string
@@ -556,6 +968,11 @@ func (g *GKEOrchestrator) buildKueueAddonProbe(crdInstalled, depInstalled bool, 
 			logging.Info("Kueue deployment found.")
 			if v, errVer := g.getKueueVersion(dep); errVer == nil {
 				ver = v
+				if g.mode != orchestrator.TypeK8s && ver != "" {
+					if _, _, _, ok := parseVersion(ver); !ok {
+						logging.Info("Installed Kueue tag %q is not a semantic version; skipping automatic version upgrade check.", ver)
+					}
+				}
 			} else {
 				logging.Info("Warning: Unable to determine installed Kueue version: %v", errVer)
 			}
@@ -564,15 +981,17 @@ func (g *GKEOrchestrator) buildKueueAddonProbe(crdInstalled, depInstalled bool, 
 			state:          addonStateInstalled,
 			crdExists:      true,
 			dep:            dep,
+			depForbidden:   depForbidden,
 			currentVersion: ver,
 		}
 	case !crdInstalled && !depInstalled:
 		return kueueAddonProbe{state: addonStateMissing}
 	default:
 		return kueueAddonProbe{
-			state:     addonStatePartial,
-			crdExists: crdInstalled,
-			dep:       dep,
+			state:        addonStatePartial,
+			crdExists:    crdInstalled,
+			dep:          dep,
+			depForbidden: depForbidden,
 		}
 	}
 }
@@ -592,63 +1011,44 @@ func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) err
 	return nil
 }
 
-func (g *GKEOrchestrator) verifyKueueWebhookReady(dep *kueueDeployment) error {
-	if err := g.waitForKueueWebhookFast(dep); err != nil {
-		return fmt.Errorf("kueue is installed but currently unhealthy. Please check deployment health with '%s': %w", kubectlCommandLine(g.kubeContext, "get", "deployment", "kueue-controller-manager", "-n", "kueue-system"), err)
+func (g *GKEOrchestrator) verifyKueueWebhookReady(dep *appsv1.Deployment, depForbidden bool) error {
+	var err error
+	if depForbidden {
+		err = g.waitForKueueEndpoints()
+	} else {
+		err = g.waitForKueueWebhookFast(dep)
+	}
+	if err != nil {
+		cmd := kubectlCommandLine(g.kubeContext, "get", "deployment", kueueControllerDeployment, "-n", kueueNamespace)
+		if depForbidden {
+			return fmt.Errorf("kueue is installed but currently unhealthy. Ask a cluster administrator to check deployment health with '%s': %w", cmd, err)
+		}
+		return fmt.Errorf("kueue is installed but currently unhealthy. Please check deployment health with '%s': %w", cmd, err)
 	}
 	logging.Info("Kueue is already installed.")
 	return nil
 }
 
-func (g *GKEOrchestrator) isKueueCRDInstalled() (bool, bool, error) {
-	res := g.kubectl("get", "crd", "clusterqueues.kueue.x-k8s.io", kubectlReadTimeout)
-	if res.ExitCode == 0 {
-		logging.Info("Kueue CRD found.")
-		return true, false, nil
+func probeKueueDeploymentWithClient(kc KubeClient) (*appsv1.Deployment, bool, bool, error) {
+	obj, err := kc.GetResource(deploymentGVR, kueueNamespace, kueueControllerDeployment)
+	switch {
+	case err == nil:
+		dep, decErr := decodeUnstructured[appsv1.Deployment](obj)
+		if decErr != nil {
+			return nil, true, false, fmt.Errorf("failed to decode kueue deployment: %w", decErr)
+		}
+		return dep, true, false, nil
+	case k8s.IsNotFoundOrNoMatchError(err):
+		return nil, false, false, nil
+	case k8s.IsForbiddenError(err):
+		return nil, true, true, nil
+	default:
+		return nil, false, false, fmt.Errorf("failed to check for Kueue deployment: %w", err)
 	}
-	if rawErr := kubectlOutputError(res); rawErr != nil {
-		if k8s.IsNotFoundOrNoMatchError(rawErr) {
-			logging.Info("Kueue CRD not found.")
-			return false, false, nil
-		}
-		if k8s.IsForbiddenError(rawErr) {
-			logging.Warn("Insufficient RBAC permissions to read Kueue CRD (403 Forbidden). Assuming Kueue is installed in shared cluster.")
-			return true, true, nil
-		}
-	}
-	return false, false, kubectlCommandError("failed to check for Kueue CRD", res)
-}
-
-// getKueueDeployment retrieves the Kueue controller manager deployment from the cluster.
-func (g *GKEOrchestrator) getKueueDeployment() (*kueueDeployment, bool, error) {
-	dep, installed, _, err := g.getKueueDeploymentWithStatus()
-	return dep, installed, err
-}
-
-func (g *GKEOrchestrator) getKueueDeploymentWithStatus() (*kueueDeployment, bool, bool, error) {
-	res := g.kubectl("get", "deployment", "kueue-controller-manager", "-n", "kueue-system", "-o", "json", kubectlReadTimeout)
-	if res.ExitCode == 0 {
-		var dep kueueDeployment
-		if err := json.Unmarshal([]byte(res.Stdout), &dep); err != nil {
-			return nil, true, false, fmt.Errorf("failed to unmarshal kueue deployment: %w", err)
-		}
-		return &dep, true, false, nil
-	}
-	if rawErr := kubectlOutputError(res); rawErr != nil {
-		if k8s.IsNotFoundOrNoMatchError(rawErr) {
-			logging.Info("Kueue deployment not found.")
-			return nil, false, false, nil
-		}
-		if k8s.IsForbiddenError(rawErr) {
-			logging.Warn("Insufficient RBAC permissions to read Kueue deployment in kueue-system (403 Forbidden). Assuming Kueue deployment is installed in shared cluster.")
-			return nil, true, true, nil
-		}
-	}
-	return nil, false, false, kubectlCommandError("failed to check for Kueue deployment", res)
 }
 
 // getKueueVersion extracts the deployed version of the Kueue controller from its Deployment object.
-func (g *GKEOrchestrator) getKueueVersion(dep *kueueDeployment) (string, error) {
+func (g *GKEOrchestrator) getKueueVersion(dep *appsv1.Deployment) (string, error) {
 	if dep == nil {
 		return "", fmt.Errorf("kueue deployment object is nil")
 	}
@@ -674,34 +1074,50 @@ func (g *GKEOrchestrator) getKueueVersion(dep *kueueDeployment) (string, error) 
 }
 
 func (g *GKEOrchestrator) isVersionBelow(current, target string) bool {
-	curMajor, curMinor, curPatch := parseVersion(current)
-	defMajor, defMinor, defPatch := parseVersion(target)
+	curMajor, curMinor, curPatch, curOK := parseVersion(current)
+	defMajor, defMinor, defPatch, defOK := parseVersion(target)
+	if !curOK || !defOK {
+		return false
+	}
 
 	return curMajor < defMajor || (curMajor == defMajor && curMinor < defMinor) || (curMajor == defMajor && curMinor == defMinor && curPatch < defPatch)
 }
 
-func parseVersion(v string) (int, int, int) {
+func parseVersion(v string) (int, int, int, bool) {
+	v = strings.TrimSpace(v)
 	v = strings.TrimPrefix(v, "v")
+	if v == "" {
+		return 0, 0, 0, false
+	}
 	parts := strings.Split(v, ".")
-	major, _ := strconv.Atoi(parts[0])
-	minor := 0
+	if len(parts) < 2 {
+		return 0, 0, 0, false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, 0, false
+	}
 	patch := 0
-	if len(parts) > 1 {
-		minor, _ = strconv.Atoi(parts[1])
-	}
 	if len(parts) > 2 {
-		patchStr := parts[2]
-		patchStr = strings.Split(patchStr, "-")[0]
-		patchStr = strings.Split(patchStr, "+")[0]
-		patch, _ = strconv.Atoi(patchStr)
+		patchStr, _, _ := strings.Cut(parts[2], "-")
+		patchStr, _, _ = strings.Cut(patchStr, "+")
+		p, err := strconv.Atoi(patchStr)
+		if err != nil {
+			return 0, 0, 0, false
+		}
+		patch = p
 	}
-	return major, minor, patch
+	return major, minor, patch, true
 }
 
 // DeleteKueueDeployment deletes the kueue-controller-manager deployment from the cluster.
 func (g *GKEOrchestrator) DeleteKueueDeployment() error {
 	logging.Info("Deleting Kueue deployment...")
-	res := g.kubectl("delete", "deployment", "kueue-controller-manager", "-n", "kueue-system", "--ignore-not-found")
+	res := g.kubectl("delete", "deployment", kueueControllerDeployment, "-n", kueueNamespace, "--ignore-not-found")
 	if res.ExitCode != 0 {
 		return fmt.Errorf("failed to delete Kueue deployment: %s\n%s", res.Stderr, res.Stdout)
 	}
@@ -712,7 +1128,7 @@ func (g *GKEOrchestrator) DeleteKueueDeployment() error {
 func (g *GKEOrchestrator) DeleteAllKueueResources() error {
 	resourceList := strings.Join(kueueCRDs, ",")
 	logging.Info("Deleting all Kueue custom resources...")
-	res := g.kubectl("delete", resourceList, "--all", "--ignore-not-found", "--timeout=60s")
+	res := g.kubectl("delete", resourceList, "--all", "--all-namespaces", "--ignore-not-found", "--timeout=60s")
 	if res.ExitCode != 0 {
 		logging.Info("Warning: Non-zero exit code while deleting Kueue custom resources: %s", res.Stderr)
 	}
@@ -727,9 +1143,10 @@ func (g *GKEOrchestrator) DeleteAllKueueResources() error {
 	return g.DeleteKueueDeployment()
 }
 
-func (g *GKEOrchestrator) waitForKueueWebhookFast(dep *kueueDeployment) error {
+func (g *GKEOrchestrator) waitForKueueWebhookFast(dep *appsv1.Deployment) error {
 	if !isKueueDeploymentRolledOut(dep) {
-		res := g.kubectl("rollout", "status", "deployment/kueue-controller-manager", "-n", "kueue-system", kueueControllerRolloutTimeout)
+		logging.Info("Waiting up to 10 minutes for the Kueue controller to roll out...")
+		res := g.kubectl("rollout", "status", "deployment/"+kueueControllerDeployment, "-n", kueueNamespace, kueueControllerRolloutTimeout)
 		if res.ExitCode != 0 {
 			if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
 				logging.Warn("Insufficient RBAC permissions to check Kueue deployment rollout status in kueue-system (403 Forbidden). Skipping rollout status check.")
@@ -749,17 +1166,36 @@ func (g *GKEOrchestrator) waitForKueueWebhook() error {
 	return g.probeKueueWebhookReadiness()
 }
 
+const (
+	kueueEndpointWaitTimeout  = 2 * time.Minute
+	kueueEndpointPollInterval = 3 * time.Second
+)
+
 func (g *GKEOrchestrator) waitForKueueEndpoints() error {
+	start := time.Now()
+	var lastErr error
 	for i := 0; i < 40; i++ {
-		ready, err := g.checkKueueEndpoints()
-		if err != nil {
+		if i > 0 {
+			if time.Since(start)+kueueEndpointPollInterval >= kueueEndpointWaitTimeout {
+				break
+			}
+			time.Sleep(kueueEndpointPollInterval)
+		}
+		ready, _, err := g.checkServiceEndpointsReady(kueueNamespace, kueueWebhookService)
+		if err != nil && !errors.Is(err, errEndpointsUnreadable) {
 			return err
 		}
 		if ready {
 			logging.Info("Kueue webhook service endpoints are available.")
 			return nil
 		}
-		time.Sleep(3 * time.Second)
+		if i == 0 {
+			logging.Info("Waiting up to 2 minutes for Kueue webhook service endpoints to become ready...")
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return fmt.Errorf("timed out waiting for kueue-webhook-service endpoints to be available (last error: %w)", lastErr)
 	}
 	return fmt.Errorf("timed out waiting for kueue-webhook-service endpoints to be available")
 }
@@ -799,58 +1235,73 @@ func (g *GKEOrchestrator) probeKueueWebhookReadiness() error {
 }
 
 func (g *GKEOrchestrator) getKueuePodDetails() string {
-	podRes := g.kubectl("get", "pods", "-n", "kueue-system", "-l", "control-plane=controller-manager", "-o", "json")
-	var podDetails string
-	if podRes.ExitCode == 0 {
-		var podList struct {
-			Items []struct {
-				Metadata struct {
-					Name string `json:"name"`
-				} `json:"metadata"`
-				Status struct {
-					ContainerStatuses []struct {
-						Name  string `json:"name"`
-						State struct {
-							Waiting struct {
-								Reason  string `json:"reason"`
-								Message string `json:"message"`
-							} `json:"waiting"`
-						} `json:"state"`
-					} `json:"containerStatuses"`
-				} `json:"status"`
-			} `json:"items"`
-		}
-		if err := json.Unmarshal([]byte(podRes.Stdout), &podList); err == nil {
-			for _, item := range podList.Items {
-				for _, cs := range item.Status.ContainerStatuses {
-					if cs.State.Waiting.Reason != "" {
-						podDetails += fmt.Sprintf("\n  - Pod %s: %s (%s)", item.Metadata.Name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
-					}
-				}
-			}
+	podRes := g.kubectl("get", "pods", "-n", kueueNamespace, "-l", "control-plane=controller-manager", "-o", "json", kubectlReadTimeout)
+	if podRes.ExitCode != 0 {
+		return ""
+	}
+	var podList corev1.PodList
+	if err := json.Unmarshal([]byte(podRes.Stdout), &podList); err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, pod := range podList.Items {
+		if msg := podProblem(pod); msg != "" {
+			fmt.Fprintf(&b, "\n  - Pod %s: %s", pod.Name, msg)
 		}
 	}
-	return podDetails
-}
-
-func (g *GKEOrchestrator) checkKueueEndpoints() (bool, error) {
-	ready, _, err := g.checkServiceEndpointsReady("kueue-system", "kueue-webhook-service")
-	if errors.Is(err, errEndpointsUnreadable) {
-		return false, nil
-	}
-	return ready, err
+	return b.String()
 }
 
 // -----------------------------------------------------------------------------
 // 4. Kueue Priority Classes
 // -----------------------------------------------------------------------------
 
-func (g *GKEOrchestrator) getClusterPriorityClasses() ([]string, error) {
-	res := g.kubectl("get", "priorityclass", "-o", "jsonpath={.items[*].metadata.name}")
-	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("failed to list priority classes: %s", res.Stderr)
+func (g *GKEOrchestrator) validatePriorityClassForMode(requested string) error {
+	if requested == "" {
+		return nil
 	}
-	return strings.Fields(res.Stdout), nil
+	if g.mode == orchestrator.TypeK8s {
+		return g.validateK8sPriorityClass(requested)
+	}
+	return g.ensureAndValidatePriorityClass(requested)
+}
+
+// validateK8sPriorityClass validates --priority in TypeK8s mode using a read-only check
+// without installing default PriorityClasses. 403 Forbidden warns and proceeds; missing fails fast.
+func (g *GKEOrchestrator) validateK8sPriorityClass(requested string) error {
+	if errs := validation.IsDNS1123Subdomain(requested); len(errs) > 0 {
+		return fmt.Errorf("invalid priority class name %q: %s", requested, strings.Join(errs, "; "))
+	}
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to verify PriorityClass %q: %w", requested, err)
+	}
+	exists, _, err := checkGVRResourceExists(kc, priorityClassGVR, "priorityclass", requested, "")
+	if err != nil {
+		return fmt.Errorf("failed to verify PriorityClass %q: %w", requested, err)
+	}
+	if !exists {
+		return fmt.Errorf("priority class %q does not exist in the cluster; run '%s' to view available priority classes", requested, kubectlCommandLine(g.kubeContext, "get", "priorityclasses"))
+	}
+	return nil
+}
+
+func (g *GKEOrchestrator) getClusterPriorityClasses() ([]string, error) {
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list priority classes: %w", err)
+	}
+	items, err := kc.ListResources(priorityClassGVR, "", "", "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list priority classes: %w", err)
+	}
+	names := make([]string, 0, len(items))
+	for i := range items {
+		if name := strings.TrimSpace(items[i].GetName()); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 func hasUserPriorityClasses(existing []string) bool {
@@ -935,23 +1386,31 @@ func (g *GKEOrchestrator) ensureAndValidatePriorityClass(requested string) error
 // EnsureResourceFlavors ensures that Kueue ResourceFlavors exist for all cluster capacity flavors.
 func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 	logging.Info("Ensuring Kueue ResourceFlavors exist...")
-	cmd := g.kubectl("get", "resourceflavor", "-o", "jsonpath={.items[*].metadata.name}", kubectlReadTimeout)
+	if err := g.ensureClusterCapacity(); err != nil {
+		return err
+	}
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to list resource flavors: %w", err)
+	}
+	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
 	existingFlavors := make(map[string]bool)
-	if cmd.ExitCode != 0 {
-		rawErr := kubectlOutputError(cmd)
+	if err != nil {
 		switch {
-		case rawErr != nil && k8s.IsForbiddenError(rawErr):
+		case k8s.IsForbiddenError(err):
 			logging.Warn("Insufficient RBAC permissions to list resource flavors (403 Forbidden). Skipping ResourceFlavor verification and creation.")
 			return nil
-		case rawErr != nil && (k8s.IsNotFoundOrNoMatchError(rawErr) || strings.Contains(strings.ToLower(rawErr.Error()), "no resources found")):
+		case k8s.IsNotFoundOrNoMatchError(err):
 			logging.Info("No ResourceFlavors found.")
 		default:
-			return kubectlCommandError("failed to list resource flavors", cmd)
+			return fmt.Errorf("failed to list resource flavors: %w", err)
 		}
 	}
 
-	for _, f := range strings.Fields(cmd.Stdout) {
-		existingFlavors[f] = true
+	for i := range items {
+		if name := strings.TrimSpace(items[i].GetName()); name != "" {
+			existingFlavors[name] = true
+		}
 	}
 
 	names := slices.Sorted(maps.Keys(g.capacity.Flavors))
@@ -968,6 +1427,7 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 		if err := g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", name), ""); err != nil {
 			return wrapKueueV1Beta2ApplyError(fmt.Sprintf("ResourceFlavor %s", name), err)
 		}
+		g.invalidateResourceFlavorsCache()
 	}
 	return nil
 }
@@ -982,7 +1442,7 @@ func wrapKueueV1Beta2ApplyError(resource string, err error) error {
 
 func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[string]string) ([]byte, error) {
 	rfMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + kueueAPIVersion,
+		"apiVersion": "kueue.x-k8s.io/" + g.resolvedKueueAPIVersion(),
 		"kind":       "ResourceFlavor",
 		"metadata": map[string]interface{}{
 			"name": name,
@@ -993,8 +1453,8 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 		// Omit instance-specific slice and topology labels to keep ResourceFlavor generic across TPU node pools.
 		for k, v := range nodeLabels {
 			if k != tpuTopologyLabel &&
-				!strings.HasPrefix(k, "cloud.google.com/gke-tpu-slice-") &&
-				!strings.HasPrefix(k, "cloud.google.com/gke-tpu-partition-") {
+				!strings.HasPrefix(k, tpuSliceLabelPrefix) &&
+				!strings.HasPrefix(k, tpuPartitionLabelPrefix) {
 				filteredLabels[k] = v
 			}
 		}
@@ -1027,14 +1487,16 @@ func (g *GKEOrchestrator) installKueueResources(cqName string, lqName string) er
 		return err
 	}
 
-	// Install LocalQueue
-	localQueueBytes, err := g.renderLocalQueueInNamespace(lqName, cqName, "default")
+	// Install LocalQueue in target namespace (falling back to "default").
+	targetNS := cmp.Or(strings.TrimSpace(g.namespace), "default")
+	localQueueBytes, err := g.renderLocalQueueInNamespace(lqName, cqName, targetNS)
 	if err != nil {
 		return err
 	}
 	if err := g.applyManifests(localQueueBytes, localQueueManifestFile, ""); err != nil {
 		return err
 	}
+	g.setLocalQueueClusterQueue(targetNS, lqName, cqName)
 
 	logging.Info("Kueue resources installed successfully.")
 	return nil
