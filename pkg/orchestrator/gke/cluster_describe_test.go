@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/shell"
@@ -61,6 +63,7 @@ func newTestHTTPDescriber(t *testing.T, srv *httptest.Server, env map[string]str
 			return ""
 		},
 		gcloudConfigDir: func() string { return emptyCfgDir },
+		retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		extraOpts: []option.ClientOption{
 			option.WithEndpoint(srv.URL),
 			option.WithHTTPClient(srv.Client()),
@@ -870,8 +873,8 @@ func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
 
 	t.Run("gcloud regional 403 preserves roles/container.viewer guidance and API fallback avoids duplicate zone log", func(t *testing.T) {
 		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe my-cluster --location us-central1-a": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
-			"gcloud container clusters describe my-cluster --location us-central1":   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=403, message=Permission denied"}},
+			"gcloud container clusters describe my-cluster --location us-central1-a ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
+			"gcloud container clusters describe my-cluster --location us-central1 ":   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=403, message=Permission denied"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.clusterDescriber = fakeClusterDescriber{
@@ -890,8 +893,162 @@ func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
 			t.Fatalf("Initialize() err = %v, want roles/container.viewer guidance from regional gcloud 403", err)
 		}
+		if len(mockExec.calls) != 2 {
+			t.Fatalf("gcloud calls = %d (%v), want 2 (zone 404 then regional 403)", len(mockExec.calls), mockExec.calls)
+		}
 		if count := strings.Count(infoLogs, "Trying fallback to region us-central1"); count != 1 {
 			t.Errorf("zone-to-region fallback logged %d times, want 1:\n%s", count, infoLogs)
+		}
+	})
+}
+
+func TestInitialize_GCloudFallbackMissingBinaryAndUnauth(t *testing.T) {
+	t.Run("missing gcloud preserves 401 and expired-ADC causes without hiding bare bypass", func(t *testing.T) {
+		execMissing := shell.CommandResult{ExitCode: -1, Err: errors.New(`exec: "gcloud": executable file not found in $PATH`)}
+		cases := []struct {
+			name      string
+			apiErr    error
+			wantSub   string
+			forbidSub string
+		}{
+			{
+				name:    "401 API status",
+				apiErr:  errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"}),
+				wantSub: "HTTP 401: invalid credentials",
+			},
+			{
+				name:      "expired ADC token",
+				apiErr:    errors.Join(errGKEAPIFallbackToGCloud, errors.New("oauth2: cannot fetch token: invalid_grant")),
+				wantSub:   "invalid_grant",
+				forbidSub: errGKEAPIFallbackToGCloud.Error(),
+			},
+			{
+				name:      "bare config bypass",
+				apiErr:    errGKEAPIFallbackToGCloud,
+				wantSub:   "executable file not found",
+				forbidSub: "fallback is unavailable",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+					"gcloud container clusters describe ": {execMissing},
+				})
+				orc := newTestGKEOrchestrator(mockExec)
+				orc.clusterDescriber = fakeClusterDescriber{
+					fn: func(_ context.Context, _, _, _ string) ([]byte, error) { return nil, tc.apiErr },
+				}
+				_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("Initialize() err = %v, want substring %q", err, tc.wantSub)
+				}
+				if tc.forbidSub != "" && strings.Contains(err.Error(), tc.forbidSub) {
+					t.Errorf("Initialize() err = %v, must not contain %q", err, tc.forbidSub)
+				}
+			})
+		}
+	})
+
+	t.Run("gcloud unauth on zonal location skips redundant regional retry", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, _, _ string) ([]byte, error) { return nil, errGKEAPIFallbackToGCloud },
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "active account") {
+			t.Fatalf("Initialize() err = %v, want unauth error", err)
+		}
+		if len(mockExec.calls) != 1 {
+			t.Errorf("gcloud calls = %d (%v), want 1 (no regional retry on unauth)", len(mockExec.calls), mockExec.calls)
+		}
+	})
+}
+
+func TestClusterDescriber_TransientRetries(t *testing.T) {
+	t.Run("retries 503 and 429 and succeeds on third attempt", func(t *testing.T) {
+		var attempts atomic.Int32
+		var delays []time.Duration
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch attempts.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case 2:
+				w.WriteHeader(http.StatusTooManyRequests)
+			default:
+				_, _ = w.Write([]byte(`{"name":"my-cluster"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		d := newTestHTTPDescriber(t, srv, nil)
+		d.retrySleep = func(_ context.Context, delay time.Duration) error {
+			delays = append(delays, delay)
+			return nil
+		}
+		body, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "my-cluster")
+		if err != nil || string(body) != `{"name":"my-cluster"}` {
+			t.Fatalf("DescribeCluster() = (%q, %v), want success after retries", string(body), err)
+		}
+		if attempts.Load() != 3 || len(delays) != 2 || delays[0] != 250*time.Millisecond || delays[1] != 500*time.Millisecond {
+			t.Errorf("attempts=%d delays=%v, want 3 attempts with [250ms 500ms]", attempts.Load(), delays)
+		}
+	})
+}
+
+func TestClusterDescriber_RetryStopsAndCancels(t *testing.T) {
+	t.Run("stops after max attempts on persistent 503 and does not retry auth errors", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"temporarily unavailable"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		d := newTestHTTPDescriber(t, srv, nil)
+		if _, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !isGKEAPIStatus(err, http.StatusServiceUnavailable) {
+			t.Fatalf("err = %v, want 503", err)
+		}
+		if attempts.Load() != clusterDescribeMaxAttempts {
+			t.Errorf("attempts = %d, want %d", attempts.Load(), clusterDescribeMaxAttempts)
+		}
+
+		var transportAttempts atomic.Int32
+		d2 := &defaultGKEClusterDescriber{
+			httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				if transportAttempts.Add(1) == 1 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+			})},
+			endpoint:        "https://container.googleapis.com",
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return t.TempDir() },
+			retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		}
+		if _, err := d2.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !errors.Is(err, errGKEAPIFallbackToGCloud) {
+			t.Fatalf("err = %v, want fallback on RetrieveError", err)
+		}
+		if transportAttempts.Load() != 2 {
+			t.Errorf("transportAttempts = %d, want 2 (retried UnexpectedEOF, stopped on RetrieveError)", transportAttempts.Load())
+		}
+	})
+
+	t.Run("aborts backoff immediately when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			cancel()
+		}))
+		t.Cleanup(srv.Close)
+
+		d := newTestHTTPDescriber(t, srv, nil)
+		d.retrySleep = nil // exercise real sleepWithContext
+		if _, err := d.DescribeCluster(ctx, "proj", "us-central1", "c"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 }

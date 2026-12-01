@@ -317,7 +317,7 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 	existingLabels, exists := rfLabels[pathwaysFlavorName]
 	if !exists {
 		logging.Info("Creating Kueue ResourceFlavor '%s' for node pool %q...", pathwaysFlavorName, g.resolvedHeadNodePool)
-		if err := g.ensureNodePoolResourceFlavor(pathwaysFlavorName, "", g.resolvedHeadNodePool); err != nil {
+		if err := g.ensureNodePoolResourceFlavor(pathwaysFlavorName, "", g.resolvedHeadNodePool, false); err != nil {
 			return "", err
 		}
 		return pathwaysFlavorName, nil
@@ -333,7 +333,7 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 		!slices.ContainsFunc(g.clusterDesc.NodePools, func(np gkeJobNodePool) bool { return np.Name == existingPool })
 	if poolGone {
 		logging.Info("Updating Kueue ResourceFlavor '%s' from stale node pool %q to %q...", pathwaysFlavorName, existingPool, g.resolvedHeadNodePool)
-		if err := g.ensureNodePoolResourceFlavor(pathwaysFlavorName, existingPool, g.resolvedHeadNodePool); err != nil {
+		if err := g.ensureNodePoolResourceFlavor(pathwaysFlavorName, existingPool, g.resolvedHeadNodePool, hasExtraResourceFlavorLabels(existingLabels)); err != nil {
 			return "", err
 		}
 		return pathwaysFlavorName, nil
@@ -346,21 +346,71 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 		} else {
 			logging.Info("Ensuring Kueue ResourceFlavor %q for Pathways head node pool %q (preserving label-less '%s')...", targetFlavor, g.resolvedHeadNodePool, pathwaysFlavorName)
 		}
-		if err := g.ensureNodePoolResourceFlavor(targetFlavor, currentLabels[nodePoolLabel], g.resolvedHeadNodePool); err != nil {
+		if err := g.ensureNodePoolResourceFlavor(targetFlavor, currentLabels[nodePoolLabel], g.resolvedHeadNodePool, hasExtraResourceFlavorLabels(currentLabels)); err != nil {
 			return "", err
 		}
 	}
 	return targetFlavor, nil
 }
 
-func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool, targetPool string) error {
-	rfBytes, err := g.renderResourceFlavor(flavorName, map[string]string{
-		nodePoolLabel: targetPool,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to render ResourceFlavor %s: %w", flavorName, err)
+func hasExtraResourceFlavorLabels(labels map[string]string) bool {
+	for k := range labels {
+		if k != nodePoolLabel {
+			return true
+		}
 	}
-	err = g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", flavorName), "")
+	return false
+}
+
+func (g *GKEOrchestrator) cachedResourceFlavorObject(flavorName string) map[string]any {
+	g.kueueVersionMu.Lock()
+	defer g.kueueVersionMu.Unlock()
+	for i := range g.resourceFlavors {
+		if g.resourceFlavors[i].GetName() == flavorName && g.resourceFlavors[i].Object != nil {
+			return g.resourceFlavors[i].DeepCopy().Object
+		}
+	}
+	return nil
+}
+
+func (g *GKEOrchestrator) replaceNodePoolResourceFlavor(rf map[string]any, flavorName, targetPool, filename string) error {
+	if v, _ := rf["apiVersion"].(string); strings.TrimSpace(v) == "" {
+		rf["apiVersion"] = "kueue.x-k8s.io/" + g.resolvedKueueAPIVersion()
+	}
+	if k, _ := rf["kind"].(string); strings.TrimSpace(k) == "" {
+		rf["kind"] = "ResourceFlavor"
+	}
+	if err := unstructured.SetNestedStringMap(rf, map[string]string{nodePoolLabel: targetPool}, "spec", "nodeLabels"); err != nil {
+		return fmt.Errorf("failed to update ResourceFlavor %s labels: %w", flavorName, err)
+	}
+	stripServerManagedCQFields(rf)
+	rfBytes, err := k8syaml.Marshal(rf)
+	if err != nil {
+		return fmt.Errorf("failed to marshal ResourceFlavor %s: %w", flavorName, err)
+	}
+	return g.replaceManifests(rfBytes, filename)
+}
+
+func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool, targetPool string, pruneForeignLabels bool) error {
+	filename := fmt.Sprintf("resource-flavor-%s.yaml", flavorName)
+	var err error
+	if pruneForeignLabels {
+		// SSA only removes map keys owned by "gcluster"; replace the fetched object to prune foreign-owned labels.
+		if rf := g.cachedResourceFlavorObject(flavorName); rf != nil {
+			err = g.replaceNodePoolResourceFlavor(rf, flavorName, targetPool, filename)
+		} else {
+			pruneForeignLabels = false
+		}
+	}
+	if !pruneForeignLabels {
+		rfBytes, renderErr := g.renderResourceFlavor(flavorName, map[string]string{
+			nodePoolLabel: targetPool,
+		})
+		if renderErr != nil {
+			return fmt.Errorf("failed to render ResourceFlavor %s: %w", flavorName, renderErr)
+		}
+		err = g.applyManifests(rfBytes, filename, "")
+	}
 	g.invalidateResourceFlavorsCache()
 	if err != nil {
 		if isAPIVersionMissing(err) {

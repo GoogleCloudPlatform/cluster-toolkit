@@ -696,13 +696,13 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 
 // applyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
 func (g *GKEOrchestrator) applyManifestFile(filePath string) error {
+	// Clear cached negative API-group lookups even on partial apply failure so newly installed CRDs are visible.
+	defer g.gvrCache.reset()
 	res := g.kubectl("apply", "-f", filePath)
 	if res.ExitCode != 0 {
 		out := strings.TrimSpace(strings.TrimSpace(res.Stderr) + "\n" + strings.TrimSpace(res.Stdout))
 		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
 	}
-	// Clear cached negative API-group lookups so newly installed CRDs are visible immediately.
-	g.gvrCache.reset()
 	logging.Info("Manifests applied successfully.")
 	return nil
 }

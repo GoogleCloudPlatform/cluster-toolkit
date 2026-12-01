@@ -664,7 +664,7 @@ func writeFakeCountingExecPlugin(t *testing.T) (string, string) {
 	tmpDir := t.TempDir()
 	countFile := filepath.Join(tmpDir, "exec-count.txt")
 	pluginPath := filepath.Join(tmpDir, "fake-auth-plugin.sh")
-	script := "#!/bin/sh\necho x >> " + countFile + "\n" +
+	script := "#!/bin/sh\necho x >> \"" + countFile + "\"\n" +
 		`printf '{"apiVersion":"client.authentication.k8s.io/v1beta1","kind":"ExecCredential","status":{"token":"test-exec-token","expirationTimestamp":"2099-01-01T00:00:00Z"}}'` + "\n"
 	if err := os.WriteFile(pluginPath, []byte(script), 0755); err != nil {
 		t.Fatalf("write fake plugin: %v", err)
@@ -897,6 +897,7 @@ func TestDefaultKubeClient_ApplyResource_ServerSideApply(t *testing.T) {
 	})
 
 	t.Run("cluster-scoped SSA PATCH omits namespace segment", func(t *testing.T) {
+		got = capturedReq{}
 		respBody = `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ResourceFlavor","metadata":{"name":"pathways-flavor"}}`
 		obj := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "kueue.x-k8s.io/v1beta2",
@@ -906,8 +907,8 @@ func TestDefaultKubeClient_ApplyResource_ServerSideApply(t *testing.T) {
 		if err := kc.ApplyResource(kueueGVR("v1beta2", "resourceflavors"), "", obj); err != nil {
 			t.Fatalf("ApplyResource(cluster-scoped) err = %v", err)
 		}
-		if got.path != "/apis/kueue.x-k8s.io/v1beta2/resourceflavors/pathways-flavor" {
-			t.Errorf("path = %q, want cluster-scoped ResourceFlavor path", got.path)
+		if got.method != http.MethodPatch || got.path != "/apis/kueue.x-k8s.io/v1beta2/resourceflavors/pathways-flavor" {
+			t.Errorf("request = (%s %s), want PATCH cluster-scoped ResourceFlavor path", got.method, got.path)
 		}
 	})
 }
@@ -959,6 +960,30 @@ func TestDefaultKubeClient_ApplyResource_ErrorsAndGuards(t *testing.T) {
 	}
 	if err := emptyClient.ApplyResource(jobSetGVR, "ml", obj); !errors.Is(err, errDynClientUninitialized) {
 		t.Errorf("ApplyResource(nil dynClient) = %v, want errDynClientUninitialized", err)
+	}
+}
+
+func TestDefaultKubeClient_ApplyResource_ProxyHTMLForbiddenSkipsCreate(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><body>Access denied by proxy</body></html>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "jobset.x-k8s.io/v1alpha2",
+		"kind":       "JobSet",
+		"metadata":   map[string]any{"name": "train-1", "namespace": "ml"},
+	}}
+	if err := kc.ApplyResource(jobSetGVR, "ml", obj); err == nil {
+		t.Fatal("proxy HTML 403 ApplyResource err = nil, want error")
+	}
+	if len(methods) != 1 || methods[0] != http.MethodPatch {
+		t.Errorf("proxy HTML 403 methods = %v, want single [PATCH] (no Create fallback)", methods)
 	}
 }
 

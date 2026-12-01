@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -41,8 +42,8 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	{Group: "", Version: "v1", Kind: "PersistentVolumeClaim"}: {gvr: pvcGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "Service"}:               {gvr: serviceGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "ConfigMap"}:             {gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, namespaced: true},
-	{Group: "", Version: "v1", Kind: "Secret"}:                {gvr: schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, namespaced: true},
-	{Group: "", Version: "v1", Kind: "ServiceAccount"}:        {gvr: schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}, namespaced: true},
+	{Group: "", Version: "v1", Kind: "Secret"}:                {gvr: k8s.SecretGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "ServiceAccount"}:        {gvr: k8s.ServiceAccountGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "Namespace"}:             {gvr: namespaceGVR, namespaced: false},
 	{Group: "", Version: "v1", Kind: "Pod"}:                   {gvr: podGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "ResourceQuota"}:         {gvr: resourceQuotaGVR, namespaced: true},

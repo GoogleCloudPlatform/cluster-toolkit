@@ -25,12 +25,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/shell"
@@ -47,6 +49,8 @@ const (
 	containerDefaultUniverseDomain   = "googleapis.com"
 	containerDefaultMTLSEndpoint     = "https://container.mtls.googleapis.com/"
 	maxClusterDescribeResponseBytes  = 16 << 20
+	clusterDescribeMaxAttempts       = 3
+	clusterDescribeRetryBaseDelay    = 250 * time.Millisecond
 )
 
 var (
@@ -70,6 +74,7 @@ var (
 		"CLOUDSDK_PROXY_ADDRESS",
 		"CLOUDSDK_PROXY_TYPE",
 		"CLOUDSDK_BILLING_QUOTA_PROJECT",
+		// Keep in gcloudBypassEnvVars (even when "false") so it still overrides GOOGLE_API_USE_CLIENT_CERTIFICATE=true.
 		"CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE",
 	}
 
@@ -320,6 +325,73 @@ func extractGoogleAPIErrorMessage(body []byte, status string) string {
 	return strings.TrimSpace(status)
 }
 
+func isRetryableClusterDescribeStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isRetryableClusterDescribeErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isGKEAPIAuthFallbackError(err) {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (d *defaultGKEClusterDescriber) describeClusterAttempt(ctx context.Context, httpClient *http.Client, reqURL string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to build Container API request: %w", err)
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		if isGKEAPIAuthFallbackError(err) {
+			return nil, false, fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+		}
+		return nil, isRetryableClusterDescribeErr(err), err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxClusterDescribeResponseBytes))
+	if err != nil {
+		return nil, isRetryableClusterDescribeErr(err), fmt.Errorf("failed to read Container API response: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return body, false, nil
+	}
+	statusErr := &gkeAPIStatusError{
+		StatusCode: resp.StatusCode,
+		Message:    extractGoogleAPIErrorMessage(body, resp.Status),
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, false, errors.Join(errGKEAPIFallbackToGCloud, statusErr)
+	}
+	return nil, isRetryableClusterDescribeStatus(resp.StatusCode), statusErr
+}
+
 func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
 	httpClient, endpoint, err := d.clientAndEndpoint()
 	if err != nil {
@@ -332,35 +404,25 @@ func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projec
 		url.PathEscape(strings.TrimSpace(location)),
 		url.PathEscape(strings.TrimSpace(clusterName)),
 	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build Container API request: %w", err)
+	sleepFn := d.retrySleep
+	if sleepFn == nil {
+		sleepFn = sleepWithContext
 	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		if isGKEAPIAuthFallbackError(err) {
-			return nil, fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+	var lastErr error
+	for attempt := range clusterDescribeMaxAttempts {
+		if attempt > 0 {
+			backoff := clusterDescribeRetryBaseDelay << (attempt - 1)
+			if err := sleepFn(ctx, backoff); err != nil {
+				return nil, err
+			}
 		}
-		return nil, err
+		body, retryable, err := d.describeClusterAttempt(ctx, httpClient, reqURL)
+		if err == nil || !retryable || ctx.Err() != nil {
+			return body, err
+		}
+		lastErr = err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxClusterDescribeResponseBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read Container API response: %w", err)
-	}
-	if resp.StatusCode == http.StatusOK {
-		return body, nil
-	}
-	statusErr := &gkeAPIStatusError{
-		StatusCode: resp.StatusCode,
-		Message:    extractGoogleAPIErrorMessage(body, resp.Status),
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, errors.Join(errGKEAPIFallbackToGCloud, statusErr)
-	}
-	return nil, statusErr
+	return nil, lastErr
 }
 
 func isGKEAPIStatus(err error, statusCode int) bool {
@@ -405,7 +467,7 @@ func (g *GKEOrchestrator) describeGKECluster(clusterName, location, projectID st
 		return raw, loc, nil
 	}
 	if errors.Is(err, errGKEAPIFallbackToGCloud) {
-		return g.describeGKEClusterViaGCloud(clusterName, loc, projectID, true, isGKEAPIStatus(err, http.StatusForbidden))
+		return g.describeGKEClusterViaGCloud(clusterName, loc, projectID, true, err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, "", fmt.Errorf("%s: %w", clusterDescribeTimeoutMsg(clusterName, fmt.Sprintf("'%s'", loc)), err)
@@ -431,7 +493,7 @@ func (g *GKEOrchestrator) describeGKEClusterRegionalFallbackAPI(d gkeClusterDesc
 		return fallbackRaw, region, nil
 	}
 	if errors.Is(fallbackErr, errGKEAPIFallbackToGCloud) {
-		return g.describeGKEClusterViaGCloud(clusterName, zone, projectID, false, isGKEAPIStatus(fallbackErr, http.StatusForbidden))
+		return g.describeGKEClusterViaGCloud(clusterName, zone, projectID, false, fallbackErr)
 	}
 	if errors.Is(fallbackErr, context.DeadlineExceeded) {
 		return nil, "", fmt.Errorf("%s: %w", clusterDescribeTimeoutMsg(clusterName, fmt.Sprintf("fallback region '%s'", region)), fallbackErr)
@@ -457,11 +519,30 @@ func (g *GKEOrchestrator) runGCloudDescribeCluster(clusterName, location, projec
 		"--format=json")
 }
 
-func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, locationDesc, projectID string, inProcessForbidden bool) error {
+func formatInProcessFallbackCause(err error) string {
+	if err == nil || err == errGKEAPIFallbackToGCloud {
+		return ""
+	}
+	var statusErr *gkeAPIStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.Error()
+	}
+	msg := strings.TrimPrefix(err.Error(), errGKEAPIFallbackToGCloud.Error())
+	msg = strings.TrimLeft(msg, ":\n ")
+	return strings.TrimSpace(msg)
+}
+
+func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, locationDesc, projectID string, inProcessErr error) error {
+	inProcessForbidden := isGKEAPIStatus(inProcessErr, http.StatusForbidden)
 	if err := shell.HandleExecError(res, "gcloud", clusterDescribeTimeoutMsg(clusterName, locationDesc)); err != nil {
-		// In ADC-only environments without gcloud installed, preserve the real 403 IAM guidance.
-		if inProcessForbidden && res.ExitCode == -1 && !errors.Is(res.Err, context.DeadlineExceeded) {
-			return clusterDescribePermissionErr(clusterName, projectID)
+		// In ADC-only environments without gcloud installed, preserve the real in-process auth/IAM error.
+		if res.ExitCode == -1 && !errors.Is(res.Err, context.DeadlineExceeded) {
+			if inProcessForbidden {
+				return clusterDescribePermissionErr(clusterName, projectID)
+			}
+			if cause := formatInProcessFallbackCause(inProcessErr); cause != "" {
+				return fmt.Errorf("failed to describe GKE cluster %s: %s (and gcloud fallback is unavailable: %w)", clusterName, cause, err)
+			}
 		}
 		return err
 	}
@@ -471,23 +552,23 @@ func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, loc
 	return nil
 }
 
-func (g *GKEOrchestrator) describeGKEClusterViaGCloud(clusterName, location, projectID string, logZoneFallback, inProcessForbidden bool) ([]byte, string, error) {
+func (g *GKEOrchestrator) describeGKEClusterViaGCloud(clusterName, location, projectID string, logZoneFallback bool, inProcessErr error) ([]byte, string, error) {
 	res := g.runGCloudDescribeCluster(clusterName, location, projectID)
-	if err := handleGCloudDescribeExecOrAuthErr(res, clusterName, fmt.Sprintf("'%s'", location), projectID, inProcessForbidden); err != nil {
+	if err := handleGCloudDescribeExecOrAuthErr(res, clusterName, fmt.Sprintf("'%s'", location), projectID, inProcessErr); err != nil {
 		return nil, "", err
 	}
 	if res.ExitCode == 0 {
 		return []byte(res.Stdout), location, nil
 	}
 	region := shell.ExtractRegion(location)
-	if region == location {
+	if region == location || containsAnyMarker(strings.ToLower(res.Stderr), gcloudUnauthMarkers) {
 		return nil, "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
 	}
 	if logZoneFallback {
 		logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", location, region)
 	}
 	fallbackRes := g.runGCloudDescribeCluster(clusterName, region, projectID)
-	if err := handleGCloudDescribeExecOrAuthErr(fallbackRes, clusterName, fmt.Sprintf("fallback region '%s'", region), projectID, inProcessForbidden); err != nil {
+	if err := handleGCloudDescribeExecOrAuthErr(fallbackRes, clusterName, fmt.Sprintf("fallback region '%s'", region), projectID, inProcessErr); err != nil {
 		return nil, "", err
 	}
 	if fallbackRes.ExitCode != 0 {

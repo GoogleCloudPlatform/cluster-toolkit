@@ -1270,6 +1270,7 @@ type defaultGKEClusterDescriber struct {
 	getenv          func(string) string
 	gcloudConfigDir func() string
 	extraOpts       []option.ClientOption
+	retrySleep      func(context.Context, time.Duration) error
 }
 
 // gkeAPIStatusError captures a non-2xx HTTP response from the GKE Container REST API.

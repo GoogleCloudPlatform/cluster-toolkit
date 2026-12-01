@@ -767,6 +767,11 @@ func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcom
 	if err != nil {
 		return classifyProbeSetupError(err)
 	}
+	defer func() {
+		if g.probedHTTPClient != httpClient {
+			httpClient.CloseIdleConnections()
+		}
+	}()
 	restClient, err := newUnversionedRESTClient(cfg, httpClient)
 	if err != nil {
 		return classifyProbeSetupError(err)

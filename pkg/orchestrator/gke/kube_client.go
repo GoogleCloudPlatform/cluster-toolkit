@@ -525,7 +525,7 @@ func (d *DefaultKubeClient) ApplyResource(gvr schema.GroupVersionResource, names
 		FieldManager: ssaFieldManager,
 		Force:        new(true),
 	})
-	if apierrors.IsForbidden(err) && ctx.Err() == nil {
+	if k8s.IsForbiddenError(err) && ctx.Err() == nil {
 		// SSA requires the RBAC "patch" verb even for brand-new objects; fall back to Create
 		// so least-privilege create-only roles (parity with client-side kubectl apply) still work.
 		if _, createErr := r.Create(ctx, obj, metav1.CreateOptions{
