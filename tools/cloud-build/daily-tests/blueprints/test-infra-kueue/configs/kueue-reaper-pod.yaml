@@ -150,9 +150,9 @@ spec:
       - name: script-volume
         configMap:
           name: kueue-reaper-script
-          defaultMode: 0777
+          defaultMode: 493  # 0755
       - name: stale-pr-reaper-volume
         configMap:
           name: kueue-stale-pr-reaper
-          defaultMode: 0755
+          defaultMode: 493  # 0755
           optional: true

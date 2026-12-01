@@ -27,6 +27,8 @@ steps:
     source /opt/ofe/bin/activate
     pip install --upgrade pip
     pip install --dry-run --no-cache-dir -r community/front-end/ofe/requirements.txt
+# Required for custom service accounts and GitHub inline check logs.
+logsBucket: gs://${PROJECT_ID}-pr-checks-logs
 timeout: "1200s"
 options:
   machineType: N1_HIGHCPU_8

@@ -16,6 +16,7 @@ package gke
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,7 +30,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,9 +48,12 @@ import (
 	gcs "google.golang.org/api/storage/v1"
 
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "sigs.k8s.io/yaml"
 )
@@ -84,10 +87,9 @@ const (
 	// gatewayReleaseTimeout bounds how long submit waits for a gateway that is still being deleted.
 	gatewayReleaseTimeout = 2 * time.Minute
 
-	gcsFuseCSIDriver           = "gcsfuse.csi.storage.gke.io"
-	servingProfileStorageClass = "gcsfusecsi-serving"
-	pvcGCSFuseJSONPath         = `jsonpath={.spec.volumeName}{"\t"}{.spec.storageClassName}{"\t"}{.metadata.annotations.volume\.kubernetes\.io/storage-provisioner}{"\t"}{.metadata.annotations.volume\.beta\.kubernetes\.io/storage-provisioner}`
-	pvCSIDriverTemplate        = `go-template={{if .spec.csi}}{{.spec.csi.driver}}{{end}}`
+	gcsFuseCSIDriver                 = "gcsfuse.csi.storage.gke.io"
+	servingProfileStorageClass       = "gcsfusecsi-serving"
+	checkpointingProfileStorageClass = "gcsfusecsi-checkpointing"
 
 	// minGCSFuseProfileGKEVersion is the first GKE version with storage profile StorageClasses.
 	minGCSFuseProfileGKEVersion = "1.35.1-gke.1616000"
@@ -135,19 +137,6 @@ func hasSupportedMountScheme(src string) bool {
 	return strings.HasPrefix(src, "gs://") || strings.HasPrefix(src, "filestore://") || strings.HasPrefix(src, "nfs://")
 }
 
-func kubectlFailureDetail(res shell.CommandResult) string {
-	if s := strings.TrimSpace(res.Stderr); s != "" {
-		return s
-	}
-	if s := strings.TrimSpace(res.Stdout); s != "" {
-		return s
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
 func selectPVCProvisioner(candidates ...string) string {
 	var provisioner string
 	for _, ann := range candidates {
@@ -192,6 +181,9 @@ func newMountBuildState() *mountBuildState {
 }
 
 func (s *mountBuildState) volumeNameFor(pvName string, idx int) (name string, reused bool) {
+	if s == nil {
+		return fmt.Sprintf("vol-%d", idx), false
+	}
 	if existing, ok := s.gatewayVolumeNames[pvName]; ok {
 		return existing, true
 	}
@@ -246,6 +238,9 @@ func (sm *StorageManager) dispatchMount(pm parsedMount, idx int, job orchestrato
 }
 
 func (sm *StorageManager) pvcNeedsGCSFuseSidecar(pvcName string, job orchestrator.JobDefinition, state *mountBuildState) bool {
+	if sm.orchestrator != nil && sm.orchestrator.mode == orchestrator.TypeK8s {
+		return false
+	}
 	if state != nil && state.pvcNeedsSidecar != nil {
 		if needsSidecar, checked := state.pvcNeedsSidecar[pvcName]; checked {
 			return needsSidecar
@@ -288,71 +283,103 @@ func (sm *StorageManager) isGCSFuseBackedPVC(pvcName, ns string) bool {
 	if strings.HasPrefix(pvcName, gcsFuseGatewayPrefix+"-") {
 		return true
 	}
-	if sm.orchestrator == nil || sm.orchestrator.executor == nil {
+	if sm.orchestrator == nil {
 		return false
 	}
 
-	var volumeName, storageClassName, provisioner string
-	if cached, ok := sm.getInspectedPVC(ns, pvcName); ok {
-		volumeName, storageClassName, provisioner = cached.volumeName, cached.storageClassName, cached.provisioner
-	} else {
-		res := sm.orchestrator.kubectl("get", "pvc", "-n", ns, "--ignore-not-found", kubectlReadTimeout,
-			"-o", pvcGCSFuseJSONPath, "--", pvcName)
-		if res.ExitCode != 0 {
-			logGCSFuseInspectWarning("pvc", pvcName, pvcName, res)
+	info, ok := sm.getInspectedPVC(ns, pvcName)
+	var kc KubeClient
+	if !ok {
+		kc = sm.orchestrator.usableKubeClient()
+		if kc == nil {
 			return false
 		}
-		volumeName, storageClassName, provisioner = parsePVCGCSFuseFields(res.Stdout)
+		pvc, found := getDecodedForGCSFuse[corev1.PersistentVolumeClaim](kc, pvcGVR, ns, pvcName, "pvc", pvcName)
+		if !found {
+			return false
+		}
+		info = extractPVCInspectResult(pvc)
 	}
-	if provisioner != "" {
-		return provisioner == gcsFuseCSIDriver
+	if info.provisioner != "" {
+		return info.provisioner == gcsFuseCSIDriver
 	}
-	if volumeName == "" && storageClassName == "" {
+	if info.volumeName == "" && info.storageClassName == "" {
 		return false
 	}
-
-	lowerSC := strings.ToLower(storageClassName)
-	if sc := gcsFuseProfileStorageClasses[lowerSC]; sc != "" && sc == lowerSC {
+	if isKnownGCSFuseProfileStorageClass(info.storageClassName) {
 		return true
 	}
-	return sm.hasGCSFuseCSIField("pv", volumeName, pvcName, pvCSIDriverTemplate) ||
-		sm.hasGCSFuseCSIField("storageclass", storageClassName, pvcName, "jsonpath={.provisioner}")
+	if kc == nil {
+		kc = sm.orchestrator.usableKubeClient()
+		if kc == nil {
+			return false
+		}
+	}
+	return pvUsesGCSFuseCSI(kc, info.volumeName, pvcName) ||
+		storageClassUsesGCSFuseCSI(kc, info.storageClassName, pvcName)
 }
 
-func parsePVCGCSFuseFields(stdout string) (volumeName, storageClassName, provisioner string) {
-	if strings.TrimSpace(stdout) == "" {
-		return "", "", ""
-	}
-	fields := strings.Split(strings.Trim(stdout, "\r\n"), "\t")
-	volumeName = strings.TrimSpace(fields[0])
-	if len(fields) > 1 {
-		storageClassName = strings.TrimSpace(fields[1])
-	}
-	provisioner = selectPVCProvisioner(fields[min(2, len(fields)):]...)
-	return volumeName, storageClassName, provisioner
+func isKnownGCSFuseProfileStorageClass(storageClassName string) bool {
+	lowerSC := strings.ToLower(storageClassName)
+	sc := gcsFuseProfileStorageClasses[lowerSC]
+	return sc != "" && sc == lowerSC
 }
 
-func (sm *StorageManager) hasGCSFuseCSIField(resourceKind, name, pvcName, outputFormat string) bool {
-	if name == "" {
+func getDecodedForGCSFuse[T any](kc KubeClient, gvr schema.GroupVersionResource, ns, name, resourceKind, pvcName string) (*T, bool) {
+	obj, err := kc.GetResource(gvr, ns, name)
+	if err != nil {
+		if !k8s.IsNotFoundOrNoMatchError(err) {
+			logGCSFuseInspectWarning(resourceKind, name, pvcName, err)
+		}
+		return nil, false
+	}
+	decoded, err := decodeUnstructured[T](obj)
+	if err != nil {
+		logGCSFuseInspectWarning(resourceKind, name, pvcName, err)
+		return nil, false
+	}
+	return decoded, true
+}
+
+func extractPVCInspectResult(pvc *corev1.PersistentVolumeClaim) pvcInspectResult {
+	var storageClassName string
+	if pvc.Spec.StorageClassName != nil {
+		storageClassName = strings.TrimSpace(*pvc.Spec.StorageClassName)
+	}
+	return pvcInspectResult{
+		volumeName:       strings.TrimSpace(pvc.Spec.VolumeName),
+		storageClassName: storageClassName,
+		provisioner: selectPVCProvisioner(
+			pvc.Annotations["volume.kubernetes.io/storage-provisioner"],
+			pvc.Annotations["volume.beta.kubernetes.io/storage-provisioner"],
+		),
+	}
+}
+
+func pvUsesGCSFuseCSI(kc KubeClient, volumeName, pvcName string) bool {
+	if volumeName == "" {
 		return false
 	}
-	res := sm.orchestrator.kubectl("get", resourceKind, name, "--ignore-not-found", kubectlReadTimeout, "-o", outputFormat)
-	if res.ExitCode != 0 {
-		logGCSFuseInspectWarning(resourceKind, name, pvcName, res)
-		return false
-	}
-	return strings.TrimSpace(res.Stdout) == gcsFuseCSIDriver
+	pv, ok := getDecodedForGCSFuse[corev1.PersistentVolume](kc, pvGVR, "", volumeName, "pv", pvcName)
+	return ok && pv.Spec.CSI != nil && strings.TrimSpace(pv.Spec.CSI.Driver) == gcsFuseCSIDriver
 }
 
-func logGCSFuseInspectWarning(resourceKind, name, pvcName string, res shell.CommandResult) {
-	errMsg := kubectlFailureDetail(res)
-	if k8s.IsForbiddenError(errors.New(errMsg)) {
-		logging.Warn("Permission denied inspecting %s %q for PVC %q (%s). If %q is backed by GCS FUSE, the pod will not receive the required GCSFuse sidecar annotations and may fail to start. Grant 'get' permission on %s or mount the bucket directly with --mount \"gs://<bucket>;<dest>\".",
-			resourceKind, name, pvcName, errMsg, pvcName, resourceKind)
+func storageClassUsesGCSFuseCSI(kc KubeClient, storageClassName, pvcName string) bool {
+	if storageClassName == "" {
+		return false
+	}
+	sc, ok := getDecodedForGCSFuse[storagev1.StorageClass](kc, storageClassGVR, "", storageClassName, "storageclass", pvcName)
+	return ok && strings.TrimSpace(sc.Provisioner) == gcsFuseCSIDriver
+}
+
+func logGCSFuseInspectWarning(resourceKind, name, pvcName string, err error) {
+	if k8s.IsForbiddenError(err) {
+		logging.Warn("Permission denied inspecting %s %q for PVC %q (%v). If %q is backed by GCS FUSE, the pod will not receive the required GCSFuse sidecar annotations and may fail to start. Grant 'get' permission on %s or mount the bucket directly with --mount \"gs://<bucket>;<dest>\".",
+			resourceKind, name, pvcName, err, pvcName, resourceKind)
 		return
 	}
-	logging.Warn("Could not inspect %s %q for PVC %q to check for GCSFuse CSI driver: %s.",
-		resourceKind, name, pvcName, errMsg)
+	logging.Warn("Could not inspect %s %q for PVC %q to check for GCSFuse CSI driver: %v.",
+		resourceKind, name, pvcName, err)
 }
 
 func buildPodLevelMount(pm parsedMount, idx int, state *mountBuildState) MountInfo {
@@ -364,7 +391,7 @@ func buildPodLevelMount(pm parsedMount, idx int, state *mountBuildState) MountIn
 	}
 
 	volName := fmt.Sprintf("vol-%d", idx)
-	if volType == "pvc" && state != nil {
+	if volType == "pvc" {
 		volName, _ = state.volumeNameFor("pvc:"+pm.Src, idx)
 	}
 
@@ -380,17 +407,18 @@ func buildPodLevelMount(pm parsedMount, idx int, state *mountBuildState) MountIn
 
 	if volType == "gcsfuse" {
 		if pm.SubPath != "" {
-			if info.Options == "" {
-				info.Options = "only-dir=" + pm.SubPath
-			} else {
-				info.Options += ",only-dir=" + pm.SubPath
-			}
+			info.Options = normalizeGCSMountOptions(info.Options + ",only-dir=" + pm.SubPath)
 			info.SubPath = ""
 		}
-		// Warn here rather than in parseSingleVolume so ValidateMounts + ProcessMounts does not warn twice.
+		key := fmt.Sprintf("gcs:%s\x00%s\x00%s", pm.Src, info.Options, canonicalAttributesKey(pm.Attributes))
+		var reused bool
+		info.Name, reused = state.volumeNameFor(key, idx)
+		// Warn once per shared inline volume rather than in parseSingleVolume so ValidateMounts + ProcessMounts does not warn twice.
 		if len(pm.Attributes) > 0 {
 			info.Attributes = pm.Attributes
-			warnProfileOnlyAttributes(pm.Attributes, pm.Src)
+			if !reused {
+				warnProfileOnlyAttributes(pm.Attributes, pm.Src)
+			}
 		}
 	}
 
@@ -433,6 +461,14 @@ func (sm *StorageManager) ValidateMounts(mounts []string) error {
 	return sm.validateJobMounts(mounts, false, false)
 }
 
+func canonicalAttributesKey(attrs map[string]string) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(attrs)
+	return string(b)
+}
+
 // validateJobMounts validates --mount values and, for Pathways jobs, rejects
 // destinations that collide with the built-in Pathways mounts.
 func (sm *StorageManager) validateJobMounts(mounts []string, isPathways bool, hasColocatedSidecar bool) error {
@@ -460,8 +496,7 @@ func (sm *StorageManager) validateJobMounts(mounts []string, isPathways bool, ha
 		if pm.Profile != "" {
 			sourceKey += ";profile=" + pm.Profile
 		}
-		// %v prints map keys in sorted order, so the key is independent of attribute order.
-		sourceKey += fmt.Sprintf(";ro=%t;options=%s;attributes=%v", pm.ReadOnly, optsForKey, pm.Attributes)
+		sourceKey += fmt.Sprintf(";ro=%t;options=%s;attributes=%s", pm.ReadOnly, optsForKey, canonicalAttributesKey(pm.Attributes))
 
 		if seenSources[sourceKey] {
 			return fmt.Errorf("duplicate volume source: %s", dupSrc)
@@ -536,12 +571,7 @@ var gcsFuseProfileStorageClasses = map[string]string{
 }
 
 func supportedGCSFuseProfiles() []string {
-	names := make([]string, 0, len(gcsFuseProfileStorageClasses))
-	for name := range gcsFuseProfileStorageClasses {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(gcsFuseProfileStorageClasses))
 }
 
 func normalizeProfileName(profile string) (string, error) {
@@ -576,7 +606,7 @@ func warnProfileOnlyAttributes(attrs map[string]string, src string) {
 	if len(flagged) == 0 {
 		return
 	}
-	sort.Strings(flagged)
+	slices.Sort(flagged)
 	logging.Warn("mount %q sets volume attribute(s) %s without profile=. These override storage profile StorageClass parameters and are expected to have no effect on an inline mount. Add profile=<training|checkpointing|serving> if you intended them to apply.",
 		src, strings.Join(flagged, ", "))
 }
@@ -630,7 +660,14 @@ func parseVolumeAttributes(raw string) (map[string]string, error) {
 		if _, dup := attrs[key]; dup {
 			return nil, fmt.Errorf("duplicate volume attribute key %q", key)
 		}
-		attrs[key] = strings.TrimSpace(pair[1])
+		val := strings.TrimSpace(pair[1])
+		if val == "" {
+			if key == anywhereCacheZonesAttribute {
+				return nil, fmt.Errorf("invalid volume attribute %q: value must not be empty (use %s=%s to disable Rapid Cache)", kv, anywhereCacheZonesAttribute, anywhereCacheOffValue)
+			}
+			return nil, fmt.Errorf("invalid volume attribute %q: value must not be empty", kv)
+		}
+		attrs[key] = val
 	}
 	if len(attrs) == 0 {
 		return nil, fmt.Errorf("attributes= was specified but no key=value pairs were provided")
@@ -645,15 +682,19 @@ func repeatedSegmentErr(segment, vStr, joinHint string) error {
 
 func parseMountSegments(segments []string, vStr string, pm *parsedMount) (mountSegments, error) {
 	var out mountSegments
+	modeSet := false
 	optionsSet := false
 	attributesSet := false
 
 	for _, part := range segments {
 		switch {
-		case part == "ro":
-			pm.ReadOnly = true
-		case part == "rw":
-			pm.ReadOnly = false
+		case part == "ro" || part == "rw":
+			if modeSet {
+				return out, repeatedSegmentErr("ro/rw mode", vStr,
+					" Specify the access mode once: ro or rw")
+			}
+			modeSet = true
+			pm.ReadOnly = part == "ro"
 		case strings.HasPrefix(part, "options="):
 			if optionsSet {
 				return out, repeatedSegmentErr("options=", vStr,
@@ -750,32 +791,50 @@ func validateOnlyDirOption(opt, sep, val string, seenOnlyDir *bool) error {
 	return nil
 }
 
+func rejectDisallowedGCSOptionToken(opt, token string) error {
+	switch token {
+	case "defaults", "_netdev":
+		return fmt.Errorf("invalid GCSFuse mount option %q: fstab-only options are not supported by the Cloud Storage FUSE CSI driver; remove %q from options=", opt, opt)
+	case "ro", "rw", "o=ro", "o=rw":
+		mode := strings.TrimPrefix(token, "o=")
+		return fmt.Errorf("invalid GCSFuse mount option %q: specify the access mode as a ';%s' --mount segment instead of in options= (e.g., gs://<bucket>;<dest>;%s)", opt, mode, mode)
+	}
+	return nil
+}
+
+func validateGCSMountOptionToken(opt string, seenOnlyDir *bool) error {
+	token := strings.TrimLeft(opt, "-")
+	if err := rejectDisallowedGCSOptionToken(opt, token); err != nil {
+		return err
+	}
+	key, sep, val := splitGCSOptionKeyValue(token)
+	if key == "only-dir" || key == "only_dir" {
+		if err := validateOnlyDirOption(opt, sep, val, seenOnlyDir); err != nil {
+			return err
+		}
+	}
+	if key == "implicit_dirs" || key == "only_dir" {
+		hyphenated := strings.Replace(key, "_", "-", 1)
+		suggestSep := sep
+		if key == "only_dir" && sep != "" {
+			suggestSep = "="
+		}
+		return fmt.Errorf("invalid GCSFuse mount option %q: the Cloud Storage FUSE CSI driver uses hyphenated %q (not fstab-style %q). Use %q in options= instead", opt, hyphenated, key, hyphenated+suggestSep+val)
+	}
+	if token != opt {
+		if token == "" {
+			return fmt.Errorf("invalid GCSFuse mount option %q: flag name is empty", opt)
+		}
+		return fmt.Errorf("invalid GCSFuse mount option %q: omit leading '-' in options= (the Cloud Storage FUSE CSI driver prepends '--' automatically). Use %q in options= instead", opt, token)
+	}
+	return nil
+}
+
 func validateGCSMountOptions(options string) error {
 	seenOnlyDir := false
 	for _, opt := range splitMountOptions(options) {
-		token := strings.TrimLeft(opt, "-")
-		if token == "defaults" || token == "_netdev" {
-			return fmt.Errorf("invalid GCSFuse mount option %q: fstab-only options are not supported by the Cloud Storage FUSE CSI driver; remove %q from options=", opt, opt)
-		}
-		key, sep, val := splitGCSOptionKeyValue(token)
-		if key == "only-dir" || key == "only_dir" {
-			if err := validateOnlyDirOption(opt, sep, val, &seenOnlyDir); err != nil {
-				return err
-			}
-		}
-		if key == "implicit_dirs" || key == "only_dir" {
-			hyphenated := strings.Replace(key, "_", "-", 1)
-			suggestSep := sep
-			if key == "only_dir" && sep != "" {
-				suggestSep = "="
-			}
-			return fmt.Errorf("invalid GCSFuse mount option %q: the Cloud Storage FUSE CSI driver uses hyphenated %q (not fstab-style %q). Use %q in options= instead", opt, hyphenated, key, hyphenated+suggestSep+val)
-		}
-		if token != opt {
-			if token == "" {
-				return fmt.Errorf("invalid GCSFuse mount option %q: flag name is empty", opt)
-			}
-			return fmt.Errorf("invalid GCSFuse mount option %q: omit leading '-' in options= (the Cloud Storage FUSE CSI driver prepends '--' automatically). Use %q in options= instead", opt, token)
+		if err := validateGCSMountOptionToken(opt, &seenOnlyDir); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -834,7 +893,8 @@ func normalizeGCSMountOptions(options string) string {
 			opts[i] = "only-dir=" + path.Clean(strings.Trim(val, "/"))
 		}
 	}
-	return strings.Join(opts, ",")
+	slices.Sort(opts)
+	return strings.Join(slices.Compact(opts), ",")
 }
 
 // canonicalMountSourceKey computes the duplicate-detection source and options key.
@@ -1135,15 +1195,11 @@ func validateSrcScheme(src string, vStr string) error {
 		return nil
 	}
 	if hasSupportedMountScheme(src) {
-		idx := strings.Index(src, "://")
-		remaining := src[idx+3:]
+		_, remaining, _ := strings.Cut(src, "://")
 		// If the source contains a colon after the scheme (e.g., in IPv6 addresses or port),
 		// verify that the host part is a valid IP address if it is IPv6.
 		if strings.Contains(remaining, ":") {
-			host := remaining
-			if slashIdx := strings.Index(host, "/"); slashIdx != -1 {
-				host = host[:slashIdx]
-			}
+			host, _, _ := strings.Cut(remaining, "/")
 			actualHost := extractHost(host)
 			if strings.Contains(actualHost, ":") {
 				if net.ParseIP(actualHost) == nil {
@@ -1218,8 +1274,14 @@ func (sm *StorageManager) generateFilestoreResources(pm parsedMount, idx int, jo
 		Capacity:              capacityStr,
 		GatewayMetadataParams: sm.gatewayMetadata(storageTypeFilestore, job.WorkloadName),
 	}
-	info, pvYAML, _, _, err := sm.renderFilestoreGateway(params, pm, idx, job, state)
-	return info, pvYAML, err
+	info, pvYAML, pvName, ns, err := sm.renderFilestoreGateway(params, pm, idx, job, state)
+	if err != nil || pvYAML == "" {
+		return info, pvYAML, err
+	}
+	if err := sm.checkExistingGatewayPV(pvName, pvcName, ns, pvYAML, job.DryRunManifest != ""); err != nil {
+		return MountInfo{}, "", err
+	}
+	return info, pvYAML, nil
 }
 
 func (sm *StorageManager) generateNFSResources(pm parsedMount, idx int, job orchestrator.JobDefinition, state *mountBuildState) (MountInfo, string, error) {
@@ -1460,6 +1522,14 @@ func (sm *StorageManager) generateGCSFuseProfileResources(pm parsedMount, idx in
 	bucket := strings.TrimPrefix(pm.Src, "gs://")
 
 	profileShortName := strings.TrimPrefix(pm.Profile, "gcsfusecsi-")
+	if pm.Profile == checkpointingProfileStorageClass && pm.ReadOnly {
+		src := pm.Src
+		if pm.SubPath != "" {
+			src += "/" + pm.SubPath
+		}
+		logging.Warn("mount %q uses profile=checkpointing with read-only access (the default when mode is omitted); checkpoint writes to %q will fail. Set ';rw' (replacing ';ro' if present) in the --mount specification if the workload writes checkpoints.",
+			src, pm.Dest)
+	}
 	ns, err := sm.resolveNamespace(job)
 	if err != nil {
 		return MountInfo{}, "", err
@@ -1469,7 +1539,7 @@ func (sm *StorageManager) generateGCSFuseProfileResources(pm parsedMount, idx in
 	if err != nil {
 		return MountInfo{}, "", fmt.Errorf("failed to parse GCSFuse PV/PVC template: %w", err)
 	}
-	params := GCSFusePVPVCTemplateParams{
+	params := gcsFusePVPVCTemplateParams{
 		Namespace:             ns,
 		StorageClassName:      pm.Profile,
 		Capacity:              gcsFuseGatewayCapacity,
@@ -1523,55 +1593,88 @@ func (sm *StorageManager) generateGCSFuseProfileResources(pm parsedMount, idx in
 	return info, buf.String(), nil
 }
 
+// optionalFailClosedKubeClient returns the Kubernetes API client for fail-closed
+// preflights that skip silently only when no orchestrator or kubeconfig context is
+// wired (e.g. isolated unit tests), while propagating real client-init failures.
+func (sm *StorageManager) optionalFailClosedKubeClient() (KubeClient, error) {
+	if sm.orchestrator == nil {
+		return nil, nil
+	}
+	kc, err := sm.orchestrator.requireKubeClient()
+	if errors.Is(err, errKubeClientUninitialized) {
+		return nil, nil
+	}
+	return kc, err
+}
+
 func (sm *StorageManager) checkExistingGatewayPV(pvName, pvcName, ns, renderedYAML string, dryRun bool) error {
-	if dryRun || sm.orchestrator == nil || sm.orchestrator.executor == nil {
+	if dryRun {
+		return nil
+	}
+	kc, err := sm.optionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize Kubernetes client to inspect existing gateway PV %q: %w", pvName, err)
+	}
+	if kc == nil {
 		return nil
 	}
 
-	res := sm.orchestrator.kubectl("get", "pv", pvName, "--ignore-not-found", kubectlReadTimeout, "-o", "json")
-	if res.ExitCode != 0 {
-		return fmt.Errorf("failed to inspect existing gateway PV %q (needs cluster-scoped `get pv`): %s",
-			pvName, kubectlFailureDetail(res))
+	obj, err := kc.GetResource(pvGVR, "", pvName)
+	if err != nil {
+		if k8s.IsNotFoundOrNoMatchError(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect existing gateway PV %q (needs cluster-scoped `get pv`): %w", pvName, err)
 	}
-	if strings.TrimSpace(res.Stdout) == "" {
-		return nil
+	existing, rendered, err := parseExistingAndRenderedGatewayPV(obj, pvName, renderedYAML)
+	if err != nil {
+		return err
 	}
-
-	var existing, rendered existingGatewayPV
-	if err := yaml.Unmarshal([]byte(res.Stdout), &existing); err != nil {
-		return fmt.Errorf("failed to parse existing gateway PV %q: %w", pvName, err)
-	}
-	if err := yaml.Unmarshal([]byte(renderedYAML), &rendered); err != nil {
-		return fmt.Errorf("failed to parse rendered gateway PV %q (if using --gke-custom-templates-path, refresh templates with 'gcluster job gke-template-extract'): %w", pvName, err)
-	}
-
 	if existing.Metadata.DeletionTimestamp != "" {
 		return sm.waitForGatewayRelease(pvName, pvcName, ns)
 	}
-
 	if existing.Status.Phase == "Released" || existing.Status.Phase == "Failed" {
 		return sm.recreateStaleGatewayPV(pvName, existing)
 	}
-
 	if !gatewayPVSpecsEqual(existing, rendered) {
-		targetDesc, dataDesc := "this bucket/profile", "Bucket data"
-		if rendered.Spec.NFS != nil {
-			targetDesc, dataDesc = "this NFS export", "NFS export data"
-		}
-		kubeCtx := sm.orchestrator.kubeContext
-		return fmt.Errorf(
-			"gateway PV %q already exists with different settings (created by an older gcluster version or a custom template). "+
-				"It is shared by every job in namespace %q that mounts %s. To replace it: cancel those jobs "+
-				"(`%s` lists them under Used By), then run "+
-				"`%s && %s`, and resubmit. "+
-				"%s is not affected (reclaimPolicy: Retain)",
-			pvName, ns, targetDesc,
-			kubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
-			kubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns),
-			kubectlCommandLine(kubeCtx, "delete", "pv", pvName),
-			dataDesc)
+		return gatewayPVSpecMismatchError(sm.orchestrator.kubeContext, pvName, pvcName, ns, rendered.Spec.NFS != nil)
 	}
 	return nil
+}
+
+func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, renderedYAML string) (existing, rendered existingGatewayPV, err error) {
+	if obj == nil {
+		return existing, rendered, fmt.Errorf("existing gateway PV %q returned empty object", pvName)
+	}
+	raw, err := obj.MarshalJSON()
+	if err != nil {
+		return existing, rendered, fmt.Errorf("failed to serialize existing gateway PV %q: %w", pvName, err)
+	}
+	if err := yaml.Unmarshal(raw, &existing); err != nil {
+		return existing, rendered, fmt.Errorf("failed to parse existing gateway PV %q: %w", pvName, err)
+	}
+	if err := yaml.Unmarshal([]byte(renderedYAML), &rendered); err != nil {
+		return existing, rendered, fmt.Errorf("failed to parse rendered gateway PV %q (if using --gke-custom-templates-path, refresh templates with 'gcluster job gke-template-extract'): %w", pvName, err)
+	}
+	return existing, rendered, nil
+}
+
+func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, isNFS bool) error {
+	targetDesc, dataDesc := "this bucket/profile", "Bucket data"
+	if isNFS {
+		targetDesc, dataDesc = "this NFS export", "NFS export data"
+	}
+	return fmt.Errorf(
+		"gateway PV %q already exists with different settings (created by an older gcluster version or a custom template). "+
+			"It is shared by every job in namespace %q that mounts %s. To replace it: cancel those jobs "+
+			"(`%s` lists them under Used By), then run "+
+			"`%s && %s`, and resubmit. "+
+			"%s is not affected (reclaimPolicy: Retain)",
+		pvName, ns, targetDesc,
+		kubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
+		kubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns),
+		kubectlCommandLine(kubeCtx, "delete", "pv", pvName),
+		dataDesc)
 }
 
 func gatewayPVSpecsEqual(existing, rendered existingGatewayPV) bool {
@@ -1686,12 +1789,22 @@ func (sm *StorageManager) AddVolumeOptions(opts *ManifestOptions, vols []MountIn
 	var mountSpecs []map[string]interface{}
 	gcsFuseEnabled := false
 	seenVolumes := make(map[string]bool)
+	volWritable := make(map[string]bool)
+	for _, v := range vols {
+		if !v.ReadOnly {
+			volWritable[v.Name] = true
+		}
+	}
 
 	for _, v := range vols {
 		mountSpecs = append(mountSpecs, buildVolumeMountSpec(v))
 		if !seenVolumes[v.Name] {
 			seenVolumes[v.Name] = true
-			volSpecs = append(volSpecs, buildVolumeSpec(v))
+			volInfo := v
+			if volWritable[v.Name] {
+				volInfo.ReadOnly = false
+			}
+			volSpecs = append(volSpecs, buildVolumeSpec(volInfo))
 		}
 		if v.Type == "gcsfuse" || v.NeedsGCSFuseSidecar {
 			gcsFuseEnabled = true
@@ -2019,7 +2132,14 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 		return err
 	}
 
-	if len(pvcReqs) == 0 || sm.orchestrator == nil || sm.orchestrator.executor == nil {
+	if len(pvcReqs) == 0 {
+		return nil
+	}
+	kc, err := sm.optionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize Kubernetes client for PVC mount validation: %w", err)
+	}
+	if kc == nil {
 		return nil
 	}
 
@@ -2030,7 +2150,7 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 
 	totalNodes, breakdown := effectiveWorkloadNodes(job)
 	for _, req := range pvcReqs {
-		if err := sm.validateSingleUserPVC(req, ns, totalNodes, breakdown); err != nil {
+		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown); err != nil {
 			return err
 		}
 	}
@@ -2097,10 +2217,7 @@ func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, fi
 		isGKE = sm.orchestrator.isGKE(projectID)
 	}
 	if (firstGCSMount != "" || firstFilestoreMount != "") && !isGKE {
-		cloudMount := firstGCSMount
-		if cloudMount == "" {
-			cloudMount = firstFilestoreMount
-		}
+		cloudMount := cmp.Or(firstGCSMount, firstFilestoreMount)
 		reason := "requires a GCP project (--project)"
 		if sm.orchestrator != nil && sm.orchestrator.mode == orchestrator.TypeK8s {
 			reason = "is only supported on GKE clusters"
@@ -2119,16 +2236,18 @@ func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, fi
 }
 
 func (sm *StorageManager) validateGCSFuseCSIDriverInstalled(mountSrc string) error {
-	if sm.orchestrator == nil || sm.orchestrator.executor == nil {
+	kc, err := sm.optionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize Kubernetes client for CSI driver %q check: %w", gcsFuseCSIDriver, err)
+	}
+	if kc == nil {
 		return nil
 	}
-	res := sm.orchestrator.kubectl("get", "csidriver", gcsFuseCSIDriver, "--ignore-not-found", kubectlReadTimeout, "-o", "name")
-	if res.ExitCode != 0 {
-		logging.Warn("Could not verify CSI driver %q for mount %q (%s); proceeding with job submission.",
-			gcsFuseCSIDriver, mountSrc, kubectlFailureDetail(res))
+	_, err = kc.GetResource(csiDriverGVR, "", gcsFuseCSIDriver)
+	if err == nil {
 		return nil
 	}
-	if strings.TrimSpace(res.Stdout) == "" {
+	if k8s.IsNotFoundOrNoMatchError(err) {
 		return fmt.Errorf(
 			"mount %q requires CSI driver %q, which is not installed on this cluster. "+
 				"On GKE, enable the Cloud Storage FUSE CSI driver addon (--addons=GcsFuseCsiDriver). "+
@@ -2136,44 +2255,40 @@ func (sm *StorageManager) validateGCSFuseCSIDriverInstalled(mountSrc string) err
 				"--mount \"nfs://<server>/<export>;<dest>\", or --mount \"/host/path;<dest>\"",
 			mountSrc, gcsFuseCSIDriver)
 	}
-	return nil
+	if k8s.IsForbiddenError(err) {
+		logging.Warn("Could not verify CSI driver %q for mount %q (%v); proceeding with job submission.",
+			gcsFuseCSIDriver, mountSrc, err)
+		return nil
+	}
+	return fmt.Errorf("failed to verify CSI driver %q for mount %q: %w", gcsFuseCSIDriver, mountSrc, err)
 }
 
-func (sm *StorageManager) validateSingleUserPVC(req userPVCRequest, ns string, totalNodes int, breakdown string) error {
-	res := sm.orchestrator.kubectl("get", "pvc", "-n", ns, "--ignore-not-found", kubectlReadTimeout, "-o", "json", "--", req.claim)
-	if res.ExitCode != 0 {
-		errMsg := kubectlFailureDetail(res)
-		if k8s.IsForbiddenError(errors.New(errMsg)) {
-			logging.Warn("Permission denied inspecting PersistentVolumeClaim %q in namespace %q (%s); skipping pre-submit PVC existence and accessMode check.",
-				req.claim, ns, errMsg)
+func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string) error {
+	obj, err := kc.GetResource(pvcGVR, ns, req.claim)
+	if err != nil {
+		if k8s.IsNotFoundOrNoMatchError(err) {
+			return fmt.Errorf(
+				"PersistentVolumeClaim %q (mounted at %q) was not found in namespace %q. "+
+					"Verify the claim name with '%s' or specify the target namespace with --gke-namespace",
+				req.claim, req.firstDest, ns, kubectlCommandLine(sm.orchestrator.kubeContext, "get", "pvc", "-n", ns))
+		}
+		if k8s.IsForbiddenError(err) {
+			logging.Warn("Permission denied inspecting PersistentVolumeClaim %q in namespace %q (%v); skipping pre-submit PVC existence and accessMode check.",
+				req.claim, ns, err)
 			return nil
 		}
-		return fmt.Errorf("failed to inspect PersistentVolumeClaim %q in namespace %q: %s", req.claim, ns, errMsg)
-	}
-	if strings.TrimSpace(res.Stdout) == "" {
-		return fmt.Errorf(
-			"PersistentVolumeClaim %q (mounted at %q) was not found in namespace %q. "+
-				"Verify the claim name with '%s' or specify the target namespace with --gke-namespace",
-			req.claim, req.firstDest, ns, kubectlCommandLine(sm.orchestrator.kubeContext, "get", "pvc", "-n", ns))
+		return fmt.Errorf("failed to inspect PersistentVolumeClaim %q in namespace %q: %w", req.claim, ns, err)
 	}
 
-	var pvcObj pvcInspectJSON
-	if err := json.Unmarshal([]byte(res.Stdout), &pvcObj); err != nil {
+	pvcObj, err := decodeUnstructured[corev1.PersistentVolumeClaim](obj)
+	if err != nil {
 		return fmt.Errorf("failed to parse PersistentVolumeClaim %q in namespace %q: %w", req.claim, ns, err)
 	}
 	if err := validatePVCState(req, pvcObj, ns); err != nil {
 		return err
 	}
 
-	provisioner := selectPVCProvisioner(
-		pvcObj.Metadata.Annotations["volume.kubernetes.io/storage-provisioner"],
-		pvcObj.Metadata.Annotations["volume.beta.kubernetes.io/storage-provisioner"],
-	)
-	sm.setInspectedPVC(ns, req.claim, pvcInspectResult{
-		volumeName:       strings.TrimSpace(pvcObj.Spec.VolumeName),
-		storageClassName: strings.TrimSpace(pvcObj.Spec.StorageClassName),
-		provisioner:      provisioner,
-	})
+	sm.setInspectedPVC(ns, req.claim, extractPVCInspectResult(pvcObj))
 
 	modes := pvcObj.Status.AccessModes
 	if len(modes) == 0 {
@@ -2182,18 +2297,18 @@ func (sm *StorageManager) validateSingleUserPVC(req userPVCRequest, ns string, t
 	return validatePVCAccessModes(req, modes, totalNodes, breakdown)
 }
 
-func validatePVCState(req userPVCRequest, pvcObj pvcInspectJSON, ns string) error {
-	if strings.TrimSpace(pvcObj.Metadata.DeletionTimestamp) != "" {
+func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, ns string) error {
+	if pvcObj.DeletionTimestamp != nil && !pvcObj.DeletionTimestamp.IsZero() {
 		return fmt.Errorf(
 			"PersistentVolumeClaim %q (mounted at %q) in namespace %q is Terminating (marked for deletion) and cannot be mounted by new pods",
 			req.claim, req.firstDest, ns)
 	}
-	if strings.EqualFold(strings.TrimSpace(pvcObj.Status.Phase), "Lost") {
+	if strings.EqualFold(strings.TrimSpace(string(pvcObj.Status.Phase)), string(corev1.ClaimLost)) {
 		return fmt.Errorf(
 			"PersistentVolumeClaim %q (mounted at %q) in namespace %q is in Lost phase (its underlying PersistentVolume is no longer available)",
 			req.claim, req.firstDest, ns)
 	}
-	if strings.EqualFold(strings.TrimSpace(pvcObj.Spec.VolumeMode), "Block") {
+	if pvcObj.Spec.VolumeMode != nil && strings.EqualFold(strings.TrimSpace(string(*pvcObj.Spec.VolumeMode)), string(corev1.PersistentVolumeBlock)) {
 		return fmt.Errorf(
 			"PersistentVolumeClaim %q (mounted at %q) in namespace %q has volumeMode \"Block\", which is not supported by --mount (requires Filesystem volumeMode)",
 			req.claim, req.firstDest, ns)
@@ -2201,13 +2316,13 @@ func validatePVCState(req userPVCRequest, pvcObj pvcInspectJSON, ns string) erro
 	return nil
 }
 
-func validatePVCAccessModes(req userPVCRequest, modes []string, totalNodes int, breakdown string) error {
+func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown string) error {
 	if len(modes) == 0 {
 		return nil
 	}
-	hasRWX := slices.Contains(modes, "ReadWriteMany")
-	hasROX := slices.Contains(modes, "ReadOnlyMany")
-	hasWritable := hasRWX || slices.Contains(modes, "ReadWriteOnce") || slices.Contains(modes, "ReadWriteOncePod")
+	hasRWX := slices.Contains(modes, corev1.ReadWriteMany)
+	hasROX := slices.Contains(modes, corev1.ReadOnlyMany)
+	hasWritable := hasRWX || slices.Contains(modes, corev1.ReadWriteOnce) || slices.Contains(modes, corev1.ReadWriteOncePod)
 
 	if totalNodes > 1 {
 		if !hasRWX && !hasROX {
@@ -2330,7 +2445,15 @@ func splitAnywhereCacheZones(raw string) []string {
 }
 
 func (sm *StorageManager) validateStorageClassesExist(mounts []profileMount, dryRun bool) (bool, error) {
-	if sm.orchestrator == nil || sm.orchestrator.executor == nil {
+	kc, err := sm.optionalFailClosedKubeClient()
+	if err != nil {
+		if dryRun {
+			logging.Warn("Could not initialize Kubernetes client for StorageClass preflight (%v); skipping StorageClass check because this is a dry run.", err)
+			return true, nil
+		}
+		return false, fmt.Errorf("failed to initialize Kubernetes client for StorageClass preflight: %w", err)
+	}
+	if kc == nil {
 		return true, nil
 	}
 
@@ -2341,7 +2464,7 @@ func (sm *StorageManager) validateStorageClassesExist(mounts []profileMount, dry
 			continue
 		}
 		checked[m.Profile] = true
-		found, err := sm.validateStorageClassExists(m.Profile, dryRun)
+		found, err := sm.validateStorageClassExistsWithClient(kc, m.Profile, dryRun)
 		if err != nil {
 			return false, err
 		}
@@ -2352,27 +2475,34 @@ func (sm *StorageManager) validateStorageClassesExist(mounts []profileMount, dry
 	return allFound, nil
 }
 
-func (sm *StorageManager) validateStorageClassExists(storageClass string, dryRun bool) (bool, error) {
-	res := sm.orchestrator.kubectl("get", "storageclass", storageClass, "--ignore-not-found", kubectlReadTimeout, "-o", "name")
-	if res.ExitCode != 0 {
-		logging.Warn("Could not verify that StorageClass %q exists on the cluster: %s. Proceeding with job submission.",
-			storageClass, kubectlFailureDetail(res))
+func (sm *StorageManager) validateStorageClassExistsWithClient(kc KubeClient, storageClass string, dryRun bool) (bool, error) {
+	_, err := kc.GetResource(storageClassGVR, "", storageClass)
+	if err == nil {
 		return true, nil
 	}
-	if strings.TrimSpace(res.Stdout) != "" {
-		return true, nil
+	if !k8s.IsNotFoundOrNoMatchError(err) {
+		if k8s.IsForbiddenError(err) || dryRun {
+			action := "Proceeding with job submission."
+			if dryRun {
+				action = "Writing the manifest anyway because this is a dry run."
+			}
+			logging.Warn("Could not verify that StorageClass %q exists on the cluster: %v. %s",
+				storageClass, err, action)
+			return true, nil
+		}
+		return false, fmt.Errorf("failed to inspect StorageClass %q: %w", storageClass, err)
 	}
 
-	err := fmt.Errorf("StorageClass %q was not found on cluster, so the generated PersistentVolumeClaim would stay Pending forever. "+
+	notFoundErr := fmt.Errorf("StorageClass %q was not found on cluster, so the generated PersistentVolumeClaim would stay Pending forever. "+
 		"GCSFuse storage profiles require a GKE cluster running %s or later with the Cloud Storage FUSE CSI driver enabled. "+
 		"Run '%s' to list the profiles available on this cluster, drop profile= to use an inline GCSFuse mount, "+
 		"or on non-GKE Kubernetes clusters use --mount \"<pvc-name>;<dest>\", --mount \"nfs://<server>/<export>;<dest>\", or --mount \"/host/path;<dest>\". See %s",
 		storageClass, minGCSFuseProfileGKEVersion, kubectlCommandLine(sm.orchestrator.kubeContext, "get", "storageclass", "-l", gcsFuseProfileSelector), gcsFuseProfileDocsURL)
 	if dryRun {
-		logging.Warn("%v. Writing the manifest anyway because this is a dry run.", err)
+		logging.Warn("%v. Writing the manifest anyway because this is a dry run.", notFoundErr)
 		return false, nil
 	}
-	return false, err
+	return false, notFoundErr
 }
 
 func (sm *StorageManager) runCloudStoragePreflight(projectID, clusterLocation string, profileMounts []profileMount, inlineBuckets []string, dryRun bool) error {
@@ -2494,7 +2624,7 @@ func requiredProfilePermissions(usesAnywhereCache bool) []string {
 	if usesAnywhereCache {
 		perms = append(perms, gcsFuseAnywhereCachePermissions...)
 	}
-	sort.Strings(perms)
+	slices.Sort(perms)
 	return perms
 }
 
@@ -2811,7 +2941,7 @@ func (g *GKEOrchestrator) verifyStorageGateways(manifest, jobSetName string) err
 	if len(claims) == 0 {
 		return nil
 	}
-	if _, err := g.getDynamicClient(); err != nil {
+	if _, err := g.requireKubeClient(); err != nil {
 		logging.Warn("Could not verify storage gateways: %v", err)
 		return nil
 	}

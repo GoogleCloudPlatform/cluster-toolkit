@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,19 +83,19 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 	}
 
 	var validated []string
-	mockDyn := &mockDynamicClient{
-		getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-			validated = append(validated, name)
-			return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name)
-		},
-	}
-
 	// The kubeconfig namespace deliberately differs from --gke-namespace so the
 	// test proves the seeded namespace (not the kubeconfig one) is validated.
-	kube := &countingKubeClient{MockKubeClient: MockKubeClient{Namespace: "kube-ctx-ns"}}
+	kube := &countingKubeClient{MockKubeClient: MockKubeClient{
+		Namespace: "kube-ctx-ns",
+		GetFunc: func(gvr schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+			if gvr == namespaceGVR {
+				validated = append(validated, name)
+			}
+			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+		},
+	}}
 	orc := &GKEOrchestrator{
 		executor:         mockExec,
-		dynClient:        mockDyn,
 		kubeClient:       kube,
 		kubeconfigLoader: staticLoader(clientcmdapi.NewConfig()),
 	}
@@ -124,16 +126,11 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 }
 
 const (
-	jobSetCRDGetCmd       = "kubectl get crd jobsets.jobset.x-k8s.io --ignore-not-found -o name --request-timeout=10s"
-	jobSetServiceGetCmd   = "kubectl get service jobset-webhook-service -n jobset-system --ignore-not-found -o name --request-timeout=10s"
-	jobSetEndpointsCmd    = "kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service -n jobset-system -o json --request-timeout=10s"
 	jobSetSelectorCmd     = "kubectl get service jobset-webhook-service -n jobset-system -o jsonpath={.spec.selector} --request-timeout=10s"
 	jobSetPodsCmd         = "kubectl get pods -n jobset-system -o json --request-timeout=10s"
 	jobSetRolloutCmd      = "kubectl rollout status deployment/jobset-controller-manager -n jobset-system --timeout=600s"
 	jobSetApplyCmd        = "kubectl apply -f"
 	authCanICreateCmd     = "kubectl auth can-i create"
-	readyEndpointsJSON    = `{"items":[{"endpoints":[{"addresses":["10.0.0.1"],"conditions":{"ready":true}}]}]}`
-	notReadyEndpointsJSON = `{"items":[{"endpoints":[{"addresses":["10.0.0.1"],"conditions":{"ready":false}}]}]}`
 	jobSetTestKubeContext = "gke_test-project_us-central1_test-cluster"
 	jobSetPinnedKubectl   = "kubectl --context " + jobSetTestKubeContext
 	testJobSetManifest    = `apiVersion: apps/v1
@@ -153,26 +150,40 @@ spec:
 `
 )
 
-var (
-	objectPresent     = shell.CommandResult{ExitCode: 0, Stdout: "object/present\n"}
-	objectAbsent      = shell.CommandResult{ExitCode: 0}
-	readForbidden     = shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): access denied"}
-	readUnreachable   = shell.CommandResult{ExitCode: 1, Stderr: "Unable to connect to the server"}
-	readyEndpoints    = shell.CommandResult{ExitCode: 0, Stdout: readyEndpointsJSON}
-	notReadyEndpoints = shell.CommandResult{ExitCode: 0, Stdout: notReadyEndpointsJSON}
-	commandOK         = shell.CommandResult{ExitCode: 0}
-	canIYes           = shell.CommandResult{ExitCode: 0, Stdout: "yes\n"}
-	legacySelector    = shell.CommandResult{ExitCode: 0, Stdout: `{"control-plane":"controller-manager"}`}
-	noPods            = shell.CommandResult{ExitCode: 0, Stdout: `{"items":[]}`}
-)
-
-func repeatResult(r shell.CommandResult, n int) []shell.CommandResult {
-	results := make([]shell.CommandResult, n)
-	for i := range results {
-		results[i] = r
-	}
-	return results
+type kubeGetResult struct {
+	present bool
+	err     error
 }
+
+type kubeListResult struct {
+	items []unstructured.Unstructured
+	err   error
+}
+
+type jobSetKubeState struct {
+	crd       kubeGetResult
+	service   kubeGetResult
+	endpoints []kubeListResult
+}
+
+var (
+	kubePresent       = kubeGetResult{present: true}
+	kubeAbsent        = kubeGetResult{}
+	kubeForbidden     = kubeGetResult{err: apierrors.NewForbidden(crdGVR.GroupResource(), jobSetCRDName, errors.New("access denied"))}
+	kubeUnreachable   = kubeGetResult{err: errors.New("api server error: Unable to connect to the server")}
+	kubeReadyEP       = kubeListResult{items: []unstructured.Unstructured{testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.1")}}
+	kubeNotReadyEP    = kubeListResult{items: []unstructured.Unstructured{testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, false, "10.0.0.1")}}
+	kubeEmptyEP       = kubeListResult{}
+	kubeForbiddenEP   = kubeListResult{err: apierrors.NewForbidden(endpointSliceGVR.GroupResource(), jobSetWebhookServiceName, errors.New("access denied"))}
+	kubeUnreachableEP = kubeListResult{err: errors.New("api server error: Unable to connect to the server")}
+	kubeMalformedEP   = kubeListResult{items: []unstructured.Unstructured{{Object: map[string]any{"endpoints": "not-an-array"}}}}
+
+	readForbidden  = shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): access denied"}
+	commandOK      = shell.CommandResult{ExitCode: 0}
+	canIYes        = shell.CommandResult{ExitCode: 0, Stdout: "yes\n"}
+	legacySelector = shell.CommandResult{ExitCode: 0, Stdout: `{"control-plane":"controller-manager"}`}
+	noPods         = shell.CommandResult{ExitCode: 0, Stdout: `{"items":[]}`}
+)
 
 func commandsWithPrefix(m *MockExecutor, prefix string) []string {
 	var cmds []string
@@ -194,9 +205,9 @@ func generatedJobSetManifest() string {
 }
 
 // newJobSetTestOrchestrator wires responses into an orchestrator with no poll delay, an isolated
-// home directory, and an HTTP client and prompt that fail the test if JobSet manifests are
-// downloaded or the user is prompted.
-func newJobSetTestOrchestrator(t *testing.T, responses map[string][]shell.CommandResult) (*GKEOrchestrator, *MockExecutor) {
+// home directory, a MockKubeClient backed by state, and an HTTP client and prompt that fail the
+// test if JobSet manifests are downloaded or the user is prompted.
+func newJobSetTestOrchestrator(t *testing.T, state *jobSetKubeState, responses map[string][]shell.CommandResult) (*GKEOrchestrator, *MockExecutor, *MockKubeClient) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -211,14 +222,57 @@ func newJobSetTestOrchestrator(t *testing.T, responses map[string][]shell.Comman
 	}
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 
+	if state == nil {
+		state = &jobSetKubeState{}
+	}
+	epIdx := 0
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		GetCounts:  map[string]int{},
+		ListCounts: map[string]int{},
+		GetFunc: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+			switch {
+			case gvr == crdGVR && name == jobSetCRDName:
+				if state.crd.err != nil {
+					return nil, state.crd.err
+				}
+				if state.crd.present {
+					obj := testCRDObject(jobSetCRDName)
+					return &obj, nil
+				}
+			case gvr == serviceGVR && ns == jobSetNamespace && name == jobSetWebhookServiceName:
+				if state.service.err != nil {
+					return nil, state.service.err
+				}
+				if state.service.present {
+					obj := testServiceObject(jobSetNamespace, jobSetWebhookServiceName)
+					return &obj, nil
+				}
+			}
+			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+		},
+		ListFunc: func(gvr schema.GroupVersionResource, _, _, _ string) ([]unstructured.Unstructured, error) {
+			if gvr != endpointSliceGVR {
+				return nil, nil
+			}
+			if epIdx >= len(state.endpoints) {
+				return nil, fmt.Errorf("unexpected EndpointSlice read #%d", epIdx+1)
+			}
+			res := state.endpoints[epIdx]
+			epIdx++
+			return res.items, res.err
+		},
+	}
+
 	mockExec := NewMockExecutor(responses)
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = kc
 	orc.kubeContext = jobSetTestKubeContext
 	orc.httpClient = &mockHTTPClient{getFunc: func(url string) (*http.Response, error) {
 		t.Fatalf("unexpected download of %s", url)
 		return nil, nil
 	}}
-	return orc, mockExec
+	return orc, mockExec, kc
 }
 
 func serveJobSetManifest(orc *GKEOrchestrator, status int, body string) {
@@ -254,7 +308,9 @@ func assertEveryKubectlCallPinned(t *testing.T, m *MockExecutor, ctx string) {
 	if len(m.contexts) != kubectlCalls {
 		t.Errorf("%d of %d kubectl calls carried --context; want all of them", len(m.contexts), kubectlCalls)
 	}
-	m.assertAllKubectlPinned(t, ctx)
+	if kubectlCalls > 0 {
+		m.assertAllKubectlPinned(t, ctx)
+	}
 }
 
 func assertContainsAll(t *testing.T, got string, want, notWant []string) {
@@ -281,62 +337,64 @@ func TestJobSetWebhookWaitBudget(t *testing.T) {
 func TestCheckAndInstallJobSetCRD_ExistingInstallWaitsWithoutModifying(t *testing.T) {
 	tests := []struct {
 		name              string
-		crd, service      shell.CommandResult
-		endpoints         []shell.CommandResult
+		crd, service      kubeGetResult
+		endpoints         []kubeListResult
 		wantServiceCalls  int
 		wantEndpointCalls int
 	}{
 		{
 			name: "webhook ready on first read skips Service read",
-			crd:  objectPresent, service: objectPresent,
-			endpoints:         []shell.CommandResult{readyEndpoints},
+			crd:  kubePresent, service: kubePresent,
+			endpoints:         []kubeListResult{kubeReadyEP},
 			wantServiceCalls:  0,
 			wantEndpointCalls: 1,
 		},
 		{
 			name: "controller pod replacement: no ready endpoint until the third read",
-			crd:  objectPresent, service: objectPresent,
-			endpoints:         []shell.CommandResult{notReadyEndpoints, {ExitCode: 0, Stdout: `{"items":[]}`}, readyEndpoints},
+			crd:  kubePresent, service: kubePresent,
+			endpoints:         []kubeListResult{kubeNotReadyEP, kubeEmptyEP, kubeReadyEP},
 			wantServiceCalls:  1,
 			wantEndpointCalls: 3,
 		},
 		{
 			name: "transient endpoint read failure, then ready",
-			crd:  objectPresent, service: objectPresent,
-			endpoints:         []shell.CommandResult{readUnreachable, readyEndpoints},
+			crd:  kubePresent, service: kubePresent,
+			endpoints:         []kubeListResult{kubeUnreachableEP, kubeReadyEP},
 			wantServiceCalls:  1,
 			wantEndpointCalls: 2,
 		},
 		{
 			name: "forbidden reads count as installed and healthy",
-			crd:  readForbidden, service: readForbidden,
-			endpoints:         []shell.CommandResult{readForbidden},
+			crd:  kubeForbidden, service: kubeForbidden,
+			endpoints:         []kubeListResult{kubeForbiddenEP},
 			wantServiceCalls:  1,
 			wantEndpointCalls: 1,
 		},
 		{
 			name: "present CRD with forbidden endpoint read verifies Service once",
-			crd:  objectPresent, service: objectPresent,
-			endpoints:         []shell.CommandResult{readForbidden},
+			crd:  kubePresent, service: kubePresent,
+			endpoints:         []kubeListResult{kubeForbiddenEP},
 			wantServiceCalls:  1,
 			wantEndpointCalls: 1,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, map[string][]shell.CommandResult{
-				jobSetCRDGetCmd:     {tc.crd},
-				jobSetServiceGetCmd: {tc.service},
-				jobSetEndpointsCmd:  tc.endpoints,
+			orc, mockExec, kc := newJobSetTestOrchestrator(t, &jobSetKubeState{
+				crd:       tc.crd,
+				service:   tc.service,
+				endpoints: tc.endpoints,
+			}, map[string][]shell.CommandResult{
+				"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
 			})
 
 			if err := resolveJobSetOnlyForTest(orc); err != nil {
 				t.Fatalf("checkAndInstallJobSetCRD() error = %v, want nil", err)
 			}
-			if got := callsWithPrefix(mockExec, jobSetServiceGetCmd); got != tc.wantServiceCalls {
+			if got := kc.GetCounts["services"]; got != tc.wantServiceCalls {
 				t.Errorf("Service reads = %d, want %d", got, tc.wantServiceCalls)
 			}
-			if got := callsWithPrefix(mockExec, jobSetEndpointsCmd); got != tc.wantEndpointCalls {
+			if got := kc.ListCounts["endpointslices"]; got != tc.wantEndpointCalls {
 				t.Errorf("EndpointSlice reads = %d, want %d", got, tc.wantEndpointCalls)
 			}
 			assertNoJobSetMutation(t, mockExec)
@@ -349,13 +407,13 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallNeverReady(t *testing.T) {
 	podsJSON := `{"items":[{"metadata":{"name":"jobset-controller-manager-abc","labels":{"control-plane":"controller-manager"}},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`
 	tests := []struct {
 		name          string
-		endpoints     []shell.CommandResult
+		endpoints     []kubeListResult
 		want, notWant []string
 		wantDiagnosis bool
 	}{
 		{
 			name:      "readable but no ready endpoint",
-			endpoints: repeatResult(notReadyEndpoints, jobSetWebhookPollAttempts),
+			endpoints: slices.Repeat([]kubeListResult{kubeNotReadyEP}, jobSetWebhookPollAttempts),
 			want: []string{
 				"JobSet is installed but its webhook is not ready, and gcluster did not modify the existing JobSet installation: ",
 				"the JobSet webhook Service jobset-system/jobset-webhook-service has no ready endpoint after ",
@@ -369,13 +427,13 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallNeverReady(t *testing.T) {
 		},
 		{
 			name:          "readable at first, then the last read fails",
-			endpoints:     append([]shell.CommandResult{notReadyEndpoints}, repeatResult(readUnreachable, jobSetWebhookPollAttempts-1)...),
+			endpoints:     append([]kubeListResult{kubeNotReadyEP}, slices.Repeat([]kubeListResult{kubeUnreachableEP}, jobSetWebhookPollAttempts-1)...),
 			want:          []string{"has no ready endpoint after ", "the last read failed: ", "Unable to connect to the server", "failurePolicy: Fail"},
 			wantDiagnosis: true,
 		},
 		{
 			name:      "endpoints never readable",
-			endpoints: repeatResult(readUnreachable, jobSetWebhookPollAttempts),
+			endpoints: slices.Repeat([]kubeListResult{kubeUnreachableEP}, jobSetWebhookPollAttempts),
 			want: []string{
 				"gcluster did not modify the existing JobSet installation",
 				"could not read the endpoints of Service jobset-system/jobset-webhook-service for ",
@@ -387,12 +445,13 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallNeverReady(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, map[string][]shell.CommandResult{
-				jobSetCRDGetCmd:     {objectPresent},
-				jobSetServiceGetCmd: {objectPresent},
-				jobSetEndpointsCmd:  tc.endpoints,
-				jobSetSelectorCmd:   {{ExitCode: 0, Stdout: `{"app.kubernetes.io/instance":"jobset","app.kubernetes.io/managed-by":"kustomize","app.kubernetes.io/name":"jobset","control-plane":"controller-manager"}`}},
-				jobSetPodsCmd:       {{ExitCode: 0, Stdout: podsJSON}},
+			orc, mockExec, kc := newJobSetTestOrchestrator(t, &jobSetKubeState{
+				crd:       kubePresent,
+				service:   kubePresent,
+				endpoints: tc.endpoints,
+			}, map[string][]shell.CommandResult{
+				jobSetSelectorCmd: {{ExitCode: 0, Stdout: `{"app.kubernetes.io/instance":"jobset","app.kubernetes.io/managed-by":"kustomize","app.kubernetes.io/name":"jobset","control-plane":"controller-manager"}`}},
+				jobSetPodsCmd:     {{ExitCode: 0, Stdout: podsJSON}},
 			})
 
 			err := resolveJobSetOnlyForTest(orc)
@@ -400,7 +459,7 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallNeverReady(t *testing.T) {
 				t.Fatal("checkAndInstallJobSetCRD() error = nil, want timeout error")
 			}
 			assertContainsAll(t, err.Error(), tc.want, tc.notWant)
-			if got := callsWithPrefix(mockExec, jobSetEndpointsCmd); got != jobSetWebhookPollAttempts {
+			if got := kc.ListCounts["endpointslices"]; got != jobSetWebhookPollAttempts {
 				t.Errorf("EndpointSlice reads = %d, want %d", got, jobSetWebhookPollAttempts)
 			}
 			wantDiagnosisReads := 0
@@ -416,10 +475,11 @@ func TestCheckAndInstallJobSetCRD_ExistingInstallNeverReady(t *testing.T) {
 }
 
 func TestWaitForJobSetWebhookEndpoints_StopsAtDeadline(t *testing.T) {
-	orc, mockExec := newJobSetTestOrchestrator(t, map[string][]shell.CommandResult{
-		jobSetEndpointsCmd: repeatResult(notReadyEndpoints, jobSetWebhookPollAttempts),
-		jobSetSelectorCmd:  {legacySelector},
-		jobSetPodsCmd:      {noPods},
+	orc, _, kc := newJobSetTestOrchestrator(t, &jobSetKubeState{
+		endpoints: slices.Repeat([]kubeListResult{kubeNotReadyEP}, jobSetWebhookPollAttempts),
+	}, map[string][]shell.CommandResult{
+		jobSetSelectorCmd: {legacySelector},
+		jobSetPodsCmd:     {noPods},
 	})
 	origTimeout := jobSetWebhookWaitTimeout
 	t.Cleanup(func() { jobSetWebhookWaitTimeout = origTimeout })
@@ -431,23 +491,23 @@ func TestWaitForJobSetWebhookEndpoints_StopsAtDeadline(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "has no ready endpoint after ") {
 		t.Fatalf("waitForJobSetWebhookEndpoints() error = %v, want a no-ready-endpoint timeout", err)
 	}
-	if got := callsWithPrefix(mockExec, jobSetEndpointsCmd); got != 1 {
+	if got := kc.ListCounts["endpointslices"]; got != 1 {
 		t.Errorf("EndpointSlice reads = %d, want 1", got)
 	}
 }
 
 func TestCheckAndInstallJobSetCRD_MalformedEndpointsIsHardError(t *testing.T) {
-	orc, mockExec := newJobSetTestOrchestrator(t, map[string][]shell.CommandResult{
-		jobSetCRDGetCmd:     {objectPresent},
-		jobSetServiceGetCmd: {objectPresent},
-		jobSetEndpointsCmd:  {{ExitCode: 0, Stdout: "not json"}},
-	})
+	orc, mockExec, kc := newJobSetTestOrchestrator(t, &jobSetKubeState{
+		crd:       kubePresent,
+		service:   kubePresent,
+		endpoints: []kubeListResult{kubeMalformedEP},
+	}, nil)
 
 	err := resolveJobSetOnlyForTest(orc)
 	if err == nil || !strings.Contains(err.Error(), "failed to parse EndpointSlices") {
 		t.Fatalf("checkAndInstallJobSetCRD() error = %v, want parse error", err)
 	}
-	if got := callsWithPrefix(mockExec, jobSetEndpointsCmd); got != 1 {
+	if got := kc.ListCounts["endpointslices"]; got != 1 {
 		t.Errorf("EndpointSlice reads = %d, want 1", got)
 	}
 	assertNoJobSetMutation(t, mockExec)
@@ -478,23 +538,26 @@ func TestCheckAndInstallJobSetCRD_PartialInstallNeverModifies(t *testing.T) {
 	// A recovery file on disk may come from another cluster, and the CRD must never be restored from a different release.
 	never := []string{".gcluster", "restore the CRD"}
 	tests := []struct {
-		name         string
-		crd, service shell.CommandResult
-		endpoints    []shell.CommandResult
-		wantCalls    int
-		want         []string
+		name           string
+		crd, service   kubeGetResult
+		endpoints      []kubeListResult
+		wantKubeReads  int
+		wantKubectlRaw int
+		want           []string
 	}{
-		{name: "CRD without webhook Service", crd: objectPresent, service: objectAbsent, endpoints: []shell.CommandResult{noPods}, wantCalls: 3, want: crdOnly},
-		{name: "unreadable CRD and missing Service", crd: readForbidden, service: objectAbsent, wantCalls: 3, want: crdOnly},
-		{name: "webhook Service without CRD", crd: objectAbsent, service: objectPresent, wantCalls: 2, want: serviceOnly},
-		{name: "missing CRD and unreadable Service", crd: objectAbsent, service: readForbidden, wantCalls: 3, want: serviceOnly},
+		{name: "CRD without webhook Service", crd: kubePresent, service: kubeAbsent, endpoints: []kubeListResult{kubeEmptyEP}, wantKubeReads: 3, want: crdOnly},
+		{name: "unreadable CRD and missing Service", crd: kubeForbidden, service: kubeAbsent, wantKubeReads: 2, wantKubectlRaw: 1, want: crdOnly},
+		{name: "webhook Service without CRD", crd: kubeAbsent, service: kubePresent, wantKubeReads: 2, want: serviceOnly},
+		{name: "missing CRD and unreadable Service", crd: kubeAbsent, service: kubeForbidden, wantKubeReads: 2, wantKubectlRaw: 1, want: serviceOnly},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, map[string][]shell.CommandResult{
-				jobSetCRDGetCmd:     {tc.crd},
-				jobSetServiceGetCmd: {tc.service},
-				jobSetEndpointsCmd:  tc.endpoints,
+			orc, mockExec, kc := newJobSetTestOrchestrator(t, &jobSetKubeState{
+				crd:       tc.crd,
+				service:   tc.service,
+				endpoints: tc.endpoints,
+			}, map[string][]shell.CommandResult{
+				"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
 			})
 
 			err := resolveJobSetOnlyForTest(orc)
@@ -502,8 +565,12 @@ func TestCheckAndInstallJobSetCRD_PartialInstallNeverModifies(t *testing.T) {
 				t.Fatal("checkAndInstallJobSetCRD() error = nil, want partial installation error")
 			}
 			assertContainsAll(t, err.Error(), tc.want, never)
-			if got := len(mockExec.calls); got != tc.wantCalls {
-				t.Errorf("kubectl calls = %d, want %d; calls: %v", got, tc.wantCalls, mockExec.calls)
+			gotReads := kc.GetCounts["customresourcedefinitions"] + kc.GetCounts["services"] + kc.ListCounts["endpointslices"]
+			if gotReads != tc.wantKubeReads {
+				t.Errorf("KubeClient reads = %d, want %d (gets=%v lists=%v)", gotReads, tc.wantKubeReads, kc.GetCounts, kc.ListCounts)
+			}
+			if got := len(mockExec.calls); got != tc.wantKubectlRaw {
+				t.Errorf("kubectl calls = %d, want %d; calls: %v", got, tc.wantKubectlRaw, mockExec.calls)
 			}
 			assertNoJobSetMutation(t, mockExec)
 			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
@@ -513,52 +580,58 @@ func TestCheckAndInstallJobSetCRD_PartialInstallNeverModifies(t *testing.T) {
 
 func TestCheckAndInstallJobSetCRD_ReadErrorsNeverModify(t *testing.T) {
 	tests := []struct {
-		name      string
-		responses map[string][]shell.CommandResult
-		wantErr   string
+		name    string
+		state   jobSetKubeState
+		wantErr string
 	}{
 		{
-			name:      "CRD read fails",
-			responses: map[string][]shell.CommandResult{jobSetCRDGetCmd: {readUnreachable}},
-			wantErr:   "failed to check for the JobSet CRD",
+			name:    "CRD read fails",
+			state:   jobSetKubeState{crd: kubeUnreachable},
+			wantErr: "failed to check for the JobSet CRD",
 		},
 		{
-			name:      "Service read fails when CRD is absent",
-			responses: map[string][]shell.CommandResult{jobSetCRDGetCmd: {objectAbsent}, jobSetServiceGetCmd: {readUnreachable}},
-			wantErr:   "failed to check for the JobSet webhook Service",
+			name:    "Service read fails when CRD is absent",
+			state:   jobSetKubeState{crd: kubeAbsent, service: kubeUnreachable},
+			wantErr: "failed to check for the JobSet webhook Service",
 		},
 		{
-			name:      "Service read fails when CRD exists and endpoints are not ready",
-			responses: map[string][]shell.CommandResult{jobSetCRDGetCmd: {objectPresent}, jobSetEndpointsCmd: {noPods}, jobSetServiceGetCmd: {readUnreachable}},
-			wantErr:   "failed to check for the JobSet webhook Service",
+			name:    "Service read fails when CRD exists and endpoints are not ready",
+			state:   jobSetKubeState{crd: kubePresent, endpoints: []kubeListResult{kubeEmptyEP}, service: kubeUnreachable},
+			wantErr: "failed to check for the JobSet webhook Service",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, tc.responses)
+			state := tc.state
+			orc, mockExec, _ := newJobSetTestOrchestrator(t, &state, nil)
 
 			err := resolveJobSetOnlyForTest(orc)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "Unable to connect to the server") {
-				t.Fatalf("checkAndInstallJobSetCRD() error = %v, want %q with the kubectl error", err, tc.wantErr)
+				t.Fatalf("checkAndInstallJobSetCRD() error = %v, want %q with the API error", err, tc.wantErr)
 			}
 			assertNoJobSetMutation(t, mockExec)
 		})
 	}
 }
 
+func freshJobSetKubeState() *jobSetKubeState {
+	return &jobSetKubeState{
+		crd:       kubeAbsent,
+		service:   kubeAbsent,
+		endpoints: []kubeListResult{kubeReadyEP},
+	}
+}
+
 func freshJobSetResponses() map[string][]shell.CommandResult {
 	return map[string][]shell.CommandResult{
-		jobSetCRDGetCmd:     {objectAbsent},
-		jobSetServiceGetCmd: {objectAbsent},
-		authCanICreateCmd:   repeatResult(canIYes, len(addonInstallPermissionChecks)),
-		jobSetApplyCmd:      {commandOK},
-		jobSetRolloutCmd:    {commandOK},
-		jobSetEndpointsCmd:  {readyEndpoints},
+		authCanICreateCmd: slices.Repeat([]shell.CommandResult{canIYes}, len(addonInstallPermissionChecks)),
+		jobSetApplyCmd:    {commandOK},
+		jobSetRolloutCmd:  {commandOK},
 	}
 }
 
 func TestCheckAndInstallJobSetCRD_FreshClusterInstalls(t *testing.T) {
-	orc, mockExec := newJobSetTestOrchestrator(t, freshJobSetResponses())
+	orc, mockExec, _ := newJobSetTestOrchestrator(t, freshJobSetKubeState(), freshJobSetResponses())
 	serveJobSetManifest(orc, http.StatusOK, testJobSetManifest)
 
 	if err := resolveJobSetOnlyForTest(orc); err != nil {
@@ -566,12 +639,12 @@ func TestCheckAndInstallJobSetCRD_FreshClusterInstalls(t *testing.T) {
 	}
 	// Every checked resource is cluster-scoped, so a namespaced RoleBinding must not count.
 	wantChecks := []string{
-		"kubectl auth can-i create namespaces --all-namespaces",
-		"kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io --all-namespaces",
-		"kubectl auth can-i create clusterroles.rbac.authorization.k8s.io --all-namespaces",
-		"kubectl auth can-i create clusterrolebindings.rbac.authorization.k8s.io --all-namespaces",
-		"kubectl auth can-i create mutatingwebhookconfigurations.admissionregistration.k8s.io --all-namespaces",
-		"kubectl auth can-i create validatingwebhookconfigurations.admissionregistration.k8s.io --all-namespaces",
+		"kubectl auth can-i create namespaces --all-namespaces --request-timeout=10s",
+		"kubectl auth can-i create customresourcedefinitions.apiextensions.k8s.io --all-namespaces --request-timeout=10s",
+		"kubectl auth can-i create clusterroles.rbac.authorization.k8s.io --all-namespaces --request-timeout=10s",
+		"kubectl auth can-i create clusterrolebindings.rbac.authorization.k8s.io --all-namespaces --request-timeout=10s",
+		"kubectl auth can-i create mutatingwebhookconfigurations.admissionregistration.k8s.io --all-namespaces --request-timeout=10s",
+		"kubectl auth can-i create validatingwebhookconfigurations.admissionregistration.k8s.io --all-namespaces --request-timeout=10s",
 	}
 	if got := commandsWithPrefix(mockExec, authCanICreateCmd); !slices.Equal(got, wantChecks) {
 		t.Errorf("permission checks = %q, want %q", got, wantChecks)
@@ -590,7 +663,7 @@ func TestCheckAndInstallJobSetCRD_FreshClusterWithoutPermissions(t *testing.T) {
 	responses := freshJobSetResponses()
 	canINo := shell.CommandResult{ExitCode: 1, Stdout: "no\n"}
 	responses[authCanICreateCmd] = []shell.CommandResult{canIYes, canINo, canIYes, canINo, canIYes, canIYes}
-	orc, mockExec := newJobSetTestOrchestrator(t, responses)
+	orc, mockExec, _ := newJobSetTestOrchestrator(t, freshJobSetKubeState(), responses)
 
 	err := resolveJobSetOnlyForTest(orc)
 	if err == nil {
@@ -610,28 +683,28 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 	const waitHint = "Later runs of gcluster will wait for the JobSet controller and will not apply the manifests again"
 	tests := []struct {
 		name          string
-		setup         func(t *testing.T, orc *GKEOrchestrator, responses map[string][]shell.CommandResult)
+		setup         func(t *testing.T, orc *GKEOrchestrator, state *jobSetKubeState, responses map[string][]shell.CommandResult)
 		wantErr       string
 		wantApplyHint bool
 		wantWaitHint  bool
 	}{
 		{
 			name: "manifest download fails",
-			setup: func(t *testing.T, orc *GKEOrchestrator, _ map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, _ map[string][]shell.CommandResult) {
 				serveJobSetManifest(orc, http.StatusInternalServerError, "")
 			},
 			wantErr: "received status code 500",
 		},
 		{
 			name: "manifest is not valid YAML",
-			setup: func(t *testing.T, orc *GKEOrchestrator, _ map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, _ map[string][]shell.CommandResult) {
 				serveJobSetManifest(orc, http.StatusOK, "kind: [unclosed")
 			},
 			wantErr: "failed to decode YAML document",
 		},
 		{
 			name: "home directory is unknown",
-			setup: func(t *testing.T, orc *GKEOrchestrator, _ map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, _ map[string][]shell.CommandResult) {
 				t.Setenv("HOME", "")
 				t.Setenv("USERPROFILE", "")
 			},
@@ -639,7 +712,7 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 		},
 		{
 			name: "generated manifests directory cannot be created",
-			setup: func(t *testing.T, orc *GKEOrchestrator, _ map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, _ map[string][]shell.CommandResult) {
 				homeFile := filepath.Join(t.TempDir(), "home-is-a-file")
 				if err := os.WriteFile(homeFile, nil, 0644); err != nil {
 					t.Fatal(err)
@@ -651,7 +724,7 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 		},
 		{
 			name: "generated manifest cannot be written",
-			setup: func(t *testing.T, orc *GKEOrchestrator, _ map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, _ map[string][]shell.CommandResult) {
 				if err := os.MkdirAll(generatedJobSetManifest(), 0755); err != nil {
 					t.Fatal(err)
 				}
@@ -660,7 +733,7 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 		},
 		{
 			name: "kubectl apply fails",
-			setup: func(t *testing.T, orc *GKEOrchestrator, responses map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, responses map[string][]shell.CommandResult) {
 				responses[jobSetApplyCmd] = []shell.CommandResult{{ExitCode: 1, Stderr: "admission webhook denied the request"}}
 			},
 			wantErr:       "admission webhook denied the request",
@@ -668,7 +741,7 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 		},
 		{
 			name: "controller rollout fails",
-			setup: func(t *testing.T, orc *GKEOrchestrator, responses map[string][]shell.CommandResult) {
+			setup: func(t *testing.T, orc *GKEOrchestrator, _ *jobSetKubeState, responses map[string][]shell.CommandResult) {
 				responses[jobSetRolloutCmd] = []shell.CommandResult{{ExitCode: 1, Stderr: "deadline exceeded"}}
 				responses[jobSetSelectorCmd] = []shell.CommandResult{legacySelector}
 				responses[jobSetPodsCmd] = []shell.CommandResult{noPods}
@@ -678,8 +751,8 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 		},
 		{
 			name: "webhook never becomes ready",
-			setup: func(t *testing.T, orc *GKEOrchestrator, responses map[string][]shell.CommandResult) {
-				responses[jobSetEndpointsCmd] = repeatResult(notReadyEndpoints, jobSetWebhookPollAttempts)
+			setup: func(t *testing.T, orc *GKEOrchestrator, state *jobSetKubeState, responses map[string][]shell.CommandResult) {
+				state.endpoints = slices.Repeat([]kubeListResult{kubeNotReadyEP}, jobSetWebhookPollAttempts)
 				responses[jobSetSelectorCmd] = []shell.CommandResult{legacySelector}
 				responses[jobSetPodsCmd] = []shell.CommandResult{noPods}
 			},
@@ -689,10 +762,11 @@ func TestCheckAndInstallJobSetCRD_FreshInstallFailureHints(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			state := freshJobSetKubeState()
 			responses := freshJobSetResponses()
-			orc, mockExec := newJobSetTestOrchestrator(t, responses)
+			orc, mockExec, _ := newJobSetTestOrchestrator(t, state, responses)
 			serveJobSetManifest(orc, http.StatusOK, testJobSetManifest)
-			tc.setup(t, orc, responses)
+			tc.setup(t, orc, state, responses)
 
 			err := resolveJobSetOnlyForTest(orc)
 			if err == nil {
@@ -749,97 +823,84 @@ func TestWriteGeneratedManifest(t *testing.T) {
 	}
 }
 
-func TestResourceExists(t *testing.T) {
-	tests := []struct {
-		name            string
-		kind, rname, ns string
-		result          shell.CommandResult
-		wantArgs        string
-		wantExists      bool
-		wantForbidden   bool
-		wantErrContains string
-	}{
-		{
-			name: "cluster-scoped object found", kind: "crd", rname: "jobsets.jobset.x-k8s.io",
-			result:     shell.CommandResult{ExitCode: 0, Stdout: "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io\n"},
-			wantArgs:   "get crd jobsets.jobset.x-k8s.io --ignore-not-found -o name --request-timeout=10s",
-			wantExists: true,
-		},
-		{
-			name: "namespaced object absent", kind: "service", rname: "jobset-webhook-service", ns: "jobset-system",
-			result:   shell.CommandResult{ExitCode: 0},
-			wantArgs: "get service jobset-webhook-service -n jobset-system --ignore-not-found -o name --request-timeout=10s",
-		},
-		{
-			name: "forbidden counts as existing", kind: "service", rname: "jobset-webhook-service", ns: "jobset-system",
-			result:        readForbidden,
-			wantArgs:      "get service jobset-webhook-service -n jobset-system --ignore-not-found -o name --request-timeout=10s",
-			wantExists:    true,
-			wantForbidden: true,
-		},
-		{
-			name: "other failure is an error", kind: "crd", rname: "jobsets.jobset.x-k8s.io",
-			result:          readUnreachable,
-			wantArgs:        "get crd jobsets.jobset.x-k8s.io --ignore-not-found -o name --request-timeout=10s",
-			wantErrContains: "Unable to connect to the server",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var gotArgs string
-			orc := &GKEOrchestrator{executor: &mockExecutor{executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-				gotArgs = strings.Join(args, " ")
-				return tc.result
-			}}}
-
-			exists, forbidden, err := orc.checkResourceExists(tc.kind, tc.rname, tc.ns)
-			if gotArgs != tc.wantArgs {
-				t.Errorf("kubectl args = %q, want %q", gotArgs, tc.wantArgs)
-			}
-			if tc.wantErrContains != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErrContains) {
-					t.Fatalf("checkResourceExists() error = %v, want error containing %q", err, tc.wantErrContains)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("checkResourceExists() error = %v, want nil", err)
-			}
-			if exists != tc.wantExists || forbidden != tc.wantForbidden {
-				t.Errorf("checkResourceExists() = (%v, %v), want (%v, %v)", exists, forbidden, tc.wantExists, tc.wantForbidden)
-			}
-		})
-	}
-}
-
 func TestServiceEndpointsReady(t *testing.T) {
 	tests := []struct {
 		name           string
-		result         shell.CommandResult
+		items          []unstructured.Unstructured
+		listErr        error
 		wantReady      bool
 		wantForbidden  bool
 		wantUnreadable bool
 		wantOtherErr   bool
 	}{
-		{name: "ready endpoint", result: readyEndpoints, wantReady: true},
-		{name: "endpoint without a ready condition counts as ready", result: shell.CommandResult{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.1"],"conditions":{}}]}]}`}, wantReady: true},
-		{name: "ready endpoint without addresses", result: shell.CommandResult{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"conditions":{"ready":true}}]}]}`}},
-		{name: "no ready endpoint", result: notReadyEndpoints},
-		{name: "forbidden counts as ready", result: readForbidden, wantReady: true, wantForbidden: true},
-		{name: "failed read is retryable", result: readUnreachable, wantUnreadable: true},
-		{name: "malformed response is a hard error", result: shell.CommandResult{ExitCode: 0, Stdout: "not json"}, wantOtherErr: true},
+		{
+			name: "ready endpoint",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": []any{map[string]any{"addresses": []any{"10.0.0.1"}, "conditions": map[string]any{"ready": true}}},
+			}}},
+			wantReady: true,
+		},
+		{
+			name: "endpoint without a ready condition counts as ready",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": []any{map[string]any{"addresses": []any{"10.0.0.1"}, "conditions": map[string]any{}}},
+			}}},
+			wantReady: true,
+		},
+		{
+			name: "endpoint with explicit null ready condition counts as ready",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": []any{map[string]any{"addresses": []any{"10.0.0.1"}, "conditions": map[string]any{"ready": nil}}},
+			}}},
+			wantReady: true,
+		},
+		{
+			name: "ready endpoint without addresses",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": []any{map[string]any{"conditions": map[string]any{"ready": true}}},
+			}}},
+		},
+		{
+			name: "no ready endpoint",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": []any{map[string]any{"addresses": []any{"10.0.0.1"}, "conditions": map[string]any{"ready": false}}},
+			}}},
+		},
+		{
+			name:          "forbidden counts as ready",
+			listErr:       apierrors.NewForbidden(endpointSliceGVR.GroupResource(), "kueue-webhook-service", errors.New("denied")),
+			wantReady:     true,
+			wantForbidden: true,
+		},
+		{
+			name:           "failed read is retryable",
+			listErr:        errors.New("Unable to connect to the server"),
+			wantUnreadable: true,
+		},
+		{
+			name: "malformed response is a hard error",
+			items: []unstructured.Unstructured{{Object: map[string]any{
+				"endpoints": "not-an-array",
+			}}},
+			wantOtherErr: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var gotArgs string
-			orc := &GKEOrchestrator{executor: &mockExecutor{executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-				gotArgs = strings.Join(args, " ")
-				return tc.result
-			}}}
+			kc := &MockKubeClient{
+				Objects:            map[string][]unstructured.Unstructured{"endpointslices": tc.items},
+				ListErrs:           map[string]error{"endpointslices": tc.listErr},
+				ListNamespaces:     map[string]string{},
+				ListLabelSelectors: map[string]string{},
+			}
+			orc := &GKEOrchestrator{kubeClient: kc}
 
 			ready, forbidden, err := orc.checkServiceEndpointsReady("kueue-system", "kueue-webhook-service")
-			if want := "get endpointslice -l kubernetes.io/service-name=kueue-webhook-service -n kueue-system -o json --request-timeout=10s"; gotArgs != want {
-				t.Errorf("kubectl args = %q, want %q", gotArgs, want)
+			if kc.ListNamespaces["endpointslices"] != "kueue-system" {
+				t.Errorf("list namespace = %q, want kueue-system", kc.ListNamespaces["endpointslices"])
+			}
+			if want := "kubernetes.io/service-name=kueue-webhook-service"; kc.ListLabelSelectors["endpointslices"] != want {
+				t.Errorf("list selector = %q, want %q", kc.ListLabelSelectors["endpointslices"], want)
 			}
 			if ready != tc.wantReady || forbidden != tc.wantForbidden {
 				t.Errorf("(ready, forbidden) = (%v, %v), want (%v, %v)", ready, forbidden, tc.wantReady, tc.wantForbidden)
@@ -972,7 +1033,7 @@ func TestDiagnoseJobSetWebhook(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, tc.responses)
+			orc, mockExec, _ := newJobSetTestOrchestrator(t, nil, tc.responses)
 			assertContainsAll(t, orc.diagnoseJobSetWebhook(), tc.want, tc.notWant)
 			assertNoJobSetMutation(t, mockExec)
 			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
@@ -983,14 +1044,18 @@ func TestDiagnoseJobSetWebhook(t *testing.T) {
 // recordingKubeClient wraps MockKubeClient with per-object GetResource errors and records every object read.
 type recordingKubeClient struct {
 	MockKubeClient
+	readsMu sync.Mutex
 	getErrs map[string]error // keyed like reads
 	reads   []string         // "<resource>.<group>/<version> <namespace>/<name>"
 }
 
 func (c *recordingKubeClient) GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
 	key := fmt.Sprintf("%s/%s %s/%s", gvr.GroupResource(), gvr.Version, namespace, name)
+	c.readsMu.Lock()
 	c.reads = append(c.reads, key)
-	if err := c.getErrs[key]; err != nil {
+	err := c.getErrs[key]
+	c.readsMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	return c.MockKubeClient.GetResource(gvr, namespace, name)
@@ -1069,9 +1134,13 @@ func TestCheckNoLiveJobSetObjects(t *testing.T) {
 	}
 
 	t.Run("client init failure fails closed", func(t *testing.T) {
-		orc := &GKEOrchestrator{kubeconfigLoader: staticLoader(clientcmdapi.NewConfig())}
-		if err := orc.checkNoLiveJobSetObjects(); err == nil {
-			t.Fatal("checkNoLiveJobSetObjects() error = nil, want the Kubernetes client error")
+		orc := &GKEOrchestrator{
+			kubeContext:      jobSetTestKubeContext,
+			kubeconfigLoader: staticLoader(clientcmdapi.NewConfig()),
+		}
+		err := orc.checkNoLiveJobSetObjects()
+		if err == nil || !strings.Contains(err.Error(), "failed to get kubeconfig") {
+			t.Fatalf("checkNoLiveJobSetObjects() error = %v, want kubeconfig client init error", err)
 		}
 	})
 }
@@ -1079,64 +1148,89 @@ func TestCheckNoLiveJobSetObjects(t *testing.T) {
 func TestCheckAndInstallJobSetCRD_AbortsWhenNamespaceHasJobSetObjects(t *testing.T) {
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "deployments"}, "jobset-controller-manager", errors.New("RBAC: access denied"))
 	tests := []struct {
-		name    string
-		kube    KubeClient
-		wantErr string
+		name       string
+		newKube    func() KubeClient
+		wantPrefix string
+		wantErr    string
 	}{
 		{
 			name: "leftover Kustomize Deployment",
-			kube: &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
-				"deployments": {liveJobSetUnstructured("Deployment", "jobset-controller-manager")},
-			}},
+			newKube: func() KubeClient {
+				return &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
+					"deployments": {liveJobSetUnstructured("Deployment", "jobset-controller-manager")},
+				}}
+			},
 			wantErr: "Deployment jobset-system/jobset-controller-manager already exists",
 		},
 		{
 			name: "leftover Helm Deployment",
-			kube: &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
-				"deployments": {liveJobSetUnstructured("Deployment", "jobset-controller")},
-			}},
+			newKube: func() KubeClient {
+				return &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
+					"deployments": {liveJobSetUnstructured("Deployment", "jobset-controller")},
+				}}
+			},
 			wantErr: "Deployment jobset-system/jobset-controller already exists",
 		},
 		{
 			name: "webhook Service created concurrently",
-			kube: &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
-				"services": {liveJobSetUnstructured("Service", "jobset-webhook-service")},
-			}},
+			newKube: func() KubeClient {
+				svcReads := 0
+				return &MockKubeClient{
+					GetFunc: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
+						if gvr == serviceGVR && ns == jobSetNamespace && name == jobSetWebhookServiceName {
+							svcReads++
+							if svcReads > 1 {
+								obj := liveJobSetUnstructured("Service", jobSetWebhookServiceName)
+								return &obj, nil
+							}
+						}
+						return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+					},
+				}
+			},
 			wantErr: "Service jobset-system/jobset-webhook-service already exists",
 		},
 		{
 			name: "leftover metrics Service",
-			kube: &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
-				"services": {liveJobSetUnstructured("Service", "jobset-controller-manager-metrics-service")},
-			}},
+			newKube: func() KubeClient {
+				return &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
+					"services": {liveJobSetUnstructured("Service", "jobset-controller-manager-metrics-service")},
+				}}
+			},
 			wantErr: "Service jobset-system/jobset-controller-manager-metrics-service already exists",
 		},
 		{
-			name:    "Deployment read forbidden",
-			kube:    &recordingKubeClient{getErrs: map[string]error{liveDeploymentRead: forbidden}},
+			name: "Deployment read forbidden",
+			newKube: func() KubeClient {
+				return &recordingKubeClient{getErrs: map[string]error{liveDeploymentRead: forbidden}}
+			},
 			wantErr: "failed to check whether JobSet Deployment jobset-system/jobset-controller-manager already exists",
 		},
 		{
-			name:    "metrics Service read fails",
-			kube:    &recordingKubeClient{getErrs: map[string]error{liveMetricsServiceRead: errors.New("connection reset by peer")}},
+			name: "metrics Service read fails",
+			newKube: func() KubeClient {
+				return &recordingKubeClient{getErrs: map[string]error{liveMetricsServiceRead: errors.New("connection reset by peer")}}
+			},
 			wantErr: "failed to check whether JobSet Service jobset-system/jobset-controller-manager-metrics-service already exists",
 		},
 		{
-			name:    "Kubernetes client cannot be created",
-			kube:    nil,
-			wantErr: "kubeconfig",
+			name:       "Kubernetes client cannot be created",
+			newKube:    func() KubeClient { return nil },
+			wantPrefix: "failed to check for the JobSet CRD: ",
+			wantErr:    "kubeconfig",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc, mockExec := newJobSetTestOrchestrator(t, freshJobSetResponses())
-			orc.kubeClient = tc.kube
+			orc, mockExec, _ := newJobSetTestOrchestrator(t, freshJobSetKubeState(), freshJobSetResponses())
+			orc.kubeClient = tc.newKube()
 
 			err := resolveJobSetOnlyForTest(orc)
 			if err == nil {
 				t.Fatal("checkAndInstallJobSetCRD() error = nil, want an error")
 			}
-			assertContainsAll(t, err.Error(), []string{"failed to install JobSet: ", tc.wantErr}, []string{"apply -f"})
+			prefix := cmp.Or(tc.wantPrefix, "failed to install JobSet: ")
+			assertContainsAll(t, err.Error(), []string{prefix, tc.wantErr}, []string{"apply -f"})
 			assertNoJobSetMutation(t, mockExec, authCanICreateCmd)
 			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
 			if _, statErr := os.Stat(generatedJobSetManifest()); !os.IsNotExist(statErr) {
@@ -1183,9 +1277,11 @@ func TestInitialize_LocationFallback(t *testing.T) {
 	}
 	job.ClusterLocation = loc
 
-	err = orc.populateClusterMetadata(job)
-	if err != nil {
-		t.Fatalf("populateClusterMetadata failed: %v", err)
+	if err := orc.prepareClusterMetadata(job); err != nil {
+		t.Fatalf("prepareClusterMetadata failed: %v", err)
+	}
+	if err := orc.ensureClusterCapacity(); err != nil {
+		t.Fatalf("ensureClusterCapacity failed: %v", err)
 	}
 
 	if job.ClusterLocation != "us-central1" {
@@ -1358,7 +1454,6 @@ func TestValidateNamespaceExists(t *testing.T) {
 		name          string
 		namespace     string
 		kubeClient    KubeClient
-		dynClient     dynamic.Interface
 		wantErr       bool
 		wantErrSubstr string
 	}{
@@ -1366,58 +1461,52 @@ func TestValidateNamespaceExists(t *testing.T) {
 			name:          "kubeconfig namespace lookup failure is propagated",
 			namespace:     "",
 			kubeClient:    &MockKubeClient{Err: fmt.Errorf("failed to initialize Kubernetes client")},
-			dynClient:     nil,
 			wantErr:       true,
 			wantErrSubstr: "failed to initialize Kubernetes client",
 		},
 		{
-			name:       "namespace exists",
-			namespace:  "exists",
-			kubeClient: &MockKubeClient{Namespace: "exists"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
-				},
+			name:      "namespace exists",
+			namespace: "exists",
+			kubeClient: &MockKubeClient{
+				Namespace: "exists",
+				Objects:   map[string][]unstructured.Unstructured{"namespaces": {testNamespaceObject("exists")}},
 			},
 			wantErr: false,
 		},
 		{
-			name:       "explicit --gke-namespace override wins over kubeconfig namespace",
-			namespace:  "custom-job-ns",
-			kubeClient: &MockKubeClient{Namespace: "default-kube-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+			name:      "explicit --gke-namespace override wins over kubeconfig namespace",
+			namespace: "custom-job-ns",
+			kubeClient: &MockKubeClient{
+				Namespace: "default-kube-ns",
+				GetFunc: func(_ schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
 					if name != "custom-job-ns" {
 						return nil, fmt.Errorf("expected Get for custom-job-ns, got %s", name)
 					}
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
+					obj := testNamespaceObject(name)
+					return &obj, nil
 				},
 			},
 			wantErr: false,
 		},
 		{
-			name:       "falls back to kubeconfig namespace when --gke-namespace unset",
-			namespace:  "",
-			kubeClient: &MockKubeClient{Namespace: "kube-ctx-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+			name:      "falls back to kubeconfig namespace when --gke-namespace unset",
+			namespace: "",
+			kubeClient: &MockKubeClient{
+				Namespace: "kube-ctx-ns",
+				GetFunc: func(_ schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
 					if name != "kube-ctx-ns" {
 						return nil, fmt.Errorf("expected Get for kube-ctx-ns, got %s", name)
 					}
-					return &unstructured.Unstructured{Object: map[string]interface{}{"kind": "Namespace"}}, nil
+					obj := testNamespaceObject(name)
+					return &obj, nil
 				},
 			},
 			wantErr: false,
 		},
 		{
-			name:       "namespace does not exist",
-			namespace:  "nonexistent",
-			kubeClient: &MockKubeClient{Namespace: "nonexistent"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name)
-				},
-			},
+			name:          "namespace does not exist",
+			namespace:     "nonexistent",
+			kubeClient:    &MockKubeClient{Namespace: "nonexistent"},
 			wantErr:       true,
 			wantErrSubstr: `target namespace "nonexistent" does not exist on GKE cluster "test-cluster"`,
 		},
@@ -1425,40 +1514,33 @@ func TestValidateNamespaceExists(t *testing.T) {
 			name:          "empty namespace",
 			namespace:     "",
 			kubeClient:    &MockKubeClient{ExplicitEmpty: true},
-			dynClient:     &mockDynamicClient{},
 			wantErr:       true,
 			wantErrSubstr: `target namespace cannot be empty for GKE cluster "test-cluster". Please pass --gke-namespace, or set a default namespace in your kubeconfig context`,
 		},
 		{
-			name:       "403 forbidden (RBAC restricted user proceeds with warning)",
-			namespace:  "restricted-ns",
-			kubeClient: &MockKubeClient{Namespace: "restricted-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, name, fmt.Errorf("user cannot get resource"))
-				},
+			name:      "403 forbidden (RBAC restricted user proceeds with warning)",
+			namespace: "restricted-ns",
+			kubeClient: &MockKubeClient{
+				Namespace: "restricted-ns",
+				GetErr:    apierrors.NewForbidden(namespaceGVR.GroupResource(), "restricted-ns", fmt.Errorf("user cannot get resource")),
 			},
 			wantErr: false,
 		},
 		{
-			name:       "403 forbidden string error (RBAC restricted user proceeds with warning)",
-			namespace:  "restricted-string-ns",
-			kubeClient: &MockKubeClient{Namespace: "restricted-string-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, fmt.Errorf("Error from server (Forbidden): namespaces %q is forbidden", name)
-				},
+			name:      "403 forbidden string error (RBAC restricted user proceeds with warning)",
+			namespace: "restricted-string-ns",
+			kubeClient: &MockKubeClient{
+				Namespace: "restricted-string-ns",
+				GetErr:    fmt.Errorf("Error from server (Forbidden): namespaces %q is forbidden", "restricted-string-ns"),
 			},
 			wantErr: false,
 		},
 		{
-			name:       "other API error is wrapped",
-			namespace:  "some-ns",
-			kubeClient: &MockKubeClient{Namespace: "some-ns"},
-			dynClient: &mockDynamicClient{
-				getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-					return nil, fmt.Errorf("connection refused")
-				},
+			name:      "other API error is wrapped",
+			namespace: "some-ns",
+			kubeClient: &MockKubeClient{
+				Namespace: "some-ns",
+				GetErr:    fmt.Errorf("connection refused"),
 			},
 			wantErr:       true,
 			wantErrSubstr: `failed to verify existence of namespace "some-ns" on cluster "test-cluster": connection refused`,
@@ -1470,7 +1552,6 @@ func TestValidateNamespaceExists(t *testing.T) {
 			// Mirrors SubmitJob, which seeds g.namespace from job.GKENamespace.
 			orch := &GKEOrchestrator{
 				kubeClient: tt.kubeClient,
-				dynClient:  tt.dynClient,
 				namespace:  tt.namespace,
 			}
 
@@ -1866,55 +1947,32 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 
 func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
 	versionProbeCalls := 0
-	getDepCalls := 0
 	rolloutCalls := 0
-	priorityClassListCalls := 0
 
 	mock := &mockExecutor{
 		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "/version") {
 				versionProbeCalls++
-				return shell.CommandResult{ExitCode: 0}
-			}
-			if strings.Contains(fullCmd, "kubectl get crd") {
-				return shell.CommandResult{ExitCode: 0, Stdout: "found"}
-			}
-			if strings.Contains(fullCmd, "kubectl get deployment kueue-controller-manager") {
-				getDepCalls++
-				return shell.CommandResult{
-					ExitCode: 0,
-					Stdout:   `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.16.1"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`,
-				}
 			}
 			if strings.Contains(fullCmd, "kubectl rollout status") {
 				rolloutCalls++
-				return shell.CommandResult{ExitCode: 0}
-			}
-			if strings.Contains(fullCmd, "kubectl get endpointslice") {
-				return shell.CommandResult{
-					ExitCode: 0,
-					Stdout:   `{"items":[{"endpoints":[{"addresses":["10.4.1.3"],"conditions":{"ready":true}}]}]}`,
-				}
-			}
-			if strings.HasPrefix(fullCmd, "kubectl get priorityclass") {
-				priorityClassListCalls++
-				return shell.CommandResult{
-					ExitCode: 0,
-					Stdout:   "system-node-critical high medium",
-				}
 			}
 			return shell.CommandResult{ExitCode: 0}
 		},
 	}
 
+	kc := testHealthyAddonsKubeClient("default")
+	kc.GetCounts = map[string]int{}
+	kc.ListCounts = map[string]int{}
+	kc.Objects["priorityclasses"] = []unstructured.Unstructured{
+		testPriorityClassObject("system-node-critical"),
+		testPriorityClassObject("high"),
+		testPriorityClassObject("medium"),
+	}
 	orc := newTestGKEOrchestrator(mock)
 	orc.namespace = "default"
-	orc.dynClient = &mockDynamicClient{
-		getFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-			return &unstructured.Unstructured{}, nil
-		},
-	}
+	orc.kubeClient = kc
 	job := &orchestrator.JobDefinition{
 		ClusterName:       "test-cluster",
 		ClusterLocation:   "us-central1-a",
@@ -1927,14 +1985,20 @@ func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
 	if versionProbeCalls != 0 {
 		t.Errorf("ValidateClusterState /version probe calls = %d, want 0 (already probed in configureKubectl)", versionProbeCalls)
 	}
-	if getDepCalls != 1 {
-		t.Errorf("ValidateClusterState kueue deployment get calls = %d, want 1", getDepCalls)
+	if got := kc.GetCounts["deployments"]; got != 1 {
+		t.Errorf("ValidateClusterState kueue deployment get calls = %d, want 1", got)
 	}
 	if rolloutCalls != 0 {
 		t.Errorf("ValidateClusterState kueue rollout status calls = %d, want 0 when healthy", rolloutCalls)
 	}
-	if priorityClassListCalls != 1 {
-		t.Errorf("ValidateClusterState priorityclass list calls = %d, want 1", priorityClassListCalls)
+	if got := kc.ListCounts["priorityclasses"]; got != 1 {
+		t.Errorf("ValidateClusterState priorityclass list calls = %d, want 1", got)
+	}
+	if got := kc.GetCounts["services"]; got != 0 {
+		t.Errorf("ValidateClusterState services get calls = %d, want 0 (healthy JobSet uses EndpointSlices directly)", got)
+	}
+	if got := kc.ListCounts["endpointslices"]; got != 2 {
+		t.Errorf("ValidateClusterState endpointslices list calls = %d, want 2 (1 JobSet + 1 Kueue)", got)
 	}
 }
 
@@ -1966,16 +2030,14 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 			Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-h100-80gb", AcceleratorCount: "8"}},
 		},
 	}
-	a3Caps := MachineTypeCap{Accelerators: []struct {
-		Count int    `json:"guestAcceleratorCount"`
-		Type  string `json:"guestAcceleratorType"`
-	}{{Count: 8, Type: "nvidia-h100-80gb"}}}
+	a3Caps := MachineTypeCap{Accelerators: []MachineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}}}
 	readyDaemonSet := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"metadata": map[string]interface{}{"name": "multitier-driver-uid-123"},
 			"status": map[string]interface{}{
 				"desiredNumberScheduled": int64(4),
 				"numberReady":            int64(4),
+				"updatedNumberScheduled": int64(4),
 			},
 		},
 	}
@@ -2219,6 +2281,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 						"metadata": map[string]interface{}{"name": name},
 						"status": map[string]interface{}{
 							"desiredNumberScheduled": int64(4),
+							"updatedNumberScheduled": int64(4),
 							"numberReady":            int64(0),
 						},
 					},
@@ -2244,7 +2307,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 				return &unstructured.Unstructured{
 					Object: map[string]interface{}{
 						"metadata": map[string]interface{}{"name": name},
-						"status":   map[string]interface{}{"desiredNumberScheduled": int64(4), "numberReady": int64(3)},
+						"status":   map[string]interface{}{"desiredNumberScheduled": int64(4), "updatedNumberScheduled": int64(4), "numberReady": int64(3)},
 					},
 				}, nil
 			},
@@ -2435,6 +2498,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 							"observedGeneration":     obsGen,
 							"desiredNumberScheduled": int64(4),
 							"numberReady":            int64(4),
+							"updatedNumberScheduled": int64(4),
 						},
 					},
 				}, nil
@@ -2619,6 +2683,100 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 			wantErr:       true,
 			wantErrSubstr: "has only 2 of 4 pods updated to the latest version; wait for the rollout to finish",
 		},
+		{
+			name: "omitted updatedNumberScheduled (zero value) fails readiness",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{"tolerations": []interface{}{tpuToleration}},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return &unstructured.Unstructured{
+					Object: map[string]interface{}{
+						"metadata": map[string]interface{}{"name": name},
+						"status": map[string]interface{}{
+							"desiredNumberScheduled": int64(4),
+							"numberReady":            int64(4),
+						},
+					},
+				}, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "has only 0 of 4 pods updated to the latest version; wait for the rollout to finish",
+		},
+		{
+			name: "GKE NO_SCHEDULE and NO_EXECUTE node pool taints normalize to Kubernetes toleration effects",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-tainted",
+					InitialNodeCount: 1,
+					Config: gkeNodePoolConfig{
+						MachineType: "ct6e-standard-4t",
+						Taints: []gkeTaint{
+							{Key: "google.com/tpu", Value: "present", Effect: "NO_SCHEDULE"},
+							{Key: "team.io/dedicated", Value: "ml", Effect: "NO_EXECUTE"},
+						},
+					},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec": map[string]interface{}{
+						"tolerations": []interface{}{
+							tpuToleration,
+							map[string]interface{}{"key": "team.io/dedicated", "operator": "Equal", "value": "ml", "effect": "NoExecute"},
+						},
+					},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "GKE NO_SCHEDULE node pool taint without matching toleration is rejected",
+			job: &orchestrator.JobDefinition{
+				GKEMTCEnabled:          true,
+				GKEMTCRamdiskDirectory: "/local/ramdisk",
+				MachineType:            "ct6e-standard-4t",
+			},
+			clusterDesc: gkeCluster{
+				NodePools: []gkeJobNodePool{{
+					Name:             "tpu-tainted",
+					InitialNodeCount: 1,
+					Config: gkeNodePoolConfig{
+						MachineType: "ct6e-standard-4t",
+						Taints: []gkeTaint{
+							{Key: "google.com/tpu", Value: "present", Effect: "NO_SCHEDULE"},
+						},
+					},
+				}},
+			},
+			cr: &unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "default", "uid": "uid-123"},
+					"spec":     map[string]interface{}{},
+				},
+			},
+			getDS: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
+				return readyDaemonSet, nil
+			},
+			wantErr:       true,
+			wantErrSubstr: "google.com/tpu=present:NoSchedule",
+		},
 	}
 
 	for _, tt := range tests {
@@ -2671,55 +2829,6 @@ func assertWantErrSubstr(t *testing.T, err error, wantErr bool, wantErrSubstr st
 		}
 	} else if err != nil {
 		t.Errorf("expected no error, got: %v", err)
-	}
-}
-
-func TestDefaultKubeClient_ListResourcesFieldSelectorAndLazySync(t *testing.T) {
-	setupMockMachineConfig(t)
-	var gotFieldSelector string
-	dyn := &mockDynamicClient{
-		listFunc: func(_ context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-			gotFieldSelector = opts.FieldSelector
-			return &unstructured.UnstructuredList{
-				Items: []unstructured.Unstructured{makeDockerConfigSecret("dyn-sec", "registry.local")},
-			}, nil
-		},
-	}
-
-	if kc := (&GKEOrchestrator{}).usableKubeClient(); kc != nil {
-		t.Fatalf("expected usableKubeClient()=nil when no client, dynamic client, or context is set, got %T", kc)
-	}
-
-	orc := newCachedTestOrchestrator()
-	orc.kubeClient = &DefaultKubeClient{}
-	orc.dynClient = dyn
-	orc.namespace = "lazy-ns"
-
-	kc := orc.usableKubeClient()
-	if kc == nil {
-		t.Fatalf("expected usableKubeClient() to sync d.dynClient from g.dynClient")
-	}
-
-	opts, err := orc.PrepareManifestOptions(orchestrator.JobDefinition{
-		WorkloadName:    "lazy-sec-job",
-		CommandToRun:    "echo hi",
-		ComputeType:     "n2-standard-4",
-		MachineType:     "n2-standard-4",
-		ClusterLocation: "us-central1-a",
-		NumSlices:       1,
-		NodesPerSlice:   1,
-	}, "registry.local/app:v1", JobProfile{IsCPUMachine: true, CapacityCount: 4}, false, false)
-	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
-	}
-	if gotFieldSelector != "type="+string(corev1.SecretTypeDockerConfigJson) {
-		t.Errorf("fieldSelector = %q, want type=kubernetes.io/dockerconfigjson", gotFieldSelector)
-	}
-	if !strings.Contains(opts.ImagePullSecrets, "dyn-sec") {
-		t.Errorf("expected dyn-sec in ImagePullSecrets, got %q", opts.ImagePullSecrets)
-	}
-	if _, err := kc.ListResources(k8s.SecretGVR, "lazy-ns", "app=demo", ""); err != nil || gotFieldSelector != "" {
-		t.Errorf("expected empty fieldSelector passthrough on generic ListResources, got %q (err=%v)", gotFieldSelector, err)
 	}
 }
 
@@ -2836,71 +2945,70 @@ func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
 	}
 }
 
-func makeAddonMatrixResponses(jsState, kueueState addonState, canIAllowed bool) map[string][]shell.CommandResult {
-	res := map[string][]shell.CommandResult{}
+func makeAddonMatrixKubeClient(jsState, kueueState addonState) *MockKubeClient {
+	objs := map[string][]unstructured.Unstructured{
+		"namespaces":      {testNamespaceObject("default")},
+		"priorityclasses": {testPriorityClassObject("high")},
+	}
+	var crds, endpoints, deps []unstructured.Unstructured
 	switch jsState {
 	case addonStateInstalled:
-		res["kubectl get crd jobsets.jobset.x-k8s.io"] = []shell.CommandResult{{ExitCode: 0, Stdout: "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io\n"}}
-		res["kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service"] = []shell.CommandResult{{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`}}
+		crds = append(crds, testCRDObject(jobSetCRDName))
+		endpoints = append(endpoints, testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.2"))
 	case addonStatePartial:
-		res["kubectl get crd jobsets.jobset.x-k8s.io"] = []shell.CommandResult{{ExitCode: 0, Stdout: "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io\n"}}
-		res["kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service"] = []shell.CommandResult{{ExitCode: 0, Stdout: `{"items":[]}`}}
-		res["kubectl get service jobset-webhook-service"] = []shell.CommandResult{{ExitCode: 0, Stdout: ""}}
+		crds = append(crds, testCRDObject(jobSetCRDName))
 	case addonStateMissing:
-		res["kubectl get crd jobsets.jobset.x-k8s.io"] = []shell.CommandResult{{ExitCode: 0, Stdout: ""}}
-		res["kubectl get service jobset-webhook-service"] = []shell.CommandResult{{ExitCode: 0, Stdout: ""}}
+		// Ready post-install endpoints (only read after kubectl apply when CRD was missing).
+		endpoints = append(endpoints, testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.2"))
 	}
 	switch kueueState {
 	case addonStateInstalled:
-		res["kubectl get crd clusterqueues.kueue.x-k8s.io"] = []shell.CommandResult{{ExitCode: 0, Stdout: "clusterqueues.kueue.x-k8s.io\n"}}
-		res["kubectl get deployment kueue-controller-manager"] = []shell.CommandResult{{ExitCode: 0, Stdout: `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.16.0"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`}}
-		res["kubectl get endpointslice -l kubernetes.io/service-name=kueue-webhook-service"] = []shell.CommandResult{{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.3"],"conditions":{"ready":true}}]}]}`}}
+		crds = append(crds, testCRDObject(kueueCRDName))
+		deps = append(deps, testKueueDeploymentObject("v0.16.0", 1, 1))
+		endpoints = append(endpoints, testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3"))
 	case addonStatePartial:
-		res["kubectl get crd clusterqueues.kueue.x-k8s.io"] = []shell.CommandResult{{ExitCode: 0, Stdout: "clusterqueues.kueue.x-k8s.io\n"}}
-		res["kubectl get deployment kueue-controller-manager"] = []shell.CommandResult{{ExitCode: 1, Stderr: `Error from server (NotFound): deployments.apps "kueue-controller-manager" not found`}}
+		crds = append(crds, testCRDObject(kueueCRDName))
 	case addonStateMissing:
-		res["kubectl get crd clusterqueues.kueue.x-k8s.io"] = []shell.CommandResult{{ExitCode: 1, Stderr: `Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "clusterqueues.kueue.x-k8s.io" not found`}}
-		res["kubectl get deployment kueue-controller-manager"] = []shell.CommandResult{{ExitCode: 1, Stderr: `Error from server (NotFound): deployments.apps "kueue-controller-manager" not found`}}
+		// Ready post-install endpoints (only read after kubectl apply when CRD was missing).
+		endpoints = append(endpoints, testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3"))
 	}
+	if len(crds) > 0 {
+		objs["customresourcedefinitions"] = crds
+	}
+	if len(deps) > 0 {
+		objs["deployments"] = deps
+	}
+	if len(endpoints) > 0 {
+		objs["endpointslices"] = endpoints
+	}
+	return &MockKubeClient{
+		Namespace:    "default",
+		Objects:      objs,
+		FilterLabels: true,
+	}
+}
+
+func makeAddonMatrixResponses(canIAllowed bool) map[string][]shell.CommandResult {
 	canIOut := "no\n"
 	if canIAllowed {
 		canIOut = "yes\n"
 	}
-	res["kubectl auth can-i"] = slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: canIOut}}, 12)
-	res["kubectl apply"] = slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "applied"}}, 8)
-	res["kubectl rollout status"] = slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "rolled out"}}, 4)
-	res["kubectl delete -f"] = slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4)
-	res["kubectl get resourceflavor"] = []shell.CommandResult{{ExitCode: 0, Stdout: ""}}
-	res["kubectl get priorityclass"] = []shell.CommandResult{{ExitCode: 0, Stdout: "high"}}
-	return res
+	return map[string][]shell.CommandResult{
+		"kubectl auth can-i":     slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: canIOut}}, 12),
+		"kubectl apply":          slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "applied"}}, 8),
+		"kubectl rollout status": slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "rolled out"}}, 4),
+		"kubectl delete -f":      slices.Repeat([]shell.CommandResult{{ExitCode: 0}}, 4),
+	}
 }
 
 func makeInstallReadyAddonOrchestrator(t *testing.T, mode orchestrator.Type, jsState, kueueState addonState) (*GKEOrchestrator, *MockExecutor) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	responses := makeAddonMatrixResponses(jsState, kueueState, true)
-	if jsState == addonStateMissing {
-		responses["kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service"] = []shell.CommandResult{
-			{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`},
-		}
-	}
-	if kueueState == addonStateMissing {
-		responses["kubectl get deployment kueue-controller-manager"] = append(
-			responses["kubectl get deployment kueue-controller-manager"],
-			shell.CommandResult{ExitCode: 0, Stdout: `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.16.0"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`},
-		)
-		responses["kubectl get endpointslice -l kubernetes.io/service-name=kueue-webhook-service"] = []shell.CommandResult{
-			{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.3"],"conditions":{"ready":true}}]}]}`},
-		}
-	}
-	mockExec := NewMockExecutor(responses)
+	mockExec := NewMockExecutor(makeAddonMatrixResponses(true))
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.mode = mode
 	orc.kubeContext = "test-ctx"
-	orc.kubeClient = &MockKubeClient{
-		Namespace: "default",
-		GetErr:    apierrors.NewNotFound(schema.GroupResource{Resource: "deployments"}, "jobset-controller-manager"),
-	}
+	orc.kubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
 	orc.httpClient = &mockHTTPClient{
 		getFunc: func(string) (*http.Response, error) {
 			return &http.Response{
@@ -2916,6 +3024,7 @@ type addonMatrixCase struct {
 	name           string
 	mode           orchestrator.Type
 	scheme         k8s.LabelScheme
+	computeType    string
 	jsState        addonState
 	kueueState     addonState
 	interactive    bool
@@ -2964,7 +3073,7 @@ func runAddonMatrixCase(t *testing.T, tc addonMatrixCase) {
 		return tc.promptAnswers[idx], true
 	}
 
-	err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "test-cluster"}, tc.dryRun)
+	err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "test-cluster", ComputeType: tc.computeType}, tc.dryRun)
 	assertAddonMatrixOutcome(t, tc, orc, mockExec, err, promptCalls, probeCalls)
 }
 
@@ -3017,6 +3126,17 @@ func TestResolveClusterAddons_PolicyMatrix(t *testing.T) {
 			name: "partial_kueue_fails_fast_even_on_dry_run",
 			mode: orchestrator.TypeK8s, jsState: addonStateInstalled, kueueState: addonStatePartial,
 			dryRun: true, wantErr: "Kueue is only partly installed",
+		},
+		{
+			name: "tpu_slice_missing_kueue_silent_continue_zero_probe_zero_prompt",
+			mode: orchestrator.TypeK8s, scheme: k8s.SchemeTPUSlice, computeType: "tpu7x", jsState: addonStateInstalled, kueueState: addonStateMissing,
+			interactive: true, connected: true, wantJobSet: true, wantKueue: false,
+		},
+		{
+			name: "tpu_slice_cpu_workload_missing_kueue_prompts_normally",
+			mode: orchestrator.TypeK8s, scheme: k8s.SchemeTPUSlice, computeType: "n2-standard-8", jsState: addonStateInstalled, kueueState: addonStateMissing,
+			interactive: true, promptAnswers: []string{"2"}, connected: true,
+			wantJobSet: true, wantKueue: false, wantPrompts: 1, wantProbes: 1,
 		},
 		{
 			name: "interactive_connected_k8s_both_missing_choice_continue_single_prompt",
@@ -3090,7 +3210,14 @@ func TestResolveClusterAddons_PolicyMatrix(t *testing.T) {
 func TestResolveClusterAddons_DisableEnvVars(t *testing.T) {
 	t.Parallel()
 	mockExec := NewMockExecutor(nil)
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		GetCounts:  map[string]int{},
+		ListCounts: map[string]int{},
+		GetErr:     errors.New("unexpected KubeClient GetResource"),
+	}
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = kc
 	orc.mode = orchestrator.TypeK8s
 	probeCalls := 0
 	orc.connectivity = &connectivityChecker{
@@ -3109,8 +3236,114 @@ func TestResolveClusterAddons_DisableEnvVars(t *testing.T) {
 	if orc.jobSetEnabled() || orc.kueueEnabled() {
 		t.Fatalf("expected both add-ons disabled, got jobset=%v kueue=%v", orc.jobSetEnabled(), orc.kueueEnabled())
 	}
-	if len(mockExec.calls) != 0 || probeCalls != 0 {
-		t.Fatalf("expected 0 kubectl/probe calls when disabled, got kubectl=%v probes=%d", mockExec.calls, probeCalls)
+	if len(kc.GetCounts) != 0 || len(kc.ListCounts) != 0 || len(mockExec.calls) != 0 || probeCalls != 0 {
+		t.Fatalf("expected 0 API/kubectl/probe calls when disabled, got gets=%v lists=%v kubectl=%v probes=%d", kc.GetCounts, kc.ListCounts, mockExec.calls, probeCalls)
+	}
+}
+
+func TestClassifyBothAddons_DisabledEnvAndClientErrors(t *testing.T) {
+	bothOff := &GKEOrchestrator{
+		connectivity: &connectivityChecker{
+			getenv: func(k string) string {
+				if k == disableJobSetEnvVar || k == disableKueueEnvVar {
+					return "1"
+				}
+				return ""
+			},
+		},
+	}
+	js, kueue, err := bothOff.classifyBothAddons()
+	if err != nil || js.state != addonStateDisabled || kueue.state != addonStateDisabled {
+		t.Fatalf("classifyBothAddons(both disabled, nil client) = (%+v, %+v, %v), want both Disabled and nil err", js, kueue, err)
+	}
+
+	jsOff := &GKEOrchestrator{
+		connectivity: &connectivityChecker{
+			getenv: func(k string) string {
+				if k == disableJobSetEnvVar {
+					return "1"
+				}
+				return ""
+			},
+		},
+	}
+	if _, _, err := jsOff.classifyBothAddons(); err == nil || !strings.Contains(err.Error(), "failed to verify Kueue CRD status") {
+		t.Fatalf("classifyBothAddons(jsDisabled, no client) err = %v, want Kueue CRD status error", err)
+	}
+}
+
+func TestClassifyBothAddons_Dual403DeterministicOrder(t *testing.T) {
+	var rawGroups []string
+	mockExec := &mockExecutor{
+		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+			full := name + " " + strings.Join(args, " ")
+			if idx := strings.Index(full, "/apis/"); idx >= 0 {
+				rawGroups = append(rawGroups, strings.Fields(full[idx:])[0])
+			}
+			return shell.CommandResult{ExitCode: 0, Stdout: `{}`}
+		},
+	}
+	kc := &MockKubeClient{
+		GetErrs: map[string]error{
+			"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), "crd", errors.New("denied")),
+			"services":                  apierrors.NewForbidden(serviceGVR.GroupResource(), "svc", errors.New("denied")),
+			"deployments":               apierrors.NewForbidden(deploymentGVR.GroupResource(), "dep", errors.New("denied")),
+		},
+	}
+	orc := &GKEOrchestrator{executor: mockExec, kubeClient: kc, kubeContext: "ctx-shared"}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	js, kueue, err := orc.classifyBothAddons()
+	if err != nil {
+		t.Fatalf("classifyBothAddons(dual 403) err = %v", err)
+	}
+	if js.state != addonStateInstalled || kueue.state != addonStateInstalled || !kueue.depForbidden {
+		t.Fatalf("states = (js=%v, kueue=%v, depForbidden=%v), want Installed/Installed/true", js.state, kueue.state, kueue.depForbidden)
+	}
+	wantGroups := []string{"/apis/jobset.x-k8s.io", "/apis/kueue.x-k8s.io"}
+	if !slices.Equal(rawGroups, wantGroups) {
+		t.Errorf("/apis discovery order = %v, want %v", rawGroups, wantGroups)
+	}
+	_, errLogs := snap()
+	jsIdx := strings.Index(errLogs, jobSetCRDName)
+	kueueIdx := strings.Index(errLogs, "Kueue CRD (403 Forbidden)")
+	if jsIdx < 0 || kueueIdx < 0 || jsIdx > kueueIdx {
+		t.Errorf("expected deterministic JobSet-before-Kueue 403 warnings, got:\n%s", errLogs)
+	}
+}
+
+func TestClassifyBothAddons_ErrorSuppressionAndRawErrors(t *testing.T) {
+	jsErr := errors.New("apiserver reset")
+	kc := &MockKubeClient{
+		GetErrs: map[string]error{
+			"customresourcedefinitions/" + jobSetCRDName: jsErr,
+		},
+		Objects: map[string][]unstructured.Unstructured{
+			"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+			"deployments":               {testKueueDeploymentObject(defaultKueueVersion, 1, 1)},
+		},
+	}
+	orc := &GKEOrchestrator{executor: NewMockExecutor(nil), kubeClient: kc}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	_, _, err := orc.classifyBothAddons()
+	if !errors.Is(err, jsErr) {
+		t.Fatalf("classifyBothAddons() err = %v, want wrapped %v", err, jsErr)
+	}
+	infoOut, _ := snap()
+	if strings.Contains(infoOut, "Kueue CRD found") || strings.Contains(infoOut, "Kueue deployment found") {
+		t.Errorf("Kueue probe logs leaked on JobSet error:\n%s", infoOut)
+	}
+
+	crdBoom := errors.New("crd timeout")
+	depBoom := errors.New("dep timeout")
+	if _, err := orc.classifyKueueRaw(&MockKubeClient{GetErrs: map[string]error{"customresourcedefinitions": crdBoom}}); !errors.Is(err, crdBoom) {
+		t.Fatalf("classifyKueueRaw(crdErr) = %v, want wrapped %v", err, crdBoom)
+	}
+	if _, err := orc.classifyKueueRaw(&MockKubeClient{GetErrs: map[string]error{"deployments": depBoom}}); !errors.Is(err, depBoom) {
+		t.Fatalf("classifyKueueRaw(depErr) = %v, want wrapped %v", err, depBoom)
 	}
 }
 
@@ -3237,20 +3470,169 @@ func TestConnectivityChecker_ExplicitAirGapEnvOverridesDefault(t *testing.T) {
 }
 
 func TestResolveClusterAddons_OlderKueuePreservedInTypeK8s(t *testing.T) {
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd jobsets.jobset.x-k8s.io":                                        {{ExitCode: 0, Stdout: "crd/jobsets"}},
-		"kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service": {{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`}},
-		"kubectl get crd clusterqueues.kueue.x-k8s.io":                                   {{ExitCode: 0, Stdout: "crd/clusterqueues"}},
-		"kubectl get deployment kueue-controller-manager":                                {{ExitCode: 0, Stdout: `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.10.2"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`}},
-		"kubectl get endpointslice -l kubernetes.io/service-name=kueue-webhook-service":  {{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.3"],"conditions":{"ready":true}}]}]}`}},
-	})
+	mockExec := NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.mode = orchestrator.TypeK8s
+	kc := testHealthyAddonsKubeClient("default")
+	kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
+	orc.kubeClient = kc
 	if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "k8s"}, false); err != nil {
 		t.Fatalf("resolveClusterAddons(older Kueue on TypeK8s) err = %v", err)
 	}
 	if len(commandsWithPrefix(mockExec, "kubectl delete")) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
 		t.Errorf("older Kueue on TypeK8s must never be deleted or overwritten; calls=%v", mockExec.calls)
+	}
+}
+
+func TestValidateTier3Workload_StaticSliceReuseGuard(t *testing.T) {
+	t.Parallel()
+	readyInv := &k8s.Inventory{
+		LabelScheme: k8s.SchemeTPUSlice,
+		TPU:         &k8s.TPUInventory{TPUType: "tpu7x", MachineType: "tpu7x-standard-4t", DefaultSliceName: "ready-slice", Topology: "2x2x1", NodesPerSlice: 1, ChipsPerNode: 4},
+		Slices: []k8s.SliceInfo{
+			{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x2", Ready: false, State: "CREATING", NodesPerSlice: 2},
+			{Name: "ready-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, State: "READY", NodesPerSlice: 1},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		inv       *k8s.Inventory
+		job       orchestrator.JobDefinition
+		wantErr   string
+		wantSlice string
+	}{
+		{
+			name:    "rejects_multi_slice_without_jobset",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 2},
+			wantErr: "multi-slice workloads (--num-slices=2) require JobSet",
+		},
+		{
+			name:    "rejects_pathways_without_jobset",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, IsPathwaysJob: true},
+			wantErr: "Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet",
+		},
+		{
+			name:      "allows_explicit_ready_slice_reuse",
+			inv:       readyInv,
+			job:       orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice"}},
+			wantSlice: "ready-slice",
+		},
+		{
+			name:    "rejects_explicit_non_ready_slice",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
+			wantErr: "is not READY",
+		},
+		{
+			name:    "rejects_explicit_missing_slice",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "does-not-exist"}},
+			wantErr: "cannot dynamically provision TPU slice",
+		},
+		{
+			name:    "rejects_explicit_topology_mismatch",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice"}},
+			wantErr: "does not match slice",
+		},
+		{
+			name:    "rejects_unnamed_slice_even_when_ready_slice_exists",
+			inv:     readyInv,
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
+			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
+		},
+		{
+			name:    "rejects_slice_inventory_unavailable_without_named_slice",
+			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
+			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
+		},
+		{
+			name:      "allows_slice_inventory_unavailable_with_named_slice",
+			inv:       &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
+			job:       orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"}},
+			wantSlice: "precreated-slice",
+		},
+		{
+			name:    "rejects_nodes_200_slices_403_with_unknown_named_slice",
+			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: false, SliceInventoryUnavailable: true},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"}},
+			wantErr: "Slice objects could not be listed",
+		},
+		{
+			name: "known_non_ready_slice_still_rejected_when_slice_inventory_unavailable",
+			inv: &k8s.Inventory{
+				LabelScheme:               k8s.SchemeTPUSlice,
+				SliceInventoryUnavailable: true,
+				Slices:                    []k8s.SliceInfo{{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, State: "Provisioning"}},
+			},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
+			wantErr: "is not READY",
+		},
+		{
+			name:    "rejects_nodes_403_slices_200_empty_with_unknown_named_slice",
+			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: false},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "nonexistent-slice"}},
+			wantErr: "cannot dynamically provision TPU slice",
+		},
+		{
+			name:    "rejects_pipe_delimited_multi_slice_in_explicit_mode",
+			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "slice-a|slice-b"}},
+			wantErr: "cannot target multiple TPU slices",
+		},
+		{
+			name: "explicit_mode_with_populated_slices_enforces_ready_validation",
+			inv: &k8s.Inventory{
+				LabelScheme:  k8s.SchemeTPUSlice,
+				ExplicitMode: true,
+				Slices:       []k8s.SliceInfo{{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, State: "Provisioning"}},
+			},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
+			wantErr: "is not READY",
+		},
+		{
+			name: "explicit_mode_with_populated_ready_slice_still_requires_explicit_constraint",
+			inv: &k8s.Inventory{
+				LabelScheme:  k8s.SchemeTPUSlice,
+				ExplicitMode: true,
+				Slices:       []k8s.SliceInfo{{Name: "ready-s", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, NodesPerSlice: 1}},
+			},
+			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
+			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := &GKEOrchestrator{
+				mode: orchestrator.TypeK8s,
+				submissionSession: submissionSession{
+					inventory: tc.inv,
+					addons:    addonPlan{resolved: true, jobSetEnabled: false, kueueEnabled: false},
+				},
+			}
+			job := tc.job
+			err := orc.validateTier3Workload(&job, true)
+			if err == nil {
+				_, err = orc.resolveAndValidateTPUSlices(&job)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Tier-3 slice validation err = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Tier-3 slice validation unexpected err = %v", err)
+			}
+			if got := job.NodeConstraint[k8s.TPUSliceNameLabel]; got != tc.wantSlice {
+				t.Errorf("bound slice = %q, want %q", got, tc.wantSlice)
+			}
+		})
 	}
 }
 
@@ -3328,48 +3710,83 @@ func TestConnectivityReset_SessionResetReprobesGitHub(t *testing.T) {
 	}
 }
 
+func classifyJobSetAddonForTest(orc *GKEOrchestrator) (jobSetAddonProbe, error) {
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		return jobSetAddonProbe{}, err
+	}
+	raw, err := orc.classifyJobSetRaw(kc)
+	if err != nil {
+		return jobSetAddonProbe{}, err
+	}
+	return orc.finalizeJobSetProbe(raw), nil
+}
+
+func classifyKueueAddonForTest(orc *GKEOrchestrator) (kueueAddonProbe, error) {
+	kc, err := orc.requireKubeClient()
+	if err != nil {
+		return kueueAddonProbe{}, err
+	}
+	raw, err := orc.classifyKueueRaw(kc)
+	if err != nil {
+		return kueueAddonProbe{}, err
+	}
+	return orc.finalizeKueueProbe(raw), nil
+}
+
 func TestClassifyAddons_ForbiddenFallsBackToAPIGroupDiscovery(t *testing.T) {
-	forbidden := shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): forbidden"}
-	ignoreNotFoundMissing := shell.CommandResult{ExitCode: 0, Stdout: ""}
+	crdForbidden := apierrors.NewForbidden(crdGVR.GroupResource(), "crd", errors.New("forbidden"))
+	svcForbidden := apierrors.NewForbidden(serviceGVR.GroupResource(), jobSetWebhookServiceName, errors.New("forbidden"))
+	depForbidden := apierrors.NewForbidden(deploymentGVR.GroupResource(), "kueue-controller-manager", errors.New("forbidden"))
 	apiMissing := shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}
 	apiPresent := shell.CommandResult{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}
 
 	t.Run("jobset_403_plus_403_with_api_group_404_is_missing", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get crd jobsets.jobset.x-k8s.io":                     {forbidden},
-			"kubectl get service jobset-webhook-service -n jobset-system": {forbidden},
-			"kubectl get --raw /apis/jobset.x-k8s.io":                     {apiMissing},
+			"kubectl get --raw /apis/jobset.x-k8s.io": {apiMissing},
 		}))
 		orc.kubeContext = "k8s-ctx"
-		probe, err := orc.classifyJobSetAddon()
+		orc.kubeClient = &MockKubeClient{GetErrs: map[string]error{
+			"customresourcedefinitions/" + jobSetCRDName:                   crdForbidden,
+			"services/" + jobSetNamespace + "/" + jobSetWebhookServiceName: svcForbidden,
+		}}
+		snap, restore := logging.CaptureForTesting(t)
+		probe, err := classifyJobSetAddonForTest(orc)
+		_, warnOut := snap()
+		restore()
 		if err != nil || probe.state != addonStateMissing {
-			t.Fatalf("classifyJobSetAddon(403+403, API 404) = (%+v, %v), want Missing", probe, err)
+			t.Fatalf("classifyJobSetAddonForTest(403+403, API 404) = (%+v, %v), want Missing", probe, err)
+		}
+		if strings.Contains(warnOut, "Assuming it exists") {
+			t.Errorf("confirmed-absent JobSet API group must not emit contradictory 'Assuming it exists' warning:\n%s", warnOut)
 		}
 	})
 
 	t.Run("jobset_404_crd_403_svc_with_api_group_404_is_missing_not_partial", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get crd jobsets.jobset.x-k8s.io":                     {ignoreNotFoundMissing},
-			"kubectl get service jobset-webhook-service -n jobset-system": {forbidden},
-			"kubectl get --raw /apis/jobset.x-k8s.io":                     {apiMissing},
+			"kubectl get --raw /apis/jobset.x-k8s.io": {apiMissing},
 		}))
 		orc.kubeContext = "k8s-ctx"
-		probe, err := orc.classifyJobSetAddon()
+		orc.kubeClient = &MockKubeClient{GetErrs: map[string]error{
+			"services/" + jobSetNamespace + "/" + jobSetWebhookServiceName: svcForbidden,
+		}}
+		probe, err := classifyJobSetAddonForTest(orc)
 		if err != nil || probe.state != addonStateMissing {
-			t.Fatalf("classifyJobSetAddon(404+403, API 404) = (%+v, %v), want Missing", probe, err)
+			t.Fatalf("classifyJobSetAddonForTest(404+403, API 404) = (%+v, %v), want Missing", probe, err)
 		}
 	})
 
 	t.Run("jobset_403_with_api_group_200_and_svc_404_is_partial_with_disable_hint", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get crd jobsets.jobset.x-k8s.io":                     {forbidden},
-			"kubectl get service jobset-webhook-service -n jobset-system": {ignoreNotFoundMissing},
-			"kubectl get --raw /apis/jobset.x-k8s.io":                     {apiPresent},
+			"kubectl get --raw /apis/jobset.x-k8s.io": {apiPresent},
 		}))
 		orc.kubeContext = "k8s-ctx"
-		probe, err := orc.classifyJobSetAddon()
+		orc.kubeClient = &MockKubeClient{GetErrs: map[string]error{
+			"customresourcedefinitions/" + jobSetCRDName: crdForbidden,
+		}}
+		probe, err := classifyJobSetAddonForTest(orc)
 		if err != nil || probe.state != addonStatePartial {
-			t.Fatalf("classifyJobSetAddon(403+404, API 200) = (%+v, %v), want Partial", probe, err)
+			t.Fatalf("classifyJobSetAddonForTest(403+404, API 200) = (%+v, %v), want Partial", probe, err)
 		}
 		if partialErr := orc.partialJobSetInstallError(probe.crdExists); !strings.Contains(partialErr.Error(), disableJobSetEnvVar) {
 			t.Errorf("partialJobSetInstallError missing %s hint: %v", disableJobSetEnvVar, partialErr)
@@ -3378,56 +3795,100 @@ func TestClassifyAddons_ForbiddenFallsBackToAPIGroupDiscovery(t *testing.T) {
 
 	t.Run("kueue_403_with_api_group_404_is_missing", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get crd clusterqueues.kueue.x-k8s.io":    {forbidden},
-			"kubectl get deployment kueue-controller-manager": {forbidden},
-			"kubectl get --raw /apis/kueue.x-k8s.io":          {apiMissing},
+			"kubectl get --raw /apis/kueue.x-k8s.io": {apiMissing},
 		}))
 		orc.kubeContext = "k8s-ctx"
-		probe, err := orc.classifyKueueAddon()
+		orc.kubeClient = &MockKubeClient{GetErrs: map[string]error{
+			"customresourcedefinitions/" + kueueCRDName:         crdForbidden,
+			"deployments/kueue-system/kueue-controller-manager": depForbidden,
+		}}
+		snap, restore := logging.CaptureForTesting(t)
+		probe, err := classifyKueueAddonForTest(orc)
+		_, warnOut := snap()
+		restore()
 		if err != nil || probe.state != addonStateMissing {
-			t.Fatalf("classifyKueueAddon(403+403, API 404) = (%+v, %v), want Missing", probe, err)
+			t.Fatalf("classifyKueueAddonForTest(403+403, API 404) = (%+v, %v), want Missing", probe, err)
+		}
+		if strings.Contains(warnOut, "Assuming it exists") {
+			t.Errorf("confirmed-absent Kueue API group must not emit contradictory 'Assuming it exists' warning:\n%s", warnOut)
 		}
 	})
 }
 
+func TestFinalizeJobSetProbe_ServiceForbiddenWarns(t *testing.T) {
+	svcForbidden := apierrors.NewForbidden(serviceGVR.GroupResource(), jobSetWebhookServiceName, errors.New("forbidden"))
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeContext = "k8s-ctx"
+	orc.kubeClient = &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"customresourcedefinitions": {{Object: map[string]interface{}{
+				"apiVersion": "apiextensions.k8s.io/v1",
+				"kind":       "CustomResourceDefinition",
+				"metadata":   map[string]interface{}{"name": jobSetCRDName},
+			}}},
+		},
+		GetErrs: map[string]error{
+			"services/" + jobSetNamespace + "/" + jobSetWebhookServiceName: svcForbidden,
+		},
+	}
+	snap, restore := logging.CaptureForTesting(t)
+	probe, err := classifyJobSetAddonForTest(orc)
+	_, warnOut := snap()
+	restore()
+	if err != nil || probe.state != addonStateInstalled {
+		t.Fatalf("classifyJobSetAddonForTest(CRD 200 + Svc 403) = (%+v, %v), want Installed", probe, err)
+	}
+	if !strings.Contains(warnOut, jobSetWebhookServiceName) {
+		t.Errorf("expected warning mentioning %s when service GET is forbidden, got:\n%s", jobSetWebhookServiceName, warnOut)
+	}
+}
+
 func TestClassifyAddons_ForbiddenCRDWithPresentCompanionStaysPartial(t *testing.T) {
-	forbidden := shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): forbidden"}
+	crdForbidden := apierrors.NewForbidden(crdGVR.GroupResource(), "crd", errors.New("forbidden"))
 	apiMissing := shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}
 
 	jsOrc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd jobsets.jobset.x-k8s.io":                     {forbidden},
-		"kubectl get service jobset-webhook-service -n jobset-system": {{ExitCode: 0, Stdout: "service/jobset-webhook-service"}},
-		"kubectl get --raw /apis/jobset.x-k8s.io":                     {apiMissing},
+		"kubectl get --raw /apis/jobset.x-k8s.io": {apiMissing},
 	}))
 	jsOrc.kubeContext = "k8s-ctx"
-	if probe, err := jsOrc.classifyJobSetAddon(); err != nil || probe.state != addonStatePartial {
-		t.Fatalf("classifyJobSetAddon(CRD 403 + Svc 200 + API 404) = (%+v, %v), want Partial", probe, err)
+	jsOrc.kubeClient = &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"services": {testServiceObject(jobSetNamespace, jobSetWebhookServiceName)},
+		},
+		GetErrs: map[string]error{"customresourcedefinitions/" + jobSetCRDName: crdForbidden},
+	}
+	if probe, err := classifyJobSetAddonForTest(jsOrc); err != nil || probe.state != addonStatePartial {
+		t.Fatalf("classifyJobSetAddonForTest(CRD 403 + Svc 200 + API 404) = (%+v, %v), want Partial", probe, err)
 	}
 
-	kueueDep := `{"spec":{"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.15.2"}]}}}}`
 	kOrc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd clusterqueues.kueue.x-k8s.io":    {forbidden},
-		"kubectl get deployment kueue-controller-manager": {{ExitCode: 0, Stdout: kueueDep}},
-		"kubectl get --raw /apis/kueue.x-k8s.io":          {apiMissing},
+		"kubectl get --raw /apis/kueue.x-k8s.io": {apiMissing},
 	}))
 	kOrc.kubeContext = "k8s-ctx"
-	if probe, err := kOrc.classifyKueueAddon(); err != nil || probe.state != addonStatePartial {
-		t.Fatalf("classifyKueueAddon(CRD 403 + Dep 200 + API 404) = (%+v, %v), want Partial", probe, err)
+	kOrc.kubeClient = &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"deployments": {testKueueDeploymentObject("v0.15.2", 1, 1)},
+		},
+		GetErrs: map[string]error{"customresourcedefinitions/" + kueueCRDName: crdForbidden},
+	}
+	if probe, err := classifyKueueAddonForTest(kOrc); err != nil || probe.state != addonStatePartial {
+		t.Fatalf("classifyKueueAddonForTest(CRD 403 + Dep 200 + API 404) = (%+v, %v), want Partial", probe, err)
 	}
 }
 
 func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetries(t *testing.T) {
-	ignoreNotFoundMissing := shell.CommandResult{ExitCode: 0, Stdout: ""}
-	oldKueueDep := `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.10.2"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd jobsets.jobset.x-k8s.io":                                       {ignoreNotFoundMissing},
-		"kubectl get service jobset-webhook-service -n jobset-system":                   {ignoreNotFoundMissing},
-		"kubectl get crd clusterqueues.kueue.x-k8s.io":                                  {{ExitCode: 0, Stdout: "crd/clusterqueues"}},
-		"kubectl get deployment kueue-controller-manager":                               {{ExitCode: 0, Stdout: oldKueueDep}},
-		"kubectl get endpointslice -l kubernetes.io/service-name=kueue-webhook-service": {{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.3"],"conditions":{"ready":true}}]}]}`}},
-	})
+	mockExec := NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.mode = orchestrator.TypeGKE
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+			"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 1)},
+			"endpointslices":            {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.3")},
+		},
+		FilterLabels: true,
+	}
 	orc.isInteractiveFunc = func() bool { return true }
 	var capturedPrompt string
 	orc.promptLineFunc = func(p string) (string, bool) {
@@ -3482,72 +3943,24 @@ func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetrie
 	}
 }
 
-func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
-	raw := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: kueue-controller-manager\nspec:\n  template:\n    spec:\n      containers:\n      - name: manager\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: other-controller\nspec:\n  template:\n    spec:\n      containers:\n      - name: other\n"
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeContext = "gke_p_us-central1_c"
-	orc.httpClient = &mockHTTPClient{getFunc: func(string) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(raw)),
-		}, nil
-	}}
-	manifestPath, err := orc.prepareKueueManifest(defaultKueueVersion)
-	if err != nil {
-		t.Fatalf("prepareKueueManifest() err = %v", err)
-	}
-	cleaned, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("ReadFile(%s) err = %v", manifestPath, err)
-	}
-	var docs []string
-	for _, part := range strings.Split(string(cleaned), "---") {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			docs = append(docs, trimmed)
-		}
-	}
-	if len(docs) != 2 {
-		t.Fatalf("expected 2 YAML docs in prepared Kueue manifest, got %d:\n%s", len(docs), string(cleaned))
-	}
-	for _, want := range []string{"nvidia.com/gpu", k8s.GKESystemTaintKey} {
-		if !strings.Contains(docs[0], want) {
-			t.Errorf("kueue-controller-manager missing toleration %q:\n%s", want, docs[0])
-		}
-		if strings.Contains(docs[1], want) {
-			t.Errorf("non-Kueue Deployment must not receive toleration %q:\n%s", want, docs[1])
-		}
-	}
-	if !slices.Contains(addonInstallPermissionChecks, permissionCheck{"create", "mutatingwebhookconfigurations.admissionregistration.k8s.io"}) ||
-		!slices.Contains(addonInstallPermissionChecks, permissionCheck{"create", "validatingwebhookconfigurations.admissionregistration.k8s.io"}) {
-		t.Errorf("addonInstallPermissionChecks missing webhook create checks: %+v", addonInstallPermissionChecks)
-	}
-	if wrapped := wrapKueueV1Beta2ApplyError("localqueue", errors.New(`no matches for kind "LocalQueue" in version "kueue.x-k8s.io/v1beta2"`)); !strings.Contains(wrapped.Error(), "--queue") || !strings.Contains(wrapped.Error(), disableKueueEnvVar) {
-		t.Errorf("wrapKueueV1Beta2ApplyError(NoMatch) = %v, want actionable --queue / %s hint", wrapped, disableKueueEnvVar)
-	}
-}
-
 func TestValidateTier3Workload_GKECoSchedulingAndOfflineProbeWarn(t *testing.T) {
 	gkeTier3 := &GKEOrchestrator{
 		mode:              orchestrator.TypeGKE,
 		submissionSession: submissionSession{addons: addonPlan{resolved: true, jobSetEnabled: false}},
 	}
 	multiHostJob := orchestrator.JobDefinition{MachineType: "ct6e-standard-4t", Topology: "2x4", NodesPerSlice: 2, NumSlices: 1}
-	if err := gkeTier3.validatePostHardwareChecks(&StorageManager{orchestrator: gkeTier3}, &multiHostJob); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+	if err := gkeTier3.validatePostHardwareChecks(&StorageManager{orchestrator: gkeTier3}, &multiHostJob, JobProfile{IsTPU: true}); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
 		t.Fatalf("validatePostHardwareChecks(multi-host GKE unpinned) err = %v, want nodepool pinning error", err)
 	}
-	if err := gkeTier3.validateTier3Workload(&multiHostJob); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
 		t.Fatalf("validateTier3Workload(multi-host GKE unpinned) err = %v, want nodepool pinning error", err)
 	}
 	multiHostJob.NodeConstraint = map[string]string{k8s.GKENodePoolLabel: "tpu-np-1|tpu-np-2"}
-	if err := gkeTier3.validateTier3Workload(&multiHostJob); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
 		t.Fatalf("validateTier3Workload(multi-host GKE pipe-delimited pools) err = %v, want rejection", err)
 	}
 	multiHostJob.NodeConstraint = map[string]string{k8s.GKENodePoolLabel: "tpu-np-1"}
-	if err := gkeTier3.validateTier3Workload(&multiHostJob); err != nil {
+	if err := gkeTier3.validateTier3Workload(&multiHostJob, true); err != nil {
 		t.Fatalf("validateTier3Workload(multi-host GKE pinned) err = %v, want nil", err)
 	}
 
@@ -3576,41 +3989,32 @@ func TestValidateTier3Workload_GKECoSchedulingAndOfflineProbeWarn(t *testing.T) 
 
 func TestClassifyAddons_Confirmed404CRDWith403CompanionAnd200GroupStaysPartial(t *testing.T) {
 	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd clusterqueues.kueue.x-k8s.io": {{ExitCode: 1, Stderr: `Error from server (NotFound): crd "clusterqueues.kueue.x-k8s.io" not found`}},
-		"kubectl get deployment kueue-controller-manager": {
-			{ExitCode: 1, Stderr: `Error from server (Forbidden): deployments.apps "kueue-controller-manager" is forbidden`},
-		},
-		"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
-		"kubectl get crd jobsets.jobset.x-k8s.io": {
-			{ExitCode: 0, Stdout: ""},
-		},
-		"kubectl get service jobset-webhook-service": {
-			{ExitCode: 1, Stderr: `Error from server (Forbidden): services "jobset-webhook-service" is forbidden`},
-		},
+		"kubectl get --raw /apis/kueue.x-k8s.io":  {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
 		"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.kubeContext = "tenant-ctx"
-	kProbe, err := orc.classifyKueueAddon()
+	orc.kubeClient = &MockKubeClient{GetErrs: map[string]error{
+		"deployments/kueue-system/kueue-controller-manager":            apierrors.NewForbidden(deploymentGVR.GroupResource(), "kueue-controller-manager", errors.New("forbidden")),
+		"services/" + jobSetNamespace + "/" + jobSetWebhookServiceName: apierrors.NewForbidden(serviceGVR.GroupResource(), jobSetWebhookServiceName, errors.New("forbidden")),
+	}}
+	kProbe, err := classifyKueueAddonForTest(orc)
 	if err != nil || kProbe.state != addonStatePartial {
-		t.Fatalf("classifyKueueAddon(404 CRD + 403 deploy + 200 group) = (%+v, %v), want Partial", kProbe, err)
+		t.Fatalf("classifyKueueAddonForTest(404 CRD + 403 deploy + 200 group) = (%+v, %v), want Partial", kProbe, err)
 	}
-	jsProbe, err := orc.classifyJobSetAddon()
+	jsProbe, err := classifyJobSetAddonForTest(orc)
 	if err != nil || jsProbe.state != addonStatePartial {
-		t.Fatalf("classifyJobSetAddon(404 CRD + 403 svc + 200 group) = (%+v, %v), want Partial", jsProbe, err)
+		t.Fatalf("classifyJobSetAddonForTest(404 CRD + 403 svc + 200 group) = (%+v, %v), want Partial", jsProbe, err)
 	}
 }
 
 func TestResolveClusterAddons_OfflineOutdatedKueueWarnsAndContinues(t *testing.T) {
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get crd jobsets.jobset.x-k8s.io":                                        {{ExitCode: 0, Stdout: "crd/jobsets"}},
-		"kubectl get endpointslice -l kubernetes.io/service-name=jobset-webhook-service": {{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.2"],"conditions":{"ready":true}}]}]}`}},
-		"kubectl get crd clusterqueues.kueue.x-k8s.io":                                   {{ExitCode: 0, Stdout: "crd/clusterqueues"}},
-		"kubectl get deployment kueue-controller-manager":                                {{ExitCode: 0, Stdout: `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.10.2"}]}}},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`}},
-		"kubectl get endpointslice -l kubernetes.io/service-name=kueue-webhook-service":  {{ExitCode: 0, Stdout: `{"items":[{"endpoints":[{"addresses":["10.0.0.3"],"conditions":{"ready":true}}]}]}`}},
-	})
+	mockExec := NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.mode = orchestrator.TypeGKE
+	kc := testHealthyAddonsKubeClient("default")
+	kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
+	orc.kubeClient = kc
 	orc.connectivity = &connectivityChecker{
 		getenv: func(k string) string {
 			if k == shell.AirGappedEnvVar {
@@ -3662,19 +4066,19 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 		t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 		shell.PromptYesNo = func(string) bool { return false }
 
-		canIYes := make([]shell.CommandResult, len(addonInstallPermissionChecks))
-		for i := range canIYes {
-			canIYes[i] = shell.CommandResult{ExitCode: 0, Stdout: "yes"}
-		}
+		canIYes := slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes"}}, len(addonInstallPermissionChecks))
 		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get crd jobsets.jobset.x-k8s.io":         {{ExitCode: 0, Stdout: ""}},
-			"kubectl get service jobset-webhook-service":      {{ExitCode: 0, Stdout: ""}},
-			"kubectl get crd clusterqueues.kueue.x-k8s.io":    {{ExitCode: 0, Stdout: "crd/clusterqueues"}},
-			"kubectl get deployment kueue-controller-manager": {{ExitCode: 0, Stdout: `{"spec":{"template":{"spec":{"containers":[{"name":"manager","image":"registry.k8s.io/kueue/kueue:v0.10.2"}]}}}}`}},
-			"kubectl auth can-i":                              canIYes,
+			"kubectl auth can-i": canIYes,
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.mode = orchestrator.TypeGKE
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			Objects: map[string][]unstructured.Unstructured{
+				"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+				"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 0)},
+			},
+		}
 		orc.isInteractiveFunc = func() bool { return false }
 		orc.connectivity = &connectivityChecker{
 			getenv: func(string) string { return "" },
@@ -3757,15 +4161,11 @@ func TestAddonAndTier3EdgeCases(t *testing.T) {
 }
 
 func TestJobSetProbeAndInstallRBACEdgeCases(t *testing.T) {
-	t.Run("checkResourceExists_exit_minus_one_preserves_res_err", func(t *testing.T) {
-		spawnErr := errors.New("kubectl missing")
-		orc := &GKEOrchestrator{executor: &mockExecutor{
-			executeCommandFunc: func(string, ...string) shell.CommandResult {
-				return shell.CommandResult{ExitCode: -1, Stderr: "Error from server (Forbidden): misleading", Err: spawnErr}
-			},
-		}}
-		if _, _, err := orc.checkResourceExists("crd", "jobsets.jobset.x-k8s.io", ""); !errors.Is(err, spawnErr) {
-			t.Errorf("checkResourceExists(ExitCode -1) err = %v, want wrapped %v", err, spawnErr)
+	t.Run("checkGVRResourceExists_wraps_transport_error", func(t *testing.T) {
+		transportErr := errors.New("connection refused")
+		kc := &MockKubeClient{GetErr: transportErr}
+		if _, _, err := checkGVRResourceExists(kc, crdGVR, "crd", "jobsets.jobset.x-k8s.io", ""); !errors.Is(err, transportErr) {
+			t.Errorf("checkGVRResourceExists() err = %v, want wrapped %v", err, transportErr)
 		}
 	})
 
@@ -3779,16 +4179,180 @@ func TestJobSetProbeAndInstallRBACEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("checkServiceEndpointsReady_exit_minus_one_fails_fast", func(t *testing.T) {
-		spawnErr := errors.New("kubectl binary missing")
-		orc := &GKEOrchestrator{executor: &mockExecutor{
-			executeCommandFunc: func(string, ...string) shell.CommandResult {
-				return shell.CommandResult{ExitCode: -1, Stderr: "Error from server (Forbidden): misleading", Err: spawnErr}
-			},
-		}}
+	t.Run("checkServiceEndpointsReady_client_init_error_fails_fast", func(t *testing.T) {
+		initErr := errors.New("kubeconfig unreadable")
+		orc := &GKEOrchestrator{
+			kubeContext:      "broken-ctx",
+			kubeconfigLoader: func() (*clientcmdapi.Config, error) { return nil, initErr },
+		}
 		ready, forbidden, err := orc.checkServiceEndpointsReady("kueue-system", "kueue-webhook-service")
-		if ready || forbidden || !errors.Is(err, spawnErr) || errors.Is(err, errEndpointsUnreadable) {
-			t.Errorf("checkServiceEndpointsReady(ExitCode -1) = (%v, %v, %v), want fail-fast wrapped spawnErr", ready, forbidden, err)
+		if ready || forbidden || !errors.Is(err, initErr) || errors.Is(err, errEndpointsUnreadable) {
+			t.Errorf("checkServiceEndpointsReady(initErr) = (%v, %v, %v), want fail-fast wrapped initErr (not errEndpointsUnreadable)", ready, forbidden, err)
+		}
+	})
+}
+
+func TestValidateTPUSliceScheduling_DynamicAndStaticRules(t *testing.T) {
+	readyInv := &k8s.Inventory{
+		LabelScheme: k8s.SchemeTPUSlice,
+		Slices: []k8s.SliceInfo{
+			{Name: "ready-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, NodesPerSlice: 1},
+			{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x2", Ready: false, State: "Provisioning"},
+		},
+	}
+	tests := []struct {
+		name          string
+		inv           *k8s.Inventory
+		jobSetEnabled bool
+		job           orchestrator.JobDefinition
+		wantErr       string
+	}{
+		{
+			name:          "unnamed_tpu_job_on_tpu_slice_allowed_for_jobset",
+			inv:           readyInv,
+			jobSetEnabled: true,
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
+		},
+		{
+			name:          "unnamed_tpu_job_on_tpu_slice_rejected_for_tier3",
+			inv:           readyInv,
+			jobSetEnabled: false,
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
+			wantErr:       k8s.TPUSliceNameLabel,
+		},
+		{
+			name:          "named_ready_slice_passes",
+			inv:           readyInv,
+			jobSetEnabled: true,
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice"}},
+		},
+		{
+			name:          "named_pending_slice_rejected",
+			inv:           readyInv,
+			jobSetEnabled: true,
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
+			wantErr:       "is not READY",
+		},
+		{
+			name:          "cpu_job_on_tpu_slice_passes_without_slice_name",
+			inv:           readyInv,
+			jobSetEnabled: true,
+			job:           orchestrator.JobDefinition{ComputeType: "n2-standard-8", NumSlices: 1, NodesPerSlice: 1},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := &GKEOrchestrator{
+				mode: orchestrator.TypeK8s,
+				submissionSession: submissionSession{
+					inventory: tc.inv,
+					addons:    addonPlan{resolved: true, jobSetEnabled: tc.jobSetEnabled, kueueEnabled: false},
+				},
+			}
+			job := tc.job
+			_, _, _, err := orc.resolveK8sHardwareRequirements(&job)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("resolveK8sHardwareRequirements() unexpected err = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("resolveK8sHardwareRequirements() err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestHasGKENodePoolLabel_MultiPool(t *testing.T) {
+	poolWithLabel := &k8s.PoolCapacity{MachineType: "ct6e-standard-4t", NodePoolName: "tpu-pool"}
+	poolWithoutLabel := &k8s.PoolCapacity{MachineType: "n2-standard-8", NodePoolName: ""}
+	gkeInv := &k8s.Inventory{
+		LabelScheme: k8s.SchemeGKE,
+		PoolNames:   []string{"tpu", "cpu"},
+		Pools: map[string]k8s.PoolCapacity{
+			"tpu": *poolWithLabel,
+			"cpu": *poolWithoutLabel,
+		},
+	}
+	orcGKE := &GKEOrchestrator{mode: orchestrator.TypeK8s, submissionSession: submissionSession{inventory: gkeInv}}
+	if !orcGKE.hasGKENodePoolLabel("ct6e-standard-4t", poolWithLabel) {
+		t.Errorf("expected true for target pool with NodePoolName")
+	}
+	if orcGKE.hasGKENodePoolLabel("n2-standard-8", poolWithoutLabel) {
+		t.Errorf("expected false for target pool without NodePoolName even when another pool has one")
+	}
+	if !orcGKE.hasGKENodePoolLabel("a3-highgpu-8g", nil) {
+		t.Errorf("expected true for scaled-to-zero target pool on SchemeGKE cluster where other pools carry gke-nodepool")
+	}
+
+	orcExplicit := &GKEOrchestrator{mode: orchestrator.TypeK8s, submissionSession: submissionSession{
+		inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true},
+	}}
+	if !orcExplicit.hasGKENodePoolLabel("ct6e-standard-4t", nil) {
+		t.Errorf("expected true for SchemeGKE in ExplicitMode")
+	}
+
+	orcGeneric := &GKEOrchestrator{mode: orchestrator.TypeK8s, submissionSession: submissionSession{
+		inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, PoolNames: []string{"tpu"}, Pools: map[string]k8s.PoolCapacity{"tpu": *poolWithLabel}},
+	}}
+	if orcGeneric.hasGKENodePoolLabel("ct6e-standard-4t", poolWithLabel) {
+		t.Errorf("expected false for SchemeGeneric")
+	}
+}
+
+func TestClassifyBothAddons_ErrorPrecedenceAnd401FailFast(t *testing.T) {
+	jsErr := errors.New("jobset apiserver timeout")
+	kErr := errors.New("kueue apiserver timeout")
+
+	t.Run("kueue error returned when jobset probe succeeds", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = &MockKubeClient{
+			GetErrs: map[string]error{
+				"customresourcedefinitions/" + kueueCRDName: kErr,
+			},
+		}
+		if _, _, err := orc.classifyBothAddons(); !errors.Is(err, kErr) {
+			t.Fatalf("classifyBothAddons(kueueErr) err = %v, want wrapped %v", err, kErr)
+		}
+	})
+
+	t.Run("jobset error takes deterministic precedence when both probes fail", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = &MockKubeClient{
+			GetErrs: map[string]error{
+				"customresourcedefinitions/" + jobSetCRDName: jsErr,
+				"customresourcedefinitions/" + kueueCRDName:  kErr,
+			},
+		}
+		if _, _, err := orc.classifyBothAddons(); !errors.Is(err, jsErr) {
+			t.Fatalf("classifyBothAddons(both fail) err = %v, want wrapped %v", err, jsErr)
+		}
+	})
+
+	t.Run("probeServiceEndpointsReadyWithClient fails fast unwrapped on 401 Unauthorized", func(t *testing.T) {
+		unauth := apierrors.NewUnauthorized("token expired")
+		kc := &MockKubeClient{
+			ListErrs: map[string]error{"endpointslices": unauth},
+		}
+		ready, forbidden, err := probeServiceEndpointsReadyWithClient(kc, "kueue-system", "kueue-webhook-service")
+		if ready || forbidden || !errors.Is(err, unauth) || errors.Is(err, errEndpointsUnreadable) {
+			t.Fatalf("probeServiceEndpointsReadyWithClient(401) = (%v, %v, %v), want unwrapped 401 error", ready, forbidden, err)
+		}
+	})
+
+	t.Run("validateTargetNamespaceExists pins --context in remediation hint", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.namespace = "missing-ns"
+		orc.kubeContext = "gke_proj_us-central1_clus"
+		orc.kubeClient = &MockKubeClient{
+			GetFunc: func(gvr schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+			},
+		}
+		err := orc.validateTargetNamespaceExists("clus", "us-central1", "proj")
+		if err == nil || !strings.Contains(err.Error(), "kubectl --context gke_proj_us-central1_clus create namespace missing-ns") {
+			t.Fatalf("validateTargetNamespaceExists() err = %v, want pinned kubectl create namespace hint", err)
 		}
 	})
 }
