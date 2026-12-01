@@ -1623,6 +1623,23 @@ spec:
         self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
         self.assertNotIn("EXCLUDE_ZONES", env_map)
 
+    def test_submit_script_e2e_parallel_lustre_and_compute_errors_extracts_lustre_zone(self):
+        """E2E: Later compute resource exhaustion must not hijack FAILED_LUSTRE_ZONE."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: Error creating Instance: googleapi: Error 400: "
+            "resource exhausted: not enough resources available to fulfill the request in us-central1-a\n"
+            "  with module.homefs.google_lustre_instance.lustre_instance,\n"
+            "Error: Error creating Instance: googleapi: Error 400: "
+            "resource exhausted: not enough resources available to fulfill the request in us-central1-b\n"
+            "  with module.nodeset.google_compute_instance.worker,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_map)
+
     def test_wait_for_available_zone_disables_xtrace_in_subshell(self):
         """wait_for_available_zone.sh disables xtrace in subshell without mutating caller."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
