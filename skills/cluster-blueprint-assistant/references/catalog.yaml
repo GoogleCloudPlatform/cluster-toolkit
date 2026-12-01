@@ -5008,6 +5008,33 @@ blueprints:
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     use: [network, debug_partition]
     settings: [instance_image, machine_type]
+- path: community/examples/hpc-ocs.yaml
+  blueprint_name: hpc-ocs
+  scheduler: ocs
+  description: "This blueprint provisions an Open Cluster Scheduler cluster, the open source successor of Sun Grid Engine: a qmaster host that installs the scheduler on its first boot, and a managed instance group of execution hosts."
+  machine_types: [c2-standard-8]
+  workloads: [hpc]
+  required_services: [compute.googleapis.com, file.googleapis.com, storage.googleapis.com]
+  vars:
+    deployment_name: ocs
+    project_id: null
+    region: us-central1
+    zone: us-central1-a
+  modules:
+  - id: network
+    source: modules/network/vpc
+  - id: homefs
+    source: modules/file-system/filestore
+    use: [network]
+    settings: [filestore_tier, local_mount, size_gb]
+  - id: ocs_qmaster
+    source: community/modules/scheduler/ocs-qmaster
+    use: [network, homefs]
+    settings: [sge_root]
+  - id: ocs_execd
+    source: community/modules/compute/ocs-execd
+    use: [network, homefs, ocs_qmaster]
+    settings: [machine_type, target_size]
 - path: community/examples/hpc-slinky/hpc-slinky.yaml
   blueprint_name: hpc-slinky
   scheduler: slurm-on-gke (slinky)
@@ -6731,6 +6758,13 @@ module_wiring:
     - modules/file-system/filestore
     - modules/file-system/netapp-volume
     - modules/file-system/pre-existing-network-storage
+  community/modules/compute/ocs-execd:
+    required_services: [compute.googleapis.com, storage.googleapis.com]
+    required_inputs: [sge_root, subnetwork_address, subnetwork_self_link]
+    recommended_use:
+    - modules/network/pre-existing-subnetwork
+    - modules/network/pre-existing-vpc
+    - modules/network/vpc
   community/modules/compute/schedmd-slurm-gcp-v6-nodeset:
     required_inputs: [subnetwork_self_link]
     recommended_use:
@@ -6795,6 +6829,7 @@ module_wiring:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
     - community/modules/compute/notebook
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -6805,6 +6840,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -6943,6 +6979,15 @@ module_wiring:
     - community/modules/compute/htcondor-execute-point
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+  community/modules/scheduler/ocs-qmaster:
+    required_services: [compute.googleapis.com, storage.googleapis.com]
+    required_inputs: [subnetwork_address, subnetwork_self_link]
+    recommended_use:
+    - modules/network/pre-existing-subnetwork
+    - modules/network/pre-existing-vpc
+    - modules/network/vpc
+    consumed_by:
+    - community/modules/compute/ocs-execd
   community/modules/scheduler/schedmd-slurm-gcp-v6-controller:
     required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
     required_inputs: [subnetwork_self_link]
@@ -7110,6 +7155,7 @@ module_wiring:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
     - community/modules/compute/notebook
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7121,6 +7167,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - community/modules/scripts/ramble-execute
     - community/modules/scripts/spack-execute
@@ -7139,6 +7186,7 @@ module_wiring:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
     - community/modules/compute/notebook
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7149,6 +7197,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -7186,6 +7235,7 @@ module_wiring:
     consumed_by:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7196,6 +7246,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -7219,6 +7270,7 @@ module_wiring:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
     - community/modules/compute/notebook
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7229,6 +7281,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -7245,6 +7298,7 @@ module_wiring:
     consumed_by:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7255,6 +7309,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -7266,6 +7321,7 @@ module_wiring:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
     - community/modules/compute/notebook
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -7276,6 +7332,7 @@ module_wiring:
     - community/modules/remote-desktop/novnc-runtime
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - modules/compute/vm-instance
     - modules/file-system/gke-persistent-volume
@@ -7332,10 +7389,12 @@ module_wiring:
     required_services: [compute.googleapis.com]
     consumed_by:
     - community/modules/compute/gke-nodeset
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/network/int-app-lb
     - community/modules/scheduler/htcondor-setup
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - community/modules/scheduler/schedmd-slurm-gcp-v6-login
     - modules/packer/custom-image
@@ -7344,6 +7403,7 @@ module_wiring:
     required_services: [compute.googleapis.com]
     consumed_by:
     - community/modules/compute/gke-nodeset
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/database/slurm-cloudsql-federation
@@ -7351,6 +7411,7 @@ module_wiring:
     - community/modules/network/iap-backend-service
     - community/modules/network/int-app-lb
     - community/modules/scheduler/htcondor-setup
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - community/modules/scheduler/schedmd-slurm-gcp-v6-login
     - modules/compute/vm-instance
@@ -7381,6 +7442,7 @@ module_wiring:
     consumed_by:
     - community/modules/compute/gke-nodeset
     - community/modules/compute/htcondor-execute-point
+    - community/modules/compute/ocs-execd
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     - community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic
     - community/modules/database/slurm-cloudsql-federation
@@ -7392,6 +7454,7 @@ module_wiring:
     - community/modules/scheduler/htcondor-access-point
     - community/modules/scheduler/htcondor-central-manager
     - community/modules/scheduler/htcondor-setup
+    - community/modules/scheduler/ocs-qmaster
     - community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     - community/modules/scheduler/schedmd-slurm-gcp-v6-login
     - modules/compute/vm-instance

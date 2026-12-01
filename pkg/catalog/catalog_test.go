@@ -249,6 +249,7 @@ func verifyCommunityAndSpecialBlueprints(t *testing.T, byPath map[string]Bluepri
 		"community/examples/hpc-slinky/hpc-slinky.yaml":       "slurm-on-gke (slinky)",
 		"community/examples/slurm-gke/slurm-gke.yaml":         "slurm-on-gke (slinky)",
 		"community/examples/flux-framework/flux-cluster.yaml": "flux",
+		"community/examples/hpc-ocs.yaml":                     "ocs",
 	} {
 		if bp, ok := byPath[path]; !ok || bp.Scheduler != wantSched {
 			t.Errorf("expected %s scheduler=%s, got %+v", path, wantSched, bp)
@@ -780,6 +781,27 @@ func TestInferAcceleratorsAndWorkloads(t *testing.T) {
 			if !allowedWorkloads[w] {
 				t.Errorf("%s has non-canonical workload %q", bp.Path, w)
 			}
+		}
+	}
+}
+
+func TestInferSchedulerOpenClusterScheduler(t *testing.T) {
+	cases := []struct {
+		sources []string
+		want    string
+	}{
+		{[]string{"modules/network/vpc", "community/modules/scheduler/ocs-qmaster", "community/modules/compute/ocs-execd"}, "ocs"},
+		{[]string{"community/modules/compute/ocs-execd"}, "ocs"},
+		// A path that merely contains the letters must not match.
+		{[]string{"docs/tutorials/some-module", "modules/network/vpc"}, "none"},
+	}
+	for _, tc := range cases {
+		modules := make([]ModuleSummary, len(tc.sources))
+		for i, source := range tc.sources {
+			modules[i] = ModuleSummary{Source: source}
+		}
+		if got := inferScheduler(modules); got != tc.want {
+			t.Errorf("inferScheduler(%v) = %q, want %q", tc.sources, got, tc.want)
 		}
 	}
 }

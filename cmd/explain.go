@@ -1919,6 +1919,8 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "batch", Category: "scheduler", Aliases: []string{"batch"}, Tokens: []string{"batch", "gcp-batch"}},
 	{Canonical: "htcondor", Category: "scheduler", Aliases: []string{"htcondor"}, Tokens: []string{"htcondor", "condor"}},
 	{Canonical: "flux", Category: "scheduler", Aliases: []string{"flux"}, Tokens: []string{"flux"}},
+	// Not "gcs": that is Cloud Storage everywhere in the Toolkit.
+	{Canonical: "ocs", Category: "scheduler", Aliases: []string{"ocs"}, Tokens: []string{"ocs", "open-cluster-scheduler", "gridengine", "grid-engine", "sge", "gridware"}},
 
 	{Canonical: "a3-ultragpu-8g", Category: "hardware", Aliases: []string{"a3-ultragpu-8g", "a3-ultragpu", "a3ultra", "nvidia-h200"}, Tokens: []string{"a3u", "a3-ultra", "a3ultra", "h200", "nvidia-h200", "a3-ultragpu", "a3-ultragpu-8g"}},
 	{Canonical: "a3-megagpu-8g", Category: "hardware", Aliases: []string{"a3-megagpu-8g", "a3-megagpu", "a3mega"}, Tokens: []string{"a3m", "a3-mega", "a3mega", "a3-megagpu", "a3-megagpu-8g"}},
