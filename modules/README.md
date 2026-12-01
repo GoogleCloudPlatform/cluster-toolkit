@@ -45,8 +45,6 @@ Modules that are still in development and less stable are labeled with the
   Creates a partition to be used by a [slurm-controller][schedmd-slurm-gcp-v6-controller].
 * **[schedmd-slurm-gcp-v6-nodeset]** ![core-badge] :
   Creates a nodeset to be used by the [schedmd-slurm-gcp-v6-partition] module.
-* **[schedmd-slurm-gcp-v6-nodeset-tpu]** ![core-badge] :
-  Creates a TPU nodeset to be used by the [schedmd-slurm-gcp-v6-partition] module.
 * **[schedmd-slurm-gcp-v6-nodeset-dynamic]** ![core-badge] ![experimental-badge]:
   Creates a dynamic nodeset to be used by the [schedmd-slurm-gcp-v6-partition] module and instance template.
 * **[gke-node-pool]** ![core-badge] ![experimental-badge] : Creates a
@@ -72,7 +70,6 @@ Modules that are still in development and less stable are labeled with the
 [gke-job-template]: ../modules/compute/gke-job-template/README.md
 [schedmd-slurm-gcp-v6-partition]: ../community/modules/compute/schedmd-slurm-gcp-v6-partition/README.md
 [schedmd-slurm-gcp-v6-nodeset]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset/README.md
-[schedmd-slurm-gcp-v6-nodeset-tpu]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset-tpu/README.md
 [schedmd-slurm-gcp-v6-nodeset-dynamic]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic/README.md
 [htcondor-execute-point]: ../community/modules/compute/htcondor-execute-point/README.md
 [mig]: ../community/modules/compute/mig/README.md
@@ -244,6 +241,15 @@ Modules that are still in development and less stable are labeled with the
 * **[int-app-lb]** ![community-badge] ![experimental-badge] : Creates a regional
   Internal Application (L7) Load Balancer in Google Cloud with support for
   Managed Instance Group backends, IAP, and custom SSL certificates.
+* **[ext-app-lb]** ![community-badge] ![experimental-badge] : Creates the front
+  end of a global external Application (L7) Load Balancer, routing hostnames to
+  backend services created elsewhere, such as by [iap-backend-service].
+* **[iap-backend-service]** ![community-badge] ![experimental-badge] : Creates a
+  backend service behind Identity-Aware Proxy for a global external Application
+  Load Balancer, and attaches VM instances to it.
+* **[managed-certificate]** ![community-badge] ![experimental-badge] : Creates a
+  Google-managed Certificate Manager certificate, authorised by DNS and able to
+  cover a wildcard, and a certificate map for [ext-app-lb].
 
 [vpc]: network/vpc/README.md
 [dns-managed-zone]: network/dns-managed-zone/README.md
@@ -255,6 +261,9 @@ Modules that are still in development and less stable are labeled with the
 [pre-existing-subnetwork]: network/pre-existing-subnetwork/README.md
 [gpu-rdma-vpc]: network/gpu-rdma-vpc/README.md
 [int-app-lb]: ../community/modules/network/int-app-lb/README.md
+[ext-app-lb]: ../community/modules/network/ext-app-lb/README.md
+[iap-backend-service]: ../community/modules/network/iap-backend-service/README.md
+[managed-certificate]: ../community/modules/network/managed-certificate/README.md
 
 ### Packer
 

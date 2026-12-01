@@ -117,7 +117,7 @@ deployment_groups:
       large_capacity: false
       local_mount: "/tools"
       protocols: ["NFSV3"]
-      unix_permissions: "0777"
+      unix_permissions: "0755"
       # Mount options are optimized for aggressive caching, assuming rare changes on the volume
       mount_options: "nocto,actimeo=600,hard,rsize=262144,wsize=262144,vers=3,tcp,mountproto=tcp"
       dns_config:
@@ -133,7 +133,7 @@ deployment_groups:
       large_capacity: false
       local_mount: "/library"
       protocols: ["NFSV3"]
-      unix_permissions: "0777"
+      unix_permissions: "0755"
       # Mount options are optimized for aggressive caching, assuming rare changes on the volume
       mount_options: "nocto,actimeo=600,hard,rsize=262144,wsize=262144,vers=3,tcp,mountproto=tcp"
       dns_config:
@@ -163,7 +163,7 @@ deployment_groups:
       large_capacity: false
       local_mount: "/scratch"
       protocols: ["NFSV3"]
-      unix_permissions: "0777"
+      unix_permissions: "1777"
       dns_config:
         managed_zone_name: $(gcnv_dns_zone.zone_name)
 

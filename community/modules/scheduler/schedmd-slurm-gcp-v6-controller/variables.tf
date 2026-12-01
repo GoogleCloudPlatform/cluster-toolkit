@@ -458,55 +458,13 @@ variable "nodeset" {
   }
 }
 
-variable "nodeset_tpu" {
-  description = "Define TPU nodesets, as a list."
-  type = list(object({
-    node_count_static      = optional(number, 0)
-    node_count_dynamic_max = optional(number, 5)
-    nodeset_name           = string
-    enable_public_ip       = optional(bool, false)
-    node_type              = string
-    accelerator_config = optional(object({
-      topology = string
-      version  = string
-      }), {
-      topology = ""
-      version  = ""
-    })
-    tf_version   = string
-    preemptible  = optional(bool, false)
-    preserve_tpu = optional(bool, false)
-    zone         = string
-    data_disks   = optional(list(string), [])
-    docker_image = optional(string, "")
-    network_storage = optional(list(object({
-      server_ip               = string
-      remote_mount            = string
-      local_mount             = string
-      local_mount_owner       = optional(string)
-      local_mount_permissions = optional(string)
-      fs_type                 = string
-      mount_options           = string
-      client_install_runner   = optional(map(string))
-      mount_runner            = optional(map(string))
-    })), [])
-    subnetwork = string
-    service_account = optional(object({
-      email  = optional(string)
-      scopes = optional(list(string), ["https://www.googleapis.com/auth/cloud-platform"])
-    }))
-    project_id = string
-    reserved   = optional(string, false)
-  }))
-  default = []
-}
-
 
 variable "nodeset_dyn" {
   description = "Defines dynamic nodesets, as a list."
   type = list(object({
-    nodeset_name    = string
-    nodeset_feature = string
+    nodeset_name         = string
+    nodeset_feature      = string
+    subnetwork_self_link = optional(string)
   }))
   default = []
 }
@@ -523,7 +481,6 @@ EOD
     partition_conf        = optional(map(string), {})
     partition_nodeset     = optional(list(string), [])
     partition_nodeset_dyn = optional(list(string), [])
-    partition_nodeset_tpu = optional(list(string), [])
     enable_job_exclusive  = optional(bool, false)
   }))
 
@@ -691,6 +648,76 @@ variable "enable_default_mounts" {
     EOD
   type        = bool
   default     = null
+}
+
+variable "extra_nfs_client_cidrs" {
+  description = <<-EOD
+    Additional IPv4 CIDR ranges allowed to mount NFS exports from the controller
+    (/home, /opt/apps, the Slurm key directory and other controller-hosted
+    network storage). By default exports are limited to the primary subnetwork
+    ranges of the controller, login nodes, nodesets and dynamic nodesets
+    (nodeset_dyn). Add ranges here for clients in other subnetworks, such as GKE
+    nodesets outside the cluster's exported subnetworks, externally managed
+    dynamic nodes, or hosts in peered VPCs that must mount controller storage.
+    Entries must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits
+    or leading zeros). When create_nfs_firewall_rules is true, this also opens a
+    CIDR-wide priority-998 firewall allow rule for these ranges. After changing
+    this on a running cluster, redeploy and then run
+    `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
+    controller to update its exports.
+    EOD
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for c in var.extra_nfs_client_cidrs : try(cidrsubnet(c, 0, 0) == c, false)])
+    error_message = "Each entry in extra_nfs_client_cidrs must be a canonical CIDR range with no leading zeros or host bits set, e.g. 10.0.0.0/16."
+  }
+
+  validation {
+    condition     = alltrue([for c in var.extra_nfs_client_cidrs : !can(regex(":", c))])
+    error_message = "extra_nfs_client_cidrs supports IPv4 ranges only."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.extra_nfs_client_cidrs :
+      !try(cidrsubnet(c, 0, 0) == c, false) || can(regex(":", c)) || try(tonumber(split("/", c)[1]), 0) >= 8
+    ])
+    error_message = "extra_nfs_client_cidrs must not contain ranges broader than /8; such ranges would export controller storage to (nearly) every host."
+  }
+}
+
+variable "nfs_export_root_squash" {
+  description = <<-EOD
+    If true, export cluster-internal controller mounts (/home, /opt/apps and
+    other controller-hosted network storage) with root_squash instead of
+    no_root_squash. Root on login and compute nodes then cannot write to these
+    mounts as root, which breaks tasks such as creating home directories on first
+    login or installing software into /opt/apps as root. The Slurm key directory
+    and GCS bucket mount always remain exported `ro,no_root_squash`. After
+    changing this on a running cluster, redeploy and then run
+    `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
+    controller to update its exports.
+    EOD
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "create_nfs_firewall_rules" {
+  description = <<-EOD
+    If true, create VPC firewall rules that allow NFS traffic (TCP/UDP ports
+    111, 2049 and 20048) to the controller only from instances tagged with the
+    Slurm cluster name and from extra_nfs_client_cidrs, and deny it from all
+    other sources. Set to false if you manage firewall rules yourself, for
+    example in a Shared VPC where the deployer cannot create firewall rules in the
+    host project.
+    EOD
+  type        = bool
+  default     = true
+  nullable    = false
 }
 
 variable "network_storage" {
