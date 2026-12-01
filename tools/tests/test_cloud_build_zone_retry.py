@@ -1231,7 +1231,9 @@ fi
 
         cmd = (
             f'set -e -u -o pipefail; source "{find_script}"; '
-            'echo "OUT_ZONE=${ZONE}"; echo "OUT_LUSTRE_ZONE=${LUSTRE_ZONE}"'
+            'echo "OUT_ZONE=${ZONE}"; '
+            'echo "OUT_LUSTRE_ZONE=${LUSTRE_ZONE}"; '
+            'echo "OUT_PROVISIONING_MODEL=${PROVISIONING_MODEL:-}"'
         )
         return subprocess.run(
             ["bash", "-c", cmd],
@@ -1271,6 +1273,23 @@ fi
         )
         self.assertIn("OUT_ZONE=us-central1-c", res.stdout)
         self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
+        self.assertIn("OUT_PROVISIONING_MODEL=\n", res.stdout)
+        self.assertNotIn("MODEL: SPOT", res.stdout)
+
+    def test_lustre_only_mode_preserves_standard_provisioning_model(self):
+        """LUSTRE_ONLY=true preserves incoming PROVISIONING_MODEL=STANDARD."""
+        res = self._run_find_available_zone_with_mock(
+            {
+                "LUSTRE_ONLY": "true",
+                "ZONE": "us-central1-c",
+                "PROVISIONING_MODEL": "STANDARD",
+                "LUSTRE_EXCLUDE_ZONES": "us-central1-a",
+            }
+        )
+        self.assertIn("OUT_ZONE=us-central1-c", res.stdout)
+        self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
+        self.assertIn("OUT_PROVISIONING_MODEL=STANDARD\n", res.stdout)
+        self.assertIn("MODEL: STANDARD", res.stdout)
 
     def test_same_zone_preferred_for_lustre_over_earlier_zone_in_list(self):
         """When compute ZONE itself has Lustre quota, prefer it over earlier zones in the region."""
@@ -1472,7 +1491,7 @@ exit 0
         self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_map)
 
     def test_submit_script_e2e_multiline_lustre_error_matches_with_clause(self):
-        """E2E: Wrapped Lustre error still matches 'with ... google_lustre_instance' within -A 10 lines."""
+        """E2E: Multi-line wrapped Lustre Error block matches 'with ... google_lustre_instance'."""
         attempt1_log = (
             "Deploying in ZONE: us-central1-b\n"
             "LUSTRE_ZONE: us-central1-a\n"
@@ -1611,12 +1630,42 @@ spec:
         self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_map)
 
     def test_submit_script_e2e_grpc_resource_exhausted_underscore_routes_to_lustre(self):
-        """E2E: Uppercase RESOURCE_EXHAUSTED with google_lustre_instance routes to Lustre."""
+        """E2E: Pure uppercase RESOURCE_EXHAUSTED with google_lustre_instance routes to Lustre."""
         attempt1_log = (
             "Deploying in ZONE: us-central1-b\n"
             "LUSTRE_ZONE: us-central1-a\n"
-            "Error: RESOURCE_EXHAUSTED: quota or stockout\n"
+            "Error: RESOURCE_EXHAUSTED: quota limit reached\n"
             "  with module.lustrefs.google_lustre_instance.lustre,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_map)
+
+    def test_submit_script_e2e_compute_error_before_lustre_does_not_bleed_zone(self):
+        """E2E: Compute exhaustion within 10 lines before Lustre error does not leak compute zone."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: Error creating Instance: googleapi: Error 400: "
+            "resource exhausted: not enough resources available to fulfill the request in us-central1-b\n"
+            "  with module.nodeset.google_compute_instance.worker,\n"
+            "\n"
+            "Error: Lustre stockout during provisioning\n"
+            "  with module.homefs.google_lustre_instance.lustre_instance,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_map)
+
+    def test_submit_script_e2e_lustre_zone_resource_pool_exhausted_routes_to_lustre(self):
+        """E2E: Lustre ZONE_RESOURCE_POOL_EXHAUSTED routes to LUSTRE_EXCLUDE_ZONES."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: ZONE_RESOURCE_POOL_EXHAUSTED: no capacity available\n"
+            "  with module.homefs.google_lustre_instance.lustre_instance,\n"
         )
         res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
         self.assertIn("Job succeeded!", res.stdout)

@@ -42,7 +42,9 @@ while true; do
 		# If it succeeds, these lines will execute and save the exports.
 		echo "export ZONE=\"${ZONE}\"" >"$ZONE_EXPORT"
 		echo "export LUSTRE_ZONE=\"${LUSTRE_ZONE:-}\"" >>"$ZONE_EXPORT"
-		echo "export PROVISIONING_MODEL=\"${PROVISIONING_MODEL:-}\"" >>"$ZONE_EXPORT"
+		if [[ -n "${PROVISIONING_MODEL:-}" ]]; then
+			echo "export PROVISIONING_MODEL=\"${PROVISIONING_MODEL}\"" >>"$ZONE_EXPORT"
+		fi
 	) 2>&1 | tee "$ZONE_OUTPUT"
 
 	EXIT_CODE=${PIPESTATUS[0]}

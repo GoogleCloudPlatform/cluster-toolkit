@@ -183,8 +183,8 @@ steps:
               sed -i 's/^  tpu_static_nodes:.*/  tpu_static_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  tpu_dynamic_max_nodes:.*/  tpu_dynamic_max_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
-              sed -i "s/remote_mount: lustrefs/remote_mount: lustrefs\n      zone: \$$LUSTRE_ZONE/" \$$BLUEPRINT
-              if ! grep -q "zone: \$$LUSTRE_ZONE" \$$BLUEPRINT; then
+              sed -i -E "s/^([[:space:]]*)remote_mount: lustrefs/\1remote_mount: lustrefs\n\1zone: \$$LUSTRE_ZONE/" \$$BLUEPRINT
+              if ! grep -A1 -m1 "remote_mount: lustrefs" \$$BLUEPRINT | grep "zone: \$$LUSTRE_ZONE" >/dev/null; then
                 echo "ERROR: Failed to inject LUSTRE_ZONE into \$$BLUEPRINT" >&2
                 exit 1
               fi
