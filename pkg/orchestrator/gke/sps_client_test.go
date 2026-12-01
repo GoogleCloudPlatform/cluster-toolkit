@@ -1416,7 +1416,17 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			},
 		},
 	}
-	h.kc.ApplyFunc = func(_ schema.GroupVersionResource, _ string, obj *unstructured.Unstructured) error {
+	h.kc.ApplyFunc = func(gvr schema.GroupVersionResource, ns string, obj *unstructured.Unstructured) error {
+		switch obj.GetKind() {
+		case "ResourceFlavor":
+			if ns != "" || gvr.Resource != "resourceflavors" {
+				t.Errorf("ResourceFlavor ApplyFunc got (gvr=%v, ns=%q), want cluster-scoped resourceflavors", gvr, ns)
+			}
+		case "JobSet":
+			if gvr != jobSetGVR || ns == "" {
+				t.Errorf("JobSet ApplyFunc got (gvr=%v, ns=%q), want jobSetGVR with non-empty namespace", gvr, ns)
+			}
+		}
 		b, err := k8syaml.Marshal(obj.Object)
 		if err != nil {
 			return err
@@ -1647,8 +1657,8 @@ func TestRunSPSWorkloadLocally_TemplateErrorDoesNotMutateKueue(t *testing.T) {
 		InstanceType: "tpu7x:2x2x1",
 	}
 	err := h.orc.runSPSWorkloadLocally(job, inst, "default")
-	if err == nil {
-		t.Fatalf("runSPSWorkloadLocally() with broken template returned nil, want error")
+	if err == nil || !strings.Contains(err.Error(), "unclosed action") {
+		t.Fatalf("runSPSWorkloadLocally() with broken template err = %v, want template parse error containing %q", err, "unclosed action")
 	}
 	if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
 		t.Errorf("template failure on local SPS path must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)

@@ -104,6 +104,13 @@ func NewMockExecutor(responses map[string][]shell.CommandResult) *MockExecutor {
 	}
 }
 
+// gcloudFallbackClusterDescriber always delegates to the gcloud CLI fallback in unit tests.
+type gcloudFallbackClusterDescriber struct{}
+
+func (gcloudFallbackClusterDescriber) DescribeCluster(_ context.Context, _, _, _ string) ([]byte, error) {
+	return nil, errGKEAPIFallbackToGCloud
+}
+
 func newTestGKEOrchestrator(executor Executor) *GKEOrchestrator {
 	return &GKEOrchestrator{
 		executor:          executor,
@@ -6485,8 +6492,11 @@ func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T
 		TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 	}
 	profile := JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
-	if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil {
-		t.Fatalf("generateAndApplyJobManifest() expected writeGeneratedManifest error, got nil")
+	if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
+		t.Fatalf("generateAndApplyJobManifest() err = %v, want local write directory error", err)
+	}
+	if len(mockClient.Applied) != 0 {
+		t.Errorf("local write failure must make 0 apply calls, got %d", len(mockClient.Applied))
 	}
 	if len(mockClient.Deleted["services"]) != 0 {
 		t.Errorf("local write failure before apply must not roll back Service, deleted=%v", mockClient.Deleted)

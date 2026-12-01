@@ -114,8 +114,29 @@ func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 	if kc.GetCounts["localqueues"] != 1 || kc.GetCounts["clusterqueues"] != 1 || kc.ListCounts["resourceflavors"] != 1 {
 		t.Errorf("unexpected KubeClient calls: gets=%v lists=%v", kc.GetCounts, kc.ListCounts)
 	}
-	if len(kc.Applied) != 3 {
-		t.Errorf("Expected 3 in-process apply calls (RF + CQ + LQ), got %d", len(kc.Applied))
+	assertAppliedKueueResources(t, kc.Applied, "default", false)
+}
+
+func assertAppliedKueueResources(t *testing.T, applied []appliedObject, wantLQNS string, wantPC bool) {
+	t.Helper()
+	counts := map[string]int{}
+	for _, a := range applied {
+		counts[a.GVR.Resource]++
+		wantNS := ""
+		if a.GVR.Resource == "localqueues" {
+			wantNS = wantLQNS
+		}
+		if a.Namespace != wantNS {
+			t.Errorf("applied %s namespace = %q, want %q", a.GVR.Resource, a.Namespace, wantNS)
+		}
+	}
+	for _, res := range []string{"resourceflavors", "clusterqueues", "localqueues"} {
+		if counts[res] == 0 {
+			t.Errorf("missing expected applied %s (counts=%v)", res, counts)
+		}
+	}
+	if wantPC && counts["priorityclasses"] == 0 {
+		t.Errorf("missing expected applied priorityclasses (counts=%v)", counts)
 	}
 }
 
@@ -148,9 +169,7 @@ func TestCreateDefaultQueues_CustomNamespace(t *testing.T) {
 	if kc.ListCounts["resourceflavors"] == 0 || kc.GetCounts["clusterqueues"] != 1 {
 		t.Errorf("expected resourceflavors list and clusterqueues get via KubeClient, got gets=%v lists=%v", kc.GetCounts, kc.ListCounts)
 	}
-	if len(kc.Applied) != 3 {
-		t.Errorf("Expected 3 in-process apply calls (RF + CQ + LQ), got %d", len(kc.Applied))
-	}
+	assertAppliedKueueResources(t, kc.Applied, "team-a", false)
 	lqBytes, err := os.ReadFile(filepath.Join(home, ".gcluster", "generated", "local-queue.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read generated local-queue.yaml: %v", err)
@@ -710,7 +729,12 @@ func TestEnsurePriorityClassesInstalled_Missing(t *testing.T) {
 	}
 
 	if len(kc.Applied) == 0 {
-		t.Errorf("expected priority classes to be installed via in-process apply, got 0 applied objects")
+		t.Fatalf("expected priority classes to be installed via in-process apply, got 0 applied objects")
+	}
+	for _, a := range kc.Applied {
+		if a.GVR != priorityClassGVR || a.Namespace != "" {
+			t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
+		}
 	}
 }
 
@@ -1385,8 +1409,10 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 		if err := orc.populateEmptyClusterQueue("empty-cq", true, true); err != nil {
 			t.Fatalf("populateEmptyClusterQueue() unexpected err: %v", err)
 		}
-		if len(kc.Applied) != 2 {
-			t.Fatalf("in-process apply calls = %d, want 2 (ResourceFlavor + ClusterQueue)", len(kc.Applied))
+		if len(kc.Applied) != 2 ||
+			kc.Applied[0].GVR.Resource != "resourceflavors" || kc.Applied[0].Namespace != "" ||
+			kc.Applied[1].GVR.Resource != "clusterqueues" || kc.Applied[1].Namespace != "" {
+			t.Fatalf("applied = %+v, want cluster-scoped [ResourceFlavor, ClusterQueue]", kc.Applied)
 		}
 	})
 
@@ -1894,7 +1920,12 @@ func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.
 			t.Fatalf("ensureAndValidatePriorityClass failed: %v", err)
 		}
 		if len(kc.Applied) == 0 {
-			t.Errorf("expected default priority classes to be applied in-process, got 0")
+			t.Fatalf("expected default priority classes to be applied in-process, got 0")
+		}
+		for _, a := range kc.Applied {
+			if a.GVR != priorityClassGVR || a.Namespace != "" {
+				t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
+			}
 		}
 		if listCalls != 2 {
 			t.Errorf("priorityclass ListResources calls = %d, want 2 (initial list + re-list after install)", listCalls)
@@ -3404,14 +3435,19 @@ func TestInstallKueueResources_UsesTargetNamespace(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	mockExec := NewMockExecutor(nil)
+	kc := &MockKubeClient{Namespace: "team-ml"}
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.kubeClient = &MockKubeClient{Namespace: "team-ml"}
+	orc.kubeClient = kc
 	orc.namespace = "team-ml"
 	orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 8}}}
 
 	if err := orc.installKueueResources("cq-ml", "lq-ml"); err != nil {
 		t.Fatalf("installKueueResources() err = %v", err)
 	}
+	if len(mockExec.calls) != 0 {
+		t.Errorf("expected 0 subprocess calls during installKueueResources, got %v", mockExec.calls)
+	}
+	assertAppliedKueueResources(t, kc.Applied, "team-ml", true)
 	lqBytes, err := os.ReadFile(filepath.Join(home, ".gcluster", "generated", "local-queue.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read local-queue.yaml: %v", err)

@@ -311,6 +311,150 @@ func TestInitialize_InProcessContainerAPI_AuthDivergenceFallsBackToGCloud(t *tes
 	})
 }
 
+func TestInitialize_InProcessContainerAPI_MissingADCAnd403FallbackGCloudFailures(t *testing.T) {
+	t.Run("missing ADC during googlehttp.NewClient falls back to gcloud", func(t *testing.T) {
+		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "missing-adc.json"))
+		emptyCfgDir := t.TempDir()
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = &defaultGKEClusterDescriber{
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return emptyCfgDir },
+		}
+
+		loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err != nil {
+			t.Fatalf("Initialize() err = %v, want gcloud fallback when ADC fails to initialize", err)
+		}
+		if loc != "us-central1-a" || len(mockExec.calls) != 1 {
+			t.Errorf("loc=%q calls=%v, want us-central1-a and 1 gcloud call", loc, mockExec.calls)
+		}
+	})
+
+	t.Run("403 from API preserves roles/container.viewer when gcloud binary is missing or unauthenticated", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"Permission denied"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		cases := []struct {
+			name string
+			res  shell.CommandResult
+		}{
+			{
+				name: "gcloud binary missing",
+				res:  shell.CommandResult{ExitCode: -1, Err: errors.New(`exec: "gcloud": executable file not found in $PATH`)},
+			},
+			{
+				name: "gcloud unauthenticated",
+				res:  shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."},
+			},
+			{
+				name: "gcloud expired reauth token",
+				res:  shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) There was a problem refreshing your current auth tokens: invalid_grant"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+					"gcloud container clusters describe": {tc.res},
+				})
+				orc := newTestGKEOrchestrator(mockExec)
+				orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+				_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+				if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+					t.Fatalf("Initialize() err = %v, want roles/container.viewer guidance preserved", err)
+				}
+			})
+		}
+	})
+}
+
+func TestInitialize_InProcessContainerAPI_Fallback403RegionalAndNegativeControls(t *testing.T) {
+	t.Run("regional fallback 403 preserves roles/container.viewer when gcloud region leg is unauthenticated", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/locations/us-central1-a/") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"message":"not found in zone"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"IAM denied on region"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe my-cluster --location us-central1-a": {{ExitCode: 1, Stderr: "NOT_FOUND"}},
+			"gcloud container clusters describe my-cluster --location us-central1 ":  {{ExitCode: 1, Stderr: "ERROR: You are not logged in."}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("Initialize() err = %v, want roles/container.viewer guidance on regional fallback", err)
+		}
+	})
+
+	t.Run("401 unauthorized fallback does not fabricate roles/container.viewer on missing gcloud", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid credentials"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {{ExitCode: -1, Err: errors.New(`exec: "gcloud": executable file not found in $PATH`)}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || strings.Contains(err.Error(), "roles/container.viewer") || !strings.Contains(err.Error(), "failed to execute gcloud") {
+			t.Fatalf("Initialize(401 + missing gcloud) err = %v, want gcloud exec error (not 403 viewer hint)", err)
+		}
+	})
+
+	t.Run("403 fallback hitting gcloud timeout preserves context.DeadlineExceeded", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"forbidden"}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe": {{ExitCode: -1, Err: context.DeadlineExceeded}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = newTestHTTPDescriber(t, srv, nil)
+
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("Initialize(403 + gcloud timeout) err = %v, want wrapped context.DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestDefaultGCloudConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", "")
+
+	got := defaultGCloudConfigDir()
+	want := filepath.Join(home, ".config", "gcloud")
+	if got != want {
+		t.Errorf("defaultGCloudConfigDir() = %q, want %q", got, want)
+	}
+}
+
 func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testing.T) {
 	t.Run("primary timeout", func(t *testing.T) {
 		mockExec := NewMockExecutor(nil)
@@ -321,8 +465,8 @@ func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testin
 			},
 		}
 		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
-		if err == nil || !strings.Contains(err.Error(), "timed out after") || !strings.Contains(err.Error(), "my-cluster") {
-			t.Fatalf("Initialize() err = %v, want timeout message", err)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out after") || !strings.Contains(err.Error(), "my-cluster") {
+			t.Fatalf("Initialize() err = %v, want wrapped context.DeadlineExceeded timeout message", err)
 		}
 		if len(mockExec.calls) != 0 {
 			t.Errorf("timeout must not burn another timeout in gcloud, got %v", mockExec.calls)
@@ -341,8 +485,8 @@ func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testin
 			},
 		}
 		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
-		if err == nil || !strings.Contains(err.Error(), "fallback region 'us-central1'") {
-			t.Fatalf("Initialize() err = %v, want regional fallback timeout message", err)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "fallback region 'us-central1'") {
+			t.Fatalf("Initialize() err = %v, want wrapped context.DeadlineExceeded regional fallback timeout message", err)
 		}
 		if len(mockExec.calls) != 0 {
 			t.Errorf("regional timeout must not invoke gcloud, got %v", mockExec.calls)

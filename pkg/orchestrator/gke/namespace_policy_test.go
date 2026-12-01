@@ -773,6 +773,18 @@ func TestCheckNamespaceResourcePolicies_UnresolvedNamespaceSkipsWithoutClusterWi
 	}
 }
 
+func assertAppliedJobSets(t *testing.T, applied []appliedObject, wantCount int, wantNS, wantName string) {
+	t.Helper()
+	if len(applied) != wantCount {
+		t.Fatalf("expected %d in-process apply calls after warning-only preflight, got %d", wantCount, len(applied))
+	}
+	for i, a := range applied {
+		if a.Namespace != wantNS || a.GVR != jobSetGVR || a.Object.GetName() != wantName {
+			t.Errorf("applied[%d] = (ns=%q, gvr=%v, name=%q), want (%q, jobSetGVR, %q)", i, a.Namespace, a.GVR, a.Object.GetName(), wantNS, wantName)
+		}
+	}
+}
+
 func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 	setupMockMachineConfig(t)
 	home := t.TempDir()
@@ -833,9 +845,7 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 	if !strings.Contains(warn2, "pathways-proxy") || strings.Contains(warn2, "pathways-worker") {
 		t.Errorf("NotBestEffort quota warnings = %q, want head containers without BestEffort pathways-worker", warn2)
 	}
-	if len(kc.Applied) != 2 {
-		t.Errorf("expected 2 in-process apply calls after warning-only preflight, got %d", len(kc.Applied))
-	}
+	assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", job.WorkloadName)
 	if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
 		t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 	}
@@ -897,9 +907,7 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 		if !strings.Contains(warnCap, "will have bursting capped at 64Gi") {
 			t.Errorf("expected burst-cap warning in logs, got:\n%s", warnCap)
 		}
-		if len(kc.Applied) != 2 {
-			t.Errorf("expected 2 in-process apply calls after warning-only preflight, got %d", len(kc.Applied))
-		}
+		assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", opts.WorkloadName)
 		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
 			t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 		}

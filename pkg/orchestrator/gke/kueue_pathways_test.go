@@ -78,7 +78,12 @@ func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeF
 			"resourceflavors": testUnstructuredListFromJSON(t, rfListJSON),
 		},
 	}
-	kc.ApplyFunc = func(_ schema.GroupVersionResource, _ string, obj *unstructured.Unstructured) error {
+	kc.ApplyFunc = func(gvr schema.GroupVersionResource, ns string, obj *unstructured.Unstructured) error {
+		if obj.GetKind() == "ResourceFlavor" {
+			if ns != "" || gvr.Resource != "resourceflavors" {
+				t.Errorf("ResourceFlavor ApplyFunc got (gvr=%v, ns=%q), want cluster-scoped resourceflavors", gvr, ns)
+			}
+		}
 		b, err := k8syaml.Marshal(obj.Object)
 		if err != nil {
 			return err

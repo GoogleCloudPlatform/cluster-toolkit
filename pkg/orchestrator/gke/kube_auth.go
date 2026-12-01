@@ -29,7 +29,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -579,7 +578,7 @@ var (
 	}
 )
 
-func containsProbeMarker(lower string, markers []string) bool {
+func containsAnyMarker(lower string, markers []string) bool {
 	for _, m := range markers {
 		if strings.Contains(lower, m) {
 			return true
@@ -593,31 +592,29 @@ func containsProbeMarker(lower string, markers []string) bool {
 func classifyProbeFailure(stderr string) probeOutcome {
 	s := strings.ToLower(stderr)
 	switch {
-	case containsProbeMarker(s, probeInvalidMarkers):
+	case containsAnyMarker(s, probeInvalidMarkers):
 		return probeInvalid
-	case containsProbeMarker(s, probeAuthMarkers):
+	case containsAnyMarker(s, probeAuthMarkers):
 		return probeAuth
 	case k8s.IsDNSGatewayRejectedText(s):
 		return probeConnectivity
-	case containsProbeMarker(s, probeForbiddenMarkers):
+	case containsAnyMarker(s, probeForbiddenMarkers):
 		return probeForbidden
-	case containsProbeMarker(s, probeConnectivityMarkers):
+	case containsAnyMarker(s, probeConnectivityMarkers):
 		return probeConnectivity
 	default:
 		return probeUnknown
 	}
 }
 
-// classifyProbeSetupError classifies kubeconfig/client-setup errors before any HTTP request runs.
-// Auth-provider/exec-version errors map to probeAuth; all other kubeconfig/TLS setup failures
-// (missing CA/cert/token files, invalid PEM, missing context) map to probeInvalid.
+// classifyProbeSetupError maps pre-request kubeconfig/TLS setup errors to probeAuth or probeInvalid.
 func classifyProbeSetupError(err error) (probeOutcome, string) {
 	msg := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(msg)
-	if containsProbeMarker(lower, probeInvalidMarkers) {
+	if containsAnyMarker(lower, probeInvalidMarkers) {
 		return probeInvalid, msg
 	}
-	if containsProbeMarker(lower, probeAuthMarkers) {
+	if containsAnyMarker(lower, probeAuthMarkers) {
 		return probeAuth, msg
 	}
 	return probeInvalid, msg
@@ -705,7 +702,7 @@ func classifyProbeRequestError(err error, rawBody []byte) (probeOutcome, string)
 		if detail != "" {
 			timedOut = fmt.Sprintf("%s: %s", timedOut, detail)
 		}
-		if containsProbeMarker(strings.ToLower(detail), probeAuthMarkers) {
+		if containsAnyMarker(strings.ToLower(detail), probeAuthMarkers) {
 			return probeAuth, timedOut
 		}
 		return probeConnectivity, timedOut
@@ -736,11 +733,13 @@ func isProbeTransportError(err error) bool {
 }
 
 func probeAuthPluginName(cfg *rest.Config) string {
-	if cfg != nil && cfg.ExecProvider != nil && strings.TrimSpace(cfg.ExecProvider.Command) != "" {
-		return filepath.Base(cfg.ExecProvider.Command)
-	}
-	if cfg != nil && cfg.AuthProvider != nil && strings.TrimSpace(cfg.AuthProvider.Name) != "" {
-		return cfg.AuthProvider.Name
+	if cfg != nil {
+		if name := k8s.ExecPluginBaseName(&clientcmdapi.AuthInfo{Exec: cfg.ExecProvider}); name != "" {
+			return name
+		}
+		if cfg.AuthProvider != nil && strings.TrimSpace(cfg.AuthProvider.Name) != "" {
+			return cfg.AuthProvider.Name
+		}
 	}
 	return gkeAuthPluginBinary
 }
@@ -779,10 +778,11 @@ func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcom
 	go func() {
 		res := restClient.Get().AbsPath("/version").MaxRetries(0).Do(reqCtx)
 		rawBody, _ := res.Raw()
-		if len(rawBody) > maxProbeErrorBodyBytes {
+		err := res.Error()
+		if err != nil && len(rawBody) > maxProbeErrorBodyBytes {
 			rawBody = rawBody[:maxProbeErrorBodyBytes]
 		}
-		ch <- probeCallResult{err: res.Error(), rawBody: rawBody}
+		ch <- probeCallResult{err: err, rawBody: rawBody}
 	}()
 
 	hardTimeout := cmp.Or(g.probeHardTimeout, shell.DefaultLocalCommandTimeout)
@@ -804,7 +804,11 @@ func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcom
 func (g *GKEOrchestrator) handleProbeCallResult(contextName string, cfg *rest.Config, httpClient *http.Client, callRes probeCallResult) (probeOutcome, string) {
 	if callRes.err == nil {
 		if !isJSONObject(string(callRes.rawBody)) {
-			snippet := cmp.Or(formatProbeBodyDiagnostic(0, callRes.rawBody), "empty body")
+			body := callRes.rawBody
+			if len(body) > maxProbeErrorBodyBytes {
+				body = body[:maxProbeErrorBodyBytes]
+			}
+			snippet := cmp.Or(formatProbeBodyDiagnostic(0, body), "empty body")
 			return probeConnectivity, fmt.Sprintf("unexpected non-JSON response from /version: %s", snippet)
 		}
 		g.cacheProbedClient(contextName, cfg, httpClient)
@@ -1090,25 +1094,12 @@ func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clu
 	return g.restoreNamespaceContext(gkeContextName(projectID, clusterLocation, clusterName), originalNamespace)
 }
 
-func isMissingExecBinaryStderr(stderr string) bool {
+func (g *GKEOrchestrator) hasMissingPathExecBinary(contextName, stderr string) bool {
 	lower := strings.ToLower(stderr)
 	if strings.Contains(lower, "failed with exit code") || !strings.Contains(lower, "getting credentials") {
 		return false
 	}
-	for _, marker := range []string{
-		"no such file or directory",
-		"not found",
-		"cannot find the ",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func (g *GKEOrchestrator) hasMissingPathExecBinary(contextName, stderr string) bool {
-	if !isMissingExecBinaryStderr(stderr) {
+	if !containsAnyMarker(lower, []string{"no such file or directory", "not found", "cannot find the "}) {
 		return false
 	}
 	cfg, err := g.loadKubeconfig()

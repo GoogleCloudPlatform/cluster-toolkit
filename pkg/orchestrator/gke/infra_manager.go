@@ -184,7 +184,7 @@ func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
 	if err != nil {
 		return err
 	}
-	if err := g.applyManifestFile(manifestPath, ""); err != nil {
+	if err := g.applyManifestFile(manifestPath); err != nil {
 		return fmt.Errorf("%w\nJobSet may now be partly installed, and later runs of gcluster will not modify it. To finish the installation, run:\n  %s",
 			err, kubectlCommandLine(g.kubeContext, "apply", "-f", manifestPath))
 	}
@@ -694,19 +694,15 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 	return filePath, nil
 }
 
-func (g *GKEOrchestrator) applyManifestFile(filePath, namespace string) error {
-	args := []string{"apply"}
-	if namespace != "" {
-		args = append(args, "-n", namespace)
-	}
-	res := g.kubectl(append(args, "-f", filePath)...)
+// applyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
+func (g *GKEOrchestrator) applyManifestFile(filePath string) error {
+	res := g.kubectl("apply", "-f", filePath)
 	if res.ExitCode != 0 {
 		out := strings.TrimSpace(strings.TrimSpace(res.Stderr) + "\n" + strings.TrimSpace(res.Stdout))
-		if namespace != "" {
-			return fmt.Errorf("kubectl apply in namespace %q failed with exit code %d: %s", namespace, res.ExitCode, out)
-		}
 		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
 	}
+	// Clear cached negative API-group lookups so newly installed CRDs are visible immediately.
+	g.gvrCache.reset()
 	logging.Info("Manifests applied successfully.")
 	return nil
 }

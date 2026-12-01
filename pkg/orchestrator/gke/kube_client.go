@@ -204,39 +204,35 @@ func (g *GKEOrchestrator) getKubeClient() KubeClient {
 // syncKubeClient publishes a fresh *DefaultKubeClient whenever kubeClient is unset or backed by
 // *DefaultKubeClient so existing snapshots passed to concurrent read probes are never mutated in place.
 func (g *GKEOrchestrator) syncKubeClient() {
+	var defaultClient *DefaultKubeClient
+	if g.kubeClient != nil {
+		var ok bool
+		defaultClient, ok = g.kubeClient.(*DefaultKubeClient)
+		if !ok {
+			return
+		}
+	}
 	if g.gvrCache == nil {
-		if defaultClient, ok := g.kubeClient.(*DefaultKubeClient); ok && defaultClient != nil && defaultClient.gvrCache != nil {
+		if defaultClient != nil && defaultClient.gvrCache != nil {
 			g.gvrCache = defaultClient.gvrCache
 		} else {
 			g.gvrCache = newGVRDiscoveryCache()
 		}
 	}
-	if g.kubeClient == nil {
-		g.kubeClient = &DefaultKubeClient{
-			dynClient:        g.dynClient,
-			discClient:       g.discClient,
-			gvrCache:         g.gvrCache,
-			kubeconfigLoader: g.kubeconfigLoader,
-			jobSetEnabled:    g.jobSetEnabled,
-		}
-		return
+	loader := g.kubeconfigLoader
+	if loader == nil && defaultClient != nil {
+		loader = defaultClient.kubeconfigLoader
 	}
-	if defaultClient, ok := g.kubeClient.(*DefaultKubeClient); ok {
-		loader := g.kubeconfigLoader
-		if loader == nil && defaultClient != nil {
-			loader = defaultClient.kubeconfigLoader
-		}
-		jobSetEnabled := g.jobSetEnabled
-		if defaultClient != nil && defaultClient.jobSetEnabled != nil {
-			jobSetEnabled = defaultClient.jobSetEnabled
-		}
-		g.kubeClient = &DefaultKubeClient{
-			dynClient:        g.dynClient,
-			discClient:       g.discClient,
-			gvrCache:         g.gvrCache,
-			kubeconfigLoader: loader,
-			jobSetEnabled:    jobSetEnabled,
-		}
+	jobSetEnabled := g.jobSetEnabled
+	if defaultClient != nil && defaultClient.jobSetEnabled != nil {
+		jobSetEnabled = defaultClient.jobSetEnabled
+	}
+	g.kubeClient = &DefaultKubeClient{
+		dynClient:        g.dynClient,
+		discClient:       g.discClient,
+		gvrCache:         g.gvrCache,
+		kubeconfigLoader: loader,
+		jobSetEnabled:    jobSetEnabled,
 	}
 }
 
@@ -315,7 +311,7 @@ func (g *GKEOrchestrator) resolveClientConfigAndHTTP() (*rest.Config, *http.Clie
 		return g.probedRestCfg, g.probedHTTPClient, nil
 	}
 	g.clearProbedClient()
-	cfg, err := g.restConfig()
+	cfg, err := g.restConfigForContext(g.kubeContext)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get kubeconfig: %w", err)
 	}
@@ -324,11 +320,6 @@ func (g *GKEOrchestrator) resolveClientConfigAndHTTP() (*rest.Config, *http.Clie
 		return nil, nil, fmt.Errorf("failed to create kubernetes HTTP client: %w", err)
 	}
 	return cfg, httpClient, nil
-}
-
-// restConfig builds a client-go config for the pinned kubeContext using the orchestrator's kubeconfig loader.
-func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
-	return g.restConfigForContext(g.kubeContext)
 }
 
 // restConfigForContext builds a client-go config for contextName using the orchestrator's kubeconfig loader.
@@ -533,6 +524,17 @@ func (d *DefaultKubeClient) ApplyResource(gvr schema.GroupVersionResource, names
 		FieldManager: ssaFieldManager,
 		Force:        new(true),
 	})
+	if apierrors.IsForbidden(err) && ctx.Err() == nil {
+		// SSA requires the RBAC "patch" verb even for brand-new objects; fall back to Create
+		// so least-privilege create-only roles (parity with client-side kubectl apply) still work.
+		if _, createErr := r.Create(ctx, obj, metav1.CreateOptions{
+			FieldManager: ssaFieldManager,
+		}); createErr == nil {
+			return nil
+		} else if !apierrors.IsAlreadyExists(createErr) {
+			return createErr
+		}
+	}
 	return err
 }
 

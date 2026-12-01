@@ -124,12 +124,8 @@ func decodeManifestObjects(raw []byte) ([]*unstructured.Unstructured, error) {
 	return objects, nil
 }
 
-func isManifestList(obj *unstructured.Unstructured) bool {
-	return obj.GetKind() == "List" || obj.IsList()
-}
-
 func expandAndValidateManifestObject(obj *unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
-	if isManifestList(obj) {
+	if obj.GetKind() == "List" || obj.IsList() {
 		return expandManifestList(obj)
 	}
 	if err := validateLeafManifestObject(obj); err != nil {
@@ -210,7 +206,11 @@ func (g *GKEOrchestrator) prepareApplyObjects(kc KubeClient, raw []byte, default
 	for _, obj := range objs {
 		gvr, namespaced, err := resolveApplyGVR(kc, obj.GroupVersionKind())
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve Kubernetes resource mapping for %s/%s (%s): %w", obj.GetKind(), obj.GetName(), obj.GetAPIVersion(), err)
+			if isAPIVersionMissing(err) {
+				return nil, fmt.Errorf("cluster does not serve %s (%s) for %s/%s; ensure the required CRD or operator is installed on the cluster: %w",
+					obj.GetKind(), obj.GetAPIVersion(), obj.GetKind(), obj.GetName(), err)
+			}
+			return nil, fmt.Errorf("failed to discover Kubernetes API for %s/%s (%s): %w", obj.GetKind(), obj.GetName(), obj.GetAPIVersion(), err)
 		}
 		targetNS, err := resolveApplyTargetNamespace(obj, namespaced, explicitNS, resolveFallbackNS)
 		if err != nil {
@@ -263,6 +263,9 @@ func (g *GKEOrchestrator) applyManifestYAML(raw []byte, namespace string) (bool,
 				return true, fmt.Errorf("failed to apply %s %q in namespace %q: %w", item.obj.GetKind(), item.obj.GetName(), item.namespace, err)
 			}
 			return true, fmt.Errorf("failed to apply %s %q: %w", item.obj.GetKind(), item.obj.GetName(), err)
+		}
+		if item.gvr == crdGVR {
+			g.gvrCache.reset()
 		}
 	}
 	logging.Info("Manifests applied successfully.")

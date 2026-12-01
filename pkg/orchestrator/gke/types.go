@@ -1272,9 +1272,6 @@ type defaultGKEClusterDescriber struct {
 	extraOpts       []option.ClientOption
 }
 
-// gcloudFallbackClusterDescriber always delegates to the gcloud CLI fallback (used by unit tests).
-type gcloudFallbackClusterDescriber struct{}
-
 // gkeAPIStatusError captures a non-2xx HTTP response from the GKE Container REST API.
 type gkeAPIStatusError struct {
 	StatusCode int

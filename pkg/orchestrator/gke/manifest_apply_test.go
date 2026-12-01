@@ -18,9 +18,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator/k8s"
+	"hpc-toolkit/pkg/shell"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -225,6 +227,7 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 		name      string
 		namespace string
 		manifest  string
+		resolveFn func(schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
 		wantErr   string
 	}{
 		{
@@ -239,10 +242,37 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 			manifest:  "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: bad-rf\n  namespace: team-a\n",
 			wantErr:   "cluster-scoped",
 		},
+		{
+			name:      "doc #2 unknown CRD discovery failure",
+			namespace: "team-a",
+			manifest:  "apiVersion: v1\nkind: Service\nmetadata:\n  name: svc-1\n---\napiVersion: custom.example.com/v1\nkind: Widget\nmetadata:\n  name: w-1\n",
+			resolveFn: func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+				return schema.GroupVersionResource{}, false, apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group}, "")
+			},
+			wantErr: "ensure the required CRD or operator is installed",
+		},
+		{
+			name:      "CR appearing before its CRD is rejected before any write",
+			namespace: "team-a",
+			manifest:  "apiVersion: ml.example.com/v1alpha1\nkind: Widget\nmetadata:\n  name: w-1\n---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.ml.example.com\nspec:\n  group: ml.example.com\n",
+			resolveFn: func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+				return schema.GroupVersionResource{}, false, apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group}, "")
+			},
+			wantErr: "ensure the required CRD or operator is installed",
+		},
+		{
+			name:      "non-NotFound discovery error with prior CRD fails fast with 0 writes",
+			namespace: "team-a",
+			manifest:  "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.ml.example.com\nspec:\n  group: ml.example.com\n---\napiVersion: ml.example.com/v1alpha1\nkind: Widget\nmetadata:\n  name: w-1\n",
+			resolveFn: func(schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+				return schema.GroupVersionResource{}, false, apierrors.NewInternalError(errors.New("apiserver overloaded"))
+			},
+			wantErr: "failed to discover Kubernetes API",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			kc := &MockKubeClient{Namespace: "default"}
+			kc := &MockKubeClient{Namespace: "default", ResolveGVRFunc: tc.resolveFn}
 			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
 			orc.kubeClient = kc
 
@@ -317,6 +347,35 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 	}
 	if !k8s.IsNotFoundOrNoMatchError(err) {
 		t.Errorf("wrapped error lost NotFound status for k8s.IsNotFoundOrNoMatchError: %v", err)
+	}
+
+	// Cluster-scoped apply error omits "in namespace".
+	rfKC := &MockKubeClient{
+		Namespace: "default",
+		ApplyErrs: map[string]error{"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "rf-1", errors.New("denied"))},
+	}
+	orc.kubeClient = rfKC
+	attempted, err = orc.applyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
+	if !attempted || err == nil || !strings.Contains(err.Error(), `failed to apply ResourceFlavor "rf-1":`) || strings.Contains(err.Error(), "in namespace") {
+		t.Fatalf("cluster-scoped applyManifestYAML() = (attempted=%v, err=%v), want cluster-scoped format without namespace", attempted, err)
+	}
+}
+
+func TestApplyManifestFile_ResetsGVRCache(t *testing.T) {
+	var discoveryHits atomic.Int32
+	srv := newTestDiscoveryServer(t, &discoveryHits)
+	orc, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
+
+	if _, _, err := kc.ResolveGVR(widgetGVK); err != nil {
+		t.Fatalf("ResolveGVR(Widget) err = %v", err)
+	}
+	orc.executor = NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply -f": {{ExitCode: 0}}})
+	if err := orc.applyManifestFile("/tmp/addon.yaml"); err != nil {
+		t.Fatalf("applyManifestFile() err = %v", err)
+	}
+	if _, found, fetched := orc.gvrCache.lookup(widgetGVK); found || fetched {
+		t.Errorf("gvrCache.lookup after applyManifestFile = (found=%v, fetched=%v), want (false, false)", found, fetched)
 	}
 }
 

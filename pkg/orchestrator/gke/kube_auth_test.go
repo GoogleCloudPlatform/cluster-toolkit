@@ -52,6 +52,7 @@ import (
 
 	"hpc-toolkit/pkg/shell"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -1419,12 +1420,12 @@ func TestRestConfig_UsesPinnedContext(t *testing.T) {
 	}
 	for _, tt := range tests {
 		g := &GKEOrchestrator{kubeconfigLoader: staticLoader(cfg), kubeContext: tt.kubeContext}
-		rc, err := g.restConfig()
+		rc, err := g.restConfigForContext(g.kubeContext)
 		if err != nil {
-			t.Fatalf("restConfig() with kubeContext %q error = %v", tt.kubeContext, err)
+			t.Fatalf("restConfigForContext(%q) error = %v", tt.kubeContext, err)
 		}
 		if rc.Host != tt.wantHost {
-			t.Errorf("restConfig() with kubeContext %q Host = %q, want %q", tt.kubeContext, rc.Host, tt.wantHost)
+			t.Errorf("restConfigForContext(%q) Host = %q, want %q", tt.kubeContext, rc.Host, tt.wantHost)
 		}
 	}
 }
@@ -3534,6 +3535,14 @@ func TestProbeContextInProcess_HTTPResponses(t *testing.T) {
 			wantCached:  true,
 		},
 		{
+			name:        "200 OK large JSON >4KiB is not truncated into invalid JSON",
+			statusCode:  http.StatusOK,
+			contentType: "application/json",
+			body:        `{"major":"1","minor":"32","pad":"` + strings.Repeat("a", maxProbeErrorBodyBytes+512) + `"}`,
+			want:        probeOK,
+			wantCached:  true,
+		},
+		{
 			name:        "401 Unauthorized StatusError",
 			statusCode:  http.StatusUnauthorized,
 			contentType: "application/json",
@@ -3593,6 +3602,14 @@ func TestProbeContextInProcess_HTTPResponses(t *testing.T) {
 			statusCode:  http.StatusOK,
 			contentType: "text/html",
 			body:        "<!DOCTYPE html>\n<html><body>Sign in to SSO</body></html>",
+			want:        probeConnectivity,
+			wantDetail:  "unexpected non-JSON response from /version",
+		},
+		{
+			name:        "200 large >4KiB non-JSON response is rejected and diagnostic capped",
+			statusCode:  http.StatusOK,
+			contentType: "text/plain",
+			body:        strings.Repeat("x", maxProbeErrorBodyBytes+512),
 			want:        probeConnectivity,
 			wantDetail:  "unexpected non-JSON response from /version",
 		},
@@ -3661,6 +3678,9 @@ func TestProbeContextInProcess_HTTPResponses(t *testing.T) {
 			}
 			if tc.wantDetail != "" && !strings.Contains(detail, tc.wantDetail) {
 				t.Errorf("probeContext() detail = %q, want substring %q", detail, tc.wantDetail)
+			}
+			if len(detail) > maxProbeErrorBodyBytes+128 {
+				t.Errorf("probeContext() detail length = %d, want bounded <= %d", len(detail), maxProbeErrorBodyBytes+128)
 			}
 			gotCached := orc.probedContext == testContext && orc.probedHTTPClient != nil && orc.probedRestCfg != nil
 			if gotCached != tc.wantCached {
@@ -3793,7 +3813,7 @@ func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
 			t.Skip("POSIX shell exec plugin test")
 		}
 		scriptPath := filepath.Join(t.TempDir(), "hung-exec-plugin.sh")
-		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nsleep 0.4\n"), 0755); err != nil {
+		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nsleep 1\n"), 0755); err != nil {
 			t.Fatalf("write hung script: %v", err)
 		}
 		cfg := kubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
@@ -3837,4 +3857,14 @@ func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
 			t.Fatalf("non-exec hard timeout probeContext() = (%v, %q), want (probeConnectivity, server hard-timeout)", outcome, detail)
 		}
 	})
+}
+
+func TestProbeAuthPluginName_WindowsPath(t *testing.T) {
+	t.Parallel()
+	gotBase := probeAuthPluginName(&rest.Config{
+		ExecProvider: &clientcmdapi.ExecConfig{Command: `C:\Program Files\Google\Cloud SDK\bin\gke-gcloud-auth-plugin.exe`},
+	})
+	if gotBase != gkeAuthPluginBinary {
+		t.Errorf("probeAuthPluginName(Windows path) = %q, want %q", gotBase, gkeAuthPluginBinary)
+	}
 }

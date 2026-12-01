@@ -15,8 +15,10 @@
 package gke
 
 import (
+	"context"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +38,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -602,15 +606,15 @@ func TestRestConfig_AppliesDefaultQPSAndBurst(t *testing.T) {
 	orc.kubeContext = testContext
 	orc.kubeconfigLoader = staticLoader(cfg)
 
-	restCfg, err := orc.restConfig()
+	restCfg, err := orc.restConfigForContext(orc.kubeContext)
 	if err != nil {
-		t.Fatalf("restConfig() err = %v", err)
+		t.Fatalf("restConfigForContext() err = %v", err)
 	}
 	if restCfg.Host != "https://127.0.0.1:6443" {
-		t.Errorf("restConfig() Host = %q, want %q", restCfg.Host, "https://127.0.0.1:6443")
+		t.Errorf("restConfigForContext() Host = %q, want %q", restCfg.Host, "https://127.0.0.1:6443")
 	}
 	if restCfg.QPS != defaultKubeClientQPS || restCfg.Burst != defaultKubeClientBurst {
-		t.Errorf("restConfig() QPS/Burst = (%v, %d), want (%v, %d)", restCfg.QPS, restCfg.Burst, defaultKubeClientQPS, defaultKubeClientBurst)
+		t.Errorf("restConfigForContext() QPS/Burst = (%v, %d), want (%v, %d)", restCfg.QPS, restCfg.Burst, defaultKubeClientQPS, defaultKubeClientBurst)
 	}
 }
 
@@ -911,7 +915,9 @@ func TestDefaultKubeClient_ApplyResource_ServerSideApply(t *testing.T) {
 func TestDefaultKubeClient_ApplyResource_ErrorsAndGuards(t *testing.T) {
 	var statusToReturn int
 	var respBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusToReturn)
 		_, _ = w.Write([]byte(respBody))
@@ -930,19 +936,183 @@ func TestDefaultKubeClient_ApplyResource_ErrorsAndGuards(t *testing.T) {
 	if err := kc.ApplyResource(kueueGVR("v1beta2", "resourceflavors"), "", obj); !k8s.IsNotFoundOrNoMatchError(err) {
 		t.Fatalf("404 ApplyResource err = %v, want k8s.IsNotFoundOrNoMatchError=true", err)
 	}
+	if len(methods) != 1 || methods[0] != http.MethodPatch {
+		t.Errorf("404 PATCH methods = %v, want single [PATCH] (no Create fallback)", methods)
+	}
 
+	methods = nil
 	statusToReturn = http.StatusUnprocessableEntity
 	respBody = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"admission webhook \"vjobset.kb.io\" denied the request: spec.replicatedJobs is required","reason":"Invalid","code":422}`
 	if err := kc.ApplyResource(jobSetGVR, "ml", obj); err == nil || !strings.Contains(err.Error(), `admission webhook "vjobset.kb.io" denied the request`) {
 		t.Fatalf("webhook ApplyResource err = %v, want verbatim webhook message", err)
 	}
+	if len(methods) != 1 || methods[0] != http.MethodPatch {
+		t.Errorf("422 PATCH methods = %v, want single [PATCH] (no Create fallback)", methods)
+	}
 
 	emptyClient := &DefaultKubeClient{}
-	if err := emptyClient.ApplyResource(jobSetGVR, "ml", nil); err == nil {
-		t.Errorf("ApplyResource(nil obj) = nil, want error")
+	if err := emptyClient.ApplyResource(jobSetGVR, "ml", nil); err == nil || !strings.Contains(err.Error(), "without metadata.name") {
+		t.Errorf("ApplyResource(nil obj) = %v, want error containing %q", err, "without metadata.name")
+	}
+	if err := emptyClient.ApplyResource(jobSetGVR, "ml", &unstructured.Unstructured{}); err == nil || !strings.Contains(err.Error(), "without metadata.name") {
+		t.Errorf("ApplyResource(blank name) = %v, want error containing %q", err, "without metadata.name")
 	}
 	if err := emptyClient.ApplyResource(jobSetGVR, "ml", obj); !errors.Is(err, errDynClientUninitialized) {
 		t.Errorf("ApplyResource(nil dynClient) = %v, want errDynClientUninitialized", err)
+	}
+}
+
+func TestDefaultKubeClient_ApplyResource_CreateFallbackOnForbiddenPatch(t *testing.T) {
+	cases := []struct {
+		name          string
+		gvr           schema.GroupVersionResource
+		ns            string
+		obj           *unstructured.Unstructured
+		wantPatchPath string
+		wantPostPath  string
+		createdBody   string
+	}{
+		{
+			name: "namespaced create-only RBAC succeeds via POST when SSA PATCH is 403",
+			gvr:  jobSetGVR,
+			ns:   "ml",
+			obj: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "jobset.x-k8s.io/v1alpha2",
+				"kind":       "JobSet",
+				"metadata":   map[string]any{"name": "train-1", "namespace": "ml"},
+			}},
+			wantPatchPath: "/apis/jobset.x-k8s.io/v1alpha2/namespaces/ml/jobsets/train-1",
+			wantPostPath:  "/apis/jobset.x-k8s.io/v1alpha2/namespaces/ml/jobsets",
+			createdBody:   `{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSet","metadata":{"name":"train-1","namespace":"ml"}}`,
+		},
+		{
+			name: "cluster-scoped create-only RBAC succeeds via POST omitting namespace",
+			gvr:  kueueGVR("v1beta2", "resourceflavors"),
+			ns:   "",
+			obj: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kueue.x-k8s.io/v1beta2",
+				"kind":       "ResourceFlavor",
+				"metadata":   map[string]any{"name": "rf-1"},
+			}},
+			wantPatchPath: "/apis/kueue.x-k8s.io/v1beta2/resourceflavors/rf-1",
+			wantPostPath:  "/apis/kueue.x-k8s.io/v1beta2/resourceflavors",
+			createdBody:   `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ResourceFlavor","metadata":{"name":"rf-1"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var methods, paths []string
+			var createQuery string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				paths = append(paths, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPatch {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"cannot patch resource","reason":"Forbidden","code":403}`))
+					return
+				}
+				createQuery = r.URL.RawQuery
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(tc.createdBody))
+			}))
+			t.Cleanup(srv.Close)
+
+			_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+			if err := kc.ApplyResource(tc.gvr, tc.ns, tc.obj); err != nil {
+				t.Fatalf("ApplyResource() err = %v", err)
+			}
+			if len(methods) != 2 || methods[0] != http.MethodPatch || methods[1] != http.MethodPost {
+				t.Fatalf("HTTP methods = %v, want [PATCH POST]", methods)
+			}
+			if paths[0] != tc.wantPatchPath || paths[1] != tc.wantPostPath || !strings.Contains(createQuery, "fieldManager=gcluster") {
+				t.Errorf("paths/query = (%v, %q), want [%s, %s] with fieldManager=gcluster", paths, createQuery, tc.wantPatchPath, tc.wantPostPath)
+			}
+		})
+	}
+}
+
+func TestDefaultKubeClient_ApplyResource_CreateFallbackErrors(t *testing.T) {
+	t.Parallel()
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "jobset.x-k8s.io/v1alpha2",
+		"kind":       "JobSet",
+		"metadata":   map[string]any{"name": "train-1", "namespace": "ml"},
+	}}
+	jsonResp := func(r *http.Request, code int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: code,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    r,
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		postCode  int
+		postBody  string
+		postErr   error
+		checkErr  func(error) bool
+		wantLabel string
+	}{
+		{
+			name:     "409 AlreadyExists preserves original 403 Patch error",
+			postCode: http.StatusConflict,
+			postBody: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"already exists","reason":"AlreadyExists","code":409}`,
+			checkErr: func(err error) bool {
+				return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "cannot patch resource")
+			},
+			wantLabel: "original 403 Patch error",
+		},
+		{
+			name:     "422 Invalid on Create is surfaced directly",
+			postCode: http.StatusUnprocessableEntity,
+			postBody: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"spec.replicatedJobs is required","reason":"Invalid","code":422}`,
+			checkErr: func(err error) bool {
+				return apierrors.IsInvalid(err) && strings.Contains(err.Error(), "spec.replicatedJobs is required")
+			},
+			wantLabel: "Create 422 Invalid error",
+		},
+		{
+			name:      "DeadlineExceeded on Create is surfaced directly",
+			postErr:   context.DeadlineExceeded,
+			checkErr:  func(err error) bool { return errors.Is(err, context.DeadlineExceeded) && !apierrors.IsForbidden(err) },
+			wantLabel: "wrapped context.DeadlineExceeded",
+		},
+		{
+			name:      "Canceled on Create is surfaced directly",
+			postErr:   context.Canceled,
+			checkErr:  func(err error) bool { return errors.Is(err, context.Canceled) && !apierrors.IsForbidden(err) },
+			wantLabel: "wrapped context.Canceled",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var methods []string
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					methods = append(methods, r.Method)
+					if r.Method == http.MethodPatch {
+						return jsonResp(r, http.StatusForbidden, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"cannot patch resource \"jobsets\"","reason":"Forbidden","code":403}`), nil
+					}
+					if tc.postErr != nil {
+						return nil, tc.postErr
+					}
+					return jsonResp(r, tc.postCode, tc.postBody), nil
+				}),
+			}
+			dynClient, err := dynamic.NewForConfigAndClient(&rest.Config{Host: "http://127.0.0.1"}, httpClient)
+			if err != nil {
+				t.Fatalf("dynamic.NewForConfigAndClient() err = %v", err)
+			}
+			err = (&DefaultKubeClient{dynClient: dynClient}).ApplyResource(jobSetGVR, "ml", obj)
+			if !tc.checkErr(err) {
+				t.Fatalf("ApplyResource(%s) err = %v, want %s", tc.name, err, tc.wantLabel)
+			}
+			if len(methods) != 2 || methods[0] != http.MethodPatch || methods[1] != http.MethodPost {
+				t.Errorf("HTTP methods = %v, want [PATCH POST]", methods)
+			}
+		})
 	}
 }
 
@@ -951,7 +1121,8 @@ func newTestDiscoveryServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/apis/custom.example.com/v1alpha1" {
+		switch r.URL.Path {
+		case "/apis/custom.example.com/v1alpha1":
 			_, _ = w.Write([]byte(`{
 				"kind":"APIResourceList",
 				"groupVersion":"custom.example.com/v1alpha1",
@@ -959,6 +1130,15 @@ func newTestDiscoveryServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
 					{"name":"widgets","namespaced":true,"kind":"Widget"},
 					{"name":"widgets/status","namespaced":true,"kind":"Widget"},
 					{"name":"clusterwidgets","namespaced":false,"kind":"ClusterWidget"}
+				]
+			}`))
+			return
+		case "/api/v1":
+			_, _ = w.Write([]byte(`{
+				"kind":"APIResourceList",
+				"groupVersion":"v1",
+				"resources":[
+					{"name":"endpoints","namespaced":true,"kind":"Endpoints"}
 				]
 			}`))
 			return
@@ -993,6 +1173,38 @@ func TestDefaultKubeClient_ResolveGVR_SingleGVDiscoveryAndCache(t *testing.T) {
 	}
 	if discoveryHits.Load() != 1 {
 		t.Errorf("discovery HTTP hits = %d, want 1 (cached across same GV)", discoveryHits.Load())
+	}
+}
+
+func TestDefaultKubeClient_ResolveGVR_CoreV1InvalidGVKAndNilCache(t *testing.T) {
+	var discoveryHits atomic.Int32
+	srv := newTestDiscoveryServer(t, &discoveryHits)
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+
+	// Core-group /api/v1 path for an unmapped built-in resource.
+	endpointsGVK := schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"}
+	gvr, ns, err := kc.ResolveGVR(endpointsGVK)
+	if err != nil || !ns || gvr != (schema.GroupVersionResource{Version: "v1", Resource: "endpoints"}) {
+		t.Fatalf("ResolveGVR(core Endpoints) = (%v, ns=%v, err=%v), want (v1/endpoints, true, nil)", gvr, ns, err)
+	}
+	if discoveryHits.Load() != 1 {
+		t.Errorf("discovery HTTP hits after core v1 = %d, want 1", discoveryHits.Load())
+	}
+
+	// Empty version/kind guard fails before any discovery call.
+	if _, _, err := kc.ResolveGVR(schema.GroupVersionKind{Group: "custom.example.com"}); err == nil || !strings.Contains(err.Error(), "version and kind are required") {
+		t.Fatalf("ResolveGVR(invalid GVK) err = %v, want version and kind required error", err)
+	}
+	if discoveryHits.Load() != 1 {
+		t.Errorf("invalid GVK should not hit discovery server; hits = %d, want 1", discoveryHits.Load())
+	}
+
+	// Nil-cache DefaultKubeClient still resolves without panicking.
+	dkc := kc.(*DefaultKubeClient)
+	uncached := &DefaultKubeClient{discClient: dkc.discClient}
+	gvr, ns, err = uncached.ResolveGVR(endpointsGVK)
+	if err != nil || !ns || gvr.Resource != "endpoints" {
+		t.Fatalf("uncached ResolveGVR(Endpoints) = (%v, ns=%v, err=%v), want (endpoints, true, nil)", gvr, ns, err)
 	}
 }
 
@@ -1072,12 +1284,12 @@ func TestGetDynamicClient_FailedContextSwitchDoesNotLeakPriorClient(t *testing.T
 
 	// Switch to a missing context and trigger a failed getDynamicClient().
 	orc.kubeContext = "missing-ctx-b"
-	if _, err := orc.getDynamicClient(); err == nil {
-		t.Fatalf("getDynamicClient(missing-ctx-b) = nil, want error")
+	if _, err := orc.getDynamicClient(); err == nil || !strings.Contains(err.Error(), "missing-ctx-b") {
+		t.Fatalf("getDynamicClient(missing-ctx-b) err = %v, want error naming missing-ctx-b", err)
 	}
 	// Subsequent requireKubeClient must NOT silently return Cluster A's stale client!
-	if kc, err := orc.requireKubeClient(); err == nil {
-		t.Fatalf("requireKubeClient() after failed context switch succeeded with %T, want error", kc)
+	if kc, err := orc.requireKubeClient(); err == nil || !strings.Contains(err.Error(), "missing-ctx-b") {
+		t.Fatalf("requireKubeClient() after failed context switch = (%T, %v), want error naming missing-ctx-b", kc, err)
 	}
 	if hitsA.Load() != 0 {
 		t.Errorf("cluster A received %d hits after context switch failure, want 0", hitsA.Load())

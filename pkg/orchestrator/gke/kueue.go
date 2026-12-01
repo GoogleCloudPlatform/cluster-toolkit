@@ -794,7 +794,7 @@ func (g *GKEOrchestrator) prepareKueueManifest(targetVersion string) (string, er
 
 func (g *GKEOrchestrator) applyAndWaitKueueManifest(manifestPath, targetVersion, verb string) error {
 	logging.Info("Installing Kueue version %s...", targetVersion)
-	if err := g.applyManifestFile(manifestPath, ""); err != nil {
+	if err := g.applyManifestFile(manifestPath); err != nil {
 		return fmt.Errorf("%w\nTo finish %s Kueue %s from the saved manifest, run:\n  %s",
 			err, verb, targetVersion, kubectlCommandLine(g.kubeContext, "apply", "-f", manifestPath))
 	}
