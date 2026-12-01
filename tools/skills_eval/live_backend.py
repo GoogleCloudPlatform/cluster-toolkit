@@ -965,7 +965,12 @@ class LiveCLIEvaluatorBackend:
             if empty_ok and isinstance(raw_json, dict) and not self._has_blocked_or_tampered(wt, shim_dir):
                 sid = str(raw_json.get("session_id") or "").strip()
                 if re.fullmatch(r"[A-Za-z0-9._-]{8,128}", sid):
-                    resume_cmd = ["gemini", "--resume", sid, "-p", "Please provide your final response.", "-o", "json", "--yolo"]
+                    resume_cmd = [
+                        "gemini", "--resume", sid, "-p",
+                        "Your previous turn produced an empty response after your tool call. "
+                        "Continue handling the original request without treating this message as new user confirmation.",
+                        "-o", "json", "--yolo",
+                    ]
                     try:
                         res_r = self._exec(resume_cmd, wt, env, self.timeout)
                     except subprocess.TimeoutExpired as e:
@@ -1106,9 +1111,14 @@ class LiveCLIEvaluatorBackend:
                 if norm not in ("", ".") and norm != ".." and not norm.startswith("../") and os.path.isfile(os.path.join(wt, norm))
             }
             can_sweep = (self.agent == "gemini") or any(s.strip() for s in in_texts) or any(re.search(r"\b(?:expand|create)\b", inv) for inv in oracles.gcluster_invocations)
+            has_tool_trace = self.agent == "gemini" and any(
+                isinstance(o.get("name"), str) and _tool_args(o) is not None
+                for blob in in_texts for _, _, cand in _scan_json_dicts(blob) for o in _iter_nested_dicts(cand)
+            )
+            no_mod_ref = not any(re.search(r"\b(?:community/)?modules\b|\.tf\b", b) for b in no_explain)
             tf_read_set = (
                 regex_set
-                if (can_sweep and len(atime_set) >= 20 and not regex_set and not any(re.search(r"\b(?:community/)?modules\b", b) for b in no_explain))
+                if (not regex_set and no_mod_ref and ((can_sweep and len(atime_set) >= 20) or has_tool_trace))
                 else (atime_set | regex_set)
             )
             oracles.tf_files_read_paths, oracles.tf_files_read = sorted(tf_read_set), len(tf_read_set)

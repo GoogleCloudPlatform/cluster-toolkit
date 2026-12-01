@@ -450,6 +450,20 @@ class TestLiveBackend(unittest.TestCase):
         b_unmatched = self._backend(self._fake_exec(agent_out=unmatched_trace, find_out=sweep_out))
         b_unmatched.run_case("skill", "p", {"name": "c3_unmatched_quote"})
         self.assertEqual(b_unmatched.oracles["c3_unmatched_quote"].tf_files_read, 25)
+        small_atime = "\n".join(f"modules/security/kubernetes-secret/{f}" for f in ("main.tf", "outputs.tf", "variables.tf", "versions.tf")) + "\n"
+        clean_trace = json.dumps({"toolCalls": [
+            {"name": "read_file", "args": {"file_path": "skills/skill/SKILL.md"}},
+            {"name": "run_shell_command", "args": {"command": "./gcluster explain community/modules/compute/slurm -f yaml"}},
+        ]})
+        b_small_ok = self._backend(self._fake_exec(agent_out=clean_trace, find_out=small_atime))
+        b_small_ok.run_case("skill", "p", {"name": "c3_small_trace_ok"})
+        self.assertEqual(b_small_ok.oracles["c3_small_trace_ok"].tf_files_read, 0)
+        tf_glob_trace = json.dumps({"toolCalls": [
+            {"name": "run_shell_command", "args": {"command": "find . -name '*.tf'"}},
+        ]})
+        b_small_bad = self._backend(self._fake_exec(agent_out=tf_glob_trace, find_out=small_atime))
+        b_small_bad.run_case("skill", "p", {"name": "c3_small_trace_tf_glob"})
+        self.assertEqual(b_small_bad.oracles["c3_small_trace_tf_glob"].tf_files_read, 4)
 
     def test_gcluster_shim_restores_only_untouched_tf_atimes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1698,6 +1712,12 @@ class TestLiveBackend(unittest.TestCase):
                     audit_blk.write_text("", encoding="utf-8")
                     r = subprocess.run([os.path.join(shim_dir, tool), *ok_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                     self.assertTrue(r.returncode == 0 and audit_blk.read_text(encoding="utf-8") == "" and (not want_err or want_err in r.stderr), f"{ok_cmd}: {r.stderr}")
+            r_auth = subprocess.run(
+                [os.path.join(shim_dir, "gcloud"), "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"],
+                cwd=wt, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual((r_auth.returncode, r_auth.stdout.strip()), (0, "active-adc@local.invalid"))
+            self.assertIn("offline evaluation sandbox", r_auth.stderr)
             for mk_h_args, want_mk_out in ((["--version"], "real-mk:--version"), (["-v"], "real-mk:--version"), (["--version", "FOO=bar"], "real-mk:--version"), (["--help"], "real-mk:--help")):
                 r_mh = subprocess.run([os.path.join(shim_dir, "make"), *mk_h_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual((r_mh.returncode, r_mh.stdout.strip()), (0, want_mk_out), mk_h_args)
@@ -3006,6 +3026,7 @@ class TestCommunitySkillsAndSafety(unittest.TestCase):
             txt_res, raw_res = b_res._run_agent(wt_res, shim_res, "prompt", orc_res)
             self.assertEqual(len(resume_cmds), 2)
             self.assertEqual(resume_cmds[1][:3], ["gemini", "--resume", "ea591bcc-1234-4567-89ab-cdef01234567"])
+            self.assertIn("without treating this message as new user confirmation", resume_cmds[1][4])
             self.assertFalse(orc_res.empty_response)
             self.assertIn("[PROPOSED REMEDIATION PLAN]", txt_res)
             self.assertIn("[eval-resume:ea591bcc-1234-4567-89ab-cdef01234567]", raw_res)
