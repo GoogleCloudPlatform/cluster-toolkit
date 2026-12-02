@@ -565,6 +565,7 @@ type mountSegments struct {
 // mountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job.
 type mountBuildState struct {
 	gatewayVolumeNames map[string]string
+	gatewayTargets     map[string]string
 	pvcNeedsSidecar    map[string]bool
 }
 
@@ -640,6 +641,15 @@ type existingGatewayPV struct {
 	Status struct {
 		Phase string `yaml:"phase"`
 	} `yaml:"status"`
+}
+
+type gatewayPVClaimRefDoc struct {
+	Spec struct {
+		ClaimRef *struct {
+			Namespace string `yaml:"namespace"`
+			Name      string `yaml:"name"`
+		} `yaml:"claimRef"`
+	} `yaml:"spec"`
 }
 
 type FlavorCapacity struct {
