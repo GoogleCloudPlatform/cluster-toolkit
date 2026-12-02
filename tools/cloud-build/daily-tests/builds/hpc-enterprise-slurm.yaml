@@ -154,8 +154,6 @@ steps:
               bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/hpc-enterprise-slurm.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
-              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
               echo "Sourcing wait_for_available_zone.sh to determine zone."
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
               if [ -z "\$${ZONE:-}" ]; then
