@@ -3697,7 +3697,7 @@ func TestIsExportToClusterDirector(t *testing.T) {
 	newCmd := func(setTo string) *cobra.Command {
 		cmd := &cobra.Command{Use: "deploy"}
 		var v bool
-		cmd.Flags().BoolVar(&v, "export-to-cluster-director", false, "")
+		cmd.Flags().BoolVar(&v, "export-to-cluster-director", true, "")
 		if setTo != "" {
 			if err := cmd.Flags().Set("export-to-cluster-director", setTo); err != nil {
 				t.Fatalf("Set(%q) returned an unexpected error: %v", setTo, err)
@@ -3712,13 +3712,13 @@ func TestIsExportToClusterDirector(t *testing.T) {
 		cmd  *cobra.Command
 		want bool
 	}{
-		{name: "defaults to false", bp: config.Blueprint{}, cmd: newCmd(""), want: false},
+		{name: "defaults to true", bp: config.Blueprint{}, cmd: newCmd(""), want: true},
 		{name: "nil command uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: nil, want: true},
 		{name: "blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd(""), want: true},
 		{name: "blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd(""), want: false},
 		{name: "flag true overrides blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd("true"), want: true},
 		{name: "flag false overrides blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd("false"), want: false},
-		{name: "command without the flag uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: &cobra.Command{Use: "destroy"}, want: true},
+		{name: "command without the flag uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: &cobra.Command{Use: "destroy"}, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3736,7 +3736,7 @@ func TestGetBlueprintMergesDeploymentFileExportToClusterDirector(t *testing.T) {
 		t.Fatal(err)
 	}
 	depPath := filepath.Join(dir, "deployment.yaml")
-	if err := os.WriteFile(depPath, []byte("export_to_cluster_director: true\nvars:\n  project_id: p\n"), 0644); err != nil {
+	if err := os.WriteFile(depPath, []byte("export_to_cluster_director: false\nvars:\n  project_id: p\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3747,7 +3747,7 @@ func TestGetBlueprintMergesDeploymentFileExportToClusterDirector(t *testing.T) {
 	}
 
 	bp := getBlueprint(cmd, []string{bpPath})
-	if !isExportToClusterDirector(bp, cmd) {
-		t.Error("isExportToClusterDirector() = false when export_to_cluster_director: true is set in -d deployment.yaml, want true")
+	if isExportToClusterDirector(bp, cmd) {
+		t.Error("isExportToClusterDirector() = true when export_to_cluster_director: false is set in -d deployment.yaml, want false")
 	}
 }

@@ -170,14 +170,16 @@ func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T)
 	}
 	exportCalls := 0
 	var exportedEnabled bool
+	var exportedExplicit bool
 	exportClusterDirectorFunc = func(_ *cobra.Command, _, _ string, gotBp config.Blueprint) error {
 		exportCalls++
 		exportedEnabled = gotBp.ExportToClusterDirectorEnabled()
+		exportedExplicit = gotBp.ExportToClusterDirector != nil
 		return nil
 	}
 
 	// 1. `gcluster deploy <dir> --only network` (without --export-to-cluster-director)
-	// succeeds, runs only "network", and calls the export hook.
+	// succeeds, runs only "network", and calls the export hook under the implicit default.
 	withGroupSelection(t, nil, nil)
 	cmdOnly := addDeployFlags(&cobra.Command{Use: "deploy"})
 	cmdOnly.SetContext(context.Background())
@@ -185,25 +187,25 @@ func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T)
 		t.Fatal(err)
 	}
 	runDeployCmd(cmdOnly, []string{deplRoot})
-	if !slices.Equal(appliedGroups, []string{"network"}) || exportCalls != 1 || exportedEnabled {
-		t.Errorf("--only run: applied=%v calls=%d enabled=%v, want [network], 1, false", appliedGroups, exportCalls, exportedEnabled)
+	if !slices.Equal(appliedGroups, []string{"network"}) || exportCalls != 1 || !exportedEnabled || exportedExplicit {
+		t.Errorf("--only run: applied=%v calls=%d enabled=%v explicit=%v, want [network], 1, true, false", appliedGroups, exportCalls, exportedEnabled, exportedExplicit)
 	}
 
-	// 2. `gcluster deploy <dir> --export-to-cluster-director=true` persists the
-	// override to expanded_blueprint.yaml and passes enabled=true to the hook.
+	// 2. `gcluster deploy <dir> --export-to-cluster-director=false` persists the
+	// opt-out override to expanded_blueprint.yaml and passes enabled=false to the hook.
 	appliedGroups = nil
 	withGroupSelection(t, nil, nil)
-	cmdExport := addDeployFlags(&cobra.Command{Use: "deploy"})
-	cmdExport.SetContext(context.Background())
-	if err := cmdExport.Flags().Set("export-to-cluster-director", "true"); err != nil {
+	cmdOptOut := addDeployFlags(&cobra.Command{Use: "deploy"})
+	cmdOptOut.SetContext(context.Background())
+	if err := cmdOptOut.Flags().Set("export-to-cluster-director", "false"); err != nil {
 		t.Fatal(err)
 	}
-	runDeployCmd(cmdExport, []string{deplRoot})
-	if !slices.Equal(appliedGroups, []string{"network", "compute"}) || exportCalls != 2 || !exportedEnabled {
-		t.Errorf("export run: applied=%v calls=%d enabled=%v, want [network compute], 2, true", appliedGroups, exportCalls, exportedEnabled)
+	runDeployCmd(cmdOptOut, []string{deplRoot})
+	if !slices.Equal(appliedGroups, []string{"network", "compute"}) || exportCalls != 2 || exportedEnabled || !exportedExplicit {
+		t.Errorf("opt-out run: applied=%v calls=%d enabled=%v explicit=%v, want [network compute], 2, false, true", appliedGroups, exportCalls, exportedEnabled, exportedExplicit)
 	}
 	reloaded, _, err := config.NewBlueprint(expPath)
-	if err != nil || !reloaded.ExportToClusterDirectorEnabled() {
-		t.Errorf("reloaded ExportToClusterDirectorEnabled() = %v (err=%v), want true", reloaded.ExportToClusterDirectorEnabled(), err)
+	if err != nil || reloaded.ExportToClusterDirectorEnabled() {
+		t.Errorf("reloaded ExportToClusterDirectorEnabled() = %v (err=%v), want false", reloaded.ExportToClusterDirectorEnabled(), err)
 	}
 }

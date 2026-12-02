@@ -160,7 +160,7 @@ func isAIAssisted(bp config.Blueprint, cmd *cobra.Command, args []string) bool {
 
 // isExportToClusterDirector reports whether exporting to Cluster Director was
 // enabled: the --export-to-cluster-director flag when it was set, otherwise the
-// blueprint's export_to_cluster_director setting (false when unset).
+// blueprint's export_to_cluster_director setting (true when unset).
 func isExportToClusterDirector(bp config.Blueprint, cmd *cobra.Command) bool {
 	if cmd != nil {
 		if flag := cmd.Flag("export-to-cluster-director"); flag != nil && flag.Changed {

@@ -41,7 +41,7 @@ const (
 
 	// DefaultAPIVersion is the API version exposing the imported clusters
 	// (import existing resources) path.
-	DefaultAPIVersion = "v1alpha"
+	DefaultAPIVersion = "v1beta"
 
 	cloudPlatformScope    = "https://www.googleapis.com/auth/cloud-platform"
 	defaultTimeout        = 60 * time.Second
@@ -526,8 +526,8 @@ func AccessHint(err error, projectID string) string {
 	case apiErr.StatusCode == http.StatusUnauthorized || (apiErr.Status != nil && apiErr.Status.Status == "UNAUTHENTICATED"):
 		return "Your Application Default Credentials are missing or expired. Refresh them with:\n  gcloud auth application-default login"
 	case apiErr.StatusCode == http.StatusForbidden || (apiErr.Status != nil && apiErr.Status.Status == "PERMISSION_DENIED"):
-		return fmt.Sprintf("Permission denied in project %q. Check that your account can create and manage Cluster Director\n"+
-			"clusters in this project, and that the project has access to importing existing clusters into Cluster Director.", projectID)
+		return fmt.Sprintf("Permission denied in project %q. Check that your account has a Cluster Director role\n"+
+			"(such as `roles/hypercomputecluster.admin` or `roles/hypercomputecluster.editor`) on this project.", projectID)
 	}
 	return ""
 }

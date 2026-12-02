@@ -810,20 +810,30 @@ func testExportBlueprintFalseSkipsAndDeletesExisting(t *testing.T) {
 func testExportUnsetSettingPreservesAndUpdatesExistingMarker(t *testing.T) {
 	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
 	bp := testBlueprint("us-central1-a")
-	bp.ExportToClusterDirector = nil // Unset in blueprint (e.g. after deploy bp.yaml -w)
+	bp.ExportToClusterDirector = nil // Unset in blueprint (opt-out default: enabled)
 
-	// Without a marker, unset remains off and makes zero API calls.
+	// Without a marker, unset defaults to enabled and exports the cluster.
 	emptyArtDir := t.TempDir()
-	called := false
-	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	created := false
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			created = true
+			_, _ = io.WriteString(w, `{"name": "operations/op-create", "done": true}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
 	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: emptyArtDir, Blueprint: bp}); err != nil {
 		t.Fatalf("Export() with unset setting and no marker failed: %v", err)
 	}
-	if called {
-		t.Error("expected zero API calls when export_to_cluster_director is unset and no marker exists")
+	if !created {
+		t.Error("expected CreateCluster to be called when export_to_cluster_director is unset (opt-out default)")
+	}
+	if _, ok, _ := readMarker(emptyArtDir); !ok {
+		t.Error("expected marker to be written when export succeeds under opt-out default")
 	}
 
-	// With an existing marker, unset keeps the export alive rather than deleting it.
+	// With an existing marker, unset keeps the export alive and updates it.
 	artDir := t.TempDir()
 	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
 	deleted := false
@@ -1438,7 +1448,7 @@ func TestCleanupSupersededClusterWarnsWhenDeleteFails(t *testing.T) {
 	if cleaned {
 		t.Error("cleanupSupersededCluster() = true on failing delete, want false")
 	}
-	if !strings.Contains(errOut, "gcloud alpha cluster-director clusters delete oldid") {
+	if !strings.Contains(errOut, "gcloud beta cluster-director clusters delete oldid") {
 		t.Errorf("cleanupSupersededCluster() output = %q, want a warning with the manual delete command", errOut)
 	}
 }
@@ -1645,6 +1655,23 @@ func TestApplyOverrideToArtifactsRoundTripAndPreviousExportSetting(t *testing.T)
 	stripped := strings.Replace(string(trueBytes), "export_to_cluster_director: true\n", "", 1)
 	if stripped != string(origBytes) {
 		t.Errorf("ApplyOverrideToArtifacts(true) altered expanded_blueprint.yaml beyond export_to_cluster_director")
+	}
+}
+
+func TestPreviousExportSettingIgnoresMarkerWithoutExplicitSetting(t *testing.T) {
+	deplDir := t.TempDir()
+	artDir := modulewriter.ArtifactsDir(deplDir)
+	if err := os.MkdirAll(artDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A marker written under the implicit default must NOT turn unset into an
+	// explicit setting (otherwise re-deploying with -w would turn warning-only
+	// default behavior into hard-fail explicit opt-in).
+	if err := writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := PreviousExportSetting(deplDir); ok {
+		t.Error("PreviousExportSetting() = (_, true) with marker only, want false so implicit default stays implicit")
 	}
 }
 
@@ -1871,5 +1898,51 @@ func TestAccessHintsIncludedOnInspectAndShrinkErrors(t *testing.T) {
 	}
 	if err := Delete(context.Background(), shrinkOpts); err == nil || !strings.Contains(err.Error(), "gcloud services enable") {
 		t.Errorf("Delete() partial-destroy SERVICE_DISABLED error = %v, want gcloud services enable hint", err)
+	}
+}
+
+func TestExportImplicitDefaultWarnsOnErrorWhileExplicitFails(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "SERVICE_DISABLED: API is disabled"}}`)
+	})
+
+	// 1. Implicit default (unset in blueprint and no CLI override): logs warning and returns nil.
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	artDir := t.TempDir()
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit opt-out default returned error %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "gcloud services enable") {
+		t.Errorf("Export() implicit-default warning = %q, want default skip warning with enable hint", errOut)
+	}
+	if _, ok, _ := readMarker(artDir); ok {
+		t.Error("marker must not be written when implicit-default export fails")
+	}
+
+	// 2. Explicit blueprint export_to_cluster_director=true: returns error.
+	explicitBp := testBlueprint("us-central1-a")
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: explicitBp}); err == nil {
+		t.Error("Export() with explicit blueprint true = nil on 403, want error")
+	}
+
+	// 3. Explicit CLI override --export-to-cluster-director=true on unset blueprint: returns error.
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, Override: &explicitTrue}); err == nil {
+		t.Error("Export() with explicit CLI true = nil on 403, want error")
+	}
+
+	// 4. Explicit opt-out (--export-to-cluster-director=false) with prior marker: returns error on delete failure.
+	optOutArtDir := t.TempDir()
+	_ = writeMarker(optOutArtDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	explicitFalse := false
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: optOutArtDir, Blueprint: implicitBp, Override: &explicitFalse}); err == nil {
+		t.Error("Export() with explicit opt-out false + marker = nil on 403, want error")
 	}
 }

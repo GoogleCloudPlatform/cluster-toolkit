@@ -646,13 +646,13 @@ func TestRunDestroyCmdInvokesClusterDirectorHookAndWarnsOnFailure(t *testing.T) 
 	// logs a warning (including the manual gcloud delete command) and exits 0.
 	deleteClusterDirectorFunc = func(_ *cobra.Command, _ string, _ string, _ config.Blueprint, _ map[config.GroupName]bool) error {
 		hookCalls++
-		return errors.New("v1alpha unavailable; run gcloud alpha cluster-director clusters delete ctkdemo")
+		return errors.New("v1beta unavailable; run gcloud beta cluster-director clusters delete ctkdemo")
 	}
 	snapshot, restore := logging.CaptureForTesting(t)
 	defer restore()
 	runDestroyCmd(cmd, []string{deplRoot})
 	_, errOut := snapshot()
-	if hookCalls != 2 || !strings.Contains(errOut, "gcloud alpha cluster-director clusters delete ctkdemo") {
+	if hookCalls != 2 || !strings.Contains(errOut, "gcloud beta cluster-director clusters delete ctkdemo") {
 		t.Errorf("runDestroyCmd() on CD failure: calls=%d errOut=%q, want warning with manual delete command", hookCalls, errOut)
 	}
 }
