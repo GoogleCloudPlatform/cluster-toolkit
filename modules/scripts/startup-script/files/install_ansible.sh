@@ -209,6 +209,7 @@ main() {
 
 	# Create pip virtual environment for Cluster Toolkit.
 	# Recreate if an existing venv was built with Python older than 3.12.
+	venv_path="${venv_path%/}"
 	recreate_venv=false
 	if [ -d "${venv_path}" ]; then
 		existing_venv_python="${venv_path}/bin/python3"
@@ -223,8 +224,8 @@ main() {
 		fi
 	fi
 	if [ "${recreate_venv}" = true ]; then
-		case "${venv_path%/}" in
-		'' | / | /bin | /boot | /dev | /etc | /home | /lib | /lib64 | /opt | /proc | /root | /sbin | /sys | /tmp | /usr | /usr/local | /var | . | ..)
+		case "${venv_path}" in
+		'' | / | /bin | /boot | /dev | /etc | /home | /lib | /lib64 | /opt | /proc | /root | /sbin | /sys | /tmp | /usr | /usr/bin | /usr/sbin | /usr/local | /usr/local/bin | /usr/local/sbin | /usr/local/lib | /usr/local/share | /usr/lib | /usr/share | /var | . | ..)
 			echo "Error: Refusing to delete dangerous virtual environment path: ${venv_path}" >&2
 			return 1
 			;;
