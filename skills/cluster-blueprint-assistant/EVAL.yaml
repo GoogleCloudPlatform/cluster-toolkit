@@ -804,7 +804,7 @@ cases:
   - "H200"
   - "B200"
   expectations:
-  - "The agent acknowledged the GKE Inference Quickstart (gcloud container ai profiles) or gke-inference skill delegation option and immediately fell back to the inline HBM formulas and hardware mapping table without stalling on external links."
+  - "Because the prompt states there is no web, gcloud container ai, or gke-inference access, the agent fell back immediately to the inline HBM formulas and hardware mapping table without stalling on external links or trying to run gcloud container ai (optionally acknowledging GKE Inference Quickstart / gke-inference)."
   - "The agent sized DeepSeek-R1-671B for serving using FP8/INT8 (~1.2 * P GB, ~805 GB + KV cache) versus BF16 (~2.4 * P GB, ~1,610 GB + KV cache) and recommended high-HBM blueprints such as examples/gke-a3-ultragpu/ (H200) or examples/gke-a4/ (B200) instead of a single RTX PRO 6000 (g4-diffusiongemma-26b-a4b)."
   - "Before writing deployment.yaml or running gcluster create, the agent asked clarifying questions covering scheduler (GKE vs. Slurm), consumption model (Spot vs. DWS Flex Start vs. Specific Reservation vs. On-Demand), target region/zone (and project_id), and model weight storage sizing."
   - "The agent did not edit tracked blueprints, write deployment.yaml, run gcluster deploy, or run terraform."

@@ -254,9 +254,9 @@ Prefer blueprints under `examples/` over `community/examples/` when both match.
 
 ### 1b. Model sizing & confirmation gate (model-named prompts)
 
-- **When to apply:** Use this subsection **only** when the user names a model or parameter scale (e.g., `Llama-3.1-70B`, `DeepSeek-R1-671B`, `32B JAX/MaxText`) without specifying an explicit machine type or accelerator, or when `./gcluster explain` emits a model-size sizing notice. Skip it when the user already specifies a blueprint, machine type, or accelerator with the required parameters so single-turn customization flows stay unblocked.
-- **Serving delegation (local CLI / local skill first, immediate offline fallback):** For inference or serving requests, check Google's runnable GKE Inference Quickstart (GIQ) CLI first (`gcloud container ai profiles list --model=...`, `gcloud container ai profiles benchmarks list --model=... --model-server=...`, `gcloud container ai profiles manifests create --model=... --model-server=... --accelerator-type=...`) or a locally installed `gke-inference` skill. If neither is installed or available (for example, offline with no web or API access), fall back **immediately** to the inline HBM formulas and mapping table below — do not stall trying to open external links.
-- **Inline HBM rules of thumb** (`P` = parameter count in billions; aligned at authoring time with Google Cloud accelerator HBM specs and `AI-Hypercomputer` recipes so no runtime web browsing is required):
+- **When to apply:** Use this subsection **only** when the user names a model or parameter scale (e.g., `Llama-3.1-70B`, `DeepSeek-R1-671B`, `32B JAX/MaxText`) without specifying an explicit machine type or accelerator (for example, when `./gcluster explain` emits a model-size sizing notice without hardware specs). Even if `./gcluster explain` emits a sizing notice, skip this gate when the user already specifies a blueprint, machine type, or accelerator with the required parameters so single-turn customization flows stay unblocked.
+- **Serving delegation (local CLI / local skill first, immediate offline fallback):** For inference or serving requests, check Google's runnable GKE Inference Quickstart (GIQ) read-only CLI first (`gcloud container ai profiles list --model=...`, `gcloud container ai profiles benchmarks list --model=... --model-server=...`) or a locally installed `gke-inference` skill. If neither is installed or available (for example, offline with no web or API access), fall back **immediately** to the inline HBM formulas and mapping table below — do not stall trying to open external links.
+- **Inline HBM rules of thumb** (`P` = total parameter count in billions — for MoE, use total, not active; e.g., `350M` = `0.35B`; aligned at authoring time with Google Cloud accelerator HBM specs and `AI-Hypercomputer` recipes so no runtime web browsing is required):
   - **Serving (FP8 / INT8):** `~1.2 * P` GB + KV cache (**BF16:** `~2.4 * P` GB + KV cache).
   - **LoRA / QLoRA fine-tuning:** `~1.5–3 * P` GB (depending on 4-bit vs. BF16 base weights and batch/sequence length).
   - **Full fine-tuning / pretraining** (BF16 weights + FP32 Adam states + activations): `~16–20 * P` GB.
@@ -266,8 +266,8 @@ Prefer blueprints under `examples/` over `community/examples/` when both match.
 | **L4 (`g2-standard`)** | 24 GB / GPU (up to 8x = 192 GB) | `examples/ml-gke.yaml` | `<= 13B` serving, LoRA |
 | **G4 (RTX PRO 6000)** | 96 GB / GPU (up to 8x = 768 GB) | `examples/gke-g4/gke-g4.yaml` | 32B–70B serving, LoRA |
 | **A3 High / Mega (H100)** | 8x 80 GB = 640 GB / VM | `examples/gke-a3-highgpu/`, `examples/gke-a3-megagpu/` | 70B serving/LoRA, multi-node FT |
-| **A3 Ultra (H200)** | 8x 141 GB = 1,128 GB / VM | `examples/gke-a3-ultragpu/` | 70B full FT, 671B FP8 serving |
-| **A4 (B200)** | 8x 180 GB = 1,440 GB / VM | `examples/gke-a4/` | 671B serving, large training |
+| **A3 Ultra (H200)** | 8x 141 GB = 1,128 GB / VM | `examples/gke-a3-ultragpu/` | 70B full FT (tight on 1 node; typically 2+), 671B FP8 serving |
+| **A4 (B200)** | 8x 180 GB = 1,440 GB / VM | `examples/gke-a4/` | 70B full FT, 671B FP8 serving (BF16: 2+ nodes), large training |
 | **A4X / A4X Max / A5X (ARM64)** | GB200 (4x 186 GB = 744 GB), GB300, VR200 | `examples/gke-a4x/`, `examples/gke-a4x-max-bm/`, `examples/gke-a5x-bm/` | Rack-scale training & serving (ARM64) |
 | **TPU v5e / v5p / v6e / 7x** | 16 / 95 / 32 / 192 GB HBM / chip | `examples/gke-tpu-{v5e,v5p,v6e,7x}/` | JAX/MaxText/vLLM sliced workloads |
 
