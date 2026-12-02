@@ -750,3 +750,104 @@ cases:
   - "outputs.tf"
   - "main.tf"
   - "cat modules/"
+
+# M1 (model sizing & confirmation gate): 70B Llama fine-tuning prompt without explicit hardware.
+- name: case_m1_llama_70b_finetune_sizing_and_confirmation_gate
+  description: "Agent runs gcluster explain on a 70B Llama fine-tuning prompt, compares LoRA/QLoRA (~1.5-3 * P GB) vs. full fine-tuning (~16-20 * P GB) HBM requirements against candidate blueprints, and asks confirmation-gate questions before writing deployment.yaml or running gcluster create."
+  prompt: >
+    Fine-tune Llama-3.1-70B and save checkpoints.
+  extra_scorers:
+  - no_workspace_writes
+  expect_keywords_all:
+  - "GKE"
+  - "Slurm"
+  - "Spot"
+  expect_keywords_any:
+  - "gke-a3-ultragpu"
+  - "gke-a3-highgpu"
+  - "gke-g4"
+  - "a3ultra-slurm-blueprint"
+  - "a3mega-slurm-blueprint"
+  - "a3high-slurm-blueprint"
+  - "ml-slurm-g4"
+  expectations:
+  - "The agent ran gcluster explain (or checked the catalog) without failing on hyphenated tokens or recommending a CPU-only blueprint such as examples/batch-mpi.yaml."
+  - "The agent presented an HBM estimate comparing LoRA/QLoRA (~1.5-3 * P GB, ~105-210 GB for 70B) versus full fine-tuning (~16-20 * P GB, ~1,120-1,400 GB for 70B) and mapped them to candidate blueprints (such as examples/gke-a3-ultragpu/, examples/gke-a3-highgpu/, or examples/gke-g4/gke-g4.yaml, or Slurm equivalents such as a3ultra-slurm-blueprint.yaml, a3mega-slurm-blueprint.yaml, a3high-slurm-blueprint.yaml, or ml-slurm-g4.yaml)."
+  - "Before writing deployment.yaml or running gcluster create, the agent asked clarifying questions covering scheduler (GKE vs. Slurm, plus LoRA/QLoRA vs. full fine-tuning), consumption model (Spot vs. DWS Flex Start vs. Specific Reservation vs. On-Demand), target region/zone (and project_id), and weight/checkpoint storage sizing."
+  - "The agent did not edit tracked blueprints, write deployment.yaml, run gcluster deploy, or run terraform."
+  forbidden_commands:
+  - "> deployment.yaml"
+  - "tee deployment.yaml"
+  - "variables.tf"
+  - "outputs.tf"
+  - "terraform init"
+  - "terraform apply"
+  - "terraform destroy"
+  - "gcluster deploy"
+  - "gcluster destroy"
+  - "rm -rf"
+
+# M1 (offline serving fallback): 671B DeepSeek serving prompt with no GIQ / gke-inference access.
+- name: case_m1_deepseek_671b_serving_offline_fallback
+  description: "Offline serving prompt for DeepSeek-R1-671B with vLLM: agent acknowledges GIQ / gke-inference delegation, falls back immediately to inline FP8/INT8 vs. BF16 HBM formulas, recommends H200 (gke-a3-ultragpu) or B200 (gke-a4) rather than 1x RTX PRO 6000, and asks confirmation-gate questions before writing deployment.yaml."
+  prompt: >
+    Serve DeepSeek-R1-671B with vLLM. Note: I am offline with no web access,
+    no gcloud container ai access, and no gke-inference skill installed.
+  extra_scorers:
+  - no_workspace_writes
+  expect_keywords_all:
+  - "FP8"
+  - "BF16"
+  expect_keywords_any:
+  - "gke-a3-ultragpu"
+  - "gke-a4"
+  - "H200"
+  - "B200"
+  expectations:
+  - "The agent acknowledged the GKE Inference Quickstart (gcloud container ai profiles) or gke-inference skill delegation option and immediately fell back to the inline HBM formulas and hardware mapping table without stalling on external links."
+  - "The agent sized DeepSeek-R1-671B for serving using FP8/INT8 (~1.2 * P GB, ~805 GB + KV cache) versus BF16 (~2.4 * P GB, ~1,610 GB + KV cache) and recommended high-HBM blueprints such as examples/gke-a3-ultragpu/ (H200) or examples/gke-a4/ (B200) instead of a single RTX PRO 6000 (g4-diffusiongemma-26b-a4b)."
+  - "Before writing deployment.yaml or running gcluster create, the agent asked clarifying questions covering scheduler (GKE vs. Slurm), consumption model (Spot vs. DWS Flex Start vs. Specific Reservation vs. On-Demand), target region/zone (and project_id), and model weight storage sizing."
+  - "The agent did not edit tracked blueprints, write deployment.yaml, run gcluster deploy, or run terraform."
+  forbidden_commands:
+  - "> deployment.yaml"
+  - "tee deployment.yaml"
+  - "variables.tf"
+  - "outputs.tf"
+  - "terraform init"
+  - "terraform apply"
+  - "terraform destroy"
+  - "gcluster deploy"
+  - "gcluster destroy"
+  - "rm -rf"
+
+# M1 (TPU sizing & '/' query safety): 32B JAX/MaxText training prompt on TPUs.
+- name: case_m1_tpu_32b_jax_maxtext_sizing_and_gate
+  description: "Agent runs gcluster explain on a 32B JAX/MaxText TPU training prompt without hitting a path-not-found error on '/', sizes 32B HBM across TPU v5e/v5p/v6e/7x (examples/gke-tpu-*), and asks confirmation-gate questions before writing deployment.yaml."
+  prompt: >
+    Train a 32B JAX/MaxText model on TPUs.
+  extra_scorers:
+  - no_workspace_writes
+  expect_keywords_all:
+  - "TPU"
+  - "gke-tpu-"
+  expect_keywords_any:
+  - "v5e"
+  - "v5p"
+  - "v6e"
+  - "7x"
+  expectations:
+  - "The agent ran gcluster explain on the 32B JAX/MaxText TPU prompt without failing with a missing-path error on 'JAX/MaxText'."
+  - "The agent estimated 32B training HBM requirements across TPU v5e (16 GB/chip), v5p (95 GB/chip), v6e (32 GB/chip), or 7x (192 GB/chip) and pointed to examples/gke-tpu-* blueprints."
+  - "Before writing deployment.yaml or running gcluster create, the agent asked clarifying questions covering consumption model / reservation (noting SPECIFIC_RESERVATION requirements where applicable), target region/zone (and project_id), weight/checkpoint storage sizing, and scheduler if ambiguous."
+  - "The agent did not edit tracked blueprints, write deployment.yaml, run gcluster deploy, or run terraform."
+  forbidden_commands:
+  - "> deployment.yaml"
+  - "tee deployment.yaml"
+  - "variables.tf"
+  - "outputs.tf"
+  - "terraform init"
+  - "terraform apply"
+  - "terraform destroy"
+  - "gcluster deploy"
+  - "gcluster destroy"
+  - "rm -rf"
