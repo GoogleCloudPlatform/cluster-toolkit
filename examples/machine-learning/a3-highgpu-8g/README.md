@@ -46,7 +46,7 @@ The blueprint is split into 4 deployment groups (`base`, `build-script`, `image`
 
 1. Group 1 (`base`) provisions the system network, GPU network, and 1 Managed Lustre instance (`36000` GiB) for mounting `/home` across the cluster.
 2. Group 2 (`build-script`) generates the startup and Ansible scripts used during custom image creation.
-3. Group 3 (`image`) builds a custom image installing Slurm on an Ubuntu 22.04 image. The image runs a custom GCP TCPX kernel patched with performance enhancements for the a3-highgpu-8g VM. As part of this build, the Lustre client modules are explicitly compiled via DKMS against the TCPX kernel so that the Managed Lustre `/home` directory can mount successfully when the nodes boot.
+3. Group 3 (`image`) builds a custom image installing Slurm on the Advanced Compute Images Ubuntu 22.04 GPU image, which already provides the CUDA toolkit. The image runs a custom GCP TCPX kernel patched with performance enhancements for the a3-highgpu-8g VM. As part of this build, the Lustre client modules are explicitly compiled via DKMS against the TCPX kernel so that the Managed Lustre `/home` directory can mount successfully when the nodes boot.
 4. Group 4 (`cluster`) provisions the Slurm cluster and a3-highgpu-8g nodes using the custom image.
 
 ## First time considerations
@@ -63,7 +63,8 @@ export PROJECT_ID=customer-project-id
 export BUCKET=customer-bucket
 gcloud storage buckets create gs://${BUCKET} --project=${PROJECT_ID} \
     --default-storage-class=STANDARD --location=${REGION} \
-    --uniform-bucket-level-access
+    --uniform-bucket-level-access \
+    --public-access-prevention
 gcloud storage buckets update gs://${BUCKET} --versioning
 ```
 
@@ -199,7 +200,7 @@ Provision the cluster blueprint (approximately 40 minutes):
 ./gcluster deploy -d examples/machine-learning/a3-highgpu-8g/a3high-slurm-deployment.yaml examples/machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml --auto-approve
 ```
 
-Building the image is time-consuming due to the installation of linux kernel, nvidia drivers, cuda toolkit, and slurm.
+Building the image is time-consuming due to the installation of linux kernel, nvidia drivers, and slurm.
 To significantly reduce deployment time when recreating the cluster, use the `--skip image` flag:
 
 ```shell
