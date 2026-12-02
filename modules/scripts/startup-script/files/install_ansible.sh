@@ -169,7 +169,10 @@ is_python_version_too_old() {
 	case "$2" in
 	'' | *[!0-9]*) return 0 ;;
 	esac
-	[ "$1" -lt 3 ] || { [ "$1" -eq 3 ] && [ "$2" -lt "${REQ_PYTHON3_VERSION}" ]; }
+	if [ "$1" -lt 3 ] || { [ "$1" -eq 3 ] && [ "$2" -lt "${REQ_PYTHON3_VERSION}" ]; }; then
+		return 0
+	fi
+	return 1
 }
 
 main() {
