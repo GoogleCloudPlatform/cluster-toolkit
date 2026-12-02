@@ -510,10 +510,7 @@ sys.exit(1)
         self.assertEqual(len(prs), 1)
         self.assertEqual(prs[0]["args"][prs[0]["args"].index("--head") + 1], "version/v1.109.1")
 
-    def test_aborts_when_develop_ls_remote_fails_with_non_missing_error(self) -> None:
-        _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "develop")
-        _git(self.work_repo, "push", "-u", "origin", "hotfix-v1.109.1")
-
+    def _install_failing_ls_remote(self, ref: str) -> None:
         real_git = shutil.which("git")
         _write_executable(
             os.path.join(self.bin_dir, "git"),
@@ -521,16 +518,29 @@ sys.exit(1)
 import os
 import sys
 
-if "ls-remote" in sys.argv and "refs/heads/develop" in sys.argv:
+if "ls-remote" in sys.argv and {ref!r} in sys.argv:
     sys.stderr.write("fatal: simulated transient auth/network error\\n")
     sys.exit(128)
 os.execv({real_git!r}, ["git", *sys.argv[1:]])
 """,
         )
 
+    def test_aborts_when_develop_ls_remote_fails_with_non_missing_error(self) -> None:
+        _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "develop")
+        _git(self.work_repo, "push", "-u", "origin", "hotfix-v1.109.1")
+        self._install_failing_ls_remote("refs/heads/develop")
+
         res = self._run_script("-b", "hotfix-v1.109.1")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Could not query 'develop' on 'origin' (exit 128)", res.stderr)
+        self.assertEqual(len(self._created_prs()), 0)
+
+    def test_aborts_when_hotfix_branch_ls_remote_fails_with_non_missing_error(self) -> None:
+        self._install_failing_ls_remote("refs/heads/hotfix-v1.109.1")
+
+        res = self._run_script("-b", "hotfix-v1.109.1")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Could not query 'hotfix-v1.109.1' on 'origin' (exit 128)", res.stderr)
         self.assertEqual(len(self._created_prs()), 0)
 
     def test_custom_repo_flag_targets_fork(self) -> None:

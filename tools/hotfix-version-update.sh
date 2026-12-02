@@ -42,6 +42,21 @@ require_cmd() {
 	fi
 }
 
+# Returns 0 if the remote branch exists, 1 if absent (exit 2), and aborts on query errors.
+remote_branch_exists() {
+	local branch="$1"
+	local rc=0
+	git ls-remote --exit-code --heads "${REMOTE_NAME}" "refs/heads/${branch}" >/dev/null || rc=$?
+	if [ "${rc}" -eq 0 ]; then
+		return 0
+	elif [ "${rc}" -eq 2 ]; then
+		return 1
+	else
+		echo "ERROR: Could not query '${branch}' on '${REMOTE_NAME}' (exit ${rc})." >&2
+		exit 1
+	fi
+}
+
 require_cmd git "Must install git!"
 require_cmd git-sed "Must install git-extras package for git sed functionality"
 require_cmd gh "Must install GitHub CLI tool for command line API access"
@@ -129,16 +144,11 @@ gh repo clone "${REPO}" "${GITDIR}" -- --filter=blob:none --no-checkout --origin
 cd "${GITDIR}"
 git fetch "${REMOTE_NAME}" "refs/heads/main:refs/remotes/${REMOTE_NAME}/main"
 # Fetch develop branch only when it exists on remote; fail on network/auth errors.
-develop_rc=0
-git ls-remote --exit-code --heads "${REMOTE_NAME}" refs/heads/develop >/dev/null || develop_rc=$?
-if [ "${develop_rc}" -eq 0 ]; then
+if remote_branch_exists "develop"; then
 	git fetch "${REMOTE_NAME}" "refs/heads/develop:refs/remotes/${REMOTE_NAME}/develop"
-elif [ "${develop_rc}" -ne 2 ]; then
-	echo "ERROR: Could not query 'develop' on '${REMOTE_NAME}' (exit ${develop_rc}); refusing to skip the develop ancestry check." >&2
-	exit 1
 fi
 
-if git ls-remote --exit-code --heads "${REMOTE_NAME}" "refs/heads/${BRANCH_NAME}" >/dev/null 2>&1; then
+if remote_branch_exists "${BRANCH_NAME}"; then
 	git fetch "${REMOTE_NAME}" "refs/heads/${BRANCH_NAME}:refs/remotes/${REMOTE_NAME}/${BRANCH_NAME}"
 
 	if ! git merge-base --is-ancestor "${REMOTE_NAME}/main" "${REMOTE_NAME}/${BRANCH_NAME}"; then
@@ -180,7 +190,7 @@ elif [ -n "${EXISTING_VERSION_PR}" ]; then
 	VERSION_PR_URL="${EXISTING_VERSION_PR}"
 	echo "Open version-bump PR already exists: ${VERSION_PR_URL}"
 else
-	if git ls-remote --exit-code --heads "${REMOTE_NAME}" "refs/heads/${V_BRANCH}" >/dev/null 2>&1; then
+	if remote_branch_exists "${V_BRANCH}"; then
 		git fetch "${REMOTE_NAME}" "refs/heads/${V_BRANCH}:refs/remotes/${REMOTE_NAME}/${V_BRANCH}"
 		if ! git diff --quiet "${REMOTE_NAME}/${V_BRANCH}"; then
 			echo "ERROR: Remote branch '${V_BRANCH}' exists with different content and no open PR targeting '${BRANCH_NAME}'." >&2
