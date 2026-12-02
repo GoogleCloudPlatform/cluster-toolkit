@@ -110,10 +110,12 @@ func (g *GKEOrchestrator) resetClusterAPICaches() {
 	g.tpuSliceAPIChecked = false
 	g.tpuSliceAPIPresent = false
 	g.tpuSliceAPIContext = ""
+	g.gvrCache.reset()
 }
 
 // resetClusterContextCaches clears all cluster-scoped caches whenever kubectl switches contexts.
 func (g *GKEOrchestrator) resetClusterContextCaches() {
+	g.clearProbedClient()
 	g.resetStorageCaches()
 	g.resetClusterAPICaches()
 	g.addons = addonPlan{}
@@ -992,8 +994,8 @@ func (g *GKEOrchestrator) validateJobConflicts(job orchestrator.JobDefinition) e
 
 // ApplyManifest validates the workload manifest and either saves it to outputManifestPath or applies it to the
 // cluster in g.namespace. SubmitJob resolves g.namespace (configureClusterEnvironment -> getCurrentNamespace) before
-// reaching this point; when it is empty, kubectl applies into the pinned context's namespace, which is the same value
-// getCurrentNamespace would resolve.
+// reaching this point; when it is empty, applyManifestYAML falls back to the pinned context's namespace, matching
+// getCurrentNamespace.
 func (g *GKEOrchestrator) ApplyManifest(manifestContent, outputManifestPath, workloadName string) error {
 	_, err := g.applyManifestWithTracking(manifestContent, outputManifestPath, workloadName)
 	return err
@@ -1014,16 +1016,15 @@ func (g *GKEOrchestrator) applyManifestWithTracking(manifestContent, outputManif
 	g.checkNamespaceResourcePolicies(manifestContent)
 	// Submit will fail if a job with the same name already exists. The embedded workload templates render
 	// metadata.namespace from the same resolved namespace, but a custom template extracted before that
-	// existed does not, so pass -n as well: kubectl then places unnamespaced objects in the resolved
-	// namespace and rejects any object that declares a different one, instead of silently using the
-	// kubeconfig default.
+	// existed may omit it, so pass g.namespace to applyManifestYAML: unnamespaced objects adopt the resolved
+	// namespace and any object declaring a conflicting namespace is rejected before writing.
 	logging.Info("Applying GKE manifest to cluster...")
-	filePath, err := writeGeneratedManifest([]byte(manifestContent), workloadName+".yaml")
-	if err != nil {
+	if _, err := writeGeneratedManifest([]byte(manifestContent), workloadName+".yaml"); err != nil {
 		return false, fmt.Errorf("failed to apply GKE manifest: %w", err)
 	}
-	if err := g.applyManifestFile(filePath, strings.TrimSpace(g.namespace)); err != nil {
-		return true, fmt.Errorf("failed to apply GKE manifest: %w", err)
+	attempted, err := g.applyManifestYAML([]byte(manifestContent), strings.TrimSpace(g.namespace))
+	if err != nil {
+		return attempted, fmt.Errorf("failed to apply GKE manifest: %w", err)
 	}
 	if err := g.verifyStorageGateways(manifestContent, workloadName); err != nil {
 		return true, err
@@ -1218,7 +1219,7 @@ func (g *GKEOrchestrator) resolveTier3ClientAndNamespace(clusterName, location, 
 	return kc, ns
 }
 
-// rollbackPartialBatchJobService removes a gcluster-owned headless Service left behind if kubectl apply
+// rollbackPartialBatchJobService removes a gcluster-owned headless Service left behind if in-process apply
 // created the Service before batch/v1 Job admission failed. Never touches the Service if the Job exists
 // or if Job lookup fails with a non-NotFound error.
 func (g *GKEOrchestrator) rollbackPartialBatchJobService(name, clusterName, location, projectID string) {

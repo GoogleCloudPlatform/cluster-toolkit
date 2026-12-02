@@ -88,15 +88,7 @@ func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 	shell.PromptYesNo = func(prompt string) bool { return true }
 
-	responses := map[string][]shell.CommandResult{
-		"kubectl apply -f": {
-			{ExitCode: 0, Stdout: "resourceflavor.kueue.x-k8s.io/flavor-default created"},
-			{ExitCode: 0, Stdout: "clusterqueue.kueue.x-k8s.io/default created"},
-			{ExitCode: 0, Stdout: "localqueue.kueue.x-k8s.io/default created"},
-		},
-	}
-
-	mockExec := NewMockExecutor(responses)
+	mockExec := NewMockExecutor(nil)
 	kc := &MockKubeClient{
 		Namespace:  "default",
 		GetCounts:  map[string]int{},
@@ -122,8 +114,29 @@ func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 	if kc.GetCounts["localqueues"] != 1 || kc.GetCounts["clusterqueues"] != 1 || kc.ListCounts["resourceflavors"] != 1 {
 		t.Errorf("unexpected KubeClient calls: gets=%v lists=%v", kc.GetCounts, kc.ListCounts)
 	}
-	if mockExec.callCount["kubectl apply -f"] != 3 {
-		t.Errorf("Expected 3 calls to kubectl apply -f, got %d", mockExec.callCount["kubectl apply -f"])
+	assertAppliedKueueResources(t, kc.Applied, "default", false)
+}
+
+func assertAppliedKueueResources(t *testing.T, applied []appliedObject, wantLQNS string, wantPC bool) {
+	t.Helper()
+	counts := map[string]int{}
+	for _, a := range applied {
+		counts[a.GVR.Resource]++
+		wantNS := ""
+		if a.GVR.Resource == "localqueues" {
+			wantNS = wantLQNS
+		}
+		if a.Namespace != wantNS {
+			t.Errorf("applied %s namespace = %q, want %q", a.GVR.Resource, a.Namespace, wantNS)
+		}
+	}
+	for _, res := range []string{"resourceflavors", "clusterqueues", "localqueues"} {
+		if counts[res] == 0 {
+			t.Errorf("missing expected applied %s (counts=%v)", res, counts)
+		}
+	}
+	if wantPC && counts["priorityclasses"] == 0 {
+		t.Errorf("missing expected applied priorityclasses (counts=%v)", counts)
 	}
 }
 
@@ -131,15 +144,8 @@ func TestCreateDefaultQueues_CustomNamespace(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	responses := map[string][]shell.CommandResult{
-		"kubectl apply -f": {
-			{ExitCode: 0, Stdout: "resourceflavor created"},
-			{ExitCode: 0, Stdout: "clusterqueue created"},
-			{ExitCode: 0, Stdout: "localqueue created"},
-		},
-	}
 
-	mockExec := NewMockExecutor(responses)
+	mockExec := NewMockExecutor(nil)
 	kc := &MockKubeClient{
 		Namespace:  "default",
 		GetCounts:  map[string]int{},
@@ -163,9 +169,7 @@ func TestCreateDefaultQueues_CustomNamespace(t *testing.T) {
 	if kc.ListCounts["resourceflavors"] == 0 || kc.GetCounts["clusterqueues"] != 1 {
 		t.Errorf("expected resourceflavors list and clusterqueues get via KubeClient, got gets=%v lists=%v", kc.GetCounts, kc.ListCounts)
 	}
-	if mockExec.callCount["kubectl apply -f"] != 3 {
-		t.Errorf("Expected 3 calls to kubectl apply -f, got %d", mockExec.callCount["kubectl apply -f"])
-	}
+	assertAppliedKueueResources(t, kc.Applied, "team-a", false)
 	lqBytes, err := os.ReadFile(filepath.Join(home, ".gcluster", "generated", "local-queue.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read generated local-queue.yaml: %v", err)
@@ -706,69 +710,56 @@ func TestEnsurePriorityClassesInstalled_Missing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	applyCalled := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			fullCmd := name + " " + strings.Join(args, " ")
-			if strings.Contains(fullCmd, "kubectl apply") && strings.Contains(fullCmd, "kueue_priority_classes.yaml") {
-				applyCalled = true
-			}
-			return shell.CommandResult{ExitCode: 0}
+	kc := &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"priorityclasses": {
+				testPriorityClassObject("system-cluster-critical"),
+				testPriorityClassObject("system-node-critical"),
+			},
 		},
 	}
 
 	orc := &GKEOrchestrator{
-		executor: mock,
-		kubeClient: &MockKubeClient{
-			Objects: map[string][]unstructured.Unstructured{
-				"priorityclasses": {
-					testPriorityClassObject("system-cluster-critical"),
-					testPriorityClassObject("system-node-critical"),
-				},
-			},
-		},
+		executor:   NewMockExecutor(nil),
+		kubeClient: kc,
 	}
 
 	if err := orc.EnsurePriorityClassesInstalled(); err != nil {
 		t.Fatalf("EnsurePriorityClassesInstalled failed: %v", err)
 	}
 
-	if !applyCalled {
-		t.Errorf("expected priority classes to be installed, but they weren't")
+	if len(kc.Applied) == 0 {
+		t.Fatalf("expected priority classes to be installed via in-process apply, got 0 applied objects")
+	}
+	for _, a := range kc.Applied {
+		if a.GVR != priorityClassGVR || a.Namespace != "" {
+			t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
+		}
 	}
 }
 
 func TestEnsurePriorityClassesInstalled_Present(t *testing.T) {
-	applyCalled := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			fullCmd := name + " " + strings.Join(args, " ")
-			if strings.Contains(fullCmd, "kubectl apply") && strings.Contains(fullCmd, "kueue_priority_classes.yaml") {
-				applyCalled = true
-			}
-			return shell.CommandResult{ExitCode: 0}
+	kc := &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"priorityclasses": {
+				testPriorityClassObject("system-cluster-critical"),
+				testPriorityClassObject("system-node-critical"),
+				testPriorityClassObject("low"),
+			},
 		},
 	}
 
 	orc := &GKEOrchestrator{
-		executor: mock,
-		kubeClient: &MockKubeClient{
-			Objects: map[string][]unstructured.Unstructured{
-				"priorityclasses": {
-					testPriorityClassObject("system-cluster-critical"),
-					testPriorityClassObject("system-node-critical"),
-					testPriorityClassObject("low"),
-				},
-			},
-		},
+		executor:   NewMockExecutor(nil),
+		kubeClient: kc,
 	}
 
 	if err := orc.EnsurePriorityClassesInstalled(); err != nil {
 		t.Fatalf("EnsurePriorityClassesInstalled failed: %v", err)
 	}
 
-	if applyCalled {
-		t.Errorf("expected priority classes to be skipped, but they were installed")
+	if len(kc.Applied) != 0 {
+		t.Errorf("expected priority classes to be skipped, got %d applied objects", len(kc.Applied))
 	}
 }
 
@@ -1017,26 +1008,18 @@ func TestRenderResourceFlavor_TopologyFiltering(t *testing.T) {
 }
 
 func TestEnsureResourceFlavors_ExistingSkipped(t *testing.T) {
-	applyCount := 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			if strings.Contains(name+" "+strings.Join(args, " "), "kubectl apply") {
-				applyCount++
-			}
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
-
-	orc := &GKEOrchestrator{
-		executor: mock,
-		kubeClient: &MockKubeClient{
-			Objects: map[string][]unstructured.Unstructured{
-				"resourceflavors": {
-					testResourceFlavorObject("flavor-default", "", ""),
-					testResourceFlavorObject("flavor-tpu7x", "", ""),
-				},
+	kc := &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"resourceflavors": {
+				testResourceFlavorObject("flavor-default", "", ""),
+				testResourceFlavorObject("flavor-tpu7x", "", ""),
 			},
 		},
+	}
+	mockExec := NewMockExecutor(nil)
+	orc := &GKEOrchestrator{
+		executor:   mockExec,
+		kubeClient: kc,
 		submissionSession: submissionSession{
 			capacity: ClusterCapacity{
 				Flavors: map[string]FlavorCapacity{
@@ -1050,9 +1033,104 @@ func TestEnsureResourceFlavors_ExistingSkipped(t *testing.T) {
 	if err := orc.EnsureResourceFlavors(); err != nil {
 		t.Fatalf("EnsureResourceFlavors failed: %v", err)
 	}
+	if len(kc.Applied) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
+		t.Errorf("expected 0 apply calls for pre-existing flavors, got in-process=%d shell=%v", len(kc.Applied), mockExec.calls)
+	}
+}
 
-	if applyCount != 0 {
-		t.Errorf("expected 0 apply calls for pre-existing flavors, got %d", applyCount)
+func TestEnsureResourceFlavors_ReusesCachedResourceFlavors(t *testing.T) {
+	kc := &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"resourceflavors": {
+				testResourceFlavorObject("flavor-default", "", ""),
+			},
+		},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(nil)
+	orc.kubeClient = kc
+	orc.capacityResolved = true
+	orc.capacity = ClusterCapacity{
+		Flavors: map[string]FlavorCapacity{
+			"flavor-default": {CPUs: 10},
+		},
+	}
+
+	if _, err := orc.listResourceFlavorsCached(kc); err != nil {
+		t.Fatalf("listResourceFlavorsCached() err = %v", err)
+	}
+	if err := orc.EnsureResourceFlavors(); err != nil {
+		t.Fatalf("EnsureResourceFlavors() err = %v", err)
+	}
+	if got := kc.ListCounts["resourceflavors"]; got != 1 {
+		t.Errorf("resourceflavors LIST count = %d, want 1 (reusing cached list)", got)
+	}
+}
+
+func TestPathwaysFlavorNameHelpers_CustomPoolSuffix(t *testing.T) {
+	orc := &GKEOrchestrator{
+		napEnabled: true,
+		napLimits: map[string]int64{
+			"cpu":    1000,
+			"memory": 4000,
+		},
+		submissionSession: submissionSession{
+			capacity: ClusterCapacity{
+				Flavors: map[string]FlavorCapacity{
+					"pathways-flavor-highmem": {CPUs: 80, MemoryGi: 640, TPUs: 4},
+					"flavor-v6e":              {CPUs: 48, MemoryGi: 192, TPUs: 8},
+				},
+			},
+		},
+	}
+
+	if val, ok := orc.getNAPNominalQuota("cpu", "pathways-flavor-highmem"); ok || val != nil {
+		t.Errorf("getNAPNominalQuota(cpu, pathways-flavor-highmem) = (%v, %v), want (nil, false)", val, ok)
+	}
+	if val, ok := orc.getNAPNominalQuota("memory", "pathways-flavor-highmem"); ok || val != nil {
+		t.Errorf("getNAPNominalQuota(memory, pathways-flavor-highmem) = (%v, %v), want (nil, false)", val, ok)
+	}
+
+	// Only pathways-flavor-highmem has GPUs/TPUs in an isolated check: calculateCoveredResources must ignore its accelerators.
+	orcOnlyHead := &GKEOrchestrator{
+		submissionSession: submissionSession{
+			capacity: ClusterCapacity{
+				Flavors: map[string]FlavorCapacity{
+					"pathways-flavor-highmem": {CPUs: 80, MemoryGi: 640, GPUs: 1, TPUs: 4},
+				},
+			},
+		},
+	}
+	covered := orcOnlyHead.calculateCoveredResources()
+	if covered["nvidia.com/gpu"] || covered["google.com/tpu"] {
+		t.Errorf("calculateCoveredResources() must ignore accelerators on pathways-flavor-* head flavors, got %v", covered)
+	}
+
+	// buildFlavorResources must apply unconstrained TPU CPU/Memory quotas when any pathways-flavor* exists.
+	coveredWithTPU := orc.calculateCoveredResources()
+	tpuRes := orc.buildFlavorResources(coveredWithTPU, orc.capacity.Flavors["flavor-v6e"], "flavor-v6e")
+	gotQuota := make(map[string]any, len(tpuRes))
+	for _, r := range tpuRes {
+		gotQuota[r["name"].(string)] = r["nominalQuota"]
+	}
+	if gotQuota["cpu"] != pathwaysCPUNominalQuota || gotQuota["memory"] != pathwaysMemoryNominalQuota {
+		t.Errorf("TPU flavor quotas with pathways-flavor-highmem = %v, want unconstrained cpu=%v memory=%v", gotQuota, pathwaysCPUNominalQuota, pathwaysMemoryNominalQuota)
+	}
+}
+
+func TestCompareKueueFlavors_StrictWeakOrdering(t *testing.T) {
+	names := []string{"flavor-v6e", "pathways-flavor-zeta", "flavor-a", "pathways-flavor", "pathways-flavor-alpha"}
+	slices.SortFunc(names, compareKueueFlavors)
+	wantOrder := []string{"pathways-flavor", "pathways-flavor-alpha", "pathways-flavor-zeta", "flavor-a", "flavor-v6e"}
+	if !slices.Equal(names, wantOrder) {
+		t.Errorf("compareKueueFlavors sort = %v, want %v", names, wantOrder)
+	}
+	for _, a := range wantOrder {
+		for _, b := range wantOrder {
+			if ab, ba := compareKueueFlavors(a, b), compareKueueFlavors(b, a); ab != -ba {
+				t.Errorf("compareKueueFlavors(%q, %q) = %d, reverse = %d (antisymmetry violated)", a, b, ab, ba)
+			}
+		}
 	}
 }
 
@@ -1316,18 +1394,10 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
-		var applied []string
+		kc := &MockKubeClient{}
 		orc := &GKEOrchestrator{
-			kubeClient: &MockKubeClient{},
-			executor: &mockExecutor{
-				executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-					full := name + " " + strings.Join(args, " ")
-					if strings.Contains(full, "apply -f") {
-						applied = append(applied, full)
-					}
-					return shell.CommandResult{ExitCode: 0}
-				},
-			},
+			kubeClient: kc,
+			executor:   NewMockExecutor(nil),
 			submissionSession: submissionSession{
 				capacity: ClusterCapacity{
 					Flavors: map[string]FlavorCapacity{
@@ -1339,8 +1409,10 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 		if err := orc.populateEmptyClusterQueue("empty-cq", true, true); err != nil {
 			t.Fatalf("populateEmptyClusterQueue() unexpected err: %v", err)
 		}
-		if len(applied) != 2 {
-			t.Fatalf("kubectl apply calls = %d (%v), want 2 (ResourceFlavor + ClusterQueue)", len(applied), applied)
+		if len(kc.Applied) != 2 ||
+			kc.Applied[0].GVR.Resource != "resourceflavors" || kc.Applied[0].Namespace != "" ||
+			kc.Applied[1].GVR.Resource != "clusterqueues" || kc.Applied[1].Namespace != "" {
+			t.Fatalf("applied = %+v, want cluster-scoped [ResourceFlavor, ClusterQueue]", kc.Applied)
 		}
 	})
 
@@ -1353,15 +1425,11 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 				Objects: map[string][]unstructured.Unstructured{
 					"resourceflavors": {testResourceFlavorObject("flavor-default", "", "")},
 				},
-			},
-			executor: &mockExecutor{
-				executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-					if strings.Contains(name+" "+strings.Join(args, " "), "apply -f") {
-						return shell.CommandResult{ExitCode: 1, Stderr: `no matches for kind "ClusterQueue" in version "kueue.x-k8s.io/v1beta2"`}
-					}
-					return shell.CommandResult{ExitCode: 0}
+				ApplyErrs: map[string]error{
+					"clusterqueues": apierrors.NewNotFound(kueueGVR("v1beta2", "clusterqueues").GroupResource(), ""),
 				},
 			},
+			executor: NewMockExecutor(nil),
 			submissionSession: submissionSession{
 				capacity: ClusterCapacity{
 					Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 64, MemoryGi: 256}},
@@ -1801,15 +1869,6 @@ func TestCheckAndInstallKueue_UnrolledDeploymentRunsRolloutStatus(t *testing.T) 
 
 func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.T) {
 	t.Run("Single list when user priority classes already exist", func(t *testing.T) {
-		applyCalls := 0
-		mock := &mockExecutor{
-			executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-				if strings.Contains(name+" "+strings.Join(args, " "), "kubectl apply") {
-					applyCalls++
-				}
-				return shell.CommandResult{ExitCode: 0}
-			},
-		}
 		kc := &MockKubeClient{
 			ListCounts: map[string]int{},
 			Objects: map[string][]unstructured.Unstructured{
@@ -1821,15 +1880,15 @@ func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.
 			},
 		}
 
-		orc := &GKEOrchestrator{executor: mock, kubeClient: kc}
+		orc := &GKEOrchestrator{executor: NewMockExecutor(nil), kubeClient: kc}
 		if err := orc.ensureAndValidatePriorityClass("high"); err != nil {
 			t.Fatalf("ensureAndValidatePriorityClass failed: %v", err)
 		}
 		if kc.ListCounts["priorityclasses"] != 1 {
 			t.Errorf("priorityclass ListResources calls = %d, want 1", kc.ListCounts["priorityclasses"])
 		}
-		if applyCalls != 0 {
-			t.Errorf("kubectl apply calls = %d, want 0", applyCalls)
+		if len(kc.Applied) != 0 {
+			t.Errorf("in-process apply calls = %d, want 0", len(kc.Applied))
 		}
 	})
 
@@ -1838,15 +1897,6 @@ func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 		listCalls := 0
-		applyCalls := 0
-		mock := &mockExecutor{
-			executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-				if strings.Contains(name+" "+strings.Join(args, " "), "kubectl apply") {
-					applyCalls++
-				}
-				return shell.CommandResult{ExitCode: 0}
-			},
-		}
 		kc := &MockKubeClient{
 			ListFunc: func(schema.GroupVersionResource, string, string, string) ([]unstructured.Unstructured, error) {
 				listCalls++
@@ -1865,12 +1915,17 @@ func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.
 			},
 		}
 
-		orc := &GKEOrchestrator{executor: mock, kubeClient: kc}
+		orc := &GKEOrchestrator{executor: NewMockExecutor(nil), kubeClient: kc}
 		if err := orc.ensureAndValidatePriorityClass("high"); err != nil {
 			t.Fatalf("ensureAndValidatePriorityClass failed: %v", err)
 		}
-		if applyCalls != 1 {
-			t.Errorf("kubectl apply calls = %d, want 1", applyCalls)
+		if len(kc.Applied) == 0 {
+			t.Fatalf("expected default priority classes to be applied in-process, got 0")
+		}
+		for _, a := range kc.Applied {
+			if a.GVR != priorityClassGVR || a.Namespace != "" {
+				t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
+			}
 		}
 		if listCalls != 2 {
 			t.Errorf("priorityclass ListResources calls = %d, want 2 (initial list + re-list after install)", listCalls)
@@ -2791,11 +2846,12 @@ func TestConfigureClusterEnvironment_TypeK8sLocalQueueResolution(t *testing.T) {
 			for _, q := range tc.queues {
 				lqObjs = append(lqObjs, testLocalQueueObject("ml-ns", q, q))
 			}
-			orc.kubeClient = &MockKubeClient{
+			kc := &MockKubeClient{
 				Namespace: "ml-ns",
 				Objects:   map[string][]unstructured.Unstructured{"localqueues": lqObjs},
 				ListErrs:  map[string]error{"localqueues": tc.listErr},
 			}
+			orc.kubeClient = kc
 
 			job := &orchestrator.JobDefinition{ClusterName: "k8s", KueueQueueName: tc.inQueue}
 			err := orc.configureClusterEnvironment(job)
@@ -2811,8 +2867,8 @@ func TestConfigureClusterEnvironment_TypeK8sLocalQueueResolution(t *testing.T) {
 			if job.KueueQueueName != tc.wantQueue {
 				t.Errorf("KueueQueueName = %q, want %q", job.KueueQueueName, tc.wantQueue)
 			}
-			if len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
-				t.Errorf("must never apply ClusterQueue/LocalQueue in TypeK8s mode")
+			if len(kc.Applied) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
+				t.Errorf("must never apply ClusterQueue/LocalQueue in TypeK8s mode (applied=%d, shell=%v)", len(kc.Applied), mockExec.calls)
 			}
 		})
 	}
@@ -3152,9 +3208,7 @@ func TestLocalQueueClusterQueueCache(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
-		})
+		mockExec := NewMockExecutor(nil)
 		kc := &MockKubeClient{
 			Namespace: "ml",
 			GetCounts: map[string]int{},
@@ -3189,23 +3243,25 @@ func TestEnsureResourceFlavorsAndCheckLocalQueueExists_ErrorSemantics(t *testing
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply": {{ExitCode: 0}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = &MockKubeClient{
+		mockExec := NewMockExecutor(nil)
+		kc := &MockKubeClient{
 			ListErrs: map[string]error{
 				"resourceflavors": apierrors.NewNotFound(kueueGVR(kueueAPIVersion, "resourceflavors").GroupResource(), ""),
 			},
 		}
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.kubeClient = kc
 		orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 16, MemoryGi: 64}}}
 		orc.capacityResolved = true
 
 		if err := orc.EnsureResourceFlavors(); err != nil {
 			t.Fatalf("EnsureResourceFlavors(404) err = %v, want nil", err)
 		}
-		if got := len(commandsWithPrefix(mockExec, "kubectl apply")); got != 1 {
-			t.Errorf("kubectl apply calls = %d, want 1", got)
+		if len(kc.Applied) != 1 || kc.Applied[0].Object.GetName() != "flavor-default" {
+			t.Errorf("in-process apply calls = %+v, want 1 ResourceFlavor flavor-default", kc.Applied)
+		}
+		if got := len(commandsWithPrefix(mockExec, "kubectl apply")); got != 0 {
+			t.Errorf("expected 0 kubectl apply subprocesses, got %d", got)
 		}
 	})
 
@@ -3378,17 +3434,20 @@ func TestInstallKueueResources_UsesTargetNamespace(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl apply -f": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
-	})
+	mockExec := NewMockExecutor(nil)
+	kc := &MockKubeClient{Namespace: "team-ml"}
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.kubeClient = &MockKubeClient{Namespace: "team-ml"}
+	orc.kubeClient = kc
 	orc.namespace = "team-ml"
 	orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 8}}}
 
 	if err := orc.installKueueResources("cq-ml", "lq-ml"); err != nil {
 		t.Fatalf("installKueueResources() err = %v", err)
 	}
+	if len(mockExec.calls) != 0 {
+		t.Errorf("expected 0 subprocess calls during installKueueResources, got %v", mockExec.calls)
+	}
+	assertAppliedKueueResources(t, kc.Applied, "team-ml", true)
 	lqBytes, err := os.ReadFile(filepath.Join(home, ".gcluster", "generated", "local-queue.yaml"))
 	if err != nil {
 		t.Fatalf("failed to read local-queue.yaml: %v", err)
@@ -3461,4 +3520,43 @@ func TestGetClusterQueueName_NilObjectAndConcurrentPinning(t *testing.T) {
 		}
 		wg.Wait()
 	})
+}
+
+func TestWrapKueueApplyError_MissingNamespaceNotMisreportedAsMissingAPI(t *testing.T) {
+	t.Parallel()
+	missingNS := apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "deleted-ns")
+	wrappedNS := wrapKueueV1Beta2ApplyError("localqueue", fmt.Errorf(`failed to apply LocalQueue "default" in namespace "deleted-ns": %w`, missingNS))
+	if strings.Contains(wrappedNS.Error(), "does not serve API") {
+		t.Errorf("named-object namespace 404 misreported as missing Kueue API: %v", wrappedNS)
+	}
+	if !strings.Contains(wrappedNS.Error(), "deleted-ns") {
+		t.Errorf("missing namespace detail lost: %v", wrappedNS)
+	}
+
+	missingAPI := &apimeta.NoKindMatchError{
+		GroupKind:        schema.GroupKind{Group: "kueue.x-k8s.io", Kind: "LocalQueue"},
+		SearchedVersions: []string{"v1beta2"},
+	}
+	wrappedAPI := wrapKueueV1Beta2ApplyError("localqueue", missingAPI)
+	if !strings.Contains(wrappedAPI.Error(), "does not serve API v1beta2") {
+		t.Errorf("NoKindMatchError should report missing Kueue API, got: %v", wrappedAPI)
+	}
+}
+
+func TestDeleteAllKueueResources_InvalidatesKueueCaches(t *testing.T) {
+	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		"kubectl delete": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeContext = "test-ctx"
+	orc.kueueAPIVer = "v1beta1"
+	orc.resourceFlavorsCached = true
+	orc.resourceFlavors = []unstructured.Unstructured{testResourceFlavorObject("stale-rf", "", "")}
+
+	if err := orc.DeleteAllKueueResources(); err != nil {
+		t.Fatalf("DeleteAllKueueResources() err = %v", err)
+	}
+	if orc.kueueAPIVer != "" || orc.resourceFlavorsCached || len(orc.resourceFlavors) != 0 {
+		t.Errorf("DeleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
+	}
 }

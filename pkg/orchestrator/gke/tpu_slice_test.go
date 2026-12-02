@@ -1044,7 +1044,6 @@ func TestInspectCluster_TPUSliceSectionAndGKEShortCircuit(t *testing.T) {
 	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl version --client":                                               {{ExitCode: 0, Stdout: "v1.32"}},
 		"kubectl config current-context":                                         {{ExitCode: 0, Stdout: testContext}},
-		"kubectl get --raw /version --request-timeout=5s":                        {{ExitCode: 0, Stdout: `{"gitVersion":"v1.32.0"}`}},
 		"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion:                 {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get " + k8s.TPUSliceResource + " -o wide":                       {{ExitCode: 0, Stdout: "NAME\nslice-1\n"}},
 		"kubectl get --raw /apis/kueue.x-k8s.io":                                 {{ExitCode: 1, Stderr: "NotFound"}},

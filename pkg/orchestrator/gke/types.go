@@ -33,6 +33,7 @@ import (
 	crm "google.golang.org/api/cloudresourcemanager/v1"
 	compute "google.golang.org/api/compute/v1"
 	iamapi "google.golang.org/api/iam/v1"
+	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -41,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 const (
@@ -212,6 +214,11 @@ type KubeClient interface {
 	GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 	// A nil pre deletes unconditionally.
 	DeleteResource(gvr schema.GroupVersionResource, namespace, name string, pre *metav1.Preconditions) error
+	// ApplyResource applies obj using Server-Side Apply (fieldManager="gcluster", force=true).
+	// An empty namespace means cluster-scoped.
+	ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
+	// ResolveGVR resolves an unknown GroupVersionKind to its GroupVersionResource and scope via single-GV discovery.
+	ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
 }
 
 type MachineTypeClient interface {
@@ -227,6 +234,8 @@ func (c DefaultMachineTypeClient) GetMachineType(project, zone, machineType stri
 // DefaultKubeClient implements KubeClient using the actual dynamic client.
 type DefaultKubeClient struct {
 	dynClient        dynamic.Interface
+	discClient       gvrDiscoverer
+	gvrCache         *gvrDiscoveryCache
 	kubeconfigLoader k8s.KubeconfigLoader
 	jobSetEnabled    func() bool
 }
@@ -318,6 +327,8 @@ type GKEOrchestrator struct {
 	// dynClient and kubeClient are initialized and mutated from a single goroutine;
 	// concurrent read fan-outs receive an already-resolved KubeClient value.
 	dynClient         dynamic.Interface
+	discClient        gvrDiscoverer
+	gvrCache          *gvrDiscoveryCache
 	kubeClient        KubeClient
 	namespace         string
 	machineTypeClient MachineTypeClient
@@ -337,8 +348,17 @@ type GKEOrchestrator struct {
 	kubeContext      string
 	dynClientManaged bool
 	dynClientContext string
+	// probed* caches the verified client-go REST config and HTTP transport from probeContext
+	// so getDynamicClient reuses the same HTTP/2 pool and exec-plugin token cache.
+	probedContext    string
+	probedRestCfg    *rest.Config
+	probedHTTPClient *http.Client
+	// contextProber and probeHardTimeout allow hermetic testing of context liveness probing.
+	contextProber    contextProber
+	probeHardTimeout time.Duration
 	k8sCluster       string
 	preflightClient  storagePreflightClient
+	clusterDescriber gkeClusterDescriber
 	// connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	connectivity *connectivityChecker
 	// isInteractiveFunc and promptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
@@ -661,7 +681,7 @@ type ClusterCapacity struct {
 	Flavors  map[string]FlavorCapacity
 }
 
-// Types for GKE cluster metadata unmarshaling (gcloud container clusters describe)
+// Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).
 
 type gkeAccelerator struct {
 	AcceleratorCount json.Number `json:"acceleratorCount"`
@@ -1142,7 +1162,7 @@ const (
 	probeForbidden                 // reachable and authenticated; RBAC denies /version
 	probeConnectivity              // this endpoint is unreachable or untrusted from here
 	probeAuth                      // credentials are broken; another endpoint will not help
-	probeInvalid                   // empty/blank context name refused before running kubectl
+	probeInvalid                   // blank context name or invalid kubeconfig/TLS setup
 	probeUnknown
 )
 
@@ -1235,4 +1255,60 @@ type cpuResourceGroupMatch struct {
 	rg            map[string]any
 	flavors       []any
 	firstAccelIdx int
+}
+
+// gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
+type gkeClusterDescriber interface {
+	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+}
+
+// defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
+type defaultGKEClusterDescriber struct {
+	mu              sync.Mutex
+	httpClient      *http.Client
+	endpoint        string
+	getenv          func(string) string
+	gcloudConfigDir func() string
+	extraOpts       []option.ClientOption
+	retrySleep      func(context.Context, time.Duration) error
+}
+
+// gkeAPIStatusError captures a non-2xx HTTP response from the GKE Container REST API.
+type gkeAPIStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+// contextProber abstracts /version liveness probes for hermetic unit tests.
+type contextProber func(contextName string) (probeOutcome, string)
+
+type probeCallResult struct {
+	err     error
+	rawBody []byte
+}
+
+// gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
+type gvrDiscoverer interface {
+	DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
+}
+
+type restGVRDiscoverer struct {
+	restClient *rest.RESTClient
+}
+
+type staticGVREntry struct {
+	gvr        schema.GroupVersionResource
+	namespaced bool
+}
+
+type gvrDiscoveryCache struct {
+	mu         sync.Mutex
+	entries    map[schema.GroupVersionKind]staticGVREntry
+	fetchedGVs map[string]bool
+}
+
+type preparedApplyObject struct {
+	gvr       schema.GroupVersionResource
+	namespace string
+	obj       *unstructured.Unstructured
 }
