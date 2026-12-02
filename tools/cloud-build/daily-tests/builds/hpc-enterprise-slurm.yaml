@@ -169,13 +169,18 @@ steps:
               BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
               python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
-              # Workaround: The test randomly selects a zone based on n2 capacity, but Terraform validates
-              # all machine types in the blueprint. We replace untested exotic machine types with n2-standard-2
-              # to avoid 404 Not Found errors in zones that don't support them.
-              sed -i 's/machine_type: a2-ultragpu-8g/machine_type: n2-standard-2/g' "\$$BLUEPRINT"
-              sed -i 's/machine_type: a2-megagpu-16g/machine_type: n2-standard-2/g' "\$$BLUEPRINT"
-              sed -i 's/machine_type: h3-standard-88/machine_type: n2-standard-2/g' "\$$BLUEPRINT"
-              sed -i 's/machine_type: c3-highcpu-176/machine_type: n2-standard-2/g' "\$$BLUEPRINT"
+              for mt in a2-ultragpu-8g a2-megagpu-16g h3-standard-88 c3-highcpu-176; do
+                if ! grep -q "machine_type: \$${mt}" "\$$BLUEPRINT"; then
+                  echo "ERROR: Expected 'machine_type: \$${mt}' not found in \$$BLUEPRINT before substitution" >&2
+                  exit 1
+                fi
+                sed -i "s/machine_type: \$${mt}/machine_type: n2-standard-2/g" "\$$BLUEPRINT"
+              done
+              if grep -Eq 'machine_type: (a2-ultragpu-8g|a2-megagpu-16g|h3-standard-88|c3-highcpu-176)' "\$$BLUEPRINT"; then
+                echo "ERROR: Failed to substitute exotic machine types in \$$BLUEPRINT" >&2
+                exit 1
+              fi
+              grep -q "machine_type: n2-standard-2" "\$$BLUEPRINT"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" \

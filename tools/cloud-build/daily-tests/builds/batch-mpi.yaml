@@ -101,10 +101,6 @@ steps:
               value: "${_TEST_PREFIX}"
             - name: SPACK_CACHE_WRF
               value: "$$SPACK_CACHE_WRF"
-            - name: CHECK_LUSTRE
-              value: "true"
-            - name: REQUIRED_LUSTRE_GB
-              value: "18000"
             - name: MACHINE_TYPE
               value: "c2-standard-60"
             - name: NUM_NODES

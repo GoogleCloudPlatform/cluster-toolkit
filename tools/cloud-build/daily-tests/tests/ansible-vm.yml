@@ -22,3 +22,6 @@ network: "default"
 remote_node: "{{ deployment_name }}-rocky9-0"
 post_deploy_tests:
 - test-validation/test-ansible-vm.yml
+cli_deployment_vars:
+  region: "{{ region }}"
+  zone: "{{ zone }}"

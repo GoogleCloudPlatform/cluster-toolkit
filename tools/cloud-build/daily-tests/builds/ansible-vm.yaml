@@ -94,10 +94,6 @@ steps:
               value: "$BUILD_ID"
             - name: PROJECT_ID
               value: "$PROJECT_ID"
-            - name: CHECK_LUSTRE
-              value: "true"
-            - name: REQUIRED_LUSTRE_GB
-              value: "18000"
             - name: MACHINE_TYPE
               value: "c4a-standard-4"
             - name: NUM_NODES

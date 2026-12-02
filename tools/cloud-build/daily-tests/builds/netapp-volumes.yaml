@@ -155,7 +155,8 @@ steps:
               fi
               REGION="\$${ZONE%-*}"
               echo "Selected zone: \$$ZONE (region: \$$REGION)"
-              bash tools/add_ttl_label.sh \$$BLUEPRINT
+              bash tools/add_ttl_label.sh "\$$BLUEPRINT"
+              python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \

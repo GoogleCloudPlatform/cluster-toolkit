@@ -486,10 +486,13 @@ fi
 
 NETAPP_ZONES=""
 if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
-	echo "INFO: Fetching available NetApp Volumes zones..."
-	if ! NETAPP_ZONES=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="value(locationId)" 2>&1); then
-		echo "ERROR: Failed to fetch available NetApp locations: ${NETAPP_ZONES}" >&2
-		exit 1
+	if ! echo "${NETAPP_ZONES}" | grep -x -E -q "${ZONE}|${REGION}"; then
+		echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone or region."
+		continue
+	fi
+	if ! check_netapp_quota "${REGION}"; then
+		echo "INFO: Skipping ${ZONE} - NetApp quota check failed in region ${REGION}."
+		continue
 	fi
 fi
 
