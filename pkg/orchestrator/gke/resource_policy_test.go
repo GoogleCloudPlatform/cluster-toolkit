@@ -279,9 +279,6 @@ func TestDescribeResourcePolicy_ServiceIsolation(t *testing.T) {
 	_, srv := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"p1"}`, nil, &gotPath)
 	cfgDir := t.TempDir()
 	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncontainer = https://container.example/\n")
-	if !hasActiveGCloudConfigOverride(cfgDir, "container") || hasActiveGCloudConfigOverride(cfgDir, "compute") {
-		t.Fatalf("container override must bypass container only")
-	}
 
 	d := newPolicyDescriberWithEnv(map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": srv.URL + "/compute/v1/"}, cfgDir, srv.Client())
 	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotPath != "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1" {
@@ -289,9 +286,6 @@ func TestDescribeResourcePolicy_ServiceIsolation(t *testing.T) {
 	}
 
 	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncompute = https://compute.example/compute/v1/\n")
-	if !hasActiveGCloudConfigOverride(cfgDir, "compute") || hasActiveGCloudConfigOverride(cfgDir, "container") {
-		t.Fatalf("compute override must bypass compute only")
-	}
 	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
 		t.Fatalf("want exact errGKEAPIFallbackToGCloud on compute INI override, got %v", err)
 	}

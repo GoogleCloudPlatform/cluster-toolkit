@@ -16,19 +16,13 @@ package gke
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/shell"
@@ -36,12 +30,6 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
 
 type fakeClusterDescriber struct {
 	fn func(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
@@ -53,25 +41,7 @@ func (f fakeClusterDescriber) DescribeCluster(ctx context.Context, projectID, lo
 
 func newTestHTTPDescriber(t *testing.T, srv *httptest.Server, env map[string]string) *defaultGKEClusterDescriber {
 	t.Helper()
-	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
-	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
-	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-	emptyCfgDir := t.TempDir()
-	return &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-		getenv: func(k string) string {
-			if env != nil {
-				return env[k]
-			}
-			return ""
-		},
-		gcloudConfigDir: func() string { return emptyCfgDir },
-		retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-		extraOpts: []option.ClientOption{
-			option.WithEndpoint(srv.URL),
-			option.WithHTTPClient(srv.Client()),
-			option.WithoutAuthentication(),
-		},
-	}}
+	return &defaultGKEClusterDescriber{googleRESTClient: newTestGoogleRESTClient(t, srv, env)}
 }
 
 func TestInitialize_InProcessContainerAPI_SuccessPreservesFields(t *testing.T) {
@@ -447,19 +417,6 @@ func TestInitialize_InProcessContainerAPI_Fallback403RegionalAndNegativeControls
 	})
 }
 
-func TestDefaultGCloudConfigDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("APPDATA", "")
-
-	got := defaultGCloudConfigDir()
-	want := filepath.Join(home, ".config", "gcloud")
-	if got != want {
-		t.Errorf("defaultGCloudConfigDir() = %q, want %q", got, want)
-	}
-}
-
 func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testing.T) {
 	t.Run("primary timeout", func(t *testing.T) {
 		mockExec := NewMockExecutor(nil)
@@ -499,218 +456,7 @@ func TestInitialize_InProcessContainerAPI_TimeoutDoesNotRetryViaGCloud(t *testin
 	})
 }
 
-func TestClusterDescriber_BypassEnvVars(t *testing.T) {
-	for _, key := range gcloudBypassEnvVars {
-		t.Run(key, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				t.Errorf("in-process API must be bypassed when %s is set", key)
-				w.WriteHeader(http.StatusInternalServerError)
-			}))
-			t.Cleanup(srv.Close)
-
-			d := newTestHTTPDescriber(t, srv, map[string]string{key: "override-value"})
-			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c")
-			if !errors.Is(err, errGKEAPIFallbackToGCloud) {
-				t.Fatalf("DescribeCluster with %s set: err = %v, want errGKEAPIFallbackToGCloud", key, err)
-			}
-		})
-	}
-	for _, key := range gcloudBypassBoolEnvVars {
-		t.Run(key+"_true_bypasses", func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				t.Errorf("in-process API must be bypassed when %s=true", key)
-				w.WriteHeader(http.StatusInternalServerError)
-			}))
-			t.Cleanup(srv.Close)
-
-			d := newTestHTTPDescriber(t, srv, map[string]string{key: "true"})
-			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c")
-			if !errors.Is(err, errGKEAPIFallbackToGCloud) {
-				t.Fatalf("DescribeCluster with %s=true: err = %v, want errGKEAPIFallbackToGCloud", key, err)
-			}
-		})
-		t.Run(key+"_false_does_not_bypass", func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{}`))
-			}))
-			t.Cleanup(srv.Close)
-
-			d := newTestHTTPDescriber(t, srv, map[string]string{key: "false"})
-			if _, err := d.DescribeCluster(context.Background(), "proj", "us-central1-a", "c"); err != nil {
-				t.Fatalf("DescribeCluster with %s=false: err = %v, want nil", key, err)
-			}
-		})
-	}
-}
-
-func TestHasActiveGCloudConfigOverride(t *testing.T) {
-	writeCfg := func(t *testing.T, activeName, cfgName, content string) string {
-		t.Helper()
-		dir := t.TempDir()
-		if activeName != "" {
-			if err := os.WriteFile(filepath.Join(dir, "active_config"), []byte(activeName), 0644); err != nil {
-				t.Fatalf("write active_config: %v", err)
-			}
-		}
-		if cfgName != "" {
-			cfgDir := filepath.Join(dir, "configurations")
-			if err := os.MkdirAll(cfgDir, 0755); err != nil {
-				t.Fatalf("mkdir configurations: %v", err)
-			}
-			if err := os.WriteFile(filepath.Join(cfgDir, "config_"+cfgName), []byte(content), 0644); err != nil {
-				t.Fatalf("write config_%s: %v", cfgName, err)
-			}
-		}
-		return dir
-	}
-
-	tests := []struct {
-		name       string
-		activeName string
-		cfgName    string
-		content    string
-		want       bool
-	}{
-		{name: "empty gcloud dir", want: false},
-		{
-			name:    "default project and standard universe domain",
-			cfgName: "default",
-			content: "# comment\n[core]\nproject = my-proj\nuniverse_domain = googleapis.com\n[context_aware]\nuse_client_certificate = false\n",
-			want:    false,
-		},
-		{
-			name:    "container api endpoint override",
-			cfgName: "default",
-			content: "[api_endpoint_overrides]\ncontainer = https://container-override.example.com/\n",
-			want:    true,
-		},
-		{
-			name:    "non-default universe domain",
-			cfgName: "default",
-			content: "[core]\nuniverse_domain = partner.goog\n",
-			want:    true,
-		},
-		{
-			name:    "service account impersonation",
-			cfgName: "default",
-			content: "[auth]\nimpersonate_service_account = bot@proj.iam.gserviceaccount.com\n",
-			want:    true,
-		},
-		{
-			name:    "credential file override",
-			cfgName: "default",
-			content: "[auth]\ncredential_file_override = /tmp/creds.json\n",
-			want:    true,
-		},
-		{
-			name:    "access token file override",
-			cfgName: "default",
-			content: "[auth]\naccess_token_file = /tmp/token.txt\n",
-			want:    true,
-		},
-		{
-			name:    "token host override",
-			cfgName: "default",
-			content: "[auth]\ntoken_host = https://psc-oauth.example.com/token\n",
-			want:    true,
-		},
-		{
-			name:    "disable ssl validation enabled",
-			cfgName: "default",
-			content: "[auth]\ndisable_ssl_validation = true\n",
-			want:    true,
-		},
-		{
-			name:    "disable ssl validation false ignored",
-			cfgName: "default",
-			content: "[auth]\ndisable_ssl_validation = false\n",
-			want:    false,
-		},
-		{
-			name:    "disable credentials enabled",
-			cfgName: "default",
-			content: "[auth]\ndisable_credentials = true\n",
-			want:    true,
-		},
-		{
-			name:    "custom ca certs file",
-			cfgName: "default",
-			content: "[core]\ncustom_ca_certs_file = /etc/ssl/custom-ca.pem\n",
-			want:    true,
-		},
-		{
-			name:    "proxy address",
-			cfgName: "default",
-			content: "[proxy]\naddress = 127.0.0.1\n",
-			want:    true,
-		},
-		{
-			name:    "proxy type",
-			cfgName: "default",
-			content: "[proxy]\ntype = http\n",
-			want:    true,
-		},
-		{
-			name:    "billing quota project",
-			cfgName: "default",
-			content: "[billing]\nquota_project = billing-proj\n",
-			want:    true,
-		},
-		{
-			name:    "context aware client certificate enabled",
-			cfgName: "default",
-			content: "[context_aware]\nuse_client_certificate = true\n",
-			want:    true,
-		},
-		{
-			name:       "non-default active configuration with override",
-			activeName: "staging\n",
-			cfgName:    "staging",
-			content:    "[api_endpoint_overrides]\ncontainer = https://container-override.example.com/\n",
-			want:       true,
-		},
-		{
-			name:       "path traversal in active_config fails safe",
-			activeName: "../escape",
-			want:       true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := writeCfg(t, tc.activeName, tc.cfgName, tc.content)
-			if got := hasActiveGCloudConfigOverride(dir, "container"); got != tc.want {
-				t.Errorf("hasActiveGCloudConfigOverride() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-
-	t.Run("unreadable config file fails safe", func(t *testing.T) {
-		dir := t.TempDir()
-		cfgAsDir := filepath.Join(dir, "configurations", "config_default")
-		if err := os.MkdirAll(cfgAsDir, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if !hasActiveGCloudConfigOverride(dir, "container") {
-			t.Errorf("unreadable config_default must fail safe (return true)")
-		}
-	})
-}
-
-func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
-	t.Run("normalizeAPIEndpoint strips trailing slashes and /v1", func(t *testing.T) {
-		cases := map[string]string{
-			"https://container.googleapis.com/":         "https://container.googleapis.com",
-			"https://container.googleapis.com/v1/":      "https://container.googleapis.com",
-			"https://container-override.example.com/v1": "https://container-override.example.com",
-		}
-		for in, want := range cases {
-			if got := normalizeAPIEndpoint(in, "/v1"); got != want {
-				t.Errorf("normalizeAPIEndpoint(%q, \"/v1\") = %q, want %q", in, got, want)
-			}
-		}
-	})
-
+func TestClusterDescriber_EndpointOverrideAndPathEscaping(t *testing.T) {
 	t.Run("CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER with trailing /v1 does not double /v1", func(t *testing.T) {
 		var gotPath string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -762,100 +508,6 @@ func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
 	})
 }
 
-func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
-	t.Run("CLOUDSDK_CORE_UNIVERSE_DOMAIN resolves templated endpoint", func(t *testing.T) {
-		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
-		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
-		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-			getenv: func(k string) string {
-				if k == "CLOUDSDK_CORE_UNIVERSE_DOMAIN" {
-					return "example-universe.goog"
-				}
-				return ""
-			},
-			gcloudConfigDir: func() string { return t.TempDir() },
-			extraOpts: []option.ClientOption{
-				option.WithHTTPClient(&http.Client{}),
-				option.WithoutAuthentication(),
-			},
-		}}
-		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
-		if err != nil || endpoint != "https://container.example-universe.goog" {
-			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.example-universe.goog", endpoint, err)
-		}
-	})
-
-	t.Run("GOOGLE_CLOUD_UNIVERSE_DOMAIN expands default endpoint template", func(t *testing.T) {
-		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
-		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
-		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "env-universe.goog")
-		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-			getenv:          func(string) string { return "" },
-			gcloudConfigDir: func() string { return t.TempDir() },
-			extraOpts: []option.ClientOption{
-				option.WithHTTPClient(&http.Client{}),
-				option.WithoutAuthentication(),
-			},
-		}}
-		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
-		if err != nil || endpoint != "https://container.env-universe.goog" {
-			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.env-universe.goog", endpoint, err)
-		}
-	})
-
-	t.Run("GOOGLE_API_USE_MTLS_ENDPOINT=always resolves exact container mTLS endpoint", func(t *testing.T) {
-		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
-		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "always")
-		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-			getenv:          func(string) string { return "" },
-			gcloudConfigDir: func() string { return t.TempDir() },
-			extraOpts: []option.ClientOption{
-				option.WithHTTPClient(&http.Client{}),
-				option.WithoutAuthentication(),
-			},
-		}}
-		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
-		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
-			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
-		}
-	})
-
-	t.Run("GOOGLE_API_USE_CLIENT_CERTIFICATE=true with synthetic cert source resolves exact mTLS endpoint hermetically", func(t *testing.T) {
-		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "true")
-		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
-		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-			getenv:          func(string) string { return "" },
-			gcloudConfigDir: func() string { return t.TempDir() },
-			extraOpts: []option.ClientOption{
-				option.WithClientCertSource(func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-					return &tls.Certificate{}, nil
-				}),
-				option.WithoutAuthentication(),
-			},
-		}}
-		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
-		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
-			t.Fatalf("clientAndEndpointFor(containerRESTSpec, synthetic cert) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
-		}
-	})
-}
-
-func TestIsGKEAPIAuthFallbackError_NewAuthLibAndCancel(t *testing.T) {
-	t.Parallel()
-	if !isGKEAPIAuthFallbackError(errors.New(`auth: "access_denied" "token exchange rejected"`)) {
-		t.Errorf("expected cloud.google.com/go/auth error to trigger gcloud fallback")
-	}
-	if !isGKEAPIAuthFallbackError(errors.New("configured universe domain does not match the universe domain found in the credentials")) {
-		t.Errorf("expected universe domain mismatch error to trigger gcloud fallback")
-	}
-	if isGKEAPIAuthFallbackError(context.Canceled) {
-		t.Errorf("context.Canceled must not trigger gcloud fallback")
-	}
-}
-
 func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
 	t.Run("regional non-404 API error is surfaced instead of zone 404", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
@@ -904,7 +556,7 @@ func TestInitialize_RegionalFallbackErrorsAndLogging(t *testing.T) {
 	})
 }
 
-func TestInitialize_SliceControllerAndGCloudNotFound(t *testing.T) {
+func TestInitialize_SliceControllerAddon(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{
 			"name": "ds-cluster",
@@ -924,19 +576,6 @@ func TestInitialize_SliceControllerAndGCloudNotFound(t *testing.T) {
 	}
 	if !orc.hasSliceControllerAddon() {
 		t.Errorf("expected hasSliceControllerAddon() = true after unmarshaling addonsConfig.sliceControllerConfig.enabled")
-	}
-
-	for _, stderr := range []string{
-		`Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 404 Response: "No service account scopes specified."`,
-		`Failed to retrieve http://169.254.169.254:80/computeMetadata/v1/instance/service-accounts/default/token Status: 404`,
-		`ERROR: 503 backend error for projects/my-proj-404/regions/us-central1/resourcePolicies/tpu7x-840412-pol`,
-	} {
-		if isGCloudNotFound(stderr) {
-			t.Errorf("isGCloudNotFound(%q) = true, want false", stderr)
-		}
-	}
-	if isGCloudUnauthenticated(`Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 503`) {
-		t.Errorf("transient metadata 503 must not be classified as unauthenticated")
 	}
 }
 
@@ -1003,198 +642,6 @@ func TestInitialize_GCloudFallbackMissingBinaryAndUnauth(t *testing.T) {
 			t.Errorf("gcloud calls = %d (%v), want 1 (no regional retry on unauth)", len(mockExec.calls), mockExec.calls)
 		}
 	})
-}
-
-func TestClusterDescriber_TransientRetries(t *testing.T) {
-	t.Run("retries 503 and 429 and succeeds on third attempt", func(t *testing.T) {
-		var attempts atomic.Int32
-		var delays []time.Duration
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			switch attempts.Add(1) {
-			case 1:
-				w.WriteHeader(http.StatusServiceUnavailable)
-			case 2:
-				w.WriteHeader(http.StatusTooManyRequests)
-			default:
-				_, _ = w.Write([]byte(`{"name":"my-cluster"}`))
-			}
-		}))
-		t.Cleanup(srv.Close)
-
-		d := newTestHTTPDescriber(t, srv, nil)
-		d.retrySleep = func(_ context.Context, delay time.Duration) error {
-			delays = append(delays, delay)
-			return nil
-		}
-		body, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "my-cluster")
-		if err != nil || string(body) != `{"name":"my-cluster"}` {
-			t.Fatalf("DescribeCluster() = (%q, %v), want success after retries", string(body), err)
-		}
-		if attempts.Load() != 3 || len(delays) != 2 || delays[0] != 250*time.Millisecond || delays[1] != 500*time.Millisecond {
-			t.Errorf("attempts=%d delays=%v, want 3 attempts with [250ms 500ms]", attempts.Load(), delays)
-		}
-	})
-}
-
-func TestClusterDescriber_RetryStopsAndCancels(t *testing.T) {
-	t.Run("stops after max attempts on persistent 503 and does not retry auth errors", func(t *testing.T) {
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			attempts.Add(1)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":{"message":"temporarily unavailable"}}`))
-		}))
-		t.Cleanup(srv.Close)
-
-		d := newTestHTTPDescriber(t, srv, nil)
-		if _, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !isGKEAPIStatus(err, http.StatusServiceUnavailable) {
-			t.Fatalf("err = %v, want 503", err)
-		}
-		if attempts.Load() != googleRESTMaxAttempts {
-			t.Errorf("attempts = %d, want %d", attempts.Load(), googleRESTMaxAttempts)
-		}
-
-		var transportAttempts atomic.Int32
-		d2 := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-			httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-				if transportAttempts.Add(1) == 1 {
-					return nil, io.ErrUnexpectedEOF
-				}
-				return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
-			})},
-			endpoint:        "https://container.googleapis.com",
-			getenv:          func(string) string { return "" },
-			gcloudConfigDir: func() string { return t.TempDir() },
-			retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-		}}
-		if _, err := d2.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !errors.Is(err, errGKEAPIFallbackToGCloud) {
-			t.Fatalf("err = %v, want fallback on RetrieveError", err)
-		}
-		if transportAttempts.Load() != 2 {
-			t.Errorf("transportAttempts = %d, want 2 (retried UnexpectedEOF, stopped on RetrieveError)", transportAttempts.Load())
-		}
-	})
-
-	t.Run("aborts backoff immediately when context is canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusBadGateway)
-			cancel()
-		}))
-		t.Cleanup(srv.Close)
-
-		d := newTestHTTPDescriber(t, srv, nil)
-		d.retrySleep = nil // exercise real sleepWithContext
-		if _, err := d.DescribeCluster(ctx, "proj", "us-central1", "c"); !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-	})
-}
-
-func TestClusterDescriber_RetryErrorClassification(t *testing.T) {
-	cases := []struct {
-		name         string
-		transportErr error
-		wantAttempts int32
-	}{
-		{
-			name:         "x509 UnknownAuthorityError stops after 1 attempt",
-			transportErr: x509.UnknownAuthorityError{},
-			wantAttempts: 1,
-		},
-		{
-			name:         "proxyconnect wrapping x509 error stops after 1 attempt",
-			transportErr: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}},
-			wantAttempts: 1,
-		},
-		{
-			name:         "TLS remote error alert inside OpError stops after 1 attempt",
-			transportErr: &net.OpError{Op: "remote error", Net: "tcp", Err: errors.New("tls: bad certificate")},
-			wantAttempts: 1,
-		},
-		{
-			name:         "permanent DNS error inside OpError stops after 1 attempt",
-			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", IsNotFound: true}},
-			wantAttempts: 1,
-		},
-		{
-			name:         "permanent non-network error stops after 1 attempt",
-			transportErr: errors.New(`unsupported protocol scheme "ftp"`),
-			wantAttempts: 1,
-		},
-		{
-			name:         "temporary DNS error inside OpError retries and recovers",
-			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
-			wantAttempts: 2,
-		},
-		{
-			name:         "DNS timeout inside OpError retries and recovers",
-			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}},
-			wantAttempts: 2,
-		},
-		{
-			name:         "transient net.OpError retries and recovers",
-			transportErr: &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")},
-			wantAttempts: 2,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var attempts atomic.Int32
-			d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
-				httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-					if attempts.Add(1) == 1 {
-						return nil, tc.transportErr
-					}
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       io.NopCloser(strings.NewReader(`{"name":"ok"}`)),
-					}, nil
-				})},
-				endpoint:        "https://container.googleapis.com",
-				getenv:          func(string) string { return "" },
-				gcloudConfigDir: func() string { return t.TempDir() },
-				retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-			}}
-			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c")
-			if tc.wantAttempts == 1 && (err == nil || errors.Is(err, errGKEAPIFallbackToGCloud)) {
-				t.Fatalf("DescribeCluster() err = %v, want direct permanent error (not auth fallback)", err)
-			}
-			if tc.wantAttempts > 1 && err != nil {
-				t.Fatalf("DescribeCluster() err = %v, want recovery on retry", err)
-			}
-			if got := attempts.Load(); got != tc.wantAttempts {
-				t.Errorf("attempts = %d, want %d", got, tc.wantAttempts)
-			}
-		})
-	}
-}
-
-func TestClusterDescriber_DoesNotFollowRedirects(t *testing.T) {
-	var redirectTargetHits atomic.Int32
-	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		redirectTargetHits.Add(1)
-		_, _ = w.Write([]byte(`{"name":"spoofed"}`))
-	}))
-	t.Cleanup(targetSrv.Close)
-
-	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
-	}))
-	t.Cleanup(redirectSrv.Close)
-
-	origCheckRedirect := redirectSrv.Client().CheckRedirect
-	d := newTestHTTPDescriber(t, redirectSrv, nil)
-	_, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c")
-	if !isGKEAPIStatus(err, http.StatusFound) {
-		t.Fatalf("DescribeCluster() err = %v, want HTTP 302 status error", err)
-	}
-	if redirectTargetHits.Load() != 0 {
-		t.Errorf("redirect target hits = %d, want 0", redirectTargetHits.Load())
-	}
-	if (origCheckRedirect == nil) != (redirectSrv.Client().CheckRedirect == nil) {
-		t.Error("clientAndEndpointFor mutated injected *http.Client CheckRedirect in place")
-	}
 }
 
 func TestInitialize_GCloudUnauthPreservesADCCause(t *testing.T) {

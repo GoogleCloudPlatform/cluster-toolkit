@@ -497,8 +497,11 @@ func (c *googleRESTClient) getREST(ctx context.Context, spec googleRESTSpec, res
 			}
 		}
 		body, retryable, err := doGoogleRESTGetAttempt(ctx, httpClient, reqURL, spec.apiLabel, spec.maxResponseBytes)
-		if err == nil || !retryable || ctx.Err() != nil {
+		if err == nil || !retryable {
 			return body, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		lastErr = err
 	}
