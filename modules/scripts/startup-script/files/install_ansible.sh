@@ -226,6 +226,10 @@ main() {
 			return 1
 			;;
 		esac
+		if [ -d "${venv_path}" ] && [ ! -f "${venv_path}/pyvenv.cfg" ] && [ -n "$(ls -A "${venv_path}" 2>/dev/null)" ]; then
+			echo "Error: Refusing to delete non-empty directory that is not a virtual environment: ${venv_path}" >&2
+			return 1
+		fi
 		rm -rf "${venv_path}"
 		${python_path} -m venv "${venv_path}" --copies --clear
 	else
