@@ -22,7 +22,7 @@
 
 set -e -o pipefail
 
-REPO="${HOTFIX_REPO:-GoogleCloudPlatform/cluster-toolkit}"
+REPO="GoogleCloudPlatform/cluster-toolkit"
 REMOTE_NAME="origin"
 
 usage() {
@@ -128,8 +128,15 @@ V_BRANCH="version/${NEW_TAG}"
 gh repo clone "${REPO}" "${GITDIR}" -- --filter=blob:none --no-checkout --origin "${REMOTE_NAME}"
 cd "${GITDIR}"
 git fetch "${REMOTE_NAME}" "refs/heads/main:refs/remotes/${REMOTE_NAME}/main"
-# Fetch develop branch optionally, as it may not exist on forks or custom repositories.
-git fetch "${REMOTE_NAME}" "refs/heads/develop:refs/remotes/${REMOTE_NAME}/develop" >/dev/null 2>&1 || true
+# Fetch develop branch only when it exists on remote; fail on network/auth errors.
+develop_rc=0
+git ls-remote --exit-code --heads "${REMOTE_NAME}" refs/heads/develop >/dev/null || develop_rc=$?
+if [ "${develop_rc}" -eq 0 ]; then
+	git fetch "${REMOTE_NAME}" "refs/heads/develop:refs/remotes/${REMOTE_NAME}/develop"
+elif [ "${develop_rc}" -ne 2 ]; then
+	echo "ERROR: Could not query 'develop' on '${REMOTE_NAME}' (exit ${develop_rc}); refusing to skip the develop ancestry check." >&2
+	exit 1
+fi
 
 if git ls-remote --exit-code --heads "${REMOTE_NAME}" "refs/heads/${BRANCH_NAME}" >/dev/null 2>&1; then
 	git fetch "${REMOTE_NAME}" "refs/heads/${BRANCH_NAME}:refs/remotes/${REMOTE_NAME}/${BRANCH_NAME}"
@@ -174,14 +181,19 @@ elif [ -n "${EXISTING_VERSION_PR}" ]; then
 	echo "Open version-bump PR already exists: ${VERSION_PR_URL}"
 else
 	if git ls-remote --exit-code --heads "${REMOTE_NAME}" "refs/heads/${V_BRANCH}" >/dev/null 2>&1; then
-		echo "ERROR: Remote branch '${V_BRANCH}' already exists without an open PR targeting '${BRANCH_NAME}'." >&2
-		echo "Inspect or delete '${V_BRANCH}' on '${REMOTE_NAME}' before re-running." >&2
-		exit 1
+		git fetch "${REMOTE_NAME}" "refs/heads/${V_BRANCH}:refs/remotes/${REMOTE_NAME}/${V_BRANCH}"
+		if ! git diff --quiet "${REMOTE_NAME}/${V_BRANCH}"; then
+			echo "ERROR: Remote branch '${V_BRANCH}' exists with different content and no open PR targeting '${BRANCH_NAME}'." >&2
+			echo "Delete it and re-run: git push ${REMOTE_NAME} --delete ${V_BRANCH}" >&2
+			exit 1
+		fi
+		echo "Reusing '${V_BRANCH}' pushed by a previous run."
+	else
+		git add -u
+		echo "Creating branch '${V_BRANCH}' with version update to ${NEW_VERSION}..."
+		git commit -m "Increase version to ${NEW_VERSION}"
+		git push -u "${REMOTE_NAME}" "${V_BRANCH}"
 	fi
-	git add -u
-	echo "Creating branch '${V_BRANCH}' with version update to ${NEW_VERSION}..."
-	git commit -m "Increase version to ${NEW_VERSION}"
-	git push -u "${REMOTE_NAME}" "${V_BRANCH}"
 	echo "Opening pull request to update ${BRANCH_NAME} to version ${NEW_VERSION}..."
 	VERSION_PR_URL=$(gh pr create -R "${REPO}" --base "${BRANCH_NAME}" --head "${V_BRANCH}" \
 		--label "release-chore" \
@@ -219,8 +231,8 @@ echo
 echo "=== Hotfix Lifecycle Next Steps (${NEW_TAG}) ==="
 echo
 echo "1. Run targeted hotfix tests (avoid --all on emergency patches):"
-echo "   tools/cloud-build/babysit/run --pr ${PR_NUM_HINT} --names HOTFIX-test-<test_name> -c 1"
-echo "   (or filter by module tag: tools/cloud-build/babysit/run --pr ${PR_NUM_HINT} --tags <module_tag> -c 1)"
+echo "   tools/cloud-build/babysit/run --pr ${PR_NUM_HINT} --names HOTFIX-test-<test_name> [HOTFIX-test-<other_test> ...] -c 1"
+echo "   (do not use --tags/--all here: they also approve the PR-test-* builds of the same tests)"
 echo
 echo "2. Mark the ${BRANCH_NAME} -> main PR ready for review (triggers draft release notes) and merge it to main (publishes ${NEW_TAG})."
 echo

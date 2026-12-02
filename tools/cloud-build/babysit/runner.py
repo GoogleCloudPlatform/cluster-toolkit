@@ -30,11 +30,19 @@ Usage:
 $ tools/cloud-build/babysit/run --pr #### --auto --project <project id>
 """
 
+HOTFIX_TRIGGER_PREFIX = "HOTFIX-test-"
+
+def is_hotfix_trigger(build) -> bool:
+    return trig_name(build).startswith(HOTFIX_TRIGGER_PREFIX)
+
+def selector_matches_mode(build, hotfix: bool) -> bool:
+    return is_hotfix_trigger(build) if hotfix else not is_hotfix_trigger(build)
+
 def selector_by_name(name: str) -> Selector:
     return lambda b: trig_name(b) == name
 
-def selector_by_tag(tag: str) -> Selector:
-    return lambda b: tag in b.tags
+def selector_by_tag(tag: str, hotfix: bool = False) -> Selector:
+    return lambda b: selector_matches_mode(b, hotfix) and tag in b.tags
 
 def get_pr(pr_num: int) -> dict:
     resp = requests.get(f"https://api.github.com/repos/GoogleCloudPlatform/hpc-toolkit/pulls/{pr_num}")
@@ -69,6 +77,7 @@ class RunnerArgs:
     tags: Optional[list[str]] = None
     auto: Optional[bool] = None
     all: Optional[bool] = None
+    hotfix: bool = False
     
     # Optional project, if not set will use default one
     project: Optional[str] = None
@@ -84,13 +93,13 @@ def run(args: RunnerArgs, ui: UIProto) -> None:
     sha = pr["head"]["sha"]
     
     selectors = []
-    selectors += [selector_by_tag(t) for t in args.tags or []]
+    selectors += [selector_by_tag(t, args.hotfix) for t in args.tags or []]
     selectors += [selector_by_name(n) for n in args.names or []]
     if args.all:
-        selectors.append(lambda _: True)
+        selectors.append(lambda b: selector_matches_mode(b, args.hotfix))
     if args.auto:
         auto_tags = get_changed_files_tags(get_pr_files(args.pr))
-        selectors += [selector_by_tag(t) for t in auto_tags]
+        selectors += [selector_by_tag(t, args.hotfix) for t in auto_tags]
     if not selectors:
         print("No test selectors found, nothing to do.") # TODO: use UI to log
         return
@@ -107,11 +116,12 @@ def run_from_notebook(
         all: Optional[bool] = None,
         names: Optional[list[str]] = None,
         tags: Optional[list[str]] = None,
+        hotfix: bool = False,
         concurrency: int = 1,
         retries: int = 1,
         project: str = "hpc-toolkit-dev"):
     
-    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, project=project, concurrency=concurrency, retries=retries)
+    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, hotfix=hotfix, project=project, concurrency=concurrency, retries=retries)
     from .notebook_ui import NotebookUI
     run(args, NotebookUI())
 
@@ -125,7 +135,12 @@ def run_from_cli():
     parser.add_argument("--names", nargs="*", type=str, help="Match tests by exact name")
     parser.add_argument("--tags", nargs="*", type=str, help="Filter tests by tags")
     parser.add_argument("--auto", action="store_true", help="If true, will inspect changed files and run tests for them")
-    parser.add_argument("--all", action="store_true", help="Run all tests")
+    parser.add_argument("--all", action="store_true", help="Run all tests (excludes HOTFIX-test-* unless --hotfix is set)")
+    parser.add_argument(
+        "--hotfix",
+        action="store_true",
+        help="Select HOTFIX-test-* triggers (with emergency priority) instead of standard PR-test-* triggers for --tags, --auto, and --all",
+    )
 
     parser.add_argument("--project", type=str, default="hpc-toolkit-dev", help="GCP ProjectID")
     parser.add_argument("-c", "--concurrency", type=int, default=1,

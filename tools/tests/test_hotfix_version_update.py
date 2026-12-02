@@ -18,14 +18,18 @@
 Run: python3 -m unittest tools/tests/test_hotfix_version_update.py -v
 """
 
+import importlib.util
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 SCRIPT_PATH = os.path.join(REPO_ROOT, "tools/hotfix-version-update.sh")
@@ -54,6 +58,8 @@ def _clean_git_env(extra_env: dict = None) -> dict:
         "GIT_PREFIX",
     ):
         env.pop(key, None)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     if extra_env:
         env.update(extra_env)
     return env
@@ -400,7 +406,8 @@ sys.exit(1)
 
         self.assertIn("WARNING: An in-flight release candidate PR is currently open", res.stdout)
         self.assertIn("release-candidate-v1.110.0", res.stdout)
-        self.assertIn("--pr <HOTFIX_MAIN_PR_NUM> --names HOTFIX-test-<test_name>", res.stdout)
+        self.assertIn("--pr <HOTFIX_MAIN_PR_NUM> --names HOTFIX-test-<test_name> [HOTFIX-test-<other_test> ...]", res.stdout)
+        self.assertIn("do not use --tags/--all here", res.stdout)
         self.assertIn("bash tools/publish_release.sh", res.stdout)
         self.assertIn("--base develop --head main", res.stdout)
         self.assertLess(
@@ -410,14 +417,22 @@ sys.exit(1)
         self.assertNotIn("hpc-toolkit", res.stdout)
         self.assertNotIn("--all -c", res.stdout)
 
-    def test_release_list_fallback_and_hotfix_repo_env_var(self) -> None:
+    def test_release_list_fallback(self) -> None:
         self.fail_release_view = True
-        res = self._run_script(extra_env={"HOTFIX_REPO": "example-fork/cluster-toolkit"})
+        res = self._run_script("-r", "example-fork/cluster-toolkit")
         self.assertEqual(res.returncode, 0, msg=res.stderr)
 
         prs = self._created_prs()
         self.assertEqual(len(prs), 1)
         self.assertIn("https://github.com/example-fork/cluster-toolkit/pull/", prs[0]["url"])
+
+    def test_ignores_hotfix_repo_env_var(self) -> None:
+        res = self._run_script(extra_env={"HOTFIX_REPO": "example-fork/cluster-toolkit"})
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        prs = self._created_prs()
+        self.assertEqual(len(prs), 1)
+        self.assertIn("https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/", prs[0]["url"])
 
     def test_opens_draft_main_pr_and_is_idempotent_on_rerun(self) -> None:
         _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "main")
@@ -469,7 +484,54 @@ sys.exit(1)
 
         res = self._run_script("-b", "hotfix-v1.109.1")
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("Remote branch 'version/v1.109.1' already exists without an open PR", res.stderr)
+        self.assertIn("exists with different content and no open PR", res.stderr)
+        self.assertIn("git push origin --delete version/v1.109.1", res.stderr)
+
+    def test_reuses_matching_version_branch_on_retry_after_pr_create_failure(self) -> None:
+        _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "main")
+        _git(self.work_repo, "push", "-u", "origin", "hotfix-v1.109.1")
+        _git(self.work_repo, "switch", "-c", "version/v1.109.1", "hotfix-v1.109.1")
+        with open(os.path.join(self.work_repo, "pkg/version.go"), "w", encoding="utf-8") as f:
+            f.write('package pkg\nconst Version = "v1.109.1"\n')
+        with open(
+            os.path.join(self.work_repo, "modules/example/versions.tf"),
+            "w",
+            encoding="utf-8",
+        ) as f:
+            f.write('module_name = "blueprints/terraform/hpc-toolkit:example/v1.109.1"\n')
+        _git(self.work_repo, "add", "-u")
+        _git(self.work_repo, "commit", "-m", "Increase version to 1.109.1")
+        _git(self.work_repo, "push", "-u", "origin", "version/v1.109.1")
+
+        res = self._run_script("-b", "hotfix-v1.109.1")
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Reusing 'version/v1.109.1' pushed by a previous run.", res.stdout)
+        prs = self._created_prs()
+        self.assertEqual(len(prs), 1)
+        self.assertEqual(prs[0]["args"][prs[0]["args"].index("--head") + 1], "version/v1.109.1")
+
+    def test_aborts_when_develop_ls_remote_fails_with_non_missing_error(self) -> None:
+        _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "develop")
+        _git(self.work_repo, "push", "-u", "origin", "hotfix-v1.109.1")
+
+        real_git = shutil.which("git")
+        _write_executable(
+            os.path.join(self.bin_dir, "git"),
+            f"""#!/usr/bin/env python3
+import os
+import sys
+
+if "ls-remote" in sys.argv and "refs/heads/develop" in sys.argv:
+    sys.stderr.write("fatal: simulated transient auth/network error\\n")
+    sys.exit(128)
+os.execv({real_git!r}, ["git", *sys.argv[1:]])
+""",
+        )
+
+        res = self._run_script("-b", "hotfix-v1.109.1")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Could not query 'develop' on 'origin' (exit 128)", res.stderr)
+        self.assertEqual(len(self._created_prs()), 0)
 
     def test_custom_repo_flag_targets_fork(self) -> None:
         res = self._run_script("-r", "example-fork/cluster-toolkit")
@@ -540,8 +602,9 @@ sys.exit(1)
 class ReleaseWorkflowContractTest(unittest.TestCase):
     def _run_release_step(self, workflow_path: str, branch: str) -> subprocess.CompletedProcess:
         script = _extract_workflow_release_script(workflow_path)
-        gh_out = os.path.join(tempfile.gettempdir(), f"gh-out-{os.getpid()}.txt")
-        self.addCleanup(lambda: os.path.exists(gh_out) and os.remove(gh_out))
+        fd, gh_out = tempfile.mkstemp(prefix="gh-out-", suffix=".txt")
+        os.close(fd)
+        self.addCleanup(lambda p=gh_out: os.path.exists(p) and os.remove(p))
         env = os.environ.copy()
         env["BRANCH"] = branch
         env["GITHUB_OUTPUT"] = gh_out
@@ -560,7 +623,8 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             ]:
                 res = self._run_release_step(wf, branch)
                 self.assertEqual(res.returncode, 0, msg=f"{wf} failed on {branch}: {res.stderr}")
-                self.assertIn(expected, res.stdout)
+                outputs = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+                self.assertEqual(outputs.get("version"), expected.split("=", 1)[1])
 
     def test_workflows_reject_non_semver_branches(self) -> None:
         for wf in (DRAFT_WF_PATH, PUBLISH_WF_PATH):
@@ -586,6 +650,82 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             script_text = f.read()
         self.assertNotIn("hpc-toolkit", script_text)
         self.assertNotRegex(script_text, r"\b(go/|b/)\S+")
+
+
+class BabysitRunnerHotfixFilterTest(unittest.TestCase):
+    @staticmethod
+    def _load_runner_with_stubs():
+        captured = {}
+
+        class FakeBabysitter:
+            def __init__(self, ui, cb, project, sha, selectors, concurrency, retries):
+                captured["selectors"] = selectors
+
+            def do(self):
+                pass
+
+        fake_core = types.ModuleType("babysit.core")
+        fake_core.Babysitter = FakeBabysitter
+        fake_core.Selector = object
+        fake_core.UIProto = object
+        fake_core.trig_name = lambda b: b.substitutions.get("TRIGGER_NAME", "???")
+        fake_cloudbuild_v1 = types.SimpleNamespace(
+            services=types.SimpleNamespace(
+                cloud_build=types.SimpleNamespace(CloudBuildClient=lambda: object())
+            )
+        )
+        fake_core.cloudbuild_v1 = fake_cloudbuild_v1
+
+        fake_pkg = types.ModuleType("babysit")
+        fake_pkg.__path__ = [os.path.join(REPO_ROOT, "tools/cloud-build/babysit")]
+        fake_requests = types.ModuleType("requests")
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "requests": fake_requests,
+                "babysit": fake_pkg,
+                "babysit.core": fake_core,
+            },
+        ):
+            spec = importlib.util.spec_from_file_location(
+                "babysit.runner",
+                os.path.join(REPO_ROOT, "tools/cloud-build/babysit/runner.py"),
+            )
+            runner = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(runner)
+        return runner, captured
+
+    @staticmethod
+    def _build(trigger_name: str, tags: list) -> types.SimpleNamespace:
+        return types.SimpleNamespace(substitutions={"TRIGGER_NAME": trigger_name}, tags=tags)
+
+    def _select(self, **kwargs) -> list:
+        runner, captured = self._load_runner_with_stubs()
+        builds = [
+            self._build("PR-test-gke", ["gke", "m.gke-cluster"]),
+            self._build("HOTFIX-test-gke", ["gke", "m.gke-cluster"]),
+            self._build("PR-test-e2e", ["vm", "m.vm-instance"]),
+            self._build("HOTFIX-test-e2e", ["vm", "m.vm-instance"]),
+        ]
+        with (
+            mock.patch.object(runner, "get_pr", return_value={"title": "Test PR", "head": {"sha": "abc1234"}}),
+            mock.patch.object(runner, "get_pr_files", return_value=["modules/scheduler/gke-cluster/main.tf"]),
+        ):
+            runner.run(runner.RunnerArgs(pr=100, **kwargs), object())
+        selectors = captured["selectors"]
+        return [b.substitutions["TRIGGER_NAME"] for b in builds if any(s(b) for s in selectors)]
+
+    def test_all_tags_and_auto_exclude_hotfix_triggers_by_default(self) -> None:
+        self.assertEqual(self._select(all=True), ["PR-test-gke", "PR-test-e2e"])
+        self.assertEqual(self._select(tags=["m.gke-cluster"]), ["PR-test-gke"])
+        self.assertEqual(self._select(auto=True), ["PR-test-gke"])
+
+    def test_names_and_hotfix_mode_select_hotfix_triggers_exclusively(self) -> None:
+        self.assertEqual(self._select(names=["HOTFIX-test-gke"]), ["HOTFIX-test-gke"])
+        self.assertEqual(self._select(all=True, hotfix=True), ["HOTFIX-test-gke", "HOTFIX-test-e2e"])
+        self.assertEqual(self._select(tags=["m.gke-cluster"], hotfix=True), ["HOTFIX-test-gke"])
+        self.assertEqual(self._select(auto=True, hotfix=True), ["HOTFIX-test-gke"])
 
 
 if __name__ == "__main__":
