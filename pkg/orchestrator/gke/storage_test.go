@@ -6846,14 +6846,15 @@ spec:
 		if err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
 			t.Fatalf("expected Released PV to be recreated, got: %v", err)
 		}
-		if len(exec.calls) != 1 {
-			t.Fatalf("expected 1 delete pv call, got %v", exec.calls)
+		if wantCalls := []string{delPVCmd}; !slices.Equal(exec.calls, wantCalls) {
+			t.Fatalf("exec.calls = %v, want %v", exec.calls, wantCalls)
 		}
 	})
 }
 
 func TestFilestoreGateway_LifecycleParityAndNaming(t *testing.T) {
-	const pvName = "gcluster-filestore-myinst-share-default"
+	const pvcName = "gcluster-filestore-myinst-share"
+	const pvName = pvcName + "-default"
 	delPVCmd := "kubectl delete pv " + pvName + " --ignore-not-found --wait=true --timeout=60s"
 	resolver := func(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
 		return "10.0.0.2", "myinst", 1024, nil
@@ -6876,9 +6877,20 @@ func TestFilestoreGateway_LifecycleParityAndNaming(t *testing.T) {
 		if _, _, err := sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{ProjectID: "my-proj"}); err == nil || !strings.Contains(err.Error(), "returned no") {
 			t.Fatalf("ProcessMounts(filestore RBAC denial) = %v, want denial", err)
 		}
+		if wantCalls := []string{testNFSCanICmd, testNFSCanICmd}; !slices.Equal(mockDeny.calls, wantCalls) {
+			t.Fatalf("mockDeny.calls = %v, want %v", mockDeny.calls, wantCalls)
+		}
 	})
 
 	t.Run("recreates Released filestore PV and reuses Bound PV with equivalent 1Ti capacity", func(t *testing.T) {
+		wantInfo := MountInfo{
+			Name:      "vol-0",
+			Source:    pvcName,
+			MountPath: "/data",
+			Type:      "pvc",
+			ReadOnly:  true,
+		}
+
 		releasedObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Released"}}`)
 		execReleased := NewMockExecutor(map[string][]shell.CommandResult{
 			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
@@ -6890,14 +6902,22 @@ func TestFilestoreGateway_LifecycleParityAndNaming(t *testing.T) {
 			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {releasedObj}},
 		}
 		smReleased := &StorageManager{orchestrator: orcReleased, getFilestoreIP: resolver}
-		if _, _, err := smReleased.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{}); err != nil {
+		infosReleased, manifestsReleased, err := smReleased.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
+		if err != nil {
 			t.Fatalf("expected Released filestore PV to be recreated, got: %v", err)
 		}
-		if len(execReleased.calls) != 2 {
-			t.Fatalf("expected can-i + delete pv calls, got %v", execReleased.calls)
+		if wantCalls := []string{testNFSCanICmd, delPVCmd}; !slices.Equal(execReleased.calls, wantCalls) {
+			t.Fatalf("execReleased.calls = %v, want %v", execReleased.calls, wantCalls)
 		}
+		if len(infosReleased) != 1 || !reflect.DeepEqual(infosReleased[0], wantInfo) {
+			t.Fatalf("infosReleased = %+v, want [%+v]", infosReleased, wantInfo)
+		}
+		if len(manifestsReleased) != 1 {
+			t.Fatalf("len(manifestsReleased) = %d, want 1", len(manifestsReleased))
+		}
+		verifyFilestoreManifest(t, manifestsReleased[0], pvcName, "10.0.0.2", "/share", "1024Gi")
 
-		bound1TiObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"gcluster-filestore-myinst-share"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`)
+		bound1TiObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`)
 		execBound := NewMockExecutor(map[string][]shell.CommandResult{
 			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
 		})
@@ -6907,9 +6927,42 @@ func TestFilestoreGateway_LifecycleParityAndNaming(t *testing.T) {
 			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {bound1TiObj}},
 		}
 		smBound := &StorageManager{orchestrator: orcBound, getFilestoreIP: resolver}
-		if _, _, err := smBound.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{}); err != nil {
+		infosBound, manifestsBound, err := smBound.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
+		if err != nil {
 			t.Fatalf("expected Bound 1Ti filestore PV to match 1024Gi, got: %v", err)
 		}
+		if wantCalls := []string{testNFSCanICmd}; !slices.Equal(execBound.calls, wantCalls) {
+			t.Fatalf("execBound.calls = %v, want %v", execBound.calls, wantCalls)
+		}
+		if len(infosBound) != 1 || !reflect.DeepEqual(infosBound[0], wantInfo) {
+			t.Fatalf("infosBound = %+v, want [%+v]", infosBound, wantInfo)
+		}
+		if len(manifestsBound) != 1 {
+			t.Fatalf("len(manifestsBound) = %d, want 1", len(manifestsBound))
+		}
+		verifyFilestoreManifest(t, manifestsBound[0], pvcName, "10.0.0.2", "/share", "1024Gi")
+	})
+
+	t.Run("deduplicates identical filestore exports across source spellings in the same job", func(t *testing.T) {
+		sm := &StorageManager{getFilestoreIP: resolver}
+		infos, manifests, err := sm.ProcessMounts([]string{
+			"filestore://myinst/share;/d1",
+			"filestore://10.0.0.2/share///;/d2;rw",
+		}, orchestrator.JobDefinition{})
+		if err != nil {
+			t.Fatalf("expected identical resolved exports to deduplicate, got: %v", err)
+		}
+		wantInfos := []MountInfo{
+			{Name: "vol-0", Source: pvcName, MountPath: "/d1", Type: "pvc", ReadOnly: true},
+			{Name: "vol-0", Source: pvcName, MountPath: "/d2", Type: "pvc", ReadOnly: false},
+		}
+		if !reflect.DeepEqual(infos, wantInfos) {
+			t.Fatalf("infos = %+v, want %+v", infos, wantInfos)
+		}
+		if len(manifests) != 1 {
+			t.Fatalf("expected 1 deduplicated PV/PVC manifest, got %d", len(manifests))
+		}
+		verifyFilestoreManifest(t, manifests[0], pvcName, "10.0.0.2", "/share", "1024Gi")
 	})
 
 	t.Run("rejects same-job lossy sanitization collision on filestore shares", func(t *testing.T) {

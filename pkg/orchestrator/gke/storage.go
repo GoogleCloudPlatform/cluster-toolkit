@@ -1663,24 +1663,26 @@ func (sm *StorageManager) checkExistingGatewayPV(pvName, pvcName, ns, renderedYA
 }
 
 func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstructured, kubeContext string) error {
-	raw, err := obj.MarshalJSON()
+	if obj == nil {
+		return nil
+	}
+	claimName, _, err := unstructured.NestedString(obj.Object, "spec", "claimRef", "name")
 	if err != nil {
-		return fmt.Errorf("failed to serialize existing gateway PV %q claimRef: %w", pvName, err)
+		return fmt.Errorf("failed to parse existing gateway PV %q claimRef.name: %w", pvName, err)
 	}
-	var doc gatewayPVClaimRefDoc
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("failed to parse existing gateway PV %q claimRef: %w", pvName, err)
+	claimNamespace, _, err := unstructured.NestedString(obj.Object, "spec", "claimRef", "namespace")
+	if err != nil {
+		return fmt.Errorf("failed to parse existing gateway PV %q claimRef.namespace: %w", pvName, err)
 	}
-	ref := doc.Spec.ClaimRef
-	if ref == nil || (ref.Namespace == "" && ref.Name == "") {
+	if claimName == "" && claimNamespace == "" {
 		return nil
 	}
-	if ref.Namespace == ns && ref.Name == pvcName {
+	if claimNamespace == ns && claimName == pvcName {
 		return nil
 	}
-	boundClaim := ref.Name
-	if ref.Namespace != "" {
-		boundClaim = ref.Namespace + "/" + ref.Name
+	boundClaim := claimName
+	if claimNamespace != "" {
+		boundClaim = claimNamespace + "/" + claimName
 	}
 	return fmt.Errorf(
 		"gateway PV %q already exists and is bound to or reserved for PersistentVolumeClaim %q (expected %q). "+

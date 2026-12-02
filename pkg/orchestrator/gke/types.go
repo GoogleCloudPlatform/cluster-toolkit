@@ -643,15 +643,6 @@ type existingGatewayPV struct {
 	} `yaml:"status"`
 }
 
-type gatewayPVClaimRefDoc struct {
-	Spec struct {
-		ClaimRef *struct {
-			Namespace string `yaml:"namespace"`
-			Name      string `yaml:"name"`
-		} `yaml:"claimRef"`
-	} `yaml:"spec"`
-}
-
 type FlavorCapacity struct {
 	CPUs       int
 	MemoryGi   int
