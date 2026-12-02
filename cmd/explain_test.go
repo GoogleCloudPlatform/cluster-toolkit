@@ -860,3 +860,294 @@ func (s *MySuite) TestExplainBlueprintGlobalVsBlueprintVars(c *C) {
 	c.Check(foundGlobal, Equals, true)
 	c.Check(foundNonGlobal, Equals, true)
 }
+
+func (s *MySuite) TestExplainNaturalLanguagePathBypassAndFallbackSplit(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	// Multi-word prompt containing '/' bypasses missing-path error; newline acts as separator.
+	_, err := runExplainForTest("Train a 32B JAX/MaxText model on TPUs")
+	c.Assert(err, IsNil)
+
+	outMultiline, err := runExplainForTest("gke\nh100")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outMultiline, "Blueprint: examples/gke-a3-highgpu/gke-a3-highgpu.yaml"), Equals, true)
+
+	// Single-token missing paths still fail with missing-path error.
+	for _, missing := range []string{"examples/does-not-exist.yaml", "modules/network/does-not-exist", "a4xvm/max"} {
+		_, err = runExplainForTest(missing)
+		c.Assert(err, NotNil, Commentf("target=%q", missing))
+		c.Check(strings.Contains(err.Error(), "not found"), Equals, true, Commentf("target=%q err=%v", missing, err))
+	}
+
+	// Hyphenated known aliases resolve directly without splitting.
+	aliasCases := map[string]string{
+		"a4x-max":        "a4x-maxgpu-4g-metal",
+		"rtx-pro-6000":   "g4",
+		"a3-ultragpu-8g": "a3-ultragpu-8g",
+		"tpu-v6e":        "tpu-v6e",
+		"managed-lustre": "managed-lustre",
+		"slurm-on-gke":   "slurm-on-gke (slinky)",
+		"gcp-batch":      "batch",
+	}
+	for raw, wantCanonical := range aliasCases {
+		specs := parseSpecTokens([]string{raw})
+		c.Assert(len(specs), Equals, 1, Commentf("raw=%q specs=%+v", raw, specs))
+		c.Check(specs[0].Canonical, Equals, wantCanonical, Commentf("raw=%q", raw))
+	}
+
+	// Hyphenated blueprint keyword stays unsplit (matches exact machine type, not split sub-tokens).
+	outKeyword, err := runExplainForTest("slurm", "c2-standard-60")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outKeyword, "Exact Blueprint Match (2/2 specs matched: slurm, c2-standard-60):"), Equals, true)
+
+	// Unmatched compound '-' token splits into known alias (drops non-matching numeric '3.1').
+	outLlama, err := runExplainForTest("gke", "Llama-3.1-70B")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outLlama, "Exact Blueprint Match (2/2 specs matched: gke, ml-inference):"), Equals, true)
+	c.Check(strings.Contains(outLlama, "Missing Spec:"), Equals, false)
+
+	// Different-category '/' split keeps both tokens without conflict notice.
+	outJaxMax, err := runExplainForTest("gke", "JAX/MaxText")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outJaxMax, "Exact Blueprint Match (3/3 specs matched: gke, ml-training, tpu):"), Equals, true)
+	c.Check(strings.Contains(outJaxMax, "conflicting"), Equals, false)
+
+	// Zero-match compound tokens stay as unmatched raw keyword specs.
+	for _, unknown := range []string{"foo-bar-baz", "foo/bar"} {
+		outUnk, err := runExplainForTest("gke", unknown)
+		c.Assert(err, IsNil, Commentf("unknown=%q", unknown))
+		c.Check(strings.Contains(outUnk, "Missing Spec: "+unknown), Equals, true, Commentf("unknown=%q out=%s", unknown, outUnk))
+	}
+
+	// Conflicting hardware '/' alternative keeps first, ignores second, and emits a notice.
+	outHWConflict, err := runExplainForTest("gke", "h200/b200")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outHWConflict, "Note: conflicting hardware alternative \"b200\" in \"h200/b200\" ignored (kept \"a3-ultragpu-8g\")"), Equals, true)
+	c.Check(strings.Contains(outHWConflict, "Exact Blueprint Match (2/2 specs matched: gke, a3-ultragpu-8g):"), Equals, true)
+	c.Check(strings.Contains(outHWConflict, "Blueprint: examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml"), Equals, true)
+
+	outHWConflictJSON, err := runExplainJSONForTest("gke", "h200/b200")
+	c.Assert(err, IsNil)
+	var hwPayload map[string]interface{}
+	c.Assert(json.Unmarshal([]byte(outHWConflictJSON), &hwPayload), IsNil)
+	notices, ok := hwPayload["notices"].([]interface{})
+	c.Assert(ok && len(notices) == 1, Equals, true, Commentf("json=%s", outHWConflictJSON))
+	c.Check(strings.Contains(notices[0].(string), "b200"), Equals, true)
+
+	// Conflicting scheduler '/' alternative keeps first, ignores second, and emits a notice.
+	outSchedConflict, err := runExplainForTest("gke/slurm", "h100")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outSchedConflict, "Note: conflicting scheduler alternative \"slurm\" in \"gke/slurm\" ignored (kept \"gke\")"), Equals, true)
+	c.Check(strings.Contains(outSchedConflict, "Exact Blueprint Match (2/2 specs matched: gke, a3-highgpu-8g):"), Equals, true)
+
+	// Same-canonical '/' aliases deduplicate cleanly with no conflict notice.
+	outSameAlias, err := runExplainJSONForTest("gke", "h200/a3u")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outSameAlias, `"notices"`), Equals, false)
+	c.Check(strings.Contains(outSameAlias, `"a3-ultragpu-8g"`), Equals, true)
+
+	// Hyphenated hardware alias inside '/' stays intact before checking conflict.
+	outHyphenAlt, err := runExplainForTest("gke", "tpu-v6e/h200")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outHyphenAlt, "Note: conflicting hardware alternative \"h200\" in \"tpu-v6e/h200\" ignored (kept \"tpu-v6e\")"), Equals, true)
+	c.Check(strings.Contains(outHyphenAlt, "Blueprint: examples/gke-tpu-v6e/gke-tpu-v6e.yaml"), Equals, true)
+
+	// Unrecognized hyphenated segment inside '/' does not self-conflict its own sub-tokens.
+	_, sliceAltRes := assertExplainJSON(c, "gke", "tpu-v6e-slice/h200")
+	c.Check(sliceAltRes.ExactMatch, Equals, true)
+	c.Check(sliceAltRes.MatchedSpecs, DeepEquals, []string{"gke", "tpu", "tpu-v6e"})
+	c.Check(sliceAltRes.Blueprint.Path, Equals, "examples/gke-tpu-v6e/gke-tpu-v6e.yaml")
+	c.Assert(len(sliceAltRes.Notices), Equals, 1)
+	c.Check(strings.Contains(sliceAltRes.Notices[0], "conflicting hardware alternative \"h200\" in \"tpu-v6e-slice/h200\" ignored (kept \"tpu, tpu-v6e\")"), Equals, true)
+
+	// Later '/' segment repeating a canonical already kept from an earlier hyphenated segment emits no conflict.
+	_, sliceDupRes := assertExplainJSON(c, "gke", "tpu-v6e-slice/v6e")
+	c.Check(sliceDupRes.ExactMatch, Equals, true)
+	c.Check(len(sliceDupRes.Notices), Equals, 0)
+
+	// True path-segment '/' keyword stays unsplit.
+	outPathSeg, err := runExplainForTest("gke", "file-system/managed-lustre")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outPathSeg, "Exact Blueprint Match (2/2 specs matched: gke, file-system/managed-lustre):"), Equals, true)
+
+	// Mixed '/' + '-' tokens split on '/' first so hyphenated aliases stay intact.
+	outA3UltraAlt, err := runExplainForTest("gke", "a3-ultra/b200")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outA3UltraAlt, "Note: conflicting hardware alternative \"b200\" in \"a3-ultra/b200\" ignored (kept \"a3-ultragpu-8g\")"), Equals, true)
+	c.Check(strings.Contains(outA3UltraAlt, "Blueprint: examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml"), Equals, true)
+
+	outA4XAlt, err := runExplainForTest("gke", "a4x/a4x-max")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outA4XAlt, "Note: conflicting hardware alternative \"a4x-max\" in \"a4x/a4x-max\" ignored (kept \"a4x-highgpu-4g\")"), Equals, true)
+
+	outSlinkyAlt, err := runExplainForTest("gke/slurm-on-gke", "h100")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outSlinkyAlt, "Note: conflicting scheduler alternative \"slurm-on-gke\" in \"gke/slurm-on-gke\" ignored (kept \"gke\")"), Equals, true)
+
+	_, ftServeRes := assertExplainJSON(c, "gke", "fine-tune/serve")
+	c.Check(ftServeRes.MatchedSpecs, DeepEquals, []string{"gke", "ml-training", "ml-inference"})
+
+	// Hyphenated blueprint filename keyword 'a4x-vm' matches without splitting.
+	outA4XVM, err := runExplainForTest("a4x-vm")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outA4XVM, "Blueprint: examples/machine-learning/a4x-highgpu-4g/a4x-vm.yaml"), Equals, true)
+}
+
+func assertExplainJSON(c *C, args ...string) (string, ExplainSpecMatchResult) {
+	raw, err := runExplainJSONForTest(args...)
+	c.Assert(err, IsNil, Commentf("args=%v", args))
+	var res ExplainSpecMatchResult
+	c.Assert(json.Unmarshal([]byte(raw), &res), IsNil, Commentf("raw=%s", raw))
+	return raw, res
+}
+
+func (s *MySuite) TestExplainWorkloadAliasesFillerWordsAndModelSizes(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	// 1. "Fine-tune Llama-3.1-70B": fine-tune -> ml-training, llama ml-inference suppressed, 70b sizing notice.
+	outFT, err := runExplainForTest("Fine-tune Llama-3.1-70B")
+	c.Assert(err, IsNil)
+	noticeIdx := strings.Index(outFT, "Note: detected model size token(s) [70b]")
+	matchIdx := strings.Index(outFT, "Exact Blueprint Match")
+	c.Check(noticeIdx >= 0 && matchIdx > noticeIdx, Equals, true, Commentf("out=%s", outFT))
+	c.Check(strings.Contains(outFT, "~1.2*P"), Equals, true)
+	c.Check(strings.Contains(outFT, "~1.5-3*P"), Equals, true)
+	c.Check(strings.Contains(outFT, "~16-20*P"), Equals, true)
+	c.Check(strings.Contains(outFT, "gcluster explain <scheduler> <accelerator>"), Equals, true)
+
+	_, ftRes := assertExplainJSON(c, "Fine-tune Llama-3.1-70B")
+	c.Check(ftRes.ExactMatch, Equals, true)
+	c.Check(ftRes.MatchedSpecs, DeepEquals, []string{"ml-training"})
+	c.Check(slices.Contains(ftRes.MatchedSpecs, "ml-inference"), Equals, false)
+	c.Check(len(ftRes.MissingSpecs), Equals, 0)
+	c.Check(ftRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	c.Check(len(ftRes.Notices), Equals, 1)
+	c.Check(ftRes.OtherExact > 0, Equals, true)
+	c.Check(len(ftRes.OtherExactMatches), Equals, ftRes.OtherExact)
+
+	// 2. "Fine-tune Llama-3.1-70B with requirements.txt and save checkpoints": filler filtered, no batch-mpi.yaml.
+	outCkpt, err := runExplainForTest("Fine-tune Llama-3.1-70B with requirements.txt and save checkpoints")
+	c.Assert(err, IsNil)
+	ckptNoticeIdx := strings.Index(outCkpt, "Note: detected model size token(s) [70b]")
+	ckptMatchIdx := strings.Index(outCkpt, "Closest Blueprint Match")
+	c.Check(ckptNoticeIdx >= 0 && ckptMatchIdx > ckptNoticeIdx, Equals, true, Commentf("out=%s", outCkpt))
+
+	_, ckptRes := assertExplainJSON(c, "Fine-tune Llama-3.1-70B with requirements.txt and save checkpoints")
+	c.Check(ckptRes.Blueprint.Path, Not(Equals), "examples/batch-mpi.yaml")
+	c.Check(slices.Contains(ckptRes.MatchedSpecs, "ml-training"), Equals, true)
+	c.Check(slices.Contains(ckptRes.MatchedSpecs, "ml-inference"), Equals, false)
+	c.Check(ckptRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	for _, ms := range ckptRes.MissingSpecs {
+		c.Check(slices.Contains([]string{"with", "and", "save", "70b"}, ms.Spec), Equals, false, Commentf("unexpected missing=%q", ms.Spec))
+	}
+
+	// 3. "Serve DeepSeek-R1-671B with vLLM": matches ml-inference, records 671b, no filler/size missing.
+	_, dsRes := assertExplainJSON(c, "Serve DeepSeek-R1-671B with vLLM")
+	c.Check(dsRes.ExactMatch, Equals, true)
+	c.Check(dsRes.MatchedSpecs, DeepEquals, []string{"ml-inference"})
+	c.Check(len(dsRes.MissingSpecs), Equals, 0)
+	c.Check(dsRes.ModelSizeSpecs, DeepEquals, []string{"671b"})
+	c.Assert(len(dsRes.Notices), Equals, 1)
+	c.Check(strings.Contains(dsRes.Notices[0], "671b"), Equals, true)
+
+	// 4. "Train a 32B JAX/MaxText model on TPUs": matches ml-training + tpu, records 32b.
+	_, tpuRes := assertExplainJSON(c, "Train a 32B JAX/MaxText model on TPUs")
+	c.Check(tpuRes.ExactMatch, Equals, true)
+	c.Check(tpuRes.MatchedSpecs, DeepEquals, []string{"ml-training", "tpu"})
+	c.Check(len(tpuRes.MissingSpecs), Equals, 0)
+	c.Check(tpuRes.ModelSizeSpecs, DeepEquals, []string{"32b"})
+	c.Assert(len(tpuRes.Notices), Equals, 1)
+	c.Check(strings.Contains(tpuRes.Notices[0], "32b"), Equals, true)
+
+	// Trailing sentence punctuation does not pollute tokens or break size extraction.
+	_, tpuPeriodRes := assertExplainJSON(c, "Train a 32B JAX/MaxText model on TPUs.")
+	c.Check(tpuPeriodRes.ExactMatch, Equals, true)
+	c.Check(tpuPeriodRes.MatchedSpecs, DeepEquals, []string{"ml-training", "tpu"})
+	c.Check(tpuPeriodRes.ModelSizeSpecs, DeepEquals, []string{"32b"})
+
+	_, ftPeriodRes := assertExplainJSON(c, "Fine-tune Llama-3.1-70B.")
+	c.Check(ftPeriodRes.ExactMatch, Equals, true)
+	c.Check(ftPeriodRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
+
+	// Model-family suppression runs after fallback split so "Fine-tune Llama-3.1" (no size) emits no missing spec.
+	_, ftNoSizeRes := assertExplainJSON(c, "Fine-tune Llama-3.1")
+	c.Check(ftNoSizeRes.ExactMatch, Equals, true)
+	c.Check(ftNoSizeRes.MatchedSpecs, DeepEquals, []string{"ml-training"})
+	c.Check(len(ftNoSizeRes.MissingSpecs), Equals, 0)
+
+	// Hyphenated "fine-tuning" resolves to ml-training and suppresses llama ml-inference.
+	_, ftingRes := assertExplainJSON(c, "Fine-tuning Llama-3.1-70B")
+	c.Check(ftingRes.ExactMatch, Equals, true)
+	c.Check(ftingRes.MatchedSpecs, DeepEquals, []string{"ml-training"})
+	c.Check(len(ftingRes.MissingSpecs), Equals, 0)
+	c.Check(ftingRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	c.Assert(len(ftingRes.Notices), Equals, 1)
+}
+
+func (s *MySuite) TestExplainModelSizeEdgeCasesAndRegressions(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	// Standalone serving alias: no notices or model_size_specs serialized.
+	serveJSON, serveRes := assertExplainJSON(c, "serve", "llama", "vllm")
+	c.Check(serveRes.ExactMatch, Equals, true)
+	c.Check(serveRes.MatchedSpecs, DeepEquals, []string{"ml-inference"})
+	c.Check(strings.Contains(serveJSON, `"notices"`), Equals, false)
+	c.Check(strings.Contains(serveJSON, `"model_size_specs"`), Equals, false)
+
+	// Generic 'serve' behaves like 'inference' (no false substring bonus on 'server'/'reserved').
+	outGkeServe, err := runExplainForTest("gke", "serve")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outGkeServe, "Blueprint: examples/gke-a3-highgpu/gke-a3-highgpu.yaml"), Equals, true)
+
+	// Gemma +12 path bonus regression guard.
+	outGemma, err := runExplainForTest("gke", "gemma")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(outGemma, "Blueprint: community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml"), Equals, true)
+
+	// Hybrid training + explicit serving preserves both ml-training and ml-inference.
+	_, hybridRes := assertExplainJSON(c, "fine-tune and serve llama")
+	c.Check(slices.Contains(hybridRes.MatchedSpecs, "ml-training"), Equals, true)
+	c.Check(slices.Contains(hybridRes.MatchedSpecs, "ml-inference"), Equals, true)
+
+	// Parameter-size regex matches (normalized lowercase & deduplicated) and non-matches.
+	_, szRes := assertExplainJSON(c, "gke", "7b", "32B", "70b", "70B", "671b", "1.5b", "350m")
+	c.Check(szRes.ModelSizeSpecs, DeepEquals, []string{"7b", "32b", "70b", "671b", "1.5b", "350m"})
+
+	for _, nonSize := range []string{"b200", "h200", "gb200", "a3m", "tpu7x", "4t", "70gb"} {
+		_, nonSzRes := assertExplainJSON(c, "gke", nonSize)
+		c.Check(len(nonSzRes.ModelSizeSpecs), Equals, 0, Commentf("token=%q parsed as size: %v", nonSize, nonSzRes.ModelSizeSpecs))
+	}
+
+	// Only filler words / only model-size token errors.
+	_, err = runExplainForTest("a", "the", "with", "and")
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), "no valid spec keywords provided"), Equals, true)
+
+	_, err = runExplainForTest("70B")
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), "70b"), Equals, true)
+	c.Check(strings.Contains(err.Error(), "no workload, scheduler, or hardware keywords"), Equals, true)
+
+	// Combined model size + conflicting alternative prepends sizing notice first.
+	_, comboRes := assertExplainJSON(c, "serve llama-70b on gke h200/b200")
+	c.Assert(len(comboRes.Notices), Equals, 2)
+	c.Check(strings.Contains(comboRes.Notices[0], "70b"), Equals, true)
+	c.Check(strings.Contains(comboRes.Notices[1], "b200"), Equals, true)
+
+	// OtherExactMatches tie reporting and Slurm regression spot-checks.
+	_, h100Res := assertExplainJSON(c, "gke", "h100")
+	c.Check(h100Res.OtherExact > 0, Equals, true)
+	c.Check(len(h100Res.OtherExactMatches), Equals, h100Res.OtherExact)
+
+	slurmA3UJSON, slurmA3URes := assertExplainJSON(c, "slurm", "a3u", "lustre")
+	c.Check(slurmA3URes.Blueprint.Path, Equals, "examples/machine-learning/a3-ultragpu-8g/a3ultra-slurm-blueprint.yaml")
+	c.Check(strings.Contains(slurmA3UJSON, `"notices"`), Equals, false)
+	c.Check(strings.Contains(slurmA3UJSON, `"model_size_specs"`), Equals, false)
+
+	slurmHPCJSON, slurmHPCRes := assertExplainJSON(c, "slurm", "hpc")
+	c.Check(slurmHPCRes.ExactMatch, Equals, true)
+	c.Check(strings.Contains(slurmHPCJSON, `"notices"`), Equals, false)
+}
