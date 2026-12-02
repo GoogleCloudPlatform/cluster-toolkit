@@ -57,7 +57,7 @@ func newTestHTTPDescriber(t *testing.T, srv *httptest.Server, env map[string]str
 	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
 	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
 	emptyCfgDir := t.TempDir()
-	return &defaultGKEClusterDescriber{
+	return &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 		getenv: func(k string) string {
 			if env != nil {
 				return env[k]
@@ -71,7 +71,7 @@ func newTestHTTPDescriber(t *testing.T, srv *httptest.Server, env map[string]str
 			option.WithHTTPClient(srv.Client()),
 			option.WithoutAuthentication(),
 		},
-	}
+	}}
 }
 
 func TestInitialize_InProcessContainerAPI_SuccessPreservesFields(t *testing.T) {
@@ -299,12 +299,12 @@ func TestInitialize_InProcessContainerAPI_AuthDivergenceFallsBackToGCloud(t *tes
 			"gcloud container clusters describe": {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.clusterDescriber = &defaultGKEClusterDescriber{
+		orc.clusterDescriber = &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			httpClient:      failingClient,
 			endpoint:        "https://container.googleapis.com",
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return emptyCfgDir },
-		}
+		}}
 
 		loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
 		if err != nil {
@@ -327,10 +327,10 @@ func TestInitialize_InProcessContainerAPI_MissingADCAnd403FallbackGCloudFailures
 			"gcloud container clusters describe": {{ExitCode: 0, Stdout: `{"locations":["us-central1-a"]}`}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.clusterDescriber = &defaultGKEClusterDescriber{
+		orc.clusterDescriber = &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return emptyCfgDir },
-		}
+		}}
 
 		loc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
 		if err != nil {
@@ -723,7 +723,7 @@ func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
 		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
 		emptyCfgDir := t.TempDir()
-		d := &defaultGKEClusterDescriber{
+		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv: func(k string) string {
 				if k == "CLOUDSDK_API_ENDPOINT_OVERRIDES_CONTAINER" {
 					return srv.URL + "/v1/"
@@ -735,7 +735,7 @@ func TestClusterDescriber_EndpointOverridesUniverseAndCBA(t *testing.T) {
 				option.WithHTTPClient(srv.Client()),
 				option.WithoutAuthentication(),
 			},
-		}
+		}}
 		if _, err := d.DescribeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
 			t.Fatalf("DescribeCluster() err = %v", err)
 		}
@@ -767,7 +767,7 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
 		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
 		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{
+		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv: func(k string) string {
 				if k == "CLOUDSDK_CORE_UNIVERSE_DOMAIN" {
 					return "example-universe.goog"
@@ -779,10 +779,10 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 				option.WithHTTPClient(&http.Client{}),
 				option.WithoutAuthentication(),
 			},
-		}
-		_, endpoint, err := d.clientAndEndpoint()
+		}}
+		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
 		if err != nil || endpoint != "https://container.example-universe.goog" {
-			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.example-universe.goog", endpoint, err)
+			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.example-universe.goog", endpoint, err)
 		}
 	})
 
@@ -790,17 +790,17 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
 		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
 		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "env-universe.goog")
-		d := &defaultGKEClusterDescriber{
+		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return t.TempDir() },
 			extraOpts: []option.ClientOption{
 				option.WithHTTPClient(&http.Client{}),
 				option.WithoutAuthentication(),
 			},
-		}
-		_, endpoint, err := d.clientAndEndpoint()
+		}}
+		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
 		if err != nil || endpoint != "https://container.env-universe.goog" {
-			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.env-universe.goog", endpoint, err)
+			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.env-universe.goog", endpoint, err)
 		}
 	})
 
@@ -808,17 +808,17 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
 		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "always")
 		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{
+		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return t.TempDir() },
 			extraOpts: []option.ClientOption{
 				option.WithHTTPClient(&http.Client{}),
 				option.WithoutAuthentication(),
 			},
-		}
-		_, endpoint, err := d.clientAndEndpoint()
+		}}
+		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
 		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
-			t.Fatalf("clientAndEndpoint() = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
+			t.Fatalf("clientAndEndpointFor(containerRESTSpec) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
 		}
 	})
 
@@ -826,7 +826,7 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "true")
 		t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
 		t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
-		d := &defaultGKEClusterDescriber{
+		d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return t.TempDir() },
 			extraOpts: []option.ClientOption{
@@ -835,10 +835,10 @@ func TestClusterDescriber_UniverseDomainAndMTLSWiring(t *testing.T) {
 				}),
 				option.WithoutAuthentication(),
 			},
-		}
-		_, endpoint, err := d.clientAndEndpoint()
+		}}
+		_, endpoint, err := d.clientAndEndpointFor(containerRESTSpec)
 		if err != nil || endpoint != "https://container.mtls.googleapis.com" {
-			t.Fatalf("clientAndEndpoint(synthetic cert) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
+			t.Fatalf("clientAndEndpointFor(containerRESTSpec, synthetic cert) = (%q, %v), want https://container.mtls.googleapis.com", endpoint, err)
 		}
 	})
 }
@@ -1050,12 +1050,12 @@ func TestClusterDescriber_RetryStopsAndCancels(t *testing.T) {
 		if _, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !isGKEAPIStatus(err, http.StatusServiceUnavailable) {
 			t.Fatalf("err = %v, want 503", err)
 		}
-		if attempts.Load() != clusterDescribeMaxAttempts {
-			t.Errorf("attempts = %d, want %d", attempts.Load(), clusterDescribeMaxAttempts)
+		if attempts.Load() != googleRESTMaxAttempts {
+			t.Errorf("attempts = %d, want %d", attempts.Load(), googleRESTMaxAttempts)
 		}
 
 		var transportAttempts atomic.Int32
-		d2 := &defaultGKEClusterDescriber{
+		d2 := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 			httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 				if transportAttempts.Add(1) == 1 {
 					return nil, io.ErrUnexpectedEOF
@@ -1066,7 +1066,7 @@ func TestClusterDescriber_RetryStopsAndCancels(t *testing.T) {
 			getenv:          func(string) string { return "" },
 			gcloudConfigDir: func() string { return t.TempDir() },
 			retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-		}
+		}}
 		if _, err := d2.DescribeCluster(context.Background(), "proj", "us-central1", "c"); !errors.Is(err, errGKEAPIFallbackToGCloud) {
 			t.Fatalf("err = %v, want fallback on RetrieveError", err)
 		}
@@ -1141,7 +1141,7 @@ func TestClusterDescriber_RetryErrorClassification(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts atomic.Int32
-			d := &defaultGKEClusterDescriber{
+			d := &defaultGKEClusterDescriber{googleRESTClient: googleRESTClient{
 				httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 					if attempts.Add(1) == 1 {
 						return nil, tc.transportErr
@@ -1155,7 +1155,7 @@ func TestClusterDescriber_RetryErrorClassification(t *testing.T) {
 				getenv:          func(string) string { return "" },
 				gcloudConfigDir: func() string { return t.TempDir() },
 				retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-			}
+			}}
 			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c")
 			if tc.wantAttempts == 1 && (err == nil || errors.Is(err, errGKEAPIFallbackToGCloud)) {
 				t.Fatalf("DescribeCluster() err = %v, want direct permanent error (not auth fallback)", err)
@@ -1193,7 +1193,7 @@ func TestClusterDescriber_DoesNotFollowRedirects(t *testing.T) {
 		t.Errorf("redirect target hits = %d, want 0", redirectTargetHits.Load())
 	}
 	if (origCheckRedirect == nil) != (redirectSrv.Client().CheckRedirect == nil) {
-		t.Error("clientAndEndpoint mutated injected *http.Client CheckRedirect in place")
+		t.Error("clientAndEndpointFor mutated injected *http.Client CheckRedirect in place")
 	}
 }
 

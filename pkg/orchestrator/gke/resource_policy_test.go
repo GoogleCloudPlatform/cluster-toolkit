@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -59,25 +60,22 @@ func newTestPolicyHTTPServer(t *testing.T, status int, body string, calls *atomi
 	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
 	cfgDir := t.TempDir()
 	return &defaultGCEResourcePolicyDescriber{
-		getenv:          func(string) string { return "" },
-		gcloudConfigDir: func() string { return cfgDir },
-		extraOpts:       []option.ClientOption{option.WithEndpoint(srv.URL), option.WithHTTPClient(srv.Client()), option.WithoutAuthentication()},
-		retrySleep:      func(context.Context, time.Duration) error { return nil },
+		googleRESTClient: googleRESTClient{
+			getenv:          func(string) string { return "" },
+			gcloudConfigDir: func() string { return cfgDir },
+			extraOpts:       []option.ClientOption{option.WithEndpoint(srv.URL), option.WithHTTPClient(srv.Client()), option.WithoutAuthentication()},
+			retrySleep:      func(context.Context, time.Duration) error { return nil },
+		},
 	}, srv
 }
 
-func TestNormalizeAPIEndpoint(t *testing.T) {
-	t.Parallel()
-	for _, tc := range [][3]string{
-		{"https://compute.googleapis.com/compute/v1/", "/compute/v1", "https://compute.googleapis.com"},
-		{"https://compute.mtls.googleapis.com/compute/v1/", "/compute/v1", "https://compute.mtls.googleapis.com"},
-		{"https://compute-override.example.com/", "/compute/v1", "https://compute-override.example.com"},
-		{"https://proxy.example/p/compute/v1/", "/compute/v1", "https://proxy.example/p"},
-		{"http://127.0.0.1:43210", "/compute/v1", "http://127.0.0.1:43210"},
-	} {
-		if got := normalizeAPIEndpoint(tc[0], tc[1]); got != tc[2] {
-			t.Errorf("normalizeAPIEndpoint(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
-		}
+func newPolicyDescriberWithEnv(env map[string]string, cfgDir string, client *http.Client) *defaultGCEResourcePolicyDescriber {
+	return &defaultGCEResourcePolicyDescriber{
+		googleRESTClient: googleRESTClient{
+			getenv:          func(k string) string { return env[k] },
+			gcloudConfigDir: func() string { return cfgDir },
+			extraOpts:       []option.ClientOption{option.WithHTTPClient(client), option.WithoutAuthentication()},
+		},
 	}
 }
 
@@ -103,6 +101,37 @@ func TestDescribeResourcePolicy_InProcessOutcomes(t *testing.T) {
 	if len(mockExec.calls) != 0 {
 		t.Errorf("unexpected gcloud calls: %v", mockExec.calls)
 	}
+}
+
+func TestDescribeResourcePolicy_ParseNonWorkloadAndMalformedJSON(t *testing.T) {
+	t.Run("absent workloadPolicy yields cached zero-value fields", func(t *testing.T) {
+		var calls atomic.Int32
+		d, _ := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"gp","region":"us-central1","groupPlacementPolicy":{"collocation":"COLLOCATED"}}`, &calls, nil)
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.resourcePolicyDescriber = d
+
+		pol, err := orc.describeResourcePolicyCached("gp", "us-central1-a", "my-proj")
+		if err != nil || pol == nil || pol.Name != "gp" || pol.Type != "" || pol.AcceleratorTopology != "" || pol.AcceleratorTopologyMode != "" {
+			t.Fatalf("got (%+v, %v), want zero-value workload fields", pol, err)
+		}
+		if _, err := orc.describeResourcePolicyCached("gp", "us-central1-a", "my-proj"); err != nil || calls.Load() != 1 {
+			t.Fatalf("expected cached second lookup: err=%v calls=%d", err, calls.Load())
+		}
+	})
+
+	t.Run("malformed JSON returns parse error without caching", func(t *testing.T) {
+		d, _ := newTestPolicyHTTPServer(t, http.StatusOK, `{invalid-json`, nil, nil)
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.resourcePolicyDescriber = d
+
+		pol, err := orc.describeResourcePolicyCached("bad", "us-central1-a", "my-proj")
+		if pol != nil || err == nil || !strings.Contains(err.Error(), "failed to parse resource policy json") {
+			t.Fatalf("got (%+v, %v), want parse error", pol, err)
+		}
+		if len(orc.resourcePolicyCache) != 0 {
+			t.Errorf("malformed JSON poisoned cache: %v", orc.resourcePolicyCache)
+		}
+	})
 }
 
 func TestDescribeResourcePolicy_NotFoundNegativeCache(t *testing.T) {
@@ -165,15 +194,18 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 		wantCached bool
 	}{
 		{"403 succeeds via gcloud", http.StatusForbidden, shell.CommandResult{ExitCode: 0, Stdout: `{"name":"pol","workloadPolicy":{"acceleratorTopologyMode":"PROVISION_ONLY"}}`}, "PROVISION_ONLY", nil, "", true},
-		{"403 + missing gcloud -> cached 403", http.StatusForbidden, missingBin, "", ErrResourcePolicyPermissionDenied, "", true},
-		{"403 + metadata host 404 -> cached 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", ErrResourcePolicyPermissionDenied, "", true},
-		{"403 + metadata IP 404 -> cached 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", ErrResourcePolicyPermissionDenied, "", true},
-		{"403 + no active account -> cached 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", ErrResourcePolicyPermissionDenied, "", true},
+		{"403 + missing gcloud -> cached 403 preserving HTTP 403", http.StatusForbidden, missingBin, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata host 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata IP 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + no active account -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
 		{"403 + timeout -> uncached DeadlineExceeded", http.StatusForbidden, shell.CommandResult{ExitCode: 124, Err: context.DeadlineExceeded}, "", context.DeadlineExceeded, "", false},
 		{"401 + missing gcloud -> preserves HTTP 401", http.StatusUnauthorized, missingBin, "", nil, "HTTP 401", false},
 		{"401 + metadata host 404 -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", nil, "failed to authenticate", false},
 		{"401 + metadata IP 404 -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", nil, "failed to authenticate", false},
 		{"401 + no active account -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", nil, "failed to authenticate", false},
+		{"401 + gcloud 403 -> cached permission denied", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}, "", ErrResourcePolicyPermissionDenied, "compute.resourcePolicies.get", true},
+		{"401 + gcloud 500 -> uncached generic remediation error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "HTTPError 500: internal error"}, "", nil, "gcloud compute resource-policies describe failed", false},
+		{"403 + signal-killed gcloud -> does not treat as missing binary", http.StatusForbidden, shell.CommandResult{ExitCode: -1, Err: &exec.ExitError{}}, "", nil, "failed to execute gcloud", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := newTestPolicyHTTPServer(t, tc.httpStatus, `{"error":{"message":"auth"}}`, nil, nil)
@@ -187,6 +219,29 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("gcloud 404 populates negative cache", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			cmd: {{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) Could not fetch resource: - The resource 'pol' was not found"}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		for range 2 {
+			if pol, err := orc.describeResourcePolicyCached("pol", "us-central1-a", "my-proj"); err != nil || pol != nil {
+				t.Fatalf("got (%+v, %v), want (nil, nil)", pol, err)
+			}
+		}
+		if len(mockExec.calls) != 1 {
+			t.Errorf("gcloud calls = %d, want 1 (negative cached)", len(mockExec.calls))
+		}
+	})
+
+	t.Run("bare bypass + missing gcloud returns raw HandleExecError", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{cmd: {missingBin}}))
+		_, err := orc.describeResourcePolicyCached("pol", "us-central1-a", "my-proj")
+		if err == nil || !strings.Contains(err.Error(), "failed to execute gcloud") || strings.Contains(err.Error(), "and gcloud fallback is unavailable") {
+			t.Fatalf("err = %v, want raw HandleExecError without empty fallback cause", err)
+		}
+	})
 }
 
 func assertPolicyAuthOutcome(t *testing.T, status int, pol *GCEWorkloadPolicy, err error, wantMode string, wantErrIs error, wantErrSub string) {
@@ -200,85 +255,97 @@ func assertPolicyAuthOutcome(t *testing.T, status int, pol *GCEWorkloadPolicy, e
 	if wantErrSub != "" && !strings.Contains(err.Error(), wantErrSub) {
 		t.Fatalf("err = %v, want substring %q", err, wantErrSub)
 	}
-	if status == http.StatusUnauthorized && errors.Is(err, ErrResourcePolicyPermissionDenied) {
-		t.Fatalf("401 must not map to ErrResourcePolicyPermissionDenied: %v", err)
+	if wantErrIs != ErrResourcePolicyPermissionDenied && errors.Is(err, ErrResourcePolicyPermissionDenied) {
+		t.Fatalf("status %d must not map to ErrResourcePolicyPermissionDenied: %v", status, err)
 	}
 	if wantMode != "" && (pol == nil || pol.AcceleratorTopologyMode != wantMode) {
 		t.Fatalf("pol = %+v, want mode %q", pol, wantMode)
 	}
 }
 
-func TestDescribeResourcePolicy_OverridesAndServiceIsolation(t *testing.T) {
-	var gotPath string
-	_, srv := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"p1"}`, nil, &gotPath)
-	cfgDir := t.TempDir()
+func writeGCloudDefaultConfig(t *testing.T, cfgDir, content string) {
+	t.Helper()
 	cfgSub := filepath.Join(cfgDir, "configurations")
 	if err := os.MkdirAll(cfgSub, 0755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	cfgFile := filepath.Join(cfgSub, "config_default")
-	_ = os.WriteFile(cfgFile, []byte("[api_endpoint_overrides]\ncontainer = https://container.example/\n"), 0644)
+	if err := os.WriteFile(filepath.Join(cfgSub, "config_default"), []byte(content), 0644); err != nil {
+		t.Fatalf("write config_default: %v", err)
+	}
+}
+
+func TestDescribeResourcePolicy_ServiceIsolation(t *testing.T) {
+	var gotPath string
+	_, srv := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"p1"}`, nil, &gotPath)
+	cfgDir := t.TempDir()
+	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncontainer = https://container.example/\n")
 	if !hasActiveGCloudConfigOverride(cfgDir, "container") || hasActiveGCloudConfigOverride(cfgDir, "compute") {
 		t.Fatalf("container override must bypass container only")
 	}
 
-	d := &defaultGCEResourcePolicyDescriber{
-		getenv: func(k string) string {
-			return map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": srv.URL + "/compute/v1/"}[k]
-		},
-		gcloudConfigDir: func() string { return cfgDir },
-		extraOpts:       []option.ClientOption{option.WithHTTPClient(srv.Client()), option.WithoutAuthentication()},
-	}
+	d := newPolicyDescriberWithEnv(map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": srv.URL + "/compute/v1/"}, cfgDir, srv.Client())
 	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotPath != "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1" {
 		t.Fatalf("override err=%v path=%q", err, gotPath)
 	}
 
-	_ = os.WriteFile(cfgFile, []byte("[api_endpoint_overrides]\ncompute = https://compute.example/compute/v1/\n"), 0644)
+	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncompute = https://compute.example/compute/v1/\n")
 	if !hasActiveGCloudConfigOverride(cfgDir, "compute") || hasActiveGCloudConfigOverride(cfgDir, "container") {
 		t.Fatalf("compute override must bypass compute only")
 	}
 	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
 		t.Fatalf("want exact errGKEAPIFallbackToGCloud on compute INI override, got %v", err)
 	}
+}
 
-	var gotHost string
+func TestDescribeResourcePolicy_UniverseAndBypassOverrides(t *testing.T) {
+	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+
+	var gotHost, gotUniversePath string
 	rt := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		gotHost = r.URL.Host
+		gotUniversePath = r.URL.EscapedPath()
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
 	})}
-	ud := &defaultGCEResourcePolicyDescriber{
-		getenv: func(k string) string {
-			return map[string]string{"CLOUDSDK_CORE_UNIVERSE_DOMAIN": "my-universe.example"}[k]
-		},
-		gcloudConfigDir: func() string { return t.TempDir() },
-		extraOpts:       []option.ClientOption{option.WithHTTPClient(rt), option.WithoutAuthentication()},
+	ud := newPolicyDescriberWithEnv(map[string]string{"CLOUDSDK_CORE_UNIVERSE_DOMAIN": "my-universe.example"}, t.TempDir(), rt)
+	wantPath := "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1"
+	if _, err := ud.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotHost != "compute.my-universe.example" || gotUniversePath != wantPath {
+		t.Fatalf("universe err=%v host=%q path=%q", err, gotHost, gotUniversePath)
 	}
-	if _, err := ud.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotHost != "compute.my-universe.example" {
-		t.Fatalf("universe err=%v host=%q", err, gotHost)
-	}
+
 	failClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Errorf("in-process Compute API must be bypassed")
 		return nil, errors.New("unexpected HTTP call")
 	})}
-	bypassed := &defaultGCEResourcePolicyDescriber{
-		getenv: func(k string) string {
-			return map[string]string{"CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": "sa@example"}[k]
-		},
-		gcloudConfigDir: func() string { return t.TempDir() },
-		extraOpts:       []option.ClientOption{option.WithHTTPClient(failClient), option.WithoutAuthentication()},
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{"impersonation", map[string]string{"CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT": "sa@example"}},
+		{"non-v1 compute track", map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": "https://compute.example/compute/beta/"}},
+	} {
+		d := newPolicyDescriberWithEnv(tc.env, t.TempDir(), failClient)
+		if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
+			t.Fatalf("%s: want exact errGKEAPIFallbackToGCloud, got %v", tc.name, err)
+		}
 	}
-	if _, err := bypassed.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
-		t.Fatalf("want exact errGKEAPIFallbackToGCloud on CLOUDSDK impersonation, got %v", err)
+}
+
+func assertDedupPoolOutcome(t *testing.T, got bool, err error, apiCalls int32, gcloudCalls, wantGCloud int, want bool, wantErrSub, warnLogs string, wantWarns int) {
+	t.Helper()
+	wantErr := wantErrSub != ""
+	if (err != nil) != wantErr || got != want || apiCalls != 1 || gcloudCalls != wantGCloud {
+		t.Fatalf("got (%v, %v) api=%d gcloud=%d, want (%v, err=%v) api=1 gcloud=%d", got, err, apiCalls, gcloudCalls, want, wantErr, wantGCloud)
 	}
-	betaTrack := &defaultGCEResourcePolicyDescriber{
-		getenv: func(k string) string {
-			return map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": "https://compute.example/compute/beta/"}[k]
-		},
-		gcloudConfigDir: func() string { return t.TempDir() },
-		extraOpts:       []option.ClientOption{option.WithHTTPClient(failClient), option.WithoutAuthentication()},
+	if wantErr && (!strings.Contains(err.Error(), wantErrSub) || errors.Is(err, ErrResourcePolicyPermissionDenied)) {
+		t.Errorf("err = %v, want substring %q and not ErrResourcePolicyPermissionDenied", err, wantErrSub)
 	}
-	if _, err := betaTrack.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
-		t.Fatalf("want exact errGKEAPIFallbackToGCloud on non-/compute/v1 override, got %v", err)
+	if warns := strings.Count(warnLogs, "Permission denied querying resource policy"); warns != wantWarns {
+		t.Errorf("warns = %d, want %d; log=%q", warns, wantWarns, warnLogs)
+	}
+	if wantWarns > 0 && (!strings.Contains(warnLogs, "HTTP 403") || !strings.Contains(warnLogs, "--queue")) {
+		t.Errorf("expected HTTP 403 cause and --queue hint in warning log; got %q", warnLogs)
 	}
 }
 
@@ -295,29 +362,29 @@ func TestCheckNodePoolsDynamicSlicing_Deduplicates141Pools(t *testing.T) {
 	meta404 := shell.CommandResult{ExitCode: 1, Stderr: `Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 404 Response: "No service account scopes specified."`}
 
 	for _, tc := range []struct {
-		name      string
-		apiFn     func(context.Context, string, string, string) ([]byte, error)
-		gcloudRes []shell.CommandResult
-		loc, proj string
-		want      bool
-		wantErr   bool
-		wantWarns int
+		name       string
+		apiFn      func(context.Context, string, string, string) ([]byte, error)
+		gcloudRes  []shell.CommandResult
+		loc, proj  string
+		want       bool
+		wantErrSub string
+		wantWarns  int
 	}{
 		{"404 single call", func(context.Context, string, string, string) ([]byte, error) {
 			return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound}
-		}, nil, "us-central1-a", "my-proj", false, false, 0},
+		}, nil, "us-central1-a", "my-proj", false, "", 0},
 		{"200 PROVISION_ONLY via clusterDesc location fallback", func(_ context.Context, proj, reg, _ string) ([]byte, error) {
 			if proj != "my-proj" || reg != "us-central1" {
 				return nil, fmt.Errorf("bad proj/reg: %s/%s", proj, reg)
 			}
 			return []byte(`{"name":"shared-ds-policy","workloadPolicy":{"acceleratorTopologyMode":"PROVISION_ONLY"}}`), nil
-		}, nil, "", "", true, false, 0},
+		}, nil, "", "", true, "", 0},
 		{"403 + metadata 404 warns once", func(context.Context, string, string, string) ([]byte, error) {
 			return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusForbidden})
-		}, []shell.CommandResult{meta404}, "us-central1-a", "my-proj", false, false, 1},
+		}, []shell.CommandResult{meta404}, "us-central1-a", "my-proj", false, "", 1},
 		{"unauth metadata 404 fails fast on pool 1", func(context.Context, string, string, string) ([]byte, error) {
 			return nil, errGKEAPIFallbackToGCloud
-		}, []shell.CommandResult{meta404}, "us-central1-a", "my-proj", false, true, 0},
+		}, []shell.CommandResult{meta404}, "us-central1-a", "my-proj", false, "failed to authenticate", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -335,12 +402,7 @@ func TestCheckNodePoolsDynamicSlicing_Deduplicates141Pools(t *testing.T) {
 			got, err := orc.checkNodePoolsDynamicSlicing("tpu7x-standard-4t", "2x2x2", tc.loc, tc.proj)
 			restore()
 			_, warnLogs := snap()
-			if (err != nil) != tc.wantErr || got != tc.want || calls.Load() != 1 || len(mockExec.calls) != len(tc.gcloudRes) {
-				t.Fatalf("got (%v, %v) api=%d gcloud=%d, want (%v, err=%v) api=1 gcloud=%d", got, err, calls.Load(), len(mockExec.calls), tc.want, tc.wantErr, len(tc.gcloudRes))
-			}
-			if warns := strings.Count(warnLogs, "Permission denied querying resource policy"); warns != tc.wantWarns {
-				t.Errorf("warns = %d, want %d; log=%q", warns, tc.wantWarns, warnLogs)
-			}
+			assertDedupPoolOutcome(t, got, err, calls.Load(), len(mockExec.calls), len(tc.gcloudRes), tc.want, tc.wantErrSub, warnLogs, tc.wantWarns)
 		})
 	}
 }

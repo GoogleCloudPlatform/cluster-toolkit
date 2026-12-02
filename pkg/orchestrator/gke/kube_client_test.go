@@ -238,6 +238,15 @@ func TestSetKubeClientAndSetDynamicClientSync(t *testing.T) {
 		t.Fatalf("SetDynamicClient did not replace custom KubeClient with *DefaultKubeClient")
 	}
 	assertClusterAPICachesCleared(t, orc, "SetDynamicClient")
+
+	// resetClusterContextCaches clears both cluster API caches and resourcePolicyCache.
+	seedClusterAPICachesForTest(orc)
+	orc.setResourcePolicyCache("pol", resourcePolicyCacheEntry{policy: &GCEWorkloadPolicy{Name: "pol"}})
+	orc.resetClusterContextCaches()
+	assertClusterAPICachesCleared(t, orc, "resetClusterContextCaches")
+	if len(orc.resourcePolicyCache) != 0 {
+		t.Fatalf("resetClusterContextCaches did not clear resourcePolicyCache: %v", orc.resourcePolicyCache)
+	}
 }
 
 func TestSetKubeClientAndSetDynamicClient_NilClearsBoth(t *testing.T) {

@@ -1042,7 +1042,7 @@ type reservationListItem struct {
 	} `json:"specificReservation"`
 }
 
-// gceResourcePolicyRaw represents the raw JSON output from gcloud compute resource-policies describe.
+// gceResourcePolicyRaw represents the raw JSON response from the Compute v1 REST API or gcloud compute resource-policies describe.
 type gceResourcePolicyRaw struct {
 	Name           string `json:"name"`
 	Region         string `json:"region"`
@@ -1285,13 +1285,8 @@ type googleRESTSpec struct {
 	maxResponseBytes    int64
 }
 
-// gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
-type gkeClusterDescriber interface {
-	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
-}
-
-// defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
-type defaultGKEClusterDescriber struct {
+// googleRESTClient caches a lazily initialized ADC HTTP client and endpoint for a single googleRESTSpec.
+type googleRESTClient struct {
 	mu              sync.Mutex
 	httpClient      *http.Client
 	endpoint        string
@@ -1301,13 +1296,25 @@ type defaultGKEClusterDescriber struct {
 	retrySleep      func(context.Context, time.Duration) error
 }
 
+// gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
+type gkeClusterDescriber interface {
+	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+}
+
+// defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
+type defaultGKEClusterDescriber struct {
+	googleRESTClient
+}
+
 // gceResourcePolicyDescriber fetches raw GCE ResourcePolicy JSON from the Compute API.
 type gceResourcePolicyDescriber interface {
 	DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
 }
 
 // defaultGCEResourcePolicyDescriber queries the GCE Compute v1 REST API directly via ADC.
-type defaultGCEResourcePolicyDescriber defaultGKEClusterDescriber
+type defaultGCEResourcePolicyDescriber struct {
+	googleRESTClient
+}
 
 // clusterQueueACEntry represents a single AdmissionCheck binding on a Kueue ClusterQueue.
 type clusterQueueACEntry struct {

@@ -492,12 +492,12 @@ func isStaticWorkloadPolicyMode(mode string) bool {
 	return trimmed == "" || strings.EqualFold(trimmed, "AUTO_CONNECT")
 }
 
+func isMatchingStaticWorkloadPolicy(p *GCEWorkloadPolicy, topology string) bool {
+	return p != nil && strings.EqualFold(p.Type, "HIGH_THROUGHPUT") && p.AcceleratorTopology == topology && isStaticWorkloadPolicyMode(p.AcceleratorTopologyMode)
+}
+
 func (g *GKEOrchestrator) getCachedWorkloadPolicy(canonicalPolicyName, topology string) string {
-	if g.resourcePolicyCache == nil {
-		return ""
-	}
-	cached := g.resourcePolicyCache[canonicalPolicyName].policy
-	if cached != nil && strings.EqualFold(cached.Type, "HIGH_THROUGHPUT") && cached.AcceleratorTopology == topology && isStaticWorkloadPolicyMode(cached.AcceleratorTopologyMode) {
+	if isMatchingStaticWorkloadPolicy(g.resourcePolicyCache[canonicalPolicyName].policy, topology) {
 		return canonicalPolicyName
 	}
 	return ""
@@ -554,6 +554,14 @@ func nodePoolTopology(np gkeJobNodePool) string {
 	return ""
 }
 
+func logCachedUnverifiedPolicy(policy string, cachedErr error) {
+	if cachedErr == nil {
+		logging.Warn("Placement policy %q was not found; skipping it for static workload placement.", policy)
+		return
+	}
+	logging.Warn("Skipping node pool placement policy %q for static workload because its topology mode could not be verified. Pass --placement-policy %s explicitly if this policy is for static workloads, or grant 'compute.resourcePolicies.get'.", policy, policy)
+}
+
 func (g *GKEOrchestrator) resolveNodePoolPolicyMode(inlineMode, policy string, needModeCheck bool, region, projectID string, isDryRun bool, seenPolicies map[string]bool) (string, bool, error) {
 	if inlineMode != "" {
 		return inlineMode, true, nil
@@ -564,7 +572,7 @@ func (g *GKEOrchestrator) resolveNodePoolPolicyMode(inlineMode, policy string, n
 		}
 		if !seenPolicies[policy] {
 			seenPolicies[policy] = true
-			logging.Warn("Skipping node pool placement policy %q for static workload because its topology mode could not be verified.", policy)
+			logCachedUnverifiedPolicy(policy, entry.err)
 		}
 		return "", false, nil
 	}
@@ -585,8 +593,9 @@ func (g *GKEOrchestrator) fetchNodePoolPolicyMode(policy, region, projectID stri
 	}
 	pol, err := g.describeResourcePolicyCached(policy, region, projectID)
 	if err != nil {
+		// Fail closed on live transient errors so we never attach an unverified policy; skip on 403/dry-run.
 		if errors.Is(err, ErrResourcePolicyPermissionDenied) || isDryRun {
-			logging.Warn("Could not verify placement policy %q topology mode on slicing-capable cluster (%v); skipping it for static workload placement.", policy, err)
+			logging.Warn("Could not verify placement policy %q topology mode on slicing-capable cluster (%v); skipping it for static workload placement. Pass --placement-policy %s explicitly if this policy is for static workloads, or grant 'compute.resourcePolicies.get'.", policy, err, policy)
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("failed to verify compute resource policy %q for static workload placement: %w", policy, err)
@@ -651,7 +660,7 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 		return "", err
 	}
 	if policy != nil {
-		if strings.EqualFold(policy.Type, "HIGH_THROUGHPUT") && policy.AcceleratorTopology == topology && isStaticWorkloadPolicyMode(policy.AcceleratorTopologyMode) {
+		if isMatchingStaticWorkloadPolicy(policy, topology) {
 			logging.Info("Discovered existing workload policy %q in region %s", canonicalPolicyName, region)
 			return canonicalPolicyName, nil
 		}
@@ -709,7 +718,7 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 		stderr := cmdErrorText(createRes)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
-			if cached := g.resourcePolicyCache[canonicalPolicyName].policy; cached != nil && (!strings.EqualFold(cached.Type, "HIGH_THROUGHPUT") || cached.AcceleratorTopology != topology || !isStaticWorkloadPolicyMode(cached.AcceleratorTopologyMode)) {
+			if cached := g.resourcePolicyCache[canonicalPolicyName].policy; cached != nil && !isMatchingStaticWorkloadPolicy(cached, topology) {
 				return fmt.Errorf("a resource policy named %q already exists in region %s with incompatible settings (type=%q, topology=%q, mode=%q); expected HIGH_THROUGHPUT, static auto-connected, and %s. Please remove or rename the existing policy, or specify an existing valid placement policy via --placement-policy",
 					canonicalPolicyName, region, cached.Type, cached.AcceleratorTopology, cached.AcceleratorTopologyMode, topology)
 			}

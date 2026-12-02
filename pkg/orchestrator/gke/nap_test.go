@@ -16,6 +16,7 @@ package gke
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -1391,7 +1392,10 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 	orc.clusterDesc.NodePools = pools
-	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
+	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, proj, region, name string) ([]byte, error) {
+		if proj != "my-proj" || region != "us-central1" || name != "ds-pol" {
+			t.Errorf("DescribeResourcePolicy(%q, %q, %q), want (my-proj, us-central1, ds-pol)", proj, region, name)
+		}
 		apiCalls.Add(1)
 		return nil, errGKEAPIFallbackToGCloud
 	}}
@@ -1406,6 +1410,9 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	if w := strings.Count(warnLogs, "Could not verify placement policy"); w != 1 {
 		t.Errorf("warn count = %d, want 1; log=%q", w, warnLogs)
 	}
+	if !strings.Contains(warnLogs, "--placement-policy ds-pol") {
+		t.Errorf("expected --placement-policy remediation hint in warnLogs: %q", warnLogs)
+	}
 }
 
 func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
@@ -1416,7 +1423,10 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	orc.sliceAdmissionCheckDetected = true
 	orc.clusterDesc.NodePools = []gkeJobNodePool{pool("skip-topo", "8x8x8", "ignored"), pool("ds", "2x2x2", "ds-pol"), pool("st", "2x2x2", "static-pol")}
 	var queried []string
-	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, _, _, name string) ([]byte, error) {
+	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, proj, region, name string) ([]byte, error) {
+		if proj != "my-proj" || region != "us-central1" {
+			t.Errorf("DescribeResourcePolicy(%q, %q, %q), want proj=my-proj region=us-central1", proj, region, name)
+		}
 		queried = append(queried, name)
 		mode := "AUTO_CONNECT"
 		if name == "ds-pol" {
@@ -1452,4 +1462,117 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	if err := cOrc.createWorkloadPolicy("tpu7x-16-2x2x2-placement-policy", "us-central1", "my-proj", "2x2x2"); err != nil {
 		t.Fatalf("createWorkloadPolicy(409 after cached 404) err = %v", err)
 	}
+}
+
+func testTPU7xPolicyPool(name, pol, inlineMode string) gkeJobNodePool {
+	return gkeJobNodePool{
+		Name:            name,
+		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}},
+		PlacementPolicy: &gkePlacementPolicy{PolicyName: pol, AcceleratorTopologyMode: inlineMode},
+	}
+}
+
+func unexpectedPolicyDescriber(calls *atomic.Int32) fakeResourcePolicyDescriber {
+	return fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
+		calls.Add(1)
+		return nil, errors.New("unexpected GCE API call")
+	}}
+}
+
+func TestFindPolicyInClusterNodePools_CachedEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name, pol, wantSub, forbidSub string
+		entry                         resourcePolicyCacheEntry
+	}{
+		{"pre-cached 403 warns once with placement-policy hint", "pol-403", "--placement-policy pol-403", "", resourcePolicyCacheEntry{err: ErrResourcePolicyPermissionDenied}},
+		{"pre-cached 404 warns not-found without placement-policy hint", "pol-404", "was not found", "--placement-policy", resourcePolicyCacheEntry{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
+			orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np-0", tc.pol, ""), testTPU7xPolicyPool("np-1", tc.pol, "")}
+			orc.setResourcePolicyCache(tc.pol, tc.entry)
+
+			snap, restore := logging.CaptureForTesting(t)
+			defer restore()
+			got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false)
+			restore()
+			_, warnLogs := snap()
+			if err != nil || got != "" || calls.Load() != 0 {
+				t.Fatalf("got (%q, %v) calls=%d, want empty and 0", got, err, calls.Load())
+			}
+			if w := strings.Count(warnLogs, tc.wantSub); w != 1 {
+				t.Errorf("substring %q count=%d, want 1; log=%q", tc.wantSub, w, warnLogs)
+			}
+			if tc.forbidSub != "" && strings.Contains(warnLogs, tc.forbidSub) {
+				t.Errorf("unexpected %q in log=%q", tc.forbidSub, warnLogs)
+			}
+		})
+	}
+}
+
+func TestFindPolicyInClusterNodePools_InlineModesSkipGCE(t *testing.T) {
+	var calls atomic.Int32
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
+	orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("ds", "ds-pol", "PROVISION_ONLY"), testTPU7xPolicyPool("st", "st-pol", "AUTO_CONNECT")}
+
+	got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false)
+	if err != nil || got != "st-pol" || calls.Load() != 0 {
+		t.Fatalf("got (%q, %v) calls=%d, want (st-pol, nil) calls=0", got, err, calls.Load())
+	}
+}
+
+func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
+	t.Run("missing region or project skips unverified policy with warning", func(t *testing.T) {
+		var calls atomic.Int32
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
+		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "pol", "")}
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "", "", false)
+		restore()
+		_, warnLogs := snap()
+		if err != nil || got != "" || calls.Load() != 0 || !strings.Contains(warnLogs, "region or project is unavailable") {
+			t.Fatalf("got (%q, %v) calls=%d warnLogs=%q", got, err, calls.Load(), warnLogs)
+		}
+	})
+
+	t.Run("GCE 404 skips missing policy with warning", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "missing-pol", "")}
+		orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
+			return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound}
+		}}
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false)
+		restore()
+		_, warnLogs := snap()
+		if err != nil || got != "" || !strings.Contains(warnLogs, "was not found in region") {
+			t.Fatalf("got (%q, %v) warnLogs=%q", got, err, warnLogs)
+		}
+	})
+
+	t.Run("GPU pool skips mode verification even when sliceControllerConfig enabled", func(t *testing.T) {
+		var calls atomic.Int32
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
+		orc.clusterDesc.NodePools = []gkeJobNodePool{{
+			Name:            "gpu-np",
+			Config:          gkeNodePoolConfig{MachineType: "a4x-highgpu-4g"},
+			PlacementPolicy: &gkePlacementPolicy{PolicyName: "gpu-pol"},
+		}}
+		got, err := orc.findPolicyInClusterNodePools("a4x-highgpu-4g", "1x72", "us-central1-a", "my-proj", false)
+		if err != nil || got != "gpu-pol" || calls.Load() != 0 {
+			t.Fatalf("got (%q, %v) calls=%d, want (gpu-pol, nil) calls=0", got, err, calls.Load())
+		}
+	})
 }
