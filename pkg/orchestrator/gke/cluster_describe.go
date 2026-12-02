@@ -21,6 +21,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -285,9 +286,18 @@ func (d *defaultGKEClusterDescriber) clientAndEndpoint() (*http.Client, string, 
 	if endpoint == "" {
 		return nil, "", fmt.Errorf("%w: empty Container API endpoint", errGKEAPIFallbackToGCloud)
 	}
+	httpClient = httpClientWithoutRedirects(httpClient)
 	d.httpClient = httpClient
 	d.endpoint = endpoint
 	return httpClient, endpoint, nil
+}
+
+func httpClientWithoutRedirects(c *http.Client) *http.Client {
+	cp := *c
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cp
 }
 
 func isGKEAPIAuthFallbackError(err error) bool {
@@ -338,12 +348,59 @@ func isRetryableClusterDescribeStatus(code int) bool {
 	}
 }
 
+func isPermanentTransportErr(err error) bool {
+	var certVerifyErr *tls.CertificateVerificationError
+	var recordHeaderErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	var addrErr *net.AddrError
+	var unknownNetErr net.UnknownNetworkError
+	return isX509CertError(err) ||
+		errors.As(err, &certVerifyErr) ||
+		errors.As(err, &recordHeaderErr) ||
+		errors.As(err, &alertErr) ||
+		errors.As(err, &addrErr) ||
+		errors.As(err, &unknownNetErr)
+}
+
+func isRetryableNetOpErr(err error) bool {
+	if isPermanentTransportErr(err) {
+		return false
+	}
+	for {
+		var opErr *net.OpError
+		if !errors.As(err, &opErr) {
+			return true
+		}
+		if opErr.Op == "remote error" || opErr.Op == "local error" {
+			return false
+		}
+		err = opErr.Err
+	}
+}
+
 func isRetryableClusterDescribeErr(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isGKEAPIAuthFallbackError(err) {
 		return false
 	}
+	// Unwrap *url.Error because it satisfies net.Error even for permanent TLS/URL failures.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	// Check *net.DNSError before *net.OpError because net.Dial wraps DNS errors inside OpError.
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsTimeout || dnsErr.IsTemporary
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return isRetryableNetOpErr(opErr)
+	}
 	var netErr net.Error
-	return errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -532,6 +589,17 @@ func formatInProcessFallbackCause(err error) string {
 	return strings.TrimSpace(msg)
 }
 
+func isGCloudUnauth(stderr string) bool {
+	return containsAnyMarker(strings.ToLower(stderr), gcloudUnauthMarkers)
+}
+
+func formatGCloudUnauthErr(clusterName, stderr string, inProcessErr error) error {
+	if cause := formatInProcessFallbackCause(inProcessErr); cause != "" {
+		return fmt.Errorf("failed to describe GKE cluster %s: %s (and gcloud fallback failed: %s)", clusterName, cause, stderr)
+	}
+	return fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, stderr)
+}
+
 func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, locationDesc, projectID string, inProcessErr error) error {
 	inProcessForbidden := isGKEAPIStatus(inProcessErr, http.StatusForbidden)
 	if err := shell.HandleExecError(res, "gcloud", clusterDescribeTimeoutMsg(clusterName, locationDesc)); err != nil {
@@ -546,8 +614,14 @@ func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, loc
 		}
 		return err
 	}
-	if res.ExitCode != 0 && (isPermissionDenied(res.Stderr) || strings.Contains(res.Stderr, "403") || (inProcessForbidden && containsAnyMarker(strings.ToLower(res.Stderr), gcloudUnauthMarkers))) {
-		return clusterDescribePermissionErr(clusterName, projectID)
+	if res.ExitCode != 0 {
+		unauth := isGCloudUnauth(res.Stderr)
+		if isPermissionDenied(res.Stderr) || strings.Contains(res.Stderr, "403") || (inProcessForbidden && unauth) {
+			return clusterDescribePermissionErr(clusterName, projectID)
+		}
+		if unauth {
+			return formatGCloudUnauthErr(clusterName, res.Stderr, inProcessErr)
+		}
 	}
 	return nil
 }
@@ -561,7 +635,7 @@ func (g *GKEOrchestrator) describeGKEClusterViaGCloud(clusterName, location, pro
 		return []byte(res.Stdout), location, nil
 	}
 	region := shell.ExtractRegion(location)
-	if region == location || containsAnyMarker(strings.ToLower(res.Stderr), gcloudUnauthMarkers) {
+	if region == location {
 		return nil, "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
 	}
 	if logZoneFallback {

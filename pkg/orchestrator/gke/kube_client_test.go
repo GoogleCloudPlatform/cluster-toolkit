@@ -1201,6 +1201,46 @@ func TestDefaultKubeClient_ResolveGVR_SingleGVDiscoveryAndCache(t *testing.T) {
 	}
 }
 
+func TestDefaultKubeClient_ResolveGVR_ErrorsNotCachedAndFirstFetchMiss(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch hits.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","code":503}`))
+		case 2:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		default:
+			_, _ = w.Write([]byte(`{"kind":"APIResourceList","groupVersion":"custom.example.com/v1alpha1","resources":[{"name":"widgets","namespaced":true,"kind":"Widget"}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	missingGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "NoSuchKind"}
+	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
+
+	if _, _, err := kc.ResolveGVR(widgetGVK); !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("ResolveGVR(503) err = %v, want ServiceUnavailable", err)
+	}
+	if _, _, err := kc.ResolveGVR(widgetGVK); !apierrors.IsNotFound(err) {
+		t.Fatalf("ResolveGVR(404) err = %v, want NotFound", err)
+	}
+	var noKind *apimeta.NoKindMatchError
+	if _, _, err := kc.ResolveGVR(missingGVK); !errors.As(err, &noKind) {
+		t.Fatalf("ResolveGVR(first-fetch NoSuchKind) err = %v, want *apimeta.NoKindMatchError", err)
+	}
+	gvr, ns, err := kc.ResolveGVR(widgetGVK)
+	if err != nil || !ns || gvr.Resource != "widgets" {
+		t.Fatalf("ResolveGVR(cached Widget) = (%v, ns=%v, err=%v), want (widgets, true, nil)", gvr, ns, err)
+	}
+	if got := hits.Load(); got != 3 {
+		t.Errorf("discovery hits = %d, want 3 (503 and 404 uncached, 200 cached)", got)
+	}
+}
+
 func TestDefaultKubeClient_ResolveGVR_CoreV1InvalidGVKAndNilCache(t *testing.T) {
 	var discoveryHits atomic.Int32
 	srv := newTestDiscoveryServer(t, &discoveryHits)

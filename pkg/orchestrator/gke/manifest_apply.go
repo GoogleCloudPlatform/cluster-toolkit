@@ -217,7 +217,7 @@ func (g *GKEOrchestrator) prepareApplyObjects(kc KubeClient, raw []byte, default
 		if err != nil {
 			return nil, err
 		}
-		if namespaced && obj.GetNamespace() != targetNS {
+		if obj.GetNamespace() != targetNS {
 			obj = obj.DeepCopy()
 			obj.SetNamespace(targetNS)
 		}

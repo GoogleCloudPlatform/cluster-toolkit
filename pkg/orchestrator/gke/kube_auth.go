@@ -685,6 +685,9 @@ func classifyProbeAPIStatus(err error, detail string, rawBody []byte) (probeOutc
 }
 
 func isProbeConnectivityHTTPStatus(err error, code int32) bool {
+	if code >= http.StatusMultipleChoices && code < http.StatusBadRequest {
+		return true
+	}
 	switch code {
 	case http.StatusRequestHeaderFieldsTooLarge, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
@@ -719,17 +722,21 @@ func classifyProbeRequestError(err error, rawBody []byte) (probeOutcome, string)
 	return probeUnknown, detail
 }
 
-func isProbeTransportError(err error) bool {
-	var urlErr *url.Error
-	var netErr net.Error
+func isX509CertError(err error) bool {
 	var unknownAuthErr x509.UnknownAuthorityError
 	var hostErr x509.HostnameError
 	var certInvalidErr x509.CertificateInvalidError
-	return errors.As(err, &urlErr) ||
-		errors.As(err, &netErr) ||
-		errors.As(err, &unknownAuthErr) ||
+	return errors.As(err, &unknownAuthErr) ||
 		errors.As(err, &hostErr) ||
 		errors.As(err, &certInvalidErr)
+}
+
+func isProbeTransportError(err error) bool {
+	var urlErr *url.Error
+	var netErr net.Error
+	return errors.As(err, &urlErr) ||
+		errors.As(err, &netErr) ||
+		isX509CertError(err)
 }
 
 func probeAuthPluginName(cfg *rest.Config) string {
@@ -772,7 +779,8 @@ func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcom
 			httpClient.CloseIdleConnections()
 		}
 	}()
-	restClient, err := newUnversionedRESTClient(cfg, httpClient)
+	// Shallow-copy with redirect disabled so exec/bearer auth does not replay tokens onto captive-portal redirects.
+	restClient, err := newUnversionedRESTClient(cfg, httpClientWithoutRedirects(httpClient))
 	if err != nil {
 		return classifyProbeSetupError(err)
 	}

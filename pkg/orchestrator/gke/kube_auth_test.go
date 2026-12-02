@@ -3868,3 +3868,51 @@ func TestProbeAuthPluginName_WindowsPath(t *testing.T) {
 		t.Errorf("probeAuthPluginName(Windows path) = %q, want %q", gotBase, gkeAuthPluginBinary)
 	}
 }
+
+func TestProbeContextInProcess_DoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"major":"1","minor":"35"}`))
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	for _, tc := range []struct {
+		name     string
+		location string
+	}{
+		{name: "302 with Location does not follow redirect or forward bearer token", location: targetSrv.URL + "/login"},
+		{name: "302 without Location is probeConnectivity", location: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location)
+				}
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(redirectSrv.Close)
+
+			cfg := clientcmdapi.NewConfig()
+			cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: redirectSrv.URL}
+			cfg.AuthInfos[testContext] = &clientcmdapi.AuthInfo{Token: "secret-bearer-token"}
+			cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, AuthInfo: testContext}
+
+			orc := newTestGKEOrchestrator(newExactExecutor(nil))
+			orc.contextProber = nil
+			orc.kubeconfigLoader = staticLoader(cfg)
+
+			outcome, _ := orc.probeContext(testContext)
+			if outcome != probeConnectivity {
+				t.Fatalf("probeContext(302) = %v, want probeConnectivity", outcome)
+			}
+			if orc.probedHTTPClient != nil {
+				t.Error("probedHTTPClient must not be cached on 302 redirect")
+			}
+		})
+	}
+	if targetHits.Load() != 0 {
+		t.Errorf("redirect target hits = %d, want 0", targetHits.Load())
+	}
+}

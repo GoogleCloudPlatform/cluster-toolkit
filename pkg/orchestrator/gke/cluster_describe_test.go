@@ -17,8 +17,10 @@ package gke
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1049,6 +1051,169 @@ func TestClusterDescriber_RetryStopsAndCancels(t *testing.T) {
 		d.retrySleep = nil // exercise real sleepWithContext
 		if _, err := d.DescribeCluster(ctx, "proj", "us-central1", "c"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestClusterDescriber_RetryErrorClassification(t *testing.T) {
+	cases := []struct {
+		name         string
+		transportErr error
+		wantAttempts int32
+	}{
+		{
+			name:         "x509 UnknownAuthorityError stops after 1 attempt",
+			transportErr: x509.UnknownAuthorityError{},
+			wantAttempts: 1,
+		},
+		{
+			name:         "proxyconnect wrapping x509 error stops after 1 attempt",
+			transportErr: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}},
+			wantAttempts: 1,
+		},
+		{
+			name:         "TLS remote error alert inside OpError stops after 1 attempt",
+			transportErr: &net.OpError{Op: "remote error", Net: "tcp", Err: errors.New("tls: bad certificate")},
+			wantAttempts: 1,
+		},
+		{
+			name:         "permanent DNS error inside OpError stops after 1 attempt",
+			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", IsNotFound: true}},
+			wantAttempts: 1,
+		},
+		{
+			name:         "permanent non-network error stops after 1 attempt",
+			transportErr: errors.New(`unsupported protocol scheme "ftp"`),
+			wantAttempts: 1,
+		},
+		{
+			name:         "temporary DNS error inside OpError retries and recovers",
+			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
+			wantAttempts: 2,
+		},
+		{
+			name:         "DNS timeout inside OpError retries and recovers",
+			transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}},
+			wantAttempts: 2,
+		},
+		{
+			name:         "transient net.OpError retries and recovers",
+			transportErr: &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")},
+			wantAttempts: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			d := &defaultGKEClusterDescriber{
+				httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					if attempts.Add(1) == 1 {
+						return nil, tc.transportErr
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"name":"ok"}`)),
+					}, nil
+				})},
+				endpoint:        "https://container.googleapis.com",
+				getenv:          func(string) string { return "" },
+				gcloudConfigDir: func() string { return t.TempDir() },
+				retrySleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+			}
+			_, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c")
+			if tc.wantAttempts == 1 && (err == nil || errors.Is(err, errGKEAPIFallbackToGCloud)) {
+				t.Fatalf("DescribeCluster() err = %v, want direct permanent error (not auth fallback)", err)
+			}
+			if tc.wantAttempts > 1 && err != nil {
+				t.Fatalf("DescribeCluster() err = %v, want recovery on retry", err)
+			}
+			if got := attempts.Load(); got != tc.wantAttempts {
+				t.Errorf("attempts = %d, want %d", got, tc.wantAttempts)
+			}
+		})
+	}
+}
+
+func TestClusterDescriber_DoesNotFollowRedirects(t *testing.T) {
+	var redirectTargetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectTargetHits.Add(1)
+		_, _ = w.Write([]byte(`{"name":"spoofed"}`))
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(redirectSrv.Close)
+
+	origCheckRedirect := redirectSrv.Client().CheckRedirect
+	d := newTestHTTPDescriber(t, redirectSrv, nil)
+	_, err := d.DescribeCluster(context.Background(), "proj", "us-central1", "c")
+	if !isGKEAPIStatus(err, http.StatusFound) {
+		t.Fatalf("DescribeCluster() err = %v, want HTTP 302 status error", err)
+	}
+	if redirectTargetHits.Load() != 0 {
+		t.Errorf("redirect target hits = %d, want 0", redirectTargetHits.Load())
+	}
+	if (origCheckRedirect == nil) != (redirectSrv.Client().CheckRedirect == nil) {
+		t.Error("clientAndEndpoint mutated injected *http.Client CheckRedirect in place")
+	}
+}
+
+func TestInitialize_GCloudUnauthPreservesADCCause(t *testing.T) {
+	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters describe ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.clusterDescriber = fakeClusterDescriber{
+		fn: func(_ context.Context, _, _, _ string) ([]byte, error) {
+			return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+		},
+	}
+	_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") || !strings.Contains(err.Error(), "active account") {
+		t.Fatalf("Initialize() err = %v, want both ADC 401 cause and gcloud active account message", err)
+	}
+	if len(mockExec.calls) != 1 {
+		t.Errorf("gcloud calls = %d, want 1", len(mockExec.calls))
+	}
+}
+
+func TestInitialize_GCloudUnauthRegionalFallbackAndAuthenticated404(t *testing.T) {
+	t.Run("regional fallback leg preserves ADC 401 when gcloud is unauthenticated", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe my-cluster --location us-central1-a ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
+			"gcloud container clusters describe my-cluster --location us-central1 ":   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
+				if location == "us-central1-a" {
+					return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "zone not found"}
+				}
+				return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+			},
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") || !strings.Contains(err.Error(), "active account") {
+			t.Fatalf("Initialize() err = %v, want both ADC 401 and active account message", err)
+		}
+	})
+
+	t.Run("authenticated gcloud 404 after ADC 401 does not prepend stale ADC cause", func(t *testing.T) {
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.clusterDescriber = fakeClusterDescriber{
+			fn: func(_ context.Context, _, _, _ string) ([]byte, error) {
+				return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+			},
+		}
+		_, err := orc.Initialize("my-cluster", "us-central1", "my-project")
+		if err == nil || !strings.Contains(err.Error(), "Not found") || strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("Initialize() err = %v, want plain gcloud 404 without stale ADC 401", err)
 		}
 	})
 }

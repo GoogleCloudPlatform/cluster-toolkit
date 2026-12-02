@@ -416,4 +416,21 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 			t.Fatalf("applied = %+v, want trimmed namespace 'team-a' on URL and object", kc.Applied)
 		}
 	})
+
+	t.Run("clears whitespace-only metadata.namespace on cluster-scoped object", func(t *testing.T) {
+		kc := &MockKubeClient{Namespace: "default"}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+
+		doc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-blank-ns\n  namespace: '  '\n"
+		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
+			t.Fatalf("applyManifestYAML(cluster-scoped blank ns) err = %v", err)
+		}
+		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "" {
+			t.Fatalf("applied = %+v, want empty target namespace", kc.Applied)
+		}
+		if _, exists, _ := unstructured.NestedFieldNoCopy(kc.Applied[0].Object.Object, "metadata", "namespace"); exists {
+			t.Errorf("cluster-scoped object retained metadata.namespace: %#v", kc.Applied[0].Object.Object["metadata"])
+		}
+	})
 }
