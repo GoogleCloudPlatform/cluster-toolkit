@@ -75,28 +75,9 @@ func TestExamplesStageOnlyShippedFiles(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			f, err := os.Open(p)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-			for line := 1; sc.Scan(); line++ {
-				text := sc.Text()
-				matches := ghpcStageCall.FindAllStringSubmatch(text, -1)
-				if n := strings.Count(text, "ghpc_stage("); n != len(matches) {
-					t.Errorf("%s:%d: %d ghpc_stage calls but %d with a literal path; this test only checks "+
-						"ghpc_stage(\"<path>\") calls, so update it", filepath.ToSlash(rel), line, n, len(matches))
-				}
-				for _, m := range matches {
-					checked++
-					if why := stagedPathProblem(rel, m[1]); why != "" {
-						t.Errorf("%s:%d: ghpc_stage(%q): %s", filepath.ToSlash(rel), line, m[1], why)
-					}
-				}
-			}
-			return sc.Err()
+			n, err := checkStagedPaths(t, p, rel)
+			checked += n
+			return err
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -105,6 +86,36 @@ func TestExamplesStageOnlyShippedFiles(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("found no ghpc_stage calls in the examples; is the repo root right?")
 	}
+}
+
+// checkStagedPaths reports every ghpc_stage call in the file at p (rel is its
+// path relative to the repo root) that stages a path outside the example
+// folders, and returns how many calls it checked.
+func checkStagedPaths(t *testing.T, p, rel string) (int, error) {
+	t.Helper()
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	checked := 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for line := 1; sc.Scan(); line++ {
+		text := sc.Text()
+		matches := ghpcStageCall.FindAllStringSubmatch(text, -1)
+		if n := strings.Count(text, "ghpc_stage("); n != len(matches) {
+			t.Errorf("%s:%d: %d ghpc_stage calls but %d with a literal path; this test only checks "+
+				"ghpc_stage(\"<path>\") calls, so update it", filepath.ToSlash(rel), line, n, len(matches))
+		}
+		for _, m := range matches {
+			checked++
+			if why := stagedPathProblem(rel, m[1]); why != "" {
+				t.Errorf("%s:%d: ghpc_stage(%q): %s", filepath.ToSlash(rel), line, m[1], why)
+			}
+		}
+	}
+	return checked, sc.Err()
 }
 
 func TestStagedPathProblem(t *testing.T) {
