@@ -2584,7 +2584,7 @@ blueprints:
     use: [sysnet, private_service_access]
     settings: [local_mount, name, per_unit_storage_throughput, remote_mount, size_gib]
   - id: image_build_script
-    source: modules/scripts/startup-script
+    source: "github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.110.0&depth=1"
     settings: [configure_ssh_host_patterns, docker, install_ansible, runners]
   - id: slurm-image
     source: modules/packer/custom-image
