@@ -18,6 +18,7 @@ import (
 	"bufio"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -25,6 +26,8 @@ import (
 )
 
 // ghpcStageCall matches ghpc_stage("<path>") in a blueprint or deployment file.
+// The files are read as text, not parsed, so commented-out calls (which users
+// uncomment) are checked too.
 var ghpcStageCall = regexp.MustCompile(`ghpc_stage\(\s*"([^"]*)"\s*\)`)
 
 // exampleDirs are the folders shipped in the release bundles and the PyPI
@@ -36,7 +39,9 @@ var exampleDirs = []string{"examples", filepath.Join("community", "examples")}
 // doesn't check that the file exists: some are generated before use (e.g.
 // gcluster-build-info by examples/machine-learning/build-service-images/build.sh).
 func stagedPathProblem(rel, src string) string {
-	if filepath.IsAbs(src) {
+	// A rooted path like /etc/x isn't absolute on Windows (no drive letter),
+	// but it never points into the example folders either.
+	if filepath.IsAbs(src) || path.IsAbs(filepath.ToSlash(src)) {
 		return "absolute path"
 	}
 	target := filepath.Join(filepath.Dir(rel), src)
@@ -78,7 +83,13 @@ func TestExamplesStageOnlyShippedFiles(t *testing.T) {
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 			for line := 1; sc.Scan(); line++ {
-				for _, m := range ghpcStageCall.FindAllStringSubmatch(sc.Text(), -1) {
+				text := sc.Text()
+				matches := ghpcStageCall.FindAllStringSubmatch(text, -1)
+				if n := strings.Count(text, "ghpc_stage("); n != len(matches) {
+					t.Errorf("%s:%d: %d ghpc_stage calls but %d with a literal path; this test only checks "+
+						"ghpc_stage(\"<path>\") calls, so update it", filepath.ToSlash(rel), line, n, len(matches))
+				}
+				for _, m := range matches {
 					checked++
 					if why := stagedPathProblem(rel, m[1]); why != "" {
 						t.Errorf("%s:%d: ghpc_stage(%q): %s", filepath.ToSlash(rel), line, m[1], why)
