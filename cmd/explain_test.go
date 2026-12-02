@@ -1151,3 +1151,86 @@ func (s *MySuite) TestExplainModelSizeEdgeCasesAndRegressions(c *C) {
 	c.Check(slurmHPCRes.ExactMatch, Equals, true)
 	c.Check(strings.Contains(slurmHPCJSON, `"notices"`), Equals, false)
 }
+
+func (s *MySuite) TestExplainReviewFixes(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	// Training-intent suppression for ml-training, megatron, nemo, lora, qlora, dpo, grpo.
+	_, xpkTrain := assertExplainJSON(c, "xpk ml-training llama-3.1-70b")
+	c.Check(xpkTrain.ExactMatch, Equals, true)
+	c.Check(xpkTrain.Blueprint.Path, Equals, "community/examples/xpk-n2-filestore/xpk-n2-filestore.yaml")
+	c.Check(slices.Contains(xpkTrain.MatchedSpecs, "ml-inference"), Equals, false)
+
+	_, loraGemma := assertExplainJSON(c, "gke", "lora", "gemma-27b")
+	c.Check(loraGemma.ExactMatch, Equals, true)
+	c.Check(loraGemma.MatchedSpecs, DeepEquals, []string{"gke", "ml-training"})
+	c.Check(loraGemma.ModelSizeSpecs, DeepEquals, []string{"27b"})
+
+	for _, kw := range []string{"qlora", "dpo", "grpo", "megatron", "nemo"} {
+		_, r := assertExplainJSON(c, "gke", kw, "gemma-27b")
+		c.Check(slices.Contains(r.MatchedSpecs, "ml-training"), Equals, true, Commentf("kw=%q", kw))
+		c.Check(slices.Contains(r.MatchedSpecs, "ml-inference"), Equals, false, Commentf("kw=%q", kw))
+	}
+
+	// MoE NxYB model size detection (without [t] to avoid TPU 4t collisions).
+	_, mix8x7 := assertExplainJSON(c, "serve", "mixtral-8x7b")
+	c.Check(mix8x7.ModelSizeSpecs, DeepEquals, []string{"8x7b"})
+	_, mix8x22 := assertExplainJSON(c, "mixtral-8x22b", "dpo", "megatron")
+	c.Check(mix8x22.ExactMatch, Equals, true)
+	c.Check(mix8x22.ModelSizeSpecs, DeepEquals, []string{"8x22b"})
+
+	// Wrapper punctuation trimmed without breaking CRLF or leading dots (e.g. .5b).
+	_, parenFT := assertExplainJSON(c, "Fine-tune Llama 3.1 (70B).")
+	c.Check(parenFT.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	_, parenWrap := assertExplainJSON(c, "Fine-tune (Llama-3.1-70B.)")
+	c.Check(parenWrap.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	_, crlfRes := assertExplainJSON(c, "gke\r\nh100")
+	c.Check(crlfRes.Blueprint.Path, Equals, "examples/gke-a3-highgpu/gke-a3-highgpu.yaml")
+	_, dot5b := assertExplainJSON(c, "gke", ".5b")
+	c.Check(len(dot5b.ModelSizeSpecs), Equals, 0)
+
+	// Short model version/variant suffixes inside model-family names do not inject hardware aliases.
+	_, dsV4 := assertExplainJSON(c, "Serve DeepSeek-V4-671B with vLLM")
+	c.Check(dsV4.ExactMatch, Equals, true)
+	c.Check(dsV4.MatchedSpecs, DeepEquals, []string{"ml-inference"})
+	c.Check(dsV4.ModelSizeSpecs, DeepEquals, []string{"671b"})
+	_, llamaH200 := assertExplainJSON(c, "gke", "llama-70b-h200")
+	c.Check(llamaH200.ExactMatch, Equals, true)
+	c.Check(llamaH200.Blueprint.Path, Equals, "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml")
+
+	// Bounded keyword check avoids mid-word hits inside "diffusiongemma-26b-a4b".
+	_, gemma2 := assertExplainJSON(c, "Fine-tune Gemma-2")
+	c.Check(gemma2.ExactMatch, Equals, true)
+	c.Check(gemma2.MatchedSpecs, DeepEquals, []string{"ml-training"})
+	_, gemma26b := assertExplainJSON(c, "Fine-tune Gemma-26B")
+	c.Check(gemma26b.ExactMatch, Equals, true)
+	c.Check(gemma26b.MatchedSpecs, DeepEquals, []string{"ml-training"})
+	c.Check(gemma26b.ModelSizeSpecs, DeepEquals, []string{"26b"})
+	_, serveGemma26b := assertExplainJSON(c, "Serve Gemma-26B")
+	c.Check(serveGemma26b.ModelSizeSpecs, DeepEquals, []string{"26b"})
+
+	// Trailing/leading slashes in path-segment keywords stay unsplit; bare '/' rejected.
+	_, trailingDir := assertExplainJSON(c, "gke", "examples/gke-a3-ultragpu/")
+	c.Check(trailingDir.ExactMatch, Equals, true)
+	c.Check(trailingDir.Blueprint.Path, Equals, "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml")
+	c.Check(containsSlashPathSegment("examples/foo.yaml", "/"), Equals, false)
+	c.Check(containsSlashPathSegment("examples/foo.yaml", "foo/"), Equals, false)
+	c.Check(containsSlashPathSegment("examples/slurm-gke/slurm-gke.yaml", "gke/"), Equals, false)
+
+	// YAML output + updated sizing notice text (total params, MoE, M -> B hint).
+	yamlOut, err := runExplainYAMLForTest("Fine-tune Llama-3.1-70B")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(yamlOut, "model_size_specs:"), Equals, true)
+	c.Check(strings.Contains(yamlOut, "notices:"), Equals, true)
+	c.Check(strings.Contains(yamlOut, "350M = 0.35B"), Equals, true)
+	c.Check(strings.Contains(yamlOut, "use total, not active"), Equals, true)
+	c.Check(strings.Contains(yamlOut, "table & confirmation gate"), Equals, true)
+	c.Check(strings.Contains(yamlOut, "'gcluster explain <scheduler> <accelerator>'"), Equals, true)
+
+	// Natural-language slash pairs with unknown frameworks stay exact=true.
+	for _, q := range []string{"Train 32B PyTorch/Lightning on GKE", "gke JAX/Flax", "gke vLLM/Ray"} {
+		_, r := assertExplainJSON(c, q)
+		c.Check(r.ExactMatch, Equals, true, Commentf("query=%q", q))
+	}
+}
