@@ -67,8 +67,9 @@ DESCRIPTION = f"""\
 Cluster Toolkit is open-source software offered by Google Cloud which makes it
 easy for customers to deploy AI/ML and HPC environments on Google Cloud.
 
-This package installs the `gcluster` command and the example blueprints. The
-examples are installed to `<install prefix>/share/cluster-toolkit/` (with uv:
+This package installs the `gcluster` command, example blueprints, runtime agent
+skills, and top-level agent docs (`AGENTS.md`, `llms.txt`, `llms-full.txt`).
+They are installed to `<install prefix>/share/cluster-toolkit/` (with uv:
 `$(uv tool dir)/{{name}}/share/cluster-toolkit/`).
 
 ```shell

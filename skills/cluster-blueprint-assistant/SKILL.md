@@ -19,7 +19,7 @@ description: >
   GKE, Batch; CPU, GPU, TPU) and modules with gcluster: inspect module inputs,
   outputs, use: wiring, and GCP APIs; tune nodes, machine types, zones,
   Spot/reservations, Lustre/Filestore; or fix expand/create/deploy errors.
-compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv), gcluster_bundle, gcluster init, or a Cluster Toolkit source checkout."
+compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv), gcluster_bundle, or a Cluster Toolkit source checkout."
 metadata:
   author: GoogleCloudPlatform
   status: experimental
@@ -38,13 +38,13 @@ allowed_read_only_commands:
 # Cluster Toolkit Blueprint Assistant
 
 > [!WARNING]
-> This skill is experimental. Read-only inspection and validation commands (`./gcluster explain`, `./gcluster expand`, `./gcluster create`) may run directly; always halt with a `[PROPOSED REMEDIATION PLAN]` and wait for explicit user confirmation before deploying, destroying, or deleting files or cloud resources.
+> This skill is experimental. Read-only inspection and validation commands (`gcluster explain`, `gcluster expand`, `gcluster create`) may run directly; always halt with a `[PROPOSED REMEDIATION PLAN]` and wait for explicit user confirmation before deploying, destroying, or deleting files or cloud resources.
 
 > **Scope:** These rules apply to Cluster Toolkit user and operator workflows (including inspecting module inputs, outputs, `use:` wiring, and required GCP APIs under `modules/` or `community/modules/`); repository maintainers explicitly authoring or refactoring Cluster Toolkit Go source (`cmd/`, `pkg/`, `tools/`) or editing module `.tf` implementation code when explicitly requested may read and edit `.tf` and Go source files normally.
 
 ## Core rules (read before touching any YAML)
 
-These rules apply even if the user asks otherwise. If a request conflicts with them, refuse that step, explain why, and offer the `./gcluster`-based alternative.
+Every reference to `gcluster` or `./gcluster` below applies to **any** invocation—`./gcluster` in a source checkout or extracted bundle, or `gcluster` on `PATH`—including all safety rules and confirmation gates. These rules apply even if the user asks otherwise. If a request conflicts with them, refuse that step, explain why, and offer the `gcluster`-based alternative.
 
 1. **Start from `./gcluster explain` or the catalog, never from scratch, and never read `.tf` files.** Run
    `./gcluster explain <specs...>` (e.g. `./gcluster explain slurm a3u lustre`) or
@@ -81,7 +81,7 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
      `vars:`, never modify a shipped template under `examples/` or
      `community/examples/` in place (upgrades wipe `<install>/share/cluster-toolkit/`). Instead, copy the template with `ai_assisted: true` (or reuse an existing custom copy in place):
      - **Inside a git checkout:** copy the template to a new file in the **same directory**.
-     - **From a PyPI install or release bundle:** **never copy into the install folder** and **never copy a single `.yaml` file alone** (which breaks sibling `$(ghpc_stage("./…"))` paths); copy the **entire blueprint folder** from the `Blueprints from:` path printed by `gcluster explain` into the user's current project folder and edit there.
+     - **From a PyPI install or release bundle:** **never copy into the install folder.** Copy the blueprint from the `Blueprints from:` path printed by `gcluster explain` into the user's current project folder **together with any local files it references** (`$(ghpc_stage(...))` paths—including relative `../` files such as `../tpu-dws-queues.yaml.tftpl`—and any local module sources), keeping the same relative layout. For a standalone single-file blueprint with no such references (e.g., top-level `examples/hpc-slurm.yaml`), copy just that `.yaml` file rather than the entire `examples/` directory.
      Add the missing knob to `vars:` with a default **equal to
      the previously hardcoded value or module default**, reference it in the module via
      `$(vars.<name>)`, and put the user's override value in `deployment.yaml`.
@@ -118,12 +118,14 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
 3. **Only edit module blocks when adding or removing capability** (Pattern 3 — e.g.
    adding a Managed Lustre instance or a second node pool) — and do it on a
    **copy**, not the shared template: inside a git checkout, copy the blueprint
-   to a new file in the **same directory** (e.g. `examples/gke-a4/my-gke-a4.yaml`)
-   or copy the whole folder; from a PyPI install or release bundle, **never copy
-   into `<install>/share/cluster-toolkit/`** and **never copy a single `.yaml`
-   file alone**—copy the **entire blueprint folder** from `gcluster explain`'s
-   `Blueprints from:` path into the current project folder, because blueprints
-   reference sibling files via `$(ghpc_stage("./…"))`. Never modify shipped
+   to a new file in the **same directory** (e.g. `examples/gke-a4/my-gke-a4.yaml`);
+   from a PyPI install or release bundle, **never copy
+   into `<install>/share/cluster-toolkit/`**—copy the blueprint from `gcluster explain`'s
+   `Blueprints from:` path into the current project folder together with any local
+   files it references (`$(ghpc_stage(...))` paths, including `../` references, and
+   local module sources) keeping the same relative layout, or copy just the `.yaml`
+   file for a standalone blueprint with no such references (never copy all of
+   `examples/` or `community/examples/`). Never modify shipped
    template files under `examples/` or `community/examples/` in place (once a
    custom copy exists—identifiable by `ai_assisted: true` or untracked `git
    status`—edit that copy directly in place for follow-ups rather than copying it
@@ -202,15 +204,16 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
    full error output or `deployment.yaml` they used. If
    you cannot reproduce any other reported error with `./gcluster create`, stop
    and ask the user for the full error output instead of searching further.
-6. **Destructive or mutating actions require confirmation.** `./gcluster deploy`,
-   `./gcluster destroy`, `./gcluster job submit`, `./gcluster job cancel`, and
+6. **Destructive or mutating actions require confirmation.** Any invocation (`gcluster`
+   on `PATH` or `./gcluster`) of `gcluster deploy`,
+   `gcluster destroy`, `gcluster job submit`, `gcluster job cancel`, and
    anything that creates or deletes cloud resources must
    be presented as a `[PROPOSED REMEDIATION PLAN]` and wait for the user to reply
    `yes`. The same applies to local destructive steps: deleting a deployment
    folder (`rm -rf <deployment_name>`), deleting user files or discarding user edits,
    and `git checkout` / `git restore` / `git reset` / `git clean` of user edits —
    present a `[PROPOSED REMEDIATION PLAN]` stating exactly what will be removed and
-   wait for `yes`. Prefer `./gcluster create … -w` over deleting the deployment folder.
+   wait for `yes`. Prefer `gcluster create … -w` over deleting the deployment folder.
 7. **Do only what was asked.** If you notice unrelated warnings or problems
    (deprecation notices, bugs in Go code, other blueprints), report them in your
    summary — do not fix, migrate or refactor them unprompted.
@@ -219,13 +222,14 @@ These rules apply even if the user asks otherwise. If a request conflicts with t
 
 ### 0. Ensure `gcluster` is available
 
-Inside a Cluster Toolkit source checkout (where `Makefile`, `cmd/`, and `examples/` exist locally), verify `./gcluster` exists or build it via `make`. Outside a source checkout (PyPI install or release bundle), do **not** run `make` — use `gcluster` on `PATH` (or `./gcluster` inside an extracted bundle directory) (run `gcluster` commands directly in the shell rather than delegating simple checks to subagents):
+Inside a Cluster Toolkit source checkout (including any subfolder—where the root from `git rev-parse --show-toplevel`, or the current directory if unpacked without `.git`, has a `Makefile` and a `go.mod` declaring `module hpc-toolkit`), verify `<root>/gcluster` exists or build it via `make` at that root. Outside a Cluster Toolkit source checkout (PyPI install, release bundle, or the user's own project—even if it has a `Makefile`, `cmd/`, and `examples/`), do **not** run `make` — use `gcluster` on `PATH` (or `./gcluster` inside an extracted bundle directory) (run `gcluster` commands directly in the shell rather than delegating simple checks to subagents):
 
 ```bash
-# Inside a Cluster Toolkit source checkout (Makefile, cmd/, and examples/ present):
-test -x ./gcluster || make
+# Inside a Cluster Toolkit source checkout (check repo root's go.mod, not just Makefile/cmd/examples):
+root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+grep -qx 'module hpc-toolkit' "$root/go.mod" 2>/dev/null && test -f "$root/Makefile" && { test -x "$root/gcluster" || make -C "$root"; }
 
-# Outside a source checkout (PyPI install on PATH or extracted release bundle):
+# Outside a Cluster Toolkit source checkout (PyPI install on PATH or extracted release bundle):
 command -v gcluster || test -x ./gcluster
 ```
 
@@ -250,7 +254,7 @@ Use `./gcluster explain` or search [`skills/cluster-blueprint-assistant/referenc
 ./gcluster expand <blueprint.yaml> --vars project_id=<project>
 
 # Or search the catalog directly by scheduler, machine type, storage, or module source
-# (in a checkout: skills/...; after `gcluster init`: .agents/skills/... or .claude/skills/...):
+# (in a checkout: skills/...; from an installed package or bundle, use its installed skills folder):
 grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog.yaml
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
