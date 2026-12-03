@@ -113,7 +113,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkDependencies(cmd, requiredTools...)
 	}
 
-	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" {
+	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" && !stateBucketsAirGapped() {
 		checkErr(createGcsBucketsIfMissing(cmd.Context(), withSelectedGroups(bp)), ctx)
 	}
 

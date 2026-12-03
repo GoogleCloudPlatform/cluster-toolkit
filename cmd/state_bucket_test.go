@@ -26,6 +26,7 @@ import (
 
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/shell"
 
 	"cloud.google.com/go/storage"
 	"github.com/zclconf/go-cty/cty"
@@ -65,7 +66,7 @@ func (f *fakeGcs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // gcluster reads, so that the tests do not depend on the caller's environment.
 func clearBackendEnv(t *testing.T) {
 	t.Helper()
-	for _, name := range append(append([]string{}, backendCustomEndpointEnv...), backendCredentialEnv...) {
+	for _, name := range append(append([]string{universeDomainEnv, shell.AirGappedEnvVar}, backendCustomEndpointEnv...), backendCredentialEnv...) {
 		t.Setenv(name, "")
 	}
 }
@@ -613,7 +614,7 @@ func TestStateBucketSharedBucketCredentialsFromCheckedGroupsOnly(t *testing.T) {
 // backend: they neither defeat the custom endpoint skip nor add a bucket.
 func TestStateBucketPackerGroupIgnored(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusNotFound)
-	prompts := stubConfirm(t, true, true)
+	prompts := stubConfirm(t, false, true)
 	tf := backendGroup("tf", "gcs", map[string]cty.Value{
 		"bucket":                 cty.StringVal("shared"),
 		backendCustomEndpointKey: cty.StringVal("https://storage.example.com/storage/v1/b"),
@@ -680,5 +681,127 @@ func TestStateBucketOnlySelectedGroups(t *testing.T) {
 	}
 	if len(gcs.lookups) != 1 || !strings.HasSuffix(gcs.lookups[0], "/state-two") {
 		t.Errorf("got lookups=%v; want only state-two", gcs.lookups)
+	}
+}
+
+// providerGroup is a plain "gcs" backend group whose Google provider
+// configuration is cfg.
+func providerGroup(name, provider string, cfg map[string]cty.Value) config.Group {
+	g := backendGroup(name, "gcs", map[string]cty.Value{"bucket": cty.StringVal("my-state")})
+	g.TerraformProviders = map[string]config.TerraformProvider{
+		provider: {Source: "hashicorp/" + provider, Configuration: config.NewDict(cfg)},
+	}
+	return g
+}
+
+// A Google provider that deploys to another universe is only checked when the
+// storage client also uses that universe, through GOOGLE_CLOUD_UNIVERSE_DOMAIN.
+func TestStateBucketOtherUniverse(t *testing.T) {
+	ref := config.GlobalRef("universe_domain").AsValue()
+	tests := []struct {
+		name        string
+		provider    string
+		domain      cty.Value
+		varDomain   string
+		env         string
+		wantLookups int
+		wantLog     string
+	}{
+		{"no universe_domain", "google", cty.NilVal, "", "", 1, ""},
+		{"default universe", "google", cty.StringVal("googleapis.com"), "", "", 1, ""},
+		{"empty universe", "google", cty.StringVal(""), "", "", 1, ""},
+		{"null universe", "google", cty.NullVal(cty.String), "", "", 1, ""},
+		{"other universe, env unset", "google", cty.StringVal("apis-x.goog"), "", "", 0,
+			`the "google" provider of group "primary" sets universe_domain to 'apis-x.goog', while GOOGLE_CLOUD_UNIVERSE_DOMAIN is not set`},
+		{"other universe, env differs", "google", cty.StringVal("apis-x.goog"), "", "apis-y.goog", 0,
+			"GOOGLE_CLOUD_UNIVERSE_DOMAIN is set to 'apis-y.goog'"},
+		{"other universe, env matches", "google", cty.StringVal("apis-x.goog"), "", "apis-x.goog", 1, ""},
+		{"google-beta provider", "google-beta", cty.StringVal("apis-x.goog"), "", "", 0, `the "google-beta" provider`},
+		{"other universe from variable", "google", ref, "apis-x.goog", "", 0, "universe_domain to 'apis-x.goog'"},
+		{"default universe from variable", "google", ref, "googleapis.com", "", 1, ""},
+		{"unknown universe", "google", cty.UnknownVal(cty.String), "", "", 0, "universe_domain to a value that is not known yet"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gcs := useFakeGcs(t, http.StatusOK)
+			prompts := stubConfirm(t, false, false)
+			t.Setenv(universeDomainEnv, tc.env)
+			cfg := map[string]cty.Value{"project": cty.StringVal("my-project")}
+			if tc.domain != cty.NilVal {
+				cfg[providerUniverseDomainKey] = tc.domain
+			}
+			bp := stateBucketBlueprint(map[string]cty.Value{
+				"project_id":      cty.StringVal("my-project"),
+				"universe_domain": cty.StringVal(tc.varDomain),
+			}, providerGroup("primary", tc.provider, cfg))
+			snapshot, _ := logging.CaptureForTesting(t)
+
+			if err := verifyGcsBuckets(context.Background(), bp); err != nil {
+				t.Errorf("create: unexpected error: %v", err)
+			}
+			if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+				t.Errorf("deploy: unexpected error: %v", err)
+			}
+			if len(gcs.lookups) != 2*tc.wantLookups || len(gcs.creates) != 0 || len(*prompts) != 0 {
+				t.Errorf("got lookups=%v creates=%v prompts=%v; want %d lookup(s) per command", gcs.lookups, gcs.creates, *prompts, tc.wantLookups)
+			}
+			infoOut, _ := snapshot()
+			if tc.wantLog != "" && !strings.Contains(infoOut, tc.wantLog) {
+				t.Errorf("log does not contain %q:\n%s", tc.wantLog, infoOut)
+			}
+			if tc.wantLog == "" && strings.Contains(infoOut, "Not checking") {
+				t.Errorf("bucket unexpectedly not checked:\n%s", infoOut)
+			}
+		})
+	}
+}
+
+// A bucket shared with a group in the default universe is still checked.
+func TestStateBucketOtherUniverseSharedBucket(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusOK)
+	stubConfirm(t, false, false)
+	other := providerGroup("one", "google", map[string]cty.Value{providerUniverseDomainKey: cty.StringVal("apis-x.goog")})
+	bp := stateBucketBlueprint(nil, other, providerGroup("two", "google", map[string]cty.Value{}))
+
+	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 1 {
+		t.Errorf("got lookups=%v; want one", gcs.lookups)
+	}
+}
+
+// In air-gapped mode create only validates the bucket names, and says that the
+// buckets are not checked.
+func TestCheckStateBucketsOnCreateAirGapped(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	prompts := stubConfirm(t, false, true)
+	t.Setenv(shell.AirGappedEnvVar, "true")
+	snapshot, _ := logging.CaptureForTesting(t)
+
+	if err := checkStateBucketsOnCreate(context.Background(), plainGcsBlueprint(), false); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 0 || len(gcs.creates) != 0 || len(*prompts) != 0 {
+		t.Errorf("got lookups=%v creates=%v prompts=%v; want no GCS calls", gcs.lookups, gcs.creates, *prompts)
+	}
+	if infoOut, _ := snapshot(); !strings.Contains(infoOut, "GCLUSTER_AIR_GAPPED is set") {
+		t.Errorf("log does not name GCLUSTER_AIR_GAPPED:\n%s", infoOut)
+	}
+	empty := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{"bucket": cty.StringVal("")}))
+	if err := checkStateBucketsOnCreate(context.Background(), empty, false); err == nil {
+		t.Error("want an error for an empty bucket name")
+	}
+}
+
+func TestStateBucketsAirGapped(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"true", true}, {"1", true}} {
+		t.Setenv(shell.AirGappedEnvVar, tc.value)
+		if got := stateBucketsAirGapped(); got != tc.want {
+			t.Errorf("%s=%q: got %v; want %v", shell.AirGappedEnvVar, tc.value, got, tc.want)
+		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
+	"hpc-toolkit/pkg/shell"
 	"os"
 
 	"cloud.google.com/go/storage"
@@ -30,6 +31,19 @@ import (
 // at a storage endpoint other than the default Google Cloud Storage endpoint,
 // for example a Private Service Connect endpoint.
 const backendCustomEndpointKey = "storage_custom_endpoint"
+
+// A Google provider whose universe_domain is not the default one deploys to
+// another Google Cloud universe, such as Google Cloud Dedicated. Both
+// Terraform's "gcs" backend and the storage client that gcluster uses only
+// reach Cloud Storage in that universe when universeDomainEnv is set to it.
+const (
+	providerUniverseDomainKey = "universe_domain"
+	defaultUniverseDomain     = "googleapis.com"
+	universeDomainEnv         = "GOOGLE_CLOUD_UNIVERSE_DOMAIN"
+)
+
+// googleProviders are the Terraform providers whose universe_domain is read.
+var googleProviders = []string{"google", "google-beta"}
 
 // backendCredentialKeys are the "gcs" backend settings that make Terraform
 // authenticate differently from the local Application Default Credentials.
@@ -61,6 +75,17 @@ func firstSetEnv(names []string) string {
 // It is a variable so that tests can replace it.
 var newGcsClient = func(ctx context.Context) (*storage.Client, error) {
 	return storage.NewClient(ctx)
+}
+
+// stateBucketsAirGapped reports whether air-gapped mode (GCLUSTER_AIR_GAPPED)
+// is on, and if so logs that the state buckets are not checked. As for other
+// optional network checks, gcluster then sends no request to Cloud Storage.
+func stateBucketsAirGapped() bool {
+	if !shell.IsKnownAirGapped() {
+		return false
+	}
+	logging.Info("Not checking Terraform state buckets: %s is set, so gcluster does not contact Cloud Storage. Terraform reports any problem with the backend; create a missing bucket manually.", shell.AirGappedEnvVar)
+	return true
 }
 
 // stateBucket is a GCS bucket holding Terraform state that gcluster can look
@@ -97,9 +122,8 @@ type bucketUse struct {
 	// ownCredentials is true if Terraform authenticates differently from the
 	// local credentials that gcluster uses.
 	ownCredentials bool
-	// envEndpoint is true if a custom endpoint comes from the environment
-	// rather than from the backend block.
-	envEndpoint bool
+	// skipReason says why the bucket is not looked up, if inGcs is false.
+	skipReason string
 }
 
 // add merges how another group uses the same bucket: the bucket is checked if
@@ -107,7 +131,9 @@ type bucketUse struct {
 func (u *bucketUse) add(o bucketUse) {
 	u.inGcs = u.inGcs || o.inGcs
 	u.ownCredentials = u.ownCredentials || o.ownCredentials
-	u.envEndpoint = u.envEndpoint || o.envEndpoint
+	if u.skipReason == "" {
+		u.skipReason = o.skipReason
+	}
 }
 
 // backendTarget reports how Terraform will use the bucket of a "gcs" backend.
@@ -115,10 +141,10 @@ func (u *bucketUse) add(o bucketUse) {
 // precedence over the environment variables.
 func backendTarget(cfg config.Dict) bucketUse {
 	if backendSets(cfg, backendCustomEndpointKey) {
-		return bucketUse{}
+		return bucketUse{skipReason: "its backend sets " + backendCustomEndpointKey}
 	}
-	if firstSetEnv(backendCustomEndpointEnv) != "" {
-		return bucketUse{envEndpoint: true}
+	if name := firstSetEnv(backendCustomEndpointEnv); name != "" {
+		return bucketUse{skipReason: "the environment variable " + name + " sets a custom storage endpoint"}
 	}
 	use := bucketUse{inGcs: true, ownCredentials: firstSetEnv(backendCredentialEnv) != ""}
 	for _, key := range backendCredentialKeys {
@@ -129,12 +155,52 @@ func backendTarget(cfg config.Dict) bucketUse {
 	return use
 }
 
-// customEndpointReason says why a bucket is not looked up.
-func customEndpointReason(fromEnv bool) string {
-	if name := firstSetEnv(backendCustomEndpointEnv); fromEnv && name != "" {
-		return "the environment variable " + name + " sets a custom storage endpoint"
+// otherUniverseDomain reports whether an evaluated universe_domain names
+// another universe than env, or the default one if env is empty, and returns
+// it quoted for a log line. An unknown value counts as another universe.
+func otherUniverseDomain(v cty.Value, env string) (string, bool) {
+	v, _ = v.Unmark()
+	switch {
+	case v.IsNull():
+		return "", false
+	case !v.IsKnown():
+		return "a value that is not known yet", true
+	case v.Type() != cty.String:
+		return "", false
 	}
-	return "its backend sets " + backendCustomEndpointKey
+	d := v.AsString()
+	if d == "" || d == defaultUniverseDomain || d == env {
+		return "", false
+	}
+	return "'" + d + "'", true
+}
+
+// otherUniverseReason returns why a group's state bucket is not looked up when
+// a Google provider of the group sets a universe_domain that the storage
+// client would not use, or "" if there is no such provider. The storage client
+// uses universeDomainEnv, or the default universe if it is not set.
+func otherUniverseReason(bp config.Blueprint, g config.Group) (string, error) {
+	env := os.Getenv(universeDomainEnv)
+	for _, name := range googleProviders {
+		p, found := g.TerraformProviders[name]
+		if !found || !p.Configuration.Has(providerUniverseDomainKey) {
+			continue
+		}
+		v, err := bp.Eval(p.Configuration.Get(providerUniverseDomainKey))
+		if err != nil {
+			return "", fmt.Errorf("failed to evaluate universe_domain of the %q provider for group %q: %w", name, g.Name, err)
+		}
+		domain, other := otherUniverseDomain(v, env)
+		if !other {
+			continue
+		}
+		envState := "is not set"
+		if env != "" {
+			envState = "is set to '" + env + "'"
+		}
+		return fmt.Sprintf("the %q provider of group %q sets %s to %s, while %s %s", name, g.Name, providerUniverseDomainKey, domain, universeDomainEnv, envState), nil
+	}
+	return "", nil
 }
 
 // groupBucketUse returns the state bucket of a group's "gcs" backend and how
@@ -154,14 +220,24 @@ func groupBucketUse(bp config.Blueprint, g config.Group) (name string, use bucke
 	if bucket.IsNull() || !bucket.IsKnown() || bucket.Type() != cty.String {
 		return "", bucketUse{}, false, nil // reported by GetUniqueGcsBuckets
 	}
-	return bucket.AsString(), backendTarget(cfg), true, nil
+	use = backendTarget(cfg)
+	if use.inGcs {
+		reason, err := otherUniverseReason(bp, g)
+		if err != nil {
+			return "", bucketUse{}, false, err
+		}
+		if reason != "" {
+			use = bucketUse{skipReason: reason}
+		}
+	}
+	return bucket.AsString(), use, true, nil
 }
 
 // gcsStateBuckets returns the Terraform state buckets that gcluster should
 // look up. A bucket is left out, with a log line, if every "gcs" backend that
-// uses it has a custom storage endpoint: Terraform does not reach such a bucket
-// through the default Google Cloud Storage endpoint, so a lookup there says
-// nothing about it.
+// uses it has a custom storage endpoint or deploys to another Google Cloud
+// universe: Terraform does not reach such a bucket through the default Google
+// Cloud Storage endpoint, so a lookup there says nothing about it.
 func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 	// Also validates the bucket names of all "gcs" backends.
 	names, err := modulewriter.GetUniqueGcsBuckets(bp)
@@ -188,7 +264,7 @@ func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 	for _, name := range names {
 		u, found := uses[name]
 		if found && !u.inGcs {
-			logging.Info("Not checking Terraform state bucket '%s': %s, so it is not looked up or created through the default Google Cloud Storage endpoint.", name, customEndpointReason(u.envEndpoint))
+			logging.Info("Not checking Terraform state bucket '%s': %s, so it is not looked up or created through the default Google Cloud Storage endpoint.", name, u.skipReason)
 			continue
 		}
 		buckets = append(buckets, stateBucket{name: name, ownCredentials: found && u.ownCredentials})

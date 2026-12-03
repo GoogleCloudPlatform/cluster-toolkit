@@ -78,9 +78,9 @@ var (
 // deployment folder is written. When deploy follows right away, as with
 // `gcluster deploy <blueprint>`, it only validates the bucket names: deploy
 // checks, and can create, the buckets itself, and checking twice would repeat
-// every message.
+// every message. In air-gapped mode it also only validates the names.
 func checkStateBucketsOnCreate(ctx context.Context, bp config.Blueprint, deployFollows bool) error {
-	if deployFollows {
+	if deployFollows || stateBucketsAirGapped() {
 		_, err := modulewriter.GetUniqueGcsBuckets(bp)
 		return err
 	}
