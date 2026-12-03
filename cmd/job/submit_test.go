@@ -1967,6 +1967,77 @@ func TestSubmitCmd_DeployPathwaysSPSRejectsWorkloadFlags(t *testing.T) {
 	}
 }
 
+func TestSubmitCmd_PathwaysHeadlessAndSPSMounts(t *testing.T) {
+	baseOnlyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseOnlyDir, "base.tmpl"), []byte("{{- define \"workload_labels\" -}}\nteam: ml\n{{- end -}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	customPathwaysDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(customPathwaysDir, "pathways_jobset.tmpl"), []byte("kind: JobSet\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		extraArgs []string
+		wantErr   string
+	}{
+		{
+			name:      "headless with mount and no sidecar fails",
+			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data"},
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "deploy-sps with mount and no sidecar fails",
+			extraArgs: []string{"--pathways-deploy-sps", "--mount", "gs://my-bucket;/data"},
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps",
+		},
+		{
+			name:      "headless with mount and base-only custom dir fails",
+			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", baseOnlyDir},
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "headless with mount and colocated sidecar succeeds",
+			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "sidecar:latest"},
+		},
+		{
+			name:      "deploy-sps with mount and colocated sidecar succeeds",
+			extraArgs: []string{"--pathways-deploy-sps", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "sidecar:latest"},
+		},
+		{
+			name:      "headless with mount and custom pathways_jobset.tmpl defers to orchestrator",
+			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", customPathwaysDir},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSubmitTestEnv(t)
+			args := append([]string{
+				"submit",
+				"--pathways",
+				"--name", "pw-mnt-test",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--pathways-gcs-location", "gs://my-bucket/pw",
+				"--compute-type", "v6e-8",
+			}, tc.extraArgs...)
+			_, err := executeCommand(JobCmd, args...)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("got err = %v, want containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestSubmitCmd_ImagePullSecretFlagPresence(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()

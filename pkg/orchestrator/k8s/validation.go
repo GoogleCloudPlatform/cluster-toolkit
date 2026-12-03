@@ -74,6 +74,18 @@ func ValidateCPURequestPreflight(computeType, cpuReq, memReq string, isPathways,
 	return nil
 }
 
+// PathwaysNoMountTargetError returns the error for passing --mount to a headless or SPS Pathways job
+// when no container in pathways-head or worker mounts user volumes.
+func PathwaysNoMountTargetError(headless, deploySPS bool) error {
+	if deploySPS {
+		return fmt.Errorf("--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps (SPS servers have no workload container, and TPU workers mount user volumes only when a colocated Python sidecar is enabled)")
+	}
+	if headless {
+		return fmt.Errorf("--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless (headless Pathways jobs have no workload container on pathways-head, and TPU workers mount user volumes only when a colocated Python sidecar is enabled)")
+	}
+	return fmt.Errorf("--mount has no target container in this Pathways job configuration")
+}
+
 // ParseMemoryRequest parses and validates a Kubernetes memory resource request quantity (at least 1 whole byte).
 func ParseMemoryRequest(raw string) (resource.Quantity, error) {
 	trimmed := strings.TrimSpace(raw)

@@ -523,7 +523,15 @@ func validateSPSModeFlags(cmd *cobra.Command) error {
 			}
 		}
 	}
-	return validateDeploySPSFlags()
+	if err := validateDeploySPSFlags(); err != nil {
+		return err
+	}
+	if len(volumeStr) > 0 && (pathways.Headless || pathways.DeploySPS) &&
+		strings.TrimSpace(pathways.ColocatedPythonSidecarImage) == "" &&
+		!k8s.HasCustomWorkloadTemplate(gkeCustomTemplatesPath, k8s.PathwaysJobSetTemplate) {
+		return k8s.PathwaysNoMountTargetError(pathways.Headless, pathways.DeploySPS)
+	}
+	return nil
 }
 
 // validateDeploySPSFlags rejects flags that have no effect on an SPS instance, which runs no workload.
