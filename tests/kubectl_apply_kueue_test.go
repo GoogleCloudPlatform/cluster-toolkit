@@ -717,25 +717,30 @@ func assertDefaultBackwardCompatCase(
 	if _, hasMC := merged["managerConfig"]; hasMC != wantHasManager {
 		t.Fatalf("has managerConfig = %t, want %t: %#v", hasMC, wantHasManager, merged["managerConfig"])
 	}
+	assertDefaultDRAGates(t, in.version, merged)
+	if wantReplicas > 0 {
+		assertControllerSizing(t, merged, wantReplicas, wantCPU, wantMemory)
+	}
+}
+
+func assertDefaultDRAGates(t *testing.T, version string, merged map[string]any) {
+	t.Helper()
 	gates := extractFeatureGateMap(t, merged)
 	if !gates["TopologyAwareScheduling"] {
 		t.Fatalf("expected TopologyAwareScheduling=true, got %#v", gates)
 	}
 	draEnabled, hasDRA := gates["KueueDRAIntegration"]
-	wantDRADisable := semverAtLeast(in.version, 18) && !semverAtLeast(in.version, 21)
+	wantDRADisable := semverAtLeast(version, 18) && !semverAtLeast(version, 21)
 	if hasDRA != wantDRADisable || draEnabled {
-		t.Fatalf("KueueDRAIntegration on %s: present=%t enabled=%t, want present=%t enabled=false", in.version, hasDRA, draEnabled, wantDRADisable)
+		t.Fatalf("KueueDRAIntegration on %s: present=%t enabled=%t, want present=%t enabled=false", version, hasDRA, draEnabled, wantDRADisable)
 	}
-	wantDRAExclude := semverAtLeast(in.version, 21)
+	wantDRAExclude := semverAtLeast(version, 21)
 	draExcludeEnabled, hasDRAExclude := gates["KueueDRAExcludeDeviceClasses"]
 	if hasDRAExclude != wantDRAExclude || draExcludeEnabled != wantDRAExclude {
-		t.Fatalf("KueueDRAExcludeDeviceClasses on %s: present=%t enabled=%t, want present=%t enabled=%t", in.version, hasDRAExclude, draExcludeEnabled, wantDRAExclude, wantDRAExclude)
+		t.Fatalf("KueueDRAExcludeDeviceClasses on %s: present=%t enabled=%t, want present=%t enabled=%t", version, hasDRAExclude, draExcludeEnabled, wantDRAExclude, wantDRAExclude)
 	}
 	if wantDRAExclude {
 		assertDefaultExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, merged))
-	}
-	if wantReplicas > 0 {
-		assertControllerSizing(t, merged, wantReplicas, wantCPU, wantMemory)
 	}
 }
 
@@ -1134,89 +1139,107 @@ func TestKueueHelmValuesDRAExcludeV021(t *testing.T) {
 	parsed := readKubectlApplyKueueHCL(t)
 
 	t.Run("merges_resources_excludeResourcePrefixes_with_default_excludes", func(t *testing.T) {
-		p := writeTempValuesFile(t, "merge-resources.yaml", `
+		assertDRAExcludeMergesResourcePrefixes(t, parsed)
+	})
+	t.Run("user_overrides_or_clears_excludeDeviceClassNames", func(t *testing.T) {
+		assertDRAExcludeUserOverridesOrClears(t, parsed)
+	})
+	t.Run("disabling_exclude_gate_omits_default_excludes", func(t *testing.T) {
+		assertDRAExcludeDisabledGateOmitsDefaults(t, parsed)
+	})
+	t.Run("disabling_dra_integration_omits_exclude_gate_and_defaults", func(t *testing.T) {
+		assertDRAExcludeDisabledIntegrationOmitsDefaults(t, parsed)
+	})
+}
+
+func assertDRAExcludeMergesResourcePrefixes(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "merge-resources.yaml", `
 managerConfig:
   controllerManagerConfigYaml: |
     resources:
       excludeResourcePrefixes:
         - networking.gke.io.networks/
 `)
-		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
-		if len(errs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", errs)
-		}
-		merged := simulateHelmValuesMerge(t, layers)
-		gates := extractFeatureGateMap(t, merged)
-		wantGates := map[string]bool{
-			"TopologyAwareScheduling":      true,
-			"KueueDRAExcludeDeviceClasses": true,
-		}
-		if !maps.Equal(gates, wantGates) {
-			t.Fatalf("featureGates = %#v, want %#v", gates, wantGates)
-		}
-		cfg := decodeControllerManagerConfig(t, merged)
-		assertDefaultExcludeDeviceClassNames(t, cfg)
-		prefixes := cfg["resources"].(map[string]any)["excludeResourcePrefixes"].([]any)
-		if len(prefixes) != 1 || prefixes[0] != "networking.gke.io.networks/" {
-			t.Fatalf("expected excludeResourcePrefixes preserved, got %#v", prefixes)
-		}
-	})
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	gates := extractFeatureGateMap(t, merged)
+	wantGates := map[string]bool{
+		"TopologyAwareScheduling":      true,
+		"KueueDRAExcludeDeviceClasses": true,
+	}
+	if !maps.Equal(gates, wantGates) {
+		t.Fatalf("featureGates = %#v, want %#v", gates, wantGates)
+	}
+	cfg := decodeControllerManagerConfig(t, merged)
+	assertDefaultExcludeDeviceClassNames(t, cfg)
+	prefixes := cfg["resources"].(map[string]any)["excludeResourcePrefixes"].([]any)
+	if len(prefixes) != 1 || prefixes[0] != "networking.gke.io.networks/" {
+		t.Fatalf("expected excludeResourcePrefixes preserved, got %#v", prefixes)
+	}
+}
 
-	t.Run("user_overrides_or_clears_excludeDeviceClassNames", func(t *testing.T) {
-		customPath := writeTempValuesFile(t, "custom-excludes.yaml", `
+func assertDRAExcludeUserOverridesOrClears(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	customPath := writeTempValuesFile(t, "custom-excludes.yaml", `
 managerConfig:
   controllerManagerConfigYaml: |
     resources:
       excludeDeviceClassNames:
         - custom.example.com
 `)
-		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: customPath})
-		if len(errs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", errs)
-		}
-		got, ok := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers)))
-		if !ok || !slices.Equal(got, []string{"custom.example.com"}) {
-			t.Fatalf("expected user excludeDeviceClassNames override, got %v (present=%t)", got, ok)
-		}
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: customPath})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	got, ok := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers)))
+	if !ok || !slices.Equal(got, []string{"custom.example.com"}) {
+		t.Fatalf("expected user excludeDeviceClassNames override, got %v (present=%t)", got, ok)
+	}
 
-		nullPath := writeTempValuesFile(t, "null-excludes.yaml", `
+	nullPath := writeTempValuesFile(t, "null-excludes.yaml", `
 managerConfig:
   controllerManagerConfigYaml: |
     resources:
       excludeDeviceClassNames: null
 `)
-		nullLayers, nullErrs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: nullPath})
-		if len(nullErrs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", nullErrs)
-		}
-		if gotNull, hasNull := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, nullLayers))); hasNull {
-			t.Fatalf("expected excludeDeviceClassNames omitted when set to null, got %v", gotNull)
-		}
-	})
+	nullLayers, nullErrs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: nullPath})
+	if len(nullErrs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", nullErrs)
+	}
+	if gotNull, hasNull := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, nullLayers))); hasNull {
+		t.Fatalf("expected excludeDeviceClassNames omitted when set to null, got %v", gotNull)
+	}
+}
 
-	t.Run("disabling_exclude_gate_omits_default_excludes", func(t *testing.T) {
-		p := writeTempValuesFile(t, "disable-exclude-gate.yaml", `
+func assertDRAExcludeDisabledGateOmitsDefaults(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-exclude-gate.yaml", `
 controllerManager:
   featureGates:
     - name: KueueDRAExcludeDeviceClasses
       enabled: false
 `)
-		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
-		if len(errs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", errs)
-		}
-		merged := simulateHelmValuesMerge(t, layers)
-		gates := extractFeatureGateMap(t, merged)
-		if val, ok := gates["KueueDRAExcludeDeviceClasses"]; !ok || val {
-			t.Fatalf("expected KueueDRAExcludeDeviceClasses=false, got %#v", gates)
-		}
-		if _, hasMC := merged["managerConfig"]; hasMC {
-			t.Fatalf("expected managerConfig omitted when KueueDRAExcludeDeviceClasses is disabled and no user config set, got %#v", merged["managerConfig"])
-		}
-	})
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	gates := extractFeatureGateMap(t, merged)
+	if val, ok := gates["KueueDRAExcludeDeviceClasses"]; !ok || val {
+		t.Fatalf("expected KueueDRAExcludeDeviceClasses=false, got %#v", gates)
+	}
+	if _, hasMC := merged["managerConfig"]; hasMC {
+		t.Fatalf("expected managerConfig omitted when KueueDRAExcludeDeviceClasses is disabled and no user config set, got %#v", merged["managerConfig"])
+	}
+}
 
-	t.Run("disabling_dra_integration_omits_exclude_gate_and_defaults", func(t *testing.T) {
-		p := writeTempValuesFile(t, "disable-dra-integration.yaml", `
+func assertDRAExcludeDisabledIntegrationOmitsDefaults(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-dra-integration.yaml", `
 controllerManager:
   featureGates:
     - name: KueueDRAIntegration
@@ -1225,19 +1248,18 @@ managerConfig:
   controllerManagerConfigYaml: |
     manageJobsWithoutQueueName: true
 `)
-		layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
-		if len(errs) > 0 {
-			t.Fatalf("unexpected validation errors: %v", errs)
-		}
-		merged := simulateHelmValuesMerge(t, layers)
-		gates := extractFeatureGateMap(t, merged)
-		if _, hasExclude := gates["KueueDRAExcludeDeviceClasses"]; hasExclude {
-			t.Fatalf("expected KueueDRAExcludeDeviceClasses omitted when KueueDRAIntegration=false, got %#v", gates)
-		}
-		if got, has := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, merged)); has {
-			t.Fatalf("expected default excludeDeviceClassNames omitted when KueueDRAIntegration=false, got %v", got)
-		}
-	})
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	gates := extractFeatureGateMap(t, merged)
+	if _, hasExclude := gates["KueueDRAExcludeDeviceClasses"]; hasExclude {
+		t.Fatalf("expected KueueDRAExcludeDeviceClasses omitted when KueueDRAIntegration=false, got %#v", gates)
+	}
+	if got, has := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, merged)); has {
+		t.Fatalf("expected default excludeDeviceClassNames omitted when KueueDRAIntegration=false, got %v", got)
+	}
 }
 
 type versionBoundaryExpectation struct {
