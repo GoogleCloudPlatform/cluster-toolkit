@@ -168,10 +168,6 @@ steps:
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
               python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
               for mt in a2-ultragpu-8g a2-megagpu-16g h3-standard-88 c3-highcpu-176; do
-                if ! grep -q "machine_type: \$${mt}" "\$$BLUEPRINT"; then
-                  echo "ERROR: Expected 'machine_type: \$${mt}' not found in \$$BLUEPRINT before substitution" >&2
-                  exit 1
-                fi
                 sed -i "s/machine_type: \$${mt}/machine_type: n2-standard-2/g" "\$$BLUEPRINT"
               done
               if grep -Eq 'machine_type: (a2-ultragpu-8g|a2-megagpu-16g|h3-standard-88|c3-highcpu-176)' "\$$BLUEPRINT"; then

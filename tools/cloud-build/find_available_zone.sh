@@ -140,12 +140,12 @@ check_vm_capacity() {
 		--min-count="${MIN_NODES}"
 	)
 
-	if [[ "${MACHINE_TYPE}" =~ ^(t2a|c4a)- ]]; then
-		gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
-	elif [[ -n "${IMAGE_FAMILY:-}" && -n "${IMAGE_PROJECT:-}" ]]; then
-		# (Optional) Fallback to use environment variables if provided
+	if [[ -n "${IMAGE_FAMILY:-}" && -n "${IMAGE_PROJECT:-}" ]]; then
 		gcloud_cmd+=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
+	elif [[ "${MACHINE_TYPE}" =~ ^(t2a|c4a)- ]]; then
+		gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
 	fi
+
 
 	if [[ "${provisioning_model}" == "SPOT" ]]; then
 		gcloud_cmd+=(--instance-termination-action="${TERMINATION_ACTION}")

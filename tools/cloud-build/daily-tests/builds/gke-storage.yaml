@@ -145,9 +145,37 @@ steps:
               # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
               RUN_CLEANUP=false
               source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT
-              trap 'cleanup_pod 143' SIGTERM
-              trap 'cleanup_pod 130' SIGINT
+              CREATED_POOLS=()
+              cleanup_storage_and_pod() {
+                local exit_code=\$$?
+                if [ -n "\$${1:-}" ]; then
+                  exit_code="\$${1}"
+                fi
+                trap '' SIGTERM SIGINT
+                trap - EXIT ERR
+                set +e
+
+                # Run cleanup_pod in a subshell first so gcluster destroy detaches disks from pools
+                if [ "\$${RUN_CLEANUP:-false}" = "true" ]; then
+                  (
+                    ( exit "\$$exit_code" )
+                    cleanup_pod "\$$exit_code"
+                  )
+                  exit_code=\$$?
+                fi
+
+                if [ -n "\$${ZONE:-}" ]; then
+                  for pool in "\$${CREATED_POOLS[@]}"; do
+                    echo "Cleaning up storage pool \$${pool} in \$${ZONE}..."
+                    gcloud compute storage-pools delete "\$${pool}" \
+                      --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet || true
+                  done
+                fi
+                exit "\$$exit_code"
+              }
+              trap cleanup_storage_and_pod EXIT
+              trap 'cleanup_storage_and_pod 143' SIGTERM
+              trap 'cleanup_storage_and_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
@@ -182,6 +210,7 @@ steps:
                   --provisioned-iops=10000 \
                   --provisioned-throughput=1024 \
                   --storage-pool-type=hyperdisk-balanced
+                CREATED_POOLS+=("test-pool-balanced")
               fi
               if ! gcloud compute storage-pools describe test-pool-throughput --project=$PROJECT_ID --zone=\$$ZONE >/dev/null 2>&1; then
                 echo "Storage pool 'test-pool-throughput' does not exist in \$$ZONE. Creating it..."
@@ -191,6 +220,7 @@ steps:
                   --provisioned-capacity=28672GB \
                   --provisioned-throughput=500 \
                   --storage-pool-type=hyperdisk-throughput
+                CREATED_POOLS+=("test-pool-throughput")
               fi
 
               bash tools/add_ttl_label.sh "\$$SG_EXAMPLE"
