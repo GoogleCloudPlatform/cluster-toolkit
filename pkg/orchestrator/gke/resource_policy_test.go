@@ -180,6 +180,7 @@ func TestDescribeResourcePolicy_InvalidAndTransientUncached(t *testing.T) {
 func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 	metaHost := `Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 404 Response: "No service account scopes specified."`
 	metaIP := `Failed to retrieve http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token Status: 404`
+	meta403 := `Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 403 Forbidden: Permission denied`
 	noAcct := `You do not currently have an active account selected.`
 	missingBin := shell.CommandResult{ExitCode: -1, Err: errors.New("executable file not found")}
 	cmd := "gcloud compute resource-policies describe pol --region=us-central1 --project=my-proj --format=json"
@@ -197,12 +198,14 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 		{"403 + missing gcloud -> cached 403 preserving HTTP 403", http.StatusForbidden, missingBin, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
 		{"403 + metadata host 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
 		{"403 + metadata IP 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata 403 -> cached 403 preserving Compute API HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: meta403}, "", ErrResourcePolicyPermissionDenied, "HTTP 403: auth", true},
 		{"403 + no active account -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
 		{"403 + timeout -> uncached DeadlineExceeded", http.StatusForbidden, shell.CommandResult{ExitCode: 124, Err: context.DeadlineExceeded}, "", context.DeadlineExceeded, "", false},
 		{"401 + missing gcloud -> preserves HTTP 401", http.StatusUnauthorized, missingBin, "", nil, "HTTP 401", false},
-		{"401 + metadata host 404 -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", nil, "failed to authenticate", false},
+		{"401 + metadata host 404 -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
 		{"401 + metadata IP 404 -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", nil, "failed to authenticate", false},
-		{"401 + no active account -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", nil, "failed to authenticate", false},
+		{"401 + metadata 403 -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: meta403}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
+		{"401 + no active account -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
 		{"401 + gcloud 403 -> cached permission denied", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}, "", ErrResourcePolicyPermissionDenied, "compute.resourcePolicies.get", true},
 		{"401 + gcloud 500 -> uncached generic remediation error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "HTTPError 500: internal error"}, "", nil, "gcloud compute resource-policies describe failed", false},
 		{"403 + signal-killed gcloud -> does not treat as missing binary", http.StatusForbidden, shell.CommandResult{ExitCode: -1, Err: &exec.ExitError{}}, "", nil, "failed to execute gcloud", false},

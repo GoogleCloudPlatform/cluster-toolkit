@@ -776,6 +776,15 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			wantActive:    false,
 		},
 		{
+			name:          "TPU 7x bypasses static sub-slicing",
+			machineType:   "tpu7x-standard-4t",
+			requestedTopo: "2x2x2",
+			objects: map[string][]unstructured.Unstructured{
+				"topologies": {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			},
+			wantActive: false,
+		},
+		{
 			name:          "No Kueue topologies configured",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",

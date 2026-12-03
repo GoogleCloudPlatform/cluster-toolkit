@@ -118,8 +118,9 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 		return false, nil
 	}
 
-	// Static sub-slicing (logical partitioning) is strictly unsupported for 3D Torus TPUs (v4 and v5p).
-	if config.Is3DTorusTPU(machineType) {
+	// Static sub-slicing (logical partitioning) is unsupported for 3D Torus TPUs (v4 and v5p)
+	// and for TPU 7x (tpu7x), which uses dynamic slicing via the GKE Slice Controller.
+	if config.Is3DTorusTPU(machineType) || strings.Contains(strings.ToLower(machineType), "tpu7x") {
 		return false, nil
 	}
 

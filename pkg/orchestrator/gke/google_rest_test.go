@@ -94,7 +94,9 @@ func TestHasIncompatibleEndpointOverridePath(t *testing.T) {
 		{"https://proxy.example/p/compute/v1/", "/compute/v1", false},
 		{"https://compute.example/compute/beta/", "/compute/v1", true},
 		{"https://compute.example/compute/v1/?a=1", "/compute/v1", true},
+		{"https://compute.example/compute/v1/?", "/compute/v1", true},
 		{"https://compute.example/compute/v1/#frag", "/compute/v1", true},
+		{"https://compute.example/compute/v1/#", "/compute/v1", true},
 		{"://bad", "/compute/v1", true},
 		{"https://container.example/v1beta1/", "/v1", true},
 		{"https://container.example/v1/", "/v1", false},
@@ -124,9 +126,13 @@ func TestIsGCloudNotFoundAndMetadataAuthError(t *testing.T) {
 		{"metadata 404 with scopes response", `Failed to retrieve http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 404 Response: "No service account scopes specified."`, true, false},
 		{"metadata IP with port 80 404", "Failed to retrieve http://169.254.169.254:80/computeMetadata/v1/instance/service-accounts/default/token Status: 404", true, false},
 		{"metadata 401 is unauth", "http://169.254.169.254/computeMetadata/v1/token Status: 401", true, false},
+		{"metadata 403 is unauth", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token Status: 403 Forbidden", true, false},
+		{"metadata permission denied is unauth", "http://metadata.google.internal/computeMetadata/v1/token permission denied", true, false},
 		{"metadata unauthorized text", "http://metadata.google.internal/computeMetadata/v1/token unauthorized", true, false},
 		{"metadata no service account", "http://metadata.google.internal/computeMetadata/v1/token no service account", true, false},
 		{"metadata 503 is neither", "http://metadata.google.internal/computeMetadata/v1/token Status: 503", false, false},
+		{"metadata 503 with 401 digits is neither", "http://metadata.google.internal/computeMetadata/v1/token Status: 503 error_id=94012", false, false},
+		{"compute API 403 is not unauth", "ERROR: HTTPError 403: Required 'compute.resourcePolicies.get' permission", false, false},
 		{"unauth with not found phrase", "You do not currently have an active account selected. Token file not found.", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -293,3 +293,59 @@ func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
 		t.Fatalf("ns-dyn/static-lq = (dyn=%v, err=%v), want (true, nil)", dyn3, err)
 	}
 }
+
+func TestResolveTPURequirements_MixedClusterStaticTPU7xNotStaticSlicing(t *testing.T) {
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.namespace = "default"
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckWithActive("ds-ac", sliceAdmissionCheckController, "True")},
+			"localqueues": {
+				testLocalQueueObject("default", "static-lq", "static-cq"),
+				testLocalQueueObject("default", "dyn-lq", "dyn-cq"),
+			},
+			"clusterqueues": {
+				testCQSpec("static-cq", map[string]any{}),
+				testCQSpec("dyn-cq", map[string]any{"admissionChecks": []any{"ds-ac"}}),
+			},
+		},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:            "static-pool",
+			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}},
+			PlacementPolicy: &gkePlacementPolicy{PolicyName: "static-pol", TpuTopology: "2x2x2", AcceleratorTopologyMode: "AUTO_CONNECT"},
+		},
+		{
+			Name:            "dyn-pool",
+			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "4x4x4"}},
+			PlacementPolicy: &gkePlacementPolicy{PolicyName: "dyn-pol", TpuTopology: "4x4x4", AcceleratorTopologyMode: "PROVISION_ONLY"},
+		},
+	}
+
+	staticJob := &orchestrator.JobDefinition{
+		ComputeType: "tpu7x-standard-4t", MachineType: "tpu7x-standard-4t", Topology: "2x2x2",
+		ClusterLocation: "us-central1-a", ProjectID: "my-proj", KueueQueueName: "static-lq",
+	}
+	isDyn, isStatic, err := orc.resolveTPURequirements(staticJob)
+	if err != nil || isDyn || isStatic {
+		t.Fatalf("static-lq resolveTPURequirements = (dyn=%v, static=%v, err=%v), want (false, false, nil)", isDyn, isStatic, err)
+	}
+	if staticJob.PlacementPolicy != "static-pol" {
+		t.Errorf("static-lq PlacementPolicy = %q, want %q", staticJob.PlacementPolicy, "static-pol")
+	}
+
+	dynJob := &orchestrator.JobDefinition{
+		ComputeType: "tpu7x-standard-4t", MachineType: "tpu7x-standard-4t", Topology: "2x2x2",
+		ClusterLocation: "us-central1-a", ProjectID: "my-proj", KueueQueueName: "dyn-lq",
+	}
+	isDyn, isStatic, err = orc.resolveTPURequirements(dynJob)
+	if err != nil || !isDyn || isStatic {
+		t.Fatalf("dyn-lq resolveTPURequirements = (dyn=%v, static=%v, err=%v), want (true, false, nil)", isDyn, isStatic, err)
+	}
+	if dynJob.PlacementPolicy != "" {
+		t.Errorf("dyn-lq PlacementPolicy = %q, want empty", dynJob.PlacementPolicy)
+	}
+}

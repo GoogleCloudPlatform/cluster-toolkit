@@ -108,7 +108,16 @@ var (
 		"could not fetch an oauth2 token",
 	}
 
-	gcloudHTTP404Pattern = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
+	gcloudHTTP404Pattern            = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
+	gcloudMetadataAuthStatusPattern = regexp.MustCompile(`(?:^|[\s(:=])(?:401|403|404)(?:$|[\s),.:;}])`)
+	gcloudMetadataAuthMarkers       = []string{
+		"not found",
+		"unauthorized",
+		"forbidden",
+		"permission denied",
+		"permission_denied",
+		"no service account",
+	}
 )
 
 func (e *gkeAPIStatusError) Error() string {
@@ -279,7 +288,7 @@ func hasIncompatibleEndpointOverridePath(raw, pathPrefix string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || strings.ContainsAny(raw, "?#") {
 		return true
 	}
 	cleanPath := strings.TrimRight(u.Path, "/")
@@ -513,15 +522,11 @@ func isGKEAPIStatus(err error, statusCode int) bool {
 	return errors.As(err, &statusErr) && statusErr.StatusCode == statusCode
 }
 
-// isGCloudMetadataAuthError detects GCE metadata-server 404/401 auth failures (e.g., VMs without
-// default service-account scopes) so isGCloudNotFound does not misclassify them as missing resources.
+// isGCloudMetadataAuthError detects GCE metadata-server 401/403/404 auth failures (e.g., VMs without
+// default service-account scopes or token access) so callers do not misclassify them as missing or forbidden target resources.
 func isGCloudMetadataAuthError(lower string) bool {
 	return strings.Contains(lower, "/computemetadata/") &&
-		(gcloudHTTP404Pattern.MatchString(lower) ||
-			strings.Contains(lower, "not found") ||
-			strings.Contains(lower, "401") ||
-			strings.Contains(lower, "unauthorized") ||
-			strings.Contains(lower, "no service account"))
+		(gcloudMetadataAuthStatusPattern.MatchString(lower) || containsAnyMarker(lower, gcloudMetadataAuthMarkers))
 }
 
 func isGCloudUnauthenticated(stderr string) bool {

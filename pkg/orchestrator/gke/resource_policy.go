@@ -198,9 +198,13 @@ func (g *GKEOrchestrator) classifyResourcePolicyGCloudErr(shortPolicyName, regio
 		if isGKEAPIStatus(inProcessErr, http.StatusForbidden) {
 			return g.cacheInProcessForbidden(shortPolicyName, inProcessErr, fmt.Sprintf("gcloud fallback unauthenticated: %s", stderr))
 		}
+		detail := stderr
+		if cause := formatInProcessFallbackCause(inProcessErr); cause != "" {
+			detail = fmt.Sprintf("%s (and gcloud fallback failed: %s)", cause, stderr)
+		}
 		return nil, fmt.Errorf("failed to authenticate when describing compute resource policy %q in region %s (project %s): %s\n"+
 			"To resolve this issue, configure Application Default Credentials ('gcloud auth application-default login') or authenticate gcloud ('gcloud auth login')",
-			shortPolicyName, region, projectID, stderr)
+			shortPolicyName, region, projectID, detail)
 	}
 	if isPermissionDenied(stderr) {
 		return g.cacheResourcePolicyDenied(shortPolicyName, stderr)
