@@ -661,9 +661,10 @@ func requiredResourceLabel(needCPU, needMem bool) string {
 	}
 }
 
-// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
-// reusing the per-submission cache populated during LocalQueue discovery when available.
-func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
+// lookupLocalQueueClusterQueue resolves localQueueName in ns to its bound ClusterQueue name,
+// reusing the kueueVersionMu-guarded session cache when populated and returning raw client errors
+// so callers can apply their own 403/404 handling.
+func (g *GKEOrchestrator) lookupLocalQueueClusterQueue(localQueueName, ns string) (string, error) {
 	g.kueueVersionMu.Lock()
 	cached, ok := g.localQueueClusterQueues[ns+"/"+localQueueName]
 	g.kueueVersionMu.Unlock()
@@ -672,15 +673,11 @@ func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string
 	}
 	kc, err := g.requireKubeClient()
 	if err != nil {
-		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+		return "", err
 	}
 	obj, err := g.getKueueResource(kc, "localqueues", ns, localQueueName)
 	if err != nil {
-		if k8s.IsForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to read LocalQueue %q in namespace %q (403 Forbidden). Skipping ClusterQueue resource coverage validation.", localQueueName, ns)
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+		return "", err
 	}
 	var specCQ string
 	if obj != nil {
@@ -688,6 +685,20 @@ func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string
 	}
 	resolved := cmp.Or(strings.TrimSpace(specCQ), localQueueName)
 	g.setLocalQueueClusterQueue(ns, localQueueName, resolved)
+	return resolved, nil
+}
+
+// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
+// reusing the per-submission cache populated during LocalQueue discovery when available.
+func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
+	resolved, err := g.lookupLocalQueueClusterQueue(localQueueName, ns)
+	if err != nil {
+		if k8s.IsForbiddenError(err) {
+			logging.Warn("Insufficient RBAC permissions to read LocalQueue %q in namespace %q (403 Forbidden). Skipping ClusterQueue resource coverage validation.", localQueueName, ns)
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+	}
 	return resolved, nil
 }
 
@@ -1005,8 +1016,10 @@ func (g *GKEOrchestrator) needsKueueUpgrade(probe kueueAddonProbe) bool {
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) error {
-	if g.mode != orchestrator.TypeK8s && g.checkDynamicSlicingViaGKE() {
-		return fmt.Errorf("automatic Kueue installation/modification blocked: cluster %s is set up for Dynamic-Slicing (found 'PROVISION_ONLY' in node pool placementPolicy). Automatic installation or modification of Kueue could conflict with custom topology configurations. Please install Kueue and required CRDs manually", clusterName)
+	if g.mode != orchestrator.TypeK8s {
+		if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
+			return fmt.Errorf("automatic Kueue installation/modification blocked: cluster %s is set up for Dynamic-Slicing (%s). Automatic installation or modification of Kueue could conflict with custom topology configurations. Please install Kueue and required CRDs manually", clusterName, reason)
+		}
 	}
 	return nil
 }

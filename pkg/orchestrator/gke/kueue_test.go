@@ -3560,3 +3560,50 @@ func TestDeleteAllKueueResources_InvalidatesKueueCaches(t *testing.T) {
 		t.Errorf("DeleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
 	}
 }
+
+func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
+	t.Run("sliceControllerConfig enabled blocks without claiming PROVISION_ONLY", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{
+			SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true},
+		}
+		err := orc.checkDynamicSlicingBlocksKueue("ds-cluster")
+		if err == nil {
+			t.Fatalf("expected error when sliceControllerConfig.enabled=true")
+		}
+		if !strings.Contains(err.Error(), "sliceControllerConfig.enabled") {
+			t.Errorf("err = %q, want mention of sliceControllerConfig.enabled", err.Error())
+		}
+		if strings.Contains(err.Error(), "PROVISION_ONLY") {
+			t.Errorf("err = %q, must not mention PROVISION_ONLY when triggered by sliceControllerConfig", err.Error())
+		}
+	})
+
+	t.Run("PROVISION_ONLY node pool blocks without claiming sliceControllerConfig", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.NodePools = []gkeJobNodePool{{
+			Name:            "np-ds",
+			PlacementPolicy: &gkePlacementPolicy{AcceleratorTopologyMode: "PROVISION_ONLY"},
+		}}
+		err := orc.checkDynamicSlicingBlocksKueue("ds-cluster")
+		if err == nil {
+			t.Fatalf("expected error when node pool has PROVISION_ONLY")
+		}
+		if !strings.Contains(err.Error(), "PROVISION_ONLY") {
+			t.Errorf("err = %q, want mention of PROVISION_ONLY", err.Error())
+		}
+		if strings.Contains(err.Error(), "sliceControllerConfig") {
+			t.Errorf("err = %q, must not mention sliceControllerConfig when triggered by PROVISION_ONLY", err.Error())
+		}
+	})
+
+	t.Run("static cluster with sliceControllerConfig disabled allows install", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{
+			SliceControllerConfig: &gkeSliceControllerConfig{Enabled: false},
+		}
+		if err := orc.checkDynamicSlicingBlocksKueue("static-cluster"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
