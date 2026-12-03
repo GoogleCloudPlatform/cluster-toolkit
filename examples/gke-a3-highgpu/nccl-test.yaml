@@ -13,6 +13,7 @@
 # limitations under the License.
 
 # Upstream source: https://raw.githubusercontent.com/GoogleCloudPlatform/container-engine-accelerators/master/gpudirect-tcpx/nccl-test.yaml
+# Local change: nccl-configmap defaultMode is set to 493 (0755) instead of 0777.
 apiVersion: v1
 kind: Service
 metadata:
@@ -119,7 +120,7 @@ spec:
   - name: config-volume
     configMap:
       name: nccl-configmap
-      defaultMode: 0777
+      defaultMode: 493  # 0755
   - name: libraries
     hostPath:
       path: /home/kubernetes/bin/nvidia/lib64
@@ -221,7 +222,7 @@ spec:
   - name: config-volume
     configMap:
       name: nccl-configmap
-      defaultMode: 0777
+      defaultMode: 493  # 0755
   - name: libraries
     hostPath:
       path: /home/kubernetes/bin/nvidia/lib64

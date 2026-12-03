@@ -689,7 +689,8 @@ func TestSummaryLines_TPUAndExplicitModes(t *testing.T) {
 				Slices:             []SliceInfo{{Name: "s1", Ready: true}},
 				TPU:                &TPUInventory{DefaultSliceName: "s1"},
 			},
-			wantParts: []string{"Kubernetes explicit mode active (label scheme: tpu-slice, TPU slice API detected).", "Default slice: s1."},
+			wantParts:   []string{"Kubernetes explicit mode active (label scheme: tpu-slice, TPU slice API detected).", "TPU pool: 1 ready slice."},
+			forbidParts: []string{"Default slice:"},
 		},
 		{
 			name: "healthy GKE TPU pool does not report missing slice",
@@ -712,12 +713,17 @@ func TestSummaryLines_TPUAndExplicitModes(t *testing.T) {
 			forbidParts: []string{"no active slice", "no ready slice", "machine=ct6e-standard-4t"},
 		},
 		{
-			name: "tpu pool with ready slice and distinct node pool",
+			name: "tpu pool with ready slices and distinct node pool",
 			inv: &Inventory{
 				LabelScheme: SchemeTPUSlice,
 				TotalNodes:  2,
 				ReadyNodes:  2,
 				TPUPoolCap:  &PoolCapacity{NodePoolName: "tpu-pool-a", MachineType: "tpu7x-standard-4t"},
+				Slices: []SliceInfo{
+					{Name: "s1", TPUType: "tpu7x", Ready: true},
+					{Name: "s2", TPUType: "tpu7x", Ready: true},
+					{Name: "s-unlabeled", TPUType: "tpu7x", Ready: true, NodesLabeledKnown: true, NodesLabeled: false},
+				},
 				TPU: &TPUInventory{
 					TPUType:          "tpu7x",
 					MachineType:      "tpu7x-standard-4t",
@@ -728,7 +734,8 @@ func TestSummaryLines_TPUAndExplicitModes(t *testing.T) {
 					DefaultSliceName: "s1",
 				},
 			},
-			wantParts: []string{"tpu7x", "pool=tpu-pool-a", "2/2 ready Kubernetes nodes", "Default slice: s1", "2/2 ready nodes"},
+			wantParts:   []string{"tpu7x", "pool=tpu-pool-a", "2/2 ready Kubernetes nodes", "TPU pool: 2 ready slices", "2/2 ready nodes"},
+			forbidParts: []string{"Default slice:"},
 		},
 		{
 			name: "tpu pool with unready slice",
@@ -1259,15 +1266,22 @@ func TestDiscoverInventory_IntelGPUMetadataOnlyAndFallbackKeys(t *testing.T) {
 	}
 }
 
-func TestDiscoverInventory_Day2TPUPoolRankingAndTerminatingObjects(t *testing.T) {
+func TestIsBetterTPUPool_RankingOrder(t *testing.T) {
 	t.Parallel()
 	// Healthy 4/4 TPU pool must beat a mostly-drained 1/8 TPU pool.
 	degraded := PoolCapacity{MachineType: "ct6e-standard-4t", TotalNodes: 8, ReadyNodes: 1}
 	healthy := PoolCapacity{MachineType: "ct6e-standard-8t", TotalNodes: 4, ReadyNodes: 4}
-	if !isBetterTPUPool("pool-healthy", healthy, false, "pool-degraded", &degraded, false) {
+	if !isBetterTPUPool("pool-healthy", healthy, "pool-degraded", &degraded) {
 		t.Errorf("expected healthy 4/4 TPU pool to beat degraded 1/8 TPU pool")
 	}
+	ctrl := PoolCapacity{MachineType: "ct6e-standard-4t", TotalNodes: 8, ReadyNodes: 8, IsControlPlane: true}
+	if !isBetterTPUPool("pool-worker", degraded, "pool-ctrl", &ctrl) {
+		t.Errorf("expected worker TPU pool to beat control-plane TPU pool")
+	}
+}
 
+func TestDiscoverInventory_Day2TPUPoolRankingAndTerminatingObjects(t *testing.T) {
+	t.Parallel()
 	// Terminating Node, Slice, and PartitionTree (metadata.deletionTimestamp set) must not be ready/active.
 	const deletionTS = "2026-11-23T00:00:00Z"
 	termNode := makeNode("tpu-term", map[string]string{
@@ -1392,4 +1406,653 @@ func TestDiscoverInventory_SingleHost1tAnd8tSliceRejection(t *testing.T) {
 	if err != nil || inv1t.TPU == nil || inv1t.TPU.DefaultSliceName != "" {
 		t.Fatalf("1t pool = (%+v, %v), want empty DefaultSliceName (rejecting 2x4)", inv1t, err)
 	}
+}
+
+func TestDiscoverInventory_ObservedSelectorLabelsAndGPUResourceNames(t *testing.T) {
+	t.Parallel()
+	migNode := makeNode("mig-0", map[string]string{
+		InstanceTypeLabel:     "a3-mig-host",
+		NvidiaGPUProductLabel: "NVIDIA-A100-SXM4-80GB",
+	}, map[string]interface{}{
+		"cpu":                    "64",
+		"nvidia.com/mig-1g.10gb": "2",
+		"nvidia.com/mig-3g.40gb": "1",
+	}, true)
+	amdNode := makeNode("amd-0", map[string]string{
+		InstanceTypeLabel: "mi300x-node",
+	}, map[string]interface{}{
+		"cpu":         "128",
+		"amd.com/gpu": "8",
+	}, true)
+
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
+			NodeGVR: {migNode, amdNode},
+		},
+	}, &fakeAPIGroupChecker{}, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory failed: %v", err)
+	}
+	assertObservedGPUPool(t, inv, "a3-mig-host", 2, "nvidia.com/mig-1g.10gb", "a3-mig-host", "NVIDIA-A100-SXM4-80GB")
+	assertObservedGPUPool(t, inv, "mi300x-node", 8, "amd.com/gpu", "mi300x-node", "")
+}
+
+func assertObservedGPUPool(t *testing.T, inv *Inventory, machineType string, wantGPUs int, wantRes, wantInst, wantProd string) {
+	t.Helper()
+	for _, p := range inv.Pools {
+		if p.MachineType != machineType {
+			continue
+		}
+		if p.GPUsPerNode != wantGPUs || p.GPUResourceName != wantRes || p.InstanceTypeLabel != wantInst || p.GPUProductLabel != wantProd {
+			t.Errorf("pool %q = %+v, want gpus=%d res=%q inst=%q prod=%q", machineType, p, wantGPUs, wantRes, wantInst, wantProd)
+		}
+		return
+	}
+	t.Fatalf("missing pool %q in %+v", machineType, inv.Pools)
+}
+
+func TestObservedLabel_ConflictAndMissingClearValue(t *testing.T) {
+	t.Parallel()
+	var conflict observedLabel
+	conflict.observe("a")
+	conflict.observe("b")
+	if got := conflict.resolved(); got != "" {
+		t.Errorf("conflicting observedLabel.resolved() = %q, want empty", got)
+	}
+	var missing observedLabel
+	missing.observe("a")
+	missing.observe("")
+	if got := missing.resolved(); got != "" {
+		t.Errorf("partial observedLabel.resolved() = %q, want empty", got)
+	}
+}
+
+func TestIsNotFoundOrNoMatchErrorAndFirstNonEmpty(t *testing.T) {
+	t.Parallel()
+	gr := schema.GroupResource{Group: "jobset.x-k8s.io", Resource: "jobsets"}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "typed_not_found", err: apierrors.NewNotFound(gr, "j1"), want: true},
+		{name: "wrapped_typed_forbidden", err: fmt.Errorf("lookup failed: %w", apierrors.NewForbidden(gr, "j1", errors.New("could not find the requested resource"))), want: false},
+		{name: "typed_no_match", err: &meta.NoResourceMatchError{PartialResource: TPUSliceGVR}, want: true},
+		{name: "typed_no_kind_match", err: &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "jobset.x-k8s.io", Kind: "JobSet"}}, want: true},
+		{name: "typed_forbidden_with_misleading_msg", err: apierrors.NewForbidden(gr, "j1", errors.New("could not find the requested resource")), want: false},
+		{name: "url_error_with_fallback_phrase", err: &url.Error{Op: "Get", URL: "https://apiserver", Err: errors.New("the server could not find the requested resource")}, want: false},
+		{name: "kubectl_not_found_stderr", err: errors.New(`Error from server (NotFound): jobsets.jobset.x-k8s.io "j1" not found`), want: true},
+		{name: "kubectl_forbidden_with_misleading_msg", err: errors.New(`Error from server (Forbidden): the server could not find the requested resource`), want: false},
+		{name: "kubectl_internal_error_with_no_matches_phrase", err: errors.New(`Error from server (InternalError): no matches for kind "JobSet"`), want: false},
+		{name: "kubectl_no_resource_type", err: errors.New(`error: the server doesn't have a resource type "jobsets"`), want: true},
+		{name: "kubectl_no_matches_for_kind", err: errors.New(`no matches for kind "JobSet" in version "jobset.x-k8s.io/v1alpha2"`), want: true},
+		{name: "kubectl_could_not_find_resource", err: errors.New(`the server could not find the requested resource`), want: true},
+		{name: "forbidden_on_resource_named_notfound", err: errors.New(`Error from server (Forbidden): jobs.batch "job-notfound" is forbidden`), want: false},
+		{name: "missing_exec_plugin_not_found", err: errors.New(`exec: "gke-gcloud-auth-plugin": executable file not found in $PATH`), want: false},
+		{name: "generic_error", err: errors.New("connection refused"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsNotFoundOrNoMatchError(tc.err); got != tc.want {
+				t.Errorf("IsNotFoundOrNoMatchError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+	if IsNoMatchError(apierrors.NewNotFound(gr, "j1")) {
+		t.Errorf("IsNoMatchError must return false for object-level 404 NotFound")
+	}
+	if !IsNoMatchError(apierrors.NewNotFound(gr, "the server could not find the requested resource")) {
+		t.Errorf("IsNoMatchError must return true for missing-CRD 404 StatusError")
+	}
+	if !IsNoMatchError(&meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "jobset.x-k8s.io", Kind: "JobSet"}}) {
+		t.Errorf("IsNoMatchError must return true for *meta.NoKindMatchError")
+	}
+	if got := firstNonEmpty("", "   ", "  first  ", "second"); got != "first" {
+		t.Errorf("firstNonEmpty = %q, want first", got)
+	}
+	if got := firstNonEmpty("", " "); got != "" {
+		t.Errorf("firstNonEmpty(blank) = %q, want empty", got)
+	}
+}
+
+func TestDiscoverInventory_MIGPoolSplitAndRoleFlags(t *testing.T) {
+	t.Parallel()
+	mig1g := makeNode("gpu-mig-1g", map[string]string{
+		InstanceTypeLabel:     "a2-highgpu-1g",
+		NvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-1g.5gb": "7"}, true)
+	mig3g := makeNode("gpu-mig-3g", map[string]string{
+		InstanceTypeLabel:     "a2-highgpu-1g",
+		NvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-3g.20gb": "2"}, true)
+	ctrlNode := makeNode("ctrl-1", map[string]string{
+		InstanceTypeLabel:     "n2-standard-8",
+		ControlPlaneRoleLabel: "",
+	}, map[string]interface{}{"cpu": "8"}, true)
+	sysNode := makeNodeWithSpec("sys-1", map[string]string{
+		InstanceTypeLabel: "n2-standard-8",
+		GKENodePoolLabel:  "addons",
+	}, map[string]interface{}{"cpu": "8"}, true, false, []interface{}{
+		map[string]interface{}{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"},
+	})
+
+	lister := &fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
+			NodeGVR: {mig1g, mig3g, ctrlNode, sysNode},
+		},
+	}
+	inv, err := DiscoverInventory(lister, nil, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+	migRes := map[string]int{}
+	sawCtrl, sawSys := false, false
+	for _, p := range inv.Pools {
+		if p.IsGPU {
+			migRes[p.GPUResourceName] = p.GPUsPerNode
+		}
+		if p.IsControlPlane {
+			sawCtrl = true
+		}
+		if p.IsSystemPool {
+			sawSys = true
+		}
+	}
+	if migRes["nvidia.com/mig-1g.5gb"] != 7 || migRes["nvidia.com/mig-3g.20gb"] != 2 {
+		t.Errorf("heterogeneous MIG pools were not split by gpuResourceName: got %v", migRes)
+	}
+	if !sawCtrl || !sawSys {
+		t.Errorf("expected IsControlPlane and IsSystemPool flags to be populated, got sawCtrl=%v sawSys=%v", sawCtrl, sawSys)
+	}
+}
+
+func TestIsGPUResourceName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		key  string
+		want bool
+	}{
+		{"nvidia.com/gpu", true},
+		{"nvidia.com/mig-1g.5gb", true},
+		{"amd.com/gpu", true},
+		{"gpu.intel.com/i915", true},
+		{"gpu.intel.com/xe", true},
+		{"gpu.intel.com/millicores", false},
+		{"gpu.intel.com/tiles", false},
+		{"gpu.intel.com/memory.max", false},
+		{"gpu.intel.com/i915_monitoring", false},
+		{"google.com/tpu", false},
+		{"cpu", false},
+	}
+	for _, tc := range cases {
+		if got := IsGPUResourceName(tc.key); got != tc.want {
+			t.Errorf("IsGPUResourceName(%q) = %v, want %v", tc.key, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoverInventory_GKEAccelLabelTerminatingSliceAndExplicitNoMatch(t *testing.T) {
+	t.Parallel()
+	migNode := makeNode("mig-only", map[string]string{
+		InstanceTypeLabel:     "a2-highgpu-1g",
+		GKENodePoolLabel:      "mig-pool",
+		NvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-1g.5gb": "7"}, true)
+	gkeNode := makeNode("gke-gpu", map[string]string{
+		InstanceTypeLabel:   "g2-standard-8",
+		GKENodePoolLabel:    "l4-pool",
+		GKEAcceleratorLabel: "nvidia-l4",
+	}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true)
+
+	termSlice := makeSliceCRD("term-slice", "", "tpu7x", "2x2x1", "True", "Ready", nil)
+	termSlice.Object["metadata"].(map[string]interface{})["deletionTimestamp"] = "2026-11-25T10:00:00Z"
+
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
+			NodeGVR:     {migNode, gkeNode},
+			TPUSliceGVR: {termSlice},
+		},
+	}, &fakeAPIGroupChecker{groups: map[string]bool{TPUSliceAPIGroupVersion: true}}, DiscoverOptions{
+		LabelSchemeOverride: SchemeTPUSlice,
+		HardwareResolver:    testHardwareResolver{},
+	})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+	for _, p := range inv.Pools {
+		if p.NodePoolName == "mig-pool" && p.GKEAcceleratorLabel != "" {
+			t.Errorf("mig-pool without GKE accelerator label must have empty GKEAcceleratorLabel, got %q", p.GKEAcceleratorLabel)
+		}
+		if p.NodePoolName == "l4-pool" && p.GKEAcceleratorLabel != "nvidia-l4" {
+			t.Errorf("l4-pool GKEAcceleratorLabel = %q, want nvidia-l4", p.GKEAcceleratorLabel)
+		}
+	}
+	if len(inv.Slices) != 1 || inv.Slices[0].Ready || inv.Slices[0].State != "Terminating" {
+		t.Errorf("terminating slice = %+v, want Ready=false State=Terminating", inv.Slices)
+	}
+
+	// ExplicitMode + SchemeTPUSlice + NoMatch on Slice CRDs must set SliceInventoryUnavailable = true.
+	explicitInv, err := DiscoverInventory(&fakeDiscoveryLister{
+		errGVR: map[schema.GroupVersionResource]error{
+			NodeGVR:            apierrors.NewForbidden(NodeGVR.GroupResource(), "", errors.New("denied")),
+			TPUSliceGVR:        apierrors.NewNotFound(TPUSliceGVR.GroupResource(), "the server could not find the requested resource"),
+			TPUSliceV1Beta1GVR: apierrors.NewNotFound(TPUSliceV1Beta1GVR.GroupResource(), "the server could not find the requested resource"),
+		},
+	}, nil, DiscoverOptions{LabelSchemeOverride: SchemeTPUSlice, HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory(explicit NoMatch) err = %v", err)
+	}
+	if !explicitInv.SliceInventoryUnavailable {
+		t.Errorf("expected SliceInventoryUnavailable=true when ExplicitMode+tpu-slice gets NoMatch on Slice CRDs")
+	}
+}
+
+func TestDiscoverInventory_TimeSlicedGPUAndObservedGKETPULabel(t *testing.T) {
+	t.Parallel()
+	if !IsGPUResourceName("nvidia.com/gpu.shared") {
+		t.Errorf("IsGPUResourceName(nvidia.com/gpu.shared) = false, want true")
+	}
+
+	sharedGPUNode := makeNode("gpu-shared-0", map[string]string{
+		InstanceTypeLabel:     "g2-standard-12",
+		NvidiaGPUProductLabel: "NVIDIA-L4-SHARED",
+		GKENodePoolLabel:      "shared-l4-pool",
+	}, map[string]interface{}{"cpu": "12", "memory": "48Gi", "nvidia.com/gpu.shared": "4"}, true)
+
+	ct5lNode := makeNode("tpu-ct5l-0", map[string]string{
+		InstanceTypeLabel:      "ct5l-hightpu-8t",
+		GKETPUAcceleratorLabel: "tpu-v5-lite-device",
+		GKETPUTopologyLabel:    "2x4",
+		GKENodePoolLabel:       "v5e-pool",
+	}, map[string]interface{}{"cpu": "224", "memory": "400Gi", "google.com/tpu": "8"}, true)
+
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
+			NodeGVR: {sharedGPUNode, ct5lNode},
+		},
+	}, nil, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+	var checkedShared, checkedCT5L bool
+	for _, p := range inv.Pools {
+		switch p.NodePoolName {
+		case "shared-l4-pool":
+			checkedShared = true
+			if !p.IsGPU || p.GPUsPerNode != 4 || p.GPUResourceName != "nvidia.com/gpu.shared" {
+				t.Errorf("shared-l4-pool = %+v, want IsGPU=true GPUsPerNode=4 GPUResourceName=nvidia.com/gpu.shared", p)
+			}
+		case "v5e-pool":
+			checkedCT5L = true
+			if !p.IsTPU || p.GKETPUAcceleratorLabel != "tpu-v5-lite-device" {
+				t.Errorf("v5e-pool = %+v, want IsTPU=true GKETPUAcceleratorLabel=tpu-v5-lite-device", p)
+			}
+		}
+	}
+	if !checkedShared || !checkedCT5L {
+		t.Fatalf("missing expected pools (checkedShared=%v checkedCT5L=%v): %+v", checkedShared, checkedCT5L, inv.Pools)
+	}
+}
+
+func TestDiscoverInventory_NodesNotReadySliceStateAndPoolComparator(t *testing.T) {
+	t.Parallel()
+	// Downgrading a Ready Slice CR because of NotReady nodes must update State to NodesNotReady (ready/expected).
+	degradedSlice := makeSliceCRD("s-degraded", "", "tpu7x", "2x2x4", "True", "SliceReady", nil)
+	nodes := []unstructured.Unstructured{
+		makeNode("n0", map[string]string{TPUSliceNameLabel: "s-degraded", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, true),
+		makeNode("n1", map[string]string{TPUSliceNameLabel: "s-degraded", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, true),
+		makeNode("n2", map[string]string{TPUSliceNameLabel: "s-degraded", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, true),
+		makeNode("n3", map[string]string{TPUSliceNameLabel: "s-degraded", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, false),
+	}
+	sliceInv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
+			NodeGVR:     nodes,
+			TPUSliceGVR: {degradedSlice},
+		},
+	}, &fakeAPIGroupChecker{groups: map[string]bool{TPUSliceAPIGroupVersion: true}}, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory(degraded slice) err = %v", err)
+	}
+	if len(sliceInv.Slices) != 1 || sliceInv.Slices[0].Ready || sliceInv.Slices[0].State != "NodesNotReady (3/4)" {
+		t.Errorf("degraded slice = %+v, want Ready=false State=\"NodesNotReady (3/4)\"", sliceInv.Slices)
+	}
+
+	// Unified pool preference comparator: non-control-plane > usable accel > non-system > ReadyNodes.
+	ctrlReady := PoolCapacity{IsControlPlane: true, ReadyNodes: 1}
+	workerUnready := PoolCapacity{IsControlPlane: false, ReadyNodes: 0}
+	if !IsBetterPool("worker", workerUnready, "ctrl", ctrlReady) {
+		t.Errorf("non-control-plane worker must outrank ready control-plane node")
+	}
+	if top := TopPreferredPools([]PoolCapacity{ctrlReady, workerUnready}); len(top) != 1 || top[0].IsControlPlane {
+		t.Errorf("TopPreferredPools = %+v, want single worker pool", top)
+	}
+	brokenWorkerGPU := PoolCapacity{IsGPU: true, GPUsPerNode: 0, ReadyNodes: 1}
+	healthySysGPU := PoolCapacity{IsGPU: true, GPUsPerNode: 4, IsSystemPool: true, ReadyNodes: 1}
+	if !IsBetterPool("sys-gpu", healthySysGPU, "broken-gpu", brokenWorkerGPU) {
+		t.Errorf("healthy system GPU pool must outrank broken 0-GPU worker pool")
+	}
+
+	// Node-derived slice (nodes-200 / slices-403) with NotReady node must populate NodesNotReady State.
+	derivedNodes := []unstructured.Unstructured{
+		makeNode("dn0", map[string]string{TPUSliceNameLabel: "s-node-only", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, true),
+		makeNode("dn1", map[string]string{TPUSliceNameLabel: "s-node-only", TPUSliceTypeLabel: "tpu7x"}, map[string]interface{}{"google.com/tpu": "4"}, false),
+	}
+	derivedInv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR:  map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: derivedNodes},
+		errGVR: map[schema.GroupVersionResource]error{TPUSliceGVR: apierrors.NewForbidden(TPUSliceGVR.GroupResource(), "", errors.New("denied"))},
+	}, &fakeAPIGroupChecker{groups: map[string]bool{TPUSliceAPIGroupVersion: true}}, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+	if err != nil {
+		t.Fatalf("DiscoverInventory(node-derived degraded slice) err = %v", err)
+	}
+	if len(derivedInv.Slices) != 1 || derivedInv.Slices[0].Ready || derivedInv.Slices[0].State != "NodesNotReady (1/2)" {
+		t.Errorf("node-derived degraded slice = %+v, want Ready=false State=\"NodesNotReady (1/2)\"", derivedInv.Slices)
+	}
+}
+
+func TestPoolCapacity_HasUsableCapacity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		pool PoolCapacity
+		want bool
+	}{
+		{name: "tpu_with_chips", pool: PoolCapacity{IsTPU: true, TPUsPerNode: 4}, want: true},
+		{name: "tpu_zero_chips", pool: PoolCapacity{IsTPU: true, TPUsPerNode: 0}, want: false},
+		{name: "gpu_with_chips", pool: PoolCapacity{IsGPU: true, GPUsPerNode: 8}, want: true},
+		{name: "gpu_zero_chips", pool: PoolCapacity{IsGPU: true, GPUsPerNode: 0}, want: false},
+		{name: "cpu_pool", pool: PoolCapacity{AllocatableCPUMilli: 4000}, want: true},
+	}
+	for _, tc := range cases {
+		if got := tc.pool.HasUsableCapacity(); got != tc.want {
+			t.Errorf("%s: HasUsableCapacity() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoverInventory_OmittedTopologyAndAmbiguousSliceDoNotFabricate4t(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		spec        map[string]interface{}
+		wantMachine string
+		wantChips   int
+	}{
+		{"v6e_omitted_topo", map[string]interface{}{"type": "v6e"}, "", 0},
+		{"tpu7x_omitted_topo", map[string]interface{}{"type": "tpu7x"}, "", 0},
+		{"v6e_ambiguous_2x4", map[string]interface{}{"type": "v6e", "topology": "2x4"}, "", 0},
+		{"v5p_omitted_topo_single_host", map[string]interface{}{"type": "v5p"}, "ct5p-hightpu-4t", 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sliceObj := unstructured.Unstructured{
+				Object: map[string]interface{}{
+					"metadata": map[string]interface{}{"name": "s-" + tc.name},
+					"spec":     tc.spec,
+					"status": map[string]interface{}{
+						"conditions": []interface{}{
+							map[string]interface{}{"type": "Ready", "status": "True", "reason": "READY"},
+						},
+					},
+				},
+			}
+			inv, err := DiscoverInventory(&fakeDiscoveryLister{
+				byGVR:  map[schema.GroupVersionResource][]unstructured.Unstructured{TPUSliceGVR: {sliceObj}},
+				errGVR: map[schema.GroupVersionResource]error{NodeGVR: apierrors.NewForbidden(NodeGVR.GroupResource(), "", errors.New("denied"))},
+			}, &fakeAPIGroupChecker{groups: map[string]bool{TPUSliceAPIGroupVersion: true}}, DiscoverOptions{HardwareResolver: testHardwareResolver{}})
+			if err != nil {
+				t.Fatalf("DiscoverInventory err = %v", err)
+			}
+			if inv.TPU == nil || inv.TPU.MachineType != tc.wantMachine || inv.TPU.ChipsPerNode != tc.wantChips {
+				t.Errorf("inv.TPU = %+v, want MachineType=%q ChipsPerNode=%d", inv.TPU, tc.wantMachine, tc.wantChips)
+			}
+		})
+	}
+}
+
+func TestInventory_HasGPUPools(t *testing.T) {
+	t.Parallel()
+	var nilInv *Inventory
+	if nilInv.HasGPUPools() {
+		t.Error("nil Inventory.HasGPUPools() = true, want false")
+	}
+	if (&Inventory{}).HasGPUPools() {
+		t.Error("empty Inventory.HasGPUPools() = true, want false")
+	}
+	cpuOnly := &Inventory{
+		PoolNames: []string{"cpu"},
+		Pools:     map[string]PoolCapacity{"cpu": {MachineType: "n2-standard-32", AllocatableCPUMilli: 31000, ReadyNodes: 1}},
+	}
+	if cpuOnly.HasGPUPools() {
+		t.Error("CPU-only Inventory.HasGPUPools() = true, want false")
+	}
+	tpuOnly := &Inventory{
+		PoolNames: []string{"tpu"},
+		Pools:     map[string]PoolCapacity{"tpu": {IsTPU: true, TPUType: "v6e", TPUsPerNode: 4, ReadyNodes: 1}},
+	}
+	if tpuOnly.HasGPUPools() {
+		t.Error("TPU-only Inventory.HasGPUPools() = true, want false")
+	}
+	restartingGPU := &Inventory{
+		PoolNames: []string{"gpu"},
+		Pools:     map[string]PoolCapacity{"gpu": {IsGPU: true, GPUsPerNode: 0, ReadyNodes: 1}},
+	}
+	if !restartingGPU.HasGPUPools() {
+		t.Error("restarting GPU Inventory.HasGPUPools() = false, want true")
+	}
+
+	nodes := []unstructured.Unstructured{
+		makeNode("worker-gpu-1", map[string]string{InstanceTypeLabel: "worker-big", NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
+		makeNode("cpu-worker", map[string]string{InstanceTypeLabel: "cpu-big"}, map[string]interface{}{"cpu": "128"}, true),
+	}
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: nodes},
+	}, &fakeAPIGroupChecker{}, DiscoverOptions{})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+	if !inv.HasGPUPools() {
+		t.Fatal("mixed CPU+GPU Inventory.HasGPUPools() = false, want true")
+	}
+	if inv.CPUPoolCap == nil || inv.CPUPoolCap.MachineType != "cpu-big" || inv.CPUPoolCap.IsGPU {
+		t.Fatalf("inv.CPUPoolCap = %+v, want cpu-big isolated from GPU pools", inv.CPUPoolCap)
+	}
+}
+
+func TestInventorySummaryLines_GPUPoolFormatting(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		poolKey string
+		pool    PoolCapacity
+		want    string
+		forbid  []string
+	}{
+		{
+			name:    "labeled_machine_type_omits_default_nvidia_resource",
+			poolKey: "p5.48xlarge",
+			pool:    PoolCapacity{MachineType: "p5.48xlarge", IsGPU: true, GPUType: "NVIDIA-H100-80GB-HBM3", GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
+			want:    "GPU pool: p5.48xlarge (2/2 ready nodes, gpu=NVIDIA-H100-80GB-HBM3, 8 GPUs/node).",
+			forbid:  []string{"resource=nvidia.com/gpu"},
+		},
+		{
+			name:    "bare_metal_amd_prefers_gpu_type_over_synthetic_pool_key",
+			poolKey: "gpu/gpu/amd_instinct_mi300x/amd.com/gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "AMD_INSTINCT_MI300X", GPUResourceName: "amd.com/gpu", GPUsPerNode: 8, TotalNodes: 2, ReadyNodes: 2},
+			want:    "GPU pool: AMD_INSTINCT_MI300X (2/2 ready nodes, resource=amd.com/gpu, 8 GPUs/node).",
+			forbid:  []string{"gpu=AMD_INSTINCT_MI300X", "gpu/gpu/"},
+		},
+		{
+			name:    "bare_metal_unlabeled_amd_emits_inferred_type_and_resource",
+			poolKey: "gpu/gpu/amd/amd.com/gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "amd", GPUResourceName: "amd.com/gpu", GPUsPerNode: 8, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: amd (1/1 ready node, resource=amd.com/gpu, 8 GPUs/node).",
+			forbid:  []string{"gpu=amd", "gpu/gpu/"},
+		},
+		{
+			name:    "bare_metal_resource_only_intel_omits_duplicate_gpu_and_resource",
+			poolKey: "gpu/gpu/gpu.intel.com/xe",
+			pool:    PoolCapacity{IsGPU: true, GPUType: "gpu.intel.com/xe", GPUResourceName: "gpu.intel.com/xe", GPUsPerNode: 4, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: gpu.intel.com/xe (1/1 ready node, 4 GPUs/node).",
+			forbid:  []string{"gpu=gpu.intel.com/xe", "resource=gpu.intel.com/xe", "gpu/gpu/"},
+		},
+		{
+			name:    "mig_pool_emits_resource_detail_to_distinguish_profiles",
+			poolKey: "a3-highgpu-8g/gpu/nvidia-h100-80gb-hbm3/nvidia.com/mig-1g.10gb",
+			pool:    PoolCapacity{MachineType: "a3-highgpu-8g", IsGPU: true, GPUType: "NVIDIA-H100-80GB-HBM3", GPUResourceName: "nvidia.com/mig-1g.10gb", GPUsPerNode: 7, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: a3-highgpu-8g (1/1 ready node, gpu=NVIDIA-H100-80GB-HBM3, resource=nvidia.com/mig-1g.10gb, 7 GPUs/node).",
+		},
+		{
+			name:    "unlabeled_gpu_fallback",
+			poolKey: "gpu",
+			pool:    PoolCapacity{IsGPU: true, GPUsPerNode: 4, TotalNodes: 1, ReadyNodes: 1},
+			want:    "GPU pool: gpu (1/1 ready node, 4 GPUs/node).",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := &Inventory{
+				LabelScheme: SchemeGeneric,
+				TotalNodes:  tc.pool.TotalNodes,
+				ReadyNodes:  tc.pool.ReadyNodes,
+				PoolNames:   []string{tc.poolKey},
+				Pools:       map[string]PoolCapacity{tc.poolKey: tc.pool},
+			}
+			got := strings.Join(inv.SummaryLines(), "\n")
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("SummaryLines() = %q, want substring %q", got, tc.want)
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(got, f) {
+					t.Errorf("SummaryLines() = %q, must not contain %q", got, f)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeGPUResourceName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"nvidia.com/gpu", "nvidia.com/gpu", true},
+		{"  NVIDIA.COM/GPU  ", "nvidia.com/gpu", true},
+		{"NVIDIA.COM/MIG-1G.10GB", "nvidia.com/mig-1g.10gb", true},
+		{"nvidia.com/gpu.shared", "nvidia.com/gpu.shared", true},
+		{"AMD.COM/GPU", "amd.com/gpu", true},
+		{"GPU.INTEL.COM/XE", "gpu.intel.com/xe", true},
+		{"GPU.INTEL.COM/MILLICORES", "", false},
+		{"gpu.intel.com/memory.max", "", false},
+		{"gpu.intel.com/tiles", "", false},
+		{"gpu.intel.com/xe_monitoring", "", false},
+		{"n2-standard-16", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeGPUResourceName(tc.in)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("NormalizeGPUResourceName(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
+	t.Parallel()
+	nodes := []unstructured.Unstructured{
+		makeNode("nv-0", map[string]string{
+			InstanceTypeLabel:     "p5.48xlarge",
+			NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3",
+			AMDGPUProductLabel:    "STRAY_AMD",
+		}, map[string]interface{}{"cpu": "192", "nvidia.com/gpu": "8"}, true),
+		makeNode("amd-mi300", map[string]string{
+			AMDGPUProductLabel:     "AMD_INSTINCT_MI300X",
+			BetaAMDGPUProductLabel: "LEGACY_MI300X",
+		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
+		makeNode("amd-mi250", map[string]string{
+			BetaAMDGPUProductLabel: "AMD_INSTINCT_MI250X",
+		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
+		makeNode("amd-mixed-a", map[string]string{
+			InstanceTypeLabel:  "amd-mixed-box",
+			AMDGPUProductLabel: "AMD_INSTINCT_MI300X",
+		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
+		makeNode("amd-mixed-b", map[string]string{
+			InstanceTypeLabel:      "amd-mixed-box",
+			BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X",
+		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
+		makeNode("intel-0", map[string]string{
+			InstanceTypeLabel:     "intel-box",
+			NvidiaGPUProductLabel: "STRAY_NVIDIA",
+		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
+		makeNode("intel-max", map[string]string{
+			InstanceTypeLabel:     "intel-max-box",
+			IntelGPUProductLabel:  "Max_1550",
+			NvidiaGPUProductLabel: "STRAY_NVIDIA",
+		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
+		makeNode("restarting-amd", map[string]string{
+			InstanceTypeLabel:  "amd-restarting",
+			AMDGPUProductLabel: "AMD_INSTINCT_MI300X",
+		}, map[string]interface{}{"cpu": "64", "amd.com/gpu": "0"}, true),
+		makeNode("restarting-intel", map[string]string{
+			InstanceTypeLabel:    "intel-restarting",
+			IntelGPUProductLabel: "Flex_170",
+		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/i915": "0"}, true),
+	}
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: nodes},
+	}, &fakeAPIGroupChecker{}, DiscoverOptions{})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+
+	assertVendorProductPool(t, inv, "p5.48xlarge", "", NvidiaGPUProductLabel, "NVIDIA-H100-80GB-HBM3")
+	assertVendorProductPool(t, inv, "", "AMD_INSTINCT_MI300X", AMDGPUProductLabel, "AMD_INSTINCT_MI300X")
+	assertVendorProductPool(t, inv, "", "AMD_INSTINCT_MI250X", BetaAMDGPUProductLabel, "AMD_INSTINCT_MI250X")
+	// Mixed GA + beta product keys in the same pool must clear BOTH key and value.
+	assertVendorProductPool(t, inv, "amd-mixed-box", "", "", "")
+	// Intel pool ignores stray NVIDIA product labels and resolves Intel's NFD product label when present.
+	assertVendorProductPool(t, inv, "intel-box", "", "", "")
+	assertVendorProductPool(t, inv, "intel-max-box", "", IntelGPUProductLabel, "Max_1550")
+	// Restarting 0-GPU nodes fall back to AMD/Intel product labels when NVIDIA label is absent.
+	assertVendorProductPool(t, inv, "amd-restarting", "", AMDGPUProductLabel, "AMD_INSTINCT_MI300X")
+	assertVendorProductPool(t, inv, "intel-restarting", "", IntelGPUProductLabel, "Flex_170")
+
+	for _, tc := range []struct {
+		res  string
+		want string
+	}{
+		{"", ""},
+		{"nvidia.com/gpu", NvidiaGPUProductLabel},
+		{"NVIDIA.COM/GPU", NvidiaGPUProductLabel},
+		{"nvidia.com/mig-1g.5gb", NvidiaGPUProductLabel},
+		{"amd.com/gpu", AMDGPUProductLabel},
+		{"AMD.COM/GPU", AMDGPUProductLabel},
+		{"gpu.intel.com/xe", IntelGPUProductLabel},
+		{"GPU.INTEL.COM/XE", IntelGPUProductLabel},
+		{"gpu.intel.com/i915", IntelGPUProductLabel},
+		{"example.com/gpu", ""},
+	} {
+		if got := DefaultGPUProductLabelKey(tc.res); got != tc.want {
+			t.Errorf("DefaultGPUProductLabelKey(%q) = %q, want %q", tc.res, got, tc.want)
+		}
+	}
+}
+
+func assertVendorProductPool(t *testing.T, inv *Inventory, machineType, gpuType, wantKey, wantVal string) {
+	t.Helper()
+	for _, p := range inv.Pools {
+		if machineType != "" && p.MachineType != machineType {
+			continue
+		}
+		if gpuType != "" && (p.MachineType != "" || p.GPUType != gpuType) {
+			continue
+		}
+		if p.GPUProductLabelKey != wantKey || p.GPUProductLabel != wantVal {
+			t.Errorf("pool (mt=%q gpu=%q) product = (%q, %q), want (%q, %q)", p.MachineType, p.GPUType, p.GPUProductLabelKey, p.GPUProductLabel, wantKey, wantVal)
+		}
+		return
+	}
+	t.Fatalf("missing pool (mt=%q gpu=%q) in %+v", machineType, gpuType, inv.Pools)
 }
