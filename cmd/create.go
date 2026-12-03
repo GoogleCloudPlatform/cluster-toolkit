@@ -19,7 +19,6 @@ package cmd
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,6 +74,19 @@ var (
 	})
 )
 
+// checkStateBucketsOnCreate checks the Terraform state buckets while the
+// deployment folder is written. When deploy follows right away, as with
+// `gcluster deploy <blueprint>`, it only validates the bucket names: deploy
+// checks, and can create, the buckets itself, and checking twice would repeat
+// every message.
+func checkStateBucketsOnCreate(ctx context.Context, bp config.Blueprint, deployFollows bool) error {
+	if deployFollows {
+		_, err := modulewriter.GetUniqueGcsBuckets(bp)
+		return err
+	}
+	return verifyGcsBuckets(ctx, bp)
+}
+
 func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 	buckets, err := gcsStateBuckets(bp)
 	if err != nil {
@@ -94,7 +106,7 @@ func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 			client, err = newGcsClient(ctx)
 			if err != nil {
 				// One warning is enough: the next bucket would fail the same way.
-				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check. Ensure you have the necessary permissions and network access.", err)
+				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check; it uses your local credentials (for example from `gcloud auth application-default login`), which Terraform may not need. Terraform will report any problem with the backend at deploy.", err)
 				return nil
 			}
 		}
@@ -107,7 +119,7 @@ func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 		if errors.Is(err, storage.ErrBucketNotExist) {
 			logging.Warn("GCS backend bucket '%s' does not exist. It will be created during the deploy phase.", bucketName)
 		} else if err != nil {
-			logging.Warn("Failed to connect to GCS to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.", bucketName, err)
+			logging.Warn("Failed to connect to GCS to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.%s", bucketName, err, localCredentialsNote(bucket))
 		}
 	}
 	return nil
@@ -128,7 +140,7 @@ func doCreate(cmd *cobra.Command, path string) string {
 	logging.Info("Creating deployment folder %q ...", deplDir)
 	checkErr(checkOverwriteAllowed(deplDir, bp, createFlags.overwriteDeployment, createFlags.forceOverwrite), ctx)
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" {
-		checkErr(verifyGcsBuckets(cmd.Context(), bp), ctx)
+		checkErr(checkStateBucketsOnCreate(cmd.Context(), bp, cmd.Name() == "deploy"), ctx)
 	}
 	checkErr(modulewriter.WriteDeployment(bp, deplDir), ctx)
 	return deplDir
@@ -343,10 +355,7 @@ func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.Yam
 	if err := setCLIVariables(&ds, expandFlags.cliVariables); err != nil {
 		logging.Fatal("Failed to set the variables at CLI: %v", err)
 	}
-	// --backend-config replaces the backend set in the deployment file or,
-	// failing that, in the blueprint.
-	currentBackendType := cmp.Or(ds.TerraformBackendDefaults.Type, bp.TerraformBackendDefaults.Type)
-	if err := setBackendConfig(&ds, currentBackendType, expandFlags.cliBEConfigVars); err != nil {
+	if err := setBackendConfig(&ds, backendTypeToReplace(ds, bp), expandFlags.cliBEConfigVars); err != nil {
 		logging.Fatal("Failed to set the backend config at CLI: %v", err)
 	}
 

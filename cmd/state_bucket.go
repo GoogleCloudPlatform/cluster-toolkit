@@ -27,7 +27,8 @@ import (
 )
 
 // backendCustomEndpointKey is the "gcs" backend setting that points Terraform
-// at a storage endpoint other than Google Cloud Storage.
+// at a storage endpoint other than the default Google Cloud Storage endpoint,
+// for example a Private Service Connect endpoint.
 const backendCustomEndpointKey = "storage_custom_endpoint"
 
 // backendCredentialKeys are the "gcs" backend settings that make Terraform
@@ -87,35 +88,80 @@ func backendSets(cfg config.Dict, key string) bool {
 	return true
 }
 
-// backendTarget reports where Terraform will find the bucket of a "gcs"
-// backend: inGcs is false if a custom storage endpoint is set, in the backend
-// block or in the environment. ownCredentials is true if Terraform will
-// authenticate differently from gcluster, which uses local credentials.
-func backendTarget(cfg config.Dict) (inGcs, ownCredentials bool) {
-	if backendSets(cfg, backendCustomEndpointKey) || firstSetEnv(backendCustomEndpointEnv) != "" {
-		return false, false
+// bucketUse says how the "gcs" backend of one or more deployment groups uses a
+// state bucket.
+type bucketUse struct {
+	// inGcs is true if Terraform reaches the bucket through the default Google
+	// Cloud Storage endpoint, which is the only one gcluster can check.
+	inGcs bool
+	// ownCredentials is true if Terraform authenticates differently from the
+	// local credentials that gcluster uses.
+	ownCredentials bool
+	// envEndpoint is true if a custom endpoint comes from the environment
+	// rather than from the backend block.
+	envEndpoint bool
+}
+
+// add merges how another group uses the same bucket: the bucket is checked if
+// any group reaches it through the default endpoint.
+func (u *bucketUse) add(o bucketUse) {
+	u.inGcs = u.inGcs || o.inGcs
+	u.ownCredentials = u.ownCredentials || o.ownCredentials
+	u.envEndpoint = u.envEndpoint || o.envEndpoint
+}
+
+// backendTarget reports how Terraform will use the bucket of a "gcs" backend.
+// As in Terraform, storage_custom_endpoint in the backend block takes
+// precedence over the environment variables.
+func backendTarget(cfg config.Dict) bucketUse {
+	if backendSets(cfg, backendCustomEndpointKey) {
+		return bucketUse{}
 	}
-	ownCredentials = firstSetEnv(backendCredentialEnv) != ""
+	if firstSetEnv(backendCustomEndpointEnv) != "" {
+		return bucketUse{envEndpoint: true}
+	}
+	use := bucketUse{inGcs: true, ownCredentials: firstSetEnv(backendCredentialEnv) != ""}
 	for _, key := range backendCredentialKeys {
 		if backendSets(cfg, key) {
-			ownCredentials = true
+			use.ownCredentials = true
 		}
 	}
-	return true, ownCredentials
+	return use
 }
 
 // customEndpointReason says why a bucket is not looked up.
-func customEndpointReason() string {
-	if name := firstSetEnv(backendCustomEndpointEnv); name != "" {
+func customEndpointReason(fromEnv bool) string {
+	if name := firstSetEnv(backendCustomEndpointEnv); fromEnv && name != "" {
 		return "the environment variable " + name + " sets a custom storage endpoint"
 	}
 	return "its backend sets " + backendCustomEndpointKey
 }
 
+// groupBucketUse returns the state bucket of a group's "gcs" backend and how
+// the group uses it; ok is false if the group has no such backend. Packer
+// groups are skipped: they inherit terraform_backend_defaults but do not use a
+// Terraform backend.
+func groupBucketUse(bp config.Blueprint, g config.Group) (name string, use bucketUse, ok bool, err error) {
+	be := g.TerraformBackend
+	if g.Kind() == config.PackerKind || be.Type != "gcs" || !be.Configuration.Has("bucket") {
+		return "", bucketUse{}, false, nil
+	}
+	cfg, err := bp.EvalDict(be.Configuration)
+	if err != nil {
+		return "", bucketUse{}, false, fmt.Errorf("failed to evaluate terraform backend configuration for group %q: %w", g.Name, err)
+	}
+	bucket, _ := cfg.Get("bucket").Unmark()
+	if bucket.IsNull() || !bucket.IsKnown() || bucket.Type() != cty.String {
+		return "", bucketUse{}, false, nil // reported by GetUniqueGcsBuckets
+	}
+	return bucket.AsString(), backendTarget(cfg), true, nil
+}
+
 // gcsStateBuckets returns the Terraform state buckets that gcluster should
 // look up. A bucket is left out, with a log line, if every "gcs" backend that
-// uses it has a custom storage endpoint: such a bucket does not live in Google
-// Cloud Storage, so a lookup there says nothing about it.
+// uses it has a custom storage endpoint: Terraform does not reach such a bucket
+// through the default Google Cloud Storage endpoint, so a lookup there says
+// nothing about it.
 func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 	// Also validates the bucket names of all "gcs" backends.
 	names, err := modulewriter.GetUniqueGcsBuckets(bp)
@@ -123,40 +169,40 @@ func gcsStateBuckets(bp config.Blueprint) ([]stateBucket, error) {
 		return nil, err
 	}
 
-	type usage struct{ inGcs, ownCredentials bool }
-	uses := map[string]*usage{}
+	uses := map[string]*bucketUse{}
 	for _, g := range bp.Groups {
-		be := g.TerraformBackend
-		if be.Type != "gcs" || !be.Configuration.Has("bucket") {
+		name, use, ok, err := groupBucketUse(bp, g)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
-		cfg, err := bp.EvalDict(be.Configuration)
-		if err != nil {
-			return nil, fmt.Errorf("failed to evaluate terraform backend configuration for group %q: %w", g.Name, err)
-		}
-		name := cfg.Get("bucket").AsString()
 		if uses[name] == nil {
-			uses[name] = &usage{}
+			uses[name] = &bucketUse{}
 		}
-		inGcs, ownCredentials := backendTarget(cfg)
-		if inGcs {
-			uses[name].inGcs = true
-		}
-		if ownCredentials {
-			uses[name].ownCredentials = true
-		}
+		uses[name].add(use)
 	}
 
 	buckets := []stateBucket{}
 	for _, name := range names {
-		u := uses[name]
-		if u == nil || !u.inGcs {
-			logging.Info("Not checking Terraform state bucket '%s': %s, so it is not looked up or created in Google Cloud Storage.", name, customEndpointReason())
+		u, found := uses[name]
+		if found && !u.inGcs {
+			logging.Info("Not checking Terraform state bucket '%s': %s, so it is not looked up or created through the default Google Cloud Storage endpoint.", name, customEndpointReason(u.envEndpoint))
 			continue
 		}
-		buckets = append(buckets, stateBucket{name: name, ownCredentials: u.ownCredentials})
+		buckets = append(buckets, stateBucket{name: name, ownCredentials: found && u.ownCredentials})
 	}
 	return buckets, nil
+}
+
+// localCredentialsNote explains a failed bucket lookup when Terraform will
+// authenticate differently from gcluster.
+func localCredentialsNote(bucket stateBucket) string {
+	if !bucket.ownCredentials {
+		return ""
+	}
+	return " The check uses your local credentials, while the Terraform backend sets its own credentials or impersonation, so Terraform may still be able to use the bucket."
 }
 
 // describeBucketCreation returns where and how a missing state bucket would be

@@ -16,6 +16,7 @@
 package cmd
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
@@ -40,7 +41,9 @@ func addExpandFlags(c *cobra.Command, addOutFlag bool) *cobra.Command {
 	c.Flags().StringSliceVar(&expandFlags.cliVariables, "vars", nil,
 		"Comma-separated list of name=value variables to override YAML configuration. Can be used multiple times.")
 	c.Flags().StringSliceVar(&expandFlags.cliBEConfigVars, "backend-config", nil,
-		"Comma-separated list of name=value variables to set Terraform backend configuration. Can be used multiple times.")
+		"Comma-separated list of name=value variables to set Terraform backend configuration. Can be used multiple times.\n"+
+			"Replaces terraform_backend_defaults of the blueprint and deployment file (per-group terraform_backend blocks are kept).\n"+
+			"The type defaults to \"gcs\"; pass type= explicitly to replace a backend of another type.")
 	c.Flags().StringVarP(&expandFlags.validationLevel, "validation-level", "l", "ERROR",
 		"Set validation level to one of (\"ERROR\", \"WARNING\", \"IGNORE\")")
 	c.Flags().StringSliceVar(&expandFlags.validatorsToSkip, "skip-validators", nil, "Validators to skip")
@@ -133,8 +136,10 @@ func setCLIVariables(ds *config.DeploymentSettings, s []string) error {
 }
 
 // setBackendConfig applies --backend-config. The flag replaces the whole
-// Terraform backend block set in the blueprint or deployment file; it is not
-// merged with it. currentType is the type of that block, or "" if there is none.
+// top-level terraform_backend_defaults block of the blueprint and deployment
+// file; it is not merged with it, and per-group terraform_backend blocks are
+// left as they are. currentType is the type of the block it replaces, or "" if
+// there is none.
 //
 // The flag defaults to the "gcs" type. So that this default cannot silently
 // turn, say, an "s3" backend into a "gcs" one, "type=" is required when
@@ -150,6 +155,9 @@ func setBackendConfig(ds *config.DeploymentSettings, currentType string, s []str
 		if !found {
 			return fmt.Errorf("invalid format: '%s' should follow the 'name=value' format", cfg)
 		}
+		if key == "" {
+			return fmt.Errorf("invalid format: '%s' has an empty name", cfg)
+		}
 
 		switch key {
 		case "type":
@@ -157,6 +165,11 @@ func setBackendConfig(ds *config.DeploymentSettings, currentType string, s []str
 			// with it the backend set in the deployment file.
 			if strings.TrimSpace(value) == "" {
 				return errors.New("invalid format: 'type=' needs a value, for example 'type=gcs'")
+			}
+			// Keys and values are not trimmed; a type with spaces would be
+			// written as an invalid backend type.
+			if value != strings.TrimSpace(value) {
+				return fmt.Errorf("invalid format: the type in '%s' has leading or trailing spaces", cfg)
 			}
 			be.Type = value
 			typeSet = true
@@ -166,10 +179,18 @@ func setBackendConfig(ds *config.DeploymentSettings, currentType string, s []str
 	}
 	if !typeSet && currentType != "" && currentType != "gcs" {
 		return fmt.Errorf("--backend-config has no 'type=' and would replace the %q backend set in the blueprint or deployment file with a \"gcs\" backend; "+
-			"add 'type=%s' to keep that backend type, or 'type=gcs' to switch to a GCS backend", currentType, currentType)
+			"add 'type=%s' to keep that backend type, or 'type=gcs' to switch to a GCS backend. "+
+			"The flag replaces the whole terraform_backend_defaults block, so also repeat any other settings you need, such as region", currentType, currentType)
 	}
 	ds.TerraformBackendDefaults = be
 	return nil
+}
+
+// backendTypeToReplace returns the type of the terraform_backend_defaults
+// block that --backend-config replaces: the deployment file's if it sets one,
+// otherwise the blueprint's.
+func backendTypeToReplace(ds config.DeploymentSettings, bp config.Blueprint) string {
+	return cmp.Or(ds.TerraformBackendDefaults.Type, bp.TerraformBackendDefaults.Type)
 }
 
 // SetValidationLevel allows command-line tools to set the validation level

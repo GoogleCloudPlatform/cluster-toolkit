@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/logging"
 
 	"cloud.google.com/go/storage"
 	"github.com/zclconf/go-cty/cty"
@@ -144,8 +145,8 @@ func TestStateBucketMissingCreateOnlyWarns(t *testing.T) {
 	if err := verifyGcsBuckets(context.Background(), plainGcsBlueprint()); err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
-	if len(gcs.creates) != 0 || len(*prompts) != 0 {
-		t.Errorf("create must not prompt or create; got creates=%v prompts=%v", gcs.creates, *prompts)
+	if len(gcs.lookups) != 1 || len(gcs.creates) != 0 || len(*prompts) != 0 {
+		t.Errorf("create must look up once, and not prompt or create; got lookups=%v creates=%v prompts=%v", gcs.lookups, gcs.creates, *prompts)
 	}
 }
 
@@ -246,7 +247,7 @@ func TestStateBucketMissingNoProject(t *testing.T) {
 // An inconclusive lookup is not a missing bucket: warn and carry on.
 func TestStateBucketLookupInconclusive(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusForbidden)
-	prompts := stubConfirm(t, true, true)
+	prompts := stubConfirm(t, false, true)
 	bp := plainGcsBlueprint()
 
 	if err := verifyGcsBuckets(context.Background(), bp); err != nil {
@@ -255,18 +256,38 @@ func TestStateBucketLookupInconclusive(t *testing.T) {
 	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
 		t.Errorf("deploy: unexpected error: %v", err)
 	}
-	if len(gcs.creates) != 0 || len(*prompts) != 0 {
-		t.Errorf("got creates=%v prompts=%v; want none", gcs.creates, *prompts)
+	if len(gcs.lookups) != 2 || len(gcs.creates) != 0 || len(*prompts) != 0 {
+		t.Errorf("got lookups=%v creates=%v prompts=%v; want two lookups only", gcs.lookups, gcs.creates, *prompts)
+	}
+}
+
+// A failed lookup notes that gcluster used local credentials when the backend
+// sets its own.
+func TestStateBucketLookupFailureNotesLocalCredentials(t *testing.T) {
+	useFakeGcs(t, http.StatusForbidden)
+	stubConfirm(t, false, true)
+	bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
+		"bucket":                      cty.StringVal("my-state"),
+		"impersonate_service_account": cty.StringVal("sa@my-project.iam.gserviceaccount.com"),
+	}))
+	snapshot, _ := logging.CaptureForTesting(t)
+
+	_ = verifyGcsBuckets(context.Background(), bp)
+	_ = createGcsBucketsIfMissing(context.Background(), bp)
+	_, errOut := snapshot()
+	if got := strings.Count(errOut, "The check uses your local credentials"); got != 2 {
+		t.Errorf("want the local credentials note in both warnings, got %d:\n%s", got, errOut)
 	}
 }
 
 func TestStateBucketCustomEndpointSkipped(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusNotFound)
-	prompts := stubConfirm(t, true, true)
+	prompts := stubConfirm(t, false, true)
 	bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
 		"bucket":                 cty.StringVal("my-state"),
-		backendCustomEndpointKey: cty.StringVal("https://storage.example.com/storage/v1/"),
+		backendCustomEndpointKey: cty.StringVal("https://storage.example.com/storage/v1/b"),
 	}))
+	snapshot, _ := logging.CaptureForTesting(t)
 
 	if err := verifyGcsBuckets(context.Background(), bp); err != nil {
 		t.Errorf("create: unexpected error: %v", err)
@@ -276,6 +297,12 @@ func TestStateBucketCustomEndpointSkipped(t *testing.T) {
 	}
 	if len(gcs.lookups) != 0 || len(gcs.creates) != 0 || len(*prompts) != 0 {
 		t.Errorf("got lookups=%v creates=%v prompts=%v; want no GCS calls and no prompt", gcs.lookups, gcs.creates, *prompts)
+	}
+	infoOut, _ := snapshot()
+	for _, want := range []string{"its backend sets storage_custom_endpoint", "through the default Google Cloud Storage endpoint"} {
+		if !strings.Contains(infoOut, want) {
+			t.Errorf("log does not contain %q:\n%s", want, infoOut)
+		}
 	}
 }
 
@@ -337,7 +364,7 @@ func TestStateBucketBackendCredentialsStillCreated(t *testing.T) {
 
 func TestStateBucketNonGcsBackendIgnored(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusNotFound)
-	prompts := stubConfirm(t, true, true)
+	prompts := stubConfirm(t, false, true)
 	bp := stateBucketBlueprint(nil, backendGroup("primary", "s3", map[string]cty.Value{
 		"bucket": cty.StringVal("my-state"),
 	}))
@@ -394,6 +421,7 @@ func TestStateBucketCustomEndpointFromEnv(t *testing.T) {
 		prompts := stubConfirm(t, false, true)
 		t.Setenv(name, "https://storage.example.com/storage/v1/b")
 		bp := plainGcsBlueprint()
+		snapshot, restore := logging.CaptureForTesting(t)
 
 		if err := verifyGcsBuckets(context.Background(), bp); err != nil {
 			t.Errorf("%s: create: unexpected error: %v", name, err)
@@ -404,6 +432,11 @@ func TestStateBucketCustomEndpointFromEnv(t *testing.T) {
 		if len(gcs.lookups) != 0 || len(gcs.creates) != 0 || len(*prompts) != 0 {
 			t.Errorf("%s: got lookups=%v creates=%v prompts=%v; want no GCS calls and no prompt", name, gcs.lookups, gcs.creates, *prompts)
 		}
+		infoOut, _ := snapshot()
+		if !strings.Contains(infoOut, "the environment variable "+name) {
+			t.Errorf("%s: log does not name the variable:\n%s", name, infoOut)
+		}
+		restore()
 		t.Setenv(name, "")
 	}
 }
@@ -430,7 +463,8 @@ func TestStateBucketCredentialsFromEnv(t *testing.T) {
 	}
 }
 
-// With --auto-approve and backend credentials the bucket is still created.
+// With --auto-approve and backend credentials the bucket is still created, and
+// the announcement is a warning that mentions local credentials.
 func TestStateBucketAutoApproveWithBackendCredentials(t *testing.T) {
 	gcs := useFakeGcs(t, http.StatusNotFound)
 	prompts := stubConfirm(t, true, true)
@@ -438,11 +472,213 @@ func TestStateBucketAutoApproveWithBackendCredentials(t *testing.T) {
 		"bucket":                      cty.StringVal("my-state"),
 		"impersonate_service_account": cty.StringVal("sa@my-project.iam.gserviceaccount.com"),
 	}))
+	snapshot, _ := logging.CaptureForTesting(t)
 
 	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
 	if len(gcs.creates) != 1 || len(*prompts) != 0 {
 		t.Errorf("got creates=%v prompts=%v; want one creation and no prompt", gcs.creates, *prompts)
+	}
+	infoOut, errOut := snapshot()
+	if !strings.Contains(errOut, "Auto-approving creation") || !strings.Contains(errOut, "local credentials") {
+		t.Errorf("want a warning about auto-approved creation with local credentials, got:\n%s", errOut)
+	}
+	if strings.Contains(infoOut, "Auto-approving creation") {
+		t.Errorf("auto-approved creation should not be logged as info:\n%s", infoOut)
+	}
+}
+
+// With --auto-approve and a plain backend the announcement is info.
+func TestStateBucketAutoApproveLogsInfo(t *testing.T) {
+	useFakeGcs(t, http.StatusNotFound)
+	stubConfirm(t, true, true)
+	snapshot, _ := logging.CaptureForTesting(t)
+
+	if err := createGcsBucketsIfMissing(context.Background(), plainGcsBlueprint()); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	infoOut, errOut := snapshot()
+	if !strings.Contains(infoOut, "Auto-approving creation in project 'my-project', location 'us-central1'") {
+		t.Errorf("want auto-approved creation logged as info, got:\n%s", infoOut)
+	}
+	if strings.Contains(errOut, "Auto-approving creation") || strings.Contains(infoOut, "local credentials") {
+		t.Errorf("plain backend: no warning and no local credentials note expected:\ninfo:\n%s\nerr:\n%s", infoOut, errOut)
+	}
+}
+
+// As in Terraform, storage_custom_endpoint in the backend block takes
+// precedence over the environment variable, and the log says so.
+func TestStateBucketEndpointReasonPrefersBackendSetting(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	stubConfirm(t, false, true)
+	t.Setenv("GOOGLE_STORAGE_CUSTOM_ENDPOINT", "https://env.example.com/storage/v1/b")
+	bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
+		"bucket":                 cty.StringVal("my-state"),
+		backendCustomEndpointKey: cty.StringVal("https://storage.example.com/storage/v1/b"),
+	}))
+	snapshot, _ := logging.CaptureForTesting(t)
+
+	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	infoOut, _ := snapshot()
+	if len(gcs.lookups) != 0 || !strings.Contains(infoOut, "its backend sets storage_custom_endpoint") || strings.Contains(infoOut, "environment variable") {
+		t.Errorf("got lookups=%v; want the backend setting named as the reason:\n%s", gcs.lookups, infoOut)
+	}
+}
+
+func TestBackendSets(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  map[string]cty.Value
+		want bool
+	}{
+		{"missing", map[string]cty.Value{}, false},
+		{"null", map[string]cty.Value{"k": cty.NullVal(cty.String)}, false},
+		{"empty string", map[string]cty.Value{"k": cty.StringVal("")}, false},
+		{"string", map[string]cty.Value{"k": cty.StringVal("v")}, true},
+		{"unknown", map[string]cty.Value{"k": cty.UnknownVal(cty.String)}, true},
+		{"number", map[string]cty.Value{"k": cty.NumberIntVal(1)}, true},
+		{"marked string", map[string]cty.Value{"k": cty.StringVal("v").Mark("m")}, true},
+		{"marked empty string", map[string]cty.Value{"k": cty.StringVal("").Mark("m")}, false},
+	}
+	for _, tc := range tests {
+		if got := backendSets(config.NewDict(tc.cfg), "k"); got != tc.want {
+			t.Errorf("%s: got %v; want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An empty credential setting does not count as backend credentials.
+func TestStateBucketEmptyCredentialIgnored(t *testing.T) {
+	useFakeGcs(t, http.StatusNotFound)
+	prompts := stubConfirm(t, false, false)
+	bp := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{
+		"bucket":      cty.StringVal("my-state"),
+		"credentials": cty.StringVal(""),
+	}))
+
+	_ = createGcsBucketsIfMissing(context.Background(), bp)
+	if len(*prompts) != 1 || strings.Contains((*prompts)[0], "local credentials") {
+		t.Errorf("want one prompt without the local credentials note, got %v", *prompts)
+	}
+}
+
+// A custom endpoint given through a blueprint variable is evaluated.
+func TestStateBucketEndpointFromVariable(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint    string
+		wantLookups int
+	}{{"https://storage.example.com/storage/v1/b", 0}, {"", 1}} {
+		gcs := useFakeGcs(t, http.StatusOK)
+		stubConfirm(t, false, false)
+		bp := stateBucketBlueprint(map[string]cty.Value{
+			"project_id": cty.StringVal("my-project"),
+			"endpoint":   cty.StringVal(tc.endpoint),
+		}, backendGroup("primary", "gcs", map[string]cty.Value{
+			"bucket":                 cty.StringVal("my-state"),
+			backendCustomEndpointKey: config.GlobalRef("endpoint").AsValue(),
+		}))
+
+		if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+			t.Errorf("endpoint=%q: unexpected error: %v", tc.endpoint, err)
+		}
+		if len(gcs.lookups) != tc.wantLookups {
+			t.Errorf("endpoint=%q: got lookups=%v; want %d", tc.endpoint, gcs.lookups, tc.wantLookups)
+		}
+	}
+}
+
+// Only groups whose bucket is checked decide whether local credentials are
+// mentioned: a group with a custom endpoint and impersonation does not.
+func TestStateBucketSharedBucketCredentialsFromCheckedGroupsOnly(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	prompts := stubConfirm(t, false, false)
+	bp := stateBucketBlueprint(nil,
+		backendGroup("one", "gcs", map[string]cty.Value{
+			"bucket":                      cty.StringVal("my-state"),
+			backendCustomEndpointKey:      cty.StringVal("https://storage.example.com/storage/v1/b"),
+			"impersonate_service_account": cty.StringVal("sa@my-project.iam.gserviceaccount.com"),
+		}),
+		backendGroup("two", "gcs", map[string]cty.Value{"bucket": cty.StringVal("my-state")}))
+
+	_ = createGcsBucketsIfMissing(context.Background(), bp)
+	if len(gcs.lookups) != 1 || len(*prompts) != 1 || strings.Contains((*prompts)[0], "local credentials") {
+		t.Errorf("got lookups=%v prompts=%v; want one lookup and a prompt without the local credentials note", gcs.lookups, *prompts)
+	}
+}
+
+// Packer groups inherit terraform_backend_defaults but do not use a Terraform
+// backend: they neither defeat the custom endpoint skip nor add a bucket.
+func TestStateBucketPackerGroupIgnored(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	prompts := stubConfirm(t, true, true)
+	tf := backendGroup("tf", "gcs", map[string]cty.Value{
+		"bucket":                 cty.StringVal("shared"),
+		backendCustomEndpointKey: cty.StringVal("https://storage.example.com/storage/v1/b"),
+	})
+	tf.Modules = []config.Module{{ID: "net", Kind: config.TerraformKind}}
+	image := backendGroup("image", "gcs", map[string]cty.Value{"bucket": cty.StringVal("shared")})
+	image.Modules = []config.Module{{ID: "img", Kind: config.PackerKind}}
+	imageOnly := backendGroup("image2", "gcs", map[string]cty.Value{"bucket": cty.StringVal("packer-only")})
+	imageOnly.Modules = []config.Module{{ID: "img2", Kind: config.PackerKind}}
+	bp := stateBucketBlueprint(nil, tf, image, imageOnly)
+
+	if err := verifyGcsBuckets(context.Background(), bp); err != nil {
+		t.Errorf("create: unexpected error: %v", err)
+	}
+	if err := createGcsBucketsIfMissing(context.Background(), bp); err != nil {
+		t.Errorf("deploy: unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 0 || len(gcs.creates) != 0 || len(*prompts) != 0 {
+		t.Errorf("got lookups=%v creates=%v prompts=%v; want no GCS calls", gcs.lookups, gcs.creates, *prompts)
+	}
+}
+
+// Before `gcluster deploy <blueprint>` continues to deploy, create only
+// validates the bucket names; it does not look them up.
+func TestCheckStateBucketsOnCreate(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusNotFound)
+	stubConfirm(t, false, false)
+
+	if err := checkStateBucketsOnCreate(context.Background(), plainGcsBlueprint(), true); err != nil {
+		t.Errorf("deploy follows: unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 0 {
+		t.Errorf("deploy follows: got lookups=%v; want none", gcs.lookups)
+	}
+	empty := stateBucketBlueprint(nil, backendGroup("primary", "gcs", map[string]cty.Value{"bucket": cty.StringVal("")}))
+	if err := checkStateBucketsOnCreate(context.Background(), empty, true); err == nil {
+		t.Error("deploy follows: want an error for an empty bucket name")
+	}
+	if err := checkStateBucketsOnCreate(context.Background(), plainGcsBlueprint(), false); err != nil {
+		t.Errorf("create only: unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 1 {
+		t.Errorf("create only: got lookups=%v; want one", gcs.lookups)
+	}
+}
+
+// deploy --only checks only the buckets of the selected groups.
+func TestStateBucketOnlySelectedGroups(t *testing.T) {
+	gcs := useFakeGcs(t, http.StatusOK)
+	stubConfirm(t, false, false)
+	origOnly, origSkip := flagOnlyGroups, flagSkipGroups
+	flagOnlyGroups, flagSkipGroups = []string{"two"}, nil
+	t.Cleanup(func() { flagOnlyGroups, flagSkipGroups = origOnly, origSkip })
+	bp := stateBucketBlueprint(nil,
+		backendGroup("one", "gcs", map[string]cty.Value{"bucket": cty.StringVal("state-one")}),
+		backendGroup("two", "gcs", map[string]cty.Value{"bucket": cty.StringVal("state-two")}))
+
+	selected := withSelectedGroups(bp)
+	if len(selected.Groups) != 1 || selected.Groups[0].Name != "two" || len(bp.Groups) != 2 {
+		t.Fatalf("got selected=%v original=%d; want only group two, original unchanged", selected.Groups, len(bp.Groups))
+	}
+	if err := createGcsBucketsIfMissing(context.Background(), selected); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if len(gcs.lookups) != 1 || !strings.HasSuffix(gcs.lookups[0], "/state-two") {
+		t.Errorf("got lookups=%v; want only state-two", gcs.lookups)
 	}
 }

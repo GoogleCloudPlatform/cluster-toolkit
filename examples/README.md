@@ -174,8 +174,10 @@ subcommands as well:
 > type by default. If the blueprint or deployment file sets a backend of
 > another type, you must pass `type=` explicitly (for example `type=s3` to keep
 > that backend type, or `type=gcs` to switch to a GCS backend). The flag
-> replaces the whole backend block of the blueprint or deployment file:
-> settings that you do not repeat on the command line are dropped.
+> replaces the whole `terraform_backend_defaults` block of the blueprint or
+> deployment file: settings that you do not repeat on the command line are
+> dropped. A `terraform_backend` block set on a deployment group is not
+> changed.
 
 **Note:** GCS buckets created for Terraform state are not deleted by the `./gcluster destroy` command and must be deleted manually.
 

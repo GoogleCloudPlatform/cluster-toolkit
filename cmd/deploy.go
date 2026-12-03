@@ -114,7 +114,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 	}
 
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" {
-		checkErr(createGcsBucketsIfMissing(cmd.Context(), bp), ctx)
+		checkErr(createGcsBucketsIfMissing(cmd.Context(), withSelectedGroups(bp)), ctx)
 	}
 
 	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
@@ -234,6 +234,19 @@ func deployTerraformGroup(groupDir string, artifactsDir string, applyBehavior sh
 	return shell.ExportOutputs(tf, artifactsDir, applyBehavior, outputFormat)
 }
 
+// withSelectedGroups returns bp with only the deployment groups selected by
+// --only and --skip, so that only their state buckets are checked.
+func withSelectedGroups(bp config.Blueprint) config.Blueprint {
+	selected := bp
+	selected.Groups = nil
+	for _, g := range bp.Groups {
+		if isGroupSelected(g.Name) {
+			selected.Groups = append(selected.Groups, g)
+		}
+	}
+	return selected
+}
+
 func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 	buckets, err := gcsStateBuckets(bp)
 	if err != nil {
@@ -292,7 +305,7 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 				return fmt.Errorf("failed to create GCS bucket %q: %w", bucketName, err)
 			}
 		} else if err != nil {
-			logging.Warn("Unable to verify if GCS bucket %q exists: %v", bucketName, err)
+			logging.Warn("Unable to verify if GCS bucket %q exists: %v.%s", bucketName, err, localCredentialsNote(bucket))
 		}
 	}
 	return nil
