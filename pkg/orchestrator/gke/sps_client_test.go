@@ -272,7 +272,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 				"cloud.google.com/gke-nodepool: cpu-np",
 				"name: pathways-proxy",
 				`"--resource_manager_address=sps-j6080103-pathways-head-0-0.sps-j6080103:29001"`,
-				"--virtual_slices=tpu7x:2x2x1,tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1,tpu7x:2x2x1",
 				"--sidecar_name=external",
 				"name: workload-container",
 				"value: grpc://localhost:29000",
@@ -309,7 +309,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 			[]string{
 				"kueue.x-k8s.io/queue-name: cluster-queue",
 				"name: pathways-proxy",
-				"--virtual_slices=tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1",
 				"--sidecar_name=external",
 			},
 			[]string{"workload-container"},

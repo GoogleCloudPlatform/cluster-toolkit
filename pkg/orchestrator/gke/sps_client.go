@@ -124,7 +124,7 @@ func parseSPSClientTargetWorker(pod *spsPodSpecView, replicas int, inst *spsInst
 	return hasWorker
 }
 
-func spsVirtualSlices(instanceType string, n int) string {
+func spsVirtualInstances(instanceType string, n int) string {
 	if n <= 0 {
 		return ""
 	}
@@ -401,7 +401,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	data.PathwaysProxyEnabled = true
 	data.PathwaysWorkloadEnabled = fullImageName != ""
 	data.PathwaysRMAddress = inst.Endpoint
-	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_slices="+spsVirtualSlices(inst.InstanceType, job.NumSlices))
+	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_instances="+spsVirtualInstances(inst.InstanceType, job.NumSlices))
 	if inst.HasSidecar {
 		data.ProxyArgsList = withSidecarNameArg(data.ProxyArgsList)
 	}
