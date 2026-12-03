@@ -146,7 +146,6 @@ check_vm_capacity() {
 		gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
 	fi
 
-
 	if [[ "${provisioning_model}" == "SPOT" ]]; then
 		gcloud_cmd+=(--instance-termination-action="${TERMINATION_ACTION}")
 	else
@@ -532,6 +531,17 @@ for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 			fi
 			if ! check_lustre_quota "${ZONE}"; then
 				echo "INFO: Skipping ${ZONE} - Lustre quota check failed in zone ${ZONE}."
+				continue
+			fi
+		fi
+
+		if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
+			if ! echo "${NETAPP_ZONES}" | grep -x -E -q "${ZONE}|${REGION}"; then
+				echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone or region."
+				continue
+			fi
+			if ! check_netapp_quota "${REGION}"; then
+				echo "INFO: Skipping ${ZONE} - NetApp quota check failed in region ${REGION}."
 				continue
 			fi
 		fi

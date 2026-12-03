@@ -110,6 +110,10 @@ steps:
               value: "18000"
             - name: CHECK_FILESTORE
               value: "true"
+            - name: REQUIRED_FILESTORE_GB
+              value: "2560"
+            - name: REQUIRED_FILESTORE_TIER
+              value: "BASIC_SSD"
             - name: EXCLUDE_ZONES
               value: "us-central1-a us-central1-b us-central1-c us-central1-f"
             - name: MACHINE_TYPE
