@@ -131,6 +131,10 @@ steps:
               value: "2560"
             - name: REQUIRED_FILESTORE_TIER
               value: "BASIC_SSD"
+            - name: REQUIRED_CPU_QUOTA
+              value: "16"
+            - name: CPU_QUOTA_METRIC
+              value: "N2D_CPUS"
             command: ["/bin/bash", "-c"]
             args:
             - |
@@ -157,11 +161,18 @@ steps:
                 trap - EXIT ERR
                 set +e
 
-                # Run cleanup_pod in a subshell first so gcluster destroy detaches disks from pools
+                # Kill and wait on ANSIBLE_PID in the parent shell because bash `wait`
+                # only works on direct children of the current shell process.
                 if [ "\$${RUN_CLEANUP:-false}" = "true" ]; then
+                  if [ -n "\$${ANSIBLE_PID:-}" ]; then
+                    kill -TERM "\$${ANSIBLE_PID}" 2>/dev/null || true
+                    wait "\$${ANSIBLE_PID}" 2>/dev/null || true
+                    unset ANSIBLE_PID
+                    echo "Waiting 15s for Terraform to release GCS backend state locks..."
+                    sleep 15
+                  fi
                   (
-                    ( exit "\$$exit_code" )
-                    cleanup_pod
+                    cleanup_pod "\$${exit_code}"
                   )
                   exit_code=\$$?
                 fi
@@ -169,11 +180,25 @@ steps:
                 if [ -n "\$${ZONE:-}" ]; then
                   for pool in "\$${CREATED_POOLS[@]}"; do
                     echo "Cleaning up storage pool \$${pool} in \$${ZONE}..."
-                    gcloud compute storage-pools delete "\$${pool}" \
-                      --project="$PROJECT_ID" --zone="\$${ZONE}" --async --quiet || true
+                    pool_deleted=false
+                    for attempt in {1..12}; do
+                      if ! gcloud compute storage-pools describe "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" >/dev/null 2>&1; then
+                        pool_deleted=true
+                        break
+                      fi
+                      if gcloud compute storage-pools delete "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet; then
+                        pool_deleted=true
+                        break
+                      fi
+                      echo "Waiting 15s for disks to detach before retrying deletion of \$${pool} (attempt \$${attempt}/12)..."
+                      sleep 15
+                    done
+                    if [ "\$${pool_deleted}" != "true" ]; then
+                      echo "ERROR: Failed to delete storage pool \$${pool} in \$${ZONE} after 12 attempts." >&2
+                    fi
                   done
                 fi
-                exit "\$$exit_code"
+                exit "\$${exit_code}"
               }
               trap cleanup_storage_and_pod EXIT
               trap 'cleanup_storage_and_pod 143' SIGTERM

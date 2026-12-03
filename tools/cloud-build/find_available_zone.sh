@@ -142,8 +142,13 @@ check_vm_capacity() {
 
 	if [[ -n "${IMAGE_FAMILY:-}" && -n "${IMAGE_PROJECT:-}" ]]; then
 		gcloud_cmd+=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
-	elif [[ "${MACHINE_TYPE}" =~ ^(t2a|c4a)- ]]; then
-		gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
+	else
+		if [[ -n "${IMAGE_FAMILY:-}" || -n "${IMAGE_PROJECT:-}" ]]; then
+			echo "WARN: Both IMAGE_FAMILY and IMAGE_PROJECT must be set to override VM image; ignoring partial setting." >&2
+		fi
+		if [[ "${MACHINE_TYPE}" =~ ^(t2a|c4a)- ]]; then
+			gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
+		fi
 	fi
 
 	if [[ "${provisioning_model}" == "SPOT" ]]; then
@@ -356,13 +361,40 @@ check_netapp_quota() {
 		;;
 	esac
 
+	if [[ -z "${NETAPP_QUOTA_INFO_FETCHED:-}" ]]; then
+		if NETAPP_QUOTA_INFO_JSON=$(gcloud beta quotas info list --service=netapp.googleapis.com --project="${PROJECT_ID}" \
+			--filter="quotaId=${quota_id}" --format="json" 2>&1); then
+			NETAPP_QUOTA_INFO_FETCHED="true"
+		else
+			echo "WARN: Failed to fetch NetApp quota info (${quota_id}): ${NETAPP_QUOTA_INFO_JSON}" >&2
+			NETAPP_QUOTA_INFO_JSON=""
+			NETAPP_QUOTA_INFO_FETCHED="false"
+		fi
+	fi
+
+	if [[ "${NETAPP_QUOTA_INFO_FETCHED}" != "true" ]]; then
+		echo "WARN: Could not fetch NetApp quota limit (${quota_id}) for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
 	local limit
-	limit=$(gcloud beta quotas info list --service=netapp.googleapis.com --project="${PROJECT_ID}" \
-		--filter="quotaId=${quota_id}" --format="json" 2>/dev/null |
-		jq -r --arg region "$region" '[.[].dimensionsInfos[]? | select(((.applicableLocations? // []) | index($region) != null) or ((.dimensions?.region? // "") == $region)) | .details?.value? | select(. != null) | tonumber] | max' 2>/dev/null)
+	if ! limit=$(jq -r --arg region "$region" '
+		[.[].dimensionsInfos[]? | select((.dimensions?.region? // "") == $region) | .details?.value? | select(. != null) | tonumber] as $exact |
+		[.[].dimensionsInfos[]? | select((.applicableLocations? // []) | index($region) != null) | .details?.value? | select(. != null) | tonumber] as $fallback |
+		(if ($exact | length) > 0 then $exact else $fallback end) as $vals |
+		if ($vals | length) == 0 then empty
+		elif any($vals[]; . < 0) then -1
+		else ($vals | min)
+		end
+	' <<<"${NETAPP_QUOTA_INFO_JSON}" 2>/dev/null); then
+		echo "WARN: Failed to parse NetApp quota limit (${quota_id}) for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
 
 	if [[ -z "$limit" || "$limit" == "null" ]]; then
-		echo "WARN: Could not fetch NetApp quota limit (${quota_id}) for $region. Failing-open and assuming capacity exists."
+		echo "WARN: Could not fetch NetApp quota limit (${quota_id}) for $region. Failing-open and assuming capacity exists." >&2
 		NETAPP_QUOTA_CACHE[$region]=0
 		return 0
 	fi
@@ -381,9 +413,28 @@ check_netapp_quota() {
 		return 1
 	fi
 
+	if [[ -z "${NETAPP_STORAGE_POOLS_FETCHED:-}" ]]; then
+		if NETAPP_STORAGE_POOLS_JSON=$(gcloud netapp storage-pools list --location="-" --project="${PROJECT_ID}" --format="json" 2>&1); then
+			NETAPP_STORAGE_POOLS_FETCHED="true"
+		else
+			echo "WARN: Failed to list NetApp storage pools: ${NETAPP_STORAGE_POOLS_JSON}" >&2
+			NETAPP_STORAGE_POOLS_JSON=""
+			NETAPP_STORAGE_POOLS_FETCHED="false"
+		fi
+	fi
+
+	if [[ "${NETAPP_STORAGE_POOLS_FETCHED}" != "true" ]]; then
+		echo "WARN: Could not list NetApp storage pools for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
 	local usage
-	usage=$(gcloud netapp storage-pools list --location="-" --project="${PROJECT_ID}" --format="json" 2>/dev/null |
-		jq -r --arg region "$region" --arg level "$service_level" '([.[]? | select((.name? // "" | split("/")[3]? // "") as $loc | ($loc | length > 0) and ($loc == $region or ($loc | startswith($region + "-")))) | ((.serviceLevel? // "") | ascii_upcase) as $sl | select(if ($level == "PREMIUM" or $level == "EXTREME") then ($sl == "PREMIUM" or $sl == "EXTREME") else $sl == $level end) | .capacityGib | select(. != null) | tonumber] | add // 0) | floor' 2>/dev/null)
+	if ! usage=$(jq -r --arg region "$region" --arg level "$service_level" '([.[]? | select((.name? // "" | split("/")[3]? // "") as $loc | ($loc | length > 0) and ($loc == $region or ($loc | startswith($region + "-")))) | ((.serviceLevel? // "") | ascii_upcase) as $sl | select(if ($level == "PREMIUM" or $level == "EXTREME") then ($sl == "PREMIUM" or $sl == "EXTREME") else $sl == $level end) | .capacityGib | select(. != null) | tonumber] | add // 0) | floor' <<<"${NETAPP_STORAGE_POOLS_JSON}" 2>/dev/null); then
+		echo "WARN: Failed to parse NetApp storage pools usage for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
 
 	if [[ ! "${usage}" =~ ^[0-9]+$ ]]; then usage=0; fi
 
@@ -484,11 +535,64 @@ if [[ "${CHECK_LUSTRE:-false}" == "true" ]]; then
 fi
 
 NETAPP_ZONES=""
+NETAPP_QUOTA_INFO_JSON=""
+NETAPP_QUOTA_INFO_FETCHED=""
+NETAPP_STORAGE_POOLS_JSON=""
+NETAPP_STORAGE_POOLS_FETCHED=""
 if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
-	echo "INFO: Fetching available NetApp Volumes locations..."
-	if ! NETAPP_ZONES=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="value(locationId)" 2>&1); then
-		echo "ERROR: Failed to fetch available NetApp locations: ${NETAPP_ZONES}" >&2
+	echo "INFO: Fetching available NetApp Volumes locations and quota data..."
+	netapp_level="${REQUIRED_NETAPP_SERVICE_LEVEL:-FLEX}"
+	netapp_level="${netapp_level^^}"
+
+	if ! netapp_loc_json=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="json" 2>&1); then
+		echo "ERROR: Failed to fetch available NetApp locations: ${netapp_loc_json}" >&2
 		exit 1
+	fi
+	if ! NETAPP_ZONES=$(jq -r --arg level "${netapp_level}" '
+		.[]? |
+		select(
+			(($level == "") or ((.metadata?.supportedServiceLevels? // []) | index($level) != null)) and
+			(($level != "FLEX") or (
+				((.metadata?.flexPerformanceTier? // "") != "LIMITED") and
+				(((.metadata?.supportedFlexPerformance? // []) | length == 0) or ((.metadata?.supportedFlexPerformance? // []) | index("FLEX_PERFORMANCE_DEFAULT") != null))
+			))
+		) | (.locationId // ((.name? // "") | split("/")[3]? // empty))
+	' <<<"${netapp_loc_json}" 2>&1); then
+		echo "ERROR: Failed to parse NetApp locations JSON: ${NETAPP_ZONES}" >&2
+		exit 1
+	fi
+
+	case "${netapp_level}" in
+	"FLEX")
+		netapp_quota_id="FlexStoragePoolCapacityGiBPerRegion"
+		;;
+	"STANDARD")
+		netapp_quota_id="StandardStoragePoolCapacityGiBPerRegion"
+		;;
+	"PREMIUM" | "EXTREME")
+		netapp_quota_id="StoragePoolCapacityGiBPerRegion"
+		;;
+	*)
+		echo "WARN: Unknown NetApp service level '${netapp_level}'. Falling back to FlexStoragePoolCapacityGiBPerRegion." >&2
+		netapp_quota_id="FlexStoragePoolCapacityGiBPerRegion"
+		;;
+	esac
+
+	if NETAPP_QUOTA_INFO_JSON=$(gcloud beta quotas info list --service=netapp.googleapis.com --project="${PROJECT_ID}" \
+		--filter="quotaId=${netapp_quota_id}" --format="json" 2>&1); then
+		NETAPP_QUOTA_INFO_FETCHED="true"
+	else
+		echo "WARN: Failed to fetch NetApp quota info (${netapp_quota_id}): ${NETAPP_QUOTA_INFO_JSON}" >&2
+		NETAPP_QUOTA_INFO_JSON=""
+		NETAPP_QUOTA_INFO_FETCHED="false"
+	fi
+
+	if NETAPP_STORAGE_POOLS_JSON=$(gcloud netapp storage-pools list --location="-" --project="${PROJECT_ID}" --format="json" 2>&1); then
+		NETAPP_STORAGE_POOLS_FETCHED="true"
+	else
+		echo "WARN: Failed to list NetApp storage pools: ${NETAPP_STORAGE_POOLS_JSON}" >&2
+		NETAPP_STORAGE_POOLS_JSON=""
+		NETAPP_STORAGE_POOLS_FETCHED="false"
 	fi
 fi
 
@@ -536,7 +640,7 @@ for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 		fi
 
 		if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
-			if ! echo "${NETAPP_ZONES}" | grep -x -E -q "${ZONE}|${REGION}"; then
+			if ! echo "${NETAPP_ZONES}" | grep -Fx -q -e "${ZONE}" -e "${REGION}"; then
 				echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone or region."
 				continue
 			fi

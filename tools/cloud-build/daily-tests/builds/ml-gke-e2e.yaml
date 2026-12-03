@@ -99,9 +99,13 @@ steps:
             - name: INSTANCE_PREFIX
               value: "mlgkee2e"
             - name: OPTIONS_GCS_PATH
-              value: "gs://hpc-ctk1357/mlgkeoptions.txt"
+              value: "gs://hpc-ctk1357/mlgkee2eoptions.txt"
             - name: ENABLE_SPOT_FALLBACK
               value: "true"
+            - name: REQUIRED_CPU_QUOTA
+              value: "10"
+            - name: CPU_QUOTA_METRIC
+              value: "N2D_CPUS"
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "false"
             - name: ANSIBLE_CONFIG
@@ -155,13 +159,13 @@ steps:
               echo '    source: modules/compute/vm-instance' >> \$$SG_EXAMPLE
               echo '    use: [network1]'                     >> \$$SG_EXAMPLE
               echo '    settings:'                           >> \$$SG_EXAMPLE
-              echo '      machine_type: n2d-standard-2'       >> \$$SG_EXAMPLE
+              echo '      machine_type: n2d-standard-2'      >> \$$SG_EXAMPLE
               echo "      zone: \$${ZONE}"                   >> \$$SG_EXAMPLE
 
-              echo '  - id: ubuntu_pool'                                         >> \$$SG_EXAMPLE
-              echo '    source: modules/compute/gke-node-pool'         >> \$$SG_EXAMPLE
-              echo '    use: [gke_cluster]'                                      >> \$$SG_EXAMPLE
-              echo '    settings: {name: ubuntu, image_type: UBUNTU_CONTAINERD}' >> \$$SG_EXAMPLE
+              echo '  - id: ubuntu_pool'                                                                >> \$$SG_EXAMPLE
+              echo '    source: modules/compute/gke-node-pool'                                          >> \$$SG_EXAMPLE
+              echo '    use: [gke_cluster]'                                                             >> \$$SG_EXAMPLE
+              echo '    settings: {name: ubuntu, image_type: UBUNTU_CONTAINERD, machine_type: e2-standard-4}' >> \$$SG_EXAMPLE
 
               IP=\$(curl ifconfig.me)
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$SG_EXAMPLE

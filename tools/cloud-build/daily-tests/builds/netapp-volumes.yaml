@@ -115,7 +115,7 @@ steps:
             - name: INSTANCE_PREFIX
               value: "netapp"
             - name: OPTIONS_GCS_PATH
-              value: "gs://hpc-ctk1357/hpcoptions.txt"
+              value: "gs://hpc-ctk1357/netappoptions.txt"
             - name: ENABLE_SPOT_FALLBACK
               value: "true"
             - name: CHECK_NETAPP

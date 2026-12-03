@@ -25,7 +25,7 @@
   ansible.builtin.set_fact:
     bucket_name: "{{ (outputs.stdout | from_json)['gcs_bucket_name_data-bucket']['value'] }}"
     k8s_service_account_name: "{{ (outputs.stdout | from_json)['k8s_service_account_name_gke_cluster']['value'] }}"
-    cache_zone: "{{ (lookup('file', blueprint_yaml) | from_yaml)['vars']['zone'] }}"
+    cache_zone: "{{ zone | default((lookup('file', blueprint_yaml) | from_yaml)['vars']['zone']) }}"
 
 - name: Get GKE cluster credentials
   delegate_to: localhost

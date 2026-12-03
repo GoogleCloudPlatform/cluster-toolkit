@@ -97,9 +97,9 @@ steps:
             - name: MACHINE_TYPE
               value: "c4a-standard-4"
             - name: NUM_NODES
-              value: "2"
+              value: "1"
             - name: MIN_NODES
-              value: "2"
+              value: "1"
             - name: INSTANCE_PREFIX
               value: "ansvm"
             - name: OPTIONS_GCS_PATH

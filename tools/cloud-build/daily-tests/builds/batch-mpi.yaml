@@ -108,11 +108,17 @@ steps:
             - name: MIN_NODES
               value: "2"
             - name: INSTANCE_PREFIX
-              value: "gkeml"
+              value: "batchmpi"
             - name: OPTIONS_GCS_PATH
               value: "gs://hpc-ctk1357/batchoptions.txt"
             - name: ENABLE_SPOT_FALLBACK
               value: "true"
+            - name: CHECK_FILESTORE
+              value: "true"
+            - name: REQUIRED_FILESTORE_GB
+              value: "2560"
+            - name: REQUIRED_FILESTORE_TIER
+              value: "BASIC_SSD"
             - name: GCLUSTER_GCS_PATH
               value: "$$GCLUSTER_GCS_PATH"
             - name: TRIAGE_GCS_BUCKET

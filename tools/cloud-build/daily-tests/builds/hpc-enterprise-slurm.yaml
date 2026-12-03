@@ -107,21 +107,22 @@ steps:
             - name: CHECK_LUSTRE
               value: "true"
             - name: REQUIRED_LUSTRE_GB
-              value: "18000"
+              value: "36000"
             - name: CHECK_FILESTORE
               value: "true"
             - name: REQUIRED_FILESTORE_GB
-              value: "2560"
+              value: "5120"
             - name: REQUIRED_FILESTORE_TIER
               value: "BASIC_SSD"
+            # Exclude us-central1 zones to avoid capacity/quota contention on heavy enterprise-slurm runs.
             - name: EXCLUDE_ZONES
               value: "us-central1-a us-central1-b us-central1-c us-central1-f"
             - name: MACHINE_TYPE
-              value: "n2-standard-2"
+              value: "c2d-standard-112"
             - name: NUM_NODES
               value: "2"
             - name: MIN_NODES
-              value: "1"
+              value: "2"
             - name: INSTANCE_PREFIX
               value: "enter"
             - name: OPTIONS_GCS_PATH
@@ -167,25 +168,44 @@ steps:
               REGION="\$${ZONE%-*}"
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              BUILD_ID_FULL=$$BUILD_ID
+              BUILD_ID_FULL=\$$BUILD_ID
               BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
               python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
-              for mt in a2-ultragpu-8g a2-megagpu-16g h3-standard-88 c3-highcpu-176; do
-                sed -i "s/machine_type: \$${mt}/machine_type: n2-standard-2/g" "\$$BLUEPRINT"
-              done
+
+              python3 -c '
+              import sys, yaml
+              path = sys.argv[1]
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              exotic = {"a2-ultragpu-8g", "a2-megagpu-16g", "h3-standard-88", "c3-highcpu-176"}
+              replaced = []
+              for g in data.get("deployment_groups", []):
+                  for m in g.get("modules", []):
+                      s = m.get("settings", {})
+                      if s.get("machine_type") in exotic:
+                          s["machine_type"] = "n2-standard-2"
+                          if s.get("bandwidth_tier") == "tier_1_enabled":
+                              s["bandwidth_tier"] = "gvnic_enabled"
+                          if m.get("id") in ("a2_8_nodeset", "a2_16_nodeset"):
+                              s.pop("node_conf", None)
+                          replaced.append(m.get("id"))
+              assert replaced, f"No exotic machine types substituted in {path}"
+              with open(path, "w") as f:
+                  yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
+              print("Substituted exotic nodesets:", replaced)
+              ' "\$$BLUEPRINT"
               if grep -Eq 'machine_type: (a2-ultragpu-8g|a2-megagpu-16g|h3-standard-88|c3-highcpu-176)' "\$$BLUEPRINT"; then
-                echo "ERROR: Failed to substitute exotic machine types in \$$BLUEPRINT" >&2
+                echo "ERROR: Exotic machine types remain in \$$BLUEPRINT" >&2
                 exit 1
               fi
-              grep -q "machine_type: n2-standard-2" "\$$BLUEPRINT"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" \
                 --extra-vars="use_fixed_vpc=true" \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \
-                --extra-vars="region=\$$REGION zone=\$$ZONE" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/hpc-enterprise-slurm.yml" \
+                --extra-vars="region=\$$REGION zone=\$$ZONE" \
                 --extra-vars="triage_gcs_bucket_override=$$TRIAGE_GCS_BUCKET" \
                 --extra-vars="triage_project_number_override=$$TRIAGE_PROJECT_NUMBER" \
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \
