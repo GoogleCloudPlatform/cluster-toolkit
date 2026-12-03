@@ -1,0 +1,187 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Builds the PyPI wheels the same way the release does (tools/build_wheels.py
+# on binaries stamped with the wheel version), then installs them with pip,
+# pip --user, uv, uvx and pipx on Linux and macOS, and with pip on Alpine.
+# Each install must work from an empty folder: gcluster --version, explain
+# lists the installed examples, and expand uses an installed example.
+#
+# Windows is not tested yet: the release has no signed Windows binary, and
+# tools/build_wheels.py refuses unsigned Windows wheels (b/580921941).
+
+name: Wheel install test
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+    - '.github/workflows/wheel-install-test.yml'
+    - 'tools/build_wheels.py'
+    - 'tools/tests/check_wheel_install.sh'
+    - 'cmd/**'
+    - 'examples/**'
+    - 'community/examples/**'
+    - 'Makefile'
+    - 'go.mod'
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+env:
+  # Test version stamped into the binaries and the wheels.
+  WHEEL_VERSION: 0.0.0.dev0
+
+jobs:
+  build:
+    name: Build wheels
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 #v6.1.0
+      with:
+        persist-credentials: false
+        fetch-depth: 0 # the Makefile and build_wheels.py read git describe/HEAD
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 #v6.5.0
+      with:
+        go-version: '1.26'
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 #v6.3.0
+      with:
+        python-version: '3.12'
+    - name: Build binaries
+      run: |
+        set -euo pipefail
+        for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+          GOOS="${target%_*}" GOARCH="${target#*_}" make \
+            _LOUHI_TAG_NAME="v${WHEEL_VERSION}" GIT_IS_OFFICIAL=false INSTALLATION_MODE=BINARY
+          mv gcluster "gcluster_${target}"
+        done
+    - name: Build wheels
+      run: |
+        set -euo pipefail
+        python3 tools/build_wheels.py --name google-cloud-cluster-toolkit \
+          --version "${WHEEL_VERSION}" --out dist \
+          --binary linux_amd64=gcluster_linux_amd64 \
+          --binary linux_arm64=gcluster_linux_arm64 \
+          --binary darwin_amd64=gcluster_darwin_amd64 \
+          --binary darwin_arm64=gcluster_darwin_arm64
+        ls -l dist
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 #v4.6.2
+      with:
+        name: wheels
+        path: dist/*.whl
+        retention-days: 3
+
+  install:
+    name: Install on ${{ matrix.runner }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - runner: ubuntu-latest
+          wheel: '*manylinux2014_x86_64*.whl'
+        - runner: ubuntu-24.04-arm
+          wheel: '*manylinux2014_aarch64*.whl'
+        - runner: macos-15
+          wheel: '*macosx_*_arm64.whl'
+        - runner: macos-15-intel
+          wheel: '*macosx_*_x86_64.whl'
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 #v6.1.0
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 #v6.3.0
+      with:
+        python-version: '3.12'
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 #v4.3.0
+      with:
+        name: wheels
+        path: dist
+    - name: Pick the wheel for this machine
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        wheels=(dist/${{ matrix.wheel }})
+        [[ ${#wheels[@]} -eq 1 ]] || { echo "expected 1 wheel, got: ${wheels[*]}"; exit 1; }
+        echo "WHEEL=$PWD/${wheels[0]}" >> "$GITHUB_ENV"
+        echo "CHECK=$PWD/tools/tests/check_wheel_install.sh" >> "$GITHUB_ENV"
+        python3 -m venv "$RUNNER_TEMP/tools"
+        "$RUNNER_TEMP/tools/bin/pip" install -q uv pipx
+    - name: pip install in a venv
+      run: |
+        python3 -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/bin/pip" install -q "$WHEEL"
+        "$CHECK" "$RUNNER_TEMP/venv/bin/gcluster" -- "$WHEEL_VERSION"
+    - name: pip install --user
+      env:
+        PYTHONUSERBASE: ${{ runner.temp }}/userbase
+      run: |
+        python3 -m pip install -q --user "$WHEEL"
+        "$CHECK" "$PYTHONUSERBASE/bin/gcluster" -- "$WHEEL_VERSION"
+    - name: uv tool install
+      env:
+        UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
+        UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
+      run: |
+        "$RUNNER_TEMP/tools/bin/uv" tool install "$WHEEL"
+        "$CHECK" "$UV_TOOL_BIN_DIR/gcluster" -- "$WHEEL_VERSION"
+    - name: uvx
+      run: |
+        "$CHECK" "$RUNNER_TEMP/tools/bin/uvx" --from "$WHEEL" gcluster -- "$WHEEL_VERSION"
+    - name: pipx install
+      env:
+        PIPX_HOME: ${{ runner.temp }}/pipx
+        PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
+      run: |
+        "$RUNNER_TEMP/tools/bin/pipx" install "$WHEEL"
+        "$CHECK" "$PIPX_BIN_DIR/gcluster" -- "$WHEEL_VERSION"
+
+  # The Linux wheels are also tagged musllinux_1_2 because the binaries are
+  # static (CGO_ENABLED=0). Install them on Alpine to prove that tag is right.
+  alpine:
+    name: Install on Alpine (${{ matrix.runner }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - runner: ubuntu-latest
+          wheel: '*musllinux_1_2_x86_64.whl'
+        - runner: ubuntu-24.04-arm
+          wheel: '*musllinux_1_2_aarch64.whl'
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 #v6.1.0
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 #v4.3.0
+      with:
+        name: wheels
+        path: dist
+    - name: pip install on Alpine
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        wheels=(dist/${{ matrix.wheel }})
+        [[ ${#wheels[@]} -eq 1 ]] || { echo "expected 1 wheel, got: ${wheels[*]}"; exit 1; }
+        docker run --rm -v "$PWD:/src:ro" -e WHEEL="/src/${wheels[0]}" -e WHEEL_VERSION alpine:3 sh -euc '
+          apk add --no-cache -q bash python3
+          python3 -m venv /venv
+          /venv/bin/pip install -q "$WHEEL"
+          /src/tools/tests/check_wheel_install.sh /venv/bin/gcluster -- "$WHEEL_VERSION"
+        '
