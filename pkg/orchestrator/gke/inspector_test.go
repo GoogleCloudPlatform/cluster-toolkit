@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -590,7 +591,6 @@ func TestInspectCluster_KueueLessK8s(t *testing.T) {
 		{"metadata":{"name":"ctrl-0","labels":{"node.kubernetes.io/instance-type":"n2-standard-8"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
 	]}`
 	responses := map[string][]shell.CommandResult{
-		"kubectl get --raw /version":                            {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get --raw /apis/kueue.x-k8s.io":                {{ExitCode: 1, Stderr: `Error from server (NotFound): the server could not find the requested resource`}},
 		"kubectl get nodes -o wide":                             {{ExitCode: 0, Stdout: "tpu-0 Ready\ntpu-1 Ready\nctrl-0 Ready"}},
 		"kubectl get nodes -o json":                             {{ExitCode: 0, Stdout: k8sNodesJSON}},
@@ -706,21 +706,21 @@ func assertK8sInspectOutput(t *testing.T, content string) {
 }
 
 func TestCountNodes_GroupingPrecedence(t *testing.T) {
-	list := &kubernetesNodeList{
-		Items: []kubernetesNode{
-			{Metadata: kubernetesNodeMetadata{Labels: map[string]string{
+	list := &corev1.NodeList{
+		Items: []corev1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				"cloud.google.com/gke-nodepool":    "gke-pool",
 				"node.kubernetes.io/instance-type": "ignored-it",
 				"beta.kubernetes.io/instance-type": "ignored-beta",
-			}}, Status: kubernetesNodeStatus{Conditions: []kubernetesNodeCondition{{Type: "Ready", Status: "True"}}}},
-			{Metadata: kubernetesNodeMetadata{Labels: map[string]string{
+			}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}},
+			{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				"node.kubernetes.io/instance-type": "n2-standard-8",
 				"beta.kubernetes.io/instance-type": "ignored-beta",
-			}}, Status: kubernetesNodeStatus{Conditions: []kubernetesNodeCondition{{Type: "Ready", Status: "False"}}}},
-			{Metadata: kubernetesNodeMetadata{Labels: map[string]string{
+			}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}}},
+			{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
 				"beta.kubernetes.io/instance-type": "legacy-node",
 			}}},
-			{Metadata: kubernetesNodeMetadata{Labels: map[string]string{}}},
+			{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}}},
 		},
 	}
 

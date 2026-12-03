@@ -22,10 +22,15 @@ import (
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
+	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	compute "google.golang.org/api/compute/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestResolveMachineName(t *testing.T) {
@@ -257,16 +262,10 @@ func TestFetchMachineCapacity_AllZonesFail(t *testing.T) {
 		t.Fatalf("Expected error, got nil")
 	}
 
-	expectedErrStr := "failed to fetch machine capabilities for tpu7x-1: tried in all candidate zones [europe-west2-a europe-west2-c europe-west2-b] but did not find machine type in any of them: resource not found"
+	expectedErrStr := "failed to fetch machine capabilities for tpu7x-1 across candidate zones [europe-west2-a europe-west2-c europe-west2-b]: resource not found"
 	if err.Error() != expectedErrStr {
 		t.Errorf("Expected error %q, got %q", expectedErrStr, err.Error())
 	}
-}
-
-type funcMachineTypeClient func(project, zone, machineType string) (*compute.MachineType, error)
-
-func (f funcMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
-	return f(project, zone, machineType)
 }
 
 func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
@@ -282,9 +281,9 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 	t.Run("nil MachineType response returns error without panic", func(t *testing.T) {
 		t.Parallel()
 		g := newTestGKEOrchestrator(nil)
-		g.machineTypeClient = funcMachineTypeClient(func(string, string, string) (*compute.MachineType, error) {
+		g.machineTypeClient = &countingMachineTypeClient{lookup: func(string, string, string) (*compute.MachineType, error) {
 			return nil, nil
-		})
+		}}
 		if _, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1-a"); err == nil || !strings.Contains(err.Error(), "empty machine type response") {
 			t.Fatalf("FetchMachineCapabilities(nil MT) err = %v, want empty response error", err)
 		}
@@ -295,9 +294,9 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 		g := newTestGKEOrchestrator(nil)
 		g.clusterZones = []string{"us-central1-a", "us-central1-b"}
 		g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = true
-		g.machineTypeClient = funcMachineTypeClient(func(string, string, string) (*compute.MachineType, error) {
+		g.machineTypeClient = &countingMachineTypeClient{lookup: func(string, string, string) (*compute.MachineType, error) {
 			return nil, sentinel
-		})
+		}}
 		_, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("FetchMachineCapabilities(regional failure) err = %v, want wrapped %v", err, sentinel)
@@ -308,12 +307,12 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 		g := newTestGKEOrchestrator(nil)
 		g.napEnabled = true
 		g.clusterZones = []string{"us-central1-a", "us-central1-b"}
-		g.machineTypeClient = funcMachineTypeClient(func(_, zone, mt string) (*compute.MachineType, error) {
+		g.machineTypeClient = &countingMachineTypeClient{lookup: func(_, zone, mt string) (*compute.MachineType, error) {
 			if zone == "us-central1-b" {
 				return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
 			}
 			return nil, errors.New("not in zone a")
-		})
+		}}
 		cap, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
 		if err != nil || cap.GuestCpus != 32 || cap.MemoryMb != 131072 {
 			t.Fatalf("FetchMachineCapabilities(regional napEnabled) = (%+v, %v), want 32 vCPU / 131072 MiB", cap, err)
@@ -327,12 +326,12 @@ func TestFetchMachineCapabilities_RegionalAutoprovisioningLocations(t *testing.T
 	g.napEnabled = true
 	g.clusterZones = []string{"us-central1-a"}
 	g.clusterDesc.Autoscaling.AutoprovisioningLocations = []string{"us-central1-c"}
-	g.machineTypeClient = funcMachineTypeClient(func(_, zone, mt string) (*compute.MachineType, error) {
+	g.machineTypeClient = &countingMachineTypeClient{lookup: func(_, zone, mt string) (*compute.MachineType, error) {
 		if zone == "us-central1-c" {
 			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
 		}
 		return nil, errors.New("not in zone")
-	})
+	}}
 	cap, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
 	if err != nil || cap.GuestCpus != 32 {
 		t.Fatalf("FetchMachineCapabilities(autoprovisioningLocations) = (%+v, %v), want 32 vCPU", cap, err)
@@ -346,13 +345,17 @@ func TestFetchMachineCapabilities_RegionalAutoprovisioningLocations(t *testing.T
 }
 
 func TestFetchMachineCapabilities_Caching(t *testing.T) {
-	g := newTestGKEOrchestrator(nil)
-	g.machineTypeClient = &MockMachineTypeClient{
-		MT: &compute.MachineType{
-			GuestCpus: 32,
-			MemoryMb:  131072,
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			return &compute.MachineType{
+				Name:      mt,
+				GuestCpus: 32,
+				MemoryMb:  131072,
+			}, nil
 		},
 	}
+	g := newTestGKEOrchestrator(nil)
+	g.machineTypeClient = mtClient
 
 	// First call
 	cap1, err := g.FetchMachineCapabilities("n2-standard-32", "us-east5-b")
@@ -371,7 +374,9 @@ func TestFetchMachineCapabilities_Caching(t *testing.T) {
 	if cap2.GuestCpus != 32 {
 		t.Errorf("cap2.GuestCpus = %d, want 32", cap2.GuestCpus)
 	}
-
+	if got := mtClient.total.Load(); got != 1 {
+		t.Errorf("GetMachineType call count = %d, want 1 (second call should hit cache)", got)
+	}
 }
 
 func TestCalculateResourceLimits_CPU(t *testing.T) {
@@ -563,27 +568,6 @@ func (m *MockMachineTypeClient) GetMachineType(project, zone, machineType string
 	return nil, fmt.Errorf("mock not configured")
 }
 
-func injectDefaultMocksForShorthand(mockResponses map[string][]shell.CommandResult) {
-	if _, ok := mockResponses["kubectl get resourceflavors.kueue.x-k8s.io"]; !ok {
-		mockResponses["kubectl get resourceflavors.kueue.x-k8s.io"] = []shell.CommandResult{
-			{ExitCode: 0, Stdout: ""},
-			{ExitCode: 0, Stdout: ""},
-		}
-	}
-	if _, ok := mockResponses["kubectl get nodes -o jsonpath"]; !ok {
-		mockResponses["kubectl get nodes -o jsonpath"] = []shell.CommandResult{
-			{ExitCode: 0, Stdout: "16x16\n"},
-			{ExitCode: 0, Stdout: "16x16\n"},
-		}
-	}
-	if _, ok := mockResponses["kubectl get topologies.kueue.x-k8s.io -o json"]; !ok {
-		mockResponses["kubectl get topologies.kueue.x-k8s.io -o json"] = []shell.CommandResult{
-			{ExitCode: 0, Stdout: `{"items":[{"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-4x8-id"}]}}]}`},
-			{ExitCode: 0, Stdout: `{"items":[{"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-4x8-id"}]}}]}`},
-		}
-	}
-}
-
 func TestResolveAcceleratorShorthand(t *testing.T) {
 	setupMockMachineConfig(t)
 
@@ -591,6 +575,7 @@ func TestResolveAcceleratorShorthand(t *testing.T) {
 		name            string
 		acceleratorType string
 		mockResponses   map[string][]shell.CommandResult
+		nodeTopology    string
 		nodePools       []string
 		wantType        string
 		wantTopology    string
@@ -625,20 +610,16 @@ func TestResolveAcceleratorShorthand(t *testing.T) {
 			nodePools:       []string{"ct4p-hightpu-4t"},
 			wantType:        "ct4p-hightpu-4t",
 			wantTopology:    "2x2x1",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "2x2x1\n"}},
-			},
-			wantErr: false,
+			nodeTopology:    "2x2x1",
+			wantErr:         false,
 		},
 		{
 			name:            "Valid shorthand in map fails with conflicting cluster topology",
 			acceleratorType: "v4-8",
 			nodePools:       []string{"ct4p-hightpu-4t"},
 			wantType:        "ct4p-hightpu-4t",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "16x16\n"}},
-			},
-			wantErr: true,
+			nodeTopology:    "16x16",
+			wantErr:         true,
 		},
 		{
 			name:            "Ambiguous shorthand resolved",
@@ -664,31 +645,25 @@ func TestResolveAcceleratorShorthand(t *testing.T) {
 			name:            "v5litepod-8 uses the cluster's 4t hosts for a 2x4 slice",
 			acceleratorType: "v5litepod-8",
 			nodePools:       []string{"ct5lp-hightpu-4t"},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "2x4\n"}, {ExitCode: 0, Stdout: "2x4\n"}},
-			},
-			wantType:     "ct5lp-hightpu-4t",
-			wantTopology: "2x4",
+			nodeTopology:    "2x4",
+			wantType:        "ct5lp-hightpu-4t",
+			wantTopology:    "2x4",
 		},
 		{
 			name:            "v5e-8 alias resolves like v5litepod-8",
 			acceleratorType: "v5e-8",
 			nodePools:       []string{"ct5lp-hightpu-4t"},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "2x4\n"}, {ExitCode: 0, Stdout: "2x4\n"}},
-			},
-			wantType:     "ct5lp-hightpu-4t",
-			wantTopology: "2x4",
+			nodeTopology:    "2x4",
+			wantType:        "ct5lp-hightpu-4t",
+			wantTopology:    "2x4",
 		},
 		{
 			name:            "v5e-16 resolves through the cluster's machine type",
 			acceleratorType: "v5e-16",
 			nodePools:       []string{"ct5lp-hightpu-4t"},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "4x4\n"}, {ExitCode: 0, Stdout: "4x4\n"}},
-			},
-			wantType:     "ct5lp-hightpu-4t",
-			wantTopology: "4x4",
+			nodeTopology:    "4x4",
+			wantType:        "ct5lp-hightpu-4t",
+			wantTopology:    "4x4",
 		},
 		{
 			name:            "TPU shorthand with invalid size (not power of 2)",
@@ -722,15 +697,19 @@ func TestResolveAcceleratorShorthand(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockResponses := tt.mockResponses
-			if mockResponses == nil {
-				mockResponses = make(map[string][]shell.CommandResult)
+			nodeTopo := tt.nodeTopology
+			if nodeTopo == "" {
+				nodeTopo = "16x16"
 			}
-			// Add default mocks for topology discovery if not provided
-			injectDefaultMocksForShorthand(mockResponses)
-
-			mockExecutor := NewMockExecutor(mockResponses)
+			mockExecutor := NewMockExecutor(tt.mockResponses)
 			orc := newTestGKEOrchestrator(mockExecutor)
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"nodes":      {testTPUNodeObject("n-0", "", nodeTopo)},
+					"topologies": {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-4x8-id")},
+				},
+			}
 			orc.projectID = "mock-project"
 			orc.clusterZones = []string{"us-central1-a"}
 			if len(tt.nodePools) > 0 {
@@ -771,7 +750,8 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 		name           string
 		machineType    string
 		requestedTopo  string
-		mockResponses  map[string][]shell.CommandResult
+		objects        map[string][]unstructured.Unstructured
+		listErrs       map[string]error
 		nodePools      []gkeJobNodePool
 		wantActive     bool
 		wantErr        bool
@@ -799,35 +779,22 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			name:          "No Kueue topologies configured",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 1, Stderr: "NotFound"},
-				},
-			},
-			wantActive: false,
+			listErrs:      map[string]error{"topologies": apierrors.NewNotFound(kueueGVR("v1beta2", "topologies").GroupResource(), "")},
+			wantActive:    false,
 		},
 		{
 			name:          "Empty topologies configured",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 0, Stdout: `{"items":[]}`},
-				},
-			},
-			wantActive: false,
+			wantActive:    false,
 		},
 		{
 			name:          "Static sub-slicing active (requested shape fits physical)",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x2-id"}]}}]}`},
-				},
-				"kubectl get resourceflavors.kueue.x-k8s.io -o jsonpath={range .items[*]}{.spec.nodeLabels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu-v6e-slice": {
-					{ExitCode: 0, Stdout: "4x4\n"},
-				},
+			objects: map[string][]unstructured.Unstructured{
+				"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-2x2-id")},
+				"resourceflavors": {testResourceFlavorObject("rf-4x4", "tpu-v6e-slice", "4x4")},
 			},
 			wantActive:     true,
 			verifyCacheHit: true,
@@ -836,13 +803,9 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			name:          "Full-slice topology matches physical (Still TAS active)",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "4x4",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-4x4-id"}]}}]}`},
-				},
-				"kubectl get resourceflavors.kueue.x-k8s.io -o jsonpath={range .items[*]}{.spec.nodeLabels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu-v6e-slice": {
-					{ExitCode: 0, Stdout: "4x4\n"},
-				},
+			objects: map[string][]unstructured.Unstructured{
+				"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-4x4-id")},
+				"resourceflavors": {testResourceFlavorObject("rf-4x4", "tpu-v6e-slice", "4x4")},
 			},
 			wantActive: true,
 		},
@@ -850,13 +813,9 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			name:          "Requested shape too large for physical",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "8x8",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-4x4-id"}]}}]}`},
-				},
-				"kubectl get resourceflavors.kueue.x-k8s.io -o jsonpath={range .items[*]}{.spec.nodeLabels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu-v6e-slice": {
-					{ExitCode: 0, Stdout: "4x4\n"},
-				},
+			objects: map[string][]unstructured.Unstructured{
+				"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-4x4-id")},
+				"resourceflavors": {testResourceFlavorObject("rf-4x4", "tpu-v6e-slice", "4x4")},
 			},
 			wantActive: false,
 		},
@@ -864,16 +823,8 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			name:          "Static sub-slicing active (discovered from scaled-to-0 node pool)",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x2-id"}]}}]}`},
-				},
-				"kubectl get resourceflavors.kueue.x-k8s.io -o jsonpath={range .items[*]}{.spec.nodeLabels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu-v6e-slice": {
-					{ExitCode: 0, Stdout: ""},
-				},
-				"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu-v6e-slice": {
-					{ExitCode: 0, Stdout: ""},
-				},
+			objects: map[string][]unstructured.Unstructured{
+				"topologies": {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-2x2-id")},
 			},
 			nodePools: []gkeJobNodePool{
 				{
@@ -892,8 +843,12 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(tt.mockResponses)
-			orc := newTestGKEOrchestrator(mockExec)
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects:   tt.objects,
+				ListErrs:  tt.listErrs,
+			}
 			if len(tt.nodePools) > 0 {
 				orc.clusterDesc.NodePools = tt.nodePools
 			}
@@ -907,8 +862,8 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			}
 
 			if tt.verifyCacheHit && err == nil && got == tt.wantActive {
-				// Clear mock executor to ensure subsequent call is satisfied entirely from cache
-				orc.executor = NewMockExecutor(nil)
+				// Replace client with failing client to ensure subsequent call is satisfied entirely from cache.
+				orc.kubeClient = &MockKubeClient{ListErrs: map[string]error{"topologies": errors.New("unexpected API call"), "resourceflavors": errors.New("unexpected API call")}}
 				got2, err2 := orc.verifyStaticSlicingActive(tt.machineType, tt.requestedTopo)
 				if err2 != nil || got2 != tt.wantActive {
 					t.Errorf("cache hit failed: got %v, err %v", got2, err2)
@@ -930,7 +885,7 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 		computeType        string
 		machineType        string
 		dynamicSlicing     bool
-		mockResponses      map[string][]shell.CommandResult
+		objects            map[string][]unstructured.Unstructured
 		wantErr            bool
 		expectedErrMatch   string
 	}{
@@ -948,8 +903,8 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 			machineType:        "tpu7x-standard-4t",
 			topology:           "4x4x8",
 			dynamicSlicing:     true,
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get nodes -o jsonpath": {{ExitCode: 0, Stdout: "4x4x8\n"}},
+			objects: map[string][]unstructured.Unstructured{
+				"nodes": {testTPUNodeObject("n-0", "tpu7x", "4x4x8")},
 			},
 			wantErr:          true,
 			expectedErrMatch: "TPU Dynamic Slicing is not supported on GKE Node Auto-Provisioning (NAP) workloads",
@@ -961,14 +916,9 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 			computeType:        "v6e-8",
 			machineType:        "v6e-standard-8t",
 			topology:           "2x4",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io": {
-					{ExitCode: 0, Stdout: `{"items": [{"metadata":{"name":"tpu-v6e-slice"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x4-id"}]}}]}`},
-					{ExitCode: 0, Stdout: `{"items": [{"metadata":{"name":"tpu-v6e-slice"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x4-id"}]}}]}`},
-					{ExitCode: 0, Stdout: `{"items": [{"metadata":{"name":"tpu-v6e-slice"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x4-id"}]}}]}`},
-				},
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: "4x8\n"}},
+			objects: map[string][]unstructured.Unstructured{
+				"topologies": {testTopologyObject("tpu-v6e-slice", "cloud.google.com/gke-tpu-slice-2x4-id")},
+				"nodes":      {testTPUNodeObject("n-0", "tpu-v6e-slice", "4x8")},
 			},
 			wantErr:          true,
 			expectedErrMatch: "TPU Static Sub-slicing is not supported on GKE Node Auto-Provisioning (NAP) workloads",
@@ -986,19 +936,15 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockResponses := tt.mockResponses
-			if mockResponses == nil {
-				mockResponses = make(map[string][]shell.CommandResult)
+			objects := map[string][]unstructured.Unstructured{
+				"nodes": {testTPUNodeObject("n-0", "", "4x8")},
 			}
-			// Add default mocks for topology discovery if not provided
-			if _, ok := mockResponses["kubectl get resourceflavors"]; !ok {
-				mockResponses["kubectl get resourceflavors"] = []shell.CommandResult{{ExitCode: 0, Stdout: ""}}
-			}
-			if _, ok := mockResponses["kubectl get nodes -o jsonpath"]; !ok {
-				mockResponses["kubectl get nodes -o jsonpath"] = []shell.CommandResult{{ExitCode: 0, Stdout: "4x8\n"}, {ExitCode: 0, Stdout: "4x8\n"}}
+			for k, v := range tt.objects {
+				objects[k] = v
 			}
 
-			orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{Namespace: "default", Objects: objects}
 			orc.napEnabled = tt.napEnabled
 			orc.projectID = "mock-project"
 
@@ -1301,7 +1247,7 @@ func TestCheckNodePoolsDynamicSlicing_PolicyLookupAndCaching(t *testing.T) {
 			g.projectID = tt.opts.ProjectID
 			g.clusterDesc.NodePools = tt.nodePools
 
-			got, err := g.checkNodePoolsDynamicSlicing("tpu7x-standard-4t", tt.opts)
+			got, err := g.checkNodePoolsDynamicSlicing("tpu7x-standard-4t", tt.opts.Topology, tt.opts.ClusterLocation, tt.opts.ProjectID)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("checkNodePoolsDynamicSlicing() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -1767,343 +1713,160 @@ func TestResolveGPUPlacementPolicy(t *testing.T) {
 }
 
 func TestVerifyDynamicSlicingActive(t *testing.T) {
+	slicingTopos := []unstructured.Unstructured{testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-slice-2x2-id")}
+	sliceAC := []unstructured.Unstructured{testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")}
+	provisionOnlyPool := []gkeJobNodePool{{
+		Name:            "test-pool",
+		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+		PlacementPolicy: &gkePlacementPolicy{AcceleratorTopologyMode: "PROVISION_ONLY"},
+	}}
 	tests := []struct {
-		name          string
-		opts          ManifestOptions
-		nodePools     []gkeJobNodePool
-		mockResponses map[string][]shell.CommandResult
-		wantResult    bool
-		wantErr       bool
+		name            string
+		opts            ManifestOptions
+		nodePools       []gkeJobNodePool
+		objects         map[string][]unstructured.Unstructured
+		listErrs        map[string]error
+		wantResult      bool
+		wantErr         bool
+		wantErrContains string
 	}{
 		{
-			name: "Success - TPU7x Dynamic-slicing active via PROVISION_ONLY",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "4x4x4",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
+			name:       "Success - TPU7x Dynamic-slicing active via PROVISION_ONLY",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "4x4x4"},
+			nodePools:  provisionOnlyPool,
+			objects:    map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
 			wantResult: true,
 		},
 		{
 			name: "Failure - Dynamic-slicing inactive for non-TPU7x via topology subset",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu-v6e-slice",
-				Topology:        "2x4",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu-v6e-slice",
-						Labels: map[string]string{
-							"cloud.google.com/gke-tpu-topology": "4x4",
-						},
-					},
-				},
-			},
-			mockResponses: nil,
-			wantResult:    false,
-		},
-		{
-			name: "Success - TPU7x Dynamic-slicing active via topology subset (static reservation)",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "4x4x4",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-						Labels: map[string]string{
-							"cloud.google.com/gke-tpu-topology": "8x8x8",
-						},
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
+			opts: ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu-v6e-slice", Topology: "2x4"},
+			nodePools: []gkeJobNodePool{{
+				Name:   "test-pool",
+				Config: gkeNodePoolConfig{MachineType: "tpu-v6e-slice", Labels: map[string]string{"cloud.google.com/gke-tpu-topology": "4x4"}},
+			}},
 			wantResult: false,
 		},
 		{
-			name: "Success - TPU7x Dynamic-slicing requested subslice topology (2x2x1)",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "2x2x1",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
-			wantResult: true,
-			wantErr:    false,
+			name: "Success - TPU7x Dynamic-slicing inactive without PROVISION_ONLY (static reservation)",
+			opts: ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "4x4x4"},
+			nodePools: []gkeJobNodePool{{
+				Name:   "test-pool",
+				Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{"cloud.google.com/gke-tpu-topology": "8x8x8"}},
+			}},
+			objects:    map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
+			wantResult: false,
 		},
 		{
-			name: "Failure - TPU7x Dynamic-slicing requested topology 2x4x8 (product 64 but a < 4)",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "2x4x8",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
+			name:       "Success - TPU7x Dynamic-slicing requested subslice topology (2x2x1)",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x2x1"},
+			nodePools:  provisionOnlyPool,
+			objects:    map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
 			wantResult: true,
-			wantErr:    true,
 		},
 		{
-			name: "Failure - TPU7x Dynamic-slicing requested topology empty",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
-			wantResult: true,
-			wantErr:    true,
+			name:            "Failure - TPU7x Dynamic-slicing requested topology 2x4x8 (product 64 but a < 4)",
+			opts:            ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x4x8"},
+			nodePools:       provisionOnlyPool,
+			objects:         map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
+			wantResult:      true,
+			wantErr:         true,
+			wantErrContains: "2x4x8",
 		},
 		{
-			name: "Failure - TPU7x Dynamic-slicing requested topology 2D (4x4)",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-				Topology:        "4x4",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"accelerator.gke.io/slice"}}]}`},
-				},
-			},
-			wantResult: true,
-			wantErr:    true,
+			name:            "Failure - TPU7x Dynamic-slicing requested topology empty",
+			opts:            ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: ""},
+			nodePools:       provisionOnlyPool,
+			objects:         map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
+			wantResult:      true,
+			wantErr:         true,
+			wantErrContains: "topology",
+		},
+		{
+			name:            "Failure - TPU7x Dynamic-slicing requested topology 2D (4x4)",
+			opts:            ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "4x4"},
+			nodePools:       provisionOnlyPool,
+			objects:         map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": sliceAC},
+			wantResult:      true,
+			wantErr:         true,
+			wantErrContains: "3D",
 		},
 		{
 			name: "Failure - Requested topology matches physical topology (not dynamic topology subset)",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu-v6e-slice",
-				Topology:        "4x4",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu-v6e-slice",
-						Labels: map[string]string{
-							"cloud.google.com/gke-tpu-topology": "4x4",
-						},
-					},
-				},
-			},
-			mockResponses: nil,
-			wantResult:    false,
-		},
-		{
-			name: "Failure - No TPU",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "nvidia-l4",
-			},
-			nodePools:     nil,
-			mockResponses: nil,
-			wantResult:    false,
-		},
-		{
-			name: "Failure - No matching node pool",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu-v6e-slice",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "other-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "other-machine",
-					},
-				},
-			},
-			mockResponses: nil,
-			wantResult:    false,
-			wantErr:       true,
-		},
-		{
-			name: "Failure - CRD not found",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get topologies.kueue.x-k8s.io -o json": {
-					{ExitCode: 1},
-				},
-			},
+			opts: ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu-v6e-slice", Topology: "4x4"},
+			nodePools: []gkeJobNodePool{{
+				Name:   "test-pool",
+				Config: gkeNodePoolConfig{MachineType: "tpu-v6e-slice", Labels: map[string]string{"cloud.google.com/gke-tpu-topology": "4x4"}},
+			}},
 			wantResult: false,
 		},
 		{
-			name: "Failure - AdmissionCheck missing",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 0, Stdout: `{"items":[{"spec":{"controllerName":"other-controller"}}]}`},
-				},
-			},
+			name:       "Failure - No TPU",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "nvidia-l4"},
 			wantResult: false,
 		},
 		{
-			name: "Failure - AdmissionCheck command fails",
-			opts: ManifestOptions{
-				ClusterName:     "test-cluster",
-				ClusterLocation: "us-central1-a",
-				ComputeType:     "tpu7x-standard-4t",
-			},
-			nodePools: []gkeJobNodePool{
-				{
-					Name: "test-pool",
-					Config: gkeNodePoolConfig{
-						MachineType: "tpu7x-standard-4t",
-					},
-					PlacementPolicy: &gkePlacementPolicy{
-						AcceleratorTopologyMode: "PROVISION_ONLY",
-					},
-				},
-			},
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get admissioncheck -o json": {
-					{ExitCode: 1, Stderr: "error"},
-				},
-			},
+			name:            "Failure - No matching node pool",
+			opts:            ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu-v6e-slice"},
+			nodePools:       []gkeJobNodePool{{Name: "other-pool", Config: gkeNodePoolConfig{MachineType: "other-machine"}}},
+			wantResult:      false,
+			wantErr:         true,
+			wantErrContains: "could not be resolved",
+		},
+		{
+			name:       "Failure - Topology CRD not found returns false cleanly",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x2x1"},
+			nodePools:  provisionOnlyPool,
+			objects:    map[string][]unstructured.Unstructured{"admissionchecks": sliceAC},
+			listErrs:   map[string]error{"topologies": &apimeta.NoResourceMatchError{PartialResource: kueueGVR(kueueAPIVersion, "topologies")}},
 			wantResult: false,
+		},
+		{
+			name:       "Failure - AdmissionCheck missing",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x2x1"},
+			nodePools:  provisionOnlyPool,
+			objects:    map[string][]unstructured.Unstructured{"topologies": slicingTopos, "admissionchecks": {testAdmissionCheckObject("other-ac", "other-controller")}},
+			wantResult: false,
+		},
+		{
+			name:       "Failure - AdmissionCheck 403 Forbidden fails open",
+			opts:       ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x2x1"},
+			nodePools:  provisionOnlyPool,
+			objects:    map[string][]unstructured.Unstructured{"topologies": slicingTopos},
+			listErrs:   map[string]error{"admissionchecks": apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "admissionchecks").GroupResource(), "", errors.New("denied"))},
+			wantResult: false,
+		},
+		{
+			name:            "Failure - AdmissionCheck 503 ServiceUnavailable propagates error",
+			opts:            ManifestOptions{ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ComputeType: "tpu7x-standard-4t", Topology: "2x2x1"},
+			nodePools:       provisionOnlyPool,
+			objects:         map[string][]unstructured.Unstructured{"topologies": slicingTopos},
+			listErrs:        map[string]error{"admissionchecks": apierrors.NewServiceUnavailable("apiserver busy")},
+			wantResult:      false,
+			wantErr:         true,
+			wantErrContains: "apiserver busy",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.mockResponses != nil {
-				if _, ok := tt.mockResponses["kubectl get topologies.kueue.x-k8s.io -o json"]; !ok {
-					tt.mockResponses["kubectl get topologies.kueue.x-k8s.io -o json"] = []shell.CommandResult{
-						{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-slice-2x2-id"}]}}]}`},
-					}
-				}
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects:   tt.objects,
+				ListErrs:  tt.listErrs,
 			}
-			mockExecutor := NewMockExecutor(tt.mockResponses)
-			orc := newTestGKEOrchestrator(mockExecutor)
 			orc.clusterDesc.NodePools = tt.nodePools
 
-			got, err := orc.verifyDynamicSlicingActive(tt.opts)
+			got, err := orc.verifyDynamicSlicingActive(tt.opts.ComputeType, tt.opts.MachineType, tt.opts.Topology, tt.opts.ClusterLocation, tt.opts.ProjectID)
 
 			if (err != nil) != tt.wantErr {
-				t.Errorf("verifyDynamicSlicingActive() error = %v, wantErr %v", err, tt.wantErr)
-				return
+				t.Fatalf("verifyDynamicSlicingActive() error = %v, wantErr %v", err, tt.wantErr)
 			}
-			if !tt.wantErr && got != tt.wantResult {
-				t.Errorf("Expected %t, got %t", tt.wantResult, got)
+			if tt.wantErr && tt.wantErrContains != "" && !strings.Contains(err.Error(), tt.wantErrContains) {
+				t.Errorf("verifyDynamicSlicingActive() error = %q, want containing %q", err.Error(), tt.wantErrContains)
+			}
+			if got != tt.wantResult {
+				t.Errorf("verifyDynamicSlicingActive() = %t, want %t", got, tt.wantResult)
 			}
 		})
 	}
@@ -2323,19 +2086,45 @@ func TestK8sResourceResolution_SliceChipsAndMultiHyphenTopology(t *testing.T) {
 
 func TestK8sResourceResolution_SuffixesAndExplicitCPUFallback(t *testing.T) {
 	for _, tc := range []struct {
-		mt   string
-		want int
+		mt            string
+		want          int
+		wantDefaulted bool
 	}{
-		{"a3-ultragpu-8g-nolocalssd", 8},
-		{"a4-highgpu-8g-nolocalssd", 8},
-		{"a3-highgpu-8g-metal", 8},
-		{"a4x-highgpu-4g-nolssd", 4},
-		{"g4-standard-384-nolocalssd", 8},
-		{"g2-custom-48-196608", 4},
+		{"a3-ultragpu-8g-nolocalssd", 8, false},
+		{"a4-highgpu-8g-nolocalssd", 8, false},
+		{"a5-standard-8g", 8, false},
+		{"a3-highgpu-8g-metal", 8, false},
+		{"a4x-highgpu-4g-nolssd", 4, false},
+		{"a2-highgpu-1g", 1, false},
+		{"g2-standard-4", 1, false},
+		{"g2-standard-12", 1, false},
+		{"g2-standard-32", 1, false},
+		{"g2-standard-192", 1, true},
+		{"g4-standard-48", 1, false},
+		{"g4-standard-384-nolocalssd", 8, false},
+		{"g4-standard-768", 1, true},
+		{"g2-custom-48-196608", 4, false},
+		{"amd.com/gpu", 1, true},
+		{"nvidia.com/mig-1g.5gb", 1, true},
+		{"nvidia-h100-80gb", 1, true},
 	} {
-		got, ok := inferFallbackGPUCount(tc.mt)
-		if !ok || got != tc.want {
-			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v), want (%d, true)", tc.mt, got, ok, tc.want)
+		got, ok, defaulted := inferFallbackGPUCount(tc.mt)
+		if !ok || got != tc.want || defaulted != tc.wantDefaulted {
+			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (%d, true, %v)", tc.mt, got, ok, defaulted, tc.want, tc.wantDefaulted)
+		}
+	}
+	for _, rejected := range []string{
+		"GPU.INTEL.COM/MILLICORES",
+		"gpu.intel.com/memory.max",
+		"gpu.intel.com/tiles",
+		"gpu.intel.com/xe_monitoring",
+		"gpu.intel.com/",
+		"nvidia.com/mig-",
+		"example.com/gpu",
+		"example.com/gpu-4g",
+	} {
+		if got, ok, defaulted := inferFallbackGPUCount(rejected); ok || got != 0 || defaulted {
+			t.Errorf("inferFallbackGPUCount(%q) = (%d, %v, %v), want (0, false, false)", rejected, got, ok, defaulted)
 		}
 	}
 	for _, tc := range []struct {
@@ -2408,10 +2197,7 @@ func TestK8sParallelContainersDisabledOnTypeK8sAndSingleChip(t *testing.T) {
 			if tc.mode == orchestrator.TypeGKE {
 				orc.machineCapCache = map[string]MachineTypeCap{
 					tc.machineType + ":": {
-						Accelerators: []struct {
-							Count int    `json:"guestAcceleratorCount"`
-							Type  string `json:"guestAcceleratorType"`
-						}{{Count: tc.chips, Type: "tpu7x"}},
+						Accelerators: []MachineAcceleratorCap{{Count: tc.chips, Type: "tpu7x"}},
 					},
 				}
 			}
@@ -2446,11 +2232,11 @@ func TestK8sResourceResolution_NonTPUSubstringAndCustomTPUTypes(t *testing.T) {
 		submissionSession: submissionSession{
 			inventory: &k8s.Inventory{
 				LabelScheme: k8s.SchemeGeneric,
-				PoolNames:   []string{"cpu-output", "bm-tpu", "tpu8i-pool"},
+				PoolNames:   []string{"cpu-output", "bm-tpu", "custom-tpu-pool"},
 				Pools: map[string]k8s.PoolCapacity{
-					"cpu-output": {MachineType: "output-worker", IsTPU: false, IsGPU: false, ReadyNodes: 2, AllocatableCPUMilli: 16000},
-					"bm-tpu":     {MachineType: "bm-host", IsTPU: true, TPUType: "tpu7x", TPUsPerNode: 4, ReadyNodes: 2},
-					"tpu8i-pool": {MachineType: "tpu8i-node", IsTPU: true, TPUType: "tpu8i", TPUsPerNode: 4, ReadyNodes: 2},
+					"cpu-output":      {MachineType: "output-worker", IsTPU: false, IsGPU: false, ReadyNodes: 2, AllocatableCPUMilli: 16000},
+					"bm-tpu":          {MachineType: "bm-host", IsTPU: true, TPUType: "tpu7x", TPUsPerNode: 4, ReadyNodes: 2},
+					"custom-tpu-pool": {MachineType: "custom-tpu-node", IsTPU: true, TPUType: "tpu-custom-a", TPUsPerNode: 4, ReadyNodes: 2},
 				},
 			},
 		},
@@ -2477,13 +2263,13 @@ func TestK8sResourceResolution_NonTPUSubstringAndCustomTPUTypes(t *testing.T) {
 		t.Errorf("bm-host profile = %+v nodes=%d, want TPU 4 chips/node, 2 nodes", bmProf, bmJob.NodesPerSlice)
 	}
 
-	tpu8iJob := orchestrator.JobDefinition{ComputeType: "tpu8i-node", Topology: "2x2x2", NumSlices: 1}
-	tpu8iProf, _, _, err := orc.resolveK8sHardwareRequirements(&tpu8iJob)
+	customTPUJob := orchestrator.JobDefinition{ComputeType: "custom-tpu-node", Topology: "2x2x2", NumSlices: 1}
+	customTPUProf, _, _, err := orc.resolveK8sHardwareRequirements(&customTPUJob)
 	if err != nil {
-		t.Fatalf("tpu8i-node custom TPU pool err = %v", err)
+		t.Fatalf("custom-tpu-node custom TPU pool err = %v", err)
 	}
-	if !tpu8iProf.IsTPU || tpu8iJob.NodesPerSlice != 2 {
-		t.Errorf("tpu8i-node profile = %+v nodes=%d, want TPU with 2 nodes", tpu8iProf, tpu8iJob.NodesPerSlice)
+	if !customTPUProf.IsTPU || customTPUJob.NodesPerSlice != 2 {
+		t.Errorf("custom-tpu-node profile = %+v nodes=%d, want TPU with 2 nodes", customTPUProf, customTPUJob.NodesPerSlice)
 	}
 }
 
@@ -2669,7 +2455,7 @@ func TestK8sRebuttalFixes_V4V5pTopoCustomSliceZeroGPUPoolAndCaseValidation(t *te
 				Slices: []k8s.SliceInfo{
 					{Name: "s-bm", TPUType: "tpu7x", MachineType: "bm-host", Topology: "2x2x2", ChipsPerNode: 4, NodesPerSlice: 2, Ready: true},
 					{Name: "s-no-topo", TPUType: "v6e", MachineType: "ct6e-standard-4t", ChipsPerNode: 4, NodesPerSlice: 2, Ready: true},
-					{Name: "s-explicit-8", TPUType: "tpu8i", MachineType: "custom-8", Topology: "2x2x2", ChipsPerNode: 8, NodesPerSlice: 1, Ready: true},
+					{Name: "s-explicit-8", TPUType: "tpu-custom-a", MachineType: "custom-8", Topology: "2x2x2", ChipsPerNode: 8, NodesPerSlice: 1, Ready: true},
 				},
 			},
 		},
@@ -3473,6 +3259,886 @@ func TestResolveHardwareRequirements_TypeK8sCPUMemory(t *testing.T) {
 			}
 			if !profile.IsCPUMachine || profile.AllocatableCPUMilli != 15800 {
 				t.Errorf("got profile = %+v, want CPU profile with AllocatableCPUMilli=15800", profile)
+			}
+		})
+	}
+}
+
+func TestFetchMachineCapacity(t *testing.T) {
+	setupMockMachineConfig(t)
+	tests := []struct {
+		name          string
+		machineType   string
+		zone          string
+		mockResponses map[string][]shell.CommandResult
+		wantCount     int
+		wantErr       bool
+	}{
+		{
+			name:        "Successful lookup",
+			machineType: "g2-standard-48",
+			zone:        "us-central1-a",
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
+					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
+				},
+			},
+			wantCount: 4,
+			wantErr:   false,
+		},
+		{
+			name:        "Lookup failure with retries succeeding",
+			machineType: "g2-standard-48",
+			zone:        "us-central1-a",
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
+					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
+				},
+			},
+			wantCount: 4,
+			wantErr:   false,
+		},
+		{
+			name:        "Total failure after retries",
+			machineType: "unknown-machine-type",
+			zone:        "us-central1-a",
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe unknown-machine-type --zone=us-central1-a --format=json": {
+					{ExitCode: 1, Stderr: "slow network"},
+					{ExitCode: 1, Stderr: "slow network"},
+					{ExitCode: 1, Stderr: "slow network"},
+				},
+			},
+			wantCount: 0,
+			wantErr:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockExecutor := NewMockExecutor(tt.mockResponses)
+			orc := newTestGKEOrchestrator(mockExecutor)
+			orc.projectID = "mock-project"
+
+			count, err := orc.FetchMachineCapacity(tt.machineType, tt.zone)
+
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("Expected error, but got nil")
+				}
+			} else {
+				if err != nil {
+					t.Errorf("Unexpected error: %v", err)
+				}
+				if count != tt.wantCount {
+					t.Errorf("Expected count %d, got %d", tt.wantCount, count)
+				}
+			}
+		})
+	}
+}
+
+func TestUnqueuedSlicingAndTopologyNodePoolFallback(t *testing.T) {
+	mockExec := NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		ListCounts: map[string]int{},
+		ListErrs: map[string]error{
+			"nodes": apierrors.NewForbidden(k8s.NodeGVR.GroupResource(), "", errors.New("nodes is forbidden")),
+		},
+	}
+	orc.kubeClient = kc
+	orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
+	orc.clusterDesc = gkeCluster{
+		NodePools: []gkeJobNodePool{{
+			Config:          gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{TpuTopology: "2x4"},
+		}},
+	}
+	assertUnqueuedSlicingDisabled(t, orc, mockExec, kc)
+	out, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+	if err != nil || !maps.Equal(out, map[string]bool{"2x4": true}) {
+		t.Fatalf("queryDiscoveredTopologies(get nodes 403 with nodePoolTopologies) = (%v, %v), want (map[2x4:true], nil)", out, err)
+	}
+
+	// Single-host TPU / NAP cluster (empty nodePoolTopologies) with 403 on get nodes returns empty map, nil so selectTopology can fast-track.
+	orcEmpty := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orcEmpty.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		ListErrs:  map[string]error{"nodes": apierrors.NewForbidden(k8s.NodeGVR.GroupResource(), "", errors.New("nodes is forbidden"))},
+	}
+	orcEmpty.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
+	if got, err := orcEmpty.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t"); err != nil || len(got) != 0 {
+		t.Fatalf("queryDiscoveredTopologies(empty nodePoolTopologies + 403) = (%v, %v), want (empty, nil)", got, err)
+	}
+
+	// Non-403 error (e.g. 503) must NOT be masked even when nodePoolTopologies is non-empty.
+	orc503 := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc503.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		ListErrs:  map[string]error{"nodes": apierrors.NewServiceUnavailable("apiserver busy")},
+	}
+	orc503.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
+	orc503.clusterDesc = orc.clusterDesc
+	if _, err := orc503.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t"); err == nil || !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("queryDiscoveredTopologies(503) err = %v, want ServiceUnavailable error", err)
+	}
+}
+
+func assertUnqueuedSlicingDisabled(t *testing.T, orc *GKEOrchestrator, mockExec *MockExecutor, kc *MockKubeClient) {
+	t.Helper()
+	hasAC, acErr := orc.hasSliceAdmissionCheck()
+	hasTopos, topoErr := orc.hasSlicingTopologies()
+	if acErr != nil || topoErr != nil || hasAC || hasTopos {
+		t.Fatalf("unqueued submits must disable Kueue slicing checks, got ac=(%v,%v) topos=(%v,%v)", hasAC, acErr, hasTopos, topoErr)
+	}
+	if orc.slicingTopologiesChecked || orc.sliceAdmissionCheckChecked {
+		t.Errorf("unqueued short-circuit must not poison slicing caches: topos=%v ac=%v", orc.slicingTopologiesChecked, orc.sliceAdmissionCheckChecked)
+	}
+	if len(mockExec.calls) != 0 || len(kc.ListCounts) != 0 {
+		t.Errorf("unqueued slicing checks must run zero cluster calls, got kubectl=%v lists=%v", mockExec.calls, kc.ListCounts)
+	}
+}
+
+func testMultiPoolLazyCluster() gkeCluster {
+	return gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: []gkeJobNodePool{
+			{Name: "cpu-pool", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+			{Name: "tpu-v6e-pool", InitialNodeCount: 4, Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+			{Name: "gpu-pool", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "a3-highgpu-8g"}},
+		},
+	}
+}
+
+func TestResolveJobMachineType_HotPathSkipsLazyCapacity(t *testing.T) {
+	setupMockMachineConfig(t)
+	var calls atomic.Int32
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			calls.Add(1)
+			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.machineTypeClient = mtClient
+	orc.clusterDesc = testMultiPoolLazyCluster()
+	orc.napEnabled = true
+	if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+		t.Fatalf("prepareClusterMetadata() err = %v", err)
+	}
+
+	mt, err := orc.resolveJobMachineType("v6e-16", "", "", false)
+	if err != nil || mt != "ct6e-standard-4t" {
+		t.Fatalf("resolveJobMachineType(v6e-16) = (%q, %v), want (ct6e-standard-4t, nil)", mt, err)
+	}
+	napMT, err := orc.resolveJobMachineType("n2-standard-64", "", "", false)
+	if err != nil || napMT != "n2-standard-64" {
+		t.Fatalf("resolveJobMachineType(n2-standard-64) = (%q, %v), want (n2-standard-64, nil)", napMT, err)
+	}
+	if orc.capacityResolved || calls.Load() != 0 {
+		t.Errorf("hot path triggered lazy capacity fan-out: capacityResolved=%v calls=%d", orc.capacityResolved, calls.Load())
+	}
+}
+
+func TestResolveJobMachineType_LazyCapacityFallback(t *testing.T) {
+	setupMockMachineConfig(t)
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			if mt == "a3-highgpu-8g" {
+				return &compute.MachineType{
+					Name: mt, GuestCpus: 208, MemoryMb: 1914880,
+					Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 8, GuestAcceleratorType: "nvidia-custom-h100"}},
+				}, nil
+			}
+			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.machineTypeClient = mtClient
+	orc.clusterDesc = testMultiPoolLazyCluster()
+	if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+		t.Fatalf("prepareClusterMetadata() err = %v", err)
+	}
+
+	mt, err := orc.resolveJobMachineType("nvidia-custom-h100", "", "", false)
+	if err != nil || mt != "a3-highgpu-8g" {
+		t.Fatalf("resolveJobMachineType(nvidia-custom-h100) = (%q, %v), want (a3-highgpu-8g, nil)", mt, err)
+	}
+	if !orc.capacityResolved {
+		t.Errorf("expected capacityResolved=true after lazy accelerator resolution")
+	}
+	firstCalls := mtClient.total.Load()
+	mt2, err := orc.resolveJobMachineType("nvidia-custom-h100", "", "", false)
+	if err != nil || mt2 != "a3-highgpu-8g" {
+		t.Fatalf("second resolveJobMachineType() = (%q, %v)", mt2, err)
+	}
+	if got := mtClient.total.Load(); got != firstCalls {
+		t.Errorf("second resolution triggered extra GetMachineType calls: got %d, want %d", got, firstCalls)
+	}
+}
+
+func TestResolveJobMachineType_LazyCapacityErrorWrapsWithoutDuplicateWarning(t *testing.T) {
+	setupMockMachineConfig(t)
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			if mt == "a3-highgpu-8g" {
+				return nil, errors.New("zone lookup failed")
+			}
+			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.machineTypeClient = mtClient
+	orc.clusterDesc = testMultiPoolLazyCluster()
+	if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+		t.Fatalf("prepareClusterMetadata() err = %v", err)
+	}
+
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	_, err := orc.resolveJobMachineType("bogus-accel", "", "", false)
+	restore()
+	_, warnOut := snap()
+	if err == nil || !strings.Contains(err.Error(), "not a known shorthand") || !strings.Contains(err.Error(), "zone lookup failed") {
+		t.Fatalf("expected error containing both shorthand and GCE failure, got %v", err)
+	}
+	if strings.Contains(warnOut, "Could not inspect cluster node pool machine capabilities") {
+		t.Errorf("expected no duplicate warning when error already wraps GCE failure, got:\n%s", warnOut)
+	}
+	if orc.capacityResolved {
+		t.Errorf("capacityResolved must remain false after failed lazy capacity calculation")
+	}
+}
+
+func TestResolveJobMachineType_MixedTPUClusterAndNAPFallback(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	t.Run("mixed TPU v6e and TPU7x cluster resolves tpu-v6e-slice with zero GCE API calls", func(t *testing.T) {
+		mtClient := &countingMachineTypeClient{}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "test-proj"
+		orc.machineTypeClient = mtClient
+		orc.clusterDesc = gkeCluster{
+			Locations: []string{"us-central1-a"},
+			NodePools: []gkeJobNodePool{
+				{Name: "tpu-v6e", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t"}},
+				{Name: "tpu-7x", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"}},
+			},
+		}
+		if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+			t.Fatalf("prepareClusterMetadata() err = %v", err)
+		}
+		got, err := orc.resolveJobMachineType("tpu-v6e-slice", "", "", false)
+		if err != nil || got != "ct6e-standard-4t" {
+			t.Fatalf("resolveJobMachineType(tpu-v6e-slice) = (%q, %v), want (ct6e-standard-4t, nil)", got, err)
+		}
+		if mtClient.total.Load() != 0 {
+			t.Errorf("GetMachineType calls = %d, want 0", mtClient.total.Load())
+		}
+	})
+
+	t.Run("unmapped tpu-* label on mixed TPU7x cluster falls through to lazy capacity instead of tpu7x", func(t *testing.T) {
+		mtClient := &countingMachineTypeClient{
+			lookup: func(_, _, mt string) (*compute.MachineType, error) {
+				if mt == "custom-tpu-4t" {
+					return &compute.MachineType{
+						Name: mt, GuestCpus: 112, MemoryMb: 196608,
+						Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "tpu-custom-slice"}},
+					}, nil
+				}
+				return &compute.MachineType{Name: mt, GuestCpus: 112, MemoryMb: 196608}, nil
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "test-proj"
+		orc.machineTypeClient = mtClient
+		orc.clusterDesc = gkeCluster{
+			Locations: []string{"us-central1-a"},
+			NodePools: []gkeJobNodePool{
+				{Name: "tpu-7x", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"}},
+				{Name: "tpu-custom", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "custom-tpu-4t"}},
+			},
+		}
+		if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+			t.Fatalf("prepareClusterMetadata() err = %v", err)
+		}
+		// custom-tpu-4t is not a known TPU prefix so ResolveAcceleratorInfo keeps GuestAcceleratorType="tpu-custom-slice".
+		got, err := orc.resolveJobMachineType("tpu-custom-slice", "", "", false)
+		if err != nil || got != "custom-tpu-4t" {
+			t.Fatalf("resolveJobMachineType(tpu-custom-slice) = (%q, %v), want (custom-tpu-4t, nil)", got, err)
+		}
+	})
+
+	t.Run("NAP-enabled cluster still resolves custom nvidia-* label via lazy capacity", func(t *testing.T) {
+		mtClient := &countingMachineTypeClient{
+			lookup: func(_, _, mt string) (*compute.MachineType, error) {
+				if mt == "a3-highgpu-8g" {
+					return &compute.MachineType{
+						Name: mt, GuestCpus: 208, MemoryMb: 1914880,
+						Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 8, GuestAcceleratorType: "nvidia-custom-h100"}},
+					}, nil
+				}
+				return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "test-proj"
+		orc.napEnabled = true
+		orc.machineTypeClient = mtClient
+		orc.clusterDesc = testMultiPoolLazyCluster()
+		if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+			t.Fatalf("prepareClusterMetadata() err = %v", err)
+		}
+		got, err := orc.resolveJobMachineType("nvidia-custom-h100", "", "", false)
+		if err != nil || got != "a3-highgpu-8g" {
+			t.Fatalf("resolveJobMachineType(nvidia-custom-h100 with NAP) = (%q, %v), want (a3-highgpu-8g, nil)", got, err)
+		}
+	})
+}
+
+func TestQueryDiscoveredTopologies_SessionCacheAndClientSideRFFilter(t *testing.T) {
+	kc := &MockKubeClient{
+		Namespace:          "default",
+		ListCounts:         map[string]int{},
+		ListLabelSelectors: map[string]string{},
+		FilterLabels:       true,
+		Objects: map[string][]unstructured.Unstructured{
+			"resourceflavors": {
+				testResourceFlavorObject("rf-v6e", "tpu-v6e-slice", "2x4"),
+				testResourceFlavorObject("rf-7x", "tpu7x", "2x2x1"),
+			},
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = kc
+
+	first, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+	if err != nil || !maps.Equal(first, map[string]bool{"2x4": true}) {
+		t.Fatalf("first queryDiscoveredTopologies() = (%v, %v), want (map[2x4:true], nil)", first, err)
+	}
+	// ResourceFlavors store accelerator labels under spec.nodeLabels, not metadata.labels,
+	// so the API list MUST NOT pass a metadata labelSelector.
+	if sel := kc.ListLabelSelectors["resourceflavors"]; sel != "" {
+		t.Errorf("resourceflavors labelSelector = %q, want empty string (client-side spec.nodeLabels filter)", sel)
+	}
+	second, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+	if err != nil || !maps.Equal(second, map[string]bool{"2x4": true}) {
+		t.Fatalf("second queryDiscoveredTopologies() = (%v, %v), want (map[2x4:true], nil)", second, err)
+	}
+	if got := kc.ListCounts["resourceflavors"]; got != 1 {
+		t.Errorf("resourceflavors list count = %d, want 1 (second call cached)", got)
+	}
+	// Mutating returned map must not corrupt cached map.
+	first["8x8"] = true
+	third, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+	if err != nil || !maps.Equal(third, map[string]bool{"2x4": true}) {
+		t.Fatalf("cached map corrupted by caller mutation: got %v", third)
+	}
+}
+
+func TestQueryDiscoveredTopologies_FallbackAndFailFast(t *testing.T) {
+	t.Run("non-NotFound resourceflavors error warns explicitly before falling back to Nodes", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:          "default",
+			ListLabelSelectors: map[string]string{},
+			FilterLabels:       true,
+			ListErrs: map[string]error{
+				"resourceflavors": apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "resourceflavors").GroupResource(), "", errors.New("denied")),
+			},
+			Objects: map[string][]unstructured.Unstructured{
+				"nodes": {testTPUNodeObject("tpu-node-0", "tpu-v6e-slice", "4x4")},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+		restore()
+		_, warnOut := snap()
+
+		if err != nil || !maps.Equal(got, map[string]bool{"4x4": true}) {
+			t.Fatalf("queryDiscoveredTopologies(403 RF -> Node fallback) = (%v, %v), want (map[4x4:true], nil)", got, err)
+		}
+		if wantSel := k8s.GKETPUAcceleratorLabel + "=tpu-v6e-slice"; kc.ListLabelSelectors["nodes"] != wantSel {
+			t.Errorf("nodes labelSelector = %q, want %q", kc.ListLabelSelectors["nodes"], wantSel)
+		}
+		if !strings.Contains(warnOut, "Could not query Kueue ResourceFlavors for topology") {
+			t.Errorf("expected explicit warning on non-NotFound resourceflavors error, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("503 on ResourceFlavors fails fast without falling back to Nodes or caching", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			ListErrs:   map[string]error{"resourceflavors": apierrors.NewServiceUnavailable("kueue webhook busy")},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+
+		if _, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t"); !apierrors.IsServiceUnavailable(err) {
+			t.Fatalf("queryDiscoveredTopologies(RF 503) err = %v, want ServiceUnavailable", err)
+		}
+		if kc.ListCounts["nodes"] != 0 || len(orc.discoveredTopologiesCache) != 0 {
+			t.Errorf("RF 503 must not fall back to Nodes or cache empty result: lists=%v cache=%v", kc.ListCounts, orc.discoveredTopologiesCache)
+		}
+	})
+}
+
+func TestHasSliceAdmissionCheck_CachesWithinSession(t *testing.T) {
+	kc := &MockKubeClient{
+		ListCounts: map[string]int{},
+		Objects: map[string][]unstructured.Unstructured{
+			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = kc
+
+	ok1, err := orc.hasSliceAdmissionCheck()
+	if err != nil || !ok1 {
+		t.Fatalf("first hasSliceAdmissionCheck() = (%v, %v), want (true, nil)", ok1, err)
+	}
+	ok2, err := orc.hasSliceAdmissionCheck()
+	if err != nil || !ok2 {
+		t.Fatalf("second hasSliceAdmissionCheck() = (%v, %v), want (true, nil)", ok2, err)
+	}
+	if got := kc.ListCounts["admissionchecks"]; got != 1 {
+		t.Errorf("admissionchecks list count = %d, want 1 (cached)", got)
+	}
+}
+
+func TestSlicingProbes_TransientErrorDoesNotPoisonCache(t *testing.T) {
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = &MockKubeClient{
+		ListErrs: map[string]error{
+			"topologies":      apierrors.NewServiceUnavailable("apiserver busy"),
+			"admissionchecks": apierrors.NewServiceUnavailable("apiserver busy"),
+		},
+	}
+	if _, err := orc.hasSlicingTopologies(); !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("hasSlicingTopologies(503) err = %v, want ServiceUnavailable", err)
+	}
+	if _, err := orc.hasSliceAdmissionCheck(); !apierrors.IsServiceUnavailable(err) {
+		t.Fatalf("hasSliceAdmissionCheck(503) err = %v, want ServiceUnavailable", err)
+	}
+	if orc.slicingTopologiesChecked || orc.sliceAdmissionCheckChecked {
+		t.Errorf("transient 503 must not poison slicing caches: topos=%v ac=%v", orc.slicingTopologiesChecked, orc.sliceAdmissionCheckChecked)
+	}
+	// Subsequent healthy call succeeds because cache was not poisoned.
+	orc.kubeClient = &MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-slice-2x2-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")},
+		},
+	}
+	if ok, err := orc.hasSlicingTopologies(); err != nil || !ok {
+		t.Fatalf("recovery hasSlicingTopologies() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := orc.hasSliceAdmissionCheck(); err != nil || !ok {
+		t.Fatalf("recovery hasSliceAdmissionCheck() = (%v, %v), want (true, nil)", ok, err)
+	}
+}
+
+func TestResolveTopology_PropagatesDynamicSlicingErrorAndCachesState(t *testing.T) {
+	t.Run("503 during dynamic slicing probe fails fast instead of falling back to static", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			ListErrs: map[string]error{
+				"topologies": apierrors.NewServiceUnavailable("apiserver busy"),
+			},
+		}
+		job := &orchestrator.JobDefinition{
+			ComputeType:     "tpu7x-8",
+			MachineType:     "tpu7x-standard-4t",
+			Topology:        "2x2x1",
+			ClusterLocation: "us-central1-a",
+		}
+		_, _, err := orc.resolveTopology(job)
+		if !apierrors.IsServiceUnavailable(err) {
+			t.Fatalf("resolveTopology(503 on topologies) err = %v, want ServiceUnavailable", err)
+		}
+		if len(orc.topologyCache) != 0 {
+			t.Errorf("failed resolveTopology must not populate topologyCache: %+v", orc.topologyCache)
+		}
+	})
+
+	t.Run("caches isDynamicSlicing alongside topology and keys by ComputeType", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-slice-2x2x1-id")},
+				"admissionchecks": {testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.clusterDesc.NodePools = []gkeJobNodePool{{
+			Name:            "tpu7x-pool",
+			Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{AcceleratorTopologyMode: "PROVISION_ONLY"},
+		}}
+		job := &orchestrator.JobDefinition{
+			ComputeType:     "tpu7x-8",
+			MachineType:     "tpu7x-standard-4t",
+			Topology:        "2x2x1",
+			ClusterLocation: "us-central1-a",
+		}
+		topo1, dyn1, err := orc.resolveTopology(job)
+		if err != nil || topo1 != "2x2x1" || !dyn1 {
+			t.Fatalf("first resolveTopology() = (%q, %v, %v), want (2x2x1, true, nil)", topo1, dyn1, err)
+		}
+		topo2, dyn2, err := orc.resolveTopology(job)
+		if err != nil || topo2 != "2x2x1" || !dyn2 {
+			t.Fatalf("cached resolveTopology() = (%q, %v, %v), want (2x2x1, true, nil)", topo2, dyn2, err)
+		}
+		if kc.ListCounts["topologies"] != 1 || kc.ListCounts["admissionchecks"] != 1 {
+			t.Errorf("expected cached resolveTopology to avoid extra API calls, got lists=%v", kc.ListCounts)
+		}
+	})
+}
+
+func TestResolveJobMachineType_NAPUnmappedIntegratedAcceleratorVsCPU(t *testing.T) {
+	setupMockMachineConfig(t)
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			if mt == "a5-highgpu-8g" {
+				return &compute.MachineType{
+					Name: mt, GuestCpus: 256, MemoryMb: 2097152,
+					Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 8, GuestAcceleratorType: "nvidia-future-gpu"}},
+				}, nil
+			}
+			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.napEnabled = true
+	orc.machineTypeClient = mtClient
+	orc.clusterDesc = gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: []gkeJobNodePool{
+			{Name: "cpu-pool", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+			{Name: "gpu-pool", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "a5-highgpu-8g"}},
+		},
+	}
+	if err := orc.prepareClusterMetadata(&orchestrator.JobDefinition{ClusterLocation: "us-central1-a"}); err != nil {
+		t.Fatalf("prepareClusterMetadata() err = %v", err)
+	}
+
+	// Known GCE CPU series on NAP must pass through directly with zero GCE API calls.
+	cpuMT, err := orc.resolveJobMachineType("c4-standard-32", "spot", "", false)
+	if err != nil || cpuMT != "c4-standard-32" {
+		t.Fatalf("resolveJobMachineType(c4-standard-32) = (%q, %v), want (c4-standard-32, nil)", cpuMT, err)
+	}
+	if mtClient.total.Load() != 0 {
+		t.Errorf("NAP CPU passthrough triggered %d GetMachineType calls, want 0", mtClient.total.Load())
+	}
+
+	// Unmapped accelerator label on NAP cluster must inspect static pool capabilities instead of returning raw label.
+	gpuMT, err := orc.resolveJobMachineType("nvidia-future-gpu", "", "", false)
+	if err != nil || gpuMT != "a5-highgpu-8g" {
+		t.Fatalf("resolveJobMachineType(nvidia-future-gpu on NAP) = (%q, %v), want (a5-highgpu-8g, nil)", gpuMT, err)
+	}
+}
+
+func TestGetEffectiveCPUs_NonSMTGCEFamilies(t *testing.T) {
+	orc := newTestGKEOrchestrator(nil)
+	orc.machineTypeToThreadsPerCore = map[string]string{
+		"t2a-standard-16": "1",
+		"t2d-standard-16": "1",
+		"c4a-standard-16": "1",
+		"n4a-standard-16": "1",
+		"h3-standard-88":  "1",
+		"h4d-highmem-192": "1",
+		"n2-standard-16":  "1",
+	}
+	for _, mt := range []string{"t2a-standard-16", "t2d-standard-16", "c4a-standard-16", "n4a-standard-16", "h3-standard-88", "h4d-highmem-192"} {
+		if got := orc.getEffectiveCPUs(mt, 16); got != 16 {
+			t.Errorf("getEffectiveCPUs(%q, 16) = %d, want 16 (non-SMT family must not be halved)", mt, got)
+		}
+	}
+	if got := orc.getEffectiveCPUs("n2-standard-16", 16); got != 8 {
+		t.Errorf("getEffectiveCPUs(n2-standard-16, 16) = %d, want 8 (SMT-disabled x86 must be halved)", got)
+	}
+}
+
+func TestFetchMachineCapabilities_ZonalClusterIncludesNodePoolLocations(t *testing.T) {
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, zone, mt string) (*compute.MachineType, error) {
+			if zone == "us-central1-b" {
+				return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
+			}
+			return nil, errors.New("not in zone " + zone)
+		},
+	}
+	orc := newTestGKEOrchestrator(nil)
+	orc.projectID = "test-proj"
+	orc.machineTypeClient = mtClient
+	orc.clusterDesc = gkeCluster{
+		NodePools: []gkeJobNodePool{{
+			Name:      "pool-b",
+			Locations: []string{"us-central1-b"},
+			Config:    gkeNodePoolConfig{MachineType: "n2-standard-32"},
+		}},
+	}
+	cap, err := orc.FetchMachineCapabilities("n2-standard-32", "us-central1-a")
+	if err != nil || cap.GuestCpus != 32 {
+		t.Fatalf("FetchMachineCapabilities(zonal multi-zone pool) = (%+v, %v), want 32 vCPU from us-central1-b", cap, err)
+	}
+}
+
+func TestNodePoolTopologiesForMachine_LabelsFallback(t *testing.T) {
+	orc := newTestGKEOrchestrator(nil)
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "pool-labels-only",
+			Config: gkeNodePoolConfig{MachineType: "ct6e-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x4"}},
+		},
+		{
+			Name:            "pool-placement",
+			Config:          gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{TpuTopology: "4x4"},
+		},
+	}
+	got := toTopologySet(orc.nodePoolTopologiesForMachine("ct6e-standard-4t"))
+	want := map[string]bool{"2x4": true, "4x4": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("nodePoolTopologiesForMachine() = %v, want %v", got, want)
+	}
+}
+
+func TestHasSlicingTopologies_ForbiddenCacheAndNonSlicingLevels(t *testing.T) {
+	t.Run("403 fails open and caches false", func(t *testing.T) {
+		kc := &MockKubeClient{
+			ListCounts: map[string]int{},
+			ListErrs: map[string]error{
+				"topologies": apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "topologies").GroupResource(), "", errors.New("denied")),
+			},
+		}
+		orc := newTestGKEOrchestrator(nil)
+		orc.kubeClient = kc
+		ok1, err := orc.hasSlicingTopologies()
+		if err != nil || ok1 {
+			t.Fatalf("first hasSlicingTopologies(403) = (%v, %v), want (false, nil)", ok1, err)
+		}
+		ok2, err := orc.hasSlicingTopologies()
+		if err != nil || ok2 || kc.ListCounts["topologies"] != 1 {
+			t.Fatalf("second hasSlicingTopologies(403) = (%v, %v) lists=%d, want cached (false, nil, 1)", ok2, err, kc.ListCounts["topologies"])
+		}
+	})
+
+	t.Run("non-slicing topology levels return false and cache", func(t *testing.T) {
+		kc := &MockKubeClient{
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"topologies": {testTopologyObject("rack-topo", "kubernetes.io/hostname")},
+			},
+		}
+		orc := newTestGKEOrchestrator(nil)
+		orc.kubeClient = kc
+		ok1, err := orc.hasSlicingTopologies()
+		if err != nil || ok1 {
+			t.Fatalf("hasSlicingTopologies(hostname only) = (%v, %v), want (false, nil)", ok1, err)
+		}
+		if !orc.slicingTopologiesChecked {
+			t.Errorf("expected slicingTopologiesChecked=true")
+		}
+	})
+}
+
+func TestFetchMachineCapabilities_CandidateZoneErrorSelectionAndMultiZoneZonalReporting(t *testing.T) {
+	orc := newTestGKEOrchestrator(nil)
+	orc.projectID = "test-proj"
+	orc.clusterDesc = gkeCluster{
+		NodePools: []gkeJobNodePool{{
+			Name:      "tpu-pool",
+			Locations: []string{"us-central1-b"},
+			Config:    gkeNodePoolConfig{MachineType: "ct5p-hightpu-4t"},
+		}},
+	}
+	orc.machineTypeClient = &countingMachineTypeClient{
+		lookup: func(project, zone, machineType string) (*compute.MachineType, error) {
+			if zone == "us-central1-a" {
+				return nil, errors.New("403 Forbidden: compute.machineTypes.get denied")
+			}
+			return nil, errors.New("404 not found in zone " + zone)
+		},
+	}
+
+	_, err := orc.FetchMachineCapabilities("ct5p-hightpu-4t", "us-central1-a")
+	if err == nil {
+		t.Fatal("FetchMachineCapabilities() = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Errorf("FetchMachineCapabilities() error = %q, want earlier 403 error preserved over trailing 404", err)
+	}
+	if !strings.Contains(err.Error(), "across candidate zones [us-central1-a us-central1-b]") {
+		t.Errorf("FetchMachineCapabilities() error = %q, want multi-zone candidate list on zonal cluster", err)
+	}
+}
+
+func TestQueryDiscoveredTopologies_MixedPinnedAndUnpinnedResourceFlavors(t *testing.T) {
+	pinnedRF := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{"name": "tpu-v6e-2x4"},
+		"spec": map[string]interface{}{
+			"nodeLabels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+				tpuTopologyLabel:           "2x4",
+			},
+		},
+	}}
+	unpinnedRF := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{"name": "flavor-tpu-v6e-slice"},
+		"spec": map[string]interface{}{
+			"nodeLabels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+			},
+		},
+	}}
+	node1x1 := unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"name": "node-1x1",
+			"labels": map[string]interface{}{
+				k8s.GKETPUAcceleratorLabel: "tpu-v6e-slice",
+				tpuTopologyLabel:           "1x1",
+			},
+		},
+	}}
+
+	t.Run("mixed pinned and generic flavors merge live Nodes", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"resourceflavors": {pinnedRF, unpinnedRF},
+				"nodes":           {node1x1},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: true}
+
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-1t")
+		if err != nil {
+			t.Fatalf("queryDiscoveredTopologies() unexpected err = %v", err)
+		}
+		want := map[string]bool{"2x4": true, "1x1": true}
+		if !maps.Equal(got, want) {
+			t.Errorf("queryDiscoveredTopologies() = %v, want %v", got, want)
+		}
+		if kc.ListCounts["nodes"] != 1 {
+			t.Errorf("Nodes list calls = %d, want 1 when an unpinned ResourceFlavor exists", kc.ListCounts["nodes"])
+		}
+	})
+
+	t.Run("all-pinned flavors skip Nodes list", func(t *testing.T) {
+		kc := &MockKubeClient{
+			Namespace:  "default",
+			ListCounts: map[string]int{},
+			Objects: map[string][]unstructured.Unstructured{
+				"resourceflavors": {pinnedRF},
+				"nodes":           {node1x1},
+			},
+		}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = kc
+		orc.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: true}
+
+		got, err := orc.queryDiscoveredTopologies("tpu-v6e-slice", "ct6e-standard-4t")
+		if err != nil {
+			t.Fatalf("queryDiscoveredTopologies() unexpected err = %v", err)
+		}
+		want := map[string]bool{"2x4": true}
+		if !maps.Equal(got, want) {
+			t.Errorf("queryDiscoveredTopologies() = %v, want %v", got, want)
+		}
+		if kc.ListCounts["nodes"] != 0 {
+			t.Errorf("Nodes list calls = %d, want 0 when all matching ResourceFlavors pin topology", kc.ListCounts["nodes"])
+		}
+	})
+}
+
+func TestResolveUnmatchedComputeType_AbsentCPUOnNonNAPSkipsLazyCapacity(t *testing.T) {
+	mtClient := &countingMachineTypeClient{
+		lookup: func(_, _, mt string) (*compute.MachineType, error) {
+			t.Errorf("unexpected Compute API lookup for %q on absent CPU compute-type", mt)
+			return nil, errors.New("should not call Compute API")
+		},
+	}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "test-proj"
+	orc.capacityLocation = "us-central1-a"
+	orc.machineTypeClient = mtClient
+	orc.napEnabled = false
+	orc.clusterDesc = gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: []gkeJobNodePool{
+			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-32"}},
+		},
+	}
+
+	_, err := orc.resolveUnmatchedComputeType("n2-standard-64", false)
+	if err == nil {
+		t.Fatal("resolveUnmatchedComputeType(absent CPU on non-NAP) = nil, want error")
+	}
+	if strings.Contains(err.Error(), "failed to inspect cluster node pool machine capabilities") {
+		t.Errorf("resolveUnmatchedComputeType() error = %q, must not wrap lazy-capacity failure", err)
+	}
+	if got := mtClient.total.Load(); got != 0 {
+		t.Errorf("GetMachineType calls = %d, want 0 for known GCE CPU series on non-NAP cluster", got)
+	}
+}
+
+func TestGenerateGKENodeSelectorLabel(t *testing.T) {
+	orc := &GKEOrchestrator{}
+	tests := []struct {
+		input string
+		want  string
+	}{
+		// Mapped families (2 parts)
+		{"g2-standard-48", "nvidia-l4"},
+		{"a3-highgpu-8g", "nvidia-h100-80gb"},
+		{"a2-highgpu-1g", "nvidia-tesla-a100"},
+		{"g4-standard-4", "nvidia-rtx-pro-6000"},
+		{"ct6e-standard-8t", "tpu-v6e-slice"},
+
+		// Mapped families (1 part)
+		{"v6e-standard", "tpu-v6e-slice"},
+		{"v5litepod-slice", "tpu-v5-lite-podslice"},
+		{"v4-podslice", "tpu-v4-podslice"},
+		{"l4-standard", "nvidia-l4"},
+
+		// Old switch fallbacks (unmapped directly, but should return as is)
+		{"nvidia-tesla-a100", "nvidia-tesla-a100"},
+		{"tpu-v4-podslice", "tpu-v4-podslice"},
+		{"tpu-v6e-slice", "tpu-v6e-slice"},
+		{"tpu-v5p-slice", "tpu-v5p-slice"},
+		{"tpu-v5-lite-podslice", "tpu-v5-lite-podslice"},
+
+		// Unmapped values
+		{"unknown-accelerator", "unknown-accelerator"},
+		{"h100", "h100"},
+
+		// Case insensitivity
+		{"G2-STANDARD-48", "nvidia-l4"},
+		{"NVIDIA-TESLA-A100", "NVIDIA-TESLA-A100"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got := orc.GenerateGKENodeSelectorLabel(tc.input)
+			if got != tc.want {
+				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
 	}

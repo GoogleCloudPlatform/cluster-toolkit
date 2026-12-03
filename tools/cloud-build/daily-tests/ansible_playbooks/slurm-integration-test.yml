@@ -324,6 +324,9 @@
       retries: 60
       delay: 15
 
+    - name: Reset SSH connection so PAM creates home directory on mounted /home
+      ansible.builtin.meta: reset_connection
+
     - name: Add instance labels for spot instances
       ansible.builtin.include_tasks: tasks/add-instance-labels.yml
       when: custom_vars is defined and custom_vars.enable_spot | default(false) | bool

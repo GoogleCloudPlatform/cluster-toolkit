@@ -358,9 +358,7 @@ func TestGenerateGKEManifest_OlderTPU_Default(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -419,9 +417,7 @@ func TestGenerateGKEManifest_OlderTPU_UserSpecifiedPlacement(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -465,9 +461,7 @@ func TestGenerateGKEManifest_GPU_Placement(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: ""}},
-		"gcloud compute machine-types describe a3-highgpu-8g --zone=us-central1-a --format=json":                                {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 8, "guestAcceleratorType": "nvidia-h100-80gb"}]}`}},
+		"gcloud compute machine-types describe a3-highgpu-8g --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 8, "guestAcceleratorType": "nvidia-h100-80gb"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -525,9 +519,7 @@ func TestGenerateGKEManifest_GPU_Placement(t *testing.T) {
 func TestGenerateGKEManifest_A4X_WorkloadPolicy(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: ""}},
-		"gcloud compute machine-types describe a4x-highgpu-4g --zone=us-central1-a --format=json":                               {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-gb200"}]}`}},
+		"gcloud compute machine-types describe a4x-highgpu-4g --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-gb200"}]}`}},
 	}
 	render := func(t *testing.T, orc *GKEOrchestrator, job orchestrator.JobDefinition) string {
 		t.Helper()
@@ -610,9 +602,7 @@ func TestGenerateGKEManifest_DefaultDevShm(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "2x2x2"}},
-		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json":                              {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
+		"gcloud compute machine-types describe ct4p-hightpu-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v4-podslice"}]}`}},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
 	orc.projectID = "mock-project"
@@ -658,8 +648,6 @@ func TestGenerateGKEManifest_DefaultDevShm_ParallelContainers(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -2303,16 +2291,15 @@ func TestGenerateManifest_CustomGCSFusePVCAnnotation(t *testing.T) {
 			{ExitCode: 0, Stdout: `{"guestCpus": 2}`},
 			{ExitCode: 0, Stdout: `{"guestCpus": 2}`},
 		},
-		fmt.Sprintf("kubectl get pvc -n default --ignore-not-found --request-timeout=10s -o %s -- ub-verify-dataset-pvc", pvcGCSFuseJSONPath): {
-			{ExitCode: 0, Stdout: "ub-verify-dataset-pv\t\t\t"},
-			{ExitCode: 0, Stdout: "ub-verify-dataset-pv\t\t\t"},
-		},
-		fmt.Sprintf("kubectl get pv ub-verify-dataset-pv --ignore-not-found --request-timeout=10s -o %s", pvCSIDriverTemplate): {
-			{ExitCode: 0, Stdout: "gcsfuse.csi.storage.gke.io"},
-			{ExitCode: 0, Stdout: "gcsfuse.csi.storage.gke.io"},
-		},
 	}
 	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"persistentvolumeclaims": {testPVCObject("default", "ub-verify-dataset-pvc", "ub-verify-dataset-pv", "", "")},
+			"persistentvolumes":      {testPVObject("ub-verify-dataset-pv", gcsFuseCSIDriver)},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterZones = []string{"us-central1-a"}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
@@ -2661,14 +2648,18 @@ func TestGeneratePathwaysManifest_DynamicSlicing(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors":                   {{ExitCode: 0, Stdout: ""}},
-		"kubectl get topologies.kueue.x-k8s.io -o json": {{ExitCode: 0, Stdout: `{"items":[{"metadata":{"name":"tpu-topology"},"spec":{"levels":[{"nodeLabel":"cloud.google.com/gke-tpu-partition-4x4x4-id"}]}}]}`}},
-		"kubectl get admissioncheck":                    {{ExitCode: 0, Stdout: `{"items": [{"spec": {"controllerName": "accelerator.gke.io/slice"}}]}`}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end} -l cloud.google.com/gke-tpu-accelerator=tpu7x": {{ExitCode: 0, Stdout: "8x8x8"}},
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json":                                                                          {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x-standard-4t"}]}`}},
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x-standard-4t"}]}`}},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")},
+			"nodes":           {testTPUNodeObject("n-0", "tpu7x", "8x8x8")},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{
@@ -2738,12 +2729,16 @@ func TestGeneratePathwaysManifest_CustomEnv(t *testing.T) {
 	}
 
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes -o jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}": {{ExitCode: 0, Stdout: "16x16"}},
-		"gcloud compute machine-types describe tpu-v5-lite-podslice --zone=us-central1-a --format=json":                         {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5-lite-podslice"}]}`}},
+		"gcloud compute machine-types describe tpu-v5-lite-podslice --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5-lite-podslice"}]}`}},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"nodes": {testTPUNodeObject("n-0", "tpu-v5-lite-podslice", "16x16")},
+		},
+	}
 	orc.projectID = "mock-project"
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{Config: gkeNodePoolConfig{MachineType: "tpu-v5-lite-podslice"}},
@@ -3240,9 +3235,6 @@ func TestGeneratePathwaysManifest_MaxSliceRestarts(t *testing.T) {
 			}
 
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors":                   {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":                             {{ExitCode: 0, Stdout: "4x8\n"}},
-				"kubectl get topologies.kueue.x-k8s.io -o json": {{ExitCode: 0, Stdout: `{"items":[]}`}},
 				"gcloud compute machine-types describe ct6e-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v6e-slice"}]}`},
 				},
@@ -3467,8 +3459,6 @@ func TestGenerateGKEManifest_ExclusiveTopology(t *testing.T) {
 	for _, tc := range tpuTests {
 		t.Run(tc.name, func(t *testing.T) {
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 				},
@@ -3565,8 +3555,6 @@ func TestGeneratePathwaysManifest_ExclusiveTopology(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupMockMachineConfig(t)
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 				},
@@ -3887,8 +3875,6 @@ func TestGenerateGKEManifest_CoordinatorEnv(t *testing.T) {
 func TestGenerateGKEManifest_CoordinatorEnv_TPU7xParallelContainers(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -4230,8 +4216,6 @@ func TestGeneratePathwaysManifest_DeploySPS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupMockMachineConfig(t)
 			mockResponses := map[string][]shell.CommandResult{
-				"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-				"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 				"gcloud compute machine-types describe ct5p-hightpu-4t --zone=us-central1-a --format=json": {
 					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v5p-slice"}]}`},
 				},
@@ -4666,9 +4650,6 @@ func newGPUDerivationTestOrc(t *testing.T) *GKEOrchestrator {
 		"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 		},
-		"kubectl get pvc shared-data -o jsonpath={.metadata.name}": {
-			{ExitCode: 0, Stdout: "shared-data"},
-		},
 	}
 	mockExec := NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExec)
@@ -4787,8 +4768,6 @@ func assertTPUv7xDerivedJob(t *testing.T, jobDef orchestrator.JobDefinition, svc
 func TestGenerateJobManifest_TPUv7xDerivationPipeline(t *testing.T) {
 	setupMockMachineConfig(t)
 	mockResponses := map[string][]shell.CommandResult{
-		"kubectl get resourceflavors": {{ExitCode: 0, Stdout: ""}},
-		"kubectl get nodes":           {{ExitCode: 0, Stdout: ""}},
 		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {
 			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v7x-slice"}]}`},
 		},
@@ -5287,11 +5266,11 @@ func newCachedTestOrchestrator() *GKEOrchestrator {
 }
 
 func testMachineCapCache() map[string]MachineTypeCap {
-	tpuCap := MachineTypeCap{GuestCpus: 112, MemoryMb: 196608}
-	tpuCap.Accelerators = append(tpuCap.Accelerators, struct {
-		Count int    `json:"guestAcceleratorCount"`
-		Type  string `json:"guestAcceleratorType"`
-	}{Count: 4, Type: "tpu-v6e-slice"})
+	tpuCap := MachineTypeCap{
+		GuestCpus:    112,
+		MemoryMb:     196608,
+		Accelerators: []MachineAcceleratorCap{{Count: 4, Type: "tpu-v6e-slice"}},
+	}
 	return map[string]MachineTypeCap{
 		"n2-standard-4:us-central1-a": {GuestCpus: 4, MemoryMb: 16000},
 		"tpu-v6e-slice:us-central1-a": tpuCap,
@@ -7150,7 +7129,6 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 
 func TestFractionalCPUJobManifest_GCSFuseHeadroomWarnings(t *testing.T) {
 	setupMockMachineConfig(t)
-	pvcCmd := "kubectl get pvc -n default --ignore-not-found --request-timeout=10s -o " + pvcGCSFuseJSONPath + " -- gcs-pvc"
 	exactMemBudget := calculateAllocatableMemoryBytes(262144) - gcsFuseMemoryBytes
 	for _, tc := range []struct {
 		name        string
@@ -7215,10 +7193,13 @@ func TestFractionalCPUJobManifest_GCSFuseHeadroomWarnings(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-				pvcCmd: {{ExitCode: 0, Stdout: "pv-gcs\t\tgcsfuse.csi.storage.gke.io\t"}},
-			})
-			orc := newTestGKEOrchestrator(mockExec)
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"persistentvolumeclaims": {testPVCObject("default", "gcs-pvc", "pv-gcs", "", gcsFuseCSIDriver)},
+				},
+			}
 			orc.machineCapCache = map[string]MachineTypeCap{
 				"n2d-standard-64:us-central1-a": {GuestCpus: tc.profile.CapacityCount, MemoryMb: tc.profile.MemoryMb},
 			}
@@ -7695,4 +7676,756 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 			nodePoolLabel: "custom-cpu-pool",
 		})
 	})
+}
+
+func TestGeneratePodFailurePolicy(t *testing.T) {
+	orc := &GKEOrchestrator{}
+
+	tests := []struct {
+		name           string
+		exitCodes      []int
+		containerNames []string
+		expectErr      bool
+		wantEmpty      bool
+		wantSubstr     string
+	}{
+		{
+			name:      "nil slice",
+			exitCodes: nil,
+			wantEmpty: true,
+		},
+		{
+			name:      "empty slice",
+			exitCodes: []int{},
+			wantEmpty: true,
+		},
+		{
+			name:      "only zero exit code",
+			exitCodes: []int{0},
+			expectErr: true,
+		},
+		{
+			name:       "valid exit codes",
+			exitCodes:  []int{137, 143},
+			wantSubstr: "values:\n    - 137\n    - 143",
+		},
+		{
+			name:       "valid with duplicates and unsorted order sorted ascending",
+			exitCodes:  []int{143, 42, 143, 137},
+			wantSubstr: "values:\n    - 42\n    - 137\n    - 143",
+		},
+		{
+			name:           "scoped to single workload container",
+			exitCodes:      []int{42},
+			containerNames: []string{"workload-container"},
+			wantSubstr:     "containerName: workload-container",
+		},
+		{
+			name:           "scoped to dual parallel workload containers",
+			exitCodes:      []int{143, 42},
+			containerNames: []string{"workload-container-1", "workload-container-2"},
+			wantSubstr:     "containerName: workload-container-2",
+		},
+		{
+			name:       "boundary valid min (1) and max (255)",
+			exitCodes:  []int{1, 255},
+			wantSubstr: "values:\n    - 1\n    - 255",
+		},
+		{
+			name:      "boundary invalid above 255 (256)",
+			exitCodes: []int{256},
+			expectErr: true,
+		},
+		{
+			name:      "mixed valid and invalid codes",
+			exitCodes: []int{137, -1, 143},
+			expectErr: true,
+		},
+		{
+			name:      "negative exit code",
+			exitCodes: []int{-1},
+			expectErr: true,
+		},
+		{
+			name:      "exit code above 255",
+			exitCodes: []int{300},
+			expectErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := orc.generatePodFailurePolicy(tc.exitCodes, tc.containerNames...)
+			if tc.expectErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil with result: %s", res)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if tc.wantEmpty && res != "" {
+				t.Errorf("expected empty result, got %q", res)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(res, tc.wantSubstr) {
+				t.Errorf("expected result to contain %q, got:\n%s", tc.wantSubstr, res)
+			}
+			if !tc.wantEmpty {
+				assertStrictPodFailurePolicyYAML(t, res, tc.containerNames)
+			}
+		})
+	}
+}
+
+func assertStrictPodFailurePolicyYAML(t *testing.T, res string, containerNames []string) {
+	t.Helper()
+	var pfp batchv1.PodFailurePolicy
+	if err := k8syaml.UnmarshalStrict([]byte(res), &pfp); err != nil {
+		t.Fatalf("failed strict unmarshal into batchv1.PodFailurePolicy: %v\n%s", err, res)
+	}
+	wantRules := max(1, len(containerNames))
+	if len(pfp.Rules) != wantRules {
+		t.Fatalf("got %d rules, want %d", len(pfp.Rules), wantRules)
+	}
+	for i, r := range pfp.Rules {
+		if r.OnExitCodes == nil || !slices.IsSorted(r.OnExitCodes.Values) {
+			t.Errorf("rule[%d] values not sorted ascending: %+v", i, r.OnExitCodes)
+		}
+		if i < len(containerNames) && (r.OnExitCodes.ContainerName == nil || *r.OnExitCodes.ContainerName != containerNames[i]) {
+			t.Errorf("rule[%d] containerName = %v, want %q", i, r.OnExitCodes.ContainerName, containerNames[i])
+		}
+	}
+	if len(containerNames) == 2 && cmp.Diff([]int32{42, 143}, pfp.Rules[0].OnExitCodes.Values) != "" {
+		t.Errorf("unexpected sorted values: %+v", pfp.Rules[0].OnExitCodes.Values)
+	}
+}
+
+func TestK8sGPUWorkloadTolerations(t *testing.T) {
+	t.Parallel()
+	amdPools := map[string]k8s.PoolCapacity{
+		"amd": {
+			MachineType:        "mi300x-bm",
+			IsGPU:              true,
+			GPUType:            "AMD_INSTINCT_MI300X",
+			GPUResourceName:    "amd.com/gpu",
+			GPUProductLabelKey: k8s.AMDGPUProductLabel,
+			GPUProductLabel:    "AMD_INSTINCT_MI300X",
+			GPUsPerNode:        8,
+			ReadyNodes:         2,
+		},
+	}
+	cases := []struct {
+		name     string
+		mode     orchestrator.Type
+		scheme   k8s.LabelScheme
+		pools    map[string]k8s.PoolCapacity
+		job      orchestrator.JobDefinition
+		profile  JobProfile
+		wantKeys []string
+	}{
+		{
+			name:     "k8s_nvidia_gpu",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "nv-job", ComputeType: "p5.48xlarge", MachineType: "p5.48xlarge", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8, GPUResourceName: "nvidia.com/gpu"},
+			wantKeys: []string{"nvidia.com/gpu"},
+		},
+		{
+			name:     "k8s_nvidia_mig",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "mig-job", ComputeType: "nvidia.com/mig-1g.10gb", MachineType: "a3-mig", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 2, GPUResourceName: "nvidia.com/mig-1g.10gb"},
+			wantKeys: []string{"nvidia.com/mig-1g.10gb", "nvidia.com/gpu"},
+		},
+		{
+			name:     "k8s_nvidia_shared",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "shared-job", ComputeType: "nvidia.com/gpu.shared", MachineType: "g2-shared", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4, GPUResourceName: "nvidia.com/gpu.shared"},
+			wantKeys: []string{"nvidia.com/gpu.shared", "nvidia.com/gpu"},
+		},
+		{
+			name:     "k8s_amd_gpu",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "amd-job", ComputeType: "amd.com/gpu", MachineType: "mi300x", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"},
+			wantKeys: []string{"amd.com/gpu"},
+		},
+		{
+			name:     "k8s_uppercase_amd_explicit_fallback",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "amd-upper", ComputeType: "AMD.COM/GPU", MachineType: "AMD.COM/GPU", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: []string{"amd.com/gpu"},
+		},
+		{
+			name:     "k8s_uppercase_mig_explicit_fallback",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "mig-upper", ComputeType: "NVIDIA.COM/MIG-1G.5GB", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: []string{"nvidia.com/mig-1g.5gb", "nvidia.com/gpu"},
+		},
+		{
+			name:     "k8s_intel_gpu",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "intel-job", ComputeType: "gpu.intel.com/xe", MachineType: "intel-box", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4, GPUResourceName: "gpu.intel.com/xe"},
+			wantKeys: []string{"gpu.intel.com/xe"},
+		},
+		{
+			name:     "k8s_capacity_fallback_without_resource_name",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "cap-gpu", ComputeType: "p5.48xlarge", MachineType: "p5.48xlarge", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8},
+			wantKeys: []string{"nvidia.com/gpu"},
+		},
+		{
+			name:     "k8s_pool_uppercase_gpu_resource_normalized",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "pool-upper", ComputeType: "mi300x", MachineType: "mi300x", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8, K8sPool: &k8s.PoolCapacity{IsGPU: true, GPUResourceName: "AMD.COM/GPU", GPUsPerNode: 8}},
+			wantKeys: []string{"amd.com/gpu"},
+		},
+		{
+			name:     "k8s_zero_profile_discovers_gpu_pool_from_inventory",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			pools:    amdPools,
+			job:      orchestrator.JobDefinition{WorkloadName: "amd-inv", ComputeType: "AMD_INSTINCT_MI300X", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: []string{"amd.com/gpu"},
+		},
+		{
+			name:     "k8s_memory_request_suppresses_gpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			pools:    amdPools,
+			job:      orchestrator.JobDefinition{WorkloadName: "mem-job", ComputeType: "mi300x-bm", MemoryRequest: "16Gi", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_cpu_request_suppresses_gpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			pools:    amdPools,
+			job:      orchestrator.JobDefinition{WorkloadName: "cpu-req-job", ComputeType: "mi300x-bm", CPURequest: "4", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_cpu_no_gpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "cpu-job", ComputeType: "n2-standard-16", MachineType: "n2-standard-16", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{IsCPUMachine: true, CapacityCount: 16},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_tpu_direct_prepare_no_gpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "tpu-job", ComputeType: "v6e-4", MachineType: "ct6e-standard-4t", Topology: "2x2", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4},
+			wantKeys: []string{"google.com/tpu"},
+		},
+		{
+			name:     "k8s_custom_tpu_pool_without_profile_istpu_emits_tpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "custom-tpu", ComputeType: "tpu-custom-a", MachineType: "bm-host", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4, K8sPool: &k8s.PoolCapacity{IsTPU: true, MachineType: "bm-host", TPUType: "tpu-custom-a"}},
+			wantKeys: []string{"google.com/tpu"},
+		},
+		{
+			name:     "k8s_tpu_computetype_only_emits_tpu_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "tpu-ct", ComputeType: "v6e-4", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: []string{"google.com/tpu"},
+		},
+		{
+			name:     "k8s_non_gpu_pool_without_iscpu_no_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "cpu-pool-direct", MachineType: "n2-standard-16", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 16, K8sPool: &k8s.PoolCapacity{IsGPU: false, MachineType: "n2-standard-16"}},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_zero_profile_cpu_machine_no_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "cpu-zero-prof", MachineType: "n2-standard-16", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_empty_profile_and_job_no_toleration",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "empty-job", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{},
+			wantKeys: nil,
+		},
+		{
+			name:     "k8s_custom_vendor_mixed_case_gpu_resource_preserved",
+			mode:     orchestrator.TypeK8s,
+			scheme:   k8s.SchemeGeneric,
+			job:      orchestrator.JobDefinition{WorkloadName: "custom-gpu", ComputeType: "custom-bm", MachineType: "custom-bm", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 4, GPUResourceName: "vendor.example.com/CustomGPU"},
+			wantKeys: []string{"vendor.example.com/CustomGPU"},
+		},
+		{
+			name:     "gke_gpu_unchanged_no_client_toleration",
+			mode:     orchestrator.TypeGKE,
+			job:      orchestrator.JobDefinition{WorkloadName: "gke-gpu", ComputeType: "a3-highgpu-8g", MachineType: "a3-highgpu-8g", ClusterLocation: "us-central1-a", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true},
+			profile:  JobProfile{CapacityCount: 8},
+			wantKeys: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := newTestGKEOrchestrator(nil)
+			orc.mode = tc.mode
+			orc.namespace = "default"
+			if tc.mode == orchestrator.TypeK8s {
+				inv := &k8s.Inventory{LabelScheme: tc.scheme}
+				if len(tc.pools) > 0 {
+					inv.Pools = tc.pools
+					inv.PoolNames = slices.Sorted(maps.Keys(tc.pools))
+				}
+				orc.inventory = inv
+			} else {
+				orc.machineCapCache["a3-highgpu-8g:us-central1-a"] = MachineTypeCap{
+					Accelerators: []MachineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
+				}
+			}
+			opts, err := orc.PrepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile, false, false)
+			if err != nil {
+				t.Fatalf("PrepareManifestOptions() err = %v", err)
+			}
+			var got []corev1.Toleration
+			if strings.TrimSpace(opts.Tolerations) != "" {
+				if err := k8syaml.Unmarshal([]byte(opts.Tolerations), &got); err != nil {
+					t.Fatalf("unmarshal tolerations %q: %v", opts.Tolerations, err)
+				}
+			}
+			var gotKeys []string
+			for _, tol := range got {
+				if tol.Key == "" || tol.Operator != corev1.TolerationOpExists || tol.Effect != corev1.TaintEffectNoSchedule {
+					t.Errorf("unexpected toleration entry: %+v", tol)
+				}
+				gotKeys = append(gotKeys, tol.Key)
+			}
+			if !slices.Equal(gotKeys, tc.wantKeys) {
+				t.Errorf("toleration keys = %v, want %v", gotKeys, tc.wantKeys)
+			}
+		})
+	}
+}
+
+func TestControllerTolerations_DiscoveredNonNvidiaGPUs(t *testing.T) {
+	t.Parallel()
+	deploymentYAML := func(name string, preExisting string) []byte {
+		return []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    metadata:\n      labels:\n        app: ctrl\n    spec:\n" + preExisting + "      containers:\n      - name: manager\n        image: ctrl:v1\n")
+	}
+	noSchedTol := func(key string) corev1.Toleration {
+		return corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	}
+	inv := &k8s.Inventory{
+		LabelScheme: k8s.SchemeGeneric,
+		PoolNames:   []string{"amd", "cpu", "intel", "nv", "restarting"},
+		Pools: map[string]k8s.PoolCapacity{
+			"amd":        {IsGPU: true, GPUResourceName: "amd.com/gpu", GPUsPerNode: 8},
+			"cpu":        {IsGPU: false, GPUResourceName: "ignored.com/gpu", AllocatableCPUMilli: 16000},
+			"intel":      {IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUsPerNode: 4},
+			"nv":         {IsGPU: true, GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8},
+			"restarting": {IsGPU: true, GPUResourceName: "", GPUsPerNode: 0},
+		},
+	}
+
+	k8sOrc := NewGKEOrchestrator()
+	k8sOrc.mode = orchestrator.TypeK8s
+	k8sOrc.inventory = inv
+
+	// Exact NoSchedule+Exists match is deduplicated.
+	jsOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n        effect: NoSchedule\n"))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests() err = %v", err)
+	}
+	assertControllerTolerations(t, jsOut, []corev1.Toleration{
+		noSchedTol("amd.com/gpu"),
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+		noSchedTol("gpu.intel.com/xe"),
+	})
+
+	// Empty-effect Exists toleration covers all effects including NoSchedule, so it is deduplicated.
+	allEffectsOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n"))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests(empty effect) err = %v", err)
+	}
+	assertControllerTolerations(t, allEffectsOut, []corev1.Toleration{
+		{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists},
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+		noSchedTol("gpu.intel.com/xe"),
+	})
+
+	// NoExecute-only Exists toleration does NOT cover NoSchedule, so NoSchedule is still appended.
+	noExecOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n        effect: NoExecute\n"))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests(NoExecute) err = %v", err)
+	}
+	assertControllerTolerations(t, noExecOut, []corev1.Toleration{
+		{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+		noSchedTol("amd.com/gpu"),
+		noSchedTol("gpu.intel.com/xe"),
+	})
+
+	// Equal+value toleration does NOT cover arbitrary taint values, so Exists+NoSchedule is still appended.
+	equalOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Equal\n        value: \"true\"\n        effect: NoSchedule\n"))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests(Equal) err = %v", err)
+	}
+	assertControllerTolerations(t, equalOut, []corev1.Toleration{
+		{Key: "amd.com/gpu", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule},
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+		noSchedTol("amd.com/gpu"),
+		noSchedTol("gpu.intel.com/xe"),
+	})
+
+	// Kueue controller injects the same sorted non-NVIDIA keys.
+	kueueOut, err := k8sOrc.cleanAndProcessManifests(deploymentYAML("kueue-controller-manager", ""), k8sOrc.injectKueueControllerTolerations)
+	if err != nil {
+		t.Fatalf("cleanAndProcessManifests(kueue) err = %v", err)
+	}
+	assertControllerTolerations(t, kueueOut, []corev1.Toleration{
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+		noSchedTol("amd.com/gpu"),
+		noSchedTol("gpu.intel.com/xe"),
+	})
+
+	// Non-nil inventory with only CPU and NVIDIA pools adds no extra tolerations beyond the default 2.
+	nvOnlyOrc := NewGKEOrchestrator()
+	nvOnlyOrc.mode = orchestrator.TypeK8s
+	nvOnlyOrc.inventory = &k8s.Inventory{
+		LabelScheme: k8s.SchemeGeneric,
+		PoolNames:   []string{"cpu", "nv"},
+		Pools: map[string]k8s.PoolCapacity{
+			"cpu": {MachineType: "n2-standard-32", AllocatableCPUMilli: 31000},
+			"nv":  {IsGPU: true, GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8},
+		},
+	}
+	nvOnlyOut, err := nvOnlyOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, ""))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests(CPU+NVIDIA only) err = %v", err)
+	}
+	assertControllerTolerations(t, nvOnlyOut, []corev1.Toleration{
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+	})
+
+	// Nil inventory (GKE mode) keeps the exact default 2 tolerations.
+	gkeOrc := NewGKEOrchestrator()
+	gkeOut, err := gkeOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, ""))
+	if err != nil {
+		t.Fatalf("cleanJobSetManifests(GKE) err = %v", err)
+	}
+	assertControllerTolerations(t, gkeOut, []corev1.Toleration{
+		noSchedTol("nvidia.com/gpu"),
+		noSchedTol(k8s.GKESystemTaintKey),
+	})
+}
+
+func assertControllerTolerations(t *testing.T, manifest []byte, want []corev1.Toleration) {
+	t.Helper()
+	var dep struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Tolerations []corev1.Toleration `json:"tolerations"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	doc := strings.Split(strings.TrimSpace(string(manifest)), "\n---")[0]
+	if err := k8syaml.Unmarshal([]byte(doc), &dep); err != nil {
+		t.Fatalf("unmarshal controller Deployment: %v\n%s", err, doc)
+	}
+	if !slices.Equal(dep.Spec.Template.Spec.Tolerations, want) {
+		t.Errorf("controller tolerations = %+v, want %+v", dep.Spec.Template.Spec.Tolerations, want)
+	}
+}
+
+type e2eGPUManifestCase struct {
+	name          string
+	inv           *k8s.Inventory
+	computeType   string
+	wantResKey    corev1.ResourceName
+	wantResQty    string
+	wantNodeSel   map[string]string
+	wantTolerated []string
+	forbidSubstrs []string
+}
+
+func TestK8sGPUWorkflow_EndToEndManifestGeneration(t *testing.T) {
+	t.Parallel()
+	cases := []e2eGPUManifestCase{
+		{
+			name: "amd_mi300x_generic_cluster",
+			inv: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				PoolNames:   []string{"amd"},
+				Pools: map[string]k8s.PoolCapacity{
+					"amd": {
+						MachineType:        "mi300x-bm",
+						IsGPU:              true,
+						GPUType:            "AMD_INSTINCT_MI300X",
+						GPUResourceName:    "amd.com/gpu",
+						InstanceTypeLabel:  "mi300x-bm",
+						GPUProductLabelKey: k8s.AMDGPUProductLabel,
+						GPUProductLabel:    "AMD_INSTINCT_MI300X",
+						GPUsPerNode:        8,
+						ReadyNodes:         2,
+					},
+				},
+			},
+			computeType:   "AMD_INSTINCT_MI300X",
+			wantResKey:    "amd.com/gpu",
+			wantResQty:    "8",
+			wantNodeSel:   map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+			wantTolerated: []string{"amd.com/gpu"},
+			forbidSubstrs: []string{"nvidia.com/gpu"},
+		},
+		{
+			name: "nvidia_mig_generic_cluster",
+			inv: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				PoolNames:   []string{"mig"},
+				Pools: map[string]k8s.PoolCapacity{
+					"mig": {
+						MachineType:        "a3-highgpu-8g",
+						IsGPU:              true,
+						GPUType:            "NVIDIA-H100-80GB-HBM3",
+						GPUResourceName:    "nvidia.com/mig-1g.10gb",
+						InstanceTypeLabel:  "a3-highgpu-8g",
+						GPUProductLabelKey: k8s.NvidiaGPUProductLabel,
+						GPUProductLabel:    "NVIDIA-H100-80GB-HBM3",
+						GPUsPerNode:        4,
+						ReadyNodes:         2,
+					},
+				},
+			},
+			computeType:   "nvidia.com/mig-1g.10gb",
+			wantResKey:    "nvidia.com/mig-1g.10gb",
+			wantResQty:    "4",
+			wantNodeSel:   map[string]string{k8s.InstanceTypeLabel: "a3-highgpu-8g", k8s.NvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
+			wantTolerated: []string{"nvidia.com/mig-1g.10gb", "nvidia.com/gpu"},
+		},
+		{
+			name:          "explicit_mode_uppercase_amd_resource",
+			inv:           &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, ExplicitMode: true},
+			computeType:   "AMD.COM/GPU",
+			wantResKey:    "amd.com/gpu",
+			wantResQty:    "1",
+			wantTolerated: []string{"amd.com/gpu"},
+			forbidSubstrs: []string{"nvidia.com/gpu"},
+		},
+		{
+			name:          "explicit_mode_uppercase_intel_resource",
+			inv:           &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, ExplicitMode: true},
+			computeType:   "GPU.INTEL.COM/XE",
+			wantResKey:    "gpu.intel.com/xe",
+			wantResQty:    "1",
+			wantTolerated: []string{"gpu.intel.com/xe"},
+			forbidSubstrs: []string{"nvidia.com/gpu"},
+		},
+		{
+			name:          "explicit_mode_intel_metadata_key_never_emits_nvidia_gpu",
+			inv:           &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, ExplicitMode: true},
+			computeType:   "GPU.INTEL.COM/MILLICORES",
+			forbidSubstrs: []string{"nvidia.com/gpu"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := newTestGKEOrchestrator(nil)
+			orc.mode = orchestrator.TypeK8s
+			orc.namespace = "default"
+			orc.addons = addonPlan{resolved: true, jobSetEnabled: true}
+			orc.inventory = tc.inv
+
+			job := orchestrator.JobDefinition{
+				WorkloadName:              "e2e-gpu-job",
+				ComputeType:               tc.computeType,
+				CommandToRun:              "python train.py",
+				NumSlices:                 1,
+				ImagePullSecretsSpecified: true,
+			}
+			prof, isDyn, isStat, err := orc.resolveK8sHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveK8sHardwareRequirements() err = %v", err)
+			}
+			opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", prof, isDyn, isStat)
+			if err != nil {
+				t.Fatalf("PrepareManifestOptions() err = %v", err)
+			}
+			manifest, err := orc.GenerateGKEManifest(opts, prof)
+			if err != nil {
+				t.Fatalf("GenerateGKEManifest() err = %v", err)
+			}
+			assertJobSetGPUPodSpec(t, manifest, tc)
+		})
+	}
+}
+
+func assertJobSetGPUPodSpec(t *testing.T, manifest string, tc e2eGPUManifestCase) {
+	t.Helper()
+	for _, f := range tc.forbidSubstrs {
+		if strings.Contains(manifest, f) {
+			t.Errorf("manifest unexpectedly contains %q:\n%s", f, manifest)
+		}
+	}
+	var js struct {
+		Spec struct {
+			ReplicatedJobs []struct {
+				Template struct {
+					Spec struct {
+						Template struct {
+							Spec corev1.PodSpec `json:"spec"`
+						} `json:"template"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"replicatedJobs"`
+		} `json:"spec"`
+	}
+	if err := k8syaml.Unmarshal([]byte(manifest), &js); err != nil {
+		t.Fatalf("unmarshal JobSet: %v\n%s", err, manifest)
+	}
+	if len(js.Spec.ReplicatedJobs) != 1 || len(js.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("unexpected JobSet structure: %+v", js)
+	}
+	podSpec := js.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec
+	assertJobSetGPULimits(t, podSpec.Containers[0].Resources.Limits, tc.wantResKey, tc.wantResQty)
+	if !maps.Equal(podSpec.NodeSelector, tc.wantNodeSel) {
+		t.Errorf("nodeSelector = %v, want %v", podSpec.NodeSelector, tc.wantNodeSel)
+	}
+	var gotTolKeys []string
+	for _, tol := range podSpec.Tolerations {
+		if tol.Operator != corev1.TolerationOpExists || tol.Effect != corev1.TaintEffectNoSchedule {
+			t.Errorf("unexpected toleration: %+v", tol)
+		}
+		gotTolKeys = append(gotTolKeys, tol.Key)
+	}
+	if !slices.Equal(gotTolKeys, tc.wantTolerated) {
+		t.Errorf("tolerations = %v, want %v", gotTolKeys, tc.wantTolerated)
+	}
+}
+
+func assertJobSetGPULimits(t *testing.T, limits corev1.ResourceList, wantKey corev1.ResourceName, wantQty string) {
+	t.Helper()
+	if wantKey == "" {
+		if len(limits) != 0 {
+			t.Errorf("limits = %v, want empty", limits)
+		}
+		return
+	}
+	gotLimit := limits[wantKey]
+	if len(limits) != 1 || gotLimit.String() != wantQty {
+		t.Errorf("limits = %v, want single entry %s=%s", limits, wantKey, wantQty)
+	}
+}
+
+func TestPrepareManifestOptions_K8sTPUClassificationConsistency(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		job     orchestrator.JobDefinition
+		profile JobProfile
+	}{
+		{
+			name: "zero_profile_v6e_computetype",
+			job: orchestrator.JobDefinition{
+				WorkloadName: "tpu-zero-prof", ComputeType: "v6e-4", MachineType: "bm-host", Topology: "2x2",
+				GKEScheduler: "gke.io/topology-aware-auto", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true,
+			},
+			profile: JobProfile{},
+		},
+		{
+			name: "tpu_pool_without_profile_istpu",
+			job: orchestrator.JobDefinition{
+				WorkloadName: "tpu-pool-only", ComputeType: "tpu-custom-a", MachineType: "bm-host", Topology: "2x2",
+				GKEScheduler: "gke.io/topology-aware-auto", CommandToRun: "echo hi", NumSlices: 1, NodesPerSlice: 1, ImagePullSecretsSpecified: true,
+			},
+			profile: JobProfile{CapacityCount: 4, K8sPool: &k8s.PoolCapacity{IsTPU: true, MachineType: "bm-host", TPUType: "tpu-custom-a"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := newTestGKEOrchestrator(nil)
+			orc.mode = orchestrator.TypeK8s
+			orc.namespace = "default"
+			orc.inventory = &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, TPUSliceAPIPresent: true}
+			opts, err := orc.PrepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile, false, false)
+			if err != nil {
+				t.Fatalf("PrepareManifestOptions() err = %v", err)
+			}
+			if !opts.DynamicTPUSlice {
+				t.Errorf("DynamicTPUSlice = false, want true")
+			}
+			if opts.SchedulingGates != "" {
+				t.Errorf("SchedulingGates = %q, want empty for TPU job", opts.SchedulingGates)
+			}
+			if !strings.Contains(opts.Tolerations, "google.com/tpu") {
+				t.Errorf("Tolerations = %q, want google.com/tpu", opts.Tolerations)
+			}
+		})
+	}
+}
+
+func TestK8sGPUCaseConsistency_CustomVendorResource(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(nil)
+	orc.mode = orchestrator.TypeK8s
+	orc.inventory = &k8s.Inventory{
+		LabelScheme: k8s.SchemeGeneric,
+		PoolNames:   []string{"amd-upper", "custom", "gke-sys", "nv-upper"},
+		Pools: map[string]k8s.PoolCapacity{
+			"amd-upper": {IsGPU: true, GPUResourceName: "AMD.COM/GPU", GPUsPerNode: 8},
+			"custom":    {IsGPU: true, GPUResourceName: "vendor.example.com/CustomGPU", GPUsPerNode: 4},
+			"gke-sys":   {IsGPU: true, GPUResourceName: strings.ToUpper(k8s.GKESystemTaintKey), GPUsPerNode: 1},
+			"nv-upper":  {IsGPU: true, GPUResourceName: "NVIDIA.COM/GPU", GPUsPerNode: 8},
+		},
+	}
+
+	gotCtrl := orc.discoveredControllerGPUResources()
+	wantCtrl := []string{"amd.com/gpu", "vendor.example.com/CustomGPU"}
+	if !slices.Equal(gotCtrl, wantCtrl) {
+		t.Errorf("discoveredControllerGPUResources() = %v, want %v", gotCtrl, wantCtrl)
+	}
+
+	gotRes := orc.resolveGPUResourceName("custom", "custom", JobProfile{GPUResourceName: "vendor.example.com/CustomGPU"})
+	gotTols := k8sGPUTolerations(gotRes)
+	wantTols := []corev1.Toleration{{Key: "vendor.example.com/CustomGPU", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	if !slices.Equal(gotTols, wantTols) {
+		t.Errorf("k8sGPUTolerations(%q) = %+v, want %+v", gotRes, gotTols, wantTols)
+	}
 }
