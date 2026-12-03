@@ -197,7 +197,7 @@ class TestValidateCloudDocs(unittest.TestCase):
 
     def test_check_cli_reference_page_excludes_unpublished_init(self):
         # init is temporarily excluded from live Cloud Docs drift checks until
-        # /cluster-toolkit/docs/reference/gcluster publishes it (b/591600343),
+        # /cluster-toolkit/docs/reference/gcluster publishes it,
         # while PR impact checks still flag cmd/init.go.
         self.assertNotIn("init", vcd.extract_cli_subcommands("cmd"))
         impacts = vcd.match_pr_cloud_docs_impacts(["cmd/init.go"])

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	. "gopkg.in/check.v1"
@@ -54,7 +55,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	projectDir = c.MkDir()
 	homeDir = c.MkDir()
 
-	origShare := installedShareDir
 	origExe := gclusterExecutable
 	origHome := initUserHomeDir
 	origLookPath := initLookPath
@@ -63,7 +63,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	origWD, err := os.Getwd()
 	c.Assert(err, IsNil)
 
-	installedShareDir = func() string { return share }
 	gclusterExecutable = func() string { return filepath.Join(prefix, "bin", "gcluster") }
 	initUserHomeDir = func() (string, error) { return homeDir, nil }
 	initLookPath = func(file string) (string, error) { return filepath.Join(prefix, "bin", file), nil }
@@ -76,7 +75,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	initFlags.appendInstructions = false
 
 	return share, projectDir, homeDir, func() {
-		installedShareDir = origShare
 		gclusterExecutable = origExe
 		initUserHomeDir = origHome
 		initLookPath = origLookPath
@@ -119,9 +117,12 @@ func (s *MySuite) TestInitProjectInstallsDynamicSkillsAndFiltersTests(c *C) {
 		c.Check(isRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "references", "cat.md")), Equals, true)
 		c.Check(isRegularFile(filepath.Join(base, "cluster-blueprint-assistant", skillManifestName)), Equals, true)
 		helper := filepath.Join(base, "xpk-to-clustertoolkit", "scripts", "helper.sh")
-		info, statErr := os.Stat(helper)
-		c.Assert(statErr, IsNil)
-		c.Check(info.Mode()&0o111 != 0, Equals, true)
+		c.Check(isRegularFile(helper), Equals, true)
+		if runtime.GOOS != "windows" {
+			info, statErr := os.Stat(helper)
+			c.Assert(statErr, IsNil)
+			c.Check(info.Mode()&0o111 != 0, Equals, true)
+		}
 
 		// Excluded files and non-skill dirs omitted.
 		_, err = os.Stat(filepath.Join(base, "cluster-blueprint-assistant", "EVAL.yaml"))
@@ -144,7 +145,7 @@ func (s *MySuite) TestInitFindSkillsRootSkipsOlderBundleWithoutSkills(c *C) {
 	defer restore()
 
 	// Older release bundle next to gcluster binary has examples/ but NO skills/.
-	oldBundle := c.MkDir()
+	oldBundle := filepath.Join(filepath.Dir(filepath.Dir(share)), "bin")
 	makeShare(c, oldBundle)
 	c.Assert(os.WriteFile(filepath.Join(oldBundle, "gcluster"), []byte("#!/bin/sh\n"), 0o755), IsNil)
 	gclusterExecutable = func() string { return filepath.Join(oldBundle, "gcluster") }
@@ -159,16 +160,16 @@ func (s *MySuite) TestInitNoSkillsFoundShowsUpgradeHint(c *C) {
 	_, _, _, restore := setupInitEnv(c)
 	defer restore()
 
-	oldOnly := c.MkDir()
-	makeShare(c, oldOnly)
-	installedShareDir = func() string { return oldOnly }
+	oldPrefix := c.MkDir()
+	makeShare(c, filepath.Join(oldPrefix, "share", "cluster-toolkit"))
+	gclusterExecutable = func() string { return filepath.Join(oldPrefix, "bin", "gcluster") }
 
 	_, err := runInitForTest(c)
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, "(?s).*no packaged agent skills.*upgrade.*")
 
 	initGOOS = "windows"
-	installedShareDir = func() string { return "" }
+	gclusterExecutable = func() string { return "" }
 	_, err = runInitForTest(c)
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, "(?s).*Windows.*")
@@ -371,6 +372,187 @@ func (s *MySuite) TestInitRejectsMalformedMarkerBlock(c *C) {
 		after, readErr := os.ReadFile(geminiPath)
 		c.Assert(readErr, IsNil)
 		c.Check(string(after), Equals, content)
+	}
+}
+
+func (s *MySuite) TestInitRejectsDanglingInstructionSymlinkAndDedupsRelative(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	outside := filepath.Join(c.MkDir(), "pwned.md")
+	if err := os.Symlink(outside, filepath.Join(projectDir, "GEMINI.md")); err != nil {
+		c.Skip("symlinks not supported: " + err.Error())
+	}
+	initFlags.appendInstructions = true
+	_, err := runInitForTest(c)
+	c.Check(err, NotNil)
+	_, statErr := os.Stat(outside)
+	c.Check(os.IsNotExist(statErr), Equals, true)
+
+	_, projectDir2, _, restore2 := setupInitEnv(c)
+	defer restore2()
+	agentsPath := filepath.Join(projectDir2, "AGENTS.md")
+	c.Assert(os.WriteFile(agentsPath, []byte("# Agents\n"), 0o644), IsNil)
+	c.Assert(os.Symlink("AGENTS.md", filepath.Join(projectDir2, "GEMINI.md")), IsNil)
+	initFlags.appendInstructions = true
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	linfo, lerr := os.Lstat(filepath.Join(projectDir2, "GEMINI.md"))
+	c.Assert(lerr, IsNil)
+	c.Check(linfo.Mode()&os.ModeSymlink != 0, Equals, true)
+	agentsAfter, readErr := os.ReadFile(agentsPath)
+	c.Assert(readErr, IsNil)
+	c.Check(strings.Count(string(agentsAfter), guardrailStartMark), Equals, 1)
+}
+
+func (s *MySuite) TestInitRejectsDestinationSkillSymlinksAndAllowsRelativeTarget(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	outsideVictim := filepath.Join(c.MkDir(), "victim.txt")
+	c.Assert(os.WriteFile(outsideVictim, []byte("original\n"), 0o644), IsNil)
+	alphaDir := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
+	c.Assert(os.MkdirAll(alphaDir, 0o755), IsNil)
+	if err := os.Symlink(outsideVictim, filepath.Join(alphaDir, skillManifestName)); err != nil {
+		c.Skip("symlinks not supported: " + err.Error())
+	}
+	_, err := runInitForTest(c)
+	c.Check(err, NotNil)
+	got, readErr := os.ReadFile(outsideVictim)
+	c.Assert(readErr, IsNil)
+	c.Check(string(got), Equals, "original\n")
+
+	_, projectDir2, _, restore2 := setupInitEnv(c)
+	defer restore2()
+	hooksDir := filepath.Join(projectDir2, ".git", "hooks")
+	c.Assert(os.MkdirAll(hooksDir, 0o755), IsNil)
+	hookFile := filepath.Join(hooksDir, "post-checkout")
+	scriptsDir := filepath.Join(projectDir2, ".agents", "skills", "xpk-to-clustertoolkit", "scripts")
+	c.Assert(os.MkdirAll(scriptsDir, 0o755), IsNil)
+	c.Assert(os.Symlink(filepath.Join("..", "..", "..", "..", ".git", "hooks", "post-checkout"),
+		filepath.Join(scriptsDir, "helper.sh")), IsNil)
+	_, err = runInitForTest(c)
+	c.Check(err, NotNil)
+	_, statErr := os.Stat(hookFile)
+	c.Check(os.IsNotExist(statErr), Equals, true)
+
+	_, projectDir3, _, restore3 := setupInitEnv(c)
+	defer restore3()
+	c.Assert(os.MkdirAll(filepath.Join(projectDir3, ".agents", "skills"), 0o755), IsNil)
+	c.Assert(os.MkdirAll(filepath.Join(projectDir3, ".claude"), 0o755), IsNil)
+	c.Assert(os.Symlink(filepath.Join("..", ".agents", "skills"), filepath.Join(projectDir3, ".claude", "skills")), IsNil)
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(isRegularFile(filepath.Join(projectDir3, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+}
+
+func (s *MySuite) TestInitRejectsDuplicateMarkerBlocks(c *C) {
+	for _, in := range []string{
+		guardrailStartMark + "\nKEEP ME\n" + guardrailStartMark + "\nold\n" + guardrailEndMark + "\n",
+		guardrailStartMark + "\nold\n" + guardrailEndMark + "\nkeep\n" + guardrailEndMark + "\n",
+		guardrailStartMark + "\na\n" + guardrailEndMark + "\n" + guardrailStartMark + "\nb\n" + guardrailEndMark + "\n",
+	} {
+		_, err := upsertMarkerBlock(in, guardrailStartMark+"\nnew\n"+guardrailEndMark)
+		c.Check(err, NotNil)
+	}
+}
+
+func (s *MySuite) TestInitPreflightPreventsPartialWrites(c *C) {
+	share, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+
+	claudeSkill := filepath.Join(projectDir, ".claude", "skills", "xpk-to-clustertoolkit", "SKILL.md")
+	c.Assert(os.WriteFile(claudeSkill, []byte("# local edit\n"), 0o644), IsNil)
+	srcCBA := filepath.Join(share, "skills", "cluster-blueprint-assistant", "SKILL.md")
+	c.Assert(os.WriteFile(srcCBA, []byte("# CBA v2\n"), 0o644), IsNil)
+
+	_, err = runInitForTest(c)
+	c.Assert(err, NotNil)
+	agentsCBA, readErr := os.ReadFile(filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md"))
+	c.Assert(readErr, IsNil)
+	c.Check(strings.Contains(string(agentsCBA), "CBA v1"), Equals, true)
+
+	geminiPath := filepath.Join(projectDir, "GEMINI.md")
+	claudePath := filepath.Join(projectDir, "CLAUDE.md")
+	c.Assert(os.WriteFile(geminiPath, []byte("# Gemini\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(claudePath, []byte(guardrailStartMark+"\nunclosed\n"), 0o644), IsNil)
+	initFlags.force = true
+	initFlags.appendInstructions = true
+	_, err = runInitForTest(c)
+	c.Assert(err, NotNil)
+	gemAfter, readErr := os.ReadFile(geminiPath)
+	c.Assert(readErr, IsNil)
+	c.Check(string(gemAfter), Equals, "# Gemini\n")
+}
+
+func (s *MySuite) TestInitUserScopeSnippetAndNoLocalExecPath(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	initFlags.skills = "user"
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(out, "~/.gemini/skills/"), Equals, true)
+	c.Check(strings.Contains(out, "--append-instructions"), Equals, false)
+
+	initFlags.skills = "project"
+	initExecPath = func() string { return "/home/alice/.cache/uv/archive-v0/deadbeef/bin/gcluster" }
+	initFlags.appendInstructions = true
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	data, readErr := os.ReadFile(filepath.Join(projectDir, "AGENTS.md"))
+	c.Assert(readErr, IsNil)
+	c.Check(strings.Contains(string(data), "/home/alice"), Equals, false)
+	c.Check(strings.Contains(string(data), "`gcluster explain`"), Equals, true)
+}
+
+func (s *MySuite) TestInitWarnsOnDefaultEphemeralCachePaths(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	for _, exe := range []string{
+		"/home/alice/.cache/uv/archive-v0/deadbeef/bin/gcluster",
+		"/Users/alice/Library/Caches/uv/archive-v0/deadbeef/bin/gcluster",
+		"/home/alice/.cache/pipx/deadbeef/bin/gcluster",
+	} {
+		var buf bytes.Buffer
+		gclusterExecutable = func() string { return exe }
+		warnIfEphemeralInstall(&buf, "gcluster")
+		c.Check(strings.Contains(buf.String(), "WARNING:"), Equals, true)
+	}
+	var cleanBuf bytes.Buffer
+	gclusterExecutable = func() string { return "/usr/local/bin/gcluster" }
+	warnIfEphemeralInstall(&cleanBuf, "gcluster")
+	c.Check(cleanBuf.String(), Equals, "")
+}
+
+func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	// CRLF go.mod declaring module hpc-toolkit is recognized as a Cluster Toolkit checkout.
+	crlfRepo := c.MkDir()
+	seedFakeSkillsShare(c, crlfRepo)
+	c.Assert(os.WriteFile(filepath.Join(crlfRepo, "go.mod"), []byte("module hpc-toolkit\r\n\r\ngo 1.26.0\r\n"), 0o644), IsNil)
+	c.Assert(os.Chdir(crlfRepo), IsNil)
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*source checkout.*")
+	_, statErr := os.Stat(filepath.Join(crlfRepo, ".claude"))
+	c.Check(os.IsNotExist(statErr), Equals, true)
+
+	// Unrelated Go repos (including prefix forks) are NOT skipped.
+	for _, goMod := range []string{"module example.com/other\n", "module hpc-toolkit-fork\n"} {
+		otherRepo := c.MkDir()
+		seedFakeSkillsShare(c, otherRepo)
+		c.Assert(os.WriteFile(filepath.Join(otherRepo, "go.mod"), []byte(goMod), 0o644), IsNil)
+		c.Assert(os.Chdir(otherRepo), IsNil)
+		_, err = runInitForTest(c)
+		c.Assert(err, IsNil)
+		c.Check(isRegularFile(filepath.Join(otherRepo, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
 	}
 }
 
