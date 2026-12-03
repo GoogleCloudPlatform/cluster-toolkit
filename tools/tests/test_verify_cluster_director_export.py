@@ -59,6 +59,13 @@ def _valid_cluster_body(depl_name="e2e-abc123"):
     }
 
 
+def test_cluster_url_uses_v1beta():
+    assert (
+        vcd.cluster_url("my-proj", "us-central1", "e2eabc123")
+        == "https://hypercomputecluster.googleapis.com/v1beta/projects/my-proj/locations/us-central1/clusters/e2eabc123"
+    )
+
+
 def test_verify_exported_success_and_saves_state(tmp_path):
     depl_dir = tmp_path / "e2e-abc123"
     _write_marker(

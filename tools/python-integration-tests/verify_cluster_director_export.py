@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
-CLUSTER_DIRECTOR_API_BASE = "https://hypercomputecluster.googleapis.com/v1alpha"
+CLUSTER_DIRECTOR_API_BASE = "https://hypercomputecluster.googleapis.com/v1beta"
 MARKER_REL_PATH = os.path.join(".ghpc", "artifacts", "cluster-director-export.json")
 IMPORTED_LABEL_KEY = "imported_from_cluster_toolkit"
 DEPLOYMENT_LABEL_KEY = "ghpc_deployment"
@@ -75,7 +75,7 @@ def read_marker(deployment_dir: str) -> Dict[str, Any]:
 
 
 def cluster_url(project_id: str, region: str, cluster_name: str) -> str:
-    """Builds the Cluster Director v1alpha GET cluster URL."""
+    """Builds the Cluster Director v1beta GET cluster URL."""
     return (
         f"{CLUSTER_DIRECTOR_API_BASE}/projects/{urllib.parse.quote(project_id, safe='')}"
         f"/locations/{urllib.parse.quote(region, safe='')}"
