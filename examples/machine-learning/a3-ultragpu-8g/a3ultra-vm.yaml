@@ -116,7 +116,7 @@ deployment_groups:
       - enable: $(vars.enable_ml_diagnostics_daemon)
         role: storage.objectUser
         title: ml-diagnostics-default-bucket
-        description: Read and write objects in default regional ML Diagnostics buckets.
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
         expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
       - enable: $(vars.enable_ml_diagnostics_daemon)
         role: storage.bucketViewer
