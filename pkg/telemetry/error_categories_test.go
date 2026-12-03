@@ -134,17 +134,17 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 	}{
 		{
 			name: "API disabled with AccessHint",
-			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 403 PERMISSION_DENIED: SERVICE_DISABLED\n\nThe Cluster Director API is not enabled in project \"p\".",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 403 PERMISSION_DENIED: SERVICE_DISABLED\n\nThe Cluster Director API is not enabled in project \"p\".",
 			want: ErrTypeClusterDirectorApiDisabled,
 		},
 		{
 			name: "API disabled raw SERVICE_DISABLED",
-			msg:  "POST https://hypercomputecluster.googleapis.com/v1alpha/projects/p/locations/us-central1/clusters: 403: SERVICE_DISABLED",
+			msg:  "POST https://hypercomputecluster.googleapis.com/v1beta/projects/p/locations/us-central1/clusters: 403: SERVICE_DISABLED",
 			want: ErrTypeClusterDirectorApiDisabled,
 		},
 		{
 			name: "PERMISSION_DENIED on export",
-			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 403 PERMISSION_DENIED: denied",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 403 PERMISSION_DENIED: denied",
 			want: ErrTypeClusterDirectorPermissionDenied,
 		},
 		{
@@ -189,7 +189,7 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 		},
 		{
 			name: "generic API validation failure",
-			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1alpha/...: 400 INVALID_ARGUMENT: bad network resource",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 400 INVALID_ARGUMENT: bad network resource",
 			want: ErrTypeClusterDirectorFailed,
 		},
 		{
