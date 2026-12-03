@@ -17,6 +17,9 @@
 locals {
   # This label allows for billing report tracking based on module.
   labels = merge(var.labels, { ghpc_module = "batch-job-template", ghpc_role = "scheduler" })
+
+  # For startup_from_network_storage.tf
+  startup_script_service_account = try(var.service_account.email, null)
 }
 
 locals {

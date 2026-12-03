@@ -165,7 +165,7 @@ variable "labels" {
 }
 
 variable "service_account_email" {
-  description = "Service account e-mail address to use with the VM instance."
+  description = "Service account e-mail address to use with the VM instance. It is given read access to the startup-script bucket this module creates."
   type        = string
   default     = null
 }

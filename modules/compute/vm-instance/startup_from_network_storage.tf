@@ -19,6 +19,7 @@
 # local.native_fstype : list of file systems that are supported automatically, but looking at the metadata.
 # var.network_storage : to be passed into metadata somewhere else (not here)
 # var.startup_script  : to be changed into a more complete file system with all the fs runners
+# local.startup_script_service_account : the VM's service account e-mail, or null for the default
 
 # "outputs":
 # local.startup_from_network_storage : A full startup script with all the runners that are not supported
@@ -58,6 +59,13 @@ locals {
   )
 
   startup_from_network_storage = module.netstorage_startup_script.startup_script
+
+  # The VM downloads its runners from the bucket created below, so an account
+  # other than the default Compute Engine one needs read access to it. A
+  # user-provided bucket (startup_script_path) is left as it is.
+  startup_script_bucket_viewers = (
+    local.startup_script_gcs_bucket_path == null && local.startup_script_service_account != null
+  ) ? ["serviceAccount:${local.startup_script_service_account}"] : []
 }
 
 module "netstorage_startup_script" {
@@ -69,4 +77,5 @@ module "netstorage_startup_script" {
   region          = var.region
   runners         = local.full_runner_list
   gcs_bucket_path = local.startup_script_gcs_bucket_path
+  bucket_viewers  = local.startup_script_bucket_viewers
 }
