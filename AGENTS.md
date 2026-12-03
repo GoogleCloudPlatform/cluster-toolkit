@@ -12,7 +12,7 @@ This file is read by coding agents (Gemini CLI, Claude Code, Codex, Cursor, Copi
 2. **Stuck GKE/Kueue workloads** (`Workload`, `ClusterQueue`, `LocalQueue`, `ResourceFlavor`, `Admitted: False`, `Inadmissible`, cohort borrowing, TAS, DWS `ProvisioningRequest`, queue/workload deletion) -> [`skills/gke-kueue-debugging/SKILL.md`](skills/gke-kueue-debugging/SKILL.md)
 3. **XPK migration & GKE TPU/GPU job/cluster operations** (`xpk cluster`, `xpk workload`, `gcluster job submit`, failed `xpk` jobs, or emergency `xpk` pod/cluster deletion) -> [`skills/xpk-to-clustertoolkit/SKILL.md`](skills/xpk-to-clustertoolkit/SKILL.md)
 
-See [`skills/README.md`](skills/README.md) for the full skill catalog. Always follow every rule in the loaded `SKILL.md`.
+See [`skills/README.md`](skills/README.md) for the core skill catalog. If an operator task does not match the 3 core skills above, check [`community/skills/README.md`](community/skills/README.md) on Turn 1 for a matching community skill before answering or running other tools. Always follow every rule in the loaded `SKILL.md`.
 
 ## Universal Safety Invariants (Details in Each `SKILL.md`)
 

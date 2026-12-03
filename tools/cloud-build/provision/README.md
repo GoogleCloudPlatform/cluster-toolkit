@@ -23,8 +23,8 @@ GCS bucket `gs://<PROJECT_ID>-pr-checks-logs` instead of the shared project
 Cloud Build logs bucket:
 
 - **Use `gs://<PROJECT_ID>-pr-checks-logs`:** `PR-validation`,
-  `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`, and
-  `PR-test-skills-full-eval`.
+  `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`,
+  `PR-skills-safety-audit`, and `PR-test-skills-full-eval`.
 - **Keep on the default/privileged Cloud Build logs buckets:** `DAILY-*`,
   `WEEKLY-*`, `PR-test-*`, and `PR-OFE-test` (builds that access Secret
   Manager or provision/clean up GCP infrastructure, so unprivileged PR check
@@ -97,7 +97,7 @@ otherwise builds on branches without `logsBucket` will fail immediately.
 
 ## Skills Evaluation Service Account
 
-`PR-skills-smoke-eval` and `PR-test-skills-full-eval` default to the dedicated
+`PR-skills-smoke-eval`, `PR-skills-safety-audit`, and `PR-test-skills-full-eval` default to the dedicated
 least-privilege service account
 `skills-eval-runner@<PROJECT_ID>.iam.gserviceaccount.com` (override with
 `TF_VAR_skills_eval_service_account`). Before running `terraform apply` on a
@@ -133,7 +133,7 @@ for bucket in \
   "gs://${PROJECT_ID}-pr-checks-logs" \
   "gs://${PROJECT_ID}-build-logs"; do
   for role in \
-    roles/storage.objectUser \
+    roles/storage.objectCreator \
     roles/storage.legacyBucketReader; do
     gcloud storage buckets add-iam-policy-binding "${bucket}" \
       --member="serviceAccount:${SA_EMAIL}" \
@@ -150,6 +150,19 @@ on `gs://${PROJECT_ID}_cloudbuild`. After migrating existing projects from the
 shared `gs://${PROJECT_NUMBER}-global-cloudbuild-logs` bucket, revoke
 `skills-eval-runner`'s IAM bindings on that shared bucket once open PRs rebase
 onto the updated `pr-skills-live-eval.yaml`.
+
+When upgrading an existing project that previously granted `roles/storage.objectUser`
+to `skills-eval-runner`, revoke the broader role once after applying the bindings above:
+
+```sh
+for bucket in \
+  "gs://${PROJECT_ID}-pr-checks-logs" \
+  "gs://${PROJECT_ID}-build-logs"; do
+  gcloud storage buckets remove-iam-policy-binding "${bucket}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/storage.objectUser"
+done
+```
 
 <!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
 ## Requirements
@@ -193,6 +206,7 @@ onto the updated `pr-skills-live-eval.yaml`.
 | [google_cloudbuild_trigger.pr_go_build_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_venv](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
+| [google_cloudbuild_trigger.pr_skills_safety_audit](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_skills_smoke_eval](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_test_skills_full_eval](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
@@ -216,7 +230,7 @@ onto the updated `pr-skills-live-eval.yaml`.
 | <a name="input_project_id"></a> [project\_id](#input\_project\_id) | GCP project ID | `string` | `"hpc-toolkit-dev"` | no |
 | <a name="input_region"></a> [region](#input\_region) | GCP region | `string` | `"us-central1"` | no |
 | <a name="input_repo_uri"></a> [repo\_uri](#input\_repo\_uri) | URI of GitHub repo | `string` | `"https://github.com/GoogleCloudPlatform/cluster-toolkit"` | no |
-| <a name="input_skills_eval_service_account"></a> [skills\_eval\_service\_account](#input\_skills\_eval\_service\_account) | Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for live agent skill evaluation triggers (defaults to `projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/aiplatform.user`, `roles/compute.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo`, and bucket-scoped `roles/storage.objectUser` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs` and `gs://<project_id>-build-logs`; see `provision/README.md`). | `string` | `null` | no |
+| <a name="input_skills_eval_service_account"></a> [skills\_eval\_service\_account](#input\_skills\_eval\_service\_account) | Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for live agent skill evaluation triggers (defaults to `projects/<project_id>/serviceAccounts/skills-eval-runner@<project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/aiplatform.user`, `roles/compute.viewer`, `roles/serviceusage.serviceUsageViewer`, `roles/serviceusage.serviceUsageConsumer`, `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo`, and bucket-scoped `roles/storage.objectCreator` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs` and `gs://<project_id>-build-logs`; see `provision/README.md`). | `string` | `null` | no |
 | <a name="input_zone"></a> [zone](#input\_zone) | GCP zone | `string` | `"us-central1-c"` | no |
 
 ## Outputs

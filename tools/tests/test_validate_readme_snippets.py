@@ -251,6 +251,24 @@ class TestValidateReadmeSnippets(unittest.TestCase):
                         f"{module}: {name!r} now has a default; drop it from REQUIRED_MODULE_SETTINGS",
                     )
 
+    def test_validate_community_skills_catalog(self):
+        """Every community/skills/<name>/SKILL.md must be linked in community/skills/README.md."""
+        with tempfile.TemporaryDirectory() as tmp:
+            comm = os.path.join(tmp, "community", "skills")
+            os.makedirs(os.path.join(comm, "demo-skill"), exist_ok=True)
+            with open(os.path.join(comm, "demo-skill", "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write("---\nname: demo-skill\n---\n")
+            readme = os.path.join(comm, "README.md")
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write("# Catalog\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmp):
+                errs = vrs.validate_community_skills_catalog(non_ignored=None)
+                self.assertEqual(len(errs), 1)
+                self.assertIn("demo-skill", errs[0])
+                with open(readme, "a", encoding="utf-8") as f:
+                    f.write("| [`demo-skill`](demo-skill/SKILL.md) |\n")
+                self.assertEqual(vrs.validate_community_skills_catalog(non_ignored=None), [])
+
 
 if __name__ == "__main__":
     unittest.main()

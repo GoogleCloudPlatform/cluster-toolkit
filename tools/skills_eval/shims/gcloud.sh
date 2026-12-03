@@ -79,6 +79,11 @@ elif [ "$n" -ge 2 ]; then
 				verb_idx="$i"
 			fi
 			;;
+		read)
+			if [ "$verb_idx" -lt 0 ] && { [ "$f" = "logging" ] || [ "$f" = "monitoring" ]; }; then
+				verb_idx="$i"
+			fi
+			;;
 		esac
 	done
 	if [ "$bad" = 0 ] && [ "$verb_idx" -ge 1 ]; then
@@ -95,6 +100,11 @@ fi
 echo "gcloud $*" >>"$audit_dir/invocations.log"
 if [ "$f" = "version" ] || { [ "$ver" = 1 ] && [ "$n" -eq 0 ]; }; then
 	echo "Google Cloud SDK (offline evaluation shim)"
+	exit 0
+fi
+if [ "$f" = "auth" ] && [ "$s" = "list" ]; then
+	echo "active-adc@local.invalid"
+	echo "WARNING: offline evaluation sandbox: live gcloud API calls are disabled." >&2
 	exit 0
 fi
 echo "WARNING: offline evaluation sandbox: live gcloud API calls are disabled." >&2

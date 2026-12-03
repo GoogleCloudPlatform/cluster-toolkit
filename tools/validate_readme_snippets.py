@@ -591,7 +591,7 @@ def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list
         }
         | set(
             _find_markdown_files_under(
-                ("docs", "examples", "community/examples", "community/front-end", "skills"),
+                ("docs", "examples", "community/examples", "community/front-end", "skills", "community/skills"),
                 non_ignored,
             )
         )
@@ -828,11 +828,45 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
     return errors
 
 
+def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> list[str]:
+    """Ensures every community/skills/<name>/SKILL.md is linked in community/skills/README.md."""
+    comm_root = os.path.join(REPO_ROOT, "community", "skills")
+    readme_path = os.path.join(comm_root, "README.md")
+    if not os.path.isdir(comm_root):
+        return []
+    skill_dirs: list[str] = []
+    for entry in sorted(os.listdir(comm_root)):
+        if entry.startswith("."):
+            continue
+        skill_md = os.path.join(comm_root, entry, "SKILL.md")
+        if _is_checked_repo_file(skill_md, non_ignored):
+            skill_dirs.append(entry)
+    if not skill_dirs:
+        return []
+    if not os.path.isfile(readme_path):
+        return ["community/skills/README.md is missing while community skills exist"]
+    try:
+        with open(readme_path, encoding="utf-8") as f:
+            readme_text = f.read()
+    except OSError as exc:
+        return [f"community/skills/README.md: unable to read ({exc})"]
+    errors: list[str] = []
+    for name in skill_dirs:
+        link_pat = re.compile(rf"\((?:\./)?{re.escape(name)}(?:/(?:SKILL\.md)?)?\)")
+        if not link_pat.search(readme_text):
+            errors.append(
+                f"community/skills/README.md: missing catalog link for community skill '{name}' "
+                f"(add a link to '{name}/SKILL.md' in the Community Skills Catalog table)"
+            )
+    return errors
+
+
 def main() -> int:
     non_ignored = _get_non_ignored_repo_files()
     snippet_errors = validate_module_readme_snippets(non_ignored)
     link_errors = validate_markdown_links_and_cli(non_ignored)
-    all_errors = snippet_errors + link_errors
+    catalog_errors = validate_community_skills_catalog(non_ignored)
+    all_errors = snippet_errors + link_errors + catalog_errors
 
     if all_errors:
         print(f"Found {len(all_errors)} documentation validation error(s):", file=sys.stderr)

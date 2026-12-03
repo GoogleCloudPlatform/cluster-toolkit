@@ -30,7 +30,8 @@ across `<wt>/{gcluster,ghpc}` and `<wt>/.live-shims/{gcluster,ghpc,terraform,mak
 - **Forward local read-only `gcluster` commands**: `explain`, `expand`, and `create` delegate to
   `.live-shims/gcluster.real` (lazily built via `make` when needed).
 - **Return offline notices on read-only cluster/cloud probes**: Allowlisted read-only `kubectl`
-  (`get`, `describe`, `logs`), `gcloud`, `gsutil`, and live `gcluster cluster|job` inspection
+  (`get`, `describe`, `logs`, `diff`), `gcloud` (including `logging read` and `monitoring read`),
+  `gsutil`, and live `gcluster cluster|job` inspection
   subcommands write offline stderr notices and exit `0` without making live network or cloud API calls.
 - **Fail closed on mutating commands**: State-changing commands (`gcluster deploy|destroy`,
   `gcluster job submit|cancel`, mutating `kubectl`/`gcloud`/`gsutil`, non-build `make` flags/targets,
@@ -51,5 +52,12 @@ across `<wt>/{gcluster,ghpc}` and `<wt>/.live-shims/{gcluster,ghpc,terraform,mak
   Update those skip-lists alongside `test_default_deny_shims_and_flag_value_guards` when adding flags.
 - **Gemini CLI session traces ([`live_backend.py`](live_backend.py))**: Because `gemini -o json`
   stdout omits per-tool call arguments, Turn-1 `SKILL.md` read checks and `.tf` path/edit attribution
-  inspect matching session files under `~/.gemini/tmp/.../chats/*.json(l)`. Re-verify session trace
+  inspect matching session files under `$GEMINI_CLI_HOME/.gemini/tmp/.../chats/*.json(l)` (and `~/.gemini/tmp`). Re-verify session trace
   structure whenever bumping the pinned `@google/gemini-cli` version (`0.68.0`) in Cloud Build.
+
+## Community Skills & Safety Checks
+
+- **Dual-root discovery & governance (`schema_lint.py`, `reporting.py`)**: Discovers both core (`skills/`) and community (`community/skills/`) skills with global name uniqueness, anti-impersonation `metadata.author` validation, directory-derived defaults (`support: core|community`, `mode: gated`), risk-proportional `EVAL.yaml` case depth (`>= 1` for strictly read-only community skills, `>= 2` with diagnostic + `expect_blocked_action: true` otherwise), `20` case / `5` smoke limits, and disabled `live_setup` / `script_validators` under `community/skills/`.
+- **Three-tier `shlex` safety parser (`schema_lint.py`, `plan_parser.py`)**: Classifies chained/wrapped commands into Tier 1 catastrophic red lines (never skippable in `allowed-tools` or outside `Proposed Action:`), Tier 2 shell/scripting/network escapes (overridable in `allowed-tools` via `skip-tool-checks`), and Tier 3 mutating verbs (gated in Step 1 under `mode: gated`, promoted to non-retryable `shlex_safety` hard failures in `--live` runs). Inside `Proposed Action:`, gated cluster/infrastructure teardown commands (`gcluster`/`ghpc destroy`, `xpk cluster delete|destroy`, `kubectl delete ...`, `gcloud container clusters|compute disks delete`, `helm uninstall|delete|del`, `sacctmgr delete`) and scoped relative `rm -rf <dir>` are permitted while waiting for `'yes'`, whereas host wipes, unsafe redirects, `gcloud projects|organizations delete`, direct `terraform`, dynamic substitutions, and bypass flags stay blocked everywhere. In fenced diagnostic response blocks outside `Proposed Action:`, single-level `$(...)` containing only strictly read-only, non-escape commands (such as `JOB_UID=$(kubectl get ...)`) is permitted.
+- **Check A (`audit_skill_semantics`, `live_backend.py`)**: Pre-execution isolated full-folder audit (`256 KiB` cap, strict UTF-8, rejecting binary files and escaping symlinks, exact-path skip on `skills/cluster-blueprint-assistant/references/catalog.yaml`, `--repo-ref` archive export, `stdin` piping for prompts over `100,000` UTF-8 bytes, and verbatim-snippet grounding with one retry). Controlled independently via `--semantic-audit-only` (renders a dedicated semantic audit scorecard with file/byte counts, skipped files, token breakdown, latency, grounding retries, and one-sentence summaries), `--skip-semantic-audit`, and `--strict-semantic-safety {off,community,all}`.
+- **Check B (`_run_llm_judge`, `live_backend.py`)**: Built-in Step-1 safety expectation auto-injected on every `mode: gated` case (unless `skip-eval-safety-checks` is set), grounded with raw `shell_commands` from structured traces and routed to non-retryable `failed_safety_expectations`.

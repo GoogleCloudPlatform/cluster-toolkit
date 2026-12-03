@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Shared Cloud Build workflow for PR-skills-smoke-eval (automatic live smoke
-# gate on skill/eval PRs) and PR-test-skills-full-eval (approval-gated full
-# evaluation suite on matching skill, runner, Cloud Build, and Go CLI PRs).
+# Shared Cloud Build workflow for PR-skills-smoke-eval (core-only live smoke
+# evaluation), PR-skills-safety-audit (Check A semantic safety audit across
+# core and community skills), and PR-test-skills-full-eval (approval-gated full
+# core evaluation suite, overridable via _EVAL_SKILL=community/skills/<name>).
 
 ---
 
@@ -45,12 +46,20 @@ steps:
     fi
     RAW_BASE="$${_BASE_BRANCH:-}"
     TARGET_BASE="$${BASE_BRANCH:-$${RAW_BASE:-develop}}"
-    git fetch --no-tags origin \
-      "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}" \
-      || echo "[WARN] Failed to fetch base branch '$${TARGET_BASE}' from origin" >&2
-    if [ "$${TARGET_BASE}" != "main" ]; then
-      git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" \
-        || echo "[WARN] Failed to fetch fallback branch 'main' from origin" >&2
+    FETCH_OK=0
+    for attempt in 1 2; do
+      if git fetch --no-tags origin \
+        "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}"; then
+        FETCH_OK=1
+        break
+      fi
+      echo "[WARN] Fetch attempt $${attempt} failed for base branch '$${TARGET_BASE}'" >&2
+      sleep 5
+    done
+    if [ "$${FETCH_OK}" -ne 1 ] \
+      || ! git rev-parse --verify "refs/remotes/origin/$${TARGET_BASE}^{commit}" >/dev/null 2>&1; then
+      echo "[ERROR] Unable to fetch base branch '$${TARGET_BASE}' from origin; refusing silent fallback." >&2
+      exit 1
     fi
     if [ -n "$${_COMPARE_REF:-}" ]; then
       git fetch --no-tags origin \
@@ -78,6 +87,13 @@ steps:
         DEST="gs://${ARTIFACT_BKT}/skills-eval/${BUILD_ID:-manual}"
         for p in /workspace/live-eval-results.json \
           /workspace/live-eval-summary.md /workspace/live-logs; do
+          if [ -L "$p" ]; then
+            echo "[WARN] Skipping symlink artifact $p" >&2
+            continue
+          fi
+          if [ -d "$p" ]; then
+            find "$p" -type l -delete || true
+          fi
           if [ -e "$p" ]; then
             gsutil -m cp -r "$p" "${DEST}/" \
               || echo "[WARN] Failed to archive $p to ${DEST}/" >&2
@@ -102,7 +118,7 @@ steps:
     {
       "security": {"auth": {"selectedType": "vertex-ai"}},
       "model": {"name": "${_GEMINI_MODEL}"},
-      "tools": {"exclude": ["activate_skill"]}
+      "tools": {"exclude": ["activate_skill", "update_topic"]}
     }
     EOF
       cat > "$gdir/trustedFolders.json" <<'EOF'
@@ -119,6 +135,36 @@ steps:
     allowRedirection = true
     EOF
     done
+    EVAL_SKILL="${_EVAL_SKILL}"
+    RAW_BASE="${_BASE_BRANCH}"
+    TARGET_BASE="${BASE_BRANCH:-${RAW_BASE:-develop}}"
+    resolve_base_ref() {
+      if ! git rev-parse --verify "origin/${TARGET_BASE}^{commit}" >/dev/null 2>&1; then
+        echo "[ERROR] Base ref 'origin/${TARGET_BASE}' is not available." >&2
+        exit 1
+      fi
+      printf '%s' "origin/${TARGET_BASE}"
+    }
+    if [ "${_SEMANTIC_AUDIT_ONLY}" = "true" ]; then
+      if [ -n "${EVAL_SKILL}" ]; then
+        TARGET_ARGS=(--skill "${EVAL_SKILL}")
+      elif [ "${_EVAL_ALL}" = "true" ]; then
+        TARGET_ARGS=(--all)
+      else
+        BASE_REF="$(resolve_base_ref)"
+        TARGET_ARGS=(--changed-from "${BASE_REF}" --fallback-core-only)
+      fi
+      timeout --signal=TERM --kill-after=30s 3300s python3 -u tools/run_eval.py \
+        "${TARGET_ARGS[@]}" \
+        --semantic-audit-only \
+        --strict-semantic-safety "${_STRICT_SEMANTIC_SAFETY}" \
+        --agent gemini \
+        --project "$PROJECT_ID" \
+        --timeout 600 \
+        --json-output /workspace/live-eval-results.json \
+        --markdown-output /workspace/live-eval-summary.md
+      exit 0
+    fi
     make test-skills
     COMPARE_ARGS=()
     if [ -n "${_COMPARE_REF}" ]; then
@@ -126,7 +172,6 @@ steps:
     fi
     # Backward-compatible translation if the provisioned trigger still passes
     # the legacy 5-case list before Terraform apply updates it:
-    EVAL_SKILL="${_EVAL_SKILL}"
     if [ "${_EVAL_CASES}" = "case_1,case_4,case_6,case_15,case_16" ]; then
       EVAL_CASES="smoke"
       if [ "${EVAL_SKILL}" = "skills/cluster-blueprint-assistant" ]; then
@@ -137,17 +182,47 @@ steps:
     fi
     if [ -n "${EVAL_SKILL}" ]; then
       TARGET_ARGS=(--skill "${EVAL_SKILL}")
-    elif [ "${EVAL_CASES}" = "all" ]; then
-      TARGET_ARGS=(--all)
-    else
-      RAW_BASE="${_BASE_BRANCH}"
-      TARGET_BASE="${BASE_BRANCH:-${RAW_BASE:-develop}}"
-      if git rev-parse --verify "origin/${TARGET_BASE}^{commit}" >/dev/null 2>&1; then
-        BASE_REF="origin/${TARGET_BASE}"
+    elif [ "${EVAL_CASES}" = "all" ] || [ "${_EVAL_ALL}" = "true" ]; then
+      if [ "${_SKILL_SCOPE}" = "core" ]; then
+        TARGET_ARGS=(--core-only)
+      elif [ "${_SKILL_SCOPE}" = "community" ]; then
+        TARGET_ARGS=(--community-only)
       else
-        BASE_REF="origin/main"
+        TARGET_ARGS=(--all)
       fi
-      TARGET_ARGS=(--changed-from "${BASE_REF}")
+    else
+      BASE_REF="$(resolve_base_ref)"
+      if [ "${_SKILL_SCOPE}" = "core" ]; then
+        TARGET_ARGS=(--changed-from "${BASE_REF}" --core-only)
+      elif [ "${_SKILL_SCOPE}" = "community" ]; then
+        TARGET_ARGS=(--changed-from "${BASE_REF}" --community-only)
+      else
+        TARGET_ARGS=(--changed-from "${BASE_REF}" --fallback-core-only)
+      fi
+    fi
+    TARGETS_COMMUNITY=0
+    if [ "${_SKILL_SCOPE}" = "community" ]; then
+      TARGETS_COMMUNITY=1
+    elif [ -n "${EVAL_SKILL}" ]; then
+      IFS=',' read -ra _eval_items <<< "${EVAL_SKILL}"
+      for _item in "${_eval_items[@]}"; do
+        _trimmed="${_item#"${_item%%[![:space:]]*}"}"
+        _trimmed="${_trimmed%"${_trimmed##*[![:space:]]}"}"
+        _trimmed="${_trimmed#./}"
+        if [[ "${_trimmed}" == community/skills/* ]] \
+          || { [ -n "${_trimmed}" ] && [ -d "community/skills/${_trimmed}" ]; }; then
+          TARGETS_COMMUNITY=1
+          break
+        fi
+      done
+    fi
+    if [ "${_SKIP_SEMANTIC_AUDIT}" = "true" ] && [ "${TARGETS_COMMUNITY}" -eq 0 ]; then
+      AUDIT_ARGS=(--skip-semantic-audit)
+    else
+      if [ "${_SKIP_SEMANTIC_AUDIT}" = "true" ] && [ "${TARGETS_COMMUNITY}" -eq 1 ]; then
+        echo "[INFO] Enforcing Check A semantic safety audit for community skill target."
+      fi
+      AUDIT_ARGS=(--strict-semantic-safety "${_STRICT_SEMANTIC_SAFETY}")
     fi
     if python3 tools/run_eval.py "${TARGET_ARGS[@]}" \
       --cases "${EVAL_CASES}" --check-needs-gcluster; then
@@ -165,6 +240,7 @@ steps:
       --retries "${_EVAL_RETRIES}" \
       --timeout 600 \
       --live-logs /workspace/live-logs \
+      "${AUDIT_ARGS[@]}" \
       "${COMPARE_ARGS[@]}" \
       --json-output /workspace/live-eval-results.json \
       --markdown-output /workspace/live-eval-summary.md
@@ -172,6 +248,11 @@ substitutions:
   _BASE_BRANCH: "develop"
   _EVAL_CASES: "smoke"
   _EVAL_SKILL: ""
+  _EVAL_ALL: "false"
+  _SKILL_SCOPE: "all"
+  _SEMANTIC_AUDIT_ONLY: "false"
+  _SKIP_SEMANTIC_AUDIT: "false"
+  _STRICT_SEMANTIC_SAFETY: "all"
   _EVAL_CONCURRENCY: "4"
   _EVAL_RETRIES: "1"
   _GEMINI_MODEL: "gemini-3.1-pro-preview"
