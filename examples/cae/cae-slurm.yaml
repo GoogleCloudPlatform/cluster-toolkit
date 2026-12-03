@@ -164,7 +164,8 @@ deployment_groups:
     settings:
       # The default image installs the GRID 595 driver, which does not support
       # Pascal vWS GPUs (nvidia-tesla-p4-vws, nvidia-tesla-p100-vws). For those,
-      # set instance_image to {family: debian-12, project: debian-cloud}.
+      # set instance_image to {family: debian-12, project: debian-cloud} and pin
+      # Cluster Toolkit to v1.110.0 (newer releases require Python 3.12+ for Ansible).
       install_nvidia_driver: true
       add_deployment_name_before_prefix: true
       name_prefix: chrome-remote-desktop
