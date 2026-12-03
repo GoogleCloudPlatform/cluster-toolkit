@@ -185,7 +185,9 @@ locals {
     try(local.kueue_user_helm_values_parsed.enableCertManager == false, false)
   )
 
-  # Feature-gate merging by .name (preserves TopologyAwareScheduling and Kueue >= 0.18 DRA disables unless explicitly overridden)
+  # Feature-gate merging by .name (preserves TopologyAwareScheduling, disables DRA gates on
+  # Kueue 0.18.0–0.20.x, and enables KueueDRAExcludeDeviceClasses on Kueue >= 0.21.0 unless
+  # explicitly overridden by the user)
   kueue_has_user_feature_gates_field = contains(
     try(keys(local.kueue_user_helm_values_parsed.controllerManager), []), "featureGates"
   )
@@ -209,6 +211,24 @@ locals {
     for name, vals in { for fg in local.kueue_user_feature_gates : fg.name => fg.enabled... } :
     name => vals[length(vals) - 1]
   }
+  kueue_disable_dra_gates = (
+    module.kueue_dra_version_check.is_greater_than_or_equal &&
+    !module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal
+  )
+  kueue_enable_dra_exclude_gate = (
+    module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal &&
+    lookup(local.kueue_user_feature_gates_by_name, "KueueDRAIntegration", true)
+  )
+  kueue_apply_default_dra_excludes = (
+    local.kueue_enable_dra_exclude_gate &&
+    lookup(local.kueue_user_feature_gates_by_name, "KueueDRAExcludeDeviceClasses", true)
+  )
+  kueue_dra_excluded_device_classes = [
+    "mrdma.google.com",
+    "netdev.google.com",
+    "compute-domain-default-channel.nvidia.com",
+  ]
+  kueue_has_extra_base_feature_gates = local.kueue_disable_dra_gates || local.kueue_enable_dra_exclude_gate
   kueue_base_feature_gates = concat(
     local.kueue_base_helm_values.controllerManager.featureGates,
     [
@@ -218,8 +238,11 @@ locals {
         "KueueDRAIntegrationExtendedResource",
         "KueueDRAIntegrationPartitionableDevices",
       ] : { name = name, enabled = false }
-      if module.kueue_dra_version_check.is_greater_than_or_equal
-    ]
+      if local.kueue_disable_dra_gates
+    ],
+    local.kueue_enable_dra_exclude_gate ? [
+      { name = "KueueDRAExcludeDeviceClasses", enabled = true },
+    ] : []
   )
   kueue_merged_feature_gates = concat(
     [
@@ -331,12 +354,17 @@ locals {
         }
       )
     },
-    local.kueue_wait_for_pods_ready != null ? { waitForPodsReady = local.kueue_wait_for_pods_ready } : {}
+    local.kueue_wait_for_pods_ready != null ? { waitForPodsReady = local.kueue_wait_for_pods_ready } : {},
+    local.kueue_apply_default_dra_excludes ? {
+      resources = {
+        excludeDeviceClassNames = local.kueue_dra_excluded_device_classes
+      }
+    } : {}
   )
 
   kueue_user_manager_config_sections_valid = (
     !local.kueue_has_user_manager_config_field || !local.kueue_user_manager_config_valid_yaml || alltrue(flatten([
-      for k, bv in merge({ waitForPodsReady = {} }, local.kueue_base_manager_config) : concat(
+      for k, bv in merge({ waitForPodsReady = {}, resources = {} }, local.kueue_base_manager_config) : concat(
         [
           !contains(keys(local.kueue_user_manager_config), k) ||
           try(local.kueue_user_manager_config[k] == null, false) ||
@@ -370,7 +398,7 @@ locals {
   )
 
   kueue_manager_config_values_yaml = (
-    local.kueue_wait_for_pods_ready != null || local.kueue_has_user_manager_config_field
+    local.kueue_wait_for_pods_ready != null || local.kueue_apply_default_dra_excludes || local.kueue_has_user_manager_config_field
     ? yamlencode({
       managerConfig = {
         controllerManagerConfigYaml = yamlencode(local.kueue_merged_manager_config)
@@ -464,7 +492,7 @@ resource "terraform_data" "kueue_validations" {
     }
     precondition {
       condition     = !local.kueue_helm_values_check_fields || !local.kueue_user_manager_config_valid_yaml || !local.kueue_user_manager_config_valid_kind || local.kueue_user_manager_config_sections_valid
-      error_message = "Nested configuration sections in managerConfig.controllerManagerConfigYaml (health, metrics, webhook, leaderElection, clientConnection, integrations, controller, controller.groupKindConcurrency, waitForPodsReady) must be YAML mappings when set."
+      error_message = "Nested configuration sections in managerConfig.controllerManagerConfigYaml (health, metrics, webhook, leaderElection, clientConnection, integrations, controller, controller.groupKindConcurrency, waitForPodsReady, resources) must be YAML mappings when set."
     }
   }
 }
@@ -481,6 +509,12 @@ module "kueue_dra_version_check" {
   minimum_version = "0.18.0"
 }
 
+module "kueue_dra_exclude_device_classes_check" {
+  source          = "../../internal/semver_compare"
+  current_version = var.kueue.version
+  minimum_version = "0.21.0"
+}
+
 module "install_kueue" {
   source           = "./helm_install"
   count            = local.install_kueue ? 1 : 0
@@ -495,9 +529,9 @@ module "install_kueue" {
   values_yaml = local.kueue_user_helm_values_content == "" ? compact([
     local.kueue_base_helm_values_raw,
     local.kueue_manager_config_values_yaml,
-    length(keys(local.kueue_controller_sizing)) > 0 || module.kueue_dra_version_check.is_greater_than_or_equal ? yamlencode({
+    length(keys(local.kueue_controller_sizing)) > 0 || local.kueue_has_extra_base_feature_gates ? yamlencode({
       controllerManager = merge(
-        module.kueue_dra_version_check.is_greater_than_or_equal ? { featureGates = local.kueue_base_feature_gates } : {},
+        local.kueue_has_extra_base_feature_gates ? { featureGates = local.kueue_base_feature_gates } : {},
         local.kueue_controller_sizing,
       )
     }) : "",
@@ -507,7 +541,7 @@ module "install_kueue" {
       controllerManager = local.kueue_controller_sizing
     }) : "",
     local.kueue_user_helm_values_content,
-    (module.kueue_dra_version_check.is_greater_than_or_equal || local.kueue_has_user_feature_gates_field) ? yamlencode({
+    (local.kueue_has_extra_base_feature_gates || local.kueue_has_user_feature_gates_field) ? yamlencode({
       controllerManager = {
         featureGates = local.kueue_merged_feature_gates
       }
