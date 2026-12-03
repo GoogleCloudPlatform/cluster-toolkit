@@ -132,15 +132,19 @@ steps:
 
               DEPLOYMENT_NAME="gke-tpu-v5e-$$BUILD_ID_SHORT"
               EXAMPLE_BP=examples/gke-tpu-v5e/gke-tpu-v5e.yaml
-              BP_NAME=\$(grep -m1 '^blueprint_name:' "\$$EXAMPLE_BP" 2>/dev/null | awk '{print \$$2}')
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
+              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
-              gcloud storage rm -r "gs://daily-tests-tf-state/\$${BP_NAME:-*}/\$$DEPLOYMENT_NAME/**.tflock" 2>/dev/null || true
+              bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/gke-tpu-v5e.yml "\$$DEPLOYMENT_NAME" || true
 
               RUN_CLEANUP=true
-              source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
 
               set -e -u -o pipefail
               echo "Sourcing wait_for_available_zone.sh to determine zone."
@@ -161,6 +165,18 @@ steps:
               echo '      machine_type: n2-standard-2'                                              >> \$$EXAMPLE_BP
               echo '      name_prefix: remote-node'                                                 >> \$$EXAMPLE_BP
               echo '      add_deployment_name_before_prefix: true'                                  >> \$$EXAMPLE_BP
+
+              # adding secondary CPU node pool to exercise --pathways-head-np dual-pool Kueue alignment
+              echo '  - id: pathways-head-pool'                                                     >> \$$EXAMPLE_BP
+              echo '    source: modules/compute/gke-node-pool'                                      >> \$$EXAMPLE_BP
+              echo '    use: [gke-tpu-v5e-cluster, node_pool_service_account]'                      >> \$$EXAMPLE_BP
+              echo '    settings:'                                                                  >> \$$EXAMPLE_BP
+              echo '      name: pathways-np'                                                        >> \$$EXAMPLE_BP
+              echo '      machine_type: n2-standard-32'                                             >> \$$EXAMPLE_BP
+              echo '      zones: [\$(vars.zone)]'                                                   >> \$$EXAMPLE_BP
+              echo '      autoscaling_total_min_nodes: 0'                                           >> \$$EXAMPLE_BP
+              echo '      autoscaling_total_max_nodes: 2'                                           >> \$$EXAMPLE_BP
+              echo '      auto_upgrade: true'                                                       >> \$$EXAMPLE_BP
 
               ENABLE_SPOT="true"
               GKE_VARS_FILE="tools/cloud-build/daily-tests/tests/gke-tpu-v5e.yml"

@@ -72,6 +72,10 @@ type ExplainIndexResult struct {
 	Blueprints []ExplainBlueprintSummary `json:"blueprints" yaml:"blueprints"`
 	Modules    map[string][]string       `json:"modules" yaml:"modules"`
 	Hint       string                    `json:"hint" yaml:"hint"`
+	// BlueprintsDir is the folder the blueprints were read from.
+	BlueprintsDir string `json:"blueprints_dir,omitempty" yaml:"blueprints_dir,omitempty"`
+	// GclusterPath is the running gcluster binary, with symlinks resolved.
+	GclusterPath string `json:"gcluster_path,omitempty" yaml:"gcluster_path,omitempty"`
 }
 
 // ExplainBlueprintSummary is a compact entry in Mode 1.
@@ -95,6 +99,10 @@ type ExplainBlueprintResult struct {
 	Variables      []ExplainVariable `json:"variables" yaml:"variables"`
 	Stages         []ExplainStage    `json:"stages" yaml:"stages"`
 	DeployCommand  string            `json:"deploy_command" yaml:"deploy_command"`
+	// DeploymentCopyFrom is set when the companion deployment file is one of the
+	// examples outside the current folder. gcluster doesn't read those with -d,
+	// so it must be copied to DeploymentPath first.
+	DeploymentCopyFrom string `json:"deployment_copy_from,omitempty" yaml:"deployment_copy_from,omitempty"`
 }
 
 // ExplainVariable describes a top-level blueprint or deployment variable.
@@ -151,6 +159,10 @@ type ExplainModuleInput struct {
 	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
 	Validations []string `json:"validations,omitempty" yaml:"validations,omitempty"`
 	textType    string
+
+	// Constraints holds machine-readable limits the module states for this
+	// input (allowed values, min/max, pattern). Only shown in JSON and YAML.
+	Constraints *modulereader.InputConstraints `json:"constraints,omitempty" yaml:"constraints,omitempty"`
 }
 
 func (in ExplainModuleInput) displayType() string {
@@ -327,59 +339,13 @@ func renderExplainOutput(w io.Writer, format string, data interface{}, textPrint
 }
 
 func findExplainRepoRoot() string {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "."
+	if roots := exampleRoots(); len(roots) > 0 {
+		return roots[0]
 	}
-	if root := walkUpForExplainRoot(cwd); root != "" {
-		return root
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
 	}
-	if exe, err := os.Executable(); err == nil {
-		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = resolved
-		}
-		if root := walkUpForExplainRoot(filepath.Dir(exe)); root != "" {
-			return root
-		}
-	}
-	return cwd
-}
-
-func walkUpForExplainRoot(startDir string) string {
-	dir := startDir
-	for {
-		if isExplainRepoRoot(dir) {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
-}
-
-func isExplainRepoRoot(dir string) bool {
-	if filepath.Base(dir) == "community" && looksLikeToolkitRoot(filepath.Dir(dir)) {
-		return false
-	}
-	return looksLikeToolkitRoot(dir)
-}
-
-func looksLikeToolkitRoot(dir string) bool {
-	if info, err := os.Stat(filepath.Join(dir, "examples")); err != nil || !info.IsDir() {
-		return false
-	}
-	for _, sub := range []string{"modules", filepath.Join("community", "examples")} {
-		if info, err := os.Stat(filepath.Join(dir, sub)); err == nil && info.IsDir() {
-			return true
-		}
-	}
-	if info, err := os.Stat(filepath.Join(dir, "gcluster")); err == nil && !info.IsDir() {
-		return true
-	}
-	return false
+	return "."
 }
 
 type embeddedModEntry struct {
@@ -563,11 +529,18 @@ func buildExplainIndex(repoRoot string) (ExplainIndexResult, error) {
 		groupedMods[m.Category] = append(groupedMods[m.Category], m.Path)
 	}
 
-	return ExplainIndexResult{
-		Blueprints: bpSummaries,
-		Modules:    groupedMods,
-		Hint:       "Run './gcluster explain <path>' to inspect a blueprint/module, or './gcluster explain <specs...>' (e.g. 'slurm a3u lustre') to find the closest blueprint.",
-	}, nil
+	res := ExplainIndexResult{
+		Blueprints:   bpSummaries,
+		Modules:      groupedMods,
+		Hint:         "Run './gcluster explain <path>' to inspect a blueprint/module, or './gcluster explain <specs...>' (e.g. 'slurm a3u lustre') to find the closest blueprint.",
+		GclusterPath: gclusterExecutable(),
+	}
+	if len(bpSummaries) > 0 {
+		if abs, err := filepath.Abs(repoRoot); err == nil {
+			res.BlueprintsDir = abs
+		}
+	}
+	return res, nil
 }
 
 var storageTagSuffixes = []struct {
@@ -596,9 +569,15 @@ func extractBlueprintStorageTags(bp catalog.BlueprintEntry) []string {
 }
 
 func printExplainIndexText(w io.Writer, res ExplainIndexResult) {
+	if res.GclusterPath != "" {
+		writef(w, "gcluster: %s\n", res.GclusterPath)
+	}
+	if res.BlueprintsDir != "" {
+		writef(w, "Blueprints from: %s\n\n", res.BlueprintsDir)
+	}
 	writef(w, "Available Blueprints (%d):\n", len(res.Blueprints))
 	if len(res.Blueprints) == 0 {
-		writeln(w, "  (no Cluster Toolkit checkout or gcluster_bundle found from current directory; blueprints are read from examples/ in a repo checkout or release bundle)")
+		writeln(w, "  (no Cluster Toolkit checkout, gcluster_bundle or pip/uv/pipx install found; blueprints are read from examples/ in a repo checkout, a release bundle, or <prefix>/share/cluster-toolkit next to an installed gcluster)")
 	} else {
 		for _, bp := range res.Blueprints {
 			printBlueprintSummaryLine(w, bp)
@@ -638,24 +617,22 @@ func printBlueprintSummaryLine(w io.Writer, bp ExplainBlueprintSummary) {
 	}
 }
 
+// resolveBlueprintTarget finds the blueprint explain should describe, the same
+// way create and deploy do (see resolveBlueprintPath): a path that exists in
+// the current folder, or that isn't a relative path below it, is used as given;
+// otherwise an example path is looked up in exampleRoots. Other paths (folders,
+// files outside the examples) are looked up in repoRoot.
 func resolveBlueprintTarget(repoRoot, target, explicitDepl string) (string, string, bool, error) {
-	candidates := []string{target}
-	cleanRel := strings.TrimPrefix(sourcereader.ToSlash(filepath.Clean(target)), "./")
-	if repoRoot != "" {
-		candidates = append(candidates, filepath.Join(repoRoot, filepath.FromSlash(cleanRel)))
+	if _, err := os.Lstat(target); err == nil || !filepath.IsLocal(target) {
+		return inspectCandidateBlueprintFile(target, explicitDepl)
 	}
-
-	var firstErr error
-	for _, cand := range candidates {
-		bpPath, deplPath, ok, err := inspectCandidateBlueprintFile(cand, explicitDepl)
-		if ok {
-			return bpPath, deplPath, true, nil
-		}
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if found, ok := findExample(target); ok {
+		return inspectCandidateBlueprintFile(found, explicitDepl)
 	}
-	return "", "", false, firstErr
+	if repoRoot == "" {
+		return "", "", false, nil
+	}
+	return inspectCandidateBlueprintFile(filepath.Join(repoRoot, filepath.Clean(target)), explicitDepl)
 }
 
 func inspectCandidateBlueprintFile(cand, explicitDepl string) (string, string, bool, error) {
@@ -827,28 +804,58 @@ func buildExplainBlueprint(repoRoot, bpPath, explicitDeplPath string) (ExplainBl
 	}
 
 	varsList := mergeAndFormatBlueprintVars(bp.Vars, ds.Vars)
-	deployCmd := fmt.Sprintf("./gcluster deploy %s", displayBPPath)
-	if displayDeplPath != "" {
-		deployCmd = fmt.Sprintf("./gcluster deploy -d %s %s", displayDeplPath, displayBPPath)
-	}
+	deployCmd, displayDeplPath, copyFrom := explainDeployCommand(
+		displayBPPath, displayDeplPath, explainDeplFile(bpPath, explicitDeplPath, bp.BlueprintName))
 
 	return ExplainBlueprintResult{
-		Path:           displayBPPath,
-		DeploymentPath: displayDeplPath,
-		BlueprintName:  bp.BlueprintName,
-		RequiredAPIs:   apis,
-		GcloudCommand:  gcloudCmd,
-		Variables:      varsList,
-		Stages:         stages,
-		DeployCommand:  deployCmd,
+		Path:               displayBPPath,
+		DeploymentPath:     displayDeplPath,
+		BlueprintName:      bp.BlueprintName,
+		RequiredAPIs:       apis,
+		GcloudCommand:      gcloudCmd,
+		Variables:          varsList,
+		Stages:             stages,
+		DeployCommand:      deployCmd,
+		DeploymentCopyFrom: copyFrom,
 	}, nil
 }
 
-func loadCompanionDeployment(repoRoot, bpPath, blueprintName, explicitDeplPath string) (string, config.DeploymentSettings, error) {
-	deplPath := strings.TrimSpace(explicitDeplPath)
-	if deplPath == "" {
-		deplPath = discoverCompanionDeploymentFile(bpPath, blueprintName)
+// explainDeployCommand returns the deploy command explain prints, the
+// deployment file it names, and the file to copy there first ("" if none).
+// gcluster doesn't read an example deployment file with -d from outside the
+// folder it is in (see checkDeploymentFile), and the installed ones belong to
+// the package, so for those the command names a file in the current folder.
+// If that file already exists (the same file, from a checkout subfolder, or the
+// user's own copy), it is used as is instead of being copied over.
+func explainDeployCommand(displayBPPath, displayDeplPath, deplFile string) (string, string, string) {
+	if displayDeplPath == "" {
+		return fmt.Sprintf("./gcluster deploy %s", displayBPPath), "", ""
 	}
+	copyFrom := ""
+	if checkDeploymentFile(displayDeplPath) != nil || isInstalledFile(deplFile) {
+		base := path.Base(displayDeplPath)
+		if _, err := os.Lstat(base); err != nil {
+			copyFrom = deplFile
+			if abs, err := filepath.Abs(deplFile); err == nil {
+				copyFrom = abs
+			}
+		}
+		displayDeplPath = base
+	}
+	return fmt.Sprintf("./gcluster deploy -d %s %s", displayDeplPath, displayBPPath), displayDeplPath, copyFrom
+}
+
+// explainDeplFile returns the deployment file explain uses for the blueprint at
+// bpPath: the one given with -d, or else its companion deployment file, or "".
+func explainDeplFile(bpPath, explicitDeplPath, blueprintName string) string {
+	if deplPath := strings.TrimSpace(explicitDeplPath); deplPath != "" {
+		return deplPath
+	}
+	return discoverCompanionDeploymentFile(bpPath, blueprintName)
+}
+
+func loadCompanionDeployment(repoRoot, bpPath, blueprintName, explicitDeplPath string) (string, config.DeploymentSettings, error) {
+	deplPath := explainDeplFile(bpPath, explicitDeplPath, blueprintName)
 	if deplPath == "" {
 		return "", config.DeploymentSettings{}, nil
 	}
@@ -900,14 +907,55 @@ func displayRelPath(repoRoot, targetPath string) string {
 	if err != nil {
 		return sourcereader.ToSlash(targetPath)
 	}
-	if repoRoot != "" {
-		if absRoot, err := filepath.Abs(repoRoot); err == nil {
-			if rel, err := filepath.Rel(absRoot, absTarget); err == nil && !strings.HasPrefix(rel, "..") {
-				return sourcereader.ToSlash(rel)
-			}
+	if rel, ok := relPathUnder(repoRoot, absTarget); ok {
+		return rel
+	}
+	// A file from another example root (e.g. installed with gcluster, when the
+	// checkout is older) is shown as examples/..., as long as create and deploy
+	// resolve that path to the same file.
+	for _, root := range exampleRoots() {
+		if rel, ok := relPathUnder(root, absTarget); ok && isExamplePath(rel) && sameFile(resolveExample(rel), absTarget) {
+			return rel
 		}
 	}
 	return sourcereader.ToSlash(targetPath)
+}
+
+// relPathUnder returns target relative to root, with forward slashes, if it is
+// inside root.
+func relPathUnder(root, absTarget string) (string, bool) {
+	if root == "" {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return sourcereader.ToSlash(rel), true
+}
+
+// resolveExample returns the file create and deploy use for the example path
+// p, or "".
+func resolveExample(p string) string {
+	if _, err := os.Lstat(p); err == nil {
+		return p
+	}
+	found, _ := findExample(p)
+	return found
+}
+
+// sameFile reports whether a and b are the same existing file.
+func sameFile(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 func discoverCompanionDeploymentFile(bpPath, blueprintName string) string {
@@ -1086,6 +1134,10 @@ func printExplainBlueprintText(w io.Writer, res ExplainBlueprintResult) {
 	}
 
 	writeln(w, "\n4. Deploy Command:")
+	if res.DeploymentCopyFrom != "" {
+		writef(w, "   First copy %s to %s in this folder and fill in the values, then run:\n",
+			res.DeploymentCopyFrom, res.DeploymentPath)
+	}
 	writef(w, "   %s\n", res.DeployCommand)
 	if len(res.Stages) > 1 {
 		stageNames := make([]string, 0, len(res.Stages))
@@ -1242,6 +1294,7 @@ func partitionModuleInputs(mi modulereader.ModuleInfo, useProvidedInputs map[str
 			Default:     formatInterfaceDefault(in.Default),
 			Description: strings.Join(strings.Fields(in.Description), " "),
 			Validations: in.Validations,
+			Constraints: in.Constraints,
 		}
 		if in.Required {
 			reqInputs = append(reqInputs, entry)

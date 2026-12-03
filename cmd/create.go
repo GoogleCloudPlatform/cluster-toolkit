@@ -328,13 +328,14 @@ func creatorFromLabels(labels cty.Value) (string, bool) {
 }
 
 func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.YamlCtx) {
+	path = resolveBlueprintPath(path)
 	bp, ctx, err := config.NewBlueprint(path)
 	checkErr(err, ctx)
 
 	var ds config.DeploymentSettings
 	var dCtx config.YamlCtx
 	if expandFlags.deploymentFile != "" {
-		ds, dCtx, err = config.NewDeploymentSettings(expandFlags.deploymentFile)
+		ds, dCtx, err = readDeploymentFile(expandFlags.deploymentFile)
 		checkErr(err, &dCtx)
 	}
 	if err := setCLIVariables(&ds, expandFlags.cliVariables); err != nil {
@@ -346,6 +347,9 @@ func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.Yam
 
 	checkErr(mergeDeploymentSettings(&bp, ds), ctx)
 	setSubblockIO(cmd, &bp, path)
+	if override, ok := clusterDirectorFlagOverride(cmd); ok {
+		bp.SetExportToClusterDirector(override)
+	}
 
 	checkErr(setValidationLevel(&bp, expandFlags.validationLevel), ctx)
 	skipValidators(&bp)
@@ -356,6 +360,7 @@ func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.Yam
 	bp.GhpcVersion = GitCommitInfo
 
 	setCreatorLabel(cmd, &bp)
+	inheritExportToClusterDirector(cmd, &bp)
 
 	// Expand the blueprint
 	checkErr(bp.Expand(), ctx)
@@ -375,6 +380,10 @@ func applyAgentEnvAttribution(cmd *cobra.Command, bp *config.Blueprint) {
 }
 
 func mergeDeploymentSettings(bp *config.Blueprint, ds config.DeploymentSettings) error {
+	if ds.ExportToClusterDirector != nil {
+		v := *ds.ExportToClusterDirector
+		bp.ExportToClusterDirector = &v
+	}
 	if ds.AIAssisted {
 		bp.AIAssisted = true
 	}
