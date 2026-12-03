@@ -56,7 +56,7 @@
                 return $(document.createElement('a'))
                     .attr({
                         'class': cssClass,
-                        href: 'javascript:void(0)'
+                        href: '#'
                     })
                     .text(text);
             },
