@@ -427,7 +427,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
             "does not have enough resources available|"
             "not enough resources available|"
-            "resource exhausted|"
+            "resource[_ ]?exhausted|"
             "resource pool is currently exhausted|"
             "stockout"
         )
@@ -475,7 +475,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
             "does not have enough resources available|"
             "not enough resources available|"
-            "resource exhausted|"
+            "resource[_ ]?exhausted|"
             "resource pool is currently exhausted|"
             "stockout"
         )
@@ -562,7 +562,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "ZONE_RESOURCE_POOL_EXHAUSTED|"
             "does not have enough resources available|"
             "not enough resources available|"
-            "resource exhausted|"
+            "resource[_ ]?exhausted|"
             "resource pool is currently exhausted|"
             "stockout"
         )
