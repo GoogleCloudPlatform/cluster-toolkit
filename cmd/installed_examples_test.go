@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -542,4 +543,60 @@ func (s *MySuite) TestExplainInstalledFileShadowedByCheckout(c *C) {
 	c.Check(res.Path, Equals, filepath.ToSlash(installedBP))
 	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
 	c.Check(res.DeploymentCopyFrom, Equals, installedDepl)
+}
+
+// runAs makes execPath see gcluster started as args0, with only pathDir on
+// PATH. It returns a function that undoes the changes.
+func runAs(c *C, args0, pathDir string) func() {
+	oldArgs0, oldPath := os.Args[0], os.Getenv("PATH")
+	os.Args[0] = args0
+	c.Assert(os.Setenv("PATH", pathDir), IsNil)
+	return func() {
+		os.Args[0] = oldArgs0
+		_ = os.Setenv("PATH", oldPath)
+	}
+}
+
+func (s *MySuite) TestExplainSuggestsGclusterFromPath(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	c.Assert(os.WriteFile(filepath.Join(share, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	defer runAs(c, "gcluster", c.MkDir())() // e.g. installed with pip and run from PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	out, err := runExplainForTest()
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*Run 'gcluster explain <path>'.*")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run 'gcluster explain' to list.*")
+
+	_, err = runExplainForTest("nosuchscheduler", "nosuchgpu")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*or run 'gcluster explain' to list.*")
+}
+
+func (s *MySuite) TestExplainSuggestsLocalGclusterInCheckout(c *C) {
+	if runtime.GOOS == "windows" {
+		c.Skip("uses a POSIX executable file")
+	}
+	_, restore := fakeInstall(c)
+	defer restore()
+	root := fakeCheckout(c)
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(root, "gcluster"), []byte("#!/bin/sh\n"), 0o755), IsNil)
+	c.Assert(os.Chdir(root), IsNil)
+	defer runAs(c, "./gcluster", c.MkDir())() // built with make, not on PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run '\\./gcluster explain' to list.*")
 }
