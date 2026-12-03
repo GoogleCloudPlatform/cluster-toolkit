@@ -59,16 +59,12 @@ a script to install Ansible will be prepended to the list of runners. This
 behavior can be disabled by setting `install_ansible` to `false`.
 This script will do the following at VM startup:
 
-- Install system-wide python3 (minimum Python 3.12) if not already installed
-  using system package managers (yum, apt-get, etc)
-- Install `python3-distutils` system-wide in debian and ubuntu based
-  environments. This can be a missing dependency on system installations of
-  python3 for installing and upgrading pip.
-- Install system-wide pip3 if not already installed and upgrade pip3 if the
-  version is not at least 18.0.
-- Install and create a virtual environment located at `/usr/local/ghpc-venv`.
-- Install ansible 14.6.0 (`ansible-core` 2.21.6) into this virtual environment
-  on Python 3.12 or higher.
+- Require Python 3.12 or higher (images without Python 3.12 in default system
+  repos, such as Ubuntu 22.04 and Debian 12, will fail startup unless
+  `install_ansible` is `false` or Python 3.12+ is pre-installed).
+- Create `/usr/local/ghpc-venv` on Python 3.12+ (recreating any existing
+  virtualenv built with Python older than 3.12).
+- Install Ansible 14.6.0 (`ansible-core` 2.21.6) into this virtual environment.
 
 To use the virtual environment created by this script, you can activate it by
 running the following command on the VM:
