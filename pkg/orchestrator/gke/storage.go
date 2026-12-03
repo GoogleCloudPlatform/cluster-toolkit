@@ -193,6 +193,23 @@ func (s *mountBuildState) volumeNameFor(pvName string, idx int) (name string, re
 	return name, false
 }
 
+func (s *mountBuildState) recordGatewayTarget(pvName, target string, reused bool) error {
+	if s == nil || s.gatewayTargets == nil {
+		return nil
+	}
+	if reused {
+		if prevTarget, ok := s.gatewayTargets[pvName]; ok && prevTarget != target {
+			return fmt.Errorf(
+				"storage gateway PV %q collides between distinct exports %q and %q in the same job; "+
+					"pre-provision distinct PersistentVolumeClaims and mount them with --mount \"<pvc-name>;<dest>\"",
+				pvName, prevTarget, target)
+		}
+		return nil
+	}
+	s.gatewayTargets[pvName] = target
+	return nil
+}
+
 // ProcessMounts parses mount strings and generates necessary K8s resources.
 func (sm *StorageManager) ProcessMounts(mounts []string, job orchestrator.JobDefinition) ([]MountInfo, []string, error) {
 	if sm.orchestrator == nil {
@@ -1346,19 +1363,11 @@ func (sm *StorageManager) renderFilestoreGateway(
 	target := params.IP + "/" + params.Share
 	name, reused := state.volumeNameFor(pvName, idx)
 	info.Name = name
-	if reused {
-		if state != nil && state.gatewayTargets != nil {
-			if prevTarget, ok := state.gatewayTargets[pvName]; ok && prevTarget != target {
-				return MountInfo{}, "", "", "", fmt.Errorf(
-					"storage gateway PV %q collides between distinct exports %q and %q in the same job; "+
-						"pre-provision distinct PersistentVolumeClaims and mount them with --mount \"<pvc-name>;<dest>\"",
-					pvName, prevTarget, target)
-			}
-		}
-		return info, "", pvName, ns, nil
+	if err := state.recordGatewayTarget(pvName, target, reused); err != nil {
+		return MountInfo{}, "", "", "", err
 	}
-	if state != nil && state.gatewayTargets != nil {
-		state.gatewayTargets[pvName] = target
+	if reused {
+		return info, "", pvName, ns, nil
 	}
 
 	var customPath string
