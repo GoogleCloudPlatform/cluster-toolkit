@@ -233,6 +233,8 @@ func TestMLDiagnosticsDaemonVariables(t *testing.T) {
 			{image: defaultMLDiagnosticsDaemonImage, want: true},
 			{image: pinnedMLDiagnosticsDaemonImage, want: true},
 			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:" + strings.Repeat("a1", 32), want: true},
+			{image: "us-central1-docker.pkg.dev/p/r/img:1.0.2@sha256:" + strings.Repeat("a1", 32), want: true},
+			{image: "us-central1-docker.pkg.dev/p/r/img:1.0.2@sha256:abc123", want: false},
 			{image: "us-central1-docker.pkg.dev/p/r/img@sha256:abc123", want: false},
 			{image: "1.0.1", want: false},
 			{image: "mldiagnostics-daemon:latest", want: false},

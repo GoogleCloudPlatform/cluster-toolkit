@@ -72,3 +72,12 @@ deployment_groups:
       configure_workload_identity_sa: true
       enable_ml_diagnostics: true
       enable_ml_diagnostics_daemon: true
+
+  - id: gke_node_pool
+    source: modules/compute/gke-node-pool
+    use: [gke_cluster, node_pool_service_account]
+    settings:
+      machine_type: g2-standard-4
+      guest_accelerator:
+      - type: nvidia-l4
+        count: 1

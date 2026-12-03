@@ -793,7 +793,7 @@ variable "ml_diagnostics_daemon_image" {
   nullable    = false
 
   validation {
-    condition     = can(regex("^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$", var.ml_diagnostics_daemon_image))
+    condition     = can(regex("^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[a-f0-9]{64})?|@sha256:[a-f0-9]{64})$", var.ml_diagnostics_daemon_image))
     error_message = "ml_diagnostics_daemon_image must be a full container image reference with a registry path and a tag or digest, for example us-central1-docker.pkg.dev/PROJECT/REPO/mldiagnostics-daemon:latest."
   }
 }
