@@ -578,6 +578,18 @@ func (s *MySuite) TestExplainSuggestsGclusterFromPath(c *C) {
 	_, err = runExplainForTest("nosuchscheduler", "nosuchgpu")
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, ".*or run 'gcluster explain' to list.*")
+
+	// A blueprint without a companion deployment file.
+	c.Assert(os.Remove(filepath.Join(share, "examples", "hpc-test-deployment.yaml")), IsNil)
+	res, err = explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy examples/hpc-test.yaml")
+
+	// No blueprints anywhere: the spec search suggests explaining a module.
+	noInstall(c)
+	_, err = runExplainForTest("slurm")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*no blueprints found under .*run 'gcluster explain <module>'.*")
 }
 
 func (s *MySuite) TestExplainSuggestsLocalGclusterInCheckout(c *C) {
