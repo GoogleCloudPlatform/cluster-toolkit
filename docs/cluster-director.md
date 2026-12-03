@@ -43,10 +43,6 @@ isn't sent to Cluster Director.
 The export doesn't add or change labels on your VMs or instance templates, so
 turning it on or off doesn't recreate VMs.
 
-Any blueprint that includes a GKE module (`gke-cluster`, `gke-node-pool`, or
-`pre-existing-gke-cluster`), including hybrid Slurm and GKE blueprints, is
-skipped: exporting GKE clusters isn't supported yet.
-
 ## Prerequisites
 
 1. Enable the Cluster Director API in your project and grant your account a role
@@ -200,8 +196,9 @@ or region, `gcluster` creates the new Cluster Director record first and then
 deletes the superseded record.
 
 If a previously exported deployment becomes non-exportable on a later deploy
-(for example, after adding a GKE module or replacing `region` with a non-literal
-expression), `gcluster` logs `Deployment is no longer exportable to Cluster Director; deleting previous export ...`
+(for example, after replacing `region` with a non-literal expression or removing
+all deployed resources), `gcluster` logs
+`Deployment is no longer exportable to Cluster Director; deleting previous export ...`
 and deletes the previous Cluster Director record.
 
 For blueprints with several deployment groups:
@@ -242,8 +239,8 @@ gcloud beta cluster-director clusters delete <CLUSTER_ID> --project=<PROJECT_ID>
 
 - Exporting to Cluster Director is in preview and uses the `v1beta` API, so
   details of the export can change.
-- Blueprints containing any GKE module (including hybrid Slurm and GKE
-  blueprints) aren't exported.
+- Export currently applies to Compute Engine and Slurm deployments (blueprints
+  containing GKE modules are skipped).
 - Only subnetworks in `vars.region` are exported; subnetworks in other regions
   are skipped with a warning.
 - Only storage resources created by this deployment's Terraform are exported;
@@ -293,7 +290,7 @@ the cause and retry with:
 | `cluster "<ID>" in Cluster Director was not created by deployment "<YOURS>" (missing "ghpc_deployment" ownership label)` | A Cluster Director cluster with the same ID exists without the `ghpc_deployment` ownership label. | Opt out with `--export-to-cluster-director=false`, or delete the pre-existing cluster (`gcloud beta cluster-director clusters delete ...`) only after confirming it is yours. |
 | `cannot combine --export-to-cluster-director with --only or --skip` | The CLI flag was passed together with `--only` or `--skip`. | Rely on the default or set `export_to_cluster_director` in your blueprint or `-d` file, then run `--only` or `--skip` without the flag. |
 | `Cluster Director: not exporting, the blueprint must set project_id, region and deployment_name as literal values` | One of those variables is omitted or uses an expression. | Set literal string values for `project_id`, `region`, and `deployment_name` in the blueprint or `-d` deployment file. |
-| `Cluster Director: skipping export for GKE deployment ...` or `Cluster Director: not exporting, no deployed Terraform resources found` | The blueprint contains a GKE module (including hybrid blueprints) or no deployed Terraform resources. | Expected for unsupported blueprints or empty deployments. Note that if a previously exported deployment becomes non-exportable, `gcluster` deletes the previous Cluster Director record. |
+| `Cluster Director: not exporting, no deployed Terraform resources found` | The deployment has no deployed Terraform resources. | Expected for empty deployments. Note that if a previously exported deployment becomes non-exportable, `gcluster` deletes the previous Cluster Director record. |
 | Transient `429`, `502`, `503`, or `504` errors | Temporary API throttling or backend unavailability. | `gcluster` retries automatically with bounded backoff; if retries are exhausted, re-run `gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true`. |
 
 Note: `cluster "<ID>" currently reports 0 compute nodes via ListNodes` is an
