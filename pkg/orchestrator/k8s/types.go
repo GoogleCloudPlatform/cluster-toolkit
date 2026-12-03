@@ -918,6 +918,9 @@ type CloudMounts interface {
 	ValidateCloudMounts(sm *StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error
 	// StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket.
 	StorageProfilePreflight(sm *StorageManager, rawMounts []string, projectID, clusterLocation string, dryRun bool) error
+	// EffectiveWorkloadNodes optionally overrides the number of nodes attaching user --mount volumes for
+	// cloud-specific workload modes (such as Pathways), returning ok=false to use the generic slice*nodes count.
+	EffectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown, hintSuffix string, ok bool)
 }
 
 // PVCInspectResult is the cached metadata inspected from an existing PersistentVolumeClaim.

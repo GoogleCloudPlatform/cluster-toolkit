@@ -167,8 +167,8 @@ func TestReindentYAML(t *testing.T) {
 		{name: "tab-indented lines count as column zero", indent: 2, in: "\tkey: val\n  other: 1", want: "  \tkey: val\n    other: 1"},
 	}
 	for _, tc := range cases {
-		if got := reindentYAML(tc.indent, tc.in); got != tc.want {
-			t.Errorf("%s: reindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
+		if got := ReindentYAML(tc.indent, tc.in); got != tc.want {
+			t.Errorf("%s: ReindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
 		}
 	}
 }
@@ -522,5 +522,34 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 	}
 	if _, errOut := snap(); errOut != "" {
 		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", errOut)
+	}
+}
+
+func TestHasCustomWorkloadTemplateAndQuietLoad(t *testing.T) {
+	if HasCustomWorkloadTemplate("", PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(\"\") = true, want false")
+	}
+
+	baseOnly := t.TempDir()
+	writeCustomBase(t, baseOnly, "{{- define \"workload_labels\" -}}\nteam: platform\n{{- end -}}\n")
+	if HasCustomWorkloadTemplate(baseOnly, PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(baseOnly) = true, want false when only base.tmpl exists")
+	}
+
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, PathwaysJobSetTemplate), []byte("kind: JobSet\nname: {{.WorkloadName}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !HasCustomWorkloadTemplate(legacyDir, PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(legacyDir) = false, want true")
+	}
+
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	if _, _, err := LoadWorkloadTemplateQuiet(legacyDir, PathwaysJobSetTemplate); err != nil {
+		t.Fatalf("LoadWorkloadTemplateQuiet() error = %v, want nil", err)
+	}
+	if out, errOut := snap(); out != "" || errOut != "" {
+		t.Errorf("LoadWorkloadTemplateQuiet() emitted logs: out=%q errOut=%q", out, errOut)
 	}
 }

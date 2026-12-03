@@ -46,12 +46,12 @@ const (
 
 func templateFuncs() yamltemplate.FuncMap {
 	return yamltemplate.FuncMap{
-		"reindent": reindentYAML,
+		"reindent": ReindentYAML,
 	}
 }
 
-// reindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
-func reindentYAML(indent int, s string) string {
+// ReindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
+func ReindentYAML(indent int, s string) string {
 	lines := strings.Split(strings.Trim(s, "\n"), "\n")
 	minIndent := -1
 	for _, line := range lines {
@@ -145,10 +145,24 @@ func parseTextTemplate(customDir, name string, quiet bool) (*template.Template, 
 	return template.New(name).Parse(string(data))
 }
 
+// HasCustomWorkloadTemplate reports whether customDir contains a custom override entry for template name.
+func HasCustomWorkloadTemplate(customDir, name string) bool {
+	if strings.TrimSpace(customDir) == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(customDir, name))
+	return err == nil
+}
+
 // LoadWorkloadTemplate parses the workload template name together with the base.tmpl blocks it renders via
 // .RenderBlock, each overlaid with any override found in customDir.
 func LoadWorkloadTemplate(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
 	return loadWorkloadTemplate(customDir, name, false)
+}
+
+// LoadWorkloadTemplateQuiet loads a workload template and its base.tmpl blocks without logging loading or legacy messages.
+func LoadWorkloadTemplateQuiet(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
+	return loadWorkloadTemplate(customDir, name, true)
 }
 
 func loadWorkloadTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {

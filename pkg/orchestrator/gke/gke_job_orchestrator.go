@@ -257,7 +257,10 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 			return err
 		}
 	}
-	return k8s.ValidateCustomWorkloadTemplates(g.client.CustomTemplatesPath, g.resolveWorkloadTemplateName(job))
+	if err := k8s.ValidateCustomWorkloadTemplates(g.client.CustomTemplatesPath, g.resolveWorkloadTemplateName(job)); err != nil {
+		return err
+	}
+	return g.validatePathwaysMountTargets(job)
 }
 
 func validatePathwaysPreflight(p orchestrator.PathwaysJobDefinition) error {
