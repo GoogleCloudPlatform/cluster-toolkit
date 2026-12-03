@@ -392,7 +392,8 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 
 - **Add to ignores (`attr`):** Prevents unwanted node pool downgrades (e.g. `version`) or destructive drift after GKE auto-upgrades.
 - **Subtract from ignores (`-attr`):** Un-ignores a field (like `"-node_config[0].labels"`) so changes in `vars:` or `deployment.yaml` take effect in-place.
-- With `enable_dranet: true`, the module also declares the node pool labels that GKE adds for DRANET and the accelerator network profile (`cloud.google.com/gke-networking-dra-driver: "true"` and `gke.networks.io/accelerator-network-profile: auto`). Un-ignoring `node_config[0].labels` then doesn't make Terraform remove them on Day-2.
+
+> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
 
 ## Best-effort provisioning
 
