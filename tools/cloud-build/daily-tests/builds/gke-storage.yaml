@@ -170,7 +170,7 @@ steps:
                   for pool in "\$${CREATED_POOLS[@]}"; do
                     echo "Cleaning up storage pool \$${pool} in \$${ZONE}..."
                     gcloud compute storage-pools delete "\$${pool}" \
-                      --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet || true
+                      --project="$PROJECT_ID" --zone="\$${ZONE}" --async --quiet || true
                   done
                 fi
                 exit "\$$exit_code"
@@ -203,9 +203,9 @@ steps:
               echo '      zone: \$(vars.zone)'               >> \$$SG_EXAMPLE
 
               echo "Checking if required storage pools exist in \$$ZONE..."
+              CREATED_POOLS+=("\$${BALANCED_POOL}")
               if ! gcloud compute storage-pools describe "\$${BALANCED_POOL}" --project=$PROJECT_ID --zone=\$$ZONE >/dev/null 2>&1; then
                 echo "Storage pool '\$${BALANCED_POOL}' does not exist in \$$ZONE. Creating it..."
-                CREATED_POOLS+=("\$${BALANCED_POOL}")
                 gcloud compute storage-pools create "\$${BALANCED_POOL}" \
                   --project=$PROJECT_ID \
                   --zone=\$$ZONE \
@@ -214,9 +214,9 @@ steps:
                   --provisioned-throughput=1024 \
                   --storage-pool-type=hyperdisk-balanced
               fi
+              CREATED_POOLS+=("\$${THROUGHPUT_POOL}")
               if ! gcloud compute storage-pools describe "\$${THROUGHPUT_POOL}" --project=$PROJECT_ID --zone=\$$ZONE >/dev/null 2>&1; then
                 echo "Storage pool '\$${THROUGHPUT_POOL}' does not exist in \$$ZONE. Creating it..."
-                CREATED_POOLS+=("\$${THROUGHPUT_POOL}")
                 gcloud compute storage-pools create "\$${THROUGHPUT_POOL}" \
                   --project=$PROJECT_ID \
                   --zone=\$$ZONE \
