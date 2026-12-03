@@ -149,7 +149,11 @@ vars:
 **Note:** VMs always use a dedicated `<deployment_name>-vm` service account
 instead of the default Compute Engine service account. Keep `deployment_name`
 between 3 and 27 characters so `<deployment_name>-vm` stays within Google
-Cloud's 30-character service account ID limit.
+Cloud's 30-character service account ID limit. For deployments created before
+this change, re-applying moves running VMs to `<deployment_name>-vm`, which
+requires stopping each VM and fails in place (`vm-instance` does not set
+`allow_stopping_for_update`), so recreate or redeploy those VMs during a
+maintenance window.
 
 ### Deploy the VMs
 
