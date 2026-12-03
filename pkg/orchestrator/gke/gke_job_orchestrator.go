@@ -252,6 +252,10 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 	if err := validateTelemetryFlags(job, g.client.Getenv()); err != nil {
 		return err
 	}
+	return g.validatePathwaysAndCustomTemplatesPreflight(job)
+}
+
+func (g *GKEOrchestrator) validatePathwaysAndCustomTemplatesPreflight(job orchestrator.JobDefinition) error {
 	if job.IsPathwaysJob && job.Pathways.RunSPSWorkload == "" {
 		if err := validatePathwaysPreflight(job.Pathways); err != nil {
 			return err
