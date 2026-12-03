@@ -651,10 +651,22 @@ func Export(ctx context.Context, opts ExportOptions) error {
 	}
 	err := runEnabledExport(ctx, opts, prevMarker, hasPrevMarker)
 	if err != nil && !decision.explicit {
-		logging.Warn("Skipping Cluster Director export (enabled by default): %v", err)
+		warnImplicitExportFailure(err, hasPrevMarker)
 		return nil
 	}
 	return err
+}
+
+func warnImplicitExportFailure(err error, hasPrevMarker bool) {
+	if hasPrevMarker {
+		logging.Warn("Cluster Director update failed (the existing Cluster Director record may be out of date): %v\nTo opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
+		return
+	}
+	if strings.Contains(err.Error(), "export_to_cluster_director: false") {
+		logging.Warn("Skipping Cluster Director export (enabled by default): %v", err)
+		return
+	}
+	logging.Warn("Skipping Cluster Director export (enabled by default): %v\nTo disable export, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
 }
 
 func runEnabledExport(ctx context.Context, opts ExportOptions, prevMarker Marker, hasPrevMarker bool) error {

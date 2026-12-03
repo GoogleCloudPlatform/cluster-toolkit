@@ -205,7 +205,11 @@ For blueprints with several deployment groups:
 
 - `gcluster deploy <DEPLOYMENT_DIR> --only <GROUP>` exports every group deployed
   so far (initializing uninitialized groups with remote Terraform backends such
-  as Cloud Storage to inspect surviving state).
+  as Cloud Storage to inspect surviving state). Each `--only` run waits 1–3
+  minutes for Cluster Director when resources change; if you prefer to export
+  only once all groups are deployed, set `export_to_cluster_director: false` in
+  your blueprint or `-d` deployment file during intermediate steps and remove it
+  for the final step.
 - `gcluster destroy <DEPLOYMENT_DIR> --only <GROUP>` removes that group's
   resources from the exported cluster. When no groups are left, the exported
   cluster is deleted.

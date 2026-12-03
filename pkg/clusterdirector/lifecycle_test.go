@@ -1940,9 +1940,58 @@ func TestExportImplicitDefaultWarnsOnErrorWhileExplicitFails(t *testing.T) {
 
 	// 4. Explicit opt-out (--export-to-cluster-director=false) with prior marker: returns error on delete failure.
 	optOutArtDir := t.TempDir()
-	_ = writeMarker(optOutArtDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	priorMarker := Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+	_ = writeMarker(optOutArtDir, priorMarker)
 	explicitFalse := false
 	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: optOutArtDir, Blueprint: implicitBp, Override: &explicitFalse}); err == nil {
 		t.Error("Export() with explicit opt-out false + marker = nil on 403, want error")
+	}
+}
+
+func TestExportImplicitDefaultStaleRecordAndClientInitWarnings(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "SERVICE_DISABLED: API is disabled"}}`)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	priorMarker := Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+
+	// 1. Implicit default with a pre-existing marker: warns that the existing record
+	// may be out of date (with opt-out hint), returns nil, and preserves the marker.
+	staleArtDir := t.TempDir()
+	_ = writeMarker(staleArtDir, priorMarker)
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: staleArtDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit default with prior marker returned %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "existing Cluster Director record may be out of date") || !strings.Contains(errOut, "--export-to-cluster-director=false") {
+		t.Errorf("Export() stale-record warning = %q, want stale-record warning with opt-out hint", errOut)
+	}
+	gotMarker, ok, readErr := readMarker(staleArtDir)
+	if readErr != nil || !ok || gotMarker != priorMarker {
+		t.Errorf("marker after implicit-default update failure = (%+v, %v, %v), want preserved %+v", gotMarker, ok, readErr, priorMarker)
+	}
+
+	// 2. Implicit default when client creation fails (e.g. missing ADC): warning includes opt-out hint.
+	origNewClient := newCdClient
+	newCdClient = func(context.Context, ...Option) (*Client, error) {
+		return nil, errors.New("could not find Application Default Credentials")
+	}
+	t.Cleanup(func() { newCdClient = origNewClient })
+	snapshot, restore = logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp})
+	_, errOut = snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit default on ADC failure returned %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "export_to_cluster_director: false") {
+		t.Errorf("Export() ADC-failure warning = %q, want default skip warning with opt-out hint", errOut)
 	}
 }
