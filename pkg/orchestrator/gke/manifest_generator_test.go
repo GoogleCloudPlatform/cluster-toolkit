@@ -3294,6 +3294,85 @@ func TestGeneratePathwaysManifest_MaxSliceRestarts(t *testing.T) {
 	}
 }
 
+// TestGeneratePathwaysManifest_ElasticInstancesFlag checks that --pathways-elastic-slices N reaches pathways-proxy as
+// --num_elastic_instances=N. pathways-proxy deprecated --num_elastic_slices in favor of --num_elastic_instances.
+func TestGeneratePathwaysManifest_ElasticInstancesFlag(t *testing.T) {
+	tests := []struct {
+		name          string
+		elasticSlices int
+		wantArg       string
+	}{
+		{name: "elastic", elasticSlices: 1, wantArg: "--num_elastic_instances=1"},
+		{name: "not elastic", elasticSlices: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
+			job := orchestrator.JobDefinition{
+				WorkloadName:    "pathways-elastic-flag-test",
+				CommandToRun:    "python3 train.py",
+				NumSlices:       2,
+				ClusterLocation: "us-central1-a",
+				ComputeType:     "v6e-32",
+				IsPathwaysJob:   true,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					ProxyServerImage: "proxy:latest",
+					ServerImage:      "server:latest",
+					WorkerImage:      "worker:latest",
+					GCSLocation:      "gs://my-bucket",
+					HeadNodePool:     "pathways-np",
+					ElasticSlices:    tc.elasticSlices,
+				},
+			}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe ct6e-standard-4t --zone=us-central1-a --format=json": {
+					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v6e-slice"}]}`},
+				},
+			}
+			orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+			orc.projectID = "mock-project"
+			orc.clusterZones = []string{"us-central1-a"}
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{
+					Name:            "v6e-pool",
+					Config:          gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+					PlacementPolicy: &gkePlacementPolicy{TpuTopology: "4x8"},
+				},
+			}
+			profile, isDynamic, isStatic, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
+			manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", profile, isDynamic, isStatic)
+			if err != nil {
+				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+			}
+			_, templates := parseStrictJobSetTemplates(t, manifest)
+			head, ok := templates["pathways-head"]
+			if !ok {
+				t.Fatalf("pathways-head replicatedJob not found in manifest:\n%s", manifest)
+			}
+			proxy := findContainer(&head.Spec.Template.Spec, "pathways-proxy")
+			if proxy == nil {
+				t.Fatalf("pathways-proxy container not found in manifest:\n%s", manifest)
+			}
+			var got []string
+			for _, arg := range proxy.Args {
+				if strings.HasPrefix(arg, "--num_elastic_") {
+					got = append(got, arg)
+				}
+			}
+			var want []string
+			if tc.wantArg != "" {
+				want = []string{tc.wantArg}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("pathways-proxy elastic args = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func jobSetTopLevelAnnotations(t *testing.T, manifest string) map[string]string {
 	t.Helper()
 	docs, err := splitYAMLDocuments(manifest)

@@ -401,7 +401,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	data.PathwaysProxyEnabled = true
 	data.PathwaysWorkloadEnabled = fullImageName != ""
 	data.PathwaysRMAddress = inst.Endpoint
-	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_slices="+spsVirtualSlices(inst.InstanceType, job.NumSlices))
+	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_instances="+spsVirtualSlices(inst.InstanceType, job.NumSlices))
 	if inst.HasSidecar {
 		data.ProxyArgsList = withSidecarNameArg(data.ProxyArgsList)
 	}
