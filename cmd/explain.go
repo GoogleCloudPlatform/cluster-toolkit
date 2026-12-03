@@ -804,33 +804,45 @@ func buildExplainBlueprint(repoRoot, bpPath, explicitDeplPath string) (ExplainBl
 	}
 
 	varsList := mergeAndFormatBlueprintVars(bp.Vars, ds.Vars)
-	deployCmd := fmt.Sprintf("./gcluster deploy %s", displayBPPath)
-	copyFrom := ""
-	if displayDeplPath != "" {
-		if checkDeploymentFile(displayDeplPath) != nil {
-			// gcluster won't read an example deployment file with -d from here;
-			// tell the user to copy it into the current folder first.
-			copyFrom = displayDeplPath
-			if abs, err := filepath.Abs(explainDeplFile(bpPath, explicitDeplPath, bp.BlueprintName)); err == nil {
-				copyFrom = abs
-			}
-			displayDeplPath = path.Base(displayDeplPath)
-		}
-		deployCmd = fmt.Sprintf("./gcluster deploy -d %s %s", displayDeplPath, displayBPPath)
-	}
+	deployCmd, displayDeplPath, copyFrom := explainDeployCommand(
+		displayBPPath, displayDeplPath, explainDeplFile(bpPath, explicitDeplPath, bp.BlueprintName))
 
 	return ExplainBlueprintResult{
-		Path:           displayBPPath,
-		DeploymentPath: displayDeplPath,
-		BlueprintName:  bp.BlueprintName,
-		RequiredAPIs:   apis,
-		GcloudCommand:  gcloudCmd,
-		Variables:      varsList,
-		Stages:         stages,
-		DeployCommand:  deployCmd,
-
+		Path:               displayBPPath,
+		DeploymentPath:     displayDeplPath,
+		BlueprintName:      bp.BlueprintName,
+		RequiredAPIs:       apis,
+		GcloudCommand:      gcloudCmd,
+		Variables:          varsList,
+		Stages:             stages,
+		DeployCommand:      deployCmd,
 		DeploymentCopyFrom: copyFrom,
 	}, nil
+}
+
+// explainDeployCommand returns the deploy command explain prints, the
+// deployment file it names, and the file to copy there first ("" if none).
+// gcluster doesn't read an example deployment file with -d from outside the
+// folder it is in (see checkDeploymentFile), and the installed ones belong to
+// the package, so for those the command names a file in the current folder.
+// If that file already exists (the same file, from a checkout subfolder, or the
+// user's own copy), it is used as is instead of being copied over.
+func explainDeployCommand(displayBPPath, displayDeplPath, deplFile string) (string, string, string) {
+	if displayDeplPath == "" {
+		return fmt.Sprintf("./gcluster deploy %s", displayBPPath), "", ""
+	}
+	copyFrom := ""
+	if checkDeploymentFile(displayDeplPath) != nil || isInstalledFile(deplFile) {
+		base := path.Base(displayDeplPath)
+		if _, err := os.Lstat(base); err != nil {
+			copyFrom = deplFile
+			if abs, err := filepath.Abs(deplFile); err == nil {
+				copyFrom = abs
+			}
+		}
+		displayDeplPath = base
+	}
+	return fmt.Sprintf("./gcluster deploy -d %s %s", displayDeplPath, displayBPPath), displayDeplPath, copyFrom
 }
 
 // explainDeplFile returns the deployment file explain uses for the blueprint at
@@ -895,14 +907,55 @@ func displayRelPath(repoRoot, targetPath string) string {
 	if err != nil {
 		return sourcereader.ToSlash(targetPath)
 	}
-	if repoRoot != "" {
-		if absRoot, err := filepath.Abs(repoRoot); err == nil {
-			if rel, err := filepath.Rel(absRoot, absTarget); err == nil && !strings.HasPrefix(rel, "..") {
-				return sourcereader.ToSlash(rel)
-			}
+	if rel, ok := relPathUnder(repoRoot, absTarget); ok {
+		return rel
+	}
+	// A file from another example root (e.g. installed with gcluster, when the
+	// checkout is older) is shown as examples/..., as long as create and deploy
+	// resolve that path to the same file.
+	for _, root := range exampleRoots() {
+		if rel, ok := relPathUnder(root, absTarget); ok && isExamplePath(rel) && sameFile(resolveExample(rel), absTarget) {
+			return rel
 		}
 	}
 	return sourcereader.ToSlash(targetPath)
+}
+
+// relPathUnder returns target relative to root, with forward slashes, if it is
+// inside root.
+func relPathUnder(root, absTarget string) (string, bool) {
+	if root == "" {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return sourcereader.ToSlash(rel), true
+}
+
+// resolveExample returns the file create and deploy use for the example path
+// p, or "".
+func resolveExample(p string) string {
+	if _, err := os.Lstat(p); err == nil {
+		return p
+	}
+	found, _ := findExample(p)
+	return found
+}
+
+// sameFile reports whether a and b are the same existing file.
+func sameFile(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 func discoverCompanionDeploymentFile(bpPath, blueprintName string) string {

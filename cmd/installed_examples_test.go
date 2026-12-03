@@ -477,3 +477,69 @@ func (s *MySuite) TestExplainReportsBrokenLocalFile(c *C) {
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, "(?s).*failed to parse blueprint examples/hpc-test.yaml.*")
 }
+
+func (s *MySuite) TestExplainFromCheckoutSubfolderDoesNotCopyOntoItself(c *C) {
+	_, restore := fakeInstall(c)
+	defer restore()
+	root := fakeCheckout(c)
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.Chdir(filepath.Join(root, "examples")), IsNil)
+
+	// ./hpc-test-deployment.yaml is already the companion file, so there is
+	// nothing to copy.
+	for _, target := range []string{"hpc-test.yaml", "examples/hpc-test.yaml"} {
+		res, err := explainJSON(c, target)
+		c.Assert(err, IsNil, Commentf("target %q", target))
+		c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
+		c.Check(res.DeploymentCopyFrom, Equals, "", Commentf("target %q", target))
+	}
+}
+
+func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	depl := filepath.Join(share, "examples", "hpc-test-deployment.yaml")
+	c.Assert(os.WriteFile(depl, []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	// A checkout that doesn't have examples/hpc-test.yaml yet.
+	old := c.MkDir()
+	c.Assert(os.MkdirAll(filepath.Join(old, "modules"), 0o755), IsNil)
+	c.Assert(os.MkdirAll(filepath.Join(old, "examples"), 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(old, "examples", "other.yaml"), []byte(installedTestBlueprint), 0o644), IsNil)
+	c.Assert(os.Chdir(old), IsNil)
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	// Paths are shown as examples/..., not as paths inside the install folder,
+	// and the deployment file is copied first.
+	c.Check(res.Path, Equals, "examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeploymentCopyFrom, Equals, depl)
+
+	// If the user already has a file with that name here, it is used, not
+	// overwritten by a copy.
+	c.Assert(os.WriteFile("hpc-test-deployment.yaml", []byte("vars:\n  project_id: mine\n"), 0o644), IsNil)
+	res, err = explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeploymentCopyFrom, Equals, "")
+}
+
+func (s *MySuite) TestExplainInstalledFileShadowedByCheckout(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	installedBP := filepath.Join(share, "examples", "hpc-test.yaml")
+	installedDepl := filepath.Join(share, "examples", "hpc-test-deployment.yaml")
+	c.Assert(os.WriteFile(installedDepl, []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	root := fakeCheckout(c) // has its own examples/hpc-test.yaml
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.Chdir(root), IsNil)
+
+	// The installed blueprint, given by its full path, isn't shown as
+	// examples/hpc-test.yaml (that would be the checkout's file), and its
+	// deployment file is still copied first even though the path exists.
+	res, err := explainJSON(c, installedBP)
+	c.Assert(err, IsNil)
+	c.Check(res.Path, Equals, filepath.ToSlash(installedBP))
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
+	c.Check(res.DeploymentCopyFrom, Equals, installedDepl)
+}
