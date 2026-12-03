@@ -29,6 +29,7 @@ jobs:
   publish-release:
     if: |
       github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
       (
         startsWith(github.event.pull_request.head.ref, 'release-candidate-') ||
         startsWith(github.event.pull_request.head.ref, 'hotfix-')

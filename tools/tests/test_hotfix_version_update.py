@@ -19,6 +19,7 @@ Run: python3 -m unittest tools/tests/test_hotfix_version_update.py -v
 """
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -252,11 +253,15 @@ if args[:2] == ["pr", "list"]:
     if "--head" in args:
         head = args[args.index("--head") + 1]
         prs = [p for p in prs if p.get("headRefName") == head]
+    limit = int(args[args.index("-L") + 1]) if "-L" in args else 30
+    prs = prs[:limit]
     jq_expr = args[args.index("--jq") + 1] if "--jq" in args else ""
+    if "isCrossRepository == false" in jq_expr:
+        prs = [p for p in prs if p.get("isCrossRepository") is False]
     if "startswith" in jq_expr:
         filtered = [p for p in prs if p.get("headRefName", "").startswith("release-candidate-")]
         print(json.dumps(filtered))
-    elif ".[0].url" in jq_expr:
+    elif "[0].url" in jq_expr:
         print(prs[0]["url"] if prs else "")
     else:
         print(json.dumps(prs))
@@ -331,9 +336,10 @@ sys.exit(1)
         self.assertIn("does not match the next patch release 'hotfix-v1.109.1'", res.stderr)
 
     def test_rejects_invalid_repo_slug_and_malformed_release_tag(self) -> None:
-        res_bad_repo = self._run_script("-r", "invalidrepo")
-        self.assertNotEqual(res_bad_repo.returncode, 0)
-        self.assertIn("must be in 'owner/repo' format", res_bad_repo.stderr)
+        for bad_repo in ("invalidrepo", "-flag/repo", "owner/../repo", "owner/my repo"):
+            res_bad_repo = self._run_script("-r", bad_repo)
+            self.assertNotEqual(res_bad_repo.returncode, 0, msg=f"Unexpectedly accepted -r {bad_repo!r}")
+            self.assertIn("must be a valid 'owner/repo' slug", res_bad_repo.stderr)
 
         self.latest_tag = "v1.109"
         res_bad_tag = self._run_script()
@@ -378,6 +384,7 @@ sys.exit(1)
                 "title": "Release candidate v1.110.0",
                 "headRefName": "release-candidate-v1.110.0",
                 "baseRefName": "main",
+                "isCrossRepository": False,
                 "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/999",
             }
         ]
@@ -406,16 +413,80 @@ sys.exit(1)
 
         self.assertIn("WARNING: An in-flight release candidate PR is currently open", res.stdout)
         self.assertIn("release-candidate-v1.110.0", res.stdout)
+        self.assertIn("After merging 'version/v1.109.1' and your targeted fix into 'hotfix-v1.109.1', re-run:", res.stdout)
+        self.assertIn("bash tools/hotfix-version-update.sh", res.stdout)
         self.assertIn("--pr <HOTFIX_MAIN_PR_NUM> --names HOTFIX-test-<test_name> [HOTFIX-test-<other_test> ...]", res.stdout)
-        self.assertIn("do not use --tags/--all here", res.stdout)
-        self.assertIn("bash tools/publish_release.sh", res.stdout)
+        self.assertIn("--auto --hotfix", res.stdout)
+        self.assertIn("--tags <module_tag> --hotfix", res.stdout)
+        self.assertIn('bash tools/publish_release.sh "v1.109.1" "v1.109.1"', res.stdout)
         self.assertIn("--base develop --head main", res.stdout)
         self.assertLess(
             res.stdout.index("--base develop --head main"),
-            res.stdout.index("bash tools/publish_release.sh"),
+            res.stdout.index('bash tools/publish_release.sh "v1.109.1" "v1.109.1"'),
         )
         self.assertNotIn("hpc-toolkit", res.stdout)
         self.assertNotIn("--all -c", res.stdout)
+
+    def test_ignores_cross_repo_fork_prs_and_finds_rc_beyond_30_prs(self) -> None:
+        _git(self.work_repo, "switch", "-c", "hotfix-v1.109.1", "main")
+        with open(os.path.join(self.work_repo, "pkg/fix.go"), "w", encoding="utf-8") as f:
+            f.write("package pkg\n// fix crash\n")
+        _git(self.work_repo, "add", ".")
+        _git(self.work_repo, "commit", "-m", "fix: resolve crash")
+        _git(self.work_repo, "push", "-u", "origin", "hotfix-v1.109.1")
+
+        # 35 newer feature PRs targeting develop plus spoofed cross-repo fork PRs sharing hotfix/RC branch names.
+        self.open_prs = [
+            {
+                "number": 900 + i,
+                "title": f"Feature PR {i}",
+                "headRefName": f"feature-{i}",
+                "baseRefName": "develop",
+                "isCrossRepository": True,
+                "url": f"https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/{900 + i}",
+            }
+            for i in range(35)
+        ] + [
+            {
+                "number": 801,
+                "title": "Fork spoofed RC PR",
+                "headRefName": "release-candidate-v1.999.0",
+                "baseRefName": "main",
+                "isCrossRepository": True,
+                "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/801",
+            },
+            {
+                "number": 802,
+                "title": "Fork version PR",
+                "headRefName": "version/v1.109.1",
+                "baseRefName": "hotfix-v1.109.1",
+                "isCrossRepository": True,
+                "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/802",
+            },
+            {
+                "number": 803,
+                "title": "Fork hotfix PR",
+                "headRefName": "hotfix-v1.109.1",
+                "baseRefName": "main",
+                "isCrossRepository": True,
+                "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/803",
+            },
+            {
+                "number": 700,
+                "title": "Real release candidate v1.110.0",
+                "headRefName": "release-candidate-v1.110.0",
+                "baseRefName": "main",
+                "isCrossRepository": False,
+                "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/700",
+            },
+        ]
+
+        res = self._run_script("-b", "hotfix-v1.109.1")
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Real release candidate v1.110.0", res.stdout)
+        self.assertNotIn("Fork spoofed RC PR", res.stdout)
+        # Spoofed fork PRs must not prevent opening both real upstream PRs.
+        self.assertEqual(len(self._created_prs()), 2)
 
     def test_release_list_fallback(self) -> None:
         self.fail_release_view = True
@@ -460,6 +531,7 @@ sys.exit(1)
                 "title": "Update Toolkit release to v1.109.1",
                 "headRefName": "version/v1.109.1",
                 "baseRefName": "hotfix-v1.109.1",
+                "isCrossRepository": False,
                 "url": prs[0]["url"],
             },
             {
@@ -467,6 +539,7 @@ sys.exit(1)
                 "title": "Hotfix release v1.109.1",
                 "headRefName": "hotfix-v1.109.1",
                 "baseRefName": "main",
+                "isCrossRepository": False,
                 "url": prs[1]["url"],
             },
         ]
@@ -598,6 +671,7 @@ os.execv({real_git!r}, ["git", *sys.argv[1:]])
                 "title": r"Release candidate v1.110.0 (\n and \t test)",
                 "headRefName": "release-candidate-v1.110.0",
                 "baseRefName": "main",
+                "isCrossRepository": False,
                 "url": "https://github.com/GoogleCloudPlatform/cluster-toolkit/pull/999",
             }
         ]
@@ -648,7 +722,7 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("project     = var.project_id", tf_text)
         self.assertIn('_TEST_PREFIX = "hotfix-"', tf_text)
         self.assertIn("approval_required = true", tf_text)
-        self.assertIn('branch          = "^(main|hotfix-.*)$"', tf_text)
+        self.assertIn('branch          = "^main$"', tf_text)
         self.assertIn('owner = "GoogleCloudPlatform"', tf_text)
         self.assertIn('name  = "cluster-toolkit"', tf_text)
 
@@ -660,6 +734,19 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             script_text = f.read()
         self.assertNotIn("hpc-toolkit", script_text)
         self.assertNotRegex(script_text, r"\b(go/|b/)\S+")
+
+    def test_workflows_require_same_repo_and_draft_guard(self) -> None:
+        for wf in (DRAFT_WF_PATH, PUBLISH_WF_PATH):
+            with open(wf, "r", encoding="utf-8") as f:
+                wf_text = f.read()
+            self.assertIn(
+                "github.event.pull_request.head.repo.full_name == github.repository",
+                wf_text,
+                msg=f"{wf} must gate out cross-repository fork PRs",
+            )
+        with open(DRAFT_WF_PATH, "r", encoding="utf-8") as f:
+            draft_text = f.read()
+        self.assertIn('gh release view "$VERSION"', draft_text)
 
 
 class BabysitRunnerHotfixFilterTest(unittest.TestCase):
@@ -710,7 +797,7 @@ class BabysitRunnerHotfixFilterTest(unittest.TestCase):
     def _build(trigger_name: str, tags: list) -> types.SimpleNamespace:
         return types.SimpleNamespace(substitutions={"TRIGGER_NAME": trigger_name}, tags=tags)
 
-    def _select(self, **kwargs) -> list:
+    def _select(self, pr_meta: dict = None, **kwargs) -> list:
         runner, captured = self._load_runner_with_stubs()
         builds = [
             self._build("PR-test-gke", ["gke", "m.gke-cluster"]),
@@ -718,8 +805,20 @@ class BabysitRunnerHotfixFilterTest(unittest.TestCase):
             self._build("PR-test-e2e", ["vm", "m.vm-instance"]),
             self._build("HOTFIX-test-e2e", ["vm", "m.vm-instance"]),
         ]
+        default_pr = {
+            "title": "Test PR",
+            "head": {
+                "sha": "abc1234",
+                "ref": "hotfix-v1.109.1",
+                "repo": {"full_name": "GoogleCloudPlatform/cluster-toolkit"},
+            },
+            "base": {
+                "ref": "main",
+                "repo": {"full_name": "GoogleCloudPlatform/cluster-toolkit"},
+            },
+        }
         with (
-            mock.patch.object(runner, "get_pr", return_value={"title": "Test PR", "head": {"sha": "abc1234"}}),
+            mock.patch.object(runner, "get_pr", return_value=pr_meta or default_pr),
             mock.patch.object(runner, "get_pr_files", return_value=["modules/scheduler/gke-cluster/main.tf"]),
         ):
             runner.run(runner.RunnerArgs(pr=100, **kwargs), object())
@@ -733,9 +832,58 @@ class BabysitRunnerHotfixFilterTest(unittest.TestCase):
 
     def test_names_and_hotfix_mode_select_hotfix_triggers_exclusively(self) -> None:
         self.assertEqual(self._select(names=["HOTFIX-test-gke"]), ["HOTFIX-test-gke"])
+        self.assertEqual(self._select(names=["HOTFIX-test-gke"], hotfix=True), ["HOTFIX-test-gke"])
         self.assertEqual(self._select(all=True, hotfix=True), ["HOTFIX-test-gke", "HOTFIX-test-e2e"])
         self.assertEqual(self._select(tags=["m.gke-cluster"], hotfix=True), ["HOTFIX-test-gke"])
         self.assertEqual(self._select(auto=True, hotfix=True), ["HOTFIX-test-gke"])
+
+    def test_hotfix_cli_selector_name_and_pr_validation(self) -> None:
+        runner, _ = self._load_runner_with_stubs()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["run", "--pr", "100", "--hotfix"]),
+            mock.patch.object(sys, "stderr", stderr),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            runner.run_from_cli()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--hotfix modifies --auto, --tags, or --all", stderr.getvalue())
+
+        with self.assertRaisesRegex(ValueError, "Cannot select standard trigger 'PR-test-gke' with --hotfix"):
+            self._select(names=["PR-test-gke"], hotfix=True)
+
+        with self.assertRaisesRegex(ValueError, "HOTFIX-test-gke"):
+            self._select(names=["gke"], hotfix=True)
+
+        fork_pr = {
+            "title": "Fork hotfix PR",
+            "head": {
+                "sha": "abc1234",
+                "ref": "hotfix-v1.109.1",
+                "repo": {"full_name": "fork-user/cluster-toolkit"},
+            },
+            "base": {
+                "ref": "main",
+                "repo": {"full_name": "GoogleCloudPlatform/cluster-toolkit"},
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "cross-repository fork PR"):
+            self._select(pr_meta=fork_pr, auto=True, hotfix=True)
+
+        rc_pr = {
+            "title": "RC PR",
+            "head": {
+                "sha": "abc1234",
+                "ref": "release-candidate-v1.110.0",
+                "repo": {"full_name": "GoogleCloudPlatform/cluster-toolkit"},
+            },
+            "base": {
+                "ref": "main",
+                "repo": {"full_name": "GoogleCloudPlatform/cluster-toolkit"},
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "non-hotfix PR"):
+            self._select(pr_meta=rc_pr, names=["HOTFIX-test-gke"])
 
 
 if __name__ == "__main__":

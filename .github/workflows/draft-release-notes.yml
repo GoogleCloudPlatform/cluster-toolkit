@@ -27,8 +27,11 @@ permissions:
 jobs:
   draft-release:
     if: |
-      startsWith(github.event.pull_request.head.ref, 'release-candidate-') ||
-      startsWith(github.event.pull_request.head.ref, 'hotfix-')
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        startsWith(github.event.pull_request.head.ref, 'release-candidate-') ||
+        startsWith(github.event.pull_request.head.ref, 'hotfix-')
+      )
 
     runs-on: ubuntu-latest
 
@@ -76,8 +79,12 @@ jobs:
         VERSION: ${{ steps.release.outputs.version }}
         RC_BRANCH: ${{ steps.release.outputs.rc_branch }}
       run: |
-        gh release create "$VERSION" \
-          --title "$VERSION" \
-          --target "$RC_BRANCH" \
-          --draft \
-          --generate-notes
+        if gh release view "$VERSION" >/dev/null 2>&1; then
+          echo "Release '$VERSION' already exists; skipping draft creation."
+        else
+          gh release create "$VERSION" \
+            --title "$VERSION" \
+            --target "$RC_BRANCH" \
+            --draft \
+            --generate-notes
+        fi

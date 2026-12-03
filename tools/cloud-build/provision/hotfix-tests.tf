@@ -27,7 +27,7 @@ resource "google_cloudbuild_trigger" "hotfix_test" {
     owner = "GoogleCloudPlatform"
     name  = "cluster-toolkit"
     pull_request {
-      branch          = "^(main|hotfix-.*)$"
+      branch          = "^main$"
       comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"
     }
   }

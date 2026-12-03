@@ -81,8 +81,9 @@ while getopts "b:r:h" opt; do
 	esac
 done
 
-if [[ ! "${REPO}" =~ ^[^/]+/[^/]+$ ]]; then
-	echo "ERROR: Repository '${REPO}' must be in 'owner/repo' format." >&2
+repo_regex='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
+if [[ ! "${REPO}" =~ $repo_regex ]] || [[ "${REPO}" == *".."* ]]; then
+	echo "ERROR: Repository '${REPO}' must be a valid 'owner/repo' slug." >&2
 	exit 1
 fi
 
@@ -126,8 +127,8 @@ else
 fi
 
 # Warn if a regular release candidate PR is currently open so the hotfix is also merged into it.
-OPEN_RC_PRS=$(gh pr list -R "${REPO}" --state open --json number,title,headRefName,baseRefName,url \
-	--jq '[.[] | select(.headRefName | startswith("release-candidate-"))]')
+OPEN_RC_PRS=$(gh pr list -R "${REPO}" --state open --base main -L 100 --json number,title,headRefName,baseRefName,url,isCrossRepository \
+	--jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("release-candidate-")))]')
 OPEN_RC_COUNT=$(printf '%s\n' "${OPEN_RC_PRS}" | jq 'length')
 
 if [ "${OPEN_RC_COUNT}" -gt 0 ]; then
@@ -175,7 +176,7 @@ else
 	git push -u "${REMOTE_NAME}" "${BRANCH_NAME}"
 fi
 
-EXISTING_VERSION_PR=$(gh pr list -R "${REPO}" --state open --base "${BRANCH_NAME}" --head "${V_BRANCH}" --json url --jq '.[0].url // empty')
+EXISTING_VERSION_PR=$(gh pr list -R "${REPO}" --state open --base "${BRANCH_NAME}" --head "${V_BRANCH}" --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // empty')
 
 git switch -c "${V_BRANCH}" "${BRANCH_NAME}"
 echo "Updating Toolkit version references from ${OLD_TAG} to ${NEW_TAG}..."
@@ -212,7 +213,7 @@ else
 	echo "Version-bump PR created: ${VERSION_PR_URL}"
 fi
 
-EXISTING_MAIN_PR=$(gh pr list -R "${REPO}" --state open --base main --head "${BRANCH_NAME}" --json url --jq '.[0].url // empty')
+EXISTING_MAIN_PR=$(gh pr list -R "${REPO}" --state open --base main --head "${BRANCH_NAME}" --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // empty')
 AHEAD_OF_MAIN=$(git rev-list --count "${REMOTE_NAME}/main..${BRANCH_NAME}")
 
 HOTFIX_MAIN_PR_URL=""
@@ -227,9 +228,14 @@ elif [ "${AHEAD_OF_MAIN}" -gt 0 ]; then
 		--body "Emergency hotfix release \`${NEW_TAG}\` cut from \`main\` (${OLD_TAG}).")
 	echo "Draft hotfix PR to main created: ${HOTFIX_MAIN_PR_URL}"
 else
+	RERUN_CMD="bash tools/hotfix-version-update.sh"
+	if [ "${REPO}" != "GoogleCloudPlatform/cluster-toolkit" ]; then
+		RERUN_CMD="${RERUN_CMD} -r ${REPO}"
+	fi
 	echo "NOTE: '${BRANCH_NAME}' currently has no commits ahead of 'main', so a draft PR to 'main' cannot be opened yet."
-	echo "After merging '${V_BRANCH}' and your targeted fix into '${BRANCH_NAME}', open the draft PR to 'main':"
-	echo "  gh pr create -R ${REPO} --draft --base main --head ${BRANCH_NAME} --label release-bugfix --title \"Hotfix release ${NEW_TAG}\" --body \"Emergency hotfix release ${NEW_TAG} cut from main (${OLD_TAG}).\""
+	echo "After merging '${V_BRANCH}' and your targeted fix into '${BRANCH_NAME}', re-run:"
+	echo "  ${RERUN_CMD}"
+	echo "(Re-running verifies ancestry, opens the draft PR to 'main', and prints Next Steps with the real --pr <num>.)"
 fi
 
 PR_NUM_HINT="<HOTFIX_MAIN_PR_NUM>"
@@ -242,15 +248,15 @@ echo "=== Hotfix Lifecycle Next Steps (${NEW_TAG}) ==="
 echo
 echo "1. Run targeted hotfix tests (avoid --all on emergency patches):"
 echo "   tools/cloud-build/babysit/run --pr ${PR_NUM_HINT} --names HOTFIX-test-<test_name> [HOTFIX-test-<other_test> ...] -c 1"
-echo "   (do not use --tags/--all here: they also approve the PR-test-* builds of the same tests)"
+echo "   (use --names for cmd/ or pkg/ changes; for modules/ changes you can also use --auto --hotfix or --tags <module_tag> --hotfix)"
 echo
 echo "2. Mark the ${BRANCH_NAME} -> main PR ready for review (triggers draft release notes) and merge it to main (publishes ${NEW_TAG})."
 echo
 echo "3. Immediately open the main -> develop back-merge PR:"
 echo "   gh pr create -R ${REPO} --base develop --head main --label release-chore --title \"Back-merge hotfix ${NEW_TAG} from main into develop\" --body \"Back-merge emergency hotfix ${NEW_TAG} from main into develop.\""
 echo
-echo "4. After receiving the OSS Exit Gate email, run the publish script (automatically fetches tags and picks the latest tag):"
-echo "   bash tools/publish_release.sh"
+echo "4. After receiving the OSS Exit Gate email, run the publish script:"
+echo "   bash tools/publish_release.sh \"${NEW_TAG}\" \"${NEW_TAG}\""
 if [ "${OPEN_RC_COUNT}" -gt 0 ]; then
 	echo
 	echo "5. Also merge/cherry-pick ${NEW_TAG} into the open release-candidate-* branch listed above."
