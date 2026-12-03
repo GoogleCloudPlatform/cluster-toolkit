@@ -51,7 +51,7 @@ spec:
               gcluster.google.com/workload: {{.WorkloadName}}
             annotations:
               kueue.x-k8s.io/safe-to-forcefully-delete: "true"
-{{- if .GCSFuseEnabled }}
+{{- if and .PathwaysWorkloadEnabled .GCSFuseEnabled }}
               gke-gcsfuse/volumes: "true"
 {{- end }}
           spec:
@@ -227,7 +227,7 @@ spec:
                 emptyDir:
                   medium: Memory
 {{- end }}
-{{- if .VolumesYAML }}
+{{- if and .PathwaysWorkloadEnabled .VolumesYAML }}
 {{reindent 14 (StructuralData .VolumesYAML)}}
 {{- end }}
 {{- if .PathwaysWorkersEnabled }}
@@ -260,7 +260,7 @@ spec:
 {{- if .TopologyAnnotation }}
 {{reindent 14 (StructuralData .TopologyAnnotation)}}
 {{- end }}
-{{- if .GCSFuseEnabled }}
+{{- if and .Pathways.ColocatedPythonSidecarImage .GCSFuseEnabled }}
               gke-gcsfuse/volumes: "true"
 {{- end }}
           spec:
@@ -404,7 +404,7 @@ spec:
                 - name: cache
                   mountPath: {{ printf "%q" .GKEMTCRamdiskDirectory }}
                 {{- end}}
-{{- if .VolumeMountsYAML }}
+{{- if and .Pathways.ColocatedPythonSidecarImage .VolumeMountsYAML }}
 {{reindent 16 (StructuralData .VolumeMountsYAML)}}
 {{- end }}
             volumes:
@@ -422,7 +422,7 @@ spec:
                 csi:
                   driver: multitier-checkpoint.csi.storage.gke.io
               {{- end}}
-{{- if .VolumesYAML }}
+{{- if and .Pathways.ColocatedPythonSidecarImage .VolumesYAML }}
 {{reindent 14 (StructuralData .VolumesYAML)}}
 {{- end -}}
 {{- with (.RenderBlock "pod_placement" 12) }}{{"\n"}}{{(StructuralData .)}}{{- end }}

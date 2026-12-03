@@ -3051,6 +3051,92 @@ func TestSubmitJob_PathwaysMountCollisionFailsBeforeClusterCalls(t *testing.T) {
 	}
 }
 
+func TestSubmitJob_PathwaysHeadlessOrSPSMountsRequireSidecar(t *testing.T) {
+	freshDir := t.TempDir()
+	if err := k8s.ExtractDefaultTemplates(freshDir, true); err != nil {
+		t.Fatalf("ExtractDefaultTemplates failed: %v", err)
+	}
+	legacyDir := writeLegacyPathwaysTemplate(t)
+
+	tests := []struct {
+		name      string
+		headless  bool
+		deploySPS bool
+		sidecar   string
+		customDir string
+		wantErr   string
+	}{
+		{
+			name:     "headless without sidecar rejects mount before cluster calls",
+			headless: true,
+			wantErr:  "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "deploy-sps without sidecar rejects mount before cluster calls",
+			deploySPS: true,
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps",
+		},
+		{
+			name:      "headless without sidecar and fresh custom template still rejects mount",
+			headless:  true,
+			customDir: freshDir,
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "headless without sidecar but legacy custom template passes local preflight",
+			headless:  true,
+			customDir: legacyDir,
+		},
+		{
+			name:     "headless with sidecar passes local preflight",
+			headless: true,
+			sidecar:  "sidecar:latest",
+		},
+		{
+			name:      "deploy-sps with sidecar passes local preflight",
+			deploySPS: true,
+			sidecar:   "sidecar:latest",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.gkeCustomTemplatesPath = tc.customDir
+			sm := &StorageManager{orchestrator: orc}
+			job := orchestrator.JobDefinition{
+				WorkloadName:           "pw-mount-job",
+				ClusterName:            "test-cluster",
+				ClusterLocation:        "us-central1-a",
+				ProjectID:              "test-project",
+				IsPathwaysJob:          true,
+				RawMounts:              []string{"gs://bucket;/data"},
+				GkeCustomTemplatesPath: tc.customDir,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					Headless:                    tc.headless,
+					DeploySPS:                   tc.deploySPS,
+					ColocatedPythonSidecarImage: tc.sidecar,
+					GCSLocation:                 "gs://bucket/pathways",
+				},
+			}
+			err := orc.validateSubmitLocalPreflight(sm, job)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateSubmitLocalPreflight() unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateSubmitLocalPreflight() error = %v, want containing %q", err, tc.wantErr)
+			}
+			if len(mockExec.calls) != 0 || len(mockExec.streamCalls) != 0 {
+				t.Errorf("validateSubmitLocalPreflight() ran commands: %v %v", mockExec.calls, mockExec.streamCalls)
+			}
+		})
+	}
+}
+
 type mockNamespaceableResource struct {
 	dynamic.NamespaceableResourceInterface
 	getFunc  func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error)

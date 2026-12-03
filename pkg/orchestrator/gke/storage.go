@@ -2148,9 +2148,9 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 		return err
 	}
 
-	totalNodes, breakdown := effectiveWorkloadNodes(job)
+	totalNodes, breakdown, customExtra := sm.effectiveWorkloadNodes(job)
 	for _, req := range pvcReqs {
-		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown); err != nil {
+		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown, customExtra); err != nil {
 			return err
 		}
 	}
@@ -2158,18 +2158,78 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 	return nil
 }
 
-func effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string) {
+type pathwaysMountTargets struct {
+	head   bool
+	worker bool
+	// customExtra is true when a custom pathways_jobset.tmpl attaches user volumes
+	// to a pod role (head or worker) that the embedded template does not.
+	customExtra bool
+}
+
+func (sm *StorageManager) customTemplatesPath(job orchestrator.JobDefinition) string {
+	if p := strings.TrimSpace(job.GkeCustomTemplatesPath); p != "" {
+		return p
+	}
+	if sm != nil && sm.orchestrator != nil {
+		return strings.TrimSpace(sm.orchestrator.gkeCustomTemplatesPath)
+	}
+	return ""
+}
+
+func (sm *StorageManager) resolvePathwaysMountTargets(job orchestrator.JobDefinition) pathwaysMountTargets {
+	defaultHead := !job.Pathways.Headless && !job.Pathways.DeploySPS
+	defaultWorker := strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
+	customDir := sm.customTemplatesPath(job)
+	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+		return pathwaysMountTargets{head: defaultHead, worker: defaultWorker}
+	}
+	headAttaches, workerAttaches, ok := probeCustomPathwaysMountTargets(customDir, job)
+	if !ok {
+		return pathwaysMountTargets{
+			head:        true,
+			worker:      true,
+			customExtra: !defaultHead || !defaultWorker,
+		}
+	}
+	return pathwaysMountTargets{
+		head:        headAttaches,
+		worker:      workerAttaches,
+		customExtra: (headAttaches && !defaultHead) || (workerAttaches && !defaultWorker),
+	}
+}
+
+func (sm *StorageManager) validatePathwaysMountTargets(job orchestrator.JobDefinition) error {
+	if len(job.RawMounts) == 0 || !job.IsPathwaysJob || job.Pathways.RunSPSWorkload != "" {
+		return nil
+	}
+	targets := sm.resolvePathwaysMountTargets(job)
+	if !targets.head && !targets.worker {
+		return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
+	}
+	return nil
+}
+
+func (sm *StorageManager) effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string, customExtra bool) {
 	if job.Pathways.RunSPSWorkload != "" {
-		return 1, ""
+		return 1, "", false
 	}
 	numSlices, nodesPerSlice := max(1, job.NumSlices), max(1, job.NodesPerSlice)
-	totalNodes = numSlices * nodesPerSlice
-	breakdown = fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
-	if job.IsPathwaysJob {
-		totalNodes++
-		breakdown += ", plus 1 Pathways head node"
+	workerNodes := numSlices * nodesPerSlice
+	workerBreakdown := fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
+	if !job.IsPathwaysJob {
+		return workerNodes, workerBreakdown, false
 	}
-	return totalNodes, breakdown
+	targets := sm.resolvePathwaysMountTargets(job)
+	switch {
+	case targets.head && targets.worker:
+		return workerNodes + 1, workerBreakdown + ", plus 1 Pathways head node", targets.customExtra
+	case targets.worker:
+		return workerNodes, workerBreakdown, targets.customExtra
+	case targets.head:
+		return 1, "1 Pathways head node", targets.customExtra
+	default:
+		return 0, "", false
+	}
 }
 
 func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReqs []userPVCRequest, firstGCS, firstFilestore, firstNFS string, err error) {
@@ -2263,7 +2323,7 @@ func (sm *StorageManager) validateGCSFuseCSIDriverInstalled(mountSrc string) err
 	return fmt.Errorf("failed to verify CSI driver %q for mount %q: %w", gcsFuseCSIDriver, mountSrc, err)
 }
 
-func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string) error {
+func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string, customExtra bool) error {
 	obj, err := kc.GetResource(pvcGVR, ns, req.claim)
 	if err != nil {
 		if k8s.IsNotFoundOrNoMatchError(err) {
@@ -2294,7 +2354,7 @@ func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCReques
 	if len(modes) == 0 {
 		modes = pvcObj.Spec.AccessModes
 	}
-	return validatePVCAccessModes(req, modes, totalNodes, breakdown)
+	return validatePVCAccessModes(req, modes, totalNodes, breakdown, customExtra)
 }
 
 func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, ns string) error {
@@ -2316,7 +2376,7 @@ func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, 
 	return nil
 }
 
-func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown string) error {
+func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown string, customExtra bool) error {
 	if len(modes) == 0 {
 		return nil
 	}
@@ -2325,19 +2385,23 @@ func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeA
 	hasWritable := hasRWX || slices.Contains(modes, corev1.ReadWriteOnce) || slices.Contains(modes, corev1.ReadWriteOncePod)
 
 	if totalNodes > 1 {
+		hintSuffix := ""
+		if customExtra {
+			hintSuffix = ". " + pathwaysTemplateExtractHint
+		}
 		if !hasRWX && !hasROX {
 			return fmt.Errorf(
 				"PersistentVolumeClaim %q (mounted at %q) has accessModes %v, which does not allow mounting across multiple nodes, "+
 					"but this job requests %d nodes (%s). "+
 					"Single-node (ReadWriteOnce) and single-Pod (ReadWriteOncePod) volumes cannot be attached to multiple hosts simultaneously and will fail with Multi-Attach errors. "+
-					"Use a ReadWriteMany (or ReadOnlyMany for read-only mounts) PVC, mount an NFS share with --mount \"nfs://<server>/<export>;%s\", or use a node-local path with --mount \"/host/path;%s\"",
-				req.claim, req.firstDest, modes, totalNodes, breakdown, req.firstDest, req.firstDest)
+					"Use a ReadWriteMany (or ReadOnlyMany for read-only mounts) PVC, mount an NFS share with --mount \"nfs://<server>/<export>;%s\", or use a node-local path with --mount \"/host/path;%s\"%s",
+				req.claim, req.firstDest, modes, totalNodes, breakdown, req.firstDest, req.firstDest, hintSuffix)
 		}
 		if req.needsRW && !hasRWX {
 			return fmt.Errorf(
 				"PersistentVolumeClaim %q (mounted read-write at %q) has accessModes %v and does not support ReadWriteMany across %d nodes (%s). "+
-					"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a ReadWriteMany PVC or --mount \"nfs://<server>/<export>;%s;rw\"",
-				req.claim, req.firstRWDest, modes, totalNodes, breakdown, req.firstRWSrc, req.firstRWDest, req.firstRWDest)
+					"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a ReadWriteMany PVC or --mount \"nfs://<server>/<export>;%s;rw\"%s",
+				req.claim, req.firstRWDest, modes, totalNodes, breakdown, req.firstRWSrc, req.firstRWDest, req.firstRWDest, hintSuffix)
 		}
 		return nil
 	}

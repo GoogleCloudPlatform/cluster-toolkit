@@ -281,12 +281,19 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *StorageManager, job o
 	if err := g.validateTelemetryFlags(job); err != nil {
 		return err
 	}
+	return g.validatePathwaysAndCustomTemplatesPreflight(sm, job)
+}
+
+func (g *GKEOrchestrator) validatePathwaysAndCustomTemplatesPreflight(sm *StorageManager, job orchestrator.JobDefinition) error {
 	if job.IsPathwaysJob && job.Pathways.RunSPSWorkload == "" {
 		if _, _, _, err := resolvePathwaysImages(job.Pathways); err != nil {
 			return err
 		}
 	}
-	return k8s.ValidateCustomWorkloadTemplates(g.gkeCustomTemplatesPath, g.resolveWorkloadTemplateName(job))
+	if err := k8s.ValidateCustomWorkloadTemplates(g.gkeCustomTemplatesPath, g.resolveWorkloadTemplateName(job)); err != nil {
+		return err
+	}
+	return sm.validatePathwaysMountTargets(job)
 }
 
 func (g *GKEOrchestrator) finishJobSubmission(job orchestrator.JobDefinition) error {
