@@ -51,7 +51,7 @@ grep -Fxq "gcluster version v${version}" <<<"$out" ||
 
 echo "== ${cmd[*]} explain"
 out="$("${cmd[@]}" explain)"
-echo "$out" | head -5
+head -5 <<<"$out"
 grep -q '^Available Blueprints ([1-9][0-9]*):' <<<"$out" ||
 	fail "explain lists no blueprints"
 grep -q 'examples/hpc-gke.yaml' <<<"$out" ||
