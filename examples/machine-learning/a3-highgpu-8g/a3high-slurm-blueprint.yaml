@@ -561,7 +561,9 @@ deployment_groups:
       - storage.objectAdmin
 
   - id: a3_startup
-    source: github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.51.1&depth=1
+    # TODO: Remove this Cluster Toolkit version pin (switch back to modules/scripts/startup-script)
+    # once the A3 High base image migrates to Ubuntu 24.04 (Python 3.12+ required by Ansible 14).
+    source: github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.110.0&depth=1
     settings:
       # When shutting down a VM with local SSD disks, we strongly recommend the
       # automatic migration of data following these instructions:
@@ -667,7 +669,7 @@ deployment_groups:
         OverSubscribe: EXCLUSIVE
 
   - id: controller_startup
-    source: github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.51.1&depth=1
+    source: modules/scripts/startup-script
     settings:
       runners:
       - type: shell

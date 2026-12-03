@@ -2594,7 +2594,7 @@ blueprints:
     source: modules/project/service-account
     settings: [name, project_roles]
   - id: a3_startup
-    source: "github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.51.1&depth=1"
+    source: "github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.110.0&depth=1"
     settings: [docker, local_ssd_filesystem, runners]
   - id: a3_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
@@ -2605,7 +2605,7 @@ blueprints:
     use: [a3_nodeset]
     settings: [exclusive, is_default, partition_conf, partition_name]
   - id: controller_startup
-    source: "github.com/GoogleCloudPlatform/cluster-toolkit//modules/scripts/startup-script?ref=v1.51.1&depth=1"
+    source: modules/scripts/startup-script
     settings: [runners]
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
