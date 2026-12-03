@@ -104,7 +104,13 @@ locals {
     var.kubernetes_labels,
     module.tpu.kubernetes_label,
     var.enable_queued_provisioning ? { "cloud.google.com/gke-queued" = "true" } : {},
-    local.enable_dranet_actual ? { "cloud.google.com/gke-networking-dra-driver" = "true" } : {}
+    local.enable_dranet_actual ? {
+      "cloud.google.com/gke-networking-dra-driver" = "true"
+      # GKE adds this label to the node pool when accelerator_network_profile is
+      # "auto". Declare it so Terraform doesn't try to remove it when labels are
+      # not ignored (reconfigure_ignores "-node_config[0].labels").
+      "gke.networks.io/accelerator-network-profile" = "auto"
+    } : {}
   )
 }
 
