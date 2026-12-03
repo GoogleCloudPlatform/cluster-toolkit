@@ -36,6 +36,7 @@ version="$2"
 
 # Run from an empty folder, so nothing can come from a repo checkout.
 work="$(mktemp -d)"
+trap 'cd / && rm -rf "$work"' EXIT
 cd "$work"
 
 fail() {
