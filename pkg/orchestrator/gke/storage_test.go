@@ -5407,86 +5407,103 @@ func TestValidateClusterMounts_MultiHostAccessModes(t *testing.T) {
 		}
 	})
 
-	t.Run("single-target Pathways jobs allow RWO and RWOP PVCs", func(t *testing.T) {
-		for _, pvcJSON := range []string{
-			`{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`,
-			`{"spec":{"accessModes":["ReadWriteOncePod"]},"status":{"accessModes":["ReadWriteOncePod"]}}`,
-		} {
-			for _, tc := range []struct {
-				name string
-				job  orchestrator.JobDefinition
-			}{
-				{
-					name: "standard Pathways without sidecar on 1x1",
-					job: orchestrator.JobDefinition{
-						RawMounts:     []string{"train-pvc;/data"},
-						NumSlices:     1,
-						NodesPerSlice: 1,
-						IsPathwaysJob: true,
-					},
-				},
-				{
-					name: "standard Pathways without sidecar on multi-host 2x4 (head only)",
-					job: orchestrator.JobDefinition{
-						RawMounts:     []string{"train-pvc;/data"},
-						NumSlices:     2,
-						NodesPerSlice: 4,
-						IsPathwaysJob: true,
-					},
-				},
-				{
-					name: "headless Pathways with sidecar on single-host 1x1 (worker only)",
-					job: orchestrator.JobDefinition{
-						RawMounts:     []string{"train-pvc;/data"},
-						NumSlices:     1,
-						NodesPerSlice: 1,
-						IsPathwaysJob: true,
-						Pathways:      orchestrator.PathwaysJobDefinition{Headless: true, ColocatedPythonSidecarImage: "sidecar:latest"},
-					},
-				},
-				{
-					name: "deploy-sps Pathways with sidecar on single-host 1x1 (worker only)",
-					job: orchestrator.JobDefinition{
-						RawMounts:     []string{"train-pvc;/data"},
-						NumSlices:     1,
-						NodesPerSlice: 1,
-						IsPathwaysJob: true,
-						Pathways:      orchestrator.PathwaysJobDefinition{DeploySPS: true, ColocatedPythonSidecarImage: "sidecar:latest"},
-					},
-				},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-					orc.kubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", pvcJSON)
-					sm := &StorageManager{orchestrator: orc}
-					if err := sm.ValidateClusterMounts(tc.job); err != nil {
-						t.Fatalf("ValidateClusterMounts(%s) unexpected error: %v", tc.name, err)
-					}
-				})
+	t.Run("multi-host job allows ReadWriteMany for both rw and ro", func(t *testing.T) {
+		rwxJSON := `{"spec":{"accessModes":["ReadWriteMany"]},"status":{"accessModes":["ReadWriteMany"]}}`
+		for _, mode := range []string{"ro", "rw"} {
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", rwxJSON)
+			sm := &StorageManager{orchestrator: orc}
+			if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+				RawMounts:     []string{"train-pvc;/data;" + mode},
+				NumSlices:     2,
+				NodesPerSlice: 2,
+			}); err != nil {
+				t.Fatalf("expected ReadWriteMany PVC (%s) to pass across 4 nodes, got: %v", mode, err)
 			}
 		}
 	})
+}
 
-	t.Run("custom pathways_jobset.tmpl controls Pathways RWO validation", func(t *testing.T) {
-		rwoJSON := `{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`
-		legacyDir := writeLegacyPathwaysTemplate(t)
-
-		freshDir := t.TempDir()
-		if err := k8s.ExtractDefaultTemplates(freshDir, true); err != nil {
-			t.Fatalf("ExtractDefaultTemplates failed: %v", err)
+func TestValidateClusterMounts_SingleTargetPathwaysAllowsRWO(t *testing.T) {
+	for _, pvcJSON := range []string{
+		`{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`,
+		`{"spec":{"accessModes":["ReadWriteOncePod"]},"status":{"accessModes":["ReadWriteOncePod"]}}`,
+	} {
+		for _, tc := range []struct {
+			name string
+			job  orchestrator.JobDefinition
+		}{
+			{
+				name: "standard Pathways without sidecar on 1x1",
+				job: orchestrator.JobDefinition{
+					RawMounts:     []string{"train-pvc;/data"},
+					NumSlices:     1,
+					NodesPerSlice: 1,
+					IsPathwaysJob: true,
+				},
+			},
+			{
+				name: "standard Pathways without sidecar on multi-host 2x4 (head only)",
+				job: orchestrator.JobDefinition{
+					RawMounts:     []string{"train-pvc;/data"},
+					NumSlices:     2,
+					NodesPerSlice: 4,
+					IsPathwaysJob: true,
+				},
+			},
+			{
+				name: "headless Pathways with sidecar on single-host 1x1 (worker only)",
+				job: orchestrator.JobDefinition{
+					RawMounts:     []string{"train-pvc;/data"},
+					NumSlices:     1,
+					NodesPerSlice: 1,
+					IsPathwaysJob: true,
+					Pathways:      orchestrator.PathwaysJobDefinition{Headless: true, ColocatedPythonSidecarImage: "sidecar:latest"},
+				},
+			},
+			{
+				name: "deploy-sps Pathways with sidecar on single-host 1x1 (worker only)",
+				job: orchestrator.JobDefinition{
+					RawMounts:     []string{"train-pvc;/data"},
+					NumSlices:     1,
+					NodesPerSlice: 1,
+					IsPathwaysJob: true,
+					Pathways:      orchestrator.PathwaysJobDefinition{DeploySPS: true, ColocatedPythonSidecarImage: "sidecar:latest"},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+				orc.kubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", pvcJSON)
+				sm := &StorageManager{orchestrator: orc}
+				if err := sm.ValidateClusterMounts(tc.job); err != nil {
+					t.Fatalf("ValidateClusterMounts(%s) unexpected error: %v", tc.name, err)
+				}
+			})
 		}
+	}
+}
 
-		baseOnlyDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(baseOnlyDir, "base.tmpl"), []byte("{{- define \"workload_labels\" -}}\nteam: ml\n{{- end -}}\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
+func TestValidateClusterMounts_CustomPathwaysTemplateRWO(t *testing.T) {
+	rwoJSON := `{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`
+	legacyDir := writeLegacyPathwaysTemplate(t)
 
-		unrenderableDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(unrenderableDir, k8s.PathwaysJobSetTemplate), []byte("apiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: {{.MissingField}}\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
+	freshDir := t.TempDir()
+	if err := k8s.ExtractDefaultTemplates(freshDir, true); err != nil {
+		t.Fatalf("ExtractDefaultTemplates failed: %v", err)
+	}
 
-		// Stale legacy custom pathways_jobset.tmpl unconditionally attaches user volumes on head and worker.
+	baseOnlyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseOnlyDir, "base.tmpl"), []byte("{{- define \"workload_labels\" -}}\nteam: ml\n{{- end -}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	unrenderableDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(unrenderableDir, k8s.PathwaysJobSetTemplate), []byte("apiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: {{.MissingField}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("legacy and unrenderable custom pathways_jobset.tmpl reject RWO with extract hint", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			job  orchestrator.JobDefinition
@@ -5544,8 +5561,9 @@ func TestValidateClusterMounts_MultiHostAccessModes(t *testing.T) {
 				}
 			})
 		}
+	})
 
-		// Freshly extracted custom pathways_jobset.tmpl and base.tmpl-only custom dir honor the new gating.
+	t.Run("fresh custom pathways_jobset.tmpl and base-only dir honor new gating", func(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
 			customDir string
@@ -5592,22 +5610,6 @@ func TestValidateClusterMounts_MultiHostAccessModes(t *testing.T) {
 					t.Fatalf("ValidateClusterMounts(%s) unexpected error: %v", tc.name, err)
 				}
 			})
-		}
-	})
-
-	t.Run("multi-host job allows ReadWriteMany for both rw and ro", func(t *testing.T) {
-		rwxJSON := `{"spec":{"accessModes":["ReadWriteMany"]},"status":{"accessModes":["ReadWriteMany"]}}`
-		for _, mode := range []string{"ro", "rw"} {
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-			orc.kubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", rwxJSON)
-			sm := &StorageManager{orchestrator: orc}
-			if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
-				RawMounts:     []string{"train-pvc;/data;" + mode},
-				NumSlices:     2,
-				NodesPerSlice: 2,
-			}); err != nil {
-				t.Fatalf("expected ReadWriteMany PVC (%s) to pass across 4 nodes, got: %v", mode, err)
-			}
 		}
 	})
 }

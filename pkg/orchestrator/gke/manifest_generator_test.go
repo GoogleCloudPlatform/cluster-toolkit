@@ -2220,6 +2220,91 @@ func TestGeneratePathwaysManifest_MTC(t *testing.T) {
 	}
 }
 
+func renderPathwaysPodTemplatesForTest(t *testing.T, headless, deploySPS bool, sidecar, ramdiskDir string, mounts []string) (workerTmpl, headTmpl *corev1.PodTemplateSpec) {
+	t.Helper()
+	var mutators []func(*orchestrator.JobDefinition)
+	if deploySPS {
+		mutators = append(mutators, func(j *orchestrator.JobDefinition) {
+			j.Pathways.DeploySPS = true
+			j.CommandToRun = ""
+		})
+	}
+	manifest, err := generatePathwaysTestManifest(t, "", headless, sidecar, ramdiskDir, mounts, mutators...)
+	if err != nil {
+		t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+	}
+	if err := ValidateJobSetManifest(manifest); err != nil {
+		t.Fatalf("ValidateJobSetManifest failed: %v\n%s", err, manifest)
+	}
+	workerTmpl, headTmpl, err = extractPathwaysPodTemplates(manifest)
+	if err != nil {
+		t.Fatalf("extractPathwaysPodTemplates failed: %v", err)
+	}
+	if workerTmpl == nil || headTmpl == nil {
+		t.Fatalf("missing pathways-head or worker pod template in manifest:\n%s", manifest)
+	}
+	return workerTmpl, headTmpl
+}
+
+func assertPathwaysGCSFuseAnnotation(t *testing.T, podName string, tmpl *corev1.PodTemplateSpec, wantEnabled bool) {
+	t.Helper()
+	want := ""
+	if wantEnabled {
+		want = "true"
+	}
+	if got := tmpl.Annotations["gke-gcsfuse/volumes"]; got != want {
+		t.Errorf("%s gke-gcsfuse/volumes annotation = %q, want %q", podName, got, want)
+	}
+}
+
+func assertPathwaysPodDeclaresUserVolumes(t *testing.T, podName string, spec *corev1.PodSpec, userMounts map[string]string) {
+	t.Helper()
+	for vol := range userMounts {
+		if findPodVolume(spec, vol) == nil {
+			t.Errorf("%s missing volume %q", podName, vol)
+		}
+	}
+}
+
+func assertContainerHasUserMounts(t *testing.T, podName string, spec *corev1.PodSpec, containerName string, userMounts map[string]string) {
+	t.Helper()
+	c := findContainer(spec, containerName)
+	if c == nil {
+		t.Fatalf("%s container %q not found", podName, containerName)
+	}
+	gotMounts := volumeMountPaths(c)
+	for vol, wantPath := range userMounts {
+		if gotMounts[vol] != wantPath {
+			t.Errorf("%s container %q mount %q = %q, want %q", podName, containerName, vol, gotMounts[vol], wantPath)
+		}
+	}
+}
+
+func assertPathwaysHeadUserMountGating(t *testing.T, headTmpl *corev1.PodTemplateSpec, wantVols bool, userVols []string, userMounts map[string]string) {
+	t.Helper()
+	assertPathwaysGCSFuseAnnotation(t, "pathways-head", headTmpl, wantVols)
+	if !wantVols {
+		assertNoPodVolumes(t, "pathways-head", &headTmpl.Spec, userVols...)
+		return
+	}
+	assertPathwaysPodDeclaresUserVolumes(t, "pathways-head", &headTmpl.Spec, userMounts)
+	assertContainerHasUserMounts(t, "pathways-head", &headTmpl.Spec, "workload-container", userMounts)
+}
+
+func assertPathwaysWorkerUserMountGating(t *testing.T, workerTmpl *corev1.PodTemplateSpec, wantVols bool, ramdiskDir string, userVols []string, userMounts map[string]string) {
+	t.Helper()
+	assertPathwaysGCSFuseAnnotation(t, "worker", workerTmpl, wantVols)
+	if !wantVols {
+		assertNoPodVolumes(t, "worker", &workerTmpl.Spec, userVols...)
+		assertWorkerMTCVolumes(t, &workerTmpl.Spec, ramdiskDir, false)
+		return
+	}
+	assertPathwaysPodDeclaresUserVolumes(t, "worker", &workerTmpl.Spec, userMounts)
+	for _, cName := range []string{"colocated-python-sidecar", "pathways-worker"} {
+		assertContainerHasUserMounts(t, "worker", &workerTmpl.Spec, cName, userMounts)
+	}
+}
+
 // TestGeneratePathwaysManifest_ColocatedSidecarUserMounts verifies that user
 // --mount volumes are mounted inside colocated-python-sidecar and pathways-worker
 // when a colocated Python sidecar is enabled, while pathways-head only declares
@@ -2230,6 +2315,8 @@ func TestGeneratePathwaysManifest_ColocatedSidecarUserMounts(t *testing.T) {
 		"/host/path;/host",
 		"custom-pvc;/mnt/pvc;rw",
 	}
+	userVols := []string{"vol-0", "vol-1", "vol-2"}
+	userMounts := map[string]string{"vol-0": "/data", "vol-1": "/host", "vol-2": "/mnt/pvc"}
 	tests := []struct {
 		name       string
 		headless   bool
@@ -2244,42 +2331,13 @@ func TestGeneratePathwaysManifest_ColocatedSidecarUserMounts(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var mutators []func(*orchestrator.JobDefinition)
-			if tc.deploySPS {
-				mutators = append(mutators, func(j *orchestrator.JobDefinition) {
-					j.Pathways.DeploySPS = true
-					j.CommandToRun = ""
-				})
-			}
-			manifest, err := generatePathwaysTestManifest(t, "", tc.headless, "sidecar:latest", tc.ramdiskDir, mounts, mutators...)
-			if err != nil {
-				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
-			}
-			if err := ValidateJobSetManifest(manifest); err != nil {
-				t.Fatalf("ValidateJobSetManifest failed: %v\n%s", err, manifest)
-			}
-
-			workerTmpl, headTmpl, err := extractPathwaysPodTemplates(manifest)
-			if err != nil {
-				t.Fatalf("extractPathwaysPodTemplates failed: %v", err)
-			}
-			if workerTmpl == nil || headTmpl == nil {
-				t.Fatalf("missing pathways-head or worker pod template in manifest:\n%s", manifest)
-			}
-			worker := &workerTmpl.Spec
-			head := &headTmpl.Spec
-
-			if got := workerTmpl.Annotations["gke-gcsfuse/volumes"]; got != "true" {
-				t.Errorf("worker gke-gcsfuse/volumes annotation = %q, want \"true\"", got)
-			}
+			workerTmpl, headTmpl := renderPathwaysPodTemplatesForTest(t, tc.headless, tc.deploySPS, "sidecar:latest", tc.ramdiskDir, mounts)
+			assertPathwaysGCSFuseAnnotation(t, "worker", workerTmpl, true)
 
 			wantWorker := expectedWorkerMounts(tc.ramdiskDir, true)
-			wantWorker["vol-0"] = "/data"
-			wantWorker["vol-1"] = "/host"
-			wantWorker["vol-2"] = "/mnt/pvc"
-
+			maps.Copy(wantWorker, userMounts)
 			for _, cName := range []string{"colocated-python-sidecar", "pathways-worker"} {
-				c := findContainer(worker, cName)
+				c := findContainer(&workerTmpl.Spec, cName)
 				if c == nil {
 					t.Fatalf("worker container %q not found", cName)
 				}
@@ -2287,27 +2345,7 @@ func TestGeneratePathwaysManifest_ColocatedSidecarUserMounts(t *testing.T) {
 					t.Errorf("%s volume mounts mismatch (-want +got):\n%s", cName, diff)
 				}
 			}
-
-			if !tc.headless && !tc.deploySPS {
-				if got := headTmpl.Annotations["gke-gcsfuse/volumes"]; got != "true" {
-					t.Errorf("pathways-head gke-gcsfuse/volumes annotation = %q, want \"true\"", got)
-				}
-				wc := findContainer(head, "workload-container")
-				if wc == nil {
-					t.Fatalf("workload-container not found in pathways-head")
-				}
-				gotHeadMounts := volumeMountPaths(wc)
-				for vol, wantPath := range map[string]string{"vol-0": "/data", "vol-1": "/host", "vol-2": "/mnt/pvc"} {
-					if gotHeadMounts[vol] != wantPath {
-						t.Errorf("workload-container mount %q = %q, want %q", vol, gotHeadMounts[vol], wantPath)
-					}
-				}
-			} else {
-				assertNoPodVolumes(t, "pathways-head", head, "vol-0", "vol-1", "vol-2")
-				if got := headTmpl.Annotations["gke-gcsfuse/volumes"]; got != "" {
-					t.Errorf("pathways-head gke-gcsfuse/volumes annotation = %q, want empty without workload container", got)
-				}
-			}
+			assertPathwaysHeadUserMountGating(t, headTmpl, !tc.headless && !tc.deploySPS, userVols, userMounts)
 		})
 	}
 }
@@ -2323,6 +2361,7 @@ func TestGeneratePathwaysManifest_UserVolumesAndGCSFuseGating(t *testing.T) {
 		"custom-pvc;/mnt/pvc;rw",
 	}
 	userVols := []string{"vol-0", "vol-1", "vol-2"}
+	userMounts := map[string]string{"vol-0": "/data", "vol-1": "/host", "vol-2": "/mnt/pvc"}
 
 	tests := []struct {
 		name           string
@@ -2380,85 +2419,9 @@ func TestGeneratePathwaysManifest_UserVolumesAndGCSFuseGating(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var mutators []func(*orchestrator.JobDefinition)
-			if tc.deploySPS {
-				mutators = append(mutators, func(j *orchestrator.JobDefinition) {
-					j.Pathways.DeploySPS = true
-					j.CommandToRun = ""
-				})
-			}
-			manifest, err := generatePathwaysTestManifest(t, "", tc.headless, tc.sidecar, tc.ramdiskDir, mounts, mutators...)
-			if err != nil {
-				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
-			}
-			if err := ValidateJobSetManifest(manifest); err != nil {
-				t.Fatalf("ValidateJobSetManifest failed: %v\n%s", err, manifest)
-			}
-
-			workerTmpl, headTmpl, err := extractPathwaysPodTemplates(manifest)
-			if err != nil {
-				t.Fatalf("extractPathwaysPodTemplates failed: %v", err)
-			}
-			if workerTmpl == nil || headTmpl == nil {
-				t.Fatalf("missing pathways-head or worker pod template in manifest:\n%s", manifest)
-			}
-
-			wantHeadAnnot := ""
-			if tc.wantHeadVols {
-				wantHeadAnnot = "true"
-			}
-			if got := headTmpl.Annotations["gke-gcsfuse/volumes"]; got != wantHeadAnnot {
-				t.Errorf("pathways-head gke-gcsfuse/volumes = %q, want %q", got, wantHeadAnnot)
-			}
-			if tc.wantHeadVols {
-				for _, vol := range userVols {
-					if findPodVolume(&headTmpl.Spec, vol) == nil {
-						t.Errorf("pathways-head missing volume %q", vol)
-					}
-				}
-				wc := findContainer(&headTmpl.Spec, "workload-container")
-				if wc == nil {
-					t.Fatalf("workload-container not found in pathways-head")
-				}
-				gotMounts := volumeMountPaths(wc)
-				for vol, wantPath := range map[string]string{"vol-0": "/data", "vol-1": "/host", "vol-2": "/mnt/pvc"} {
-					if gotMounts[vol] != wantPath {
-						t.Errorf("workload-container mount %q = %q, want %q", vol, gotMounts[vol], wantPath)
-					}
-				}
-			} else {
-				assertNoPodVolumes(t, "pathways-head", &headTmpl.Spec, userVols...)
-			}
-
-			wantWorkerAnnot := ""
-			if tc.wantWorkerVols {
-				wantWorkerAnnot = "true"
-			}
-			if got := workerTmpl.Annotations["gke-gcsfuse/volumes"]; got != wantWorkerAnnot {
-				t.Errorf("worker gke-gcsfuse/volumes = %q, want %q", got, wantWorkerAnnot)
-			}
-			if tc.wantWorkerVols {
-				for _, vol := range userVols {
-					if findPodVolume(&workerTmpl.Spec, vol) == nil {
-						t.Errorf("worker missing volume %q", vol)
-					}
-				}
-				for _, cName := range []string{"colocated-python-sidecar", "pathways-worker"} {
-					c := findContainer(&workerTmpl.Spec, cName)
-					if c == nil {
-						t.Fatalf("worker container %q not found", cName)
-					}
-					gotMounts := volumeMountPaths(c)
-					for vol, wantPath := range map[string]string{"vol-0": "/data", "vol-1": "/host", "vol-2": "/mnt/pvc"} {
-						if gotMounts[vol] != wantPath {
-							t.Errorf("%s mount %q = %q, want %q", cName, vol, gotMounts[vol], wantPath)
-						}
-					}
-				}
-			} else {
-				assertNoPodVolumes(t, "worker", &workerTmpl.Spec, userVols...)
-				assertWorkerMTCVolumes(t, &workerTmpl.Spec, tc.ramdiskDir, false)
-			}
+			workerTmpl, headTmpl := renderPathwaysPodTemplatesForTest(t, tc.headless, tc.deploySPS, tc.sidecar, tc.ramdiskDir, mounts)
+			assertPathwaysHeadUserMountGating(t, headTmpl, tc.wantHeadVols, userVols, userMounts)
+			assertPathwaysWorkerUserMountGating(t, workerTmpl, tc.wantWorkerVols, tc.ramdiskDir, userVols, userMounts)
 		})
 	}
 }
