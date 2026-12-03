@@ -515,9 +515,10 @@ class TestBuildWheel(_FakeRepo):
         self.assertIn("hpc-toolkit", meta["Keywords"].split(","))
         self.assertNotIn("Operating System :: Microsoft :: Windows", meta.get_all("Classifier"))
         self.assertEqual(meta["Description-Content-Type"], "text/markdown")
-        self.assertIn(f"uv tool install {NAME}", meta.get_payload())
-        self.assertIn("runtime agent\nskills", meta.get_payload())
-        self.assertIn("AGENTS.md", meta.get_payload())
+        payload = " ".join(meta.get_payload().split())
+        self.assertIn(f"uv tool install {NAME}", payload)
+        self.assertIn("runtime agent skills", payload)
+        self.assertIn("AGENTS.md", payload)
 
     def test_same_inputs_give_identical_wheels(self):
         with open(self.build(), "rb") as f:

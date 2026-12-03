@@ -222,12 +222,12 @@ Every reference to `gcluster` or `./gcluster` below applies to **any** invocatio
 
 ### 0. Ensure `gcluster` is available
 
-Inside a Cluster Toolkit source checkout (including any subfolder—where the root from `git rev-parse --show-toplevel`, or the current directory if unpacked without `.git`, has a `Makefile` and a `go.mod` declaring `module hpc-toolkit`), verify `<root>/gcluster` exists or build it via `make` at that root. Outside a Cluster Toolkit source checkout (PyPI install, release bundle, or the user's own project—even if it has a `Makefile`, `cmd/`, and `examples/`), do **not** run `make` — use `gcluster` on `PATH` (or `./gcluster` inside an extracted bundle directory) (run `gcluster` commands directly in the shell rather than delegating simple checks to subagents):
+Inside a Cluster Toolkit source checkout (including any subfolder—where the root from `git rev-parse --show-toplevel`, or the current directory if unpacked without `.git`, has a `Makefile` and a `go.mod` declaring `module hpc-toolkit`), verify `<root>/gcluster` exists or build it via `make` at that root, and use `<root>/gcluster` (or `cd` to that root) for the commands below. Outside a Cluster Toolkit source checkout (PyPI install, release bundle, or the user's own project—even if it has a `Makefile`, `cmd/`, and `examples/`), do **not** run `make` — use `gcluster` on `PATH` (or `./gcluster` inside an extracted bundle directory) (run `gcluster` commands directly in the shell rather than delegating simple checks to subagents):
 
 ```bash
 # Inside a Cluster Toolkit source checkout (check repo root's go.mod, not just Makefile/cmd/examples):
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-grep -qx 'module hpc-toolkit' "$root/go.mod" 2>/dev/null && test -f "$root/Makefile" && { test -x "$root/gcluster" || make -C "$root"; }
+grep -qE '^module hpc-toolkit[[:space:]]*$' "$root/go.mod" 2>/dev/null && test -f "$root/Makefile" && { test -x "$root/gcluster" || make -C "$root"; }
 
 # Outside a Cluster Toolkit source checkout (PyPI install on PATH or extracted release bundle):
 command -v gcluster || test -x ./gcluster
@@ -254,7 +254,7 @@ Use `./gcluster explain` or search [`skills/cluster-blueprint-assistant/referenc
 ./gcluster expand <blueprint.yaml> --vars project_id=<project>
 
 # Or search the catalog directly by scheduler, machine type, storage, or module source
-# (in a checkout: skills/...; from an installed package or bundle, use its installed skills folder):
+# (in a checkout: skills/...; from a PyPI install: <prefix>/share/cluster-toolkit/skills/...):
 grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog.yaml
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
