@@ -64,7 +64,7 @@ locals {
   # other than the default Compute Engine one needs read access to it. A
   # user-provided bucket (startup_script_path) is left as it is.
   startup_script_bucket_viewers = (
-    local.startup_script_gcs_bucket_path == null && local.startup_script_service_account != null
+    local.startup_script_gcs_bucket_path == null && local.startup_script_service_account != null && local.startup_script_service_account != ""
   ) ? ["serviceAccount:${local.startup_script_service_account}"] : []
 }
 
