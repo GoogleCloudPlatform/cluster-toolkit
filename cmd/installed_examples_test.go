@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -443,7 +444,7 @@ func (s *MySuite) TestExplainInstalledExampleTellsToCopyDeploymentFile(c *C) {
 	c.Assert(err, IsNil)
 	// gcluster won't read -d examples/... from here, so explain names a local
 	// copy and says where to copy it from.
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentPath, Equals, "hpc-test-deployment.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
@@ -461,7 +462,7 @@ func (s *MySuite) TestExplainKeepsLocalDeploymentFile(c *C) {
 
 	res, err := explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -490,7 +491,7 @@ func (s *MySuite) TestExplainFromCheckoutSubfolderDoesNotCopyOntoItself(c *C) {
 	for _, target := range []string{"hpc-test.yaml", "examples/hpc-test.yaml"} {
 		res, err := explainJSON(c, target)
 		c.Assert(err, IsNil, Commentf("target %q", target))
-		c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
+		c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml", Commentf("target %q", target))
 		c.Check(res.DeploymentCopyFrom, Equals, "", Commentf("target %q", target))
 	}
 }
@@ -512,7 +513,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	// Paths are shown as examples/..., not as paths inside the install folder,
 	// and the deployment file is copied first.
 	c.Check(res.Path, Equals, "examples/hpc-test.yaml")
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, depl)
 
 	// If the user already has a file with that name here, it is used, not
@@ -520,7 +521,7 @@ func (s *MySuite) TestExplainInstalledExampleFromOlderCheckout(c *C) {
 	c.Assert(os.WriteFile("hpc-test-deployment.yaml", []byte("vars:\n  project_id: mine\n"), 0o644), IsNil)
 	res, err = explainJSON(c, "examples/hpc-test.yaml")
 	c.Assert(err, IsNil)
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
 	c.Check(res.DeploymentCopyFrom, Equals, "")
 }
 
@@ -540,6 +541,74 @@ func (s *MySuite) TestExplainInstalledFileShadowedByCheckout(c *C) {
 	res, err := explainJSON(c, installedBP)
 	c.Assert(err, IsNil)
 	c.Check(res.Path, Equals, filepath.ToSlash(installedBP))
-	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
+	c.Check(res.DeployCommand, Equals, execPath()+" deploy -d hpc-test-deployment.yaml "+filepath.ToSlash(installedBP))
 	c.Check(res.DeploymentCopyFrom, Equals, installedDepl)
+}
+
+// runAs makes execPath see gcluster started as args0, with only pathDir on
+// PATH. It returns a function that undoes the changes.
+func runAs(c *C, args0, pathDir string) func() {
+	oldArgs0, oldPath := os.Args[0], os.Getenv("PATH")
+	os.Args[0] = args0
+	c.Assert(os.Setenv("PATH", pathDir), IsNil)
+	return func() {
+		os.Args[0] = oldArgs0
+		_ = os.Setenv("PATH", oldPath)
+	}
+}
+
+func (s *MySuite) TestExplainSuggestsGclusterFromPath(c *C) {
+	share, restore := fakeInstall(c)
+	defer restore()
+	c.Assert(os.WriteFile(filepath.Join(share, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	defer runAs(c, "gcluster", c.MkDir())() // e.g. installed with pip and run from PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy -d hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	out, err := runExplainForTest()
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*Run 'gcluster explain <path>'.*")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run 'gcluster explain' to list.*")
+
+	_, err = runExplainForTest("nosuchscheduler", "nosuchgpu")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*or run 'gcluster explain' to list.*")
+
+	// A blueprint without a companion deployment file.
+	c.Assert(os.Remove(filepath.Join(share, "examples", "hpc-test-deployment.yaml")), IsNil)
+	res, err = explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "gcluster deploy examples/hpc-test.yaml")
+
+	// No blueprints anywhere: the spec search suggests explaining a module.
+	noInstall(c)
+	_, err = runExplainForTest("slurm")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*no blueprints found under .*run 'gcluster explain <module>'.*")
+}
+
+func (s *MySuite) TestExplainSuggestsLocalGclusterInCheckout(c *C) {
+	if runtime.GOOS == "windows" {
+		c.Skip("uses a POSIX executable file")
+	}
+	_, restore := fakeInstall(c)
+	defer restore()
+	root := fakeCheckout(c)
+	c.Assert(os.WriteFile(filepath.Join(root, "examples", "hpc-test-deployment.yaml"), []byte("vars:\n  project_id: \"\"\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(root, "gcluster"), []byte("#!/bin/sh\n"), 0o755), IsNil)
+	c.Assert(os.Chdir(root), IsNil)
+	defer runAs(c, "./gcluster", c.MkDir())() // built with make, not on PATH
+
+	res, err := explainJSON(c, "examples/hpc-test.yaml")
+	c.Assert(err, IsNil)
+	c.Check(res.DeployCommand, Equals, "./gcluster deploy -d examples/hpc-test-deployment.yaml examples/hpc-test.yaml")
+
+	_, err = runExplainForTest("examples/nope.yaml")
+	c.Assert(err, NotNil)
+	c.Check(err.Error(), Matches, ".*run '\\./gcluster explain' to list.*")
 }
