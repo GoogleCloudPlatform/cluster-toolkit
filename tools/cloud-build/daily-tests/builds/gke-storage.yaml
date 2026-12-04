@@ -161,7 +161,7 @@ steps:
                 trap - EXIT ERR
                 set +e
 
-                # Kill and wait on ANSIBLE_PID in the parent shell because bash `wait`
+                # Kill and wait on ANSIBLE_PID in the parent shell because bash wait
                 # only works on direct children of the current shell process.
                 if [ "\$${RUN_CLEANUP:-false}" = "true" ]; then
                   if [ -n "\$${ANSIBLE_PID:-}" ]; then
@@ -178,20 +178,23 @@ steps:
                 fi
 
                 if [ -n "\$${ZONE:-}" ]; then
+                  local pool pool_deleted attempt delete_output
                   for pool in "\$${CREATED_POOLS[@]}"; do
                     echo "Cleaning up storage pool \$${pool} in \$${ZONE}..."
                     pool_deleted=false
                     for attempt in {1..12}; do
-                      if ! gcloud compute storage-pools describe "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" >/dev/null 2>&1; then
+                      if delete_output=\$(gcloud compute storage-pools delete "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet 2>&1); then
+                        pool_deleted=true
+                        break
+                      elif [[ "\$${delete_output}" == *"was not found"* || "\$${delete_output}" == *"NOT_FOUND"* ]]; then
                         pool_deleted=true
                         break
                       fi
-                      if gcloud compute storage-pools delete "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet; then
-                        pool_deleted=true
-                        break
+                      echo "Delete attempt \$${attempt}/12 for \$${pool} failed: \$${delete_output}" >&2
+                      if [ "\$${attempt}" -lt 12 ]; then
+                        echo "Waiting 15s for disks to detach before retrying deletion of \$${pool}..."
+                        sleep 15
                       fi
-                      echo "Waiting 15s for disks to detach before retrying deletion of \$${pool} (attempt \$${attempt}/12)..."
-                      sleep 15
                     done
                     if [ "\$${pool_deleted}" != "true" ]; then
                       echo "ERROR: Failed to delete storage pool \$${pool} in \$${ZONE} after 12 attempts." >&2
