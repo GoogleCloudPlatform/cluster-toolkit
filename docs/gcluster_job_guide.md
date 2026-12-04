@@ -95,7 +95,7 @@ Pass `--enable-ml-diagnostics` to `gcluster job submit` to collect metrics and p
 * **Cluster setup:** Keep `enable_ml_diagnostics: true` in `gke-cluster` (enabled by default in GKE TPU blueprints). For on-demand profiling and continuous snapshots, also set `enable_ml_diagnostics_daemon: true`.
 * **Jobs using the Python SDK:** Pass `--service-account` (for example, `workload-identity-k8s-sa`) and keep `JobSet` installed on the cluster (GKE does not auto-configure basic `Job` workloads for the SDK). Both on-demand profiling and continuous snapshots work with `--service-account`.
 * **Jobs without the Python SDK:** Plain jobs that start a profiler server on port `9999` (for example, `jax.profiler.start_server(9999)`) work without `--service-account` on GKE `1.36.4-gke.1247000` or later. GKE detects the job automatically and saves profiles to your project's default regional ML Diagnostics bucket.
-* **Custom collector image (`--ml-diagnostics-image`):** Passing a custom image relies on the cluster namespace having the `managed-mldiagnostics-gke: "true"` label (set automatically by Cluster Toolkit blueprints) for the Python SDK to auto-detect your cluster.
+* **Custom collector image (`--ml-diagnostics-image`):** When set, `gcluster` omits the `managed-mldiagnostics-gke: "true"` label from the `JobSet`. Metrics collection does not need that label, but if your job also uses the Python SDK on GKE, the namespace still needs `managed-mldiagnostics-gke: "true"` (set automatically by Cluster Toolkit blueprints) for the SDK to auto-detect your cluster.
 
 ## 2. Prepare Sample Application Code
 
