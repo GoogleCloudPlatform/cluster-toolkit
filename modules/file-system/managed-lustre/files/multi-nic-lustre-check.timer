@@ -17,7 +17,7 @@ Description=Periodically restore Multi-NIC Lustre rail routes
 
 [Timer]
 OnActiveSec=10s
-OnUnitActiveSec=10s
+OnUnitInactiveSec=10s
 AccuracySec=1s
 
 [Install]

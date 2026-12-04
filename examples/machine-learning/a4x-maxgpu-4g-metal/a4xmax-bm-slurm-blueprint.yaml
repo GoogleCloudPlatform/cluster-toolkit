@@ -45,23 +45,17 @@ vars:
   enable_multinic: true
   multinic_client_tag: $(vars.deployment_name)-multinic-client
 
-  # Points LNet at the node's default-route interface before the Lustre mount.
-  # The image pins LNet to eth0 (configure_lnet_image.sh), but the host NICs on
-  # the controller, login and compute nodes are not named eth0. On compute
-  # nodes with Multi-NIC enabled, the Multi-NIC cloud-config replaces this.
+  # Writes /etc/modprobe.d/lnet.conf with nic0, the default-route interface
+  # (host NICs are not eth0), from cloud-init bootcmd: after the network is up
+  # and before any Lustre mount, on every boot. Multi-NIC's lustre.conf
+  # overrides it with both rails. Keep on one line without ": " or " #".
+  lnet_primary_nic_bootcmd: >-
+    IFACE=`ip route show default | awk '/default/ {print $5; exit}'`;
+    [ -z "$IFACE" ] || echo "options lnet networks=\"tcp($IFACE)\"" > /etc/modprobe.d/lnet.conf
   lnet_primary_nic_user_data: |
     #cloud-config
-    runcmd:
-    - |
-      INTERFACE=`ip route | grep default | awk '{print $5}' | head -n 1`
-      if [ -z "$INTERFACE" ]; then
-        INTERFACE=`ip -o link show | awk -F': ' '{print $2}' | grep -v lo | head -n 1`
-      fi
-      if [ -n "$INTERFACE" ]; then
-        echo "options lnet networks=\"tcp($INTERFACE)\"" | tee /etc/modprobe.d/lnet.conf
-      else
-        echo "ERROR: Could not detect primary interface"
-      fi
+    bootcmd:
+    - $(vars.lnet_primary_nic_bootcmd)
 
   # Cluster Settings
   disk_size_gb: 100 # It is recommended to have at least 100 GB per node.
@@ -408,13 +402,6 @@ deployment_groups:
           set -e -x
           echo "Enabling openibd service..."
           sudo systemctl enable openibd
-      - type: shell
-        destination: configure_lnet_image.sh
-        content: |
-          #!/bin/bash
-          set -e -x
-          echo "Configuring LNet to use eth0 in the image..."
-          echo 'options lnet networks="tcp(eth0)"' | sudo tee /etc/modprobe.d/lnet.conf
 
 - group: image
   modules:
@@ -512,6 +499,10 @@ deployment_groups:
         enabled: $(vars.enable_multinic)
         psa_ip_ranges: [$(private_service_access.cidr_range)]
         client_tags: [$(vars.multinic_client_tag)]
+        # Same nic0 LNet setting as the controller and login nodes, so a
+        # compute node that falls back to single-rail still mounts /home.
+        extra_cloud_config:
+          bootcmd: [$(vars.lnet_primary_nic_bootcmd)]
       per_unit_storage_throughput: $(vars.per_unit_storage_throughput)
     outputs:
     - network_storage

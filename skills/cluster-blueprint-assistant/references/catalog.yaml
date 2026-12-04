@@ -3171,7 +3171,8 @@ blueprints:
     instance_image:
       family: $(vars.built_image_family)
       project: $(vars.project_id)
-    lnet_primary_nic_user_data: "#cloud-config\nruncmd:\n- |\n  INTERFACE=`ip route | grep default | awk '{print $5}' | head -n 1`\n  if [ -z \"$INTERFACE\" ]; then\n    INTERFACE=`ip -o link show | awk -F': ' '{print $2}' | grep -v lo | head -n 1`\n  fi\n  if [ -n \"$INTERFACE\" ]; then\n    echo \"options lnet networks=\\\"tcp($INTERFACE)\\\"\" | tee /etc/modprobe.d/lnet.conf\n  else\n    echo \"ERROR: Could not detect primary interface\"\n  fi\n"
+    lnet_primary_nic_bootcmd: "IFACE=`ip route show default | awk '/default/ {print $5; exit}'`; [ -z \"$IFACE\" ] || echo \"options lnet networks=\\\"tcp($IFACE)\\\"\" > /etc/modprobe.d/lnet.conf"
+    lnet_primary_nic_user_data: "$(\"#cloud-config\\nbootcmd:\\n- ${vars.lnet_primary_nic_bootcmd}\\n\")"
     local_ssd_mountpoint: /mnt/localssd
     login_machine_type: c4a-standard-4
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"

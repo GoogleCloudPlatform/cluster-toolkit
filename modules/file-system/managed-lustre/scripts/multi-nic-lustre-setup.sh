@@ -58,18 +58,20 @@ md_get() {
 	done
 }
 
-# Prints the interface holding the main-table default route (nic0), waiting
-# until the deadline for DHCP to restore it. Prints nothing on timeout.
+# Prints nic0's Linux interface name: the interface whose MAC matches the
+# metadata network-interfaces/0/mac, else the one holding the main-table
+# default route. Prints nothing if neither is found. md_get retries through
+# the first-boot DHCP gap described above it.
 primary_nic() {
-	local nic
-	while :; do
-		nic="$(ip route show default 2>/dev/null | awk '/default/ {print $5}' | head -n 1)"
-		if [[ -n "$nic" ]] || ((SECONDS >= DEADLINE)); then
-			printf '%s' "$nic"
-			return 0
-		fi
-		sleep 1
-	done
+	local mac addr
+	mac="$(md_get network-interfaces/0/mac)" || mac=""
+	addr="$(grep -lxF "${mac:-none}" /sys/class/net/*/address 2>/dev/null | head -n 1)"
+	if [[ -n "$addr" ]]; then
+		addr="${addr%/address}"
+		printf '%s' "${addr##*/}"
+		return 0
+	fi
+	ip route show default 2>/dev/null | awk '/default/ {print $5; exit}'
 }
 
 # --check: run periodically by multi-nic-lustre-check.timer. When a rail NIC
@@ -80,39 +82,60 @@ primary_nic() {
 # back the default route and source rule of each rail recorded by the last
 # full run. Logs (at notice level) only when it repairs something.
 if [[ "${1:-}" == "--check" ]]; then
-	[[ -r /run/multi-nic-lustre/rails ]] || exit 0
+	STATE_DIR=/run/multi-nic-lustre
+	# Empty or missing: no rails were configured (single-rail), nothing to do.
+	[[ -s "${STATE_DIR}/rails" ]] || exit 0
+	# Cleared when a rail has no address or no route yet; failed mounts are
+	# retried only once every rail is usable, since LNet fails again otherwise.
+	ready=1
 	while read -r nic table gw; do
 		[[ -n "$nic" && -n "$table" && -n "$gw" ]] || continue
 		ip="$(ip -4 -o addr show dev "$nic" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)"
 		# No address yet: the network manager is mid-reconfigure; next run.
-		[[ -n "$ip" ]] || continue
+		if [[ -z "$ip" ]]; then
+			ready=0
+			continue
+		fi
 		if ! ip route show table "$table" 2>/dev/null | grep -q '^default '; then
-			ip route replace default via "$gw" dev "$nic" table "$table" &&
+			if ip route replace default via "$gw" dev "$nic" table "$table"; then
 				logger -t multi-nic-lustre -p daemon.notice "restored default route for ${nic} in ${table}"
+			else
+				ready=0
+				continue
+			fi
 		fi
 		# Drop rules left for a previous address, then ensure the current one.
 		ip rule show | awk -v t="$table" -v ip="$ip" \
 			'$2 == "from" && $4 == "lookup" && $5 == t && $3 != ip { print $3 }' |
 			while read -r old; do ip rule del from "$old" table "$table"; done
 		if ! ip rule show | grep -qE "from ${ip//./\\.} lookup ${table}( |\$)"; then
-			ip rule add from "$ip" table "$table" &&
+			if ip rule add from "$ip" table "$table"; then
 				logger -t multi-nic-lustre -p daemon.notice "restored rule from ${ip} for ${nic}"
+			else
+				ready=0
+			fi
 		fi
-	done </run/multi-nic-lustre/rails
+	done <"${STATE_DIR}/rails"
+	((ready)) || exit 0
 	# systemd does not retry a failed mount. A boot-time Lustre mount fails if
 	# LNet starts while the guest agent's netplan reload has briefly removed a
 	# NIC's address. Retry only Lustre mount units in the failed state: a mount
 	# the user unmounted is inactive, not failed, and is left alone.
+	# --no-block: a mount that cannot succeed (e.g. Lustre unreachable) would
+	# otherwise hold this run for the mount timeout. At most one retry per unit
+	# per minute, so an outage does not cause a retry every timer tick.
 	systemctl list-units --type=mount --state=failed --no-legend --plain 2>/dev/null |
 		awk '{print $1}' | while read -r unit; do
 		[[ "$(systemctl show -p Type --value "$unit" 2>/dev/null)" == "lustre" ]] || continue
-		if systemctl restart "$unit"; then
-			logger -t multi-nic-lustre -p daemon.notice "remounted ${unit} after a failed mount"
-			# remote-fs.target failed with the mount; re-activate it.
-			systemctl start --no-block remote-fs.target
-		else
-			logger -t multi-nic-lustre -p daemon.warning "retry of failed mount ${unit} failed"
+		stamp="${STATE_DIR}/retry.${unit}"
+		if [[ -e "$stamp" ]] && (($(date +%s) - $(stat -c %Y "$stamp") < 60)); then
+			continue
 		fi
+		touch "$stamp"
+		logger -t multi-nic-lustre -p daemon.notice "retrying failed mount ${unit}"
+		systemctl restart --no-block "$unit"
+		# remote-fs.target failed with the mount; re-activate it.
+		systemctl start --no-block remote-fs.target
 	done
 	exit 0
 fi
@@ -130,7 +153,12 @@ mkdir -p /etc/iproute2
 touch "$RT_TABLES"
 MARKER="# Managed by multi-nic-lustre-setup.sh"
 RAILS_STATE=/run/multi-nic-lustre/rails
-{ mkdir -p "${RAILS_STATE%/*}" && : >"$RAILS_STATE"; } 2>/dev/null || true
+# Rails are collected in a temp file and moved into place only after the rail
+# loop, so --check never reads a partial list and a run that exits early (e.g.
+# a metadata error on a manual restart) keeps the last good list.
+RAILS_TMP="${RAILS_STATE}.tmp.$$"
+trap 'rm -f "$RAILS_TMP"' EXIT
+{ mkdir -p "${RAILS_STATE%/*}" && : >"$RAILS_TMP"; } 2>/dev/null || true
 
 # Configure one secondary rail: $1 = Linux ifname, $2 = gateway from metadata.
 # Returns non-zero if the rail cannot be used.
@@ -173,15 +201,16 @@ setup_rail() {
 		((SECONDS >= DEADLINE)) && return 1
 		sleep 1
 	done
-	ip rule show | grep -qE "from ${ip//./\\.} lookup ${table}( |\$)" ||
-		ip rule add from "$ip" table "$table"
+	if ! ip rule show | grep -qE "from ${ip//./\\.} lookup ${table}( |\$)"; then
+		ip rule add from "$ip" table "$table" || return 1
+	fi
 
 	# Recorded for --check (see above). Best effort: never fail the rail.
-	echo "${nic} ${table} ${gw}" 2>/dev/null >>"$RAILS_STATE" || true
+	echo "${nic} ${table} ${gw}" 2>/dev/null >>"$RAILS_TMP" || true
 }
 
-# Wait for nic0 to have its default route back before reading metadata. This
-# covers the DHCP gap on first boot described above md_get().
+# Resolve nic0 before reading the rest of the metadata. md_get (via
+# primary_nic) covers the DHCP gap on first boot described above md_get().
 PRIMARY_NIC="$(primary_nic)"
 PRIMARY_VPC="$(md_get network-interfaces/0/network)"
 if [[ -z "$PRIMARY_VPC" ]]; then
@@ -210,16 +239,19 @@ while NIC_VPC="$(md_get "network-interfaces/${IDX}/network")" && [[ -n "$NIC_VPC
 done
 
 LUSTRE_CONF=/etc/modprobe.d/lustre.conf
-if [[ -z "$RAILS" ]]; then
+if [[ -z "$RAILS" || -z "$PRIMARY_NIC" ]]; then
 	# Drop rails written on an earlier boot so LNet does not try NICs that are
 	# no longer usable. The file is removed only if this script created it.
 	grep -qxF "$MARKER" "$LUSTRE_CONF" 2>/dev/null && rm -f "$LUSTRE_CONF"
+	# No rails for --check to repair, and no failed mounts for it to retry.
+	rm -f "$RAILS_STATE"
+	[[ -n "$PRIMARY_NIC" ]] || echo "multi-nic-lustre: nic0 interface not found"
 	echo "multi-nic-lustre: no secondary Lustre NIC configured, single-rail mode"
 	exit 0
 fi
+mv -f "$RAILS_TMP" "$RAILS_STATE" 2>/dev/null || true
 
-PRIMARY_NIC="${PRIMARY_NIC:-$(primary_nic)}"
-NETWORKS="tcp0(${PRIMARY_NIC:-eth0}${RAILS})"
+NETWORKS="tcp0(${PRIMARY_NIC}${RAILS})"
 mkdir -p /etc/modprobe.d
 printf '%s\noptions lnet networks="%s" %s\n' "$MARKER" "$NETWORKS" "$LNET_OPTIONS" >"$LUSTRE_CONF"
 

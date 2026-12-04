@@ -313,7 +313,8 @@ With `multinic.enabled`, clients use a second gVNIC as an extra LNet rail so a
 single node can go beyond one NIC's bandwidth. At boot, a systemd unit
 delivered through cloud-init:
 
-* finds every non-primary NIC in the same VPC as nic0;
+* finds nic0 by its metadata MAC address, and every other NIC in the same VPC
+  as nic0;
 * adds a policy route for each (`ip rule from <nic IP> lookup lustre_table_<nic>`
   with a default route via that NIC's gateway). The kernel deletes these routes
   whenever the network manager briefly removes the NIC's address (for example
@@ -394,8 +395,11 @@ unloaded, so an in-progress mount is not disrupted.
 On reboot the Lustre mount comes from `/etc/fstab`. If it fails because LNet
 started while the guest agent's netplan reload had briefly removed a NIC's
 address, `multi-nic-lustre-check.timer` restarts the failed Lustre mount unit
-within about 10 seconds. Only mount units in the failed state are retried; a
-file system that was unmounted on purpose is left alone.
+within about 10 seconds, once every rail has its address and route back. Only
+mount units in the failed state are retried, at most once a minute per unit; a
+file system that was unmounted on purpose is left alone. If no secondary NIC
+can be configured, the node falls back to single-rail and the timer does
+nothing.
 
 To verify on a client:
 
