@@ -52,27 +52,36 @@
                     (minForms.val() == '' || (totalForms.val() - minForms.val() > 0));
             },
 
+            createActionLink = function(cssClass, text) {
+                return $(document.createElement('a'))
+                    .attr({
+                        'class': cssClass,
+                        href: '#'
+                    })
+                    .text(text);
+            },
+
             insertDeleteLink = function(row) {
                 var delCssSelector = $.trim(options.deleteCssClass).replace(/\s+/g, '.'),
                     addCssSelector = $.trim(options.addCssClass).replace(/\s+/g, '.');
 
-                var delButtonHTML = '<a class="' + options.deleteCssClass + '" href="javascript:void(0)">' + options.deleteText +'</a>';
+                var delButton = createActionLink(options.deleteCssClass, options.deleteText);
                 if (options.deleteContainerClass) {
                     // If we have a specific container for the remove button,
                     // place it as the last child of that container:
-                    row.find('[class*="' + options.deleteContainerClass + '"]').append(delButtonHTML);
+                    row.find('[class*="' + options.deleteContainerClass + '"]').append(delButton);
                 } else if (row.is('TR')) {
                     // If the forms are laid out in table rows, insert
                     // the remove button into the last table cell:
-                    row.children(':last').append(delButtonHTML);
+                    row.children(':last').append(delButton);
                 } else if (row.is('UL') || row.is('OL')) {
                     // If they're laid out as an ordered/unordered list,
                     // insert an <li> after the last list item:
-                    row.append('<li>' + delButtonHTML + '</li>');
+                    row.append($(document.createElement('li')).append(delButton));
                 } else {
                     // Otherwise, just insert the remove button as the
                     // last child element of the form's container:
-                    row.append(delButtonHTML);
+                    row.append(delButton);
                 }
 
                 // Check if we're under the minimum number of forms - not to display delete link at rendering
@@ -132,10 +141,19 @@
                 if (del.is(':checked')) {
                     // If an inline formset containing deleted forms fails validation, make sure
                     // we keep the forms hidden (thanks for the bug report and suggested fix Mike)
-                    del.before('<input type="hidden" name="' + del.attr('name') +'" id="' + del.attr('id') +'" value="on" />');
+                    del.before($(document.createElement('input')).attr({
+                        type: 'hidden',
+                        name: del.attr('name'),
+                        id: del.attr('id'),
+                        value: 'on'
+                    }));
                     row.hide();
                 } else {
-                    del.before('<input type="hidden" name="' + del.attr('name') +'" id="' + del.attr('id') +'" />');
+                    del.before($(document.createElement('input')).attr({
+                        type: 'hidden',
+                        name: del.attr('name'),
+                        id: del.attr('id')
+                    }));
                 }
                 // Hide any labels associated with the DELETE checkbox:
                 $('label[for="' + del.attr('id') + '"]').hide();
@@ -182,23 +200,25 @@
             // FIXME: Perhaps using $.data would be a better idea?
             options.formTemplate = template;
 
-            var addButtonHTML = '<a class="' + options.addCssClass + '" href="javascript:void(0)">' + options.addText + '</a>';
+            var addButtonEl = createActionLink(options.addCssClass, options.addText);
             if (options.addContainerClass) {
                 // If we have a specific container for the "add" button,
                 // place it as the last child of that container:
                 var addContainer = $('[class*="' + options.addContainerClass + '"');
-                addContainer.append(addButtonHTML);
+                addContainer.append(addButtonEl);
                 addButton = addContainer.find('[class="' + options.addCssClass + '"]');
             } else if ($$.is('TR')) {
                 // If forms are laid out as table rows, insert the
                 // "add" button in a new table row:
                 var numCols = $$.eq(0).children().length,   // This is a bit of an assumption :|
-                    buttonRow = $('<tr><td colspan="' + numCols + '">' + addButtonHTML + '</tr>').addClass(options.formCssClass + '-add');
+                    buttonRow = $(document.createElement('tr'))
+                        .addClass(options.formCssClass + '-add')
+                        .append($(document.createElement('td')).attr('colspan', numCols).append(addButtonEl));
                 $$.parent().append(buttonRow);
                 addButton = buttonRow.find('a');
             } else {
                 // Otherwise, insert it immediately after the last form:
-                $$.filter(':last').after(addButtonHTML);
+                $$.filter(':last').after(addButtonEl);
                 addButton = $$.filter(':last').next();
             }
 

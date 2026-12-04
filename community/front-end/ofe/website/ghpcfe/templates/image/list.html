@@ -140,23 +140,21 @@ document.addEventListener("DOMContentLoaded", function() {
         confirmationMessage += "image?";
       }
       if (confirm(confirmationMessage)) {
-        // User confirmed, perform the delete action
-        var form = document.createElement("form");
-        form.method = "POST";
-        form.action = url;
+        // Validate that the target URL is a safe relative path on the same origin
+        if (!url || !url.startsWith("/") || url.startsWith("//")) {
+          return;
+        }
+        var parsedUrl = new URL(url, window.location.origin);
+        if (parsedUrl.origin !== window.location.origin) {
+          return;
+        }
 
-        // Create a hidden input field for the CSRF token
-        var csrfToken = document.createElement("input");
-        csrfToken.type = "hidden";
-        csrfToken.name = "csrfmiddlewaretoken";
-        csrfToken.value = "{{ csrf_token }}"; // Django template tag for CSRF token
-        form.appendChild(csrfToken);
+        // User confirmed, perform the delete action via AJAX with CSRF token
+        var formData = new FormData();
+        formData.append("csrfmiddlewaretoken", "{{ csrf_token }}");
 
-        document.body.appendChild(form);
-
-        // Submit the form via AJAX
         var xhr = new XMLHttpRequest();
-        xhr.open(form.method, form.action);
+        xhr.open("POST", parsedUrl.pathname + parsedUrl.search);
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
         xhr.onload = function() {
           if (xhr.status === 200) {
@@ -170,10 +168,7 @@ document.addEventListener("DOMContentLoaded", function() {
             }
           }
         };
-        xhr.send(new FormData(form));
-
-        // Clean up the form
-        document.body.removeChild(form);
+        xhr.send(formData);
       } else {
         // User canceled, do nothing
       }
