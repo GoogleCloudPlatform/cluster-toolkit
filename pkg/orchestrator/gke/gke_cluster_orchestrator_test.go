@@ -87,7 +87,6 @@ func TestListVolumes_PinsNamedCluster(t *testing.T) {
 	const describeCmd = "gcloud container clusters describe " + testCluster + " --location " + testLocation + " --project " + testProject + " --format=json"
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		describeCmd: {{ExitCode: 0, Stdout: `{"controlPlaneEndpointsConfig":{"dnsEndpointConfig":{"allowExternalTraffic":true,"endpoint":"` + testDNSHost + `"}}}`}},
-		probeCmd:    {{ExitCode: 0}},
 		pvcCmd:      {{ExitCode: 0, Stdout: `{"items": [{"metadata": {"name": "pvc-1"}, "spec": {"storageClassName": "standard"}}]}`}},
 	})
 	orc := newTestGKEOrchestrator(exec)
@@ -123,7 +122,6 @@ func TestListVolumes_UsesResolvedLocationForContext(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		describeZone:   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404"}},
 		describeRegion: {{ExitCode: 0, Stdout: `{"controlPlaneEndpointsConfig":{"dnsEndpointConfig":{"allowExternalTraffic":true,"endpoint":"` + testDNSHost + `"}}}`}},
-		probeCmd:       {{ExitCode: 0}},
 		pvcCmd:         {{ExitCode: 0, Stdout: `{"items": []}`}},
 	})
 	orc := newTestGKEOrchestrator(exec)

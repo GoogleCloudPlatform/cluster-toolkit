@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -79,6 +80,9 @@ func init() {
 		initColor()
 		initTelemetry(cmd, args)
 	}
+
+	cluster.OnTelemetryProjectResolved = setTelemetryProjectID
+	job.OnTelemetryProjectResolved = setTelemetryProjectID
 
 	rootCmd.AddCommand(cluster.ClusterCmd)
 	rootCmd.AddCommand(job.JobCmd)
@@ -151,7 +155,7 @@ Commit info: {{index .Annotations "commitInfo"}}
 
 func initTelemetry(cmd *cobra.Command, args []string) {
 	if err := config.InitUserConfig(); err == nil {
-		telemetryCollector = telemetry.NewCollector(cmd, args, InstallationMode)
+		telemetryCollector = telemetry.NewCollector(cmd, telemetryArgs(args), InstallationMode)
 		userConfigExists = true
 
 		// Register the fatal hook to flush telemetry on hard failures
@@ -164,6 +168,26 @@ func initTelemetry(cmd *cobra.Command, args []string) {
 			}
 		}
 	}
+}
+
+// telemetryArgs returns args with an example path like examples/hpc-slurm.yaml
+// replaced by the file gcluster will use (see resolveBlueprintPath), so
+// telemetry reads the same blueprint outside a checkout. It doesn't log;
+// resolveBlueprintPath does that once. args itself is not changed.
+func telemetryArgs(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	if _, err := os.Lstat(args[0]); err == nil {
+		return args
+	}
+	found, ok := findExample(args[0])
+	if !ok {
+		return args
+	}
+	args = slices.Clone(args)
+	args[0] = found
+	return args
 }
 
 func initFallbackTelemetryOnError(executedCmd *cobra.Command, err error) {
@@ -190,6 +214,12 @@ func shouldSkipFallbackTelemetry(cmd *cobra.Command) bool {
 func setTelemetryMetadata(key, value string) {
 	if telemetryCollector != nil {
 		telemetryCollector.SetMetadata(key, value)
+	}
+}
+
+func setTelemetryProjectID(projectID string) {
+	if telemetryCollector != nil {
+		telemetryCollector.SetProjectID(projectID)
 	}
 }
 

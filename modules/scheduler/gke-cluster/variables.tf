@@ -80,9 +80,14 @@ variable "enable_private_ipv6_google_access" {
 }
 
 variable "release_channel" {
-  description = "The release channel of this cluster. Accepted values are `UNSPECIFIED`, `RAPID`, `REGULAR`, `STABLE` and `EXTENDED`. Refer this documentation for more details: https://docs.cloud.google.com/kubernetes-engine/docs/concepts/release-channels#channels"
+  description = "The release channel of this cluster. Accepted values are `RAPID`, `REGULAR`, `STABLE` and `EXTENDED`. `UNSPECIFIED` (no release channel) is still accepted but is deprecated by GKE and is rejected when creating clusters for customers that do not already use it. To hold a cluster on its version while it is enrolled in a channel, use `maintenance_exclusions`. Refer this documentation for more details: https://docs.cloud.google.com/kubernetes-engine/docs/concepts/release-channels#channels"
   type        = string
-  default     = "UNSPECIFIED"
+  default     = "REGULAR"
+
+  validation {
+    condition     = contains(["RAPID", "REGULAR", "STABLE", "EXTENDED", "UNSPECIFIED"], var.release_channel)
+    error_message = "`release_channel` must be one of {RAPID, REGULAR, STABLE, EXTENDED, UNSPECIFIED}. UNSPECIFIED is deprecated by GKE."
+  }
 }
 
 variable "min_master_version" {
@@ -343,7 +348,7 @@ variable "system_node_pool_enable_secure_boot" {
 }
 
 variable "system_node_pool_zones" {
-  description = "The zones to use for the system node pool (and candidate zones for cpu-np when enable_pathways_for_tpus is true, filtered by n4-standard-64 availability). If not specified, the cluster default node zone(s) will be used."
+  description = "The zones to use for the system node pool (and candidate zones for cpu-np when enable_pathways_for_tpus is true, filtered by pathways_cpu_node_pool_machine_type availability). If not specified, the cluster default node zone(s) will be used."
   type        = list(string)
   default     = null
 }
@@ -654,9 +659,44 @@ variable "auto_monitoring_scope" {
 }
 
 variable "enable_pathways_for_tpus" {
-  description = "If true, deploys a dedicated CPU node pool (cpu-np) using n4-standard-64 instances across target zones where n4-standard-64 is available (fails if no target zone supports it or if enable_confidential_nodes is true)."
+  description = "If true, deploys a dedicated CPU node pool (cpu-np) using pathways_cpu_node_pool_machine_type (defaulting to n2d-standard-64 when enable_confidential_nodes is true, or n4-standard-64 otherwise) across target zones where the machine type is available."
   type        = bool
   default     = false
+}
+
+variable "pathways_cpu_node_pool_machine_type" {
+  description = "Machine type for the dedicated Pathways CPU node pool (cpu-np). Defaults to 'n2d-standard-64' if confidential nodes are enabled, or 'n4-standard-64' otherwise. Changing this on an existing cluster recreates the cpu-np nodes (evicting running pathways-head pods, so apply between runs), whereas changing min/max node counts updates autoscaling in place without recreating nodes."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.pathways_cpu_node_pool_machine_type == null || can(regex("^[a-z][a-z0-9-]*$", trimspace(var.pathways_cpu_node_pool_machine_type)))
+    error_message = "pathways_cpu_node_pool_machine_type must be a valid lowercase GCE machine type (e.g. 'n4-standard-64' or 'n2d-standard-64')."
+  }
+}
+
+variable "pathways_cpu_node_pool_total_min_nodes" {
+  description = "Minimum total number of nodes in the dedicated Pathways CPU node pool (cpu-np) across all zones. Set to 1 or more to keep a coordinator node warm and avoid scale-from-zero delays."
+  type        = number
+  default     = 0
+  nullable    = false
+
+  validation {
+    condition     = var.pathways_cpu_node_pool_total_min_nodes >= 0 && floor(var.pathways_cpu_node_pool_total_min_nodes) == var.pathways_cpu_node_pool_total_min_nodes
+    error_message = "pathways_cpu_node_pool_total_min_nodes must be an integer greater than or equal to 0."
+  }
+}
+
+variable "pathways_cpu_node_pool_total_max_nodes" {
+  description = "Maximum total number of nodes in the dedicated Pathways CPU node pool (cpu-np) across all zones."
+  type        = number
+  default     = 100
+  nullable    = false
+
+  validation {
+    condition     = var.pathways_cpu_node_pool_total_max_nodes >= 1 && floor(var.pathways_cpu_node_pool_total_max_nodes) == var.pathways_cpu_node_pool_total_max_nodes
+    error_message = "pathways_cpu_node_pool_total_max_nodes must be an integer greater than or equal to 1."
+  }
 }
 
 variable "enable_vertical_pod_autoscaling" {
@@ -727,6 +767,35 @@ variable "enable_ml_diagnostics" {
   description = "Enables ML Diagnostics on the GKE cluster."
   type        = bool
   default     = false
+}
+
+variable "enable_ml_diagnostics_daemon" {
+  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The node pool service account also needs `roles/storage.objectUser` and `roles/storage.bucketViewer` on the project's ML Diagnostics buckets (`diagon-<project_number>-<region>-*`). The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.enable_ml_diagnostics == true
+    error_message = "Enabling 'enable_ml_diagnostics_daemon' requires 'enable_ml_diagnostics' to be true."
+  }
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.namespace != "diagon"
+    error_message = "'namespace' must not be \"diagon\" when 'enable_ml_diagnostics_daemon' is enabled; the daemon manages its own \"diagon\" namespace."
+  }
+}
+
+variable "ml_diagnostics_daemon_image" {
+  description = "Full container image reference (registry path plus `:tag` or `@sha256:` digest) for the Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest`. Avoid pinning `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling."
+  type        = string
+  default     = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[a-f0-9]{64})?|@sha256:[a-f0-9]{64})$", var.ml_diagnostics_daemon_image))
+    error_message = "ml_diagnostics_daemon_image must be a full container image reference with a registry path and a tag or digest, for example us-central1-docker.pkg.dev/PROJECT/REPO/mldiagnostics-daemon:latest."
+  }
 }
 
 variable "network_policy" {
