@@ -3367,6 +3367,7 @@ blueprints:
     controller_machine_type: n2d-standard-4
     deployment_name: null
     disk_size_gb: 100
+    enable_ml_diagnostics_daemon: false
     instance_image:
       family: aci-tpu-tpu7x-u2404-slurm-2605-amd64
       project: advanced-compute-images
@@ -3394,9 +3395,15 @@ blueprints:
     source: modules/file-system/managed-lustre
     use: [slurm-network, private_service_access]
     settings: [local_mount, name, per_unit_storage_throughput, remote_mount, size_gib]
+  - id: tpu_sa
+    source: modules/project/service-account
+    settings: [conditional_project_roles, name, project_roles]
+  - id: tpu_startup
+    source: modules/scripts/startup-script
+    settings: [bucket_viewers, enable_ml_diagnostics_daemon]
   - id: tpu_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
-    use: [slurm-network]
+    use: [slurm-network, tpu_sa, tpu_startup]
     settings: [accelerator_topology, disk_type, dws_flex, enable_public_ips, enable_spot_vm, machine_type, node_count_dynamic_max, node_count_static, reservation_name]
   - id: tpu_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -3404,7 +3411,7 @@ blueprints:
     settings: [exclusive, is_default, partition_name, resume_timeout, suspend_timeout]
   - id: tpu_dyn_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
-    use: [slurm-network]
+    use: [slurm-network, tpu_sa, tpu_startup]
     settings: [disk_type, dws_flex, enable_public_ips, enable_spot_vm, machine_type, node_count_dynamic_max, node_count_static, reservation_name]
   - id: tpu_dyn_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
@@ -3417,7 +3424,7 @@ blueprints:
   - id: slurm_controller
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     use: [tpu_partition, tpu_dyn_partition, slurm_login, slurm-network, homefs]
-    settings: [enable_controller_public_ips, machine_type]
+    settings: [compute_startup_scripts_timeout, enable_controller_public_ips, machine_type]
 - path: examples/ml-gke.yaml
   blueprint_name: ml-gke
   scheduler: gke

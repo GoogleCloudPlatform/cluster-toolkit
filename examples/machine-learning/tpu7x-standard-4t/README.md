@@ -12,6 +12,7 @@ Follow the instructions [here](https://cloud.google.com/cluster-toolkit/docs/set
 
 ```bash
 gcloud services enable \
+  cloudresourcemanager.googleapis.com \
   compute.googleapis.com \
   iam.googleapis.com \
   lustre.googleapis.com \
@@ -107,6 +108,109 @@ srun -N 8 -p tpu --layout=tpu7x=2x4x4 ~/jax-env/bin/python -c \
 # 3. Run an on-demand job on the dynamic TPU partition (e.g., 2 nodes = 2x2x2):
 srun -N 2 -p tpu-dyn --layout=tpu7x=2x2x2 ~/jax-env/bin/python -c \
   "import jax; jax.distributed.initialize(); print(f'Host {jax.process_index()}: total={jax.device_count()}, local={jax.local_device_count()}')"
+```
+
+### Google Cloud ML Diagnostics (Optional)
+
+Set `enable_ml_diagnostics_daemon: true` in `tpu7x-slurm-deployment.yaml` to
+install and start `diagon-daemon.service` on TPU compute nodes at boot and
+grant the IAM permissions used by Google Cloud ML Diagnostics:
+
+- `roles/hypercomputecluster.editor` on the project (grants project-wide edit
+  and delete access to ML Runs and Hypercompute Cluster resources).
+- `roles/storage.objectUser` and `roles/storage.bucketViewer` scoped to the
+  default regional bucket prefix `diagon-<project_number>-<region>-`. If your
+  workload writes profiles to a custom or cross-region `gcs_path`, grant the
+  compute service account access to that bucket separately.
+
+#### Prerequisites
+
+Enable the Google Cloud ML Diagnostics, Logging, and Monitoring APIs in
+addition to the APIs listed above:
+
+```bash
+gcloud services enable \
+  hypercomputecluster.googleapis.com \
+  logging.googleapis.com \
+  monitoring.googleapis.com \
+  --project=<PROJECT_ID>
+```
+
+Perform the one-time setup to enable Log Analytics on the project's `_Default`
+Cloud Logging bucket before running diagnostics jobs:
+
+```bash
+gcloud logging buckets update _Default \
+  --location=global \
+  --enable-analytics \
+  --project=<PROJECT_ID>
+```
+
+TPU compute nodes also require outbound HTTPS access to
+`us-central1-apt.pkg.dev` and `packages.cloud.google.com` to install the daemon
+package during startup.
+
+#### Notes
+
+- **Dedicated TPU service account:** TPU compute nodes
+  (`<deployment_name>-tpu`) always use a dedicated service account instead of
+  the default Compute Engine service account, even when
+  `enable_ml_diagnostics_daemon` is `false`, while the Slurm controller stays on
+  the default Compute Engine service account. Read access to the Slurm bucket
+  and startup-script staging bucket is configured automatically for `tpu_sa`.
+  Keep `deployment_name` between 2 and 26 characters so
+  `<deployment_name>-tpu` stays within Google Cloud's 6-to-30-character service
+  account ID limit. If your workloads rely on extra default service account
+  permissions, add those roles to `tpu_sa`.
+- **Locked-down projects without default Editor:** In projects where the default
+  Compute Engine service account
+  (`<project_number>-compute@developer.gserviceaccount.com`) does not have
+  `roles/editor`, ensure it still has Compute VM/MIG management permissions
+  (such as `roles/compute.instanceAdmin.v1`) and grant it Service Account User
+  (`roles/iam.serviceAccountUser`) on the TPU compute service account so the
+  Slurm controller can launch and scale TPU compute nodes:
+
+  ```bash
+  gcloud iam service-accounts add-iam-policy-binding \
+    "<DEPLOYMENT_NAME>-tpu@<PROJECT_ID>.iam.gserviceaccount.com" \
+    --member="serviceAccount:<PROJECT_NUMBER>-compute@developer.gserviceaccount.com" \
+    --role="roles/iam.serviceAccountUser" \
+    --project="<PROJECT_ID>"
+  ```
+
+- **Enabling or disabling on an existing cluster:** Dynamic nodes (`tpu-dyn`)
+  pick up the updated startup script automatically on their next scale-up.
+  Existing static TPU nodes (`tpu`) do not execute the updated startup script
+  on a simple VM reboot (`gcloud compute instances reset`) because
+  `schedmd-slurm-gcp-v6` skips setup on previously configured VMs. Run this
+  only when nodes are idle (replacing a node deletes and recreates the full
+  slice MIG) and include every node of a multi-node slice:
+
+  ```bash
+  sudo $(which scontrol) update nodename=<nodelist> state=power_down_asap reason="ml-diagnostics"
+  ```
+
+  Use the same replacement step when switching `enable_ml_diagnostics_daemon`
+  from `true` back to `false` if you want fresh static nodes without the
+  daemon installed.
+- **Fail-open boot and version pinning:** If daemon installation fails at boot,
+  the installer cleans up partial APT files, logs a warning, and lets the node
+  finish joining Slurm normally. To lock a specific package version instead of
+  installing the latest release, set `ml_diagnostics_daemon_version` on the
+  `tpu_startup` module.
+- **Workload scope:** Host-based Slurm jobs (for example, Python virtual
+  environments) are supported. Containerized workload profiling is not yet
+  configured by this blueprint.
+
+#### Checking status
+
+On a TPU compute node, verify the daemon and startup logs with:
+
+```bash
+sudo systemctl status diagon-daemon.service
+sudo journalctl -u diagon-daemon.service
+sudo journalctl -t install_ml_diagnostics_agent
+sudo journalctl -u google-startup-scripts.service
 ```
 
 ## Clean Up
