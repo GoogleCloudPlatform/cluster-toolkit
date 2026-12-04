@@ -19,7 +19,7 @@ description: >
   GKE, Batch; CPU, GPU, TPU) and modules with gcluster: inspect module inputs,
   outputs, use: wiring, and GCP APIs; tune nodes, machine types, zones,
   Spot/reservations, Lustre/Filestore; or fix expand/create/deploy errors.
-compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv), gcluster_bundle, or a Cluster Toolkit source checkout."
+compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv, with gcluster init), gcluster_bundle, or a Cluster Toolkit source checkout."
 metadata:
   author: GoogleCloudPlatform
   status: experimental
@@ -254,7 +254,7 @@ Use `./gcluster explain` or search [`skills/cluster-blueprint-assistant/referenc
 ./gcluster expand <blueprint.yaml> --vars project_id=<project>
 
 # Or search the catalog directly by scheduler, machine type, storage, or module source
-# (in a checkout: skills/...; from a PyPI install: <prefix>/share/cluster-toolkit/skills/...):
+# (in a checkout: skills/...; after gcluster init: .agents/skills/... or .claude/skills/...; from a PyPI install: <prefix>/share/cluster-toolkit/skills/...):
 grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog.yaml
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
