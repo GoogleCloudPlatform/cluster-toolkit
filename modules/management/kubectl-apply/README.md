@@ -268,6 +268,8 @@ Because `kubectl-apply` keys its `for_each` map by release name and `helm_releas
 
 #### Step-by-step in-place migration procedure
 
+**Prerequisites:** Ensure you have `terraform` (`>= 1.12.2`), `jq`, and `kubectl` configured with permissions to read and delete Helm release `Secret` objects (typically in the `default` namespace) and to label and annotate the target Kubernetes resources.
+
 This procedure applies to all affected modules and manifests—`gke-cluster` / `pre-existing-gke-cluster` multi-networking (`manifest-netparam-*`, `manifest-netobj-*`), `gke-storage` (`manifest-sc-*`, `manifest-ns-*`, `manifest-pvc-*`), `gke-node-pool` (`manifest-gpudir-*`, `manifest-dranet-*`), and renamed blueprint-level manifests (such as `nccl-config`, `nvidia-dra-driver`, `mpi-operator`, `slurm-namespace`, `inference-gateway`, or CRD manifests):
 
 1. **Regenerate and initialize the deployment directory** with the upgraded `gcluster` binary:
@@ -300,6 +302,7 @@ This procedure applies to all affected modules and manifests—`gke-cluster` / `
 
    ```shell
    BACKUP_DIR=".."
+   mkdir -p "$BACKUP_DIR"
    TIMESTAMP=$(date +%s)
    STATE_BACKUP="${BACKUP_DIR}/terraform_state_backup_${TIMESTAMP}.json"
    SECRETS_BACKUP="${BACKUP_DIR}/helm_secrets_backup_${TIMESTAMP}.yaml"
