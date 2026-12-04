@@ -37,8 +37,8 @@ func validateClusterDirectorFlags(cmd *cobra.Command) error {
 // `gcluster deploy` to override the blueprint's `export_to_cluster_director`
 // setting (true to export/update, false to skip or delete from Cluster Director).
 func addClusterDirectorFlags(c *cobra.Command) *cobra.Command {
-	c.Flags().BoolVar(&flagExportToClusterDirector, "export-to-cluster-director", false,
-		"Export the deployment to Cluster Director, overriding the blueprint's export_to_cluster_director setting (true to export or update, false to skip, or to delete a previous export)")
+	c.Flags().BoolVar(&flagExportToClusterDirector, "export-to-cluster-director", true,
+		"Export the deployment to Cluster Director, overriding the blueprint's export_to_cluster_director setting (on by default; pass =false to skip or delete a previous export, or =true to require export and fail on errors)")
 	return c
 }
 

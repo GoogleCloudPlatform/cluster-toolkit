@@ -157,8 +157,9 @@ func (s *zeroSuite) TestExpandProviders(c *C) {
 }
 
 func (s *zeroSuite) TestExpandClusterDirector(c *C) {
-	// Default: unset stays unset (export is opt-in), so expanded blueprints
-	// of deployments that don't use the feature are unchanged.
+	// Default: unset stays nil in expanded blueprints (so golden copies and
+	// expanded files remain unchanged), while ExportToClusterDirectorEnabled
+	// defaults to true (opt-out).
 	{
 		bp := Blueprint{
 			BlueprintName: "tree",
@@ -166,7 +167,7 @@ func (s *zeroSuite) TestExpandClusterDirector(c *C) {
 		}
 		c.Assert(bp.expandVars(), IsNil)
 		c.Check(bp.ExportToClusterDirector, IsNil)
-		c.Check(bp.ExportToClusterDirectorEnabled(), Equals, false)
+		c.Check(bp.ExportToClusterDirectorEnabled(), Equals, true)
 	}
 
 	// Explicit top-level true -> preserved by expandVars

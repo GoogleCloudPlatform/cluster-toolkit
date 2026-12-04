@@ -110,10 +110,11 @@ func ApplyOverrideToArtifacts(artDir string, enabled bool) error {
 	return bp.Export(expPath)
 }
 
-// PreviousExportSetting returns the export_to_cluster_director decision saved
-// in an existing deployment folder so `gcluster create -w` and `gcluster deploy
-// <bp.yaml> -w` preserve a previous `--export-to-cluster-director` choice when
-// neither the blueprint, deployment file, nor CLI flag sets one explicitly.
+// PreviousExportSetting returns an explicit export_to_cluster_director decision
+// saved in an existing deployment folder so `gcluster create -w` and
+// `gcluster deploy <bp.yaml> -w` preserve a previous `--export-to-cluster-director`
+// choice (such as an opt-out `false` or explicit `true`) when neither the
+// blueprint, deployment file, nor CLI flag sets one explicitly.
 func PreviousExportSetting(deplDir string) (bool, bool) {
 	artDir := modulewriter.ArtifactsDir(deplDir)
 	expPath := filepath.Join(artDir, modulewriter.ExpandedBlueprintName)
@@ -121,9 +122,6 @@ func PreviousExportSetting(deplDir string) (bool, bool) {
 		if prev, _, readErr := config.NewBlueprint(expPath); readErr == nil && prev.ExportToClusterDirector != nil {
 			return *prev.ExportToClusterDirector, true
 		}
-	}
-	if _, hasMarker, err := readMarker(artDir); err == nil && hasMarker {
-		return true, true
 	}
 	return false, false
 }
@@ -587,21 +585,25 @@ func resolveBlueprintClusterID(bp config.Blueprint, deploymentName string, disco
 	return ResolveClusterID(deploymentName, migs)
 }
 
+// exportDecision captures whether export is enabled and whether the setting
+// came from an explicit configuration (CLI flag, deployment file, or blueprint)
+// rather than the opt-out default.
+type exportDecision struct {
+	enabled  bool
+	explicit bool
+}
+
 // effectiveExportDecision resolves whether export is enabled and whether it was
-// explicitly set to false. When neither Override nor Blueprint sets a value
-// (both nil), an existing marker keeps the deployment exported rather than
-// treating an unset field as an opt-out.
-func effectiveExportDecision(bp config.Blueprint, override *bool, hasMarker bool) (enabled bool, explicitlyDisabled bool) {
+// explicitly set. Export is opt-out, so leaving Override and Blueprint unset
+// enables export under the implicit default.
+func effectiveExportDecision(bp config.Blueprint, override *bool) exportDecision {
 	if override != nil {
-		return *override, !*override
+		return exportDecision{enabled: *override, explicit: true}
 	}
 	if bp.ExportToClusterDirector != nil {
-		return *bp.ExportToClusterDirector, !*bp.ExportToClusterDirector
+		return exportDecision{enabled: *bp.ExportToClusterDirector, explicit: true}
 	}
-	if hasMarker {
-		return true, false
-	}
-	return false, false
+	return exportDecision{enabled: true, explicit: false}
 }
 
 // verifyClusterOwnership ensures that an existing Cluster Director record
@@ -629,21 +631,45 @@ func hasClusterContent(c *Cluster) bool {
 }
 
 // Export is called by `gcluster deploy` once the infrastructure is up.
-// Failures fail the command: an export that did not happen must never look
-// like one that did.
+// When export is explicitly enabled (`export_to_cluster_director: true` or
+// `--export-to-cluster-director=true`) or explicitly disabled with an existing
+// export to clean up, failures fail the command. When export runs under the
+// implicit opt-out default, failures log a warning and return nil so
+// deployments without Cluster Director API or IAM setup still succeed.
 func Export(ctx context.Context, opts ExportOptions) error {
 	prevMarker, hasPrevMarker, prevErr := readMarker(opts.ArtifactsDir)
 	if prevErr != nil {
 		return prevErr
 	}
-	enabled, explicitlyDisabled := effectiveExportDecision(opts.Blueprint, opts.Override, hasPrevMarker)
-	if !enabled {
-		if explicitlyDisabled && hasPrevMarker {
+	decision := effectiveExportDecision(opts.Blueprint, opts.Override)
+	if !decision.enabled {
+		if hasPrevMarker {
 			logging.Info("Cluster Director disabled (export_to_cluster_director=false); deleting cluster from Cluster Director...")
 			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
 		}
 		return nil
 	}
+	err := runEnabledExport(ctx, opts, prevMarker, hasPrevMarker)
+	if err != nil && !decision.explicit {
+		warnImplicitExportFailure(err, hasPrevMarker)
+		return nil
+	}
+	return err
+}
+
+func warnImplicitExportFailure(err error, hasPrevMarker bool) {
+	if hasPrevMarker {
+		logging.Warn("Cluster Director update failed (the existing Cluster Director record may be out of date): %v\nTo opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
+		return
+	}
+	if strings.Contains(err.Error(), "export_to_cluster_director: false") {
+		logging.Warn("Skipping Cluster Director export (enabled by default): %v", err)
+		return
+	}
+	logging.Warn("Skipping Cluster Director export (enabled by default): %v\nTo disable export, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
+}
+
+func runEnabledExport(ctx context.Context, opts ExportOptions, prevMarker Marker, hasPrevMarker bool) error {
 	// --only and --skip are not consulted. The exported cluster reflects the
 	// current state of all deployed groups in the deployment, not just the
 	// subset of groups applied by this invocation.
@@ -889,7 +915,7 @@ func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp co
 	if err != nil && !IsNotFound(err) {
 		logging.Warn(`could not delete the previously exported Cluster Director cluster %q: %v
 Delete it by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 			prev.ClusterName, err, prev.ClusterName, prev.ProjectID, prev.Region)
 		return false
 	}
@@ -1031,7 +1057,7 @@ func verifyRemoteClusterForDelete(ctx context.Context, client *Client, m Marker,
 		return false, fmt.Errorf(`could not inspect %q in Cluster Director before deletion: %w%s
 
 Delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 			m.ClusterName, getErr, accessHintSection(getErr, m.ProjectID), m.ClusterName, m.ProjectID, m.Region)
 	}
 	if err := verifyClusterOwnership(existing, m.ClusterName, ownerDeployment); err != nil {
@@ -1059,14 +1085,14 @@ func Delete(ctx context.Context, opts DeleteOptions) error {
 	surviving := func(n config.GroupName) bool {
 		return !isSelected(n) || opts.SkippedGroups[n]
 	}
-	enabled, _ := effectiveExportDecision(opts.Blueprint, opts.Override, true)
-	if enabled && hasTerraformGroupMatching(opts.Blueprint, surviving) {
+	decision := effectiveExportDecision(opts.Blueprint, opts.Override)
+	if decision.enabled && hasTerraformGroupMatching(opts.Blueprint, surviving) {
 		survivingStates, err := gatherTerraformStates(ctx, opts.DeplRoot, opts.Blueprint, surviving)
 		if err != nil {
 			return fmt.Errorf(`cannot verify surviving Terraform state during partial destroy: %w
 
 Delete the exported cluster by hand if all resources were removed:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 				err, m.ClusterName, m.ProjectID, m.Region)
 		}
 		if len(survivingStates) > 0 {
@@ -1081,7 +1107,7 @@ func formatDeleteError(m Marker, err error) error {
 	return fmt.Errorf(`could not delete %q from Cluster Director: %w%s
 
 Delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 		m.ClusterName, err, accessHintSection(err, m.ProjectID), m.ClusterName, m.ProjectID, m.Region)
 }
 
@@ -1217,7 +1243,7 @@ func formatShrinkError(m Marker, prefix, action string, err error) error {
 	return fmt.Errorf(`%s for %q: %w%s
 
 %s, or delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 		prefix, m.ClusterName, err, accessHintSection(err, m.ProjectID), action, m.ClusterName, m.ProjectID, m.Region)
 }
 
