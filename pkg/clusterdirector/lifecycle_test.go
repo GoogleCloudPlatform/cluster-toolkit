@@ -1873,3 +1873,156 @@ func TestAccessHintsIncludedOnInspectAndShrinkErrors(t *testing.T) {
 		t.Errorf("Delete() partial-destroy SERVICE_DISABLED error = %v, want gcloud services enable hint", err)
 	}
 }
+
+func recordStatuses() (*[]string, func(string)) {
+	var got []string
+	return &got, func(s string) { got = append(got, s) }
+}
+
+func assertSingleStatus(t *testing.T, label string, got []string, want string) {
+	t.Helper()
+	if want == "" {
+		if len(got) != 0 {
+			t.Errorf("%s: OnStatus called with %v, want not called", label, got)
+		}
+		return
+	}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("%s: OnStatus = %v, want [%q]", label, got, want)
+	}
+}
+
+func TestExportOnStatusOutcomes(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+
+	// 1. Disabled without prior marker: OnStatus is not called.
+	disabledBp := testBlueprint("us-central1-a")
+	disabledBp.SetExportToClusterDirector(false)
+	statuses, onStatus := recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: disabledBp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("disabled Export() failed: %v", err)
+	}
+	assertSingleStatus(t, "disabled", *statuses, "")
+
+	// 2. Enabled on unexportable (GKE-only) blueprint without prior marker: skipped.
+	gkeBp := testBlueprint("us-central1-a")
+	gkeBp.Groups = []config.Group{{Name: "gke", Modules: []config.Module{{ID: "gke", Kind: config.TerraformKind, Source: "modules/scheduler/gke-cluster"}}}}
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: gkeBp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("skipped Export() failed: %v", err)
+	}
+	assertSingleStatus(t, "skipped", *statuses, StatusSkipped)
+
+	// 3. Fresh create -> exported; re-deploy ALREADY_EXISTS -> updated; opt-out -> deleted.
+	artDir := t.TempDir()
+	deplDir := t.TempDir()
+	bp := testBlueprint("us-central1-a")
+	created := false
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			if !created {
+				created = true
+				_, _ = io.WriteString(w, `{"name":"operations/op-create","done":true}`)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":{"code":409,"status":"ALREADY_EXISTS","message":"exists"}}`)
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodPatch:
+			_, _ = io.WriteString(w, `{"name":"operations/op-patch","done":true}`)
+		case http.MethodDelete:
+			_, _ = io.WriteString(w, `{"name":"operations/op-del","done":true}`)
+		}
+	})
+
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: deplDir, ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("create Export() failed: %v", err)
+	}
+	assertSingleStatus(t, "exported", *statuses, StatusExported)
+
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: deplDir, ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("update Export() failed: %v", err)
+	}
+	assertSingleStatus(t, "updated", *statuses, StatusUpdated)
+
+	optOut := false
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: deplDir, ArtifactsDir: artDir, Blueprint: bp, Override: &optOut, OnStatus: onStatus}); err != nil {
+		t.Fatalf("opt-out Export() failed: %v", err)
+	}
+	assertSingleStatus(t, "opt-out deleted", *statuses, StatusDeleted)
+
+	// 4. Client init failure wraps with Cluster Director context and reports failed.
+	origNew := newCdClient
+	newCdClient = func(context.Context, ...Option) (*Client, error) {
+		return nil, errors.New("could not find Application Default Credentials")
+	}
+	t.Cleanup(func() { newCdClient = origNew })
+	statuses, onStatus = recordStatuses()
+	err := Export(context.Background(), ExportOptions{DeplRoot: deplDir, ArtifactsDir: t.TempDir(), Blueprint: bp, OnStatus: onStatus})
+	if err == nil || !strings.Contains(err.Error(), "Cluster Director client") {
+		t.Fatalf("client-init Export() = %v, want wrapped Cluster Director client error", err)
+	}
+	assertSingleStatus(t, "export failed", *statuses, StatusFailed)
+}
+
+func TestDeleteOnStatusOutcomes(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	bp := testBlueprint("us-central1-a")
+
+	// 1. No marker: OnStatus is not called.
+	statuses, onStatus := recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("no-marker Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "no marker", *statuses, "")
+
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+
+	// 2. Partial destroy shrink -> shrunk.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodPatch:
+			_, _ = io.WriteString(w, `{"name":"operations/op-shrink","done":true}`)
+		case http.MethodDelete:
+			_, _ = io.WriteString(w, `{"name":"operations/op-del","done":true}`)
+		}
+	})
+	statuses, onStatus = recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{
+		DeplRoot:        t.TempDir(),
+		ArtifactsDir:    artDir,
+		Blueprint:       bp,
+		IsGroupSelected: groupSelector([]string{"compute"}, nil),
+		OnStatus:        onStatus,
+	}); err != nil {
+		t.Fatalf("shrink Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "shrunk", *statuses, StatusShrunk)
+
+	// 3. Full delete -> deleted.
+	statuses, onStatus = recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("full Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "deleted", *statuses, StatusDeleted)
+
+	// 4. Delete error -> failed.
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"denied"}}`)
+	})
+	statuses, onStatus = recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err == nil {
+		t.Fatal("expected Delete() error on 403")
+	}
+	assertSingleStatus(t, "delete failed", *statuses, StatusFailed)
+}

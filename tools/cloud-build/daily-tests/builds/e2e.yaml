@@ -112,7 +112,7 @@ steps:
               bash tools/get_binary.sh "" "true"
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
 
-              ./gcluster deploy "\$$BLUEPRINT" --vars="\$$vars" --auto-approve &
+              ./gcluster deploy "\$$BLUEPRINT" --vars="\$$vars" --export-to-cluster-director=true --auto-approve &
               ANSIBLE_PID=\$$!
               wait \$$ANSIBLE_PID
 
@@ -121,7 +121,18 @@ steps:
               ANSIBLE_PID=\$$!
               wait \$$ANSIBLE_PID
 
+              # check deployment was exported to Cluster Director
+              CD_STATE_FILE="/tmp/cd-export-\$${DEPLOYMENT_NAME}.json"
+              python3 tools/python-integration-tests/verify_cluster_director_export.py check-exported --deployment-dir "\$$DEPLOYMENT_NAME" --deployment-name "\$$DEPLOYMENT_NAME" --save-state "\$$CD_STATE_FILE" &
+              ANSIBLE_PID=\$$!
+              wait \$$ANSIBLE_PID
+
               ./gcluster destroy "\$$DEPLOYMENT_NAME" --auto-approve --robust &
+              ANSIBLE_PID=\$$!
+              wait \$$ANSIBLE_PID
+
+              # check Cluster Director export was removed on destroy
+              python3 tools/python-integration-tests/verify_cluster_director_export.py check-deleted --deployment-dir "\$$DEPLOYMENT_NAME" --state-file "\$$CD_STATE_FILE" &
               ANSIBLE_PID=\$$!
               wait \$$ANSIBLE_PID
 

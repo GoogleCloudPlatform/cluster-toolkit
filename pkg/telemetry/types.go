@@ -110,8 +110,11 @@ const (
 	// EXPORT_TO_CLUSTER_DIRECTOR records whether exporting to Cluster Director
 	// was enabled for the command ("true" or "false").
 	EXPORT_TO_CLUSTER_DIRECTOR = "CLUSTER_TOOLKIT_EXPORT_TO_CLUSTER_DIRECTOR"
-	EXPLAIN_TARGET             = "CLUSTER_TOOLKIT_EXPLAIN_TARGET"
-	IS_TEST_DATA               = "CLUSTER_TOOLKIT_IS_TEST_DATA"
-	EXIT_CODE                  = "CLUSTER_TOOLKIT_EXIT_CODE"
-	ERROR_TYPE                 = "CLUSTER_TOOLKIT_ERROR_TYPE"
+	// CLUSTER_DIRECTOR_STATUS records the outcome of the Cluster Director
+	// lifecycle hook (exported, updated, deleted, shrunk, skipped, failed, or "").
+	CLUSTER_DIRECTOR_STATUS = "CLUSTER_TOOLKIT_CLUSTER_DIRECTOR_STATUS"
+	EXPLAIN_TARGET          = "CLUSTER_TOOLKIT_EXPLAIN_TARGET"
+	IS_TEST_DATA            = "CLUSTER_TOOLKIT_IS_TEST_DATA"
+	EXIT_CODE               = "CLUSTER_TOOLKIT_EXIT_CODE"
+	ERROR_TYPE              = "CLUSTER_TOOLKIT_ERROR_TYPE"
 )
