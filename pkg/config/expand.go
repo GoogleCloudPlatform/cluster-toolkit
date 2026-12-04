@@ -1027,7 +1027,8 @@ func (bp *Blueprint) getMachineType(m *Module) string {
 func isMellanoxRdmaMachine(machineType string) bool {
 	return machineType == "a3-ultragpu-8g" ||
 		strings.HasPrefix(machineType, "a4-") ||
-		strings.HasPrefix(machineType, "a4x-")
+		strings.HasPrefix(machineType, "a4x-") ||
+		strings.HasPrefix(machineType, "a5x-")
 }
 
 func (bp *Blueprint) getDeviceClassName(m *Module) string {

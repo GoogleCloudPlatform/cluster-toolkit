@@ -744,6 +744,22 @@ func (s *zeroSuite) TestCheckInputValueMatchesType_Panic(c *C) {
 	c.Check(err, ErrorMatches, ".*panic during type conversion for \"bad_input\".*")
 }
 
+func (s *zeroSuite) TestIsMellanoxRdmaMachine(c *C) {
+	for machineType, want := range map[string]bool{
+		"a3-ultragpu-8g":       true,
+		"a4-highgpu-8g":        true,
+		"a4x-highgpu-4g":       true,
+		"a4x-maxgpu-4g-metal":  true,
+		"a5x-highgpu-4g-metal": true,
+		"a3-megagpu-8g":        false,
+		"ct6e-standard-4t":     false,
+		"tpu7x-standard-4t":    false,
+		"":                     false,
+	} {
+		c.Check(isMellanoxRdmaMachine(machineType), Equals, want, Commentf("machine_type=%q", machineType))
+	}
+}
+
 func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 	// Case 1: Standard deduplication for same device class (netdev.google.com)
 	{
