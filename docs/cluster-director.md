@@ -208,8 +208,10 @@ For blueprints with several deployment groups:
   as Cloud Storage to inspect surviving state). Each `--only` run waits 1–3
   minutes for Cluster Director when resources change; if you prefer to export
   only once all groups are deployed, set `export_to_cluster_director: false` in
-  your blueprint or `-d` deployment file during intermediate steps and remove it
-  for the final step.
+  your blueprint or `-d` deployment file during intermediate steps, and then
+  set `export_to_cluster_director: true` with `-w` on the final step (or run
+  `gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true` once all
+  groups are up).
 - `gcluster destroy <DEPLOYMENT_DIR> --only <GROUP>` removes that group's
   resources from the exported cluster. When no groups are left, the exported
   cluster is deleted.
