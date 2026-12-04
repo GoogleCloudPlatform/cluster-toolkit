@@ -89,12 +89,12 @@ window.onload=function(event) {
     {% if "nm" == object.cloud_state %}
     <a href="{% url 'backend-filesystem-start' object.id %}" class="btn btn-primary">Start Filestore</a>
     {% endif %}
-    {% if "m" == object.cloud_state %}
+    {% if "m" == object.cloud_state or "um" == object.cloud_state %}
     <a href="{% url 'fs-destroy' object.id %}" class="btn btn-primary">Destroy Filestore</a>
     {% endif %}
 
     <hr>
-    <div><h5>Terraform log...</h5>
+    <div><h5>gcluster log...</h5>
         <textarea class="log-file form-control" id="id_log_1" rows=10 disabled readonly></textarea>
     </div>
 

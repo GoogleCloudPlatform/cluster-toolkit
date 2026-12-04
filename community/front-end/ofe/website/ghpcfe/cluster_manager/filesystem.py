@@ -17,7 +17,6 @@
 
 import json
 import logging
-import os
 import subprocess
 from pathlib import Path
 
@@ -96,81 +95,65 @@ def create_filesystem(fs: Filesystem) -> None:
         raise NotImplementedError("No support yet for this filesystem")
 
 
-def _run_ghpc(target_dir: Path, cred_env: dict) -> None:
-    ghpc_path = "/opt/gcluster/cluster-toolkit/ghpc"
-
-    # env= replaces the whole environment, so add the credential to the real
-    # one, as clusterinfo.py's _run_ghpc does; without HOME, ghpc fails.
-    env = os.environ.copy()
-    env.update(cred_env)
-
-    try:
-        logger.info("Invoking ghpc create")
-        log_out_fn = target_dir / "ghpc_create_log.stdout"
-        log_err_fn = target_dir / "ghpc_create_log.stderr"
-        with log_out_fn.open("wb") as log_out:
-            with log_err_fn.open("wb") as log_err:
-                subprocess.run(
-                    [ghpc_path, "create", "filesystem.yaml"],
-                    cwd=target_dir,
-                    stdout=log_out,
-                    stderr=log_err,
-                    check=True,
-                    env=env,
-                )
-    except subprocess.CalledProcessError as cpe:
-        logger.error("ghpc exec failed", exc_info=cpe)
-        # No logs from stdout/err - get dumped to files
-        raise
-
-
 def start_filesystem(fs: Filesystem) -> None:
-    """Effectively, just 'terraform apply'"""
+    """`gcluster create` and `gcluster deploy` the filesystem's blueprint."""
     fs.cloud_state = "cm"
     fs.save()
+    base_dir = _base_dir_for_fs(fs)
+    creds = _get_credentials_file(fs)
+    deploying = False
     try:
-        extra_env = {
-            "GOOGLE_APPLICATION_CREDENTIALS": _get_credentials_file(fs)
-        }
-        _run_ghpc(_base_dir_for_fs(fs), extra_env)
-
-        target_dir = _tf_dir_for_fs(fs)
-        utils.run_terraform(target_dir, "init", extra_env=extra_env)
-        utils.run_terraform(target_dir, "plan", extra_env=extra_env)
-
-        logger.info("Invoking terraform apply for fs %s:%s", fs.id, fs.name)
-        utils.run_terraform(target_dir, "apply", extra_env=extra_env)
-
-        logger.info(
-            "terraform apply complete, getting status for fs %s:%s",
-            fs.id,
-            fs.name,
-        )
-        (out_fn, _) = utils.run_terraform(
-            target_dir, "output", arguments=["-json"], extra_env=extra_env
-        )
-        with out_fn.open("r") as outputfp:
-            results = json.load(outputfp)
-            data = results[f"network_storage_{fs.name}"]["value"]
-            fs.cloud_id = f"network_storage_{fs.name}"
-            fs.hostname_or_ip = data["server_ip"]
-            fs.cloud_state = "m"
-            fs.save()
-    except subprocess.CalledProcessError as cpe:
-        fs.cloud_state = "nm"
+        logger.info("Invoking gcluster create/deploy for fs %s:%s",
+                    fs.id, fs.name)
+        utils.run_gcluster(base_dir, "create", "filesystem.yaml", "-w",
+                           credentials_file=creds)
+        deploying = True
+        utils.run_gcluster(base_dir, "deploy", fs.name, "--auto-approve",
+                           credentials_file=creds)
+        # The Filestore exists now: keep it managed (Destroy offered) even
+        # if reading its address back below fails.
+        fs.cloud_id = f"network_storage_{fs.name}"
+        fs.cloud_state = "m"
         fs.save()
-        logger.error("Terraform apply failed", exc_info=cpe)
-        if cpe.stdout:
-            logger.info("TF stdout:\n%s\n", cpe.stdout.decode("utf-8"))
-        if cpe.stderr:
-            logger.info("TF stderr:\n%s\n", cpe.stderr.decode("utf-8"))
+
+        logger.info("gcluster deploy complete, getting status for fs %s:%s",
+                    fs.id, fs.name)
+        state = utils.get_terraform_state(
+            _tf_dir_for_fs(fs),
+            {"GOOGLE_APPLICATION_CREDENTIALS": str(creds)},
+        )
+        data = state["outputs"][f"network_storage_{fs.name}"]["value"]
+        fs.hostname_or_ip = data["server_ip"]
+        fs.save()
+    except Exception as err:
+        if fs.cloud_state != "m":
+            # Nothing exists if `gcluster create` failed; a failed deploy
+            # may have created some resources, so "Unknown" offers Destroy.
+            fs.cloud_state = "um" if deploying else "nm"
+            fs.save()
+        logger.error("Deploying filesystem %s failed", fs.id, exc_info=err)
+        if isinstance(err, subprocess.CalledProcessError):
+            # gcluster's output is in stdout, `terraform state pull`'s
+            # error in stderr.
+            if err.stdout:
+                logger.info("gcluster output:\n%s\n",
+                            err.stdout.decode("utf-8"))
+            if err.stderr:
+                logger.info("stderr:\n%s\n", err.stderr.decode("utf-8"))
         raise
 
 
 def destroy_filesystem(fs: Filesystem) -> None:
-    target_dir = _tf_dir_for_fs(fs)
-    extra_env = {"GOOGLE_APPLICATION_CREDENTIALS": _get_credentials_file(fs)}
-    utils.run_terraform(target_dir, "destroy", extra_env=extra_env)
+    try:
+        utils.run_gcluster(_base_dir_for_fs(fs), "destroy", fs.name,
+                           "--auto-approve",
+                           credentials_file=_get_credentials_file(fs))
+    except Exception:
+        # Some resources may remain. "Unknown" offers Destroy again rather
+        # than leaving the Filestore stuck in "Destroying".
+        fs.cloud_state = "um"
+        fs.save()
+        raise
 
 
 def get_terraform_dir(fs: Filesystem) -> Path:
