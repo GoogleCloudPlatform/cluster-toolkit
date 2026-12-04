@@ -25,6 +25,7 @@ tags:
 
 substitutions:
   _TEST_PREFIX: "" # Default to no prefix
+  _HEAD_BRANCH: "" # Default for non-PR triggers (populated by Cloud Build on PR triggers)
 
 timeout: 86400s
 queueTtl: 86400s  # 24hr
@@ -51,7 +52,7 @@ steps:
     set -eo pipefail
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
 
-    if [ "$_TEST_PREFIX" = "hotfix-" ]; then
+    if [ "${_TEST_PREFIX}" == "hotfix-" ] && [[ "${_HEAD_BRANCH}" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""

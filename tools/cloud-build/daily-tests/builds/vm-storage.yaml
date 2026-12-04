@@ -18,6 +18,7 @@ tags:
 
 substitutions:
   _TEST_PREFIX: ""
+  _HEAD_BRANCH: "" # Default for non-PR triggers (populated by Cloud Build on PR triggers)
   _ZONE: "us-central1-b"
 
 timeout: 86400s
@@ -47,7 +48,7 @@ steps:
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
 
     # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    if [ "${_TEST_PREFIX}" == "hotfix-" ] && [[ "${_HEAD_BRANCH}" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""

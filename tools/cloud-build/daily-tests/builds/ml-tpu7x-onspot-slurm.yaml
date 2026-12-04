@@ -29,6 +29,7 @@ tags:
 substitutions:
   _PROVISIONING_MODEL: ""
   _TEST_PREFIX: ""
+  _HEAD_BRANCH: "" # Default for non-PR triggers (populated by Cloud Build on PR triggers)
 
 timeout: 86400s
 queueTtl: 86400s
@@ -56,7 +57,7 @@ steps:
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
     OPTIONS_BUCKET="hpc-ctk1357"
 
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    if [ "${_TEST_PREFIX}" == "hotfix-" ] && [[ "${_HEAD_BRANCH}" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
