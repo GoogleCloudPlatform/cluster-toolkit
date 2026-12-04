@@ -337,7 +337,7 @@ func (s *MySuite) TestInitRejectsSymlinkInsidePackagedSkill(c *C) {
 	}
 	_, err := runInitForTest(c)
 	c.Assert(err, NotNil)
-	c.Check(err.Error(), Matches, "(?s).*symlinks are not supported.*")
+	c.Check(err.Error(), Matches, "(?s).*only regular files are supported.*")
 }
 
 func (s *MySuite) TestInitRejectsAppendInstructionsWithUserScope(c *C) {

@@ -291,8 +291,8 @@ func collectSkillFiles(skillDir string) ([]skillFile, error) {
 			}
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlinks are not supported inside packaged skill %s: %s", skillDir, path)
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("only regular files are supported inside packaged skill %s: %s", skillDir, path)
 		}
 		if isExcludedSkillFilename(name) {
 			return nil
