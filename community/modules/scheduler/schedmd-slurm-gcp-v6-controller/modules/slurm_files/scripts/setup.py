@@ -17,19 +17,23 @@
 
 import argparse
 from itertools import chain
+import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import stat
 import sys
+import tempfile
 import time
 import yaml
 from pathlib import Path
 import functools
 import socket
 import grp, pwd
+from typing import Optional, Tuple
 
 import util
 from util import (
@@ -430,26 +434,81 @@ innodb_lock_wait_timeout=900
         run(f"""{cmd} "grant all on {db_name}.* TO 'slurm'@'{host}'";""", timeout=30)
 
 
+def _mysql_cnf_value(val: str) -> str:
+    """Quote a value for a MySQL option file."""
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{escaped}"'
+
+
+def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
+    """Write a root-only MySQL option file for the CloudSQL accounting database.
+
+    Returns (database name, option file path), or None when the secret cannot be used.
+    The caller removes the file. The password never appears on a command line.
+    """
+    secret_name = f"{lkp.cfg.slurm_cluster_name}-slurm-secret-cloudsql"
+    raw = util.access_secret_version(lkp.project, secret_name)
+    if not raw:
+        log.warning(f"CloudSQL secret {secret_name} not found")
+        return None
+    # Same fields and fallbacks as conf.install_dbd_conf, so this reaches the database slurmdbd uses.
+    payload = json.loads(raw)
+    db_name = payload.get("db_name") or "slurm_acct_db"
+    host, _, port = (payload.get("server_ip") or "").partition(":")
+    port = port or "3306"
+    if not host or not port.isdigit() or not re.fullmatch(r"[A-Za-z0-9_$-]+", db_name):
+        log.warning(f"CloudSQL secret {secret_name} has an unexpected server_ip or db_name")
+        return None
+
+    fd, path = tempfile.mkstemp(prefix="slurm-cloudsql-", suffix=".cnf")  # created with mode 0600
+    with os.fdopen(fd, "w") as f:
+        f.write(
+            "[client]\n"
+            f"host={_mysql_cnf_value(host)}\n"
+            f"port={port}\n"
+            f"user={_mysql_cnf_value(payload.get('user') or 'slurm')}\n"
+            f"password={_mysql_cnf_value(payload.get('password') or '')}\n"
+        )
+    return db_name, Path(path)
+
+
 def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
     """Store the full cluster node list in the slurmdbd event table."""
     # slurmdbd keeps the cluster hostlist in a TEXT column. Past 64 KiB it is truncated, never
     # matches on the next registration and slurmdbd re-logs every node every 5 minutes.
     table = f"{lkp.cfg.slurm_cluster_name}_event_table"
-    query = (
-        "select data_type from information_schema.columns where table_schema='slurm_acct_db'"
-        f" and table_name='{table}' and column_name='cluster_nodes'"
-    )
-    alter = f"alter table `{table}` modify `cluster_nodes` mediumtext not null default ''"
+    cnf: Optional[Path] = None
     # Best effort, a failed ALTER must not keep slurmctld from starting.
     try:
-        data_type = run(f"mysql -N -u root -e {shlex.quote(query)}", timeout=30).stdout.strip()
+        if lkp.cfg.get("cloudsql_secret"):
+            client = _cloudsql_client_cnf(lkp)
+            if client is None:
+                log.warning(f"Not checking {table}.cluster_nodes")
+                return
+            db_name, cnf = client
+            mysql = f"mysql --defaults-extra-file={shlex.quote(str(cnf))}"
+            # MySQL rejects a default on a text column (ERROR 1101), so none is set here.
+            column = "mediumtext not null"
+        else:
+            db_name = "slurm_acct_db"
+            mysql = "mysql -u root"
+            column = "mediumtext not null default ''"
+        query = (
+            f"select data_type from information_schema.columns where table_schema='{db_name}'"
+            f" and table_name='{table}' and column_name='cluster_nodes'"
+        )
+        alter = f"alter table `{table}` modify `cluster_nodes` {column}"
+        data_type = run(f"{mysql} -N -e {shlex.quote(query)}", timeout=30).stdout.strip()
         if data_type != "text":
             log.info(f"{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
             return
         log.info(f"Widening {table}.cluster_nodes to mediumtext")
-        run(f"mysql -u root slurm_acct_db -e {shlex.quote(alter)}", timeout=600)
+        run(f"{mysql} {shlex.quote(db_name)} -e {shlex.quote(alter)}", timeout=600)
     except Exception:
         log.exception(f"Failed to widen {table}.cluster_nodes")
+    finally:
+        if cnf is not None:
+            cnf.unlink(missing_ok=True)
 
 
 def configure_dirs():
@@ -656,7 +715,7 @@ def setup_controller(is_primary: bool):
     elif result.returncode > 1:
         result.check_returncode()  # will raise error
 
-    if not lkp.cfg.cloudsql_secret and is_primary:
+    if is_primary:
         widen_event_cluster_nodes(lkp)
 
     # Remove clustername file to prevent CLUSTER ID MISMATCH errors when
