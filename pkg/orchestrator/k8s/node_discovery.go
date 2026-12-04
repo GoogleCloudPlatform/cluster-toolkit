@@ -42,6 +42,13 @@ const (
 	GKENodePoolLabel       = "cloud.google.com/gke-nodepool"
 	GKEAcceleratorLabel    = "cloud.google.com/gke-accelerator"
 	NvidiaGPUProductLabel  = "nvidia.com/gpu.product"
+	AMDGPUProductLabel     = "amd.com/gpu.product-name"
+	// BetaAMDGPUProductLabel is the legacy product-name label emitted alongside
+	// AMDGPUProductLabel by the AMD GPU Operator / ROCm/k8s-device-plugin Node Labeller.
+	BetaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
+	// IntelGPUProductLabel is emitted by Intel Device Plugins for Kubernetes / Node Feature Discovery (NFD)
+	// for Intel Data Center GPUs (e.g., Flex_170, Max_1550).
+	IntelGPUProductLabel = "gpu.intel.com/product"
 
 	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
 	BetaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
@@ -264,6 +271,19 @@ func (inv *Inventory) explicitSummaryLines() []string {
 	return lines
 }
 
+// HasGPUPools reports whether any discovered pool in the inventory is a GPU pool.
+func (inv *Inventory) HasGPUPools() bool {
+	if inv == nil {
+		return false
+	}
+	for _, name := range inv.PoolNames {
+		if inv.Pools[name].IsGPU {
+			return true
+		}
+	}
+	return false
+}
+
 func (inv *Inventory) gpuSummaryLines() []string {
 	var lines []string
 	for _, name := range inv.PoolNames {
@@ -363,15 +383,18 @@ func countMatchingSlices(sliceList []SliceInfo, tpu *TPUInventory) (int, bool) {
 }
 
 func formatGPUSummaryLine(poolKey string, pool PoolCapacity) string {
-	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, poolKey)
+	label := firstNonEmpty(pool.MachineType, pool.NodePoolName, pool.GPUType, pool.GPUResourceName, poolKey, "gpu")
 	details := []string{
 		fmt.Sprintf("%d/%d ready %s", pool.ReadyNodes, pool.TotalNodes, pluralize(pool.TotalNodes, "node", "nodes")),
 	}
 	if pool.NodePoolName != "" && pool.NodePoolName != label {
 		details = append(details, "pool="+pool.NodePoolName)
 	}
-	if pool.GPUType != "" {
+	if pool.GPUType != "" && !strings.EqualFold(pool.GPUType, label) {
 		details = append(details, "gpu="+pool.GPUType)
+	}
+	if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, "nvidia.com/gpu") && !strings.EqualFold(res, label) && !strings.EqualFold(res, pool.GPUType) {
+		details = append(details, "resource="+res)
 	}
 	if pool.GPUsPerNode > 0 {
 		details = append(details, fmt.Sprintf("%d %s/node", pool.GPUsPerNode, pluralize(pool.GPUsPerNode, "GPU", "GPUs")))
@@ -583,7 +606,7 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	hasGKE := hasGKELabels(labels)
 
 	observedInstanceLabel := strings.TrimSpace(labels[InstanceTypeLabel])
-	observedGPUProductLabel := strings.TrimSpace(labels[NvidiaGPUProductLabel])
+	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
 	rawInstance := firstNonEmpty(observedInstanceLabel, labels[BetaInstanceTypeLabel])
@@ -603,31 +626,72 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	poolKey := firstNonEmpty(machineType, nodePool, fallbackClassPoolKey(isTPU, isGPU))
 
 	return nodeSnapshot{
-		ready:             isNodeReady(node),
-		cpuMilli:          cpuMilli,
-		memMiB:            memMiB,
-		tpus:              tpus,
-		gpus:              gpus,
-		isTPU:             isTPU,
-		isGPU:             isGPU,
-		tpuType:           tpuType,
-		gpuType:           gpuType,
-		gpuResourceName:   gpuResourceName,
-		instanceTypeLabel: observedInstanceLabel,
-		gpuProductLabel:   observedGPUProductLabel,
-		gkeAccelLabel:     observedGKEAccelLabel,
-		gkeTPUAccelLabel:  observedGKETPUAccelLabel,
-		machineType:       machineType,
-		poolKey:           poolKey,
-		nodePool:          nodePool,
-		topology:          topology,
-		sliceName:         sliceName,
-		hasTPUSlice:       hasTPUSlice,
-		hasGKE:            hasGKE,
-		hasPartition:      hasPartition,
-		controlPlane:      isControlPlaneNode(labels),
-		systemPool:        isSystemPoolNode(node, nodePool),
+		ready:              isNodeReady(node),
+		cpuMilli:           cpuMilli,
+		memMiB:             memMiB,
+		tpus:               tpus,
+		gpus:               gpus,
+		isTPU:              isTPU,
+		isGPU:              isGPU,
+		tpuType:            tpuType,
+		gpuType:            gpuType,
+		gpuResourceName:    gpuResourceName,
+		instanceTypeLabel:  observedInstanceLabel,
+		gpuProductLabelKey: observedGPUProductKey,
+		gpuProductLabel:    observedGPUProductLabel,
+		gkeAccelLabel:      observedGKEAccelLabel,
+		gkeTPUAccelLabel:   observedGKETPUAccelLabel,
+		machineType:        machineType,
+		poolKey:            poolKey,
+		nodePool:           nodePool,
+		topology:           topology,
+		sliceName:          sliceName,
+		hasTPUSlice:        hasTPUSlice,
+		hasGKE:             hasGKE,
+		hasPartition:       hasPartition,
+		controlPlane:       isControlPlaneNode(labels),
+		systemPool:         isSystemPoolNode(node, nodePool),
 	}
+}
+
+func gpuProductLabelKeys(gpuResourceName string) []string {
+	res := strings.ToLower(strings.TrimSpace(gpuResourceName))
+	switch {
+	case strings.HasPrefix(res, "nvidia.com/"):
+		return []string{NvidiaGPUProductLabel}
+	case strings.HasPrefix(res, "amd.com/"):
+		return []string{AMDGPUProductLabel, BetaAMDGPUProductLabel}
+	case strings.HasPrefix(res, "gpu.intel.com/"):
+		return []string{IntelGPUProductLabel}
+	default:
+		return nil
+	}
+}
+
+// DefaultGPUProductLabelKey returns the standard vendor GPU product node label key for a known
+// gpuResourceName vendor prefix when a caller provides GPUProductLabel without GPUProductLabelKey.
+// Returns "" for empty or unrecognized vendors so callers fail closed rather than guessing a vendor label.
+func DefaultGPUProductLabelKey(gpuResourceName string) string {
+	if keys := gpuProductLabelKeys(gpuResourceName); len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
+}
+
+func firstMatchingLabel(labels map[string]string, keys ...string) (key, val string) {
+	for _, k := range keys {
+		if v := strings.TrimSpace(labels[k]); v != "" {
+			return k, v
+		}
+	}
+	return "", ""
+}
+
+func pickNodeGPUProductLabel(labels map[string]string, gpuResourceName string) (key, val string) {
+	if strings.TrimSpace(gpuResourceName) == "" {
+		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel, IntelGPUProductLabel)
+	}
+	return firstMatchingLabel(labels, gpuProductLabelKeys(gpuResourceName)...)
 }
 
 func pickNodeTPULabels(labels map[string]string, override LabelScheme) (rawType, topology string) {
@@ -718,6 +782,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	b.allTPUType = minNonEmpty(b.allTPUType, snap.tpuType)
 	b.allGPUType = minNonEmpty(b.allGPUType, snap.gpuType)
 	b.allInstanceLabel.observe(snap.instanceTypeLabel)
+	b.allGPUProductKey.observe(snap.gpuProductLabelKey)
 	b.allGPUProductLabel.observe(snap.gpuProductLabel)
 	b.allGKEAccelLabel.observe(snap.gkeAccelLabel)
 	b.allGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
@@ -732,6 +797,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 		b.readyTPUType = minNonEmpty(b.readyTPUType, snap.tpuType)
 		b.readyGPUType = minNonEmpty(b.readyGPUType, snap.gpuType)
 		b.readyInstanceLabel.observe(snap.instanceTypeLabel)
+		b.readyGPUProductKey.observe(snap.gpuProductLabelKey)
 		b.readyGPUProductLabel.observe(snap.gpuProductLabel)
 		b.readyGKEAccelLabel.observe(snap.gkeAccelLabel)
 		b.readyGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
@@ -748,6 +814,14 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	}
 }
 
+func resolveObservedGPUProduct(keyObs, valObs observedLabel) (string, string) {
+	k, v := keyObs.resolved(), valObs.resolved()
+	if k == "" || v == "" {
+		return "", ""
+	}
+	return k, v
+}
+
 func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 	c := b.cap
 	c.MachineType = firstNonEmpty(b.readyMachineType, b.allMachineType)
@@ -756,12 +830,12 @@ func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 	c.GPUResourceName = b.key.gpuResourceName
 	if b.cap.ReadyNodes > 0 {
 		c.InstanceTypeLabel = b.readyInstanceLabel.resolved()
-		c.GPUProductLabel = b.readyGPUProductLabel.resolved()
+		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.readyGPUProductKey, b.readyGPUProductLabel)
 		c.GKEAcceleratorLabel = b.readyGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.readyGKETPUAccelLabel.resolved()
 	} else {
 		c.InstanceTypeLabel = b.allInstanceLabel.resolved()
-		c.GPUProductLabel = b.allGPUProductLabel.resolved()
+		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.allGPUProductKey, b.allGPUProductLabel)
 		c.GKEAcceleratorLabel = b.allGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.allGKETPUAccelLabel.resolved()
 	}
@@ -1047,6 +1121,15 @@ func IsGPUResourceName(key string) bool {
 	return false
 }
 
+// NormalizeGPUResourceName returns the canonical lowercase GPU extended resource name.
+func NormalizeGPUResourceName(key string) (string, bool) {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if !IsGPUResourceName(k) {
+		return "", false
+	}
+	return k, true
+}
+
 func isIntelGPUMetadataKey(k string) bool {
 	switch k {
 	case "gpu.intel.com/millicores", "gpu.intel.com/memory.max", "gpu.intel.com/tiles":
@@ -1080,7 +1163,8 @@ func parseQuantityField(alloc map[string]interface{}, key string) (resource.Quan
 	return qty, true
 }
 
-func findCondition(obj map[string]interface{}, condType string) (isTrue bool, reason, message string, found bool) {
+// FindCondition looks up a status.conditions entry by type on an unstructured Kubernetes object.
+func FindCondition(obj map[string]interface{}, condType string) (isTrue bool, reason, message string, found bool) {
 	conditions, _, _ := unstructured.NestedSlice(obj, "status", "conditions")
 	for _, raw := range conditions {
 		cond, ok := raw.(map[string]interface{})
@@ -1100,7 +1184,7 @@ func findCondition(obj map[string]interface{}, condType string) (isTrue bool, re
 }
 
 func findReadyCondition(obj map[string]interface{}) (ready bool, reason string, found bool) {
-	ready, reason, _, found = findCondition(obj, "Ready")
+	ready, reason, _, found = FindCondition(obj, "Ready")
 	return ready, reason, found
 }
 

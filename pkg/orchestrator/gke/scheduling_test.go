@@ -15,14 +15,20 @@
 package gke
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
+	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestGetNodeSelector(t *testing.T) {
@@ -859,7 +865,7 @@ func TestApplyCPUHeadPoolAvoidance_ConstraintsTaintsAndSpot(t *testing.T) {
 			orc := newTestGKEOrchestrator(nil)
 			orc.clusterDesc.NodePools = []gkeJobNodePool{tc.headNP}
 			schedOpts := SchedulingOptions{MachineType: tc.machineType, PinCPUMachine: tc.pinCPUMachine, NodeAffinityLabels: tc.constraints}
-			orc.applyCPUHeadPoolAvoidance(&schedOpts, tc.provisioning, tc.reservation)
+			orc.applyCPUHeadPoolAvoidance(&schedOpts, tc.provisioning, tc.reservation, false)
 			gotExcluded := len(schedOpts.ExcludedNodePools) > 0 && schedOpts.ExcludedNodePools[0] == tc.headNP.Name
 			if gotExcluded != tc.wantExcluded {
 				t.Errorf("ExcludedNodePools = %v, wantExcluded = %v", schedOpts.ExcludedNodePools, tc.wantExcluded)
@@ -878,7 +884,7 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 	orc := newTestGKEOrchestrator(nil)
 	orc.clusterDesc.NodePools = pools
 	schedOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
-	orc.applyCPUHeadPoolAvoidance(&schedOpts, "", "")
+	orc.applyCPUHeadPoolAvoidance(&schedOpts, "", "", false)
 	if !slices.Equal(schedOpts.ExcludedNodePools, []string{"cpu-np", "pathways-np"}) {
 		t.Errorf("ExcludedNodePools = %v, want [cpu-np pathways-np]", schedOpts.ExcludedNodePools)
 	}
@@ -887,7 +893,7 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 	orcNoKueue.clusterDesc.NodePools = pools
 	orcNoKueue.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
 	noKueueOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
-	orcNoKueue.applyCPUHeadPoolAvoidance(&noKueueOpts, "", "")
+	orcNoKueue.applyCPUHeadPoolAvoidance(&noKueueOpts, "", "", false)
 	if len(noKueueOpts.ExcludedNodePools) != 0 {
 		t.Errorf("expected no exclusions when Kueue is disabled, got %v", noKueueOpts.ExcludedNodePools)
 	}
@@ -904,5 +910,171 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 	}}
 	if !orcTaintedNAP.shouldPinCPUMachine(true, "", "", "", "", "n2d-standard-64") {
 		t.Errorf("expected NAP full-node CPU job to pin when only matching static pool is tainted")
+	}
+}
+
+func TestNormalizeGKETaintEffect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want corev1.TaintEffect
+	}{
+		{"NO_SCHEDULE", corev1.TaintEffectNoSchedule},
+		{"NoSchedule", corev1.TaintEffectNoSchedule},
+		{"  noschedule  ", corev1.TaintEffectNoSchedule},
+		{"PREFER_NO_SCHEDULE", corev1.TaintEffectPreferNoSchedule},
+		{"PreferNoSchedule", corev1.TaintEffectPreferNoSchedule},
+		{"NO_EXECUTE", corev1.TaintEffectNoExecute},
+		{"NoExecute", corev1.TaintEffectNoExecute},
+		{"  CustomEffect  ", corev1.TaintEffect("CustomEffect")},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeGKETaintEffect(tc.in); got != tc.want {
+			t.Errorf("normalizeGKETaintEffect(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestResolveK8sGKETPUAcceleratorLabel_NoPoolFallbackNeverEmitsRawMachineType(t *testing.T) {
+	orc := &GKEOrchestrator{
+		mode:              orchestrator.TypeK8s,
+		submissionSession: submissionSession{inventory: &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}},
+	}
+	for machineType, want := range map[string]string{
+		"ct5l-hightpu-8t":   "",
+		"bm-host":           "",
+		"ct5lp-hightpu-4t":  "tpu-v5-lite-podslice",
+		"ct6e-standard-4t":  "tpu-v6e-slice",
+		"tpu7x-standard-4t": "tpu7x",
+	} {
+		if got := orc.resolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
+			t.Errorf("resolveK8sGKEAcceleratorLabel(%q, no pool) = %q, want %q", machineType, got, want)
+		}
+	}
+	observed := JobProfile{K8sPool: &k8s.PoolCapacity{IsTPU: true, GKETPUAcceleratorLabel: "tpu-v5-lite-device"}}
+	if got := orc.resolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
+		t.Errorf("resolveK8sGKEAcceleratorLabel(ct5l-hightpu-8t, observed pool) = %q, want tpu-v5-lite-device", got)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_CustomPathwaysFlavorPools(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-my-head"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"my-head"}}},{"metadata":{"name":"other-cpu"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"general-cpu"}}}]}`
+	pools := []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+		{Name: "my-head", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-highmem-80"}},
+		{Name: "general-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}},
+	}
+
+	noShell := &mockExecutor{
+		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+			t.Errorf("unexpected subprocess during ResourceFlavor lookup: %s %s", name, strings.Join(args, " "))
+			return shell.CommandResult{ExitCode: 1}
+		},
+	}
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(noShell)
+	orc.kubeClient = kc
+	orc.clusterDesc.NodePools = pools
+
+	incompat := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&incompat, "", "", false)
+	if !slices.Equal(incompat.ExcludedNodePools, []string{"cpu-np", "my-head"}) {
+		t.Errorf("incompatible job ExcludedNodePools = %v, want [cpu-np my-head]", incompat.ExcludedNodePools)
+	}
+
+	compat := SchedulingOptions{MachineType: "n4-highmem-80", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&compat, "", "", false)
+	if !slices.Equal(compat.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("compatible job ExcludedNodePools = %v, want [cpu-np] (my-head matches)", compat.ExcludedNodePools)
+	}
+	if kc.ListCounts["resourceflavors"] != 1 {
+		t.Errorf("ResourceFlavor KubeClient list calls = %d, want 1 (session-cached)", kc.ListCounts["resourceflavors"])
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_DeletedPathwaysFlavorPools(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor-z-gone"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"z-gone"}}},{"metadata":{"name":"pathways-flavor-a-gone"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"a-gone"}}},{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
+	orc := newTestGKEOrchestrator(nil)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects:   map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+	}
+
+	opts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
+	if !slices.Equal(opts.ExcludedNodePools, []string{"cpu-np", "a-gone", "z-gone"}) {
+		t.Errorf("ExcludedNodePools = %v, want [cpu-np a-gone z-gone]", opts.ExcludedNodePools)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_DryRunAndForbiddenRF(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor-my-head"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"my-head"}}}]}`
+	pools := []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+		{Name: "my-head", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-highmem-80"}},
+	}
+
+	kcDry := &MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orcDry := newTestGKEOrchestrator(nil)
+	orcDry.kubeClient = kcDry
+	orcDry.clusterDesc.NodePools = pools
+	dryOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcDry.applyCPUHeadPoolAvoidance(&dryOpts, "", "", true)
+	if kcDry.ListCounts["resourceflavors"] != 0 {
+		t.Errorf("dryRun must not list ResourceFlavors, got %d calls", kcDry.ListCounts["resourceflavors"])
+	}
+	if !slices.Equal(dryOpts.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("dryRun ExcludedNodePools = %v, want [cpu-np]", dryOpts.ExcludedNodePools)
+	}
+
+	kcForbidden := &MockKubeClient{
+		Namespace: "default",
+		ListErrs: map[string]error{
+			"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "", errors.New("forbidden")),
+		},
+	}
+	orcForbidden := newTestGKEOrchestrator(nil)
+	orcForbidden.kubeClient = kcForbidden
+	orcForbidden.clusterDesc.NodePools = pools
+	forbOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcForbidden.applyCPUHeadPoolAvoidance(&forbOpts, "", "", false)
+	if !slices.Equal(forbOpts.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("403 fallback ExcludedNodePools = %v, want [cpu-np]", forbOpts.ExcludedNodePools)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-highmem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"highmem-np"}}}]}`
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(nil)
+	orc.kubeClient = kc
+	// Empty clusterDesc.NodePools (e.g. TypeK8s or unpopulated cluster inventory).
+	opts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
+	if len(opts.ExcludedNodePools) != 0 {
+		t.Errorf("empty NodePools must not exclude pathways-flavor pools, got %v", opts.ExcludedNodePools)
+	}
+	if kc.ListCounts["resourceflavors"] != 0 {
+		t.Errorf("empty NodePools must skip ResourceFlavors LIST, got %d calls", kc.ListCounts["resourceflavors"])
 	}
 }

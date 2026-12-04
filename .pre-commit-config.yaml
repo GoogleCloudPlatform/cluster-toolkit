@@ -101,7 +101,14 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^(AGENTS\.md|skills/.*|tools/run_eval\.py|tools/tests/test_run_eval\.py)$'
+    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/test_run_eval\.py)$'
+    pass_filenames: false
+    require_serial: true
+  - id: hotfix-version-update-tests
+    name: hotfix-version-update-tests
+    entry: python3 tools/tests/test_hotfix_version_update.py
+    language: system
+    files: '^(tools/hotfix-version-update\.sh|tools/create-release-candidate\.sh|tools/cloud-build/babysit/runner\.py|\.github/workflows/(draft|publish)-release-notes\.yml|tools/cloud-build/provision/hotfix-tests\.tf|tools/tests/test_hotfix_version_update\.py)$'
     pass_filenames: false
     require_serial: true
   - id: catalog-gen
@@ -117,7 +124,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^((README|AGENTS|CONTRIBUTING)\.md|llms(-full)?\.txt|(docs|examples|modules|community|pkg|cmd|tools|skills)/.*\.(md|tf|pkr\.hcl)|tools/validate_configs/os_compatibility_tests/.*\.yaml|tools/validate_readme_snippets\.py)$'
+    files: '^((README|AGENTS|CLAUDE|GEMINI|CONTRIBUTING)\.md|llms(-full)?\.txt|(docs|examples|modules|community|pkg|cmd|tools|skills)/.*\.(md|tf|pkr\.hcl)|tools/validate_configs/os_compatibility_tests/.*\.yaml|tools/validate_readme_snippets\.py)$'
     pass_filenames: false
     require_serial: true
   - id: pytest-check

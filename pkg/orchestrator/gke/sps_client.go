@@ -17,6 +17,7 @@ package gke
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,6 +36,9 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
+	"hpc-toolkit/pkg/shell"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -86,7 +90,7 @@ func parseSPSClientTarget(name string, data []byte) (spsInstance, error) {
 }
 
 func parseSPSClientTargetHead(name string, pod *spsPodSpecView, inst *spsInstance) error {
-	inst.HeadNodePool = pod.NodeSelector["cloud.google.com/gke-nodepool"]
+	inst.HeadNodePool = pod.NodeSelector[nodePoolLabel]
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		switch {
 		case c.Name == "pathways-rm":
@@ -120,7 +124,7 @@ func parseSPSClientTargetWorker(pod *spsPodSpecView, replicas int, inst *spsInst
 	return hasWorker
 }
 
-func spsVirtualSlices(instanceType string, n int) string {
+func spsVirtualInstances(instanceType string, n int) string {
 	if n <= 0 {
 		return ""
 	}
@@ -129,22 +133,45 @@ func spsVirtualSlices(instanceType string, n int) string {
 
 func (g *GKEOrchestrator) readSPSInstance(ref, ns string) (spsInstance, error) {
 	name, endpoint := spsInstanceRef(ref)
-	res := g.kubectl("get", "jobset", name, "-n", ns, "-o", "json", kubectlReadTimeout)
-	if res.ExitCode != 0 {
-		return spsInstance{}, fmt.Errorf("failed to read SPS instance %q in namespace %q: %s", name, ns, strings.TrimSpace(res.Stderr))
+	kc, err := g.requireKubeClient()
+	if err != nil {
+		return spsInstance{}, fmt.Errorf("failed to read SPS instance %q in namespace %q: %w", name, ns, err)
 	}
-	inst, err := parseSPSClientTarget(name, []byte(res.Stdout))
+	obj, err := kc.GetResource(jobSetGVR, ns, name)
+	if err != nil {
+		return spsInstance{}, fmt.Errorf("failed to read SPS instance %q in namespace %q: %w", name, ns, err)
+	}
+	if obj == nil {
+		return spsInstance{}, fmt.Errorf("failed to read SPS instance %q in namespace %q: empty JobSet object", name, ns)
+	}
+	raw, err := obj.MarshalJSON()
+	if err != nil {
+		return spsInstance{}, fmt.Errorf("failed to serialize SPS instance %q in namespace %q: %w", name, ns, err)
+	}
+	inst, err := parseSPSClientTarget(name, raw)
 	if err != nil {
 		return spsInstance{}, err
 	}
 	inst.Endpoint = endpoint
 	inst.ProxyImage = proxyImageFor(inst.ServerImage)
 
-	phases := g.kubectl("get", "pods", "-n", ns, "-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name=pathways-head", "-o", "jsonpath={.items[*].status.phase}", kubectlReadTimeout)
-	if phases.ExitCode != 0 {
-		return spsInstance{}, fmt.Errorf("failed to check SPS instance pods: %s", strings.TrimSpace(phases.Stderr))
+	selector := "jobset.sigs.k8s.io/jobset-name=" + name + ",jobset.sigs.k8s.io/replicatedjob-name=pathways-head"
+	pods, err := kc.ListResources(podGVR, ns, selector, "")
+	if err != nil {
+		return spsInstance{}, fmt.Errorf("failed to check SPS instance pods: %w", err)
 	}
-	if !strings.Contains(phases.Stdout, "Running") {
+	hasRunning := false
+	for i := range pods {
+		pod, decErr := decodeUnstructured[corev1.Pod](&pods[i])
+		if decErr != nil {
+			return spsInstance{}, fmt.Errorf("failed to parse SPS instance pod: %w", decErr)
+		}
+		if pod.DeletionTimestamp == nil && pod.Status.Phase == corev1.PodRunning {
+			hasRunning = true
+			break
+		}
+	}
+	if !hasRunning {
 		return spsInstance{}, fmt.Errorf("SPS instance %q has no running pathways-head pod", name)
 	}
 	return inst, nil
@@ -154,7 +181,10 @@ func (g *GKEOrchestrator) readSPSInstance(ref, ns string) (spsInstance, error) {
 func (g *GKEOrchestrator) runSPSWorkload(job orchestrator.JobDefinition) error {
 	job.Pathways.RunSPSWorkload = strings.TrimSpace(job.Pathways.RunSPSWorkload)
 	if !g.jobSetEnabled() {
-		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", disableJobSetEnvVar)
+		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", disableJobSetEnvVar) //nolint:staticcheck // Pathways is a proper noun
+	}
+	if job.ImageName == "" && job.BaseImage == "" && len(job.RawMounts) > 0 {
+		return fmt.Errorf("--mount requires --image or --base-image when used with --pathways-run-sps-workload")
 	}
 	logging.Info("Configuring kubectl for GKE cluster '%s'...", job.ClusterName)
 	if err := g.configureKubectl(job.ClusterName, job.ClusterLocation, job.ProjectID); err != nil {
@@ -168,17 +198,7 @@ func (g *GKEOrchestrator) runSPSWorkload(job orchestrator.JobDefinition) error {
 	if err != nil {
 		return err
 	}
-	if job.WorkloadName == inst.Name {
-		return fmt.Errorf("--name %q must differ from the target SPS instance %q", job.WorkloadName, inst.Name)
-	}
-	if inst.InstanceCount > 0 && job.NumSlices > inst.InstanceCount {
-		return fmt.Errorf("--num-slices %d is more than the %d slices of SPS instance %q", job.NumSlices, inst.InstanceCount, inst.Name)
-	}
-	if err := g.validateJobConflicts(job); err != nil {
-		return err
-	}
-	g.applySPSKueueAndHeadDefaults(&job, &inst)
-	if job.Pathways, err = resolveSPSClientPathways(job.Pathways, inst); err != nil {
+	if err := g.prepareSPSWorkload(&job, &inst); err != nil {
 		return err
 	}
 	logging.Info("Using SPS instance %s (%s): %d x %s", inst.Name, inst.Endpoint, inst.InstanceCount, inst.InstanceType)
@@ -189,27 +209,85 @@ func (g *GKEOrchestrator) runSPSWorkload(job orchestrator.JobDefinition) error {
 	return g.submitSPSClusterWorkload(job, inst)
 }
 
-func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) {
+func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, inst *spsInstance) error {
+	if job.WorkloadName == inst.Name {
+		return fmt.Errorf("--name %q must differ from the target SPS instance %q", job.WorkloadName, inst.Name)
+	}
+	if inst.InstanceCount > 0 && job.NumSlices > inst.InstanceCount {
+		return fmt.Errorf("--num-slices %d is more than the %d slices of SPS instance %q", job.NumSlices, inst.InstanceCount, inst.Name)
+	}
+	if err := g.validateJobConflicts(*job); err != nil {
+		return err
+	}
+	if err := g.applySPSKueueAndHeadDefaults(job, inst); err != nil {
+		return err
+	}
+	resolved, err := resolveSPSClientPathways(job.Pathways, *inst)
+	if err != nil {
+		return err
+	}
+	if g.mode != orchestrator.TypeK8s {
+		if err := g.validatePathwaysHeadNodePool(resolved.HeadNodePool, job.ClusterName); err != nil {
+			return err
+		}
+	}
+	job.Pathways = resolved
+	g.resolvedHeadNodePool = resolved.HeadNodePool
+	g.capacityLocation = cmp.Or(g.capacityLocation, job.ClusterLocation)
+	return nil
+}
+
+func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
+	if !g.kueueEnabled() {
+		return false, nil
+	}
+	kc := g.usableKubeClient()
+	if kc == nil {
+		return g.hasKueueInstalled(), nil
+	}
+	exists, forbidden, err := probeGVRResourceExists(kc, crdGVR, "Kueue CRD", kueueCRDName, "")
+	if err != nil {
+		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
+	}
+	if forbidden {
+		if present, checked := g.probeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+			return present, nil
+		}
+	}
+	return exists, nil
+}
+
+func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefinition, inst *spsInstance) error {
 	job.KueueQueueName = strings.TrimSpace(job.KueueQueueName)
 	inst.KueueQueueName = strings.TrimSpace(inst.KueueQueueName)
 	if !g.addons.resolved && (job.KueueQueueName != "" || inst.KueueQueueName != "") {
+		hasKueue, err := g.hasKueueInstalledForSPS()
+		if err != nil {
+			return err
+		}
 		g.addons = addonPlan{
 			resolved:      true,
 			jobSetEnabled: true,
-			kueueEnabled:  g.hasKueueInstalled(),
+			kueueEnabled:  hasKueue,
 		}
 	}
-	if !g.kueueEnabled() {
-		if job.KueueQueueName != "" {
-			logging.Warn("--queue %q was specified, but Kueue is not installed or is disabled; omitting kueue.x-k8s.io/queue-name.", job.KueueQueueName)
-		}
-		job.KueueQueueName = ""
-	} else if job.KueueQueueName == "" {
+	if !g.clearQueueIfKueueDisabled(job) && job.KueueQueueName == "" {
 		job.KueueQueueName = inst.KueueQueueName
 	}
 	if inst.HeadNodePool == "" {
 		inst.HeadNodePool = g.autoDetectCPUNodePool()
 	}
+	return nil
+}
+
+// ensureSPSPathwaysFlavorAlignment ensures the target ClusterQueue has a matching Pathways head flavor.
+// Expects prepareSPSWorkload to have already validated and set g.resolvedHeadNodePool and g.capacityLocation.
+func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobDefinition, ns string) error {
+	if job.DryRunManifest != "" || !g.kueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" || g.mode == orchestrator.TypeK8s {
+		return nil
+	}
+	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.namespace), strings.TrimSpace(job.GKENamespace), "default")
+	return g.ensurePathwaysFlavorAlignment(job.KueueQueueName, targetNS)
 }
 
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
@@ -218,6 +296,9 @@ func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinitio
 		return err
 	}
 	if err := sm.RunStorageProfilePreflight(job.RawMounts, job.ProjectID, job.ClusterLocation, job.DryRunManifest != ""); err != nil {
+		return err
+	}
+	if err := g.ensureSPSPathwaysFlavorAlignment(job, g.namespace); err != nil {
 		return err
 	}
 	fullImageName, err := g.BuildContainerImage(job)
@@ -320,7 +401,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	data.PathwaysProxyEnabled = true
 	data.PathwaysWorkloadEnabled = fullImageName != ""
 	data.PathwaysRMAddress = inst.Endpoint
-	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_slices="+spsVirtualSlices(inst.InstanceType, job.NumSlices))
+	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_instances="+spsVirtualInstances(inst.InstanceType, job.NumSlices))
 	if inst.HasSidecar {
 		data.ProxyArgsList = withSidecarNameArg(data.ProxyArgsList)
 	}
@@ -369,15 +450,15 @@ func validateSPSClientManifest(jobSet, endpoint string) error {
 // runSPSWorkloadLocally works like pathwaysutils run_workload: it starts a proxy in the cluster, port-forwards
 // to it and runs the command on this machine with the terminal attached, so pdb works. The proxy is deleted on exit.
 func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, inst spsInstance, ns string) error {
-	if len(job.RawMounts) > 0 {
-		return fmt.Errorf("--mount requires --image or --base-image when used with --pathways-run-sps-workload")
-	}
 	manifest, err := g.generateSPSClientManifest(job, inst, "")
 	if err != nil {
 		return err
 	}
 	if job.DryRunManifest != "" {
 		return g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName)
+	}
+	if err := g.ensureSPSPathwaysFlavorAlignment(job, ns); err != nil {
+		return err
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -407,11 +488,13 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 	logging.Info("Waiting for the SPS proxy to start (Kueue admission and CPU node scale-up can take a few minutes)...")
 	selector := "jobset.sigs.k8s.io/jobset-name=" + name
 	deadline := time.Now().Add(spsProxyStartTimeout)
+	var lastTransientErr string
 	for time.Now().Before(deadline) {
-		pod, err := g.readySPSProxyPod(ns, selector)
+		pod, transientErr, err := g.readySPSProxyPod(ns, selector)
 		if err != nil {
 			return "", err
 		}
+		lastTransientErr = logTransientSPSProxyWarning(ns, transientErr, lastTransientErr)
 		if pod != "" {
 			return pod, nil
 		}
@@ -428,8 +511,36 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 	return "", fmt.Errorf("timed out after %s waiting for the SPS proxy of %q%s", spsProxyStartTimeout, name, warnSuffix)
 }
 
-func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, error) {
+func logTransientSPSProxyWarning(ns, detail, lastDetail string) string {
+	if detail == "" {
+		return ""
+	}
+	if detail != lastDetail {
+		logging.Warn("Transient error listing SPS proxy pods in namespace %q: %s", ns, detail)
+	}
+	return detail
+}
+
+func kubectlAuthError(res shell.CommandResult) error {
+	rawErr := kubectlOutputError(res)
+	if rawErr == nil {
+		return nil
+	}
+	lower := strings.ToLower(rawErr.Error())
+	if k8s.IsForbiddenError(rawErr) || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "must be logged in") {
+		return rawErr
+	}
+	return nil
+}
+
+func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, string, error) {
 	res := g.kubectl("get", "pods", "-n", ns, "-l", selector, "-o", `jsonpath={range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}`, kubectlReadTimeout)
+	if res.ExitCode != 0 {
+		if authErr := kubectlAuthError(res); authErr != nil {
+			return "", "", fmt.Errorf("failed to list SPS proxy pods in namespace %q: %w", ns, authErr)
+		}
+		return "", kubectlFailureDetail(res), nil
+	}
 	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
@@ -437,15 +548,22 @@ func (g *GKEOrchestrator) readySPSProxyPod(ns, selector string) (string, error) 
 		}
 		switch fields[1] {
 		case "Running":
-			if logs := g.kubectl("logs", "-n", ns, fields[0], "-c", "pathways-proxy", kubectlReadTimeout); strings.Contains(logs.Stdout+logs.Stderr, spsProxyReadyLog) {
-				return fields[0], nil
+			logs := g.kubectl("logs", "-n", ns, fields[0], "-c", "pathways-proxy", kubectlReadTimeout)
+			if logs.ExitCode != 0 {
+				if authErr := kubectlAuthError(logs); authErr != nil {
+					return "", "", fmt.Errorf("failed to read SPS proxy logs for pod %s: %w", fields[0], authErr)
+				}
+				continue
+			}
+			if strings.Contains(logs.Stdout+logs.Stderr, spsProxyReadyLog) {
+				return fields[0], "", nil
 			}
 		case "Failed", "Succeeded":
 			logs := g.kubectl("logs", "-n", ns, fields[0], "-c", "pathways-proxy", "--tail=50", kubectlReadTimeout)
-			return "", fmt.Errorf("SPS proxy pod %s exited (%s):\n%s", fields[0], fields[1], strings.TrimSpace(logs.Stdout+logs.Stderr))
+			return "", "", fmt.Errorf("SPS proxy pod %s exited (%s):\n%s", fields[0], fields[1], strings.TrimSpace(logs.Stdout+logs.Stderr))
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 var portForwardRe = regexp.MustCompile(`(?:127\.0\.0\.1|\[::1\]):(\d+)`)
@@ -532,11 +650,27 @@ func keepPortForwardAlive(ctx context.Context, cmd *exec.Cmd, pipeDone <-chan st
 	}
 }
 
+// isWindowsSystemBash reports whether bashPath points at the Windows System32 or SysWOW64 WSL shim.
+func isWindowsSystemBash(bashPath, systemRoot, windir string) bool {
+	root := strings.TrimSpace(cmp.Or(systemRoot, windir))
+	if root == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(bashPath, "/", `\`), `\`))
+	idx := strings.LastIndex(norm, `\`)
+	if idx < 0 {
+		return false
+	}
+	dir := norm[:idx]
+	root = strings.ToLower(strings.TrimRight(strings.ReplaceAll(root, "/", `\`), `\`))
+	return dir == root+`\system32` || dir == root+`\syswow64`
+}
+
 func runLocalCommand(command string, port int, env map[string]string, sigCh <-chan os.Signal) error {
 	if v, ok := env["JAX_BACKEND_TARGET"]; ok {
 		logging.Warn("Ignoring --env JAX_BACKEND_TARGET=%q in SPS terminal mode; using local port-forward grpc://127.0.0.1:%d instead.", v, port)
 	}
-	cmd := exec.Command("bash", "-c", command)
+	cmd := localShellCommand(command)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = localCommandEnv(os.Environ(), env, port)
 	if err := cmd.Start(); err != nil {
@@ -554,7 +688,7 @@ func runLocalCommand(command string, port int, env map[string]string, sigCh <-ch
 		case s := <-sigCh:
 			// Ctrl-C reaches the command directly (same process group), e.g. inside pdb; forward only SIGTERM.
 			if s == syscall.SIGTERM {
-				_ = cmd.Process.Signal(s)
+				terminateLocalProcess(cmd.Process, s)
 			}
 		}
 	}
