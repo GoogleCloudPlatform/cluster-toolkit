@@ -351,6 +351,33 @@ func TestGetTopologyAnnotation(t *testing.T) {
 			wantSize:      "1",
 		},
 		{
+			name:          "single slice - tpu7x twisted superslice omits fake partition label",
+			topology:      "4x4x8_twisted",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "multislice - tpu7x twisted superslice omits fake partition label and slice size",
+			topology:      "4x4x8_twisted",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     2,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "single slice - tpu7x untwisted superslice omits fake partition label",
+			topology:      "4x4x8",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
 			name:          "empty topology",
 			topology:      "",
 			machineType:   "v6e-standard-8t",
@@ -371,6 +398,12 @@ func TestGetTopologyAnnotation(t *testing.T) {
 			}
 			if got["cloud.google.com/gke-tpu-slice-topology"] != tt.topology {
 				t.Errorf("Expected topology %s, got %v", tt.topology, got["cloud.google.com/gke-tpu-slice-topology"])
+			}
+			if tt.wantKey == "" {
+				if len(got) != 1 {
+					t.Errorf("Expected only gke-tpu-slice-topology annotation, got %v", got)
+				}
+				return
 			}
 			if got[tt.wantKey] != tt.wantVal {
 				t.Errorf("Expected %s = %s, got %v", tt.wantKey, tt.wantVal, got[tt.wantKey])

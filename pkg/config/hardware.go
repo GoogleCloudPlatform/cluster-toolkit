@@ -133,6 +133,23 @@ var allowed2DTopologies = map[int]string{
 	256: "16x16",
 }
 
+const twistedTopologySuffix = "_twisted"
+
+// supportedTPU7xTwistedBaseShapes lists the valid 3D asymmetric super-slice base shapes on TPU 7x
+// (k x k x 2k and k x 2k x 2k within 144 cubes) that support twisted torus routing via "_twisted".
+var supportedTPU7xTwistedBaseShapes = []string{
+	"4x4x8",
+	"4x8x8",
+	"8x8x16",
+	"8x16x16",
+	"12x12x24",
+	"12x24x24",
+	"16x16x32",
+}
+
+var validTPU7xTwistedBaseShapes = make(map[string]bool, len(supportedTPU7xTwistedBaseShapes))
+var supportedTPU7xTwistedShapeList string
+
 var valid2DShapes = make(map[string]bool)
 var valid3DShapes = make(map[string]bool)
 
@@ -143,6 +160,39 @@ func init() {
 	for _, v := range common3DTopologies {
 		valid3DShapes[v] = true
 	}
+	twistedLabels := make([]string, len(supportedTPU7xTwistedBaseShapes))
+	for i, v := range supportedTPU7xTwistedBaseShapes {
+		validTPU7xTwistedBaseShapes[v] = true
+		twistedLabels[i] = v + twistedTopologySuffix
+	}
+	supportedTPU7xTwistedShapeList = strings.Join(twistedLabels, ", ")
+}
+
+// StripTwistedTopology normalizes topology (trimmed and lowercased), removes the trailing
+// "_twisted" suffix if present, and reports whether the topology requested a twisted torus.
+func StripTwistedTopology(topology string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(topology))
+	if base, ok := strings.CutSuffix(norm, twistedTopologySuffix); ok {
+		return base, true
+	}
+	return norm, false
+}
+
+// ValidateTPU7xTwistedTopology validates that a "_twisted" topology is requested on a TPU 7x
+// machine type and uses one of the supported asymmetric 3D super-slice shapes, returning the
+// normalized base AxBxC topology. For untwisted topologies, it returns the normalized topology.
+func ValidateTPU7xTwistedTopology(topology, machineType string) (string, error) {
+	base, isTwisted := StripTwistedTopology(topology)
+	if !isTwisted {
+		return base, nil
+	}
+	if !strings.Contains(strings.ToLower(machineType), "tpu7x") {
+		return "", fmt.Errorf("twisted topology %q is only supported on TPU 7x machine types (got %q)", topology, machineType)
+	}
+	if !validTPU7xTwistedBaseShapes[base] {
+		return "", fmt.Errorf("topology %q is not a supported twisted torus shape for TPU 7x; supported shapes are %s", topology, supportedTPU7xTwistedShapeList)
+	}
+	return base, nil
 }
 
 func evalString(bp Blueprint, val cty.Value) (string, bool) {
@@ -178,54 +228,101 @@ func ExtractTopology(bp Blueprint, mod *Module) (string, bool) {
 	return "", false
 }
 
-func extractTopologyFromWorkloadPolicy(bp Blueprint, mod *Module) (string, bool) {
-	for _, u := range mod.Use {
-		usedMod, err := bp.Module(u)
-		if err != nil {
-			continue
-		}
-		if usedMod.Settings.Has("workload_policy") {
-			wpVal, err := bp.Eval(usedMod.Settings.Get("workload_policy"))
-			if err == nil && wpVal.Type().IsObjectType() && wpVal.IsKnown() {
-				if wpVal.Type().HasAttribute("accelerator_topology") {
-					topoVal := wpVal.GetAttr("accelerator_topology")
-					if topoVal.Type() == cty.String && !topoVal.IsNull() && topoVal.IsKnown() {
-						return topoVal.AsString(), true
-					}
-				}
+func extractTopologyFromWorkloadPolicySetting(bp Blueprint, mod *Module) (string, bool) {
+	if !mod.Settings.Has("workload_policy") {
+		return "", false
+	}
+	wpVal, err := bp.Eval(mod.Settings.Get("workload_policy"))
+	if err == nil && wpVal.Type().IsObjectType() && wpVal.IsKnown() {
+		if wpVal.Type().HasAttribute("accelerator_topology") {
+			topoVal := wpVal.GetAttr("accelerator_topology")
+			if topoVal.Type() == cty.String && !topoVal.IsNull() && topoVal.IsKnown() {
+				return topoVal.AsString(), true
 			}
 		}
 	}
 	return "", false
 }
 
+func extractTopologyFromWorkloadPolicy(bp Blueprint, mod *Module) (string, bool) {
+	if topo, ok := extractTopologyFromWorkloadPolicySetting(bp, mod); ok {
+		return topo, true
+	}
+	for _, u := range mod.Use {
+		usedMod, err := bp.Module(u)
+		if err != nil {
+			continue
+		}
+		if topo, ok := extractTopologyFromWorkloadPolicySetting(bp, usedMod); ok {
+			return topo, true
+		}
+	}
+	return "", false
+}
+
+func rejectTwistedDeployTopology(modID ModuleID, topology, machineType string, hasMachineType, isDirectAccelTopology bool) error {
+	base, isTwisted := StripTwistedTopology(topology)
+	if !isTwisted {
+		return nil
+	}
+	if hasMachineType {
+		if _, err := ValidateTPU7xTwistedTopology(topology, machineType); err != nil {
+			return err
+		}
+	} else if !validTPU7xTwistedBaseShapes[base] {
+		return fmt.Errorf("topology %q is not a supported twisted torus shape for TPU 7x; supported shapes are %s", topology, supportedTPU7xTwistedShapeList)
+	}
+	if isDirectAccelTopology {
+		return fmt.Errorf("twisted topology %q cannot be configured on module %q during deployment; configure an untwisted base topology (twisted torus topologies require TPU 7x dynamic slicing at job submission time)", topology, modID)
+	}
+	normTopo := base + twistedTopologySuffix
+	return fmt.Errorf("twisted topology %q cannot be configured on cluster module %q during deployment; deploy untwisted 4x4x4 TPU 7x cubes with dynamic slicing enabled and request %q via 'gcluster job submit --topology=%s'", topology, modID, normTopo, normTopo)
+}
+
+func evalBoolTrue(bp Blueprint, mod *Module, key string) bool {
+	if !mod.Settings.Has(key) {
+		return false
+	}
+	val, err := bp.Eval(mod.Settings.Get(key))
+	return err == nil && val.Type() == cty.Bool && !val.IsNull() && val.IsKnown() && val.True()
+}
+
+func validateNoTwistedDeployTopology(bp Blueprint, mod *Module, tpuTopologyStr string, hasTopology bool, mtStr string, hasMachineType bool) error {
+	if hasTopology {
+		if err := rejectTwistedDeployTopology(mod.ID, tpuTopologyStr, mtStr, hasMachineType, false); err != nil {
+			return err
+		}
+	}
+	if mod.Settings.Has("accelerator_topology") {
+		if accelTopo, ok := evalString(bp, mod.Settings.Get("accelerator_topology")); ok {
+			if err := rejectTwistedDeployTopology(mod.ID, accelTopo, mtStr, hasMachineType, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // expandHardwareSettings automatically infers missing hardware settings
 // such as static_node_count for TPUs based on machine_type and tpu_topology.
 func expandHardwareSettings(bp Blueprint, mod *Module) error {
-	// Only auto-calculate if static_node_count is missing.
-	if mod.Settings.Has("static_node_count") {
-		return nil
+	mtStr, hasMachineType := "", false
+	if mod.Settings.Has("machine_type") {
+		mtStr, hasMachineType = evalString(bp, mod.Settings.Get("machine_type"))
 	}
 
 	tpuTopologyStr, hasTopology := ExtractTopology(bp, mod)
-	if !hasTopology || !mod.Settings.Has("machine_type") {
+	if err := validateNoTwistedDeployTopology(bp, mod, tpuTopologyStr, hasTopology, mtStr, hasMachineType); err != nil {
+		return err
+	}
+
+	// Only auto-calculate if static_node_count is missing.
+	if mod.Settings.Has("static_node_count") || !hasTopology || !hasMachineType {
 		return nil
 	}
 
-	mtStr, ok := evalString(bp, mod.Settings.Get("machine_type"))
-	if !ok {
+	if !IsTPU(mtStr) || evalBoolTrue(bp, mod, "enable_flex_start") {
 		return nil
-	}
-
-	if !IsTPU(mtStr) {
-		return nil
-	}
-
-	if mod.Settings.Has("enable_flex_start") {
-		val, err := bp.Eval(mod.Settings.Get("enable_flex_start"))
-		if err == nil && val.Type() == cty.Bool && !val.IsNull() && val.IsKnown() && val.True() {
-			return nil
-		}
 	}
 
 	nodes, err := CalculateAcceleratorNodes(mtStr, tpuTopologyStr, 0)
@@ -261,14 +358,19 @@ func AcceleratorsPerVM(machineType string) int {
 // CalculateAcceleratorNodes derives the node count from topology and machine type.
 // If acceleratorsPerVM is <= 0, it falls back to deriving it from machineType or defaults.
 func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM int) (int, error) {
+	baseTopology, err := ValidateTPU7xTwistedTopology(topology, machineType)
+	if err != nil {
+		return 0, err
+	}
+
 	// Validate topology format
-	if !TopologyRegex.MatchString(topology) {
+	if !TopologyRegex.MatchString(baseTopology) {
 		return 0, fmt.Errorf("provided topology has invalid format %q", topology)
 	}
 
 	// 1. Calculate Total Accelerators from topology
 	totalAccelerators := 1
-	for _, dim := range strings.Split(topology, "x") {
+	for _, dim := range strings.Split(baseTopology, "x") {
 		val, err := strconv.Atoi(dim)
 		if err != nil {
 			return 0, fmt.Errorf("invalid tpu_topology format %q: %w", topology, err)
@@ -436,7 +538,8 @@ func ValidateHardwareRequest(machineType, topology string) error {
 	}
 
 	if matchesTPUFamily(machineType, valid2DTPUFamilies) {
-		if !valid2DShapes[topology] {
+		normTopology := strings.ToLower(strings.TrimSpace(topology))
+		if !valid2DShapes[normTopology] {
 			return fmt.Errorf("requested carve footprint layout %s is not an authorized topology subset layout for %s", topology, machineType)
 		}
 		return nil
@@ -448,10 +551,14 @@ func ValidateHardwareRequest(machineType, topology string) error {
 }
 
 func validateTopologyMeshFormat(requested string, accelType string) error {
-	if !TopologyRegex.MatchString(requested) {
+	baseRequested, err := ValidateTPU7xTwistedTopology(requested, accelType)
+	if err != nil {
+		return err
+	}
+	if !TopologyRegex.MatchString(baseRequested) {
 		return fmt.Errorf("provided topology has invalid format %q", requested)
 	}
-	dims := strings.Split(requested, "x")
+	dims := strings.Split(baseRequested, "x")
 	if matchesTPUFamily(accelType, valid2DTPUFamilies) {
 		if len(dims) != 2 {
 			return fmt.Errorf("topology format invalid for %s: requested %s, expected AxB (2 dimensions)", accelType, requested)
@@ -477,12 +584,16 @@ func isValid3DDimension(x int) bool {
 // If dynamicSlicingCheck is true, it validates that the topology is either a valid subslice
 // (2x2x1, 2x2x2, 2x2x4, 2x4x4) or a valid superslice (dimensions are multiples of 4 and >= 4).
 func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck bool) error {
+	baseTopology, err := ValidateTPU7xTwistedTopology(topology, machineType)
+	if err != nil {
+		return err
+	}
 
-	if !dynamicSlicingCheck && valid3DShapes[topology] {
+	if !dynamicSlicingCheck && valid3DShapes[baseTopology] {
 		return nil
 	}
 
-	dims := strings.Split(topology, "x")
+	dims := strings.Split(baseTopology, "x")
 	if len(dims) != 3 {
 		return fmt.Errorf("topology format invalid for 3D family: requested %s, expected AxBxC (3 dimensions)", topology)
 	}
@@ -490,7 +601,7 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 	b, _ := strconv.Atoi(dims[1])
 	c, _ := strconv.Atoi(dims[2])
 
-	if err := validateDimensions(topology, a, b, c, dynamicSlicingCheck); err != nil {
+	if err := validateDimensions(baseTopology, a, b, c, dynamicSlicingCheck); err != nil {
 		return err
 	}
 
@@ -504,7 +615,7 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 		return fmt.Errorf("topology %s exceeds max cubes limit of %d (current: %d)", topology, maxCubes, cubes)
 	}
 
-	if (a > b || b > c) && topology != "2x2x1" {
+	if (a > b || b > c) && baseTopology != "2x2x1" {
 		return fmt.Errorf("topology %s dimensions must be in non-decreasing order (A <= B <= C)", topology)
 	}
 

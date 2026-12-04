@@ -2010,6 +2010,346 @@ func TestGenerateGKEManifest_DynamicSlicingActive_TPU7x(t *testing.T) {
 	}
 }
 
+func TestGenerateGKEManifest_DynamicSlicingTwisted_tpu7x(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "test-twisted-job",
+		CommandToRun:    "echo hello",
+		ComputeType:     "tpu7x",
+		Topology:        "4x4x8_twisted",
+		NumSlices:       1,
+		ClusterLocation: "us-central1-a",
+	}
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+	}
+
+	mockExec := NewMockExecutor(mockResponses)
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.projectID = "mock-project"
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
+		},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "tpu-pool",
+			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{
+				AcceleratorTopologyMode: "PROVISION_ONLY",
+			},
+		},
+	}
+
+	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements failed: %v", err)
+	}
+	if !isDynamicSlicing {
+		t.Fatalf("Expected isDynamicSlicing to be true")
+	}
+	if job.NodesPerSlice != 32 {
+		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
+	}
+
+	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	if err != nil {
+		t.Fatalf("PrepareManifestOptions failed: %v", err)
+	}
+	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
+		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
+	}
+
+	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	if err != nil {
+		t.Fatalf("GenerateGKEManifest failed: %v", err)
+	}
+	for _, want := range []string{
+		"parallelism: 32",
+		"completions: 32",
+		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+	} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
+		}
+	}
+	if strings.Contains(manifest, "cloud.google.com/gke-tpu-topology: 4x4x8_twisted") {
+		t.Errorf("Expected manifest to NOT contain strict nodeSelector topology, but it was found\nManifest:\n%s", manifest)
+	}
+	for _, forbidden := range []string{
+		"gke-tpu-partition-4x4x8_twisted-id",
+		"kueue.x-k8s.io/podset-required-topology",
+		"kueue.x-k8s.io/podset-slice-required-topology",
+		"kueue.x-k8s.io/podset-slice-size",
+	} {
+		if strings.Contains(manifest, forbidden) {
+			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
+		}
+	}
+}
+
+func TestGenerateGKEManifest_DynamicSlicingTwisted_MultiSlice(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "test-twisted-multislice",
+		CommandToRun:    "echo hello",
+		ComputeType:     "tpu7x",
+		Topology:        " 4X4X8_TWISTED ",
+		NumSlices:       2,
+		ClusterLocation: "us-central1-a",
+	}
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+	}
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc.projectID = "mock-project"
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
+		},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "tpu-pool",
+			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{
+				AcceleratorTopologyMode: "PROVISION_ONLY",
+			},
+		},
+	}
+
+	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements failed: %v", err)
+	}
+	if !isDynamicSlicing {
+		t.Fatalf("Expected isDynamicSlicing to be true")
+	}
+	if job.Topology != "4x4x8_twisted" {
+		t.Fatalf("job.Topology = %q, want normalized %q", job.Topology, "4x4x8_twisted")
+	}
+	if job.NodesPerSlice != 32 {
+		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
+	}
+
+	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	if err != nil {
+		t.Fatalf("PrepareManifestOptions failed: %v", err)
+	}
+	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
+		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
+	}
+
+	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	if err != nil {
+		t.Fatalf("GenerateGKEManifest failed: %v", err)
+	}
+	for _, want := range []string{
+		"replicas: 2",
+		"parallelism: 32",
+		"completions: 32",
+		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+	} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
+		}
+	}
+	for _, forbidden := range []string{
+		"4X4X8_TWISTED",
+		"gke-tpu-partition-4x4x8_twisted-id",
+		"kueue.x-k8s.io/podset-slice-required-topology",
+		"kueue.x-k8s.io/podset-slice-size",
+	} {
+		if strings.Contains(manifest, forbidden) {
+			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
+		}
+	}
+}
+
+func TestGeneratePathwaysManifest_DynamicSlicingTwisted_tpu7x(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "pathways-twisted-test",
+		CommandToRun:    "echo hello",
+		ComputeType:     "tpu7x-standard-4t",
+		Topology:        "4x4x8_twisted",
+		NumSlices:       1,
+		ClusterLocation: "us-central1-a",
+		IsPathwaysJob:   true,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			ProxyServerImage: "proxy:latest",
+			ServerImage:      "server:latest",
+			WorkerImage:      "worker:latest",
+			GCSLocation:      "gs://my-bucket",
+			HeadNodePool:     "pathways-np",
+		},
+	}
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x-standard-4t"}]}`}},
+	}
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc.projectID = "mock-project"
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			"admissionchecks": {testAdmissionCheckObject("slice-ac", "accelerator.gke.io/slice")},
+		},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "tpu-pool",
+			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{
+				AcceleratorTopologyMode: "PROVISION_ONLY",
+			},
+		},
+	}
+
+	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements failed: %v", err)
+	}
+	if !isDynamicSlicing {
+		t.Fatalf("Expected isDynamicSlicing to be true")
+	}
+
+	manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	if err != nil {
+		t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+	}
+	for _, want := range []string{
+		"--instance_type=tpu7x:4x4x8_twisted",
+		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+		"parallelism: 32",
+		"completions: 32",
+	} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("pathways manifest missing %q\nManifest:\n%s", want, manifest)
+		}
+	}
+	for _, forbidden := range []string{
+		"cloud.google.com/gke-tpu-topology: 4x4x8_twisted",
+		"gke-tpu-partition-4x4x8_twisted-id",
+		"kueue.x-k8s.io/podset-required-topology",
+		"kueue.x-k8s.io/podset-slice-required-topology",
+		"kueue.x-k8s.io/podset-slice-size",
+	} {
+		if strings.Contains(manifest, forbidden) {
+			t.Errorf("pathways manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
+		}
+	}
+}
+
+func TestResolveHardwareRequirements_TwistedRejectedWithoutDynamicSlicing(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "test-static-twisted-job",
+		CommandToRun:    "echo hello",
+		ComputeType:     "tpu7x",
+		Topology:        "4x4x8_twisted",
+		NumSlices:       1,
+		ClusterLocation: "us-central1-a",
+	}
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+	}
+
+	mockExec := NewMockExecutor(mockResponses)
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.projectID = "mock-project"
+	orc.kubeClient = &MockKubeClient{Namespace: "default"}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "tpu-pool",
+			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{
+				AcceleratorTopologyMode: "AUTO_CONNECT",
+				TpuTopology:             "4x4x8",
+			},
+		},
+	}
+
+	_, _, _, err := orc.resolveHardwareRequirements(&job)
+	if err == nil || !strings.Contains(err.Error(), "requires TPU 7x dynamic slicing") {
+		t.Fatalf("expected dynamic slicing requirement error for _twisted on static cluster, got: %v", err)
+	}
+}
+
+func TestResolveHardwareRequirements_TwistedRejectedWithoutSliceAdmissionCheck(t *testing.T) {
+	setupMockMachineConfig(t)
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "test-twisted-missing-ac",
+		CommandToRun:    "echo hello",
+		ComputeType:     "tpu7x",
+		Topology:        "4x4x8_twisted",
+		NumSlices:       1,
+		ClusterLocation: "us-central1-a",
+	}
+
+	mockResponses := map[string][]shell.CommandResult{
+		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+	}
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc.projectID = "mock-project"
+	// PROVISION_ONLY node pool is present, but Kueue has no accelerator.gke.io/slice AdmissionCheck.
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects: map[string][]unstructured.Unstructured{
+			"topologies": {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+		},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:   "tpu-pool",
+			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+			PlacementPolicy: &gkePlacementPolicy{
+				AcceleratorTopologyMode: "PROVISION_ONLY",
+			},
+		},
+	}
+
+	_, _, _, err := orc.resolveHardwareRequirements(&job)
+	if err == nil || !strings.Contains(err.Error(), "requires TPU 7x dynamic slicing") {
+		t.Fatalf("expected dynamic slicing requirement error when slice AdmissionCheck is missing, got: %v", err)
+	}
+}
+
+func TestCalculateChipsFromTopology(t *testing.T) {
+	tests := []struct {
+		topology string
+		want     int
+	}{
+		{"4x4x8_twisted", 128},
+		{"4X4X8_TWISTED", 128},
+		{" 16X16X32_Twisted ", 8192},
+		{"4x4x4", 64},
+		{"2X4", 8},
+	}
+	for _, tt := range tests {
+		if got := calculateChipsFromTopology(tt.topology); got != tt.want {
+			t.Errorf("calculateChipsFromTopology(%q) = %d, want %d", tt.topology, got, tt.want)
+		}
+	}
+}
+
 func TestGenerateGKEManifest_StaticSlicingActive_v6e(t *testing.T) {
 	setupMockMachineConfig(t)
 
