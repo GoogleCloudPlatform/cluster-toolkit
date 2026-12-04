@@ -23,10 +23,11 @@ vars:
   zone: ## A4X Reservation Zone ##
   a4x_cluster_size: # supply cluster size
   # Cluster env settings
-  # net0 and filestore ranges must not overlap
-  net0_range: 192.168.0.0/19
+  # primary_subnet, secondary_subnet and filestore ranges must not overlap
+  network_address_range: 172.16.0.0/16
+  primary_subnet: 172.16.0.0/20
+  secondary_subnet: 172.16.16.0/20
   # filestore_ip_range: 192.168.32.0/24
-  net1_range: 192.168.64.0/19
   rdma_net_range: 192.168.128.0/18
   # Cluster Settings
   disk_size_gb: 100 # It is recommended to have at least 100 GB per node.
@@ -36,6 +37,10 @@ vars:
     family: aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-arm64
   a4x_reservation_name: "" # supply reservation name
   benchmark_dir: $(ghpc_stage("system_benchmarks"))
+
+  # Multi-NIC configuration
+  enable_multinic: true
+  multinic_client_tag: $(vars.deployment_name)-multinic-client
 
   # To enable Managed-Lustre please uncomment this section and fill out the settings.
   # Additionally, please uncomment the private_service_access and managed-lustre modules.
@@ -74,28 +79,13 @@ deployment_groups:
       subnetworks:
       - subnet_name: $(vars.deployment_name)-sub-0
         subnet_region: $(vars.region)
-        subnet_ip: $(vars.net0_range)
-      firewall_rules:
-      - name: $(vars.deployment_name)-internal-0
-        ranges: [$(vars.net0_range)]
-        allow:
-        - protocol: tcp
-        - protocol: udp
-        - protocol: icmp
-
-  - id: a4x-slurm-net-1
-    source: modules/network/vpc
-    settings:
-      network_name: $(vars.deployment_name)-net-1
-      mtu: 8896
-      enable_internal_traffic: false  # Setting firewall below instead
-      subnetworks:
+        subnet_ip: $(vars.primary_subnet)
       - subnet_name: $(vars.deployment_name)-sub-1
         subnet_region: $(vars.region)
-        subnet_ip: $(vars.net1_range)
+        subnet_ip: $(vars.secondary_subnet)
       firewall_rules:
-      - name: $(vars.deployment_name)-internal-1
-        ranges: [$(vars.net1_range)]
+      - name: $(vars.deployment_name)-internal
+        ranges: [$(vars.network_address_range)]
         allow:
         - protocol: tcp
         - protocol: udp
@@ -142,6 +132,10 @@ deployment_groups:
       name: $(vars.lustre_instance_id)
       local_mount: /home
       remote_mount: lustrefs
+      multinic:
+        enabled: $(vars.enable_multinic)
+        psa_ip_ranges: [$(private_service_access.cidr_range)]
+        client_tags: [$(vars.multinic_client_tag)]
       per_unit_storage_throughput: $(vars.per_unit_storage_throughput)
     outputs:
     - network_storage
@@ -335,6 +329,8 @@ deployment_groups:
       # accelerator or machine series, switch to the matching blueprint in examples/
       # (run './gcluster explain' to find it) instead of changing machine_type here.
       machine_type: a4x-highgpu-4g
+      metadata: $(homefs.lnet_multinic_metadata)
+      tags: [$(vars.multinic_client_tag)]
       enable_public_ips: true
       node_count_static: $(vars.a4x_cluster_size)
       node_count_dynamic_max: $(vars.a4x_node_count_dynamic_max)
@@ -353,7 +349,18 @@ deployment_groups:
         ThreadsPerCore: 1
       additional_networks:
         $(concat(
-          a4x-slurm-net-1.instance_additional_networks,
+          [{
+            network=null,
+            subnetwork=a4x-slurm-net-0.subnetworks["${vars.region}/${vars.deployment_name}-sub-1"].self_link,
+            subnetwork_project=vars.project_id,
+            nic_type="GVNIC",
+            queue_count=null,
+            network_ip="",
+            stack_type=null,
+            access_config=[],
+            ipv6_access_config=[],
+            alias_ip_range=[]
+          }],
           a4x-slurm-rdma-net.subnetwork_interfaces
         ))
 
