@@ -151,7 +151,8 @@ variable "create_nfs_firewall_rule" {
     is shared across all node pools in the GKE cluster. Set to false if you
     manage firewall rules yourself. If the GKE subnetwork is not one of the
     cluster's exported subnetworks, also add its range to the controller's
-    extra_nfs_client_cidrs.
+    extra_nfs_export_cidrs (so the controller exports to it without opening a
+    CIDR-wide firewall rule).
     EOD
   type        = bool
   default     = true

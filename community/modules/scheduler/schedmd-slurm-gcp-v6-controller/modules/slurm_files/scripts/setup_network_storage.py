@@ -892,6 +892,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
 if __name__ == "__main__":
     # Manual refresh, run as root on the controller after changes to the
-    # cluster's subnetworks or extra_nfs_client_cidrs, or once after upgrading
-    # an existing controller (first-boot setup does not run again).
+    # cluster's subnetworks, extra_nfs_client_cidrs, or extra_nfs_export_cidrs,
+    # or once after upgrading an existing controller (first-boot setup does not
+    # run again).
     main()
