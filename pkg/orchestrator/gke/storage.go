@@ -176,6 +176,7 @@ func (sm *StorageManager) gatewayMetadata(storageType, workloadName string) Gate
 func newMountBuildState() *mountBuildState {
 	return &mountBuildState{
 		gatewayVolumeNames: map[string]string{},
+		gatewayTargets:     map[string]string{},
 		pvcNeedsSidecar:    map[string]bool{},
 	}
 }
@@ -190,6 +191,23 @@ func (s *mountBuildState) volumeNameFor(pvName string, idx int) (name string, re
 	name = fmt.Sprintf("vol-%d", idx)
 	s.gatewayVolumeNames[pvName] = name
 	return name, false
+}
+
+func (s *mountBuildState) recordGatewayTarget(pvName, target string, reused bool) error {
+	if s == nil || s.gatewayTargets == nil {
+		return nil
+	}
+	if reused {
+		if prevTarget, ok := s.gatewayTargets[pvName]; ok && prevTarget != target {
+			return fmt.Errorf(
+				"storage gateway PV %q collides between distinct exports %q and %q in the same job; "+
+					"pre-provision distinct PersistentVolumeClaims and mount them with --mount \"<pvc-name>;<dest>\"",
+				pvName, prevTarget, target)
+		}
+		return nil
+	}
+	s.gatewayTargets[pvName] = target
+	return nil
 }
 
 // ProcessMounts parses mount strings and generates necessary K8s resources.
@@ -1213,14 +1231,6 @@ func validateSrcScheme(src string, vStr string) error {
 	return fmt.Errorf("invalid volume format: %s. unsupported scheme: %s. Only gs://, filestore://, and nfs:// schemes are supported. To mount an existing PVC (including for other storage types), specify the volume claim name directly without a URI scheme prefix (e.g. '<pvc-name>;<destination>')", vStr, scheme)
 }
 
-// truncatePVCName enforces maxLen without leaving a trailing '-'.
-func truncatePVCName(name string, maxLen int) string {
-	if len(name) > maxLen {
-		name = strings.TrimRight(name[:maxLen], "-")
-	}
-	return name
-}
-
 func (sm *StorageManager) resolveNamespace(job orchestrator.JobDefinition) (string, error) {
 	if ns := strings.TrimSpace(job.GKENamespace); ns != "" {
 		return ns, nil
@@ -1251,8 +1261,9 @@ func (sm *StorageManager) generateFilestoreResources(pm parsedMount, idx int, jo
 
 	instanceOrIP := parts[0]
 	share := strings.TrimLeft(parts[1], "/")
-	if share == "" {
-		return MountInfo{}, "", fmt.Errorf("invalid filestore mount %q: share name is missing. Expected format: filestore://<instance_or_ip>/<share_name>", src)
+
+	if err := sm.checkNFSPVCreatePermission(pm.Src, job.DryRunManifest != ""); err != nil {
+		return MountInfo{}, "", err
 	}
 
 	cleanHost := strings.TrimPrefix(strings.TrimRight(instanceOrIP, "]"), "[")
@@ -1264,8 +1275,7 @@ func (sm *StorageManager) generateFilestoreResources(pm parsedMount, idx int, jo
 	}
 	capacityStr := fmt.Sprintf("%dGi", capacityGb)
 
-	pvcName := fmt.Sprintf("%s-%s-%s", filestoreGatewayPrefix, resolvedName, share)
-	pvcName = truncatePVCName(sanitizePVCName(pvcName), maxGeneratedPVCNameLength)
+	pvcName := filestoreGatewayPVCName(resolvedName, share)
 
 	params := filestoreTemplateParams{
 		PVCName:               pvcName,
@@ -1282,6 +1292,18 @@ func (sm *StorageManager) generateFilestoreResources(pm parsedMount, idx int, jo
 		return MountInfo{}, "", err
 	}
 	return info, pvYAML, nil
+}
+
+// filestoreGatewayPVCName preserves legacy gcluster-filestore-<instance>-<share> names when within
+// the DNS budget so existing bound gateways stay compatible, and falls back to shortenWithDigest on truncation.
+func filestoreGatewayPVCName(resolvedName, share string) string {
+	prefix := filestoreGatewayPrefix + "-"
+	budget := maxGeneratedPVCNameLength - len(prefix)
+	name := sanitizePVCName(resolvedName + "-" + share)
+	if len(name) > budget {
+		name = shortenWithDigest(name, resolvedName+"/"+share, budget)
+	}
+	return sanitizePVCName(prefix + name)
 }
 
 func (sm *StorageManager) generateNFSResources(pm parsedMount, idx int, job orchestrator.JobDefinition, state *mountBuildState) (MountInfo, string, error) {
@@ -1338,8 +1360,12 @@ func (sm *StorageManager) renderFilestoreGateway(
 		ReadOnly:  pm.ReadOnly,
 	}
 
+	target := params.IP + "/" + params.Share
 	name, reused := state.volumeNameFor(pvName, idx)
 	info.Name = name
+	if err := state.recordGatewayTarget(pvName, target, reused); err != nil {
+		return MountInfo{}, "", "", "", err
+	}
 	if reused {
 		return info, "", pvName, ns, nil
 	}
@@ -1636,10 +1662,42 @@ func (sm *StorageManager) checkExistingGatewayPV(pvName, pvcName, ns, renderedYA
 	if existing.Status.Phase == "Released" || existing.Status.Phase == "Failed" {
 		return sm.recreateStaleGatewayPV(pvName, existing)
 	}
+	if err := checkGatewayPVClaimRef(pvName, pvcName, ns, obj, sm.orchestrator.kubeContext); err != nil {
+		return err
+	}
 	if !gatewayPVSpecsEqual(existing, rendered) {
 		return gatewayPVSpecMismatchError(sm.orchestrator.kubeContext, pvName, pvcName, ns, rendered.Spec.NFS != nil)
 	}
 	return nil
+}
+
+func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstructured, kubeContext string) error {
+	if obj == nil {
+		return nil
+	}
+	claimName, _, err := unstructured.NestedString(obj.Object, "spec", "claimRef", "name")
+	if err != nil {
+		return fmt.Errorf("failed to parse existing gateway PV %q claimRef.name: %w", pvName, err)
+	}
+	claimNamespace, _, err := unstructured.NestedString(obj.Object, "spec", "claimRef", "namespace")
+	if err != nil {
+		return fmt.Errorf("failed to parse existing gateway PV %q claimRef.namespace: %w", pvName, err)
+	}
+	if claimName == "" && claimNamespace == "" {
+		return nil
+	}
+	if claimNamespace == ns && claimName == pvcName {
+		return nil
+	}
+	boundClaim := claimName
+	if claimNamespace != "" {
+		boundClaim = claimNamespace + "/" + claimName
+	}
+	return fmt.Errorf(
+		"gateway PV %q already exists and is bound to or reserved for PersistentVolumeClaim %q (expected %q). "+
+			"It cannot be claimed by %s/%s; delete the conflicting PV (`%s`) once %q no longer needs it, or use a distinct PVC/PV",
+		pvName, boundClaim, ns+"/"+pvcName, ns, pvcName,
+		kubectlCommandLine(kubeContext, "delete", "pv", pvName), boundClaim)
 }
 
 func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, renderedYAML string) (existing, rendered existingGatewayPV, err error) {
@@ -2110,7 +2168,7 @@ var (
 	gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
 )
 
-// ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS PV RBAC, PVC existence and access modes).
+// ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS/Filestore PV RBAC, PVC existence and access modes).
 func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) error {
 	if sm.orchestrator != nil {
 		sm.orchestrator.resetStorageCaches()
@@ -2128,7 +2186,7 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 		return err
 	}
 
-	if err := sm.checkNFSPVCreatePermission(firstNFSMount, false); err != nil {
+	if err := sm.checkNFSPVCreatePermission(cmp.Or(firstNFSMount, firstFilestoreMount), false); err != nil {
 		return err
 	}
 
