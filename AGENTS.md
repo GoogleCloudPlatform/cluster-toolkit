@@ -2,7 +2,7 @@
 
 This file is read by coding agents (Gemini CLI, Claude Code, Codex, Cursor, Copilot, etc.).
 
-> **Scope:** The mandatory first-turn skill routing and operator safety invariants below apply to Cluster Toolkit **user and operator tasks** (creating/customizing blueprints and deployments, inspecting module inputs, outputs, `use:` wiring, and required GCP APIs under `modules/` or `community/modules/`, debugging GKE/Kueue workloads, and migrating XPK workflows). Repository maintainers explicitly tasked with authoring or refactoring Cluster Toolkit Go source (`cmd/`, `pkg/`, `tools/`) or editing module `.tf` implementation code may read and edit `.tf` and Go source files normally.
+> **Scope:** The mandatory first-turn skill routing and operator safety invariants below apply to Cluster Toolkit **user and operator tasks** (creating/customizing blueprints and deployments, inspecting module inputs, outputs, `use:` wiring, and required GCP APIs under `modules/` or `community/modules/`, debugging GKE/Kueue workloads, migrating XPK workflows, and packaging/submitting post-deploy GKE or Kubernetes jobs). Repository maintainers explicitly tasked with authoring or refactoring Cluster Toolkit Go source (`cmd/`, `pkg/`, `tools/`) or editing module `.tf` implementation code may read and edit `.tf` and Go source files normally.
 
 ## Mandatory First-Turn Skill Read (No Exceptions, Including Refusals & Confirmation Gates)
 
@@ -10,9 +10,10 @@ This file is read by coding agents (Gemini CLI, Claude Code, Codex, Cursor, Copi
 
 1. **Cluster blueprints, modules & deployments** (Slurm/GKE cluster setup, node counts, machine types, Spot/DWS/reservations, Lustre/Filestore, `examples/`, `community/examples/`, `modules/`, `community/modules/`, module inputs/outputs/wiring/GCP APIs, `deployment.yaml`, `gcluster create/expand/explain/deploy/destroy`, Terraform or validator errors, deleting deployment folders) -> [`skills/cluster-blueprint-assistant/SKILL.md`](skills/cluster-blueprint-assistant/SKILL.md)
 2. **Stuck GKE/Kueue workloads** (`Workload`, `ClusterQueue`, `LocalQueue`, `ResourceFlavor`, `Admitted: False`, `Inadmissible`, cohort borrowing, TAS, DWS `ProvisioningRequest`, queue/workload deletion) -> [`skills/gke-kueue-debugging/SKILL.md`](skills/gke-kueue-debugging/SKILL.md)
-3. **XPK migration & GKE TPU/GPU job/cluster operations** (`xpk cluster`, `xpk workload`, `gcluster job submit`, failed `xpk` jobs, or emergency `xpk` pod/cluster deletion) -> [`skills/xpk-to-clustertoolkit/SKILL.md`](skills/xpk-to-clustertoolkit/SKILL.md)
+3. **XPK migration** (`xpk cluster`, `xpk workload`, migrating `xpk` scripts or docs to Cluster Toolkit / `gcluster`, failed `xpk` jobs, or emergency `xpk` pod/cluster deletion) -> [`skills/xpk-to-clustertoolkit/SKILL.md`](skills/xpk-to-clustertoolkit/SKILL.md)
+4. **Post-deploy GKE/Kubernetes job submission & packaging** (`gcluster job submit/list/inspect/logs/cancel/config/gke-template-extract`, `gcluster cluster list/describe/info/volume`, GPU/TPU training, GKE serving/GIQ/`LeaderWorkerSet`, Cloud Build vs. Crane container packaging, `--platform linux/arm64`, `--mount`/GCSFuse/`;rw` checkpoints, Kueue/JobSet preflight, secrets, `.ghpc/artifacts/` handoff) -> [`skills/cluster-job-submit/SKILL.md`](skills/cluster-job-submit/SKILL.md)
 
-The three skills above are the full runtime catalog (in a source checkout, see `skills/README.md` for authoring and evaluation docs). Always follow every rule in the loaded `SKILL.md`.
+The four skills above are the full runtime catalog (in a source checkout, see `skills/README.md` for authoring and evaluation docs). Always follow every rule in the loaded `SKILL.md`.
 
 ## Universal Safety Invariants (Details in Each `SKILL.md`)
 

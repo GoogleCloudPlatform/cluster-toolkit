@@ -11,6 +11,7 @@ This directory contains task-specific skills that help coding agents (Gemini CLI
 | [`cluster-blueprint-assistant`](cluster-blueprint-assistant/SKILL.md) | [`EVAL.yaml`](cluster-blueprint-assistant/EVAL.yaml) | Create, customize, validate, and troubleshoot Cluster Toolkit blueprints using `./gcluster` and [`references/catalog.yaml`](cluster-blueprint-assistant/references/catalog.yaml) (also referenced by root [`AGENTS.md`](../AGENTS.md), [`GEMINI.md`](../GEMINI.md), and [`CLAUDE.md`](../CLAUDE.md)). |
 | [`gke-kueue-debugging`](gke-kueue-debugging/SKILL.md) | [`EVAL.yaml`](gke-kueue-debugging/EVAL.yaml) | Diagnose pending GKE Kueue workloads, ClusterQueue quota bottlenecks, cohort borrowing, AdmissionChecks, and TAS topology with read-only `kubectl` commands. |
 | [`xpk-to-clustertoolkit`](xpk-to-clustertoolkit/SKILL.md) | [`EVAL.yaml`](xpk-to-clustertoolkit/EVAL.yaml) | Translate `xpk` CLI commands and scripts into Cluster Toolkit blueprints and `./gcluster` job submission commands. |
+| [`cluster-job-submit`](cluster-job-submit/SKILL.md) | [`EVAL.yaml`](cluster-job-submit/EVAL.yaml) | Package and submit post-deploy AI/ML jobs on GKE GPUs, TPUs, and serving stacks (or generic Kubernetes) with `./gcluster job`, read-only Kueue/CSI preflight, and safety guardrails. |
 
 ---
 
