@@ -451,25 +451,41 @@ def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
     if not raw:
         log.warning(f"CloudSQL secret {secret_name} not found")
         return None
-    # Same fields and fallbacks as conf.install_dbd_conf, so this reaches the database slurmdbd uses.
+    # Same fields and fallbacks as conf.install_slurmdbd_conf, so this reaches the database slurmdbd uses.
     payload = json.loads(raw)
-    db_name = payload.get("db_name") or "slurm_acct_db"
-    host, _, port = (payload.get("server_ip") or "").partition(":")
+    # Fields are used as text, the way slurmdbd.conf is rendered from them.
+    db_name = str(payload.get("db_name") or "slurm_acct_db")
+    host, _, port = str(payload.get("server_ip") or "").partition(":")
     port = port or "3306"
-    if not host or not port.isdigit() or not re.fullmatch(r"[A-Za-z0-9_$-]+", db_name):
+    user = str(payload.get("user") or "slurm")
+    password = str(payload.get("password") or "")
+    # db_name is passed to mysql as an argument: it must not start with "-" (read as an option).
+    if (
+        not host
+        or "\x00" in host + user + password
+        or not re.fullmatch(r"[0-9]{1,5}", port)
+        or not 1 <= int(port) <= 65535
+        or not re.fullmatch(r"[A-Za-z0-9_$][A-Za-z0-9_$-]{0,63}", db_name)
+    ):
         log.warning(f"CloudSQL secret {secret_name} has an unexpected server_ip or db_name")
         return None
 
-    fd, path = tempfile.mkstemp(prefix="slurm-cloudsql-", suffix=".cnf")  # created with mode 0600
-    with os.fdopen(fd, "w") as f:
-        f.write(
-            "[client]\n"
-            f"host={_mysql_cnf_value(host)}\n"
-            f"port={port}\n"
-            f"user={_mysql_cnf_value(payload.get('user') or 'slurm')}\n"
-            f"password={_mysql_cnf_value(payload.get('password') or '')}\n"
-        )
-    return db_name, Path(path)
+    content = (
+        "[client]\n"
+        f"host={_mysql_cnf_value(host)}\n"
+        f"port={port}\n"
+        f"user={_mysql_cnf_value(user)}\n"
+        f"password={_mysql_cnf_value(password)}\n"
+    )
+    # Created with mode 0600; kept after close so the mysql client can read it.
+    f = tempfile.NamedTemporaryFile("w", prefix="slurm-cloudsql-", suffix=".cnf", delete=False)
+    try:
+        with f:
+            f.write(content)
+    except Exception:
+        Path(f.name).unlink(missing_ok=True)
+        raise
+    return db_name, Path(f.name)
 
 
 def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
@@ -489,18 +505,25 @@ def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
             mysql = f"mysql --defaults-extra-file={shlex.quote(str(cnf))}"
             # MySQL rejects a default on a text column (ERROR 1101), so none is set here.
             column = "mediumtext not null"
+            # If another session holds a lock on the table, give up after 30 s. Otherwise the
+            # server keeps waiting (default: a year), also after this client is gone, and
+            # event writes queue behind it.
+            prefix = "set session lock_wait_timeout=30; "
         else:
             db_name = "slurm_acct_db"
             mysql = "mysql -u root"
             column = "mediumtext not null default ''"
+            prefix = ""
         query = (
             f"select data_type from information_schema.columns where table_schema='{db_name}'"
             f" and table_name='{table}' and column_name='cluster_nodes'"
         )
-        alter = f"alter table `{table}` modify `cluster_nodes` {column}"
+        alter = f"{prefix}alter table `{table}` modify `cluster_nodes` {column}"
         data_type = run(f"{mysql} -N -e {shlex.quote(query)}", timeout=30).stdout.strip()
         if data_type != "text":
-            log.info(f"{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
+            # A missing column points at the wrong database or missing privileges: make it stand out.
+            level = log.info if data_type else log.warning
+            level(f"{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
             return
         log.info(f"Widening {table}.cluster_nodes to mediumtext")
         run(f"{mysql} {shlex.quote(db_name)} -e {shlex.quote(alter)}", timeout=600)
@@ -715,6 +738,7 @@ def setup_controller(is_primary: bool):
     elif result.returncode > 1:
         result.check_returncode()  # will raise error
 
+    # TODO: needed only for Slurm < 26.11. Remove once 26.11 is the minimum supported version.
     if is_primary:
         widen_event_cluster_nodes(lkp)
 
