@@ -15,6 +15,7 @@ gcluster [SUBCOMMAND]
 ### Subcommands - gcluster
 
 * [`explain`](#gcluster-explain): Discover and inspect blueprints, embedded modules, and cluster specs
+* [`init`](#gcluster-init): Install or refresh packaged agent skills in a project or user home directory
 * [`deploy`](#gcluster-deploy): Deploy an AI/ML or HPC cluster on Google Cloud
 * [`create`](#gcluster-create): Create a new deployment
 * [`expand`](#gcluster-expand): Expand the blueprint without creating a new deployment
@@ -77,6 +78,35 @@ Limits are only listed when they can be read exactly. Other rules, such as ones 
 # Inspect a specific blueprint or module
 ./gcluster explain examples/machine-learning/a3-ultragpu-8g/a3ultra-slurm-blueprint.yaml
 ./gcluster explain modules/file-system/managed-lustre --format=json
+```
+
+## gcluster init
+
+`gcluster init` installs or refreshes packaged Cluster Toolkit agent skills (such as `cluster-blueprint-assistant`, `gke-kueue-debugging`, and `xpk-to-clustertoolkit`) into the standard project or user skill directories used by Gemini CLI, Claude Code, Codex, and Cursor. Re-running after upgrading `gcluster` refreshes unmodified skill files and prunes files or skills removed from newer releases while skipping locally modified files unless `--force` is passed.
+
+### Usage - init
+
+```bash
+gcluster init [flags]
+```
+
+### Flags - init
+
+* `--append-instructions`: Safely append or update the `gcluster` guardrail block in project-level `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md` (only supported with `--skills=project`).
+* `--force`: Overwrite locally modified skill files and remove locally modified files dropped in newer releases.
+* `--skills <string>`: Where to install skills: `"project"` (`./.agents/skills` and `./.claude/skills`) or `"user"` (`~/.agents/skills` and `~/.claude/skills`) (default `"project"`).
+
+### Examples - init
+
+```bash
+# Install or refresh skills in the current project directory
+gcluster init
+
+# Install or refresh skills globally in your home directory
+gcluster init --skills=user
+
+# Install skills and upsert the guardrail block in project instruction files
+gcluster init --append-instructions
 ```
 
 ## gcluster deploy

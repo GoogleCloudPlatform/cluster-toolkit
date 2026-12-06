@@ -48,8 +48,8 @@ Every reference to `gcluster` or `./gcluster` below applies to **any** invocatio
 
 1. **Start from `./gcluster explain` or the catalog, never from scratch, and never read `.tf` files.** Run
    `./gcluster explain <specs...>` (e.g. `./gcluster explain slurm a3u lustre`) or
-   read [`skills/cluster-blueprint-assistant/references/catalog.yaml`](references/catalog.yaml) (and [`llms.txt`](../../llms.txt) /
-   [`llms-full.txt`](../../llms-full.txt)) to find an existing
+   read [`skills/cluster-blueprint-assistant/references/catalog.yaml`](references/catalog.yaml) (or `llms.txt` /
+   `llms-full.txt` in a repo checkout or `<prefix>/share/cluster-toolkit/`) to find an existing
    blueprint under `examples/` or `community/examples/` that already matches the
    request. **Never open, read, `cat`, or `grep` any `.tf` file (`variables.tf`,
    `outputs.tf`, `main.tf`), and never run recursive directory searches (`grep -r`,
