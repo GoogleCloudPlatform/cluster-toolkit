@@ -31,10 +31,11 @@ module "slurm_nodeset_template" {
   source   = "../../internal/slurm-gcp/instance_template"
   for_each = local.nodeset_map
 
-  project_id          = var.project_id
-  slurm_cluster_name  = local.slurm_cluster_name
-  slurm_instance_role = "compute"
-  slurm_bucket_path   = module.slurm_files.slurm_bucket_path
+  project_id                     = var.project_id
+  service_account_email_provided = true
+  slurm_cluster_name             = local.slurm_cluster_name
+  slurm_instance_role            = "compute"
+  slurm_bucket_path              = module.slurm_files.slurm_bucket_path
 
   additional_disks                    = each.value.additional_disks
   bandwidth_tier                      = each.value.bandwidth_tier
@@ -66,15 +67,18 @@ module "slurm_nodeset_template" {
   resource_manager_tags               = each.value.resource_manager_tags
   spot                                = each.value.spot
   termination_action                  = each.value.termination_action
-  service_account                     = each.value.service_account
-  shielded_instance_config            = each.value.shielded_instance_config
-  source_image_family                 = each.value.source_image_family
-  source_image_project                = each.value.source_image_project
-  source_image                        = each.value.source_image
-  subnetwork                          = each.value.subnetwork_self_link
-  additional_networks                 = each.value.additional_networks
-  access_config                       = each.value.access_config
-  tags                                = concat([local.slurm_cluster_name], each.value.tags)
+  service_account = {
+    email  = coalesce(try(each.value.service_account.email, null), local.default_compute_sa_email)
+    scopes = try(each.value.service_account.scopes, null) != null ? toset(each.value.service_account.scopes) : toset(["https://www.googleapis.com/auth/cloud-platform"])
+  }
+  shielded_instance_config = each.value.shielded_instance_config
+  source_image_family      = each.value.source_image_family
+  source_image_project     = each.value.source_image_project
+  source_image             = each.value.source_image
+  subnetwork               = each.value.subnetwork_self_link
+  additional_networks      = each.value.additional_networks
+  access_config            = each.value.access_config
+  tags                     = concat([local.slurm_cluster_name], each.value.tags)
 
   max_run_duration     = (each.value.dws_flex.enabled && !each.value.dws_flex.use_bulk_insert) ? each.value.dws_flex.max_run_duration : null
   provisioning_model   = (each.value.dws_flex.enabled && !each.value.dws_flex.use_bulk_insert) ? "FLEX_START" : null

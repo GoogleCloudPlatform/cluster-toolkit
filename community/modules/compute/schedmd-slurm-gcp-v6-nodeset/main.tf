@@ -17,27 +17,14 @@ locals {
   labels = merge(var.labels, { ghpc_module = "schedmd-slurm-gcp-v6-nodeset", ghpc_role = "compute" })
 }
 
-module "instance_validation" {
-  source = "../../../../modules/internal/instance_validations"
-
-  machine_type = var.machine_type
-  disk_type    = var.disk_type
-}
-
-module "gpu" {
-  source = "../../../../modules/internal/gpu-definition"
-
-  machine_type      = var.machine_type
-  guest_accelerator = var.guest_accelerator
-  machine_configs   = var.machine_configs
-}
-
 locals {
   has_flex_policy = var.instance_flexibility_policy != null && length(try(var.instance_flexibility_policy.instance_selections, [])) > 0
 
   flex_machine_types = !local.has_flex_policy ? toset([]) : toset(flatten([
     for s in var.instance_flexibility_policy.instance_selections : tolist(s.machine_types)
   ]))
+
+  all_validated_machine_types = local.has_flex_policy ? setunion([var.machine_type], local.flex_machine_types) : toset([var.machine_type])
 
   instance_flexibility_policy = !local.has_flex_policy ? null : {
     instance_selections = concat(
@@ -55,31 +42,27 @@ locals {
       ]
     )
   }
-}
 
-module "fallback_instance_validation" {
-  source   = "../../../../modules/internal/instance_validations"
-  for_each = local.flex_machine_types
+  # Inlined from modules/internal/gpu-definition/main.tf; keep in sync.
+  accelerator_machines = try(
+    jsondecode(var.machine_configs).gpus,
+    var.machine_configs.gpus,
+    {}
+  )
+  generated_guest_accelerator = try([local.accelerator_machines[var.machine_type]], [])
+  guest_accelerator           = try(coalescelist(var.guest_accelerator, local.generated_guest_accelerator), [])
 
-  machine_type = each.value
-  disk_type    = var.disk_type
-}
+  fallback_guest_accelerators = {
+    for mt in local.flex_machine_types : mt => try(
+      coalescelist(startswith(mt, "n1-") ? var.guest_accelerator : [], try([local.accelerator_machines[mt]], [])),
+      []
+    )
+  }
 
-module "fallback_gpu" {
-  source   = "../../../../modules/internal/gpu-definition"
-  for_each = local.flex_machine_types
-
-  machine_type      = each.value
-  guest_accelerator = startswith(each.value, "n1-") ? var.guest_accelerator : []
-  machine_configs   = var.machine_configs
-}
-
-locals {
-  guest_accelerator = module.gpu.guest_accelerator
   inferred_gpu_signature = {
-    for mt in setunion([var.machine_type], local.flex_machine_types) : mt => (
+    for mt in local.all_validated_machine_types : mt => (
       mt == var.machine_type && length(local.guest_accelerator) > 0 ? "${replace(local.guest_accelerator[0].type, "/^.*\\//", "")}:${local.guest_accelerator[0].count}" :
-      contains(keys(module.fallback_gpu), mt) && length(module.fallback_gpu[mt].guest_accelerator) > 0 ? "${replace(module.fallback_gpu[mt].guest_accelerator[0].type, "/^.*\\//", "")}:${module.fallback_gpu[mt].guest_accelerator[0].count}" :
+      contains(keys(local.fallback_guest_accelerators), mt) && length(local.fallback_guest_accelerators[mt]) > 0 ? "${replace(local.fallback_guest_accelerators[mt][0].type, "/^.*\\//", "")}:${local.fallback_guest_accelerators[mt][0].count}" :
       can(regex("^a2-(highgpu|megagpu)-", mt)) ? "nvidia-tesla-a100:${try(tonumber(regex("-([0-9]+)g$", mt)[0]), 1)}" :
       can(regex("^a2-ultragpu-", mt)) ? "nvidia-a100-80gb:${try(tonumber(regex("-([0-9]+)g$", mt)[0]), 1)}" :
       can(regex("^a3-(highgpu|edgegpu)-", mt)) ? "nvidia-h100-80gb:${try(tonumber(regex("-([0-9]+)g$", mt)[0]), 1)}" :
@@ -287,6 +270,42 @@ locals {
 
   # null means every zone of the region. The controller resolves it with its per-region zones data source.
   zones_allow = local.expand_zones ? null : local.zones
+}
+
+# Inlined from modules/internal/instance_validations/main.tf; keep in sync.
+check "disk_type_c4_compatibility" {
+  assert {
+    condition     = alltrue([for mt in local.all_validated_machine_types : !(can(regex("^c4-", mt)) && var.disk_type == "pd-ssd")])
+    error_message = "The C4 machine series does not support pd-ssd. Please use hyperdisk-balanced or another compatible disk type."
+  }
+}
+
+check "disk_type_c2_compatibility" {
+  assert {
+    condition     = alltrue([for mt in local.all_validated_machine_types : !(can(regex("^c2-", mt)) && can(regex("hyperdisk", var.disk_type)))])
+    error_message = "The C2 machine series does not support Hyperdisk as a boot disk. Please use a compatible disk type like pd-ssd, pd-standard, or pd-balanced."
+  }
+}
+
+check "disk_type_pd_extreme_compatibility" {
+  assert {
+    condition     = var.disk_type != "pd-extreme" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(m1-|m2-|m3-|n2-|n2d-)", mt))])
+    error_message = "pd-extreme disks are only supported for M1, M2, M3, N2, and N2D machine series."
+  }
+}
+
+check "disk_type_hyperdisk_extreme_compatibility" {
+  assert {
+    condition     = var.disk_type != "hyperdisk-extreme" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(c3-|m1-|m3-|n2-)", mt))])
+    error_message = "hyperdisk-extreme disks are only supported for C3, M1, M3, and N2 machine series."
+  }
+}
+
+check "disk_type_hyperdisk_throughput_compatibility" {
+  assert {
+    condition     = var.disk_type != "hyperdisk-throughput" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(c3-|c3d-|n4-|n2-|n2d-|n1-|t2d-|m1-)", mt))])
+    error_message = "hyperdisk-throughput disks are only supported for C3, C3D, N4, N2, N2D, N1, T2D, and M1 machine series."
+  }
 }
 
 locals {

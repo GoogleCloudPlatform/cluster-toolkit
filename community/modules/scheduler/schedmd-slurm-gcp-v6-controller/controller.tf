@@ -111,11 +111,12 @@ module "slurm_controller_template" {
   source = "../../internal/slurm-gcp/instance_template"
   count  = var.enable_hybrid ? 0 : 1
 
-  project_id          = local.controller_project_id
-  region              = var.region
-  slurm_instance_role = "controller"
-  slurm_cluster_name  = local.slurm_cluster_name
-  labels              = local.labels
+  project_id                     = local.controller_project_id
+  service_account_email_provided = true
+  region                         = var.region
+  slurm_instance_role            = "controller"
+  slurm_cluster_name             = local.slurm_cluster_name
+  labels                         = local.labels
 
   disk_auto_delete            = var.disk_auto_delete
   disk_labels                 = merge(var.disk_labels, local.labels)
