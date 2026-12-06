@@ -174,6 +174,10 @@ class SlurmConfigGenerator:
             "TreeWidth": get("tree_width", default_tree_width),
             "TopologyPlugin": topology_plugin(self.lkp) if self.lkp.cfg.nodeset else None,
             "TopologyParam": get("topology_param", "SwitchAsNodeRank"),
+            # Job limits; unset keeps Slurm defaults or custom template values.
+            "MaxArraySize": get("max_array_size", None),
+            "MaxJobCount": get("max_job_count", None),
+            "MinJobAge": get("min_job_age", None),
         }
 
     def conflines(self) -> str:
@@ -806,7 +810,10 @@ def _default_switch(nodeset: NSDict, lkp: util.Lookup) -> str:
     return f"ns_{nodeset.nodeset_name}"
 
 def add_nodeset_topology(
-    nodeset: NSDict, bldr: TopologyBuilder|Any, lkp: util.Lookup
+    nodeset: NSDict,
+    bldr: TopologyBuilder | Any,
+    lkp: util.Lookup,
+    ns_instances: Optional[Iterable[Any]] = None,
 ) -> None:
     up_nodes = set()
     default_path = [_SLURM_TOPO_ROOT, _default_switch(nodeset, lkp)]
@@ -817,13 +824,13 @@ def add_nodeset_topology(
         and bool(lkp._GPU_TOPOLOGY_NORMALIZED_RE.match(nodeset.accelerator_topology))
     )
 
-    for inst in lkp.instances().values():
-        try:
-            if lkp.node_nodeset_name(inst.name) != nodeset.nodeset_name:
-                continue
-        except Exception:
-            continue
+    instances_iter: Iterable[Any] = (
+        ns_instances
+        if ns_instances is not None
+        else bucket_instances_by_nodeset(lkp).get(nodeset.nodeset_name, ())
+    )
 
+    for inst in instances_iter:
         phys_host = inst.resource_status.physical_host or ""
         bldr.summary.physical_host[inst.name] = phys_host
         up_nodes.add(inst.name)
@@ -874,11 +881,26 @@ def block_base_size_for_cluster(lkp: util.Lookup) -> int:
         )
     return slice_sizes[0]
 
-def gen_topology(lkp: util.Lookup) -> TopologyBuilder:
-    bldr = TopologyBuilder()
-    for ns in lkp.cfg.nodeset.values():
-        add_nodeset_topology(ns, bldr, lkp)
+def bucket_instances_by_nodeset(lkp: util.Lookup) -> Dict[str, List[Any]]:
+    by_ns: Dict[str, List[Any]] = defaultdict(list)
+    for inst in lkp.instances().values():
+        if not inst.name:
+            continue
+        try:
+            by_ns[lkp.node_nodeset_name(inst.name)].append(inst)
+        except Exception:
+            continue
+    return dict(by_ns)
+
+def populate_topology(lkp: util.Lookup, bldr: Any) -> Any:
+    if lkp.cfg.nodeset:
+        by_ns = bucket_instances_by_nodeset(lkp)
+        for ns in lkp.cfg.nodeset.values():
+            add_nodeset_topology(ns, bldr, lkp, by_ns.get(ns.nodeset_name, ()))
     return bldr
+
+def gen_topology(lkp: util.Lookup) -> TopologyBuilder:
+    return populate_topology(lkp, TopologyBuilder())
 
 def gen_topology_yaml(lkp: util.Lookup) -> Tuple[bool, TopologySummary]:
     """
