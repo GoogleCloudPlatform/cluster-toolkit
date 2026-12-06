@@ -1,0 +1,101 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+name: 'Kubernetes kind Integration Test'
+
+# yamllint disable-line rule:truthy
+on:
+  workflow_dispatch:
+  pull_request:
+    types:
+    - opened
+    - reopened
+    - synchronize
+    branches:
+    - develop
+    paths:
+    - "cmd/job/**"
+    - "pkg/orchestrator/**"
+    - "pkg/imagebuilder/**"
+    - "pkg/shell/**"
+    - "pkg/telemetry/**"
+    - "pkg/config/**"
+    - "gcluster.go"
+    - "tools/k8s-kind-test/**"
+    - ".github/workflows/k8s-kind-integration.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-kind-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  k8s-kind-e2e:
+    name: Hermetic kind K8s E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: auto
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      with:
+        go-version: '1.26'
+        check-latest: true
+
+    - name: Install pinned kind binary
+      run: |
+        mkdir -p "${RUNNER_TEMP}/bin"
+        curl -fsSL \
+          "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64" \
+          -o "${RUNNER_TEMP}/bin/kind"
+        echo "${KIND_SHA256}  ${RUNNER_TEMP}/bin/kind" | sha256sum -c -
+        chmod +x "${RUNNER_TEMP}/bin/kind"
+        echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+        "${RUNNER_TEMP}/bin/kind" version
+        kubectl version --client
+
+    - name: Build gcluster binary
+      run: make
+
+    - name: Provision hermetic kind cluster and local OCI registry
+      run: ./tools/k8s-kind-test/setup-cluster.sh
+
+    - name: Run air-gapped Kubernetes E2E suite
+      run: ./tools/k8s-kind-test/run-e2e.sh
+
+    - name: Dump cluster diagnostics on failure
+      if: failure()
+      run: |
+        kubectl get nodes -o wide --show-labels || true
+        kubectl get pods,jobs,jobsets,services -A -o wide || true
+        kubectl get slices.slice.tpu.google.com,partitiontrees.partition.tpu.google.com -o wide || true
+        kubectl get events -n k8s-e2e --sort-by=.lastTimestamp || true
+        kubectl logs deployment/jobset-controller-manager -n jobset-system --tail=50 || true
+
+    - name: Teardown kind cluster and local registry
+      if: always()
+      run: |
+        kind delete cluster --name k8s-e2e || true
+        docker rm -f kind-registry || true
