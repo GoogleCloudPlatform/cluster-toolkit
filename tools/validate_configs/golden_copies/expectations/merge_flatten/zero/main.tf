@@ -65,7 +65,7 @@ module "second-vm" {
   deployment_name = var.deployment_name
   labels          = var.labels
   machine_configs = "{\"gpus\": {}, \"tpus\": {}, \"cpus\": {}}"
-  network_storage = flatten([module.second-fs.network_storage, flatten([module.first-fs.network_storage])])
+  network_storage = flatten([module.second-fs.network_storage, module.first-fs.network_storage])
   project_id      = var.project_id
   region          = var.region
   zone            = var.zone
