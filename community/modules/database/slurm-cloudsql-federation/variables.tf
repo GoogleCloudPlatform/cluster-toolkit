@@ -22,7 +22,7 @@ variable "authorized_networks" {
 }
 
 variable "database_version" {
-  description = "The version of the database to be created."
+  description = "The version of the database to be created. MYSQL_5_7 does not work with Slurm 25.11 or later."
   type        = string
   default     = "MYSQL_8_0"
   validation {

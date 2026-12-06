@@ -91,24 +91,24 @@ def test_widen_event_cluster_nodes_cloudsql(data_type, altered):
     assert len(seen) == (2 if altered else 1)
     assert all(mode == 0o600 for _, _, mode in seen)
     assert not seen[0][0].exists()  # removed afterwards
-    assert seen[0][1] == '[client]\nhost="10.80.0.25"\nport=3306\nuser="slurm"\npassword="s3cr\\"et\\\\#pass"\n'
+    assert seen[0][1] == '[client]\nhost="10.80.0.25"\nport=3306\nuser="slurm"\npassword="s3cr\\"et\\\\#pass"\nloose-ssl-verify-server-cert=0\n'
     sql = [shlex.split(c.args[0])[-1] for c in run.call_args_list]
     assert "table_schema='slurm_accounting'" in sql[0] and "table_name='m22_event_table'" in sql[0]
     if altered:
         assert shlex.split(run.call_args_list[1].args[0])[-3] == "slurm_accounting"
-        assert sql[1] == "set session lock_wait_timeout=30; alter table `m22_event_table` modify `cluster_nodes` mediumtext not null"
+        assert sql[1] == "set session lock_wait_timeout=120; alter table `m22_event_table` modify `cluster_nodes` mediumtext not null"
 
 
 @pytest.mark.parametrize("secret,cnf_text,db_name", [
     # explicit port
     ({**CLOUDSQL_SECRET, "server_ip": "10.80.0.25:3307"},
-     '[client]\nhost="10.80.0.25"\nport=3307\nuser="slurm"\npassword="s3cr\\"et\\\\#pass"\n', "slurm_accounting"),
+     '[client]\nhost="10.80.0.25"\nport=3307\nuser="slurm"\npassword="s3cr\\"et\\\\#pass"\nloose-ssl-verify-server-cert=0\n', "slurm_accounting"),
     # empty and omitted fields fall back to the defaults slurmdbd.conf uses
     ({"server_ip": "10.80.0.25", "db_name": "", "user": ""},
-     '[client]\nhost="10.80.0.25"\nport=3306\nuser="slurm"\npassword=""\n', "slurm_acct_db"),
+     '[client]\nhost="10.80.0.25"\nport=3306\nuser="slurm"\npassword=""\nloose-ssl-verify-server-cert=0\n', "slurm_acct_db"),
     # numbers are used as text
     ({**CLOUDSQL_SECRET, "user": 42, "password": 123456},
-     '[client]\nhost="10.80.0.25"\nport=3306\nuser="42"\npassword="123456"\n', "slurm_accounting"),
+     '[client]\nhost="10.80.0.25"\nport=3306\nuser="42"\npassword="123456"\nloose-ssl-verify-server-cert=0\n', "slurm_accounting"),
 ])
 def test_widen_event_cluster_nodes_cloudsql_option_file(secret, cnf_text, db_name):
     seen = []
@@ -206,10 +206,16 @@ def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, 
     lkp = util.Lookup(cfg)
     (tmp_path / "db_initialized").touch()  # the backup controller waits for this file
     steps = {name: Mock() for name in _CONTROLLER_STEPS}
+    order = []  # the commands and the widen call, in the order setup_controller() makes them
+
+    def fake_run(cmd, **kwargs):
+        order.append(cmd)
+        return Mock(stdout="", returncode=0)
+
     with patch.multiple(setup, **steps), \
-            patch.object(setup, "widen_event_cluster_nodes") as widen, \
+            patch.object(setup, "widen_event_cluster_nodes", side_effect=lambda lkp: order.append("widen")) as widen, \
             patch.object(setup, "configure_mysql") as configure_mysql, \
-            patch.object(setup, "run", return_value=Mock(stdout="", returncode=0)), \
+            patch.object(setup, "run", side_effect=fake_run), \
             patch.object(setup, "slurmdirs", util.NSDict(state=tmp_path, prefix=tmp_path)), \
             patch.object(setup, "dirs", util.NSDict(scripts=tmp_path)), \
             patch.object(setup.util, "lookup", return_value=lkp), \
@@ -219,6 +225,9 @@ def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, 
         setup.setup_controller(is_primary=is_primary)
 
     assert widen.called == is_primary                        # primary only, for both databases
+    if is_primary:
+        # slurmdbd must be up, and slurmctld must not have registered its node list yet
+        assert order.index("systemctl restart slurmdbd") < order.index("widen") < order.index("systemctl restart slurmctld")
     assert configure_mysql.called == (cloudsql_secret is None)  # local MariaDB is not set up with CloudSQL
 
 
