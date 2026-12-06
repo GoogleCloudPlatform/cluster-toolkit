@@ -16,6 +16,7 @@ package validators
 
 import (
 	"context"
+	"errors"
 	"hpc-toolkit/pkg/config"
 	"net/http"
 	"net/http/httptest"
@@ -285,6 +286,25 @@ func (s *MySuite) TestResolveZonesAndOverride(c *C) {
 		c.Check(err, NotNil)
 		// Verifies the error message matches the standard toolkit type error
 		c.Check(err.Error(), Matches, ".*must be strings.*")
+	}
+
+	// Case 5: Multiple zones are returned in deterministic sorted order
+	{
+		mod := &config.Module{
+			ID: "m5",
+			Settings: config.NewDict(map[string]cty.Value{
+				"zones": cty.ListVal([]cty.Value{
+					cty.StringVal("us-east1-b"),
+					cty.StringVal("us-central1-a"),
+					cty.StringVal("europe-west4-a"),
+				}),
+			}),
+		}
+		for i := 0; i < 10; i++ {
+			res, err := resolveZones(bp, mod, "us-central1-a")
+			c.Check(err, IsNil)
+			c.Check(res, DeepEquals, []string{"europe-west4-a", "us-central1-a", "us-east1-b"})
+		}
 	}
 }
 
@@ -785,4 +805,102 @@ func (s *MySuite) TestReservationExistsValidatorWithReservationBlocksAndSubBlock
 		c.Check(capturedZone, Equals, "us-central1-b")
 		c.Check(capturedName, Equals, tc.wantName)
 	}
+}
+
+func resetSharedComputeCachesForTest() {
+	sharedComputeMu.Lock()
+	sharedComputeSvc = nil
+	sharedComputeMu.Unlock()
+	regionCache.Range(func(k, _ any) bool {
+		regionCache.Delete(k)
+		return true
+	})
+	zoneCache.Range(func(k, _ any) bool {
+		zoneCache.Delete(k)
+		return true
+	})
+}
+
+func (s *MySuite) TestSharedComputeServiceAndValidatorCaching(c *C) {
+	oldCreator := newComputeService
+	resetSharedComputeCachesForTest()
+	defer func() {
+		newComputeService = oldCreator
+		resetSharedComputeCachesForTest()
+	}()
+
+	clientCreations := 0
+	reqCounts := map[string]int{}
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		clientCreations++
+		return mockComputeService(func(w http.ResponseWriter, r *http.Request) {
+			reqCounts[r.URL.Path]++
+			_, _ = w.Write([]byte(`{"name": "ok"}`))
+		}), nil
+	}
+
+	c.Assert(TestProjectExists("proj"), IsNil)
+	c.Assert(TestRegionExists("proj", "us-central1"), IsNil)
+	c.Assert(TestRegionExists("proj", "us-central1"), IsNil)
+	c.Assert(TestZoneExists("proj", "us-central1-a"), IsNil)
+	c.Assert(TestZoneExists("proj", "us-central1-a"), IsNil)
+
+	bp := config.Blueprint{
+		Groups: []config.Group{{
+			Name: "primary",
+			Modules: []config.Module{
+				{ID: "ns1", Settings: config.NewDict(map[string]cty.Value{
+					"machine_type": cty.StringVal("c2d-standard-2"),
+					"disk_type":    cty.StringVal("pd-balanced"),
+				})},
+				{ID: "ns2", Settings: config.NewDict(map[string]cty.Value{
+					"machine_type": cty.StringVal("c2d-standard-2"),
+					"disk_type":    cty.StringVal("pd-balanced"),
+				})},
+				{ID: "ns3", Settings: config.NewDict(map[string]cty.Value{
+					"machine_type": cty.StringVal("n2-standard-4"),
+					"disk_type":    cty.StringVal("pd-balanced"),
+				})},
+			},
+		}},
+	}
+	inputs := config.NewDict(map[string]cty.Value{
+		"project_id": cty.StringVal("proj"),
+		"zone":       cty.StringVal("us-central1-a"),
+	})
+
+	c.Assert(testMachineTypeInZoneAvailability(bp, inputs), IsNil)
+	c.Assert(testDiskTypeInZoneAvailability(bp, inputs), IsNil)
+
+	c.Check(clientCreations, Equals, 1)
+	c.Check(reqCounts["/projects/proj/regions/us-central1"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a/machineTypes/c2d-standard-2"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a/machineTypes/n2-standard-4"], Equals, 1)
+	c.Check(reqCounts["/projects/proj/zones/us-central1-a/diskTypes/pd-balanced"], Equals, 1)
+}
+
+func (s *MySuite) TestSharedComputeServiceRetriesAfterInitError(c *C) {
+	oldCreator := newComputeService
+	resetSharedComputeCachesForTest()
+	defer func() {
+		newComputeService = oldCreator
+		resetSharedComputeCachesForTest()
+	}()
+
+	attempts := 0
+	newComputeService = func(ctx context.Context) (*compute.Service, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("transient init failure")
+		}
+		return mockComputeService(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"name": "ok"}`))
+		}), nil
+	}
+
+	c.Assert(TestProjectExists("proj"), NotNil)
+	c.Assert(TestProjectExists("proj"), IsNil)
+	c.Assert(TestProjectExists("proj"), IsNil)
+	c.Check(attempts, Equals, 2)
 }
