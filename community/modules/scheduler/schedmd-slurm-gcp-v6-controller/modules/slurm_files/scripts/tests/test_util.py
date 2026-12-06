@@ -2318,3 +2318,238 @@ def test_has_block_topology_for_unreserved_static_mig_slices():
 
     # Empty partition_nodeset never enables block topology
     assert util.Lookup(tpu_cfg).has_block_topology(NSDict(partition_name="empty", partition_nodeset=[])) is False
+
+
+def test_get_metadata_ephemeral_port_exhaustion_does_not_poison_unreachable(mocker):
+    import errno
+    import requests as requests_lib
+
+    orig_unreachable = util._metadata_unreachable
+    try:
+        util._metadata_unreachable = False
+        mock_get = mocker.patch("util.requests_lib.get")
+
+        # 1. EADDRNOTAVAIL (Errno 99) must NOT poison _metadata_unreachable
+        port_err = requests_lib.exceptions.ConnectionError(
+            OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        )
+        mock_get.side_effect = port_err
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is False
+
+        # 2. Genuine missing metadata server (e.g. ECONNREFUSED on-prem) still sets _metadata_unreachable
+        conn_refused = requests_lib.exceptions.ConnectionError(
+            OSError(errno.ECONNREFUSED, "Connection refused")
+        )
+        mock_get.side_effect = conn_refused
+        with pytest.raises(util.MetadataNotFoundError):
+            util.get_metadata("instance/name", silent=True)
+        assert util._metadata_unreachable is True
+        assert mock_get.call_count == 2
+    finally:
+        util._metadata_unreachable = orig_unreachable
+
+
+def test_retry_exception_includes_transient_5xx():
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    json_hdr = {"content-type": "application/json"}
+    err_502 = HttpError(httplib2.Response({"status": "502", **json_hdr}), b'{"error":{"message":"Bad Gateway"}}')
+    assert util.retry_exception(err_502) is True
+    err_503 = HttpError(httplib2.Response({"status": "503", **json_hdr}), b'{"error":{"message":"Backend Error"}}')
+    assert util.retry_exception(err_503) is True
+
+    # HTTP 503 stockout variants must fail fast so callers can handle capacity errors
+    for payload in (
+        b'{"error":{"code":503,"message":"Region does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        b'{"error":{"code":503,"message":"Pool exhausted","errors":[{"reason":"resourcePoolExhausted"}]}}',
+        b'{"error":{"code":503,"message":"RESOURCE_POOL_EXHAUSTED"}}',
+        b'{"error":{"code":503,"message":"INSUFFICIENT_CAPACITY"}}',
+    ):
+        err_503_stockout = HttpError(httplib2.Response({"status": "503", **json_hdr}), payload)
+        assert util.retry_exception(err_503_stockout) is False
+
+    # HTTP 429 quota/rate limit (RESOURCE_EXHAUSTED) must still retry
+    err_429 = HttpError(
+        httplib2.Response({"status": "429", **json_hdr}),
+        b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}',
+    )
+    assert util.retry_exception(err_429) is True
+
+    err_400 = HttpError(httplib2.Response({"status": "400", **json_hdr}), b'{"error":{"message":"Invalid value"}}')
+    assert util.retry_exception(err_400) is False
+
+    # Client errors (400/404/409) never retry even if body contains retryable tokens
+    for status in ("400", "404", "409"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Rate Limit Exceeded Backend Error Cannot assign requested address"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+
+def test_ensure_execute_retries_ephemeral_port_exhaustion(mocker):
+    import errno
+
+    mocker.patch("util.sleep")
+    req = Mock()
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+    req.execute.side_effect = [port_err, {"status": "DONE"}]
+
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+    assert util.retry_exception(port_err) is True
+
+
+def test_ensure_execute_retries_socket_timeout_and_raises_on_exhaustion(mocker):
+    import socket
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    mock_warn = mocker.patch.object(util.log, "warning")
+    mock_err = mocker.patch.object(util.log, "error")
+
+    req_503 = Mock()
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    req_503.execute.side_effect = [err_503, {"status": "DONE"}]
+    assert util.ensure_execute(req_503) == {"status": "DONE"}
+    assert mock_warn.call_count == 1
+    assert mock_err.call_count == 0
+
+    # Persistent 503 uses short transient retry budget (< 30s total sleep, 5 attempts)
+    mock_sleep.reset_mock()
+    req_503_fail = Mock()
+    req_503_fail.execute.side_effect = err_503
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_503_fail)
+    assert req_503_fail.execute.call_count == 5
+    slept_503 = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_503 < 30
+
+    req = Mock()
+    req.execute.side_effect = [socket.timeout("read timed out"), {"status": "DONE"}]
+    assert util.ensure_execute(req) == {"status": "DONE"}
+    assert req.execute.call_count == 2
+
+    # Persistent socket.timeout also uses short transient retry budget (< 30s total sleep)
+    mock_sleep.reset_mock()
+    req_fail = Mock()
+    req_fail.execute.side_effect = socket.timeout("persistent read timeout")
+    with pytest.raises(socket.timeout, match="persistent read timeout"):
+        util.ensure_execute(req_fail)
+    assert req_fail.execute.call_count == 5
+    slept_timeout = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < slept_timeout < 30
+
+    # Rate-limit 429 keeps the full 20-attempt backoff_delay window and raises on exhaustion
+    mock_sleep.reset_mock()
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    req_429_fail = Mock()
+    req_429_fail.execute.side_effect = err_429
+    with pytest.raises(HttpError):
+        util.ensure_execute(req_429_fail)
+    assert req_429_fail.execute.call_count == 20
+
+
+def test_batch_execute_caps_transient_retries(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    exec_calls = 0
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            nonlocal exec_calls
+            exec_calls += 1
+            for rid, _ in added:
+                # Newly pulled wave-2 request fails once on wave 5 then succeeds on wave 6
+                if rid == "late-node" and exec_calls > 5:
+                    callback(rid, {"status": "DONE"}, None)
+                else:
+                    callback(rid, None, err_503)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mock_sleep = mocker.patch("util.sleep")
+    mocker.patch.object(util, "API_REQ_LIMIT", 1)
+    mock_warn = mocker.patch.object(util.log, "warning")
+    log_err = Mock()
+
+    req_bad = Mock()
+    req_late = Mock()
+    orig_requests = {"node-0": req_bad, "late-node": req_late}
+    done, failed = util.batch_execute(orig_requests, log_err=log_err)
+    assert orig_requests == {"node-0": req_bad, "late-node": req_late}
+    assert done == {"late-node": {"status": "DONE"}}
+    assert failed == {"node-0": (req_bad, err_503)}
+    assert exec_calls == 6  # 4 attempts (3 retries) on node-0 + 2 attempts on late-node
+    assert log_err.call_count == 1
+    assert mock_warn.call_count >= 1
+    total_slept = sum(c.args[0] for c in mock_sleep.call_args_list)
+    assert 0 < total_slept < 60
+
+    # Rate-limit 429 still uses the 100s quota window and caps at 12 retries per request
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    rl_calls = 0
+
+    def fake_new_batch_429(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            nonlocal rl_calls
+            rl_calls += 1
+            for rid, _ in added:
+                callback(rid, None, err_429)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch_429
+    mock_sleep.reset_mock()
+    req_rl = Mock()
+    done_rl, failed_rl = util.batch_execute({"rl-0": req_rl}, log_err=Mock())
+    assert done_rl == {}
+    assert failed_rl == {"rl-0": (req_rl, err_429)}
+    assert rl_calls == 13
+    assert mock_sleep.call_count == 12
+    assert all(c.args[0] > 50 for c in mock_sleep.call_args_list)
+
+
+def test_reservation_lookups_retry_via_ensure_execute(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mocker.patch("util.sleep")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    res_req = Mock()
+    res_req.execute.side_effect = [err_503, {"name": "res-1"}]
+    fut_req = Mock()
+    fut_req.execute.side_effect = [err_503, {"name": "fut-1"}]
+
+    compute = Mock()
+    compute.reservations.return_value.get.return_value = res_req
+    compute.futureReservations.return_value.get.return_value = fut_req
+
+    lkp = util.Lookup(TstCfg())
+    mocker.patch.object(util.Lookup, "compute", new_callable=mocker.PropertyMock, return_value=compute)
+
+    assert lkp._get_reservation("p", "us-central1-a", "res-1") == {"name": "res-1"}
+    assert res_req.execute.call_count == 2
+    assert lkp._get_future_reservation("p", "us-central1-a", "fut-1") == {"name": "fut-1"}
+    assert fut_req.execute.call_count == 2

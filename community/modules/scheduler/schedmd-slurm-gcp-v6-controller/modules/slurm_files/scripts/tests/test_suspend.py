@@ -310,3 +310,52 @@ def test_suspend_mig_nodes_mig_list_failure_routes_by_ownership_and_guards_dual_
         "zones/us-central1-a/instances/testcl-ns-0",
         "zones/us-central1-b/instances/testcl-ns-0",
     ]
+
+
+def test_delete_instances_ignores_404(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError  # type: ignore
+
+    lkp = mock.Mock()
+    lkp.instance.return_value = mock.Mock(zone="us-central1-a")
+    mocker.patch("suspend.delete_instance_request", return_value=mock.Mock())
+    json_hdr = {"content-type": "application/json"}
+    err_404 = HttpError(
+        httplib2.Response({"status": "404", **json_hdr}),
+        b'{"error":{"message":"The resource was not found"}}',
+    )
+    err_400_not_found = HttpError(
+        httplib2.Response({"status": "400", **json_hdr}),
+        b'{"error":{"message":"Resource projects/p/zones/bad-zone was not found"}}',
+    )
+    err_500 = HttpError(
+        httplib2.Response({"status": "500", **json_hdr}),
+        b'{"error":{"message":"Backend Error"}}',
+    )
+
+    assert suspend._is_not_found_error(err_404) is True
+    assert suspend._is_not_found_error(mock.Mock(resp=mock.Mock(status="404"))) is True
+    assert suspend._is_not_found_error(err_400_not_found) is False
+    assert suspend._is_not_found_error(Exception("Resource was not found")) is False
+
+    def fake_batch_execute(reqs, log_err=None):
+        if log_err:
+            log_err(f"compute request exception node-0: {err_404}")
+            log_err(f"compute request exception node-1: {err_400_not_found}")
+            log_err(f"compute request exception node-2: {err_500}")
+        return {}, {
+            "node-0": (mock.Mock(), err_404),
+            "node-1": (mock.Mock(), err_400_not_found),
+            "node-2": (mock.Mock(), err_500),
+        }
+
+    mocker.patch("suspend.batch_execute", side_effect=fake_batch_execute)
+    mock_err = mocker.patch.object(suspend.log, "error")
+    mocker.patch("watch_delete_vm_op.watch_delete_vm_op_topic")
+
+    suspend.delete_instances(["node-0", "node-1", "node-2"], lkp=lkp)
+    logged = [str(c.args[0]) for c in mock_err.call_args_list]
+    assert len(logged) == 4
+    assert all("node-0" not in msg for msg in logged)
+    assert sum("node-1" in msg for msg in logged) == 2
+    assert sum("node-2" in msg for msg in logged) == 2
