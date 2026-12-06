@@ -74,6 +74,7 @@ locals {
 }
 
 data "google_project" "this" {
+  count      = var.service_account_email_provided ? 0 : 1
   project_id = var.project_id
 }
 
@@ -95,7 +96,7 @@ resource "google_compute_instance_template" "tpl" {
   resource_manager_tags   = var.resource_manager_tags
 
   service_account {
-    email  = coalesce(var.service_account.email, "${data.google_project.this.number}-compute@developer.gserviceaccount.com")
+    email  = var.service_account_email_provided ? var.service_account.email : coalesce(var.service_account.email, "${data.google_project.this[0].number}-compute@developer.gserviceaccount.com")
     scopes = lookup(var.service_account, "scopes", null)
   }
 

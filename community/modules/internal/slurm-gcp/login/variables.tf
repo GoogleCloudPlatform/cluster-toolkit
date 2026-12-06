@@ -17,6 +17,13 @@ variable "project_id" {
   description = "Project ID to create resources in."
 }
 
+variable "service_account_email_provided" {
+  type        = bool
+  description = "When true, login_nodes.service_account.email is guaranteed non-null by the caller so per-template project lookup is skipped."
+  default     = false
+  nullable    = false
+}
+
 variable "slurm_cluster_name" {
   type        = string
   description = "Cluster name"
