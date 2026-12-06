@@ -467,7 +467,7 @@ def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
         or not 1 <= int(port) <= 65535
         or not re.fullmatch(r"[A-Za-z0-9_$][A-Za-z0-9_$-]{0,63}", db_name)
     ):
-        log.warning(f"CloudSQL secret {secret_name} has an unexpected server_ip or db_name")
+        log.warning(f"CloudSQL secret {secret_name} has an unexpected server_ip, db_name, user or password")
         return None
 
     content = (
@@ -476,6 +476,10 @@ def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
         f"port={port}\n"
         f"user={_mysql_cnf_value(user)}\n"
         f"password={_mysql_cnf_value(password)}\n"
+        # Do not verify the server certificate. CloudSQL signs it with a per-instance CA that
+        # the controller does not have, so newer MariaDB clients refuse to connect (ERROR 2026).
+        # slurmdbd does not verify it either.
+        "loose-ssl-verify-server-cert=0\n"
     )
     # Created with mode 0600; kept after close so the mysql client can read it.
     f = tempfile.NamedTemporaryFile("w", prefix="slurm-cloudsql-", suffix=".cnf", delete=False)
@@ -505,10 +509,10 @@ def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
             mysql = f"mysql --defaults-extra-file={shlex.quote(str(cnf))}"
             # MySQL rejects a default on a text column (ERROR 1101), so none is set here.
             column = "mediumtext not null"
-            # If another session holds a lock on the table, give up after 30 s. Otherwise the
+            # If another session holds a lock on the table, give up after 120 s. Otherwise the
             # server keeps waiting (default: a year), also after this client is gone, and
             # event writes queue behind it.
-            prefix = "set session lock_wait_timeout=30; "
+            prefix = "set session lock_wait_timeout=120; "
         else:
             db_name = "slurm_acct_db"
             mysql = "mysql -u root"
