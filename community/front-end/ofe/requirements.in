@@ -25,7 +25,7 @@ django-allauth==65.21.0
 django-crispy-forms==2.7
 django-extensions==3.2.3
 djangorestframework==3.18.3
-filelock==4.2.4
+filelock==4.3.0
 google-api-core==2.34.0
 google-api-python-client==2.201.0
 google-auth==2.62.0
