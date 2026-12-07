@@ -113,8 +113,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkDependencies(cmd, requiredTools...)
 	}
 
-	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" {
-		checkErr(createGcsBucketsIfMissing(cmd.Context(), bp), ctx)
+	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" && !stateBucketsAirGapped() {
+		checkErr(createGcsBucketsIfMissing(cmd.Context(), withSelectedGroups(bp)), ctx)
 	}
 
 	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
@@ -234,8 +234,21 @@ func deployTerraformGroup(groupDir string, artifactsDir string, applyBehavior sh
 	return shell.ExportOutputs(tf, artifactsDir, applyBehavior, outputFormat)
 }
 
+// withSelectedGroups returns bp with only the deployment groups selected by
+// --only and --skip, so that only their state buckets are checked.
+func withSelectedGroups(bp config.Blueprint) config.Blueprint {
+	selected := bp
+	selected.Groups = nil
+	for _, g := range bp.Groups {
+		if isGroupSelected(g.Name) {
+			selected.Groups = append(selected.Groups, g)
+		}
+	}
+	return selected
+}
+
 func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
-	buckets, err := modulewriter.GetUniqueGcsBuckets(bp)
+	buckets, err := gcsStateBuckets(bp)
 	if err != nil {
 		return err
 	}
@@ -247,11 +260,15 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 		}
 	}()
 
-	for _, bucketName := range buckets {
+	for _, bucket := range buckets {
+		bucketName := bucket.name
 		if client == nil {
-			client, err = storage.NewClient(ctx)
+			client, err = newGcsClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to initialize GCS client: %w", err)
+				// Not being able to check says nothing about the bucket, and
+				// Terraform may authenticate differently. Let it decide.
+				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check, so a missing bucket will not be created automatically; Terraform will report any problem with the backend. To have gcluster check and create the bucket, set up local credentials (for example `gcloud auth application-default login`) and re-run.", err)
+				return nil
 			}
 		}
 
@@ -261,21 +278,17 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 		cancel()
 
 		if errors.Is(err, storage.ErrBucketNotExist) {
-			if !flagAutoApprove {
-				prompt := fmt.Sprintf("The required Terraform state bucket '%s' is missing. We can create it now, but for data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.\nAlternatively, you can create it manually via `gcloud storage buckets create gs://%s --public-access-prevention` and then re-run this command.\nCreate it automatically? [y/N]: ", bucketName, bucketName)
-				if !confirmActionFunc(prompt) {
-					return fmt.Errorf("user aborted")
-				}
-			} else {
-				logging.Info("The required Terraform state bucket '%s' is missing. Auto-approving creation. Note: for data safety, 'gcluster destroy' will not delete it later. You must delete it manually when done.", bucketName)
-			}
-
 			projectID := config.GetKeyFromBlueprint("project_id", bp)
+			region := config.GetKeyFromBlueprint("region", bp)
 			if projectID == "" {
-				return fmt.Errorf("cannot create bucket: project_id is missing or invalid in blueprint vars")
+				_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
+				return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucketName, manualCmd)
 			}
 
-			region := config.GetKeyFromBlueprint("region", bp)
+			if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+				return err
+			}
+
 			// Create the state bucket with Public Access Prevention enforced
 			bucketAttrs := &storage.BucketAttrs{
 				PublicAccessPrevention: storage.PublicAccessPreventionEnforced,
@@ -292,7 +305,7 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 				return fmt.Errorf("failed to create GCS bucket %q: %w", bucketName, err)
 			}
 		} else if err != nil {
-			logging.Warn("Unable to verify if GCS bucket %q exists: %v", bucketName, err)
+			logging.Warn("Unable to verify if GCS bucket %q exists: %v.%s", bucketName, err, localCredentialsNote(bucket))
 		}
 	}
 	return nil

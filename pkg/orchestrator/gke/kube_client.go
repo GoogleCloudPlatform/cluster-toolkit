@@ -18,9 +18,11 @@
 package gke
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -31,31 +33,127 @@ import (
 	"hpc-toolkit/pkg/shell"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
+var kubeMetaCodecs = func() serializer.CodecFactory {
+	s := runtime.NewScheme()
+	metav1.AddToGroupVersion(s, schema.GroupVersion{Version: "v1"})
+	return serializer.NewCodecFactory(s)
+}()
+
 const (
 	defaultKubeClientTimeout = 15 * time.Second
 	defaultKubeListTimeout   = 30 * time.Second
+	defaultKubeWriteTimeout  = 30 * time.Second
 	defaultKubeClientQPS     = 50
 	defaultKubeClientBurst   = 100
+	ssaFieldManager          = "gcluster"
 )
 
 var (
 	errKubeClientUninitialized = errors.New("kubernetes API client is not initialized")
 	errDynClientUninitialized  = errors.New("kubernetes dynamic client is not initialized")
+	errDiscClientUninitialized = errors.New("kubernetes API discovery client is not initialized")
 )
+
+func newGVRDiscoveryCache() *gvrDiscoveryCache {
+	return &gvrDiscoveryCache{
+		entries:    make(map[schema.GroupVersionKind]staticGVREntry),
+		fetchedGVs: make(map[string]bool),
+	}
+}
+
+func (c *gvrDiscoveryCache) reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.entries = make(map[schema.GroupVersionKind]staticGVREntry)
+	c.fetchedGVs = make(map[string]bool)
+	c.mu.Unlock()
+}
+
+func (c *gvrDiscoveryCache) lookup(gvk schema.GroupVersionKind) (entry staticGVREntry, found, gvFetched bool) {
+	if c == nil {
+		return staticGVREntry{}, false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[gvk]; ok {
+		return e, true, true
+	}
+	return staticGVREntry{}, false, c.fetchedGVs[gvk.GroupVersion().String()]
+}
+
+func apiResourceGVREntry(gv schema.GroupVersion, r metav1.APIResource) (schema.GroupVersionKind, staticGVREntry, bool) {
+	if r.Name == "" || r.Kind == "" || strings.Contains(r.Name, "/") {
+		return schema.GroupVersionKind{}, staticGVREntry{}, false
+	}
+	resGroup := cmp.Or(r.Group, gv.Group)
+	resVersion := cmp.Or(r.Version, gv.Version)
+	gvk := schema.GroupVersionKind{Group: resGroup, Version: resVersion, Kind: r.Kind}
+	entry := staticGVREntry{
+		gvr:        schema.GroupVersionResource{Group: resGroup, Version: resVersion, Resource: r.Name},
+		namespaced: r.Namespaced,
+	}
+	return gvk, entry, true
+}
+
+func (c *gvrDiscoveryCache) storeGV(gv schema.GroupVersion, resources []metav1.APIResource) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[schema.GroupVersionKind]staticGVREntry)
+	}
+	if c.fetchedGVs == nil {
+		c.fetchedGVs = make(map[string]bool)
+	}
+	for _, r := range resources {
+		if gvk, entry, ok := apiResourceGVREntry(gv, r); ok {
+			c.entries[gvk] = entry
+		}
+	}
+	c.fetchedGVs[gv.String()] = true
+}
+
+func (r *restGVRDiscoverer) DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
+	if r == nil || r.restClient == nil {
+		return nil, errDiscClientUninitialized
+	}
+	gv := strings.TrimSpace(groupVersion)
+	if gv == "" {
+		return nil, fmt.Errorf("groupVersion cannot be empty")
+	}
+	path := "/apis/" + gv
+	if !strings.Contains(gv, "/") {
+		path = "/api/" + gv
+	}
+	var list metav1.APIResourceList
+	if err := r.restClient.Get().AbsPath(path).Do(ctx).Into(&list); err != nil {
+		return nil, err
+	}
+	return &list, nil
+}
 
 // SetDynamicClient injects a dynamic.Interface, marks it unmanaged so context switches preserve test
 // doubles, synchronizes kubeClient, and clears cached cluster API discovery state.
 func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
+	g.clearProbedClient()
 	g.dynClient = c
+	g.discClient = nil
 	g.dynClientManaged = false
 	g.dynClientContext = ""
 	if d, isDefault := g.kubeClient.(*DefaultKubeClient); !isDefault || d == nil {
@@ -71,6 +169,7 @@ func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
 
 // SetKubeClient injects a KubeClient (clearing managed dynamic state and cached cluster API state).
 func (g *GKEOrchestrator) SetKubeClient(c KubeClient) {
+	g.clearProbedClient()
 	if d, ok := c.(*DefaultKubeClient); ok && d == nil {
 		c = nil
 	}
@@ -78,10 +177,15 @@ func (g *GKEOrchestrator) SetKubeClient(c KubeClient) {
 	case nil:
 		g.kubeClient = nil
 		g.dynClient = nil
+		g.discClient = nil
 		g.dynClientManaged = false
 		g.dynClientContext = ""
 	case *DefaultKubeClient:
 		g.dynClient = v.dynClient
+		g.discClient = v.discClient
+		if v.gvrCache != nil {
+			g.gvrCache = v.gvrCache
+		}
 		g.dynClientManaged = false
 		g.dynClientContext = ""
 		g.kubeClient = v
@@ -100,28 +204,35 @@ func (g *GKEOrchestrator) getKubeClient() KubeClient {
 // syncKubeClient publishes a fresh *DefaultKubeClient whenever kubeClient is unset or backed by
 // *DefaultKubeClient so existing snapshots passed to concurrent read probes are never mutated in place.
 func (g *GKEOrchestrator) syncKubeClient() {
-	if g.kubeClient == nil {
-		g.kubeClient = &DefaultKubeClient{
-			dynClient:        g.dynClient,
-			kubeconfigLoader: g.kubeconfigLoader,
-			jobSetEnabled:    g.jobSetEnabled,
+	var defaultClient *DefaultKubeClient
+	if g.kubeClient != nil {
+		var ok bool
+		defaultClient, ok = g.kubeClient.(*DefaultKubeClient)
+		if !ok {
+			return
 		}
-		return
 	}
-	if defaultClient, ok := g.kubeClient.(*DefaultKubeClient); ok {
-		loader := g.kubeconfigLoader
-		if loader == nil && defaultClient != nil {
-			loader = defaultClient.kubeconfigLoader
+	if g.gvrCache == nil {
+		if defaultClient != nil && defaultClient.gvrCache != nil {
+			g.gvrCache = defaultClient.gvrCache
+		} else {
+			g.gvrCache = newGVRDiscoveryCache()
 		}
-		jobSetEnabled := g.jobSetEnabled
-		if defaultClient != nil && defaultClient.jobSetEnabled != nil {
-			jobSetEnabled = defaultClient.jobSetEnabled
-		}
-		g.kubeClient = &DefaultKubeClient{
-			dynClient:        g.dynClient,
-			kubeconfigLoader: loader,
-			jobSetEnabled:    jobSetEnabled,
-		}
+	}
+	loader := g.kubeconfigLoader
+	if loader == nil && defaultClient != nil {
+		loader = defaultClient.kubeconfigLoader
+	}
+	jobSetEnabled := g.jobSetEnabled
+	if defaultClient != nil && defaultClient.jobSetEnabled != nil {
+		jobSetEnabled = defaultClient.jobSetEnabled
+	}
+	g.kubeClient = &DefaultKubeClient{
+		dynClient:        g.dynClient,
+		discClient:       g.discClient,
+		gvrCache:         g.gvrCache,
+		kubeconfigLoader: loader,
+		jobSetEnabled:    jobSetEnabled,
 	}
 }
 
@@ -135,14 +246,32 @@ func (g *GKEOrchestrator) needsDynamicClientInit() bool {
 	return false
 }
 
-func (g *GKEOrchestrator) resetManagedDynamicClient() {
+func (g *GKEOrchestrator) clearProbedClient() {
+	g.probedContext = ""
+	g.probedRestCfg = nil
+	g.probedHTTPClient = nil
+}
+
+func (g *GKEOrchestrator) cacheProbedClient(contextName string, cfg *rest.Config, httpClient *http.Client) {
+	g.probedContext = contextName
+	g.probedRestCfg = cfg
+	g.probedHTTPClient = httpClient
+}
+
+func (g *GKEOrchestrator) clearManagedDynamicClient() {
 	if !g.dynClientManaged {
 		return
 	}
 	g.dynClient = nil
+	g.discClient = nil
 	g.dynClientManaged = false
 	g.dynClientContext = ""
 	g.syncKubeClient()
+}
+
+func (g *GKEOrchestrator) resetManagedDynamicClient() {
+	g.clearProbedClient()
+	g.clearManagedDynamicClient()
 }
 
 // getDynamicClient builds the client for the context set by configureKubectl and caches it,
@@ -152,27 +281,49 @@ func (g *GKEOrchestrator) getDynamicClient() (dynamic.Interface, error) {
 		g.syncKubeClient()
 		return g.dynClient, nil
 	}
-	g.resetManagedDynamicClient()
-	if strings.TrimSpace(g.kubeContext) == "" {
-		return nil, errDynClientUninitialized
-	}
-	cfg, err := g.restConfig()
+	cfg, httpClient, err := g.resolveClientConfigAndHTTP()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get kubeconfig: %w", err)
+		return nil, err
 	}
-	dynClient, err := dynamic.NewForConfig(cfg)
+	dynClient, err := dynamic.NewForConfigAndClient(cfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
 	}
+	restClient, err := newUnversionedRESTClient(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create discovery client: %w", err)
+	}
 	g.dynClient = dynClient
+	g.discClient = &restGVRDiscoverer{restClient: restClient}
 	g.dynClientManaged = true
 	g.dynClientContext = g.kubeContext
 	g.syncKubeClient()
 	return g.dynClient, nil
 }
 
-// restConfig builds a client-go config for the pinned kubeContext using the orchestrator's kubeconfig loader.
-func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
+func (g *GKEOrchestrator) resolveClientConfigAndHTTP() (*rest.Config, *http.Client, error) {
+	g.clearManagedDynamicClient()
+	if strings.TrimSpace(g.kubeContext) == "" {
+		g.clearProbedClient()
+		return nil, nil, errDynClientUninitialized
+	}
+	if g.probedContext == g.kubeContext && g.probedRestCfg != nil && g.probedHTTPClient != nil {
+		return g.probedRestCfg, g.probedHTTPClient, nil
+	}
+	g.clearProbedClient()
+	cfg, err := g.restConfigForContext(g.kubeContext)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get kubeconfig: %w", err)
+	}
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create kubernetes HTTP client: %w", err)
+	}
+	return cfg, httpClient, nil
+}
+
+// restConfigForContext builds a client-go config for contextName using the orchestrator's kubeconfig loader.
+func (g *GKEOrchestrator) restConfigForContext(contextName string) (*rest.Config, error) {
 	cfg, err := g.loadKubeconfig()
 	if err != nil {
 		return nil, err
@@ -181,7 +332,7 @@ func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
 	if g.kubeconfigLoader == nil {
 		configAccess = clientcmd.NewDefaultPathOptions()
 	}
-	restCfg, err := clientcmd.NewNonInteractiveClientConfig(*cfg, g.kubeContext, &clientcmd.ConfigOverrides{}, configAccess).ClientConfig()
+	restCfg, err := clientcmd.NewNonInteractiveClientConfig(*cfg, contextName, &clientcmd.ConfigOverrides{}, configAccess).ClientConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +345,27 @@ func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
 	return restCfg, nil
 }
 
+// newUnversionedRESTClient creates an unversioned client-go RESTClient sharing httpClient
+// that decodes metav1.Status and metav1.APIResourceList without pulling in kube-openapi.
+func newUnversionedRESTClient(cfg *rest.Config, httpClient *http.Client) (*rest.RESTClient, error) {
+	c := *cfg
+	c.APIPath = ""
+	c.GroupVersion = nil
+	c.ContentType = runtime.ContentTypeJSON
+	c.AcceptContentTypes = runtime.ContentTypeJSON
+	codec := runtime.NoopEncoder{Decoder: kubeMetaCodecs.UniversalDecoder()}
+	c.NegotiatedSerializer = serializer.NegotiatedSerializerWrapper(runtime.SerializerInfo{Serializer: codec})
+	return rest.UnversionedRESTClientForConfigAndClient(&c, httpClient)
+}
+
 func (g *GKEOrchestrator) requireKubeClient() (KubeClient, error) {
 	if g.needsDynamicClientInit() {
-		g.resetManagedDynamicClient()
+		if g.dynClientManaged && g.dynClientContext != g.kubeContext {
+			g.clearManagedDynamicClient()
+		}
+		if g.probedContext != g.kubeContext {
+			g.clearProbedClient()
+		}
 		if g.dynClient == nil && strings.TrimSpace(g.kubeContext) == "" {
 			return nil, errKubeClientUninitialized
 		}
@@ -333,6 +502,89 @@ func (d *DefaultKubeClient) DeleteResource(gvr schema.GroupVersionResource, name
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return r.Delete(ctx, name, opts)
+}
+
+// ApplyResource applies obj via Server-Side Apply (fieldManager="gcluster", force=true),
+// falling back to Create on 403 Forbidden for create-only RBAC roles.
+// An empty namespace applies a cluster-scoped resource.
+func (d *DefaultKubeClient) ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error {
+	if obj == nil || strings.TrimSpace(obj.GetName()) == "" {
+		return fmt.Errorf("cannot apply Kubernetes object without metadata.name")
+	}
+	r, err := d.resource(gvr, namespace)
+	if err != nil {
+		return err
+	}
+	data, err := obj.MarshalJSON()
+	if err != nil {
+		return fmt.Errorf("failed to serialize %s/%s for apply: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeWriteTimeout)
+	defer cancel()
+	_, err = r.Patch(ctx, obj.GetName(), k8stypes.ApplyPatchType, data, metav1.PatchOptions{
+		FieldManager: ssaFieldManager,
+		Force:        new(true),
+	})
+	if k8s.IsForbiddenError(err) && ctx.Err() == nil {
+		// SSA requires the RBAC "patch" verb even for brand-new objects; fall back to Create
+		// so least-privilege create-only roles (parity with client-side kubectl apply) still work.
+		if _, createErr := r.Create(ctx, obj, metav1.CreateOptions{
+			FieldManager: ssaFieldManager,
+		}); createErr == nil {
+			return nil
+		} else if !apierrors.IsAlreadyExists(createErr) {
+			return createErr
+		}
+	}
+	return err
+}
+
+// ResolveGVR resolves an unknown GroupVersionKind via single-GV API discovery and caches results per GV.
+func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+	if strings.TrimSpace(gvk.Version) == "" || strings.TrimSpace(gvk.Kind) == "" {
+		return schema.GroupVersionResource{}, false, fmt.Errorf("invalid GroupVersionKind %s: version and kind are required", gvk)
+	}
+	if entry, found, fetched := d.gvrCache.lookup(gvk); found {
+		return entry.gvr, entry.namespaced, nil
+	} else if fetched {
+		return schema.GroupVersionResource{}, false, &apimeta.NoKindMatchError{
+			GroupKind:        gvk.GroupKind(),
+			SearchedVersions: []string{gvk.Version},
+		}
+	}
+	if d.discClient == nil {
+		return schema.GroupVersionResource{}, false, fmt.Errorf("%w: cannot resolve resource mapping for %s", errDiscClientUninitialized, gvk)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+	defer cancel()
+	gv := gvk.GroupVersion()
+	list, err := d.discClient.DiscoverGroupVersionResources(ctx, gv.String())
+	if err != nil {
+		return schema.GroupVersionResource{}, false, err
+	}
+	if list != nil {
+		if entry, ok := lookupOrStoreGVResources(d.gvrCache, gv, gvk, list.APIResources); ok {
+			return entry.gvr, entry.namespaced, nil
+		}
+	}
+	return schema.GroupVersionResource{}, false, &apimeta.NoKindMatchError{
+		GroupKind:        gvk.GroupKind(),
+		SearchedVersions: []string{gvk.Version},
+	}
+}
+
+func lookupOrStoreGVResources(cache *gvrDiscoveryCache, gv schema.GroupVersion, target schema.GroupVersionKind, resources []metav1.APIResource) (staticGVREntry, bool) {
+	if cache != nil {
+		cache.storeGV(gv, resources)
+		entry, found, _ := cache.lookup(target)
+		return entry, found
+	}
+	for _, r := range resources {
+		if gvk, entry, ok := apiResourceGVREntry(gv, r); ok && gvk == target {
+			return entry, true
+		}
+	}
+	return staticGVREntry{}, false
 }
 
 // ListWorkloads lists matching Kueue workloads in the specified namespace.

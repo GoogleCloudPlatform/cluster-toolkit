@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	"github.com/google/go-cmp/cmp"
@@ -32,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8syaml "sigs.k8s.io/yaml"
 )
 
 func testSPSJobSetObject(t *testing.T, ns, name, rawJSON string) unstructured.Unstructured {
@@ -269,7 +272,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 				"cloud.google.com/gke-nodepool: cpu-np",
 				"name: pathways-proxy",
 				`"--resource_manager_address=sps-j6080103-pathways-head-0-0.sps-j6080103:29001"`,
-				"--virtual_slices=tpu7x:2x2x1,tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1,tpu7x:2x2x1",
 				"--sidecar_name=external",
 				"name: workload-container",
 				"value: grpc://localhost:29000",
@@ -306,7 +309,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 			[]string{
 				"kueue.x-k8s.io/queue-name: cluster-queue",
 				"name: pathways-proxy",
-				"--virtual_slices=tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1",
 				"--sidecar_name=external",
 			},
 			[]string{"workload-container"},
@@ -1357,16 +1360,7 @@ func (h *spsKueueHarness) sawKueueLookup() bool {
 	return h.kc.GetCounts["localqueues"] > 0 || h.kc.GetCounts["clusterqueues"] > 0 || h.kc.ListCounts["resourceflavors"] > 0
 }
 
-func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) shell.CommandResult {
-	path := kubectlApplyFileArg(args)
-	if path == "" {
-		return shell.CommandResult{ExitCode: 0}
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return shell.CommandResult{ExitCode: 0}
-	}
-	content := string(data)
+func (h *spsKueueHarness) recordContent(content string, stopOnJobSetApply bool) error {
 	switch {
 	case strings.Contains(content, "kind: ResourceFlavor"):
 		h.appliedKinds = append(h.appliedKinds, "ResourceFlavor")
@@ -1377,8 +1371,23 @@ func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) she
 	case strings.Contains(content, "kind: JobSet"):
 		h.appliedKinds = append(h.appliedKinds, "JobSet")
 		if stopOnJobSetApply {
-			return shell.CommandResult{ExitCode: 1, Stderr: "stop after proxy apply"}
+			return errors.New("stop after proxy apply")
 		}
+	}
+	return nil
+}
+
+func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) shell.CommandResult {
+	path := kubectlApplyFileArg(args)
+	if path == "" {
+		return shell.CommandResult{ExitCode: 0}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return shell.CommandResult{ExitCode: 0}
+	}
+	if err := h.recordContent(string(data), stopOnJobSetApply); err != nil {
+		return shell.CommandResult{ExitCode: 1, Stderr: err.Error()}
 	}
 	return shell.CommandResult{ExitCode: 0}
 }
@@ -1407,6 +1416,23 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			},
 		},
 	}
+	h.kc.ApplyFunc = func(gvr schema.GroupVersionResource, ns string, obj *unstructured.Unstructured) error {
+		switch obj.GetKind() {
+		case "ResourceFlavor":
+			if ns != "" || gvr.Resource != "resourceflavors" {
+				t.Errorf("ResourceFlavor ApplyFunc got (gvr=%v, ns=%q), want cluster-scoped resourceflavors", gvr, ns)
+			}
+		case "JobSet":
+			if gvr != jobSetGVR || ns == "" {
+				t.Errorf("JobSet ApplyFunc got (gvr=%v, ns=%q), want jobSetGVR with non-empty namespace", gvr, ns)
+			}
+		}
+		b, err := k8syaml.Marshal(obj.Object)
+		if err != nil {
+			return err
+		}
+		return h.recordContent(string(b), stopOnJobSetApply)
+	}
 	mock := &mockExecutor{
 		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
@@ -1414,7 +1440,7 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			case strings.Contains(fullCmd, " get localqueue"), strings.Contains(fullCmd, " get clusterqueue"), strings.Contains(fullCmd, " get resourceflavor"):
 				t.Errorf("unexpected kubectl read subprocess (expected in-process KubeClient): %s", fullCmd)
 				return shell.CommandResult{ExitCode: 1}
-			case (strings.Contains(fullCmd, " apply ") || strings.Contains(fullCmd, " replace ")) && kubectlApplyFileArg(args) != "":
+			case strings.Contains(fullCmd, " replace ") && kubectlApplyFileArg(args) != "":
 				return h.recordApply(args, stopOnJobSetApply)
 			default:
 				return shell.CommandResult{ExitCode: 0}
@@ -1572,6 +1598,8 @@ func TestSubmitSPSClusterWorkload_PropagatesAlignmentError(t *testing.T) {
 	rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-mem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
 	h := newSPSKueueHarness(t, false)
 	h.orc.namespace = "default"
+	h.orc.resolvedHeadNodePool = "highmem-np"
+	h.orc.capacityLocation = "us-central1-a"
 	h.kc.Objects["clusterqueues"] = []unstructured.Unstructured{testUnstructuredFromJSON(t, splitCQJSON)}
 	h.kc.Objects["resourceflavors"] = testUnstructuredListFromJSON(t, rfJSON)
 
@@ -1595,5 +1623,44 @@ func TestSubmitSPSClusterWorkload_PropagatesAlignmentError(t *testing.T) {
 	}
 	if slices.Contains(h.appliedKinds, "JobSet") {
 		t.Errorf("submitSPSClusterWorkload must not apply JobSet after Kueue alignment fails")
+	}
+}
+
+func TestRunSPSWorkloadLocally_TemplateErrorDoesNotMutateKueue(t *testing.T) {
+	h := newSPSKueueHarness(t, false)
+	h.orc.resolvedHeadNodePool = "highmem-np"
+	h.orc.capacityLocation = "us-central1-a"
+	badDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badDir, k8s.PathwaysJobSetTemplate), []byte("{{ .InvalidSyntax "), 0644); err != nil {
+		t.Fatalf("write bad template: %v", err)
+	}
+	h.orc.gkeCustomTemplatesPath = badDir
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "sps-local-bad-tmpl",
+		ClusterName:     "test-cluster",
+		ClusterLocation: "us-central1-a",
+		CommandToRun:    "python3 train.py",
+		KueueQueueName:  "cluster-queue",
+		NumSlices:       1,
+		IsPathwaysJob:   true,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			RunSPSWorkload:   "sps-j6080103",
+			HeadNodePool:     "highmem-np",
+			ProxyServerImage: "us-docker.pkg.dev/cloud-tpu-v2-images/pathways/proxy_server:latest",
+			GCSLocation:      "gs://bucket/tmp",
+		},
+	}
+	inst := spsInstance{
+		Name:         "sps-j6080103",
+		Endpoint:     "sps-j6080103-pathways-head-0-0.sps-j6080103:29001",
+		InstanceType: "tpu7x:2x2x1",
+	}
+	err := h.orc.runSPSWorkloadLocally(job, inst, "default")
+	if err == nil || !strings.Contains(err.Error(), "unclosed action") {
+		t.Fatalf("runSPSWorkloadLocally() with broken template err = %v, want template parse error containing %q", err, "unclosed action")
+	}
+	if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
+		t.Errorf("template failure on local SPS path must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 	}
 }

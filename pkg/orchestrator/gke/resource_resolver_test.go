@@ -776,6 +776,15 @@ func TestVerifyStaticSlicingActive(t *testing.T) {
 			wantActive:    false,
 		},
 		{
+			name:          "TPU 7x bypasses static sub-slicing",
+			machineType:   "tpu7x-standard-4t",
+			requestedTopo: "2x2x2",
+			objects: map[string][]unstructured.Unstructured{
+				"topologies": {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+			},
+			wantActive: false,
+		},
+		{
 			name:          "No Kueue topologies configured",
 			machineType:   "ct6e-standard-8t",
 			requestedTopo: "2x2",
@@ -950,10 +959,8 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 
 			if tt.dynamicSlicing {
 				orc.dynamicSlicingCache = map[string]bool{
-					tt.machineType:                     true,
-					tt.computeType:                     true,
-					tt.computeType + ":" + tt.topology: true,
-					tt.machineType + ":" + tt.topology: true,
+					dynamicSlicingCacheKey(tt.computeType, tt.topology, "default", ""): true,
+					dynamicSlicingCacheKey(tt.machineType, tt.topology, "default", ""): true,
 				}
 			}
 
@@ -1857,7 +1864,7 @@ func TestVerifyDynamicSlicingActive(t *testing.T) {
 			}
 			orc.clusterDesc.NodePools = tt.nodePools
 
-			got, err := orc.verifyDynamicSlicingActive(tt.opts.ComputeType, tt.opts.MachineType, tt.opts.Topology, tt.opts.ClusterLocation, tt.opts.ProjectID)
+			got, err := orc.verifyDynamicSlicingActive(tt.opts.ComputeType, tt.opts.MachineType, tt.opts.Topology, tt.opts.ClusterLocation, tt.opts.ProjectID, tt.opts.KueueQueueName)
 
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("verifyDynamicSlicingActive() error = %v, wantErr %v", err, tt.wantErr)

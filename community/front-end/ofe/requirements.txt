@@ -40,9 +40,9 @@ attrs==26.1.0 \
     #   -r requirements.in
     #   jsonschema
     #   referencing
-cachetools==7.2.6 \
-    --hash=sha256:1096513bdeed468ba505df3d123e4578a5a22c955f4a9ba3912fd71f3f95363a \
-    --hash=sha256:8722e08fc36ae0838a9a0a2ab9935554720de3343a62dad7aae7c595854c8623
+cachetools==8.0.3 \
+    --hash=sha256:08bc12eeb7c7ab68abbe2d64d07fd7923ff532e32ff04ae27d22add1c5e8a5f9 \
+    --hash=sha256:79245d0d90464e29355f13658cd769e57d98ed06242d3c6fbd71796ca0938ef9
     # via -r requirements.in
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \

@@ -773,6 +773,18 @@ func TestCheckNamespaceResourcePolicies_UnresolvedNamespaceSkipsWithoutClusterWi
 	}
 }
 
+func assertAppliedJobSets(t *testing.T, applied []appliedObject, wantCount int, wantNS, wantName string) {
+	t.Helper()
+	if len(applied) != wantCount {
+		t.Fatalf("expected %d in-process apply calls after warning-only preflight, got %d", wantCount, len(applied))
+	}
+	for i, a := range applied {
+		if a.Namespace != wantNS || a.GVR != jobSetGVR || a.Object.GetName() != wantName {
+			t.Errorf("applied[%d] = (ns=%q, gvr=%v, name=%q), want (%q, jobSetGVR, %q)", i, a.Namespace, a.GVR, a.Object.GetName(), wantNS, wantName)
+		}
+	}
+}
+
 func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 	setupMockMachineConfig(t)
 	home := t.TempDir()
@@ -795,9 +807,7 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 			HeadNodePool: "cpu-np",
 		},
 	}
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl apply": {{ExitCode: 0}, {ExitCode: 0}},
-	})
+	mockExec := NewMockExecutor(nil)
 	kc := &MockKubeClient{
 		Namespace: "ml-ns",
 		Objects: map[string][]unstructured.Unstructured{
@@ -835,8 +845,9 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 	if !strings.Contains(warn2, "pathways-proxy") || strings.Contains(warn2, "pathways-worker") {
 		t.Errorf("NotBestEffort quota warnings = %q, want head containers without BestEffort pathways-worker", warn2)
 	}
-	if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 2 {
-		t.Errorf("expected kubectl apply to run after warning-only preflight, got %v", applied)
+	assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", job.WorkloadName)
+	if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
+		t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 	}
 }
 
@@ -846,7 +857,7 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	t.Run("rendered fractional CPU manifest warns on tight and burst-capping LimitRanges and proceeds to kubectl apply", func(t *testing.T) {
+	t.Run("rendered fractional CPU manifest warns on tight and burst-capping LimitRanges and proceeds to in-process apply", func(t *testing.T) {
 		opts := ManifestOptions{
 			WorkloadName:    "cpu-policy",
 			FullImageName:   "test-image:latest",
@@ -859,9 +870,7 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 			CPURequest:      "4",
 			MemoryRequest:   "16Gi",
 		}
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply": {{ExitCode: 0}, {ExitCode: 0}},
-		})
+		mockExec := NewMockExecutor(nil)
 		kc := &MockKubeClient{
 			Namespace: "ml-ns",
 			Objects: map[string][]unstructured.Unstructured{
@@ -898,8 +907,9 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 		if !strings.Contains(warnCap, "will have bursting capped at 64Gi") {
 			t.Errorf("expected burst-cap warning in logs, got:\n%s", warnCap)
 		}
-		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 2 {
-			t.Errorf("expected 2 kubectl apply calls after warning-only preflight, got %v", applied)
+		assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", opts.WorkloadName)
+		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
+			t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 		}
 	})
 

@@ -393,6 +393,8 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 - **Add to ignores (`attr`):** Prevents unwanted node pool downgrades (e.g. `version`) or destructive drift after GKE auto-upgrades.
 - **Subtract from ignores (`-attr`):** Un-ignores a field (like `"-node_config[0].labels"`) so changes in `vars:` or `deployment.yaml` take effect in-place.
 
+> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
+
 ## Best-effort provisioning
 
 By default, GKE node pool creation fails if some nodes can't be created, for example because of a stockout. With best-effort provisioning, creation succeeds once a minimum number of nodes is running, and GKE keeps creating the remaining nodes as capacity becomes available. This is the same as `gcloud container node-pools create --enable-best-effort-provision --min-provision-nodes`.

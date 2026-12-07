@@ -1163,7 +1163,8 @@ func parseQuantityField(alloc map[string]interface{}, key string) (resource.Quan
 	return qty, true
 }
 
-func findCondition(obj map[string]interface{}, condType string) (isTrue bool, reason, message string, found bool) {
+// FindCondition looks up a status.conditions entry by type on an unstructured Kubernetes object.
+func FindCondition(obj map[string]interface{}, condType string) (isTrue bool, reason, message string, found bool) {
 	conditions, _, _ := unstructured.NestedSlice(obj, "status", "conditions")
 	for _, raw := range conditions {
 		cond, ok := raw.(map[string]interface{})
@@ -1183,7 +1184,7 @@ func findCondition(obj map[string]interface{}, condType string) (isTrue bool, re
 }
 
 func findReadyCondition(obj map[string]interface{}) (ready bool, reason string, found bool) {
-	ready, reason, _, found = findCondition(obj, "Ready")
+	ready, reason, _, found = FindCondition(obj, "Ready")
 	return ready, reason, found
 }
 

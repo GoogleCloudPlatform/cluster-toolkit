@@ -63,6 +63,10 @@ vars:
   # Enable Dynamic Slicing for TPUs
   enable_dynamic_slicing_for_tpus: false
 
+  # Enable the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Requires enable_ml_diagnostics = true on gke-cluster; Workload Monitoring and Auto-Capture require GKE 1.36.4-gke.1247000+.
+  enable_ml_diagnostics_daemon: false
+
   # The namespace to be configured for running workloads
   user_namespace: default
 
@@ -125,6 +129,17 @@ deployment_groups:
       - stackdriver.resourceMetadata.writer
       - storage.objectViewer
       - artifactregistry.reader
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
 
   - id: workload_service_account
     source: modules/project/service-account
@@ -174,6 +189,7 @@ deployment_groups:
       enable_private_ipv6_google_access: false
       configure_workload_identity_sa: true
       enable_ml_diagnostics: true
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
       namespace: $(vars.user_namespace)
       master_authorized_networks:
       - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.

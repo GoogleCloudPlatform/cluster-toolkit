@@ -1057,3 +1057,24 @@ func TestApplyCPUHeadPoolAvoidance_DryRunAndForbiddenRF(t *testing.T) {
 		t.Errorf("403 fallback ExcludedNodePools = %v, want [cpu-np]", forbOpts.ExcludedNodePools)
 	}
 }
+
+func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-highmem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"highmem-np"}}}]}`
+	kc := &MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(nil)
+	orc.kubeClient = kc
+	// Empty clusterDesc.NodePools (e.g. TypeK8s or unpopulated cluster inventory).
+	opts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
+	if len(opts.ExcludedNodePools) != 0 {
+		t.Errorf("empty NodePools must not exclude pathways-flavor pools, got %v", opts.ExcludedNodePools)
+	}
+	if kc.ListCounts["resourceflavors"] != 0 {
+		t.Errorf("empty NodePools must skip ResourceFlavors LIST, got %d calls", kc.ListCounts["resourceflavors"])
+	}
+}
