@@ -744,6 +744,22 @@ func (s *zeroSuite) TestCheckInputValueMatchesType_Panic(c *C) {
 	c.Check(err, ErrorMatches, ".*panic during type conversion for \"bad_input\".*")
 }
 
+func (s *zeroSuite) TestIsMellanoxRdmaMachine(c *C) {
+	for machineType, want := range map[string]bool{
+		"a3-ultragpu-8g":       true,
+		"a4-highgpu-8g":        true,
+		"a4x-highgpu-4g":       true,
+		"a4x-maxgpu-4g-metal":  true,
+		"a5x-highgpu-4g-metal": true,
+		"a3-megagpu-8g":        false,
+		"ct6e-standard-4t":     false,
+		"tpu7x-standard-4t":    false,
+		"":                     false,
+	} {
+		c.Check(isMellanoxRdmaMachine(machineType), Equals, want, Commentf("machine_type=%q", machineType))
+	}
+}
+
 func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 	// Case 1: Standard deduplication for same device class (netdev.google.com)
 	{
@@ -890,6 +906,41 @@ func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 		c.Assert(bp.Groups[0].Modules[0].Settings.Has("install_dranet_template"), Equals, true)
 		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
 
+		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+	}
+
+	// Case 6: A4X and A5X pools both auto-detect to mrdma.google.com and share one template
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "a4x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4x-highgpu-4g"),
+			}),
+		}
+		m2 := Module{
+			ID:     "a5x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a5x-highgpu-4g-metal"),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		c.Check(bp.getDeviceClassName(&m1), Equals, "mrdma.google.com")
+		c.Check(bp.getDeviceClassName(&m2), Equals, "mrdma.google.com")
+
+		bp.deduplicateDranetTemplates()
+
+		// a4x-pool is first for mrdma.google.com, should install
+		c.Assert(bp.Groups[0].Modules[0].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+
+		// a5x-pool shares the class, should NOT install
 		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
 		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
 	}

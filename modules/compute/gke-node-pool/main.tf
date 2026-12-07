@@ -53,16 +53,19 @@ locals {
     startswith(var.machine_type, "a3-") ||
     startswith(var.machine_type, "a4-") ||
     startswith(var.machine_type, "a4x-") ||
+    startswith(var.machine_type, "a5x-") ||
     startswith(var.machine_type, "ct6e-") ||
     startswith(var.machine_type, "tpu7x-")
   )
   is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
   enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
 
+  # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
     var.machine_type == "a3-ultragpu-8g" ||
     startswith(var.machine_type, "a4-") ||
-    startswith(var.machine_type, "a4x-")
+    startswith(var.machine_type, "a4x-") ||
+    startswith(var.machine_type, "a5x-")
   )
 
   # Custom node image (image_type = CUSTOM_CONTAINERD).
@@ -175,6 +178,17 @@ resource "google_container_node_pool" "node_pool" {
     strategy        = local.upgrade_settings.strategy
     max_surge       = local.upgrade_settings.max_surge
     max_unavailable = local.upgrade_settings.max_unavailable
+  }
+
+  # GKE 1.37+ requires custom image (CUSTOM_CONTAINERD) node pools to have a
+  # node pool maintenance exclusion until end of support.
+  dynamic "maintenance_policy" {
+    for_each = var.maintenance_exclusion_until_end_of_support ? [1] : []
+    content {
+      exclusion_until_end_of_support {
+        enabled = true
+      }
+    }
   }
 
   dynamic "placement_policy" {
@@ -612,6 +626,17 @@ resource "google_container_node_pool" "subblock_node_pool" {
     strategy        = local.upgrade_settings.strategy
     max_surge       = local.upgrade_settings.max_surge
     max_unavailable = local.upgrade_settings.max_unavailable
+  }
+
+  # GKE 1.37+ requires custom image (CUSTOM_CONTAINERD) node pools to have a
+  # node pool maintenance exclusion until end of support.
+  dynamic "maintenance_policy" {
+    for_each = var.maintenance_exclusion_until_end_of_support ? [1] : []
+    content {
+      exclusion_until_end_of_support {
+        enabled = true
+      }
+    }
   }
 
   dynamic "placement_policy" {
@@ -1143,7 +1168,7 @@ module "dranet_template_apply" {
 check "dranet_requirements" {
   assert {
     condition     = var.enable_dranet == true ? (local.is_dranet_compatible && local.is_dranet_supported_machine && local.is_dataplane_v2_enabled) : true
-    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/CT6E/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
+    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/A4X/A5X/CT6E/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
   }
 }
 
