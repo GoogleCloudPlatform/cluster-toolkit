@@ -318,17 +318,32 @@ func classifyMissingPathTarget(target string) string {
 }
 
 func looksLikePathTarget(target string) bool {
-	if strings.ContainsAny(target, " \t\n") {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n,;") {
 		return false
 	}
-	return strings.Contains(target, "/") || strings.Contains(target, "\\") ||
-		strings.HasSuffix(target, ".yaml") || strings.HasSuffix(target, ".yml")
+	if strings.ContainsAny(trimmed, " \t") {
+		return hasWindowsDrivePrefix(trimmed) ||
+			slices.ContainsFunc([]string{"/", "./", "../", "~/"}, func(p string) bool { return strings.HasPrefix(trimmed, p) })
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") ||
+		strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	if len(p) < 3 {
+		return false
+	}
+	c := p[0]
+	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
 func renderExplainOutput(w io.Writer, format string, data interface{}, textPrinter func(io.Writer)) error {
 	switch format {
 	case "json":
 		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(data)
 	case "yaml":
@@ -1956,7 +1971,7 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "t2a", Category: "hardware", Aliases: []string{"t2a"}, Tokens: []string{"t2a"}},
 
 	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
-	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "serve", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral"}},
+	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "serve", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral", "mixtral"}},
 	{Canonical: "hpc", Category: "workload", Aliases: []string{"hpc"}, Tokens: []string{"hpc", "mpi", "openmpi", "spack", "gromacs", "eda", "cae", "openfoam", "fluent", "starccm"}},
 
 	{Canonical: "managed-lustre", Category: "module", ModuleSource: "modules/file-system/managed-lustre", Aliases: []string{"managed-lustre"}, Tokens: []string{"lustre", "managed-lustre"}},
@@ -1981,11 +1996,21 @@ var trainingIntentTokens = map[string]bool{
 	"fsdp": true, "megatron": true, "nemo": true,
 }
 
+var explicitServingTokens = map[string]bool{
+	"inference": true, "ml-inference": true, "serving": true, "serve": true,
+	"vllm": true, "sglang": true, "tgi": true, "triton": true, "nim": true,
+}
+
+var loraTokens = map[string]bool{
+	"lora": true, "qlora": true,
+}
+
 var modelFamilyTokens = map[string]bool{
-	"llama": true, "deepseek": true, "qwen": true, "gemma": true, "mistral": true,
+	"llama": true, "deepseek": true, "qwen": true, "gemma": true, "mistral": true, "mixtral": true,
 }
 
 var modelSizeTokenPattern = regexp.MustCompile(`(?i)^(?:\d+x)?\d+(?:\.\d+)?[bm]$`)
+var modelVersionSuffixPattern = regexp.MustCompile(`^v\d+$`)
 
 type parsedSpecQuery struct {
 	specs          []normalizedSpec
@@ -2002,7 +2027,7 @@ func collectRawSpecTokens(args []string) []string {
 	for _, a := range args {
 		for _, part := range strings.FieldsFunc(a, isSpecSeparator) {
 			tok := strings.TrimLeft(strings.TrimRight(strings.ToLower(strings.TrimSpace(part)), ".?!:()[]{}'\""), "()[]{}'\"")
-			if tok != "" {
+			if tok != "" && strings.Trim(tok, "/-_") != "" {
 				rawTokens = appendUnique(rawTokens, tok)
 			}
 		}
@@ -2045,7 +2070,7 @@ func parseSpecQueryFromTokens(rawTokens []string, blueprints []catalog.Blueprint
 }
 
 func resolveCompoundSpecToken(tok string, blueprints []catalog.BlueprintEntry) ([]string, []string, []string) {
-	if !strings.ContainsAny(tok, "/-") || tokenMatchesAliasOrModule(tok) || tokenMatchesAnyBlueprintKeyword(tok, blueprints) {
+	if strings.Contains(tok, "://") || !strings.ContainsAny(tok, "/-") || tokenMatchesAliasOrModule(tok) || tokenMatchesAnyBlueprintKeyword(tok, blueprints) {
 		return []string{tok}, nil, nil
 	}
 	return splitFallbackCompoundToken(tok)
@@ -2066,22 +2091,20 @@ func splitFallbackCompoundToken(tok string) ([]string, []string, []string) {
 	for _, part := range strings.FieldsFunc(tok, func(r rune) bool { return r == '/' }) {
 		segByCat := make(map[string][]string)
 		subs := splitCompoundSegment(part)
-		isModelFamilySeg := len(subs) > 1 && modelFamilyTokens[subs[0]]
-		for _, sub := range subs {
+		for i, sub := range subs {
 			if modelSizeTokenPattern.MatchString(sub) {
 				sizes = appendUnique(sizes, sub)
 				continue
 			}
 			def, ok := lookupSpecAlias(sub)
-			if !ok || isModelFamilyShortSuffix(isModelFamilySeg, def, sub) {
+			if !ok || isModelFamilyVersionSuffix(subs, i, def, sub) {
 				continue
 			}
-			if note, rejected := checkAlternativeConflict(isAlternative, tok, sub, def, lockedByCat); rejected {
-				notices = appendUnique(notices, note)
+			if note, rejected := resolveAlternativeToken(isAlternative, tok, sub, def, lockedByCat, segByCat, &kept); rejected {
+				if note != "" {
+					notices = appendUnique(notices, note)
+				}
 				continue
-			}
-			if isAlternative && isExclusiveAlternativeCategory(def.Category) {
-				segByCat[def.Category] = appendUnique(segByCat[def.Category], def.Canonical)
 			}
 			kept = appendUnique(kept, sub)
 		}
@@ -2094,23 +2117,64 @@ func splitFallbackCompoundToken(tok string) ([]string, []string, []string) {
 	return kept, sizes, notices
 }
 
-// isModelFamilyShortSuffix skips short (<=2 char) hardware/scheduler tokens
-// inside hyphenated model names (e.g. "v4" in "DeepSeek-V4-671B") so version
-// suffixes are not mistaken for accelerators like TPU v4.
-func isModelFamilyShortSuffix(isModelFamilySeg bool, def specAliasDef, sub string) bool {
-	return isModelFamilySeg && isExclusiveAlternativeCategory(def.Category) && len(sub) <= 2
+// isModelFamilyVersionSuffix skips v<digits> suffixes immediately following a
+// model-family token (e.g. "v4" in "DeepSeek-V4-671B" or "Open-DeepSeek-V4-671B")
+// so model versions are not mistaken for TPU hardware aliases while preserving
+// real 2-char hardware tokens like "a4", "l4", "g4", or "7x".
+func isModelFamilyVersionSuffix(subs []string, idx int, def specAliasDef, sub string) bool {
+	return idx > 0 && modelFamilyTokens[subs[idx-1]] && def.Category == "hardware" && modelVersionSuffixPattern.MatchString(sub)
 }
 
-func checkAlternativeConflict(isAlternative bool, tok, sub string, def specAliasDef, lockedByCat map[string][]string) (string, bool) {
+func isCompatibleHardwarePair(generic, specific string) bool {
+	def, ok := lookupSpecAlias(generic)
+	return ok && (def.Canonical == "gpu" || def.Canonical == "tpu") && matchesHardwareMachineType(specific, def.Aliases)
+}
+
+func resolveAlternativeToken(isAlternative bool, tok, sub string, def specAliasDef, lockedByCat, segByCat map[string][]string, kept *[]string) (string, bool) {
 	if !isAlternative || !isExclusiveAlternativeCategory(def.Category) {
 		return "", false
 	}
 	locked := lockedByCat[def.Category]
 	if len(locked) == 0 || slices.Contains(locked, def.Canonical) {
+		segByCat[def.Category] = appendUnique(segByCat[def.Category], def.Canonical)
 		return "", false
+	}
+	if def.Category == "hardware" {
+		if upgraded, handled := reconcileCompatibleHardware(def.Canonical, lockedByCat, segByCat, kept); handled {
+			return "", !upgraded
+		}
 	}
 	return fmt.Sprintf("Note: conflicting %s alternative %q in %q ignored (kept %q); re-run with one at a time to compare.",
 		def.Category, sub, tok, strings.Join(locked, ", ")), true
+}
+
+func reconcileCompatibleHardware(incoming string, lockedByCat, segByCat map[string][]string, kept *[]string) (upgraded, handled bool) {
+	locked := lockedByCat["hardware"]
+	if len(locked) != 1 {
+		return false, false
+	}
+	existing := locked[0]
+	if isCompatibleHardwarePair(existing, incoming) {
+		lockedByCat["hardware"] = []string{incoming}
+		segByCat["hardware"] = []string{incoming}
+		*kept = removeTokensWithCanonical(*kept, existing)
+		return true, true
+	}
+	if isCompatibleHardwarePair(incoming, existing) {
+		return false, true
+	}
+	return false, false
+}
+
+func removeTokensWithCanonical(tokens []string, canonical string) []string {
+	out := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		if def, ok := lookupSpecAlias(t); ok && def.Canonical == canonical {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func lockSegmentCategories(lockedByCat, segByCat map[string][]string) {
@@ -2122,15 +2186,21 @@ func lockSegmentCategories(lockedByCat, segByCat map[string][]string) {
 }
 
 func filterSuppressedModelTokens(tokens []string) []string {
-	hasTrainingIntent := slices.ContainsFunc(tokens, func(tok string) bool {
-		return trainingIntentTokens[tok]
-	})
-	if !hasTrainingIntent {
+	hasExplicitServing := slices.ContainsFunc(tokens, func(tok string) bool { return explicitServingTokens[tok] })
+	hasStrongTraining := slices.ContainsFunc(tokens, func(tok string) bool { return trainingIntentTokens[tok] && !loraTokens[tok] })
+	if hasExplicitServing && !hasStrongTraining {
+		return filterOutTokens(tokens, loraTokens)
+	}
+	if !hasStrongTraining && !slices.ContainsFunc(tokens, func(tok string) bool { return loraTokens[tok] }) {
 		return tokens
 	}
+	return filterOutTokens(tokens, modelFamilyTokens)
+}
+
+func filterOutTokens(tokens []string, drop map[string]bool) []string {
 	filtered := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
-		if !modelFamilyTokens[tok] {
+		if !drop[tok] {
 			filtered = append(filtered, tok)
 		}
 	}
@@ -2142,8 +2212,8 @@ func buildModelSizeNotice(sizes []string) string {
 		"Note: detected model size token(s) [%s] — gcluster explain does not auto-size hardware. "+
 			"HBM rules of thumb (P = total params in B; MoE: use total, not active; e.g., 350M = 0.35B): serving FP8/INT8 ~1.2*P GB + KV cache (BF16 ~2.4*P GB + KV cache); "+
 			"LoRA/QLoRA ~1.5-3*P GB; full fine-tuning/pretraining ~16-20*P GB. "+
-			"Apply the cluster-blueprint-assistant sizing table & confirmation gate (and for serving, check GKE Inference Quickstart / gke-inference first), "+
-			"then re-run 'gcluster explain <scheduler> <accelerator>'.",
+			"Match the estimate against your target GPU/TPU family (for GKE serving, you can optionally check GKE Inference Quickstart via 'gcloud container ai profiles list'), "+
+			"confirm scheduler, consumption model, region/zone, and storage, then re-run 'gcluster explain <scheduler> <accelerator>'.",
 		strings.Join(sizes, ", "))
 }
 
@@ -2181,7 +2251,7 @@ func appendAllUnique(dst, src []string) []string {
 }
 
 func isSpecSeparator(r rune) bool {
-	return r == ' ' || r == ',' || r == ';' || r == '\t' || r == '\n'
+	return r == ' ' || r == ',' || r == ';' || r == '\t' || r == '\n' || r == '\r'
 }
 
 func lookupSpecAlias(tok string) (specAliasDef, bool) {
@@ -2233,7 +2303,7 @@ func isKeywordBoundary(b byte) bool {
 	return b == '/' || b == '-' || b == '_' || b == '.'
 }
 
-func containsBoundedToken(haystack, needle string) bool {
+func containsWithBoundary(haystack, needle string, ok func(lower string, start, end int) bool) bool {
 	if needle == "" {
 		return false
 	}
@@ -2245,14 +2315,20 @@ func containsBoundedToken(haystack, needle string) bool {
 		}
 		start := offset + idx
 		end := start + len(needle)
-		leftOK := start == 0 || isKeywordBoundary(lower[start-1])
-		rightOK := end == len(lower) || isKeywordBoundary(lower[end])
-		if leftOK && rightOK {
+		if ok(lower, start, end) {
 			return true
 		}
 		offset = start + 1
 	}
 	return false
+}
+
+func containsBoundedToken(haystack, needle string) bool {
+	return containsWithBoundary(haystack, needle, func(lower string, start, end int) bool {
+		leftOK := start == 0 || isKeywordBoundary(lower[start-1])
+		rightOK := end == len(lower) || isKeywordBoundary(lower[end])
+		return leftOK && rightOK
+	})
 }
 
 func blueprintContainsSlashSegment(bp catalog.BlueprintEntry, tok string) bool {
@@ -2271,22 +2347,11 @@ func containsSlashPathSegment(haystack, needle string) bool {
 	if strings.Trim(needle, "/") == "" {
 		return false
 	}
-	lower := strings.ToLower(haystack)
-	for offset := 0; offset <= len(lower)-len(needle); {
-		idx := strings.Index(lower[offset:], needle)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		end := start + len(needle)
+	return containsWithBoundary(haystack, needle, func(lower string, start, end int) bool {
 		leftOK := start == 0 || strings.HasPrefix(needle, "/") || lower[start-1] == '/'
 		rightOK := end == len(lower) || strings.HasSuffix(needle, "/") || lower[end] == '/' || lower[end] == '.'
-		if leftOK && rightOK {
-			return true
-		}
-		offset = start + 1
-	}
-	return false
+		return leftOK && rightOK
+	})
 }
 
 func classifySpecToken(tok string) normalizedSpec {

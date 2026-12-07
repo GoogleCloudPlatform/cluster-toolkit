@@ -1039,9 +1039,8 @@ func (s *MySuite) TestExplainWorkloadAliasesFillerWordsAndModelSizes(c *C) {
 	c.Check(slices.Contains(ckptRes.MatchedSpecs, "ml-training"), Equals, true)
 	c.Check(slices.Contains(ckptRes.MatchedSpecs, "ml-inference"), Equals, false)
 	c.Check(ckptRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
-	for _, ms := range ckptRes.MissingSpecs {
-		c.Check(slices.Contains([]string{"with", "and", "save", "70b"}, ms.Spec), Equals, false, Commentf("unexpected missing=%q", ms.Spec))
-	}
+	c.Assert(len(ckptRes.MissingSpecs), Equals, 1)
+	c.Check(ckptRes.MissingSpecs[0].Spec, Equals, "requirements.txt")
 
 	// 3. "Serve DeepSeek-R1-671B with vLLM": matches ml-inference, records 671b, no filler/size missing.
 	_, dsRes := assertExplainJSON(c, "Serve DeepSeek-R1-671B with vLLM")
@@ -1175,29 +1174,101 @@ func (s *MySuite) TestExplainReviewFixes(c *C) {
 
 	// MoE NxYB model size detection (without [t] to avoid TPU 4t collisions).
 	_, mix8x7 := assertExplainJSON(c, "serve", "mixtral-8x7b")
+	c.Check(mix8x7.ExactMatch, Equals, true)
+	c.Check(mix8x7.MatchedSpecs, DeepEquals, []string{"ml-inference"})
 	c.Check(mix8x7.ModelSizeSpecs, DeepEquals, []string{"8x7b"})
 	_, mix8x22 := assertExplainJSON(c, "mixtral-8x22b", "dpo", "megatron")
 	c.Check(mix8x22.ExactMatch, Equals, true)
+	c.Check(mix8x22.MatchedSpecs, DeepEquals, []string{"ml-training"})
 	c.Check(mix8x22.ModelSizeSpecs, DeepEquals, []string{"8x22b"})
+
+	// Multi-LoRA inference keeps ml-inference without injecting ml-training or suppressing llama.
+	_, loraServe := assertExplainJSON(c, "serve llama-3.1-8b with lora")
+	c.Check(loraServe.ExactMatch, Equals, true)
+	c.Check(loraServe.MatchedSpecs, DeepEquals, []string{"ml-inference"})
+	c.Check(loraServe.ModelSizeSpecs, DeepEquals, []string{"8b"})
+	c.Check(len(loraServe.MissingSpecs), Equals, 0)
 
 	// Wrapper punctuation trimmed without breaking CRLF or leading dots (e.g. .5b).
 	_, parenFT := assertExplainJSON(c, "Fine-tune Llama 3.1 (70B).")
+	c.Check(parenFT.MatchedSpecs, DeepEquals, []string{"ml-training"})
 	c.Check(parenFT.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	c.Assert(len(parenFT.MissingSpecs), Equals, 1)
+	c.Check(parenFT.MissingSpecs[0].Spec, Equals, "3.1")
 	_, parenWrap := assertExplainJSON(c, "Fine-tune (Llama-3.1-70B.)")
+	c.Check(parenWrap.ExactMatch, Equals, true)
+	c.Check(parenWrap.MatchedSpecs, DeepEquals, []string{"ml-training"})
 	c.Check(parenWrap.ModelSizeSpecs, DeepEquals, []string{"70b"})
 	_, crlfRes := assertExplainJSON(c, "gke\r\nh100")
 	c.Check(crlfRes.Blueprint.Path, Equals, "examples/gke-a3-highgpu/gke-a3-highgpu.yaml")
+	_, crRes := assertExplainJSON(c, "gke\rh100")
+	c.Check(crRes.Blueprint.Path, Equals, "examples/gke-a3-highgpu/gke-a3-highgpu.yaml")
 	_, dot5b := assertExplainJSON(c, "gke", ".5b")
 	c.Check(len(dot5b.ModelSizeSpecs), Equals, 0)
 
-	// Short model version/variant suffixes inside model-family names do not inject hardware aliases.
-	_, dsV4 := assertExplainJSON(c, "Serve DeepSeek-V4-671B with vLLM")
-	c.Check(dsV4.ExactMatch, Equals, true)
-	c.Check(dsV4.MatchedSpecs, DeepEquals, []string{"ml-inference"})
-	c.Check(dsV4.ModelSizeSpecs, DeepEquals, []string{"671b"})
+	// Model version suffixes (v<digits>) after model-family tokens are skipped, while real
+	// 2-char hardware aliases (a4, l4, g4, 7x) are preserved.
+	for _, q := range []string{"Serve DeepSeek-V4-671B with vLLM", "Serve Open-DeepSeek-V4-671B with vLLM"} {
+		_, dsV4 := assertExplainJSON(c, q)
+		c.Check(dsV4.ExactMatch, Equals, true, Commentf("q=%q", q))
+		c.Check(dsV4.MatchedSpecs, DeepEquals, []string{"ml-inference"}, Commentf("q=%q", q))
+		c.Check(dsV4.ModelSizeSpecs, DeepEquals, []string{"671b"}, Commentf("q=%q", q))
+	}
 	_, llamaH200 := assertExplainJSON(c, "gke", "llama-70b-h200")
 	c.Check(llamaH200.ExactMatch, Equals, true)
 	c.Check(llamaH200.Blueprint.Path, Equals, "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml")
+	_, llamaA4 := assertExplainJSON(c, "gke", "llama-70b-a4")
+	c.Check(llamaA4.ExactMatch, Equals, true)
+	c.Check(slices.Contains(llamaA4.MatchedSpecs, "a4-highgpu-8g"), Equals, true)
+	_, llamaL4 := assertExplainJSON(c, "gke", "llama-8b-l4")
+	c.Check(llamaL4.ExactMatch, Equals, true)
+	c.Check(slices.Contains(llamaL4.MatchedSpecs, "g2"), Equals, true)
+	_, llamaG4 := assertExplainJSON(c, "gke", "llama-70b-g4")
+	c.Check(llamaG4.ExactMatch, Equals, true)
+	c.Check(slices.Contains(llamaG4.MatchedSpecs, "g4"), Equals, true)
+	_, llama7x := assertExplainJSON(c, "gke", "llama-70b-7x")
+	c.Check(llama7x.ExactMatch, Equals, true)
+	c.Check(slices.Contains(llama7x.MatchedSpecs, "tpu7x-standard-4t"), Equals, true)
+	_, gkeG4 := assertExplainJSON(c, "gke-g4")
+	c.Check(gkeG4.ExactMatch, Equals, true)
+	c.Check(gkeG4.Blueprint.Path, Equals, "examples/gke-g4/gke-g4.yaml")
+
+	// Compatible generic/specific hardware slash pairs upgrade cleanly without conflict notices.
+	_, nvH200 := assertExplainJSON(c, "gke", "nvidia/h200")
+	c.Check(nvH200.ExactMatch, Equals, true)
+	c.Check(nvH200.MatchedSpecs, DeepEquals, []string{"gke", "a3-ultragpu-8g"})
+	c.Check(len(nvH200.Notices), Equals, 0)
+	_, h200Nv := assertExplainJSON(c, "gke", "h200/nvidia")
+	c.Check(h200Nv.ExactMatch, Equals, true)
+	c.Check(h200Nv.MatchedSpecs, DeepEquals, []string{"gke", "a3-ultragpu-8g"})
+	c.Check(len(h200Nv.Notices), Equals, 0)
+	_, tpu7x := assertExplainJSON(c, "gke", "tpu/7x")
+	c.Check(tpu7x.ExactMatch, Equals, true)
+	c.Check(tpu7x.MatchedSpecs, DeepEquals, []string{"gke", "tpu7x-standard-4t"})
+	c.Check(len(tpu7x.Notices), Equals, 0)
+	_, nvConflict := assertExplainJSON(c, "gke", "nvidia/h200/b200")
+	c.Check(nvConflict.MatchedSpecs, DeepEquals, []string{"gke", "a3-ultragpu-8g"})
+	c.Assert(len(nvConflict.Notices), Equals, 1)
+	c.Check(strings.Contains(nvConflict.Notices[0], "b200"), Equals, true)
+
+	// Spaced rooted/drive paths still fail as missing paths; comma-separated single-arg specs do not.
+	for _, missingPath := range []string{"./my folder/gke-h200-typo.yaml", `C:\Users\Jane Doe\bp.yaml`} {
+		_, perr := runExplainForTest(missingPath)
+		c.Assert(perr, NotNil, Commentf("path=%q", missingPath))
+		c.Check(strings.Contains(perr.Error(), "not found"), Equals, true, Commentf("path=%q err=%v", missingPath, perr))
+	}
+	_, commaSlash := assertExplainJSON(c, "gke,h200/b200")
+	c.Check(commaSlash.ExactMatch, Equals, true)
+	c.Check(commaSlash.MatchedSpecs, DeepEquals, []string{"gke", "a3-ultragpu-8g"})
+	c.Assert(len(commaSlash.Notices), Equals, 1)
+
+	// Punctuation-only tokens ("-", "/") are dropped and do not match hyphenated blueprint paths.
+	_, dashErr := runExplainForTest("a - the")
+	c.Assert(dashErr, NotNil)
+	c.Check(strings.Contains(dashErr.Error(), "no valid spec keywords provided"), Equals, true)
+	_, dashPrompt := assertExplainJSON(c, "Fine-tune Llama-3.1-70B - save checkpoints")
+	c.Check(dashPrompt.MatchedSpecs, DeepEquals, []string{"ml-training", "checkpoints"})
+	c.Check(slices.Contains(dashPrompt.MatchedSpecs, "-"), Equals, false)
 
 	// Bounded keyword check avoids mid-word hits inside "diffusiongemma-26b-a4b".
 	_, gemma2 := assertExplainJSON(c, "Fine-tune Gemma-2")
@@ -1208,29 +1279,47 @@ func (s *MySuite) TestExplainReviewFixes(c *C) {
 	c.Check(gemma26b.MatchedSpecs, DeepEquals, []string{"ml-training"})
 	c.Check(gemma26b.ModelSizeSpecs, DeepEquals, []string{"26b"})
 	_, serveGemma26b := assertExplainJSON(c, "Serve Gemma-26B")
+	c.Check(serveGemma26b.ExactMatch, Equals, true)
+	c.Check(serveGemma26b.MatchedSpecs, DeepEquals, []string{"ml-inference"})
 	c.Check(serveGemma26b.ModelSizeSpecs, DeepEquals, []string{"26b"})
 
 	// Trailing/leading slashes in path-segment keywords stay unsplit; bare '/' rejected.
 	_, trailingDir := assertExplainJSON(c, "gke", "examples/gke-a3-ultragpu/")
 	c.Check(trailingDir.ExactMatch, Equals, true)
 	c.Check(trailingDir.Blueprint.Path, Equals, "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml")
+	c.Check(containsSlashPathSegment("examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml", "/gke-a3-ultragpu"), Equals, true)
 	c.Check(containsSlashPathSegment("examples/foo.yaml", "/"), Equals, false)
 	c.Check(containsSlashPathSegment("examples/foo.yaml", "foo/"), Equals, false)
 	c.Check(containsSlashPathSegment("examples/slurm-gke/slurm-gke.yaml", "gke/"), Equals, false)
 
-	// YAML output + updated sizing notice text (total params, MoE, M -> B hint).
+	// JSON and YAML output + skill-agnostic sizing notice (no HTML escaping, proper omitempty).
+	jsonOut, _ := assertExplainJSON(c, "Fine-tune Llama-3.1-70B")
+	c.Check(strings.Contains(jsonOut, `'gcluster explain <scheduler> <accelerator>'`), Equals, true)
+	c.Check(strings.Contains(jsonOut, `\u003c`), Equals, false)
+	c.Check(strings.Contains(jsonOut, "cluster-blueprint-assistant"), Equals, false)
+
 	yamlOut, err := runExplainYAMLForTest("Fine-tune Llama-3.1-70B")
 	c.Assert(err, IsNil)
-	c.Check(strings.Contains(yamlOut, "model_size_specs:"), Equals, true)
-	c.Check(strings.Contains(yamlOut, "notices:"), Equals, true)
-	c.Check(strings.Contains(yamlOut, "350M = 0.35B"), Equals, true)
-	c.Check(strings.Contains(yamlOut, "use total, not active"), Equals, true)
-	c.Check(strings.Contains(yamlOut, "table & confirmation gate"), Equals, true)
-	c.Check(strings.Contains(yamlOut, "'gcluster explain <scheduler> <accelerator>'"), Equals, true)
+	var yamlRes ExplainSpecMatchResult
+	c.Assert(yaml.Unmarshal([]byte(yamlOut), &yamlRes), IsNil)
+	c.Check(yamlRes.ExactMatch, Equals, true)
+	c.Check(yamlRes.ModelSizeSpecs, DeepEquals, []string{"70b"})
+	c.Assert(len(yamlRes.Notices), Equals, 1)
+	c.Check(strings.Contains(yamlRes.Notices[0], "350M = 0.35B"), Equals, true)
+	c.Check(strings.Contains(yamlRes.Notices[0], "use total, not active"), Equals, true)
+	c.Check(strings.Contains(yamlRes.Notices[0], "'gcluster explain <scheduler> <accelerator>'"), Equals, true)
+	c.Check(strings.Contains(yamlRes.Notices[0], "cluster-blueprint-assistant"), Equals, false)
 
-	// Natural-language slash pairs with unknown frameworks stay exact=true.
+	yamlNoSize, err := runExplainYAMLForTest("slurm", "a3u", "lustre")
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(yamlNoSize, "model_size_specs:"), Equals, false)
+	c.Check(strings.Contains(yamlNoSize, "notices:"), Equals, false)
+
+	// Natural-language slash pairs with unknown frameworks stay exact=true; URLs do not emit slash conflicts.
 	for _, q := range []string{"Train 32B PyTorch/Lightning on GKE", "gke JAX/Flax", "gke vLLM/Ray"} {
 		_, r := assertExplainJSON(c, q)
 		c.Check(r.ExactMatch, Equals, true, Commentf("query=%q", q))
 	}
+	_, urlRes := assertExplainJSON(c, "gke", "https://huggingface.co/meta-llama/Llama-3.1-70B")
+	c.Check(len(urlRes.Notices), Equals, 0)
 }
