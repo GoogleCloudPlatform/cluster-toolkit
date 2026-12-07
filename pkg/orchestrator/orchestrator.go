@@ -170,6 +170,12 @@ func (p PathwaysJobDefinition) HasMode() bool {
 	return p.RunSPSWorkload != "" || p.DeploySPS || p.Headless
 }
 
+// RunsWorkloadContainer reports whether pathways-head runs the user's workload container
+// (false for --pathways-headless and --pathways-deploy-sps).
+func (p PathwaysJobDefinition) RunsWorkloadContainer() bool {
+	return !p.Headless && !p.DeploySPS
+}
+
 type VolumeDefinition struct {
 	Name      string
 	Source    string // The raw <src>

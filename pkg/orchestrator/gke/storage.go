@@ -2158,14 +2158,6 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 	return nil
 }
 
-type pathwaysMountTargets struct {
-	head   bool
-	worker bool
-	// customExtra is true when a custom pathways_jobset.tmpl attaches user volumes
-	// to a pod role (head or worker) that the embedded template does not.
-	customExtra bool
-}
-
 func (sm *StorageManager) customTemplatesPath(job orchestrator.JobDefinition) string {
 	if p := strings.TrimSpace(job.GkeCustomTemplatesPath); p != "" {
 		return p
@@ -2177,7 +2169,7 @@ func (sm *StorageManager) customTemplatesPath(job orchestrator.JobDefinition) st
 }
 
 func (sm *StorageManager) resolvePathwaysMountTargets(job orchestrator.JobDefinition) pathwaysMountTargets {
-	defaultHead := !job.Pathways.Headless && !job.Pathways.DeploySPS
+	defaultHead := job.Pathways.RunsWorkloadContainer()
 	defaultWorker := strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
 	customDir := sm.customTemplatesPath(job)
 	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
@@ -2203,10 +2195,15 @@ func (sm *StorageManager) validatePathwaysMountTargets(job orchestrator.JobDefin
 		return nil
 	}
 	targets := sm.resolvePathwaysMountTargets(job)
-	if !targets.head && !targets.worker {
-		return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
+	if targets.head || targets.worker {
+		return nil
 	}
-	return nil
+	customDir := sm.customTemplatesPath(job)
+	hasDefaultTarget := job.Pathways.RunsWorkloadContainer() || strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
+	if hasDefaultTarget && k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, customDir, templateExtractCmd)
+	}
+	return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
 }
 
 func (sm *StorageManager) effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string, customExtra bool) {

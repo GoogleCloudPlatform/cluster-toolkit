@@ -5484,6 +5484,15 @@ func TestValidateClusterMounts_SingleTargetPathwaysAllowsRWO(t *testing.T) {
 	}
 }
 
+func writeCustomPathwaysTemplate(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, k8s.PathwaysJobSetTemplate), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestValidateClusterMounts_CustomPathwaysTemplateRWO(t *testing.T) {
 	rwoJSON := `{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`
 	legacyDir := writeLegacyPathwaysTemplate(t)
@@ -5498,12 +5507,82 @@ func TestValidateClusterMounts_CustomPathwaysTemplateRWO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unrenderableDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(unrenderableDir, k8s.PathwaysJobSetTemplate), []byte("apiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: {{.MissingField}}\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	unrenderableDir := writeCustomPathwaysTemplate(t, "apiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: {{.MissingField}}\n")
+	// Exercises probeCustomPathwaysMountTargets's otherAttaches fallback: pathways-head is
+	// recognized, while a renamed worker replicatedJob ("tpu-worker") also attaches .VolumesYAML.
+	renamedWorkerDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            containers:
+            - name: workload-container
+              image: workload:latest
+  - name: tpu-worker
+    template:
+      spec:
+        template:
+          spec:
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            containers:
+            - name: pathways-worker
+              image: worker:latest
+`)
+	// Control fixture with the same layout as renamedWorkerDir except tpu-worker omits .VolumesYAML,
+	// confirming the template renders cleanly and only otherAttaches triggers the fallback above.
+	renamedWorkerNoVolsDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            containers:
+            - name: workload-container
+              image: workload:latest
+  - name: tpu-worker
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: pathways-worker
+              image: worker:latest
+`)
+	// Exercises probeCustomPathwaysMountTargets's !sawKnownJob fallback: neither pathways-head
+	// nor worker exists in spec.replicatedJobs.
+	unknownJobsDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: custom-role
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: app
+              image: app:latest
+`)
 
-	t.Run("legacy and unrenderable custom pathways_jobset.tmpl reject RWO with extract hint", func(t *testing.T) {
+	t.Run("legacy, unrenderable, and non-standard custom pathways_jobset.tmpl reject RWO with extract hint", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			job  orchestrator.JobDefinition
@@ -5550,6 +5629,26 @@ func TestValidateClusterMounts_CustomPathwaysTemplateRWO(t *testing.T) {
 					GkeCustomTemplatesPath: unrenderableDir,
 				},
 			},
+			{
+				name: "renamed worker job attaching volumes triggers otherAttaches conservative fallback",
+				job: orchestrator.JobDefinition{
+					RawMounts:              []string{"train-pvc;/data"},
+					NumSlices:              1,
+					NodesPerSlice:          1,
+					IsPathwaysJob:          true,
+					GkeCustomTemplatesPath: renamedWorkerDir,
+				},
+			},
+			{
+				name: "template without pathways-head or worker triggers !sawKnownJob conservative fallback",
+				job: orchestrator.JobDefinition{
+					RawMounts:              []string{"train-pvc;/data"},
+					NumSlices:              1,
+					NodesPerSlice:          1,
+					IsPathwaysJob:          true,
+					GkeCustomTemplatesPath: unknownJobsDir,
+				},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				orc := newTestGKEOrchestrator(NewMockExecutor(nil))
@@ -5593,6 +5692,16 @@ func TestValidateClusterMounts_CustomPathwaysTemplateRWO(t *testing.T) {
 			{
 				name:      "base.tmpl-only custom dir standard without sidecar on 2x4 allows RWO",
 				customDir: baseOnlyDir,
+				job: orchestrator.JobDefinition{
+					RawMounts:     []string{"train-pvc;/data"},
+					NumSlices:     2,
+					NodesPerSlice: 4,
+					IsPathwaysJob: true,
+				},
+			},
+			{
+				name:      "renamed worker job without volumes allows RWO on head only",
+				customDir: renamedWorkerNoVolsDir,
 				job: orchestrator.JobDefinition{
 					RawMounts:     []string{"train-pvc;/data"},
 					NumSlices:     2,

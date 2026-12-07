@@ -7010,6 +7010,89 @@ func TestWarnPathwaysUserVolumesManifest(t *testing.T) {
 	}
 }
 
+func TestWarnPathwaysWorkerArgsEnvUnmountedPaths(t *testing.T) {
+	legacyDir := writeLegacyPathwaysTemplate(t)
+	const warnSub = "--pathways-worker-args/--pathways-worker-env references --mount path(s)"
+
+	tests := []struct {
+		name          string
+		templatesPath string
+		sidecar       string
+		mounts        []string
+		workerArgs    string
+		workerEnv     map[string]string
+		wantWarn      bool
+		wantSubstrs   []string
+	}{
+		{
+			name:        "worker args mentioning mount path without sidecar warns",
+			mounts:      []string{"gs://my-bucket;/dump;rw"},
+			workerArgs:  "--xla_dump_to=/dump",
+			wantWarn:    true,
+			wantSubstrs: []string{`"/dump"`, "--pathways-colocated-python-sidecar-image", "--gke-custom-templates-path"},
+		},
+		{
+			name:        "worker env mentioning mount subpath without sidecar warns",
+			mounts:      []string{"gs://my-bucket;/dump;rw"},
+			workerEnv:   map[string]string{"XLA_FLAGS": "--xla_dump_to=/dump/hlo --xla_foo=1"},
+			wantWarn:    true,
+			wantSubstrs: []string{`"/dump"`, "--gke-custom-templates-path"},
+		},
+		{
+			name:        "multiple mount paths referenced across worker args and env warn with both",
+			mounts:      []string{"gs://b1;/dump;rw", "custom-pvc;/logs;rw"},
+			workerArgs:  "--dir /logs/worker",
+			workerEnv:   map[string]string{"OUT": "/dump"},
+			wantWarn:    true,
+			wantSubstrs: []string{`"/dump", "/logs"`},
+		},
+		{
+			name:       "non-matching prefix, suffix, and URI paths do not warn",
+			mounts:     []string{"gs://my-bucket;/dump;rw"},
+			workerArgs: "--xla_dump_to=/dump2 --gcs_scratch_location=gs://my-bucket/dump",
+			workerEnv:  map[string]string{"OUT": "/tmp/dump", "OTHER": "/dumps/file"},
+			wantWarn:   false,
+		},
+		{
+			name:       "colocated sidecar mounts volumes on worker so no warning is emitted",
+			sidecar:    "sidecar:latest",
+			mounts:     []string{"gs://my-bucket;/dump;rw"},
+			workerArgs: "--xla_dump_to=/dump",
+			wantWarn:   false,
+		},
+		{
+			name:          "custom template mounting user volumes on worker emits no unmounted-path warning",
+			templatesPath: legacyDir,
+			mounts:        []string{"gs://my-bucket;/dump;rw"},
+			workerArgs:    "--xla_dump_to=/dump",
+			wantWarn:      false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot, restore := logging.CaptureForTesting(t)
+			_, err := generatePathwaysTestManifest(t, tc.templatesPath, false, tc.sidecar, "", tc.mounts, func(j *orchestrator.JobDefinition) {
+				j.Pathways.WorkerArgs = tc.workerArgs
+				j.Pathways.WorkerEnv = tc.workerEnv
+			})
+			restore()
+			if err != nil {
+				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+			}
+			_, errOut := snapshot()
+			if got := strings.Contains(errOut, warnSub); got != tc.wantWarn {
+				t.Errorf("unmounted worker path warning = %v, want %v (log: %q)", got, tc.wantWarn, errOut)
+			}
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(errOut, sub) {
+					t.Errorf("warning missing %q (log: %q)", sub, errOut)
+				}
+			}
+		})
+	}
+}
+
 func TestGenerateJobManifest_TypedServiceJobAndCustomGPUResourceKey(t *testing.T) {
 	g := newTestGKEOrchestrator(NewMockExecutor(nil))
 	g.mode = orchestrator.TypeK8s

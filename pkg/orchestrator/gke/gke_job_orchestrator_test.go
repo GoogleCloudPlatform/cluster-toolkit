@@ -3065,6 +3065,30 @@ func TestSubmitJob_PathwaysHeadlessOrSPSMountsRequireSidecar(t *testing.T) {
 		t.Fatalf("ExtractDefaultTemplates failed: %v", err)
 	}
 	legacyDir := writeLegacyPathwaysTemplate(t)
+	noVolumesDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: workload-container
+              image: workload:latest
+  - name: worker
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: pathways-worker
+              image: worker:latest
+`)
+	wantCustomNoPodErr := fmt.Sprintf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with 'gcluster job gke-template-extract", k8s.PathwaysJobSetTemplate, noVolumesDir)
 
 	tests := []struct {
 		name      string
@@ -3104,6 +3128,25 @@ func TestSubmitJob_PathwaysHeadlessOrSPSMountsRequireSidecar(t *testing.T) {
 			name:      "deploy-sps with sidecar passes local preflight",
 			deploySPS: true,
 			sidecar:   "sidecar:latest",
+		},
+		{
+			name:      "standard with custom template attaching no volumes reports custom template error",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "headless with sidecar and custom template attaching no volumes reports custom template error",
+			headless:  true,
+			sidecar:   "sidecar:latest",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "deploy-sps with sidecar and custom template attaching no volumes reports custom template error",
+			deploySPS: true,
+			sidecar:   "sidecar:latest",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
 		},
 	}
 

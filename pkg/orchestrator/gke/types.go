@@ -538,6 +538,14 @@ type userPVCRequest struct {
 	needsRW     bool
 }
 
+type pathwaysMountTargets struct {
+	head   bool
+	worker bool
+	// customExtra is true when a custom pathways_jobset.tmpl attaches user volumes
+	// to a pod role (head or worker) that the embedded template does not.
+	customExtra bool
+}
+
 type storagePreflightClient interface {
 	projectNumber(ctx context.Context, projectID string) (int64, error)
 	projectIAMBindings(ctx context.Context, projectID string) ([]iamBinding, error)

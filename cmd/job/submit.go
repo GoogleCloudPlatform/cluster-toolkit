@@ -538,7 +538,7 @@ func validateUnsupportedRunSPSWorkloadFlags(cmd *cobra.Command) error {
 }
 
 func validatePathwaysMountTargetFlags() error {
-	if len(volumeStr) == 0 || (!pathways.Headless && !pathways.DeploySPS) {
+	if len(volumeStr) == 0 || pathways.RunsWorkloadContainer() {
 		return nil
 	}
 	if strings.TrimSpace(pathways.ColocatedPythonSidecarImage) != "" {

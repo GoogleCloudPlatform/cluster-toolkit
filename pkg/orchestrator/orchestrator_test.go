@@ -306,3 +306,23 @@ func TestValidateK8sSubmitJob(t *testing.T) {
 		})
 	}
 }
+
+func TestPathwaysJobDefinition_RunsWorkloadContainer(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		pw   PathwaysJobDefinition
+		want bool
+	}{
+		{name: "standard", pw: PathwaysJobDefinition{}, want: true},
+		{name: "headless", pw: PathwaysJobDefinition{Headless: true}, want: false},
+		{name: "deploy_sps", pw: PathwaysJobDefinition{DeploySPS: true}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pw.RunsWorkloadContainer(); got != tc.want {
+				t.Errorf("RunsWorkloadContainer() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
