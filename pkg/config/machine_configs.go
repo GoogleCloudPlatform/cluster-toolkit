@@ -152,6 +152,7 @@ func parseCustomMachineType(machineType string) (*compute.MachineType, bool) {
 	if len(m) != 3 {
 		return nil, false
 	}
+	// 32-bit bound: callers convert GuestCpus/MemoryMb to int.
 	vcpus, err1 := strconv.ParseInt(m[1], 10, 32)
 	memMb, err2 := strconv.ParseInt(m[2], 10, 32)
 	if err1 != nil || err2 != nil || vcpus <= 0 || memMb <= 0 {

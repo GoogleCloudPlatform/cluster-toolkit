@@ -452,7 +452,11 @@ func TestGetMachineType_DoesNotSynthesizeGPUOrUnknownCustomTypes(t *testing.T) {
 		return nil, sentinelErr
 	}
 
-	for _, mt := range []string{"g2-custom-48-196608", "g4-custom-48-196608", "foo-custom-4-16384"} {
+	for _, mt := range []string{
+		"g2-custom-48-196608", "g4-custom-48-196608", "foo-custom-4-16384",
+		// Above int32: no longer synthesized locally.
+		"n2-custom-2147483648-16384", "n2-custom-4-2147483648",
+	} {
 		before := apiCalls.Load()
 		_, err := GetMachineType("proj", "us-central1-a", mt)
 		if !errors.Is(err, sentinelErr) {
