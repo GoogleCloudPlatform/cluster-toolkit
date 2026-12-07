@@ -649,46 +649,80 @@ func Export(ctx context.Context, opts ExportOptions) error {
 		}
 		return nil
 	}
-	err := runEnabledExport(ctx, opts, prevMarker, hasPrevMarker)
-	if err != nil && !decision.explicit {
-		warnImplicitExportFailure(err, hasPrevMarker)
+	if skipAirGappedImplicitExport(decision, hasPrevMarker) {
 		return nil
 	}
-	return err
+	isCleanup, err := runEnabledExport(ctx, opts, prevMarker, hasPrevMarker)
+	if err != nil {
+		return handleImplicitExportError(ctx, opts.ArtifactsDir, decision, hasPrevMarker, isCleanup, err)
+	}
+	return nil
 }
 
-func warnImplicitExportFailure(err error, hasPrevMarker bool) {
-	if hasPrevMarker {
-		logging.Warn("Cluster Director update failed (the existing Cluster Director record may be out of date): %v\nTo opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
-		return
+func skipAirGappedImplicitExport(decision exportDecision, hasPrevMarker bool) bool {
+	if decision.explicit || hasPrevMarker || !shell.IsKnownAirGapped() {
+		return false
 	}
-	if strings.Contains(err.Error(), "export_to_cluster_director: false") {
-		logging.Warn("Skipping Cluster Director export (enabled by default): %v", err)
-		return
-	}
-	logging.Warn("Skipping Cluster Director export (enabled by default): %v\nTo disable export, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err)
+	logging.Info("Cluster Director: skipping default export in air-gapped environment (%s=true)", shell.AirGappedEnvVar)
+	return true
 }
 
-func runEnabledExport(ctx context.Context, opts ExportOptions, prevMarker Marker, hasPrevMarker bool) error {
+func handleImplicitExportError(ctx context.Context, artifactsDir string, decision exportDecision, hasPrevMarker, isCleanup bool, err error) error {
+	if decision.explicit || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	_, hasMarkerNow, _ := readMarker(artifactsDir)
+	warnImplicitExportFailure(err, hasPrevMarker, hasMarkerNow, isCleanup)
+	return nil
+}
+
+func warnImplicitExportFailure(err error, hasPrevMarker, hasMarkerNow, isCleanup bool) {
+	if isCleanup {
+		logging.Warn("Cluster Director cleanup failed (the previous Cluster Director record may still exist): %v", err)
+		return
+	}
+	hasOptOutHint := strings.Contains(err.Error(), "export_to_cluster_director: false")
+	switch {
+	case hasPrevMarker:
+		logImplicitExportWarning("Cluster Director update failed (the existing Cluster Director record may be out of date)",
+			"To opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	case hasMarkerNow:
+		logImplicitExportWarning("Cluster Director export did not complete (a Cluster Director record may already exist)",
+			"To opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	default:
+		logImplicitExportWarning("Skipping Cluster Director export (enabled by default)",
+			"To disable export, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	}
+}
+
+func logImplicitExportWarning(prefix, optOutHint string, err error, hasOptOutHint bool) {
+	if hasOptOutHint {
+		logging.Warn("%s: %v", prefix, err)
+		return
+	}
+	logging.Warn("%s: %v\n%s", prefix, err, optOutHint)
+}
+
+func runEnabledExport(ctx context.Context, opts ExportOptions, prevMarker Marker, hasPrevMarker bool) (bool, error) {
 	// --only and --skip are not consulted. The exported cluster reflects the
 	// current state of all deployed groups in the deployment, not just the
 	// subset of groups applied by this invocation.
 	spec, ok, err := buildSpecFromDeployment(ctx, opts.DeplRoot, opts.Blueprint, allGroups)
 	if err != nil {
-		return fmt.Errorf("cannot export to Cluster Director: %w", err)
+		return false, fmt.Errorf("cannot export to Cluster Director: %w", err)
 	}
 	if !ok {
 		if hasPrevMarker {
 			logging.Info("Deployment is no longer exportable to Cluster Director; deleting previous export %q...", prevMarker.ClusterName)
-			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
+			return true, deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
 		}
-		return nil
+		return false, nil
 	}
 	prev, skipCrossNets := reconcileWithPrevMarker(&spec, prevMarker, hasPrevMarker)
 
 	cluster, err := spec.Cluster()
 	if err != nil {
-		return fmt.Errorf(`cannot export %q to Cluster Director: %w
+		return false, fmt.Errorf(`cannot export %q to Cluster Director: %w
 
 The infrastructure was deployed successfully and has NOT been rolled back.
 Correct the blueprint and retry, or set export_to_cluster_director: false in the
@@ -698,7 +732,7 @@ blueprint (or pass --export-to-cluster-director=false) to skip exporting`, spec.
 		logging.Info("Cluster Director: could not write request payload artifact %s: %v", requestPath(opts.ArtifactsDir), err)
 	}
 
-	return exportCluster(ctx, opts.DeplRoot, opts.ArtifactsDir, spec, cluster, prev, skipCrossNets, opts.Blueprint)
+	return false, exportCluster(ctx, opts.DeplRoot, opts.ArtifactsDir, spec, cluster, prev, skipCrossNets, opts.Blueprint)
 }
 
 func sameLocationAsSpec(m Marker, spec Spec) bool {

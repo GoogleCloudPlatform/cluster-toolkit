@@ -25,6 +25,7 @@ import (
 	cdapi "hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/modulewriter"
+	"hpc-toolkit/pkg/telemetry"
 
 	"github.com/spf13/cobra"
 	"github.com/zclconf/go-cty/cty"
@@ -119,8 +120,8 @@ vars:
 	if err := mergeDeploymentSettings(&bp, ds); err != nil {
 		t.Fatalf("mergeDeploymentSettings() failed: %v", err)
 	}
-	if !bp.ExportToClusterDirectorEnabled() {
-		t.Error("mergeDeploymentSettings() did not copy export_to_cluster_director: true from deployment file")
+	if bp.ExportToClusterDirector == nil || !*bp.ExportToClusterDirector {
+		t.Error("mergeDeploymentSettings() did not copy explicit export_to_cluster_director: true from deployment file")
 	}
 }
 
@@ -128,7 +129,11 @@ func TestInheritExportToClusterDirectorOnOverwrite(t *testing.T) {
 	outDir := t.TempDir()
 	prevOutDir := createFlags.outputDir
 	createFlags.outputDir = outDir
-	t.Cleanup(func() { createFlags.outputDir = prevOutDir })
+	prevCollector := telemetryCollector
+	t.Cleanup(func() {
+		createFlags.outputDir = prevOutDir
+		telemetryCollector = prevCollector
+	})
 
 	deplDir := filepath.Join(outDir, "ctkdemo")
 	artDir := modulewriter.ArtifactsDir(deplDir)
@@ -143,14 +148,14 @@ func TestInheritExportToClusterDirectorOnOverwrite(t *testing.T) {
 	}
 
 	// 1. Re-creating (`deploy bp.yaml -w`) with export_to_cluster_director unset
-	// inherits true from the previous deployment.
+	// inherits explicit true from the previous deployment.
 	unsetBp := testBlueprint("us-central1-a")
 	unsetBp.ExportToClusterDirector = nil
 	deployCmd := &cobra.Command{Use: "deploy"}
 	deployCmd.SetContext(context.Background())
 	inheritExportToClusterDirector(deployCmd, &unsetBp)
-	if !unsetBp.ExportToClusterDirectorEnabled() {
-		t.Error("inheritExportToClusterDirector() did not carry forward export_to_cluster_director: true on -w")
+	if unsetBp.ExportToClusterDirector == nil || !*unsetBp.ExportToClusterDirector {
+		t.Error("inheritExportToClusterDirector() did not carry forward explicit export_to_cluster_director: true on -w")
 	}
 
 	// 2. Explicit false in blueprint or deployment file is respected, not overwritten.
@@ -169,14 +174,19 @@ func TestInheritExportToClusterDirectorOnOverwrite(t *testing.T) {
 		t.Error("inheritExportToClusterDirector() mutated `gcluster expand` blueprint")
 	}
 
-	// 4. ApplyOverrideToArtifacts updates the persisted value in place.
+	// 4. ApplyOverrideToArtifacts updates the persisted value in place and
+	// inheritExportToClusterDirector records the inherited false in telemetry.
 	if err := cdapi.ApplyOverrideToArtifacts(artDir, false); err != nil {
 		t.Fatalf("ApplyOverrideToArtifacts(false) failed: %v", err)
 	}
+	telemetryCollector = telemetry.NewCollector(deployCmd, nil, telemetry.SOURCE)
 	afterOptOut := testBlueprint("us-central1-a")
 	afterOptOut.ExportToClusterDirector = nil
 	inheritExportToClusterDirector(deployCmd, &afterOptOut)
 	if afterOptOut.ExportToClusterDirector == nil || *afterOptOut.ExportToClusterDirector {
 		t.Error("expected inherited setting after ApplyOverrideToArtifacts(false) to be false")
+	}
+	if got, _ := telemetryCollector.GetMetadata(telemetry.EXPORT_TO_CLUSTER_DIRECTOR); got != "false" {
+		t.Errorf("telemetry EXPORT_TO_CLUSTER_DIRECTOR after inheriting false = %q, want %q", got, "false")
 	}
 }

@@ -32,6 +32,7 @@ import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
+	"hpc-toolkit/pkg/shell"
 	"hpc-toolkit/pkg/sourcereader"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -1970,8 +1971,8 @@ func TestExportImplicitDefaultStaleRecordAndClientInitWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Export() under implicit default with prior marker returned %v, want nil with warning", err)
 	}
-	if !strings.Contains(errOut, "existing Cluster Director record may be out of date") || !strings.Contains(errOut, "--export-to-cluster-director=false") {
-		t.Errorf("Export() stale-record warning = %q, want stale-record warning with opt-out hint", errOut)
+	if !strings.Contains(errOut, "existing Cluster Director record may be out of date") || strings.Count(errOut, "export_to_cluster_director: false") != 1 {
+		t.Errorf("Export() stale-record warning = %q, want stale-record warning with single opt-out hint", errOut)
 	}
 	gotMarker, ok, readErr := readMarker(staleArtDir)
 	if readErr != nil || !ok || gotMarker != priorMarker {
@@ -1993,5 +1994,105 @@ func TestExportImplicitDefaultStaleRecordAndClientInitWarnings(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "export_to_cluster_director: false") {
 		t.Errorf("Export() ADC-failure warning = %q, want default skip warning with opt-out hint", errOut)
+	}
+}
+
+func TestExportImplicitDefaultPropagatesContextCanceled(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	if err := Export(ctx, ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Export() with canceled context under implicit default = %v, want context.Canceled", err)
+	}
+}
+
+func TestExportImplicitDefaultAirGappedSkips(t *testing.T) {
+	t.Setenv(shell.AirGappedEnvVar, "true")
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	calls := 0
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusForbidden)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp}); err != nil {
+		t.Fatalf("Export() under implicit default in air-gapped mode = %v, want nil", err)
+	}
+	if calls != 0 {
+		t.Errorf("HTTP calls under implicit default in air-gapped mode = %d, want 0", calls)
+	}
+
+	// Explicit opt-in still attempts export even when GCLUSTER_AIR_GAPPED=true.
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, Override: &explicitTrue}); err == nil || calls == 0 {
+		t.Errorf("explicit export in air-gapped mode: err=%v calls=%d, want non-nil error and >=1 HTTP call", err, calls)
+	}
+}
+
+func TestExportImplicitDefaultPollingFailureAndCleanupWarnings(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	origPoll := cdPollInterval
+	cdPollInterval = time.Millisecond
+	t.Cleanup(func() { cdPollInterval = origPoll })
+
+	// 1. CreateCluster succeeds (writes marker), then LRO polling fails under implicit default:
+	// warns that a record may already exist (not "Skipping...") and doesn't duplicate opt-out hints.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-1","done":false}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-1","done":true,"error":{"code":13,"message":"backend failure"}}`)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	artDir := t.TempDir()
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() on LRO polling failure under implicit default = %v, want nil", err)
+	}
+	if !strings.Contains(errOut, "a Cluster Director record may already exist") || strings.Contains(errOut, "Skipping Cluster Director export") {
+		t.Errorf("Export() post-create LRO failure warning = %q, want record-may-exist warning", errOut)
+	}
+	if strings.Count(errOut, "export_to_cluster_director: false") != 1 {
+		t.Errorf("Export() post-create LRO failure warning duplicated opt-out hint: %q", errOut)
+	}
+
+	// 2. Previously exported blueprint becomes non-exportable and cleanup fails under implicit default:
+	// logs cleanup-failed warning instead of update-failed warning.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"denied"}}`)
+	})
+	cleanupArtDir := t.TempDir()
+	_ = writeMarker(cleanupArtDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	nonExportableBp := testBlueprint("us-central1-a")
+	nonExportableBp.ExportToClusterDirector = nil
+	nonExportableBp.Vars = config.NewDict(map[string]cty.Value{
+		"project_id":      cty.StringVal("my-project"),
+		"deployment_name": cty.StringVal("ctkdemo"),
+	})
+	snapshot, restore = logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: cleanupArtDir, Blueprint: nonExportableBp})
+	_, errOut = snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() on non-exportable cleanup failure under implicit default = %v, want nil", err)
+	}
+	if !strings.Contains(errOut, "Cluster Director cleanup failed") || strings.Contains(errOut, "Cluster Director update failed") {
+		t.Errorf("Export() cleanup failure warning = %q, want cleanup-failed warning", errOut)
 	}
 }

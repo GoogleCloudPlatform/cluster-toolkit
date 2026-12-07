@@ -19,7 +19,9 @@ import (
 	"errors"
 	cdapi "hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/telemetry"
 	"path/filepath"
+	"strconv"
 
 	"github.com/spf13/cobra"
 )
@@ -80,6 +82,7 @@ func inheritExportToClusterDirector(cmd *cobra.Command, bp *config.Blueprint) {
 	}
 	if prev, hasPrev := cdapi.PreviousExportSetting(filepath.Join(createFlags.outputDir, name)); hasPrev {
 		bp.SetExportToClusterDirector(prev)
+		setTelemetryMetadata(telemetry.EXPORT_TO_CLUSTER_DIRECTOR, strconv.FormatBool(prev))
 	}
 }
 

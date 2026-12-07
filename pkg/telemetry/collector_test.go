@@ -3706,19 +3706,25 @@ func TestIsExportToClusterDirector(t *testing.T) {
 		return cmd
 	}
 
+	validBp := config.Blueprint{BlueprintName: "test-bp"}
 	tests := []struct {
 		name string
 		bp   config.Blueprint
 		cmd  *cobra.Command
 		want bool
 	}{
-		{name: "defaults to true", bp: config.Blueprint{}, cmd: newCmd(""), want: true},
-		{name: "nil command uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: nil, want: true},
-		{name: "blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd(""), want: true},
-		{name: "blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd(""), want: false},
-		{name: "flag true overrides blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd("true"), want: true},
-		{name: "flag false overrides blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd("false"), want: false},
-		{name: "command without the flag uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: &cobra.Command{Use: "destroy"}, want: false},
+		{name: "defaults to true for valid lifecycle blueprint", bp: validBp, cmd: newCmd(""), want: true},
+		{name: "empty blueprint defaults to false", bp: config.Blueprint{}, cmd: newCmd(""), want: false},
+		{name: "non-lifecycle explain command returns false", bp: validBp, cmd: &cobra.Command{Use: "explain"}, want: false},
+		{name: "non-lifecycle job submit command returns false", bp: validBp, cmd: &cobra.Command{Use: "submit"}, want: false},
+		{name: "nil command with explicit true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: nil, want: true},
+		{name: "nil command with explicit false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: nil, want: false},
+		{name: "blueprint true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: newCmd(""), want: true},
+		{name: "blueprint false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: newCmd(""), want: false},
+		{name: "flag true overrides blueprint false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: newCmd("true"), want: true},
+		{name: "flag false overrides blueprint true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: newCmd("false"), want: false},
+		{name: "destroy command without the flag uses explicit false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: &cobra.Command{Use: "destroy"}, want: false},
+		{name: "destroy command without the flag defaults to true", bp: validBp, cmd: &cobra.Command{Use: "destroy"}, want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3726,6 +3732,17 @@ func TestIsExportToClusterDirector(t *testing.T) {
 				t.Errorf("isExportToClusterDirector() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCollectMetricsPreservesPresetExportToClusterDirector(t *testing.T) {
+	cmd := &cobra.Command{Use: "deploy"}
+	c := NewCollector(cmd, nil, SOURCE)
+	c.blueprint = config.Blueprint{BlueprintName: "test-bp"}
+	c.SetMetadata(EXPORT_TO_CLUSTER_DIRECTOR, "false")
+	c.CollectMetrics(0, nil)
+	if got, _ := c.GetMetadata(EXPORT_TO_CLUSTER_DIRECTOR); got != "false" {
+		t.Errorf("CollectMetrics() overwrote preset EXPORT_TO_CLUSTER_DIRECTOR = %q, want %q", got, "false")
 	}
 }
 

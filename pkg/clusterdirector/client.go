@@ -527,7 +527,7 @@ func AccessHint(err error, projectID string) string {
 		return "Your Application Default Credentials are missing or expired. Refresh them with:\n  gcloud auth application-default login"
 	case apiErr.StatusCode == http.StatusForbidden || (apiErr.Status != nil && apiErr.Status.Status == "PERMISSION_DENIED"):
 		return fmt.Sprintf("Permission denied in project %q. Check that your account has a Cluster Director role\n"+
-			"(such as `roles/hypercomputecluster.admin` or `roles/hypercomputecluster.editor`) on this project.", projectID)
+			"(such as `roles/hypercomputecluster.editor`) on this project.", projectID)
 	}
 	return ""
 }

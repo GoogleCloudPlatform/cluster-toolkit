@@ -47,7 +47,7 @@ turning it on or off doesn't recreate VMs.
 
 1. Enable the Cluster Director API in your project and grant your account a role
    that can create, update, and delete Cluster Director clusters (such as
-   `roles/hypercomputecluster.admin` or `roles/hypercomputecluster.editor`; see
+   `roles/hypercomputecluster.editor`; see
    [Before you begin](https://docs.cloud.google.com/cluster-director/docs/create/quickstart#before-you-begin)):
 
    ```bash
@@ -109,11 +109,12 @@ of:
   deletion fails.
 
 An explicit `--export-to-cluster-director` CLI flag is persisted to
-`<DEPLOYMENT_DIR>/.ghpc/artifacts/expanded_blueprint.yaml` after all deployment
-groups apply, so subsequent `gcluster deploy` and `gcluster destroy` runs keep
-using it until you change it. If you opt out with the flag while your blueprint
-still sets `export_to_cluster_director: true`, update the blueprint too before
-running `gcluster deploy <blueprint.yaml> -w`.
+`<DEPLOYMENT_DIR>/.ghpc/artifacts/expanded_blueprint.yaml` immediately when
+deploying from `<BLUEPRINT_FILE>`, or after all deployment groups apply when
+deploying from `<DEPLOYMENT_DIR>`, so subsequent `gcluster deploy` and
+`gcluster destroy` runs keep using it until you change it. If you opt out with
+the flag while your blueprint still sets `export_to_cluster_director: true`,
+update the blueprint too before running `gcluster deploy <blueprint.yaml> -w`.
 
 The `--export-to-cluster-director` flag can't be combined with `--only` or
 `--skip`: the exported cluster always reflects every deployed group. For staged
@@ -138,10 +139,10 @@ Cluster Director: discovered 4 compute node(s) in cluster "slurmdemo".
 View cluster in Cluster Director: https://console.cloud.google.com/cluster-director/clusters/details/us-central1/slurmdemo/overview?project=my-project
 ```
 
-Export succeeded when the output ends with `View cluster in Cluster Director: https://...`
+Export succeeded when the output includes `View cluster in Cluster Director: https://...`
 and `<DEPLOYMENT_DIR>/.ghpc/artifacts/cluster-director-export.json` exists. If
 `gcluster deploy` succeeds without printing that line, search the log for
-`Cluster Director:` to see why export was skipped or warned.
+`Cluster Director` to see why export was skipped or warned.
 
 To export a deployment that is already deployed (or retry after fixing API/IAM
 setup), run:
@@ -208,8 +209,10 @@ For blueprints with several deployment groups:
   as Cloud Storage to inspect surviving state). Each `--only` run waits 1–3
   minutes for Cluster Director when resources change; if you prefer to export
   only once all groups are deployed, set `export_to_cluster_director: false` in
-  your blueprint or `-d` deployment file during intermediate steps, and then
-  set `export_to_cluster_director: true` with `-w` on the final step (or run
+  your blueprint or `-d` deployment file during intermediate steps (note that
+  this deletes any previously exported Cluster Director record until you
+  re-enable export), and then set `export_to_cluster_director: true` and run
+  `gcluster deploy <BLUEPRINT_FILE> -w --only <GROUP>` on the final step (or run
   `gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true` once all
   groups are up).
 - `gcluster destroy <DEPLOYMENT_DIR> --only <GROUP>` removes that group's
@@ -289,7 +292,7 @@ the cause and retry with:
 |---|---|---|
 | `The Cluster Director API is not enabled in project ...` | The API is disabled. | Run the `gcloud services enable` command that `gcluster` prints, or opt out with `--export-to-cluster-director=false`. |
 | `Your account lacks serviceusage.services.use on quota project ...` | Your account can't bill API calls to `project_id`. | Grant `roles/serviceusage.serviceUsageConsumer` on `project_id`. |
-| `Permission denied in project ...` | Your account lacks Cluster Director permissions on `project_id`. | Check your IAM roles (`gcloud projects get-iam-policy <PROJECT_ID>`) and grant `roles/hypercomputecluster.admin` or `roles/hypercomputecluster.editor`. |
+| `Permission denied in project ...` | Your account lacks Cluster Director permissions on `project_id`. | Check your IAM roles (`gcloud projects get-iam-policy <PROJECT_ID>`) and grant `roles/hypercomputecluster.editor`. |
 | `could not find Application Default Credentials` or `Your Application Default Credentials are missing or expired` | No valid ADC token. | Run `gcloud auth application-default login`. |
 | `could not read remote Terraform state for group ...` | A group configures a remote Terraform backend (such as a Cloud Storage bucket) that could not be initialized or read. | Check that the state bucket exists and your credentials can access it, or run `terraform -chdir=<DEPLOYMENT_DIR>/<GROUP> init` to inspect the error. |
 | `cluster "<ID>" in Cluster Director belongs to deployment "<OTHER>", not "<YOURS>"` | Another deployment in the same project and region already uses this cluster ID. | For a new deployment, use a different `deployment_name`. For an existing deployment, opt out with `--export-to-cluster-director=false`, or delete the conflicting cluster only after confirming it belongs to you. |

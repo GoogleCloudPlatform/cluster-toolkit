@@ -684,7 +684,7 @@ func TestAccessHint(t *testing.T) {
 		{"API disabled", disabled, "gcloud services enable hypercomputecluster.googleapis.com --project=p"},
 		{"wrapped API disabled", fmt.Errorf("wrapped: %w", disabled), "gcloud services enable"},
 		{"quota project denied", quotaDenied, "roles/serviceusage.serviceUsageConsumer"},
-		{"permission denied", denied, "Permission denied in project \"p\""},
+		{"permission denied", denied, "roles/hypercomputecluster.editor"},
 		{"unauthenticated", unauthenticated, "gcloud auth application-default login"},
 		{"invalid argument", invalid, ""},
 		{"not an API error", errors.New("boom"), ""},
@@ -701,6 +701,9 @@ func TestAccessHint(t *testing.T) {
 			}
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("AccessHint() = %q, want it to contain %q", got, tc.want)
+			}
+			if strings.Contains(got, "roles/hypercomputecluster.admin") {
+				t.Errorf("AccessHint() = %q, must not recommend non-public ALPHA role roles/hypercomputecluster.admin", got)
 			}
 		})
 	}
