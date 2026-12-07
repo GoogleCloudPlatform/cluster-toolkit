@@ -1305,6 +1305,8 @@ func (s *MySuite) TestExplainWorkloadParsingEdgeCases(c *C) {
 	_, trailingDir := assertExplainJSON(c, "gke", "examples/gke-a3-ultragpu/")
 	c.Check(trailingDir.ExactMatch, Equals, true)
 	c.Check(trailingDir.Blueprint.Path, Equals, "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml")
+	c.Check(trailingDir.MatchedSpecs, DeepEquals, []string{"gke", "examples/gke-a3-ultragpu/"})
+	c.Check(len(trailingDir.Notices), Equals, 0)
 	c.Check(containsSlashPathSegment("examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml", "/gke-a3-ultragpu"), Equals, true)
 	c.Check(containsSlashPathSegment("examples/foo.yaml", "/"), Equals, false)
 	c.Check(containsSlashPathSegment("examples/foo.yaml", "foo/"), Equals, false)
@@ -1421,4 +1423,244 @@ func (s *MySuite) TestExplainSizingCandidateAndCompoundRegressions(c *C) {
 	_, ftQwen := assertExplainJSON(c, "Fine-tune Qwen2.5 72B")
 	c.Check(ftQwen.MatchedSpecs, DeepEquals, []string{"ml-training"})
 	c.Check(ftQwen.ModelSizeSpecs, DeepEquals, []string{"72b"})
+}
+
+type uncomparableTestBaseFS struct {
+	sourcereader.BaseFS
+	_ []int
+}
+
+func makeTempModuleFS(c *C, modNames ...string) sourcereader.BaseFS {
+	root := c.MkDir()
+	for _, name := range modNames {
+		modDir := filepath.Join(root, "modules", "file-system", name)
+		c.Assert(os.MkdirAll(modDir, 0o755), IsNil)
+		c.Assert(os.WriteFile(filepath.Join(modDir, "main.tf"), []byte{}, 0o644), IsNil)
+	}
+	return os.DirFS(root).(sourcereader.BaseFS)
+}
+
+func (s *MySuite) TestExplainEmbeddedModuleCacheTracksModuleFS(c *C) {
+	explainCacheMu.Lock()
+	oldFS := sourcereader.ModuleFS
+	oldKey := explainModFSCacheKey
+	oldList := explainModListCache
+	oldSet := explainModNameSetCache
+	sourcereader.ModuleFS = nil
+	explainModFSCacheKey = nil
+	explainModListCache = nil
+	explainModNameSetCache = nil
+	explainCacheMu.Unlock()
+	defer func() {
+		explainCacheMu.Lock()
+		sourcereader.ModuleFS = oldFS
+		explainModFSCacheKey = oldKey
+		explainModListCache = oldList
+		explainModNameSetCache = oldSet
+		explainCacheMu.Unlock()
+	}()
+
+	// Initial nil ModuleFS must return false without poisoning later lookups.
+	c.Check(isEmbeddedModule("mod-alpha"), Equals, false)
+
+	fs1 := makeTempModuleFS(c, "mod-alpha")
+	sourcereader.ModuleFS = fs1
+	c.Check(isEmbeddedModule("mod-alpha"), Equals, true)
+	c.Check(isEmbeddedModule("mod-alpha"), Equals, true) // cached hit
+	c.Check(isEmbeddedModule("mod-beta"), Equals, false)
+
+	// Swapping ModuleFS refreshes the lookup set instead of serving stale entries.
+	fs2 := makeTempModuleFS(c, "mod-beta")
+	sourcereader.ModuleFS = fs2
+	c.Check(isEmbeddedModule("mod-alpha"), Equals, false)
+	c.Check(isEmbeddedModule("mod-beta"), Equals, true)
+
+	// Swapping to an empty FS or nil must not return the previous FS cache.
+	sourcereader.ModuleFS = makeTempModuleFS(c)
+	c.Check(isEmbeddedModule("mod-beta"), Equals, false)
+	sourcereader.ModuleFS = nil
+	c.Check(isEmbeddedModule("mod-beta"), Equals, false)
+
+	// Uncomparable BaseFS implementations rescan safely without panicking.
+	sourcereader.ModuleFS = uncomparableTestBaseFS{BaseFS: fs1}
+	c.Check(isEmbeddedModule("mod-alpha"), Equals, true)
+	c.Check(isEmbeddedModule("mod-beta"), Equals, false)
+}
+
+func (s *MySuite) TestExplainSlashKeywordMatchingBoundaries(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	cases := []struct {
+		args        []string
+		wantExact   bool
+		wantPrefix  string
+		wantMatched []string
+		wantMissing []string
+		wantNotices int
+	}{
+		{
+			args:        []string{"gke", "examples/gke-a3-ultragpu/"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "examples/gke-a3-ultragpu/"},
+		},
+		{
+			args:        []string{"gke", "examples/gke-consumption-options/"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-consumption-options/",
+			wantMatched: []string{"gke", "examples/gke-consumption-options/"},
+		},
+		{
+			args:        []string{"gke", "/gke-a3-ultragpu"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "/gke-a3-ultragpu"},
+		},
+		{
+			args:        []string{"gke", "Examples/GKE-A3-UltraGPU/"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "examples/gke-a3-ultragpu/"},
+		},
+		{
+			args:        []string{"gke", "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml"},
+		},
+		{
+			args:        []string{"`gke`", "`examples/gke-a3-ultragpu/`"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "examples/gke-a3-ultragpu/"},
+		},
+		{
+			args:        []string{"slurm", "modules/file-system/managed-lustre"},
+			wantExact:   true,
+			wantMatched: []string{"slurm", "modules/file-system/managed-lustre"},
+		},
+		{
+			args:        []string{"slinky", "slurm-gke/"},
+			wantExact:   true,
+			wantPrefix:  "community/examples/slurm-gke/slurm-gke.yaml",
+			wantMatched: []string{"slurm-on-gke (slinky)", "slurm-gke/"},
+		},
+		{
+			args:        []string{"gke", "slurm-gke/"},
+			wantExact:   false,
+			wantMatched: []string{"gke"},
+			wantMissing: []string{"slurm-gke/"},
+		},
+		{
+			args:        []string{"gke", "h200/"},
+			wantExact:   true,
+			wantPrefix:  "examples/gke-a3-ultragpu/gke-a3-ultragpu.yaml",
+			wantMatched: []string{"gke", "a3-ultragpu-8g"},
+		},
+	}
+	for _, tc := range cases {
+		_, res := assertExplainJSON(c, tc.args...)
+		c.Check(res.ExactMatch, Equals, tc.wantExact, Commentf("args=%v", tc.args))
+		c.Check(strings.HasPrefix(res.Blueprint.Path, tc.wantPrefix), Equals, true, Commentf("args=%v got=%q", tc.args, res.Blueprint.Path))
+		c.Check(res.MatchedSpecs, DeepEquals, tc.wantMatched, Commentf("args=%v", tc.args))
+		var gotMissing []string
+		for _, m := range res.MissingSpecs {
+			gotMissing = append(gotMissing, m.Spec)
+		}
+		c.Check(gotMissing, DeepEquals, tc.wantMissing, Commentf("args=%v", tc.args))
+		c.Check(len(res.Notices), Equals, tc.wantNotices, Commentf("args=%v notices=%v", tc.args, res.Notices))
+	}
+
+	// Conflicting slash alternatives still split instead of crossing segment boundaries.
+	_, schedAlt := assertExplainJSON(c, "gke", "gke/slurm")
+	c.Check(schedAlt.ExactMatch, Equals, true)
+	c.Check(schedAlt.MatchedSpecs, DeepEquals, []string{"gke"})
+	c.Assert(len(schedAlt.Notices), Equals, 1)
+	c.Check(strings.Contains(schedAlt.Notices[0], "slurm"), Equals, true)
+}
+
+func (s *MySuite) TestExplainCommitBoundaryAssertions(c *C) {
+	_, cleanup := setupExplainTestFS(c)
+	defer cleanup()
+
+	// Reverse slash alias order keeps the first longest hardware span without downgrade.
+	_, vr200Alt := assertExplainJSON(c, "gke", "gke-a5x-bm/gke-a4x-max-bm")
+	c.Check(vr200Alt.ExactMatch, Equals, true)
+	c.Check(slices.Contains(vr200Alt.MatchedSpecs, "a5x-highgpu-4g-metal"), Equals, true)
+	c.Assert(len(vr200Alt.Notices), Equals, 1)
+	c.Check(strings.Contains(vr200Alt.Notices[0], "a4x-max-bm"), Equals, true)
+
+	_, tpuAlt := assertExplainJSON(c, "gke", "tpu-v6e-slice/h200")
+	c.Check(tpuAlt.ExactMatch, Equals, true)
+	c.Check(tpuAlt.MatchedSpecs, DeepEquals, []string{"gke", "tpu-v6e"})
+	c.Assert(len(tpuAlt.Notices), Equals, 1)
+	c.Check(strings.Contains(tpuAlt.Notices[0], "h200"), Equals, true)
+
+	// Generic hardware with a size token stays a candidate and asks to re-run with specific hardware.
+	for _, args := range [][]string{{"gke", "gpu", "70b"}, {"gke", "tpu", "32b"}} {
+		_, r := assertExplainJSON(c, args...)
+		c.Check(r.ExactMatch, Equals, false, Commentf("args=%v", args))
+		c.Check(len(r.MissingSpecs), Equals, 0, Commentf("args=%v", args))
+		c.Assert(len(r.Notices), Equals, 1, Commentf("args=%v", args))
+		c.Check(strings.Contains(r.Notices[0], "re-run 'gcluster explain"), Equals, true, Commentf("args=%v", args))
+	}
+
+	// Non-version standalone numbers remain missing; Gemma/Qwen bare versions are skipped.
+	_, numRes := assertExplainJSON(c, "gke", "999")
+	c.Check(numRes.ExactMatch, Equals, false)
+	c.Assert(len(numRes.MissingSpecs), Equals, 1)
+	c.Check(numRes.MissingSpecs[0].Spec, Equals, "999")
+
+	for _, tc := range []struct{ q, size string }{
+		{"Qwen 2.5 72B", "72b"},
+		{"Gemma 3 27B", "27b"},
+	} {
+		_, r := assertExplainJSON(c, tc.q)
+		c.Check(r.ExactMatch, Equals, false, Commentf("q=%q", tc.q))
+		c.Check(r.MatchedSpecs, DeepEquals, []string{"ml-inference"}, Commentf("q=%q", tc.q))
+		c.Check(r.ModelSizeSpecs, DeepEquals, []string{tc.size}, Commentf("q=%q", tc.q))
+		c.Check(len(r.MissingSpecs), Equals, 0, Commentf("q=%q", tc.q))
+	}
+
+	// Attached model version normalization preserves trailing concrete hardware aliases.
+	_, qwenA4 := assertExplainJSON(c, "Qwen2.5-72B-A4")
+	c.Check(qwenA4.ExactMatch, Equals, true)
+	c.Check(slices.Contains(qwenA4.MatchedSpecs, "a4-highgpu-8g"), Equals, true)
+	c.Check(qwenA4.ModelSizeSpecs, DeepEquals, []string{"72b"})
+
+	// Unsized Gemma/vLLM and exact DiffusionGemma name keep benchmark matching intact.
+	const gemmaBench = "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/blueprint.yaml"
+	for _, q := range []string{"Serve Gemma with vLLM", "Serve Gemma3 with vLLM", "gke vllm", "gke gemma"} {
+		_, r := assertExplainJSON(c, q)
+		c.Check(r.ExactMatch, Equals, true, Commentf("q=%q", q))
+		c.Check(r.Blueprint.Path, Equals, gemmaBench, Commentf("q=%q", q))
+	}
+	_, diffGemma := assertExplainJSON(c, "DiffusionGemma-26B-A4B")
+	c.Check(diffGemma.ExactMatch, Equals, true)
+	c.Check(diffGemma.Blueprint.Path, Equals, gemmaBench)
+	c.Check(len(diffGemma.ModelSizeSpecs), Equals, 0)
+	c.Check(len(diffGemma.Notices), Equals, 0)
+
+	// Unsized candidate rendering uses candidate heading, keeps OtherExact, and omits Missing Spec.
+	_, deepseek := assertExplainJSON(c, "Serve DeepSeek-R1-671B with vLLM")
+	c.Check(deepseek.ExactMatch, Equals, false)
+	c.Check(deepseek.OtherExact > 0, Equals, true)
+	c.Check(len(deepseek.MissingSpecs), Equals, 0)
+	var rendered bytes.Buffer
+	printExplainSpecMatchText(&rendered, deepseek)
+	out := rendered.String()
+	c.Check(strings.Contains(out, "Candidate Blueprint (needs hardware sizing)"), Equals, true)
+	c.Check(strings.Contains(out, "Missing Spec"), Equals, false)
+
+	// Mid-word fragments stay unmatched; exact bounded keyword tokens match.
+	for _, frag := range []string{"ult", "amp"} {
+		_, r := assertExplainJSON(c, "gke", frag)
+		c.Check(r.ExactMatch, Equals, false, Commentf("frag=%q", frag))
+		c.Assert(len(r.MissingSpecs), Equals, 1, Commentf("frag=%q", frag))
+		c.Check(r.MissingSpecs[0].Spec, Equals, frag, Commentf("frag=%q", frag))
+	}
+	_, bounded := assertExplainJSON(c, "slurm", "c2-standard-60")
+	c.Check(bounded.ExactMatch, Equals, true)
+	c.Check(len(bounded.Notices), Equals, 0)
 }

@@ -377,12 +377,13 @@ type embeddedModEntry struct {
 }
 
 var (
-	explainCacheMu        sync.Mutex
-	explainBlueprintCache = make(map[string][]catalog.BlueprintEntry)
-	explainModFSCacheKey  sourcereader.BaseFS
-	explainModListCache   []embeddedModEntry
-	explainProviderFSKey  sourcereader.BaseFS
-	explainProviderCache  []candidateProvider
+	explainCacheMu         sync.Mutex
+	explainBlueprintCache  = make(map[string][]catalog.BlueprintEntry)
+	explainModFSCacheKey   sourcereader.BaseFS
+	explainModListCache    []embeddedModEntry
+	explainModNameSetCache map[string]bool
+	explainProviderFSKey   sourcereader.BaseFS
+	explainProviderCache   []candidateProvider
 )
 
 func scanBlueprintsCached(repoRoot string) ([]catalog.BlueprintEntry, error) {
@@ -442,9 +443,14 @@ func listTopLevelEmbeddedModules(bfs sourcereader.BaseFS) []embeddedModEntry {
 		return result[i].Path < result[j].Path
 	})
 	if len(result) > 0 {
+		nameSet := make(map[string]bool, len(result))
+		for _, m := range result {
+			nameSet[m.Name] = true
+		}
 		explainCacheMu.Lock()
 		explainModFSCacheKey = bfs
 		explainModListCache = result
+		explainModNameSetCache = nameSet
 		explainCacheMu.Unlock()
 	}
 	return result
@@ -2014,17 +2020,25 @@ var modelVersionSuffixPattern = regexp.MustCompile(`^v\d+$`)
 var bareModelVersionPattern = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
 var attachedModelVersionPattern = regexp.MustCompile(`^([a-z]+)\d+(?:\.\d+)*$`)
 
-var embeddedModuleNameSet = sync.OnceValue(func() map[string]bool {
-	mods := listTopLevelEmbeddedModules(sourcereader.ModuleFS)
-	set := make(map[string]bool, len(mods))
-	for _, m := range mods {
-		set[m.Name] = true
-	}
-	return set
-})
-
 func isEmbeddedModule(tok string) bool {
-	return embeddedModuleNameSet()[tok]
+	bfs := sourcereader.ModuleFS
+	if bfs == nil {
+		return false
+	}
+	explainCacheMu.Lock()
+	if sameBaseFS(explainModFSCacheKey, bfs) && len(explainModListCache) > 0 && len(explainModNameSetCache) > 0 {
+		ok := explainModNameSetCache[tok]
+		explainCacheMu.Unlock()
+		return ok
+	}
+	explainCacheMu.Unlock()
+
+	for _, m := range listTopLevelEmbeddedModules(bfs) {
+		if m.Name == tok {
+			return true
+		}
+	}
+	return false
 }
 
 func matchModelFamily(tok string) (string, bool) {
@@ -2397,23 +2411,9 @@ func tokenMatchesAliasOrModule(tok string) bool {
 }
 
 func tokenMatchesAnyBlueprintKeyword(tok string, blueprints []catalog.BlueprintEntry) bool {
-	hasSlash := strings.Contains(tok, "/")
 	spec := normalizedSpec{Canonical: tok}
 	for _, bp := range blueprints {
-		if !matchKeywordSpec(bp, spec) {
-			continue
-		}
-		// Require path-segment boundaries for '/' tokens so alternatives like
-		// "gke/slurm" do not falsely match across "slurm-gke/slurm-gke.yaml",
-		// and token boundaries for '-' tokens so "gemma-2"/"gemma-26b" do not
-		// match mid-word inside "diffusiongemma-26b-a4b".
-		if hasSlash {
-			if blueprintContainsSlashSegment(bp, tok) {
-				return true
-			}
-			continue
-		}
-		if anyBlueprintKeywordField(bp, func(field string) bool { return containsBoundedToken(field, tok) }) {
+		if matchKeywordSpec(bp, spec) {
 			return true
 		}
 	}
@@ -2583,7 +2583,14 @@ func anyBlueprintKeywordField(bp catalog.BlueprintEntry, match func(string) bool
 	return false
 }
 
+// matchKeywordSpec requires path-segment boundaries for '/' tokens so
+// leading/trailing slashes (e.g. "examples/gke-a3-ultragpu/") stay intact while
+// alternatives like "gke/slurm" do not match across "slurm-gke/slurm-gke.yaml",
+// and token boundaries otherwise so "set" or "gemma-2" do not match mid-word.
 func matchKeywordSpec(bp catalog.BlueprintEntry, spec normalizedSpec) bool {
+	if strings.Contains(spec.Canonical, "/") {
+		return blueprintContainsSlashSegment(bp, spec.Canonical)
+	}
 	return anyBlueprintKeywordField(bp, func(field string) bool {
 		return containsBoundedToken(field, spec.Canonical)
 	})
