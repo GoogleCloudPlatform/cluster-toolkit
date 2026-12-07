@@ -270,12 +270,33 @@ var PromptYesNo = func(prompt string) bool {
 	return promptYesNo(os.Stdin, prompt)
 }
 
+// PromptYesNoDefaultNo prompts the user with a yes/no question defaulting to 'no' ([y/N]).
+// It returns true only for 'y' or 'yes', and false for 'n', 'no', an empty line (Enter),
+// or if standard input ends or fails before a valid answer.
+var PromptYesNoDefaultNo = func(prompt string) bool {
+	return promptYesNoDefaultNo(os.Stdin, prompt)
+}
+
 func promptYesNo(in io.Reader, prompt string) bool {
+	return promptYesNoWithDefault(in, os.Stdout, prompt, true)
+}
+
+func promptYesNoDefaultNo(in io.Reader, prompt string) bool {
+	return promptYesNoWithDefault(in, os.Stdout, prompt, false)
+}
+
+func promptYesNoWithDefault(in io.Reader, out io.Writer, prompt string, defaultYes bool) bool {
+	suffix := "[Y/n]"
+	hint := "Invalid input. Please enter 'Y' or 'n'."
+	if !defaultYes {
+		suffix = "[y/N]"
+		hint = "Invalid input. Please enter 'y' or 'N'."
+	}
 	for {
-		fmt.Printf("%s [Y/n]: ", prompt)
+		_, _ = fmt.Fprintf(out, "%s %s: ", prompt, suffix)
 		line, err := readLine(in)
 		if err != nil && !errors.Is(err, io.EOF) {
-			fmt.Println()
+			_, _ = fmt.Fprintln(out)
 			logging.Warn("Could not read standard input (%v); answering 'no'.", err)
 			return false
 		}
@@ -287,15 +308,15 @@ func promptYesNo(in io.Reader, prompt string) bool {
 			return false
 		case "":
 			if err == nil {
-				return true
+				return defaultYes
 			}
 		}
 		if err != nil {
-			fmt.Println()
+			_, _ = fmt.Fprintln(out)
 			logging.Warn("No answer on standard input (it is closed or ended); answering 'no'.")
 			return false
 		}
-		fmt.Println("Invalid input. Please enter 'Y' or 'n'.")
+		_, _ = fmt.Fprintln(out, hint)
 	}
 }
 

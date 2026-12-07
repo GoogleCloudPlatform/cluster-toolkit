@@ -49,9 +49,22 @@ import (
 // 1. Kueue Package Constants
 // -----------------------------------------------------------------------------
 
-// defaultKueueVersion is the fallback version of Kueue to install.
-// ATTENTION: For cluster creation the corresponding default version
-// is in modules/management/kubectl-apply/variables.tf.
+// defaultKueueVersion is the fallback version of Kueue to install and the minimum
+// version checked by needsKueueUpgrade in GKE mode.
+//
+// ATTENTION: Cluster creation defaults to a newer Kueue version in
+// modules/management/kubectl-apply/variables.tf (via Helm). This constant is
+// intentionally pinned at v0.15.2 (the existing v1beta2-compatible floor prior
+// to Kueue's v0.18.0 DRA defaults) for two reasons:
+//  1. prepareKueueManifest applies raw upstream manifests.yaml without the Helm
+//     DRA configuration in modules/management/kubectl-apply/kueue.tf. Kueue >=
+//     v0.18.0 enables DRA integration by default, which rejects DRANET and
+//     NVIDIA ComputeDomain workloads unless DRA gates are disabled (v0.18–v0.20)
+//     or KueueDRAExcludeDeviceClasses + resources.excludeDeviceClassNames are
+//     configured (v0.21+, see PR #6809 / kubernetes-sigs/kueue#18632).
+//  2. Raising defaultKueueVersion raises the needsKueueUpgrade floor, forcing
+//     destructive DeleteAllKueueResources() reinstalls (or non-interactive
+//     failures) on existing clusters running v0.15.2+.
 const defaultKueueVersion = "v0.15.2"
 
 const (
@@ -389,6 +402,20 @@ func (g *GKEOrchestrator) verifyExplicitK8sLocalQueueExists(cleanName, ns string
 	return fmt.Errorf("LocalQueue %q does not exist in namespace %q; ask your cluster administrator to create it or omit --queue to submit unqueued", cleanName, ns)
 }
 
+func (g *GKEOrchestrator) formatAvailableLocalQueues(ns string) string {
+	availableQueues, listErr := g.listLocalQueues(ns)
+	if listErr != nil {
+		if !k8s.IsNotFoundOrNoMatchError(listErr) {
+			logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
+		}
+		return ""
+	}
+	if len(availableQueues) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
+}
+
 // ensureLocalQueueExists verifies that the specified LocalQueue exists in the namespace, prompting to create it if missing.
 func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discovered, explicitQueue bool) error {
 	if discovered {
@@ -405,14 +432,10 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 	}
 	var availableStr string
 	if explicitQueue {
-		availableQueues, listErr := g.listLocalQueues(ns)
-		if listErr != nil {
-			if !k8s.IsNotFoundOrNoMatchError(listErr) {
-				logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
-			}
-		} else if len(availableQueues) > 0 {
-			availableStr = fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
-		}
+		availableStr = g.formatAvailableLocalQueues(ns)
+	}
+	if !g.isInteractive() {
+		return fmt.Errorf("LocalQueue %q does not exist in namespace %q and cannot prompt to create default queues in non-interactive mode.%s Specify an existing queue with --queue <name>, create the LocalQueue manually, or set %s=1 to submit without Kueue", localQueue, ns, availableStr, disableKueueEnvVar)
 	}
 	promptMsg := fmt.Sprintf("LocalQueue '%s' does not exist in namespace '%s'.%s Do you want gcluster to create default Kueue resources (ClusterQueue and LocalQueue) with calculated cluster capacity?", localQueue, ns, availableStr)
 	if !shell.PromptYesNo(promptMsg) {
@@ -815,14 +838,28 @@ func (g *GKEOrchestrator) applyAndWaitKueueManifest(manifestPath, targetVersion,
 
 func formatKueueReinstallPrompt(targetVersion, reason string, kueueInstalled bool) string {
 	if kueueInstalled {
-		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all queued and suspended workloads in this cluster before proceeding.\nReplying 'no' will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
+		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (including ClusterQueues, LocalQueues, ResourceFlavors, Topologies, and all queued/suspended workloads) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
 	}
 	return fmt.Sprintf("%s\nKueue requires installation using %s.\nReplying 'no' will cause an immediate exit and you will have to do the installation manually. Proceed?", reason, targetVersion)
 }
 
+func nonInteractiveKueueReinstallError(targetVersion, reason string, kueueInstalled bool) error {
+	if kueueInstalled {
+		return fmt.Errorf("%s Re-installing Kueue to %s requires an interactive terminal because it deletes all Kueue CRDs and resources cluster-wide. Upgrade or re-install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, disableKueueEnvVar)
+	}
+	return fmt.Errorf("%s Installing Kueue %s requires an interactive terminal. Install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, disableKueueEnvVar)
+}
+
 func (g *GKEOrchestrator) handleKueueReinstallation(targetVersion, reason string, kueueInstalled bool) error {
+	if !g.isInteractive() {
+		return nonInteractiveKueueReinstallError(targetVersion, reason, kueueInstalled)
+	}
 	promptMsg := formatKueueReinstallPrompt(targetVersion, reason, kueueInstalled)
-	if !shell.PromptYesNo(promptMsg) {
+	promptFn := shell.PromptYesNo
+	if kueueInstalled {
+		promptFn = shell.PromptYesNoDefaultNo
+	}
+	if !promptFn(promptMsg) {
 		if kueueInstalled {
 			return fmt.Errorf("user declined to re-install Kueue")
 		}

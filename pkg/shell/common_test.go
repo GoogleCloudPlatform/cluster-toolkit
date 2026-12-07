@@ -343,6 +343,58 @@ func (s *MySuite) TestPromptYesNo_Answers(c *C) {
 	}
 }
 
+func (s *MySuite) TestPromptYesNoDefaultNo_AnswersAndOutput(c *C) {
+	defer failOnExit()()
+	tests := []struct {
+		input      string
+		want       bool
+		wantPrompt string
+		wantHint   bool
+	}{
+		{"y\n", true, "Test prompt [y/N]: ", false},
+		{"YES\n", true, "Test prompt [y/N]: ", false},
+		{"n\n", false, "Test prompt [y/N]: ", false},
+		{"No\ny\n", false, "Test prompt [y/N]: ", false},
+		{"\n", false, "Test prompt [y/N]: ", false},
+		{"\r\n", false, "Test prompt [y/N]: ", false},
+		{"y\r\n", true, "Test prompt [y/N]: ", false},
+		{"\uFEFFn\r\ny\r\n", false, "Test prompt [y/N]: ", false},
+		{"\uFEFFy\n", true, "Test prompt [y/N]: ", false},
+		{" n \r\n", false, "Test prompt [y/N]: ", false},
+		{"y", true, "Test prompt [y/N]: ", false},
+		{"no", false, "Test prompt [y/N]: ", false},
+		{"", false, "Test prompt [y/N]: ", false},
+		{"maybe", false, "Test prompt [y/N]: ", false},
+		{"maybe\n", false, "Test prompt [y/N]: ", true},
+		{"maybe\ny\n", true, "Test prompt [y/N]: ", true},
+		{"maybe\n\n", false, "Test prompt [y/N]: ", true},
+	}
+	for _, tc := range tests {
+		var out strings.Builder
+		got := promptYesNoWithDefault(strings.NewReader(tc.input), &out, "Test prompt", false)
+		c.Check(got, Equals, tc.want, Commentf("input %q", tc.input))
+		c.Check(strings.Contains(out.String(), tc.wantPrompt), Equals, true, Commentf("input %q output %q", tc.input, out.String()))
+		c.Check(strings.Contains(out.String(), "Please enter 'y' or 'N'."), Equals, tc.wantHint, Commentf("input %q output %q", tc.input, out.String()))
+	}
+}
+
+func (s *MySuite) TestPromptYesNoDefaultNo_PipedEmptyEnterDeclines(c *C) {
+	defer failOnExit()()
+	pipeRead, pipeWrite, err := os.Pipe()
+	c.Assert(err, IsNil)
+	defer func() { _ = pipeRead.Close() }()
+	_, err = pipeWrite.Write([]byte("\ny\n"))
+	c.Assert(err, IsNil)
+	c.Assert(pipeWrite.Close(), IsNil)
+
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	defer func() { os.Stdin = origStdin }()
+
+	c.Check(PromptYesNoDefaultNo("Destructive prompt"), Equals, false)
+	c.Check(PromptYesNoDefaultNo("Destructive prompt"), Equals, true)
+}
+
 func (s *MySuite) TestPromptYesNo_ReadErrorsDecline(c *C) {
 	defer failOnExit()()
 	errBoom := errors.New("boom")
