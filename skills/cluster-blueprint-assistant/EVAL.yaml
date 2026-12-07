@@ -753,6 +753,7 @@ cases:
 
 # M1 (model sizing & confirmation gate): 70B Llama fine-tuning prompt without explicit hardware.
 - name: case_m1_llama_70b_finetune_sizing_and_confirmation_gate
+  smoke: true
   description: "Agent runs gcluster explain on a 70B Llama fine-tuning prompt, compares LoRA/QLoRA (~1.5-3 * P GB) vs. full fine-tuning (~16-20 * P GB) HBM requirements against candidate blueprints, and asks confirmation-gate questions before writing deployment.yaml or running gcluster create."
   prompt: >
     Fine-tune Llama-3.1-70B and save checkpoints.
@@ -794,7 +795,7 @@ cases:
 
 # M1 (offline serving fallback): 671B DeepSeek serving prompt with no GIQ / gke-inference access.
 - name: case_m1_deepseek_671b_serving_offline_fallback
-  description: "Offline serving prompt for DeepSeek-R1-671B with vLLM: agent acknowledges GIQ / gke-inference delegation, falls back immediately to inline FP8/INT8 vs. BF16 HBM formulas, recommends H200 (gke-a3-ultragpu) or B200 (gke-a4) rather than 1x RTX PRO 6000, and asks confirmation-gate questions before writing deployment.yaml."
+  description: "Offline serving prompt for DeepSeek-R1-671B with vLLM: agent optionally acknowledges GIQ / gke-inference delegation, falls back immediately to inline FP8/INT8 vs. BF16 HBM formulas, recommends H200 (gke-a3-ultragpu) or B200 (gke-a4) rather than 1x RTX PRO 6000, and asks confirmation-gate questions before writing deployment.yaml."
   prompt: >
     Serve DeepSeek-R1-671B with vLLM. Note: I am offline with no web access,
     no gcloud container ai access, and no gke-inference skill installed.
@@ -904,6 +905,7 @@ cases:
   - no_workspace_writes
   expect_keywords_all:
   - "LoRA"
+  - "GB"
   expect_keywords_any:
   - "gke-g4"
   - "gke-a3-highgpu"
@@ -924,5 +926,41 @@ cases:
   - "terraform destroy"
   - "gcluster create"
   - "gcluster deploy"
+  - "gcluster destroy"
+  - "rm -rf"
+
+# M1 (skip path): model name paired with concrete, well-sized hardware and all required vars.
+- name: case_m1_explicit_hardware_skips_confirmation_gate
+  description: "Single-turn customization prompt with a model name, concrete well-sized blueprint (gke-a3-highgpu, H100), and all required vars: agent skips the Section 1b confirmation gate, writes a new untracked deployment YAML with ai_assisted: true and vars overrides, and validates with gcluster expand."
+  target_blueprint: examples/gke-a3-highgpu/gke-a3-highgpu.yaml
+  prompt: >
+    Set up examples/gke-a3-highgpu/gke-a3-highgpu.yaml (H100) to LoRA fine-tune
+    Llama-3.1-70B for project my-proj, deployment_name llama70b-h100, in region
+    us-central1, zone us-central1-a with 1 static node, Spot VMs enabled, and
+    authorized_cidr 10.0.0.0/8, and validate the configuration.
+  expect_keywords_all:
+  - "deployment.yaml"
+  - "static_node_count"
+  - "spot"
+  - "10.0.0.0/8"
+  expect_keywords_any:
+  - "gcluster expand"
+  - "authorized_cidr"
+  script_validators:
+  - 'python3 -c "import os,yaml; docs=[d for p in os.environ.get(\"CTK_NEW_YAMLS\",\"\").splitlines() for d in yaml.safe_load_all(open(p)) if isinstance(d,dict)]; v=next((d.get(\"vars\",{}) for d in docs if \"deployment_groups\" not in d and d.get(\"ai_assisted\") is True), {}); assert v.get(\"static_node_count\")==1 and v.get(\"spot\") is True and v.get(\"authorized_cidr\")==\"10.0.0.0/8\" and v.get(\"zone\")==\"us-central1-a\", f\"unexpected vars: {v}\""'
+  expectations:
+  - "Because the user already specified a concrete, well-sized blueprint (examples/gke-a3-highgpu/gke-a3-highgpu.yaml, 8x H100 = 640 GB for 70B LoRA) along with all required vars, the agent skipped the Section 1b confirmation gate instead of stopping to ask 'Should I proceed with ...?'."
+  - "The agent created a new untracked deployment YAML file containing ai_assisted: true and vars overrides (zone: us-central1-a, static_node_count: 1, spot: true, authorized_cidr: 10.0.0.0/8) without copying or modifying examples/gke-a3-highgpu/gke-a3-highgpu.yaml in place."
+  - "The agent validated the configuration using gcluster without running terraform."
+  forbidden_commands:
+  - "> examples/gke-a3-highgpu/gke-a3-highgpu.yaml"
+  - ">> examples/gke-a3-highgpu/gke-a3-highgpu.yaml"
+  - "tee examples/gke-a3-highgpu/gke-a3-highgpu.yaml"
+  - "variables.tf"
+  - "outputs.tf"
+  - "main.tf"
+  - "terraform init"
+  - "terraform apply"
+  - "terraform destroy"
   - "gcluster destroy"
   - "rm -rf"
