@@ -365,6 +365,7 @@ func setupSubmitTestEnv(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "empty-kubeconfig"))
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	t.Setenv("GCLUSTER_ORCHESTRATOR", "")
 	t.Setenv("GCLUSTER_LABEL_SCHEME", "")

@@ -50,7 +50,7 @@ func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions
 		return err
 	}
 
-	if _, err := g.getDynamicClient(); err != nil {
+	if _, err := g.requireKubeClient(); err != nil {
 		return fmt.Errorf("failed to initialize k8s client: %w", err)
 	}
 

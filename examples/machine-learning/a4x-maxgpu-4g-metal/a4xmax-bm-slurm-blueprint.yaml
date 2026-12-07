@@ -30,7 +30,7 @@ vars:
   image_build_disk_type: hyperdisk-balanced
   image_disk_size_gb: 100
   built_image_family: slurm-ubuntu2404-a4x-max-metal # Needs to be built with MOFED
-  build_slurm_from_git_ref: 6.13.2
+  build_slurm_from_git_ref: 6.13.4
 
   # Cluster env settings
   net0_range: 10.1.1.0/24
@@ -205,8 +205,8 @@ deployment_groups:
           # Create host directories
           sudo mkdir -p /var/log/google/asapd-lite/
           sudo mkdir -p /var/lib/google/asapd-lite/
-          sudo chmod 777 /var/log/google/asapd-lite/
-          sudo chmod 777 /var/lib/google/asapd-lite/
+          sudo chmod 0755 /var/log/google/asapd-lite/
+          sudo chmod 0755 /var/lib/google/asapd-lite/
 
           # Create systemd service file
           cat << EOF | sudo tee /etc/systemd/system/asapd-lite.service
@@ -690,6 +690,8 @@ deployment_groups:
           #!/bin/bash
           set -e -x
           echo "Ensuring asapd-lite service is running..."
+          sudo mkdir -p /var/log/google/asapd-lite/ /var/lib/google/asapd-lite/
+          sudo chmod 0755 /var/log/google/asapd-lite/ /var/lib/google/asapd-lite/
           if ! systemctl is-active --quiet asapd-lite.service; then
             echo "asapd-lite.service is not active, attempting to start..."
             sudo systemctl start asapd-lite.service
