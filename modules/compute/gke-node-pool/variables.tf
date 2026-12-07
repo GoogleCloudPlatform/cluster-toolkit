@@ -220,6 +220,13 @@ variable "auto_upgrade" {
   default     = false
 }
 
+variable "maintenance_exclusion_until_end_of_support" {
+  description = "Whether to add a node pool maintenance exclusion until the end of support of the GKE minor version, so GKE doesn't auto-upgrade the nodes. GKE 1.37 and later require it for custom image (CUSTOM_CONTAINERD) node pools on clusters enrolled in a release channel."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "threads_per_core" {
   description = <<-EOT
   Sets the number of threads per physical core. By setting threads_per_core
