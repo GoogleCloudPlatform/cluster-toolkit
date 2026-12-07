@@ -36,6 +36,8 @@ spec:
     - name: Topology
       type: string
       jsonPath: .spec.topology
+    # subresources.status is intentionally omitted so tpu-slice-fixtures.yaml can set
+    # status.conditions (Ready, SliceNodesLabeled) with a plain `kubectl apply`.
     schema:
       openAPIV3Schema:
         type: object

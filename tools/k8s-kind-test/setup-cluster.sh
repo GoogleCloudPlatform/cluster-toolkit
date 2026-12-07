@@ -22,8 +22,26 @@ CLUSTER_NAME="${CLUSTER_NAME:-k8s-e2e}"
 NAMESPACE="${NAMESPACE:-k8s-e2e}"
 REGISTRY_NAME="${REGISTRY_NAME:-kind-registry}"
 REGISTRY_PORT="${REGISTRY_PORT:-5001}"
-BASE_IMAGE_UPSTREAM="${BASE_IMAGE_UPSTREAM:-python:3.12-slim}"
+# Upstream images are pinned by multi-arch index digest; the local tags stay readable.
+REGISTRY_IMAGE="${REGISTRY_IMAGE:-registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373}"
+BASE_IMAGE_UPSTREAM="${BASE_IMAGE_UPSTREAM:-python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}"
 BASE_IMAGE_LOCAL="localhost:${REGISTRY_PORT}/test/python:3.12-slim"
+JOBSET_VERSION="${JOBSET_VERSION:-v0.12.0}"
+JOBSET_MANIFEST_SHA256="${JOBSET_MANIFEST_SHA256:-a41aaf12dd0b7b0a3d626b8d6107f32c3dc889d7e7830adc46b8cdb77a8963bb}"
+JOBSET_IMAGE_UPSTREAM="${JOBSET_IMAGE_UPSTREAM:-registry.k8s.io/jobset/jobset@sha256:e75536f1135b7bb2f19f8c3b620782fbdd9091d73398e3a272f9a5fed322980d}"
+JOBSET_IMAGE_LOCAL="localhost:${REGISTRY_PORT}/jobset/jobset:${JOBSET_VERSION}"
+# All network downloads happen here so run-e2e.sh can run with an egress tripwire.
+K8S_KIND_CACHE_DIR="${K8S_KIND_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/gcluster-k8s-kind-test}"
+
+sha256_verify() {
+	local want="$1"
+	local file="$2"
+	if command -v sha256sum >/dev/null 2>&1; then
+		echo "${want}  ${file}" | sha256sum -c -
+	else
+		echo "${want}  ${file}" | shasum -a 256 -c -
+	fi
+}
 
 detect_arch() {
 	case "$(uname -m)" in
@@ -53,7 +71,7 @@ if [[ "$(docker inspect -f '{{.State.Running}}' "${REGISTRY_NAME}" 2>/dev/null |
 		-p "127.0.0.1:${REGISTRY_PORT}:5000" \
 		--network bridge \
 		--name "${REGISTRY_NAME}" \
-		registry:2
+		"${REGISTRY_IMAGE}"
 fi
 
 for _ in $(seq 1 30); do
@@ -69,6 +87,19 @@ docker pull --platform "linux/${ARCH}" "${BASE_IMAGE_UPSTREAM}"
 docker tag "${BASE_IMAGE_UPSTREAM}" "${BASE_IMAGE_LOCAL}"
 docker push "${BASE_IMAGE_LOCAL}"
 curl -sf "http://127.0.0.1:${REGISTRY_PORT}/v2/test/python/tags/list" | grep -q '"3.12-slim"'
+
+echo "==> Mirroring JobSet ${JOBSET_VERSION} controller image (linux/${ARCH}) to ${JOBSET_IMAGE_LOCAL}..."
+docker pull --platform "linux/${ARCH}" "${JOBSET_IMAGE_UPSTREAM}"
+docker tag "${JOBSET_IMAGE_UPSTREAM}" "${JOBSET_IMAGE_LOCAL}"
+docker push "${JOBSET_IMAGE_LOCAL}"
+
+echo "==> Caching JobSet ${JOBSET_VERSION} manifest in ${K8S_KIND_CACHE_DIR}..."
+mkdir -p "${K8S_KIND_CACHE_DIR}"
+JOBSET_MANIFEST="${K8S_KIND_CACHE_DIR}/jobset-${JOBSET_VERSION}.yaml"
+curl -fsSL \
+	"https://github.com/kubernetes-sigs/jobset/releases/download/${JOBSET_VERSION}/manifests.yaml" \
+	-o "${JOBSET_MANIFEST}"
+sha256_verify "${JOBSET_MANIFEST_SHA256}" "${JOBSET_MANIFEST}"
 
 echo "==> Creating kind cluster '${CLUSTER_NAME}'..."
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then

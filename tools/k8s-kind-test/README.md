@@ -1,9 +1,9 @@
 # Hermetic `kind` Kubernetes Integration Test for `gcluster job`
 
-This directory contains a self-contained, air-gapped Kubernetes integration test
-suite for `gcluster job` (`submit`, `list`, `inspect`, `logs`, `cancel`) running
-on a multi-node [`kind`](https://kind.sigs.k8s.io/) cluster with zero GCP
-credentials, zero cloud API calls, and no physical TPU hardware.
+This directory contains a self-contained Kubernetes integration test suite for
+`gcluster job` (`submit`, `list`, `inspect`, `logs`, `cancel`) running on a
+multi-node [`kind`](https://kind.sigs.k8s.io/) cluster with no GCP project, no
+GCP credentials, and no physical TPU hardware.
 
 ## Topology
 
@@ -22,11 +22,21 @@ plain-HTTP OCI registry (`registry:2` on `127.0.0.1:5001`):
 - **No Kueue** (and no JobSet initially, so Phase A exercises the Tier-3
   `batch/v1` Indexed `Job` fallback before Phase B installs pinned JobSet)
 
+All network downloads happen in `setup-cluster.sh`: upstream images
+(`registry:2`, `python:3.12-slim`, and the JobSet controller) are pulled by
+digest and mirrored into the local registry, and the SHA256-verified JobSet
+manifest is cached under `${XDG_CACHE_HOME:-~/.cache}/gcluster-k8s-kind-test/`.
+
 ## What `run-e2e.sh` Verifies
 
-- **Air-gap & zero-`gcloud` tripwires:** Prepends a failing `gcloud` stub
-  (`exit 99`) to `PATH`, exports `GCLUSTER_AIR_GAPPED=true`, and enforces strict
-  wall-clock bounds on non-blocking CLI commands (`<=3s`, `<=5s` for `inspect`).
+- **Air-gap tripwires:**
+  - Prepends a failing `gcloud` stub (`exit 99`) to `PATH`.
+  - Routes `HTTP_PROXY`/`HTTPS_PROXY` to a loopback listener that records any
+    outbound request (a negative-control `curl` proves it fires). Loopback
+    traffic to the `kind` API server and `localhost:5001` is never proxied.
+  - Unsets every inherited `GCLUSTER_*` variable, exports
+    `GCLUSTER_AIR_GAPPED=true`, and enforces wall-clock bounds on non-blocking
+    CLI commands (`<=3s`, `<=5s` for `inspect`).
 - **Phase A (Tier-3 `batch/v1` Indexed `Job`, no JobSet / no Kueue):**
   - Mixed CPU + TPU pool ambiguity detection when `--compute-type` is omitted
   - Fail-fast rejection of GKE-only features (`gs://` mounts, `--pathways`),
@@ -48,15 +58,31 @@ plain-HTTP OCI registry (`registry:2` on `127.0.0.1:5001`):
     Kueue/GKE errors
   - Live CPU worker `JobSet` proving mixed-pool scheduling isolation
 
+## Not Covered Yet
+
+- JobSet + Kueue in Kubernetes (`k8s`) mode on a generic (non-`tpu-slice`)
+  cluster, such as CPU or GPU jobs that should carry the
+  `kueue.x-k8s.io/queue-name` label.
+- Kueue without JobSet.
+
+JobSet + Kueue on real GKE clusters is covered by the existing Cloud Build PR
+tests.
+
 ## Running Locally
 
-Prerequisites: `docker`, `kind`, `kubectl`, `curl`, `go` (`make`).
+Prerequisites: `docker`, `kind`, `kubectl` (within one minor version of the
+`kindest/node` v1.35 image), `curl`, `python3`, `sha256sum` (or `shasum` on
+macOS), and `go` (`make`).
 
 ```bash
 make
 ./tools/k8s-kind-test/setup-cluster.sh
 ./tools/k8s-kind-test/run-e2e.sh
 ```
+
+`run-e2e.sh` installs JobSet during Phase B, so re-run `setup-cluster.sh`
+before each `run-e2e.sh` run. The suite refuses to start if JobSet is already
+installed.
 
 Teardown when finished:
 
@@ -68,6 +94,10 @@ docker rm -f kind-registry
 ## CI Trigger
 
 In GitHub Actions (`.github/workflows/k8s-kind-integration.yml`), this suite
-runs on `pull_request` to `develop` only when Kubernetes job/orchestrator,
-image builder, shell/telemetry/config, or `tools/k8s-kind-test/` paths change,
-and can be triggered manually anytime via `workflow_dispatch`.
+runs on `pull_request` to `develop` when anything compiled into `./gcluster`
+changes (`cmd/**`, `pkg/**`, `gcluster.go`, `go.mod`, `go.sum`, `Makefile`) or
+when `tools/k8s-kind-test/` or the workflow itself changes. It can also be
+triggered manually via `workflow_dispatch`.
+
+Because of the `paths:` filter, don't mark this check as a required status
+check; unrelated PRs would wait on it forever.
