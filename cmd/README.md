@@ -92,8 +92,8 @@ gcluster init [flags]
 
 ### Flags - init
 
-* `--append-instructions`: Safely append or update the `gcluster` guardrail block in project-level `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md` (only supported with `--skills=project`).
-* `--force`: Overwrite locally modified skill files and remove locally modified files dropped in newer releases.
+* `--append-instructions`: Safely append or update the `gcluster` guardrail block in project-level `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md` (creates `AGENTS.md` if none exist; only supported with `--skills=project`).
+* `--force`: Overwrite locally modified skill files, remove locally modified files dropped in newer releases, recreate corrupt manifests, and take over mismatched-skill folders without deleting unrelated files.
 * `--skills <string>`: Where to install skills: `"project"` (`./.agents/skills` and `./.claude/skills`) or `"user"` (`~/.agents/skills` and `~/.claude/skills`) (default `"project"`).
 
 ### Examples - init

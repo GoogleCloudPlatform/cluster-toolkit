@@ -75,8 +75,10 @@ var (
 gke-kueue-debugging, xpk-to-clustertoolkit) for Gemini, Claude, Codex, and Cursor outside a
 Cluster Toolkit git checkout.
 
-Re-run after upgrading gcluster to refresh unmodified skill files automatically without
-overwriting local edits (pass --force to overwrite locally modified files).`,
+Re-run after upgrading gcluster to refresh unmodified skill files and prune removed files
+or skills automatically without overwriting local edits (pass --force to overwrite modified
+files, remove locally modified dropped files, recreate corrupt manifests, or take over a
+folder whose manifest belongs to another skill without deleting unrelated files).`,
 		Args:         cobra.NoArgs,
 		RunE:         runInitCmd,
 		SilenceUsage: true,
@@ -87,9 +89,9 @@ func init() {
 	initCmd.Flags().StringVar(&initFlags.skills, "skills", "project",
 		"Where to install skills: 'project' (./.agents/skills and ./.claude/skills) or 'user' (~/.agents/skills and ~/.claude/skills).")
 	initCmd.Flags().BoolVar(&initFlags.force, "force", false,
-		"Overwrite locally modified skill files.")
+		"Overwrite locally modified skill files, delete locally modified dropped files, recreate corrupt manifests, and take over mismatched-skill folders without deleting unrelated files.")
 	initCmd.Flags().BoolVar(&initFlags.appendInstructions, "append-instructions", false,
-		"Safely append or update the gcluster guardrail block in project GEMINI.md / CLAUDE.md / AGENTS.md.")
+		"Safely append or update the gcluster guardrail block in project GEMINI.md / CLAUDE.md / AGENTS.md (creates AGENTS.md if none exist; requires --skills=project).")
 	rootCmd.AddCommand(initCmd)
 }
 
@@ -137,9 +139,15 @@ func runInitCmd(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	skills, err := loadInitSkills(out)
+	skills, skillsRoot, err := loadInitSkills(out)
 	if err != nil {
 		return err
+	}
+	if initFlags.skills == "project" && isPathWithin(cwd, skillsRoot) {
+		return fmt.Errorf(
+			"refusing to run '%s init --skills=project' inside the gcluster skills directory (%s); "+
+				"cd into your project folder first or run '%s init --skills=user'",
+			binCmd, skillsRoot, binCmd)
 	}
 	scopeRoot, relTargets, err := skillTargetDirs(initFlags.skills, cwd)
 	if err != nil {
@@ -163,16 +171,25 @@ func runInitCmd(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func loadInitSkills(w io.Writer) ([]runtimeSkill, error) {
+func loadInitSkills(w io.Writer) ([]runtimeSkill, string, error) {
 	root, skipped, err := findSkillsRoot(skillSourceRoots())
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for _, oldRoot := range skipped {
 		fmt.Fprintf(w, "Skipping %s (no skills/ directory found).\n", oldRoot)
 	}
 	fmt.Fprintf(w, "Skills from: %s\n", root)
-	return discoverRuntimeSkills(filepath.Join(root, "skills"))
+	skills, err := discoverRuntimeSkills(filepath.Join(root, "skills"))
+	return skills, root, err
+}
+
+func isPathWithin(path, base string) bool {
+	if path == "" || base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(realPath(base), realPath(path))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func validateInitFlags(scope string, appendInstructions bool) error {
@@ -421,7 +438,7 @@ func installSkillsToTargets(w io.Writer, skills []runtimeSkill, scopeRoot string
 		activeSkills[s.Name] = struct{}{}
 	}
 	var syncedBases []os.FileInfo
-	for _, relBase := range relTargets {
+	for _, relBase := range orderSkillTargets(root, relTargets) {
 		if isSameTrackedDir(root, relBase, syncedBases) {
 			continue
 		}
@@ -459,14 +476,31 @@ func isSameTrackedDir(root *os.Root, relBase string, seen []os.FileInfo) bool {
 	return slices.ContainsFunc(seen, func(prev os.FileInfo) bool { return os.SameFile(prev, info) })
 }
 
+func orderSkillTargets(root *os.Root, relTargets []string) []string {
+	var dirs, links []string
+	for _, relBase := range relTargets {
+		info, err := root.Lstat(relBase)
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			links = append(links, relBase)
+			continue
+		}
+		dirs = append(dirs, relBase)
+	}
+	return append(dirs, links...)
+}
+
 func preflightSkillTargets(root *os.Root, scopeRoot string, skills []runtimeSkill, relTargets []string, force bool) error {
 	for _, relBase := range relTargets {
-		if err := validateSkillBaseAncestors(root, scopeRoot, relBase, relTargets); err != nil {
+		danglingPeer, err := validateSkillBaseAncestors(root, scopeRoot, relBase, relTargets)
+		if err != nil {
 			return err
+		}
+		if danglingPeer {
+			continue
 		}
 		for _, skill := range skills {
 			destRel := filepath.Join(relBase, skill.Name)
-			if err := ensureSafeSkillDest(root, scopeRoot, destRel, skill.Files, force); err != nil {
+			if err := ensureSafeSkillDest(root, scopeRoot, destRel, skill, force); err != nil {
 				return err
 			}
 		}
@@ -474,62 +508,79 @@ func preflightSkillTargets(root *os.Root, scopeRoot string, skills []runtimeSkil
 	return nil
 }
 
-func validateSkillBaseAncestors(root *os.Root, scopeRoot, relBase string, relTargets []string) error {
+func validateSkillBaseAncestors(root *os.Root, scopeRoot, relBase string, relTargets []string) (bool, error) {
 	if parent := filepath.Dir(relBase); parent != "." && parent != string(filepath.Separator) {
 		if err := rejectUnsafeDir(root, scopeRoot, parent); err != nil {
-			return err
+			return false, err
 		}
 	}
 	info, err := root.Lstat(relBase)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("refusing to write %s: %w", filepath.Join(scopeRoot, relBase), err)
+		return false, fmt.Errorf("refusing to write %s: %w", filepath.Join(scopeRoot, relBase), err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return validateSkillBaseSymlink(root, scopeRoot, relBase, relTargets)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("refusing to overwrite non-directory %s", filepath.Join(scopeRoot, relBase))
+		return false, fmt.Errorf("refusing to overwrite non-directory %s", filepath.Join(scopeRoot, relBase))
 	}
-	return nil
+	return false, nil
 }
 
-func validateSkillBaseSymlink(root *os.Root, scopeRoot, relBase string, relTargets []string) error {
+func validateSkillBaseSymlink(root *os.Root, scopeRoot, relBase string, relTargets []string) (bool, error) {
 	target, err := root.Readlink(relBase)
 	if err != nil {
-		return fmt.Errorf("refusing to write %s: %w", filepath.Join(scopeRoot, relBase), err)
+		return false, fmt.Errorf("refusing to write %s: %w", filepath.Join(scopeRoot, relBase), err)
 	}
-	if !isAllowedSkillTargetSymlink(relBase, target, relTargets) {
-		return fmt.Errorf("refusing to follow symlink %s -> %s (only relative links between skill target directories are allowed)",
+	peer, ok := allowedSkillTargetPeer(relBase, target, relTargets)
+	if !ok {
+		return false, fmt.Errorf("refusing to follow symlink %s -> %s (only relative links between skill target directories are allowed)",
 			filepath.Join(scopeRoot, relBase), target)
 	}
 	statInfo, err := root.Stat(relBase)
+	if errors.Is(err, fs.ErrNotExist) {
+		return validateDanglingPeerTarget(root, scopeRoot, relBase, peer, err)
+	}
 	if err != nil {
-		return fmt.Errorf("refusing to write %s: symlink does not resolve to an existing directory (%w)",
+		return false, fmt.Errorf("refusing to write %s: symlink does not resolve to an existing directory (%w)",
 			filepath.Join(scopeRoot, relBase), err)
 	}
 	if !statInfo.IsDir() {
-		return fmt.Errorf("refusing to overwrite non-directory %s", filepath.Join(scopeRoot, relBase))
+		return false, fmt.Errorf("refusing to overwrite non-directory %s", filepath.Join(scopeRoot, relBase))
 	}
-	return nil
+	return false, nil
 }
 
-func isAllowedSkillTargetSymlink(relBase, target string, relTargets []string) bool {
-	if filepath.IsAbs(target) {
-		return false
-	}
-	slashTarget := filepath.ToSlash(target)
-	for _, other := range relTargets {
-		if other != relBase && slashTarget == "../"+filepath.ToSlash(other) {
-			return true
+func validateDanglingPeerTarget(root *os.Root, scopeRoot, relBase, peer string, statErr error) (bool, error) {
+	if parent := filepath.Dir(peer); parent != "." && parent != string(filepath.Separator) {
+		if err := rejectUnsafeDir(root, scopeRoot, parent); err != nil {
+			return false, err
 		}
 	}
-	return false
+	if _, err := root.Lstat(peer); errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, fmt.Errorf("refusing to write %s: symlink does not resolve to an existing directory (%w)",
+		filepath.Join(scopeRoot, relBase), statErr)
 }
 
-func ensureSafeSkillDest(root *os.Root, scopeRoot, destRel string, files []skillFile, force bool) error {
+func allowedSkillTargetPeer(relBase, target string, relTargets []string) (string, bool) {
+	if filepath.IsAbs(target) {
+		return "", false
+	}
+	slashTarget := strings.TrimSuffix(filepath.ToSlash(target), "/")
+	for _, other := range relTargets {
+		if other != relBase && slashTarget == "../"+filepath.ToSlash(other) {
+			return other, true
+		}
+	}
+	return "", false
+}
+
+func ensureSafeSkillDest(root *os.Root, scopeRoot, destRel string, skill runtimeSkill, force bool) error {
 	if err := rejectUnsafeDir(root, scopeRoot, destRel); err != nil {
 		return err
 	}
@@ -537,12 +588,10 @@ func ensureSafeSkillDest(root *os.Root, scopeRoot, destRel string, files []skill
 	if err := rejectUnsafeFile(root, scopeRoot, manifestRel); err != nil {
 		return err
 	}
-	if !force {
-		if _, err := readSkillManifest(root, scopeRoot, manifestRel); err != nil {
-			return err
-		}
+	if _, err := readActiveSkillManifest(root, scopeRoot, manifestRel, skill.Name, force); err != nil {
+		return err
 	}
-	for _, f := range files {
+	for _, f := range skill.Files {
 		rel := filepath.FromSlash(f.Rel)
 		if err := checkSkillSubdirsTopDown(root, scopeRoot, destRel, rel); err != nil {
 			return err
@@ -613,9 +662,30 @@ func readSkillManifest(root *os.Root, scopeRoot, relPath string) (*skillManifest
 	}
 	var m skillManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("%w %s (re-run with --force to recreate): %w", errCorruptManifest, filepath.Join(scopeRoot, relPath), err)
+		return nil, fmt.Errorf("%w %s: %w", errCorruptManifest, filepath.Join(scopeRoot, relPath), err)
 	}
 	return &m, nil
+}
+
+func readActiveSkillManifest(root *os.Root, scopeRoot, manifestRel, skillName string, force bool) (*skillManifest, error) {
+	prev, err := readSkillManifest(root, scopeRoot, manifestRel)
+	if err != nil {
+		if errors.Is(err, errCorruptManifest) {
+			if force {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("%w (re-run with --force to recreate)", err)
+		}
+		return nil, err
+	}
+	if prev != nil && prev.Skill != "" && prev.Skill != skillName {
+		if force {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("refusing to overwrite %s: manifest belongs to skill %q (move or rename it, or re-run with --force to overwrite without deleting unrelated files)",
+			filepath.Join(scopeRoot, filepath.Dir(manifestRel)), prev.Skill)
+	}
+	return prev, nil
 }
 
 func prevManifestHash(m *skillManifest, rel string) (string, bool) {
@@ -673,12 +743,9 @@ func writeFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMode) e
 func writeSkillFiles(w io.Writer, root *os.Root, scopeRoot string, skill runtimeSkill, destRel, version string, force bool) (syncStats, error) {
 	var st syncStats
 	manifestRel := filepath.Join(destRel, skillManifestName)
-	prevManifest, err := readSkillManifest(root, scopeRoot, manifestRel)
+	prevManifest, err := readActiveSkillManifest(root, scopeRoot, manifestRel, skill.Name, force)
 	if err != nil {
-		if !force || !errors.Is(err, errCorruptManifest) {
-			return st, err
-		}
-		prevManifest = nil
+		return st, err
 	}
 	manifest := skillManifest{Skill: skill.Name, Version: version, Files: make(map[string]string, len(skill.Files))}
 	activeRel := make(map[string]struct{}, len(skill.Files))
@@ -693,7 +760,7 @@ func writeSkillFiles(w io.Writer, root *os.Root, scopeRoot string, skill runtime
 			return st, err
 		}
 	}
-	if manifestUnchanged(prevManifest, manifest, version, st) {
+	if (prevManifest == nil && len(manifest.Files) == 0) || manifestUnchanged(prevManifest, manifest, version, st) {
 		return st, nil
 	}
 	if err := writeSkillManifest(root, manifestRel, manifest); err != nil {
@@ -827,8 +894,11 @@ func pruneOneRemovedSkill(w io.Writer, root *os.Root, scopeRoot, skillRel string
 		return false, nil
 	}
 	prevManifest, err := readSkillManifest(root, scopeRoot, manifestRel)
-	if err != nil || prevManifest == nil {
-		fmt.Fprintf(w, "WARNING: skipping removed skill %s (%v)\n", filepath.Join(scopeRoot, skillRel), err)
+	if err != nil {
+		fmt.Fprintf(w, "WARNING: skipping removed skill %s (%v); inspect or remove this folder manually\n", filepath.Join(scopeRoot, skillRel), err)
+		return false, nil
+	}
+	if prevManifest == nil {
 		return false, nil
 	}
 	skillName := filepath.Base(skillRel)
@@ -883,6 +953,16 @@ func hasSymlinkParent(root *os.Root, skillRel, relOS string) bool {
 	return false
 }
 
+func hasNonDirParent(root *os.Root, skillRel, relOS string) bool {
+	for dir := filepath.Dir(relOS); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		info, err := root.Lstat(filepath.Join(skillRel, dir))
+		if err == nil && info.Mode()&os.ModeSymlink == 0 && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func pruneTrackedFile(w io.Writer, root *os.Root, scopeRoot, skillRel, rel, prevHash string, force bool, st *syncStats) (bool, error) {
 	if !isValidManifestRel(rel) {
 		fmt.Fprintf(w, "WARNING: ignoring invalid manifest entry %q under %s\n", rel, filepath.Join(scopeRoot, skillRel))
@@ -893,6 +973,9 @@ func pruneTrackedFile(w io.Writer, root *os.Root, scopeRoot, skillRel, rel, prev
 		fmt.Fprintf(w, "WARNING: skipping removed file under symlinked directory %s\n", filepath.Join(scopeRoot, skillRel, relOS))
 		st.Skipped++
 		return true, nil
+	}
+	if hasNonDirParent(root, skillRel, relOS) {
+		return false, nil
 	}
 	dst := filepath.Join(skillRel, relOS)
 	info, err := root.Lstat(dst)
@@ -907,7 +990,14 @@ func pruneTrackedFile(w io.Writer, root *os.Root, scopeRoot, skillRel, rel, prev
 		st.Skipped++
 		return true, nil
 	}
+	return removeTrackedFileIfUnmodified(w, root, scopeRoot, skillRel, relOS, dst, prevHash, force, st)
+}
+
+func removeTrackedFileIfUnmodified(w io.Writer, root *os.Root, scopeRoot, skillRel, relOS, dst, prevHash string, force bool, st *syncStats) (bool, error) {
 	existing, err := root.ReadFile(dst)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -918,6 +1008,9 @@ func pruneTrackedFile(w io.Writer, root *os.Root, scopeRoot, skillRel, rel, prev
 		return true, nil
 	}
 	if err := root.Remove(dst); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
 		return false, err
 	}
 	removeEmptyParents(root, skillRel, relOS)
@@ -976,8 +1069,8 @@ func guardrailSnippet(scope string) string {
 	}
 	return strings.Join([]string{
 		guardrailStartMark,
-		fmt.Sprintf("For Cluster Toolkit blueprints, deployments, and GKE jobs, load the matching skill under %s before editing files.", skillPath),
-		"Never run `terraform` directly, bypass `gcluster` validators, or edit shipped templates/generated `.ghpc/` files; use `gcluster explain` / `gcluster expand` / `gcluster create`, keep overrides in an untracked `deployment.yaml` (`ai_assisted: true`), and ask for explicit `yes` before `gcluster deploy`/`destroy`, `gcluster job submit`/`cancel`, or destructive actions.",
+		fmt.Sprintf("For Cluster Toolkit blueprints, deployments, and GKE jobs, load the matching skill under %s before running commands or editing files.", skillPath),
+		"Never run `terraform` directly, bypass `gcluster` validators, or edit shipped templates or generated deployment files (`.tf`, `.tfvars`, `.ghpc/`); use `gcluster explain` / `gcluster expand` / `gcluster create`, keep overrides in an untracked `deployment.yaml` (`ai_assisted: true`), and ask for explicit `yes` before `gcluster deploy`/`destroy`, `gcluster job submit`/`cancel`, or destructive actions.",
 		guardrailEndMark,
 	}, "\n")
 }
@@ -1157,6 +1250,23 @@ func upsertMarkerBlock(existing, snippet string) (string, error) {
 	return trimmed + eol + eol + normSnippet + eol, nil
 }
 
+const utf8BOM = "\xef\xbb\xbf"
+
+func trimMarkerLine(line string) string {
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces == 4 {
+		return ""
+	}
+	rest := line[spaces:]
+	if strings.HasPrefix(rest, "\t") {
+		return ""
+	}
+	return strings.TrimRight(rest, " \t")
+}
+
 func findStandaloneMarkers(content string) (starts, ends []byteSpan, unclosedFence bool) {
 	inFence := false
 	var fenceChar byte
@@ -1172,17 +1282,23 @@ func findStandaloneMarkers(content string) (starts, ends []byteSpan, unclosedFen
 		}
 		rawLine := strings.TrimSuffix(content[pos:lineEnd], "\r")
 		rawEnd := pos + len(rawLine)
-		if nextIn, nextChar, nextLen, toggled := updateFenceState(rawLine, inFence, fenceChar, fenceLen); toggled {
+		spanStart := pos
+		checkLine := rawLine
+		if pos == 0 && strings.HasPrefix(checkLine, utf8BOM) {
+			checkLine = checkLine[len(utf8BOM):]
+			spanStart = len(utf8BOM)
+		}
+		if nextIn, nextChar, nextLen, toggled := updateFenceState(checkLine, inFence, fenceChar, fenceLen); toggled {
 			inFence, fenceChar, fenceLen = nextIn, nextChar, nextLen
 			pos = nextPos
 			continue
 		}
 		if !inFence {
-			switch strings.TrimSpace(rawLine) {
+			switch trimMarkerLine(checkLine) {
 			case guardrailStartMark:
-				starts = append(starts, byteSpan{start: pos, end: rawEnd})
+				starts = append(starts, byteSpan{start: spanStart, end: rawEnd})
 			case guardrailEndMark:
-				ends = append(ends, byteSpan{start: pos, end: rawEnd})
+				ends = append(ends, byteSpan{start: spanStart, end: rawEnd})
 			}
 		}
 		pos = nextPos

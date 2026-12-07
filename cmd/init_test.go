@@ -17,6 +17,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,11 +119,11 @@ func (s *MySuite) TestInitProjectInstallsDynamicSkillsAndFiltersTests(c *C) {
 		filepath.Join(projectDir, ".claude", "skills"),
 	} {
 		// Valid skills and nested files copied.
-		c.Check(isRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
-		c.Check(isRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "references", "cat.md")), Equals, true)
-		c.Check(isRegularFile(filepath.Join(base, "cluster-blueprint-assistant", skillManifestName)), Equals, true)
+		c.Check(hasRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+		c.Check(hasRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "references", "cat.md")), Equals, true)
+		c.Check(hasRegularFile(filepath.Join(base, "cluster-blueprint-assistant", skillManifestName)), Equals, true)
 		helper := filepath.Join(base, "xpk-to-clustertoolkit", "scripts", "helper.sh")
-		c.Check(isRegularFile(helper), Equals, true)
+		c.Check(hasRegularFile(helper), Equals, true)
 		if runtime.GOOS != "windows" {
 			info, statErr := os.Stat(helper)
 			c.Assert(statErr, IsNil)
@@ -195,7 +196,7 @@ func (s *MySuite) TestInitUserInstallsToHomeDirs(c *C) {
 		filepath.Join(".agents", "skills", "cluster-blueprint-assistant", "SKILL.md"),
 		filepath.Join(".claude", "skills", "cluster-blueprint-assistant", "SKILL.md"),
 	} {
-		c.Check(isRegularFile(filepath.Join(homeDir, rel)), Equals, true, Commentf(rel))
+		c.Check(hasRegularFile(filepath.Join(homeDir, rel)), Equals, true, Commentf(rel))
 	}
 	_, statErr := os.Stat(filepath.Join(homeDir, ".gemini"))
 	c.Check(os.IsNotExist(statErr), Equals, true)
@@ -470,7 +471,7 @@ func (s *MySuite) TestInitRejectsDestinationSkillSymlinksAndAllowsRelativeTarget
 	out, err := runInitForTest(c)
 	c.Assert(err, IsNil)
 	c.Check(strings.Count(out, "Synced "), Equals, 1)
-	c.Check(isRegularFile(filepath.Join(projectDir3, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(projectDir3, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
 
 	// Parent symlink redirecting .claude/skills -> ../.git/hooks must be rejected.
 	_, projectDir4, _, restore4 := setupInitEnv(c)
@@ -697,12 +698,12 @@ func (s *MySuite) TestInitPrunesRemovedFilesAndSkillDirs(c *C) {
 	c.Check(os.IsNotExist(statErr), Equals, true)
 	_, statErr = os.Stat(filepath.Join(projectDir, ".agents", "skills", "xpk-to-clustertoolkit", skillManifestName))
 	c.Check(os.IsNotExist(statErr), Equals, true)
-	c.Check(isRegularFile(unmanagedNote), Equals, true)
+	c.Check(hasRegularFile(unmanagedNote), Equals, true)
 	// Modified file from dropped skill stays in .claude/skills alongside manifest.
-	c.Check(isRegularFile(claudeXPK), Equals, true)
-	c.Check(isRegularFile(filepath.Join(projectDir, ".claude", "skills", "xpk-to-clustertoolkit", skillManifestName)), Equals, true)
+	c.Check(hasRegularFile(claudeXPK), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(projectDir, ".claude", "skills", "xpk-to-clustertoolkit", skillManifestName)), Equals, true)
 	// Unmanaged user skill dir is completely untouched.
-	c.Check(isRegularFile(customSkill), Equals, true)
+	c.Check(hasRegularFile(customSkill), Equals, true)
 
 	// Re-adding references/cat.md installs cleanly without "modified locally" warning.
 	c.Assert(os.WriteFile(srcCat, []byte("ref v2\n"), 0o644), IsNil)
@@ -719,7 +720,7 @@ func (s *MySuite) TestInitPrunesRemovedFilesAndSkillDirs(c *C) {
 	c.Assert(err, IsNil)
 	_, statErr = os.Stat(filepath.Join(projectDir, ".claude", "skills", "xpk-to-clustertoolkit"))
 	c.Check(os.IsNotExist(statErr), Equals, true)
-	c.Check(isRegularFile(unmanagedNote), Equals, true)
+	c.Check(hasRegularFile(unmanagedNote), Equals, true)
 }
 
 func (s *MySuite) TestInitRestoresModeOnlyDrift(c *C) {
@@ -958,7 +959,7 @@ func (s *MySuite) TestInitSourceRootPrefersInstalledShareAndExcludesManifest(c *
 	c.Assert(rerr, IsNil)
 	c.Check(strings.Contains(string(installed), "CBA v1"), Equals, true)
 	c.Check(strings.Contains(string(installed), "PARENT CHECKOUT SKILL"), Equals, false)
-	c.Check(isRegularFile(filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant", "..notes.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant", "..notes.md")), Equals, true)
 
 	// Re-run must not flag the excluded source manifest as locally modified.
 	out2, err := runInitForTest(c)
@@ -1018,7 +1019,7 @@ func (s *MySuite) TestInitPrunePreservesCopiedSkillAndNamesRemoved(c *C) {
 
 	_, err := runInitForTest(c)
 	c.Assert(err, IsNil)
-	c.Assert(isRegularFile(filepath.Join(projectDir, ".agents", "skills", "old-skill", "SKILL.md")), Equals, true)
+	c.Assert(hasRegularFile(filepath.Join(projectDir, ".agents", "skills", "old-skill", "SKILL.md")), Equals, true)
 
 	// Simulate a user copying an installed skill (including its manifest) to a new name and editing SKILL.md.
 	srcCBA := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
@@ -1037,16 +1038,16 @@ func (s *MySuite) TestInitPrunePreservesCopiedSkillAndNamesRemoved(c *C) {
 	c.Check(strings.Contains(out, "removed skills: old-skill"), Equals, true, Commentf("out=%s", out))
 	_, statOld := os.Stat(filepath.Join(projectDir, ".agents", "skills", "old-skill"))
 	c.Check(os.IsNotExist(statOld), Equals, true)
-	c.Check(isRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
-	c.Check(isRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
-	c.Check(isRegularFile(filepath.Join(copiedDir, skillManifestName)), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(copiedDir, skillManifestName)), Equals, true)
 
 	// Even with --force, a renamed copy whose directory name does not match manifest.skill stays untouched.
 	initFlags.force = true
 	_, err = runInitForTest(c)
 	c.Assert(err, IsNil)
-	c.Check(isRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
-	c.Check(isRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
 }
 
 func (s *MySuite) TestInitPruneRejectsUncleanTraversalAndSymlinkParent(c *C) {
@@ -1065,17 +1066,20 @@ func (s *MySuite) TestInitPruneRejectsUncleanTraversalAndSymlinkParent(c *C) {
 	c.Assert(os.WriteFile(linkedVictim, []byte("keep linked\n"), 0o644), IsNil)
 
 	skillDir := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
-	c.Assert(os.Symlink(filepath.Join("..", "..", "..", "shared-notes"), filepath.Join(skillDir, "linked-sub")), IsNil)
+	symlinkCreated := os.Symlink(filepath.Join("..", "..", "..", "shared-notes"), filepath.Join(skillDir, "linked-sub")) == nil
 
 	manifestPath := filepath.Join(skillDir, skillManifestName)
 	raw, err := os.ReadFile(manifestPath)
 	c.Assert(err, IsNil)
 	var m skillManifest
 	c.Assert(json.Unmarshal(raw, &m), IsNil)
+	invalidKeys := []string{"./SKILL.md", "references//cat.md", "../../../victim.txt"}
 	m.Files["./SKILL.md"] = sha256Hex([]byte("x"))
 	m.Files["references//cat.md"] = sha256Hex([]byte("ref v1\n"))
 	m.Files["../../../victim.txt"] = sha256Hex([]byte("keep root\n"))
-	m.Files["linked-sub/secret.md"] = sha256Hex([]byte("keep linked\n"))
+	if symlinkCreated {
+		m.Files["linked-sub/secret.md"] = sha256Hex([]byte("keep linked\n"))
+	}
 	updated, err := json.Marshal(m)
 	c.Assert(err, IsNil)
 	c.Assert(os.WriteFile(manifestPath, updated, 0o644), IsNil)
@@ -1083,11 +1087,40 @@ func (s *MySuite) TestInitPruneRejectsUncleanTraversalAndSymlinkParent(c *C) {
 	initFlags.force = true
 	out, err := runInitForTest(c)
 	c.Assert(err, IsNil)
-	c.Check(strings.Contains(out, "ignoring invalid manifest entry"), Equals, true, Commentf("out=%s", out))
-	c.Check(isRegularFile(filepath.Join(skillDir, "SKILL.md")), Equals, true)
-	c.Check(isRegularFile(filepath.Join(skillDir, "references", "cat.md")), Equals, true)
-	c.Check(isRegularFile(rootVictim), Equals, true)
-	c.Check(isRegularFile(linkedVictim), Equals, true)
+	for _, key := range invalidKeys {
+		wantWarn := "WARNING: ignoring invalid manifest entry \"" + key + "\""
+		c.Check(strings.Contains(out, wantWarn), Equals, true, Commentf("missing %q in out=%s", wantWarn, out))
+	}
+	wantStats := "(0 installed, 0 updated, 4 unchanged)"
+	if symlinkCreated {
+		c.Check(strings.Contains(out, "WARNING: skipping removed file under symlinked directory"), Equals, true, Commentf("out=%s", out))
+		wantStats = "(0 installed, 0 updated, 4 unchanged, 1 skipped)"
+	}
+	c.Check(strings.Contains(out, filepath.Join(projectDir, ".agents", "skills")+" "+wantStats), Equals, true, Commentf("want %q in out=%s", wantStats, out))
+	c.Check(hasRegularFile(filepath.Join(skillDir, "SKILL.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(skillDir, "references", "cat.md")), Equals, true)
+	c.Check(hasRegularFile(rootVictim), Equals, true)
+	c.Check(hasRegularFile(linkedVictim), Equals, true)
+}
+
+func (s *MySuite) TestInitPruneIgnoresRemovedFileWhenParentIsRegularFile(c *C) {
+	shareDir, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+
+	// Remove references/ from the packaged skill and replace the installed directory with a user file.
+	c.Assert(os.RemoveAll(filepath.Join(shareDir, "skills", "cluster-blueprint-assistant", "references")), IsNil)
+	refPath := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant", "references")
+	c.Assert(os.RemoveAll(refPath), IsNil)
+	c.Assert(os.WriteFile(refPath, []byte("user note\n"), 0o644), IsNil)
+
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	got, err := os.ReadFile(refPath)
+	c.Assert(err, IsNil)
+	c.Check(string(got), Equals, "user note\n")
 }
 
 func (s *MySuite) TestInitUpsertMarkerBlockRejectsUnclosedFence(c *C) {
@@ -1139,7 +1172,260 @@ func (s *MySuite) TestInitConcurrentAtomicWritesLeaveNoWarningsOrTempFiles(c *C)
 	}
 }
 
-func isRegularFile(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
+func (s *MySuite) TestInitActiveSkillRejectsMismatchedManifestAndPreflightsForcePerm(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+
+	// Copy cluster-blueprint-assistant (including its manifest) over xpk-to-clustertoolkit.
+	agentsSkills := filepath.Join(projectDir, ".agents", "skills")
+	srcCBA := filepath.Join(agentsSkills, "cluster-blueprint-assistant")
+	dstXPK := filepath.Join(agentsSkills, "xpk-to-clustertoolkit")
+	c.Assert(os.RemoveAll(dstXPK), IsNil)
+	c.Assert(os.MkdirAll(filepath.Join(dstXPK, "references"), 0o755), IsNil)
+	for _, rel := range []string{skillManifestName, "SKILL.md", filepath.Join("references", "cat.md")} {
+		raw, rerr := os.ReadFile(filepath.Join(srcCBA, rel))
+		c.Assert(rerr, IsNil)
+		c.Assert(os.WriteFile(filepath.Join(dstXPK, rel), raw, 0o644), IsNil)
+	}
+	claudeSkills := filepath.Join(projectDir, ".claude", "skills")
+	c.Assert(os.RemoveAll(claudeSkills), IsNil)
+
+	_, err = runInitForTest(c)
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), `manifest belongs to skill "cluster-blueprint-assistant"`), Equals, true, Commentf("err=%v", err))
+	_, statClaude := os.Stat(claudeSkills)
+	c.Check(os.IsNotExist(statClaude), Equals, true)
+
+	// Under --force, colliding files are overwritten without deleting unrelated files from the copied skill.
+	initFlags.force = true
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(hasRegularFile(filepath.Join(dstXPK, "references", "cat.md")), Equals, true)
+	c.Check(hasRegularFile(filepath.Join(dstXPK, "scripts", "helper.sh")), Equals, true)
+	raw, err := os.ReadFile(filepath.Join(dstXPK, skillManifestName))
+	c.Assert(err, IsNil)
+	var m skillManifest
+	c.Assert(json.Unmarshal(raw, &m), IsNil)
+	c.Check(m.Skill, Equals, "xpk-to-clustertoolkit")
+	_, tracksOldRef := m.Files["references/cat.md"]
+	c.Check(tracksOldRef, Equals, false)
+
+	// Under --force, an unreadable manifest in the second target must still fail in preflight before rewriting the first target.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		claudeManifest := filepath.Join(claudeSkills, "xpk-to-clustertoolkit", skillManifestName)
+		c.Assert(os.Chmod(claudeManifest, 0o000), IsNil)
+		defer func() { _ = os.Chmod(claudeManifest, 0o644) }()
+		c.Assert(os.RemoveAll(agentsSkills), IsNil)
+		_, err = runInitForTest(c)
+		c.Assert(err, NotNil)
+		_, statAgents := os.Stat(agentsSkills)
+		c.Check(os.IsNotExist(statAgents), Equals, true)
+	}
+}
+
+func (s *MySuite) TestInitRemovedSkillCorruptManifestWarningOmitsForce(c *C) {
+	shareDir, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	oldDir := filepath.Join(shareDir, "skills", "old-skill")
+	c.Assert(os.MkdirAll(oldDir, 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(oldDir, "SKILL.md"), []byte("# Old\n"), 0o644), IsNil)
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+
+	c.Assert(os.RemoveAll(oldDir), IsNil)
+	installedOldManifest := filepath.Join(projectDir, ".agents", "skills", "old-skill", skillManifestName)
+	c.Assert(os.WriteFile(installedOldManifest, []byte("{broken"), 0o644), IsNil)
+
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(out, "corrupt skill manifest"), Equals, true, Commentf("out=%s", out))
+	c.Check(strings.Contains(out, "manually"), Equals, true, Commentf("out=%s", out))
+	c.Check(strings.Contains(out, "--force"), Equals, false, Commentf("out=%s", out))
+
+	// Active skill corrupt manifest error retains errCorruptManifest wrapping and the --force hint.
+	root, err := os.OpenRoot(projectDir)
+	c.Assert(err, IsNil)
+	defer root.Close()
+	_, activeErr := readActiveSkillManifest(root, projectDir, filepath.Join(".agents", "skills", "old-skill", skillManifestName), "old-skill", false)
+	c.Assert(activeErr, NotNil)
+	c.Check(errors.Is(activeErr, errCorruptManifest), Equals, true)
+	c.Check(strings.Contains(activeErr.Error(), "re-run with --force to recreate"), Equals, true)
+
+	// Missing manifest returns quietly without printing (<nil>).
+	c.Assert(os.Remove(installedOldManifest), IsNil)
+	var buf bytes.Buffer
+	var st syncStats
+	removed, perr := pruneOneRemovedSkill(&buf, root, projectDir, filepath.Join(".agents", "skills", "old-skill"), false, &st)
+	c.Assert(perr, IsNil)
+	c.Check(removed, Equals, false)
+	c.Check(buf.String(), Equals, "")
+}
+
+func (s *MySuite) TestInitRefusesProjectInstallInsideExtractedBundle(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	bundleDir := c.MkDir()
+	seedFakeSkillsShare(c, bundleDir)
+	c.Assert(os.MkdirAll(filepath.Join(bundleDir, "examples"), 0o755), IsNil)
+	fakeBin := filepath.Join(bundleDir, "gcluster")
+	c.Assert(os.WriteFile(fakeBin, []byte("bin"), 0o755), IsNil)
+	gclusterExecutable = func() string { return fakeBin }
+
+	subDir := filepath.Join(bundleDir, "nested")
+	c.Assert(os.MkdirAll(subDir, 0o755), IsNil)
+	c.Assert(os.Chdir(subDir), IsNil)
+
+	_, err := runInitForTest(c)
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), "inside the gcluster skills directory"), Equals, true, Commentf("err=%v", err))
+
+	// User scope still works when invoked from inside an extracted bundle.
+	initFlags.skills = "user"
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+}
+
+func (s *MySuite) TestInitConcurrentUpgradePruningIgnoresMissingFiles(c *C) {
+	shareDir, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	v1Skills, err := discoverRuntimeSkills(filepath.Join(shareDir, "skills"))
+	c.Assert(err, IsNil)
+	c.Assert(os.Remove(filepath.Join(shareDir, "skills", "cluster-blueprint-assistant", "references", "cat.md")), IsNil)
+	v2Skills, err := discoverRuntimeSkills(filepath.Join(shareDir, "skills"))
+	c.Assert(err, IsNil)
+	relTargets := []string{filepath.Join(".agents", "skills")}
+
+	for trial := 0; trial < 8; trial++ {
+		projectDir := c.MkDir()
+		var seedBuf bytes.Buffer
+		c.Assert(installSkillsToTargets(&seedBuf, v1Skills, projectDir, relTargets, "1.0.0", false), IsNil)
+		const workers = 6
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				var buf bytes.Buffer
+				errs[idx] = installSkillsToTargets(&buf, v2Skills, projectDir, relTargets, "2.0.0", false)
+			}(i)
+		}
+		wg.Wait()
+		for i := 0; i < workers; i++ {
+			c.Assert(errs[i], IsNil, Commentf("trial=%d worker=%d", trial, i))
+		}
+	}
+}
+
+func (s *MySuite) TestInitSkipsEmptyManifestWhenUnmanagedFolderFullySkipped(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	cbaDir := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
+	c.Assert(os.MkdirAll(filepath.Join(cbaDir, "references"), 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(cbaDir, "SKILL.md"), []byte("custom skill\n"), 0o644), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(cbaDir, "references", "cat.md"), []byte("custom ref\n"), 0o644), IsNil)
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(hasRegularFile(filepath.Join(cbaDir, skillManifestName)), Equals, false)
+}
+
+func (s *MySuite) TestInitPeerSymlinkTrailingSlashAndPendingTarget(c *C) {
+	// Trailing slash against an existing peer directory.
+	_, proj1, _, restore1 := setupInitEnv(c)
+	defer restore1()
+	c.Assert(os.MkdirAll(filepath.Join(proj1, ".agents", "skills"), 0o755), IsNil)
+	c.Assert(os.MkdirAll(filepath.Join(proj1, ".claude"), 0o755), IsNil)
+	if err := os.Symlink("../.agents/skills/", filepath.Join(proj1, ".claude", "skills")); err != nil {
+		c.Skip("symlinks not supported: " + err.Error())
+	}
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Count(out, "Synced "), Equals, 1)
+
+	// Pre-created .claude/skills -> ../.agents/skills before .agents/skills exists.
+	_, proj2, _, restore2 := setupInitEnv(c)
+	defer restore2()
+	c.Assert(os.MkdirAll(filepath.Join(proj2, ".claude"), 0o755), IsNil)
+	c.Assert(os.Symlink("../.agents/skills", filepath.Join(proj2, ".claude", "skills")), IsNil)
+	out, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Count(out, "Synced "), Equals, 1)
+	c.Check(hasRegularFile(filepath.Join(proj2, ".agents", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+
+	// Reverse order: pre-created .agents/skills -> ../.claude/skills before .claude/skills exists.
+	_, proj3, _, restore3 := setupInitEnv(c)
+	defer restore3()
+	c.Assert(os.MkdirAll(filepath.Join(proj3, ".agents"), 0o755), IsNil)
+	c.Assert(os.Symlink("../.claude/skills", filepath.Join(proj3, ".agents", "skills")), IsNil)
+	out, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Count(out, "Synced "), Equals, 1)
+	c.Check(strings.Contains(out, filepath.Join(proj3, ".claude", "skills")), Equals, true, Commentf("out=%s", out))
+	c.Check(hasRegularFile(filepath.Join(proj3, ".claude", "skills", "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+
+	// Mutual symlink cycle must still be rejected.
+	_, proj4, _, restore4 := setupInitEnv(c)
+	defer restore4()
+	c.Assert(os.MkdirAll(filepath.Join(proj4, ".agents"), 0o755), IsNil)
+	c.Assert(os.MkdirAll(filepath.Join(proj4, ".claude"), 0o755), IsNil)
+	c.Assert(os.Symlink("../.claude/skills", filepath.Join(proj4, ".agents", "skills")), IsNil)
+	c.Assert(os.Symlink("../.agents/skills", filepath.Join(proj4, ".claude", "skills")), IsNil)
+	_, err = runInitForTest(c)
+	c.Assert(err, NotNil)
+}
+
+func (s *MySuite) TestInitHelpAndGuardrailSnippetText(c *C) {
+	c.Check(strings.Contains(initCmd.Long, "prune removed files"), Equals, true)
+	forceUsage := initCmd.Flags().Lookup("force").Usage
+	c.Check(strings.Contains(forceUsage, "dropped files"), Equals, true)
+	c.Check(strings.Contains(forceUsage, "corrupt manifests"), Equals, true)
+	appendUsage := initCmd.Flags().Lookup("append-instructions").Usage
+	c.Check(strings.Contains(appendUsage, "AGENTS.md"), Equals, true)
+	c.Check(strings.Contains(appendUsage, "--skills=project"), Equals, true)
+
+	snippet := guardrailSnippet("project")
+	c.Check(strings.Contains(snippet, "before running commands or editing files"), Equals, true)
+	c.Check(strings.Contains(snippet, "generated deployment files (`.tf`, `.tfvars`, `.ghpc/`)"), Equals, true)
+}
+
+func (s *MySuite) TestInitMarkerIndentedAndUTF8BOM(c *C) {
+	snippet := guardrailSnippet("project")
+
+	// 4-space, tab, and space+tab indented markers are code blocks and must remain untouched.
+	for _, indent := range []string{"    ", "\t", "  \t"} {
+		input := "# Doc\n\n" + indent + guardrailStartMark + "\n" + indent + "example\n" + indent + guardrailEndMark + "\n"
+		got, err := upsertMarkerBlock(input, snippet)
+		c.Assert(err, IsNil)
+		c.Check(strings.HasPrefix(got, input), Equals, true, Commentf("indent=%q got=%q", indent, got))
+		c.Check(strings.Contains(got, "\n"+snippet+"\n"), Equals, true)
+	}
+
+	// Up to 3 leading spaces still counts as a standalone marker.
+	indented3 := "   " + guardrailStartMark + "\nold\n   " + guardrailEndMark + "\n"
+	got3, err := upsertMarkerBlock(indented3, snippet)
+	c.Assert(err, IsNil)
+	c.Check(got3, Equals, snippet+"\n")
+
+	// Line-1 UTF-8 BOM + marker updates in place, preserves the BOM, and stays idempotent.
+	bomMarker := utf8BOM + guardrailStartMark + "\nold\n" + guardrailEndMark + "\n"
+	gotBOM, err := upsertMarkerBlock(bomMarker, snippet)
+	c.Assert(err, IsNil)
+	c.Check(gotBOM, Equals, utf8BOM+snippet+"\n")
+	gotBOMAgain, err := upsertMarkerBlock(gotBOM, snippet)
+	c.Assert(err, IsNil)
+	c.Check(gotBOMAgain, Equals, gotBOM)
+
+	// Line-1 UTF-8 BOM + fenced code block hides markers inside the fence.
+	bomFence := utf8BOM + "```markdown\n" + guardrailStartMark + "\n```\n"
+	gotFence, err := upsertMarkerBlock(bomFence, snippet)
+	c.Assert(err, IsNil)
+	c.Check(gotFence, Equals, bomFence+"\n"+snippet+"\n")
 }
