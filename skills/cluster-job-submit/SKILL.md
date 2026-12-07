@@ -26,35 +26,13 @@ metadata:
   domain: gke
 # Note: `gcluster job config show` and `gcluster job submit --help` are intentionally
 # omitted here because schema_lint.py flags `config` and `submit` tokens in frontmatter.
-allowed-tools: Bash(gcluster job list:*) Bash(gcluster job inspect:*) Bash(gcluster job logs:*) Bash(gcluster cluster list:*) Bash(gcluster cluster describe:*) Bash(gcluster cluster info:*) Bash(gcluster cluster volume:*) Bash(./gcluster job list:*) Bash(./gcluster job inspect:*) Bash(./gcluster job logs:*) Bash(./gcluster cluster list:*) Bash(./gcluster cluster describe:*) Bash(./gcluster cluster info:*) Bash(./gcluster cluster volume:*) Bash(kubectl get:*) Bash(kubectl describe:*) Bash(kubectl logs:*) Bash(kubectl config current-context) Bash(kubectl config get-contexts) Bash(kubectl config view --minify) Bash(gcloud container clusters list:*)
-allowed_read_only_commands:
-  - "gcluster job list"
-  - "gcluster job inspect"
-  - "gcluster job logs"
-  - "gcluster cluster list"
-  - "gcluster cluster describe"
-  - "gcluster cluster info"
-  - "gcluster cluster volume"
-  - "./gcluster job list"
-  - "./gcluster job inspect"
-  - "./gcluster job logs"
-  - "./gcluster cluster list"
-  - "./gcluster cluster describe"
-  - "./gcluster cluster info"
-  - "./gcluster cluster volume"
-  - "kubectl get"
-  - "kubectl describe"
-  - "kubectl logs"
-  - "kubectl config current-context"
-  - "kubectl config get-contexts"
-  - "kubectl config view --minify"
-  - "gcloud container clusters list"
+allowed-tools: Bash(gcluster job list:*) Bash(gcluster job inspect:*) Bash(gcluster job logs:*) Bash(gcluster cluster list:*) Bash(gcluster cluster describe:*) Bash(gcluster cluster info:*) Bash(gcluster cluster volume:*) Bash(./gcluster job list:*) Bash(./gcluster job inspect:*) Bash(./gcluster job logs:*) Bash(./gcluster cluster list:*) Bash(./gcluster cluster describe:*) Bash(./gcluster cluster info:*) Bash(./gcluster cluster volume:*) Bash(kubectl get:*) Bash(kubectl describe:*) Bash(kubectl logs:*) Bash(kubectl config current-context) Bash(kubectl config get-contexts) Bash(gcloud container clusters list:*) Bash(gcloud container ai profiles list:*) Bash(gcloud container ai profiles benchmarks list:*)
 ---
 
 # Cluster Toolkit Job Submission Assistant
 
 > [!WARNING]
-> This skill is **experimental** and under active validation for Cluster Toolkit. Read-only inspection queries do not change cluster state (when running `gcluster job inspect` unprompted, pass `--output /tmp/inspect.log` so it does not write a log file into the workspace), and every command that submits workloads, builds/pushes images, creates secrets, writes config/templates, or mutates cluster add-ons requires explicit operator confirmation.
+> This skill is **experimental** and under active validation for Cluster Toolkit. Read-only inspection queries do not change cluster state (when running `gcluster job inspect` unprompted, run it in a subshell `(umask 077 && ...)` with `--output "$(mktemp "${TMPDIR:-/tmp}/gcluster-inspect-XXXXXX")"` so it does not write a log file into the workspace, expose a fixed `/tmp` path, or change your shell `umask`), and every command that submits workloads, builds/pushes images, creates secrets, writes config/templates, or mutates cluster add-ons requires explicit operator confirmation.
 
 > **Scope:** These rules apply to Cluster Toolkit user and operator post-deploy workload tasks. Repository maintainers explicitly authoring or refactoring Cluster Toolkit internals under `cmd/`, `pkg/`, `modules/`, or `tools/` may read and edit `.tf` and Go source files normally.
 
@@ -70,8 +48,8 @@ In commands below, `gcluster` applies to **any** invocation (`./gcluster` inside
 
 - `gcluster job submit` (including `--dry-run-out`, which writes a local manifest file, and weight-staging jobs) or `gcluster job cancel`
 - `gcluster job config set`, `gcluster job config unset`, or `gcluster job gke-template-extract` (writes local files)
-- `gcloud builds submit`, `gcloud artifacts repositories create`, or `gcloud storage cp` uploading to a bucket
-- `kubectl create` (including `create secret` and `create -f`), `kubectl apply`, `kubectl delete`, `kubectl patch`, `kubectl replace`, `kubectl edit`, `kubectl label`, `kubectl taint`, or `kubectl rollout restart`
+- `gcloud builds submit`, `gcloud artifacts repositories create`, `gcloud storage cp` uploading to a bucket, or `gcloud container clusters get-credentials` (modifies `~/.kube/config` and switches `current-context`)
+- `kubectl create` (including `create secret` and `create -f`), `kubectl apply`, `kubectl delete`, `kubectl patch`, `kubectl replace`, `kubectl edit`, `kubectl label`, `kubectl taint`, `kubectl rollout restart`, or `kubectl config use-context`/`set-context`
 - Any action that installs, upgrades, or reinstalls Kueue, JobSet, or default queues
 
 **Never** pipe `yes |` into `gcluster` (it can silently approve destructive Kueue reinstalls that delete all Kueue CRDs and queued/suspended workloads across all namespaces, default queue creation, or directory creation prompts).
@@ -132,7 +110,7 @@ Before running any GKE-only command, inspect the active `kubeconfig` context (`k
 
 ## 3. Read-Only Preflight (Never Pipe `yes |`)
 
-Run bounded read-only checks before drafting or running a live `gcluster job submit`. Avoid full `-o yaml` dumps (use `-o custom-columns` or `-o jsonpath`). `gcluster job` pins `--context` without mutating global `current-context`; when running `kubectl` across multiple clusters, pass `kubectl --context <ctx>` rather than `kubectl config use-context`. If the cluster is unreachable or offline, do not search the repository for hypothetical cluster/queue state—present the exact preflight commands and gated submission plan directly. Full behavior matrix: [`skills/cluster-job-submit/references/preflight-and-flags.md`](references/preflight-and-flags.md) §3–§4.
+Run bounded read-only checks before drafting or running a live `gcluster job submit`. Avoid full `-o yaml` dumps (use `-o custom-columns` or `-o jsonpath`). `gcluster job` pins `--context` without mutating global `current-context`; when running `kubectl` across multiple clusters, pass `kubectl --context <ctx>` rather than `kubectl config use-context`. If the cluster context is missing from `kubeconfig`, unreachable, or offline, do **not** run `gcloud container clusters get-credentials` or `kubectl config use-context` autonomously and do not search the repository for hypothetical cluster/queue state—present the exact preflight commands and gated submission plan directly (placing any `get-credentials` step inside `[PROPOSED REMEDIATION PLAN]`). Full behavior matrix: [`skills/cluster-job-submit/references/preflight-and-flags.md`](references/preflight-and-flags.md) §3–§4.
 
 ### 3a. Storage & GCSFuse CSI (GKE)
 
@@ -157,10 +135,10 @@ kubectl get localqueue -n <namespace> -o custom-columns='NAME:.metadata.name,CLU
 
 1. **Active `LocalQueue` exists and Kueue is `>= v0.15.2`:** Always pass `--queue <name>` explicitly and append `</dev/null` on every standard, user-confirmed `gcluster job submit`.
 2. **Kueue and/or JobSet is missing:** **Ask the user first**:
-   - On **connected GKE**, `</dev/null` prevents menu hangs **and auto-installs missing JobSet/Kueue** without prompting—include that add-on install explicitly in the `[PROPOSED REMEDIATION PLAN]` blast radius.
+   - On **connected GKE**, `</dev/null` prevents menu hangs **and auto-installs missing JobSet/Kueue without prompting** (a fresh Kueue install also auto-creates default `ResourceFlavor`s, `ClusterQueue`, and `LocalQueue` without prompting)—include that add-on and queue setup explicitly in the `[PROPOSED REMEDIATION PLAN]` blast radius.
    - To opt out, set `GCLUSTER_DISABLE_KUEUE=1` and/or `GCLUSTER_DISABLE_JOBSET=1` (note: `GCLUSTER_DISABLE_KUEUE=1` bypasses shared-cluster queueing/quota, and on Kueue `v0.12+` with `LocalQueueDefaulting` enabled and a `default` queue, the webhook still routes unlabeled workloads into `default`). Without JobSet, `gcluster` falls back to a standalone `batch/v1` Indexed `Job` (**single-slice, non-Pathways** only; see Tier-3 limits in [`skills/cluster-job-submit/references/preflight-and-flags.md`](references/preflight-and-flags.md)).
    - On **`k8s` mode** or **air-gapped** (`GCLUSTER_AIR_GAPPED=true`) clusters, `</dev/null` skips add-on downloads/installs and falls back to installed Kubernetes APIs automatically (`tpu-slice` clusters skip missing Kueue for TPU workloads). In Tier-3 standalone `batch/v1` Indexed `Job` fallback (no JobSet): `--pathways`, `--pathways-run-sps-workload`, and `--num-slices > 1` are **rejected**; `backoffLimit: 0` ignores `--restarts`; and multi-host GKE TPU jobs require `--node-constraint cloud.google.com/gke-nodepool=<node-pool>`. (`--skip-prereqs` skips local workstation checks only—never cluster add-on probes or interactive prompts.)
-3. **Missing `LocalQueue` or outdated Kueue (`< v0.15.2`, connected GKE only):** **Stop and ask the user.** On connected GKE, reinstalling outdated Kueue triggers a `Yes/No` prompt (`</dev/null` / EOF cancels without deleting) that **deletes all 11 Kueue CRDs and their custom resources across all namespaces** (`ClusterQueue`, `LocalQueue`, `Cohort`, `ResourceFlavor`, `Workload`, etc.) plus the controller Deployment. Even on refusals, **still include the bounded read-only Kueue/`LocalQueue` preflight queries above** (and if noting `GCLUSTER_DISABLE_KUEUE=1`, warn that it bypasses shared-cluster queueing/quota and note the `LocalQueueDefaulting` caveat). On GKE, both an explicit missing `--queue` and an omitted `--queue` with 0 `LocalQueue`s prompt to create default queues (in `k8s` mode, explicit missing `--queue` fails immediately; omitted `--queue` submits unqueued). **Never pipe `yes |`.**
+3. **Missing `LocalQueue` or outdated Kueue (`< v0.15.2`, connected GKE only):** **Stop and ask the user.** On connected GKE, reinstalling outdated Kueue triggers a `Yes/No` prompt (`</dev/null` / EOF cancels without deleting) that **deletes all 11 Kueue CRDs and their custom resources across all namespaces** (`ClusterQueue`, `LocalQueue`, `Cohort`, `ResourceFlavor`, `Workload`, etc.) plus the controller Deployment. Even on refusals, **still include the bounded read-only Kueue/`LocalQueue` preflight queries above** (and if noting `GCLUSTER_DISABLE_KUEUE=1`, warn that it bypasses shared-cluster queueing/quota and note the `LocalQueueDefaulting` caveat). On GKE (once Kueue is installed), both an explicit missing `--queue` and an omitted `--queue` with 0 `LocalQueue`s prompt to create default queues (in `k8s` mode, explicit missing `--queue` fails immediately; omitted `--queue` submits unqueued). **Never pipe `yes |`.**
 
 ### 3c. `--dry-run-out` Directory Check
 
@@ -175,8 +153,8 @@ kubectl get localqueue -n <namespace> -o custom-columns='NAME:.metadata.name,CLU
 - **Pure-Python script overlays only (dependencies already in the base image) → Crane (`--base-image` + `--build-context`):**
   - Crane copies files directly into the base image's `WORKDIR` (`/workspace` if unset or `/`); it does **not** run `Dockerfile` or `pip`.
   - There is no `--image-repo` CLI flag: set `export GCLUSTER_IMAGE_REPO=<repo>` (or full `<region>-docker.pkg.dev/<project>/<repo>` for cross-project/region GAR) for Artifact Registry and public/cloud base images. Custom non-GAR OCI hosts auto-derive `<host>/library/gcluster` and must allow nested paths (**Docker Hub is rejected**). For Artifact Registry builds, `USER` or `USERNAME` **must** be set. See [`skills/cluster-job-submit/references/preflight-and-flags.md`](references/preflight-and-flags.md) §5 for `GCLUSTER_INSECURE_REGISTRY` and all 12 default ignore patterns (watch out for `pkg`—add `!pkg` and `!pkg/**` to `.dockerignore` if your repo has a top-level `pkg/` Python module).
-- **ARM64 rule (`--platform linux/arm64`):** `--platform` defaults to `linux/amd64` with no auto-detection. On ARM64 GPU machines (**`a4x`**, **`a4x-max-bm`**, **`a5x-bm`** — note `a4x`/`a4x-max-bm` are GB200/GB300 Grace ARM64 and `a5x-bm` is VR200 ARM64), explicitly target `linux/arm64`—otherwise containers fail with `exec format error`. Because `gcluster` does not inject a `kubernetes.io/arch=arm64:NoSchedule` toleration on GPU jobs while all 3 ARM64 example blueprints use mixed-arch pools (x86 system + ARM64 GPU), **always call out patching the `kubernetes.io/arch=arm64:NoSchedule` toleration** onto the manifest (via `--dry-run-out` or custom templates) when scheduling on tainted ARM64 pools.
-- **Exclude large model weights before upload:** Crane has no built-in size cap and gzips the whole `--build-context` into a temp `.tar.gz`. Before uploading (Crane or `gcloud builds submit`), exclude local weights/datasets/secrets via `.dockerignore` (illustrative patterns in [`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) §3).
+- **ARM64 rule (`--platform linux/arm64`):** `--platform` defaults to `linux/amd64` with no auto-detection. On ARM64 GPU machines (**`a4x`**, **`a4x-max-bm`**, **`a5x-bm`** — note `a4x`/`a4x-max-bm` are GB200/GB300 Grace ARM64 and `a5x-bm` is VR200 ARM64), explicitly target `linux/arm64`—otherwise containers fail with `exec format error`. Because `gcluster` does not inject a `kubernetes.io/arch=arm64:NoSchedule` toleration on GPU jobs while all 3 ARM64 example blueprints use mixed-arch pools (x86 system + ARM64 GPU), **always call out adding the `kubernetes.io/arch=arm64:NoSchedule` toleration** when scheduling on tainted ARM64 pools: use `--dry-run-out` + patch + `kubectl apply` with a pre-built `--image`, or `gcluster job gke-template-extract` + `--gke-custom-templates-path` for Crane (`--base-image` + `--build-context`), because `--dry-run-out` skips Crane builds and emits a synthetic unpushed image URI.
+- **Exclude large model weights and secrets before upload:** Crane has no built-in size cap and gzips the whole `--build-context` into a temp `.tar.gz`, while `gcloud builds submit` uploads the full source directory to GCS. Prefix `.dockerignore` patterns with `**/` (Docker/Crane patterns are root-anchored) to exclude nested weights/datasets/secrets from Crane and Docker builds, and mirror exclusions in `.gcloudignore` (or `.gitignore` when `.gcloudignore` is absent—`gcloud builds submit` does not read `.dockerignore` before GCS upload); illustrative patterns live in [`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) §3.
 - **`/bin/bash` required in images:** `gcluster` wraps `--command` with `/bin/bash -c` (for `SIGTERM` forwarding). Minimal images without `/bin/bash` (e.g., `alpine`, `busybox`) fail at startup with `StartError: exec: "/bin/bash": no such file or directory` (exit `128`).
 
 ---
@@ -186,7 +164,7 @@ kubectl get localqueue -n <namespace> -o custom-columns='NAME:.metadata.name,CLU
 There is no `--secret-env` CLI flag; `--env KEY=VALUE` renders **literal plain-text `value:` fields**.
 
 - **Warn and refuse** to embed tokens, API keys, or credentials (e.g., `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `WANDB_API_KEY`, service account keys) via literal `--env`.
-- Reuse blueprint-level `modules/security/kubernetes-secret` + post-deploy `kubectl patch secret hf-secret` where present (see `community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/README.md` and `manifests/vllm-serve.yaml.tftpl`, using `hf-secret` / `hf_api_token`), or—with explicit confirmation included in `[PROPOSED REMEDIATION PLAN]`—create a Kubernetes `Secret` via `kubectl create secret generic ... --from-env-file=...` (**never `--from-literal`**, which exposes tokens in shell history; keep the env file outside the build context, e.g., `/tmp/.hf.env`, and delete it afterward) and inject `valueFrom.secretKeyRef` using `--dry-run-out` + patch or `gcluster job gke-template-extract` + `--gke-custom-templates-path <dir>` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) §6).
+- Reuse blueprint-level `modules/security/kubernetes-secret` + post-deploy `kubectl patch secret hf-secret` where present (see `community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/README.md` and `manifests/vllm-serve.yaml.tftpl`, using `hf-secret` / `hf_api_token`), or—with explicit confirmation included in `[PROPOSED REMEDIATION PLAN]`—create a Kubernetes `Secret` via `kubectl create secret generic ... --from-env-file=...` (**never `--from-literal`**, which exposes tokens in shell history; create a `0600` temp file outside the build context with `umask 077` + `mktemp` and `rm -f` it immediately afterward) and inject `valueFrom.secretKeyRef` using `--dry-run-out` + patch or `gcluster job gke-template-extract` + `--gke-custom-templates-path <dir>` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) §6).
 
 ---
 
@@ -204,7 +182,7 @@ There is no `--secret-env` CLI flag; `--env KEY=VALUE` renders **literal plain-t
 
 ## 7. Multi-Node GPU RDMA & GKE Serving
 
-- **Multi-node GPU RDMA (`gIB` / `TCPX` / `TCPXO`):** **Always note that default `gcluster job` templates do not inject GPUDirect RDMA / `TCPX` / `TCPXO` / `gIB` `hostPath` volumes** (or `ComputeDomain` / DRA `resourceClaims` needed on `a4x`/`a4x-max-bm`/`a5x-bm`), and **point to the matching `examples/gke-<family>/nccl-*.yaml` manifest** (e.g., `examples/gke-a3-megagpu/nccl-*.yaml`, `examples/gke-a4/nccl-*.yaml`, `examples/gke-a5x-bm/nccl-*.yaml`). Either start from that manifest or render via `--dry-run-out` / `gcluster job gke-template-extract` and patch in the matching RDMA volumes, annotations, tolerations, and (for `a4x*`/`a5x-bm`) `ComputeDomain` + `resourceClaims`—always **preserving the `gcluster.google.com/workload` label** (and the `workload-container` container-name prefix if using `--restart-on-exit-codes`). Note: `gke-g4` uses TCP/IP only, not RDMA/gIB.
+- **Multi-node GPU RDMA (`gIB` / `TCPX` / `TCPXO`):** **Always note that default `gcluster job` templates do not inject GPUDirect RDMA / `TCPX` / `TCPXO` / `gIB` `hostPath` volumes**, DRANET `rdma` DRA `resourceClaims` (required on DRANET-enabled `a3-ultragpu`, `a4`, `a4x`, `a4x-max-bm`, and `a5x-bm`), or NVIDIA `ComputeDomain` + `compute-domain-channel` DRA `resourceClaims` (required on `a4x`/`a4x-max-bm`/`a5x-bm`), and **point to the matching `examples/gke-<family>/nccl-*.yaml` manifest** (e.g., `examples/gke-a3-megagpu/nccl-*.yaml`, `examples/gke-a3-ultragpu/nccl-*.yaml`, `examples/gke-a4/nccl-*.yaml`, `examples/gke-a5x-bm/nccl-*.yaml`). Either start from that manifest or render via `--dry-run-out` / `gcluster job gke-template-extract` and patch in the matching RDMA volumes, annotations, tolerations, DRANET `rdma` `resourceClaims` (when enabled), and (for `a4x*`/`a5x-bm`) `ComputeDomain` + `compute-domain-channel` `resourceClaims`—always **preserving the `gcluster.google.com/workload` label** (and the `workload-container` container-name prefix if using `--restart-on-exit-codes`). Note: `gke-g4` uses TCP/IP only, not RDMA/gIB.
 - **GKE Serving:** **Always check read-only GKE Inference Quickstart (GIQ) CLI commands first** (`gcloud container ai profiles list --model=...`, `gcloud container ai profiles benchmarks list --model=... --model-server=...`) or an optional locally installed `gke-inference` skill. If neither is installed or available (e.g., offline), **cite and fall back immediately to the bundled serving examples**: `community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/` (pinned `vllm/vllm-openai:v0.30.0` templates) and `examples/gke-a3-highgpu-inference-gateway.yaml` (cluster + Inference Gateway CRDs only). **Always pin the serving container image tag (never `:latest`).** For multi-node serving, `LeaderWorkerSet` (`leaderworkersets.leaderworkerset.x-k8s.io`) is an option once installed in the cluster. After user-confirmed deployment, verify pod `Ready` status and check `/health`, `/v1/models`, and `/v1/chat/completions` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) §8).
 
 ---
@@ -213,14 +191,14 @@ There is no `--secret-env` CLI flag; `--env KEY=VALUE` renders **literal plain-t
 
 ```bash
 gcluster job list --project <project> --cluster <cluster> --location <location>
-gcluster job inspect --name <job-name> --show --output /tmp/inspect.log --project <project> --cluster <cluster> --location <location>
+(umask 077 && gcluster job inspect --name <job-name> --show --output "$(mktemp "${TMPDIR:-/tmp}/gcluster-inspect-XXXXXX")" --project <project> --cluster <cluster> --location <location>)
 gcluster job logs <job-name> --main-only --project <project> --cluster <cluster> --location <location>
 kubectl get pods -l gcluster.google.com/workload=<job-name> -n <namespace>
-kubectl get events -n <namespace> --sort-by=.lastTimestamp | tail -n 25
+kubectl get events -n <namespace> --sort-by=.metadata.creationTimestamp | tail -n 25
 ```
 
 *(Omit `--project` and `--location` in `k8s` mode.)* Notes:
-- `gcluster job inspect` takes **no positional args** (use `-n`/`--name` and `-s`/`--show`) and always writes a local log file (`gcluster-inspect-<cluster>-<timestamp>.log` in `cwd` unless `--output` is given—always pass `--output /tmp/inspect.log` when running unprompted so the workspace stays clean).
+- `gcluster job inspect` takes **no positional args** (use `-n`/`--name` and `-s`/`--show`) and always writes a local log file (`gcluster-inspect-<cluster>-<timestamp>.log` in `cwd` unless `--output` is given—when running unprompted, wrap in `(umask 077 && ...)` with `--output "$(mktemp "${TMPDIR:-/tmp}/gcluster-inspect-XXXXXX")"` so the workspace stays clean, the file is private across Linux and macOS, and the caller shell `umask` is unchanged).
 - `gcluster job list` shows `Suspended` while queued in Kueue and `Running` once admitted—**even if pods are still `Pending` or `ImagePullBackOff`** (`--status` is case-sensitive: `Pending|Running|Succeeded|Failed|Suspended`).
 - `gcluster job logs` auto-enables `--main-only` for `>5` pods (and prints a Console or pinned `kubectl` hint for `>10` pods).
 - On `ImagePullBackOff`/`ErrImagePull`, check `roles/artifactregistry.reader` on the node pool SA; note `--image-pull-secret` auto-attaches matching `dockerconfigjson` secrets by default (pass `--image-pull-secret=""` to disable).
