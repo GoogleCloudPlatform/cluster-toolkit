@@ -154,6 +154,7 @@ deployment_groups:
       enable_cloud_router: false
       enable_cloud_nat: false
       enable_internal_traffic: false
+      enable_iap_ssh_ingress: false
       subnetworks:
       - subnet_name: $(vars.deployment_name)-rdma-sub-0
         subnet_region: $(vars.region)

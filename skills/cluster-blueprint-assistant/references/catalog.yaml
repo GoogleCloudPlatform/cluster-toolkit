@@ -139,7 +139,7 @@ blueprints:
     use: [network]
   - id: h4d-rdma-net
     source: modules/network/vpc
-    settings: [enable_cloud_nat, enable_cloud_router, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
+    settings: [enable_cloud_nat, enable_cloud_router, enable_iap_ssh_ingress, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
   - id: homefs
     source: modules/file-system/filestore
     use: [network]
