@@ -155,9 +155,10 @@ type PathwaysJobDefinition struct {
 	WorkerArgs string // Default: ""
 
 	// Custom Environment Variables for Pathways components
-	ProxyEnv  map[string]string
-	ServerEnv map[string]string
-	WorkerEnv map[string]string
+	ProxyEnv   map[string]string
+	ServerEnv  map[string]string
+	WorkerEnv  map[string]string
+	SidecarEnv map[string]string
 
 	// Pathways-specific sidecars
 	ColocatedPythonSidecarImage string // Default: ""
@@ -328,7 +329,7 @@ func hasPathwaysFields(job JobDefinition) bool {
 	if job.IsPathwaysJob || p.DeploySPS || p.Headless || p.ElasticSlices != 0 || p.MaxSliceRestarts != 0 {
 		return true
 	}
-	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 {
+	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 || len(p.SidecarEnv) > 0 {
 		return true
 	}
 	return cmp.Or(

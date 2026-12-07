@@ -927,6 +927,7 @@ type jobSetTemplateData struct {
 	PathwaysProxyEnv              EnvVars
 	PathwaysServerEnv             EnvVars
 	PathwaysWorkerEnv             EnvVars
+	PathwaysSidecarEnv            EnvVars
 	IsTPU                         bool
 	TPUCommPortEnabled            bool
 	IsGPU                         bool
