@@ -164,6 +164,12 @@ func TestValidateCPURequestPreflight(t *testing.T) {
 		{name: "missing compute-type rejected when required", cpuReq: "4", requireComputeType: true, wantErr: "--compute-type is required"},
 		{name: "missing compute-type allowed when optional in k8s mode", cpuReq: "4", memReq: "8Gi", requireComputeType: false},
 		{name: "accelerator rejected", computeType: "v6e-8", cpuReq: "4", isAccel: true, requireComputeType: true, wantErr: "not accelerator compute type"},
+		{name: "nvidia gpu resource rejected", computeType: "nvidia.com/gpu", cpuReq: "4", requireComputeType: false, wantErr: "not accelerator compute type"},
+		{name: "nvidia shared gpu resource rejected", computeType: "nvidia.com/gpu.shared", memReq: "8Gi", requireComputeType: false, wantErr: "not accelerator compute type"},
+		{name: "nvidia mig resource rejected", computeType: "nvidia.com/mig-1g.5gb", cpuReq: "2", requireComputeType: false, wantErr: "not accelerator compute type"},
+		{name: "amd gpu resource rejected", computeType: "amd.com/gpu", cpuReq: "4", requireComputeType: false, wantErr: "not accelerator compute type"},
+		{name: "uppercase amd gpu resource rejected", computeType: "AMD.COM/GPU", cpuReq: "4", requireComputeType: false, wantErr: "not accelerator compute type"},
+		{name: "intel gpu resource rejected", computeType: "gpu.intel.com/xe", memReq: "16Gi", requireComputeType: false, wantErr: "not accelerator compute type"},
 		{name: "invalid cpu rejected", computeType: "n2-standard-32", cpuReq: "0", requireComputeType: true, wantErr: "positive Kubernetes quantity"},
 		{name: "invalid memory rejected", computeType: "n2-standard-32", memReq: "64GB", requireComputeType: true, wantErr: "invalid --memory quantity"},
 	} {

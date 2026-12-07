@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -63,6 +64,8 @@ const (
 	jobSetWaitLogInterval = 30 * time.Second
 	// kubectlReadTimeout bounds one kubectl read made while diagnosing a webhook or inspecting cluster resources.
 	kubectlReadTimeout = "--request-timeout=10s"
+	// kubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
+	kubectlWriteTimeout = "--request-timeout=30s"
 
 	// disableKueueEnvVar pins Kueue off for the current submission.
 	disableKueueEnvVar = "GCLUSTER_DISABLE_KUEUE"
@@ -181,7 +184,7 @@ func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
 	if err != nil {
 		return err
 	}
-	if err := g.applyManifestFile(manifestPath, ""); err != nil {
+	if err := g.applyManifestFile(manifestPath); err != nil {
 		return fmt.Errorf("%w\nJobSet may now be partly installed, and later runs of gcluster will not modify it. To finish the installation, run:\n  %s",
 			err, kubectlCommandLine(g.kubeContext, "apply", "-f", manifestPath))
 	}
@@ -551,7 +554,7 @@ func (g *GKEOrchestrator) injectTolerationsAndLabels(data map[interface{}]interf
 	if !ok {
 		return
 	}
-	appendControllerTolerations(podSpec)
+	g.appendControllerTolerations(podSpec)
 
 	if podMeta, ok := template["metadata"].(map[interface{}]interface{}); ok {
 		labels, ok := podMeta["labels"].(map[interface{}]interface{})
@@ -591,51 +594,98 @@ func matchDeploymentPodSpec(data map[interface{}]interface{}, deployNames ...str
 	return podSpec, template, ok
 }
 
-func appendControllerTolerations(podSpec map[interface{}]interface{}) {
-	tolerations := []interface{}{
-		map[interface{}]interface{}{
-			"key":      "nvidia.com/gpu",
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
-		map[interface{}]interface{}{
-			"key":      k8s.GKESystemTaintKey,
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
+func (g *GKEOrchestrator) discoveredControllerGPUResources() []string {
+	if g == nil || g.inventory == nil {
+		return nil
 	}
-
-	if existingTolerations, ok := podSpec["tolerations"].([]interface{}); ok {
-		podSpec["tolerations"] = append(existingTolerations, tolerations...)
-	} else {
-		podSpec["tolerations"] = tolerations
+	seen := make(map[string]struct{})
+	for _, name := range g.inventory.PoolNames {
+		pool := g.inventory.Pools[name]
+		if !pool.IsGPU {
+			continue
+		}
+		res := normalizeGPUResourceOrKeep(pool.GPUResourceName)
+		if res == "" || res == "nvidia.com/gpu" || strings.EqualFold(res, k8s.GKESystemTaintKey) {
+			continue
+		}
+		seen[res] = struct{}{}
 	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
-// applyManifests saves manifests under ~/.gcluster/generated and applies them. A non-empty namespace is passed
-// as `kubectl apply -n`, so objects that declare no metadata.namespace land in the target namespace; add-on
-// manifests that are cluster-scoped or declare their own namespace pass "".
+func hasNoScheduleExistsToleration(existing []interface{}, key string) bool {
+	for _, raw := range existing {
+		m, ok := raw.(map[interface{}]interface{})
+		if !ok {
+			continue
+		}
+		k, _ := m["key"].(string)
+		op, _ := m["operator"].(string)
+		eff, _ := m["effect"].(string)
+		val, _ := m["value"].(string)
+		if k == key && op == "Exists" && (eff == "" || eff == "NoSchedule") && val == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GKEOrchestrator) appendControllerTolerations(podSpec map[interface{}]interface{}) {
+	if podSpec == nil {
+		return
+	}
+	keys := []string{"nvidia.com/gpu", k8s.GKESystemTaintKey}
+	keys = append(keys, g.discoveredControllerGPUResources()...)
+
+	existing, _ := podSpec["tolerations"].([]interface{})
+	result := append([]interface{}(nil), existing...)
+	for _, key := range keys {
+		if key == "" || hasNoScheduleExistsToleration(result, key) {
+			continue
+		}
+		result = append(result, map[interface{}]interface{}{
+			"key":      key,
+			"operator": "Exists",
+			"effect":   "NoSchedule",
+		})
+	}
+	podSpec["tolerations"] = result
+}
+
+// applyManifests saves manifests under ~/.gcluster/generated and applies them in-process via
+// Server-Side Apply. A non-empty namespace places objects without metadata.namespace into that
+// namespace (matching `kubectl apply -n`); cluster-scoped or self-namespaced manifests pass "".
 func (g *GKEOrchestrator) applyManifests(manifests []byte, filename, namespace string) error {
 	logging.Info("Applying manifests for %s...", filename)
-	filePath, err := writeGeneratedManifest(manifests, filename)
-	if err != nil {
+	if _, err := writeGeneratedManifest(manifests, filename); err != nil {
 		return err
 	}
-	return g.applyManifestFile(filePath, namespace)
+	_, err := g.applyManifestYAML(manifests, namespace)
+	return err
 }
 
-// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
-func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+// ensureGeneratedManifestDir creates and returns ~/.gcluster/generated.
+func ensureGeneratedManifestDir() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get user home directory: %w", err)
 	}
-
 	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
 	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory for generated manifests at %q. Please check your file system permissions for this path: %w", stateDir, err)
 	}
+	return stateDir, nil
+}
 
+// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
+func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+	stateDir, err := ensureGeneratedManifestDir()
+	if err != nil {
+		return "", err
+	}
 	filePath := filepath.Join(stateDir, filename)
 	if err := os.WriteFile(filePath, manifests, 0644); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
@@ -644,20 +694,45 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 	return filePath, nil
 }
 
-func (g *GKEOrchestrator) applyManifestFile(filePath, namespace string) error {
-	args := []string{"apply"}
-	if namespace != "" {
-		args = append(args, "-n", namespace)
-	}
-	res := g.kubectl(append(args, "-f", filePath)...)
+// applyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
+func (g *GKEOrchestrator) applyManifestFile(filePath string) error {
+	// Clear cached negative API-group lookups even on partial apply failure so newly installed CRDs are visible.
+	defer g.gvrCache.reset()
+	res := g.kubectl("apply", "-f", filePath)
 	if res.ExitCode != 0 {
 		out := strings.TrimSpace(strings.TrimSpace(res.Stderr) + "\n" + strings.TrimSpace(res.Stdout))
-		if namespace != "" {
-			return fmt.Errorf("kubectl apply in namespace %q failed with exit code %d: %s", namespace, res.ExitCode, out)
-		}
 		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
 	}
 	logging.Info("Manifests applied successfully.")
+	return nil
+}
+
+// replaceManifests writes manifests to a unique temporary file under ~/.gcluster/generated
+// and executes `kubectl replace -f` so concurrent submissions do not overwrite each other's payload.
+func (g *GKEOrchestrator) replaceManifests(manifests []byte, filename string) error {
+	logging.Info("Replacing manifests for %s...", filename)
+	stateDir, err := ensureGeneratedManifestDir()
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(stateDir, "replace-*-"+filename)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary manifest file for %s: %w", filename, err)
+	}
+	filePath := tmp.Name()
+	defer func() { _ = os.Remove(filePath) }()
+	if _, err := tmp.Write(manifests); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary manifest file %s: %w", filePath, err)
+	}
+	res := g.kubectl("replace", "-f", filePath, kubectlWriteTimeout)
+	if res.ExitCode != 0 {
+		return kubectlCommandError("kubectl replace failed", res)
+	}
+	logging.Info("Manifests replaced successfully.")
 	return nil
 }
 
@@ -1494,51 +1569,13 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	}
 
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-		"--location", location,
-		"--project", g.projectID,
-		"--format=json")
-
-	timeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, location)
-	if err := shell.HandleExecError(res, "gcloud", timeoutMsg); err != nil {
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
+	if err != nil {
 		return "", err
 	}
 
-	if res.ExitCode != 0 {
-		if strings.Contains(res.Stderr, "403") || strings.Contains(strings.ToLower(res.Stderr), "permission denied") {
-			return "", fmt.Errorf("your account lacks the required permission to access cluster '%s' in project '%s'. Please ask your project administrator to grant you the Kubernetes Engine Viewer role (roles/container.viewer)", clusterName, g.projectID)
-		}
-		// If the user specified a zone (location with 3 components, e.g. us-central1-a), try to fallback to the region
-		if len(strings.Split(location, "-")) == 3 {
-			region := shell.ExtractRegion(location)
-			logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", location, region)
-			fallbackRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-				"--location", region,
-				"--project", g.projectID,
-				"--format=json")
-
-			fallbackTimeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in fallback region '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, region)
-			if err := shell.HandleExecError(fallbackRes, "gcloud", fallbackTimeoutMsg); err != nil {
-				return "", err
-			}
-
-			if fallbackRes.ExitCode == 0 {
-				logging.Warn("Cluster '%s' is a regional cluster in '%s'. Found it by falling back from zone '%s'. "+
-					"Note: This does NOT restrict your job to '%s'. To run specifically in '%s', "+
-					"please use the '--node-constraint topology.kubernetes.io/zone=%s' flag.",
-					clusterName, region, location, location, location, location)
-				location = region
-				res = fallbackRes
-			} else {
-				return "", fmt.Errorf("failed to describe GKE cluster %s in zone %s and fallback region %s: %s", clusterName, location, region, res.Stderr)
-			}
-		} else {
-			return "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
-		}
-	}
-
 	var clusterDesc gkeCluster
-	if err := json.Unmarshal([]byte(res.Stdout), &clusterDesc); err != nil {
+	if err := json.Unmarshal(rawDesc, &clusterDesc); err != nil {
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
@@ -1548,7 +1585,7 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
 	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
 
-	return location, nil
+	return resolvedLocation, nil
 }
 
 func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(job *orchestrator.JobDefinition, docRemediationMsg string) error {

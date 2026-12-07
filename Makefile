@@ -58,7 +58,7 @@ install: install-user
 
 endif
 
-tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway
+tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer test-hotfix
 
 format: warn-go-version warn-terraform-version warn-packer-version terraform-format packer-format
 	$(info **************** formatting go code *******************)
@@ -292,7 +292,11 @@ check-cloud-docs:
 	@python3 tools/validate_cloud_docs.py --check-live
 # END OF AGENT SKILLS SECTION
 
-.PHONY: test-agentgateway agentgateway-static
+.PHONY: test-agentgateway agentgateway-static test-hotfix
+test-hotfix:
+	$(info **************** running hotfix workflow unit tests ***************)
+	@python3 -m unittest tools/tests/test_hotfix_version_update.py -v
+
 test-agentgateway:
 	go test ./tests
 	python3 -m unittest tests.test_agentgateway tests.agentgateway_playbook_checks
@@ -300,3 +304,7 @@ test-agentgateway:
 # Requires Helm >= 3.12 and Python packages PyYAML and jsonschema.
 agentgateway-static:
 	python3 tools/validate_configs/agentgateway/validate_static.py
+
+.PHONY: test-ml-diagnostics-installer
+test-ml-diagnostics-installer:
+	python3 -m unittest tests.test_install_ml_diagnostics_agent

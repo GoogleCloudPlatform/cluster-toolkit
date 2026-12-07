@@ -104,6 +104,13 @@ repos:
     files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/test_run_eval\.py)$'
     pass_filenames: false
     require_serial: true
+  - id: hotfix-version-update-tests
+    name: hotfix-version-update-tests
+    entry: python3 tools/tests/test_hotfix_version_update.py
+    language: system
+    files: '^(tools/hotfix-version-update\.sh|tools/create-release-candidate\.sh|tools/cloud-build/babysit/runner\.py|\.github/workflows/(draft|publish)-release-notes\.yml|tools/cloud-build/provision/hotfix-tests\.tf|tools/tests/test_hotfix_version_update\.py)$'
+    pass_filenames: false
+    require_serial: true
   - id: catalog-gen
     name: catalog-gen
     entry: go run ./tools/catalog-gen

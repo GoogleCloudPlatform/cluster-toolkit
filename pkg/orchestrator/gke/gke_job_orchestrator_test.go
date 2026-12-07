@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,6 +104,20 @@ func NewMockExecutor(responses map[string][]shell.CommandResult) *MockExecutor {
 	}
 }
 
+// gcloudFallbackClusterDescriber always delegates to the gcloud CLI fallback in unit tests.
+type gcloudFallbackClusterDescriber struct{}
+
+func (gcloudFallbackClusterDescriber) DescribeCluster(_ context.Context, _, _, _ string) ([]byte, error) {
+	return nil, errGKEAPIFallbackToGCloud
+}
+
+// gcloudFallbackResourcePolicyDescriber always delegates to the gcloud CLI fallback in unit tests.
+type gcloudFallbackResourcePolicyDescriber struct{}
+
+func (gcloudFallbackResourcePolicyDescriber) DescribeResourcePolicy(_ context.Context, _, _, _ string) ([]byte, error) {
+	return nil, errGKEAPIFallbackToGCloud
+}
+
 func newTestGKEOrchestrator(executor Executor) *GKEOrchestrator {
 	return &GKEOrchestrator{
 		executor:          executor,
@@ -111,8 +126,11 @@ func newTestGKEOrchestrator(executor Executor) *GKEOrchestrator {
 		machineCapCache:   make(map[string]MachineTypeCap),
 		submissionSession: newSubmissionSession(),
 		// Never read the developer's real kubeconfig in unit tests.
-		kubeconfigLoader: func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil },
-		preflightClient:  &fakePreflightClient{},
+		kubeconfigLoader:        func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil },
+		preflightClient:         &fakePreflightClient{},
+		clusterDescriber:        gcloudFallbackClusterDescriber{},
+		resourcePolicyDescriber: gcloudFallbackResourcePolicyDescriber{},
+		contextProber:           func(string) (probeOutcome, string) { return probeOK, "" },
 	}
 }
 
@@ -182,6 +200,12 @@ func (m *MockExecutor) assertAllKubectlPinned(t *testing.T, ctx string) {
 	}
 }
 
+type appliedObject struct {
+	GVR       schema.GroupVersionResource
+	Namespace string
+	Object    *unstructured.Unstructured
+}
+
 type MockKubeClient struct {
 	mu                 sync.Mutex
 	Namespace          string
@@ -208,6 +232,11 @@ type MockKubeClient struct {
 	DeleteErrs         map[string]error
 	Deleted            map[string][]string
 	DeletePre          map[string]*metav1.Preconditions
+	Applied            []appliedObject
+	ApplyErr           error
+	ApplyErrs          map[string]error
+	ApplyFunc          func(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
+	ResolveGVRFunc     func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
 	FilterLabels       bool
 	GetFunc            func(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 	ListFunc           func(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error)
@@ -395,6 +424,46 @@ func (m *MockKubeClient) DeleteResource(gvr schema.GroupVersionResource, namespa
 	m.DeletePre[name] = pre
 	m.Deleted[gvr.Resource] = append(m.Deleted[gvr.Resource], name)
 	return nil
+}
+
+func (m *MockKubeClient) ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error {
+	m.mu.Lock()
+	fn := m.ApplyFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(gvr, namespace, obj)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ApplyErrs[gvr.Resource]; err != nil {
+		return err
+	}
+	if m.ApplyErr != nil {
+		return m.ApplyErr
+	}
+	var copied *unstructured.Unstructured
+	if obj != nil {
+		copied = obj.DeepCopy()
+	}
+	m.Applied = append(m.Applied, appliedObject{
+		GVR:       gvr,
+		Namespace: namespace,
+		Object:    copied,
+	})
+	return nil
+}
+
+func (m *MockKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+	m.mu.Lock()
+	fn := m.ResolveGVRFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(gvk)
+	}
+	return schema.GroupVersionResource{}, false, &meta.NoKindMatchError{
+		GroupKind:        gvk.GroupKind(),
+		SearchedVersions: []string{gvk.Version},
+	}
 }
 
 func (m *MockKubeClient) GetCurrentNamespace(clusterName, location, projectID string) (string, error) {
@@ -3415,9 +3484,6 @@ func TestSubmitJob_SkipsConflictCheckOnDryRun(t *testing.T) {
 			"gcloud container clusters get-credentials": {
 				{ExitCode: 0},
 			},
-			"kubectl get --raw /version": {
-				{ExitCode: 0, Stdout: `{}`},
-			},
 			"gcloud compute machine-types describe g2-standard-48": {
 				{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 192000, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 			},
@@ -3920,9 +3986,6 @@ func TestSubmitJob_TelemetryAndTemplateFastFailBeforeImageBuild(t *testing.T) {
 			"gcloud container clusters get-credentials": {
 				{ExitCode: 0},
 			},
-			"kubectl get --raw /version": {
-				{ExitCode: 0, Stdout: `{}`},
-			},
 			"gcloud compute machine-types describe": {
 				{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 			},
@@ -3957,7 +4020,6 @@ func TestSubmitJob_ClusterMountsResetCacheAndFailFastBeforePinTelemetry(t *testi
 			{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[{"name":"tpu-pool","initialNodeCount":2,"config":{"machineType":"ct6e-standard-4t"}}]}`},
 		},
 		"gcloud container clusters get-credentials": {{ExitCode: 0}},
-		"kubectl get --raw /version":                {{ExitCode: 0, Stdout: `{}`}},
 		"gcloud compute machine-types list":         {{ExitCode: 0, Stdout: `[{"name":"ct6e-standard-4t"}]`}},
 		"gcloud compute machine-types describe":     {{ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}},
 	})
@@ -4027,7 +4089,6 @@ func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
 				{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[{"name":"tpu-pool","initialNodeCount":1,"config":{"machineType":"tpu-v6e-slice"}}]}`},
 			},
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
-			"kubectl get --raw /version":                {{ExitCode: 0, Stdout: `{}`}},
 			"gcloud compute machine-types list":         {{ExitCode: 0, Stdout: `[{"name":"tpu-v6e-slice"}]`}},
 			"gcloud compute machine-types describe":     {{ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}},
 		})
@@ -5309,14 +5370,14 @@ func TestSchemeGenericNodeSelectorAndCrossTierCollisions(t *testing.T) {
 				LabelScheme: k8s.SchemeGeneric,
 				PoolNames:   []string{"h100", "l4"},
 				Pools: map[string]k8s.PoolCapacity{
-					"h100": {MachineType: "a3-highgpu-8g", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "a3-highgpu-8g", GPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
-					"l4":   {MachineType: "g2-standard-96", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "g2-standard-96", GPUProductLabel: "NVIDIA-L4"},
+					"h100": {MachineType: "a3-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a3-highgpu-8g", GPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
+					"l4":   {MachineType: "g2-standard-96", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "g2-standard-96", GPUProductLabel: "NVIDIA-L4"},
 				},
 			},
 		},
 	}
 	sel := map[string]string{}
-	if err := genOrc.applyPlatformNodeSelectorLabels(sel, SchedulingOptions{}, JobProfile{}, "nvidia-h100-80gb", "a3-highgpu-8g", false, true, false); err != nil {
+	if err := genOrc.applyPlatformNodeSelectorLabels(sel, SchedulingOptions{}, JobProfile{}, "nvidia-h100-80gb", "", "a3-highgpu-8g", false, true, false); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(SchemeGeneric) err = %v", err)
 	}
 	if sel[k8s.InstanceTypeLabel] != "a3-highgpu-8g" || sel[k8s.NvidiaGPUProductLabel] != "NVIDIA-H100-80GB-HBM3" {
@@ -5532,7 +5593,6 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 			"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
 				{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 			},
-			"kubectl apply -n ml -f": {{ExitCode: 0, Stdout: "service/t3-apply created\njob.batch/t3-apply created"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.namespace = "ml"
@@ -5548,6 +5608,9 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 	t.Run("partial_apply_failure_rolls_back_unowned_service", func(t *testing.T) {
 		mockClient := &MockKubeClient{
 			Namespace: "ml",
+			ApplyErrs: map[string]error{
+				"jobs": apierrors.NewForbidden(jobGVR.GroupResource(), "t3-apply", errors.New("jobs.batch is forbidden")),
+			},
 			Objects: map[string][]unstructured.Unstructured{
 				"services": {{Object: map[string]interface{}{
 					"metadata": map[string]interface{}{"name": "t3-apply", "namespace": "ml", "labels": map[string]interface{}{workloadLabel: "t3-apply"}},
@@ -5558,7 +5621,6 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 			"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {
 				{ExitCode: 0, Stdout: `{"guestCpus": 48, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "nvidia-l4"}]}`},
 			},
-			"kubectl apply -n ml -f": {{ExitCode: 1, Stderr: "Error from server (Forbidden): jobs.batch is forbidden"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.namespace = "ml"
@@ -6050,7 +6112,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 				LabelScheme: k8s.SchemeTPUSlice,
 				PoolNames:   []string{"gpu-a100", "cpu-pool"},
 				Pools: map[string]k8s.PoolCapacity{
-					"gpu-a100": {MachineType: "a2-highgpu-8g", IsGPU: true, GPUsPerNode: 8, InstanceTypeLabel: "a2-highgpu-8g", GPUProductLabel: "NVIDIA-A100-SXM4-80GB", ReadyNodes: 2},
+					"gpu-a100": {MachineType: "a2-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a2-highgpu-8g", GPUProductLabel: "NVIDIA-A100-SXM4-80GB", ReadyNodes: 2},
 					"cpu-pool": {MachineType: "n2-standard-16", InstanceTypeLabel: "n2-standard-16", ReadyNodes: 2},
 				},
 			},
@@ -6064,7 +6126,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	schedOpts := SchedulingOptions{
 		NodeAffinityLabels: map[string]string{k8s.InstanceTypeLabel: "a2-highgpu-8g|a2-ultragpu-8g"},
 	}
-	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "a2-highgpu-8g", false, true, false)
+	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "", "a2-highgpu-8g", false, true, false)
 	if err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(GPU on SchemeTPUSlice) err = %v", err)
 	}
@@ -6078,7 +6140,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	// CPU job on SchemeTPUSlice cluster emits observed instance-type selector.
 	cpuPool := tpuSliceOrc.inventory.Pools["cpu-pool"]
 	cpuSel := map[string]string{}
-	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, SchedulingOptions{}, JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "n2-standard-16", false, false, true); err != nil {
+	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, SchedulingOptions{}, JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "", "n2-standard-16", false, false, true); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(CPU on SchemeTPUSlice) err = %v", err)
 	}
 	if cpuSel[k8s.InstanceTypeLabel] != "n2-standard-16" {
@@ -6356,6 +6418,9 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
 			t.Errorf("expected 0 kubectl apply calls on pre-apply validation failure, got %v", applied)
 		}
+		if len(mockClient.Applied) != 0 {
+			t.Errorf("expected 0 in-process ApplyResource calls on pre-apply validation failure, got %+v", mockClient.Applied)
+		}
 		if len(mockClient.Deleted["services"]) != 0 {
 			t.Errorf("pre-apply validation failure must not roll back pre-existing Service, deleted=%v", mockClient.Deleted)
 		}
@@ -6364,18 +6429,17 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 		}
 	})
 
-	t.Run("tight LimitRange logs warning and proceeds to kubectl apply", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl apply": {{ExitCode: 0}},
-		})
+	t.Run("tight LimitRange logs warning and proceeds to in-process apply", func(t *testing.T) {
+		mockExec := NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.namespace = "ml"
-		orc.kubeClient = &MockKubeClient{
+		kc := &MockKubeClient{
 			Namespace: "ml",
 			Objects: map[string][]unstructured.Unstructured{
 				"limitranges": {testUnstructuredFromJSON(t, `{"metadata":{"name":"tight-lr","namespace":"ml"},"spec":{"limits":[{"type":"Container","default":{"memory":"8Gi"}}]}}`)},
 			},
 		}
+		orc.kubeClient = kc
 		orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
 
 		opts := ManifestOptions{
@@ -6399,46 +6463,52 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 		if !strings.Contains(warnLogs, `LimitRange "tight-lr" default memory limit (8Gi)`) {
 			t.Errorf("expected LimitRange warning in logs, got:\n%s", warnLogs)
 		}
-		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 1 {
-			t.Errorf("expected 1 kubectl apply call after warning-only policy preflight, got %v", applied)
+		if len(kc.Applied) != 2 || kc.Applied[0].GVR != serviceGVR || kc.Applied[1].GVR != jobGVR {
+			t.Errorf("expected Service then Job in-process apply after warning-only policy preflight, got %+v", kc.Applied)
+		}
+		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
+			t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 		}
 	})
+}
 
-	t.Run("local manifest write failure returns applyAttempted false and skips rollback", func(t *testing.T) {
-		badHome := filepath.Join(t.TempDir(), "not-a-dir")
-		if err := os.WriteFile(badHome, []byte("blocker"), 0644); err != nil {
-			t.Fatalf("write blocker file: %v", err)
-		}
-		t.Setenv("HOME", badHome)
-		t.Setenv("USERPROFILE", badHome)
+func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T) {
+	badHome := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(badHome, []byte("blocker"), 0644); err != nil {
+		t.Fatalf("write blocker file: %v", err)
+	}
+	t.Setenv("HOME", badHome)
+	t.Setenv("USERPROFILE", badHome)
 
-		mockExec := NewMockExecutor(nil)
-		mockClient := &MockKubeClient{
-			Namespace: "ml",
-			Objects: map[string][]unstructured.Unstructured{
-				"services": {makeTestOwnedService("t3-cpu", "1")},
-			},
-		}
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.namespace = "ml"
-		orc.kubeClient = mockClient
-		orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
+	mockExec := NewMockExecutor(nil)
+	mockClient := &MockKubeClient{
+		Namespace: "ml",
+		Objects: map[string][]unstructured.Unstructured{
+			"services": {makeTestOwnedService("t3-cpu", "1")},
+		},
+	}
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.namespace = "ml"
+	orc.kubeClient = mockClient
+	orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
 
-		opts := ManifestOptions{
-			WorkloadName: "t3-cpu", FullImageName: "img:v1", CommandToRun: "python3 app.py",
-			ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
-			NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
-			CPURequest: "4", MemoryRequest: "16Gi",
-			TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
-		}
-		profile := JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
-		if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil {
-			t.Fatalf("generateAndApplyJobManifest() expected writeGeneratedManifest error, got nil")
-		}
-		if len(mockClient.Deleted["services"]) != 0 {
-			t.Errorf("local write failure before kubectl apply must not roll back Service, deleted=%v", mockClient.Deleted)
-		}
-	})
+	opts := ManifestOptions{
+		WorkloadName: "t3-cpu", FullImageName: "img:v1", CommandToRun: "python3 app.py",
+		ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
+		NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
+		CPURequest: "4", MemoryRequest: "16Gi",
+		TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
+	}
+	profile := JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
+	if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
+		t.Fatalf("generateAndApplyJobManifest() err = %v, want local write directory error", err)
+	}
+	if len(mockClient.Applied) != 0 {
+		t.Errorf("local write failure must make 0 apply calls, got %d", len(mockClient.Applied))
+	}
+	if len(mockClient.Deleted["services"]) != 0 {
+		t.Errorf("local write failure before apply must not roll back Service, deleted=%v", mockClient.Deleted)
+	}
 }
 
 func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
@@ -6456,7 +6526,7 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x1": true}
 	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
 	orc.topologyCache = map[string]cachedTopology{"v6e-8::ct6e-standard-4t": {topology: "2x2", isDynamicSlicing: true}}
-	orc.resourcePolicyCache = map[string]*GCEWorkloadPolicy{"pol": {Name: "pol"}}
+	orc.resourcePolicyCache = map[string]resourcePolicyCacheEntry{"pol": {policy: &GCEWorkloadPolicy{Name: "pol"}}}
 	orc.acceleratorToMachineType = map[string]string{"nvidia-l4": "g2-standard-12"}
 	orc.resolvedHeadNodePool = "head-np"
 	orc.machineTypeToThreadsPerCore = map[string]string{"n2-standard-16": "1"}
@@ -6470,6 +6540,7 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.discoveredTopologiesCache["tpu-v6e-slice:ct6e-standard-4t"] = map[string]bool{"2x2": true}
 	orc.sliceAdmissionCheckChecked = true
 	orc.sliceAdmissionCheckDetected = true
+	orc.sliceAdmissionChecks = map[string]bool{"dynamic-slicing-ac": true}
 	orc.slicingTopologiesChecked = true
 	orc.slicingTopologiesDetected = true
 
@@ -6537,6 +6608,158 @@ func TestFindTargetWorkloadForKind_FailFastOnAuthErrors(t *testing.T) {
 			}
 			if kc.WorkloadCallCount != 1 {
 				t.Errorf("findTargetWorkloadForKind(%s) ListWorkloads calls = %d, want 1", tc.name, kc.WorkloadCallCount)
+			}
+		})
+	}
+}
+
+func TestGenericObservedNodeSelector_AMDAndVendorFallback(t *testing.T) {
+	amdPool := k8s.PoolCapacity{
+		MachineType:        "mi300x-bm",
+		IsGPU:              true,
+		GPUType:            "AMD_INSTINCT_MI300X",
+		GPUResourceName:    "amd.com/gpu",
+		InstanceTypeLabel:  "mi300x-bm",
+		GPUProductLabelKey: k8s.AMDGPUProductLabel,
+		GPUProductLabel:    "AMD_INSTINCT_MI300X",
+		GPUsPerNode:        8,
+		ReadyNodes:         2,
+	}
+	orc := &GKEOrchestrator{
+		mode: orchestrator.TypeK8s,
+		submissionSession: submissionSession{
+			inventory: &k8s.Inventory{
+				LabelScheme: k8s.SchemeGeneric,
+				PoolNames:   []string{"amd-pool"},
+				Pools:       map[string]k8s.PoolCapacity{"amd-pool": amdPool},
+			},
+		},
+	}
+
+	// Emits amd.com/gpu.product-name and finds pool via job.ComputeType when K8sPool is nil.
+	selYAML, err := orc.buildNodeSelectorWithProfile(SchedulingOptions{}, orchestrator.JobDefinition{ComputeType: "AMD_INSTINCT_MI300X"}, JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"})
+	if err != nil {
+		t.Fatalf("buildNodeSelectorWithProfile(AMD) err = %v", err)
+	}
+	if !strings.Contains(selYAML, "amd.com/gpu.product-name: AMD_INSTINCT_MI300X") || strings.Contains(selYAML, "nvidia.com/gpu.product") {
+		t.Errorf("AMD nodeSelector = %q, want amd.com/gpu.product-name and no nvidia label", selYAML)
+	}
+
+	// Empty GPUProductLabelKey falls back by vendor: AMD -> amd.com/gpu.product-name, Intel -> gpu.intel.com/product, unknown -> none.
+	amdNoKey := amdPool
+	amdNoKey.GPUProductLabelKey = ""
+	amdNoRes := amdNoKey
+	amdNoRes.GPUResourceName = ""
+	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Max_1550"}
+	customPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "example.com/gpu", GPUProductLabel: "Custom-X1"}
+
+	for _, tc := range []struct {
+		name        string
+		profile     JobProfile
+		computeType string
+		want        map[string]string
+	}{
+		{
+			name:    "amd_pool_resource_fallback",
+			profile: JobProfile{K8sPool: &amdNoKey},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:    "amd_profile_resource_fallback",
+			profile: JobProfile{K8sPool: &amdNoRes, GPUResourceName: "amd.com/gpu"},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:        "amd_uppercase_computetype_fallback",
+			profile:     JobProfile{K8sPool: &amdNoRes},
+			computeType: "AMD.COM/GPU",
+			want:        map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
+		},
+		{
+			name:    "unknown_vendor_fails_closed",
+			profile: JobProfile{K8sPool: &amdNoRes},
+			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm"},
+		},
+		{
+			name:    "intel_pool_resource_fallback",
+			profile: JobProfile{K8sPool: &intelPool},
+			want:    map[string]string{k8s.IntelGPUProductLabel: "Max_1550"},
+		},
+		{
+			name:    "unrecognized_vendor_omits_product_label",
+			profile: JobProfile{K8sPool: &customPool},
+			want:    map[string]string{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := map[string]string{}
+			orc.applyGenericObservedNodeSelector(sel, nil, tc.profile, tc.computeType, "", true)
+			if !maps.Equal(sel, tc.want) {
+				t.Errorf("selector = %v, want %v", sel, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.T) {
+	amdPool := k8s.PoolCapacity{
+		MachineType:        "mi300x-bm",
+		IsGPU:              true,
+		GPUType:            "AMD_INSTINCT_MI300X",
+		GPUResourceName:    "amd.com/gpu",
+		GPUProductLabelKey: k8s.AMDGPUProductLabel,
+		GPUProductLabel:    "AMD_INSTINCT_MI300X",
+		GPUsPerNode:        8,
+		ReadyNodes:         2,
+	}
+	amdBetaPool := amdPool
+	amdBetaPool.GPUProductLabelKey = k8s.BetaAMDGPUProductLabel
+	orc := &GKEOrchestrator{mode: orchestrator.TypeK8s}
+
+	// Constraining beta.amd.com/gpu.product-name suppresses GA sibling, and GA constrains beta sibling symmetrically.
+	for _, tc := range []struct {
+		name      string
+		pool      k8s.PoolCapacity
+		sel       map[string]string
+		aff       map[string]string
+		forbidKey string
+	}{
+		{"beta_aff_suppresses_ga", amdPool, map[string]string{}, map[string]string{k8s.BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, k8s.AMDGPUProductLabel},
+		{"beta_sel_suppresses_ga", amdPool, map[string]string{k8s.BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, k8s.AMDGPUProductLabel},
+		{"ga_aff_suppresses_beta", amdBetaPool, map[string]string{}, map[string]string{k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, k8s.BetaAMDGPUProductLabel},
+		{"ga_sel_suppresses_beta", amdBetaPool, map[string]string{k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, k8s.BetaAMDGPUProductLabel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.pool
+			orc.applyGenericObservedNodeSelector(tc.sel, tc.aff, JobProfile{K8sPool: &p}, "", "", true)
+			if _, leaked := tc.sel[tc.forbidKey]; leaked {
+				t.Errorf("%s leaked despite sibling constraint: %v", tc.forbidKey, tc.sel)
+			}
+		})
+	}
+}
+
+func TestResolveNodeSelectorAccelerator_K8sComputeTypeFallback(t *testing.T) {
+	orc := &GKEOrchestrator{mode: orchestrator.TypeK8s}
+	for _, tc := range []struct {
+		name      string
+		compute   string
+		wantLabel string
+		wantTPU   bool
+		wantGPU   bool
+	}{
+		{"tpu_shorthand_only", "v6e-4", "tpu-v6e-slice", true, false},
+		{"gke_gpu_label_only", "nvidia-h100-80gb", "nvidia-h100-80gb", false, true},
+		{"non_gke_gpu_resource_ignored", "amd.com/gpu", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotLabel, gotTPU, gotGPU, err := orc.resolveNodeSelectorAccelerator(orchestrator.JobDefinition{ComputeType: tc.compute}, JobProfile{})
+			if err != nil {
+				t.Fatalf("resolveNodeSelectorAccelerator(%q) err = %v", tc.compute, err)
+			}
+			if gotLabel != tc.wantLabel || gotTPU != tc.wantTPU || gotGPU != tc.wantGPU {
+				t.Errorf("resolveNodeSelectorAccelerator(%q) = (%q, tpu=%v, gpu=%v), want (%q, tpu=%v, gpu=%v)",
+					tc.compute, gotLabel, gotTPU, gotGPU, tc.wantLabel, tc.wantTPU, tc.wantGPU)
 			}
 		})
 	}

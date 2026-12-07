@@ -124,7 +124,7 @@ func parseSPSClientTargetWorker(pod *spsPodSpecView, replicas int, inst *spsInst
 	return hasWorker
 }
 
-func spsVirtualSlices(instanceType string, n int) string {
+func spsVirtualInstances(instanceType string, n int) string {
 	if n <= 0 {
 		return ""
 	}
@@ -226,7 +226,14 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if err != nil {
 		return err
 	}
+	if g.mode != orchestrator.TypeK8s {
+		if err := g.validatePathwaysHeadNodePool(resolved.HeadNodePool, job.ClusterName); err != nil {
+			return err
+		}
+	}
 	job.Pathways = resolved
+	g.resolvedHeadNodePool = resolved.HeadNodePool
+	g.capacityLocation = cmp.Or(g.capacityLocation, job.ClusterLocation)
 	return nil
 }
 
@@ -273,12 +280,25 @@ func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefi
 	return nil
 }
 
+// ensureSPSPathwaysFlavorAlignment ensures the target ClusterQueue has a matching Pathways head flavor.
+// Expects prepareSPSWorkload to have already validated and set g.resolvedHeadNodePool and g.capacityLocation.
+func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobDefinition, ns string) error {
+	if job.DryRunManifest != "" || !g.kueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" || g.mode == orchestrator.TypeK8s {
+		return nil
+	}
+	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.namespace), strings.TrimSpace(job.GKENamespace), "default")
+	return g.ensurePathwaysFlavorAlignment(job.KueueQueueName, targetNS)
+}
+
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
 	sm := &StorageManager{orchestrator: g}
 	if err := sm.ValidateClusterMounts(job); err != nil {
 		return err
 	}
 	if err := sm.RunStorageProfilePreflight(job.RawMounts, job.ProjectID, job.ClusterLocation, job.DryRunManifest != ""); err != nil {
+		return err
+	}
+	if err := g.ensureSPSPathwaysFlavorAlignment(job, g.namespace); err != nil {
 		return err
 	}
 	fullImageName, err := g.BuildContainerImage(job)
@@ -381,7 +401,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	data.PathwaysProxyEnabled = true
 	data.PathwaysWorkloadEnabled = fullImageName != ""
 	data.PathwaysRMAddress = inst.Endpoint
-	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_slices="+spsVirtualSlices(inst.InstanceType, job.NumSlices))
+	data.ProxyArgsList = append(data.ProxyArgsList, "--virtual_instances="+spsVirtualInstances(inst.InstanceType, job.NumSlices))
 	if inst.HasSidecar {
 		data.ProxyArgsList = withSidecarNameArg(data.ProxyArgsList)
 	}
@@ -436,6 +456,9 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 	}
 	if job.DryRunManifest != "" {
 		return g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName)
+	}
+	if err := g.ensureSPSPathwaysFlavorAlignment(job, ns); err != nil {
+		return err
 	}
 
 	sigCh := make(chan os.Signal, 1)

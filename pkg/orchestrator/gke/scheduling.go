@@ -443,12 +443,6 @@ func provisioningMismatchesPool(prov, reservationName string, np gkeJobNodePool)
 	}
 }
 
-func (g *GKEOrchestrator) isCandidatePathwaysHeadPool(np gkeJobNodePool) bool {
-	return (np.Name == "cpu-np" || np.Name == "pathways-np") &&
-		isCPUOnlyNodePool(np) &&
-		!isSystemPool(np)
-}
-
 func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts *SchedulingOptions, prov, reservationName string) bool {
 	if g.getNodeCount(headNP) == 0 ||
 		!headPoolMatchesUserMachine(headNP.Config.MachineType, schedOpts.MachineType, schedOpts.NodeAffinityLabels) ||
@@ -460,22 +454,49 @@ func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts
 	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints)
 }
 
-// applyCPUHeadPoolAvoidance excludes incompatible Pathways head pools via NotIn so
-// Kueue skips pathways-flavor and falls through to flavor-default on static and NAP clusters.
-func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string) {
-	if schedOpts == nil ||
+func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *SchedulingOptions) bool {
+	return schedOpts == nil ||
 		!g.kueueEnabled() ||
 		!schedOpts.PinCPUMachine ||
+		len(g.clusterDesc.NodePools) == 0 ||
 		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != "" {
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != ""
+}
+
+// applyCPUHeadPoolAvoidance excludes incompatible or deleted Pathways head pools via NotIn so
+// Kueue skips pathways-flavor* and falls through to flavor-default on static and NAP clusters.
+func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string, dryRun bool) {
+	if g.shouldSkipCPUHeadPoolAvoidance(schedOpts) {
 		return
 	}
+	var customHeadPools map[string]bool
+	if !dryRun {
+		customHeadPools = g.pathwaysFlavorNodePools()
+	}
 	prov := strings.ToLower(strings.TrimSpace(provisioning))
+	existingPools := make(map[string]bool, len(g.clusterDesc.NodePools))
 	for _, headNP := range g.clusterDesc.NodePools {
-		if g.isCandidatePathwaysHeadPool(headNP) && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
+		existingPools[headNP.Name] = true
+		if !isCPUOnlyNodePool(headNP) || isSystemPool(headNP) {
+			continue
+		}
+		isHeadPool := isCandidatePathwaysHeadPool(headNP) || customHeadPools[headNP.Name]
+		if isHeadPool && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
 			schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, headNP.Name)
 		}
 	}
+	schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, missingExcludedHeadPools(customHeadPools, existingPools)...)
+}
+
+func missingExcludedHeadPools(customHeadPools, existingPools map[string]bool) []string {
+	var missing []string
+	for pool := range customHeadPools {
+		if !existingPools[pool] {
+			missing = append(missing, pool)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 func (g *GKEOrchestrator) addTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOptions, isGPU bool, isCPUMachine bool) error {
@@ -534,7 +555,7 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts SchedulingOptio
 	if err != nil {
 		return "", err
 	}
-	if err := g.applyPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, job.MachineType, isTPU, isGPU, profile.IsCPUMachine); err != nil {
+	if err := g.applyPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, job.ComputeType, job.MachineType, isTPU, isGPU, profile.IsCPUMachine); err != nil {
 		return "", err
 	}
 
@@ -548,12 +569,26 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts SchedulingOptio
 	return indentYaml(string(b), 16), nil
 }
 
+func isK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
+	if profile.IsTPU {
+		return true
+	}
+	if profile.K8sPool != nil {
+		return profile.K8sPool.IsTPU
+	}
+	if profile.IsCPUMachine {
+		return false
+	}
+	return defaultTPUHardwareResolver.IsTPUMachine(machineType) || defaultTPUHardwareResolver.IsTPUMachine(computeType)
+}
+
 func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
 	if g.mode == orchestrator.TypeK8s {
-		isTPU = profile.IsTPU || (!profile.IsCPUMachine && profile.K8sPool == nil && defaultTPUHardwareResolver.IsTPUMachine(job.MachineType))
+		target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
+		isTPU = isK8sTPUTarget(job.ComputeType, job.MachineType, profile)
 		isGPU = !profile.IsCPUMachine && !isTPU
 		if !profile.IsCPUMachine {
-			accelLabel = g.resolveK8sGKEAcceleratorLabel(job.MachineType, profile, isTPU)
+			accelLabel = g.resolveK8sGKEAcceleratorLabel(target, profile, isTPU)
 		}
 		return accelLabel, isTPU, isGPU, nil
 	}
@@ -603,20 +638,20 @@ func (g *GKEOrchestrator) resolveK8sGKETPUAcceleratorLabel(machineType string, p
 	return mapped
 }
 
-func (g *GKEOrchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, machineType string, isTPU, isGPU, isCPUMachine bool) error {
+func (g *GKEOrchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
 	if g.mode != orchestrator.TypeK8s || g.labelScheme() == k8s.SchemeGKE {
-		return g.applyGKEPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, machineType, isTPU, isGPU, isCPUMachine)
+		return g.applyGKEPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, computeType, machineType, isTPU, isGPU, isCPUMachine)
 	}
 	if schedOpts.Topology != "" && (isGPU || isCPUMachine) {
 		return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
 	}
 	if g.labelScheme() == k8s.SchemeGeneric || isGPU || isCPUMachine {
-		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, machineType, isGPU)
+		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
 	}
 	return nil
 }
 
-func (g *GKEOrchestrator) applyGKEPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, machineType string, isTPU, isGPU, isCPUMachine bool) error {
+func (g *GKEOrchestrator) applyGKEPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
 	if accelLabel != "" && !isCPUMachine {
 		if isTPU {
 			nodeSelector[k8s.GKETPUAcceleratorLabel] = accelLabel
@@ -624,17 +659,51 @@ func (g *GKEOrchestrator) applyGKEPlatformNodeSelectorLabels(nodeSelector map[st
 			nodeSelector[k8s.GKEAcceleratorLabel] = accelLabel
 		}
 	} else if g.mode == orchestrator.TypeK8s && (isGPU || isTPU) {
-		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, machineType, isGPU)
+		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
 	}
 	return g.addTopologyLabel(nodeSelector, schedOpts, isGPU, isCPUMachine)
 }
 
-func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, machineType string, isGPU bool) {
+func hasNodeLabelConstraint(nodeSelector, affinityLabels map[string]string, keys ...string) bool {
+	for _, key := range keys {
+		if _, inSel := nodeSelector[key]; inSel {
+			return true
+		}
+		if _, inAff := affinityLabels[key]; inAff {
+			return true
+		}
+	}
+	return false
+}
+
+func gpuProductLabelConstraintKeys(prodKey string) []string {
+	if prodKey == k8s.AMDGPUProductLabel || prodKey == k8s.BetaAMDGPUProductLabel {
+		return []string{k8s.AMDGPUProductLabel, k8s.BetaAMDGPUProductLabel}
+	}
+	return []string{prodKey}
+}
+
+func resolveVendorGPUResourceName(poolGPURes, profileGPURes, computeType, machineType string) string {
+	if res := cmp.Or(strings.TrimSpace(poolGPURes), strings.TrimSpace(profileGPURes)); res != "" {
+		return res
+	}
+	for _, q := range []string{computeType, machineType} {
+		if res, ok := k8s.NormalizeGPUResourceName(q); ok {
+			return res
+		}
+	}
+	return ""
+}
+
+func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, computeType, machineType string, isGPU bool) {
+	if nodeSelector == nil {
+		return
+	}
 	var pool k8s.PoolCapacity
 	if profile.K8sPool != nil {
 		pool = *profile.K8sPool
-	} else if strings.TrimSpace(machineType) != "" {
-		foundPool, ok := g.findK8sPoolForRequest("", machineType)
+	} else if strings.TrimSpace(computeType) != "" || strings.TrimSpace(machineType) != "" {
+		foundPool, ok := g.findK8sPoolForRequest(computeType, machineType)
 		if !ok {
 			return
 		}
@@ -642,21 +711,15 @@ func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinit
 	} else {
 		return
 	}
-	setIfUnconstrained := func(key, val string) {
-		if val == "" {
-			return
-		}
-		if _, inSel := nodeSelector[key]; inSel {
-			return
-		}
-		if _, inAff := affinityLabels[key]; inAff {
-			return
-		}
-		nodeSelector[key] = val
+	if pool.InstanceTypeLabel != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, k8s.InstanceTypeLabel) {
+		nodeSelector[k8s.InstanceTypeLabel] = pool.InstanceTypeLabel
 	}
-	setIfUnconstrained(k8s.InstanceTypeLabel, pool.InstanceTypeLabel)
-	if isGPU {
-		setIfUnconstrained(k8s.NvidiaGPUProductLabel, pool.GPUProductLabel)
+	if isGPU && pool.GPUProductLabel != "" {
+		vendorRes := resolveVendorGPUResourceName(pool.GPUResourceName, profile.GPUResourceName, computeType, machineType)
+		prodKey := cmp.Or(strings.TrimSpace(pool.GPUProductLabelKey), k8s.DefaultGPUProductLabelKey(vendorRes))
+		if prodKey != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, gpuProductLabelConstraintKeys(prodKey)...) {
+			nodeSelector[prodKey] = pool.GPUProductLabel
+		}
 	}
 }
 

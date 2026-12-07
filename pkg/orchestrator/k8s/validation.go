@@ -58,7 +58,7 @@ func ValidateCPURequestPreflight(computeType, cpuReq, memReq string, isPathways,
 	if requireComputeType && strings.TrimSpace(computeType) == "" {
 		return fmt.Errorf("--compute-type is required when using --cpu or --memory")
 	}
-	if isAccelerator {
+	if _, isGPURes := NormalizeGPUResourceName(computeType); isAccelerator || isGPURes {
 		return fmt.Errorf("--cpu and --memory are only supported for CPU-only workloads, not accelerator compute type %q", computeType)
 	}
 	if cpuReq != "" {
