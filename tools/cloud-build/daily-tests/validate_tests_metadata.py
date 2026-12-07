@@ -142,6 +142,20 @@ class TestIntegrationTestsMeta(unittest.TestCase):
 
         self.check_tags(path)
 
+        with open(path, encoding="utf-8") as yf:
+            raw_text = yf.read()
+        if "emergency-hotfix-priority" in raw_text:
+            subs = y.get("substitutions") or {}
+            if "_HEAD_BRANCH" not in subs:
+                self.fail(
+                    f"{path} uses emergency-hotfix-priority and must default _HEAD_BRANCH in substitutions"
+                )
+            self.assertRegex(
+                raw_text,
+                r'if\s+\[\s*"\$\{_TEST_PREFIX\}"\s*==\s*"hotfix-"\s*\]\s*&&\s*\[\[\s*"\$\{_HEAD_BRANCH\}"\s*==\s*hotfix-\*\s*\]\]',
+                msg=f"{path} must gate emergency-hotfix-priority on _HEAD_BRANCH == hotfix-*",
+            )
+
     def test_integration_tests_meta(self) -> None:
         its = glob.glob(f"{BUILDS_DIR}/*.yaml")
         self.assertNotEqual(len(its), 0, msg="No integration tests found")
