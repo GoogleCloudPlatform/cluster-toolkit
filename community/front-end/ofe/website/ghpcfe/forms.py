@@ -21,7 +21,7 @@ from django.contrib.auth.forms import (
 )
 from django.db.models import Q
 from django.forms import ValidationError
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 
 from crispy_forms.helper import FormHelper
 from crispy_forms.layout import Layout, Field, Submit, Div, Hidden
@@ -429,15 +429,17 @@ class WorkbenchForm(forms.ModelForm):
         subnet = cleaned_data.get("subnet")
 
         if subnet.cloud_region not in self.workbench_zones:
-            validation_error_message = (
-                f"Network {subnet.vpc.cloud_id} has an invalid region & zone "
-                "for Vertex AI Workbenches: {subnet.cloud_region}. Please see "
+            validation_error_message = format_html(
+                "Network {} has an invalid region & zone "
+                "for Vertex AI Workbenches: {}. Please see "
                 '<a href="https://cloud.google.com/vertex-ai/docs/general/'
                 'locations#vertex-ai-workbench-locations" target="_blank"> '
                 "Workbench Documentation</a> for more information on region "
-                "availability."
+                "availability.",
+                subnet.vpc.cloud_id,
+                subnet.cloud_region,
             )
-            raise forms.ValidationError(mark_safe(validation_error_message))
+            raise forms.ValidationError(validation_error_message)
 
         user = cleaned_data.get("trusted_user")
         # check user is associated with a social login account

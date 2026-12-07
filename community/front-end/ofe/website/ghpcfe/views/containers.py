@@ -114,12 +114,20 @@ class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
             build_steps = []
             if registry_username and registry_password:
                 source_repo = source_uri.split('/')[0]
-                source_login_cmd = f"echo '{registry_password}' | docker login {source_repo} --username '{registry_username}' --password-stdin"
                 build_steps = [
                     cloudbuild_v1.BuildStep(
                         name="gcr.io/cloud-builders/docker",
                         entrypoint="bash",
-                        args=["-c", source_login_cmd]
+                        args=[
+                            "-c",
+                            # Double '$' escapes Cloud Build template substitution
+                            # so bash receives literal positional parameters.
+                            'printf "%s" "$$1" | docker login --username="$$2" --password-stdin -- "$$3"',
+                            "docker-login",
+                            registry_password.replace("$", "$$"),
+                            registry_username.replace("$", "$$"),
+                            source_repo.replace("$", "$$"),
+                        ],
                     )
                 ]
 
