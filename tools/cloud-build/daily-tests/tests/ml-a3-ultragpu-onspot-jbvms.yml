@@ -22,9 +22,11 @@ workspace: /workspace
 blueprint_yaml: "{{ workspace }}/examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml"
 network: "{{ test_name }}-net-0"
 remote_node: "{{ hostname_prefix }}-0"
+enable_ml_diagnostics_daemon: true
 post_deploy_tests:
 - test-validation/test-mounts.yml
 - test-validation/test-nvidia-smi.yml
+- test-validation/test-ml-diagnostics-daemon-vm.yml
 custom_vars:
   mounts:
   - /home
@@ -37,3 +39,4 @@ cli_deployment_vars:
   zone: "{{ zone }}"
   a3u_provisioning_model: SPOT
   base_network_name: "{{ test_name }}"
+  enable_ml_diagnostics_daemon: "{{ enable_ml_diagnostics_daemon | bool | string | lower }}"
