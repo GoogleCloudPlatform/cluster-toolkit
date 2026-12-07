@@ -30,9 +30,10 @@ vars:
   # By default, public IPs are set in the login and controller to allow easier
   # SSH access. To turn this behavior off, set this to false.
   enable_public_ips: true
-  # Folder with the Slurm config templates. Defaults to the controller module's
-  # copies in the deployment folder, so the blueprint also works outside a repo
-  # checkout. To use your own templates, set this to $(ghpc_stage("<your folder>")).
+  # Folder with htc-slurm.conf.tpl and htc-slurmdbd.conf.tpl. Defaults to the controller
+  # module's copies in the deployment folder, so this works outside a repo
+  # checkout. To use your own templates, set staged_configs (with -d or --vars)
+  # to the full path of a folder with the same file names.
   staged_configs: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc
   # Optional overrides (defaults shown)
   # Maximum number of dynamically provisioned nodes in the c2s60 nodeset (compute partition).
