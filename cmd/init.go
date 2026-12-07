@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -630,7 +631,43 @@ func writeSkillManifest(root *os.Root, relPath string, manifest skillManifest) e
 	if err != nil {
 		return err
 	}
-	return root.WriteFile(relPath, append(raw, '\n'), 0o644)
+	return writeFileAtomic(root, relPath, append(raw, '\n'), 0o644)
+}
+
+func createAtomicTempFile(root *os.Root, dir, base string, mode os.FileMode) (string, *os.File, error) {
+	var suffix [8]byte
+	for i := 0; i < 16; i++ {
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return "", nil, err
+		}
+		tmp := filepath.Join(dir, fmt.Sprintf(".%s.gcluster-tmp-%s", base, hex.EncodeToString(suffix[:])))
+		f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if !errors.Is(err, fs.ErrExist) {
+			return tmp, f, err
+		}
+	}
+	return "", nil, fmt.Errorf("failed to create unique temporary file for %s", base)
+}
+
+func writeFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMode) error {
+	tmp, f, err := createAtomicTempFile(root, filepath.Dir(rel), filepath.Base(rel), mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil && runtime.GOOS != "windows" {
+		err = f.Chmod(mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, rel)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
+	return err
 }
 
 func writeSkillFiles(w io.Writer, root *os.Root, scopeRoot string, skill runtimeSkill, destRel, version string, force bool) (syncStats, error) {
@@ -701,10 +738,7 @@ func syncSingleSkillFile(w io.Writer, root *os.Root, scopeRoot, destRel string, 
 		}
 		st.Updated++
 	}
-	if err := root.WriteFile(dst, f.Data, f.Mode); err != nil {
-		return err
-	}
-	return root.Chmod(dst, f.Mode)
+	return writeFileAtomic(root, dst, f.Data, f.Mode)
 }
 
 func restoreFileModeIfNeeded(root *os.Root, dst string, wantMode os.FileMode, st *syncStats) error {

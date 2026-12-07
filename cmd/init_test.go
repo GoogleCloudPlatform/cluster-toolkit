@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	. "gopkg.in/check.v1"
@@ -1094,6 +1095,48 @@ func (s *MySuite) TestInitUpsertMarkerBlockRejectsUnclosedFence(c *C) {
 	_, err := upsertMarkerBlock(input, guardrailSnippet("project"))
 	c.Assert(err, NotNil)
 	c.Check(strings.Contains(err.Error(), "unclosed fenced code block"), Equals, true, Commentf("err=%v", err))
+}
+
+func (s *MySuite) TestInitConcurrentAtomicWritesLeaveNoWarningsOrTempFiles(c *C) {
+	shareDir, _, _, restore := setupInitEnv(c)
+	defer restore()
+
+	skills, err := discoverRuntimeSkills(filepath.Join(shareDir, "skills"))
+	c.Assert(err, IsNil)
+	relTargets := []string{filepath.Join(".agents", "skills"), filepath.Join(".claude", "skills")}
+
+	for trial := 0; trial < 5; trial++ {
+		projectDir := c.MkDir()
+		const workers = 6
+		errs := make([]error, workers)
+		outs := make([]string, workers)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				var buf bytes.Buffer
+				errs[idx] = installSkillsToTargets(&buf, skills, projectDir, relTargets, "1.0.0", false)
+				outs[idx] = buf.String()
+			}(i)
+		}
+		wg.Wait()
+		for i := 0; i < workers; i++ {
+			c.Assert(errs[i], IsNil, Commentf("trial=%d worker=%d", trial, i))
+			c.Check(strings.Contains(outs[i], "WARNING:"), Equals, false, Commentf("trial=%d worker=%d out=%s", trial, i, outs[i]))
+		}
+		if runtime.GOOS != "windows" {
+			info, serr := os.Lstat(filepath.Join(projectDir, ".agents", "skills", "xpk-to-clustertoolkit", "scripts", "helper.sh"))
+			c.Assert(serr, IsNil)
+			c.Check(info.Mode().Perm()&0o111 != 0, Equals, true)
+		}
+		walkErr := filepath.WalkDir(projectDir, func(p string, d fs.DirEntry, werr error) error {
+			c.Assert(werr, IsNil)
+			c.Check(strings.Contains(d.Name(), ".gcluster-tmp-"), Equals, false, Commentf("leftover temp file: %s", p))
+			return nil
+		})
+		c.Assert(walkErr, IsNil)
+	}
 }
 
 func isRegularFile(path string) bool {
