@@ -28,6 +28,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -180,6 +181,8 @@ type ExplainSpecMatchResult struct {
 	RequestedSpecs    []string               `json:"requested_specs" yaml:"requested_specs"`
 	MatchedSpecs      []string               `json:"matched_specs" yaml:"matched_specs"`
 	MissingSpecs      []ExplainMissingSpec   `json:"missing_specs,omitempty" yaml:"missing_specs,omitempty"`
+	ModelSizeSpecs    []string               `json:"model_size_specs,omitempty" yaml:"model_size_specs,omitempty"`
+	Notices           []string               `json:"notices,omitempty" yaml:"notices,omitempty"`
 	Blueprint         ExplainBlueprintResult `json:"blueprint" yaml:"blueprint"`
 }
 
@@ -315,14 +318,32 @@ func classifyMissingPathTarget(target string) string {
 }
 
 func looksLikePathTarget(target string) bool {
-	return strings.Contains(target, "/") || strings.Contains(target, "\\") ||
-		strings.HasSuffix(target, ".yaml") || strings.HasSuffix(target, ".yml")
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n,;") {
+		return false
+	}
+	if strings.ContainsAny(trimmed, " \t") {
+		return hasWindowsDrivePrefix(trimmed) ||
+			slices.ContainsFunc([]string{"/", "./", "../", "~/"}, func(p string) bool { return strings.HasPrefix(trimmed, p) })
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") ||
+		strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	if len(p) < 3 {
+		return false
+	}
+	c := p[0]
+	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
 func renderExplainOutput(w io.Writer, format string, data interface{}, textPrinter func(io.Writer)) error {
 	switch format {
 	case "json":
 		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(data)
 	case "yaml":
@@ -356,12 +377,13 @@ type embeddedModEntry struct {
 }
 
 var (
-	explainCacheMu        sync.Mutex
-	explainBlueprintCache = make(map[string][]catalog.BlueprintEntry)
-	explainModFSCacheKey  sourcereader.BaseFS
-	explainModListCache   []embeddedModEntry
-	explainProviderFSKey  sourcereader.BaseFS
-	explainProviderCache  []candidateProvider
+	explainCacheMu         sync.Mutex
+	explainBlueprintCache  = make(map[string][]catalog.BlueprintEntry)
+	explainModFSCacheKey   sourcereader.BaseFS
+	explainModListCache    []embeddedModEntry
+	explainModNameSetCache map[string]bool
+	explainProviderFSKey   sourcereader.BaseFS
+	explainProviderCache   []candidateProvider
 )
 
 func scanBlueprintsCached(repoRoot string) ([]catalog.BlueprintEntry, error) {
@@ -421,9 +443,14 @@ func listTopLevelEmbeddedModules(bfs sourcereader.BaseFS) []embeddedModEntry {
 		return result[i].Path < result[j].Path
 	})
 	if len(result) > 0 {
+		nameSet := make(map[string]bool, len(result))
+		for _, m := range result {
+			nameSet[m.Name] = true
+		}
 		explainCacheMu.Lock()
 		explainModFSCacheKey = bfs
 		explainModListCache = result
+		explainModNameSetCache = nameSet
 		explainCacheMu.Unlock()
 	}
 	return result
@@ -1949,8 +1976,8 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "e2", Category: "hardware", Aliases: []string{"e2"}, Tokens: []string{"e2"}},
 	{Canonical: "t2a", Category: "hardware", Aliases: []string{"t2a"}, Tokens: []string{"t2a"}},
 
-	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "finetune", "sft", "rlhf", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
-	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral"}},
+	{Canonical: "ml-training", Category: "workload", Aliases: []string{"ml-training"}, Tokens: []string{"training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "sft", "rlhf", "lora", "qlora", "dpo", "grpo", "pytorch", "torch", "jax", "nemo", "fsdp", "megatron", "ml"}},
+	{Canonical: "ml-inference", Category: "workload", Aliases: []string{"ml-inference"}, Tokens: []string{"inference", "ml-inference", "serving", "serve", "vllm", "sglang", "tgi", "triton", "nim", "llama", "deepseek", "qwen", "gemma", "mistral", "mixtral"}},
 	{Canonical: "hpc", Category: "workload", Aliases: []string{"hpc"}, Tokens: []string{"hpc", "mpi", "openmpi", "spack", "gromacs", "eda", "cae", "openfoam", "fluent", "starccm"}},
 
 	{Canonical: "managed-lustre", Category: "module", ModuleSource: "modules/file-system/managed-lustre", Aliases: []string{"managed-lustre"}, Tokens: []string{"lustre", "managed-lustre"}},
@@ -1960,46 +1987,503 @@ var knownSpecAliasTable = []specAliasDef{
 	{Canonical: "netapp-storage-pool", Category: "module", ModuleSource: "modules/file-system/netapp-storage-pool", Aliases: []string{"netapp-storage-pool"}, Tokens: []string{"netapp", "netapp-storage-pool"}},
 }
 
+var explainFillerWords = map[string]bool{
+	"a": true, "an": true, "the": true, "on": true, "in": true,
+	"with": true, "for": true, "to": true, "of": true, "by": true,
+	"and": true, "or": true, "run": true, "model": true, "models": true,
+	"using": true, "save": true,
+}
+
+var trainingIntentTokens = map[string]bool{
+	"train": true, "training": true, "ml-training": true,
+	"finetune": true, "fine-tune": true, "finetuning": true, "fine-tuning": true,
+	"pretrain": true, "pretraining": true, "sft": true, "rlhf": true,
+	"lora": true, "qlora": true, "dpo": true, "grpo": true,
+	"fsdp": true, "megatron": true, "nemo": true,
+}
+
+var explicitServingTokens = map[string]bool{
+	"inference": true, "ml-inference": true, "serving": true, "serve": true,
+	"vllm": true, "sglang": true, "tgi": true, "triton": true, "nim": true,
+}
+
+var loraTokens = map[string]bool{
+	"lora": true, "qlora": true,
+}
+
+var modelFamilyTokens = map[string]bool{
+	"llama": true, "deepseek": true, "qwen": true, "gemma": true, "mistral": true, "mixtral": true,
+}
+
+var modelSizeTokenPattern = regexp.MustCompile(`(?i)^(?:\d+x)?\d+(?:\.\d+)?[bm]$`)
+var modelVersionSuffixPattern = regexp.MustCompile(`^v\d+$`)
+var bareModelVersionPattern = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
+var attachedModelVersionPattern = regexp.MustCompile(`^([a-z]+)\d+(?:\.\d+)*$`)
+
+func isEmbeddedModule(tok string) bool {
+	bfs := sourcereader.ModuleFS
+	if bfs == nil {
+		return false
+	}
+	explainCacheMu.Lock()
+	if sameBaseFS(explainModFSCacheKey, bfs) && len(explainModListCache) > 0 && len(explainModNameSetCache) > 0 {
+		ok := explainModNameSetCache[tok]
+		explainCacheMu.Unlock()
+		return ok
+	}
+	explainCacheMu.Unlock()
+
+	for _, m := range listTopLevelEmbeddedModules(bfs) {
+		if m.Name == tok {
+			return true
+		}
+	}
+	return false
+}
+
+func matchModelFamily(tok string) (string, bool) {
+	if modelFamilyTokens[tok] {
+		return tok, true
+	}
+	if m := attachedModelVersionPattern.FindStringSubmatch(tok); len(m) == 2 && modelFamilyTokens[m[1]] {
+		return m[1], true
+	}
+	return "", false
+}
+
+type parsedSpecQuery struct {
+	specs          []normalizedSpec
+	modelSizeSpecs []string
+	notices        []string
+}
+
 func parseSpecTokens(args []string) []normalizedSpec {
+	return parseSpecQuery(args, nil).specs
+}
+
+func collectRawSpecTokens(args []string) []string {
 	var rawTokens []string
 	for _, a := range args {
 		for _, part := range strings.FieldsFunc(a, isSpecSeparator) {
-			tok := strings.ToLower(strings.TrimSpace(part))
-			if tok != "" && !slices.Contains(rawTokens, tok) {
-				rawTokens = append(rawTokens, tok)
+			tok := strings.TrimLeft(strings.TrimRight(strings.ToLower(strings.TrimSpace(part)), ".?!:()[]{}'\"`"), "()[]{}'\"`")
+			if tok != "" && strings.Trim(tok, "/-_") != "" {
+				rawTokens = appendUnique(rawTokens, tok)
 			}
 		}
 	}
+	return rawTokens
+}
 
-	out := make([]normalizedSpec, 0, len(rawTokens))
-	seenIdx := make(map[string]int, len(rawTokens))
+func parseSpecQuery(args []string, blueprints []catalog.BlueprintEntry) parsedSpecQuery {
+	return parseSpecQueryFromTokens(collectRawSpecTokens(args), blueprints)
+}
+
+func parseSpecQueryFromTokens(rawTokens []string, blueprints []catalog.BlueprintEntry) parsedSpecQuery {
+	var candidateTokens []string
+	var modelSizeSpecs []string
+	var notices []string
+	prevWasModelFamily := false
+
 	for _, tok := range rawTokens {
+		if explainFillerWords[tok] || (prevWasModelFamily && bareModelVersionPattern.MatchString(tok)) {
+			prevWasModelFamily = false
+			continue
+		}
+		if modelSizeTokenPattern.MatchString(tok) {
+			modelSizeSpecs = appendUnique(modelSizeSpecs, tok)
+			prevWasModelFamily = false
+			continue
+		}
+		if fam, ok := matchModelFamily(tok); ok {
+			candidateTokens = appendUnique(candidateTokens, fam)
+			prevWasModelFamily = true
+			continue
+		}
+		prevWasModelFamily = false
+		kept, sizes, splitNotices := resolveCompoundSpecToken(tok, blueprints)
+		candidateTokens = appendAllUnique(candidateTokens, kept)
+		modelSizeSpecs = appendAllUnique(modelSizeSpecs, sizes)
+		notices = appendAllUnique(notices, splitNotices)
+	}
+
+	specs := classifyAndDedupeTokens(filterSuppressedModelTokens(candidateTokens))
+	if len(modelSizeSpecs) > 0 {
+		notices = append([]string{buildModelSizeNotice(modelSizeSpecs, hasConcreteHardwareSpec(specs))}, notices...)
+	}
+
+	return parsedSpecQuery{
+		specs:          specs,
+		modelSizeSpecs: modelSizeSpecs,
+		notices:        notices,
+	}
+}
+
+func resolveCompoundSpecToken(tok string, blueprints []catalog.BlueprintEntry) ([]string, []string, []string) {
+	if strings.Contains(tok, "://") || !strings.ContainsAny(tok, "/-") || tokenMatchesAliasOrModule(tok) || tokenMatchesAnyBlueprintKeyword(tok, blueprints) {
+		return []string{tok}, nil, nil
+	}
+	return splitFallbackCompoundToken(tok)
+}
+
+func splitCompoundSegment(part string) []string {
+	if tokenMatchesAliasOrModule(part) || modelSizeTokenPattern.MatchString(part) || !strings.Contains(part, "-") {
+		return []string{part}
+	}
+	return mergeLongestAliasSpans(strings.FieldsFunc(part, func(r rune) bool { return r == '-' }))
+}
+
+func mergeLongestAliasSpans(parts []string) []string {
+	merged := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); {
+		matchedEnd := i + 1
+		for j := len(parts); j > i+1; j-- {
+			if tokenMatchesAliasOrModule(strings.Join(parts[i:j], "-")) {
+				matchedEnd = j
+				break
+			}
+		}
+		merged = append(merged, strings.Join(parts[i:matchedEnd], "-"))
+		i = matchedEnd
+	}
+	return merged
+}
+
+func resolveCompoundSubtoken(sub string) (string, specAliasDef, bool, bool) {
+	if def, ok := lookupSpecAlias(sub); ok {
+		return sub, def, true, false
+	}
+	if fam, ok := matchModelFamily(sub); ok {
+		def, found := lookupSpecAlias(fam)
+		return fam, def, found, false
+	}
+	return sub, specAliasDef{}, false, isEmbeddedModule(sub)
+}
+
+type compoundSplitState struct {
+	tok           string
+	isAlternative bool
+	lockedByCat   map[string][]string
+	kept          []string
+	sizes         []string
+	notices       []string
+	unrecognized  []string
+}
+
+func (st *compoundSplitState) consumeSegment(part string) {
+	segByCat := make(map[string][]string)
+	segMatched := false
+	subs := splitCompoundSegment(part)
+	for i, sub := range subs {
+		if modelSizeTokenPattern.MatchString(sub) {
+			st.sizes = appendUnique(st.sizes, sub)
+			segMatched = true
+			continue
+		}
+		resolvedSub, def, isAlias, isMod := resolveCompoundSubtoken(sub)
+		if isMod {
+			st.kept = appendUnique(st.kept, resolvedSub)
+			segMatched = true
+			continue
+		}
+		if !isAlias || isModelFamilyVersionSuffix(subs, i, def, resolvedSub) {
+			continue
+		}
+		segMatched = true
+		if note, rejected := resolveAlternativeToken(st.isAlternative, st.tok, resolvedSub, def, st.lockedByCat, segByCat, &st.kept); rejected {
+			if note != "" {
+				st.notices = appendUnique(st.notices, note)
+			}
+			continue
+		}
+		st.kept = appendUnique(st.kept, resolvedSub)
+	}
+	if !segMatched && !explainFillerWords[part] {
+		st.unrecognized = appendUnique(st.unrecognized, part)
+	}
+	lockSegmentCategories(st.lockedByCat, segByCat)
+}
+
+func splitFallbackCompoundToken(tok string) ([]string, []string, []string) {
+	st := compoundSplitState{
+		tok:           tok,
+		isAlternative: strings.Contains(tok, "/"),
+		lockedByCat:   make(map[string][]string),
+	}
+	for _, part := range strings.FieldsFunc(tok, func(r rune) bool { return r == '/' }) {
+		st.consumeSegment(part)
+	}
+	if len(st.kept) == 0 && len(st.sizes) == 0 {
+		return []string{tok}, nil, nil
+	}
+	if st.isAlternative && (len(st.lockedByCat["hardware"]) > 0 || len(st.lockedByCat["scheduler"]) > 0) {
+		for _, seg := range st.unrecognized {
+			st.notices = appendUnique(st.notices, fmt.Sprintf("Note: unrecognized alternative %q in %q ignored; re-run with recognized hardware or scheduler keywords to compare.", seg, tok))
+		}
+	}
+	return st.kept, st.sizes, st.notices
+}
+
+// isModelFamilyVersionSuffix skips v<digits> suffixes immediately following a
+// model-family token (e.g. "v4" in "DeepSeek-V4-671B", "Open-DeepSeek-V4-671B",
+// or "Qwen2.5-V4-72B") so model versions are not mistaken for TPU hardware
+// aliases while preserving real 2-char hardware tokens like "a4", "l4", "g4", or "7x".
+func isModelFamilyVersionSuffix(subs []string, idx int, def specAliasDef, sub string) bool {
+	if idx == 0 {
+		return false
+	}
+	_, prevIsFamily := matchModelFamily(subs[idx-1])
+	return prevIsFamily && def.Category == "hardware" && modelVersionSuffixPattern.MatchString(sub)
+}
+
+func isCompatibleHardwarePair(generic, specific string) bool {
+	def, ok := lookupSpecAlias(generic)
+	return ok && (def.Canonical == "gpu" || def.Canonical == "tpu") && matchesHardwareMachineType(specific, def.Aliases)
+}
+
+func resolveAlternativeToken(isAlternative bool, tok, sub string, def specAliasDef, lockedByCat, segByCat map[string][]string, kept *[]string) (string, bool) {
+	if !isAlternative || !isExclusiveAlternativeCategory(def.Category) {
+		return "", false
+	}
+	locked := lockedByCat[def.Category]
+	if len(locked) == 0 || slices.Contains(locked, def.Canonical) {
+		segByCat[def.Category] = appendUnique(segByCat[def.Category], def.Canonical)
+		return "", false
+	}
+	if def.Category == "hardware" {
+		if upgraded, handled := reconcileCompatibleHardware(def.Canonical, lockedByCat, segByCat, kept); handled {
+			return "", !upgraded
+		}
+	}
+	return fmt.Sprintf("Note: conflicting %s alternative %q in %q ignored (kept %q); re-run with one at a time to compare.",
+		def.Category, sub, tok, strings.Join(locked, ", ")), true
+}
+
+func reconcileCompatibleHardware(incoming string, lockedByCat, segByCat map[string][]string, kept *[]string) (upgraded, handled bool) {
+	locked := lockedByCat["hardware"]
+	if len(locked) != 1 {
+		return false, false
+	}
+	existing := locked[0]
+	if isCompatibleHardwarePair(existing, incoming) {
+		lockedByCat["hardware"] = []string{incoming}
+		segByCat["hardware"] = []string{incoming}
+		*kept = removeTokensWithCanonical(*kept, existing)
+		return true, true
+	}
+	if isCompatibleHardwarePair(incoming, existing) {
+		return false, true
+	}
+	return false, false
+}
+
+func removeTokensWithCanonical(tokens []string, canonical string) []string {
+	out := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		if def, ok := lookupSpecAlias(t); ok && def.Canonical == canonical {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func lockSegmentCategories(lockedByCat, segByCat map[string][]string) {
+	for cat, canonicals := range segByCat {
+		if len(lockedByCat[cat]) == 0 {
+			lockedByCat[cat] = canonicals
+		}
+	}
+}
+
+func filterSuppressedModelTokens(tokens []string) []string {
+	hasExplicitServing := slices.ContainsFunc(tokens, func(tok string) bool { return explicitServingTokens[tok] })
+	hasStrongTraining := slices.ContainsFunc(tokens, func(tok string) bool { return trainingIntentTokens[tok] && !loraTokens[tok] })
+	if hasExplicitServing && !hasStrongTraining {
+		return filterOutTokens(tokens, loraTokens)
+	}
+	if !hasStrongTraining && !slices.ContainsFunc(tokens, func(tok string) bool { return loraTokens[tok] }) {
+		return tokens
+	}
+	return filterOutTokens(tokens, modelFamilyTokens)
+}
+
+func filterOutTokens(tokens []string, drop map[string]bool) []string {
+	filtered := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if !drop[tok] {
+			filtered = append(filtered, tok)
+		}
+	}
+	return filtered
+}
+
+func hasConcreteHardwareSpec(specs []normalizedSpec) bool {
+	return slices.ContainsFunc(specs, func(sp normalizedSpec) bool {
+		return sp.Category == "hardware" && sp.Canonical != "gpu" && sp.Canonical != "tpu"
+	})
+}
+
+func specRawTokens(sp normalizedSpec) []string {
+	if len(sp.RawTokens) == 0 && sp.Raw != "" {
+		return []string{sp.Raw}
+	}
+	return sp.RawTokens
+}
+
+func shouldSuppressVLLMBoost(query parsedSpecQuery) bool {
+	if len(query.modelSizeSpecs) > 0 {
+		return true
+	}
+	for _, sp := range query.specs {
+		for _, raw := range specRawTokens(sp) {
+			if fam, ok := matchModelFamily(strings.ToLower(raw)); ok && fam != "gemma" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func buildModelSizeNotice(sizes []string, hasConcreteHardware bool) string {
+	tail := "Match the estimate against your target GPU/TPU family (for GKE serving, you can optionally check GKE Inference Quickstart via 'gcloud container ai profiles list'), " +
+		"confirm scheduler, consumption model, region/zone, and storage, then re-run 'gcluster explain <scheduler> <accelerator>'."
+	if hasConcreteHardware {
+		tail = "Verify the estimate fits the requested hardware (for GKE serving, you can optionally check GKE Inference Quickstart via 'gcloud container ai profiles list')."
+	}
+	return fmt.Sprintf(
+		"Note: detected model size token(s) [%s] — gcluster explain does not auto-size hardware. "+
+			"HBM rules of thumb (P = total params in B; MoE: use total, not active; e.g., 350M = 0.35B): serving FP8/INT8 ~1.2*P GB + KV cache (BF16 ~2.4*P GB + KV cache); "+
+			"LoRA/QLoRA ~1.5-3*P GB; full fine-tuning/pretraining ~16-20*P GB. %s",
+		strings.Join(sizes, ", "), tail)
+}
+
+func isExclusiveAlternativeCategory(category string) bool {
+	return category == "hardware" || category == "scheduler"
+}
+
+func classifyAndDedupeTokens(tokens []string) []normalizedSpec {
+	out := make([]normalizedSpec, 0, len(tokens))
+	seenIdx := make(map[string]int, len(tokens))
+	for _, tok := range tokens {
 		sp := classifySpecToken(tok)
 		if idx, exists := seenIdx[sp.Canonical]; !exists {
 			seenIdx[sp.Canonical] = len(out)
 			out = append(out, sp)
 		} else {
-			out[idx].RawTokens = append(out[idx].RawTokens, sp.Raw)
+			out[idx].RawTokens = appendUnique(out[idx].RawTokens, sp.Raw)
 		}
 	}
 	return out
 }
 
+func appendUnique(dst []string, item string) []string {
+	if slices.Contains(dst, item) {
+		return dst
+	}
+	return append(dst, item)
+}
+
+func appendAllUnique(dst, src []string) []string {
+	for _, item := range src {
+		dst = appendUnique(dst, item)
+	}
+	return dst
+}
+
 func isSpecSeparator(r rune) bool {
-	return r == ' ' || r == ',' || r == ';' || r == '\t'
+	return r == ' ' || r == ',' || r == ';' || r == '\t' || r == '\n' || r == '\r'
+}
+
+func lookupSpecAlias(tok string) (specAliasDef, bool) {
+	for _, def := range knownSpecAliasTable {
+		if slices.Contains(def.Tokens, tok) {
+			return def, true
+		}
+	}
+	return specAliasDef{}, false
+}
+
+func tokenMatchesAliasOrModule(tok string) bool {
+	if _, ok := lookupSpecAlias(tok); ok {
+		return true
+	}
+	return isEmbeddedModule(tok)
+}
+
+func tokenMatchesAnyBlueprintKeyword(tok string, blueprints []catalog.BlueprintEntry) bool {
+	spec := normalizedSpec{Canonical: tok}
+	for _, bp := range blueprints {
+		if matchKeywordSpec(bp, spec) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKeywordBoundary(b byte) bool {
+	return b == '/' || b == '-' || b == '_' || b == '.'
+}
+
+func containsWithBoundary(haystack, needle string, ok func(lower string, start, end int) bool) bool {
+	if needle == "" {
+		return false
+	}
+	lower := strings.ToLower(haystack)
+	for offset := 0; offset <= len(lower)-len(needle); {
+		idx := strings.Index(lower[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+		if ok(lower, start, end) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func containsBoundedToken(haystack, needle string) bool {
+	return containsWithBoundary(haystack, needle, func(lower string, start, end int) bool {
+		leftOK := start == 0 || isKeywordBoundary(lower[start-1])
+		rightOK := end == len(lower) || isKeywordBoundary(lower[end])
+		return leftOK && rightOK
+	})
+}
+
+func blueprintContainsSlashSegment(bp catalog.BlueprintEntry, tok string) bool {
+	if containsSlashPathSegment(bp.Path, tok) || containsSlashPathSegment(bp.BlueprintName, tok) {
+		return true
+	}
+	for _, m := range bp.Modules {
+		if containsSlashPathSegment(m.Source, tok) || containsSlashPathSegment(m.ID, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsSlashPathSegment(haystack, needle string) bool {
+	if strings.Trim(needle, "/") == "" {
+		return false
+	}
+	return containsWithBoundary(haystack, needle, func(lower string, start, end int) bool {
+		leftOK := start == 0 || strings.HasPrefix(needle, "/") || lower[start-1] == '/'
+		rightOK := end == len(lower) || strings.HasSuffix(needle, "/") || lower[end] == '/' || lower[end] == '.'
+		return leftOK && rightOK
+	})
 }
 
 func classifySpecToken(tok string) normalizedSpec {
-	for _, def := range knownSpecAliasTable {
-		if slices.Contains(def.Tokens, tok) {
-			return normalizedSpec{
-				Raw:          tok,
-				RawTokens:    []string{tok},
-				Canonical:    def.Canonical,
-				Category:     def.Category,
-				ModuleSource: def.ModuleSource,
-				Aliases:      def.Aliases,
-			}
+	if def, ok := lookupSpecAlias(tok); ok {
+		return normalizedSpec{
+			Raw:          tok,
+			RawTokens:    []string{tok},
+			Canonical:    def.Canonical,
+			Category:     def.Category,
+			ModuleSource: def.ModuleSource,
+			Aliases:      def.Aliases,
 		}
 	}
 
@@ -2077,28 +2561,45 @@ func matchesHardwareMachineType(lowerMT string, aliases []string) bool {
 	return false
 }
 
-func matchKeywordSpec(bp catalog.BlueprintEntry, spec normalizedSpec) bool {
-	if strings.Contains(strings.ToLower(bp.Path), spec.Canonical) ||
-		strings.Contains(strings.ToLower(bp.BlueprintName), spec.Canonical) {
+func anyBlueprintKeywordField(bp catalog.BlueprintEntry, match func(string) bool) bool {
+	if match(bp.Path) || match(bp.BlueprintName) {
 		return true
 	}
 	for _, mt := range bp.MachineTypes {
-		if strings.Contains(strings.ToLower(mt), spec.Canonical) {
+		if match(mt) {
 			return true
 		}
 	}
 	for _, acc := range bp.Accelerators {
-		if strings.Contains(strings.ToLower(acc), spec.Canonical) {
+		if match(acc) {
 			return true
 		}
 	}
 	for _, m := range bp.Modules {
-		if strings.Contains(strings.ToLower(m.Source), spec.Canonical) ||
-			strings.Contains(strings.ToLower(m.ID), spec.Canonical) {
+		if match(m.Source) || match(m.ID) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchKeywordSpec requires path-segment boundaries for '/' tokens so
+// leading/trailing slashes (e.g. "examples/gke-a3-ultragpu/") stay intact while
+// alternatives like "gke/slurm" do not match across "slurm-gke/slurm-gke.yaml",
+// and token boundaries otherwise so "set" or "gemma-2" do not match mid-word.
+func matchKeywordSpec(bp catalog.BlueprintEntry, spec normalizedSpec) bool {
+	if strings.Contains(spec.Canonical, "/") {
+		return blueprintContainsSlashSegment(bp, spec.Canonical)
+	}
+	return anyBlueprintKeywordField(bp, func(field string) bool {
+		return containsBoundedToken(field, spec.Canonical)
+	})
+}
+
+func matchKeywordSubstring(bp catalog.BlueprintEntry, needle string) bool {
+	return anyBlueprintKeywordField(bp, func(field string) bool {
+		return strings.Contains(strings.ToLower(field), needle)
+	})
 }
 
 func containsSegment(haystack, needle string) bool {
@@ -2122,8 +2623,8 @@ type scoredBlueprintCandidate struct {
 }
 
 func buildExplainSpecMatch(repoRoot string, args []string) (ExplainSpecMatchResult, error) {
-	specs := parseSpecTokens(args)
-	if len(specs) == 0 {
+	rawTokens := collectRawSpecTokens(args)
+	if len(rawTokens) == 0 {
 		return ExplainSpecMatchResult{}, fmt.Errorf("no valid spec keywords provided")
 	}
 
@@ -2132,11 +2633,28 @@ func buildExplainSpecMatch(repoRoot string, args []string) (ExplainSpecMatchResu
 		return ExplainSpecMatchResult{}, err
 	}
 
-	best, otherExactPaths := selectBestBlueprintCandidate(blueprints, specs)
-	if best == nil {
-		return ExplainSpecMatchResult{}, formatUnmatchedSpecsError(specs)
+	query := parseSpecQueryFromTokens(rawTokens, blueprints)
+	if len(query.specs) == 0 {
+		if len(query.modelSizeSpecs) > 0 {
+			return ExplainSpecMatchResult{}, fmt.Errorf("detected model size [%s] but no workload, scheduler, or hardware keywords; try e.g. 'gcluster explain gke h200' or 'gcluster explain slurm training'", strings.Join(query.modelSizeSpecs, ", "))
+		}
+		return ExplainSpecMatchResult{}, fmt.Errorf("no valid spec keywords provided")
 	}
-	return assembleSpecMatchResult(repoRoot, specs, best, otherExactPaths, blueprints)
+
+	best, otherExactPaths := selectBestBlueprintCandidate(blueprints, query.specs, shouldSuppressVLLMBoost(query))
+	if best == nil {
+		return ExplainSpecMatchResult{}, formatUnmatchedSpecsError(query.specs)
+	}
+	res, err := assembleSpecMatchResult(repoRoot, query.specs, best, otherExactPaths, blueprints)
+	if err != nil {
+		return ExplainSpecMatchResult{}, err
+	}
+	if len(query.modelSizeSpecs) > 0 && !hasConcreteHardwareSpec(query.specs) {
+		res.ExactMatch = false
+	}
+	res.ModelSizeSpecs = query.modelSizeSpecs
+	res.Notices = query.notices
+	return res, nil
 }
 
 func scanBlueprintsForSpecMatch(repoRoot string) ([]catalog.BlueprintEntry, error) {
@@ -2150,11 +2668,11 @@ func scanBlueprintsForSpecMatch(repoRoot string) ([]catalog.BlueprintEntry, erro
 	return blueprints, nil
 }
 
-func selectBestBlueprintCandidate(blueprints []catalog.BlueprintEntry, specs []normalizedSpec) (*scoredBlueprintCandidate, []string) {
+func selectBestBlueprintCandidate(blueprints []catalog.BlueprintEntry, specs []normalizedSpec, suppressVLLMBoost bool) (*scoredBlueprintCandidate, []string) {
 	var best *scoredBlueprintCandidate
 	var exactCandidates []*scoredBlueprintCandidate
 	for _, bp := range blueprints {
-		cand := scoreBlueprintAgainstSpecs(bp, specs)
+		cand := scoreBlueprintAgainstSpecs(bp, specs, suppressVLLMBoost)
 		if cand.matchedCount == 0 {
 			continue
 		}
@@ -2180,14 +2698,14 @@ func selectBestBlueprintCandidate(blueprints []catalog.BlueprintEntry, specs []n
 	return best, otherPaths
 }
 
-func scoreBlueprintAgainstSpecs(bp catalog.BlueprintEntry, specs []normalizedSpec) *scoredBlueprintCandidate {
+func scoreBlueprintAgainstSpecs(bp catalog.BlueprintEntry, specs []normalizedSpec, suppressVLLMBoost bool) *scoredBlueprintCandidate {
 	var matched []normalizedSpec
 	var missing []normalizedSpec
 	weight := 0
 	for _, sp := range specs {
 		if blueprintMatchesSpec(bp, sp) {
 			matched = append(matched, sp)
-			weight += specMatchWeight(bp, sp)
+			weight += specMatchWeight(bp, sp, suppressVLLMBoost)
 		} else {
 			missing = append(missing, sp)
 		}
@@ -2204,13 +2722,13 @@ func scoreBlueprintAgainstSpecs(bp catalog.BlueprintEntry, specs []normalizedSpe
 	}
 }
 
-func specMatchWeight(bp catalog.BlueprintEntry, sp normalizedSpec) int {
+func specMatchWeight(bp catalog.BlueprintEntry, sp normalizedSpec, suppressVLLMBoost bool) int {
 	weight := specCategoryWeight(sp.Category)
 	if sp.Category == "hardware" && hardwareMatchStrength(bp, sp) == 2 {
 		weight += 5
 	}
 	if sp.Category == "workload" || sp.Category == "hardware" {
-		weight += maxWorkloadOrHardwarePathBonus(bp, sp)
+		weight += maxWorkloadOrHardwarePathBonus(bp, sp, suppressVLLMBoost)
 	}
 	if sp.Category == "workload" && workloadsWithinFamily(bp.Workloads, sp.Canonical) {
 		weight += 3
@@ -2228,21 +2746,16 @@ func workloadsWithinFamily(workloads []string, canonical string) bool {
 	return len(workloads) > 0
 }
 
-func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec) int {
-	tokens := sp.RawTokens
-	if len(tokens) == 0 && sp.Raw != "" {
-		tokens = []string{sp.Raw}
-	}
+func maxWorkloadOrHardwarePathBonus(bp catalog.BlueprintEntry, sp normalizedSpec, suppressVLLMBoost bool) int {
 	lowerPath := strings.ToLower(bp.Path)
 	best := 0
-	for _, raw := range tokens {
+	for _, raw := range specRawTokens(sp) {
 		lowerRaw := strings.ToLower(raw)
-		if sp.Category == "hardware" && slices.Contains(sp.Aliases, lowerRaw) {
+		if (suppressVLLMBoost && lowerRaw == "vllm") || (sp.Category == "hardware" && slices.Contains(sp.Aliases, lowerRaw)) {
 			continue
 		}
 		b := workloadOrHardwarePathBonus(lowerPath, lowerRaw)
-		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) &&
-			matchKeywordSpec(bp, normalizedSpec{Canonical: lowerRaw}) {
+		if b == 0 && sp.Category == "workload" && !isGenericWorkloadToken(lowerRaw) && matchKeywordSubstring(bp, lowerRaw) {
 			b = 12
 		}
 		if b > best {
@@ -2267,7 +2780,7 @@ func workloadOrHardwarePathBonus(lowerPath, lowerRaw string) int {
 
 func isGenericWorkloadToken(raw string) bool {
 	switch raw {
-	case "hpc", "ml", "training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "finetune", "inference", "ml-inference", "serving", "gpu", "gpus", "nvidia", "tpu", "tpus":
+	case "hpc", "ml", "training", "train", "ml-training", "pretraining", "pretrain", "finetuning", "fine-tuning", "finetune", "fine-tune", "inference", "ml-inference", "serving", "serve", "gpu", "gpus", "nvidia", "tpu", "tpus":
 		return true
 	default:
 		return false
@@ -2528,24 +3041,44 @@ func moduleOutputsAll(source string, neededOutputs []string) bool {
 	return true
 }
 
-func printExplainSpecMatchText(w io.Writer, res ExplainSpecMatchResult) {
-	if res.ExactMatch {
-		writef(w, "Exact Blueprint Match (%d/%d specs matched: %s):\n",
-			len(res.MatchedSpecs), len(res.RequestedSpecs), strings.Join(res.MatchedSpecs, ", "))
-		if res.OtherExact > 0 {
-			if len(res.OtherExactMatches) > 0 {
-				shown := res.OtherExactMatches
-				suffix := ""
-				if len(shown) > 8 {
-					suffix = fmt.Sprintf(", ... (+%d more)", len(shown)-8)
-					shown = shown[:8]
-				}
-				writef(w, "  Note: %d other blueprint(s) also matched all requested specs: %s%s\n",
-					res.OtherExact, strings.Join(shown, ", "), suffix)
-			} else {
-				writef(w, "  Note: %d other blueprint(s) also matched all requested specs; add hardware or storage specs to narrow down.\n", res.OtherExact)
-			}
+func printExplainNotices(w io.Writer, notices []string) {
+	if len(notices) == 0 {
+		return
+	}
+	for _, note := range notices {
+		writeln(w, note)
+	}
+	writeln(w, "")
+}
+
+func printOtherExactMatches(w io.Writer, res ExplainSpecMatchResult) {
+	if res.OtherExact <= 0 {
+		return
+	}
+	if len(res.OtherExactMatches) > 0 {
+		shown := res.OtherExactMatches
+		suffix := ""
+		if len(shown) > 8 {
+			suffix = fmt.Sprintf(", ... (+%d more)", len(shown)-8)
+			shown = shown[:8]
 		}
+		writef(w, "  Note: %d other blueprint(s) also matched all requested specs: %s%s\n",
+			res.OtherExact, strings.Join(shown, ", "), suffix)
+		return
+	}
+	writef(w, "  Note: %d other blueprint(s) also matched all requested specs; add hardware or storage specs to narrow down.\n", res.OtherExact)
+}
+
+func printExplainSpecMatchText(w io.Writer, res ExplainSpecMatchResult) {
+	printExplainNotices(w, res.Notices)
+	if res.ExactMatch || len(res.MissingSpecs) == 0 {
+		heading := "Exact Blueprint Match"
+		if !res.ExactMatch {
+			heading = "Candidate Blueprint (needs hardware sizing)"
+		}
+		writef(w, "%s (%d/%d specs matched: %s):\n",
+			heading, len(res.MatchedSpecs), len(res.RequestedSpecs), strings.Join(res.MatchedSpecs, ", "))
+		printOtherExactMatches(w, res)
 		writeln(w, "")
 		printExplainBlueprintText(w, res.Blueprint)
 		return

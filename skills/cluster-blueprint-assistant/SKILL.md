@@ -24,7 +24,7 @@ metadata:
   author: GoogleCloudPlatform
   status: experimental
   domain: blueprints
-allowed-tools: Bash(make) Bash(./gcluster explain:*) Bash(./gcluster expand:*) Bash(./gcluster create:*) Bash(gcluster explain:*) Bash(gcluster expand:*) Bash(gcluster create:*)
+allowed-tools: Bash(make) Bash(./gcluster explain:*) Bash(./gcluster expand:*) Bash(./gcluster create:*) Bash(gcluster explain:*) Bash(gcluster expand:*) Bash(gcluster create:*) Bash(gcloud container ai profiles list:*) Bash(gcloud container ai profiles models list:*) Bash(gcloud container ai profiles benchmarks list:*)
 allowed_read_only_commands:
   - "make"
   - "./gcluster explain"
@@ -259,11 +259,23 @@ grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
 
-Each `blueprints[]` entry gives you: `path`, optional `deployment_path`,
-`scheduler`, `description`, `machine_types`, optional `accelerators` and
-`workloads`, the default `vars`, and the `modules` list with `id`, `source`,
-`use`, and configured `settings` keys.
+Each `blueprints[]` entry gives you `path`, optional `deployment_path`, `scheduler`, `description`, `machine_types`, optional `accelerators` and `workloads`, the default `vars`, and the `modules` list with `id`, `source`, `use`, and configured `settings` keys.
 Prefer blueprints under `examples/` over `community/examples/` when both match.
+
+### 1b. Model sizing & confirmation gate (model-named prompts)
+
+- **When to apply & stop:** Use **only** when the user names a model/parameter scale (e.g., `Llama-3.1-70B`, `DeepSeek-R1-671B`, `32B JAX/MaxText`) without concrete hardware (generic `GPU`/`TPU` still triggers this gate; concrete blueprint, machine type, or accelerator skips straight to Step 2 asking only missing vars, adding a short memory warning if it is clearly undersized for the model). **Recommend-only turn:** reply with your HBM estimate, **recommended blueprint** (+ close alternatives), and `"Should I proceed with <blueprint>?"` plus any missing items (always ask scheduler `GKE` vs. `Slurm` if omitted, even for serving/`vLLM`, plus LoRA/QLoRA vs. full FT if omitted, consumption model `Spot`/`DWS Flex Start`/`Specific Reservation`/`On-Demand` per Rule 2, region/zone + `project_id`, and weight/checkpoint storage sizing) — do **not** write files, fill placeholders, output a `[PROPOSED REMEDIATION PLAN]`, or run `./gcluster expand`/`create`/`deploy` until confirmed (even if all 4 items were given).
+- **Serving GIQ check & HBM rules of thumb** (`P` = total params in B; MoE: total, not active; e.g., `350M` = `0.35B`): For serving, run read-only GIQ CLI first (`gcloud container ai profiles list`/`models list`/`benchmarks list`) or a local `gke-inference` skill; if unavailable or offline, fall back **immediately** (no web browsing) to: **Serving FP8/INT8** `~1.2 * P` GB + KV (**BF16:** `~2.4 * P` GB + KV); **LoRA/QLoRA** `~1.5–3 * P` GB; **Full FT/pretraining** `~16–20 * P` GB. After picking an accelerator family below, re-run `./gcluster explain <scheduler> <accelerator>` (e.g., `./gcluster explain gke h200` or `./gcluster explain slurm a3u`) to inspect its blueprint and `vars:`.
+
+| Accelerator Family | GPU Memory / VM or Chip | GKE Blueprint (run explain for Slurm) | Typical Scale |
+| :--- | :--- | :--- | :--- |
+| **L4 (`g2-standard`)** | 24 GB GDDR / GPU (1x default; up to 8x = 192 GB) | `examples/ml-gke.yaml` | `<= 13B` serving, LoRA |
+| **G4 (RTX PRO 6000)** | 96 GB GDDR / GPU (1x default; up to 8x = 768 GB) | `examples/gke-g4/gke-g4.yaml` | 32B–70B serving, LoRA |
+| **A3 High / Mega (H100)** | 8x 80 GB = 640 GB HBM / VM | `examples/gke-a3-highgpu/`, `examples/gke-a3-megagpu/` | 70B serving/LoRA, multi-node FT |
+| **A3 Ultra (H200)** | 8x 141 GB = 1,128 GB HBM / VM | `examples/gke-a3-ultragpu/` | 70B full FT (tight on 1 node; typically 2+), 671B FP8 serving |
+| **A4 (B200)** | 8x 180 GB = 1,440 GB HBM / VM | `examples/gke-a4/` | 70B full FT, 671B FP8 serving (1 node; BF16: 2+), large training |
+| **A4X / A4X Max / A5X (ARM64)** | GB200 (4x 186 = 744 GB), GB300 (4x 279 = 1,116 GB), VR200 (4x 288 = 1,152 GB) | `examples/gke-a4x/`, `examples/gke-a4x-max-bm/`, `examples/gke-a5x-bm/` | Rack-scale training & serving (requires **ARM64** images) |
+| **TPU v5e / v5p / v6e / 7x** | 16 / 95 / 32 / 192 GB HBM / chip | `examples/gke-tpu-{v5e,v5p,v6e,7x}/` | JAX/MaxText/vLLM sliced workloads |
 
 ### 2. Customize via deployment.yaml
 
