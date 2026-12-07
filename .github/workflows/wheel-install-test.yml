@@ -30,7 +30,9 @@ permissions:
 
 on:
   pull_request:
-    branches: [develop]
+    # Same branches as pre-commit: PRs to develop, and the release candidate
+    # and hotfix PRs to main, the last check before a release goes to PyPI.
+    branches: [main, develop, 'release-candidate-*', 'hotfix-*']
     paths:
     - '.github/workflows/wheel-install-test.yml'
     - 'tools/build_wheels.py'
@@ -44,8 +46,6 @@ on:
     - 'go.mod'
     - 'go.sum'
     - 'LICENSE'
-  push:
-    branches: [develop]
   workflow_dispatch:
 
 concurrency:
@@ -97,6 +97,8 @@ jobs:
         name: wheels
         path: dist/*.whl
         retention-days: 3
+        # A re-run of this job replaces the wheels of the earlier attempt.
+        overwrite: true
 
   install:
     name: Install on ${{ matrix.runner }}
