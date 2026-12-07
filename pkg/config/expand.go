@@ -1024,6 +1024,7 @@ func (bp *Blueprint) getMachineType(m *Module) string {
 	return ""
 }
 
+// Keep in sync with local.is_mellanox_rdma_machine in modules/compute/gke-node-pool/main.tf.
 func isMellanoxRdmaMachine(machineType string) bool {
 	return machineType == "a3-ultragpu-8g" ||
 		strings.HasPrefix(machineType, "a4-") ||

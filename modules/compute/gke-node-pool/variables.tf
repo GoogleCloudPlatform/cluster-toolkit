@@ -221,9 +221,10 @@ variable "auto_upgrade" {
 }
 
 variable "maintenance_exclusion_until_end_of_support" {
-  description = "Whether to set a node pool maintenance exclusion until the node pool version's end of support, so GKE does not auto-upgrade the nodes. Required by GKE 1.37 and later for custom image (CUSTOM_CONTAINERD) node pools."
+  description = "Whether to add a node pool maintenance exclusion until the end of support of the GKE minor version, so GKE doesn't auto-upgrade the nodes. GKE 1.37 and later require it for custom image (CUSTOM_CONTAINERD) node pools on clusters enrolled in a release channel."
   type        = bool
   default     = false
+  nullable    = false
 }
 
 variable "threads_per_core" {

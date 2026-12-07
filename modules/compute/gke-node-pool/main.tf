@@ -60,6 +60,7 @@ locals {
   is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
   enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
 
+  # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
     var.machine_type == "a3-ultragpu-8g" ||
     startswith(var.machine_type, "a4-") ||

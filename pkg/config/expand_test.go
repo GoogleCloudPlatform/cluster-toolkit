@@ -910,6 +910,41 @@ func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
 	}
 
+	// Case 6: A4X and A5X pools both auto-detect to mrdma.google.com and share one template
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "a4x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4x-highgpu-4g"),
+			}),
+		}
+		m2 := Module{
+			ID:     "a5x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a5x-highgpu-4g-metal"),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		c.Check(bp.getDeviceClassName(&m1), Equals, "mrdma.google.com")
+		c.Check(bp.getDeviceClassName(&m2), Equals, "mrdma.google.com")
+
+		bp.deduplicateDranetTemplates()
+
+		// a4x-pool is first for mrdma.google.com, should install
+		c.Assert(bp.Groups[0].Modules[0].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+
+		// a5x-pool shares the class, should NOT install
+		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+	}
+
 }
 
 func (s *zeroSuite) TestExpandWorkloadPolicy(c *C) {
