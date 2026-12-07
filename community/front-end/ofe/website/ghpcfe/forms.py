@@ -428,7 +428,10 @@ class WorkbenchForm(forms.ModelForm):
         cleaned_data = super().clean()
         subnet = cleaned_data.get("subnet")
 
-        if subnet and subnet.cloud_region not in self.workbench_zones:
+        if not subnet:
+            if "subnet" not in self.errors:
+                self.add_error("subnet", "Subnet is required.")
+        elif subnet.cloud_region not in self.workbench_zones:
             validation_error_message = format_html(
                 "Network {} has an invalid region & zone "
                 "for Vertex AI Workbenches: {}. Please see "
