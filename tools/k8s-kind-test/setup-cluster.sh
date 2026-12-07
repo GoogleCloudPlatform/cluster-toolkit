@@ -13,15 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Provisions a hermetic multi-node kind cluster with:
-#   - 1 control-plane node
-#   - 1 CPU worker node (n2-standard-4)
-#   - 2 mock TPU worker nodes (tpu7x-standard-4t, google.com/tpu=4 via node status patch)
-#   - Local plain-HTTP OCI registry (registry:2) wired into containerd on all nodes
-#   - TPU Slice and PartitionTree CRDs and mock CR fixtures (no JobSet, no Kueue)
-#
-# JobSet is intentionally installed later by run-e2e.sh so Phase A exercises the
-# Tier-3 batch/v1 Indexed Job fallback before Phase B exercises JobSet.
+# Provisions the hermetic kind cluster and local OCI registry (see README.md).
 
 set -euo pipefail
 

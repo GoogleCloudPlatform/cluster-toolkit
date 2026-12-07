@@ -13,15 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Hermetic air-gapped Kubernetes integration test suite for `gcluster job`.
-# Assumes setup-cluster.sh has created a kind cluster with no JobSet and no Kueue.
-#
-# Phase A: Verifies mixed-pool discovery, GKE-only/GCS fail-fast checks, unready/missing
-#          slice rejections, and live Tier-3 batch/v1 Indexed Job lifecycle.
-# Phase B: Installs pinned JobSet (no Kueue), verifies TPU slice dry-run manifests
-#          across TPU families (tpu7x/v5p/v6e), live dynamic JobSet admission/cancel,
-#          live static-slice multi-host JobSet with Crane local-registry build,
-#          read-only CWD `gcluster job inspect`, and isolated CPU worker execution.
+# Runs the hermetic air-gapped Kubernetes E2E suite for gcluster job (see README.md).
 
 set -euo pipefail
 
