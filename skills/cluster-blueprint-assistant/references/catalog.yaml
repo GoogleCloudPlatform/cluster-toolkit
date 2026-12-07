@@ -179,7 +179,7 @@ blueprints:
     settings: [partition_conf, partition_name]
   - id: g4_node_startup
     source: modules/scripts/startup-script
-    settings: [runners]
+    settings: [install_ansible, runners]
   - id: g4_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [network, g4_node_startup]

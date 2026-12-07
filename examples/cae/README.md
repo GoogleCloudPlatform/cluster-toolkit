@@ -29,7 +29,6 @@ including:
 - Google's Filestore NFS-based shared storage for `/home` and `/apps`
 - Google's Managed Lustre parallel file system for `/scratch`
 - Google's Chrome Remote Desktop with NVIDIA T4 GPU and shared `/home` and `/apps` mounts
-- SLURM workload scheduler with OS Admin Login password-free `sudo` and pre-job iRDMA health checks on H4D nodes
 
 ## Getting Started
 
@@ -71,7 +70,7 @@ You can customize your deployment settings in [`cae-slurm-deployment.yaml`](./ca
 - **Project & Location**: Set `project_id`, `deployment_name` (defaults to `cae-slurm-v6`), `region`, and `zone` (ensure the selected zone supports H4D, C4D, G4, and Managed Lustre).
 - **H4D & Cloud RDMA Settings**: Configure `h4d_cluster_size` (static node count), `h4d_node_count_dynamic_max`, `rdma_net_range`, and the provisioning model (`h4d_reservation_name`, `h4d_dws_flex_enabled`, or `h4d_enable_spot_vm`; on-demand by default).
 - **C4D High-Mem Settings**: Optionally override `c4d_node_count_dynamic_max` and `c4d_enable_spot_vm`.
-- **G4 GPU Settings**: Configure `gpu_cluster_size`, `gpu_node_count_dynamic_max`, `gpu_machine_type` (`g4-standard-48` or `g4-standard-384`), `gpu_disk_size_gb`, and the provisioning model (`gpu_reservation_name`, `gpu_enable_spot_vm`, or `gpu_dws_flex_enabled`; DWS Flex-Start by default). G4 nodes use the Advanced Compute Images GPU Slurm image (`gpu_slurm_image`), matching the Slurm 26.05 version of the default CPU image used by the controller, login, H4D, and C4D nodes. Note that G4 nodes run **Ubuntu 24.04** while the controller, login, H4D, and C4D nodes run **Rocky 9**; software compiled into `/apps` from the login node may not run on G4, so build GPU workloads directly on a G4 node (e.g., `srun -p g4 --pty bash`). To use Dual NIC with `g4-standard-384`, uncomment `net1_range` in the deployment file as well as the `net1` module and `additional_networks` setting in [`cae-slurm.yaml`](./cae-slurm.yaml).
+- **G4 GPU Settings**: Configure `gpu_cluster_size`, `gpu_node_count_dynamic_max`, `gpu_machine_type` (`g4-standard-48` or `g4-standard-384`), `gpu_disk_size_gb`, and the provisioning model (`gpu_reservation_name`, `gpu_enable_spot_vm`, or `gpu_dws_flex_enabled`; DWS Flex-Start by default). G4 nodes use the Advanced Compute Images GPU Slurm image (`gpu_slurm_image`), matching the Slurm 26.05 version of the default CPU image used by the controller, login, H4D, and C4D nodes. Note that G4 nodes run **Ubuntu 24.04** while the controller, login, H4D, and C4D nodes run **Rocky 9**; software compiled into `/apps` from the login node may not run on G4, so  GPU workloads directly on a G4 node (e.g., `srun -p g4 --pty bash`). To use Dual NIC with `g4-standard-384`, uncomment `net1_range` in the deployment file as well as the `net1` module and `additional_networks` setting in [`cae-slurm.yaml`](./cae-slurm.yaml).
 - **Managed Lustre Settings**: Configure `lustre_instance_id` (defaults to `$(vars.deployment_name)-lustre`), `lustre_size_gib` (default `9000`), and `per_unit_storage_throughput` (default `1000`). Refer to [Managed Lustre performance tiers](https://cloud.google.com/managed-lustre/docs/create-instance#performance-tiers) for valid size and throughput combinations.
 
 ## Deployment Instructions

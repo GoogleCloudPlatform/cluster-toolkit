@@ -336,6 +336,7 @@ deployment_groups:
   - id: g4_node_startup
     source: modules/scripts/startup-script
     settings:
+      install_ansible: false
       runners:
       - type: ansible-local
         destination: enable_dcgm.yml
