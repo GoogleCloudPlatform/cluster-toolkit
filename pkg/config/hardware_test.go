@@ -512,6 +512,10 @@ func TestResolveMachineType(t *testing.T) {
 		{"v5e-8", "ct5lp-hightpu-8t"},
 		{"v5e-4", "ct5lp-hightpu-4t"},
 		{"l4-1", "g2-standard-12"},
+		{"rtx-6000-1/8", "g4-standard-6"},
+		{"rtx-6000-1/4", "g4-standard-12"},
+		{"rtx-6000-1/2", "g4-standard-24"},
+		{"rtx-6000-1", "g4-standard-48"},
 		{"unknown", "unknown"},
 		{"ct4p-hightpu-4t", "ct4p-hightpu-4t"},
 	}
@@ -533,6 +537,7 @@ func TestGetCandidatesForShorthand(t *testing.T) {
 		{"v4", []string{"ct4p-hightpu-4t"}},
 		{"v5p", []string{"ct5p-hightpu-4t"}},
 		{"l4", []string{"g2-standard-12", "g2-standard-24", "g2-standard-48", "g2-standard-96"}},
+		{"rtx-6000-1", []string{"g4-standard-12", "g4-standard-24", "g4-standard-48", "g4-standard-6"}},
 		{"unknown", nil},
 	}
 	for _, tt := range tests {
@@ -818,5 +823,27 @@ func TestIsKnownAccelerator(t *testing.T) {
 		if got := IsKnownAccelerator(tc.in); got != tc.want {
 			t.Errorf("IsKnownAccelerator(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestAllJSONShorthandsResolve(t *testing.T) {
+	t.Parallel()
+	mappings := GetMachineMappings()
+	if len(mappings.AcceleratorShorthandMap) == 0 {
+		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
+	}
+
+	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
+		t.Run(shorthand, func(t *testing.T) {
+			if got := ResolveMachineType(shorthand); got != wantMachineType {
+				t.Errorf("ResolveMachineType(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+			if got := AcceleratorShorthandMap[shorthand]; got != wantMachineType {
+				t.Errorf("AcceleratorShorthandMap[%q] = %q, want %q", shorthand, got, wantMachineType)
+			}
+			if !IsKnownAccelerator(shorthand) {
+				t.Errorf("IsKnownAccelerator(%q) = false, want true", shorthand)
+			}
+		})
 	}
 }

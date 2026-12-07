@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -67,6 +68,21 @@ func TestResolveMachineName(t *testing.T) {
 			acceleratorType: "tpu7x",
 			wantMachineName: "tpu7x-standard-4t",
 		},
+		{
+			name:            "RTX 6000 1/8 shorthand mapping",
+			acceleratorType: "rtx-6000-1/8",
+			wantMachineName: "g4-standard-6",
+		},
+		{
+			name:            "RTX 6000 1/4 shorthand mapping",
+			acceleratorType: "rtx-6000-1/4",
+			wantMachineName: "g4-standard-12",
+		},
+		{
+			name:            "RTX 6000 1/2 shorthand mapping",
+			acceleratorType: "rtx-6000-1/2",
+			wantMachineName: "g4-standard-24",
+		},
 	}
 
 	g := newTestGKEOrchestrator(nil)
@@ -80,6 +96,46 @@ func TestResolveMachineName(t *testing.T) {
 			}
 			if !tt.wantErr && got != tt.wantMachineName {
 				t.Errorf("resolveMachineName() = %v, want %v", got, tt.wantMachineName)
+			}
+		})
+	}
+}
+
+func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
+	mappings := config.GetMachineMappings()
+	if len(mappings.AcceleratorShorthandMap) == 0 {
+		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
+	}
+
+	g := newTestGKEOrchestrator(nil)
+
+	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
+		t.Run("resolveMachineName/"+shorthand, func(t *testing.T) {
+			got, err := g.resolveMachineName(shorthand)
+			if err != nil {
+				t.Fatalf("resolveMachineName(%q) unexpected error: %v", shorthand, err)
+			}
+			if got != wantMachineType {
+				t.Errorf("resolveMachineName(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		computeType string
+		want        string
+	}{
+		{"rtx-6000-1/8", "g4-standard-6"},
+		{"rtx-6000-1/4", "g4-standard-12"},
+		{"rtx-6000-1/2", "g4-standard-24"},
+	} {
+		t.Run("resolveJobMachineType/"+tc.computeType, func(t *testing.T) {
+			got, err := g.resolveJobMachineType(tc.computeType, "", "", false)
+			if err != nil {
+				t.Fatalf("resolveJobMachineType(%q) unexpected error: %v", tc.computeType, err)
+			}
+			if got != tc.want {
+				t.Errorf("resolveJobMachineType(%q) = %q, want %q", tc.computeType, got, tc.want)
 			}
 		})
 	}
