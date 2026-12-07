@@ -233,7 +233,7 @@ assert_two_distinct_tpu_pods() {
 
 	nodes="$(kubectl get pods -n "${NAMESPACE}" -l "${selector}" \
 		-o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u)"
-	distinct_nodes="$(wc -l <<<"${nodes}" | tr -d ' ')"
+	distinct_nodes="$(printf '%s\n' "${nodes}" | grep -c '.' || true)"
 	if [[ "${distinct_nodes}" -ne 2 ]]; then
 		echo "FAIL [${label}]: expected 2 pods across 2 distinct TPU nodes, got ${distinct_nodes}: ${nodes}" >&2
 		kubectl get pods -n "${NAMESPACE}" -l "${selector}" -o wide >&2
@@ -282,18 +282,54 @@ install_jobset() {
 	kubectl rollout status deployment/jobset-controller-manager -n jobset-system --timeout=180s
 
 	echo "--> Waiting for jobset-webhook-service endpoint to become Ready..."
+	local ready_addr=""
 	for _ in $(seq 1 60); do
-		local ready_addr
 		ready_addr="$(kubectl get endpointslice -n jobset-system \
 			-l kubernetes.io/service-name=jobset-webhook-service \
 			-o jsonpath='{.items[*].endpoints[?(@.conditions.ready!=false)].addresses[0]}' 2>/dev/null || true)"
 		if [[ -n "${ready_addr}" ]]; then
-			echo "    JobSet webhook ready (${ready_addr})."
+			echo "    JobSet webhook endpoint ready (${ready_addr})."
+			break
+		fi
+		sleep 1
+	done
+	if [[ -z "${ready_addr}" ]]; then
+		echo "FAIL: jobset-webhook-service did not become ready in time." >&2
+		kubectl get pods,endpointslices -n jobset-system -o wide >&2
+		exit 1
+	fi
+
+	echo "--> Waiting for JobSet admission webhook to accept server dry-run requests..."
+	local probe_manifest="${WORKDIR}/jobset-webhook-probe.yaml"
+	cat <<EOF >"${probe_manifest}"
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: webhook-readiness-probe
+spec:
+  replicatedJobs:
+  - name: probe
+    replicas: 1
+    template:
+      spec:
+        parallelism: 1
+        completions: 1
+        template:
+          spec:
+            restartPolicy: Never
+            containers:
+            - name: probe
+              image: ${BASE_IMAGE}
+EOF
+	local probe_err=""
+	for _ in $(seq 1 60); do
+		if probe_err="$(kubectl create --dry-run=server -n "${NAMESPACE}" -f "${probe_manifest}" 2>&1)"; then
+			echo "    JobSet admission webhook ready."
 			return 0
 		fi
 		sleep 1
 	done
-	echo "FAIL: jobset-webhook-service did not become ready in time." >&2
+	echo "FAIL: JobSet admission webhook did not accept dry-run requests in time: ${probe_err}" >&2
 	kubectl get pods,endpointslices -n jobset-system -o wide >&2
 	exit 1
 }
