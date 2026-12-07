@@ -17,6 +17,9 @@
 locals {
   # This label allows for billing report tracking based on module.
   labels = merge(var.labels, { ghpc_module = "vm-instance", ghpc_role = "compute" })
+
+  # For startup_from_network_storage.tf
+  startup_script_service_account = var.service_account_email
 }
 
 module "gpu" {

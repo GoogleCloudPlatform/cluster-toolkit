@@ -167,7 +167,7 @@ variable "enable_public_ips" {
 }
 
 variable "service_account" {
-  description = "Service account to attach to the Google Cloud Batch compute node and Batch job allocationPolicy. If `instance_template` is provided, `scopes` is ignored and `email` must match the service account set in that template."
+  description = "Service account to attach to the Google Cloud Batch compute node and Batch job allocationPolicy. If `instance_template` is provided, `scopes` is ignored and `email` must match the service account set in that template. It is given read access to the startup-script bucket this module creates."
   type = object({
     email = string,
     scopes = optional(set(string), [
