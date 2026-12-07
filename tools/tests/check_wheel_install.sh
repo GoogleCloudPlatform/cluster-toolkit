@@ -19,9 +19,16 @@
 #
 # Usage: tools/tests/check_wheel_install.sh <gcluster command...> -- <version>
 #   e.g. tools/tests/check_wheel_install.sh /tmp/venv/bin/gcluster -- 1.110.0
-#        tools/tests/check_wheel_install.sh uvx --from dist/x.whl gcluster -- 1.110.0
+#        tools/tests/check_wheel_install.sh uvx --from "$PWD/dist/x.whl" gcluster -- 1.110.0
+# The command runs from an empty temporary folder, so use absolute paths.
 
 set -euo pipefail
+
+# No telemetry or other network calls from test runs. Machine types are mocked
+# so the offline validators still run.
+export GCLUSTER_AIR_GAPPED="${GCLUSTER_AIR_GAPPED:-true}"
+no_machines='{"gpus": {}, "tpus": {}, "cpus": {}}'
+export GHPC_MOCK_MACHINE_CONFIG="${GHPC_MOCK_MACHINE_CONFIG:-$no_machines}"
 
 cmd=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do
@@ -53,17 +60,24 @@ grep -Fxq "gcluster version v${version}" <<<"$out" ||
 echo "== ${cmd[*]} explain"
 out="$("${cmd[@]}" explain)"
 head -5 <<<"$out"
+grep -qE '^Blueprints from: .*share/cluster-toolkit/?$' <<<"$out" ||
+	fail "explain does not read the examples installed with gcluster (share/cluster-toolkit)"
 grep -q '^Available Blueprints ([1-9][0-9]*):' <<<"$out" ||
 	fail "explain lists no blueprints"
-grep -q 'examples/hpc-gke.yaml' <<<"$out" ||
+grep -q ' examples/hpc-gke.yaml ' <<<"$out" ||
 	fail "explain does not list examples/hpc-gke.yaml"
+grep -q ' community/examples/' <<<"$out" ||
+	fail "explain does not list community/examples/"
 
-# hpc-gke expands offline; hpc-slurm needs a real project for machine types.
+# Skip only the validators that call GCP APIs, like os-support-validation.yml.
 echo "== ${cmd[*]} expand examples/hpc-gke.yaml"
 "${cmd[@]}" expand examples/hpc-gke.yaml \
 	--vars project_id=test-project,authorized_cidr=10.0.0.1/32 \
-	-l IGNORE -o expanded.yaml
-grep -q '^blueprint_name: hpc-gke' expanded.yaml ||
+	--skip-validators="test_project_exists,test_apis_enabled,test_region_exists,test_zone_exists,test_zone_in_region,test_quota_availability,test_machine_type_in_zone,test_reservation_exists,test_disk_type_in_zone" \
+	-o expanded.yaml
+grep -qx 'blueprint_name: hpc-gke' expanded.yaml ||
 	fail "expanded.yaml is not the hpc-gke blueprint"
+grep -qx '  project_id: test-project' expanded.yaml ||
+	fail "expanded.yaml does not have the --vars project_id"
 
 echo "PASS: ${cmd[*]}"

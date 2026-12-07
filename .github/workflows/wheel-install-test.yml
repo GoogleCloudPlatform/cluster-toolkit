@@ -18,8 +18,10 @@
 # Each install must work from an empty folder: gcluster --version, explain
 # lists the installed examples, and expand uses an installed example.
 #
-# Windows is not tested yet: the release has no signed Windows binary, and
-# tools/build_wheels.py refuses unsigned Windows wheels (b/580921941).
+# Windows is not tested yet: the release has no signed Windows binary
+# (tools/build_wheels.py only builds unsigned Windows wheels with
+# --allow-unsigned-windows), and uv and pipx copy gcluster.exe out of the
+# package prefix, so it can't find the installed examples there yet.
 
 name: Wheel install test
 
@@ -34,22 +36,33 @@ on:
     - 'tools/build_wheels.py'
     - 'tools/tests/check_wheel_install.sh'
     - 'cmd/**'
+    - 'pkg/**'
+    - 'gcluster.go'
     - 'examples/**'
     - 'community/examples/**'
     - 'Makefile'
     - 'go.mod'
+    - 'go.sum'
+    - 'LICENSE'
   push:
     branches: [develop]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Test version stamped into the binaries and the wheels.
   WHEEL_VERSION: 0.0.0.dev0
+  # No telemetry or other network calls from gcluster in these test runs.
+  GCLUSTER_AIR_GAPPED: 'true'
 
 jobs:
   build:
     name: Build wheels
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 #v6.1.0
       with:
@@ -66,7 +79,7 @@ jobs:
         set -euo pipefail
         for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
           GOOS="${target%_*}" GOARCH="${target#*_}" make \
-            _LOUHI_TAG_NAME="v${WHEEL_VERSION}" GIT_IS_OFFICIAL=false INSTALLATION_MODE=BINARY
+            GIT_TAG_VERSION="v${WHEEL_VERSION}" GIT_IS_OFFICIAL=false INSTALLATION_MODE=BINARY
           mv gcluster "gcluster_${target}"
         done
     - name: Build wheels
@@ -89,6 +102,7 @@ jobs:
     name: Install on ${{ matrix.runner }}
     needs: build
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +171,7 @@ jobs:
     name: Install on Alpine (${{ matrix.runner }})
     needs: build
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -179,7 +194,7 @@ jobs:
         shopt -s nullglob
         wheels=(dist/${{ matrix.wheel }})
         [[ ${#wheels[@]} -eq 1 ]] || { echo "expected 1 wheel, got: ${wheels[*]}"; exit 1; }
-        docker run --rm -v "$PWD:/src:ro" -e WHEEL="/src/${wheels[0]}" -e WHEEL_VERSION alpine:3 sh -euc '
+        docker run --rm -v "$PWD:/src:ro" -e WHEEL="/src/${wheels[0]}" -e WHEEL_VERSION -e GCLUSTER_AIR_GAPPED alpine:3 sh -euc '
           apk add --no-cache -q bash python3
           python3 -m venv /venv
           /venv/bin/pip install -q "$WHEEL"
