@@ -280,6 +280,7 @@ func TestValidateK8sSubmitJob(t *testing.T) {
 		{name: "pathways_gcs_location", job: JobDefinition{Pathways: PathwaysJobDefinition{GCSLocation: "gs://b/p"}}, wantErr: "Pathways"},
 		{name: "pathways_sidecar", job: JobDefinition{Pathways: PathwaysJobDefinition{ColocatedPythonSidecarImage: "sc:1"}}, wantErr: "Pathways"},
 		{name: "pathways_proxy_env", job: JobDefinition{Pathways: PathwaysJobDefinition{ProxyEnv: map[string]string{"A": "1"}}}, wantErr: "Pathways"},
+		{name: "pathways_sidecar_env", job: JobDefinition{Pathways: PathwaysJobDefinition{SidecarEnv: map[string]string{"A": "1"}}}, wantErr: "Pathways"},
 		{name: "pathways_elastic_slices", job: JobDefinition{Pathways: PathwaysJobDefinition{ElasticSlices: 2}}, wantErr: "Pathways"},
 		{name: "pathways_max_slice_restarts", job: JobDefinition{Pathways: PathwaysJobDefinition{MaxSliceRestarts: 5}}, wantErr: "Pathways"},
 		{name: "gke_scheduler", job: JobDefinition{GKEScheduler: "gke.io/topology-aware-auto"}, wantErr: "--gke-scheduler"},

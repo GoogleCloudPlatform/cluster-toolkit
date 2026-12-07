@@ -2911,7 +2911,7 @@ func TestGeneratePathwaysManifest_UserEnvReplacesEveryTemplateDefault(t *testing
 					t.Fatalf("TPU_RUNTIME_METRICS_PORTS not merged into pathways-worker env: %+v", baseline["worker/pathways-worker"])
 				}
 			}
-			assertUserEnvReplacesDefaults(t, render, workloadEnvList, proxyEnvList, serverEnvList, workerEnvList)
+			assertUserEnvReplacesDefaults(t, render, workloadEnvList, proxyEnvList, serverEnvList, workerEnvList, sidecarEnvList)
 		})
 	}
 }
@@ -2984,6 +2984,7 @@ func TestGeneratePathwaysManifest_UserEnvReplacesNamedDefault(t *testing.T) {
 		{list: workloadEnvList, container: "pathways-head/workload-container", name: "PATHWAYS_HEAD", value: ""},
 		{list: proxyEnvList, container: "pathways-head/pathways-proxy", name: "ABSL_FLAGS", value: "--pathways_pipe_unreachable_timeout=120s"},
 		{list: serverEnvList, container: "pathways-head/pathways-rm", name: "ABSL_FLAGS", value: "--pathways_pipe_unreachable_timeout=120s"},
+		{list: sidecarEnvList, container: "worker/colocated-python-sidecar", name: "TCMALLOC_RELEASE_RATE", value: "5"},
 	} {
 		t.Run(fmt.Sprintf("%s %s=%s", tc.list.flag, tc.name, tc.value), func(t *testing.T) {
 			want := envByContainer(t, pathwaysPodSpecs(t, renderTPUPathwaysEnvManifest(t)))
@@ -3000,6 +3001,65 @@ func TestGeneratePathwaysManifest_UserEnvReplacesNamedDefault(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGeneratePathwaysManifest_SidecarEnv(t *testing.T) {
+	t.Run("adds custom env and preserves all four defaults", func(t *testing.T) {
+		want := envByContainer(t, pathwaysPodSpecs(t, renderTPUPathwaysEnvManifest(t)))
+		want["worker/colocated-python-sidecar"] = maps.Clone(want["worker/colocated-python-sidecar"])
+		want["worker/colocated-python-sidecar"]["FOO"] = "bar"
+
+		got := envByContainer(t, pathwaysPodSpecs(t, renderTPUPathwaysEnvManifest(t, func(job *orchestrator.JobDefinition) {
+			job.Pathways.SidecarEnv = map[string]string{"FOO": "bar"}
+		})))
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("container env mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("replaces matching default without duplicates while adding custom env", func(t *testing.T) {
+		want := envByContainer(t, pathwaysPodSpecs(t, renderTPUPathwaysEnvManifest(t)))
+		want["worker/colocated-python-sidecar"] = maps.Clone(want["worker/colocated-python-sidecar"])
+		want["worker/colocated-python-sidecar"]["TCMALLOC_RELEASE_RATE"] = "5"
+		want["worker/colocated-python-sidecar"]["FOO"] = "bar"
+
+		got := envByContainer(t, pathwaysPodSpecs(t, renderTPUPathwaysEnvManifest(t, func(job *orchestrator.JobDefinition) {
+			job.Pathways.SidecarEnv = map[string]string{
+				"TCMALLOC_RELEASE_RATE": "5",
+				"FOO":                   "bar",
+			}
+		})))
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("container env mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("rejects SidecarEnv without ColocatedPythonSidecarImage", func(t *testing.T) {
+		setupMockMachineConfig(t)
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.clusterZones = []string{"us-central1-a"}
+		job := orchestrator.JobDefinition{
+			WorkloadName:    "pw-no-sidecar",
+			CommandToRun:    "python3 train.py",
+			ComputeType:     "v6e-4",
+			MachineType:     "tpu-v6e-slice",
+			Topology:        "2x2",
+			NumSlices:       1,
+			NodesPerSlice:   1,
+			ClusterLocation: "us-central1-a",
+			IsPathwaysJob:   true,
+			Pathways: orchestrator.PathwaysJobDefinition{
+				GCSLocation:  "gs://pw-bkt",
+				HeadNodePool: "cpu-np",
+				SidecarEnv:   map[string]string{"FOO": "bar"},
+			},
+		}
+		_, err := orc.GeneratePathwaysManifest(job, "registry.local/jax:v1", JobProfile{CapacityCount: 4}, false, false)
+		wantErr := "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image"
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("GeneratePathwaysManifest() err = %v, want substring %q", err, wantErr)
+		}
+	})
 }
 
 // TestCustomTemplateLoading_LegacyPathwaysTemplateRendersUserEnv renders the Pathways template users extracted
@@ -3838,6 +3898,11 @@ var (
 		flag:  "--pathways-worker-env",
 		feeds: func(c string) bool { return c == "pathways-worker" },
 		set:   func(job *orchestrator.JobDefinition, env map[string]string) { job.Pathways.WorkerEnv = env },
+	}
+	sidecarEnvList = userEnvList{
+		flag:  "--pathways-sidecar-env",
+		feeds: func(c string) bool { return c == "colocated-python-sidecar" },
+		set:   func(job *orchestrator.JobDefinition, env map[string]string) { job.Pathways.SidecarEnv = env },
 	}
 )
 
