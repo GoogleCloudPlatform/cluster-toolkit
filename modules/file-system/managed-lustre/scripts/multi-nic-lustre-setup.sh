@@ -74,6 +74,24 @@ primary_nic() {
 	ip route show default 2>/dev/null | awk '/default/ {print $5; exit}'
 }
 
+# --wait-mount <path>: run by slurmd's ExecStartPre (drop-in from the module).
+# Returns once <path> is mounted, so slurmd does not take jobs while a failed
+# boot-time Lustre mount waits for multi-nic-lustre-check.timer to remount it.
+# Returns at once if <path> is not a Lustre mount in /etc/fstab (e.g. first
+# boot, before slurm-gcp writes fstab). slurmd's TimeoutStartSec bounds the wait.
+if [[ "${1:-}" == "--wait-mount" ]]; then
+	mnt="${2:-}"
+	[[ -n "$mnt" ]] || exit 0
+	awk -v m="$mnt" '$2 == m && $3 == "lustre" { f = 1 } END { exit !f }' \
+		/etc/fstab 2>/dev/null || exit 0
+	if ! mountpoint -q "$mnt"; then
+		echo "multi-nic-lustre: waiting for ${mnt} to be mounted"
+		until mountpoint -q "$mnt"; do sleep 2; done
+		echo "multi-nic-lustre: ${mnt} is mounted"
+	fi
+	exit 0
+fi
+
 # --check: run periodically by multi-nic-lustre-check.timer. When a rail NIC
 # loses its IPv4 address, the kernel deletes every route through it in all
 # tables. Network managers drop and re-acquire the address on every reconfigure
@@ -116,6 +134,11 @@ if [[ "${1:-}" == "--check" ]]; then
 			fi
 		fi
 	done <"${STATE_DIR}/rails"
+	# nic0 must have its address back too, or the retried mount fails again.
+	primary="$(cat "${STATE_DIR}/primary" 2>/dev/null || true)"
+	if [[ -n "$primary" ]] && ! ip -4 -o addr show dev "$primary" 2>/dev/null | grep -q ' inet '; then
+		ready=0
+	fi
 	((ready)) || exit 0
 	# systemd does not retry a failed mount. A boot-time Lustre mount fails if
 	# LNet starts while the guest agent's netplan reload has briefly removed a
@@ -134,8 +157,6 @@ if [[ "${1:-}" == "--check" ]]; then
 		touch "$stamp"
 		logger -t multi-nic-lustre -p daemon.notice "retrying failed mount ${unit}"
 		systemctl restart --no-block "$unit"
-		# remote-fs.target failed with the mount; re-activate it.
-		systemctl start --no-block remote-fs.target
 	done
 	exit 0
 fi
@@ -218,6 +239,20 @@ if [[ -z "$PRIMARY_VPC" ]]; then
 	exit 0
 fi
 
+LUSTRE_CONF=/etc/modprobe.d/lustre.conf
+PRIMARY_STATE="${RAILS_STATE%/*}/primary"
+# Single-rail mode: drop rails written on an earlier boot so LNet does not try
+# NICs that are no longer usable (the file is removed only if this script
+# created it), and leave nothing for --check to repair or retry.
+single_rail() {
+	grep -qxF "$MARKER" "$LUSTRE_CONF" 2>/dev/null && rm -f "$LUSTRE_CONF"
+	rm -f "$RAILS_STATE" "$PRIMARY_STATE"
+	echo "multi-nic-lustre: ${1}, single-rail mode"
+	exit 0
+}
+# Without nic0's name there is no LNet network to add rails to.
+[[ -n "$PRIMARY_NIC" ]] || single_rail "nic0 interface not found"
+
 # Any non-primary interface in the same VPC as nic0 is a Lustre rail; GPU RDMA
 # NICs live in their own VPC and are skipped. The Linux name is found by MAC.
 # Only rails that were fully configured are handed to LNet.
@@ -229,7 +264,9 @@ while NIC_VPC="$(md_get "network-interfaces/${IDX}/network")" && [[ -n "$NIC_VPC
 		ADDR="$(grep -lxF "${MAC:-none}" /sys/class/net/*/address 2>/dev/null | head -n 1)"
 		NIC="${ADDR%/address}"
 		NIC="${NIC##*/}"
-		if [[ -n "$NIC" ]] && setup_rail "$NIC" "$(md_get "network-interfaces/${IDX}/gateway")"; then
+		if [[ "$NIC" == "$PRIMARY_NIC" ]]; then
+			echo "multi-nic-lustre: nic${IDX} (${NIC}) is the primary interface, skipping"
+		elif [[ -n "$NIC" ]] && setup_rail "$NIC" "$(md_get "network-interfaces/${IDX}/gateway")"; then
 			RAILS="${RAILS},${NIC}"
 		else
 			echo "multi-nic-lustre: nic${IDX} (${NIC:-no ifname}) not usable, skipping"
@@ -238,18 +275,9 @@ while NIC_VPC="$(md_get "network-interfaces/${IDX}/network")" && [[ -n "$NIC_VPC
 	IDX=$((IDX + 1))
 done
 
-LUSTRE_CONF=/etc/modprobe.d/lustre.conf
-if [[ -z "$RAILS" || -z "$PRIMARY_NIC" ]]; then
-	# Drop rails written on an earlier boot so LNet does not try NICs that are
-	# no longer usable. The file is removed only if this script created it.
-	grep -qxF "$MARKER" "$LUSTRE_CONF" 2>/dev/null && rm -f "$LUSTRE_CONF"
-	# No rails for --check to repair, and no failed mounts for it to retry.
-	rm -f "$RAILS_STATE"
-	[[ -n "$PRIMARY_NIC" ]] || echo "multi-nic-lustre: nic0 interface not found"
-	echo "multi-nic-lustre: no secondary Lustre NIC configured, single-rail mode"
-	exit 0
-fi
+[[ -n "$RAILS" ]] || single_rail "no secondary Lustre NIC configured"
 mv -f "$RAILS_TMP" "$RAILS_STATE" 2>/dev/null || true
+printf '%s\n' "$PRIMARY_NIC" 2>/dev/null >"$PRIMARY_STATE" || true
 
 NETWORKS="tcp0(${PRIMARY_NIC}${RAILS})"
 mkdir -p /etc/modprobe.d

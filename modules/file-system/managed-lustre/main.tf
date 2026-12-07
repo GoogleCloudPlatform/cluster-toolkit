@@ -39,18 +39,38 @@ locals {
 
   multinic_setup_script = file("${path.module}/scripts/multi-nic-lustre-setup.sh")
 
+  multinic_unit = "/etc/systemd/system/multi-nic-lustre.service"
+
   # Drop-in that makes google-startup-scripts.service (where slurm-gcp mounts
-  # Lustre) wait for multi-nic-lustre.service. Needed on first boot, when
-  # cloud-init starts the unit too late; bootcmd writes it before startup
-  # scripts run. A failed unit does not block startup scripts ("-" prefix).
-  multinic_gss_dropin = "/etc/systemd/system/google-startup-scripts.service.d/50-multi-nic-lustre.conf"
+  # Lustre) wait for multi-nic-lustre.service. Needed on first boot only, when
+  # cloud-init starts the unit too late; later boots order the unit through its
+  # own Before=. bootcmd runs before write_files, so it writes the drop-in only
+  # while the unit file does not exist yet, under /run so that it is gone after
+  # the first reboot and a later "systemctl disable" is respected. The first
+  # ExecStartPre reloads systemd if the unit (written later by write_files) is
+  # not loaded yet, for systemd < 246. A failed unit does not block startup
+  # scripts ("-" prefix).
+  multinic_gss_dropin = "/run/systemd/system/google-startup-scripts.service.d/50-multi-nic-lustre.conf"
+
+  # Drop-in that makes slurmd wait for this Lustre mount, so a node does not
+  # take jobs without it. On reboot the mount comes from fstab, and if it fails
+  # (see multi-nic-lustre-check.timer) slurmd would otherwise start anyway: it
+  # is ordered after remote-fs.target, which does not require the mount. The
+  # wait is skipped when the mount is not in fstab, and slurmd fails if the
+  # mount is not back within TimeoutStartSec. Ignored on nodes without slurmd.
+  multinic_slurmd_dropin = join("\n", [
+    "[Service]",
+    "ExecStartPre=/usr/local/sbin/multi-nic-lustre-setup.sh --wait-mount ${var.local_mount}",
+    "TimeoutStartSec=300",
+    "",
+  ])
 
   # Defines the cloud-init payload that provisions the Multi-NIC setup script,
   # systemd service, and environment configuration on client nodes at boot.
   # Built as a map and yamlencode'd to ensure `#cloud-config` stays on line 1.
   multinic_cloud_config = merge({ create_hostname_file = true }, var.multinic.extra_cloud_config, {
     bootcmd = concat(lookup(var.multinic.extra_cloud_config, "bootcmd", []), [
-      "test -f ${local.multinic_gss_dropin} || { mkdir -p ${dirname(local.multinic_gss_dropin)} && printf '[Service]\\nExecStartPre=-/bin/systemctl start multi-nic-lustre.service\\n' > ${local.multinic_gss_dropin} && systemctl daemon-reload; }",
+      "test -e ${local.multinic_unit} || { mkdir -p ${dirname(local.multinic_gss_dropin)} && printf '[Service]\\nExecStartPre=-/bin/sh -c \"systemctl cat multi-nic-lustre.service >/dev/null 2>&1 || systemctl daemon-reload\"\\nExecStartPre=-/bin/systemctl start multi-nic-lustre.service\\n' > ${local.multinic_gss_dropin} && systemctl daemon-reload; }",
     ])
     write_files = concat(lookup(var.multinic.extra_cloud_config, "write_files", []), [
       {
@@ -59,9 +79,14 @@ locals {
         content     = local.multinic_setup_script
       },
       {
-        path        = "/etc/systemd/system/multi-nic-lustre.service"
+        path        = local.multinic_unit
         permissions = "0644"
         content     = file("${path.module}/files/multi-nic-lustre.service")
+      },
+      {
+        path        = "/etc/systemd/system/slurmd.service.d/50-multi-nic-lustre.conf"
+        permissions = "0644"
+        content     = local.multinic_slurmd_dropin
       },
       {
         path        = "/etc/systemd/system/multi-nic-lustre-check.service"

@@ -23,11 +23,11 @@ vars:
   zone: ## A4X Reservation Zone ##
   a4x_cluster_size: # supply cluster size
   # Cluster env settings
-  # primary_subnet, secondary_subnet and filestore ranges must not overlap
-  network_address_range: 172.16.0.0/16
-  primary_subnet: 172.16.0.0/20
-  secondary_subnet: 172.16.16.0/20
+  # net0_range and net1_range are two subnets of net-0; they and the filestore
+  # range must not overlap.
+  net0_range: 192.168.0.0/19
   # filestore_ip_range: 192.168.32.0/24
+  net1_range: 192.168.64.0/19
   rdma_net_range: 192.168.128.0/18
   # Cluster Settings
   disk_size_gb: 100 # It is recommended to have at least 100 GB per node.
@@ -42,8 +42,6 @@ vars:
   enable_multinic: true
   multinic_client_tag: $(vars.deployment_name)-multinic-client
 
-  # To enable Managed-Lustre please uncomment this section and fill out the settings.
-  # Additionally, please uncomment the private_service_access and managed-lustre modules.
   # Managed Lustre is only supported in specific regions and zones
   # Please refer https://cloud.google.com/managed-lustre/docs/locations
 
@@ -79,13 +77,13 @@ deployment_groups:
       subnetworks:
       - subnet_name: $(vars.deployment_name)-sub-0
         subnet_region: $(vars.region)
-        subnet_ip: $(vars.primary_subnet)
+        subnet_ip: $(vars.net0_range)
       - subnet_name: $(vars.deployment_name)-sub-1
         subnet_region: $(vars.region)
-        subnet_ip: $(vars.secondary_subnet)
+        subnet_ip: $(vars.net1_range)
       firewall_rules:
-      - name: $(vars.deployment_name)-internal
-        ranges: [$(vars.network_address_range)]
+      - name: $(vars.deployment_name)-internal-0
+        ranges: [$(vars.net0_range), $(vars.net1_range)]
         allow:
         - protocol: tcp
         - protocol: udp
@@ -103,6 +101,9 @@ deployment_groups:
         ip_range: $(vars.rdma_net_range)
         region: $(vars.region)
 
+  # To use Filestore instead of Managed Lustre, also remove the nodeset's
+  # `metadata` and `tags` lines (Multi-NIC wiring); Filestore has no
+  # lnet_multinic_metadata output.
   # - id: homefs
   #   source: modules/file-system/filestore
   #   use:

@@ -3087,13 +3087,12 @@ blueprints:
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"
     lustre_size_gib: 36000
     multinic_client_tag: "$(\"${vars.deployment_name}-multinic-client\")"
-    network_address_range: 172.16.0.0/16
+    net0_range: 192.168.0.0/19
+    net1_range: 192.168.64.0/19
     per_unit_storage_throughput: 500
-    primary_subnet: 172.16.0.0/20
     project_id: null
     rdma_net_range: 192.168.128.0/18
     region: null
-    secondary_subnet: 172.16.16.0/20
     zone: null
   modules:
   - id: a4x-slurm-net-0
@@ -3171,8 +3170,8 @@ blueprints:
     instance_image:
       family: $(vars.built_image_family)
       project: $(vars.project_id)
-    lnet_primary_nic_bootcmd: "IFACE=`ip route show default | awk '/default/ {print $5; exit}'`; [ -z \"$IFACE\" ] || echo \"options lnet networks=\\\"tcp($IFACE)\\\"\" > /etc/modprobe.d/lnet.conf"
-    lnet_primary_nic_user_data: "$(\"#cloud-config\\nbootcmd:\\n- ${vars.lnet_primary_nic_bootcmd}\\n\")"
+    lnet_primary_nic_bootcmd: "for _ in 1 2 3 4 5 6 7 8 9 10; do ip route show default | grep -q '^default' && break; sleep 1; done; ip route show default | awk '/^default/ { for (i = 1; i < NF; i++) if ($i == \"dev\") { n = i + 1; print \"options lnet networks=\\\"tcp(\" $n \")\\\"\"; exit } }' > /etc/modprobe.d/.lnet.conf.tmp; if [ -s /etc/modprobe.d/.lnet.conf.tmp ]; then mv -f /etc/modprobe.d/.lnet.conf.tmp /etc/modprobe.d/lnet.conf; else rm -f /etc/modprobe.d/.lnet.conf.tmp; if grep -qx 'options lnet networks=\"tcp(eth0)\"' /etc/modprobe.d/lnet.conf 2>/dev/null; then rm -f /etc/modprobe.d/lnet.conf; fi; fi"
+    lnet_primary_nic_user_data: "$(\"#cloud-config\\nbootcmd:\\n- |\\n  ${vars.lnet_primary_nic_bootcmd}\\n\")"
     local_ssd_mountpoint: /mnt/localssd
     login_machine_type: c4a-standard-4
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"
@@ -3201,7 +3200,7 @@ blueprints:
     settings: [disk_size, disk_type, image_family, machine_type, metadata, omit_external_ip, source_image_family, source_image_project_id]
   - id: a4x-max-slurm-net-0
     source: modules/network/vpc
-    settings: [enable_ipv6_ula, firewall_rules, mtu, network_name, subnetworks]
+    settings: [enable_internal_traffic, enable_ipv6_ula, firewall_rules, mtu, network_name, subnetworks]
   - id: a4x-max-rdma-net
     source: modules/network/gpu-rdma-vpc
     settings: [network_name, network_profile, subnetworks_template]

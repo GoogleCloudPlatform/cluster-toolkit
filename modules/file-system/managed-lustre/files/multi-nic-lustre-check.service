@@ -17,7 +17,14 @@ Description=Restore Multi-NIC Lustre rail routes removed by network reconfigurat
 
 [Service]
 Type=oneshot
+# oneshot has no start timeout by default, and the timer counts from the end of
+# the previous run: a hung command must not stop all later repairs.
+TimeoutStartSec=30
 ExecStart=/usr/local/sbin/multi-nic-lustre-setup.sh --check
-# Runs every 10 s: suppress systemd's per-run Starting/Finished messages.
-# Repairs are logged at notice level and still appear.
+# Runs every 10 s: suppress systemd's per-run Starting/Finished messages (info).
+# Repairs (notice) and command errors (stderr, logged at warning) still appear,
+# rate-limited.
+SyslogLevel=warning
 LogLevelMax=notice
+LogRateLimitIntervalSec=10min
+LogRateLimitBurst=30

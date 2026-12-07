@@ -315,12 +315,12 @@ delivered through cloud-init:
 
 * finds nic0 by its metadata MAC address, and every other NIC in the same VPC
   as nic0;
-* adds a policy route for each (`ip rule from <nic IP> lookup lustre_table_<nic>`
-  with a default route via that NIC's gateway). The kernel deletes these routes
-  whenever the network manager briefly removes the NIC's address (for example
-  on the guest agent's netplan reload at boot), so
+* for each secondary NIC, adds a policy route (`ip rule from <nic IP> lookup
+  lustre_table_<nic>` with a default route via that NIC's gateway). The kernel
+  deletes these routes whenever the network manager briefly removes the NIC's
+  address (for example on the guest agent's netplan reload at boot), so
   `multi-nic-lustre-check.timer` re-adds any that are missing every 10 seconds;
-* sets `rp_filter=2` on it;
+* sets `rp_filter=2` on each secondary NIC;
 * writes `options lnet networks="tcp0(<nic0>,<nicN>...)" <lnet_options>` to
   `/etc/modprobe.d/lustre.conf` before Lustre is mounted.
 
@@ -382,15 +382,26 @@ or pass the existing cloud-config keys through `multinic.extra_cloud_config`.
 `bootcmd`, `write_files` and `runcmd` passed there are kept, and the module's
 own entries are appended after them.
 
+`lnet_multinic_metadata` is empty when `multinic.enabled` is `false`, so keys
+passed only through `multinic.extra_cloud_config` are then dropped. If your
+cloud-config must apply with Multi-NIC both on and off, use both: the `merge`
+above (it applies when Multi-NIC is off) and `multinic.extra_cloud_config`
+(when it is on). The A4X Max Slurm blueprint does this for its LNet `bootcmd`.
+
 The module's own runcmd starts the unit from `cloud-final` on first boot.
 Because `cloud-final` runs concurrently with `google-startup-scripts.service`,
-the module also adds a `bootcmd` that installs a drop-in for
-`google-startup-scripts.service`. The drop-in makes startup scripts, and any
-mounts they perform (such as the slurm-gcp mount), wait for the unit to finish.
-From the second boot onward, systemd orders the unit before remote mounts and
-`google-startup-scripts.service`. If LNet was already loaded when the unit ran,
-it logs a warning and the rails apply from the next boot. The module is never
-unloaded, so an in-progress mount is not disrupted.
+the module also adds a `bootcmd` that, on first boot only (while the unit file
+does not exist yet), installs a drop-in for `google-startup-scripts.service`
+under `/run`. The drop-in makes startup scripts, and any mounts they perform
+(such as the slurm-gcp mount), wait for the unit to finish. It also reloads
+systemd first if the unit is not loaded yet (systemd older than 246 does not
+pick up a unit file written after the last reload).
+From the second boot onward, the drop-in is gone and systemd orders the unit
+before remote mounts and `google-startup-scripts.service`, so
+`systemctl disable multi-nic-lustre` is respected. If LNet was already loaded
+when the unit ran, it logs a warning and the rails apply from the next boot.
+The `lnet` kernel module is never unloaded, so an in-progress mount is not
+disrupted.
 
 On reboot the Lustre mount comes from `/etc/fstab`. If it fails because LNet
 started while the guest agent's netplan reload had briefly removed a NIC's
@@ -401,17 +412,26 @@ file system that was unmounted on purpose is left alone. If no secondary NIC
 can be configured, the node falls back to single-rail and the timer does
 nothing.
 
+So that a node does not run jobs while that mount is being retried, the module
+also adds a `slurmd` drop-in: `slurmd` starts only once `local_mount` is
+mounted (when it is a Lustre mount in `/etc/fstab`). Each start attempt waits
+up to 5 minutes; on slurm-gcp images `slurmd` is restarted on failure, so the
+node joins as soon as the mount is back. Nodes without `slurmd` ignore the
+drop-in.
+
 To verify on a client:
 
 ```bash
-systemctl status multi-nic-lustre       # active (exited)
-journalctl -u multi-nic-lustre          # "configured tcp0(...)" and no WARNING
-systemctl is-active multi-nic-lustre-check.timer  # active
-journalctl -t multi-nic-lustre          # route repairs and mount retries by the timer, if any
+sudo systemctl status multi-nic-lustre       # active (exited)
+sudo journalctl -b -u multi-nic-lustre       # "configured tcp0(...)" and no WARNING
+sudo systemctl is-active multi-nic-lustre-check.timer  # active
+sudo journalctl -b -t multi-nic-lustre       # route repairs and mount retries by the timer, if any
 cat /etc/modprobe.d/lustre.conf
+cat /run/multi-nic-lustre/rails              # one line per secondary rail; absent in single-rail mode
 cat /sys/module/lnet/parameters/networks /sys/module/lnet/parameters/lnet_numa_range /sys/module/lnet/parameters/lnet_peer_discovery_disabled
-ip rule show                            # from <nicN IP> lookup lustre_table_<nicN>
-lnetctl net show                        # one NI per rail
+ip rule show                                 # from <nicN IP> lookup lustre_table_<nicN>
+ip route show table lustre_table_<nicN>      # default via <nicN gateway>
+sudo lnetctl net show                        # one NI per rail
 ```
 
 ## License
