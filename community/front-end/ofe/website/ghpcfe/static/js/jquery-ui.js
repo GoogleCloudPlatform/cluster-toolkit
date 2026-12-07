@@ -923,13 +923,9 @@ $.fn.position = function( options ) {
 	var atOffset, targetWidth, targetHeight, targetOffset, basePosition, dimensions,
 
 		// Make sure string options are treated as CSS selectors
-		target = typeof options.of === "string" || options.of instanceof String ?
-			$( document ).find( String( options.of ) ) :
-			options.of instanceof $ ?
-				options.of :
-				options.of && ( options.of.nodeType || options.of === options.of.window || options.of.preventDefault ) ?
-					$( [ options.of ] ) :
-					$.makeArray( options.of, $() ),
+		target = typeof options.of === "string" ?
+			$( document ).find( options.of ) :
+			$( options.of ),
 
 		within = $.position.getWithinInfo( options.within ),
 		scrollInfo = $.position.getScrollInfo( within ),

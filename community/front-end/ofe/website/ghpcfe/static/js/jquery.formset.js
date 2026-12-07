@@ -89,7 +89,8 @@
                     row.find('a.' + delCssSelector).hide();
                 }
 
-                row.find('a.' + delCssSelector).click(function() {
+                row.find('a.' + delCssSelector).click(function(e) {
+                    e.preventDefault();
                     var row = $(this).parents('.' + options.formCssClass),
                         del = row.find('input:hidden[id $= "-DELETE"]'),
                         buttonRow = row.siblings("a." + addCssSelector + ', .' + options.formCssClass + '-add'),
@@ -224,7 +225,8 @@
 
             if (hideAddButton) addButton.hide();
 
-            addButton.click(function() {
+            addButton.click(function(e) {
+                e.preventDefault();
                 var formCount = parseInt(totalForms.val()),
                     row = options.formTemplate.clone(true).removeClass('formset-custom-template'),
                     buttonRow = $($(this).parents('tr.' + options.formCssClass + '-add').get(0) || this),
