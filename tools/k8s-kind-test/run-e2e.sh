@@ -98,13 +98,7 @@ export GCLUSTER_INSECURE_REGISTRY=true
 unset GCLUSTER_ORCHESTRATOR GCLUSTER_LABEL_SCHEME GCLUSTER_IMAGE_REPO || true
 
 now_ms() {
-	local ts
-	ts="$(date +%s%3N 2>/dev/null || true)"
-	if [[ "${ts}" =~ ^[0-9]+$ ]]; then
-		echo "${ts}"
-	else
-		python3 -c 'import time; print(int(time.time() * 1000))'
-	fi
+	python3 -c 'import time; print(time.monotonic_ns() // 1_000_000)'
 }
 
 assert_no_gcloud() {
@@ -245,7 +239,10 @@ wait_for_resource_deleted() {
 	local kind="$1"
 	local name="$2"
 	for _ in $(seq 1 30); do
-		if ! kubectl get "${kind}" "${name}" -n "${NAMESPACE}" >/dev/null 2>&1; then
+		local out
+		if out="$(kubectl get "${kind}" "${name}" -n "${NAMESPACE}" 2>&1)"; then
+			:
+		elif [[ "${out}" == *"NotFound"* ]]; then
 			return 0
 		fi
 		sleep 1

@@ -86,13 +86,14 @@ kind create cluster --name "${CLUSTER_NAME}" --config "${SCRIPT_DIR}/kind-config
 
 echo "==> Wiring local registry hosts.toml on all kind nodes..."
 REGISTRY_DIR="/etc/containerd/certs.d/localhost:${REGISTRY_PORT}"
+nodes="$(kind get nodes --name "${CLUSTER_NAME}")"
 while IFS= read -r node; do
 	[[ -z "${node}" ]] && continue
 	docker exec "${node}" mkdir -p "${REGISTRY_DIR}"
 	docker exec -i "${node}" tee "${REGISTRY_DIR}/hosts.toml" >/dev/null <<EOF
 [host."http://${REGISTRY_NAME}:5000"]
 EOF
-done < <(kind get nodes --name "${CLUSTER_NAME}")
+done <<<"${nodes}"
 
 if [[ "$(docker inspect -f '{{json .NetworkSettings.Networks.kind}}' "${REGISTRY_NAME}")" == "null" ]]; then
 	docker network connect kind "${REGISTRY_NAME}"
