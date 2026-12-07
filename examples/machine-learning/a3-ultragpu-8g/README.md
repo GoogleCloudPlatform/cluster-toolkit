@@ -147,13 +147,30 @@ vars:
 ```
 
 **Note:** VMs always use a dedicated `<deployment_name>-vm` service account
-instead of the default Compute Engine service account. Keep `deployment_name`
-between 3 and 27 characters so `<deployment_name>-vm` stays within Google
-Cloud's 30-character service account ID limit. For deployments created before
-this change, re-applying moves running VMs to `<deployment_name>-vm`, which
-requires stopping each VM and fails in place (`vm-instance` does not set
-`allow_stopping_for_update`), so recreate or redeploy those VMs during a
-maintenance window.
+instead of the default Compute Engine service account, even when
+`enable_ml_diagnostics_daemon` is `false`:
+
+* Keep `deployment_name` between 3 and 27 characters (lowercase letters,
+  digits, and hyphens, starting with a lowercase letter) so
+  `<deployment_name>-vm` stays within Google Cloud's 6-to-30-character service
+  account ID limit.
+* Because VMs no longer inherit extra default Compute Engine service account
+  permissions (for example, Cloud Storage or Artifact Registry access), add any
+  roles your workloads rely on to `vm_sa`.
+* For deployments created before this change, re-applying moves running VMs to
+  `<deployment_name>-vm`, which requires stopping each VM and fails in place
+  (`vm-instance` does not set `allow_stopping_for_update`). Because `homefs`
+  (Filestore `/home`) and the VMs share the `primary` deployment group, **do
+  not run `./gcluster destroy`** (that deletes `/home`). Instead, during a
+  maintenance window, either:
+  * Stop the existing VMs first (`gcloud compute instances stop ...`),
+    re-apply (`./gcluster deploy -d examples/machine-learning/a3-ultragpu-8g/a3ultra-vm-deployment.yaml examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml -w`),
+    and start them again; or
+  * Refresh the deployment directory (`./gcluster create -d examples/machine-learning/a3-ultragpu-8g/a3ultra-vm-deployment.yaml examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml -w`,
+    which preserves Terraform state) and replace only the VM instances:
+    `terraform -chdir=<DEPLOYMENT_NAME>/primary apply -replace='module.a3ultra-vms.google_compute_instance.compute_vm[0]'`
+    (repeat `-replace=...[i]` for each VM index).
+  * Note that stopping or replacing VMs can discard ephemeral Local SSD data.
 
 ### Deploy the VMs
 
@@ -202,13 +219,16 @@ to install and run the daemon.
 
 #### Notes
 
-* **Dedicated service account:** VMs always use a dedicated service account
-  (`<deployment_name>-vm`) instead of the default Compute Engine service
-  account, even when `enable_ml_diagnostics_daemon` is `false`. Keep
-  `deployment_name` between 3 and 27 characters (`<= 27`) so
-  `<deployment_name>-vm` stays within Google Cloud's 30-character service
-  account ID limit. If your workloads rely on extra default service account
-  permissions, add those roles to `vm_sa`.
+* **Dedicated service account:** VMs always run as `<deployment_name>-vm` even
+  when `enable_ml_diagnostics_daemon` is `false` (see the note above for naming
+  rules, custom workload roles on `vm_sa`, and upgrading existing deployments).
+* **Toggling on running VMs:** Changing `enable_ml_diagnostics_daemon` in place
+  updates VM startup-script metadata without rebooting VMs. To apply
+  `false` -> `true` on already-running VMs, reboot them or run
+  `sudo google_metadata_script_runner startup`. Setting
+  `enable_ml_diagnostics_daemon: false` removes the ML Diagnostics IAM roles
+  from `vm_sa` and removes the installer from future boots, but does not stop
+  or uninstall `diagon-daemon.service` on existing VMs.
 * **Live on-demand profiling:** Standalone VM jobs use the Google Cloud ML
   Diagnostics Python SDK (`on_demand_xprof=True` / port `9999`) for live
   on-demand profiling.

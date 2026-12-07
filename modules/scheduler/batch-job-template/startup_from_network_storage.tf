@@ -16,10 +16,10 @@
 
 # This file is meant to be reused by multiple modules.
 # "inputs":
-# local.native_fstype                 : list of file systems that are supported automatically, but looking at the metadata.
-# local.startup_script_bucket_viewers : IAM member strings granted read-only access to the startup script bucket.
-# var.network_storage                 : to be passed into metadata somewhere else (not here)
-# var.startup_script                  : to be changed into a more complete file system with all the fs runners
+# local.native_fstype                  : list of file systems that are supported automatically, but looking at the metadata.
+# local.startup_script_service_account : the VM's service account e-mail, or null for the default
+# var.network_storage                  : to be passed into metadata somewhere else (not here)
+# var.startup_script                   : to be changed into a more complete file system with all the fs runners
 
 # "outputs":
 # local.startup_from_network_storage : A full startup script with all the runners that are not supported
@@ -59,6 +59,22 @@ locals {
   )
 
   startup_from_network_storage = module.netstorage_startup_script.startup_script
+
+  # Grant a custom VM service account read access to the startup-script bucket
+  # created by this module. Skip when startup_script_path is set (do not add
+  # the VM service account to bucket_viewers for user-supplied buckets) or when
+  # using the default Compute Engine service account.
+  startup_script_sa_email = trimspace(trimprefix(
+    local.startup_script_service_account == null ? "" : trimspace(local.startup_script_service_account),
+    "serviceAccount:"
+  ))
+  startup_script_bucket_viewers = (
+    local.startup_script_gcs_bucket_path != null ? [] : (
+      local.startup_script_sa_email != "" && lower(local.startup_script_sa_email) != "default"
+      ? ["serviceAccount:${local.startup_script_sa_email}"]
+      : []
+    )
+  )
 }
 
 module "netstorage_startup_script" {

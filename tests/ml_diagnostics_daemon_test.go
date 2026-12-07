@@ -131,7 +131,9 @@ func hclEvalFunctions() map[string]function.Function {
 		"regex":      stdlib.RegexFunc,
 		"replace":    stdlib.ReplaceFunc,
 		"startswith": ctyStartsWithFunc(),
+		"trimprefix": stdlib.TrimPrefixFunc,
 		"trimspace":  stdlib.TrimSpaceFunc,
+		"try":        tryfunc.TryFunc,
 	}
 }
 
@@ -753,6 +755,166 @@ func TestTPU7xSlurmBlueprintDaemonOptIn(t *testing.T) {
 	}
 	assertTPU7xSlurmServiceAccount(t, modulesByID["tpu_sa"])
 	assertTPU7xSlurmComputeWiring(t, modulesByID)
+}
+
+func ctyStringSlice(t *testing.T, val cty.Value) []string {
+	t.Helper()
+	var out []string
+	for it := val.ElementIterator(); it.Next(); {
+		_, elem := it.Element()
+		out = append(out, elem.AsString())
+	}
+	return out
+}
+
+func assertStandaloneGPUVMBlueprint(t *testing.T, path, vmModuleID string) {
+	t.Helper()
+	vars, modulesByID := loadBlueprintModules(t, path)
+	if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
+		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
+	}
+
+	vmSA := modulesByID["vm_sa"]
+	if vmSA.Source != "modules/project/service-account" || vmSA.Settings["name"] != "vm" {
+		t.Fatalf("vm_sa source/name = %q/%#v, want modules/project/service-account/vm", vmSA.Source, vmSA.Settings["name"])
+	}
+	if got := evalBlueprintStringListExpr(t, vmSA.Settings["project_roles"], false); !reflect.DeepEqual(got, []string{"logging.logWriter", "monitoring.metricWriter"}) {
+		t.Fatalf("vm_sa.project_roles (disabled) = %v", got)
+	}
+	if got := evalBlueprintStringListExpr(t, vmSA.Settings["project_roles"], true); !reflect.DeepEqual(got, []string{"logging.logWriter", "monitoring.metricWriter", "hypercomputecluster.editor"}) {
+		t.Fatalf("vm_sa.project_roles (enabled) = %v", got)
+	}
+	assertDiagonConditionalRoles(t, vmSA.Settings["conditional_project_roles"])
+
+	startup := modulesByID["startup-script"]
+	if startup.Source != "modules/scripts/startup-script" || startup.Settings["enable_ml_diagnostics_daemon"] != daemonToggleRef {
+		t.Fatalf("startup-script source/toggle = %q/%#v", startup.Source, startup.Settings["enable_ml_diagnostics_daemon"])
+	}
+	if want := []any{"$(vm_sa.service_account_iam_email)"}; !reflect.DeepEqual(startup.Settings["bucket_viewers"], want) {
+		t.Fatalf("startup-script.bucket_viewers = %#v, want %#v", startup.Settings["bucket_viewers"], want)
+	}
+
+	vmMod := modulesByID[vmModuleID]
+	if vmMod.Source != "modules/compute/vm-instance" {
+		t.Fatalf("%s source = %q, want modules/compute/vm-instance", vmModuleID, vmMod.Source)
+	}
+	for _, dep := range []string{"startup-script", "homefs", "vm_sa"} {
+		if !slices.Contains(vmMod.Use, dep) {
+			t.Fatalf("%s.use = %v, missing %q", vmModuleID, vmMod.Use, dep)
+		}
+	}
+}
+
+func TestStandaloneGPUVMBlueprintsDaemonOptIn(t *testing.T) {
+	cases := []struct {
+		name       string
+		path       string
+		vmModuleID string
+	}{
+		{name: "a3ultra-vm", path: "../examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml", vmModuleID: "a3ultra-vms"},
+		{name: "a4high-vm", path: "../examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml", vmModuleID: "a4high-vms"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertStandaloneGPUVMBlueprint(t, tc.path, tc.vmModuleID)
+		})
+	}
+}
+
+func evalStartupScriptBucketViewers(t *testing.T, body *hclsyntax.Body, sa, scriptPath cty.Value) []string {
+	t.Helper()
+	pathExpr := findBlockAttribute(t, body.Blocks, "locals", "startup_script_gcs_bucket_path")
+	emailExpr := findBlockAttribute(t, body.Blocks, "locals", "startup_script_sa_email")
+	viewersExpr := findBlockAttribute(t, body.Blocks, "locals", "startup_script_bucket_viewers")
+
+	ctx := varCtx(map[string]cty.Value{"startup_script_path": scriptPath})
+	ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{
+		"startup_script_service_account": sa,
+	})
+	gcsPath := evalExpr(t, pathExpr, ctx)
+	saEmail := evalExpr(t, emailExpr, ctx)
+	ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{
+		"startup_script_service_account": sa,
+		"startup_script_gcs_bucket_path": gcsPath,
+		"startup_script_sa_email":        saEmail,
+	})
+	return ctyStringSlice(t, evalExpr(t, viewersExpr, ctx))
+}
+
+func TestStartupScriptBucketViewersEvaluation(t *testing.T) {
+	vmPath := "../modules/compute/vm-instance/startup_from_network_storage.tf"
+	batchPath := "../modules/scheduler/batch-job-template/startup_from_network_storage.tf"
+	vmBytes, err := os.ReadFile(vmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchBytes, err := os.ReadFile(batchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(vmBytes, batchBytes) {
+		t.Fatalf("%s and %s must remain byte-identical", vmPath, batchPath)
+	}
+
+	body := parseHCLFile(t, vmPath)
+	s := cty.StringVal
+	nullStr := cty.NullVal(cty.String)
+	const saAddr = "vm@proj.iam.gserviceaccount.com"
+
+	t.Run("shared_startup_from_network_storage", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			sa         cty.Value
+			scriptPath cty.Value
+			want       []string
+		}{
+			{name: "null_sa", sa: nullStr, scriptPath: nullStr, want: nil},
+			{name: "empty_sa", sa: s(""), scriptPath: nullStr, want: nil},
+			{name: "whitespace_sa", sa: s("   "), scriptPath: nullStr, want: nil},
+			{name: "default_sa", sa: s("default"), scriptPath: nullStr, want: nil},
+			{name: "uppercase_default_sa", sa: s("DEFAULT"), scriptPath: nullStr, want: nil},
+			{name: "prefixed_default_sa", sa: s("serviceAccount:default"), scriptPath: nullStr, want: nil},
+			{name: "empty_prefixed_sa", sa: s("serviceAccount:"), scriptPath: nullStr, want: nil},
+			{name: "custom_sa_auto_bucket", sa: s(saAddr), scriptPath: nullStr, want: []string{"serviceAccount:" + saAddr}},
+			{name: "padded_custom_sa", sa: s("  " + saAddr + "  "), scriptPath: nullStr, want: []string{"serviceAccount:" + saAddr}},
+			{name: "already_prefixed_custom_sa", sa: s("serviceAccount:" + saAddr), scriptPath: nullStr, want: []string{"serviceAccount:" + saAddr}},
+			{name: "custom_sa_empty_script_path", sa: s(saAddr), scriptPath: s(""), want: []string{"serviceAccount:" + saAddr}},
+			{name: "custom_sa_user_gs_bucket", sa: s(saAddr), scriptPath: s("gs://shared-bucket"), want: nil},
+			{name: "custom_sa_user_bare_bucket", sa: s(saAddr), scriptPath: s("shared-bucket/scripts"), want: nil},
+		}
+		for _, tc := range cases {
+			if got := evalStartupScriptBucketViewers(t, body, tc.sa, tc.scriptPath); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: bucket_viewers = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("batch_job_template_sa_normalization", func(t *testing.T) {
+		batchMain := parseHCLFile(t, "../modules/scheduler/batch-job-template/main.tf")
+		expr := findBlockAttribute(t, batchMain.Blocks, "locals", "startup_script_service_account")
+		saObjType := cty.Object(map[string]cty.Type{"email": cty.String})
+		cases := []struct {
+			name string
+			val  cty.Value
+			want cty.Value
+		}{
+			{name: "null_object", val: cty.NullVal(saObjType), want: nullStr},
+			{name: "null_email", val: cty.ObjectVal(map[string]cty.Value{"email": nullStr}), want: nullStr},
+			{name: "empty_email", val: cty.ObjectVal(map[string]cty.Value{"email": s("")}), want: nullStr},
+			{name: "whitespace_email", val: cty.ObjectVal(map[string]cty.Value{"email": s("  ")}), want: nullStr},
+			{name: "trimmed_email", val: cty.ObjectVal(map[string]cty.Value{"email": s("  " + saAddr + "  ")}), want: s(saAddr)},
+		}
+		for _, tc := range cases {
+			got := evalExpr(t, expr, varCtx(map[string]cty.Value{"service_account": tc.val}))
+			if tc.want.IsNull() {
+				if !got.IsNull() {
+					t.Errorf("%s: got %#v, want null", tc.name, got)
+				}
+				continue
+			}
+			assertRawEquals(t, tc.name, got, tc.want)
+		}
+	})
 }
 
 func renderDiagonDaemonDocs(t *testing.T, expr hclsyntax.Expression, img string) []json.RawMessage {
