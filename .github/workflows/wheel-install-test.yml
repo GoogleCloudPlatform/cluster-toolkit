@@ -155,7 +155,8 @@ jobs:
         UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
       run: |
         "$RUNNER_TEMP/tools/bin/uv" tool install "$WHEEL"
-        "$CHECK" "$UV_TOOL_BIN_DIR/gcluster" -- "$WHEEL_VERSION"
+        # Run it by name from PATH, the way users do.
+        PATH="$UV_TOOL_BIN_DIR:$PATH" "$CHECK" gcluster -- "$WHEEL_VERSION"
     - name: uvx
       run: |
         "$CHECK" "$RUNNER_TEMP/tools/bin/uvx" --from "$WHEEL" gcluster -- "$WHEEL_VERSION"

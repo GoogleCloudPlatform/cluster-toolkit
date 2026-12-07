@@ -29,6 +29,10 @@ set -euo pipefail
 export GCLUSTER_AIR_GAPPED="${GCLUSTER_AIR_GAPPED:-true}"
 no_machines='{"gpus": {}, "tpus": {}, "cpus": {}}'
 export GHPC_MOCK_MACHINE_CONFIG="${GHPC_MOCK_MACHINE_CONFIG:-$no_machines}"
+# The validators that call GCP APIs, as in os-support-validation.yml.
+skip_gcp_validators="test_project_exists,test_apis_enabled,test_region_exists,test_zone_exists"
+skip_gcp_validators+=",test_zone_in_region,test_quota_availability,test_machine_type_in_zone"
+skip_gcp_validators+=",test_reservation_exists,test_disk_type_in_zone"
 
 cmd=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do
@@ -64,20 +68,37 @@ grep -qE '^Blueprints from: .*share/cluster-toolkit/?$' <<<"$out" ||
 	fail "explain does not read the examples installed with gcluster (share/cluster-toolkit)"
 grep -q '^Available Blueprints ([1-9][0-9]*):' <<<"$out" ||
 	fail "explain lists no blueprints"
-grep -q ' examples/hpc-gke.yaml ' <<<"$out" ||
+grep -qE '^[[:space:]]*- examples/hpc-gke\.yaml([[:space:]]|$)' <<<"$out" ||
 	fail "explain does not list examples/hpc-gke.yaml"
-grep -q ' community/examples/' <<<"$out" ||
+grep -qE '^[[:space:]]*- community/examples/' <<<"$out" ||
 	fail "explain does not list community/examples/"
 
-# Skip only the validators that call GCP APIs, like os-support-validation.yml.
+# Skip only the validators that call GCP APIs.
 echo "== ${cmd[*]} expand examples/hpc-gke.yaml"
 "${cmd[@]}" expand examples/hpc-gke.yaml \
 	--vars project_id=test-project,authorized_cidr=10.0.0.1/32 \
-	--skip-validators="test_project_exists,test_apis_enabled,test_region_exists,test_zone_exists,test_zone_in_region,test_quota_availability,test_machine_type_in_zone,test_reservation_exists,test_disk_type_in_zone" \
+	--skip-validators="$skip_gcp_validators" \
 	-o expanded.yaml
 grep -qx 'blueprint_name: hpc-gke' expanded.yaml ||
 	fail "expanded.yaml is not the hpc-gke blueprint"
 grep -qx '  project_id: test-project' expanded.yaml ||
 	fail "expanded.yaml does not have the --vars project_id"
+
+# A multi-file example: explain points at its installed deployment file, and
+# create stages the template files next to it (ghpc_stage).
+echo "== ${cmd[*]} explain examples/gke-a4/gke-a4.yaml"
+out="$("${cmd[@]}" explain examples/gke-a4/gke-a4.yaml)"
+grep -qE 'First copy .*share/cluster-toolkit/examples/gke-a4/gke-a4-deployment\.yaml ' <<<"$out" ||
+	fail "explain does not point at the installed gke-a4-deployment.yaml"
+
+echo "== ${cmd[*]} create examples/gke-a4/gke-a4.yaml"
+"${cmd[@]}" create examples/gke-a4/gke-a4.yaml \
+	--vars project_id=test-project,deployment_name=wheel-test,region=us-central1,zone=us-central1-a \
+	--vars authorized_cidr=10.0.0.1/32,static_node_count=1 \
+	--skip-validators="$skip_gcp_validators"
+for f in kueue-configuration.yaml.tftpl nccl-installer.yaml.tftpl; do
+	compgen -G "wheel-test/.ghpc/staged/${f}_*" >/dev/null ||
+		fail "create did not stage ${f} from the installed gke-a4 folder"
+done
 
 echo "PASS: ${cmd[*]}"
