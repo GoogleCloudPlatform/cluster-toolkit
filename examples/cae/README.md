@@ -71,7 +71,7 @@ You can customize your deployment settings in [`cae-slurm-deployment.yaml`](./ca
 - **Project & Location**: Set `project_id`, `deployment_name` (defaults to `cae-slurm-v6`), `region`, and `zone` (ensure the selected zone supports H4D, C4D, G4, and Managed Lustre).
 - **H4D & Cloud RDMA Settings**: Configure `h4d_cluster_size` (static node count), `h4d_node_count_dynamic_max`, `rdma_net_range`, and the provisioning model (`h4d_reservation_name`, `h4d_dws_flex_enabled`, or `h4d_enable_spot_vm`; on-demand by default).
 - **C4D High-Mem Settings**: Optionally override `c4d_node_count_dynamic_max` and `c4d_enable_spot_vm`.
-- **G4 GPU Settings**: Configure `gpu_cluster_size`, `gpu_node_count_dynamic_max`, `gpu_machine_type` (`g4-standard-48` or `g4-standard-384`), `gpu_disk_size_gb`, and the provisioning model (`gpu_reservation_name`, `gpu_enable_spot_vm`, or `gpu_dws_flex_enabled`; DWS Flex-Start by default). G4 nodes use the Advanced Compute Images GPU Slurm image (`gpu_slurm_image`), matching the Slurm 26.05 version of the default CPU image used by the controller, login, H4D, and C4D nodes. To use Dual NIC with `g4-standard-384`, uncomment `net1_range` in the deployment file as well as the `net1` module and `additional_networks` setting in [`cae-slurm.yaml`](./cae-slurm.yaml).
+- **G4 GPU Settings**: Configure `gpu_cluster_size`, `gpu_node_count_dynamic_max`, `gpu_machine_type` (`g4-standard-48` or `g4-standard-384`), `gpu_disk_size_gb`, and the provisioning model (`gpu_reservation_name`, `gpu_enable_spot_vm`, or `gpu_dws_flex_enabled`; DWS Flex-Start by default). G4 nodes use the Advanced Compute Images GPU Slurm image (`gpu_slurm_image`), matching the Slurm 26.05 version of the default CPU image used by the controller, login, H4D, and C4D nodes. Note that G4 nodes run **Ubuntu 24.04** while the controller, login, H4D, and C4D nodes run **Rocky 9**; software compiled into `/apps` from the login node may not run on G4, so build GPU workloads directly on a G4 node (e.g., `srun -p g4 --pty bash`). To use Dual NIC with `g4-standard-384`, uncomment `net1_range` in the deployment file as well as the `net1` module and `additional_networks` setting in [`cae-slurm.yaml`](./cae-slurm.yaml).
 - **Managed Lustre Settings**: Configure `lustre_instance_id` (defaults to `$(vars.deployment_name)-lustre`), `lustre_size_gib` (default `9000`), and `per_unit_storage_throughput` (default `1000`). Refer to [Managed Lustre performance tiers](https://cloud.google.com/managed-lustre/docs/create-instance#performance-tiers) for valid size and throughput combinations.
 
 ## Deployment Instructions
@@ -201,6 +201,20 @@ You can customize your deployment settings in [`cae-slurm-deployment.yaml`](./ca
    - Follow the
      [chrome-remote-desktop module instructions](../../community/modules/remote-desktop/chrome-remote-desktop/README.md)
      for configuring and connecting to the Remote Desktop.
+
+## Upgrading from the H3/C3 Version
+
+This version introduces breaking changes from the previous H3/C3 CAE blueprint (new default zone, Managed Lustre `/scratch`, updated partition and variable names, and a new `enable_apis` deployment group). Existing deployments require manual steps to upgrade:
+
+- **Recommended — Side-by-side deployment:** Deploy the updated blueprint under a new `deployment_name`, migrate data from the old `/home`, `/apps`, and `/scratch` shares, and tear down the old deployment once verified. This avoids in-place Filestore/zone conflicts and lets you pick a zone with H4D, C4D, G4, and Managed Lustre capacity.
+- **In-place upgrade steps** (if reusing an existing `deployment_name`):
+  1. **Preserve `/home` and `/apps` Filestore instances:** The default `zone` changed from `us-central1-a` to `us-central1-b`. Explicitly set `zone: us-central1-a` in `cae-slurm-deployment.yaml` (if your zone supports H4D/C4D/G4/Lustre) to avoid recreating `/home` and `/apps`, or back them up before changing zones.
+  2. **Back up `/scratch`:** `/scratch` moved from Filestore (`HIGH_SCALE_SSD`) to Google Cloud Managed Lustre, so the existing Filestore `/scratch` instance will be destroyed during upgrade. Ensure your IAM principal has `compute.networkAdmin` (or `servicenetworking.networksAdmin`) for the new Private Service Access peering.
+  3. **Update Slurm job scripts:** The default partition was renamed from `balance` (H3) to `h4d` (H4D). Update any `-p balance` / `--partition=balance` directives to `h4d` (`highmem` remains `highmem`, now backed by C4D, and `g4` is added for GPU jobs).
+  4. **Update deployment variables** in `cae-slurm-deployment.yaml`:
+     - Rename `h3_node_count_dynamic_max` → `h4d_node_count_dynamic_max` and `h3_enable_spot_vm` → `h4d_enable_spot_vm`
+     - Rename `c3_node_count_dynamic_max` → `c4d_node_count_dynamic_max` and `c3_enable_spot_vm` → `c4d_enable_spot_vm`
+     - Remove `scratchfs_size_gb` and configure `lustre_size_gib` / `per_unit_storage_throughput` instead
 
 ## Teardown Instructions
 

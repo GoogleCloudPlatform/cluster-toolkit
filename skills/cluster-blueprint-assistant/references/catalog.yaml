@@ -176,7 +176,7 @@ blueprints:
   - id: c4d_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [c4d_nodeset]
-    settings: [partition_name]
+    settings: [partition_conf, partition_name]
   - id: g4_node_startup
     source: modules/scripts/startup-script
     settings: [runners]
