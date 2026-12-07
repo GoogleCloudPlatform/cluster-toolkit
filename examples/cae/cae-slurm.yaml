@@ -105,6 +105,7 @@ deployment_groups:
     source: community/modules/project/service-enablement
     settings:
       gcp_service_list:
+      - cloudresourcemanager.googleapis.com
       - compute.googleapis.com
       - file.googleapis.com
       - iam.googleapis.com
@@ -306,9 +307,8 @@ deployment_groups:
       exclusive: false
       partition_name: h4d
       is_default: true
-      partition_conf:
-        ResumeTimeout: 900
-        SuspendTimeout: 600
+      resume_timeout: 1200
+      suspend_timeout: 600
 
   ####### High-Mem partition #######
   #  this block creates partition uses GCP C4D-highmem VM for jobs with 16GB/core requirement
@@ -328,8 +328,8 @@ deployment_groups:
     use: [c4d_nodeset]
     settings:
       partition_name: highmem
-      partition_conf:
-        ResumeTimeout: 900
+      resume_timeout: 1200
+      suspend_timeout: 300
 
   ####### GPU partition #######
   # this block creates a partition uses GCP G4 VM for GPU-accelerated CAE and visualization jobs
@@ -350,20 +350,33 @@ deployment_groups:
               enable_nvidia_dcgm: true
             tasks:
             - name: Check if Google Cloud Ops Agent service is installed
-              ansible.builtin.command: systemctl cat google-cloud-ops-agent.service
+              ansible.builtin.command: systemctl show -p LoadState --value google-cloud-ops-agent.service
               register: ops_agent_unit
               changed_when: false
               failed_when: false
             - name: Check if NVIDIA DCGM service is installed
-              ansible.builtin.command: systemctl cat nvidia-dcgm.service
+              ansible.builtin.command: systemctl show -p LoadState --value nvidia-dcgm.service
               register: dcgm_unit
               changed_when: false
               failed_when: false
             - name: Check if NVIDIA Persistence Daemon service is installed
-              ansible.builtin.command: systemctl cat nvidia-persistenced.service
+              ansible.builtin.command: systemctl show -p LoadState --value nvidia-persistenced.service
               register: persistenced_unit
               changed_when: false
               failed_when: false
+            - name: Enable and Start NVIDIA DCGM
+              ansible.builtin.service:
+                name: nvidia-dcgm.service
+                state: "{{ 'started' if enable_nvidia_dcgm else 'stopped' }}"
+                enabled: "{{ enable_nvidia_dcgm }}"
+              when: dcgm_unit.stdout | trim == 'loaded'
+            # Enable persistenced service
+            - name: Enable and Start nvidia-persistenced
+              ansible.builtin.service:
+                name: nvidia-persistenced.service
+                state: started
+                enabled: true
+              when: persistenced_unit.stdout | trim == 'loaded'
             - name: Update Ops Agent configuration for DCGM
               ansible.builtin.blockinfile:
                 path: /etc/google-cloud-ops-agent/config.yaml
@@ -380,7 +393,7 @@ deployment_groups:
                         dcgm:
                           receivers:
                             - dcgm
-              when: enable_ops_agent and ops_agent_unit.rc == 0 and dcgm_unit.rc == 0
+              when: enable_ops_agent and ops_agent_unit.stdout | trim == 'loaded' and dcgm_unit.stdout | trim == 'loaded'
               notify:
               - Restart Google Cloud Ops Agent
             handlers:
@@ -389,27 +402,14 @@ deployment_groups:
                 name: google-cloud-ops-agent.service
                 state: "{{ 'restarted' if enable_ops_agent else 'stopped' }}"
                 enabled: "{{ enable_ops_agent }}"
-              when: ops_agent_unit.rc == 0
+              when: ops_agent_unit.stdout | trim == 'loaded'
             post_tasks:
             - name: Ensure Google Cloud Ops Agent is running
               ansible.builtin.service:
                 name: google-cloud-ops-agent.service
                 state: "{{ 'started' if enable_ops_agent else 'stopped' }}"
                 enabled: "{{ enable_ops_agent }}"
-              when: ops_agent_unit.rc == 0
-            - name: Enable and Start NVIDIA DCGM
-              ansible.builtin.service:
-                name: nvidia-dcgm.service
-                state: "{{ 'started' if enable_nvidia_dcgm else 'stopped' }}"
-                enabled: "{{ enable_nvidia_dcgm }}"
-              when: dcgm_unit.rc == 0
-            # Enable persistenced service
-            - name: Enable and Start nvidia-persistenced
-              ansible.builtin.service:
-                name: nvidia-persistenced.service
-                state: started
-                enabled: true
-              when: persistenced_unit.rc == 0
+              when: ops_agent_unit.stdout | trim == 'loaded'
 
   - id: g4_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
@@ -442,6 +442,8 @@ deployment_groups:
     settings:
       partition_name: g4
       exclusive: false
+      resume_timeout: 1200
+      suspend_timeout: 300
 
   ####### Scheduler: SLURM #######
   # This block creates a SLURM login node

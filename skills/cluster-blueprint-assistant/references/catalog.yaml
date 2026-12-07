@@ -168,7 +168,7 @@ blueprints:
   - id: h4d_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [h4d_nodeset]
-    settings: [exclusive, is_default, partition_conf, partition_name]
+    settings: [exclusive, is_default, partition_name, resume_timeout, suspend_timeout]
   - id: c4d_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [network]
@@ -176,7 +176,7 @@ blueprints:
   - id: c4d_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [c4d_nodeset]
-    settings: [partition_conf, partition_name]
+    settings: [partition_name, resume_timeout, suspend_timeout]
   - id: g4_node_startup
     source: modules/scripts/startup-script
     settings: [install_ansible, runners]
@@ -187,7 +187,7 @@ blueprints:
   - id: g4_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [g4_nodeset]
-    settings: [exclusive, partition_name]
+    settings: [exclusive, partition_name, resume_timeout, suspend_timeout]
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
     use: [network]

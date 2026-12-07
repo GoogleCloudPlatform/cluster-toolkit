@@ -27,15 +27,17 @@ vars:
   # h4d_dws_flex_enabled: false
   # h4d_enable_spot_vm: false
 
-  # G4 GPU settings (DWS Flex-Start by default; pick only one provisioning model)
+  # G4 GPU settings (DWS Flex-Start by default; set gpu_dws_flex_enabled to false
+  # when switching to a reservation, Spot, or on-demand)
   gpu_cluster_size: 0
   gpu_machine_type: g4-standard-48
-  # To enable Dual NIC, use g4-standard-384 and uncomment net1 in cae-slurm.yaml:
+  # To enable Dual NIC, use g4-standard-384 and uncomment both net1 and
+  # g4_nodeset.additional_networks in cae-slurm.yaml:
   # gpu_machine_type: g4-standard-384
   # net1_range: 192.168.2.0/24
   gpu_reservation_name: ""
   # gpu_enable_spot_vm: false
-  # gpu_dws_flex_enabled: true
+  gpu_dws_flex_enabled: true
 
   # Managed Lustre settings for /scratch
   # See https://cloud.google.com/managed-lustre/docs/create-instance#performance-tiers
@@ -44,6 +46,7 @@ vars:
 
 ## --- Optional overrides (defaults shown) ---
   # rdma_net_range: 192.168.128.0/18
+  # lustre_instance_id: $("${vars.deployment_name}-lustre")
   # h4d_node_count_dynamic_max: 10
   # c4d_node_count_dynamic_max: 10
   # c4d_enable_spot_vm: false
