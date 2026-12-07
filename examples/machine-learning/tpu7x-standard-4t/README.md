@@ -57,6 +57,29 @@ vars:
 > - If the GCS bucket specified in `terraform_backend_defaults.configuration.bucket` does not exist yet, `./gcluster deploy` (or `./gcluster create`) will create it automatically in your `project_id` and `region` (prompting for confirmation unless `--auto-approve` is passed).
 > - Each `tpu7x-standard-4t` VM has 4 TPU chips (8 cores). For the static partition (`tpu`), `tpu_accelerator_topology` sets the 3D chip topology per slice (for example, `2x2x1` = 1 VM, `2x2x2` = 2 VMs, `2x2x4` = 4 VMs, `2x4x4` = 8 VMs, `4x4x4` = 16 VMs), and `tpu_static_nodes` must be a multiple of the number of VMs per slice (for example, `tpu_static_nodes: 8` with `2x2x4` provisions **two** 4-VM `2x2x4` slices, whereas with `2x4x4` it provisions **one** 8-VM `2x4x4` slice).
 
+#### Dedicated TPU service account
+
+TPU compute nodes always use a dedicated service account (`<deployment_name>-tpu`, created by the `tpu_sa` module) instead of the default Compute Engine service account, even when `enable_ml_diagnostics_daemon` is `false`. The Slurm controller remains on the default Compute Engine service account.
+
+- **Naming requirement:** Keep `deployment_name` between 2 and 26 characters matching `[a-z][-a-z0-9]*` so `<deployment_name>-tpu` stays within Google Cloud's 6-to-30-character service account ID limit.
+- **Permissions:** Read access to the Slurm bucket and startup-script staging bucket is configured automatically for `tpu_sa`. If your workloads rely on extra default Compute Engine service account permissions, add those roles to `tpu_sa` in [`tpu7x-slurm-blueprint.yaml`](tpu7x-slurm-blueprint.yaml).
+- **Existing deployments:** For clusters deployed before `tpu_sa` was introduced, `./gcluster deploy` updates the TPU instance templates; replaced static nodes and newly scaled-up dynamic nodes adopt `<deployment_name>-tpu`.
+- **Locked-down projects without default Editor:** In projects where the default Compute Engine service account (`<project_number>-compute@developer.gserviceaccount.com`) does not have `roles/editor`, ensure it still has Compute VM/MIG management permissions (such as `roles/compute.instanceAdmin.v1`). **After** `./gcluster deploy` creates `tpu_sa`, grant it Service Account User (`roles/iam.serviceAccountUser`) on `tpu_sa` so the Slurm controller can launch and scale TPU compute nodes:
+
+  ```bash
+  gcloud iam service-accounts add-iam-policy-binding \
+    "<DEPLOYMENT_NAME>-tpu@<PROJECT_ID>.iam.gserviceaccount.com" \
+    --member="serviceAccount:<PROJECT_NUMBER>-compute@developer.gserviceaccount.com" \
+    --role="roles/iam.serviceAccountUser" \
+    --project="<PROJECT_ID>"
+  ```
+
+  Then check node states from the Slurm login or controller node with `sinfo -N -p tpu`. If any static nodes stalled in `down` or `down~` before the binding was in place, recover them with:
+
+  ```bash
+  sudo $(which scontrol) update nodename=<nodelist> state=RESUME
+  ```
+
 ### Additional ways to provision
 
 Cluster Toolkit also supports DWS Flex-Start and Spot VMs in addition to reservations:
@@ -148,51 +171,53 @@ gcloud logging buckets update _Default \
 
 TPU compute nodes also require outbound HTTPS access to
 `us-central1-apt.pkg.dev` and `packages.cloud.google.com` to install the daemon
-package during startup.
+package during startup, and to `<region>-agentcommunication.googleapis.com` at
+runtime.
+
+For more information, see the
+[Google Cloud ML Diagnostics documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview)
+and
+[ML Diagnostics Daemon Installation](../../../modules/scripts/startup-script/README.md#ml-diagnostics-daemon-installation).
 
 #### Notes
 
-- **Dedicated TPU service account:** TPU compute nodes
-  (`<deployment_name>-tpu`) always use a dedicated service account instead of
-  the default Compute Engine service account, even when
-  `enable_ml_diagnostics_daemon` is `false`, while the Slurm controller stays on
-  the default Compute Engine service account. Read access to the Slurm bucket
-  and startup-script staging bucket is configured automatically for `tpu_sa`.
-  Keep `deployment_name` between 2 and 26 characters so
-  `<deployment_name>-tpu` stays within Google Cloud's 6-to-30-character service
-  account ID limit. If your workloads rely on extra default service account
-  permissions, add those roles to `tpu_sa`.
-- **Locked-down projects without default Editor:** In projects where the default
-  Compute Engine service account
-  (`<project_number>-compute@developer.gserviceaccount.com`) does not have
-  `roles/editor`, ensure it still has Compute VM/MIG management permissions
-  (such as `roles/compute.instanceAdmin.v1`) and grant it Service Account User
-  (`roles/iam.serviceAccountUser`) on the TPU compute service account so the
-  Slurm controller can launch and scale TPU compute nodes:
+- **Dedicated TPU service account:** TPU compute nodes always run as
+  `<deployment_name>-tpu` (`tpu_sa`). See
+  [Dedicated TPU service account](#dedicated-tpu-service-account) for naming
+  requirements, extra workload roles, template updates, and post-deploy
+  `roles/iam.serviceAccountUser` setup in locked-down projects.
+- **Enabling or disabling on an existing cluster:** Update
+  `enable_ml_diagnostics_daemon` in `tpu7x-slurm-deployment.yaml` and
+  re-deploy the `cluster` group first:
 
   ```bash
-  gcloud iam service-accounts add-iam-policy-binding \
-    "<DEPLOYMENT_NAME>-tpu@<PROJECT_ID>.iam.gserviceaccount.com" \
-    --member="serviceAccount:<PROJECT_NUMBER>-compute@developer.gserviceaccount.com" \
-    --role="roles/iam.serviceAccountUser" \
-    --project="<PROJECT_ID>"
+  ./gcluster deploy \
+    -d examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-deployment.yaml \
+    examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml \
+    --only cluster \
+    --auto-approve -w
   ```
 
-- **Enabling or disabling on an existing cluster:** Dynamic nodes (`tpu-dyn`)
-  pick up the updated startup script automatically on their next scale-up.
-  Existing static TPU nodes (`tpu`) do not execute the updated startup script
-  on a simple VM reboot (`gcloud compute instances reset`) because
-  `schedmd-slurm-gcp-v6` skips setup on previously configured VMs. Run this
-  only when nodes are idle (replacing a node deletes and recreates the full
-  slice MIG) and include every node of a multi-node slice:
+  Idle dynamic nodes (`tpu-dyn`) pick up the updated startup script
+  automatically on their next scale-up, while already-running `tpu-dyn` nodes
+  must power down or be replaced once idle to toggle the daemon. Existing
+  static TPU nodes (`tpu`) do not execute the updated startup script on a
+  simple VM reboot (`gcloud compute instances reset`) because
+  `schedmd-slurm-gcp-v6` skips setup on previously configured VMs. From the
+  Slurm login or controller node, list node names with `sinfo -N -p tpu` (or
+  `sinfo -N -p tpu-dyn` for already-running dynamic nodes) and replace idle
+  nodes with:
 
   ```bash
   sudo $(which scontrol) update nodename=<nodelist> state=power_down_asap reason="ml-diagnostics"
   ```
 
-  Use the same replacement step when switching `enable_ml_diagnostics_daemon`
-  from `true` back to `false` if you want fresh static nodes without the
-  daemon installed.
+  Run this only when nodes are idle and include every node of a multi-node
+  slice (replacing a node deletes and recreates the full slice MIG). Node
+  replacement resets VM boot disks (any node-local files outside `/home` are
+  lost), while `/home` on Managed Lustre persists. Use the same re-deploy and
+  replacement steps when switching `enable_ml_diagnostics_daemon` from `true`
+  back to `false` if you want fresh nodes without the daemon installed.
 - **Fail-open boot and version pinning:** If daemon installation fails at boot,
   the installer cleans up partial APT files, logs a warning, and lets the node
   finish joining Slurm normally. To lock a specific package version instead of

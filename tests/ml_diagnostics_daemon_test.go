@@ -121,6 +121,7 @@ func hclEvalFunctions() map[string]function.Function {
 	return map[string]function.Function{
 		"alltrue":    ctyAllTrueFunc(),
 		"can":        tryfunc.CanFunc,
+		"concat":     stdlib.ConcatFunc,
 		"contains":   stdlib.ContainsFunc,
 		"distinct":   stdlib.DistinctFunc,
 		"jsonencode": stdlib.JSONEncodeFunc,
@@ -599,8 +600,15 @@ const (
 	blueprintBucketExpr  = `resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")`
 )
 
-// loadBlueprintModuleSettings returns the blueprint vars and module settings keyed by module ID.
-func loadBlueprintModuleSettings(t *testing.T, path string) (map[string]any, map[string]map[string]any) {
+type blueprintModule struct {
+	ID       string         `yaml:"id"`
+	Source   string         `yaml:"source"`
+	Use      []string       `yaml:"use"`
+	Settings map[string]any `yaml:"settings"`
+}
+
+// loadBlueprintModules returns the blueprint vars and modules keyed by module ID.
+func loadBlueprintModules(t *testing.T, path string) (map[string]any, map[string]blueprintModule) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -609,29 +617,26 @@ func loadBlueprintModuleSettings(t *testing.T, path string) (map[string]any, map
 	var bp struct {
 		Vars             map[string]any `yaml:"vars"`
 		DeploymentGroups []struct {
-			Modules []struct {
-				ID       string         `yaml:"id"`
-				Settings map[string]any `yaml:"settings"`
-			} `yaml:"modules"`
+			Modules []blueprintModule `yaml:"modules"`
 		} `yaml:"deployment_groups"`
 	}
 	if err := yaml.Unmarshal(data, &bp); err != nil {
 		t.Fatal(err)
 	}
-	settingsByID := map[string]map[string]any{}
+	modulesByID := map[string]blueprintModule{}
 	for _, g := range bp.DeploymentGroups {
 		for _, m := range g.Modules {
-			settingsByID[m.ID] = m.Settings
+			modulesByID[m.ID] = m
 		}
 	}
-	return bp.Vars, settingsByID
+	return bp.Vars, modulesByID
 }
 
 func assertDiagonConditionalRoles(t *testing.T, raw any) {
 	t.Helper()
 	condRoles, ok := raw.([]any)
 	if !ok || len(condRoles) != 2 {
-		t.Fatalf("node_pool_service_account.conditional_project_roles = %#v, want 2 entries", raw)
+		t.Fatalf("conditional_project_roles = %#v, want 2 entries", raw)
 	}
 	var gotRoles []string
 	for _, r := range condRoles {
@@ -653,16 +658,101 @@ func TestGKETPU7xBlueprintsDaemonOptIn(t *testing.T) {
 		"../examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml",
 	} {
 		t.Run(path[strings.LastIndex(path, "/")+1:], func(t *testing.T) {
-			vars, settingsByID := loadBlueprintModuleSettings(t, path)
+			vars, modulesByID := loadBlueprintModules(t, path)
 			if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
 				t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
 			}
-			if got := settingsByID["gke-tpu-7x-cluster"]["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
+			if got := modulesByID["gke-tpu-7x-cluster"].Settings["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
 				t.Fatalf("gke-tpu-7x-cluster.enable_ml_diagnostics_daemon = %#v, want %q", got, daemonToggleRef)
 			}
-			assertDiagonConditionalRoles(t, settingsByID["node_pool_service_account"]["conditional_project_roles"])
+			assertDiagonConditionalRoles(t, modulesByID["node_pool_service_account"].Settings["conditional_project_roles"])
 		})
 	}
+}
+
+func evalBlueprintStringListExpr(t *testing.T, raw any, enableDaemon bool) []string {
+	t.Helper()
+	s, ok := raw.(string)
+	if !ok {
+		t.Fatalf("expected string expression, got %#v", raw)
+	}
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "$(") || !strings.HasSuffix(trimmed, ")") {
+		t.Fatalf("expression %q missing $(...) wrapper", trimmed)
+	}
+	inner := trimmed[2 : len(trimmed)-1]
+	expr, diags := hclsyntax.ParseExpression([]byte(inner), "blueprint.yaml", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatalf("failed to parse blueprint expression %q: %v", inner, diags)
+	}
+	ctx := &hcl.EvalContext{
+		Functions: hclEvalFunctions(),
+		Variables: map[string]cty.Value{
+			"vars": cty.ObjectVal(map[string]cty.Value{
+				"enable_ml_diagnostics_daemon": cty.BoolVal(enableDaemon),
+			}),
+		},
+	}
+	val := evalExpr(t, expr, ctx)
+	var out []string
+	for _, elem := range val.AsValueSlice() {
+		out = append(out, elem.AsString())
+	}
+	return out
+}
+
+func assertTPU7xSlurmServiceAccount(t *testing.T, sa blueprintModule) {
+	t.Helper()
+	if sa.Source != "modules/project/service-account" || sa.Settings["name"] != "tpu" {
+		t.Fatalf("tpu_sa source=%q name=%#v, want modules/project/service-account and tpu", sa.Source, sa.Settings["name"])
+	}
+	wantDisabled := []string{"logging.logWriter", "monitoring.metricWriter"}
+	if got := evalBlueprintStringListExpr(t, sa.Settings["project_roles"], false); !reflect.DeepEqual(got, wantDisabled) {
+		t.Fatalf("tpu_sa.project_roles (disabled) = %v, want %v", got, wantDisabled)
+	}
+	wantEnabled := []string{"logging.logWriter", "monitoring.metricWriter", "hypercomputecluster.editor"}
+	if got := evalBlueprintStringListExpr(t, sa.Settings["project_roles"], true); !reflect.DeepEqual(got, wantEnabled) {
+		t.Fatalf("tpu_sa.project_roles (enabled) = %v, want %v", got, wantEnabled)
+	}
+	assertDiagonConditionalRoles(t, sa.Settings["conditional_project_roles"])
+}
+
+func assertTPU7xSlurmComputeWiring(t *testing.T, modulesByID map[string]blueprintModule) {
+	t.Helper()
+	startup := modulesByID["tpu_startup"]
+	if startup.Source != "modules/scripts/startup-script" || startup.Settings["enable_ml_diagnostics_daemon"] != daemonToggleRef {
+		t.Fatalf("tpu_startup source=%q enable=%#v, want modules/scripts/startup-script and %q",
+			startup.Source, startup.Settings["enable_ml_diagnostics_daemon"], daemonToggleRef)
+	}
+	wantViewers := []any{"$(tpu_sa.service_account_iam_email)"}
+	if !reflect.DeepEqual(startup.Settings["bucket_viewers"], wantViewers) {
+		t.Fatalf("tpu_startup.bucket_viewers = %#v, want %#v", startup.Settings["bucket_viewers"], wantViewers)
+	}
+	for _, id := range []string{"tpu_nodeset", "tpu_dyn_nodeset"} {
+		ns := modulesByID[id]
+		if ns.Source != "community/modules/compute/schedmd-slurm-gcp-v6-nodeset" {
+			t.Fatalf("%s source = %q, want community/modules/compute/schedmd-slurm-gcp-v6-nodeset", id, ns.Source)
+		}
+		if !slices.Contains(ns.Use, "tpu_sa") || !slices.Contains(ns.Use, "tpu_startup") {
+			t.Fatalf("%s.use = %v, want both tpu_sa and tpu_startup", id, ns.Use)
+		}
+	}
+	ctrl := modulesByID["slurm_controller"]
+	if ctrl.Source != "community/modules/scheduler/schedmd-slurm-gcp-v6-controller" {
+		t.Fatalf("slurm_controller source = %q, want community/modules/scheduler/schedmd-slurm-gcp-v6-controller", ctrl.Source)
+	}
+	if got, ok := ctrl.Settings["compute_startup_scripts_timeout"].(int); !ok || got != 600 {
+		t.Fatalf("slurm_controller.compute_startup_scripts_timeout = %#v, want 600", ctrl.Settings["compute_startup_scripts_timeout"])
+	}
+}
+
+func TestTPU7xSlurmBlueprintDaemonOptIn(t *testing.T) {
+	vars, modulesByID := loadBlueprintModules(t, "../examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml")
+	if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
+		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
+	}
+	assertTPU7xSlurmServiceAccount(t, modulesByID["tpu_sa"])
+	assertTPU7xSlurmComputeWiring(t, modulesByID)
 }
 
 func renderDiagonDaemonDocs(t *testing.T, expr hclsyntax.Expression, img string) []json.RawMessage {

@@ -15,7 +15,7 @@
 blueprint_name: tpu7x-slurm
 vars:
   project_id: # supply existing GCP project ID
-  deployment_name: # supply unique deployment name, 2-26 chars (e.g. tpu7x-slurm)
+  deployment_name: # supply unique deployment name, 2-26 chars matching [a-z][-a-z0-9]* (e.g. tpu7x-slurm)
   region: # supply region (e.g. us-central1)
   zone: # supply zone (e.g. us-central1-c)
   tpu_static_nodes: # supply total static tpu7x-standard-4t VM nodes (4 TPU chips/node; multiple of slice VMs, e.g. 8 for one 2x4x4 slice or two 2x2x4 slices)
@@ -102,7 +102,7 @@ deployment_groups:
     settings:
       name: tpu
       project_roles: >-
-        $(vars.enable_ml_diagnostics_daemon ? ["logging.logWriter", "monitoring.metricWriter", "hypercomputecluster.editor"] : ["logging.logWriter", "monitoring.metricWriter"])
+        $(concat(["logging.logWriter", "monitoring.metricWriter"], vars.enable_ml_diagnostics_daemon ? ["hypercomputecluster.editor"] : []))
       conditional_project_roles:
       - enable: $(vars.enable_ml_diagnostics_daemon)
         role: storage.objectUser
