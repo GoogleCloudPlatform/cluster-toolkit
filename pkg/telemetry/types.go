@@ -36,6 +36,7 @@ const (
 	CONCORD                 = "CONCORD"
 	SOURCE                  = "SOURCE"
 	BINARY                  = "BINARY"
+	PIP                     = "PIP" // installed with pip, uv or pipx
 )
 
 // Collector encapsulates the telemetry state (avoids global variables).

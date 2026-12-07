@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"hpc-toolkit/pkg/catalog"
+	"hpc-toolkit/pkg/telemetry"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -350,6 +351,22 @@ func (s *MySuite) TestTelemetryArgsUseInstalledExample(c *C) {
 	c.Assert(os.MkdirAll("examples", 0o755), IsNil)
 	c.Assert(os.WriteFile(filepath.Join("examples", "hpc-test.yaml"), []byte(installedTestBlueprint), 0o644), IsNil)
 	c.Check(telemetryArgs([]string{"examples/hpc-test.yaml"}), DeepEquals, []string{"examples/hpc-test.yaml"})
+}
+
+func (s *MySuite) TestTelemetryInstallationMode(c *C) {
+	origMode := InstallationMode
+	defer func() { InstallationMode = origMode }()
+	InstallationMode = telemetry.BINARY
+
+	_, restore := fakeInstall(c)
+	defer restore()
+	c.Check(telemetryInstallationMode(), Equals, telemetry.PIP)
+
+	// A binary without installed examples next to it keeps the build-time mode.
+	noInstall(c)
+	c.Check(telemetryInstallationMode(), Equals, telemetry.BINARY)
+	InstallationMode = telemetry.SOURCE
+	c.Check(telemetryInstallationMode(), Equals, telemetry.SOURCE)
 }
 
 // fakeCheckout creates a repo checkout with one example and returns its root.
