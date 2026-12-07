@@ -249,12 +249,23 @@ class ReadinessTests(unittest.TestCase):
         obj["status"]["conditions"][0]["observedGeneration"] = 2
         self.assertTrue(readiness.condition(obj, "Accepted", expected="False"))
 
-    def test_unknown_gateway_api_version_fails(self):
-        def get(_):
-            return {"metadata": {"annotations": {"gateway.networking.k8s.io/bundle-version": "v1.2.0"}},
-                    "status": {"conditions": [{"type": "Established", "status": "True"}]}}
-        with self.assertRaisesRegex(ValueError, "Unsupported"):
-            readiness.ready(get, "test", "gateway-api")
+    def test_unsupported_gateway_api_versions_fail(self):
+        for version in ("v1.4.1", "v1.8.0", "", "v1.5.0-rc.1"):
+            with self.subTest(version=version):
+                def get(_):
+                    return {"metadata": {"annotations": {"gateway.networking.k8s.io/bundle-version": version}},
+                            "status": {"conditions": [{"type": "Established", "status": "True"}]}}
+                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                    readiness.ready(get, "test", "gateway-api")
+
+    def test_supported_gateway_api_versions_pass(self):
+        for version in ("v1.5.0", "v1.6.0", "v1.7.0"):
+            with self.subTest(version=version):
+                def get(path):
+                    condition = "Accepted" if "/gatewayclasses/" in path else "Established"
+                    return {"metadata": {"annotations": {"gateway.networking.k8s.io/bundle-version": version}},
+                            "status": {"conditions": [{"type": condition, "status": "True"}]}}
+                self.assertTrue(readiness.ready(get, "test", "gateway-api"))
 
     def test_no_routes_is_not_ready(self):
         def get(path):

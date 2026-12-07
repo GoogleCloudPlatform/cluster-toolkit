@@ -12,8 +12,8 @@ integration run's results.
 ## Updating agentgateway
 
 Set `agentgateway_version` in the blueprint to update both Helm releases and the version
-used by static validation. The default is v1.7.0; see the live validation results below. When changing it, review the Gateway API readiness check and
-the compatibility range documented in the README. Static validation only reads the blueprint
+used by static validation. The default is v1.8.1. When changing it, review the Gateway API
+readiness check and the compatibility range documented in the README. Static validation only reads the blueprint
 default (does not read CLI deployment overrides).
 
 ## Local checks
@@ -124,10 +124,25 @@ without planning the Helm ownership and Terraform state migration.
 
 ## Recorded provider validation
 
+On December 7, 2026, a fresh agentgateway v1.8.1 deployment passed functional integration
+checks using administrator-provisioned identities, GKE `1.35.10-gke.1122000`,
+Gateway API v1.5.0 and Google provider 8.12.0. Both Helm charts and running
+controller/proxy images were verified at v1.8.1. Gemini `gemini-2.5-flash` and the
+synthetic provider passed synchronous, streaming and metrics checks through the
+internal load balancer. Missing and valid provider-secret handling and Cloud
+Logging checks passed. Unchanged reapplication produced empty plans for all four
+groups. Managed IAM provisioning and real OpenAI/Anthropic requests were not tested.
+
+All Linux `make tests` targets passed; the helper-test stage was resumed after
+installing the pinned Ansible dependencies. Pinned-chart static validation, 61
+Python helper tests and applicable pre-commit checks (Python 3.12) passed, with
+93% coverage for the readiness script. The temporary cluster, network and load
+balancer resources were removed; both administrator-provisioned accounts remained.
+
 On October 28, 2026, agentgateway v1.7.0 passed the full Linux `make tests`
 suite, pinned-chart static validation (including optional providers), all 59
-Python helper tests and applicable pre-commit checks. The published compatibility
-matrix retains Gateway API 1.4–1.6 support, so the readiness version check is
+Python helper tests and applicable pre-commit checks. The v1.7.x compatibility
+matrix retained Gateway API 1.4–1.6 support, so the readiness version check was
 unchanged.
 
 A live v1.6.0-to-v1.7.0 upgrade updated both Helm releases and rolled out the

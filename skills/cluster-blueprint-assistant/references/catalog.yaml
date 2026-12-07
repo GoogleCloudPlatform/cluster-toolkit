@@ -4215,7 +4215,7 @@ blueprints:
   workloads: [ml-inference]
   required_services: [aiplatform.googleapis.com, compute.googleapis.com, container.googleapis.com, iam.googleapis.com]
   vars:
-    agentgateway_version: v1.7.0
+    agentgateway_version: v1.8.1
     anthropic_secret_name: ""
     authorized_cidr: YOUR_IP/32
     deployment_name: agw-demo
