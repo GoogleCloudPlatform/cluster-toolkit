@@ -661,14 +661,6 @@ func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, 
 	return c.validateGCSFuseCSIDriver(sm, firstGCSMount)
 }
 
-type pathwaysMountTargets struct {
-	head   bool
-	worker bool
-	// customExtra is true when a custom pathways_jobset.tmpl attaches user volumes
-	// to a pod role (head or worker) that the embedded template does not.
-	customExtra bool
-}
-
 func (g *GKEOrchestrator) customTemplatesPath(job orchestrator.JobDefinition) string {
 	if p := strings.TrimSpace(job.GkeCustomTemplatesPath); p != "" {
 		return p
@@ -680,7 +672,7 @@ func (g *GKEOrchestrator) customTemplatesPath(job orchestrator.JobDefinition) st
 }
 
 func (g *GKEOrchestrator) resolvePathwaysMountTargets(job orchestrator.JobDefinition) pathwaysMountTargets {
-	defaultHead := !job.Pathways.Headless && !job.Pathways.DeploySPS
+	defaultHead := job.Pathways.RunsWorkloadContainer()
 	defaultWorker := strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
 	customDir := g.customTemplatesPath(job)
 	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
@@ -706,10 +698,15 @@ func (g *GKEOrchestrator) validatePathwaysMountTargets(job orchestrator.JobDefin
 		return nil
 	}
 	targets := g.resolvePathwaysMountTargets(job)
-	if !targets.head && !targets.worker {
-		return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
+	if targets.head || targets.worker {
+		return nil
 	}
-	return nil
+	customDir := g.customTemplatesPath(job)
+	hasDefaultTarget := job.Pathways.RunsWorkloadContainer() || strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
+	if hasDefaultTarget && k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, customDir, k8s.TemplateExtractCmd)
+	}
+	return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
 }
 
 func (c *gkeCloudMounts) EffectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown, hintSuffix string, ok bool) {
