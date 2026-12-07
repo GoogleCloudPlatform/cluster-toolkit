@@ -29,6 +29,9 @@ cli_deployment_vars:
   compute_machine_type: "{{ machine_type }}"
   tpu_topology: "{{ tpu_topology }}"
   authorized_cidr: "{{ build_ip.stdout }}/32"
+  pathways_cpu_node_pool_machine_type: n2-standard-64
+  pathways_cpu_node_pool_total_min_nodes: 1
+  pathways_cpu_node_pool_total_max_nodes: 10
 custom_vars:
   project: "{{ project }}"
   expected_tpu_count: 4
@@ -40,6 +43,7 @@ custom_vars:
   jobset_name: sample-tpu-jobset
   tpu_type: v5litepod-4
   num_slices: 1
+  pathways_head_node_pool: pathways-np
   workload_image: "us-docker.pkg.dev/cloud-tpu-images/jax-ai-image/tpu:latest"
   workload_command: >-
     pip install -U jax jaxlib && python -c 'import jax; dc = jax.device_count(); print("JAX Device count:", dc); assert dc == 4, f"Expected 4 devices, got {dc}"; a = jax.random.normal(jax.random.PRNGKey(0), (2, 2)); print("JAX TPU Result:", a)'
