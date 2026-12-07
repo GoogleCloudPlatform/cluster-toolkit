@@ -154,6 +154,24 @@ steps:
               REGION="us-central1"
               ZONE="us-central1-c"
 
+              # Select the first non-excluded zone supporting Managed Lustre in us-central1.
+              CANDIDATE_LUSTRE_ZONES=("us-central1-c" "us-central1-b" "us-central1-f" "us-central1-a")
+              LUSTRE_ZONE=""
+              for CANDIDATE in "\$${CANDIDATE_LUSTRE_ZONES[@]}"; do
+                if [[ -n "\$${EXCLUDE_ZONES:-}" && " \$${EXCLUDE_ZONES//,/ } " == *" \$${CANDIDATE} "* ]]; then
+                  echo "INFO: Skipping Managed Lustre zone \$${CANDIDATE} - Zone explicitly excluded via EXCLUDE_ZONES."
+                  continue
+                fi
+                LUSTRE_ZONE="\$${CANDIDATE}"
+                break
+              done
+              if [ -z "\$${LUSTRE_ZONE}" ]; then
+                echo "ERROR: No available Managed Lustre zone left in \$${REGION} after EXCLUDE_ZONES='\$${EXCLUDE_ZONES:-}'." >&2
+                exit 1
+              fi
+              echo "Selected Managed Lustre zone: \$${LUSTRE_ZONE}"
+              echo "Deploying in ZONE: \$${LUSTRE_ZONE}"
+
               sed -i "s/^  project_id:.*/  project_id: \$$PROJECT_ID/" \$$BLUEPRINT
               sed -i "s/^  deployment_name:.*/  deployment_name: \$$DEPLOYMENT_NAME/" \$$BLUEPRINT
               sed -i "s/^  region:.*/  region: \$$REGION/" \$$BLUEPRINT
@@ -162,7 +180,8 @@ steps:
               sed -i 's/^  tpu_dynamic_max_nodes:.*/  tpu_dynamic_max_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  tpu_accelerator_topology:.*/  tpu_accelerator_topology: 2x2x1/' \$$BLUEPRINT
               sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
-              sed -i 's/remote_mount: lustrefs/remote_mount: lustrefs\n      zone: us-central1-a/' \$$BLUEPRINT
+              sed -i "s/^      remote_mount: lustrefs\$$/      remote_mount: lustrefs\n      zone: \$${LUSTRE_ZONE}/" "\$$BLUEPRINT"
+              grep -q "^      zone: \$${LUSTRE_ZONE}\$$" "\$$BLUEPRINT"
               sed -i 's/machine_type: n2d-standard-4/machine_type: c2-standard-4/g' \$$BLUEPRINT
 
 

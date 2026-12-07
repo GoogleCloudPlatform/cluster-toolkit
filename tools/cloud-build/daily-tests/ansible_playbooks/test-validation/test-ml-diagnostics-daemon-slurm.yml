@@ -1,0 +1,399 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+- name: Verify Google Cloud ML Diagnostics daemon on Slurm TPU nodes
+  when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
+  block:
+  - name: Assert ML Diagnostics Slurm test variables are defined
+    ansible.builtin.assert:
+      that:
+      - project is defined
+      - custom_vars is defined
+      - custom_vars.tpu_partition is defined
+      - custom_vars.tpu_type is defined
+      - custom_vars.tpu_topology is defined
+      - (custom_vars.num_slurm_nodes | default(1) | int) > 0
+
+  - name: Initialize ML Diagnostics Slurm verification variables
+    ansible.builtin.set_fact:
+      ml_diagnostics_expected_nodes: "{{ custom_vars.num_slurm_nodes | default(1) | int }}"
+      ml_diagnostics_slurm_nodes: []
+      ml_diagnostics_rescue_nodes: []
+
+  - name: Check diagon-daemon.service status and backend registration on static TPU nodes
+    block:
+    - name: Discover allocated static TPU compute nodes via srun
+      ansible.builtin.command:
+        argv:
+        - timeout
+        - --kill-after=15s
+        - 120s
+        - srun
+        - -N
+        - "{{ ml_diagnostics_expected_nodes | string }}"
+        - --ntasks-per-node=1
+        - -p
+        - "{{ custom_vars.tpu_partition }}"
+        - "--layout={{ custom_vars.tpu_type }}={{ custom_vars.tpu_topology }}"
+        - hostname
+        - -s
+      changed_when: false
+      register: ml_diagnostics_srun_nodes
+      until:
+      - ml_diagnostics_srun_nodes is not unreachable
+      - (ml_diagnostics_srun_nodes.rc | default(1)) == 0
+      retries: 3
+      delay: 15
+
+    - name: Assert srun node discovery succeeded
+      ansible.builtin.assert:
+        that:
+        - ml_diagnostics_srun_nodes is not unreachable
+        - (ml_diagnostics_srun_nodes.rc | default(1)) == 0
+        fail_msg: >-
+          Failed to discover static TPU compute nodes via srun in partition
+          {{ custom_vars.tpu_partition }} (unreachable={{ ml_diagnostics_srun_nodes is unreachable }},
+          rc={{ ml_diagnostics_srun_nodes.rc | default('n/a') }},
+          stderr={{ ml_diagnostics_srun_nodes.stderr | default('') | trim }},
+          msg={{ ml_diagnostics_srun_nodes.msg | default('') }}).
+
+    - name: Deduplicate and sort discovered static TPU node hostnames
+      ansible.builtin.set_fact:
+        ml_diagnostics_discovered_nodes: >-
+          {{
+            ml_diagnostics_srun_nodes.stdout_lines | default([])
+            | map('trim')
+            | reject('equalto', '')
+            | unique
+            | sort
+            | list
+          }}
+
+    - name: Assert discovered static TPU node count matches expected count
+      ansible.builtin.assert:
+        that:
+        - (ml_diagnostics_discovered_nodes | length) == (ml_diagnostics_expected_nodes | int)
+        fail_msg: >-
+          Expected {{ ml_diagnostics_expected_nodes }} unique static TPU node(s)
+          from srun in partition {{ custom_vars.tpu_partition }}, but found
+          {{ ml_diagnostics_discovered_nodes | length }}: {{ ml_diagnostics_discovered_nodes }}.
+
+    - name: Query GCE metadata for discovered static TPU compute nodes
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+        - gcloud
+        - compute
+        - instances
+        - list
+        - "--project={{ project }}"
+        - "--filter=name=({{ ml_diagnostics_discovered_nodes | join(' ') }})"
+        - "--format=json(name,zone,networkInterfaces[0].accessConfigs[0].natIP)"
+      changed_when: false
+      register: ml_diagnostics_gce_instances_cmd
+
+    - name: Parse GCE metadata for discovered static TPU compute nodes
+      ansible.builtin.set_fact:
+        ml_diagnostics_gce_instances: "{{ ml_diagnostics_gce_instances_cmd.stdout | default('[]', true) | from_json }}"
+
+    - name: Assert every discovered static TPU node was returned by GCE
+      ansible.builtin.assert:
+        that:
+        - (ml_diagnostics_gce_instances | length) == (ml_diagnostics_discovered_nodes | length)
+        - (ml_diagnostics_discovered_nodes | difference(ml_diagnostics_gce_instances | map(attribute='name') | list)) | length == 0
+        fail_msg: >-
+          GCE instance metadata mismatch for discovered static TPU node(s):
+          expected={{ ml_diagnostics_discovered_nodes }},
+          found={{ ml_diagnostics_gce_instances | map(attribute='name') | list }}.
+
+    - name: Register static TPU compute nodes as Ansible hosts
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        ansible_host: "{{ _node_nat_ip if (_node_nat_ip | length > 0) else item.name }}"
+        ansible_user: "{{ ansible_user | default(omit) }}"
+        ansible_ssh_private_key_file: "{{ ansible_ssh_private_key_file | default('/builder/home/.ssh/id_rsa') }}"
+        ansible_ssh_common_args: "{{ ('-o ProxyCommand=\"gcloud compute start-iap-tunnel %h %p --listen-on-stdin --project=' ~ project ~ ' --zone=' ~ _node_zone ~ ' --verbosity=warning\"') if (_node_nat_ip | length == 0) else '' }}"
+      vars:
+        _node_zone: "{{ item.zone | basename }}"
+        _node_nat_ip: >-
+          {{
+            (((item.networkInterfaces | default([], true)) | first | default({}, true)).accessConfigs | default([], true))
+            | selectattr('natIP', 'defined')
+            | map(attribute='natIP')
+            | first
+            | default('')
+            | trim
+          }}
+      loop: "{{ ml_diagnostics_gce_instances | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Record registered static TPU compute node list
+      ansible.builtin.set_fact:
+        ml_diagnostics_slurm_nodes: "{{ ml_diagnostics_discovered_nodes }}"
+
+    - name: Wait for SSH connectivity on static TPU compute nodes
+      delegate_to: "{{ item }}"
+      ansible.builtin.wait_for_connection:
+        connect_timeout: 15
+        sleep: 5
+        timeout: 180
+      register: ml_diagnostics_ssh_wait
+      loop: "{{ ml_diagnostics_slurm_nodes | default([]) }}"
+
+    - name: Assert SSH connectivity succeeded on every static TPU compute node
+      ansible.builtin.assert:
+        that:
+        - item is not unreachable
+        - item is not failed
+        fail_msg: >-
+          SSH connection failed for static TPU compute node {{ item.item }}
+          (unreachable={{ item is unreachable }}, msg={{ item.msg | default('') }}).
+      loop: "{{ ml_diagnostics_ssh_wait.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Poll diagon-daemon.service active state on static TPU nodes
+      delegate_to: "{{ item }}"
+      become: true
+      ansible.builtin.command:
+        argv:
+        - systemctl
+        - is-active
+        - diagon-daemon.service
+      changed_when: false
+      register: ml_diagnostics_active_check
+      until:
+      - ml_diagnostics_active_check is not unreachable
+      - (ml_diagnostics_active_check.rc | default(1)) == 0
+      - (ml_diagnostics_active_check.stdout | default('') | trim) == 'active'
+      retries: 12
+      delay: 15
+      loop: "{{ ml_diagnostics_slurm_nodes | default([]) }}"
+
+    - name: Assert diagon-daemon.service is active on every static TPU node
+      ansible.builtin.assert:
+        that:
+        - item is not unreachable
+        - (item.rc | default(1)) == 0
+        - (item.stdout | default('') | trim) == 'active'
+        fail_msg: >-
+          diagon-daemon.service is not active on {{ item.item }}
+          (unreachable={{ item is unreachable }}, rc={{ item.rc | default('n/a') }},
+          stdout={{ item.stdout | default('') | trim }},
+          stderr={{ item.stderr | default('') | trim }},
+          msg={{ item.msg | default('') }}).
+      loop: "{{ ml_diagnostics_active_check.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Poll diagon-daemon.service backend registration in current boot journal
+      delegate_to: "{{ item }}"
+      become: true
+      ansible.builtin.command:
+        argv:
+        - journalctl
+        - -b
+        - -u
+        - diagon-daemon.service
+        - --no-pager
+      changed_when: false
+      register: ml_diagnostics_registration_check
+      until:
+      - ml_diagnostics_registration_check is not unreachable
+      - (ml_diagnostics_registration_check.rc | default(1)) == 0
+      - "'Received successful DaemonRegistrationResponse from backend' in (ml_diagnostics_registration_check.stdout | default(''))"
+      retries: 12
+      delay: 15
+      loop: "{{ ml_diagnostics_slurm_nodes | default([]) }}"
+
+    - name: Assert diagon-daemon.service registered with backend on every static TPU node
+      ansible.builtin.assert:
+        that:
+        - item is not unreachable
+        - (item.rc | default(1)) == 0
+        - "'Received successful DaemonRegistrationResponse from backend' in (item.stdout | default(''))"
+        fail_msg: >-
+          diagon-daemon.service did not log backend registration on {{ item.item }}
+          (unreachable={{ item is unreachable }}, rc={{ item.rc | default('n/a') }},
+          stderr={{ item.stderr | default('') | trim }},
+          msg={{ item.msg | default('') }}).
+      loop: "{{ ml_diagnostics_registration_check.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Re-verify diagon-daemon.service remains active after backend registration
+      delegate_to: "{{ item }}"
+      become: true
+      ansible.builtin.command:
+        argv:
+        - systemctl
+        - is-active
+        - diagon-daemon.service
+      changed_when: false
+      register: ml_diagnostics_post_registration_active_check
+      loop: "{{ ml_diagnostics_slurm_nodes | default([]) }}"
+
+    - name: Assert diagon-daemon.service remained active on every static TPU node
+      ansible.builtin.assert:
+        that:
+        - item is not unreachable
+        - (item.rc | default(1)) == 0
+        - (item.stdout | default('') | trim) == 'active'
+        fail_msg: >-
+          diagon-daemon.service did not remain active after registration on {{ item.item }}
+          (unreachable={{ item is unreachable }}, rc={{ item.rc | default('n/a') }},
+          stdout={{ item.stdout | default('') | trim }},
+          stderr={{ item.stderr | default('') | trim }},
+          msg={{ item.msg | default('') }}).
+      loop: "{{ ml_diagnostics_post_registration_active_check.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Print verified ML Diagnostics daemon hosts
+      ansible.builtin.debug:
+        msg: "Verified diagon-daemon.service active and registered on static TPU node(s): {{ ml_diagnostics_slurm_nodes | join(', ') }}"
+
+    rescue:
+    - name: Print failed ML Diagnostics daemon verification step details
+      ansible.builtin.debug:
+        msg:
+          failed_task: "{{ (ansible_failed_task | default({})).name | default('unknown') }}"
+          msg: "{{ (ansible_failed_result | default({})).msg | default('') }}"
+          stdout_lines: "{{ (ansible_failed_result | default({})).stdout_lines | default([]) }}"
+          stderr_lines: "{{ (ansible_failed_result | default({})).stderr_lines | default([]) }}"
+
+    - name: Print failed loop item details when a looped verification task failed
+      ansible.builtin.debug:
+        msg:
+          item: "{{ item.item | default('unknown') }}"
+          unreachable: "{{ item is unreachable }}"
+          rc: "{{ item.rc | default('n/a') }}"
+          msg: "{{ item.msg | default('') }}"
+          stdout_lines: "{{ (item.stdout_lines | default([]))[-20:] }}"
+          stderr_lines: "{{ item.stderr_lines | default([]) }}"
+      loop: "{{ (ansible_failed_result | default({})).results | default([]) }}"
+      loop_control:
+        label: "{{ item.item | default('unknown') }}"
+
+    - name: Determine reachable static TPU nodes for diagnostic capture
+      ansible.builtin.set_fact:
+        ml_diagnostics_rescue_nodes: "{{ (ml_diagnostics_rescue_nodes | default([])) + [item.item] }}"
+      when:
+      - item is not unreachable
+      - item is not failed
+      loop: "{{ (ml_diagnostics_ssh_wait | default({})).results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Capture diagon-daemon.service status on reachable static TPU nodes
+      delegate_to: "{{ item }}"
+      become: true
+      ignore_errors: true
+      ignore_unreachable: true
+      ansible.builtin.command:
+        argv:
+        - systemctl
+        - status
+        - diagon-daemon.service
+        - --no-pager
+      changed_when: false
+      failed_when: false
+      register: ml_diagnostics_rescue_status
+      loop: "{{ ml_diagnostics_rescue_nodes | default([]) }}"
+
+    - name: Print diagon-daemon.service status diagnostics
+      ansible.builtin.debug:
+        msg:
+          host: "{{ item.item }}"
+          unreachable: "{{ item is unreachable }}"
+          rc: "{{ item.rc | default('n/a') }}"
+          msg: "{{ item.msg | default('') }}"
+          stdout_lines: "{{ item.stdout_lines | default([]) }}"
+          stderr_lines: "{{ item.stderr_lines | default([]) }}"
+      loop: "{{ ml_diagnostics_rescue_status.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Capture diagon-daemon.service current boot journal on reachable static TPU nodes
+      delegate_to: "{{ item }}"
+      become: true
+      ignore_errors: true
+      ignore_unreachable: true
+      ansible.builtin.command:
+        argv:
+        - journalctl
+        - -b
+        - -u
+        - diagon-daemon.service
+        - --no-pager
+        - -n
+        - "100"
+      changed_when: false
+      failed_when: false
+      register: ml_diagnostics_rescue_daemon_logs
+      loop: "{{ ml_diagnostics_rescue_nodes | default([]) }}"
+
+    - name: Print diagon-daemon.service journal diagnostics
+      ansible.builtin.debug:
+        msg:
+          host: "{{ item.item }}"
+          unreachable: "{{ item is unreachable }}"
+          rc: "{{ item.rc | default('n/a') }}"
+          msg: "{{ item.msg | default('') }}"
+          stdout_lines: "{{ item.stdout_lines | default([]) }}"
+          stderr_lines: "{{ item.stderr_lines | default([]) }}"
+      loop: "{{ ml_diagnostics_rescue_daemon_logs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Capture install_ml_diagnostics_agent current boot journal on reachable static TPU nodes
+      delegate_to: "{{ item }}"
+      become: true
+      ignore_errors: true
+      ignore_unreachable: true
+      ansible.builtin.command:
+        argv:
+        - journalctl
+        - -b
+        - -t
+        - install_ml_diagnostics_agent
+        - --no-pager
+        - -n
+        - "100"
+      changed_when: false
+      failed_when: false
+      register: ml_diagnostics_rescue_installer_logs
+      loop: "{{ ml_diagnostics_rescue_nodes | default([]) }}"
+
+    - name: Print install_ml_diagnostics_agent journal diagnostics
+      ansible.builtin.debug:
+        msg:
+          host: "{{ item.item }}"
+          unreachable: "{{ item is unreachable }}"
+          rc: "{{ item.rc | default('n/a') }}"
+          msg: "{{ item.msg | default('') }}"
+          stdout_lines: "{{ item.stdout_lines | default([]) }}"
+          stderr_lines: "{{ item.stderr_lines | default([]) }}"
+      loop: "{{ ml_diagnostics_rescue_installer_logs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Fail because diagon-daemon.service verification failed
+      ansible.builtin.fail:
+        msg: >-
+          diagon-daemon.service verification failed on static TPU nodes in
+          partition {{ custom_vars.tpu_partition }}
+          (failed_task={{ (ansible_failed_task | default({})).name | default('unknown') }}).
