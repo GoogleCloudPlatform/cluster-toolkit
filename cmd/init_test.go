@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1004,6 +1005,95 @@ func (s *MySuite) TestInitCorruptManifestErrorAndNoOpManifestSkip(c *C) {
 	out, err := runInitForTest(c)
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(out, "WARNING:"), Equals, false)
+}
+
+func (s *MySuite) TestInitPrunePreservesCopiedSkillAndNamesRemoved(c *C) {
+	shareDir, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	oldDir := filepath.Join(shareDir, "skills", "old-skill")
+	c.Assert(os.MkdirAll(oldDir, 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(oldDir, "SKILL.md"), []byte("# Old\n"), 0o644), IsNil)
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Assert(isRegularFile(filepath.Join(projectDir, ".agents", "skills", "old-skill", "SKILL.md")), Equals, true)
+
+	// Simulate a user copying an installed skill (including its manifest) to a new name and editing SKILL.md.
+	srcCBA := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
+	copiedDir := filepath.Join(projectDir, ".agents", "skills", "my-cba")
+	c.Assert(os.MkdirAll(filepath.Join(copiedDir, "references"), 0o755), IsNil)
+	for _, rel := range []string{skillManifestName, filepath.Join("references", "cat.md")} {
+		raw, rerr := os.ReadFile(filepath.Join(srcCBA, rel))
+		c.Assert(rerr, IsNil)
+		c.Assert(os.WriteFile(filepath.Join(copiedDir, rel), raw, 0o644), IsNil)
+	}
+	c.Assert(os.WriteFile(filepath.Join(copiedDir, "SKILL.md"), []byte("# My custom copy\n"), 0o644), IsNil)
+	c.Assert(os.RemoveAll(oldDir), IsNil)
+
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(out, "removed skills: old-skill"), Equals, true, Commentf("out=%s", out))
+	_, statOld := os.Stat(filepath.Join(projectDir, ".agents", "skills", "old-skill"))
+	c.Check(os.IsNotExist(statOld), Equals, true)
+	c.Check(isRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
+	c.Check(isRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
+	c.Check(isRegularFile(filepath.Join(copiedDir, skillManifestName)), Equals, true)
+
+	// Even with --force, a renamed copy whose directory name does not match manifest.skill stays untouched.
+	initFlags.force = true
+	_, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(isRegularFile(filepath.Join(copiedDir, "SKILL.md")), Equals, true)
+	c.Check(isRegularFile(filepath.Join(copiedDir, "references", "cat.md")), Equals, true)
+}
+
+func (s *MySuite) TestInitPruneRejectsUncleanTraversalAndSymlinkParent(c *C) {
+	_, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+
+	_, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+
+	// Create victim files inside projectRoot reachable via "../../../" or an in-root symlinked parent dir.
+	rootVictim := filepath.Join(projectDir, "victim.txt")
+	c.Assert(os.WriteFile(rootVictim, []byte("keep root\n"), 0o644), IsNil)
+	linkedTargetDir := filepath.Join(projectDir, "shared-notes")
+	c.Assert(os.MkdirAll(linkedTargetDir, 0o755), IsNil)
+	linkedVictim := filepath.Join(linkedTargetDir, "secret.md")
+	c.Assert(os.WriteFile(linkedVictim, []byte("keep linked\n"), 0o644), IsNil)
+
+	skillDir := filepath.Join(projectDir, ".agents", "skills", "cluster-blueprint-assistant")
+	c.Assert(os.Symlink(filepath.Join("..", "..", "..", "shared-notes"), filepath.Join(skillDir, "linked-sub")), IsNil)
+
+	manifestPath := filepath.Join(skillDir, skillManifestName)
+	raw, err := os.ReadFile(manifestPath)
+	c.Assert(err, IsNil)
+	var m skillManifest
+	c.Assert(json.Unmarshal(raw, &m), IsNil)
+	m.Files["./SKILL.md"] = sha256Hex([]byte("x"))
+	m.Files["references//cat.md"] = sha256Hex([]byte("ref v1\n"))
+	m.Files["../../../victim.txt"] = sha256Hex([]byte("keep root\n"))
+	m.Files["linked-sub/secret.md"] = sha256Hex([]byte("keep linked\n"))
+	updated, err := json.Marshal(m)
+	c.Assert(err, IsNil)
+	c.Assert(os.WriteFile(manifestPath, updated, 0o644), IsNil)
+
+	initFlags.force = true
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(strings.Contains(out, "ignoring invalid manifest entry"), Equals, true, Commentf("out=%s", out))
+	c.Check(isRegularFile(filepath.Join(skillDir, "SKILL.md")), Equals, true)
+	c.Check(isRegularFile(filepath.Join(skillDir, "references", "cat.md")), Equals, true)
+	c.Check(isRegularFile(rootVictim), Equals, true)
+	c.Check(isRegularFile(linkedVictim), Equals, true)
+}
+
+func (s *MySuite) TestInitUpsertMarkerBlockRejectsUnclosedFence(c *C) {
+	input := "# Notes\n\n```bash\necho hello\n"
+	_, err := upsertMarkerBlock(input, guardrailSnippet("project"))
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), "unclosed fenced code block"), Equals, true, Commentf("err=%v", err))
 }
 
 func isRegularFile(path string) bool {

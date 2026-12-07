@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -104,6 +105,7 @@ type runtimeSkill struct {
 }
 
 type skillManifest struct {
+	Skill   string            `json:"skill"`
 	Version string            `json:"version"`
 	Files   map[string]string `json:"files"`
 }
@@ -430,7 +432,7 @@ func installSkillsToTargets(w io.Writer, skills []runtimeSkill, scopeRoot string
 			}
 			total.add(st)
 		}
-		pruned, err := pruneRemovedSkills(w, root, scopeRoot, relBase, activeSkills, force)
+		pruned, removedSkills, err := pruneRemovedSkills(w, root, scopeRoot, relBase, activeSkills, force)
 		if err != nil {
 			return err
 		}
@@ -438,8 +440,12 @@ func installSkillsToTargets(w io.Writer, skills []runtimeSkill, scopeRoot string
 		if info, err := root.Stat(relBase); err == nil {
 			syncedBases = append(syncedBases, info)
 		}
-		fmt.Fprintf(w, "Synced %d skill(s) [%s] -> %s (%s)\n",
-			len(skills), strings.Join(skillNames, ", "), filepath.Join(scopeRoot, relBase), formatSyncStats(total))
+		removedNote := ""
+		if len(removedSkills) > 0 {
+			removedNote = fmt.Sprintf("; removed skills: %s", strings.Join(removedSkills, ", "))
+		}
+		fmt.Fprintf(w, "Synced %d skill(s) [%s] -> %s (%s)%s\n",
+			len(skills), strings.Join(skillNames, ", "), filepath.Join(scopeRoot, relBase), formatSyncStats(total), removedNote)
 	}
 	return nil
 }
@@ -637,17 +643,18 @@ func writeSkillFiles(w io.Writer, root *os.Root, scopeRoot string, skill runtime
 		}
 		prevManifest = nil
 	}
-	manifest := skillManifest{Version: version, Files: make(map[string]string, len(skill.Files))}
+	manifest := skillManifest{Skill: skill.Name, Version: version, Files: make(map[string]string, len(skill.Files))}
 	activeRel := make(map[string]struct{}, len(skill.Files))
-
 	for _, f := range skill.Files {
 		activeRel[f.Rel] = struct{}{}
-		if err := syncSingleSkillFile(w, root, scopeRoot, destRel, f, prevManifest, &manifest, force, &st); err != nil {
-			return st, err
-		}
 	}
 	if err := pruneRemovedSkillFiles(w, root, scopeRoot, destRel, prevManifest, activeRel, &manifest, force, &st); err != nil {
 		return st, err
+	}
+	for _, f := range skill.Files {
+		if err := syncSingleSkillFile(w, root, scopeRoot, destRel, f, prevManifest, &manifest, force, &st); err != nil {
+			return st, err
+		}
 	}
 	if manifestUnchanged(prevManifest, manifest, version, st) {
 		return st, nil
@@ -660,7 +667,7 @@ func writeSkillFiles(w io.Writer, root *os.Root, scopeRoot string, skill runtime
 
 func manifestUnchanged(prev *skillManifest, next skillManifest, version string, st syncStats) bool {
 	return prev != nil && st.Installed == 0 && st.Updated == 0 && st.Removed == 0 &&
-		prev.Version == version && maps.Equal(prev.Files, next.Files)
+		prev.Skill == next.Skill && prev.Version == version && maps.Equal(prev.Files, next.Files)
 }
 
 func syncSingleSkillFile(w io.Writer, root *os.Root, scopeRoot, destRel string, f skillFile, prevManifest, manifest *skillManifest, force bool, st *syncStats) error {
@@ -740,22 +747,23 @@ func pruneRemovedSkillFiles(w io.Writer, root *os.Root, scopeRoot, destRel strin
 	return nil
 }
 
-func pruneRemovedSkills(w io.Writer, root *os.Root, scopeRoot, relBase string, activeSkills map[string]struct{}, force bool) (syncStats, error) {
+func pruneRemovedSkills(w io.Writer, root *os.Root, scopeRoot, relBase string, activeSkills map[string]struct{}, force bool) (syncStats, []string, error) {
 	var st syncStats
+	var removedSkills []string
 	dir, err := root.Open(relBase)
 	if errors.Is(err, fs.ErrNotExist) {
-		return st, nil
+		return st, nil, nil
 	}
 	if err != nil {
-		return st, err
+		return st, nil, err
 	}
 	entries, readErr := dir.ReadDir(-1)
 	closeErr := dir.Close()
 	if readErr != nil {
-		return st, readErr
+		return st, nil, readErr
 	}
 	if closeErr != nil {
-		return st, closeErr
+		return st, nil, closeErr
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
 		return strings.Compare(a.Name(), b.Name())
@@ -767,41 +775,52 @@ func pruneRemovedSkills(w io.Writer, root *os.Root, scopeRoot, relBase string, a
 		if _, ok := activeSkills[e.Name()]; ok {
 			continue
 		}
-		if err := pruneOneRemovedSkill(w, root, scopeRoot, filepath.Join(relBase, e.Name()), force, &st); err != nil {
-			return st, err
+		removed, err := pruneOneRemovedSkill(w, root, scopeRoot, filepath.Join(relBase, e.Name()), force, &st)
+		if err != nil {
+			return st, nil, err
+		}
+		if removed {
+			removedSkills = append(removedSkills, e.Name())
 		}
 	}
-	return st, nil
+	return st, removedSkills, nil
 }
 
-func pruneOneRemovedSkill(w io.Writer, root *os.Root, scopeRoot, skillRel string, force bool, st *syncStats) error {
+func pruneOneRemovedSkill(w io.Writer, root *os.Root, scopeRoot, skillRel string, force bool, st *syncStats) (bool, error) {
 	manifestRel := filepath.Join(skillRel, skillManifestName)
 	info, err := root.Lstat(manifestRel)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil
+		return false, nil
 	}
 	prevManifest, err := readSkillManifest(root, scopeRoot, manifestRel)
 	if err != nil || prevManifest == nil {
 		fmt.Fprintf(w, "WARNING: skipping removed skill %s (%v)\n", filepath.Join(scopeRoot, skillRel), err)
-		return nil
+		return false, nil
+	}
+	skillName := filepath.Base(skillRel)
+	if prevManifest.Skill != skillName {
+		return false, nil
 	}
 	kept := make(map[string]string)
 	for _, rel := range slices.Sorted(maps.Keys(prevManifest.Files)) {
 		prevHash := prevManifest.Files[rel]
 		keep, err := pruneTrackedFile(w, root, scopeRoot, skillRel, rel, prevHash, force, st)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if keep {
 			kept[rel] = prevHash
 		}
 	}
-	return finalizeRemovedSkillDir(w, root, scopeRoot, skillRel, manifestRel, prevManifest.Version, kept)
+	if err := finalizeRemovedSkillDir(w, root, scopeRoot, skillRel, skillName, manifestRel, prevManifest.Version, kept); err != nil {
+		return false, err
+	}
+	return len(kept) == 0, nil
 }
 
-func finalizeRemovedSkillDir(w io.Writer, root *os.Root, scopeRoot, skillRel, manifestRel, prevVersion string, kept map[string]string) error {
+func finalizeRemovedSkillDir(w io.Writer, root *os.Root, scopeRoot, skillRel, skillName, manifestRel, prevVersion string, kept map[string]string) error {
 	if len(kept) > 0 {
-		return writeSkillManifest(root, manifestRel, skillManifest{Version: prevVersion, Files: kept})
+		return writeSkillManifest(root, manifestRel, skillManifest{Skill: skillName, Version: prevVersion, Files: kept})
 	}
 	if err := root.Remove(manifestRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -812,7 +831,11 @@ func finalizeRemovedSkillDir(w io.Writer, root *os.Root, scopeRoot, skillRel, ma
 	return nil
 }
 
-func isValidManifestRel(relOS string) bool {
+func isValidManifestRel(rel string) bool {
+	if rel == "" || strings.ContainsRune(rel, '\\') || path.Clean(rel) != rel {
+		return false
+	}
+	relOS := filepath.FromSlash(rel)
 	return filepath.IsLocal(relOS) && relOS != "." && relOS != skillManifestName
 }
 
@@ -827,11 +850,11 @@ func hasSymlinkParent(root *os.Root, skillRel, relOS string) bool {
 }
 
 func pruneTrackedFile(w io.Writer, root *os.Root, scopeRoot, skillRel, rel, prevHash string, force bool, st *syncStats) (bool, error) {
-	relOS := filepath.FromSlash(rel)
-	if !isValidManifestRel(relOS) {
+	if !isValidManifestRel(rel) {
 		fmt.Fprintf(w, "WARNING: ignoring invalid manifest entry %q under %s\n", rel, filepath.Join(scopeRoot, skillRel))
 		return false, nil
 	}
+	relOS := filepath.FromSlash(rel)
 	if hasSymlinkParent(root, skillRel, relOS) {
 		fmt.Fprintf(w, "WARNING: skipping removed file under symlinked directory %s\n", filepath.Join(scopeRoot, skillRel, relOS))
 		st.Skipped++
@@ -1070,7 +1093,10 @@ func upsertMarkerBlock(existing, snippet string) (string, error) {
 	}
 	normSnippet := strings.ReplaceAll(strings.ReplaceAll(snippet, "\r\n", "\n"), "\n", eol)
 
-	starts, ends := findStandaloneMarkers(existing)
+	starts, ends, unclosedFence := findStandaloneMarkers(existing)
+	if unclosedFence {
+		return "", fmt.Errorf("found unclosed fenced code block; close the code fence and retry")
+	}
 	if len(starts) > 1 || len(ends) > 1 {
 		return "", fmt.Errorf("found duplicate %s or %s markers; remove duplicate marker blocks and retry",
 			guardrailStartMark, guardrailEndMark)
@@ -1097,7 +1123,7 @@ func upsertMarkerBlock(existing, snippet string) (string, error) {
 	return trimmed + eol + eol + normSnippet + eol, nil
 }
 
-func findStandaloneMarkers(content string) (starts, ends []byteSpan) {
+func findStandaloneMarkers(content string) (starts, ends []byteSpan, unclosedFence bool) {
 	inFence := false
 	var fenceChar byte
 	fenceLen := 0
@@ -1127,7 +1153,7 @@ func findStandaloneMarkers(content string) (starts, ends []byteSpan) {
 		}
 		pos = nextPos
 	}
-	return starts, ends
+	return starts, ends, inFence
 }
 
 func updateFenceState(line string, inFence bool, fenceChar byte, fenceLen int) (bool, byte, int, bool) {
