@@ -16,6 +16,8 @@ package config
 
 import (
 	"bufio"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -25,10 +27,28 @@ import (
 	"testing"
 )
 
-// ghpcStageCall matches ghpc_stage("<path>") in a blueprint or deployment file.
 // The files are read as text, not parsed, so commented-out calls (which users
 // uncomment) are checked too.
-var ghpcStageCall = regexp.MustCompile(`ghpc_stage\(\s*"([^"]*)"\s*\)`)
+var (
+	// ghpcStageCall matches ghpc_stage("<path>"), with optional spaces.
+	ghpcStageCall = regexp.MustCompile(`\bghpc_stage\s*\(\s*"([^"]*)"\s*\)`)
+	// ghpcStageAny matches the start of any ghpc_stage call.
+	ghpcStageAny = regexp.MustCompile(`\bghpc_stage\s*\(`)
+)
+
+// stagedPathsInLine returns the paths of the ghpc_stage calls in one line of
+// a blueprint, and how many calls it couldn't check: the argument isn't a
+// quoted string, or it has an interpolation (${...}, %{...}) or an escape
+// sequence, so its value isn't the literal text.
+func stagedPathsInLine(text string) (paths []string, unchecked int) {
+	for _, m := range ghpcStageCall.FindAllStringSubmatch(text, -1) {
+		if strings.ContainsAny(m[1], "\\") || strings.Contains(m[1], "${") || strings.Contains(m[1], "%{") {
+			continue
+		}
+		paths = append(paths, m[1])
+	}
+	return paths, len(ghpcStageAny.FindAllStringIndex(text, -1)) - len(paths)
+}
 
 // exampleDirs are the folders shipped in the release bundles and the PyPI
 // wheels. Nothing else from the repo is next to the examples there.
@@ -39,6 +59,9 @@ var exampleDirs = []string{"examples", filepath.Join("community", "examples")}
 // doesn't check that the file exists: some are generated before use (e.g.
 // gcluster-build-info by examples/machine-learning/build-service-images/build.sh).
 func stagedPathProblem(rel, src string) string {
+	if src == "" {
+		return "empty path (stages the whole folder of the blueprint)"
+	}
 	// A rooted path like /etc/x isn't absolute on Windows (no drive letter),
 	// but it never points into the example folders either.
 	if filepath.IsAbs(src) || path.IsAbs(filepath.ToSlash(src)) {
@@ -98,24 +121,65 @@ func checkStagedPaths(t *testing.T, p, rel string) (int, error) {
 		return 0, err
 	}
 	defer f.Close()
+	checked, issues, err := stagedPathIssues(f, rel)
+	for _, issue := range issues {
+		t.Error(issue)
+	}
+	return checked, err
+}
+
+// stagedPathIssues reads a blueprint or deployment file (rel is its path
+// relative to the repo root) and returns how many ghpc_stage calls it checked
+// and a message for each call that is a problem.
+func stagedPathIssues(r io.Reader, rel string) (int, []string, error) {
 	checked := 0
-	sc := bufio.NewScanner(f)
+	var issues []string
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for line := 1; sc.Scan(); line++ {
-		text := sc.Text()
-		matches := ghpcStageCall.FindAllStringSubmatch(text, -1)
-		if n := strings.Count(text, "ghpc_stage("); n != len(matches) {
-			t.Errorf("%s:%d: %d ghpc_stage calls but %d with a literal path; this test only checks "+
-				"ghpc_stage(\"<path>\") calls, so update it", filepath.ToSlash(rel), line, n, len(matches))
+		paths, unchecked := stagedPathsInLine(sc.Text())
+		if unchecked > 0 {
+			issues = append(issues, fmt.Sprintf("%s:%d: %d ghpc_stage calls without a plain literal path; this test only "+
+				"checks ghpc_stage(\"<path>\") calls, so update it", filepath.ToSlash(rel), line, unchecked))
 		}
-		for _, m := range matches {
+		for _, src := range paths {
 			checked++
-			if why := stagedPathProblem(rel, m[1]); why != "" {
-				t.Errorf("%s:%d: ghpc_stage(%q): %s", filepath.ToSlash(rel), line, m[1], why)
+			if why := stagedPathProblem(rel, src); why != "" {
+				issues = append(issues, fmt.Sprintf("%s:%d: ghpc_stage(%q): %s", filepath.ToSlash(rel), line, src, why))
 			}
 		}
 	}
-	return checked, sc.Err()
+	return checked, issues, sc.Err()
+}
+
+func TestStagedPathIssues(t *testing.T) {
+	blueprint := strings.Join([]string{
+		`vars:`,
+		`  ok: $(ghpc_stage("./files/x.sh"))`,
+		`  bad: $(ghpc_stage("../modules/m/etc"))`,
+		`  dynamic: $(ghpc_stage(vars.p))`,
+		`  #commented: $(ghpc_stage("../../outside"))`,
+	}, "\n")
+	checked, issues, err := stagedPathIssues(strings.NewReader(blueprint), filepath.FromSlash("community/examples/bp.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked != 3 {
+		t.Errorf("checked = %d, want 3", checked)
+	}
+	want := []string{
+		`community/examples/bp.yaml:3: ghpc_stage("../modules/m/etc"): outside`,
+		`community/examples/bp.yaml:4: 1 ghpc_stage calls without a plain literal path`,
+		`community/examples/bp.yaml:5: ghpc_stage("../../outside"): outside`,
+	}
+	if len(issues) != len(want) {
+		t.Fatalf("issues = %q, want %d issues", issues, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(issues[i], w) {
+			t.Errorf("issue %d = %q, want prefix %q", i, issues[i], w)
+		}
+	}
 }
 
 func TestStagedPathProblem(t *testing.T) {
@@ -129,13 +193,38 @@ func TestStagedPathProblem(t *testing.T) {
 		{"examples/a/b/bp.yaml", "../../c/z.yaml", true},      // still under examples/
 		{"community/examples/bp.yaml", "../modules/m", false}, // community/modules isn't shipped
 		{"community/examples/b/bp.yaml", "../../modules/m", false},
-		{"examples/bp.yaml", "../modules/x", false},   // nor is modules/
-		{"examples/bp.yaml", "../community/x", false}, // nor the rest of community/
-		{"examples/a/bp.yaml", "/etc/passwd", false},  // absolute
+		{"examples/bp.yaml", "../modules/x", false},                  // nor is modules/
+		{"examples/bp.yaml", "../community/x", false},                // nor the rest of community/
+		{"examples/a/bp.yaml", "/etc/passwd", false},                 // absolute
+		{"examples/a/bp.yaml", "", false},                            // empty: stages the blueprint's whole folder
+		{"examples/a/b/bp.yaml", "../../../examples-other/x", false}, // a folder whose name only starts with examples
 	} {
 		got := stagedPathProblem(filepath.FromSlash(tc.rel), tc.src)
 		if (got == "") != tc.ok {
 			t.Errorf("stagedPathProblem(%q, %q) = %q, want ok=%v", tc.rel, tc.src, got, tc.ok)
+		}
+	}
+}
+
+func TestStagedPathsInLine(t *testing.T) {
+	for _, tc := range []struct {
+		line      string
+		paths     []string
+		unchecked int
+	}{
+		{`a: $(ghpc_stage("./x.sh"))`, []string{"./x.sh"}, 0},
+		{`a: $(ghpc_stage ( "./x.sh" ))`, []string{"./x.sh"}, 0},           // spaces around the call
+		{`#a: $(ghpc_stage("../modules/m"))`, []string{"../modules/m"}, 0}, // commented out: still checked
+		{`a: $(ghpc_stage(vars.p))`, nil, 1},                               // not a quoted string
+		{`a: $(ghpc_stage("${vars.dir}/x"))`, nil, 1},                      // interpolation
+		{`a: $(ghpc_stage("%{if true}x%{endif}"))`, nil, 1},                // directive
+		{`a: $(ghpc_stage("\u002e\u002e/modules/x"))`, nil, 1},             // escape sequence
+		{`b: [$(ghpc_stage("a")), $(ghpc_stage("b"))]`, []string{"a", "b"}, 0},
+		{`# uses my_ghpc_stage(x) and mentions ghpc_stage`, nil, 0},
+	} {
+		paths, unchecked := stagedPathsInLine(tc.line)
+		if strings.Join(paths, ",") != strings.Join(tc.paths, ",") || unchecked != tc.unchecked {
+			t.Errorf("stagedPathsInLine(%q) = %q, %d; want %q, %d", tc.line, paths, unchecked, tc.paths, tc.unchecked)
 		}
 	}
 }
