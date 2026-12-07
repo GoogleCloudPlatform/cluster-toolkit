@@ -562,7 +562,9 @@ type mountSegments struct {
 	ProfileSet bool
 }
 
-// mountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job.
+// mountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job,
+// tracks gatewayTargets (pvName -> export target) for same-job collision detection, and caches GCSFuse
+// sidecar inspection results per PVC.
 type mountBuildState struct {
 	gatewayVolumeNames map[string]string
 	gatewayTargets     map[string]string

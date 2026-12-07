@@ -193,18 +193,21 @@ func (s *mountBuildState) volumeNameFor(pvName string, idx int) (name string, re
 	return name, false
 }
 
-func (s *mountBuildState) recordGatewayTarget(pvName, target string, reused bool) error {
-	if s == nil || s.gatewayTargets == nil {
+func (s *mountBuildState) recordGatewayTarget(pvName, target string) error {
+	if s == nil {
 		return nil
 	}
-	if reused {
-		if prevTarget, ok := s.gatewayTargets[pvName]; ok && prevTarget != target {
+	if prevTarget, ok := s.gatewayTargets[pvName]; ok {
+		if prevTarget != target {
 			return fmt.Errorf(
 				"storage gateway PV %q collides between distinct exports %q and %q in the same job; "+
 					"pre-provision distinct PersistentVolumeClaims and mount them with --mount \"<pvc-name>;<dest>\"",
 				pvName, prevTarget, target)
 		}
 		return nil
+	}
+	if s.gatewayTargets == nil {
+		s.gatewayTargets = map[string]string{}
 	}
 	s.gatewayTargets[pvName] = target
 	return nil
@@ -1363,33 +1366,39 @@ func (sm *StorageManager) renderFilestoreGateway(
 	target := params.IP + "/" + params.Share
 	name, reused := state.volumeNameFor(pvName, idx)
 	info.Name = name
-	if err := state.recordGatewayTarget(pvName, target, reused); err != nil {
+	if err := state.recordGatewayTarget(pvName, target); err != nil {
 		return MountInfo{}, "", "", "", err
 	}
 	if reused {
 		return info, "", pvName, ns, nil
 	}
 
+	params.PVName = pvName
+	params.Namespace = ns
+	pvYAML, err = sm.renderFilestoreTemplate(pvName, ns, params)
+	if err != nil {
+		return MountInfo{}, "", "", "", err
+	}
+	return info, pvYAML, pvName, ns, nil
+}
+
+func (sm *StorageManager) renderFilestoreTemplate(pvName, ns string, params filestoreTemplateParams) (string, error) {
 	var customPath string
 	if sm.orchestrator != nil {
 		customPath = sm.orchestrator.gkeCustomTemplatesPath
 	}
 	filestoreTmpl, err := k8s.ParseTextTemplate(customPath, "filestore.tmpl")
 	if err != nil {
-		return MountInfo{}, "", "", "", fmt.Errorf("failed to parse filestore template: %w", err)
+		return "", fmt.Errorf("failed to parse filestore template: %w", err)
 	}
-
-	params.PVName = pvName
-	params.Namespace = ns
-
 	var buf bytes.Buffer
 	if err := filestoreTmpl.Execute(&buf, params); err != nil {
-		return MountInfo{}, "", "", "", fmt.Errorf("failed to execute filestore template: %w", err)
+		return "", fmt.Errorf("failed to execute filestore template: %w", err)
 	}
-	pvYAML = buf.String()
+	pvYAML := buf.String()
 	warn, err := validateRenderedFilestoreGateway(pvName, ns, pvYAML)
 	if err != nil {
-		return MountInfo{}, "", "", "", err
+		return "", err
 	}
 	if warn != "" {
 		logging.Warn("%s", warn)
@@ -1397,8 +1406,7 @@ func (sm *StorageManager) renderFilestoreGateway(
 	if msg := unmanagedGatewayWarning(pvName, pvYAML); msg != "" {
 		logging.Warn("%s", msg)
 	}
-
-	return info, pvYAML, pvName, ns, nil
+	return pvYAML, nil
 }
 
 func validateRenderedFilestoreGateway(pvName, expectedNS, manifest string) (string, error) {
@@ -1666,15 +1674,16 @@ func (sm *StorageManager) checkExistingGatewayPV(pvName, pvcName, ns, renderedYA
 		return err
 	}
 	if !gatewayPVSpecsEqual(existing, rendered) {
-		return gatewayPVSpecMismatchError(sm.orchestrator.kubeContext, pvName, pvcName, ns, rendered.Spec.NFS != nil)
+		return gatewayPVSpecMismatchError(sm.orchestrator.kubeContext, pvName, pvcName, ns, existing, rendered)
 	}
 	return nil
 }
 
+// checkGatewayPVClaimRef verifies an active gateway PV is not bound to or reserved for a different PVC.
+// It runs after DeletionTimestamp and Released/Failed checks because terminating and Released PVs retain
+// stale claimRefs that must not block wait or recreation, and reads spec.claimRef via unstructured.NestedString
+// rather than adding ClaimRef to existingGatewayPV.Spec so gatewaySpecHash stays invariant.
 func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstructured, kubeContext string) error {
-	if obj == nil {
-		return nil
-	}
 	claimName, _, err := unstructured.NestedString(obj.Object, "spec", "claimRef", "name")
 	if err != nil {
 		return fmt.Errorf("failed to parse existing gateway PV %q claimRef.name: %w", pvName, err)
@@ -1690,14 +1699,18 @@ func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstru
 		return nil
 	}
 	boundClaim := claimName
+	pvcArgs := []string{"delete", "pvc", claimName}
 	if claimNamespace != "" {
 		boundClaim = claimNamespace + "/" + claimName
+		pvcArgs = append(pvcArgs, "-n", claimNamespace)
 	}
 	return fmt.Errorf(
-		"gateway PV %q already exists and is bound to or reserved for PersistentVolumeClaim %q (expected %q). "+
-			"It cannot be claimed by %s/%s; delete the conflicting PV (`%s`) once %q no longer needs it, or use a distinct PVC/PV",
-		pvName, boundClaim, ns+"/"+pvcName, ns, pvcName,
-		kubectlCommandLine(kubeContext, "delete", "pv", pvName), boundClaim)
+		"gateway PV %q already exists and is bound to or reserved for PersistentVolumeClaim %q, so it cannot be claimed by %s/%s. "+
+			"Once %q no longer needs it, delete the conflicting PVC first (`%s`) and then delete the PV (`%s`), "+
+			"or pre-provision a PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\"",
+		pvName, boundClaim, ns, pvcName, boundClaim,
+		kubectlCommandLine(kubeContext, pvcArgs...),
+		kubectlCommandLine(kubeContext, "delete", "pv", pvName))
 }
 
 func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, renderedYAML string) (existing, rendered existingGatewayPV, err error) {
@@ -1717,9 +1730,24 @@ func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, r
 	return existing, rendered, nil
 }
 
-func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, isNFS bool) error {
+func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, existing, rendered existingGatewayPV) error {
+	if existing.Spec.NFS != nil && rendered.Spec.NFS != nil &&
+		(existing.Spec.NFS.Server != rendered.Spec.NFS.Server || existing.Spec.NFS.Path != rendered.Spec.NFS.Path) {
+		existingExport := existing.Spec.NFS.Server + ":" + existing.Spec.NFS.Path
+		renderedExport := rendered.Spec.NFS.Server + ":" + rendered.Spec.NFS.Path
+		return fmt.Errorf(
+			"gateway PV %q in namespace %q already serves a different NFS export %q (requested %q). "+
+				"If both exports are needed concurrently (for example when Filestore share names collide after PVC sanitization), "+
+				"pre-provision a distinct PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\". "+
+				"To replace this NFS export gateway once existing jobs finish, cancel those jobs (`%s` lists them under Used By), "+
+				"then run `%s && %s` and resubmit. NFS export data is not affected (reclaimPolicy: Retain)",
+			pvName, ns, existingExport, renderedExport,
+			kubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
+			kubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns),
+			kubectlCommandLine(kubeCtx, "delete", "pv", pvName))
+	}
 	targetDesc, dataDesc := "this bucket/profile", "Bucket data"
-	if isNFS {
+	if rendered.Spec.NFS != nil {
 		targetDesc, dataDesc = "this NFS export", "NFS export data"
 	}
 	return fmt.Errorf(

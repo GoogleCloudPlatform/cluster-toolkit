@@ -6809,12 +6809,23 @@ spec:
 	})
 
 	for _, tc := range []struct {
-		name      string
-		claimRef  string
-		wantBound string
+		name       string
+		claimRef   string
+		wantBound  string
+		wantDelPVC string
 	}{
-		{name: "different PVC same namespace", claimRef: `"namespace":"default","name":"other-pvc"`, wantBound: "default/other-pvc"},
-		{name: "same PVC different namespace", claimRef: `"namespace":"other-ns","name":"` + pvcName + `"`, wantBound: "other-ns/" + pvcName},
+		{
+			name:       "different PVC same namespace",
+			claimRef:   `"namespace":"default","name":"other-pvc"`,
+			wantBound:  "default/other-pvc",
+			wantDelPVC: "kubectl --context ctx-prod delete pvc other-pvc -n default",
+		},
+		{
+			name:       "same PVC different namespace",
+			claimRef:   `"namespace":"other-ns","name":"` + pvcName + `"`,
+			wantBound:  "other-ns/" + pvcName,
+			wantDelPVC: "kubectl --context ctx-prod delete pvc " + pvcName + " -n other-ns",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pvObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{`+tc.claimRef+`},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
@@ -6826,8 +6837,14 @@ spec:
 			orc.kubeContext = "ctx-prod"
 			sm := &StorageManager{orchestrator: orc}
 			err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
-			if err == nil || !strings.Contains(err.Error(), tc.wantBound) || !strings.Contains(err.Error(), "kubectl --context ctx-prod delete pv "+pvName) {
-				t.Fatalf("expected claimRef mismatch for %s with pinned context, got: %v", tc.wantBound, err)
+			assertErrContains(t, err,
+				tc.wantBound,
+				tc.wantDelPVC,
+				"kubectl --context ctx-prod delete pv "+pvName,
+				`--mount "<pvc-name>;<dest>"`,
+			)
+			if strings.Count(err.Error(), "default/"+pvcName) != 1 {
+				t.Fatalf("expected target claim default/%s to appear once, got: %v", pvcName, err)
 			}
 		})
 	}
@@ -6850,6 +6867,18 @@ spec:
 			t.Fatalf("exec.calls = %v, want %v", exec.calls, wantCalls)
 		}
 	})
+}
+
+func assertErrContains(t *testing.T, err error, wantSubstrings ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error containing %q, got nil", wantSubstrings)
+	}
+	for _, want := range wantSubstrings {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing substring %q", err.Error(), want)
+		}
+	}
 }
 
 func testFilestoreIPResolver(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
@@ -6968,6 +6997,42 @@ func TestFilestoreGateway_DeduplicationAndCollision(t *testing.T) {
 			t.Fatalf("expected same-job collision error, got: %v", err)
 		}
 	})
+}
+
+func TestMountBuildState_RecordGatewayTarget(t *testing.T) {
+	state := &mountBuildState{}
+	if err := state.recordGatewayTarget("pv-1", "10.0.0.2/my_share"); err != nil {
+		t.Fatalf("first recordGatewayTarget unexpected error: %v", err)
+	}
+	if err := state.recordGatewayTarget("pv-1", "10.0.0.2/my_share"); err != nil {
+		t.Fatalf("identical recordGatewayTarget unexpected error: %v", err)
+	}
+	if err := state.recordGatewayTarget("pv-1", "10.0.0.2/my-share"); err == nil || !strings.Contains(err.Error(), "collides between distinct exports") {
+		t.Fatalf("expected collision error on zero-value mountBuildState, got: %v", err)
+	}
+}
+
+func TestFilestoreGateway_CrossJobExportCollision(t *testing.T) {
+	const pvcName = "gcluster-filestore-myinst-my-share"
+	const pvName = pvcName + "-default"
+	existingObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/my_share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`)
+	orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+	}))
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {existingObj}},
+	}
+	sm := &StorageManager{orchestrator: orc, getFilestoreIP: testFilestoreIPResolver}
+	_, _, err := sm.ProcessMounts([]string{"filestore://myinst/my-share;/data"}, orchestrator.JobDefinition{})
+	assertErrContains(t, err,
+		`"10.0.0.2:/my_share"`,
+		`"10.0.0.2:/my-share"`,
+		`--mount "<pvc-name>;<dest>"`,
+	)
+	if strings.Contains(err.Error(), "older gcluster version") {
+		t.Fatalf("cross-job export collision should not emit older-version error: %v", err)
+	}
 }
 
 func TestFilestoreGateway_NamingTruncation(t *testing.T) {
