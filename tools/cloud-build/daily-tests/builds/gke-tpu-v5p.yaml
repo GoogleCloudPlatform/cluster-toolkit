@@ -177,6 +177,7 @@ steps:
                 echo "INFO: Using \$$GKE_VARS_FILE as it is for SPOT provisioning."
               fi
 
+              sed -i 's/version_prefix: "1.35."/version_prefix: "1.36."/' "\$$EXAMPLE_BP"
               bash tools/add_ttl_label.sh "\$$EXAMPLE_BP"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \

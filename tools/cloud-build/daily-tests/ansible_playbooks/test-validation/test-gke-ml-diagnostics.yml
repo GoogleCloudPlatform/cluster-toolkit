@@ -197,3 +197,168 @@
     ansible.builtin.command: gcloud storage rm -r gs://{{ custom_vars.gcs_bucket }}/{{ build }}
     when: job_submission is defined and job_submission.changed
     failed_when: false
+
+- name: Block to verify ML Diagnostics daemon and capture debug info on failure
+  when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
+  block:
+  - name: Discover expected x86 Linux TPU nodes
+    delegate_to: localhost
+    ansible.builtin.command: >-
+      kubectl get nodes
+      -l kubernetes.io/arch=amd64,kubernetes.io/os=linux,cloud.google.com/gke-tpu-accelerator
+      -o json
+    register: ml_diagnostics_tpu_nodes
+    changed_when: false
+    until:
+    - (ml_diagnostics_tpu_nodes.rc | default(-1)) == 0
+    - (ml_diagnostics_tpu_nodes.stdout | default('') | trim | length) > 0
+    retries: 5
+    delay: 10
+
+  - name: Discover expected x86 Linux GPU nodes
+    delegate_to: localhost
+    ansible.builtin.command: >-
+      kubectl get nodes
+      -l kubernetes.io/arch=amd64,kubernetes.io/os=linux,cloud.google.com/gke-accelerator
+      -o json
+    register: ml_diagnostics_gpu_nodes
+    changed_when: false
+    until:
+    - (ml_diagnostics_gpu_nodes.rc | default(-1)) == 0
+    - (ml_diagnostics_gpu_nodes.stdout | default('') | trim | length) > 0
+    retries: 5
+    delay: 10
+
+  - name: Build sorted list of expected x86 Linux accelerator nodes
+    ansible.builtin.set_fact:
+      ml_diagnostics_expected_nodes: >-
+        {{
+          (
+            ((ml_diagnostics_tpu_nodes.stdout | from_json)['items'] | default([]))
+            + ((ml_diagnostics_gpu_nodes.stdout | from_json)['items'] | default([]))
+          )
+          | rejectattr('metadata.deletionTimestamp', 'defined')
+          | map(attribute='metadata.name')
+          | unique
+          | sort
+        }}
+
+  - name: Assert at least one x86 Linux accelerator node exists
+    ansible.builtin.assert:
+      that:
+      - ml_diagnostics_expected_nodes | length >= 1
+      fail_msg: >-
+        Expected at least one x86 Linux TPU or GPU node for ML Diagnostics daemon verification,
+        found {{ ml_diagnostics_expected_nodes | length }}.
+
+  - name: Wait for diagon-daemon pods to be Running and Ready on all accelerator nodes only
+    delegate_to: localhost
+    ansible.builtin.command: kubectl get pods -n diagon -l name=diagon-daemon -o json
+    register: ml_diagnostics_daemon_pods
+    changed_when: false
+    until:
+    - (ml_diagnostics_daemon_pods.rc | default(-1)) == 0
+    - (ml_diagnostics_daemon_pods.stdout | default('') | trim | length) > 0
+    - ((ml_diagnostics_daemon_pods.stdout | from_json)['items'] | default([]) | length) == (ml_diagnostics_expected_nodes | length)
+    - ((ml_diagnostics_daemon_pods.stdout | from_json)['items'] | default([]) | rejectattr('metadata.deletionTimestamp', 'defined') | list | length) == (ml_diagnostics_expected_nodes | length)
+    - ((ml_diagnostics_daemon_pods.stdout | from_json)['items'] | default([]) | selectattr('spec.nodeName', 'defined') | map(attribute='spec.nodeName') | select('string') | sort) == ml_diagnostics_expected_nodes
+    - ((ml_diagnostics_daemon_pods.stdout | from_json)['items'] | default([]) | selectattr('status.phase', 'defined') | selectattr('status.phase', 'equalto', 'Running') | list | length) == (ml_diagnostics_expected_nodes | length)
+    - ((ml_diagnostics_daemon_pods.stdout | from_json)['items'] | default([]) | selectattr('status.containerStatuses', 'defined') | map(attribute='status.containerStatuses') | select('sequence') | flatten(levels=1) | selectattr('name', 'defined') | selectattr('name', 'equalto', 'diagon-daemon') | selectattr('ready', 'defined') | selectattr('ready', 'equalto', true) | list | length) == (ml_diagnostics_expected_nodes | length)
+    retries: 20
+    delay: 15
+
+  - name: Collect verified diagon-daemon pod names
+    ansible.builtin.set_fact:
+      ml_diagnostics_daemon_pod_names: >-
+        {{
+          (ml_diagnostics_daemon_pods.stdout | from_json)['items']
+          | map(attribute='metadata.name')
+          | sort
+        }}
+
+  - name: Wait for every diagon-daemon pod to register with backend
+    delegate_to: localhost
+    ansible.builtin.command: kubectl logs -n diagon {{ item }} -c diagon-daemon
+    register: ml_diagnostics_daemon_logs
+    changed_when: false
+    until:
+    - (ml_diagnostics_daemon_logs.rc | default(-1)) == 0
+    - "'Received successful DaemonRegistrationResponse from backend' in (ml_diagnostics_daemon_logs.stdout | default(''))"
+    retries: 12
+    delay: 15
+    loop: "{{ ml_diagnostics_daemon_pod_names }}"
+
+  rescue:
+  - name: "FAILURE: Capturing ML Diagnostics daemon debug info"
+    ansible.builtin.debug:
+      msg: "ML Diagnostics daemon verification failed. Capturing nodes, pods, DaemonSet, and logs."
+
+  - name: Get cluster nodes with labels on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl get nodes --show-labels
+    register: ml_diagnostics_nodes_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print cluster nodes with labels on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_nodes_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_nodes_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_nodes_on_failure.msg] if (ml_diagnostics_nodes_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Get diagon namespace pods on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl get pods -n diagon -o wide
+    register: ml_diagnostics_pods_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print diagon namespace pods on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_pods_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_pods_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_pods_on_failure.msg] if (ml_diagnostics_pods_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Describe diagon-daemon DaemonSet on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl describe ds diagon-daemon -n diagon
+    register: ml_diagnostics_ds_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print diagon-daemon DaemonSet description on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_ds_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_ds_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_ds_on_failure.msg] if (ml_diagnostics_ds_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Describe diagon-daemon pods on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl describe pods -n diagon -l name=diagon-daemon
+    register: ml_diagnostics_pods_describe_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print diagon-daemon pods description on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_pods_describe_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_pods_describe_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_pods_describe_on_failure.msg] if (ml_diagnostics_pods_describe_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Get diagon-daemon pod logs on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl logs -n diagon -l name=diagon-daemon --all-containers --prefix=true --tail=200
+    register: ml_diagnostics_logs_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print diagon-daemon pod logs on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_logs_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_logs_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_logs_on_failure.msg] if (ml_diagnostics_logs_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Get previous diagon-daemon pod logs on daemon verification failure
+    delegate_to: localhost
+    ansible.builtin.command: kubectl logs -n diagon -l name=diagon-daemon --all-containers --previous --ignore-errors --prefix=true --tail=200
+    register: ml_diagnostics_previous_logs_on_failure
+    changed_when: false
+    failed_when: false
+
+  - name: Print previous diagon-daemon pod logs on daemon verification failure
+    ansible.builtin.debug:
+      msg: "{{ (ml_diagnostics_previous_logs_on_failure.stdout_lines | default([], true)) + (ml_diagnostics_previous_logs_on_failure.stderr_lines | default([], true)) + ([ml_diagnostics_previous_logs_on_failure.msg] if (ml_diagnostics_previous_logs_on_failure.msg | default('') | length) > 0 else []) }}"
+
+  - name: Fail the playbook on ML Diagnostics daemon verification failure
+    ansible.builtin.fail:
+      msg: "ML Diagnostics daemon verification failed."
