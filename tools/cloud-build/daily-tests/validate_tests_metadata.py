@@ -17,6 +17,7 @@ import glob
 import os
 import yaml # pip install pyyaml
 import re
+import tempfile
 from typing import Optional
 import itertools
 
@@ -133,6 +134,64 @@ class TestIntegrationTestsMeta(unittest.TestCase):
 
         self.assertNotEqual(tags & CATEGORICAL_TAGS, set(), msg=f"No categorical tags, pick/add one: {CATEGORICAL_TAGS}")
 
+    def check_hotfix_priority_gating(self, path: str, y: dict) -> None:
+        steps = y.get("steps") or []
+        script_priority_steps = [
+            s for s in steps
+            if "emergency-hotfix-priority" in str(s.get("script") or "")
+        ]
+        self.assertFalse(
+            script_priority_steps,
+            msg=f"{path} must use args: (not script:) for emergency-hotfix-priority so Cloud Build expands $$ and _HEAD_* env vars",
+        )
+        steps_with_priority = [
+            s for s in steps
+            if any("emergency-hotfix-priority" in str(a) for a in (s.get("args") or []))
+        ]
+        if not steps_with_priority:
+            return
+
+        self.assertEqual(
+            (y.get("options") or {}).get("substitutionOption"),
+            "ALLOW_LOOSE",
+            msg=f"{path} must set options.substitutionOption: ALLOW_LOOSE for manual gcloud builds submit",
+        )
+        subs = y.get("substitutions") or {}
+        for reserved_sub in ("_HEAD_BRANCH", "_HEAD_REPO_URL"):
+            if reserved_sub in subs:
+                self.fail(
+                    f"{path} must not define {reserved_sub} in substitutions (it shadows Cloud Build's built-in PR substitution)"
+                )
+
+        gate_pattern = (
+            r'if\s+\[\[\s*"\$\{_TEST_PREFIX\}"\s*==\s*"hotfix-"\s*&&\s*'
+            r'"\$\$_HEAD_REPO_URL"\s*==\s*"https://github\.com/GoogleCloudPlatform/cluster-toolkit"\s*&&\s*'
+            r'"\$\$_HEAD_BRANCH"\s*==\s*hotfix-\*\s*\]\]'
+        )
+        for step in steps_with_priority:
+            self.assertEqual(
+                step.get("entrypoint"),
+                "/bin/bash",
+                msg=f"{path} step using emergency-hotfix-priority must set entrypoint: /bin/bash",
+            )
+            step_env = set(step.get("env") or [])
+            self.assertIn(
+                "_HEAD_BRANCH=$_HEAD_BRANCH",
+                step_env,
+                msg=f"{path} must pass _HEAD_BRANCH via step env",
+            )
+            self.assertIn(
+                "_HEAD_REPO_URL=$_HEAD_REPO_URL",
+                step_env,
+                msg=f"{path} must pass _HEAD_REPO_URL via step env",
+            )
+            step_args = "\n".join(str(a) for a in (step.get("args") or []))
+            self.assertRegex(
+                step_args,
+                gate_pattern,
+                msg=f"{path} step using emergency-hotfix-priority must gate it on same-repo _HEAD_REPO_URL and _HEAD_BRANCH == hotfix-* via step env",
+            )
+
     def check_metadata(self, path: str) -> None:
         y = read_yaml(path)
 
@@ -141,39 +200,133 @@ class TestIntegrationTestsMeta(unittest.TestCase):
             self.fail("All integration tests must have a `timeout`")
 
         self.check_tags(path)
+        self.check_hotfix_priority_gating(path, y)
 
-        with open(path, encoding="utf-8") as yf:
-            raw_text = yf.read()
-        if "emergency-hotfix-priority" in raw_text:
-            subs = y.get("substitutions") or {}
-            for reserved_sub in ("_HEAD_BRANCH", "_HEAD_REPO_URL"):
-                if reserved_sub in subs:
-                    self.fail(
-                        f"{path} must not define {reserved_sub} in substitutions (it shadows Cloud Build's built-in PR substitution)"
-                    )
-            steps_with_priority = [
-                s for s in (y.get("steps") or [])
-                if any("emergency-hotfix-priority" in str(a) for a in (s.get("args") or []))
-                or "emergency-hotfix-priority" in str(s.get("script") or "")
-            ]
-            self.assertTrue(steps_with_priority, msg=f"{path} missing step for emergency-hotfix-priority")
-            for step in steps_with_priority:
-                step_env = set(step.get("env") or [])
-                self.assertIn(
-                    "_HEAD_BRANCH=$_HEAD_BRANCH",
-                    step_env,
-                    msg=f"{path} must pass _HEAD_BRANCH via step env",
-                )
-                self.assertIn(
-                    "_HEAD_REPO_URL=$_HEAD_REPO_URL",
-                    step_env,
-                    msg=f"{path} must pass _HEAD_REPO_URL via step env",
-                )
-            self.assertRegex(
-                raw_text,
-                r'if\s+\[\s*"\$\{_TEST_PREFIX\}"\s*==\s*"hotfix-"\s*\]\s*&&\s*\[\s*"\$\$_HEAD_REPO_URL"\s*==\s*"https://github\.com/GoogleCloudPlatform/cluster-toolkit"\s*\]\s*&&\s*\[\[\s*"\$\$_HEAD_BRANCH"\s*==\s*hotfix-\*\s*\]\]',
-                msg=f"{path} must gate emergency-hotfix-priority on same-repo _HEAD_REPO_URL and _HEAD_BRANCH == hotfix-* via step env",
-            )
+    def _parse_yaml_fixture(self, content: str) -> tuple[str, dict]:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as tf:
+            tf.write(content)
+            tf.flush()
+            return tf.name, read_yaml(tf.name)
+
+    def test_hotfix_priority_gating_valid_and_comment_only(self) -> None:
+        valid_yaml = """
+substitutions:
+  _TEST_PREFIX: daily-
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
+  args:
+  - -c
+  - |
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
+      PRIORITY_CLASS="emergency-hotfix-priority"
+    fi
+"""
+        path, parsed = self._parse_yaml_fixture(valid_yaml)
+        self.check_hotfix_priority_gating(path, parsed)
+
+        comment_only_yaml = """
+# Mentioning emergency-hotfix-priority in a YAML comment should not trigger gating checks.
+steps:
+- id: non-kueue
+  entrypoint: /bin/bash
+  args: ['-c', 'echo ok']
+"""
+        path, parsed = self._parse_yaml_fixture(comment_only_yaml)
+        self.check_hotfix_priority_gating(path, parsed)
+
+    def test_hotfix_priority_gating_negative_cases(self) -> None:
+        cases = {
+            "reserved_head_branch_in_substitutions": """
+substitutions:
+  _HEAD_BRANCH: ""
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "reserved_head_repo_url_in_substitutions": """
+substitutions:
+  _HEAD_REPO_URL: ""
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "missing_allow_loose": """
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "missing_step_env": """
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "missing_bash_entrypoint": """
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "script_block_not_allowed": """
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  script: |
+    #!/bin/bash
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$_HEAD_BRANCH" == hotfix-* ]]; then
+      PRIORITY="emergency-hotfix-priority"
+    fi
+""",
+            "wrong_repo_url": """
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/fork/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then PRIORITY="emergency-hotfix-priority"; fi']
+""",
+            "gate_only_in_other_step": """
+options:
+  substitutionOption: ALLOW_LOOSE
+steps:
+- id: decoy-step
+  entrypoint: /bin/bash
+  args: ['-c', 'if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then echo noop; fi']
+- id: submit-job
+  entrypoint: /bin/bash
+  env: ['_HEAD_BRANCH=$_HEAD_BRANCH', '_HEAD_REPO_URL=$_HEAD_REPO_URL']
+  args: ['-c', 'PRIORITY="emergency-hotfix-priority"']
+""",
+        }
+        for name, content in cases.items():
+            with self.subTest(case=name):
+                path, parsed = self._parse_yaml_fixture(content)
+                with self.assertRaises(AssertionError):
+                    self.check_hotfix_priority_gating(path, parsed)
 
     def test_integration_tests_meta(self) -> None:
         its = glob.glob(f"{BUILDS_DIR}/*.yaml")
