@@ -21,6 +21,7 @@ import (
 	"errors"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/dependencies"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/shell"
 	"os"
@@ -36,8 +37,8 @@ import (
 )
 
 func (s *MySuite) TestWrapDeployErr(c *C) {
-	// nil stays nil so the happy path is unchanged
 	c.Check(wrapDeployErr(nil, "depl/primary"), IsNil)
+	c.Check(wrapDeployErr(context.Canceled, "depl/primary"), Equals, context.Canceled)
 
 	orig := errors.New("terraform apply failed: Unsupported argument on main.tf line 71")
 	wrapped := wrapDeployErr(orig, "depl/primary")
@@ -70,10 +71,10 @@ func (s *MySuite) TestDeployGroups(c *C) {
 	pathEnv := os.Getenv("PATH")
 	os.Setenv("PATH", "")
 
-	err = deployTerraformGroup(".", getArtifactsDir("."), shell.NeverApply, shell.TextOutput)
+	err = deployTerraformGroup(context.Background(), ".", getArtifactsDir("."), shell.NeverApply, shell.TextOutput)
 	c.Check(err, NotNil)
 
-	err = deployPackerGroup(".", shell.NeverApply)
+	err = deployPackerGroup(context.Background(), ".", shell.NeverApply)
 	c.Check(err, NotNil)
 
 	os.Setenv("PATH", pathEnv)
@@ -147,9 +148,8 @@ func setupFakeDeployEnv(t *testing.T) (string, string) {
 	return deplRoot, expPath
 }
 
-func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T) {
-	deplRoot, expPath := setupFakeDeployEnv(t)
-
+func stubDeployDeps(t *testing.T) {
+	t.Helper()
 	origEnsure := ensureDependenciesFn
 	origDeployTf := deployTerraformGroupFunc
 	origExportCd := exportClusterDirectorFunc
@@ -162,9 +162,14 @@ func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T)
 	})
 	flagArtifactsDir = ""
 	ensureDependenciesFn = func(_ dependencies.DownloadDecision, _ ...string) error { return nil }
+}
+
+func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T) {
+	deplRoot, expPath := setupFakeDeployEnv(t)
+	stubDeployDeps(t)
 
 	var appliedGroups []string
-	deployTerraformGroupFunc = func(groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+	deployTerraformGroupFunc = func(_ context.Context, groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
 		appliedGroups = append(appliedGroups, filepath.Base(groupDir))
 		return nil
 	}
@@ -205,5 +210,59 @@ func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T)
 	reloaded, _, err := config.NewBlueprint(expPath)
 	if err != nil || !reloaded.ExportToClusterDirectorEnabled() {
 		t.Errorf("reloaded ExportToClusterDirectorEnabled() = %v (err=%v), want true", reloaded.ExportToClusterDirectorEnabled(), err)
+	}
+}
+
+func TestDoDeployStopsOnContextCancellation(t *testing.T) {
+	deplRoot, _ := setupFakeDeployEnv(t)
+	stubDeployDeps(t)
+	origExit := logging.Exit
+	t.Cleanup(func() { logging.Exit = origExit })
+	withGroupSelection(t, nil, nil)
+
+	snapshot, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var appliedGroups []string
+	deployTerraformGroupFunc = func(runCtx context.Context, groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+		appliedGroups = append(appliedGroups, filepath.Base(groupDir))
+		cancel()
+		return runCtx.Err()
+	}
+	exportCalls := 0
+	exportClusterDirectorFunc = func(_ *cobra.Command, _, _ string, _ config.Blueprint) error {
+		exportCalls++
+		return nil
+	}
+	exitCode := 0
+	logging.Exit = func(code int) {
+		exitCode = code
+		panic("test-exit")
+	}
+
+	cmdDeploy := addDeployFlags(&cobra.Command{Use: "deploy"})
+	cmdDeploy.SetContext(ctx)
+	func() {
+		defer func() {
+			if r := recover(); r != nil && r != "test-exit" {
+				panic(r)
+			}
+		}()
+		runDeployCmd(cmdDeploy, []string{deplRoot})
+	}()
+
+	if exitCode == 0 {
+		t.Error("expected non-zero exit code on context cancellation")
+	}
+	if !slices.Equal(appliedGroups, []string{"network"}) {
+		t.Errorf("appliedGroups = %v, want only [network] before cancellation", appliedGroups)
+	}
+	if exportCalls != 0 {
+		t.Errorf("exportCalls = %d, want 0 after cancellation", exportCalls)
+	}
+	_, errOut := snapshot()
+	if strings.Contains(errOut, "must not be edited directly") {
+		t.Errorf("unexpected blueprint-fix hint on cancellation: %q", errOut)
 	}
 }
