@@ -203,10 +203,11 @@ class TestIntegrationTestsMeta(unittest.TestCase):
         self.check_hotfix_priority_gating(path, y)
 
     def _parse_yaml_fixture(self, content: str) -> tuple[str, dict]:
-        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as tf:
-            tf.write(content)
-            tf.flush()
-            return tf.name, read_yaml(tf.name)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "fixture.yaml")
+            with open(path, "w", encoding="utf-8") as tf:
+                tf.write(content)
+            return path, read_yaml(path)
 
     def test_hotfix_priority_gating_valid_and_comment_only(self) -> None:
         valid_yaml = """
