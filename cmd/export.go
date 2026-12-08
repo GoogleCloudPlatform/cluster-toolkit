@@ -51,6 +51,9 @@ func parseExportImportArgs(args []string) (string, string) {
 }
 
 func runExportCmd(cmd *cobra.Command, args []string) {
+	runCtx, stopSignals := withSignalCommandContext(cmd)
+	defer stopSignals()
+
 	shell.SetTerraformParallelism(flagParallelism)
 	deplRoot, groupDir := parseExportImportArgs(args)
 
@@ -79,5 +82,5 @@ func runExportCmd(cmd *cobra.Command, args []string) {
 	checkErr(err, ctx)
 
 	// Always output text when exporting (never JSON)
-	checkErr(shell.ExportOutputs(tf, artifactsDir, shell.NeverApply, shell.TextOutput), ctx)
+	checkErr(shell.ExportOutputs(runCtx, tf, artifactsDir, shell.NeverApply, shell.TextOutput), ctx)
 }

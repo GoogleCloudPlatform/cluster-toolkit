@@ -89,6 +89,9 @@ func runDeployCmd(cmd *cobra.Command, args []string) {
 }
 
 func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
+	runCtx, stopSignals := withSignalCommandContext(cmd)
+	defer stopSignals()
+
 	shell.SetTerraformParallelism(flagParallelism)
 	artDir := getArtifactsDir(deplRoot)
 	checkErr(shell.CheckWritableDir(artDir), nil)
@@ -114,13 +117,14 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 	}
 
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" && !stateBucketsAirGapped() {
-		checkErr(createGcsBucketsIfMissing(cmd.Context(), withSelectedGroups(bp)), ctx)
+		checkErr(createGcsBucketsIfMissing(runCtx, withSelectedGroups(bp)), ctx)
 	}
 
 	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 	checkErr(shell.ValidateDeploymentDirectory(groups, deplRoot), ctx)
 
 	for ig, group := range groups {
+		checkErr(runCtx.Err(), ctx)
 		if !isGroupSelected(group.Name) {
 			logging.Info("skipping group %q", group.Name)
 			continue
@@ -135,9 +139,9 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			subPath, e := modulewriter.DeploymentSource(group.Modules[0])
 			checkErr(e, ctx)
 			moduleDir := filepath.Join(groupDir, subPath)
-			checkErr(wrapDeployErr(deployPackerGroup(moduleDir, getApplyBehavior()), groupDir), ctx)
+			checkErr(wrapDeployErr(deployPackerGroup(runCtx, moduleDir, getApplyBehavior()), groupDir), ctx)
 		case config.TerraformKind:
-			checkErr(wrapDeployErr(deployTerraformGroupFunc(groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)
+			checkErr(wrapDeployErr(deployTerraformGroupFunc(runCtx, groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)
 		default:
 			checkErr(
 				config.BpError{
@@ -145,6 +149,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 					Path: config.Root.Groups.At(ig).Name}, ctx)
 		}
 	}
+	checkErr(runCtx.Err(), ctx)
 	if hasCdOverride {
 		checkErr(cdapi.ApplyOverrideToArtifacts(artDir, cdOverride), nil)
 	}
@@ -168,10 +173,10 @@ func deployFixHint(groupDir string) string {
 		groupDir, exe, exe, exe, exe)
 }
 
-// wrapDeployErr attaches deployFixHint to a non-nil deployment group error.
+// wrapDeployErr adds deployFixHint to err unless err is nil or context.Canceled.
 func wrapDeployErr(err error, groupDir string) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
 	}
 	return config.HintError{Err: err, Hint: deployFixHint(groupDir)}
 }
@@ -200,7 +205,10 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 	return nil
 }
 
-func deployPackerGroup(moduleDir string, applyBehavior shell.ApplyBehavior) error {
+func deployPackerGroup(ctx context.Context, moduleDir string, applyBehavior shell.ApplyBehavior) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := shell.ConfigurePacker(); err != nil {
 		return err
 	}
@@ -209,29 +217,32 @@ func deployPackerGroup(moduleDir string, applyBehavior shell.ApplyBehavior) erro
 		Full:    fmt.Sprintf("Proposed change: use packer to build image in %s", moduleDir),
 	}
 	buildImage := applyBehavior == shell.AutomaticApply || shell.ApplyChangesChoice(c)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if buildImage {
 		logging.Info("initializing packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, false, "init", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, false, "init", "."); err != nil {
 			return err
 		}
 		logging.Info("validating packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, false, "validate", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, false, "validate", "."); err != nil {
 			return err
 		}
 		logging.Info("building image using packer module at %s", moduleDir)
-		if err := shell.ExecPackerCmd(moduleDir, true, "build", "."); err != nil {
+		if err := shell.ExecPackerCmd(ctx, moduleDir, true, "build", "."); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func deployTerraformGroup(groupDir string, artifactsDir string, applyBehavior shell.ApplyBehavior, outputFormat shell.OutputFormat) error {
+func deployTerraformGroup(ctx context.Context, groupDir string, artifactsDir string, applyBehavior shell.ApplyBehavior, outputFormat shell.OutputFormat) error {
 	tf, err := shell.ConfigureTerraform(groupDir)
 	if err != nil {
 		return err
 	}
-	return shell.ExportOutputs(tf, artifactsDir, applyBehavior, outputFormat)
+	return shell.ExportOutputs(ctx, tf, artifactsDir, applyBehavior, outputFormat)
 }
 
 // withSelectedGroups returns bp with only the deployment groups selected by
@@ -305,6 +316,9 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 				return fmt.Errorf("failed to create GCS bucket %q: %w", bucketName, err)
 			}
 		} else if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			logging.Warn("Unable to verify if GCS bucket %q exists: %v.%s", bucketName, err, localCredentialsNote(bucket))
 		}
 	}
