@@ -26,14 +26,16 @@ import (
 // is exact: "google_storage_bucket_iam_binding" must not be mistaken for
 // "google_storage_bucket".
 const (
-	tfSubnetwork       = "google_compute_subnetwork"
-	tfBucket           = "google_storage_bucket"
-	tfFilestore        = "google_filestore_instance"
-	tfLustre           = "google_lustre_instance"
-	tfMIG              = "google_compute_instance_group_manager"
-	tfRegionMIG        = "google_compute_region_instance_group_manager"
-	tfContainerCluster = "google_container_cluster"
-	tfNodePool         = "google_container_node_pool"
+	tfSubnetwork                  = "google_compute_subnetwork"
+	tfBucket                      = "google_storage_bucket"
+	tfFilestore                   = "google_filestore_instance"
+	tfLustre                      = "google_lustre_instance"
+	tfComputeInstance             = "google_compute_instance"
+	tfComputeInstanceFromTemplate = "google_compute_instance_from_template"
+	tfMIG                         = "google_compute_instance_group_manager"
+	tfRegionMIG                   = "google_compute_region_instance_group_manager"
+	tfContainerCluster            = "google_container_cluster"
+	tfNodePool                    = "google_container_node_pool"
 )
 
 // NetworkPair associates a VPC network with one of its subnetworks, both as
@@ -61,6 +63,9 @@ type Discovered struct {
 	Filestores []string
 	Lustres    []string
 	MIGs       []string
+	// HasCompute reports whether Terraform state contains at least one managed
+	// Compute Engine VM instance or Managed Instance Group.
+	HasCompute bool
 	// ContainerClusters are the GKE clusters (`google_container_cluster`)
 	// discovered in the deployment's Terraform state. GKE clusters are
 	// skipped, because exporting GKE clusters isn't supported yet.
@@ -197,7 +202,10 @@ func (d *Discovered) collectManagedResource(r *tfjson.StateResource, moduleAddr 
 		d.Filestores = appendUnique(d.Filestores, attrString(r, "id"))
 	case tfLustre:
 		d.Lustres = appendUnique(d.Lustres, attrString(r, "id"))
+	case tfComputeInstance, tfComputeInstanceFromTemplate:
+		d.HasCompute = true
 	case tfMIG, tfRegionMIG:
+		d.HasCompute = true
 		d.MIGs = appendUnique(d.MIGs, attrString(r, "self_link"))
 	}
 }

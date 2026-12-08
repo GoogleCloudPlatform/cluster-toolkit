@@ -112,7 +112,7 @@ steps:
               bash tools/get_binary.sh "" "true"
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
 
-              ./gcluster deploy "\$$BLUEPRINT" --vars="\$$vars" --auto-approve &
+              ./gcluster deploy "\$$BLUEPRINT" --vars="\$$vars" --auto-approve --export-to-cluster-director=false &
               ANSIBLE_PID=\$$!
               wait \$$ANSIBLE_PID
 

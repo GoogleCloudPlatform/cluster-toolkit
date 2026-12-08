@@ -144,7 +144,7 @@ steps:
               GCLUSTER_PID=""
 
               echo "=== STAGE: deploy-resources ==="
-              gcluster deploy /workspace/dockerfile-test --auto-approve &
+              gcluster deploy /workspace/dockerfile-test --auto-approve --export-to-cluster-director=false &
               GCLUSTER_PID=\$$!
               wait "\$$GCLUSTER_PID"
               GCLUSTER_PID=""

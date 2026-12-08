@@ -29,6 +29,7 @@ class Deployment:
         self.deployment_name = None
         self.blueprint_name = None
         self.zone = None
+        self.export_to_cluster_director = None
 
     def run_command(self, cmd: str, err_msg: str = None) -> subprocess.CompletedProcess:
         res = subprocess.run(cmd, shell=True, universal_newlines=True, check=True,
@@ -40,6 +41,7 @@ class Deployment:
             content = yaml.safe_load(file)
         self.zone = content["vars"]["zone"]
         self.blueprint_name = content["blueprint_name"]
+        self.export_to_cluster_director = content.get("export_to_cluster_director")
 
     def get_posixAccount_info(self):
         # Extract the username from posixAccounts
@@ -121,6 +123,8 @@ class Deployment:
               self.deployment_name,
               "--auto-approve"
           ]
+        if self.export_to_cluster_director is not True:
+            cmd.append("--export-to-cluster-director=false")
 
         subprocess.run(cmd, check=True, cwd=self.workspace)
 

@@ -73,7 +73,7 @@ Export is **on by default**. You can control it explicitly at the top level of
 your blueprint or `-d` deployment file:
 
 ```yaml
-# Set to false to opt out, or true to require export (fail deploy on errors)
+# Set to false to opt out, or true to make export failures fail gcluster deploy
 export_to_cluster_director: false
 ```
 
@@ -83,7 +83,7 @@ Or override it on `gcluster deploy`:
 # Opt out (skip export, or delete an existing Cluster Director record)
 ./gcluster deploy my-blueprint.yaml --export-to-cluster-director=false
 
-# Require export explicitly (fail deploy if export cannot complete)
+# Make export failures fail gcluster deploy (non-exportable deployments such as GKE are still skipped)
 ./gcluster deploy my-blueprint.yaml --export-to-cluster-director=true
 ```
 
@@ -99,11 +99,19 @@ of:
 
 ### Failure behavior: default vs. explicit
 
-- **Implicit default (unset):** If exporting fails (for example because the
-  Cluster Director API isn't enabled or IAM permissions are missing), `gcluster`
-  logs a warning with remediation steps and `gcluster deploy` still succeeds.
-- **Explicit opt-in (`true`):** If exporting fails, `gcluster deploy` exits with
-  an error (without rolling back infrastructure).
+- **Implicit default (unset):** Applies automatically to deployments that
+  include Compute Engine instances, Managed Instance Groups, or cluster compute
+  modules (such as Slurm, HTCondor, or `vm-instance`); non-compute deployments
+  are skipped quietly. Default exports use a shorter retry and wait budget so
+  unreachable endpoints or slow operations don't stall `gcluster deploy`. If
+  exporting fails (for example because the Cluster Director API isn't enabled
+  or IAM permissions are missing), `gcluster` logs a warning with remediation
+  steps and `gcluster deploy` still succeeds.
+- **Explicit opt-in (`true`):** Exports any non-GKE deployment (including
+  infrastructure-only deployments) and makes export failures fail
+  `gcluster deploy` (without rolling back infrastructure). Deployments that
+  can't be exported (such as GKE blueprints or blueprints missing literal
+  `project_id`, `region`, or `deployment_name`) are still skipped.
 - **Explicit opt-out (`false`):** Skips exporting. If a previous export exists,
   `gcluster` deletes the Cluster Director record and exits with an error if the
   deletion fails.
@@ -148,14 +156,19 @@ To export a deployment that is already deployed (or retry after fixing API/IAM
 setup), run:
 
 ```bash
-./gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true
+./gcluster deploy <DEPLOYMENT_DIR>
 ```
 
+Pass `--export-to-cluster-director=true` instead if the deployment previously
+opted out, or if you want export failures to fail the command (that flag is
+saved to `expanded_blueprint.yaml` for future runs).
+
 > [!NOTE]
-> Running `gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true`
-> (or `=false`) runs Terraform across every deployment group before updating
-> Cluster Director. Review each Terraform plan before approving — it should show
-> no changes unless the infrastructure has drifted.
+> Running `gcluster deploy <DEPLOYMENT_DIR>` (with or without
+> `--export-to-cluster-director=true|false`) runs Terraform across every
+> deployment group before updating Cluster Director. Review each Terraform plan
+> before approving — it should show no changes unless the infrastructure has
+> drifted.
 
 ## Find your cluster
 
@@ -249,7 +262,9 @@ gcloud beta cluster-director clusters delete <CLUSTER_ID> --project=<PROJECT_ID>
 - Exporting to Cluster Director is in preview and uses the `v1beta` API, so
   details of the export can change.
 - Export currently applies to Compute Engine and Slurm deployments (blueprints
-  containing GKE modules are skipped).
+  containing GKE modules are always skipped; under the default setting,
+  non-compute deployments without VM instances, MIGs, or cluster compute
+  modules are also skipped unless `export_to_cluster_director: true` is set).
 - Only subnetworks in `vars.region` are exported; subnetworks in other regions
   are skipped with a warning.
 - Only storage resources created by this deployment's Terraform are exported;
@@ -285,8 +300,11 @@ and succeeds; under explicit `export_to_cluster_director: true` or
 the cause and retry with:
 
 ```bash
-./gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true
+./gcluster deploy <DEPLOYMENT_DIR>
 ```
+
+(Add `--export-to-cluster-director=true` if you previously opted out or want
+future export failures to fail `gcluster deploy`.)
 
 | Message | Cause | Fix |
 |---|---|---|
@@ -300,7 +318,7 @@ the cause and retry with:
 | `cannot combine --export-to-cluster-director with --only or --skip` | The CLI flag was passed together with `--only` or `--skip`. | Rely on the default or set `export_to_cluster_director` in your blueprint or `-d` file, then run `--only` or `--skip` without the flag. |
 | `Cluster Director: not exporting, the blueprint must set project_id, region and deployment_name as literal values` | One of those variables is omitted or uses an expression. | Set literal string values for `project_id`, `region`, and `deployment_name` in the blueprint or `-d` deployment file. |
 | `Cluster Director: not exporting, no deployed Terraform resources found` | The deployment has no deployed Terraform resources. | Expected for empty deployments. Note that if a previously exported deployment becomes non-exportable, `gcluster` deletes the previous Cluster Director record. |
-| Transient `429`, `502`, `503`, or `504` errors | Temporary API throttling or backend unavailability. | `gcluster` retries automatically with bounded backoff; if retries are exhausted, re-run `gcluster deploy <DEPLOYMENT_DIR> --export-to-cluster-director=true`. |
+| Transient `429`, `502`, `503`, or `504` errors | Temporary API throttling or backend unavailability. | `gcluster` retries automatically with bounded backoff; if retries are exhausted, re-run `gcluster deploy <DEPLOYMENT_DIR>` (or add `--export-to-cluster-director=true` to make export failures fail the command). |
 
 Note: `cluster "<ID>" currently reports 0 compute nodes via ListNodes` is an
 informational message on a successful export. Newly created VMs can take a few

@@ -3707,6 +3707,15 @@ func TestIsExportToClusterDirector(t *testing.T) {
 	}
 
 	validBp := config.Blueprint{BlueprintName: "test-bp"}
+	gkeBp := config.Blueprint{
+		BlueprintName: "gke-bp",
+		Groups: []config.Group{{
+			Name:    "primary",
+			Modules: []config.Module{{Source: "modules/scheduler/gke-cluster"}},
+		}},
+	}
+	gkeExplicitBp := gkeBp
+	gkeExplicitBp.ExportToClusterDirector = &enabled
 	tests := []struct {
 		name string
 		bp   config.Blueprint
@@ -3714,6 +3723,8 @@ func TestIsExportToClusterDirector(t *testing.T) {
 		want bool
 	}{
 		{name: "defaults to true for valid lifecycle blueprint", bp: validBp, cmd: newCmd(""), want: true},
+		{name: "gke blueprint defaults to false when unset", bp: gkeBp, cmd: newCmd(""), want: false},
+		{name: "gke blueprint respects explicit true", bp: gkeExplicitBp, cmd: newCmd(""), want: true},
 		{name: "empty blueprint defaults to false", bp: config.Blueprint{}, cmd: newCmd(""), want: false},
 		{name: "non-lifecycle explain command returns false", bp: validBp, cmd: &cobra.Command{Use: "explain"}, want: false},
 		{name: "non-lifecycle job submit command returns false", bp: validBp, cmd: &cobra.Command{Use: "submit"}, want: false},
