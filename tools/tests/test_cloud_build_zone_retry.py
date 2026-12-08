@@ -205,17 +205,18 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         with open(log_file, "w", encoding="utf-8") as f:
             f.write(log_content)
 
-        # Extract the exact capacity-check line from submit_and_monitor_kueue_job.sh
-        capacity_grep_line = next(
+        # Extract CAPACITY_PATTERN from submit_and_monitor_kueue_job.sh
+        capacity_pattern_line = next(
             line.strip()
             for line in submit_content.splitlines()
-            if "ZONE_RESOURCE_POOL_EXHAUSTED" in line and "grep -q -i -E" in line
+            if line.strip().startswith("CAPACITY_PATTERN=")
         )
         script = f"""
         JOB_LOGS="{log_file}"
+        {capacity_pattern_line}
         FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
         if [ -z "$FAILED_ZONE" ]; then
-            {capacity_grep_line}
+            if grep -q -i -E "$CAPACITY_PATTERN" "$JOB_LOGS"; then
                 FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
             fi
         fi
@@ -235,10 +236,10 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         with open(submit_script, "r", encoding="utf-8") as f:
             submit_content = f.read()
 
-        capacity_grep_line = next(
+        capacity_pattern_line = next(
             line.strip()
             for line in submit_content.splitlines()
-            if "ZONE_RESOURCE_POOL_EXHAUSTED" in line and "grep -q -i -E" in line
+            if line.strip().startswith("CAPACITY_PATTERN=")
         )
 
         for action in ("Create", "Update"):
@@ -257,9 +258,10 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
 
             script = f"""
             JOB_LOGS="{log_file}"
+            {capacity_pattern_line}
             FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
             if [ -z "$FAILED_ZONE" ]; then
-                {capacity_grep_line}
+                if grep -q -i -E "$CAPACITY_PATTERN" "$JOB_LOGS"; then
                     FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \\([a-z0-9-]*\\).*/\\1/p' "$JOB_LOGS" | tail -n 1 || true)
                 fi
             fi
@@ -975,8 +977,12 @@ spec:
             submit_content,
         )
         self.assertIn(
+            'inject_exclude_zones_into_job "EXCLUDE_ZONES" "$ACCUMULATED_EXCLUDE_ZONES"',
+            submit_content,
+        )
+        self.assertIn(
             'python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject'
-            ' --file "$JOB_FILE" --zones "$ACCUMULATED_EXCLUDE_ZONES"',
+            ' --file "$JOB_FILE" --zones "$zones_val"',
             submit_content,
         )
 
@@ -1157,13 +1163,17 @@ if [[ -n "${GCLOUD_CALL_LOG:-}" ]]; then
 fi
 if [[ "$1 $2" == "storage cat" ]]; then
     if [[ "$3" == *"lustre"* ]]; then
-        if [[ -n "${LUSTRE_GCS_MOCK_CONTENT:-}" ]]; then
+        if [[ "${LUSTRE_GCS_MOCK_CONTENT+x}" == "x" ]]; then
             printf "%b" "${LUSTRE_GCS_MOCK_CONTENT}"
         else
             printf "europe-west1-b\\nus-west3-a\\nus-central1-a\\nus-central1-b\\nus-central1-c\\n"
         fi
     else
-        printf "europe-west1-b\\nus-west3-b\\nus-central1-b\\n"
+        if [[ "${COMPUTE_GCS_MOCK_CONTENT+x}" == "x" ]]; then
+            printf "%b" "${COMPUTE_GCS_MOCK_CONTENT}"
+        else
+            printf "europe-west1-b\\nus-west3-b\\nus-central1-b\\n"
+        fi
     fi
 elif [[ "$1 $2 $3" == "compute instances bulk" ]]; then
     exit 0
@@ -1171,6 +1181,31 @@ elif [[ "$1 $2 $3" == "compute instances list" ]]; then
     echo "test-123456-01"
     echo "test-123456-02"
 elif [[ "$1 $2 $3" == "compute instances delete" ]]; then
+    exit 0
+elif [[ "$1 $2 $3 $4" == "compute tpus tpu-vm create" ]]; then
+    zone=""
+    for arg in "$@"; do
+        if [[ "$arg" == --zone=* ]]; then
+            zone="${arg#--zone=}"
+        fi
+    done
+    if [[ " ${TPU_CREATE_FAIL_ZONES:-} " == *" ${zone} "* ]]; then
+        echo "ERROR: (gcloud.compute.tpus.tpu-vm.create) {\\\"code\\\": 8, \\\"message\\\": \\\"RESOURCE_EXHAUSTED: no capacity\\\"}" >&2
+        exit 1
+    fi
+    exit 0
+elif [[ "$1 $2 $3 $4" == "compute tpus tpu-vm list" ]]; then
+    zone=""
+    for arg in "$@"; do
+        if [[ "$arg" == --zone=* ]]; then
+            zone="${arg#--zone=}"
+        fi
+    done
+    if [[ " ${TPU_CREATE_FAIL_ZONES:-} " == *" ${zone} "* ]]; then
+        exit 0
+    fi
+    echo "test-123456-01"
+elif [[ "$1 $2 $3 $4" == "compute tpus tpu-vm delete" ]]; then
     exit 0
 elif [[ "$1 $2 $3" == "compute machine-types describe" ]]; then
     zone=""
@@ -1181,6 +1216,9 @@ elif [[ "$1 $2 $3" == "compute machine-types describe" ]]; then
     done
     if [[ " ${UNAVAILABLE_SUPPORT_ZONES:-} " == *" ${zone} "* ]]; then
         echo "ERROR: (gcloud.compute.machine-types.describe) Could not fetch resource: - The resource 'projects/test-proj/zones/${zone}/machineTypes/$4' was not found" >&2
+        exit 1
+    elif [[ " ${SUPPORT_PROJECT_NOT_FOUND_ZONES:-} " == *" ${zone} "* ]]; then
+        echo "ERROR: (gcloud.compute.machine-types.describe) Could not fetch resource: - The resource 'projects/bad-proj' was not found" >&2
         exit 1
     elif [[ " ${SUPPORT_DESCRIBE_TRANSIENT_ERROR_ZONES:-} " == *" ${zone} "* ]]; then
         echo "ERROR: (gcloud.compute.machine-types.describe) API rate limit exceeded" >&2
@@ -1197,9 +1235,9 @@ elif [[ "$1 $2 $3" == "beta quotas info" ]]; then
       {"dimensions": {"zone": "europe-west1-b"}, "details": {"value": "0"}},
       {"dimensions": {"zone": "us-west3-b"}, "details": {"value": "0"}},
       {"dimensions": {"zone": "us-west3-a"}, "details": {"value": "18000"}},
-      {"dimensions": {"zone": "us-central1-a"}, "details": {"value": "36000"}},
+      {"dimensions": {"zone": "us-central1-a"}, "details": {"value": "${US_CENTRAL1_A_LUSTRE_QUOTA:-36000}"}},
       {"dimensions": {"zone": "us-central1-b"}, "details": {"value": "${US_CENTRAL1_B_LUSTRE_QUOTA:-0}"}},
-      {"dimensions": {"zone": "us-central1-c"}, "details": {"value": "36000"}}
+      {"dimensions": {"zone": "us-central1-c"}, "details": {"value": "${US_CENTRAL1_C_LUSTRE_QUOTA:-36000}"}}
     ]
   }
 ]
@@ -1212,6 +1250,14 @@ fi
         os.chmod(gcloud_mock, 0o755)
 
         env = dict(os.environ)
+        for var in (
+            "PROVISIONING_MODEL",
+            "ZONE",
+            "LUSTRE_ONLY",
+            "EXCLUDE_ZONES",
+            "LUSTRE_EXCLUDE_ZONES",
+        ):
+            env.pop(var, None)
         env["PATH"] = f"{mock_bin}:{env['PATH']}"
         env.update(
             {
@@ -1232,7 +1278,7 @@ fi
         cmd = (
             f'set -e -u -o pipefail; source "{find_script}"; '
             'echo "OUT_ZONE=${ZONE}"; '
-            'echo "OUT_LUSTRE_ZONE=${LUSTRE_ZONE}"; '
+            'echo "OUT_LUSTRE_ZONE=${LUSTRE_ZONE:-}"; '
             'echo "OUT_PROVISIONING_MODEL=${PROVISIONING_MODEL:-}"'
         )
         return subprocess.run(
@@ -1335,6 +1381,8 @@ fi
             os.chmod(os.path.join(script_dir, fname), 0o755)
 
         attempt_file = os.path.join(self.test_dir, "attempt_count")
+        with open(attempt_file, "w", encoding="utf-8") as f:
+            f.write("0\n")
         log_payload_file = os.path.join(self.test_dir, "attempt1_payload.log")
         with open(log_payload_file, "w", encoding="utf-8") as f:
             f.write(attempt1_log_content)
@@ -1604,17 +1652,95 @@ spec:
             self.assertIn('value: "c2-standard-4"', content)
 
     def test_select_lustre_zone_strips_whitespace_and_cr(self):
-        """Leading/trailing whitespace and CR in Lustre GCS file still match cleanly."""
+        """Leading/trailing spaces, tabs, and CR on selected Lustre zone still match cleanly."""
         res = self._run_find_available_zone_with_mock(
             {
                 "LUSTRE_ONLY": "true",
                 "ZONE": "us-central1-c",
-                "LUSTRE_EXCLUDE_ZONES": "us-central1-a",
+                "LUSTRE_EXCLUDE_ZONES": "us-central1-c",
                 "LUSTRE_GCS_MOCK_CONTENT": "  us-central1-a \t\r\n   us-central1-c   \n",
             }
         )
         self.assertIn("OUT_ZONE=us-central1-c", res.stdout)
-        self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
+        self.assertIn("OUT_LUSTRE_ZONE=us-central1-a", res.stdout)
+
+    def test_lustre_only_mode_fails_fast_when_no_non_excluded_candidates_remain(self):
+        """LUSTRE_ONLY=true exits fatally without retry message when all Lustre zones are excluded."""
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            self._run_find_available_zone_with_mock(
+                {
+                    "LUSTRE_ONLY": "true",
+                    "ZONE": "us-central1-c",
+                    "LUSTRE_EXCLUDE_ZONES": "us-central1-a,us-central1-b,us-central1-c",
+                }
+            )
+        self.assertIn("No non-excluded Managed Lustre candidate zones remain", ctx.exception.stderr)
+        self.assertNotIn("Couldn't find a zone to deploy", ctx.exception.stderr)
+
+    def test_lustre_only_mode_retries_on_lustre_quota_failure(self):
+        """LUSTRE_ONLY=true still emits Couldn't find a zone to deploy on transient quota failure."""
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            self._run_find_available_zone_with_mock(
+                {
+                    "LUSTRE_ONLY": "true",
+                    "ZONE": "us-central1-c",
+                    "US_CENTRAL1_A_LUSTRE_QUOTA": "0",
+                    "US_CENTRAL1_B_LUSTRE_QUOTA": "0",
+                    "US_CENTRAL1_C_LUSTRE_QUOTA": "0",
+                }
+            )
+        self.assertIn("Couldn't find a zone to deploy", ctx.exception.stderr)
+
+    def test_dynamic_mode_whitespace_only_lustre_gcs_fails_fast(self):
+        """Whitespace-only LUSTRE_GCS_CONTENT triggers immediate empty-file error."""
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            self._run_find_available_zone_with_mock(
+                {
+                    "LUSTRE_GCS_MOCK_CONTENT": "   \t\r\n  \n",
+                }
+            )
+        self.assertIn("No valid zones found", ctx.exception.stderr)
+        self.assertNotIn("Couldn't find a zone to deploy", ctx.exception.stderr)
+
+    def test_dynamic_mode_static_elimination_fails_fast_without_lock_hold(self):
+        """Dynamic builds eliminated statically before any quota/capacity probe fail fast."""
+        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+            self._run_find_available_zone_with_mock(
+                {
+                    "COMPUTE_GCS_MOCK_CONTENT": "us-central1-b\n",
+                    "LUSTRE_EXCLUDE_ZONES": "us-central1-a,us-central1-b,us-central1-c",
+                }
+            )
+        self.assertIn("eliminated before reaching any quota or capacity probe", ctx.exception.stderr)
+        self.assertNotIn("Couldn't find a zone to deploy", ctx.exception.stderr)
+
+    def test_check_tpu_capacity_suppresses_capacity_error_output(self):
+        """check_tpu_capacity suppresses raw RESOURCE_EXHAUSTED stderr on skipped zones."""
+        res = self._run_find_available_zone_with_mock(
+            {
+                "MACHINE_TYPE": "tpu",
+                "TPU_RUNTIME_VERSION": "v2-alpha-tpuv5-lite",
+                "ACCELERATOR_TYPE": "v5litepod-4",
+                "CHECK_LUSTRE": "false",
+                "COMPUTE_GCS_MOCK_CONTENT": "us-central1-a\nus-central1-b\n",
+                "TPU_CREATE_FAIL_ZONES": "us-central1-a",
+            }
+        )
+        self.assertIn("OUT_ZONE=us-central1-b", res.stdout)
+        self.assertIn("Insufficient TPU capacity in us-central1-a", res.stdout)
+        self.assertNotIn("RESOURCE_EXHAUSTED", res.stderr)
+
+    def test_support_machine_type_fails_open_on_project_not_found(self):
+        """Non-machineType 'not found' errors fail-open instead of skipping all zones."""
+        res = self._run_find_available_zone_with_mock(
+            {
+                "REQUIRED_SUPPORT_MACHINE_TYPE": "c2-standard-4",
+                "SUPPORT_PROJECT_NOT_FOUND_ZONES": "us-central1-b",
+                "EXCLUDE_ZONES": "europe-west1-b us-west3-b",
+            }
+        )
+        self.assertIn("OUT_ZONE=us-central1-b", res.stdout)
+        self.assertIn("WARN: Could not verify machine type c2-standard-4", res.stdout)
 
     def test_submit_script_e2e_filestore_homefs_exhaustion_routes_to_exclude_zones(self):
         """E2E: Filestore exhaustion under module.homefs routes to EXCLUDE_ZONES, not Lustre."""
@@ -1642,13 +1768,27 @@ spec:
         self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
         self.assertNotIn("EXCLUDE_ZONES", env_map)
 
-    def test_submit_script_e2e_compute_error_before_lustre_does_not_bleed_zone(self):
-        """E2E: Compute exhaustion within 10 lines before Lustre error does not leak compute zone."""
+    def test_submit_script_e2e_lustre_does_not_have_enough_resources_available(self):
+        """E2E: Lustre 'does not have enough resources available' routes only to LUSTRE_EXCLUDE_ZONES."""
+        attempt1_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: googleapi: Error 400: The zone 'projects/p/zones/us-central1-a' "
+            "does not have enough resources available to fulfill the request.\n"
+            "  with module.homefs.google_lustre_instance.lustre_instance,\n"
+        )
+        res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
+        self.assertIn("Job succeeded!", res.stdout)
+        self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_map)
+
+    def test_submit_script_e2e_compute_error_before_lustre_routes_both_without_bleed(self):
+        """E2E: Compute exhaustion before Lustre stockout does not bleed compute zone into Lustre."""
         attempt1_log = (
             "Deploying in ZONE: us-central1-b\n"
             "LUSTRE_ZONE: us-central1-a\n"
             "Error: Error creating Instance: googleapi: Error 400: "
-            "resource exhausted: not enough resources available to fulfill the request in us-central1-b\n"
+            "RESOURCE_EXHAUSTED: not enough resources available to fulfill the request in us-central1-b\n"
             "  with module.nodeset.google_compute_instance.worker,\n"
             "\n"
             "Error: Lustre stockout during provisioning\n"
@@ -1657,7 +1797,7 @@ spec:
         res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
         self.assertIn("Job succeeded!", res.stdout)
         self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
-        self.assertNotIn("EXCLUDE_ZONES", env_map)
+        self.assertEqual(env_map.get("EXCLUDE_ZONES"), "us-central1-b")
 
     def test_submit_script_e2e_lustre_zone_resource_pool_exhausted_routes_to_lustre(self):
         """E2E: Lustre ZONE_RESOURCE_POOL_EXHAUSTED routes to LUSTRE_EXCLUDE_ZONES."""
@@ -1672,22 +1812,121 @@ spec:
         self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
         self.assertNotIn("EXCLUDE_ZONES", env_map)
 
-    def test_submit_script_e2e_parallel_lustre_and_compute_errors_extracts_lustre_zone(self):
-        """E2E: Later compute resource exhaustion must not hijack FAILED_LUSTRE_ZONE."""
+    def test_submit_script_e2e_parallel_lustre_and_compute_errors_exclude_both(self):
+        """E2E: Parallel Lustre and compute stockouts exclude both unless LUSTRE_ONLY=true."""
         attempt1_log = (
             "Deploying in ZONE: us-central1-b\n"
             "LUSTRE_ZONE: us-central1-a\n"
             "Error: Error creating Instance: googleapi: Error 400: "
-            "resource exhausted: not enough resources available to fulfill the request in us-central1-a\n"
+            "RESOURCE_EXHAUSTED: not enough resources available to fulfill the request in us-central1-a\n"
             "  with module.homefs.google_lustre_instance.lustre_instance,\n"
             "Error: Error creating Instance: googleapi: Error 400: "
-            "resource exhausted: not enough resources available to fulfill the request in us-central1-b\n"
+            "RESOURCE_EXHAUSTED: not enough resources available to fulfill the request in us-central1-b\n"
             "  with module.nodeset.google_compute_instance.worker,\n"
         )
         res, env_map = self._run_submit_script_e2e(SAMPLE_JOB_YAML, attempt1_log)
         self.assertIn("Job succeeded!", res.stdout)
         self.assertEqual(env_map.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
-        self.assertNotIn("EXCLUDE_ZONES", env_map)
+        self.assertEqual(env_map.get("EXCLUDE_ZONES"), "us-central1-b")
+
+        lustre_only_job = SAMPLE_JOB_YAML.replace(
+            '        - name: BUILD_ID\n          value: "123456"',
+            '        - name: BUILD_ID\n          value: "123456"\n'
+            '        - name: LUSTRE_ONLY\n          value: "true"\n'
+            '        - name: ZONE\n          value: "us-central1-b"',
+        )
+        res_only, env_only = self._run_submit_script_e2e(lustre_only_job, attempt1_log)
+        self.assertIn("Job succeeded!", res_only.stdout)
+        self.assertEqual(env_only.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_only)
+
+    def test_submit_script_e2e_awk_timestamps_boxed_unclosed_and_non_capacity(self):
+        """E2E: awk handles RFC3339 timestamps, boxed lines, unclosed Error:, and non-capacity Lustre."""
+        # 1. RFC3339 timestamps + ANSI CSI + boxed │/╵ around Warning: & Lustre Error:
+        boxed_log = (
+            "2026-04-01T12:00:00Z Deploying in ZONE: us-central1-b\n"
+            "2026-04-01T12:00:01Z LUSTRE_ZONE: us-central1-a\n"
+            "2026-04-01T12:00:02Z \033[33m│\033[0m Warning: Ignore stockout in warning\n"
+            "2026-04-01T12:00:02Z \033[33m╵\033[0m\n"
+            "2026-04-01T12:00:03Z \033[31m│\033[0m Error: RESOURCE_EXHAUSTED: not enough resources available to fulfill the request in us-central1-a\n"
+            "2026-04-01T12:00:03Z │ details: also mention ... in zone/projects should not wipe zone\n"
+            "2026-04-01T12:00:03Z │   with module.homefs.google_lustre_instance.lustre,\n"
+            "2026-04-01T12:00:04Z \033[31m╵\033[0m\n"
+        )
+        res_boxed, env_boxed = self._run_submit_script_e2e(SAMPLE_JOB_YAML, boxed_log)
+        self.assertIn("Job succeeded!", res_boxed.stdout)
+        self.assertEqual(env_boxed.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_boxed)
+
+        # 2. Unclosed compute Error: + trailing google_lustre_instance: Destroying... must not route to Lustre
+        unclosed_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: RESOURCE_EXHAUSTED: not enough resources available to fulfill the request in us-central1-b\n"
+            "  with module.nodeset.google_compute_instance.worker,\n"
+            "module.homefs.google_lustre_instance.lustre: Destroying...\n"
+        )
+        res_unclosed, env_unclosed = self._run_submit_script_e2e(SAMPLE_JOB_YAML, unclosed_log)
+        self.assertIn("Job succeeded!", res_unclosed.stdout)
+        self.assertEqual(env_unclosed.get("EXCLUDE_ZONES"), "us-central1-b")
+        self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_unclosed)
+
+        # 3. Non-capacity google_lustre_instance error after compute exhaustion
+        non_cap_lustre_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "Error: ZONE_RESOURCE_POOL_EXHAUSTED: compute pool exhausted\n"
+            "  with module.nodeset.google_compute_instance.worker,\n"
+            "╵\n"
+            "Error: Permission denied deleting volume\n"
+            "  with module.homefs.google_lustre_instance.lustre,\n"
+            "╵\n"
+        )
+        res_non_cap, env_non_cap = self._run_submit_script_e2e(SAMPLE_JOB_YAML, non_cap_lustre_log)
+        self.assertIn("Job succeeded!", res_non_cap.stdout)
+        self.assertEqual(env_non_cap.get("EXCLUDE_ZONES"), "us-central1-b")
+        self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_non_cap)
+
+    def test_inject_lustre_zone_helper_and_build_yamls(self):
+        """inject_lustre_zone.sh injects zone into blueprints and is used by all 9 ml-*.yaml builds."""
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        inject_script = os.path.join(repo_dir, "tools", "cloud-build", "inject_lustre_zone.sh")
+
+        bp_file = os.path.join(self.test_dir, "bp.yaml")
+        with open(bp_file, "w", encoding="utf-8") as f:
+            f.write("vars:\n  remote_mount: lustrefs\n  lustre_size_gib: 18000\n")
+
+        subprocess.run(["bash", inject_script, bp_file, "us-central1-a"], check=True)
+        with open(bp_file, "r", encoding="utf-8") as f:
+            updated = f.read()
+        self.assertIn("  remote_mount: lustrefs\n  zone: us-central1-a\n", updated)
+
+        res_empty = subprocess.run(
+            ["bash", inject_script, bp_file, ""],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res_empty.returncode, 0)
+        self.assertIn("ERROR: LUSTRE_ZONE not found", res_empty.stderr)
+
+        for fname in (
+            "ml-a3-highgpu-onspot-slurm.yaml",
+            "ml-a3-megagpu-onspot-slurm-ubuntu.yaml",
+            "ml-a3-ultragpu-onspot-slurm.yaml",
+            "ml-a4-highgpu-onspot-slurm.yaml",
+            "ml-a4x-highgpu-slurm.yaml",
+            "ml-tpu-v5e-onspot-slurm.yaml",
+            "ml-tpu-v5p-onspot-slurm.yaml",
+            "ml-tpu-v6e-onspot-slurm.yaml",
+            "ml-tpu7x-onspot-slurm.yaml",
+        ):
+            build_path = os.path.join(
+                repo_dir, "tools", "cloud-build", "daily-tests", "builds", fname
+            )
+            with open(build_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn('tools/cloud-build/inject_lustre_zone.sh "\\$$BLUEPRINT" "\\$$LUSTRE_ZONE"', content)
+            self.assertNotIn("Failed to inject LUSTRE_ZONE", content)
 
     def test_wait_for_available_zone_disables_xtrace_in_subshell(self):
         """wait_for_available_zone.sh disables xtrace in subshell without mutating caller."""

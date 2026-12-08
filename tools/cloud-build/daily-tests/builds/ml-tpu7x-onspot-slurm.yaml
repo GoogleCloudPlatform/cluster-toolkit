@@ -168,10 +168,6 @@ steps:
               export ZONE="us-central1-c"
               echo "Sourcing wait_for_available_zone.sh to determine Lustre zone."
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
-              if [ -z "\$${LUSTRE_ZONE:-}" ]; then
-                echo "ERROR: LUSTRE_ZONE not found" >&2
-                exit 1
-              fi
 
               sed -i "s/^  project_id:.*/  project_id: \$$PROJECT_ID/" \$$BLUEPRINT
               sed -i "s/^  deployment_name:.*/  deployment_name: \$$DEPLOYMENT_NAME/" \$$BLUEPRINT
@@ -181,11 +177,7 @@ steps:
               sed -i 's/^  tpu_dynamic_max_nodes:.*/  tpu_dynamic_max_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  tpu_accelerator_topology:.*/  tpu_accelerator_topology: 2x2x1/' \$$BLUEPRINT
               sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
-              sed -i -E "s/^([[:space:]]*)remote_mount: lustrefs/\1remote_mount: lustrefs\n\1zone: \$$LUSTRE_ZONE/" \$$BLUEPRINT
-              if ! grep -A1 -m1 "remote_mount: lustrefs" \$$BLUEPRINT | grep "zone: \$$LUSTRE_ZONE" >/dev/null; then
-                echo "ERROR: Failed to inject LUSTRE_ZONE into \$$BLUEPRINT" >&2
-                exit 1
-              fi
+              bash tools/cloud-build/inject_lustre_zone.sh "\$$BLUEPRINT" "\$$LUSTRE_ZONE"
               sed -i 's/machine_type: n2d-standard-4/machine_type: c2-standard-4/g' \$$BLUEPRINT
 
 

@@ -61,10 +61,82 @@ RETRY_DELAY="${RETRY_DELAY:-300}"
 ATTEMPT=1
 ACCUMULATED_EXCLUDE_ZONES=""
 ACCUMULATED_LUSTRE_EXCLUDE_ZONES=""
+IS_LUSTRE_ONLY=""
 if [ -f "$JOB_FILE" ]; then
 	ACCUMULATED_EXCLUDE_ZONES=$(python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --extract --file "$JOB_FILE" 2>/dev/null || true)
 	ACCUMULATED_LUSTRE_EXCLUDE_ZONES=$(python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --extract --file "$JOB_FILE" --env-var LUSTRE_EXCLUDE_ZONES 2>/dev/null || true)
+	IS_LUSTRE_ONLY=$(python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --extract --file "$JOB_FILE" --env-var LUSTRE_ONLY 2>/dev/null || true)
 fi
+
+ZONE_REGEX="[a-z]+-[a-z0-9]+-[a-z][a-z0-9]*"
+CAPACITY_PATTERN="ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available|not enough resources available|resource[_ ]?exhausted|resource pool is currently exhausted|stockout"
+
+append_exclude_zone() {
+	local current=$1
+	local zone_to_add=$2
+	if [ -z "$current" ]; then
+		echo "$zone_to_add"
+	elif [[ ! " ${current} " == *" ${zone_to_add} "* ]]; then
+		echo "${current} ${zone_to_add}"
+	else
+		echo "$current"
+	fi
+}
+
+inject_exclude_zones_into_job() {
+	local target_env_var=$1
+	local zones_val=$2
+	echo "INFO: Injecting ${target_env_var}='${zones_val}' into ${JOB_FILE} for attempt $((ATTEMPT + 1))..."
+	if [ "$target_env_var" = "EXCLUDE_ZONES" ]; then
+		python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$zones_val"
+	else
+		python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$zones_val" --env-var "$target_env_var"
+	fi
+}
+
+parse_capacity_logs() {
+	local mode=$1
+	awk -v mode="$mode" '
+	BEGIN {
+		cap_re = "(zone_resource_pool_exhausted|does not have enough resources available|not enough resources|resource[_ ]?exhausted|resource pool is currently exhausted|stockout)"
+	}
+	function flush_block(b, lb, is_lustre) {
+		if (b == "") return
+		lb = tolower(b)
+		is_lustre = (lb ~ /with[ \t]+[^\n]*google_lustre_instance/)
+		if (mode == "lustre") {
+			if (is_lustre && lb ~ cap_re) print b
+		} else {
+			if (!is_lustre) print b
+		}
+	}
+	{
+		gsub(/\r/, "")
+		gsub(/\033\[[0-9;]*[A-Za-z]/, "")
+		sub(/^[ \t]*[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+:[0-9]+(\.[0-9]+)?Z:?[ \t]*/, "")
+	}
+	/^[ \t]*(│[ \t]*)?Error:/ {
+		flush_block(block)
+		block = $0
+		next
+	}
+	/^[ \t]*(│[ \t]*)?Warning:/ || /^[ \t]*(╵|╷)[ \t]*$/ {
+		flush_block(block)
+		block = ""
+		next
+	}
+	block != "" {
+		block = block "\n" $0
+		next
+	}
+	mode == "non_lustre" {
+		print $0
+	}
+	END {
+		flush_block(block)
+	}
+	' "$JOB_LOGS" || true
+}
 
 while true; do
 	echo "=== ATTEMPT $ATTEMPT: Submitting Kueue Job ==="
@@ -122,77 +194,37 @@ while true; do
 		exit 1
 	fi
 
-	# Dynamically extract the failed zone from the job logs if failure was due to capacity exhaustion.
-	# Route Managed Lustre resource exhaustion to LUSTRE_EXCLUDE_ZONES so a working compute ZONE is preserved.
+	# Dynamically extract failed zones from the job logs if failure was due to capacity exhaustion.
+	# Route Managed Lustre resource exhaustion to LUSTRE_EXCLUDE_ZONES and compute exhaustion to EXCLUDE_ZONES independently.
 	FAILED_LUSTRE_ZONE=""
-	LUSTRE_BLOCK=$(awk '
-	function emit(b, lb) {
-		lb = tolower(b)
-		if (lb ~ /with[ \t]+.*google_lustre_instance/ && lb ~ /(zone_resource_pool_exhausted|resource[_ ]?exhausted|not enough resources|resource pool is currently exhausted|stockout)/) {
-			print b
-		}
-	}
-	/^[ \t]*(│[ \t]*)?(Error|Warning):/ {
-		if (block != "") emit(block)
-		block = $0
-		next
-	}
-	/^[ \t]*╵[ \t]*$/ {
-		if (block != "") {
-			emit(block)
-			block = ""
-		}
-		next
-	}
-	block != "" {
-		block = block "\n" $0
-	}
-	END {
-		if (block != "") emit(block)
-	}
-	' "$JOB_LOGS" || true)
+	LUSTRE_BLOCK=$(parse_capacity_logs "lustre")
 	if [ -n "$LUSTRE_BLOCK" ]; then
-		FAILED_LUSTRE_ZONE=$(echo "$LUSTRE_BLOCK" | sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \([a-z0-9-]*\).*/\1/p' | tail -n 1 || true)
+		FAILED_LUSTRE_ZONE=$(echo "$LUSTRE_BLOCK" | tr '[:upper:]' '[:lower:]' | sed -n -E "s/.*resource[_ ]?exhausted: not enough resources available to fulfill the request in (${ZONE_REGEX}).*/\1/p" | tail -n 1 || true)
 		if [ -z "$FAILED_LUSTRE_ZONE" ]; then
-			FAILED_LUSTRE_ZONE=$(sed -n 's/.*LUSTRE_ZONE: \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
+			FAILED_LUSTRE_ZONE=$(sed -n -E "s/.*LUSTRE_ZONE: (${ZONE_REGEX}).*/\1/p" "$JOB_LOGS" | tail -n 1 || true)
 		fi
 	fi
 
 	if [ -n "$FAILED_LUSTRE_ZONE" ] && [ -f "$JOB_FILE" ]; then
 		echo "INFO: Detected Managed Lustre capacity/resource exhaustion in zone: ${FAILED_LUSTRE_ZONE}"
-		if [ -z "$ACCUMULATED_LUSTRE_EXCLUDE_ZONES" ]; then
-			ACCUMULATED_LUSTRE_EXCLUDE_ZONES="${FAILED_LUSTRE_ZONE}"
-		elif [[ ! " ${ACCUMULATED_LUSTRE_EXCLUDE_ZONES} " == *" ${FAILED_LUSTRE_ZONE} "* ]]; then
-			ACCUMULATED_LUSTRE_EXCLUDE_ZONES="${ACCUMULATED_LUSTRE_EXCLUDE_ZONES} ${FAILED_LUSTRE_ZONE}"
+		ACCUMULATED_LUSTRE_EXCLUDE_ZONES=$(append_exclude_zone "$ACCUMULATED_LUSTRE_EXCLUDE_ZONES" "$FAILED_LUSTRE_ZONE")
+		inject_exclude_zones_into_job "LUSTRE_EXCLUDE_ZONES" "$ACCUMULATED_LUSTRE_EXCLUDE_ZONES"
+	fi
+
+	if [ "$IS_LUSTRE_ONLY" != "true" ]; then
+		NON_LUSTRE_LOGS=$(parse_capacity_logs "non_lustre")
+		FAILED_ZONE=$(echo "$NON_LUSTRE_LOGS" | tr '[:upper:]' '[:lower:]' | sed -n -E "s/.*resource[_ ]?exhausted: not enough resources available to fulfill the request in (${ZONE_REGEX}).*/\1/p" | tail -n 1 || true)
+		if [ -z "$FAILED_ZONE" ]; then
+			# Only fall back to deployed zone if non-Lustre logs confirm a VM/TPU/Filestore/NetApp capacity or stockout error.
+			if echo "$NON_LUSTRE_LOGS" | grep -i -E "$CAPACITY_PATTERN" >/dev/null; then
+				FAILED_ZONE=$(sed -n -E "s/.*Deploying in ZONE: (${ZONE_REGEX}).*/\1/p" "$JOB_LOGS" | tail -n 1 || true)
+			fi
 		fi
 
-		echo "INFO: Injecting LUSTRE_EXCLUDE_ZONES='${ACCUMULATED_LUSTRE_EXCLUDE_ZONES}' into ${JOB_FILE} for attempt $((ATTEMPT + 1))..."
-		python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$ACCUMULATED_LUSTRE_EXCLUDE_ZONES" --env-var LUSTRE_EXCLUDE_ZONES
-	else
-		IS_LUSTRE_ONLY=""
-		if [ -f "$JOB_FILE" ]; then
-			IS_LUSTRE_ONLY=$(python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --extract --file "$JOB_FILE" --env-var LUSTRE_ONLY 2>/dev/null || true)
-		fi
-		if [ "$IS_LUSTRE_ONLY" != "true" ]; then
-			FAILED_ZONE=$(sed -n 's/.*resource exhausted: not enough resources available to fulfill the request in \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
-			if [ -z "$FAILED_ZONE" ]; then
-				# Only fall back to deployed zone if the logs confirm a VM/TPU/NetApp capacity or stockout error
-				if grep -q -i -E "ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available|not enough resources available|resource[_ ]?exhausted|resource pool is currently exhausted|stockout" "$JOB_LOGS"; then
-					FAILED_ZONE=$(sed -n 's/.*Deploying in ZONE: \([a-z0-9-]*\).*/\1/p' "$JOB_LOGS" | tail -n 1 || true)
-				fi
-			fi
-
-			if [ -n "$FAILED_ZONE" ] && [ -f "$JOB_FILE" ]; then
-				echo "INFO: Detected capacity/resource exhaustion in zone: ${FAILED_ZONE}"
-				if [ -z "$ACCUMULATED_EXCLUDE_ZONES" ]; then
-					ACCUMULATED_EXCLUDE_ZONES="${FAILED_ZONE}"
-				elif [[ ! " ${ACCUMULATED_EXCLUDE_ZONES} " == *" ${FAILED_ZONE} "* ]]; then
-					ACCUMULATED_EXCLUDE_ZONES="${ACCUMULATED_EXCLUDE_ZONES} ${FAILED_ZONE}"
-				fi
-
-				echo "INFO: Injecting EXCLUDE_ZONES='${ACCUMULATED_EXCLUDE_ZONES}' into ${JOB_FILE} for attempt $((ATTEMPT + 1))..."
-				python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$ACCUMULATED_EXCLUDE_ZONES"
-			fi
+		if [ -n "$FAILED_ZONE" ] && [ -f "$JOB_FILE" ]; then
+			echo "INFO: Detected capacity/resource exhaustion in zone: ${FAILED_ZONE}"
+			ACCUMULATED_EXCLUDE_ZONES=$(append_exclude_zone "$ACCUMULATED_EXCLUDE_ZONES" "$FAILED_ZONE")
+			inject_exclude_zones_into_job "EXCLUDE_ZONES" "$ACCUMULATED_EXCLUDE_ZONES"
 		fi
 	fi
 

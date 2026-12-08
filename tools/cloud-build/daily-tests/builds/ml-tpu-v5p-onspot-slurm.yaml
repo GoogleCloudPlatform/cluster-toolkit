@@ -169,10 +169,6 @@ steps:
                 echo "ERROR: ZONE not found" >&2
                 exit 1
               fi
-              if [ -z "\$${LUSTRE_ZONE:-}" ]; then
-                echo "ERROR: LUSTRE_ZONE not found" >&2
-                exit 1
-              fi
 
               set -x
               bash tools/get_binary.sh "${_TEST_PREFIX}"
@@ -188,11 +184,7 @@ steps:
               sed -i 's/^  tpu_static_nodes:.*/  tpu_static_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  tpu_dynamic_max_nodes:.*/  tpu_dynamic_max_nodes: 1/' \$$BLUEPRINT
               sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
-              sed -i -E "s/^([[:space:]]*)remote_mount: lustrefs/\1remote_mount: lustrefs\n\1zone: \$$LUSTRE_ZONE/" \$$BLUEPRINT
-              if ! grep -A1 -m1 "remote_mount: lustrefs" \$$BLUEPRINT | grep "zone: \$$LUSTRE_ZONE" >/dev/null; then
-                echo "ERROR: Failed to inject LUSTRE_ZONE into \$$BLUEPRINT" >&2
-                exit 1
-              fi
+              bash tools/cloud-build/inject_lustre_zone.sh "\$$BLUEPRINT" "\$$LUSTRE_ZONE"
               sed -i 's/machine_type: n2d-standard-4/machine_type: c2-standard-4/g' \$$BLUEPRINT
 
               ENABLE_SPOT="true"

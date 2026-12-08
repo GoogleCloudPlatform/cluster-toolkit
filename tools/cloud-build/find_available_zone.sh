@@ -93,7 +93,11 @@ check_tpu_capacity() {
 		fi
 
 		if ! tpu_create_output=$("${gcloud_tpu_cmd[@]}" 2>&1); then
-			echo "ERROR: Unexpected error during TPU create in ${zone} (${provisioning_model}): ${tpu_create_output}" >&2
+			if echo "${tpu_create_output}" | grep -i -E -- "RESOURCE[_ ]?EXHAUSTED|INSUFFICIENT_CAPACITY|ZONE_RESOURCE_POOL_EXHAUSTED|not enough resources|stockout" >/dev/null; then
+				echo "INFO: Insufficient TPU capacity in ${zone} (${provisioning_model})."
+			else
+				echo "ERROR: Unexpected error during TPU create in ${zone} (${provisioning_model}): ${tpu_create_output}" >&2
+			fi
 		fi
 	done
 
@@ -385,7 +389,7 @@ check_support_machine_type() {
 		if describe_output=$(gcloud compute machine-types describe "${req_type}" \
 			--zone="${zone}" --project="${PROJECT_ID}" --format="value(name)" 2>&1); then
 			SUPPORT_MACHINE_CACHE[$cache_key]=0
-		elif echo "${describe_output}" | grep -q -i -E "was not found|not found"; then
+		elif echo "${describe_output}" | grep -i -E -- "machineTypes/.*not found" >/dev/null; then
 			echo "INFO: Skipping ${zone} - Machine type ${req_type} is not available in ${zone}."
 			SUPPORT_MACHINE_CACHE[$cache_key]=1
 			return 1
@@ -402,16 +406,16 @@ select_lustre_zone() {
 	local region=$1
 	local preferred_zone=${2:-}
 	local candidates
-	candidates=$(echo "${LUSTRE_GCS_CONTENT}" | tr -d '\r' | sed 's/[[:space:]]//g' | grep -x -E "${region}-[a-z]" || true)
+	candidates=$(echo "${LUSTRE_GCS_CONTENT}" | tr -d '\r' | sed 's/[[:space:]]//g' | grep -x -E -- "${region}-[a-z]" || true)
 	if [[ -z "${candidates}" ]]; then
 		echo "INFO: No Managed Lustre candidate zones found in region ${region}."
-		return 1
+		return 2
 	fi
 
 	# Prefer the compute zone itself first when available in the region to minimize cross-zone latency.
-	if [[ -n "${preferred_zone}" ]] && echo "${candidates}" | grep -x -q "${preferred_zone}"; then
+	if [[ -n "${preferred_zone}" ]] && echo "${candidates}" | grep -x -F -- "${preferred_zone}" >/dev/null; then
 		local others
-		others=$(echo "${candidates}" | grep -v -x "${preferred_zone}" || true)
+		others=$(echo "${candidates}" | grep -v -x -F -- "${preferred_zone}" || true)
 		if [[ -n "${others}" ]]; then
 			candidates=$(printf "%s\n%s\n" "${preferred_zone}" "${others}")
 		else
@@ -420,6 +424,7 @@ select_lustre_zone() {
 	fi
 
 	local l_zone
+	local checked_candidate=false
 	while IFS= read -r l_zone; do
 		[[ -z "${l_zone}" ]] && continue
 		if [[ -n "${LUSTRE_EXCLUDE_ZONES:-}" && "${LUSTRE_EXCLUDE_ZONES}" != "none" ]]; then
@@ -428,6 +433,7 @@ select_lustre_zone() {
 				continue
 			fi
 		fi
+		checked_candidate=true
 		if check_lustre_quota "${l_zone}"; then
 			SELECTED_LUSTRE_ZONE="${l_zone}"
 			echo "INFO: Selected Managed Lustre zone: ${SELECTED_LUSTRE_ZONE}"
@@ -437,6 +443,9 @@ select_lustre_zone() {
 		fi
 	done <<<"${candidates}"
 
+	if [[ "${checked_candidate}" == "false" ]]; then
+		return 2
+	fi
 	return 1
 }
 
@@ -464,7 +473,7 @@ if [[ "${CHECK_LUSTRE:-false}" == "true" || "${LUSTRE_ONLY:-false}" == "true" ]]
 			echo "ERROR: Failed to read ${LUSTRE_OPTIONS_GCS_PATH}." >&2
 			exit 1
 		fi
-		if [[ -z "${LUSTRE_GCS_CONTENT}" ]]; then
+		if [[ -z "${LUSTRE_GCS_CONTENT//[[:space:]]/}" ]]; then
 			echo "ERROR: No valid zones found in ${LUSTRE_OPTIONS_GCS_PATH}" >&2
 			exit 1
 		fi
@@ -479,9 +488,14 @@ fi
 
 if [[ "${LUSTRE_ONLY:-false}" == "true" ]]; then
 	REGION="${ZONE%-*}"
-	if select_lustre_zone "${REGION}" "${ZONE}"; then
+	lustre_rc=0
+	select_lustre_zone "${REGION}" "${ZONE}" || lustre_rc=$?
+	if [[ "${lustre_rc}" -eq 0 ]]; then
 		SELECTED_ZONE="${ZONE}"
 		SUCCESS=true
+	elif [[ "${lustre_rc}" -eq 2 ]]; then
+		echo "ERROR: No non-excluded Managed Lustre candidate zones remain in ${REGION}." >&2
+		exit 1
 	fi
 else
 	if ! GCS_CONTENT=$(gcloud storage cat "${OPTIONS_GCS_PATH}"); then
@@ -514,6 +528,7 @@ else
 		fi
 	fi
 
+	reached_transient_probe=false
 	for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 		echo "INFO: Trying provisioning model: ${PROVISIONING_MODEL}"
 
@@ -529,11 +544,12 @@ else
 			fi
 
 			if [[ "${CHECK_FILESTORE:-false}" == "true" ]]; then
-				if ! echo "${FILESTORE_ZONES}" | grep -x -E -q "${ZONE}|${REGION}"; then
+				if ! echo "${FILESTORE_ZONES}" | grep -x -E -- "${ZONE}|${REGION}" >/dev/null; then
 					echo "INFO: Skipping ${ZONE} - Filestore not available in this zone or region."
 					continue
 				fi
 				if ! check_filestore_quota "${REGION}"; then
+					reached_transient_probe=true
 					echo "INFO: Skipping ${ZONE} - Filestore quota check failed in region ${REGION}."
 					continue
 				fi
@@ -547,11 +563,12 @@ else
 					fi
 				fi
 
-				if ! echo "${LUSTRE_ZONES}" | grep -x -q "${ZONE}"; then
+				if ! echo "${LUSTRE_ZONES}" | grep -x -F -- "${ZONE}" >/dev/null; then
 					echo "INFO: Skipping ${ZONE} - Managed Lustre not available in this zone."
 					continue
 				fi
 				if ! check_lustre_quota "${ZONE}"; then
+					reached_transient_probe=true
 					echo "INFO: Skipping ${ZONE} - Lustre quota check failed in zone ${ZONE}."
 					continue
 				fi
@@ -559,6 +576,7 @@ else
 
 			# Check region for support VMs.
 			if ! check_cpu_quota "${REGION}"; then
+				reached_transient_probe=true
 				echo "INFO: Skipping ${ZONE} - CPU quota check failed in region ${REGION}."
 				continue
 			fi
@@ -569,7 +587,12 @@ else
 
 			# Pre-check that at least one Managed Lustre zone exists in this region before probing compute capacity.
 			if [[ "${CHECK_LUSTRE:-false}" == "true" && -n "${LUSTRE_OPTIONS_GCS_PATH:-}" ]]; then
-				if ! select_lustre_zone "${REGION}" "${ZONE}"; then
+				lustre_rc=0
+				select_lustre_zone "${REGION}" "${ZONE}" || lustre_rc=$?
+				if [[ "${lustre_rc}" -ne 0 ]]; then
+					if [[ "${lustre_rc}" -eq 1 ]]; then
+						reached_transient_probe=true
+					fi
 					echo "INFO: No Managed Lustre zone available in region ${REGION} for compute zone ${ZONE}. Skipping ${ZONE}."
 					continue
 				fi
@@ -577,6 +600,7 @@ else
 				SELECTED_LUSTRE_ZONE="${ZONE}"
 			fi
 
+			reached_transient_probe=true
 			local_compute_ok=false
 			if [[ "${MACHINE_TYPE}" == "tpu" ]]; then
 				if check_tpu_capacity "${ZONE}" "${PROVISIONING_MODEL}"; then
@@ -619,6 +643,10 @@ if [[ "${SUCCESS}" == "true" ]]; then
 		export PROVISIONING_MODEL="${PROVISIONING_MODEL}"
 	fi
 else
+	if [[ "${LUSTRE_ONLY:-false}" != "true" && "${reached_transient_probe:-false}" != "true" ]]; then
+		echo "ERROR: All candidate zones were eliminated before reaching any quota or capacity probe." >&2
+		exit 1
+	fi
 	echo "--- DEPLOYMENT FAILED(Couldn't find a zone to deploy) ---" >&2
 	exit 1
 fi
