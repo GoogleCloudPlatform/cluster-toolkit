@@ -146,14 +146,33 @@ class TestIntegrationTestsMeta(unittest.TestCase):
             raw_text = yf.read()
         if "emergency-hotfix-priority" in raw_text:
             subs = y.get("substitutions") or {}
-            if "_HEAD_BRANCH" not in subs:
-                self.fail(
-                    f"{path} uses emergency-hotfix-priority and must default _HEAD_BRANCH in substitutions"
+            for reserved_sub in ("_HEAD_BRANCH", "_HEAD_REPO_URL"):
+                if reserved_sub in subs:
+                    self.fail(
+                        f"{path} must not define {reserved_sub} in substitutions (it shadows Cloud Build's built-in PR substitution)"
+                    )
+            steps_with_priority = [
+                s for s in (y.get("steps") or [])
+                if any("emergency-hotfix-priority" in str(a) for a in (s.get("args") or []))
+                or "emergency-hotfix-priority" in str(s.get("script") or "")
+            ]
+            self.assertTrue(steps_with_priority, msg=f"{path} missing step for emergency-hotfix-priority")
+            for step in steps_with_priority:
+                step_env = set(step.get("env") or [])
+                self.assertIn(
+                    "_HEAD_BRANCH=$_HEAD_BRANCH",
+                    step_env,
+                    msg=f"{path} must pass _HEAD_BRANCH via step env",
+                )
+                self.assertIn(
+                    "_HEAD_REPO_URL=$_HEAD_REPO_URL",
+                    step_env,
+                    msg=f"{path} must pass _HEAD_REPO_URL via step env",
                 )
             self.assertRegex(
                 raw_text,
-                r'if\s+\[\s*"\$\{_TEST_PREFIX\}"\s*==\s*"hotfix-"\s*\]\s*&&\s*\[\[\s*"\$\{_HEAD_BRANCH\}"\s*==\s*hotfix-\*\s*\]\]',
-                msg=f"{path} must gate emergency-hotfix-priority on _HEAD_BRANCH == hotfix-*",
+                r'if\s+\[\s*"\$\{_TEST_PREFIX\}"\s*==\s*"hotfix-"\s*\]\s*&&\s*\[\s*"\$\$_HEAD_REPO_URL"\s*==\s*"https://github\.com/GoogleCloudPlatform/cluster-toolkit"\s*\]\s*&&\s*\[\[\s*"\$\$_HEAD_BRANCH"\s*==\s*hotfix-\*\s*\]\]',
+                msg=f"{path} must gate emergency-hotfix-priority on same-repo _HEAD_REPO_URL and _HEAD_BRANCH == hotfix-* via step env",
             )
 
     def test_integration_tests_meta(self) -> None:

@@ -25,7 +25,6 @@ tags:
 substitutions:
   _PROVISIONING_MODEL: ""
   _TEST_PREFIX: "" # Default to no prefix
-  _HEAD_BRANCH: "" # Default for non-PR triggers (populated by Cloud Build on PR triggers)
   _ZONE: "" # Optional zone override for manual debugging
   _EXCLUDE_ZONES: "europe-west2-b europe-west2-c europe-west3-a europe-west3-b europe-west3-c europe-west1-c" # Excluded due to persistent NCCL bandwidth degradation in these zones (~0.25 GB/s vs >= 100 GB/s threshold)
 
@@ -48,6 +47,9 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
@@ -56,7 +58,7 @@ steps:
     OPTIONS_BUCKET="hpc-ctk1357"
 
     # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ] && [[ "${_HEAD_BRANCH}" == hotfix-* ]]; then
+    if [ "${_TEST_PREFIX}" == "hotfix-" ] && [ "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" ] && [[ "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
