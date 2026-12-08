@@ -79,6 +79,7 @@ func handleClientError(e error) error {
 
 const (
 	testApisEnabledName               = "test_apis_enabled"
+	testMLDiagnosticsApisName         = "test_ml_diagnostics_apis"
 	testProjectExistsName             = "test_project_exists"
 	testRegionExistsName              = "test_region_exists"
 	testZoneExistsName                = "test_zone_exists"
@@ -93,6 +94,7 @@ const (
 func implementations() map[string]func(config.Blueprint, config.Dict) error {
 	return map[string]func(config.Blueprint, config.Dict) error{
 		testApisEnabledName:               testApisEnabled,
+		testMLDiagnosticsApisName:         testMLDiagnosticsApis,
 		testProjectExistsName:             testProjectExists,
 		testRegionExistsName:              testRegionExists,
 		testZoneExistsName:                testZoneExists,
@@ -267,6 +269,7 @@ func defaults(bp config.Blueprint) []config.Validator {
 			Inputs:    inputs,
 		})
 	}
+	defaults = append(defaults, defaultMLDiagnosticsAPIValidators(bp)...)
 
 	if projectIDExists && regionExists {
 		defaults = append(defaults, config.Validator{
