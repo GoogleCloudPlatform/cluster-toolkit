@@ -72,6 +72,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -146,12 +147,6 @@ steps:
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
-              if [ -z "\$${ZONE:-}" ]; then
-                echo "ERROR: No available zone found." >&2
-                exit 1
-              fi
-              REGION="\$${ZONE%-*}"
-              echo "Selected zone: \$$ZONE (region: \$$REGION)"
 
               # adding vm to act as remote node
               echo '  - id: remote-node'                     >> \$$SG_EXAMPLE
@@ -169,6 +164,23 @@ steps:
               echo '      image_type: UBUNTU_CONTAINERD'        >> \$$SG_EXAMPLE
               echo '      machine_type: e2-standard-4'          >> \$$SG_EXAMPLE
               echo '      host_maintenance_interval: AS_NEEDED' >> \$$SG_EXAMPLE
+
+              python3 -c '
+              import sys, yaml
+              path = sys.argv[1]
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              cluster = next(
+                  m for g in data.get("deployment_groups", [])
+                  for m in g.get("modules", [])
+                  if m.get("id") == "gke_cluster"
+              )
+              settings = cluster.setdefault("settings", {})
+              settings["system_node_pool_machine_type"] = "n2d-standard-4"
+              settings["system_node_pool_zones"] = "\$(vars.zones)"
+              with open(path, "w") as f:
+                  yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
+              ' "\$$SG_EXAMPLE"
 
               IP=\$(curl ifconfig.me)
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$SG_EXAMPLE

@@ -16,14 +16,15 @@
 # Trap function that runs the rescue playbook (terraform destroy)
 # if the pod is terminated by Kueue, fails, or is cancelled.
 # Expects variables: RUN_CLEANUP, DEPLOYMENT_NAME, ANSIBLE_PID
-cleanup_pod() {
+# Non-exiting teardown shared by cleanup_pod and wrappers that run extra cleanup steps.
+run_cleanup_pod() {
 	local exit_code=${1:-$?}
 	trap '' SIGTERM SIGINT
 	trap - EXIT ERR
 	set +e
 
 	if [ "${RUN_CLEANUP:-false}" = "false" ]; then
-		exit "$exit_code"
+		return "$exit_code"
 	fi
 	if [ "$exit_code" -eq 0 ]; then exit_code=1; fi
 
@@ -52,5 +53,10 @@ cleanup_pod() {
 	ansible-playbook /workspace/cleanup-playbook.yml -e deployment_name="$DEPLOYMENT_NAME" -e workspace="/workspace" || true
 
 	echo "Graceful cleanup finished."
-	exit "$exit_code"
+	return "$exit_code"
+}
+
+cleanup_pod() {
+	run_cleanup_pod "${1:-$?}"
+	exit $?
 }

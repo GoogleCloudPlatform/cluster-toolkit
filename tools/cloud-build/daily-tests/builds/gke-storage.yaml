@@ -157,49 +157,40 @@ steps:
                 if [ -n "\$${1:-}" ]; then
                   exit_code="\$${1}"
                 fi
-                trap '' SIGTERM SIGINT
-                trap - EXIT ERR
-                set +e
+                run_cleanup_pod "\$${exit_code}"
+                exit_code=\$$?
 
-                # Kill and wait on ANSIBLE_PID in the parent shell because bash wait
-                # only works on direct children of the current shell process.
-                if [ "\$${RUN_CLEANUP:-false}" = "true" ]; then
-                  if [ -n "\$${ANSIBLE_PID:-}" ]; then
-                    kill -TERM "\$${ANSIBLE_PID}" 2>/dev/null || true
-                    wait "\$${ANSIBLE_PID}" 2>/dev/null || true
-                    unset ANSIBLE_PID
-                    echo "Waiting 15s for Terraform to release GCS backend state locks..."
-                    sleep 15
-                  fi
-                  (
-                    cleanup_pod "\$${exit_code}"
-                  )
-                  exit_code=\$$?
-                fi
-
-                if [ -n "\$${ZONE:-}" ]; then
-                  local pool pool_deleted attempt delete_output
-                  for pool in "\$${CREATED_POOLS[@]}"; do
-                    echo "Cleaning up storage pool \$${pool} in \$${ZONE}..."
-                    pool_deleted=false
-                    for attempt in {1..12}; do
+                if [ -n "\$${ZONE:-}" ] && [ "\$${#CREATED_POOLS[@]}" -gt 0 ]; then
+                  local -a remaining_pools=("\$${CREATED_POOLS[@]}")
+                  local -a next_pools=()
+                  local attempt pool delete_output
+                  for attempt in {1..12}; do
+                    next_pools=()
+                    for pool in "\$${remaining_pools[@]}"; do
+                      echo "Cleaning up storage pool \$${pool} in \$${ZONE} (attempt \$${attempt}/12)..."
                       if delete_output=\$(gcloud compute storage-pools delete "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet 2>&1); then
-                        pool_deleted=true
-                        break
+                        continue
                       elif [[ "\$${delete_output}" == *"was not found"* || "\$${delete_output}" == *"NOT_FOUND"* ]]; then
-                        pool_deleted=true
-                        break
+                        continue
                       fi
                       echo "Delete attempt \$${attempt}/12 for \$${pool} failed: \$${delete_output}" >&2
-                      if [ "\$${attempt}" -lt 12 ]; then
-                        echo "Waiting 15s for disks to detach before retrying deletion of \$${pool}..."
-                        sleep 15
-                      fi
+                      next_pools+=("\$${pool}")
                     done
-                    if [ "\$${pool_deleted}" != "true" ]; then
-                      echo "ERROR: Failed to delete storage pool \$${pool} in \$${ZONE} after 12 attempts." >&2
+                    remaining_pools=("\$${next_pools[@]}")
+                    if [ "\$${#remaining_pools[@]}" -eq 0 ]; then
+                      break
+                    fi
+                    if [ "\$${attempt}" -lt 12 ]; then
+                      echo "Waiting 15s for disks to detach before retrying deletion of: \$${remaining_pools[*]}..."
+                      sleep 15
                     fi
                   done
+                  if [ "\$${#remaining_pools[@]}" -gt 0 ]; then
+                    echo "ERROR: Failed to delete storage pool(s) in \$${ZONE} after 12 attempts: \$${remaining_pools[*]}" >&2
+                    if [ "\$${exit_code}" -eq 0 ]; then
+                      exit_code=1
+                    fi
+                  fi
                 fi
                 exit "\$${exit_code}"
               }
@@ -215,12 +206,6 @@ steps:
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
-              if [ -z "\$${ZONE:-}" ]; then
-                echo "ERROR: No available zone found." >&2
-                exit 1
-              fi
-              REGION="\$${ZONE%-*}"
-              echo "Selected zone: \$$ZONE (region: \$$REGION)"
 
               # adding vm to act as remote node
               echo '  - id: remote-node'                     >> \$$SG_EXAMPLE

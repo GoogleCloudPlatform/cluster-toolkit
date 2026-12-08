@@ -71,6 +71,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -140,14 +141,8 @@ steps:
               RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              bash tools/add_ttl_label.sh \$$BLUEPRINT
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
-              if [ -z "\$${ZONE:-}" ]; then
-                echo "ERROR: No available zone found." >&2
-                exit 1
-              fi
-              REGION="\$${ZONE%-*}"
-              echo "Selected zone: \$$ZONE (region: \$$REGION)"
+              bash tools/add_ttl_label.sh \$$BLUEPRINT
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \

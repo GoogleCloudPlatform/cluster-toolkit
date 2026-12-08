@@ -79,6 +79,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -161,11 +162,6 @@ steps:
               RUN_CLEANUP=true
               echo "Sourcing wait_for_available_zone.sh to determine zone."
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
-              if [ -z "\$${ZONE:-}" ]; then
-                echo "ERROR: ZONE not found" >&2
-                exit 1
-              fi
-              REGION="\$${ZONE%-*}"
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               BUILD_ID_FULL=\$$BUILD_ID
@@ -179,26 +175,25 @@ steps:
               with open(path) as f:
                   data = yaml.safe_load(f)
               exotic = {"a2-ultragpu-8g", "a2-megagpu-16g", "h3-standard-88", "c3-highcpu-176"}
+              found = set()
               replaced = []
               for g in data.get("deployment_groups", []):
                   for m in g.get("modules", []):
                       s = m.get("settings", {})
-                      if s.get("machine_type") in exotic:
+                      mt = s.get("machine_type")
+                      if mt in exotic:
+                          found.add(mt)
                           s["machine_type"] = "n2-standard-2"
                           if s.get("bandwidth_tier") == "tier_1_enabled":
                               s["bandwidth_tier"] = "gvnic_enabled"
                           if m.get("id") in ("a2_8_nodeset", "a2_16_nodeset"):
                               s.pop("node_conf", None)
                           replaced.append(m.get("id"))
-              assert replaced, f"No exotic machine types substituted in {path}"
+              assert found == exotic, f"Missing exotic machine types {sorted(exotic - found)} in {path}"
               with open(path, "w") as f:
                   yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
               print("Substituted exotic nodesets:", replaced)
               ' "\$$BLUEPRINT"
-              if grep -Eq 'machine_type: (a2-ultragpu-8g|a2-megagpu-16g|h3-standard-88|c3-highcpu-176)' "\$$BLUEPRINT"; then
-                echo "ERROR: Exotic machine types remain in \$$BLUEPRINT" >&2
-                exit 1
-              fi
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" \

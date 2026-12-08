@@ -1383,6 +1383,65 @@ process_storage_buckets() {
 	log "INFO" "Finished processing Storage Buckets. $count buckets actioned."
 }
 
+process_storage_pools() {
+	log "INFO" "--- Processing: Hyperdisk Storage Pools ---"
+	local pools_data name zone creation_time build_prefix deployment
+	if ! pools_data=$(gcloud compute storage-pools list --project="$PROJECT_ID" \
+		--filter="creationTimestamp < '$CUTOFF_TIME'" \
+		--sort-by=name \
+		--format="value(name,zone.basename(),creationTimestamp)"); then
+		log "ERROR" "Failed to list Hyperdisk Storage Pools."
+		((ERROR_COUNT++)) || true
+		return 0
+	fi
+
+	if [[ -z "$pools_data" ]]; then
+		log "INFO" "No Hyperdisk Storage Pools found matching criteria (older than $CUTOFF_TIME)."
+		return 0
+	fi
+
+	local count=0
+	while IFS=$'\t' read -r name zone creation_time; do
+		[[ -z "$name" || -z "$zone" ]] && continue
+
+		# Safety filter: only delete build-scoped pools created by gke-storage.yaml.
+		# Static test-pool-balanced and test-pool-throughput pools do not match and are preserved.
+		if [[ ! "$name" =~ ^test-pool-(balanced|throughput)-([a-z0-9]{6})$ ]]; then
+			log "SKIP" "Storage Pool $name ($zone) is not a build-scoped test pool. Skipping."
+			continue
+		fi
+		build_prefix="${BASH_REMATCH[2]}"
+
+		# Defense-in-depth cutoff check on top of --filter (storage pools do not support TTL labels).
+		if is_newer "$creation_time"; then
+			log "SKIP" "Storage Pool $name (created: $creation_time) was created after cutoff time."
+			continue
+		fi
+
+		if is_excluded "$name"; then
+			continue
+		fi
+
+		# Protect pools whose matching deployment is protected (e.g. active time-to-live label or cutoff).
+		deployment="gke-storage-${build_prefix}"
+		if [[ -n "${PROTECTED_DEPLOYMENTS[${deployment}]:-}" ]]; then
+			log "SKIP" "Storage Pool $name ($zone) belongs to protected deployment '${deployment}'."
+			continue
+		fi
+
+		# Protect pools belonging to an ongoing (QUEUED or WORKING) Cloud Build.
+		if [[ -n "${ACTIVE_BUILD_PREFIXES[${build_prefix}]:-}" ]]; then
+			log "SKIP" "Storage Pool $name ($zone) matches active Cloud Build prefix: ${build_prefix}"
+			continue
+		fi
+
+		execute_delete "Hyperdisk Storage Pool" "$name" "($zone)" \
+			gcloud compute storage-pools delete "$name" --project="$PROJECT_ID" --zone="$zone" --quiet
+		((count++)) || true
+	done <<<"$pools_data"
+	log "INFO" "Finished processing Hyperdisk Storage Pools. $count storage pools actioned."
+}
+
 process_subnetworks() {
 	log "INFO" "--- Processing: Subnetworks ---"
 	local subnets
@@ -1568,6 +1627,7 @@ main() {
 	# --- Phase 6: Storage Buckets Cleanup ---
 	log "INFO" "--- PHASE 6: Deleting Storage Buckets ---"
 	process_storage_buckets
+	process_storage_pools
 
 	log "INFO" "CLEANUP RUN FINISHED for project: $PROJECT_ID"
 
