@@ -95,9 +95,9 @@ Inspect `kubectl config current-context`, `<deployment_dir>/.ghpc/artifacts/`, a
 
 | Request Type | Action |
 | :--- | :--- |
-| Queued/unadmitted workload (`Suspended`, `Inadmissible`, `Admitted: False`, borrowing, preemption, DWS, TAS) | Read [`skills/gke-kueue-debugging/SKILL.md`](../gke-kueue-debugging/SKILL.md) |
-| Migrating `xpk` commands, scripts, or docs | Read [`skills/xpk-to-clustertoolkit/SKILL.md`](../xpk-to-clustertoolkit/SKILL.md) |
-| Blueprint edits (`enable_gcsfuse_csi: true`, dynamic TPU slicing) | Read [`skills/cluster-blueprint-assistant/SKILL.md`](../cluster-blueprint-assistant/SKILL.md) (no `gcluster deploy` here) |
+| Queued/unadmitted workload (`Suspended`, `Inadmissible`, `Admitted: False`, borrowing, preemption, DWS, TAS) | Use the `gke-kueue-debugging` skill (`skills/gke-kueue-debugging/SKILL.md`) |
+| Migrating `xpk` commands, scripts, or docs | Use the `xpk-to-clustertoolkit` skill (`skills/xpk-to-clustertoolkit/SKILL.md`) |
+| Blueprint edits (`enable_gcsfuse_csi: true`, dynamic TPU slicing) | Use the `cluster-blueprint-assistant` skill (`skills/cluster-blueprint-assistant/SKILL.md`) (no `gcluster deploy` here) |
 | Slurm jobs (`sbatch`, `scancel`, `squeue`) | Out of scope (`gcluster job` targets GKE/Kubernetes only) |
 
 ## 1. Target Context & Live `--help`
@@ -186,5 +186,5 @@ kubectl --context <ctx> get events -n <ns> --sort-by=.metadata.creationTimestamp
 (umask 077 && out="$(mktemp "${TMPDIR:-/tmp}/gcluster-inspect-XXXXXX")" && trap 'rm -f "$out"' EXIT && gcluster job inspect [--name <job-name>] --show --output "$out" --project <project> --cluster <cluster> --location <location> --gke-namespace <ns>)
 ```
 
-- `Suspended` -> hand off to [`skills/gke-kueue-debugging/SKILL.md`](../gke-kueue-debugging/SKILL.md).
+- `Suspended` -> hand off to the `gke-kueue-debugging` skill (`skills/gke-kueue-debugging/SKILL.md`).
 - `Running` with `Pending` or `ImagePullBackOff` pods -> stay in this skill; check pod events and `roles/artifactregistry.reader` on the node pool SA.

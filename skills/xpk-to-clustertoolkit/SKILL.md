@@ -40,7 +40,7 @@ Toolkit (`gcluster`). Your goal is to automate the translation of `xpk` commands
 found in Markdown files and Bash scripts into their equivalent Cluster Toolkit
 representations.
 
-> **Post-translation execution handoff:** Translate `xpk` commands and scripts with this skill first. Before executing translated `gcluster job submit` commands—or handling container packaging, pinned preflight, secrets, or job startup observation—load [`skills/cluster-job-submit/SKILL.md`](../cluster-job-submit/SKILL.md).
+> **Post-translation execution handoff:** Translate `xpk` commands and scripts with this skill first. Before executing translated `gcluster job submit` commands—or handling container packaging, pinned preflight, secrets, or job startup observation—use the `cluster-job-submit` skill (`skills/cluster-job-submit/SKILL.md`).
 
 ## Canonical Documentation & Reference Tier
 
