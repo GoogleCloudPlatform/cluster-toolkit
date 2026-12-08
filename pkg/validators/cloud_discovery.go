@@ -29,38 +29,27 @@ import (
 // was triggered and discovery should stop immediately to avoid console spam.
 var errSoftWarning = errors.New("abort")
 
-// isSoftWarningAPIError reports whether err represents a permission issue (403)
-// or a disabled/unused API error (400), returning the HTTP status code and true if so.
-func isSoftWarningAPIError(err error) (int, bool) {
-	var gerr *googleapi.Error
-	if !errors.As(err, &gerr) || gerr == nil {
-		return 0, false
-	}
-	// 403 is always a Soft Warning (Permission)
-	if gerr.Code == 403 {
-		return gerr.Code, true
-	}
-
-	// 400 is ONLY a Soft Warning if it's about the API not being enabled/used.
-	// If it's an "Invalid Value" (like your custom machine error), it should be a Hard Failure.
-	lower := strings.ToLower(gerr.Message)
-	if gerr.Code == 400 && (strings.Contains(lower, "not enabled") || strings.Contains(lower, "not been used")) {
-		return gerr.Code, true
-	}
-	return 0, false
-}
-
 // getSoftWarningMessage checks if a Google Cloud API error represents a permission issue (403)
 // or a disabled API (400). When these occur, it prints a warning to the console
 // and returns true, signaling the validator to "skip" the check rather than failing the deployment.
 func getSoftWarningMessage(err error, validatorName, projectID, apiName, permission string) (string, bool) {
-	code, isSoft := isSoftWarningAPIError(err)
-	if !isSoft {
-		return "", false
+	var gerr *googleapi.Error
+	if errors.As(err, &gerr) {
+		// 403 is always a Soft Warning (Permission)
+		is403 := gerr.Code == 403
+
+		// 400 is ONLY a Soft Warning if it's about the API not being enabled/used.
+		// If it's an "Invalid Value" (like your custom machine error), it should be a Hard Failure.
+		isAPIOff := gerr.Code == 400 && (strings.Contains(strings.ToLower(gerr.Message), "not enabled") ||
+			strings.Contains(strings.ToLower(gerr.Message), "not been used"))
+
+		if is403 || isAPIOff {
+			msg := fmt.Sprintf("\n[!] WARNING (%d): validator %q for project %q. Identity lacks permissions. Skipping check.\n", gerr.Code, validatorName, projectID)
+			msg += fmt.Sprintf("    Hint: Ensure %s is enabled and check IAM permissions (%s).\n", apiName, permission)
+			return msg, true
+		}
 	}
-	msg := fmt.Sprintf("\n[!] WARNING (%d): validator %q for project %q. Identity lacks permissions. Skipping check.\n", code, validatorName, projectID)
-	msg += fmt.Sprintf("    Hint: Ensure %s is enabled and check IAM permissions (%s).\n", apiName, permission)
-	return msg, true
+	return "", false
 }
 
 // resolveStringSetting evaluates val against bp and safely returns its string value,

@@ -37,10 +37,6 @@ var newComputeService = func(ctx context.Context) (*compute.Service, error) {
 	return compute.NewService(ctx)
 }
 
-var newServiceUsageService = func(ctx context.Context, projectID string) (*serviceusage.Service, error) {
-	return serviceusage.NewService(ctx, option.WithQuotaProject(projectID))
-}
-
 func getErrorReason(err googleapi.Error) (string, map[string]interface{}) {
 	for _, d := range err.Details {
 		m, ok := d.(map[string]interface{})
@@ -48,8 +44,7 @@ func getErrorReason(err googleapi.Error) (string, map[string]interface{}) {
 			continue
 		}
 		if reason, ok := m["reason"].(string); ok {
-			meta, _ := m["metadata"].(map[string]interface{})
-			return reason, meta
+			return reason, m["metadata"].(map[string]interface{})
 		}
 	}
 	return "", nil
@@ -103,7 +98,7 @@ func TestApisEnabled(projectID string, requiredAPIs []string) error {
 
 	ctx := context.Background()
 
-	s, err := newServiceUsageService(ctx, projectID)
+	s, err := serviceusage.NewService(ctx, option.WithQuotaProject(projectID))
 	if err != nil {
 		return handleClientError(err)
 	}
