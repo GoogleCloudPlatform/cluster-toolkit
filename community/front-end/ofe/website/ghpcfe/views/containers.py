@@ -123,7 +123,7 @@ class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
                             # Double '$' escapes Cloud Build template substitution
                             # so bash receives literal positional parameters.
                             'printf "%s" "$$1" | docker login --username="$$2" --password-stdin -- "$$3"',
-                            "docker-login",
+                            "docker-login",  # $0 placeholder for bash -c
                             registry_password.replace("$", "$$"),
                             registry_username.replace("$", "$$"),
                             source_repo.replace("$", "$$"),
@@ -131,10 +131,21 @@ class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
                     )
                 ]
 
+            escaped_source = source_uri.replace("$", "$$")
+            escaped_dest = dest_image.replace("$", "$$")
             build_steps.extend([
-                cloudbuild_v1.BuildStep(name="gcr.io/cloud-builders/docker", args=["pull", source_uri]),
-                cloudbuild_v1.BuildStep(name="gcr.io/cloud-builders/docker", args=["tag", source_uri, dest_image]),
-                cloudbuild_v1.BuildStep(name="gcr.io/cloud-builders/docker", args=["push", dest_image])
+                cloudbuild_v1.BuildStep(
+                    name="gcr.io/cloud-builders/docker",
+                    args=["pull", "--", escaped_source],
+                ),
+                cloudbuild_v1.BuildStep(
+                    name="gcr.io/cloud-builders/docker",
+                    args=["tag", "--", escaped_source, escaped_dest],
+                ),
+                cloudbuild_v1.BuildStep(
+                    name="gcr.io/cloud-builders/docker",
+                    args=["push", "--", escaped_dest],
+                ),
             ])
 
             #build = cloudbuild_v1.Build(steps=build_steps, timeout=duration_pb2.Duration(seconds=3600))
