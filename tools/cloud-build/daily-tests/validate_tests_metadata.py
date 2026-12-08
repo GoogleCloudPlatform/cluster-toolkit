@@ -17,7 +17,6 @@ import glob
 import os
 import yaml # pip install pyyaml
 import re
-import tempfile
 from typing import Optional
 import itertools
 
@@ -203,11 +202,7 @@ class TestIntegrationTestsMeta(unittest.TestCase):
         self.check_hotfix_priority_gating(path, y)
 
     def _parse_yaml_fixture(self, content: str) -> tuple[str, dict]:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = os.path.join(tmpdir, "fixture.yaml")
-            with open(path, "w", encoding="utf-8") as tf:
-                tf.write(content)
-            return path, read_yaml(path)
+        return "fixture.yaml", yaml.safe_load(content) or {}
 
     def test_hotfix_priority_gating_valid_and_comment_only(self) -> None:
         valid_yaml = """
