@@ -252,9 +252,6 @@ func checkMLDiagnosticsAPIsForProject(target mlDiagnosticsTarget) {
 		warnServiceUsageError(target.projectID, err)
 		return
 	}
-	if resp == nil {
-		return
-	}
 	disabled := disabledMLDiagnosticsAPIs(resp.Services, required)
 	if len(disabled) == 0 {
 		return
