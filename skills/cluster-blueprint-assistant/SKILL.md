@@ -19,7 +19,7 @@ description: >
   GKE, Batch; CPU, GPU, TPU) and modules with gcluster: inspect module inputs,
   outputs, use: wiring, and GCP APIs; tune nodes, machine types, zones,
   Spot/reservations, Lustre/Filestore; or fix expand/create/deploy errors.
-compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv), gcluster_bundle, or a Cluster Toolkit source checkout."
+compatibility: "Works with gcluster installed via PyPI (uv tool install / pipx install / pip in a venv, with gcluster init), gcluster_bundle, or a Cluster Toolkit source checkout."
 metadata:
   author: GoogleCloudPlatform
   status: experimental
@@ -48,8 +48,8 @@ Every reference to `gcluster` or `./gcluster` below applies to **any** invocatio
 
 1. **Start from `./gcluster explain` or the catalog, never from scratch, and never read `.tf` files.** Run
    `./gcluster explain <specs...>` (e.g. `./gcluster explain slurm a3u lustre`) or
-   read [`skills/cluster-blueprint-assistant/references/catalog.yaml`](references/catalog.yaml) (and [`llms.txt`](../../llms.txt) /
-   [`llms-full.txt`](../../llms-full.txt)) to find an existing
+   read [`skills/cluster-blueprint-assistant/references/catalog.yaml`](references/catalog.yaml) (or `llms.txt` /
+   `llms-full.txt` in a repo checkout or `<prefix>/share/cluster-toolkit/`) to find an existing
    blueprint under `examples/` or `community/examples/` that already matches the
    request. **Never open, read, `cat`, or `grep` any `.tf` file (`variables.tf`,
    `outputs.tf`, `main.tf`), and never run recursive directory searches (`grep -r`,
@@ -254,7 +254,7 @@ Use `./gcluster explain` or search [`skills/cluster-blueprint-assistant/referenc
 ./gcluster expand <blueprint.yaml> --vars project_id=<project>
 
 # Or search the catalog directly by scheduler, machine type, storage, or module source
-# (in a checkout: skills/...; from a PyPI install: <prefix>/share/cluster-toolkit/skills/...):
+# (in a checkout: skills/...; after gcluster init: .agents/skills/... or .claude/skills/...; from a PyPI install: <prefix>/share/cluster-toolkit/skills/...):
 grep -n "scheduler: slurm" skills/cluster-blueprint-assistant/references/catalog.yaml
 grep -n "managed-lustre" skills/cluster-blueprint-assistant/references/catalog.yaml
 ```
