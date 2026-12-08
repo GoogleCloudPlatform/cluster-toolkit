@@ -254,6 +254,122 @@ To make releases more identifiable, the module generates deterministic Helm rele
 #### 3. Re-deployment Conflicts
 If a deployment fails, the `atomic = true` setting ensures that Helm automatically rolls back the release, preventing the cluster from being left in a "half-applied" state. If you encounter persistent conflicts during re-deployment due to immutable fields, you may need to manually delete the resource or the Helm release before re-applying.
 
+### Migrating Helm release names from versions prior to v1.105.0
+
+In Cluster Toolkit `v1.105.0`, caller modules (`gke-cluster`, `pre-existing-gke-cluster`, `gke-storage`, `gke-node-pool`, and `community/modules/compute/gke-nodeset`) and example blueprints switched from path- or content-hashed fallback Helm release names (such as `manifest-gke-network-paramset-<hash>-<idx>` or `manifest-kubectl-apply-raw-<hash>-<idx>`) to explicit, deterministic names (such as `manifest-netparam-<network_name>`, `manifest-netobj-<network_name>`, `manifest-inference-gateway`, `manifest-sc-<storage_type>`, `manifest-ns-<namespace>`, `manifest-pvc-<prefix>-<idx>`, `manifest-gpudir-<pool>-nic<idx>`, `manifest-dranet-<pool>`, and `manifest-nodeset-<nodeset_name>`).
+
+Because `kubectl-apply` keys its `for_each` map by release name and `helm_release.name` is immutable (`ForceNew: true`), Terraform `moved` and `import` blocks cannot rename these releases in-place. Upgrading an existing pre-`v1.105.0` deployment without migrating first plans an unsequenced destroy and create, which causes either:
+
+* **Helm ownership conflicts** (if create runs first),
+* **GKE Warden admission webhook failures** rejecting deletion of referenced `GKENetworkParamSet` resources on multi-network clusters (if destroy runs first), or
+* **Critical data loss on `gke-storage` deployments**, where destroying a legacy `manifest-kubectl-apply-raw-<hash>-<idx>` release managing a Namespace or PVC (replaced in `v1.105.0+` by `manifest-ns-*` and `manifest-pvc-*`) deletes the Kubernetes Namespace, PVCs, and—when `sc_reclaim_policy` is `Delete`—the underlying persistent volumes.
+
+> **WARNING:** Never run `gcluster deploy` or `terraform apply` on an upgraded pre-`v1.105.0` deployment if `terraform plan` shows any `helm_release` scheduled for destruction—especially for `gke-storage` (legacy `manifest-kubectl-apply-raw-*` releases managing namespaces or PVCs), namespaces, or CRDs.
+
+#### Step-by-step in-place migration procedure
+
+**Prerequisites:** Ensure you have `terraform` (`>= 1.12.2`), `helm`, `jq`, and `kubectl` configured with permissions to read and delete Helm release `Secret` objects (typically in the `default` namespace) and to label and annotate the target Kubernetes resources.
+
+This procedure applies to all affected modules and manifests—`gke-cluster` (`manifest-netparam-*`, `manifest-netobj-*`, and `manifest-inference-gateway` when `enable_inference_gateway: true`), `pre-existing-gke-cluster` (`manifest-netparam-*`, `manifest-netobj-*`), `gke-storage` (`manifest-sc-*`, `manifest-ns-*`, `manifest-pvc-*`), `gke-node-pool` (`manifest-gpudir-*`, `manifest-dranet-*`), `community/modules/compute/gke-nodeset` (`manifest-nodeset-*`), and renamed blueprint-level manifests (such as `nccl-config`, `nvidia-dra-driver`, `mpi-operator`, `slurm-namespace`, or CRD manifests):
+
+1. **Regenerate and initialize the deployment directory** with the upgraded `gcluster` binary:
+
+   ```shell
+   ./gcluster create <blueprint.yaml> -d <deployment.yaml> -w
+   terraform -chdir=<deployment>/primary init
+   ```
+
+2. **Identify legacy releases and target deterministic names** before making any changes:
+
+   ```shell
+   cd <deployment>/primary
+   terraform state list | grep 'module\.kubectl_apply_manifests'
+   terraform plan
+   ```
+
+   From the `terraform plan` output, record each legacy `helm_release` address scheduled for destruction alongside its corresponding new deterministic release `name` scheduled for creation. Then inspect each legacy release's current Helm `name`, `namespace` (`<release_namespace>`, which is `default` for built-in callers even when the managed objects live in another `<resource_namespace>`, such as `gke-storage`), and full rendered manifest (to catch multi-object releases and every object's namespace):
+
+   ```shell
+   terraform state show '<legacy_release_address>' | grep -E '^[[:space:]]*(name|namespace)[[:space:]]*='
+   helm -n <release_namespace> get manifest <legacy_release_name>
+   # Example for cluster-scoped GKE multi-networking CRDs (for namespaced objects like PVCs or DaemonSets, add -A or -n <resource_namespace>):
+   kubectl get gkenetworkparamset,network \
+     -o custom-columns=KIND:.kind,NAME:.metadata.name,HELM_RELEASE:.metadata.annotations."meta\.helm\.sh/release-name",NAMESPACE:.metadata.annotations."meta\.helm\.sh/release-namespace"
+   ```
+
+   *Note: For `gke-cluster` and `pre-existing-gke-cluster` network names longer than 35 characters (`netparam`) or 37 characters (`netobj`), `v1.105.0+` truncates the name and appends a 5-character SHA-1 hash (`manifest-netparam-<first-29-chars>-<sha1[0:5]>` or `manifest-netobj-<first-31-chars>-<sha1[0:5]>`). Always take the exact target name directly from `terraform plan`.*
+
+3. **Back up Terraform state and legacy Helm release secrets** to a private directory (`umask 077`) outside `<deployment>/` so neither `gcluster create -w` nor recreating `<deployment>/` can overwrite them:
+
+   ```shell
+   umask 077
+   TIMESTAMP=$(date +%s)
+   BACKUP_DIR="${HOME}/ctk-helm-migration-backup-${TIMESTAMP}"
+   mkdir -p "$BACKUP_DIR"
+
+   terraform state pull > "${BACKUP_DIR}/terraform_state_backup.json"
+   test -s "${BACKUP_DIR}/terraform_state_backup.json"
+
+   # Repeat with a separate file for each legacy release being migrated:
+   RELEASE_NS="<release_namespace>"
+   LEGACY_RELEASE="<legacy_release_name>"
+   kubectl -n "$RELEASE_NS" get secret -l "owner=helm,name=${LEGACY_RELEASE}" -o json \
+     | jq -e '.items | length > 0' >/dev/null
+   kubectl -n "$RELEASE_NS" get secret -l "owner=helm,name=${LEGACY_RELEASE}" -o yaml \
+     > "${BACKUP_DIR}/helm_secret_${RELEASE_NS}_${LEGACY_RELEASE}.yaml"
+   ```
+
+   Note that `kubectl get secret ... -o yaml` writes a non-empty `kind: List` (`items: []`) even when zero secrets match, so always keep the `jq -e '.items | length > 0'` check to verify each release secret was actually captured.
+
+4. **Decouple each legacy release from Terraform state** so Terraform does not schedule a destroy operation:
+
+   ```shell
+   terraform state rm '<legacy_release_address>'
+   ```
+
+5. **Update live Kubernetes labels and annotations** on every object in each migrated release so Helm 3 adopts each existing resource in-place without recreating it (include `-n <resource_namespace>` for namespaced resources such as `PersistentVolumeClaim`, `ConfigMap`, or `DaemonSet`; omit `-n` for cluster-scoped resources such as `GKENetworkParamSet`, `Network`, `StorageClass`, or `Namespace`):
+
+   ```shell
+   kubectl label <kind> <name> app.kubernetes.io/managed-by=Helm --overwrite
+   kubectl annotate <kind> <name> \
+     meta.helm.sh/release-name=<new_release_name> \
+     meta.helm.sh/release-namespace=<release_namespace> \
+     --overwrite
+   ```
+
+6. **Verify that `terraform plan` reports zero `helm_release` deletions** before deploying:
+
+   ```shell
+   terraform plan -out=tfplan
+   terraform show -json tfplan | jq -r '(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address'
+   ```
+
+   Confirm that no `helm_release` resources appear in the deletion output and that only the expected deterministic releases are planned for creation.
+
+7. **Apply the saved plan and clean up legacy Helm secrets**:
+
+   Apply the exact plan verified in Step 6, remove the temporary plan file, confirm zero drift with `terraform plan`, and delete only the legacy Helm release secrets:
+
+   ```shell
+   terraform apply tfplan
+   rm -f tfplan
+   kubectl -n <release_namespace> delete secret -l owner=helm,name=<legacy_release_name>
+   ```
+
+   > **WARNING:** Never run `helm uninstall` during migration or cleanup—`helm uninstall` deletes the live Kubernetes objects.
+   >
+   > * **`wait_for_rollout = true` (`atomic = true`, default):** If a revision-1 `helm install --atomic` fails or times out after adopting existing objects, Helm runs `helm uninstall` and deletes the adopted resources unless they carry `helm.sh/resource-policy: keep` or are blocked by an admission webhook (such as GKE Warden).
+   > * **`wait_for_rollout = false` (`atomic = false`, used by `gke-storage`):** If an apply fails, Terraform marks the `helm_release` tainted and a blind retry will attempt to destroy and recreate it (deleting adopted PVCs). Do **not** recover with `terraform untaint` (which fails on subsequent Helm upgrades with `has no deployed releases`); instead, resolve the root cause, delete the failed `<new_release_name>` `Secret` (`kubectl -n <release_namespace> delete secret -l owner=helm,name=<new_release_name>`), remove the tainted resource with `terraform state rm`, and re-apply (or follow the rollback procedure below).
+
+#### Rollback procedure
+
+Because legacy Helm release secrets remain intact until after `terraform apply tfplan` succeeds, you can roll back safely if `terraform plan` shows unexpected deletions or an apply fails midway:
+
+1. If an apply failed partway through, delete any newly created partial secrets with `kubectl -n <release_namespace> delete secret -l owner=helm,name=<new_release_name>` (never run `helm uninstall`).
+2. Restore the prior Terraform configuration (from `<deployment>/primary`, restore both `_modules` and `primary` from `../.ghpc/previous_deployment_groups/` before running `terraform init`, or re-run `gcluster create -w` from the repo root with the previous Cluster Toolkit binary).
+3. Restore the backed-up state: `terraform state push -force "${BACKUP_DIR}/terraform_state_backup.json"`.
+4. Re-annotate the live Kubernetes objects back to their original `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace`.
+
 ### Applying Manifests from URLs: Considerations & Callouts
 
 While this module supports applying manifests directly from remote `http://` or `https://` URLs, this method introduces complexities not present when using local files. For production environments, we recommend sourcing manifests from local paths or a version-controlled Git repository. Moreover, this method will be deprecated soon. Hence we recommend to use other methods to source manifests.

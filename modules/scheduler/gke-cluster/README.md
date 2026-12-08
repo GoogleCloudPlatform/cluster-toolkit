@@ -103,6 +103,66 @@ To [enable Multi-networking](https://cloud.google.com/kubernetes-engine/docs/how
 
 Find an example of multi networking in GKE [here](../../../examples/gke-a3-megagpu/gke-a3-megagpu.yaml).
 
+> **Note:** If you are upgrading an existing multi-network GKE cluster created with Cluster Toolkit `< v1.105.0` to `v1.105.0` or later, follow the [zero-downtime Helm release migration guide](../../management/kubectl-apply/README.md#migrating-helm-release-names-from-versions-prior-to-v11050) before running `gcluster deploy` to prevent GKE Warden admission webhook rejections on `GKENetworkParamSet` resources.
+
+### Monitoring Components
+
+By default, `monitoring_components` enables 10 node and system components (`SYSTEM_COMPONENTS`, `POD`, `DAEMONSET`, `DEPLOYMENT`, `STATEFULSET`, `STORAGE`, `HPA`, `CADVISOR`, `KUBELET`, `JOBSET`), and `enable_dcgm_monitoring: true` appends `DCGM` (11 components total). Kubernetes control-plane components (`APISERVER`, `SCHEDULER`, `CONTROLLER_MANAGER`) are not included in the default list; to enable or preserve them on an existing cluster, declare `monitoring_components` explicitly.
+
+In Google Terraform Provider versions `< 8.0.0`, `monitoring_config.enable_components` is modeled as an ordered list (`schema.TypeList`), whereas the GKE API returns enabled components in an internal canonical order. Any difference in element order causes a persistent in-place update diff (`~ update in place`) on every plan.
+
+- **Recommended (Google Terraform Provider `>= 8.0.0`, or `>= 8.7.0` with `gke-node-pool`):** Provider `8.x` evaluates `enable_components` as an unordered set (`schema.TypeSet`), eliminating order-based diffs regardless of how `monitoring_components` is sorted. Because `modules/compute/gke-node-pool` requires `google-beta >= 8.7.0`, pin `google` and `google-beta` to `>= 8.7.0, <= 8.12.0` whenever `gke-node-pool` is in the same deployment group (and run `terraform init -upgrade` when upgrading an existing `7.x` deployment). Because `terraform_providers` replaces the default provider map, repeat `project` and `region` under `configuration` (include `zone: $(vars.zone)` only if `vars.zone` is declared in your blueprint; regional blueprints that omit `vars.zone` fail expansion if it is referenced):
+
+  ```yaml
+  terraform_providers:
+    google:
+      source: hashicorp/google
+      version: ">= 8.7.0, <= 8.12.0"
+      configuration:
+        project: $(vars.project_id)
+        region: $(vars.region)
+        # Include zone only if vars.zone is declared in your blueprint:
+        # zone: $(vars.zone)
+    google-beta:
+      source: hashicorp/google-beta
+      version: ">= 8.7.0, <= 8.12.0"
+      configuration:
+        project: $(vars.project_id)
+        region: $(vars.region)
+        # Include zone only if vars.zone is declared in your blueprint:
+        # zone: $(vars.zone)
+  ```
+
+  > **Note:** For **new** clusters deployed with Google Provider `>= 8.0.0`, set `cluster_reference_type: NAME` on `gke-cluster` to avoid provider URL path concatenation errors (HTTP 404). Keep the default `SELF_LINK` on **existing** clusters to prevent destructive replacement of existing in-module node pools (`system_node_pools` and `cpu_np`).
+
+- **Workaround for standalone `gke-cluster` or older Toolkit deployments pinned to Provider `7.x` (`>= 7.44.0, < 8.0.0`):** If a deployment without the current `gke-node-pool` module (which requires `google-beta >= 8.7.0` and fails `terraform init` on `7.x`) must remain on Google Provider `< 8.0.0`, declare `monitoring_components` in the exact canonical order returned by the GKE API. The example below includes control-plane components (`APISERVER`, `SCHEDULER`, `CONTROLLER_MANAGER`) and places `DCGM` in its canonical slot so the module does not append it at the end (omit control-plane entries if you do not need them, and set `enable_dcgm_monitoring: false` if removing `DCGM`):
+
+  ```yaml
+    - id: gke_cluster
+      source: modules/scheduler/gke-cluster
+      use: [network1]
+      settings:
+        monitoring_components:
+        - SYSTEM_COMPONENTS
+        - APISERVER
+        - SCHEDULER
+        - CONTROLLER_MANAGER
+        - STORAGE
+        - HPA
+        - POD
+        - DAEMONSET
+        - DEPLOYMENT
+        - STATEFULSET
+        - CADVISOR
+        - KUBELET
+        - DCGM
+        - JOBSET
+  ```
+
+### Multi-Tier Checkpointing
+
+Set `enable_multi_tier_checkpointing: true` (alongside `enable_gcsfuse_csi: true`) to enable the GKE High Scale Checkpointing addon (Multi-Tier Checkpointing). The module emits the `high_scale_checkpointing_config` block dynamically only when `enable_multi_tier_checkpointing` is `true`, preventing spurious diffs on existing clusters that do not use it. Grant the `mtc_service_account_member` output access to a hierarchical-namespace Cloud Storage bucket and deploy the `CheckpointConfiguration` via `kubectl-apply`. For full setup instructions, see [Multi-Tier Checkpointing](../../../docs/gke-advanced-features.md#4-multi-tier-checkpointing-mtc--highscalecheckpointing).
+
 ### Cluster Limitations
 
 The current implementation has the following limitations:
