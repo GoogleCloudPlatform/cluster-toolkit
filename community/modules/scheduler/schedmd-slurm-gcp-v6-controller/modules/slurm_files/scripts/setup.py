@@ -44,7 +44,6 @@ from util import (
     install_custom_scripts,
 )
 import conf
-import slurmsync
 
 from setup_network_storage import (
     configure_nfsd_threads,
@@ -825,11 +824,6 @@ def setup_controller(is_primary: bool):
     run("systemctl status slurmdbd", timeout=30)
     run("systemctl status slurmctld", timeout=30)
     run("systemctl status slurmrestd", timeout=30)
-
-    try:
-        slurmsync.sync_instances()
-    except Exception:
-        log.exception("Failed to sync instances, will try next time.")
 
     run("systemctl enable slurm_load_bq.timer", timeout=30)
     run("systemctl start slurm_load_bq.timer", timeout=30)

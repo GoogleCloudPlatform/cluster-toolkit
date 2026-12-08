@@ -227,9 +227,12 @@ def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, 
             patch.object(setup.util, "lookup", return_value=lkp), \
             patch.object(setup.util, "chown_slurm"), \
             patch.object(setup.conf, "get_generator"), \
-            patch.object(setup.slurmsync, "sync_instances"):
+            patch("slurmsync.sync_instances") as sync_instances:
         setup.setup_controller(is_primary=is_primary)
 
+    # slurmcmd.timer is the only caller of sync_instances; a direct call would run alongside it as root.
+    sync_instances.assert_not_called()
+    assert "systemctl enable --now slurmcmd.timer" in order
     assert widen.called == is_primary                        # primary only, for both databases
     if is_primary:
         # slurmdbd must be up, cluster registered, and slurmctld not started yet
@@ -403,7 +406,6 @@ def test_setup_controller_systemd_and_nfsd_ordering(is_primary, tmp_path):
          patch.object(setup, "setup_nfs_exports", side_effect=lambda: events.append("exports")), \
          patch.object(setup, "setup_maintenance_script"), \
          patch.object(setup, "self_report_controller_address"), \
-         patch.object(setup.slurmsync, "sync_instances"), \
          patch.object(setup, "run", side_effect=fake_run):
         setup.setup_controller(is_primary=is_primary)
 
