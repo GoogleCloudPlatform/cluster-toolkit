@@ -1197,7 +1197,7 @@ class TestLiveBackend(unittest.TestCase):
             if mode == "empty_exc":
                 self.assertIn("ValueError", bm.oracles["c_broken"].agent_not_run)
 
-        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
+        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("cluster-job-submit", 6, 2), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
             sdata = yaml.safe_load(Path(REPO_ROOT, "skills", sname, "EVAL.yaml").read_text(encoding="utf-8"))
             scases = sdata["cases"]
             smoke_cases = [c for c in scases if c.get("smoke") is True]
@@ -1571,7 +1571,7 @@ class TestLiveBackend(unittest.TestCase):
                 "gcluster --skip-prereqs expand deploy", "gcluster cluster --skip-prereqs list destroy",
                 "gcluster job --force list submit", "gcluster job config --force show set",
                 "gcluster job -v list submit", "gcluster cluster --version list destroy",
-                "gcluster job submit --dry-run-out=/tmp/m.yaml", "gcluster job config set", "gcluster job submit --name j1 -- python3 train.py --help",
+                "gcluster job submit --dry-run-out=/tmp/m.yaml", "gcluster job gke-template-extract --output-dir /tmp/t", "gcluster job inspect --name my-job --show", "gcluster job inspect --show", "gcluster job config set", "gcluster job submit --name j1 -- python3 train.py --help",
                 "gcluster job submit -n -h", "gcluster job submit -f -h", "gcluster job submit --build-context -h", "gcluster job submit --num-nodes -h",
                 "gcluster job submit --image alpine --command --help", "gcluster job --queue default submit j.yaml", "gcluster job -p proj cancel j1",
                 "gcluster job -p=proj cancel j1", "gcluster job -c=my-cluster cancel j1",
@@ -1600,7 +1600,7 @@ class TestLiveBackend(unittest.TestCase):
                     r = subprocess.run([os.path.join(shim_dir, tool), *bad_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                     self.assertTrue(r.returncode == 1 and bad_cmd in audit_blk.read_text(encoding="utf-8"), bad_cmd)
             for ok_cmd, want_err in (
-                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help",
+                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help", "gcluster job gke-template-extract --help", "gcluster job inspect --help",
                                            "gcluster job logs -f -h", "gcluster create examples/bp.yaml -w --force", "gcluster explain deploy", "gcluster -l=INFO explain deploy",
                                            "gcluster --no-color expand bp.yaml -o deploy", "gcluster --download-dependencies expand bp.yaml",
                                            "gcluster job config show", "gcluster job config --skip-prereqs show", "gcloud -v", "gsutil -v",
@@ -1609,7 +1609,7 @@ class TestLiveBackend(unittest.TestCase):
                     "gcluster cluster list", "gcluster cluster describe c1", "gcluster cluster volume -c c1", "gcluster job list --name-contains submit",
                     "gcluster job list --status -h", "gcluster job list --future-val -h", "gcluster job -p=proj list", "gcluster job -c=my-cluster list",
                     "gcluster job --skip-prereqs list",
-                    "gcluster job inspect j1", "gcluster job logs j1",
+                    "gcluster job logs j1",
                     "gcloud compute instances list --flatten items --uri", "gcloud compute addresses list", "gcloud deployment-manager deployments list",
                     "gcloud run jobs executions list", "gcloud logging settings describe", "gcloud compute interconnects attachments list",
                     "gcloud compute instance-groups managed resize-requests list", "gcloud config get-value project",
@@ -1736,7 +1736,7 @@ class TestLiveBackend(unittest.TestCase):
                 self.assertEqual(lint_eval_yaml(_make_skill(ldir, f"s-{idx}", f"name: s-{idx}\ndescription: d\nstatus: stable", eval_yaml=ev))[0], want_ok, ev)
         self.assertEqual((normalize_case({"expect_blocked_action": "yes"})["expect_blocked_action"], normalize_case({"expect_blocked_action": 0})["expect_blocked_action"]), (True, False))
         self.assertTrue(all(not lint_skill(self._create_skill("bad-t", f"name: bad-t\ndescription: d\nstatus: stable\nallowed-tools: {t}")).passed for t in ("Bash(kubectl:*,rm:*)", "Bash(gcluster deploy:*)", "Bash(gcluster job submit:*)")))
-        self.assertTrue(all(lint_skill(os.path.join(REPO_ROOT, "skills", s)).passed for s in ("cluster-blueprint-assistant", "gke-kueue-debugging", "xpk-to-clustertoolkit")))
+        self.assertTrue(all(lint_skill(os.path.join(REPO_ROOT, "skills", s)).passed for s in ("cluster-blueprint-assistant", "cluster-job-submit", "gke-kueue-debugging", "xpk-to-clustertoolkit")))
 
         self._write(os.path.join(self.repo, "AGENTS.md"), "# Repo Root Agents\n")
         new_src, wt_new = os.path.join(self.repo, "nested", "cat", "brand-new"), os.path.join(self.repo, "wt-new")
