@@ -78,25 +78,40 @@ func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeF
 			"resourceflavors": testUnstructuredListFromJSON(t, rfListJSON),
 		},
 	}
+	kc.ApplyFunc = func(gvr schema.GroupVersionResource, ns string, obj *unstructured.Unstructured) error {
+		if obj.GetKind() == "ResourceFlavor" {
+			if ns != "" || gvr.Resource != "resourceflavors" {
+				t.Errorf("ResourceFlavor ApplyFunc got (gvr=%v, ns=%q), want cluster-scoped resourceflavors", gvr, ns)
+			}
+		}
+		b, err := k8syaml.Marshal(obj.Object)
+		if err != nil {
+			return err
+		}
+		content := string(b)
+		writtenVerbs = append(writtenVerbs, "apply")
+		writtenContents = append(writtenContents, content)
+		if writeFn != nil {
+			res := writeFn("apply", content)
+			if res.ExitCode != 0 {
+				return errors.New(strings.TrimSpace(res.Stderr + "\n" + res.Stdout))
+			}
+		}
+		return nil
+	}
 	mock := &mockExecutor{
 		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
-			verb := ""
-			switch {
-			case strings.Contains(fullCmd, "kubectl apply -f"):
-				verb = "apply"
-			case strings.Contains(fullCmd, "kubectl replace -f"):
-				verb = "replace"
-			default:
+			if !strings.Contains(fullCmd, "kubectl replace -f") {
 				t.Errorf("unexpected kubectl subprocess during KubeClient-backed alignment: %q", fullCmd)
 				return shell.CommandResult{ExitCode: 1, Stderr: "unexpected subprocess"}
 			}
 			b, _ := os.ReadFile(kubectlApplyFileArg(args))
 			content := string(b)
-			writtenVerbs = append(writtenVerbs, verb)
+			writtenVerbs = append(writtenVerbs, "replace")
 			writtenContents = append(writtenContents, content)
 			if writeFn != nil {
-				return writeFn(verb, content)
+				return writeFn("replace", content)
 			}
 			return shell.CommandResult{ExitCode: 0}
 		},
@@ -306,22 +321,58 @@ func TestEnsurePathwaysFlavorAlignment_LabelLessAndWrongLabelCases(t *testing.T)
 
 func TestEnsurePathwaysFlavorAlignment_RepairsWrongOrStrayLabels(t *testing.T) {
 	cqJSON := `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue","resourceVersion":"10"},"spec":{"resourceGroups":[{"coveredResources":["google.com/tpu","cpu","memory"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"google.com/tpu","nominalQuota":"0"},{"name":"cpu","nominalQuota":"480"},{"name":"memory","nominalQuota":"2000G"}]},{"name":"flavor-tpu-v6e-slice","resources":[{"name":"google.com/tpu","nominalQuota":"16"}]}]}]}}`
-	for _, badLabels := range []string{
-		`{"cloud.google.com/gke-nodepool":"stale-pool"}`,
-		`{"cloud.google.com/gke-nodepool":"pathways-np","cloud.google.com/gke-tpu-accelerator":"stale-tpu"}`,
-	} {
-		rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-pathways-np"},"spec":{"nodeLabels":` + badLabels + `}}]}`
-		orc, _, writtenVerbs, writtenContents := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
-		orc.resolvedHeadNodePool = "pathways-np"
-		orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
+	cases := []struct {
+		name      string
+		rfJSON    string
+		pools     []gkeJobNodePool
+		wantVerbs []string
+		wantSubs  []string
+	}{
+		{
+			name:      "wrong single nodepool label uses SSA apply",
+			rfJSON:    `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-pathways-np"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"stale-pool"}}}]}`,
+			pools:     []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}},
+			wantVerbs: []string{"apply", "replace"},
+			wantSubs:  []string{"cloud.google.com/gke-nodepool: pathways-np"},
+		},
+		{
+			name:      "stray foreign label uses replace to prune key and preserve resourceVersion and tolerations",
+			rfJSON:    `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-pathways-np","resourceVersion":"55","uid":"rf-uid"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"pathways-np","cloud.google.com/gke-tpu-accelerator":"stale-tpu"},"tolerations":[{"key":"dedicated","operator":"Exists"}]}}]}`,
+			pools:     []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}},
+			wantVerbs: []string{"replace", "replace"},
+			wantSubs:  []string{"apiVersion: kueue.x-k8s.io/v1beta2", "kind: ResourceFlavor", `resourceVersion: "55"`, "cloud.google.com/gke-nodepool: pathways-np", "dedicated"},
+		},
+		{
+			name:      "deleted pool with stray foreign label replaces pathways-flavor in place",
+			rfJSON:    `{"items":[{"metadata":{"name":"pathways-flavor","resourceVersion":"77","uid":"rf-uid"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"deleted-np","extra":"stale-key"}}}]}`,
+			pools:     []gkeJobNodePool{{Name: "pathways-np"}},
+			wantVerbs: []string{"replace"},
+			wantSubs:  []string{`resourceVersion: "77"`, "cloud.google.com/gke-nodepool: pathways-np"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orc, _, writtenVerbs, writtenContents := newPathwaysAlignmentHarness(t, cqJSON, tc.rfJSON, nil)
+			orc.resolvedHeadNodePool = "pathways-np"
+			orc.clusterDesc.NodePools = tc.pools
 
-		cqObj := testUnstructuredFromJSON(t, cqJSON)
-		if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
-			t.Fatalf("ensurePathwaysFlavorAlignmentForCQ(%s) failed: %v", badLabels, err)
-		}
-		if !slices.Equal(*writtenVerbs, []string{"apply", "replace"}) || !strings.Contains((*writtenContents)[0], "cloud.google.com/gke-nodepool: pathways-np") || strings.Contains((*writtenContents)[0], "stale-") {
-			t.Fatalf("expected pathways-flavor-pathways-np repaired in place for %s, got verbs=%v contents=%v", badLabels, *writtenVerbs, *writtenContents)
-		}
+			cqObj := testUnstructuredFromJSON(t, cqJSON)
+			if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
+				t.Fatalf("ensurePathwaysFlavorAlignmentForCQ failed: %v", err)
+			}
+			if !slices.Equal(*writtenVerbs, tc.wantVerbs) {
+				t.Fatalf("verbs = %v, want %v (contents=%v)", *writtenVerbs, tc.wantVerbs, *writtenContents)
+			}
+			rfManifest := (*writtenContents)[0]
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(rfManifest, sub) {
+					t.Errorf("ResourceFlavor manifest missing %q:\n%s", sub, rfManifest)
+				}
+			}
+			if strings.Contains(rfManifest, "stale-") || strings.Contains(rfManifest, "rf-uid") {
+				t.Errorf("ResourceFlavor manifest retained stale label or uid:\n%s", rfManifest)
+			}
+		})
 	}
 }
 
@@ -614,7 +665,7 @@ func TestResourceFlavorsSessionCache_SharedAndInvalidated(t *testing.T) {
 	}
 
 	// After ResourceFlavor mutation + subsequent 403, pathwaysFlavorNodePools must not resurrect stale data.
-	if err := orc.ensureNodePoolResourceFlavor("pathways-flavor-new", "", "new-np"); err != nil {
+	if err := orc.ensureNodePoolResourceFlavor("pathways-flavor-new", "", "new-np", false); err != nil {
 		t.Fatalf("ensureNodePoolResourceFlavor() err = %v", err)
 	}
 	kc.ListErrs = map[string]error{

@@ -454,14 +454,19 @@ func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts
 	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints)
 }
 
+func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *SchedulingOptions) bool {
+	return schedOpts == nil ||
+		!g.kueueEnabled() ||
+		!schedOpts.PinCPUMachine ||
+		len(g.clusterDesc.NodePools) == 0 ||
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != ""
+}
+
 // applyCPUHeadPoolAvoidance excludes incompatible or deleted Pathways head pools via NotIn so
 // Kueue skips pathways-flavor* and falls through to flavor-default on static and NAP clusters.
 func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string, dryRun bool) {
-	if schedOpts == nil ||
-		!g.kueueEnabled() ||
-		!schedOpts.PinCPUMachine ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != "" {
+	if g.shouldSkipCPUHeadPoolAvoidance(schedOpts) {
 		return
 	}
 	var customHeadPools map[string]bool

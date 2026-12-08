@@ -94,7 +94,7 @@ gcluster deploy (<DEPLOYMENT_DIRECTORY> | <BLUEPRINT_FILE>) [flags]
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
 * `-a, --artifacts <string>`: Artifacts directory (automatically configured if unset).
 * `--auto-approve`: Automatically approve proposed changes without prompting.
-* `--backend-config <strings>`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config <strings>`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file <string>`: Deployment file to override blueprint variables and backend configuration.
 * `--export-to-cluster-director`: Export the deployment to Cluster Director, overriding the blueprint's `export_to_cluster_director` setting (off by default). Pass `=true` to export or update the exported cluster, or `=false` to skip exporting, or to delete a previous export while keeping the infrastructure. Can't be combined with `--only` or `--skip`. See [Export deployments to Cluster Director](../docs/cluster-director.md).
 * `--force`: Forces overwrite of existing deployment directory. If set, `--overwrite-deployment` is implied and no validation is performed on the existing deployment directory.
@@ -128,7 +128,7 @@ gcluster create <BLUEPRINT_FILE> [flags]
 ### Flags - create
 
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
-* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file string`: Deployment file to override blueprint variables and backend configuration.
 * `--force`: Forces overwrite of existing deployment directory. If set, `--overwrite-deployment` is implied and no validation is performed on the existing deployment directory.
 * `-h, --help`: display detailed help for the create command.
@@ -178,7 +178,7 @@ gcluster expand BLUEPRINT_NAME [flags]
 ### Flags - expand
 
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
-* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file string`: Deployment file to override blueprint variables and backend configuration.
 * `-o, --out string`: Output file for the expanded HPC Environment Definition (default `"expanded.yaml"`).
 * `--skip-validators strings`: Validators to skip (comma-separated).

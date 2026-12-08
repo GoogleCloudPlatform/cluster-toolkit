@@ -2865,7 +2865,7 @@ spec:
       storage: 5Gi
 `
 
-// kubectl apply must target the namespace SubmitJob resolved (--gke-namespace or the pinned context's
+// ApplyManifest must target the namespace SubmitJob resolved (--gke-namespace or the pinned context's
 // namespace) even when the manifest declares none, which is the case for custom templates extracted before
 // metadata.namespace was rendered; every read path already uses that namespace.
 func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
@@ -2875,63 +2875,52 @@ func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
 	manifestPath := filepath.Join(home, ".gcluster", "generated", "ns-apply.yaml")
 
 	cases := []struct {
-		name        string
-		namespace   string
-		manifest    string
-		applyResult shell.CommandResult
-		wantCalls   []string
-		wantErr     []string
+		name          string
+		namespace     string
+		manifest      string
+		wantAppliedNS []string
 	}{
 		{
-			name: "resolved namespace", namespace: "team-a", manifest: applyManifestTestJobSet,
-			applyResult: shell.CommandResult{ExitCode: 0},
-			wantCalls:   []string{"kubectl apply -n team-a -f " + manifestPath},
+			name:          "resolved namespace",
+			namespace:     "team-a",
+			manifest:      applyManifestTestJobSet,
+			wantAppliedNS: []string{"team-a"},
 		},
 		{
-			name: "no resolved namespace keeps the context default", namespace: "", manifest: applyManifestTestJobSet,
-			applyResult: shell.CommandResult{ExitCode: 0},
-			wantCalls:   []string{"kubectl apply -f " + manifestPath},
+			name:          "no resolved namespace keeps the context default",
+			namespace:     "",
+			manifest:      applyManifestTestJobSet,
+			wantAppliedNS: []string{"default"},
 		},
 		{
-			// A multi-document manifest is written verbatim and applied with a single -n; kubectl accepts documents
-			// that declare the same namespace as the flag.
-			name: "multi-document manifest with a namespaced PVC", namespace: "team-a", manifest: applyManifestTestJobSetWithPVC,
-			applyResult: shell.CommandResult{ExitCode: 0},
-			wantCalls:   []string{"kubectl apply -n team-a -f " + manifestPath},
-		},
-		{
-			name: "apply failure names the namespace and trims kubectl output", namespace: "team-a", manifest: applyManifestTestJobSet,
-			applyResult: shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): jobsets.jobset.x-k8s.io is forbidden\n"},
-			wantCalls:   []string{"kubectl apply -n team-a -f " + manifestPath},
-			wantErr:     []string{`kubectl apply in namespace "team-a" failed with exit code 1: Error from server (Forbidden)`},
-		},
-		{
-			name: "apply failure without a namespace keeps the generic message", namespace: "", manifest: applyManifestTestJobSet,
-			applyResult: shell.CommandResult{ExitCode: 1, Stderr: "connection refused"},
-			wantCalls:   []string{"kubectl apply -f " + manifestPath},
-			wantErr:     []string{"kubectl apply failed with exit code 1: connection refused"},
+			// A multi-document manifest is written verbatim and applied sequentially; objects that
+			// declare the same namespace as g.namespace succeed and unnamespaced objects adopt it.
+			name:          "multi-document manifest with a namespaced PVC",
+			namespace:     "team-a",
+			manifest:      applyManifestTestJobSetWithPVC,
+			wantAppliedNS: []string{"team-a", "team-a"},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply": {tc.applyResult}})
+			mockExec := NewMockExecutor(nil)
+			kc := &MockKubeClient{Namespace: "default"}
 			orc := newTestGKEOrchestrator(mockExec)
+			orc.kubeClient = kc
 			orc.kubeContext = jobSetTestKubeContext
 			orc.namespace = tc.namespace
-			err := orc.ApplyManifest(tc.manifest, "", "ns-apply")
-			if len(tc.wantErr) == 0 && err != nil {
+			if err := orc.ApplyManifest(tc.manifest, "", "ns-apply"); err != nil {
 				t.Fatalf("ApplyManifest() error = %v", err)
 			}
-			for _, want := range tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Fatalf("ApplyManifest() error = %v, want substring %q", err, want)
-				}
+			if got := commandsWithPrefix(mockExec, "kubectl apply"); len(got) != 0 {
+				t.Errorf("expected 0 kubectl apply subprocesses, got %v", got)
 			}
-			if err != nil && strings.HasSuffix(err.Error(), "\n") {
-				t.Errorf("error message has a trailing newline: %q", err.Error())
+			var gotNS []string
+			for _, a := range kc.Applied {
+				gotNS = append(gotNS, a.Namespace)
 			}
-			if got := commandsWithPrefix(mockExec, "kubectl apply"); !slices.Equal(got, tc.wantCalls) {
-				t.Errorf("kubectl apply calls = %q, want %q", got, tc.wantCalls)
+			if !slices.Equal(gotNS, tc.wantAppliedNS) {
+				t.Errorf("applied namespaces = %v, want %v", gotNS, tc.wantAppliedNS)
 			}
 			written, readErr := os.ReadFile(manifestPath)
 			if readErr != nil {
@@ -2940,7 +2929,50 @@ func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
 			if string(written) != tc.manifest {
 				t.Errorf("generated manifest was altered before apply:\n%s", string(written))
 			}
-			assertEveryKubectlCallPinned(t, mockExec, jobSetTestKubeContext)
+		})
+	}
+}
+
+func TestApplyManifest_ErrorFormatting(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	cases := []struct {
+		name      string
+		namespace string
+		applyErr  error
+		wantErr   []string
+	}{
+		{
+			name:      "apply failure names the namespace and resource",
+			namespace: "team-a",
+			applyErr:  apierrors.NewForbidden(jobSetGVR.GroupResource(), "ns-apply", errors.New("jobsets.jobset.x-k8s.io is forbidden")),
+			wantErr:   []string{`failed to apply JobSet "ns-apply" in namespace "team-a"`, "jobsets.jobset.x-k8s.io is forbidden"},
+		},
+		{
+			name:      "apply failure without an explicit namespace surfaces fallback namespace and error",
+			namespace: "",
+			applyErr:  errors.New("connection refused"),
+			wantErr:   []string{`failed to apply JobSet "ns-apply" in namespace "default"`, "connection refused"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.kubeClient = &MockKubeClient{Namespace: "default", ApplyErr: tc.applyErr}
+			orc.kubeContext = jobSetTestKubeContext
+			orc.namespace = tc.namespace
+			err := orc.ApplyManifest(applyManifestTestJobSet, "", "ns-apply")
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("ApplyManifest() error = %v, want substring %q", err, want)
+				}
+			}
+			if err != nil && strings.HasSuffix(err.Error(), "\n") {
+				t.Errorf("error message has a trailing newline: %q", err.Error())
+			}
 		})
 	}
 }

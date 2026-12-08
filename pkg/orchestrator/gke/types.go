@@ -33,6 +33,7 @@ import (
 	crm "google.golang.org/api/cloudresourcemanager/v1"
 	compute "google.golang.org/api/compute/v1"
 	iamapi "google.golang.org/api/iam/v1"
+	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -41,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 const (
@@ -212,6 +214,11 @@ type KubeClient interface {
 	GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 	// A nil pre deletes unconditionally.
 	DeleteResource(gvr schema.GroupVersionResource, namespace, name string, pre *metav1.Preconditions) error
+	// ApplyResource applies obj using Server-Side Apply (fieldManager="gcluster", force=true).
+	// An empty namespace means cluster-scoped.
+	ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
+	// ResolveGVR resolves an unknown GroupVersionKind to its GroupVersionResource and scope via single-GV discovery.
+	ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
 }
 
 type MachineTypeClient interface {
@@ -227,6 +234,8 @@ func (c DefaultMachineTypeClient) GetMachineType(project, zone, machineType stri
 // DefaultKubeClient implements KubeClient using the actual dynamic client.
 type DefaultKubeClient struct {
 	dynClient        dynamic.Interface
+	discClient       gvrDiscoverer
+	gvrCache         *gvrDiscoveryCache
 	kubeconfigLoader k8s.KubeconfigLoader
 	jobSetEnabled    func() bool
 }
@@ -252,6 +261,13 @@ type cachedTopology struct {
 	isDynamicSlicing bool
 }
 
+// resourcePolicyCacheEntry records a terminal resource-policy lookup result for the submission session.
+// A zero-value entry represents a confirmed 404 NotFound; a non-nil err caches ErrResourcePolicyPermissionDenied.
+type resourcePolicyCacheEntry struct {
+	policy *GCEWorkloadPolicy
+	err    error
+}
+
 // submissionSession holds per-submission transient state reset at the start of every SubmitJob call.
 // Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
 // add-on decisions, slicing flags, or cluster-scoped caches across submissions.
@@ -266,14 +282,16 @@ type submissionSession struct {
 	staticSlicingCache          map[string]bool
 	topologyCache               map[string]cachedTopology
 	discoveredTopologiesCache   map[string]map[string]bool
-	resourcePolicyCache         map[string]*GCEWorkloadPolicy
+	resourcePolicyCache         map[string]resourcePolicyCacheEntry
 	slicingTopologiesChecked    bool
 	slicingTopologiesDetected   bool
 	sliceAdmissionCheckChecked  bool
 	sliceAdmissionCheckDetected bool
-	localQueueClusterQueues     map[string]string
-	kueueAPIVer                 string
-	kueueTopologyAPIVer         string
+	// sliceAdmissionChecks maps each accelerator.gke.io/slice AdmissionCheck name to whether Active=True.
+	sliceAdmissionChecks    map[string]bool
+	localQueueClusterQueues map[string]string
+	kueueAPIVer             string
+	kueueTopologyAPIVer     string
 	// inspectedPVCs caches per-submit PVC metadata inspected during ValidateClusterMounts.
 	inspectedPVCs  map[string]pvcInspectResult
 	nfsAuthChecked bool
@@ -303,7 +321,7 @@ func newSubmissionSession() submissionSession {
 		staticSlicingCache:        make(map[string]bool),
 		topologyCache:             make(map[string]cachedTopology),
 		discoveredTopologiesCache: make(map[string]map[string]bool),
-		resourcePolicyCache:       make(map[string]*GCEWorkloadPolicy),
+		resourcePolicyCache:       make(map[string]resourcePolicyCacheEntry),
 		localQueueClusterQueues:   make(map[string]string),
 		inspectedPVCs:             make(map[string]pvcInspectResult),
 	}
@@ -318,6 +336,8 @@ type GKEOrchestrator struct {
 	// dynClient and kubeClient are initialized and mutated from a single goroutine;
 	// concurrent read fan-outs receive an already-resolved KubeClient value.
 	dynClient         dynamic.Interface
+	discClient        gvrDiscoverer
+	gvrCache          *gvrDiscoveryCache
 	kubeClient        KubeClient
 	namespace         string
 	machineTypeClient MachineTypeClient
@@ -337,8 +357,18 @@ type GKEOrchestrator struct {
 	kubeContext      string
 	dynClientManaged bool
 	dynClientContext string
-	k8sCluster       string
-	preflightClient  storagePreflightClient
+	// probed* caches the verified client-go REST config and HTTP transport from probeContext
+	// so getDynamicClient reuses the same HTTP/2 pool and exec-plugin token cache.
+	probedContext    string
+	probedRestCfg    *rest.Config
+	probedHTTPClient *http.Client
+	// contextProber and probeHardTimeout allow hermetic testing of context liveness probing.
+	contextProber           contextProber
+	probeHardTimeout        time.Duration
+	k8sCluster              string
+	preflightClient         storagePreflightClient
+	clusterDescriber        gkeClusterDescriber
+	resourcePolicyDescriber gceResourcePolicyDescriber
 	// connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	connectivity *connectivityChecker
 	// isInteractiveFunc and promptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
@@ -661,7 +691,7 @@ type ClusterCapacity struct {
 	Flavors  map[string]FlavorCapacity
 }
 
-// Types for GKE cluster metadata unmarshaling (gcloud container clusters describe)
+// Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).
 
 type gkeAccelerator struct {
 	AcceleratorCount json.Number `json:"acceleratorCount"`
@@ -761,9 +791,14 @@ type gkePrivateClusterConfig struct {
 
 type gkeAddonsConfig struct {
 	HighScaleCheckpointingConfig *gkeHighScaleCheckpointingConfig `json:"highScaleCheckpointingConfig,omitempty"`
+	SliceControllerConfig        *gkeSliceControllerConfig        `json:"sliceControllerConfig,omitempty"`
 }
 
 type gkeHighScaleCheckpointingConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+type gkeSliceControllerConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
@@ -1007,7 +1042,7 @@ type reservationListItem struct {
 	} `json:"specificReservation"`
 }
 
-// gceResourcePolicyRaw represents the raw JSON output from gcloud compute resource-policies describe.
+// gceResourcePolicyRaw represents the raw JSON response from the Compute v1 REST API or gcloud compute resource-policies describe.
 type gceResourcePolicyRaw struct {
 	Name           string `json:"name"`
 	Region         string `json:"region"`
@@ -1142,7 +1177,7 @@ const (
 	probeForbidden                 // reachable and authenticated; RBAC denies /version
 	probeConnectivity              // this endpoint is unreachable or untrusted from here
 	probeAuth                      // credentials are broken; another endpoint will not help
-	probeInvalid                   // empty/blank context name refused before running kubectl
+	probeInvalid                   // blank context name or invalid kubeconfig/TLS setup
 	probeUnknown
 )
 
@@ -1235,4 +1270,94 @@ type cpuResourceGroupMatch struct {
 	rg            map[string]any
 	flavors       []any
 	firstAccelIdx int
+}
+
+// googleRESTSpec describes endpoint, scope, and response-size settings for an in-process Google REST API client.
+type googleRESTSpec struct {
+	apiService          string
+	apiLabel            string
+	endpointTemplate    string
+	defaultUniverse     string
+	mtlsEndpoint        string
+	endpointOverrideEnv string
+	pathPrefix          string
+	scope               string
+	maxResponseBytes    int64
+}
+
+// googleRESTClient caches a lazily initialized ADC HTTP client and endpoint for a single googleRESTSpec.
+type googleRESTClient struct {
+	mu              sync.Mutex
+	httpClient      *http.Client
+	endpoint        string
+	getenv          func(string) string
+	gcloudConfigDir func() string
+	extraOpts       []option.ClientOption
+	retrySleep      func(context.Context, time.Duration) error
+}
+
+// gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
+type gkeClusterDescriber interface {
+	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+}
+
+// defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
+type defaultGKEClusterDescriber struct {
+	googleRESTClient
+}
+
+// gceResourcePolicyDescriber fetches raw GCE ResourcePolicy JSON from the Compute API.
+type gceResourcePolicyDescriber interface {
+	DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
+}
+
+// defaultGCEResourcePolicyDescriber queries the GCE Compute v1 REST API directly via ADC.
+type defaultGCEResourcePolicyDescriber struct {
+	googleRESTClient
+}
+
+// clusterQueueACEntry represents a single AdmissionCheck binding on a Kueue ClusterQueue.
+type clusterQueueACEntry struct {
+	name      string
+	onFlavors []string
+}
+
+// gkeAPIStatusError captures a non-2xx HTTP response from an in-process Google Cloud REST API.
+type gkeAPIStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+// contextProber abstracts /version liveness probes for hermetic unit tests.
+type contextProber func(contextName string) (probeOutcome, string)
+
+type probeCallResult struct {
+	err     error
+	rawBody []byte
+}
+
+// gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
+type gvrDiscoverer interface {
+	DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
+}
+
+type restGVRDiscoverer struct {
+	restClient *rest.RESTClient
+}
+
+type staticGVREntry struct {
+	gvr        schema.GroupVersionResource
+	namespaced bool
+}
+
+type gvrDiscoveryCache struct {
+	mu         sync.Mutex
+	entries    map[schema.GroupVersionKind]staticGVREntry
+	fetchedGVs map[string]bool
+}
+
+type preparedApplyObject struct {
+	gvr       schema.GroupVersionResource
+	namespace string
+	obj       *unstructured.Unstructured
 }

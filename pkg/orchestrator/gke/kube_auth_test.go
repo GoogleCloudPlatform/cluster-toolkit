@@ -33,9 +33,11 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +52,7 @@ import (
 
 	"hpc-toolkit/pkg/shell"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -77,9 +80,31 @@ const (
 
 	getCredsIP  = "gcloud container clusters get-credentials my-cluster --location us-central1 --project my-project"
 	getCredsDNS = getCredsIP + " --dns-endpoint"
-	probeCmd    = "kubectl --context " + testContext + " get --raw /version --request-timeout=5s"
+	probeEvent  = "probe:" + testContext
 	setNSCmd    = "kubectl config set-context " + testContext + " --namespace=team-ns"
 )
+
+type stubProbeResult struct {
+	outcome probeOutcome
+	detail  string
+}
+
+func attachProbeSequence(orc *GKEOrchestrator, exec *exactExecutor, seq ...stubProbeResult) {
+	idx := 0
+	orc.contextProber = func(ctx string) (probeOutcome, string) {
+		if exec != nil {
+			key := "probe:" + ctx
+			exec.calls = append(exec.calls, key)
+			exec.callCount[key]++
+		}
+		if len(seq) == 0 {
+			return probeOK, ""
+		}
+		res := seq[min(idx, len(seq)-1)]
+		idx++
+		return res.outcome, res.detail
+	}
+}
 
 // exactExecutor is a strict, order-recording executor. Unlike MockExecutor it
 // matches the full command string, which matters here because the IP-mode
@@ -599,10 +624,9 @@ func TestClassifyProbeFailure(t *testing.T) {
 }
 
 func TestConfigureKubectl_ReusesWorkingContext(t *testing.T) {
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 0, Stdout: `{"major":"1"}`}},
-	})
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 
@@ -612,17 +636,16 @@ func TestConfigureKubectl_ReusesWorkingContext(t *testing.T) {
 	if exec.count(getCredsIP)+exec.count(getCredsDNS) != 0 {
 		t.Errorf("get-credentials must not run when the existing context is valid and reachable; calls=%v", exec.calls)
 	}
-	if exec.count(probeCmd) != 1 {
-		t.Errorf("probe count = %d, want 1; calls=%v", exec.count(probeCmd), exec.calls)
+	if exec.count(probeEvent) != 1 {
+		t.Errorf("probe count = %d, want 1; calls=%v", exec.count(probeEvent), exec.calls)
 	}
 }
 
 // Reuse must not write to kubeconfig: current-context stays wherever the user left it.
 func TestConfigureKubectl_ReuseDoesNotSwitchCurrentContext(t *testing.T) {
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 0}},
-	})
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), "some-other-context"))
 
@@ -632,7 +655,7 @@ func TestConfigureKubectl_ReuseDoesNotSwitchCurrentContext(t *testing.T) {
 	if orc.kubeContext != testContext {
 		t.Errorf("kubeContext = %q, want %q", orc.kubeContext, testContext)
 	}
-	if got := []string{probeCmd}; !slices.Equal(exec.calls, got) {
+	if got := []string{probeEvent}; !slices.Equal(exec.calls, got) {
 		t.Errorf("calls = %v, want only the probe (no use-context, no get-credentials)", exec.calls)
 	}
 }
@@ -641,11 +664,14 @@ func TestConfigureKubectl_ReuseFallsBackToOtherEndpointOnConnectivityFailure(t *
 	// Existing context is DNS mode but DNS is blocked for this client
 	// (e.g. HTTP 431 behind a proxy). Expect regeneration in IP mode.
 	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd:   {{ExitCode: 1, Stderr: "Request Header Fields Too Large"}, {ExitCode: 0}},
 		getCredsIP: {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec,
+		stubProbeResult{outcome: probeConnectivity, detail: "Request Header Fields Too Large"},
+		stubProbeResult{outcome: probeOK},
+	)
 	orc.kubeClient = &MockKubeClient{Namespace: "team-ns"}
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
@@ -656,8 +682,8 @@ func TestConfigureKubectl_ReuseFallsBackToOtherEndpointOnConnectivityFailure(t *
 	if exec.count(getCredsIP) != 1 || exec.count(getCredsDNS) != 0 {
 		t.Errorf("expected exactly one IP-mode get-credentials and no DNS-mode; calls=%v", exec.calls)
 	}
-	if exec.count(probeCmd) != 2 {
-		t.Errorf("probe count = %d, want 2; calls=%v", exec.count(probeCmd), exec.calls)
+	if exec.count(probeEvent) != 2 {
+		t.Errorf("probe count = %d, want 2; calls=%v", exec.count(probeEvent), exec.calls)
 	}
 }
 
@@ -666,11 +692,14 @@ func TestConfigureKubectl_ReuseIPContextDemotesIPAndTriesDNSFirst(t *testing.T) 
 	// and probing it times out. endpointModeOrder must swap [IP, DNS] -> [DNS, IP]
 	// so get-credentials --dns-endpoint is tried before IP mode.
 	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd:    {{ExitCode: 1, Stderr: "Unable to connect to the server: dial tcp 203.0.113.10:443: i/o timeout"}, {ExitCode: 0}},
 		getCredsDNS: {{ExitCode: 0}},
 		setNSCmd:    {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec,
+		stubProbeResult{outcome: probeConnectivity, detail: "dial tcp 203.0.113.10:443: i/o timeout"},
+		stubProbeResult{outcome: probeOK},
+	)
 	orc.kubeClient = &MockKubeClient{Namespace: "team-ns"}
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testPublicIP, []byte(testCAPEM), gkeExec(), testContext))
@@ -678,7 +707,7 @@ func TestConfigureKubectl_ReuseIPContextDemotesIPAndTriesDNSFirst(t *testing.T) 
 	if err := orc.configureKubectl(testCluster, testLocation, testProject); err != nil {
 		t.Fatalf("configureKubectl() error = %v", err)
 	}
-	wantOrder := []string{probeCmd, getCredsDNS, setNSCmd, probeCmd}
+	wantOrder := []string{probeEvent, getCredsDNS, setNSCmd, probeEvent}
 	if len(exec.calls) != len(wantOrder) {
 		t.Fatalf("calls = %v, want %v", exec.calls, wantOrder)
 	}
@@ -692,10 +721,9 @@ func TestConfigureKubectl_ReuseIPContextDemotesIPAndTriesDNSFirst(t *testing.T) 
 func TestConfigureKubectl_ReuseUnknownProbeFailureReusesWithWarning(t *testing.T) {
 	// An unrecognized probe failure on a structurally valid existing context must
 	// not trigger get-credentials (which would overwrite a DNS context with IP).
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 1, Stderr: "mock error: unexpected command"}},
-	})
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeUnknown, detail: "unexpected probe error"})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), "some-other-context"))
 
@@ -711,10 +739,9 @@ func TestConfigureKubectl_ReuseUnknownProbeFailureReusesWithWarning(t *testing.T
 }
 
 func TestConfigureKubectl_ReuseAuthFailureFailsFastWithoutRegenerating(t *testing.T) {
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 1, Stderr: "error: You must be logged in to the server (Unauthorized)"}},
-	})
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeAuth, detail: "Unauthorized"})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 
@@ -736,16 +763,19 @@ func TestConfigureKubectl_NoContext_DefaultIPThenFallsBackToDNS(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP:  {{ExitCode: 0}},
 		getCredsDNS: {{ExitCode: 0}},
-		probeCmd:    {{ExitCode: 1, Stderr: "Unable to connect to the server: dial tcp 203.0.113.10:443: i/o timeout"}, {ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec,
+		stubProbeResult{outcome: probeConnectivity, detail: "dial tcp 203.0.113.10:443: i/o timeout"},
+		stubProbeResult{outcome: probeOK},
+	)
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
 	if err := orc.configureKubectl(testCluster, testLocation, testProject); err != nil {
 		t.Fatalf("configureKubectl() error = %v", err)
 	}
-	wantOrder := []string{getCredsIP, probeCmd, getCredsDNS, probeCmd}
+	wantOrder := []string{getCredsIP, probeEvent, getCredsDNS, probeEvent}
 	if len(exec.calls) != len(wantOrder) {
 		t.Fatalf("calls = %v, want %v", exec.calls, wantOrder)
 	}
@@ -759,9 +789,9 @@ func TestConfigureKubectl_NoContext_DefaultIPThenFallsBackToDNS(t *testing.T) {
 func TestConfigureKubectl_NoContext_PolicyDefaultDNSWhenNoPublicIP(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsDNS: {{ExitCode: 0}},
-		probeCmd:    {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, false)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
@@ -777,9 +807,12 @@ func TestConfigureKubectl_NoContext_BothEndpointsUnreachableErrors(t *testing.T)
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP:  {{ExitCode: 0}},
 		getCredsDNS: {{ExitCode: 0}},
-		probeCmd:    {{ExitCode: 1, Stderr: "dial tcp 203.0.113.10:443: i/o timeout"}, {ExitCode: 1, Stderr: "Request Header Fields Too Large"}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec,
+		stubProbeResult{outcome: probeConnectivity, detail: "dial tcp 203.0.113.10:443: i/o timeout"},
+		stubProbeResult{outcome: probeConnectivity, detail: "Request Header Fields Too Large"},
+	)
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
@@ -800,9 +833,9 @@ func TestConfigureKubectl_NoContext_BothEndpointsUnreachableErrors(t *testing.T)
 func TestConfigureKubectl_NoContext_DNSNotAllowedDoesNotFallBack(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 1, Stderr: "dial tcp 203.0.113.10:443: i/o timeout"}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeConnectivity, detail: "dial tcp 203.0.113.10:443: i/o timeout"})
 	orc.clusterDesc = testClusterDesc(false, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
@@ -819,13 +852,13 @@ func TestConfigureKubectl_NoContext_DNSNotAllowedDoesNotFallBack(t *testing.T) {
 }
 
 func TestConfigureKubectl_UnknownProbeFailureProceedsWithWarning(t *testing.T) {
-	// Unknown probe failures must not block submission; downstream kubectl
-	// calls will surface the real error with full context.
+	// Unknown probe failures must not block submission; downstream calls
+	// will surface the real error with full context.
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 1, Stderr: "mock error: unexpected command"}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeUnknown, detail: "unexpected probe error"})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
@@ -838,10 +871,9 @@ func TestConfigureKubectl_UnknownProbeFailureProceedsWithWarning(t *testing.T) {
 }
 
 func TestConfigureKubectl_ForbiddenProbeIsTreatedAsReachable(t *testing.T) {
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 1, Stderr: `Error from server (Forbidden): forbidden: User cannot get path "/version"`}},
-	})
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeForbidden, detail: `forbidden: User cannot get path "/version"`})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 
@@ -857,10 +889,10 @@ func TestConfigureKubectl_RefreshEnvForcesRegeneration(t *testing.T) {
 	t.Setenv(refreshCredentialsEnv, "1")
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.kubeClient = &MockKubeClient{Namespace: "team-ns"}
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
@@ -877,8 +909,9 @@ func TestConfigureKubectl_RefreshEnvFalseValuesDoNotForce(t *testing.T) {
 	for _, v := range []string{"", "0", "false", "FALSE", "no", "off", "OFF"} {
 		t.Run("value="+v, func(t *testing.T) {
 			t.Setenv(refreshCredentialsEnv, v)
-			exec := newExactExecutor(map[string][]shell.CommandResult{probeCmd: {{ExitCode: 0}}})
+			exec := newExactExecutor(nil)
 			orc := newTestGKEOrchestrator(exec)
+			attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 			orc.clusterDesc = testClusterDesc(true, true)
 			orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 
@@ -895,9 +928,9 @@ func TestConfigureKubectl_RefreshEnvFalseValuesDoNotForce(t *testing.T) {
 func TestConfigureKubectl_KubeconfigLoadErrorFallsBackToRegeneration(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errLoadKubeconfigForTest }
 
@@ -913,10 +946,10 @@ func TestConfigureKubectl_KubeconfigLoadErrorFallsBackToRegeneration(t *testing.
 func TestConfigureKubectl_RegenerationPreservesNamespace(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	// Context exists with namespace team-ns but points at an unknown server, so it is regenerated.
 	orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://198.51.100.9", nil, gkeExec(), testContext))
@@ -933,9 +966,9 @@ func TestConfigureKubectl_RegenerationPreservesNamespace(t *testing.T) {
 func TestConfigureKubectl_RegenerationDoesNotPersistFlagNamespace(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.namespace = "flag-ns" // as seeded from --gke-namespace by every entry point
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
@@ -955,6 +988,7 @@ func TestConfigureKubectl_GetCredentialsFailureIsReturned(t *testing.T) {
 		getCredsIP: {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.get-credentials) ResponseError: code=403"}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 
@@ -962,7 +996,7 @@ func TestConfigureKubectl_GetCredentialsFailureIsReturned(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "failed to get GKE cluster credentials") {
 		t.Fatalf("configureKubectl() error = %v, want get-credentials failure", err)
 	}
-	if exec.count(probeCmd) != 0 {
+	if exec.count(probeEvent) != 0 {
 		t.Errorf("must not probe after get-credentials failed; calls=%v", exec.calls)
 	}
 }
@@ -1107,18 +1141,21 @@ func TestConfigureKubectl_DisabledExternalDNSFallsBackToIP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exec := newExactExecutor(map[string][]shell.CommandResult{
-				probeCmd:   {{ExitCode: 1, Stderr: tc.stderr}, {ExitCode: 0}},
 				getCredsIP: {{ExitCode: 0}},
 				setNSCmd:   {{ExitCode: 0}},
 			})
 			orc := newTestGKEOrchestrator(exec)
+			attachProbeSequence(orc, exec,
+				stubProbeResult{outcome: probeConnectivity, detail: tc.stderr},
+				stubProbeResult{outcome: probeOK},
+			)
 			orc.clusterDesc = testClusterDesc(false, true)
 			orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 
 			if err := orc.configureKubectl(testCluster, testLocation, testProject); err != nil {
 				t.Fatalf("configureKubectl() error = %v; calls=%v", err, exec.calls)
 			}
-			wantCalls := []string{probeCmd, getCredsIP, setNSCmd, probeCmd}
+			wantCalls := []string{probeEvent, getCredsIP, setNSCmd, probeEvent}
 			if orc.kubeContext != testContext || !slices.Equal(exec.calls, wantCalls) {
 				t.Fatalf("kubeContext=%q calls=%v, want (%q, %v)", orc.kubeContext, exec.calls, testContext, wantCalls)
 			}
@@ -1136,23 +1173,24 @@ func TestConfigureKubectl_DNSOnlyReuseAndFailureMessage(t *testing.T) {
 	}
 
 	// End-to-end reuse on a DNS-only cluster with no CA data.
-	reuseExec := newExactExecutor(map[string][]shell.CommandResult{probeCmd: {{ExitCode: 0}}})
+	reuseExec := newExactExecutor(nil)
 	reuseOrc := newTestGKEOrchestrator(reuseExec)
+	attachProbeSequence(reuseOrc, reuseExec, stubProbeResult{outcome: probeOK})
 	reuseOrc.clusterDesc = dnsOnlyDesc
 	reuseOrc.kubeconfigLoader = staticLoader(kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext))
 	if err := reuseOrc.configureKubectl(testCluster, testLocation, testProject); err != nil {
 		t.Fatalf("configureKubectl(DNS-only reuse) error = %v", err)
 	}
-	if reuseOrc.kubeContext != testContext || !slices.Equal(reuseExec.calls, []string{probeCmd}) {
-		t.Fatalf("DNS-only reuse got kubeContext=%q calls=%v, want (%q, [%q])", reuseOrc.kubeContext, reuseExec.calls, testContext, probeCmd)
+	if reuseOrc.kubeContext != testContext || !slices.Equal(reuseExec.calls, []string{probeEvent}) {
+		t.Fatalf("DNS-only reuse got kubeContext=%q calls=%v, want (%q, [%q])", reuseOrc.kubeContext, reuseExec.calls, testContext, probeEvent)
 	}
 
 	// Failed DNS-only cluster omits IP-only "authorized networks" hint and points to DNS/IAM remediation.
 	failExec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsDNS: {{ExitCode: 0}},
-		probeCmd:    {{ExitCode: 1, Stderr: "Error from server (Forbidden): Permission 'container.googleapis.com/clusters.connect' denied"}},
 	})
 	failOrc := newTestGKEOrchestrator(failExec)
+	attachProbeSequence(failOrc, failExec, stubProbeResult{outcome: probeConnectivity, detail: "Permission 'container.googleapis.com/clusters.connect' denied"})
 	failOrc.clusterDesc = dnsOnlyDesc
 	failOrc.kubeconfigLoader = staticLoader(clientcmdapi.NewConfig())
 	err := failOrc.configureKubectl(testCluster, testLocation, testProject)
@@ -1311,7 +1349,6 @@ func (s *streamRecorder) ExecuteCommandStream(name string, args ...string) error
 func TestConfigureKubectl_PinsReusedContextAgainstCurrentContextChange(t *testing.T) {
 	const applyCmd = "kubectl --context " + testContext + " apply -f job.yaml"
 	exec := newExactExecutor(map[string][]shell.CommandResult{
-		probeCmd: {{ExitCode: 0}},
 		applyCmd: {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
@@ -1335,7 +1372,6 @@ func TestConfigureKubectl_PinsReusedContextAgainstCurrentContextChange(t *testin
 func TestConfigureKubectl_PinsRegeneratedContext(t *testing.T) {
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
 	orc.clusterDesc = testClusterDesc(true, true)
@@ -1384,12 +1420,12 @@ func TestRestConfig_UsesPinnedContext(t *testing.T) {
 	}
 	for _, tt := range tests {
 		g := &GKEOrchestrator{kubeconfigLoader: staticLoader(cfg), kubeContext: tt.kubeContext}
-		rc, err := g.restConfig()
+		rc, err := g.restConfigForContext(g.kubeContext)
 		if err != nil {
-			t.Fatalf("restConfig() with kubeContext %q error = %v", tt.kubeContext, err)
+			t.Fatalf("restConfigForContext(%q) error = %v", tt.kubeContext, err)
 		}
 		if rc.Host != tt.wantHost {
-			t.Errorf("restConfig() with kubeContext %q Host = %q, want %q", tt.kubeContext, rc.Host, tt.wantHost)
+			t.Errorf("restConfigForContext(%q) Host = %q, want %q", tt.kubeContext, rc.Host, tt.wantHost)
 		}
 	}
 }
@@ -1520,9 +1556,6 @@ func auditFileForUnpinnedKubectl(relPath string, src []byte) []string {
 
 func checkKubectlCall(relPath, funcName string, call *ast.CallExpr) string {
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-		if sel.Sel.Name == "kubectlIn" {
-			return checkKubectlInLiteral(call)
-		}
 		cmdIdx, isExec := selectorCmdArgIndex(sel)
 		if cmdIdx >= 0 && isKubectlLiteralArg(call, cmdIdx) {
 			return validateKubectlInvocation(relPath, funcName, call, cmdIdx, isExec)
@@ -1531,15 +1564,6 @@ func checkKubectlCall(relPath, funcName string, call *ast.CallExpr) string {
 	}
 	if cmdIdx := identKubectlCmdArgIndex(call); cmdIdx >= 0 {
 		return validateKubectlInvocation(relPath, funcName, call, cmdIdx, false)
-	}
-	return ""
-}
-
-func checkKubectlInLiteral(call *ast.CallExpr) string {
-	if len(call.Args) > 0 {
-		if val, isLit := stringLitValue(call.Args[0]); isLit && strings.TrimSpace(val) == "" {
-			return "calls kubectlIn with an empty/whitespace context"
-		}
 	}
 	return ""
 }
@@ -1586,7 +1610,7 @@ func identKubectlCmdArgIndex(call *ast.CallExpr) int {
 
 func isAllowedKubeAuthWrapper(funcName string) bool {
 	switch funcName {
-	case "kubectl", "kubectlWithTimeout", "kubectlIn", "kubectlStream", "probeGKEServerVersion":
+	case "kubectl", "kubectlWithTimeout", "kubectlStream", "probeGKEServerVersion":
 		return true
 	default:
 		return false
@@ -1623,7 +1647,7 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlIn / g.kubectlStream (or k8s.WithContext outside pkg/orchestrator/gke)"
+	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlStream (or k8s.WithContext outside pkg/orchestrator/gke)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
@@ -1665,8 +1689,7 @@ func stringLitValue(expr ast.Expr) (string, bool) {
 	return val, true
 }
 
-// Guards against new kubectl calls that bypass the pinned context, whatever the executor variable is called,
-// and ensures kubectlIn is never invoked with an empty context literal.
+// Guards against new kubectl calls that bypass the pinned context, whatever the executor variable is called.
 func TestNoUnpinnedKubectlCalls(t *testing.T) {
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1724,16 +1747,6 @@ func f() {
 				"gke/sample.go:5 runs kubectl without the pinned context",
 				"gke/sample.go:6 runs kubectl without the pinned context",
 				"gke/sample.go:7 runs kubectl without the pinned context",
-			},
-		},
-		{
-			name:    "flags empty raw-backtick and escaped-whitespace kubectlIn",
-			relPath: "gke/sample.go",
-			src:     "package gke\nfunc f() {\n\tg.kubectlIn(\"\", \"get\")\n\tg.kubectlIn(` `, \"get\")\n\tg.kubectlIn(\"\\t\\n\", \"get\")\n}\n",
-			wantSubstrs: []string{
-				"gke/sample.go:3 calls kubectlIn with an empty/whitespace context",
-				"gke/sample.go:4 calls kubectlIn with an empty/whitespace context",
-				"gke/sample.go:5 calls kubectlIn with an empty/whitespace context",
 			},
 		},
 		{
@@ -1815,54 +1828,13 @@ func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 	}
 }
 
-func TestKubectlIn_RefusesEmptyContextAndPinsNonEmpty(t *testing.T) {
-	execErr := errors.New("exec: kubectl: executable file not found in $PATH")
-	exec := newExactExecutor(map[string][]shell.CommandResult{
-		"kubectl --context pinned-ctx get pods":                                     {{ExitCode: 0, Stdout: "ok"}},
-		"kubectl --context exec-err-ctx get --raw /version --request-timeout=5s":    {{ExitCode: -1, Err: execErr}},
-		"kubectl --context hung-silent-ctx get --raw /version --request-timeout=5s": {{ExitCode: -1, Err: context.DeadlineExceeded}},
-		"kubectl --context hung-plugin-ctx get --raw /version --request-timeout=5s": {{ExitCode: -1, Stderr: "fetching token from STS...\nwaiting on local callback port 8085", Err: context.DeadlineExceeded}},
-		"kubectl --context hung-reauth-ctx get --raw /version --request-timeout=5s": {{ExitCode: -1, Stderr: "plugin starting\nreauthentication prompt waiting on stdin", Err: context.DeadlineExceeded}},
-	})
+func TestProbeContext_RefusesBlankContext(t *testing.T) {
+	exec := newExactExecutor(nil)
 	orc := newTestGKEOrchestrator(exec)
 
-	res := orc.kubectlIn("   ", "get", "pods")
-	if res.ExitCode == 0 || len(exec.calls) != 0 || !strings.Contains(res.Stderr, "refusing to run kubectl without an explicit --context") {
-		t.Fatalf("kubectlIn(empty) = %+v (calls=%v), want explicit --context error with 0 subprocesses", res, exec.calls)
-	}
-
 	outcome, stderr := orc.probeContext("   ")
-	if outcome != probeInvalid || len(exec.calls) != 0 || !strings.Contains(stderr, "refusing to run kubectl without an explicit --context") {
+	if outcome != probeInvalid || len(exec.calls) != 0 || !strings.Contains(stderr, "without an explicit --context") {
 		t.Fatalf("probeContext(whitespace) = (%v, %q), calls=%v; want (probeInvalid, refusal, 0 calls)", outcome, stderr, exec.calls)
-	}
-
-	res = orc.kubectlIn("pinned-ctx", "get", "pods")
-	if res.ExitCode != 0 || len(exec.calls) != 1 || exec.calls[0] != "kubectl --context pinned-ctx get pods" {
-		t.Fatalf("kubectlIn(pinned-ctx) = %+v (calls=%v)", res, exec.calls)
-	}
-	if exec.timeouts[0] != shell.DefaultLocalCommandTimeout {
-		t.Fatalf("kubectlIn timeout = %v, want %v", exec.timeouts[0], shell.DefaultLocalCommandTimeout)
-	}
-
-	outcome, stderr = orc.probeContext("exec-err-ctx")
-	if outcome != probeUnknown || !strings.Contains(stderr, "executable file not found") {
-		t.Fatalf("probeContext(exec-err) = (%v, %q), want probeUnknown surfacing res.Err when Stderr is empty", outcome, stderr)
-	}
-	assertProbeContextTimeoutOutcomes(t, orc)
-}
-
-func assertProbeContextTimeoutOutcomes(t *testing.T, orc *GKEOrchestrator) {
-	t.Helper()
-	if outcome, stderr := orc.probeContext("hung-silent-ctx"); outcome != probeConnectivity || !strings.HasPrefix(firstLine(stderr), "timed out after") {
-		t.Fatalf("probeContext(hung-silent) = (%v, %q), want (probeConnectivity, firstLine timed out after...)", outcome, stderr)
-	}
-	outcome, stderr := orc.probeContext("hung-plugin-ctx")
-	if outcome != probeConnectivity || !strings.HasPrefix(firstLine(stderr), "timed out after") || !strings.Contains(firstLine(stderr), "fetching token from STS...") {
-		t.Fatalf("probeContext(hung-plugin) = (%v, %q), want (probeConnectivity, firstLine prefixed with timed out after + plugin line 1)", outcome, stderr)
-	}
-	outcome, stderr = orc.probeContext("hung-reauth-ctx")
-	if outcome != probeAuth || !strings.HasPrefix(firstLine(stderr), "timed out after") {
-		t.Fatalf("probeContext(hung-reauth) = (%v, %q), want (probeAuth, firstLine prefixed with timed out after)", outcome, stderr)
 	}
 }
 
@@ -1878,9 +1850,9 @@ func TestConfigureKubectl_BlankContextNameIsNotReused(t *testing.T) {
 
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
+	attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 	orc.clusterDesc = testClusterDesc(true, true)
 	orc.kubeconfigLoader = staticLoader(cfg)
 
@@ -1890,7 +1862,7 @@ func TestConfigureKubectl_BlankContextNameIsNotReused(t *testing.T) {
 	if orc.kubeContext != testContext {
 		t.Fatalf("kubeContext = %q, want %q (blank context key must not be reused)", orc.kubeContext, testContext)
 	}
-	if exec.count(getCredsIP) != 1 || exec.count(probeCmd) != 1 {
+	if exec.count(getCredsIP) != 1 || exec.count(probeEvent) != 1 {
 		t.Fatalf("expected get-credentials + pinned probe, got calls=%v", exec.calls)
 	}
 }
@@ -1900,14 +1872,12 @@ func TestRefreshCredentials_ZonalDoesNotCopySiblingRegionalNamespace(t *testing.
 		zonalLoc   = "us-central1-a"
 		zonalCtx   = "gke_my-project_us-central1-a_my-cluster"
 		getZonalIP = "gcloud container clusters get-credentials my-cluster --location us-central1-a --project my-project"
-		probeZonal = "kubectl --context " + zonalCtx + " get --raw /version --request-timeout=5s"
 	)
 	// Kubeconfig holds a regional cluster with the same short name and custom namespace "team-ns".
 	cfg := kubeconfigWith("https://198.51.100.99", []byte("other-ca"), gkeExec(), testContext)
 
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getZonalIP: {{ExitCode: 0}},
-		probeZonal: {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
 	orc.clusterDesc = testClusterDesc(false, true)
@@ -1935,7 +1905,6 @@ func TestRefreshCredentials_BareNameDoesNotCopyAndRenamedAliasPreservesNamespace
 
 	execBare := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orcBare := newTestGKEOrchestrator(execBare)
 	orcBare.clusterDesc = testClusterDesc(false, true)
@@ -1958,7 +1927,6 @@ func TestRefreshCredentials_BareNameDoesNotCopyAndRenamedAliasPreservesNamespace
 
 	execAlias := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
 	})
 	orcAlias := newTestGKEOrchestrator(execAlias)
@@ -2130,7 +2098,6 @@ func newTypeK8sInspectMockExecutor() *MockExecutor {
 	okPod := shell.CommandResult{ExitCode: 0, Stdout: "workload-container\n"}
 	okJobSet := shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\tworkload-container\n"}
 	return NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /version":              {{ExitCode: 0, Stdout: `{"major":"1","minor":"32"}`}},
 		"kubectl get --raw /apis/kueue.x-k8s.io":  {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get nodes -o wide":               {{ExitCode: 0, Stdout: "NAME STATUS\n"}},
@@ -2240,6 +2207,7 @@ func assertInspectSanitizesClusterFilename(t *testing.T, orc *GKEOrchestrator) {
 	orc.kubeconfigLoader = staticLoader(cfg)
 	orc.kubeContext = eksARN
 	orc.k8sCluster = eksARN
+	orc.contextProber = func(string) (probeOutcome, string) { return probeOK, "" }
 	orc.SetExecutor(newTypeK8sInspectMockExecutor())
 
 	if err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: eksARN}); err != nil {
@@ -2419,7 +2387,6 @@ func assertSameContextGKERegenerateInvalidatesDynamicClient(t *testing.T, urlA, 
 	exec := newExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
-		probeCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
 	orc.mode = orchestrator.TypeGKE
@@ -2633,10 +2600,9 @@ func assertMainOnlyDefaultSixPodsAndGKEConsoleHints(t *testing.T) {
 	}
 
 	exec11 := NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /version": {{ExitCode: 0, Stdout: `{"gitVersion":"v1.32.2-gke.1182000"}`}},
-		"kubectl get pods":           {{ExitCode: 0, Stdout: elevenPods}},
-		"kubectl get jobsets":        {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n11 1\tworkload-container\n"}},
-		"kubectl logs":               {{ExitCode: 0, Stdout: "ok\n"}},
+		"kubectl get pods":    {{ExitCode: 0, Stdout: elevenPods}},
+		"kubectl get jobsets": {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n11 1\tworkload-container\n"}},
+		"kubectl logs":        {{ExitCode: 0, Stdout: "ok\n"}},
 	})
 	orcGKE := newTestGKEOrchestrator(exec11)
 	orcGKE.mode = orchestrator.TypeGKE
@@ -2793,10 +2759,13 @@ func TestTypeK8s_InspectClusterFailsFastOnUnreachableOrUnauthorizedContext(t *te
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
-				"kubectl get --raw /version": {{ExitCode: 1, Stderr: tc.stderr}},
-			})
+			mockExec := NewMockExecutor(nil)
 			orc := newTestGKEOrchestrator(mockExec)
+			probeCalls := 0
+			orc.contextProber = func(string) (probeOutcome, string) {
+				probeCalls++
+				return classifyProbeFailure(tc.stderr), tc.stderr
+			}
 			orc.mode = orchestrator.TypeK8s
 			orc.kubeconfigLoader = staticLoader(cfg)
 			orc.kubeContext = "k8s-ctx"
@@ -2810,8 +2779,8 @@ func TestTypeK8s_InspectClusterFailsFastOnUnreachableOrUnauthorizedContext(t *te
 			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
 				t.Errorf("InspectCluster(%s) created %s despite pre-flight failure", tc.name, outPath)
 			}
-			if len(mockExec.calls) != 1 {
-				t.Errorf("InspectCluster(%s) subprocess calls = %v, want single /version probe", tc.name, mockExec.calls)
+			if probeCalls != 1 || len(mockExec.calls) != 0 {
+				t.Errorf("InspectCluster(%s) probeCalls=%d subprocess calls=%v, want 1 in-process probe and 0 subprocesses", tc.name, probeCalls, mockExec.calls)
 			}
 		})
 	}
@@ -2838,8 +2807,10 @@ func assertTypeK8sInspectProceedsOnForbiddenAndUnknownProbe(t *testing.T, cfg *c
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockExec := newTypeK8sInspectMockExecutor()
-			mockExec.responses["kubectl get --raw /version"] = []shell.CommandResult{{ExitCode: 1, Stderr: tc.stderr}}
 			orc := newTestGKEOrchestrator(mockExec)
+			orc.contextProber = func(string) (probeOutcome, string) {
+				return classifyProbeFailure(tc.stderr), tc.stderr
+			}
 			orc.mode = orchestrator.TypeK8s
 			orc.kubeconfigLoader = staticLoader(cfg)
 			orc.kubeContext = "k8s-ctx"
@@ -3224,18 +3195,17 @@ func TestConfigureKubectl_PreservesNamespaceAndTrimsIdentifiers(t *testing.T) {
 		cfg := kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext)
 		cfg.Contexts[testContext].Namespace = "INVALID_NAMESPACE"
 
-		exec := newExactExecutor(map[string][]shell.CommandResult{
-			probeCmd: {{ExitCode: 0}},
-		})
+		exec := newExactExecutor(nil)
 		orc := newTestGKEOrchestrator(exec)
+		attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 		orc.clusterDesc = testClusterDesc(true, true)
 		orc.kubeconfigLoader = staticLoader(cfg)
 
 		if err := orc.configureKubectl(" "+testCluster+" ", " "+testLocation+" ", " "+testProject+" "); err != nil {
 			t.Fatalf("configureKubectl() error = %v; calls=%v", err, exec.calls)
 		}
-		if !slices.Equal(exec.calls, []string{probeCmd}) {
-			t.Fatalf("calls = %v, want [%q] (an invalid namespace must not rewrite kubeconfig)", exec.calls, probeCmd)
+		if !slices.Equal(exec.calls, []string{probeEvent}) {
+			t.Fatalf("calls = %v, want [%q] (an invalid namespace must not rewrite kubeconfig)", exec.calls, probeEvent)
 		}
 		if ns, err := orc.getCurrentNamespace(testCluster, testLocation, testProject); err != nil || ns != "INVALID_NAMESPACE" {
 			t.Fatalf("target namespace = %q (err=%v), want INVALID_NAMESPACE so validateTargetNamespaceExists fails fast instead of using default", ns, err)
@@ -3267,17 +3237,17 @@ func TestConfigureKubectl_PreservesNamespaceAndTrimsIdentifiers(t *testing.T) {
 			exec := newExactExecutor(map[string][]shell.CommandResult{
 				getCredsIP: {{ExitCode: 0}},
 				wantSetNS:  {{ExitCode: 0}},
-				probeCmd:   {{ExitCode: 0}},
 			})
 			orc := newTestGKEOrchestrator(exec)
+			attachProbeSequence(orc, exec, stubProbeResult{outcome: probeOK})
 			orc.clusterDesc = testClusterDesc(true, true)
 			orc.kubeconfigLoader = staticLoader(cfg)
 
 			if err := orc.configureKubectl(" "+testCluster+" ", " "+testLocation+" ", " "+testProject+" "); err != nil {
 				t.Fatalf("configureKubectl() error = %v; calls=%v", err, exec.calls)
 			}
-			if !slices.Equal(exec.calls, []string{getCredsIP, wantSetNS, probeCmd}) {
-				t.Fatalf("calls = %v, want [%q, %q, %q]", exec.calls, getCredsIP, wantSetNS, probeCmd)
+			if !slices.Equal(exec.calls, []string{getCredsIP, wantSetNS, probeEvent}) {
+				t.Fatalf("calls = %v, want [%q, %q, %q]", exec.calls, getCredsIP, wantSetNS, probeEvent)
 			}
 		})
 	}
@@ -3320,18 +3290,21 @@ func TestConfigureKubectl_RefreshesStalePathExecOnlyOnMissingBinary(t *testing.T
 			cfg := kubeconfigWith("https://"+testDNSHost, nil, execCfg, testContext)
 
 			exec := newExactExecutor(map[string][]shell.CommandResult{
-				probeCmd:   {{ExitCode: 1, Stderr: tc.stderr}, {ExitCode: 0}},
 				getCredsIP: {{ExitCode: 0}},
 				setNSCmd:   {{ExitCode: 0}},
 			})
 			orc := newTestGKEOrchestrator(exec)
+			attachProbeSequence(orc, exec,
+				stubProbeResult{outcome: probeAuth, detail: tc.stderr},
+				stubProbeResult{outcome: probeOK},
+			)
 			orc.clusterDesc = testClusterDesc(true, true)
 			orc.kubeconfigLoader = staticLoader(cfg)
 
 			if err := orc.configureKubectl(testCluster, testLocation, testProject); err != nil {
 				t.Fatalf("configureKubectl(%q) error = %v; calls=%v", tc.stderr, err, exec.calls)
 			}
-			if exec.count(getCredsIP) != 1 || exec.count(probeCmd) != 2 {
+			if exec.count(getCredsIP) != 1 || exec.count(probeEvent) != 2 {
 				t.Fatalf("expected refresh + re-probe for stale path binary; calls=%v", exec.calls)
 			}
 		}
@@ -3343,10 +3316,9 @@ func TestConfigureKubectl_RefreshesStalePathExecOnlyOnMissingBinary(t *testing.T
 		cfg := kubeconfigWith("https://"+testDNSHost, nil, execCfg, testContext)
 
 		adcStderr := "Unable to connect to the server: getting credentials: open /missing/adc.json: no such file or directory: exec: executable /opt/sdk/bin/gke-gcloud-auth-plugin failed with exit code 1"
-		exec := newExactExecutor(map[string][]shell.CommandResult{
-			probeCmd: {{ExitCode: 1, Stderr: adcStderr}},
-		})
+		exec := newExactExecutor(nil)
 		orc := newTestGKEOrchestrator(exec)
+		attachProbeSequence(orc, exec, stubProbeResult{outcome: probeAuth, detail: adcStderr})
 		orc.clusterDesc = testClusterDesc(true, true)
 		orc.kubeconfigLoader = staticLoader(cfg)
 
@@ -3361,10 +3333,9 @@ func TestConfigureKubectl_RefreshesStalePathExecOnlyOnMissingBinary(t *testing.T
 
 	t.Run("bare PATH gke-gcloud-auth-plugin not found still fails fast with install hint", func(t *testing.T) {
 		cfg := kubeconfigWith("https://"+testDNSHost, nil, gkeExec(), testContext)
-		exec := newExactExecutor(map[string][]shell.CommandResult{
-			probeCmd: {{ExitCode: 1, Stderr: "Unable to connect to the server: getting credentials: exec: executable gke-gcloud-auth-plugin not found"}},
-		})
+		exec := newExactExecutor(nil)
 		orc := newTestGKEOrchestrator(exec)
+		attachProbeSequence(orc, exec, stubProbeResult{outcome: probeAuth, detail: "Unable to connect to the server: getting credentials: exec: executable gke-gcloud-auth-plugin not found"})
 		orc.clusterDesc = testClusterDesc(true, true)
 		orc.kubeconfigLoader = staticLoader(cfg)
 
@@ -3542,5 +3513,406 @@ func TestIsKubectlConflictError(t *testing.T) {
 		if got := isKubectlConflictError(tc.err); got != tc.want {
 			t.Errorf("isKubectlConflictError(%s) = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestProbeContextInProcess_HTTPResponses(t *testing.T) {
+	tests := []struct {
+		name        string
+		statusCode  int
+		contentType string
+		body        string
+		want        probeOutcome
+		wantCached  bool
+		wantDetail  string
+	}{
+		{
+			name:        "200 OK caches transport",
+			statusCode:  http.StatusOK,
+			contentType: "application/json",
+			body:        `{"major":"1","minor":"32","gitVersion":"v1.32.2-gke.1"}`,
+			want:        probeOK,
+			wantCached:  true,
+		},
+		{
+			name:        "200 OK large JSON >4KiB is not truncated into invalid JSON",
+			statusCode:  http.StatusOK,
+			contentType: "application/json",
+			body:        `{"major":"1","minor":"32","pad":"` + strings.Repeat("a", maxProbeErrorBodyBytes+512) + `"}`,
+			want:        probeOK,
+			wantCached:  true,
+		},
+		{
+			name:        "401 Unauthorized StatusError",
+			statusCode:  http.StatusUnauthorized,
+			contentType: "application/json",
+			body:        `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`,
+			want:        probeAuth,
+		},
+		{
+			name:        "403 RBAC StatusError is reachable and caches transport",
+			statusCode:  http.StatusForbidden,
+			contentType: "application/json",
+			body:        `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"forbidden: User cannot get path \"/version\"","reason":"Forbidden","code":403}`,
+			want:        probeForbidden,
+			wantCached:  true,
+		},
+		{
+			name:        "403 Google Cloud JSON clusters.connect denied is probeConnectivity via rawBody",
+			statusCode:  http.StatusForbidden,
+			contentType: "application/json",
+			body:        `{"error":{"code":403,"message":"Permission 'container.googleapis.com/clusters.connect' denied on resource '//container.googleapis.com/projects/p/locations/l/clusters/c'"}}`,
+			want:        probeConnectivity,
+			wantDetail:  "clusters.connect",
+		},
+		{
+			name:        "403 Google Cloud JSON external DNS traffic disabled is probeConnectivity",
+			statusCode:  http.StatusForbidden,
+			contentType: "application/json",
+			body:        `{"error":{"code":403,"message":"control_plane_endpoints_config.dns_endpoint_config.allow_external_traffic is disabled"}}`,
+			want:        probeConnectivity,
+			wantDetail:  "allow_external_traffic",
+		},
+		{
+			name:        "403 Google Cloud JSON VPC-SC is probeConnectivity",
+			statusCode:  http.StatusForbidden,
+			contentType: "application/json",
+			body:        `{"error":{"code":403,"message":"Request is prohibited by organization's policy. vpcServiceControlsUniqueIdentifier: abc"}}`,
+			want:        probeConnectivity,
+			wantDetail:  "vpcServiceControlsUniqueIdentifier",
+		},
+		{
+			name:        "403 pretty-printed multiline Google Cloud JSON preserves firstLine diagnostic",
+			statusCode:  http.StatusForbidden,
+			contentType: "application/json",
+			body:        "{\n  \"error\": {\n    \"code\": 403,\n    \"message\": \"Permission 'container.googleapis.com/clusters.connect' denied\"\n  }\n}",
+			want:        probeConnectivity,
+			wantDetail:  "HTTP 403: Permission 'container.googleapis.com/clusters.connect' denied",
+		},
+		{
+			name:        "403 WAF or proxy multiline HTML response summarizes HTTP status cleanly",
+			statusCode:  http.StatusForbidden,
+			contentType: "text/html",
+			body:        "<!DOCTYPE html>\n<html>\n<body><h1>403 Forbidden</h1><p>Blocked by proxy</p></body>\n</html>",
+			want:        probeConnectivity,
+			wantDetail:  "HTTP 403 Forbidden (HTML response from proxy/gateway)",
+		},
+		{
+			name:        "200 HTML captive portal page is rejected as probeConnectivity",
+			statusCode:  http.StatusOK,
+			contentType: "text/html",
+			body:        "<!DOCTYPE html>\n<html><body>Sign in to SSO</body></html>",
+			want:        probeConnectivity,
+			wantDetail:  "unexpected non-JSON response from /version",
+		},
+		{
+			name:        "200 large >4KiB non-JSON response is rejected and diagnostic capped",
+			statusCode:  http.StatusOK,
+			contentType: "text/plain",
+			body:        strings.Repeat("x", maxProbeErrorBodyBytes+512),
+			want:        probeConnectivity,
+			wantDetail:  "unexpected non-JSON response from /version",
+		},
+		{
+			name:        "431 Request Header Fields Too Large is probeConnectivity",
+			statusCode:  http.StatusRequestHeaderFieldsTooLarge,
+			contentType: "text/plain",
+			body:        "Request Header Fields Too Large",
+			want:        probeConnectivity,
+		},
+		{
+			name:        "502 Bad Gateway is probeConnectivity",
+			statusCode:  http.StatusBadGateway,
+			contentType: "text/html",
+			body:        "<html><body>502 Bad Gateway</body></html>",
+			want:        probeConnectivity,
+		},
+		{
+			name:        "503 Service Unavailable is probeConnectivity",
+			statusCode:  http.StatusServiceUnavailable,
+			contentType: "application/json",
+			body:        `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"the server is currently unable to handle the request","reason":"ServiceUnavailable","code":503}`,
+			want:        probeConnectivity,
+		},
+		{
+			name:        "504 Gateway Timeout is probeConnectivity",
+			statusCode:  http.StatusGatewayTimeout,
+			contentType: "text/plain",
+			body:        "upstream gateway timeout",
+			want:        probeConnectivity,
+		},
+		{
+			name:        "404 NotFound maps to probeUnknown",
+			statusCode:  http.StatusNotFound,
+			contentType: "application/json",
+			body:        `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"not found","reason":"NotFound","code":404}`,
+			want:        probeUnknown,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/version" {
+					t.Errorf("unexpected probe path %q, want /version", r.URL.Path)
+				}
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(tc.statusCode)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg := clientcmdapi.NewConfig()
+			cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srv.URL}
+			cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext}
+
+			orc := newTestGKEOrchestrator(newExactExecutor(nil))
+			orc.contextProber = nil // exercise real in-process probeContextInProcess
+			orc.kubeconfigLoader = staticLoader(cfg)
+
+			outcome, detail := orc.probeContext(testContext)
+			if outcome != tc.want {
+				t.Fatalf("probeContext() = (%v, %q), want %v", outcome, detail, tc.want)
+			}
+			if tc.wantDetail != "" && !strings.Contains(detail, tc.wantDetail) {
+				t.Errorf("probeContext() detail = %q, want substring %q", detail, tc.wantDetail)
+			}
+			if len(detail) > maxProbeErrorBodyBytes+128 {
+				t.Errorf("probeContext() detail length = %d, want bounded <= %d", len(detail), maxProbeErrorBodyBytes+128)
+			}
+			gotCached := orc.probedContext == testContext && orc.probedHTTPClient != nil && orc.probedRestCfg != nil
+			if gotCached != tc.wantCached {
+				t.Errorf("probed transport cached = %v, want %v", gotCached, tc.wantCached)
+			}
+		})
+	}
+}
+
+func TestProbeContextInProcess_TransportProxyAndTLS(t *testing.T) {
+	t.Run("TLS unknown CA returns probeConnectivity", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"gitVersion":"v1.32.0"}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		cfg := clientcmdapi.NewConfig()
+		cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srv.URL} // no CA -> x509 unknown authority
+		cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext}
+
+		orc := newTestGKEOrchestrator(newExactExecutor(nil))
+		orc.contextProber = nil
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		outcome, detail := orc.probeContext(testContext)
+		if outcome != probeConnectivity {
+			t.Fatalf("TLS unknown CA probeContext() = (%v, %q), want probeConnectivity", outcome, detail)
+		}
+	})
+
+	t.Run("forward proxy CONNECT 403 *url.Error returns probeConnectivity", func(t *testing.T) {
+		proxyErr := &url.Error{Op: "Get", URL: "https://203.0.113.10/version", Err: errors.New("Forbidden")}
+		outcome, detail := classifyProbeRequestError(proxyErr, nil)
+		if outcome != probeConnectivity {
+			t.Fatalf("classifyProbeRequestError(proxy 403) = (%v, %q), want probeConnectivity", outcome, detail)
+		}
+	})
+
+	t.Run("request timeout distinguishes connectivity vs reauth", func(t *testing.T) {
+		outcome, detail := classifyProbeRequestError(context.DeadlineExceeded, nil)
+		if outcome != probeConnectivity || !strings.HasPrefix(detail, "timed out after 5s") {
+			t.Fatalf("DeadlineExceeded = (%v, %q), want (probeConnectivity, timed out after 5s...)", outcome, detail)
+		}
+		reauthErr := fmt.Errorf("reauthentication prompt waiting: %w", context.DeadlineExceeded)
+		outcome, detail = classifyProbeRequestError(reauthErr, nil)
+		if outcome != probeAuth || !strings.HasPrefix(detail, "timed out after 5s") {
+			t.Fatalf("reauth DeadlineExceeded = (%v, %q), want (probeAuth, timed out after 5s...)", outcome, detail)
+		}
+	})
+}
+
+func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
+	t.Run("missing CA file and token file return probeInvalid", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cfg  *clientcmdapi.Config
+		}{
+			{
+				name: "missing CA file",
+				cfg: &clientcmdapi.Config{
+					Clusters: map[string]*clientcmdapi.Cluster{testContext: {Server: "https://127.0.0.1:6443", CertificateAuthority: filepath.Join(t.TempDir(), "missing-ca.crt")}},
+					Contexts: map[string]*clientcmdapi.Context{testContext: {Cluster: testContext}},
+				},
+			},
+			{
+				name: "missing token file",
+				cfg: &clientcmdapi.Config{
+					Clusters:  map[string]*clientcmdapi.Cluster{testContext: {Server: "https://127.0.0.1:6443"}},
+					AuthInfos: map[string]*clientcmdapi.AuthInfo{"u": {TokenFile: filepath.Join(t.TempDir(), "missing-token")}},
+					Contexts:  map[string]*clientcmdapi.Context{testContext: {Cluster: testContext, AuthInfo: "u"}},
+				},
+			},
+			{
+				name: "missing context",
+				cfg:  clientcmdapi.NewConfig(),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orc := newTestGKEOrchestrator(newExactExecutor(nil))
+				orc.contextProber = nil
+				orc.kubeconfigLoader = staticLoader(tc.cfg)
+
+				outcome, detail := orc.probeContext(testContext)
+				if outcome != probeInvalid {
+					t.Fatalf("probeContext(%s) = (%v, %q), want probeInvalid", tc.name, outcome, detail)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid exec apiVersion returns probeAuth", func(t *testing.T) {
+		cfg := kubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
+			APIVersion:      "client.authentication.k8s.io/v1alpha1",
+			Command:         gkeAuthPluginBinary,
+			InteractiveMode: clientcmdapi.IfAvailableExecInteractiveMode,
+		}, testContext)
+		orc := newTestGKEOrchestrator(newExactExecutor(nil))
+		orc.contextProber = nil
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		outcome, detail := orc.probeContext(testContext)
+		if outcome != probeAuth {
+			t.Fatalf("invalid exec apiVersion probeContext() = (%v, %q), want probeAuth", outcome, detail)
+		}
+	})
+
+	t.Run("missing explicit-path exec binary stays probeAuth and triggers hasMissingPathExecBinary", func(t *testing.T) {
+		missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", gkeAuthPluginBinary)
+		cfg := kubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
+			APIVersion:      "client.authentication.k8s.io/v1beta1",
+			Command:         missingBin,
+			Args:            []string{"--unique-missing-bin-test"},
+			InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+		}, testContext)
+		orc := newTestGKEOrchestrator(newExactExecutor(nil))
+		orc.contextProber = nil
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		outcome, detail := orc.probeContext(testContext)
+		if outcome != probeAuth {
+			t.Fatalf("missing explicit-path exec binary probeContext() = (%v, %q), want probeAuth", outcome, detail)
+		}
+		if !orc.hasMissingPathExecBinary(testContext, detail) {
+			t.Errorf("hasMissingPathExecBinary(%q) = false, want true so configureKubectl refreshes stale path binary", detail)
+		}
+	})
+
+	t.Run("hung exec plugin trips probeHardTimeout as probeAuth to avoid endpoint retry deadlock", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell exec plugin test")
+		}
+		scriptPath := filepath.Join(t.TempDir(), "hung-exec-plugin.sh")
+		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nsleep 1\n"), 0755); err != nil {
+			t.Fatalf("write hung script: %v", err)
+		}
+		cfg := kubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
+			APIVersion:      "client.authentication.k8s.io/v1beta1",
+			Command:         scriptPath,
+			Args:            []string{"--hung-plugin-unique-" + t.Name()},
+			InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+		}, testContext)
+		orc := newTestGKEOrchestrator(newExactExecutor(nil))
+		orc.contextProber = nil
+		orc.probeHardTimeout = 80 * time.Millisecond
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		outcome, detail := orc.probeContext(testContext)
+		if outcome != probeAuth || !strings.Contains(detail, "waiting for credential plugin") || !strings.Contains(detail, "hung-exec-plugin.sh") {
+			t.Fatalf("hung exec plugin probeContext() = (%v, %q), want (probeAuth, plugin hard-timeout message)", outcome, detail)
+		}
+	})
+
+	t.Run("hard timeout without exec or auth provider returns probeConnectivity", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			<-unblock
+			_, _ = w.Write([]byte(`{"major":"1"}`))
+		}))
+		t.Cleanup(func() {
+			close(unblock)
+			srv.Close()
+		})
+		cfg := clientcmdapi.NewConfig()
+		cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: srv.URL}
+		cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext}
+
+		orc := newTestGKEOrchestrator(newExactExecutor(nil))
+		orc.contextProber = nil
+		orc.probeHardTimeout = 60 * time.Millisecond
+		orc.kubeconfigLoader = staticLoader(cfg)
+
+		outcome, detail := orc.probeContext(testContext)
+		if outcome != probeConnectivity || !strings.Contains(detail, "waiting for server response") {
+			t.Fatalf("non-exec hard timeout probeContext() = (%v, %q), want (probeConnectivity, server hard-timeout)", outcome, detail)
+		}
+	})
+}
+
+func TestProbeAuthPluginName_WindowsPath(t *testing.T) {
+	t.Parallel()
+	gotBase := probeAuthPluginName(&rest.Config{
+		ExecProvider: &clientcmdapi.ExecConfig{Command: `C:\Program Files\Google\Cloud SDK\bin\gke-gcloud-auth-plugin.exe`},
+	})
+	if gotBase != gkeAuthPluginBinary {
+		t.Errorf("probeAuthPluginName(Windows path) = %q, want %q", gotBase, gkeAuthPluginBinary)
+	}
+}
+
+func TestProbeContextInProcess_DoesNotFollowRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"major":"1","minor":"35"}`))
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	for _, tc := range []struct {
+		name     string
+		location string
+	}{
+		{name: "302 with Location does not follow redirect or forward bearer token", location: targetSrv.URL + "/login"},
+		{name: "302 without Location is probeConnectivity", location: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location)
+				}
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(redirectSrv.Close)
+
+			cfg := clientcmdapi.NewConfig()
+			cfg.Clusters[testContext] = &clientcmdapi.Cluster{Server: redirectSrv.URL}
+			cfg.AuthInfos[testContext] = &clientcmdapi.AuthInfo{Token: "secret-bearer-token"}
+			cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, AuthInfo: testContext}
+
+			orc := newTestGKEOrchestrator(newExactExecutor(nil))
+			orc.contextProber = nil
+			orc.kubeconfigLoader = staticLoader(cfg)
+
+			outcome, _ := orc.probeContext(testContext)
+			if outcome != probeConnectivity {
+				t.Fatalf("probeContext(302) = %v, want probeConnectivity", outcome)
+			}
+			if orc.probedHTTPClient != nil {
+				t.Error("probedHTTPClient must not be cached on 302 redirect")
+			}
+		})
+	}
+	if targetHits.Load() != 0 {
+		t.Errorf("redirect target hits = %d, want 0", targetHits.Load())
 	}
 }

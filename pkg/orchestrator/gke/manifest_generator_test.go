@@ -882,6 +882,35 @@ func assertNoDevShm(t *testing.T, podName string, spec *corev1.PodSpec) {
 	}
 }
 
+// assertWorkerDevShm checks that the worker pod declares the in-memory dshm
+// volume only when the colocated Python sidecar is set, and that only
+// colocated-python-sidecar, which runs the user's Python code, mounts it at
+// /dev/shm. pathways-worker and the telemetry sidecar must not.
+func assertWorkerDevShm(t *testing.T, worker *corev1.PodSpec, wantShm bool) {
+	t.Helper()
+	if !wantShm {
+		assertNoDevShm(t, "worker", worker)
+		return
+	}
+	if dshm := findPodVolume(worker, "dshm"); !isMemoryEmptyDir(dshm) {
+		t.Errorf("worker volume dshm = %+v, want an emptyDir with medium Memory", dshm)
+	}
+	sawSidecar := false
+	for _, c := range podContainers(worker) {
+		var want []string
+		if c.Name == "colocated-python-sidecar" {
+			sawSidecar = true
+			want = []string{"dshm"}
+		}
+		if got := devShmMountNames(c); !slices.Equal(got, want) {
+			t.Errorf("worker container %q mounts %v at /dev/shm, want %v", c.Name, got, want)
+		}
+	}
+	if !sawSidecar {
+		t.Errorf("worker has no colocated-python-sidecar container")
+	}
+}
+
 // assertUniqueVolumeNames checks that a pod declares each volume name once.
 func assertUniqueVolumeNames(t *testing.T, podName string, spec *corev1.PodSpec) {
 	t.Helper()
@@ -895,29 +924,38 @@ func assertUniqueVolumeNames(t *testing.T, podName string, spec *corev1.PodSpec)
 	}
 }
 
-// TestGeneratePathwaysManifest_HeadDevShm verifies that the Pathways head's
-// workload-container, where the user's Python process runs, gets an in-memory
-// /dev/shm instead of the container runtime's 64 MB default. Data loaders such
-// as Grain pass batches between processes through /dev/shm and die with SIGBUS
-// without it. The Pathways proxy, resource manager and workers run Pathways
-// binaries rather than user code, so they must not get the mount.
-func TestGeneratePathwaysManifest_HeadDevShm(t *testing.T) {
+// TestGeneratePathwaysManifest_DevShm verifies that the containers that run
+// the user's Python code get an in-memory /dev/shm instead of the container
+// runtime's 64 MB default: the Pathways head's workload-container and, when set,
+// the worker's colocated-python-sidecar. Data loaders such as Grain pass batches
+// between processes through /dev/shm and die with SIGBUS without it. The
+// Pathways proxy, resource manager and workers run Pathways binaries rather than
+// user code, so they must not get the mount.
+func TestGeneratePathwaysManifest_DevShm(t *testing.T) {
 	tests := []struct {
 		name        string
 		headless    bool
 		sidecar     string
 		mounts      []string
+		mutate      func(*orchestrator.JobDefinition)
 		wantHeadShm bool
 	}{
 		{name: "default", wantHeadShm: true},
 		{name: "with user mounts", mounts: []string{"gs://my-bucket;/data;ro", "/host/path;/host"}, wantHeadShm: true},
 		{name: "with colocated python sidecar", sidecar: "sidecar:latest", wantHeadShm: true},
 		{name: "headless", headless: true, wantHeadShm: false},
+		{name: "headless with colocated python sidecar", headless: true, sidecar: "sidecar:latest", wantHeadShm: false},
+		{name: "deploy-sps with colocated python sidecar", sidecar: "sidecar:latest", mutate: func(job *orchestrator.JobDefinition) {
+			job.Pathways.DeploySPS, job.CommandToRun = true, ""
+		}, wantHeadShm: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			manifest := renderPathwaysTestManifest(t, tc.headless, tc.sidecar, "", tc.mounts)
+			manifest, err := generatePathwaysTestManifest(t, "", tc.headless, tc.sidecar, "", tc.mounts, tc.mutate)
+			if err != nil {
+				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+			}
 			specs := pathwaysPodSpecs(t, manifest)
 			head, ok := specs["pathways-head"]
 			if !ok {
@@ -929,12 +967,29 @@ func TestGeneratePathwaysManifest_HeadDevShm(t *testing.T) {
 			}
 
 			assertHeadDevShm(t, head, tc.wantHeadShm)
-			assertNoDevShm(t, "worker", worker)
+			assertWorkerDevShm(t, worker, tc.sidecar != "")
 			// dshm must not collide with volumes added by --mount, MTC or the sidecar.
 			assertUniqueVolumeNames(t, "pathways-head", head)
 			assertUniqueVolumeNames(t, "worker", worker)
 		})
 	}
+}
+
+// TestGeneratePathwaysManifest_DevShmWithTelemetrySidecar verifies that on a TPU worker pod that also runs the
+// ML Diagnostics telemetry sidecar, only colocated-python-sidecar mounts /dev/shm.
+func TestGeneratePathwaysManifest_DevShmWithTelemetrySidecar(t *testing.T) {
+	manifest := renderTPUPathwaysEnvManifest(t, func(job *orchestrator.JobDefinition) {
+		job.MLDiagnosticsEnabled, job.MLDiagnosticsImage = true, "registry.local/ai-telemetry-collector:v1"
+	})
+	worker := pathwaysPodSpecs(t, manifest)["worker"]
+	if worker == nil {
+		t.Fatalf("worker replicatedJob not found in manifest:\n%s", manifest)
+	}
+	if findContainer(worker, k8s.TelemetryCollectorContainerName) == nil {
+		t.Fatalf("worker has no %s container:\n%s", k8s.TelemetryCollectorContainerName, manifest)
+	}
+	assertWorkerDevShm(t, worker, true)
+	assertUniqueVolumeNames(t, "worker", worker)
 }
 
 func TestGeneratePathwaysManifest_RestartOnExitCodes(t *testing.T) {
@@ -2146,6 +2201,14 @@ func expectedWorkerMounts(ramdiskDir string, sidecarShm bool) map[string]string 
 	return want
 }
 
+// expectedSidecarMounts returns the mounts the built-in Pathways worker volumes add to colocated-python-sidecar,
+// which also gets the in-memory /dev/shm.
+func expectedSidecarMounts(ramdiskDir string) map[string]string {
+	want := expectedWorkerMounts(ramdiskDir, true)
+	want["dshm"] = "/dev/shm"
+	return want
+}
+
 // assertWorkerCacheVolume checks that the worker declares the MTC CSI cache volume only when ramdiskDir is set.
 func assertWorkerCacheVolume(t *testing.T, worker *corev1.PodSpec, ramdiskDir string) {
 	t.Helper()
@@ -2176,7 +2239,7 @@ func assertWorkerMTCVolumes(t *testing.T, worker *corev1.PodSpec, ramdiskDir str
 		t.Errorf("worker has colocated-python-sidecar container = %v, want %v", got, wantSidecar)
 	}
 	if sidecar != nil {
-		if diff := cmp.Diff(expectedWorkerMounts(ramdiskDir, true), volumeMountPaths(sidecar)); diff != "" {
+		if diff := cmp.Diff(expectedSidecarMounts(ramdiskDir), volumeMountPaths(sidecar)); diff != "" {
 			t.Errorf("colocated-python-sidecar volume mounts mismatch (-want +got):\n%s", diff)
 		}
 	}
@@ -2256,13 +2319,15 @@ func TestGeneratePathwaysManifest_ColocatedSidecarUserMounts(t *testing.T) {
 			wantWorker["vol-0"] = "/data"
 			wantWorker["vol-1"] = "/host"
 			wantWorker["vol-2"] = "/mnt/pvc"
+			wantSidecar := maps.Clone(wantWorker)
+			wantSidecar["dshm"] = "/dev/shm"
 
-			for _, cName := range []string{"colocated-python-sidecar", "pathways-worker"} {
+			for cName, want := range map[string]map[string]string{"colocated-python-sidecar": wantSidecar, "pathways-worker": wantWorker} {
 				c := findContainer(worker, cName)
 				if c == nil {
 					t.Fatalf("worker container %q not found", cName)
 				}
-				if diff := cmp.Diff(wantWorker, volumeMountPaths(c)); diff != "" {
+				if diff := cmp.Diff(want, volumeMountPaths(c)); diff != "" {
 					t.Errorf("%s volume mounts mismatch (-want +got):\n%s", cName, diff)
 				}
 			}
@@ -3289,6 +3354,85 @@ func TestGeneratePathwaysManifest_MaxSliceRestarts(t *testing.T) {
 			head := templates["pathways-head"]
 			if head.Spec.BackoffLimit == nil || *head.Spec.BackoffLimit != 0 || head.Spec.Template.Spec.RestartPolicy != corev1.RestartPolicyNever {
 				t.Errorf("pathways-head backoffLimit = %v, restartPolicy = %q; want 0 and Never", head.Spec.BackoffLimit, head.Spec.Template.Spec.RestartPolicy)
+			}
+		})
+	}
+}
+
+// TestGeneratePathwaysManifest_ElasticInstancesFlag checks that --pathways-elastic-slices N reaches pathways-proxy as
+// --num_elastic_instances=N. pathways-proxy deprecated --num_elastic_slices in favor of --num_elastic_instances.
+func TestGeneratePathwaysManifest_ElasticInstancesFlag(t *testing.T) {
+	tests := []struct {
+		name          string
+		elasticSlices int
+		wantArg       string
+	}{
+		{name: "elastic", elasticSlices: 1, wantArg: "--num_elastic_instances=1"},
+		{name: "not elastic", elasticSlices: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
+			job := orchestrator.JobDefinition{
+				WorkloadName:    "pathways-elastic-flag-test",
+				CommandToRun:    "python3 train.py",
+				NumSlices:       2,
+				ClusterLocation: "us-central1-a",
+				ComputeType:     "v6e-32",
+				IsPathwaysJob:   true,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					ProxyServerImage: "proxy:latest",
+					ServerImage:      "server:latest",
+					WorkerImage:      "worker:latest",
+					GCSLocation:      "gs://my-bucket",
+					HeadNodePool:     "pathways-np",
+					ElasticSlices:    tc.elasticSlices,
+				},
+			}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe ct6e-standard-4t --zone=us-central1-a --format=json": {
+					{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v6e-slice"}]}`},
+				},
+			}
+			orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+			orc.projectID = "mock-project"
+			orc.clusterZones = []string{"us-central1-a"}
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{
+					Name:            "v6e-pool",
+					Config:          gkeNodePoolConfig{MachineType: "ct6e-standard-4t"},
+					PlacementPolicy: &gkePlacementPolicy{TpuTopology: "4x8"},
+				},
+			}
+			profile, isDynamic, isStatic, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
+			manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", profile, isDynamic, isStatic)
+			if err != nil {
+				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+			}
+			_, templates := parseStrictJobSetTemplates(t, manifest)
+			head, ok := templates["pathways-head"]
+			if !ok {
+				t.Fatalf("pathways-head replicatedJob not found in manifest:\n%s", manifest)
+			}
+			proxy := findContainer(&head.Spec.Template.Spec, "pathways-proxy")
+			if proxy == nil {
+				t.Fatalf("pathways-proxy container not found in manifest:\n%s", manifest)
+			}
+			var got []string
+			for _, arg := range proxy.Args {
+				if strings.HasPrefix(arg, "--num_elastic_") {
+					got = append(got, arg)
+				}
+			}
+			var want []string
+			if tc.wantArg != "" {
+				want = []string{tc.wantArg}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("pathways-proxy elastic args = %q, want %q", got, want)
 			}
 		})
 	}

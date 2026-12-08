@@ -661,9 +661,10 @@ func requiredResourceLabel(needCPU, needMem bool) string {
 	}
 }
 
-// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
-// reusing the per-submission cache populated during LocalQueue discovery when available.
-func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
+// lookupLocalQueueClusterQueue resolves localQueueName in ns to its bound ClusterQueue name,
+// reusing the kueueVersionMu-guarded session cache when populated and returning raw client errors
+// so callers can apply their own 403/404 handling.
+func (g *GKEOrchestrator) lookupLocalQueueClusterQueue(localQueueName, ns string) (string, error) {
 	g.kueueVersionMu.Lock()
 	cached, ok := g.localQueueClusterQueues[ns+"/"+localQueueName]
 	g.kueueVersionMu.Unlock()
@@ -672,15 +673,11 @@ func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string
 	}
 	kc, err := g.requireKubeClient()
 	if err != nil {
-		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+		return "", err
 	}
 	obj, err := g.getKueueResource(kc, "localqueues", ns, localQueueName)
 	if err != nil {
-		if k8s.IsForbiddenError(err) {
-			logging.Warn("Insufficient RBAC permissions to read LocalQueue %q in namespace %q (403 Forbidden). Skipping ClusterQueue resource coverage validation.", localQueueName, ns)
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+		return "", err
 	}
 	var specCQ string
 	if obj != nil {
@@ -688,6 +685,20 @@ func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string
 	}
 	resolved := cmp.Or(strings.TrimSpace(specCQ), localQueueName)
 	g.setLocalQueueClusterQueue(ns, localQueueName, resolved)
+	return resolved, nil
+}
+
+// getClusterQueueName inspects a LocalQueue to retrieve the name of its bound ClusterQueue,
+// reusing the per-submission cache populated during LocalQueue discovery when available.
+func (g *GKEOrchestrator) getClusterQueueName(localQueueName, ns string) (string, error) {
+	resolved, err := g.lookupLocalQueueClusterQueue(localQueueName, ns)
+	if err != nil {
+		if k8s.IsForbiddenError(err) {
+			logging.Warn("Insufficient RBAC permissions to read LocalQueue %q in namespace %q (403 Forbidden). Skipping ClusterQueue resource coverage validation.", localQueueName, ns)
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to find clusterqueue for %s in namespace %s: %w", localQueueName, ns, err)
+	}
 	return resolved, nil
 }
 
@@ -794,7 +805,7 @@ func (g *GKEOrchestrator) prepareKueueManifest(targetVersion string) (string, er
 
 func (g *GKEOrchestrator) applyAndWaitKueueManifest(manifestPath, targetVersion, verb string) error {
 	logging.Info("Installing Kueue version %s...", targetVersion)
-	if err := g.applyManifestFile(manifestPath, ""); err != nil {
+	if err := g.applyManifestFile(manifestPath); err != nil {
 		return fmt.Errorf("%w\nTo finish %s Kueue %s from the saved manifest, run:\n  %s",
 			err, verb, targetVersion, kubectlCommandLine(g.kubeContext, "apply", "-f", manifestPath))
 	}
@@ -1005,8 +1016,10 @@ func (g *GKEOrchestrator) needsKueueUpgrade(probe kueueAddonProbe) bool {
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) error {
-	if g.mode != orchestrator.TypeK8s && g.checkDynamicSlicingViaGKE() {
-		return fmt.Errorf("automatic Kueue installation/modification blocked: cluster %s is set up for Dynamic-Slicing (found 'PROVISION_ONLY' in node pool placementPolicy). Automatic installation or modification of Kueue could conflict with custom topology configurations. Please install Kueue and required CRDs manually", clusterName)
+	if g.mode != orchestrator.TypeK8s {
+		if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
+			return fmt.Errorf("automatic Kueue installation/modification blocked: cluster %s is set up for Dynamic-Slicing (%s). Automatic installation or modification of Kueue could conflict with custom topology configurations. Please install Kueue and required CRDs manually", clusterName, reason)
+		}
 	}
 	return nil
 }
@@ -1126,6 +1139,7 @@ func (g *GKEOrchestrator) DeleteKueueDeployment() error {
 
 // DeleteAllKueueResources deletes all Kueue custom resources and CRDs from the cluster.
 func (g *GKEOrchestrator) DeleteAllKueueResources() error {
+	defer g.resetClusterAPICaches()
 	resourceList := strings.Join(kueueCRDs, ",")
 	logging.Info("Deleting all Kueue custom resources...")
 	res := g.kubectl("delete", resourceList, "--all", "--all-namespaces", "--ignore-not-found", "--timeout=60s")
@@ -1393,7 +1407,7 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 	if err != nil {
 		return fmt.Errorf("failed to list resource flavors: %w", err)
 	}
-	items, err := g.listKueueResource(kc, "resourceflavors", "", "")
+	items, err := g.listResourceFlavorsCached(kc)
 	existingFlavors := make(map[string]bool)
 	if err != nil {
 		switch {
@@ -1424,18 +1438,23 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 		if err != nil {
 			return fmt.Errorf("failed to render ResourceFlavor %s: %w", name, err)
 		}
-		if err := g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", name), ""); err != nil {
-			return wrapKueueV1Beta2ApplyError(fmt.Sprintf("ResourceFlavor %s", name), err)
-		}
+		err = g.applyManifests(rfBytes, fmt.Sprintf("resource-flavor-%s.yaml", name), "")
 		g.invalidateResourceFlavorsCache()
+		if err != nil {
+			return wrapKueueApplyError(fmt.Sprintf("ResourceFlavor %s", name), g.resolvedKueueAPIVersion(), err)
+		}
 	}
 	return nil
 }
 
 func wrapKueueV1Beta2ApplyError(resource string, err error) error {
-	if k8s.IsNotFoundOrNoMatchError(err) {
+	return wrapKueueApplyError(resource, kueueAPIVersion, err)
+}
+
+func wrapKueueApplyError(resource, apiVer string, err error) error {
+	if isAPIVersionMissing(err) {
 		return fmt.Errorf("failed to apply %s (kueue.x-k8s.io/%s): the installed Kueue version does not serve API %s; pass --queue with an existing LocalQueue, upgrade Kueue to %s+, or set %s=1: %w",
-			resource, kueueAPIVersion, kueueAPIVersion, defaultKueueVersion, disableKueueEnvVar, err)
+			resource, apiVer, apiVer, defaultKueueVersion, disableKueueEnvVar, err)
 	}
 	return fmt.Errorf("failed to apply %s: %w", resource, err)
 }
@@ -1551,7 +1570,7 @@ func (g *GKEOrchestrator) calculateCoveredResources() map[string]bool {
 		if g.isResourceActive(fc.MemoryGi, "memory") {
 			coveredMap["memory"] = true
 		}
-		if fname != "pathways-flavor" {
+		if !isPathwaysFlavorName(fname) {
 			if g.isAccelActive(fc.GPUs, "nvidia.com/gpu", lowerFname, "nvidia") {
 				coveredMap["nvidia.com/gpu"] = true
 			}
@@ -1577,7 +1596,7 @@ func isGPUFlavor(fname string) bool {
 
 func (g *GKEOrchestrator) getNAPNominalQuota(resName string, fname string) (interface{}, bool) {
 	// GKE NAP cannot auto-provision nodes into a static node-pool-pinned Pathways head flavor.
-	if !g.napEnabled || fname == "pathways-flavor" {
+	if !g.napEnabled || isPathwaysFlavorName(fname) {
 		return nil, false
 	}
 	lookupKey := resName
@@ -1629,13 +1648,23 @@ func compareKueueFlavors(a, b string) int {
 	if a == b {
 		return 0
 	}
-	if a == "pathways-flavor" {
-		return -1
-	}
-	if b == "pathways-flavor" {
+	aPathways, bPathways := isPathwaysFlavorName(a), isPathwaysFlavorName(b)
+	if aPathways != bPathways {
+		if aPathways {
+			return -1
+		}
 		return 1
 	}
 	return strings.Compare(a, b)
+}
+
+func hasPathwaysFlavor(flavors map[string]FlavorCapacity) bool {
+	for name := range flavors {
+		if isPathwaysFlavorName(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
@@ -1681,7 +1710,7 @@ func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc Fl
 	resList := slices.Sorted(maps.Keys(coveredMap))
 
 	var resources []map[string]interface{}
-	_, hasPathways := g.capacity.Flavors["pathways-flavor"]
+	hasPathways := hasPathwaysFlavor(g.capacity.Flavors)
 	for _, resName := range resList {
 		quota := g.getNominalQuota(resName, fc, fname)
 		// For Pathways TPU flavors, set CPU and Memory nominal quotas to unconstrained values (999999)

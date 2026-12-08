@@ -769,6 +769,35 @@ variable "enable_ml_diagnostics" {
   default     = false
 }
 
+variable "enable_ml_diagnostics_daemon" {
+  description = "Enables the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on x86 GPU and TPU nodes. Requires `enable_ml_diagnostics = true` on GKE and the `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, `storage.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `container.googleapis.com` APIs; Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000`+. The node pool service account also needs `roles/storage.objectUser` and `roles/storage.bucketViewer` on the project's ML Diagnostics buckets (`diagon-<project_number>-<region>-*`). The daemon is deployed into its own `diagon` namespace, so `namespace` must not be set to `diagon`."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.enable_ml_diagnostics == true
+    error_message = "Enabling 'enable_ml_diagnostics_daemon' requires 'enable_ml_diagnostics' to be true."
+  }
+
+  validation {
+    condition     = !var.enable_ml_diagnostics_daemon || var.namespace != "diagon"
+    error_message = "'namespace' must not be \"diagon\" when 'enable_ml_diagnostics_daemon' is enabled; the daemon manages its own \"diagon\" namespace."
+  }
+}
+
+variable "ml_diagnostics_daemon_image" {
+  description = "Full container image reference (registry path plus `:tag` or `@sha256:` digest) for the Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`). Defaults to `:latest`. Avoid pinning `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling."
+  type        = string
+  default     = "us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[a-f0-9]{64})?|@sha256:[a-f0-9]{64})$", var.ml_diagnostics_daemon_image))
+    error_message = "ml_diagnostics_daemon_image must be a full container image reference with a registry path and a tag or digest, for example us-central1-docker.pkg.dev/PROJECT/REPO/mldiagnostics-daemon:latest."
+  }
+}
+
 variable "network_policy" {
   description = "Configuration for the network policy addon. Enabling network policy for clusters with GKE Dataplane V2 (ADVANCED_DATAPATH) is not supported; GKE Dataplane V2 automatically manages network policy enforcement."
   type = object({

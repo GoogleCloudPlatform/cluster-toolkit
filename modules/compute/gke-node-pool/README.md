@@ -393,6 +393,26 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 - **Add to ignores (`attr`):** Prevents unwanted node pool downgrades (e.g. `version`) or destructive drift after GKE auto-upgrades.
 - **Subtract from ignores (`-attr`):** Un-ignores a field (like `"-node_config[0].labels"`) so changes in `vars:` or `deployment.yaml` take effect in-place.
 
+> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
+
+### Preserving External Node Count Resizes (`ignore_node_count_changes`)
+
+On dense reservations with zero spare capacity (for example, A4X or A5X clusters), external automation or operators may shrink a node pool out-of-band using `gcloud container clusters resize` to match healthy host counts or drain a rack to `0` nodes. By default (`ignore_node_count_changes: false`), subsequent `gcluster deploy` runs detect drift against `static_node_count` and attempt to scale the node pool back up, which fails with `ZONE_RESOURCE_POOL_EXHAUSTED`.
+
+Set `ignore_node_count_changes: true` on the `gke-node-pool` module to instruct the Google Terraform provider to skip reconciling Compute Engine managed instance group (MIG) size drift during state refresh while continuing to apply declarative configuration updates:
+
+```yaml
+  - id: compute_pool
+    source: modules/compute/gke-node-pool
+    use: [gke_cluster]
+    settings:
+      machine_type: a4x-highgpu-4g
+      static_node_count: 18
+      ignore_node_count_changes: true
+```
+
+> **Note:** Enable `ignore_node_count_changes: true` **before** performing out-of-band resizes. Because the Google Terraform provider checks prior state during refresh (`Read`), toggling `ignore_node_count_changes` from `false` to `true` *after* an out-of-band resize still attempts to reconcile MIG size drift on that first apply unless `static_node_count` already matches the live node count or you apply the flag change first with `terraform apply -refresh=false`. When enabled, `managed_instance_group_urls` becomes empty in Terraform state.
+
 ## Best-effort provisioning
 
 By default, GKE node pool creation fails if some nodes can't be created, for example because of a stockout. With best-effort provisioning, creation succeeds once a minimum number of nodes is running, and GKE keeps creating the remaining nodes as capacity becomes available. This is the same as `gcloud container node-pools create --enable-best-effort-provision --min-provision-nodes`.
@@ -526,6 +546,7 @@ limitations under the License.
 | <a name="input_local_ssd_count_nvme_block"></a> [local\_ssd\_count\_nvme\_block](#input\_local\_ssd\_count\_nvme\_block) | The number of local SSDs to attach to each node to back block storage.<br/>Uses NVMe interfaces.  Must be supported by `machine_type`.<br/>When set to null,  default value either is [set based on machine\_type](https://cloud.google.com/compute/docs/disks/local-ssd#choose_number_local_ssds) or GKE decides about default value.<br/>[See above](#local-ssd-storage) for more info. | `number` | `null` | no |
 | <a name="input_machine_configs"></a> [machine\_configs](#input\_machine\_configs) | Definition of GCE machine types and counts | `any` | `{}` | no |
 | <a name="input_machine_type"></a> [machine\_type](#input\_machine\_type) | The name of a Google Compute Engine machine type. | `string` | `"c2-standard-60"` | no |
+| <a name="input_maintenance_exclusion_until_end_of_support"></a> [maintenance\_exclusion\_until\_end\_of\_support](#input\_maintenance\_exclusion\_until\_end\_of\_support) | Whether to add a node pool maintenance exclusion until the end of support of the GKE minor version, so GKE doesn't auto-upgrade the nodes. GKE 1.37 and later require it for custom image (CUSTOM\_CONTAINERD) node pools on clusters enrolled in a release channel. | `bool` | `false` | no |
 | <a name="input_max_pods_per_node"></a> [max\_pods\_per\_node](#input\_max\_pods\_per\_node) | The maximum number of pods per node in this node pool. This will force replacement. | `number` | `null` | no |
 | <a name="input_max_run_duration"></a> [max\_run\_duration](#input\_max\_run\_duration) | The duration (in whole seconds) of the instance. Instance will run and be terminated after then. | `number` | `null` | no |
 | <a name="input_name"></a> [name](#input\_name) | The name of the node pool. If not set, automatically populated by machine type and module id (unique blueprint-wide) as suffix.<br/>If setting manually, ensure a unique value across all gke-node-pools. | `string` | `null` | no |
