@@ -1004,7 +1004,7 @@ For this example the following is needed in the selected region:
 * Managed Lustre API: **9,000 GiB** at `1000 MB/s/TiB` (`/scratch`)
 * Compute Engine API: H4D CPUs: **192/node** active in `h4d` partition up to 1,920 (plus Local SSD and Hyperdisk Balanced)
 * Compute Engine API: C4D CPUs: **192/node** active in `highmem` partition up to 1,920
-* Compute Engine API: G4 CPUs & NVIDIA RTX PRO 6000 GPUs: **48 CPUs and 1 GPU/node** active in `g4` partition up to 96 CPUs and 2 GPUs
+* Compute Engine API: G4 CPUs & NVIDIA RTX PRO 6000 GPUs: **48 CPUs and 1 GPU/node** active in `g4` partition up to 96 CPUs and 2 GPUs (preemptible GPU quota by default for DWS Flex-Start; standard GPU quota for reservations and on-demand)
 * Compute Engine API: N1 CPUs: **8/node** active in `desktop` node.
 * Compute Engine API: T4 GPUs: **1/node** active in `desktop` node.
 * Compute Engine API: N2 CPUs: **8** for login and **16** for controller

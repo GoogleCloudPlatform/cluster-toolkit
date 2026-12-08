@@ -109,7 +109,7 @@ You can customize your deployment settings in [`cae-slurm-deployment.yaml`](./ca
 > - Compute Node Groups
 >   - 192 CPUs * 10 VMs = **1920 `H4D CPUs`** (plus Local SSD and Hyperdisk Balanced)
 >   - 192 CPUs * 10 VMs = **1920 `C4D CPUs`**
->   - 48 CPUs * 2 VMs = **96 `G4 CPUs`** and **2 `NVIDIA RTX PRO 6000 GPUs`**
+>   - 48 CPUs * 2 VMs = **96 `G4 CPUs`** and **2 `NVIDIA RTX PRO 6000 GPUs`** (preemptible GPU quota by default since G4 uses DWS Flex-Start; reservations and on-demand use standard GPU quota)
 > - Remote Desktop Instance
 >   - **8 `N1 CPUs`** (`1x n1-standard-8` by default)
 >   - **1 `T4 GPU`** (`nvidia-tesla-t4-vws`)
