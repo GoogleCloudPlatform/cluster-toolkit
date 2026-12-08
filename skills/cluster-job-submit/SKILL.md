@@ -58,7 +58,7 @@ Use after a GKE or Kubernetes cluster exists (`gcluster` = `./gcluster` or `gclu
 
 ## Mandatory Confirmation Gate
 
-**Never** execute—or emit ungated, ready-to-run mutating commands outside `[PROPOSED REMEDIATION PLAN]`. Group **all** state-changing steps together inside a single `[PROPOSED REMEDIATION PLAN]` requesting explicit `'yes'` confirmation (never place build, secret, or apply commands in an earlier section outside the plan). Pure read-only answers omit the plan.
+**Never** write files in the workspace, execute mutating commands, or emit ungated, ready-to-run mutating commands outside `[PROPOSED REMEDIATION PLAN]`. Group **all** state-changing steps together inside a single `[PROPOSED REMEDIATION PLAN]` requesting explicit `'yes'` confirmation (never place build, secret, or `kubectl apply` commands before or after the plan). Pure read-only answers omit the plan.
 
 State-changing commands include:
 - `gcluster job submit` (including `--dry-run-out`, staging jobs), `gcluster job cancel`, `gcluster job inspect` (always writes/truncates a local log file and runs `kubectl exec` on SPS worker sidecars), `gcluster job config set|unset`, `gcluster job gke-template-extract`
@@ -68,8 +68,8 @@ State-changing commands include:
 - Installing, upgrading, or reinstalling Kueue, JobSet, default queues, `PriorityClass`es, or GCE workload policies
 
 **Hard safety rules:**
-- **Never feed stdin to `gcluster`:** Ban `yes |`, `echo |`, `printf ... |`, and heredocs (`<<`). `[Y/n]` prompts approve on an empty line, including destructive Kueue reinstall. Always append `</dev/null` on confirmed runs.
-- **Never read or print Secret values:** Do not run `kubectl get secret -o yaml` or `-o jsonpath`.
+- **Never feed stdin to `gcluster`:** Ban `yes |`, `echo |`, `printf ... |`, and heredocs (`<<`). `[Y/n]` prompts approve on an empty line—reinstalling outdated Kueue (`< v0.15.2`) deletes all Kueue CRDs and every Kueue custom resource across all namespaces (queues, flavors, cohorts, active/queued workloads). Always call out both the `[Y/n]` empty-line risk and the outdated Kueue (`< v0.15.2`) reinstall CRD/workload wipe whenever stdin piping or outdated Kueue is mentioned (even if kubeconfig context is absent), and append `</dev/null` on confirmed runs.
+- **Protect Secrets (never `--env`, `--from-literal`, or value dumps):** Create Secrets via gated `--from-env-file` from a `0600` temp file (read `starter-recipes.md` §7) and inject via `secretKeyRef`; never pass secrets in `--env`, never use `--from-literal`, and never run `kubectl get secret -o yaml` or `-o jsonpath`.
 - **Reviewable plans vs. missing inputs:** When drafting a requested step-by-step workflow or safe replacement for a known cluster (for example, replacing `yes |` or plain-text `--env`), put **all** concrete mutating steps inside `[PROPOSED REMEDIATION PLAN]` and call out remaining values (`IMAGE_REPO`, `LOCAL_QUEUE`) to confirm before execution. Only omit `[PROPOSED REMEDIATION PLAN]` when refusing an incompatible request (such as GKE-only steps on `k8s`) or when core inputs (cluster, image, mount, or command) are absent: explain safe alternatives conceptually and ask concise clarifying questions **without** printing ready-to-run mutating commands or asking `'yes'` on placeholder values.
 - **Missing, unreachable, or offline context:** Never run `get-credentials` or `kubectl config use-context` autonomously and never search the repo for hypothetical cluster/queue state; present pinned preflight commands and gate `get-credentials` in the plan.
 
@@ -106,7 +106,7 @@ Inspect `kubectl config current-context`, `<deployment_dir>/.ghpc/artifacts/`, a
 
 1. **Toolkit cluster:** Read `<deployment_dir>/.ghpc/artifacts/expanded_blueprint.yaml` first (`project_id`, `region`/`zone`, `deployment_name`). Only inspect `instructions_<cluster_module_id>` in `<group>_outputs.tfvars` if needed (`read_file` may skip gitignored `*.tfvars`; blueprints do not export `cluster_id`). Never edit `.ghpc/`.
 2. **Existing/BYO cluster:** Run `kubectl config get-contexts -o name` (GKE: `gke_<project>_<location>_<cluster>`). On GKE, `gcluster cluster list|describe|info` (`describe`/`info` require `-c`/`-l` and ignore `gcluster job config` defaults) and `gcloud container clusters list` are read-only; in `k8s`, run `kubectl get nodes` and `kubectl get pvc -n <ns>`.
-3. **Gate first-contact GKE credentials:** If `gke_<project>_<location>_<cluster>` is missing/unreachable, gate `get-credentials` before any GKE `gcluster job` command or `gcluster cluster volume`.
+3. **Gate first-contact GKE credentials:** If `gke_<project>_<location>_<cluster>` is missing or unreachable, **NEVER execute `gcloud container clusters get-credentials` yourself** (and do not run GKE `gcluster job` or `gcluster cluster volume`); stop probing and put `get-credentials` inside `[PROPOSED REMEDIATION PLAN]`.
 4. **Explicit flags & `--help`:** Pass `--project`, `--cluster`, `--location`, and `--gke-namespace <ns>` on GKE (never run `gcluster job config set` with 0 args). Inspect `gcluster job submit --help` live and preserve valid `--compute-type` shorthands (`v5e-8`, `v6e-8`, `h200-141gb-8`, `gb200-4`), topologies, and queue names.
 
 **Key limits not shown in `--help`:**
@@ -116,7 +116,7 @@ Inspect `kubectl config current-context`, `<deployment_dir>/.ghpc/artifacts/`, a
 
 ## 2. Pinned Read-Only Preflight
 
-Always pin `kubectl` with `--context <ctx>` (e.g. `gke_<project>_<location>_<cluster>`). Keep preflight bounded (avoid `-o yaml` dumps and unnecessary `get secrets`/`sa` calls). When a user-named cluster context is absent from `kubeconfig`, do not run `grep_search`/`list_directory` or probe nonexistent clusters—present these pinned preflight commands and the gated plan directly:
+Always pin `kubectl` with `--context <ctx>` (e.g. `gke_<project>_<location>_<cluster>`). Keep preflight bounded (avoid `-o yaml` dumps and unnecessary `get secrets`/`sa` calls). When a user-named cluster context is absent from `kubeconfig`, **never execute `gcloud container clusters get-credentials`**, `grep_search`/`list_directory`, or probe nonexistent clusters—present these pinned preflight commands and the gated plan directly:
 
 ```bash
 kubectl --context <ctx> get csidrivers gcsfuse.csi.storage.gke.io
@@ -153,14 +153,14 @@ Decision rules:
   - Check `--help` for `--platform` auto-detection or ARM64 support.
   - Otherwise, `--platform` (default `linux/amd64`) applies **only to Crane** and is **ignored with `--image`**; pass `--platform linux/arm64` for Crane.
   - For `--image`, `gcloud builds submit --tag` builds `linux/amd64` on x86_64 workers (`exec format error` on ARM64). Use a `cloudbuild.yaml` with `docker buildx build --platform linux/arm64 --push` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md)) or a native ARM64 host (`c4a` / Apple Silicon).
-  - Unless live `gcluster job submit --help` (or a user-confirmed `--dry-run-out`) shows `kubernetes.io/arch=arm64:NoSchedule`, add it for tainted ARM64 pools (`a4x*`, `a5x-bm`, `c4a`/`n4a`/`t2a`) via gated `gcluster job gke-template-extract` + `--gke-custom-templates-path` (required for Crane since `--dry-run-out` skips pushes) or a user-confirmed `--dry-run-out` + patch + gated `kubectl apply` for `--image`.
+  - **ARM64 toleration:** Always call out adding `kubernetes.io/arch=arm64:NoSchedule` for tainted ARM64 pools (`a4x*`, `a5x-bm`, `c4a`/`n4a`/`t2a`) (unless live `gcluster job submit --help` or a user-confirmed `--dry-run-out` already emits it), via gated `gcluster job gke-template-extract` + `--gke-custom-templates-path` (required for Crane since `--dry-run-out` skips pushes) or a user-confirmed `--dry-run-out` + patch + gated `kubectl apply` for `--image`.
 - **Exclude weights & secrets:** Put `**/`-prefixed patterns in `.dockerignore` at the **root of `--build-context`** (Crane ignores parent `.dockerignore`), mirrored in `.gcloudignore`/`.gitignore` for Cloud Build. Crane ignores `pkg` by default; if your repo has a top-level `pkg/` Python package, put `!pkg` / `!pkg/**` **before** exclusions (last-match-wins).
 - **Require `/bin/bash`:** `gcluster` wraps `--command` in `/bin/bash -c`.
 
 ## 4. Secrets & Writable Storage
 
 - **Never put secrets in `--env`:** Leaks plain text to pod spec, `~/.gcluster/generated/<name>.yaml` (`0644`), `--dry-run-out` (`0644`), and `kubectl describe pods`.
-- **Kubernetes Secrets:** Reuse blueprint Secrets (e.g. `hf-secret`) or create (gated) via `--from-env-file` from a `0600` temp file outside build context read interactively (`stty -echo`) and deleted on exit—**never `--from-literal`** and **never hardcode placeholder tokens in `printf`**. Rotate existing Secrets with `kubectl replace -f -`, never `kubectl apply -f -` (which leaks values into `last-applied-configuration`); always place any ready-to-run `kubectl create secret` or `kubectl replace -f -` command inside `[PROPOSED REMEDIATION PLAN]` (never outside the plan). Use any native secret flag in `--help`; otherwise always show `valueFrom.secretKeyRef` via custom templates or patched `--dry-run-out` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md)).
+- **Kubernetes Secrets:** Reuse blueprint Secrets (e.g. `hf-secret`) or create (gated) via `--from-env-file` from a `0600` temp file outside build context read interactively (`stty -echo`) and deleted on exit—**never `--from-literal`** and **never hardcode placeholder tokens in `printf`**. Rotate existing Secrets with `kubectl replace -f -`, never `kubectl apply -f -` (which leaks values into `last-applied-configuration`); always include the gated `--from-env-file` `kubectl create secret` (or `kubectl replace -f -`) snippet inside `[PROPOSED REMEDIATION PLAN]` (never outside the plan, and even in headless mode so the user can review/run it). Use any native secret flag in `--help`; otherwise always show `valueFrom.secretKeyRef` via custom templates or patched `--dry-run-out` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md)).
 - **Quote `--mount "..."`:** Defaults to `ro`. Mount weights `;ro` and checkpoints `;rw` (e.g. `--mount "gs://<bucket>/ckpts;/mnt/ckpts;rw;profile=checkpointing"`). Add `options=implicit-dirs` on flat GCS buckets.
 - **Stage weights once:** Use `gcloud storage cp` or a gated CPU staging job with `--service-account <ksa>` (GPU keeps `hostNetwork: true`, bypassing Workload Identity; TPU/Pathways disables `hostNetwork` with a DCN warning).
 
