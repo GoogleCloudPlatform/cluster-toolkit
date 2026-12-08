@@ -111,29 +111,31 @@ By default, `monitoring_components` enables 10 node and system components (`SYST
 
 In Google Terraform Provider versions `< 8.0.0`, `monitoring_config.enable_components` is modeled as an ordered list (`schema.TypeList`), whereas the GKE API returns enabled components in an internal canonical order. Any difference in element order causes a persistent in-place update diff (`~ update in place`) on every plan.
 
-- **Recommended (Google Terraform Provider `>= 8.0.0`):** Provider `8.x` evaluates `enable_components` as an unordered set (`schema.TypeSet`), eliminating order-based diffs regardless of how `monitoring_components` is sorted. Pin `google` and `google-beta` to `>= 8.0.0` using top-level `terraform_providers` in your blueprint. Because `terraform_providers` replaces the default provider map, repeat `project`, `region`, and `zone` under `configuration`:
+- **Recommended (Google Terraform Provider `>= 8.0.0`, or `>= 8.7.0` with `gke-node-pool`):** Provider `8.x` evaluates `enable_components` as an unordered set (`schema.TypeSet`), eliminating order-based diffs regardless of how `monitoring_components` is sorted. Because `modules/compute/gke-node-pool` requires `google-beta >= 8.7.0`, pin `google` and `google-beta` to `>= 8.7.0, <= 8.12.0` whenever `gke-node-pool` is in the same deployment group (and run `terraform init -upgrade` when upgrading an existing `7.x` deployment). Because `terraform_providers` replaces the default provider map, repeat `project` and `region` under `configuration` (include `zone: $(vars.zone)` only if `vars.zone` is declared in your blueprint; regional blueprints that omit `vars.zone` fail expansion if it is referenced):
 
   ```yaml
   terraform_providers:
     google:
       source: hashicorp/google
-      version: ">= 8.0.0, <= 8.12.0"
+      version: ">= 8.7.0, <= 8.12.0"
       configuration:
         project: $(vars.project_id)
         region: $(vars.region)
-        zone: $(vars.zone)
+        # Include zone only if vars.zone is declared in your blueprint:
+        # zone: $(vars.zone)
     google-beta:
       source: hashicorp/google-beta
-      version: ">= 8.0.0, <= 8.12.0"
+      version: ">= 8.7.0, <= 8.12.0"
       configuration:
         project: $(vars.project_id)
         region: $(vars.region)
-        zone: $(vars.zone)
+        # Include zone only if vars.zone is declared in your blueprint:
+        # zone: $(vars.zone)
   ```
 
-  > **Note:** For **new** clusters deployed with Google Provider `>= 8.0.0`, set `cluster_reference_type: NAME` on `gke-cluster` to avoid provider URL path concatenation errors (HTTP 404). Keep the default `SELF_LINK` on **existing** clusters to prevent destructive replacement of existing system node pools.
+  > **Note:** For **new** clusters deployed with Google Provider `>= 8.0.0`, set `cluster_reference_type: NAME` on `gke-cluster` to avoid provider URL path concatenation errors (HTTP 404). Keep the default `SELF_LINK` on **existing** clusters to prevent destructive replacement of existing in-module node pools (`system_node_pools` and `cpu_np`).
 
-- **Workaround for clusters pinned to Provider `7.x`:** If a deployment must remain on Google Provider `< 8.0.0`, declare `monitoring_components` in the exact canonical order returned by the GKE API (including `DCGM` in its canonical slot so the module does not append it at the end):
+- **Workaround for standalone `gke-cluster` or older Toolkit deployments pinned to Provider `7.x` (`>= 7.44.0, < 8.0.0`):** If a deployment without the current `gke-node-pool` module (which requires `google-beta >= 8.7.0` and fails `terraform init` on `7.x`) must remain on Google Provider `< 8.0.0`, declare `monitoring_components` in the exact canonical order returned by the GKE API. The example below includes control-plane components (`APISERVER`, `SCHEDULER`, `CONTROLLER_MANAGER`) and places `DCGM` in its canonical slot so the module does not append it at the end (omit control-plane entries if you do not need them, and set `enable_dcgm_monitoring: false` if removing `DCGM`):
 
   ```yaml
     - id: gke_cluster

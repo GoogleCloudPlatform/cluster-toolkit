@@ -411,6 +411,8 @@ Set `ignore_node_count_changes: true` on the `gke-node-pool` module to instruct 
       ignore_node_count_changes: true
 ```
 
+> **Note:** Enable `ignore_node_count_changes: true` **before** performing out-of-band resizes. Because the Google Terraform provider checks prior state during refresh (`Read`), toggling `ignore_node_count_changes` from `false` to `true` *after* an out-of-band resize still attempts to reconcile MIG size drift on that first apply unless `static_node_count` already matches the live node count or you apply the flag change first with `terraform apply -refresh=false`. When enabled, `managed_instance_group_urls` becomes empty in Terraform state.
+
 ## Best-effort provisioning
 
 By default, GKE node pool creation fails if some nodes can't be created, for example because of a stockout. With best-effort provisioning, creation succeeds once a minimum number of nodes is running, and GKE keeps creating the remaining nodes as capacity becomes available. This is the same as `gcloud container node-pools create --enable-best-effort-provision --min-provision-nodes`.
