@@ -17,6 +17,7 @@ package k8s
 import (
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"net/url"
 	"reflect"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type fakeDiscoveryLister struct {
@@ -2055,4 +2057,116 @@ func assertVendorProductPool(t *testing.T, inv *Inventory, machineType, gpuType,
 		return
 	}
 	t.Fatalf("missing pool (mt=%q gpu=%q) in %+v", machineType, gpuType, inv.Pools)
+}
+
+func TestDiscoverK8sInventory_LabelSchemeAndHardwareResolverWiring(t *testing.T) {
+	tpuNode := unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "v1",
+			"kind":       "Node",
+			"metadata": map[string]interface{}{
+				"name": "gke-tpu-0",
+				"labels": map[string]interface{}{
+					GKENodePoolLabel:       "tpu-pool",
+					GKETPUAcceleratorLabel: "v5lite-4",
+					GKETPUTopologyLabel:    "2x2",
+				},
+			},
+			"status": map[string]interface{}{
+				"allocatable": map[string]interface{}{
+					"cpu":            "112",
+					"memory":         "176Gi",
+					"google.com/tpu": "4",
+				},
+				"conditions": []interface{}{
+					map[string]interface{}{"type": "Ready", "status": "True"},
+				},
+			},
+		},
+	}
+
+	t.Setenv(LabelSchemeEnvVar, "gke")
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.KubeContext = "gke-ctx"
+	orc.KubeClient = &k8stest.MockKubeClient{
+		Objects: map[string][]unstructured.Unstructured{"nodes": {tpuNode}},
+	}
+
+	invEnv, err := orc.DiscoverK8sInventory()
+	if err != nil {
+		t.Fatalf("DiscoverK8sInventory(env=gke) failed: %v", err)
+	}
+	if invEnv.LabelScheme != SchemeGKE || invEnv.TPU == nil || invEnv.TPU.TPUType != "v5e" || invEnv.TPU.MachineType != "ct5lp-hightpu-4t" {
+		t.Fatalf("unexpected env-wired TPU inventory: scheme=%q TPU=%+v", invEnv.LabelScheme, invEnv.TPU)
+	}
+
+	t.Setenv(LabelSchemeEnvVar, "generic")
+	invGeneric, err := orc.DiscoverK8sInventory()
+	if err != nil {
+		t.Fatalf("DiscoverK8sInventory(env=generic) failed: %v", err)
+	}
+	if invGeneric.LabelScheme != SchemeGeneric || invGeneric.TPU == nil || invGeneric.TPU.MachineType != "ct5lp-hightpu-4t" {
+		t.Fatalf("unexpected generic-overridden TPU inventory: scheme=%q TPU=%+v", invGeneric.LabelScheme, invGeneric.TPU)
+	}
+}
+
+func TestDiscoverK8sInventory_ClientLifecycleAndNoAmbientProbe(t *testing.T) {
+	t.Setenv(LabelSchemeEnvVar, "")
+
+	mockExec := k8stest.NewMockExecutor(nil)
+	orc := newMockedTestClient(mockExec)
+	orc.KubeClient = &k8stest.MockKubeClient{
+		ListErrs: map[string]error{
+			"slices": apierrors.NewNotFound(TPUSliceGVR.GroupResource(), ""),
+		},
+	}
+	inv, err := orc.DiscoverK8sInventory()
+	if err != nil || inv.LabelScheme != SchemeGeneric {
+		t.Fatalf("blank-context discovery = (%+v, %v), want generic without ambient probe", inv, err)
+	}
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("expected zero kubectl calls when kubeContext is blank, got %v", mockExec.Calls)
+	}
+
+	var typedNil *DefaultKubeClient
+	orc.SetKubeClient(typedNil)
+	if orc.KubeClient != nil || orc.DynClient != nil || orc.Inventory != nil {
+		t.Errorf("SetKubeClient(typedNil) did not clear kubeClient/dynClient/inventory")
+	}
+	if _, err := orc.DiscoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
+		t.Errorf("expected errKubeClientUninitialized after typed-nil reset, got %v", err)
+	}
+}
+
+func TestDiscoverK8sInventory_ErrorPropagation(t *testing.T) {
+	t.Setenv(LabelSchemeEnvVar, "bogus")
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.Inventory = &Inventory{LabelScheme: SchemeGeneric}
+	if _, err := orc.DiscoverK8sInventory(); err == nil || !strings.Contains(err.Error(), LabelSchemeEnvVar) || strings.Contains(err.Error(), "--") {
+		t.Errorf("expected GCLUSTER_LABEL_SCHEME error without CLI flag hints, got: %v", err)
+	}
+	if orc.Inventory != nil {
+		t.Errorf("expected failed DiscoverK8sInventory to clear stale cached inventory")
+	}
+	t.Setenv(LabelSchemeEnvVar, "")
+
+	orcNoClient := newTestClient()
+	if _, err := orcNoClient.DiscoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
+		t.Errorf("expected errKubeClientUninitialized, got %v", err)
+	}
+}
+
+func TestDiscoverK8sInventory_LazyManagedClientInit(t *testing.T) {
+	t.Parallel()
+	orcBrokenKube := newTestClient()
+	orcBrokenKube.KubeContext = "broken-ctx"
+	orcBrokenKube.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
+		return nil, errors.New("unreadable kubeconfig")
+	}
+	if _, err := orcBrokenKube.RequireKubeClient(); err == nil || !strings.Contains(err.Error(), "unreadable kubeconfig") || strings.Contains(err.Error(), "node inventory discovery") {
+		t.Errorf("requireKubeClient() = %v, want raw getDynamicClient error without node-inventory wrapper", err)
+	}
+	if _, err := orcBrokenKube.DiscoverK8sInventory(); err == nil || !strings.Contains(err.Error(), "node inventory discovery") || !strings.Contains(err.Error(), "unreadable kubeconfig") {
+		t.Errorf("expected wrapped getDynamicClient error for node inventory discovery, got: %v", err)
+	}
 }

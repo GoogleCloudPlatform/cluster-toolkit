@@ -24,6 +24,7 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -79,15 +80,15 @@ func runQueueScopedSlicingCase(t *testing.T, tc queueScopedSlicingCase, topos, r
 	if lqs == nil {
 		lqs = []unstructured.Unstructured{testLocalQueueObject("default", "q", "cq")}
 	}
-	kc := &MockKubeClient{
+	kc := &k8stest.MockKubeClient{
 		Namespace: "default", ListCounts: map[string]int{}, GetErrs: tc.getErrs, ListErrs: tc.listErrs,
 		Objects: map[string][]unstructured.Unstructured{
 			"topologies": topos, "admissionchecks": tc.acs, "resourceflavors": rfs,
 			"localqueues": lqs, "clusterqueues": tc.cqs,
 		},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = kc
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.KubeClient = kc
 	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
 		gceCalls.Add(1)
 		return nil, errors.New("unexpected GCE call")
@@ -165,12 +166,12 @@ func TestVerifyDynamicSlicingActive_QueueScoped(t *testing.T) {
 			testTPUFlavorQuota("tpu7x-flavor", "8"),
 		},
 	}}
-	lqForbidden := apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "localqueues").GroupResource(), "q", errors.New("denied"))
-	lqNotFound := apierrors.NewNotFound(kueueGVR(kueueAPIVersion, "localqueues").GroupResource(), "q")
-	cqForbidden := apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "clusterqueues").GroupResource(), "cq", errors.New("denied"))
-	cqNotFound := apierrors.NewNotFound(kueueGVR(kueueAPIVersion, "clusterqueues").GroupResource(), "cq")
-	rfForbidden := apierrors.NewForbidden(kueueGVR(kueueAPIVersion, "resourceflavors").GroupResource(), "", errors.New("denied"))
-	rfNotFound := apierrors.NewNotFound(kueueGVR(kueueAPIVersion, "resourceflavors").GroupResource(), "")
+	lqForbidden := apierrors.NewForbidden(k8s.KueueGVR(k8s.KueueAPIVersion, "localqueues").GroupResource(), "q", errors.New("denied"))
+	lqNotFound := apierrors.NewNotFound(k8s.KueueGVR(k8s.KueueAPIVersion, "localqueues").GroupResource(), "q")
+	cqForbidden := apierrors.NewForbidden(k8s.KueueGVR(k8s.KueueAPIVersion, "clusterqueues").GroupResource(), "cq", errors.New("denied"))
+	cqNotFound := apierrors.NewNotFound(k8s.KueueGVR(k8s.KueueAPIVersion, "clusterqueues").GroupResource(), "cq")
+	rfForbidden := apierrors.NewForbidden(k8s.KueueGVR(k8s.KueueAPIVersion, "resourceflavors").GroupResource(), "", errors.New("denied"))
+	rfNotFound := apierrors.NewNotFound(k8s.KueueGVR(k8s.KueueAPIVersion, "resourceflavors").GroupResource(), "")
 
 	for _, tc := range []queueScopedSlicingCase{
 		{"spec.admissionChecks + sliceControllerConfig", "2x2x2", true, true, "", true, []unstructured.Unstructured{testAdmissionCheckObject("ds-ac", sliceAdmissionCheckController)}, nil, []unstructured.Unstructured{testCQSpec("cq", map[string]any{"admissionChecks": []any{"ds-ac"}})}, nil, nil, "", ""},
@@ -220,8 +221,8 @@ func TestVerifyDynamicSlicingActive_QueueScoped(t *testing.T) {
 }
 
 func TestVerifyDynamicSlicingActive_MixedClusterNamespaceIsolation(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = &MockKubeClient{
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{
 			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
@@ -232,11 +233,11 @@ func TestVerifyDynamicSlicingActive_MixedClusterNamespaceIsolation(t *testing.T)
 	}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "ds-pool", Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"}, PlacementPolicy: &gkePlacementPolicy{AcceleratorTopologyMode: "PROVISION_ONLY"}}}
 
-	orc.namespace = "ns-static"
+	orc.client.Namespace = "ns-static"
 	if got, err := orc.verifyDynamicSlicingActive("tpu7x-standard-4t", "tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", "shared-lq"); err != nil || got {
 		t.Fatalf("ns-static = (%v, %v), want (false, nil)", got, err)
 	}
-	orc.namespace = "ns-dyn"
+	orc.client.Namespace = "ns-dyn"
 	if got, err := orc.verifyDynamicSlicingActive("tpu7x-standard-4t", "tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", "shared-lq"); err != nil || !got {
 		t.Fatalf("ns-dyn = (%v, %v), want (true, nil)", got, err)
 	}
@@ -246,8 +247,8 @@ func TestVerifyDynamicSlicingActive_MixedClusterNamespaceIsolation(t *testing.T)
 }
 
 func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = &MockKubeClient{
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{
 			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
@@ -269,7 +270,7 @@ func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
 		PlacementPolicy: &gkePlacementPolicy{TpuTopology: "2x2x2", AcceleratorTopologyMode: "PROVISION_ONLY"},
 	}}
 
-	orc.namespace = "default"
+	orc.client.Namespace = "default"
 	_, dyn1, err := orc.resolveTopology(&orchestrator.JobDefinition{
 		ComputeType: "tpu7x-standard-4t", MachineType: "tpu7x-standard-4t", Topology: "2x2x2",
 		ClusterLocation: "us-central1-a", ProjectID: "my-proj", KueueQueueName: "static-lq",
@@ -284,7 +285,7 @@ func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
 	if err != nil || !dyn2 {
 		t.Fatalf("default/dyn-lq = (dyn=%v, err=%v), want (true, nil)", dyn2, err)
 	}
-	orc.namespace = "ns-dyn"
+	orc.client.Namespace = "ns-dyn"
 	_, dyn3, err := orc.resolveTopology(&orchestrator.JobDefinition{
 		ComputeType: "tpu7x-standard-4t", MachineType: "tpu7x-standard-4t", Topology: "2x2x2",
 		ClusterLocation: "us-central1-a", ProjectID: "my-proj", KueueQueueName: "static-lq",
@@ -295,9 +296,9 @@ func TestResolveTopology_QueueAndNamespaceCacheIsolation(t *testing.T) {
 }
 
 func TestResolveTPURequirements_MixedClusterStaticTPU7xNotStaticSlicing(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.namespace = "default"
-	orc.kubeClient = &MockKubeClient{
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.Namespace = "default"
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{
 			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
@@ -380,9 +381,9 @@ func TestValidateTPU7xTopology_TwistedAndWhitespace(t *testing.T) {
 }
 
 func TestVerifyDynamicSlicingActive_RejectsTPU7x1tAndNormalizesCache(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.namespace = "default"
-	orc.kubeClient = &MockKubeClient{
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.Namespace = "default"
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{
 			"topologies":      {testTopologyObject("tpu-topo", "cloud.google.com/gke-tpu-partition-4x4x4-id")},

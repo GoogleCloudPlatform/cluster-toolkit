@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package gke
+package k8s
 
 import (
 	"errors"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/shell"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"hpc-toolkit/pkg/orchestrator/k8s"
-	"hpc-toolkit/pkg/shell"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -183,9 +182,9 @@ func TestDecodeManifestObjects_RejectsInvalidOrEmpty(t *testing.T) {
 }
 
 func TestApplyManifestYAML_MultiDocOrderingAndScopes(t *testing.T) {
-	kc := &MockKubeClient{Namespace: "default"}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = kc
+	kc := &k8stest.MockKubeClient{Namespace: "default"}
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.KubeClient = kc
 
 	manifest := `
 apiVersion: v1
@@ -204,20 +203,20 @@ metadata:
   name: train-1
   namespace: team-a
 `
-	attempted, err := orc.applyManifestYAML([]byte(manifest), "team-a")
+	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "team-a")
 	if err != nil || !attempted {
 		t.Fatalf("applyManifestYAML() = (attempted=%v, err=%v), want (true, nil)", attempted, err)
 	}
 	if len(kc.Applied) != 3 {
 		t.Fatalf("applied count = %d, want 3", len(kc.Applied))
 	}
-	if kc.Applied[0].GVR != pvGVR || kc.Applied[0].Namespace != "" || kc.Applied[0].Object.GetNamespace() != "" {
+	if kc.Applied[0].GVR != PVGVR || kc.Applied[0].Namespace != "" || kc.Applied[0].Object.GetNamespace() != "" {
 		t.Errorf("doc[0] PV = (gvr=%v, ns=%q, objNS=%q), want cluster-scoped", kc.Applied[0].GVR, kc.Applied[0].Namespace, kc.Applied[0].Object.GetNamespace())
 	}
-	if kc.Applied[1].GVR != pvcGVR || kc.Applied[1].Namespace != "team-a" || kc.Applied[1].Object.GetNamespace() != "team-a" {
+	if kc.Applied[1].GVR != PVCGVR || kc.Applied[1].Namespace != "team-a" || kc.Applied[1].Object.GetNamespace() != "team-a" {
 		t.Errorf("doc[1] PVC = (gvr=%v, ns=%q, objNS=%q), want namespace team-a", kc.Applied[1].GVR, kc.Applied[1].Namespace, kc.Applied[1].Object.GetNamespace())
 	}
-	if kc.Applied[2].GVR != jobSetGVR || kc.Applied[2].Namespace != "team-a" {
+	if kc.Applied[2].GVR != JobSetGVR || kc.Applied[2].Namespace != "team-a" {
 		t.Errorf("doc[2] JobSet = (gvr=%v, ns=%q), want namespace team-a", kc.Applied[2].GVR, kc.Applied[2].Namespace)
 	}
 }
@@ -272,11 +271,11 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			kc := &MockKubeClient{Namespace: "default", ResolveGVRFunc: tc.resolveFn}
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-			orc.kubeClient = kc
+			kc := &k8stest.MockKubeClient{Namespace: "default", ResolveGVRFunc: tc.resolveFn}
+			orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			orc.KubeClient = kc
 
-			attempted, err := orc.applyManifestYAML([]byte(tc.manifest), tc.namespace)
+			attempted, err := orc.ApplyManifestYAML([]byte(tc.manifest), tc.namespace)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("applyManifestYAML() err = %v, want substring %q", err, tc.wantErr)
 			}
@@ -288,16 +287,16 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 }
 
 func TestApplyManifestYAML_PinnedContextNamespaceFallback(t *testing.T) {
-	kc := &MockKubeClient{Namespace: "default"}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = kc
-	orc.kubeContext = testContext
+	kc := &k8stest.MockKubeClient{Namespace: "default"}
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.KubeClient = kc
+	orc.KubeContext = k8stest.TestContext
 	cfg := clientcmdapi.NewConfig()
-	cfg.Contexts[testContext] = &clientcmdapi.Context{Cluster: testContext, Namespace: "ctx-ns"}
-	orc.kubeconfigLoader = staticLoader(cfg)
+	cfg.Contexts[k8stest.TestContext] = &clientcmdapi.Context{Cluster: k8stest.TestContext, Namespace: "ctx-ns"}
+	orc.KubeconfigLoader = k8stest.StaticLoader(cfg)
 
 	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-ctx\n"
-	if _, err := orc.applyManifestYAML([]byte(manifest), ""); err != nil {
+	if _, err := orc.ApplyManifestYAML([]byte(manifest), ""); err != nil {
 		t.Fatalf("applyManifestYAML() err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "ctx-ns" || kc.Applied[0].Object.GetNamespace() != "ctx-ns" {
@@ -307,7 +306,7 @@ func TestApplyManifestYAML_PinnedContextNamespaceFallback(t *testing.T) {
 
 func TestApplyManifestYAML_CustomCRDLazyDiscovery(t *testing.T) {
 	customGVR := schema.GroupVersionResource{Group: "ml.example.com", Version: "v1alpha1", Resource: "trainingruns"}
-	kc := &MockKubeClient{
+	kc := &k8stest.MockKubeClient{
 		Namespace: "default",
 		ResolveGVRFunc: func(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
 			if gvk.Group == "ml.example.com" && gvk.Kind == "TrainingRun" {
@@ -316,11 +315,11 @@ func TestApplyManifestYAML_CustomCRDLazyDiscovery(t *testing.T) {
 			return schema.GroupVersionResource{}, false, errors.New("unexpected gvk")
 		},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = kc
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.KubeClient = kc
 
 	manifest := "apiVersion: ml.example.com/v1alpha1\nkind: TrainingRun\nmetadata:\n  name: run-1\n"
-	if _, err := orc.applyManifestYAML([]byte(manifest), "ml"); err != nil {
+	if _, err := orc.ApplyManifestYAML([]byte(manifest), "ml"); err != nil {
 		t.Fatalf("applyManifestYAML(custom CRD) err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].GVR != customGVR || kc.Applied[0].Namespace != "ml" {
@@ -329,33 +328,33 @@ func TestApplyManifestYAML_CustomCRDLazyDiscovery(t *testing.T) {
 }
 
 func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
-	notFoundErr := apierrors.NewNotFound(jobGVR.GroupResource(), "job-1")
-	kc := &MockKubeClient{
+	notFoundErr := apierrors.NewNotFound(JobGVR.GroupResource(), "job-1")
+	kc := &k8stest.MockKubeClient{
 		Namespace: "default",
 		ApplyErrs: map[string]error{"jobs": notFoundErr},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.kubeClient = kc
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	orc.KubeClient = kc
 
 	manifest := "apiVersion: v1\nkind: Service\nmetadata:\n  name: job-1\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: job-1\n"
-	attempted, err := orc.applyManifestYAML([]byte(manifest), "ml")
+	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "ml")
 	if !attempted {
 		t.Fatalf("attempted = false, want true after Service succeeded and Job failed")
 	}
 	if err == nil || !strings.Contains(err.Error(), `Job "job-1" in namespace "ml"`) {
 		t.Fatalf("err = %v, want actionable Job/namespace message", err)
 	}
-	if !k8s.IsNotFoundOrNoMatchError(err) {
+	if !IsNotFoundOrNoMatchError(err) {
 		t.Errorf("wrapped error lost NotFound status for k8s.IsNotFoundOrNoMatchError: %v", err)
 	}
 
 	// Cluster-scoped apply error omits "in namespace".
-	rfKC := &MockKubeClient{
+	rfKC := &k8stest.MockKubeClient{
 		Namespace: "default",
 		ApplyErrs: map[string]error{"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "rf-1", errors.New("denied"))},
 	}
-	orc.kubeClient = rfKC
-	attempted, err = orc.applyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
+	orc.KubeClient = rfKC
+	attempted, err = orc.ApplyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
 	if !attempted || err == nil || !strings.Contains(err.Error(), `failed to apply ResourceFlavor "rf-1":`) || strings.Contains(err.Error(), "in namespace") {
 		t.Fatalf("cluster-scoped applyManifestYAML() = (attempted=%v, err=%v), want cluster-scoped format without namespace", attempted, err)
 	}
@@ -364,14 +363,14 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 func TestApplyManifestFile_ResetsGVRCache(t *testing.T) {
 	var discoveryHits atomic.Int32
 	srv := newTestDiscoveryServer(t, &discoveryHits)
-	orc, kc := newTestKubeServerOrchestrator(t, srv.URL)
+	orc, kc := newTestKubeServerClient(t, srv.URL)
 	widgetGVK := schema.GroupVersionKind{Group: "custom.example.com", Version: "v1alpha1", Kind: "Widget"}
 
 	if _, _, err := kc.ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR(Widget) err = %v", err)
 	}
-	orc.executor = NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply -f": {{ExitCode: 0}}})
-	if err := orc.applyManifestFile("/tmp/addon.yaml"); err != nil {
+	orc.Executor = k8stest.NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply -f": {{ExitCode: 0}}})
+	if err := orc.ApplyManifestFile("/tmp/addon.yaml"); err != nil {
 		t.Fatalf("applyManifestFile() err = %v", err)
 	}
 	if _, found, fetched := orc.gvrCache.lookup(widgetGVK); found || fetched {
@@ -382,20 +381,20 @@ func TestApplyManifestFile_ResetsGVRCache(t *testing.T) {
 func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T) {
 	t.Run("skips kubeconfig load when explicit namespace or cluster-scoped object", func(t *testing.T) {
 		loadCalls := 0
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = &MockKubeClient{Namespace: "default"}
-		orc.kubeContext = testContext
-		orc.kubeconfigLoader = func() (*clientcmdapi.Config, error) {
+		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		orc.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+		orc.KubeContext = k8stest.TestContext
+		orc.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
 			loadCalls++
 			return clientcmdapi.NewConfig(), nil
 		}
 
 		namespacedDoc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-1\n"
-		if _, err := orc.applyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
+		if _, err := orc.ApplyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(explicit ns) err = %v", err)
 		}
 		clusterScopedDoc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"
-		if _, err := orc.applyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
+		if _, err := orc.ApplyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped) err = %v", err)
 		}
 		if loadCalls != 0 {
@@ -404,12 +403,12 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 	})
 
 	t.Run("normalizes whitespace-padded metadata.namespace on object body", func(t *testing.T) {
-		kc := &MockKubeClient{Namespace: "default"}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		kc := &k8stest.MockKubeClient{Namespace: "default"}
+		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		orc.KubeClient = kc
 
 		doc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-trim\n  namespace: ' team-a '\n"
-		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(padded ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "team-a" || kc.Applied[0].Object.GetNamespace() != "team-a" {
@@ -418,12 +417,12 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 	})
 
 	t.Run("clears whitespace-only metadata.namespace on cluster-scoped object", func(t *testing.T) {
-		kc := &MockKubeClient{Namespace: "default"}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		kc := &k8stest.MockKubeClient{Namespace: "default"}
+		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		orc.KubeClient = kc
 
 		doc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-blank-ns\n  namespace: '  '\n"
-		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped blank ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "" {

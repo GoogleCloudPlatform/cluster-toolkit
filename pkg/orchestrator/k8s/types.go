@@ -15,11 +15,25 @@
 package k8s
 
 import (
+	"context"
+	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/shell"
+	"net/http"
 	"strings"
+	"sync"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // TPUSliceAPIGroupVersion is the group-level Kubernetes API path exposed by the tpu.google.com slice controller
@@ -370,4 +384,544 @@ type gpuResourceRule struct {
 	key          string
 	isPrefix     bool
 	inferredType string
+}
+
+type SchedulingOptions struct {
+	PlacementPolicy     string
+	Topology            string
+	Scheduler           string
+	MachineType         string
+	IsTPU               bool
+	IsNAP               bool
+	ClusterNAPEnabled   bool
+	PinCPUMachine       bool
+	ExcludeAccelerators bool
+	NodeAffinityLabels  map[string]string
+	ExcludedNodePools   []string
+	IsDynamicSlicing    bool
+	IsStaticSlicing     bool
+	OmitGKENodePool     bool
+}
+
+type JobProfile struct {
+	IsCPUMachine bool
+	IsTPU        bool
+	// CapacityCount holds effective vCPUs (already adjusted via getEffectiveCPUs) when IsCPUMachine is true.
+	CapacityCount       int
+	MemoryMb            int
+	AllocatableCPUMilli int64
+	GPUResourceName     string
+	K8sPool             *PoolCapacity
+}
+
+type ManifestOptions struct {
+	WorkloadName                  string
+	FullImageName                 string
+	CommandToRun                  string
+	ComputeType                   string
+	MachineType                   string
+	CPURequest                    string
+	MemoryRequest                 string
+	ProjectID                     string
+	ClusterName                   string
+	ClusterLocation               string
+	KueueQueueName                string
+	NumSlices                     int
+	NodesPerSlice                 int
+	ParallelContainers            int
+	MaxRestarts                   int
+	TtlSecondsAfterFinished       int
+	TerminationGracePeriodSeconds int
+	NodeSelector                  string
+	Affinity                      string
+	PodFailurePolicy              string
+	ImagePullSecrets              string
+	ServiceAccountName            string
+	WorkloadLabels                string
+	PodLabels                     string
+	TopologyAnnotation            string
+	Topology                      string
+	PathwaysInstanceType          string
+	SchedulerName                 string
+	SchedulingGates               string
+	Tolerations                   string
+	AwaitJobCompletion            bool
+	PriorityClassName             string
+	VolumesYAML                   string
+	VolumeMountsYAML              string
+	GCSFuseEnabled                bool
+	IsDynamicSlicing              bool
+	IsStaticSlicing               bool
+	DynamicTPUSlice               bool
+	IsCPUMachine                  bool
+	OmitGKENodePool               bool
+	K8sPool                       *PoolCapacity
+	Pathways                      orchestrator.PathwaysJobDefinition
+	IsPathwaysJob                 bool
+	GKEMTCEnabled                 bool
+	GKEMTCRamdiskDirectory        string
+	MLDiagnosticsEnabled          bool
+	TelemetryCollectorImage       string
+	TelemetryCollectorPort        int
+	Verbose                       bool
+	Env                           map[string]string
+	AdditionalManifests           []string
+}
+
+func (o ManifestOptions) IsFractionalCPU() bool {
+	return o.IsCPUMachine && !o.IsPathwaysJob && (o.CPURequest != "" || o.MemoryRequest != "")
+}
+
+// ContextResolver maps a cluster request to a kubeconfig context name, context entry, and resolved cluster name.
+type ContextResolver func(cfg *clientcmdapi.Config, clusterName, location, projectID string) (string, *clientcmdapi.Context, string, bool)
+
+// Client owns Kubernetes cluster access, kubeconfig context pinning, API discovery caches,
+// node/slice inventory, and generic Kubernetes storage state. Outer orchestrators compose it as
+// a named field (one-way dependency: outer -> k8s.Client).
+type Client struct {
+	Executor Executor
+	// KubeconfigLoader reads the merged kubeconfig. nil means the default
+	// client-go loading rules (KUBECONFIG env or ~/.kube/config).
+	KubeconfigLoader orchestrator.KubeconfigLoader
+	// ContextResolver maps a cluster request to its kubeconfig context; nil defaults to orchestrator.ResolveContext.
+	ContextResolver ContextResolver
+	// KubeContext is the pinned kubeconfig context; all kubectl and dynamic-client calls use it.
+	KubeContext string
+	// KubeCluster is the kubeconfig context or cluster name a generic Kubernetes cluster was selected by.
+	KubeCluster string
+	Namespace   string
+	// DynClient and KubeClient are initialized and mutated from a single goroutine;
+	// concurrent read fan-outs receive an already-resolved KubeClient value.
+	DynClient        dynamic.Interface
+	KubeClient       KubeClient
+	discClient       gvrDiscoverer
+	gvrCache         *gvrDiscoveryCache
+	dynClientManaged bool
+	dynClientContext string
+	// probed* caches the verified client-go REST config and HTTP transport from ProbeContext
+	// so GetDynamicClient reuses the same HTTP/2 pool and exec-plugin token cache.
+	probedContext    string
+	probedRestCfg    *rest.Config
+	probedHTTPClient *http.Client
+	// ContextProber and probeHardTimeout allow hermetic testing of context liveness probing.
+	ContextProber    contextProber
+	probeHardTimeout time.Duration
+	// Connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
+	Connectivity *ConnectivityChecker
+	// Addons caches the resolved 3-state JobSet/Kueue matrix once per submission.
+	Addons AddonPlan
+	// Inventory caches pure-Kubernetes node, slice, and label-scheme discovery results for the current run.
+	Inventory *Inventory
+	// tpuSliceAPI* caches the lightweight /apis/slice.tpu.google.com probe per kubeContext when inventory is nil.
+	tpuSliceAPIChecked bool
+	tpuSliceAPIPresent bool
+	tpuSliceAPIContext string
+	// SliceTeardownTimeout, SliceTeardownInterval, and SleepFunc allow hermetic testing of CancelJob slice teardown wait.
+	SliceTeardownTimeout  time.Duration
+	SliceTeardownInterval time.Duration
+	SleepFunc             func(time.Duration)
+	// inspectedPVCs caches per-submit PVC metadata inspected during ValidateClusterMounts.
+	inspectedPVCs map[string]PVCInspectResult
+	// nfsAuthChecked records that the user may create cluster-scoped PersistentVolumes for NFS gateways.
+	nfsAuthChecked bool
+	// CustomTemplatesPath is the --gke-custom-templates-path directory overriding the embedded templates.
+	CustomTemplatesPath string
+}
+
+// CheckpointConfigurationGVR defines the GroupVersionResource for GKE CheckpointConfiguration resources.
+var CheckpointConfigurationGVR = schema.GroupVersionResource{
+	Group:    "checkpointing.gke.io",
+	Version:  "v1",
+	Resource: "checkpointconfigurations",
+}
+
+// NamespaceGVR defines the GroupVersionResource for core Kubernetes Namespace resources.
+var NamespaceGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "namespaces",
+}
+
+// JobSetGVR defines the GroupVersionResource for JobSet resources.
+var JobSetGVR = schema.GroupVersionResource{
+	Group:    "jobset.x-k8s.io",
+	Version:  "v1alpha2",
+	Resource: "jobsets",
+}
+
+// PodGVR defines the GroupVersionResource for core Kubernetes Pod resources.
+var PodGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "pods",
+}
+
+// DaemonsetGVR defines the GroupVersionResource for apps/v1 DaemonSet resources.
+var DaemonsetGVR = schema.GroupVersionResource{
+	Group:    "apps",
+	Version:  "v1",
+	Resource: "daemonsets",
+}
+
+var JobGVR = schema.GroupVersionResource{
+	Group:    "batch",
+	Version:  "v1",
+	Resource: "jobs",
+}
+
+var CronJobGVR = schema.GroupVersionResource{
+	Group:    "batch",
+	Version:  "v1",
+	Resource: "cronjobs",
+}
+
+var DeploymentGVR = schema.GroupVersionResource{
+	Group:    "apps",
+	Version:  "v1",
+	Resource: "deployments",
+}
+
+var StatefulSetGVR = schema.GroupVersionResource{
+	Group:    "apps",
+	Version:  "v1",
+	Resource: "statefulsets",
+}
+
+var PVCGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "persistentvolumeclaims",
+}
+
+var PVGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "persistentvolumes",
+}
+
+var ServiceGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "services",
+}
+
+var CRDGVR = schema.GroupVersionResource{
+	Group:    "apiextensions.k8s.io",
+	Version:  "v1",
+	Resource: "customresourcedefinitions",
+}
+
+var EndpointSliceGVR = schema.GroupVersionResource{
+	Group:    "discovery.k8s.io",
+	Version:  "v1",
+	Resource: "endpointslices",
+}
+
+var PriorityClassGVR = schema.GroupVersionResource{
+	Group:    "scheduling.k8s.io",
+	Version:  "v1",
+	Resource: "priorityclasses",
+}
+
+var LimitRangeGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "limitranges",
+}
+
+var ResourceQuotaGVR = schema.GroupVersionResource{
+	Group:    "",
+	Version:  "v1",
+	Resource: "resourcequotas",
+}
+
+var StorageClassGVR = schema.GroupVersionResource{
+	Group:    "storage.k8s.io",
+	Version:  "v1",
+	Resource: "storageclasses",
+}
+
+var CSIDriverGVR = schema.GroupVersionResource{
+	Group:    "storage.k8s.io",
+	Version:  "v1",
+	Resource: "csidrivers",
+}
+
+func KueueGVR(version, resource string) schema.GroupVersionResource {
+	return schema.GroupVersionResource{
+		Group:    "kueue.x-k8s.io",
+		Version:  version,
+		Resource: resource,
+	}
+}
+
+type Executor interface {
+	ExecuteCommand(name string, args ...string) shell.CommandResult
+	ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult
+	ExecuteCommandStream(name string, args ...string) error
+}
+
+// KubeClient defines the interface for specific Kubernetes API operations needed by the orchestrator.
+type KubeClient interface {
+	ListWorkloads(namespace string, workloadName string) ([]string, error)
+	DeleteJobSet(namespace string, name string) error
+	ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error)
+	GetCurrentNamespace(clusterName, location, projectID string) (string, error)
+	// An empty namespace means cluster-scoped.
+	ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error)
+	GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
+	// A nil pre deletes unconditionally.
+	DeleteResource(gvr schema.GroupVersionResource, namespace, name string, pre *metav1.Preconditions) error
+	// ApplyResource applies obj using Server-Side Apply (fieldManager="gcluster", force=true).
+	// An empty namespace means cluster-scoped.
+	ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
+	// ResolveGVR resolves an unknown GroupVersionKind to its GroupVersionResource and scope via single-GV discovery.
+	ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
+}
+
+// DefaultKubeClient implements KubeClient using the actual dynamic client.
+type DefaultKubeClient struct {
+	dynClient        dynamic.Interface
+	discClient       gvrDiscoverer
+	gvrCache         *gvrDiscoveryCache
+	KubeconfigLoader orchestrator.KubeconfigLoader
+	jobSetEnabled    func() bool
+	// resolveContext maps a cluster to its kubeconfig context; nil defaults to orchestrator.ResolveContext.
+	resolveContext ContextResolver
+}
+
+type DefaultExecutor struct{}
+
+// ProbeOutcome classifies a connectivity probe result.
+type ProbeOutcome int
+
+const (
+	ProbeOK           ProbeOutcome = iota
+	ProbeForbidden                 // reachable and authenticated; RBAC denies /version
+	ProbeConnectivity              // this endpoint is unreachable or untrusted from here
+	ProbeAuth                      // credentials are broken; another endpoint will not help
+	probeInvalid                   // blank context name or invalid kubeconfig/TLS setup
+	ProbeUnknown
+)
+
+type AddonPlan struct {
+	Resolved      bool
+	JobSetEnabled bool
+	KueueEnabled  bool
+}
+
+// ConnectivityChecker holds injectable environment and GitHub reachability probe hooks.
+// Per-submission probe results are cached in submissionSession (githubProbed/githubOnline).
+type ConnectivityChecker struct {
+	Getenv func(string) string
+	Probe  func(ctx context.Context) bool
+}
+
+// contextProber abstracts /version liveness probes for hermetic unit tests.
+type contextProber func(contextName string) (ProbeOutcome, string)
+
+type probeCallResult struct {
+	err     error
+	rawBody []byte
+}
+
+// gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
+type gvrDiscoverer interface {
+	DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
+}
+
+type restGVRDiscoverer struct {
+	restClient *rest.RESTClient
+}
+
+type staticGVREntry struct {
+	gvr        schema.GroupVersionResource
+	namespaced bool
+}
+
+type gvrDiscoveryCache struct {
+	mu         sync.Mutex
+	entries    map[schema.GroupVersionKind]staticGVREntry
+	fetchedGVs map[string]bool
+}
+
+type preparedApplyObject struct {
+	gvr       schema.GroupVersionResource
+	namespace string
+	obj       *unstructured.Unstructured
+}
+
+// WorkloadLabel marks Kubernetes resources owned by a gcluster job submission.
+const WorkloadLabel = "gcluster.google.com/workload"
+
+// gceTPUHardwareResolver implements TPUHardwareResolver using GCE machine-type conventions.
+type gceTPUHardwareResolver struct{}
+
+type gceTPUFamilySpec struct {
+	canonical      string
+	normTokens     []string
+	shorthandBases []string
+	tpu7xChipRules bool
+}
+
+type JobSetValidationSpec struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata"`
+	Spec              struct {
+		ReplicatedJobs []struct {
+			Name     string                  `json:"name"`
+			Template batchv1.JobTemplateSpec `json:"template"`
+		} `json:"replicatedJobs"`
+	} `json:"spec"`
+}
+
+type WorkloadManifestObject struct {
+	Kind           string
+	JobName        string
+	ObjectMeta     metav1.ObjectMeta
+	jobLabels      map[string]string
+	jobAnnotations map[string]string
+	Pfp            *batchv1.PodFailurePolicy
+	Tmpl           *corev1.PodTemplateSpec
+}
+
+type TPUSliceManifestContract struct {
+	WorkloadLabelsYAML string
+	PodLabelsYAML      string
+	TopologyAnnotYAML  string
+	SchedulerName      string
+	DynamicTPUSlice    bool
+	CommPortEnabled    bool
+}
+
+type sliceTeardownState struct {
+	sawSlices       bool
+	transientWarned bool
+	lastNamesKey    string
+	lastLogElapsed  time.Duration
+}
+
+// StorageManager handles parsing and validation of storage mounts.
+type StorageManager struct {
+	c *Client
+	// cloud serves optional cloud storage mounts; nil when the cluster uses only generic Kubernetes mounts.
+	cloud CloudMounts
+	// Now stamps the last-claimed-at annotation on storage gateways; nil means time.Now.
+	Now func() time.Time
+}
+
+// CloudMounts serves the cloud storage mounts (filestore:// and gs:// with a storage profile) of one
+// StorageManager.
+type CloudMounts interface {
+	// CloudMountResources builds the volume and gateway PV/PVC manifest for a cloud mount.
+	CloudMountResources(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error)
+	// PVCNeedsGCSFuseSidecar reports whether an existing PVC is backed by the Cloud Storage FUSE CSI driver, so the
+	// pod needs the sidecar.
+	PVCNeedsGCSFuseSidecar(pvcName, ns string) bool
+	// ValidateCloudMounts checks that the cluster and project can serve gs:// or filestore:// mounts.
+	ValidateCloudMounts(projectID, firstGCSMount, firstFilestoreMount string) error
+	// StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket.
+	StorageProfilePreflight(rawMounts []string, projectID, clusterLocation string, dryRun bool) error
+}
+
+// PVCInspectResult is the cached metadata inspected from an existing PersistentVolumeClaim.
+type PVCInspectResult struct {
+	VolumeName       string
+	StorageClassName string
+	Provisioners     []string
+}
+
+type userPVCRequest struct {
+	claim       string
+	firstDest   string
+	firstRWSrc  string
+	firstRWDest string
+	needsRW     bool
+}
+
+// ParsedMount is the normalized form of a single --mount string.
+type ParsedMount struct {
+	Src        string
+	Dest       string
+	Options    string
+	Profile    string
+	SubPath    string
+	Attributes map[string]string
+	ReadOnly   bool
+}
+
+// mountSegments holds the optional segments parsed off a --mount string.
+type mountSegments struct {
+	RawProfile string
+	ProfileSet bool
+}
+
+// MountBuildState maps generated PV/PVC keys -> Pod volume name to de-duplicate volumes within a job.
+type MountBuildState struct {
+	gatewayVolumeNames map[string]string
+	pvcNeedsSidecar    map[string]bool
+}
+
+// MountInfo represents parsed volume mount options
+type MountInfo struct {
+	Name                string
+	Source              string
+	MountPath           string
+	Type                string
+	ReadOnly            bool
+	Options             string
+	SubPath             string
+	NeedsGCSFuseSidecar bool
+	Attributes          map[string]string
+}
+
+// GatewayMetadataParams are the cleanup labels and claim annotations storage gateway templates stamp.
+type GatewayMetadataParams struct {
+	ManagedByLabel          string
+	ManagedByValue          string
+	StorageTypeLabel        string
+	StorageType             string
+	LastClaimedAtAnnotation string
+	LastClaimedAt           string
+	LastClaimedByAnnotation string
+	LastClaimedBy           string
+}
+
+// NFSGatewayTemplateParams are the filestore.tmpl parameters of an NFS or Filestore gateway PV/PVC.
+type NFSGatewayTemplateParams struct {
+	PVName    string
+	PVCName   string
+	Namespace string
+	Share     string
+	IP        string
+	Capacity  string
+	GatewayMetadataParams
+}
+
+// existingGatewayPV keeps yaml-only tags on Spec (except NFS) so gatewaySpecHash's json.Marshal(pv.Spec)
+// continues to hash Go field names and produce identical deterministic gateway PV/PVC names across upgrades.
+type existingGatewayPV struct {
+	Metadata struct {
+		Labels            map[string]string `yaml:"labels"`
+		DeletionTimestamp string            `yaml:"deletionTimestamp"`
+	} `yaml:"metadata"`
+	Spec struct {
+		StorageClassName string   `yaml:"storageClassName"`
+		MountOptions     []string `yaml:"mountOptions"`
+		Capacity         struct {
+			Storage string `yaml:"storage"`
+		} `yaml:"capacity"`
+		CSI *struct {
+			VolumeHandle     string            `yaml:"volumeHandle"`
+			VolumeAttributes map[string]string `yaml:"volumeAttributes"`
+		} `yaml:"csi"`
+		NFS *struct {
+			Path     string `yaml:"path" json:"path,omitempty"`
+			Server   string `yaml:"server" json:"server,omitempty"`
+			ReadOnly bool   `yaml:"readOnly" json:"readOnly,omitempty"`
+		} `yaml:"nfs" json:"nfs,omitempty"`
+	} `yaml:"spec"`
+	Status struct {
+		Phase string `yaml:"phase"`
+	} `yaml:"status"`
 }

@@ -1808,3 +1808,35 @@ func normalizeUniqueSorted(values []string) []string {
 	}
 	return slices.Sorted(maps.Keys(set))
 }
+
+// DiscoverK8sInventory queries Kubernetes nodes, TPU Slices/PartitionTrees, and non-privileged API
+// group discovery without invoking gcloud, caching the snapshot on c.Inventory.
+// Platform label schemes are never inferred from --node-constraint or --compute-type.
+func (c *Client) DiscoverK8sInventory() (*Inventory, error) {
+	c.Inventory = nil
+	schemeOverride, err := ResolveLabelSchemeOverride(c.Getenv())
+	if err != nil {
+		return nil, err
+	}
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		if errors.Is(err, errKubeClientUninitialized) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("failed to initialize Kubernetes API client for node inventory discovery: %w", err)
+	}
+	var apiChecker APIGroupChecker
+	if strings.TrimSpace(c.KubeContext) != "" {
+		apiChecker = c
+	}
+	inv, err := DiscoverInventory(kc, apiChecker, DiscoverOptions{
+		LabelSchemeOverride: schemeOverride,
+		HardwareResolver:    gceTPUHardwareResolver{},
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.Inventory = inv
+	inv.LogSummary()
+	return inv, nil
+}

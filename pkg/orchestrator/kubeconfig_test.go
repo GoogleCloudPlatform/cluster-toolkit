@@ -20,7 +20,6 @@ import (
 	"slices"
 	"testing"
 
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -375,31 +374,5 @@ func TestDefaultKubeconfigLoader(t *testing.T) {
 	t.Setenv("KUBECONFIG", badPath)
 	if _, err := DefaultKubeconfigLoader(); err == nil {
 		t.Fatalf("DefaultKubeconfigLoader() error = nil on malformed kubeconfig, want error")
-	}
-}
-
-func TestOIDCAuthProviderRegistered(t *testing.T) {
-	t.Parallel()
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["oidc-k8s"] = &clientcmdapi.Cluster{Server: "https://127.0.0.1:6443"}
-	cfg.AuthInfos["oidc-user"] = &clientcmdapi.AuthInfo{
-		AuthProvider: &clientcmdapi.AuthProviderConfig{
-			Name: "oidc",
-			Config: map[string]string{
-				"idp-issuer-url": "https://dex.example.com",
-				"client-id":      "k8s-cli",
-				"id-token":       "header.payload.sig",
-			},
-		},
-	}
-	cfg.Contexts["oidc-ctx"] = &clientcmdapi.Context{Cluster: "oidc-k8s", AuthInfo: "oidc-user"}
-	cfg.CurrentContext = "oidc-ctx"
-
-	restCfg, err := clientcmd.NewNonInteractiveClientConfig(*cfg, "oidc-ctx", &clientcmd.ConfigOverrides{}, nil).ClientConfig()
-	if err != nil {
-		t.Fatalf("ClientConfig(oidc) error = %v", err)
-	}
-	if _, err := rest.TransportFor(restCfg); err != nil {
-		t.Fatalf("rest.TransportFor(oidc) error = %v, want registered oidc auth-provider", err)
 	}
 }
