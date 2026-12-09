@@ -27,12 +27,13 @@ variable "condor_version" {
 
   validation {
     error_message = "var.condor_version must be set to \"26.*\" for latest 26.0 release or to a specific \"26.0.y\" release with y >= 3."
-    condition = var.condor_version == "26.*" || (
+    condition = var.condor_version == "26.*" || try(
       length(split(".", var.condor_version)) == 3 && alltrue([
         for v in split(".", var.condor_version) : can(tonumber(v))
       ]) && split(".", var.condor_version)[0] == "26"
       && split(".", var.condor_version)[1] == "0"
-      && try(tonumber(split(".", var.condor_version)[2]) >= 3, false)
+      && tonumber(split(".", var.condor_version)[2]) >= 3,
+      false
     )
   }
 }
