@@ -27,13 +27,20 @@ apt_wait() {
 	done
 }
 
+# Waits for apt lists lock, refreshes metadata, and installs packages cleanly
+# without restarting background services via needrestart (e.g. google-guest-agent,
+# systemd-journald, or rsyslog) while google-startup-scripts.service is active.
+apt_install() {
+	apt_wait
+	DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update --allow-releaseinfo-change-origin --allow-releaseinfo-change-label
+	DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -o DPkg::Lock::Timeout=600 -y "$@"
+}
+
 # Installs any dependencies needed for python based on the OS
 install_python_deps() {
 	# this file is present on both Debian and Ubuntu OSes
 	if [ -f /etc/debian_version ]; then
-		apt_wait
-		apt-get update --allow-releaseinfo-change-origin --allow-releaseinfo-change-label
-		apt-get install -o DPkg::Lock::Timeout=600 -y python3-setuptools python3-venv
+		apt_install python3-setuptools python3-venv
 	fi
 }
 
@@ -82,9 +89,7 @@ install_python3_dnf() {
 # Install python3 with the apt package manager. Updates python_path to the
 # newly installed packaged.
 install_python3_apt() {
-	apt_wait
-	apt-get update --allow-releaseinfo-change-origin --allow-releaseinfo-change-label
-	apt-get install -o DPkg::Lock::Timeout=600 -y python3 python3-setuptools python3-pip python3-venv
+	apt_install python3 python3-setuptools python3-pip python3-venv
 	python_path=$(command -v python3)
 }
 
@@ -123,9 +128,7 @@ install_pip3_dnf() {
 # Install pip3 with the apt package manager. Updates python_path to the
 # newly installed packaged.
 install_pip3_apt() {
-	apt_wait
-	apt-get update --allow-releaseinfo-change-origin --allow-releaseinfo-change-label
-	apt-get install -o DPkg::Lock::Timeout=600 -y python3-pip
+	apt_install python3-pip
 }
 
 install_pip3() {
