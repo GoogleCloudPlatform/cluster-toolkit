@@ -15,11 +15,12 @@
 
 """Adapters for social accounts"""
 
+from collections.abc import Iterable
+import logging
+
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
 from .models import AuthorisedUser
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ class CustomAccountAdapter(DefaultAccountAdapter):
         return False  # No signups allowed
 
 
-def _is_authorised_email(email, patterns):
+def _is_authorised_email(email: object, patterns: Iterable[object]) -> bool:
     """Return True if email matches an exact email or @domain pattern."""
     if not isinstance(email, str):
         return False

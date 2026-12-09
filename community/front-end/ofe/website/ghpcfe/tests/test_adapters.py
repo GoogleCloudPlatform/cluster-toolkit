@@ -60,6 +60,7 @@ def _load_adapters():
         spec = importlib.util.spec_from_file_location(
             "adapters_stub.adapters", ADAPTERS_PATH
         )
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
@@ -121,6 +122,18 @@ class SocialAccountAdapterTests(unittest.TestCase):
                 ["admin@gmail.com", " @example.com "],
             )
         )
+        self.assertTrue(
+            _check_signup(
+                " admin@gmail.com ",
+                ["admin@gmail.com"],
+            )
+        )
+        self.assertTrue(
+            _check_signup(
+                " alice@example.com ",
+                ["@example.com"],
+            )
+        )
         self.assertFalse(
             _check_signup(
                 "badadmin@gmail.com",
@@ -137,6 +150,10 @@ class SocialAccountAdapterTests(unittest.TestCase):
             ([None], "anyone@gmail.com"),
             (["example.com"], "user@example.com"),
             (["example.com"], "user@evil-example.com"),
+            (["@@example.com"], "alice@example.com"),
+            (["@foo@example.com"], "alice@example.com"),
+            (["a@b@example.com"], "alice@example.com"),
+            (["a@b@example.com"], "a@b@example.com"),
             (["@example.com"], ""),
             (["@example.com"], None),
             (["@example.com"], "not-an-email"),
