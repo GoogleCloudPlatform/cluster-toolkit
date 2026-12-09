@@ -99,7 +99,7 @@ branch (with `/gcbrun` approval for external contributors) whenever Go CLI
 source (`cmd/**`, `pkg/**`, `gcluster.go`, `go.mod`, `go.sum`, `Makefile`),
 `tools/k8s-kind-test/`, or the Cloud Build config changes.
 
-The Terraform trigger embeds `tools/k8s-kind-test/ci/gce-run.sh` via `file()` so
+The Terraform trigger embeds `tools/k8s-kind-test/gce-run.sh` via `file()` so
 PR branches cannot alter what runs on the Cloud Build worker. `gce-run.sh`
 registers a short-lived ephemeral OS Login SSH key (`--ttl=1h`), provisions an
 ephemeral Ubuntu 24.04 `e2-standard-4` GCE VM on the `default` VPC with

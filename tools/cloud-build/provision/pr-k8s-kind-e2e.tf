@@ -25,7 +25,7 @@ resource "google_cloudbuild_trigger" "pr_k8s_kind_e2e" {
     step {
       id     = "kind-on-gce-vm"
       name   = "gcr.io/cloud-builders/gcloud"
-      script = file("${path.module}/../../k8s-kind-test/ci/gce-run.sh")
+      script = file("${path.module}/../../k8s-kind-test/gce-run.sh")
       env = [
         "PROJECT_ID=$PROJECT_ID",
         "BUILD_ID=$BUILD_ID",

@@ -25,7 +25,7 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: bash
   args:
-  - tools/k8s-kind-test/ci/gce-run.sh
+  - tools/k8s-kind-test/gce-run.sh
   env:
   - 'PROJECT_ID=$PROJECT_ID'
   - 'BUILD_ID=$BUILD_ID'
