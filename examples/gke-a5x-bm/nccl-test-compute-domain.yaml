@@ -87,7 +87,7 @@ spec:
       sizeLimit: 250Gi
   containers:
   - name: test
-    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
     securityContext:
       privileged: true
       capabilities:
@@ -186,7 +186,7 @@ spec:
       sizeLimit: 250Gi
   containers:
   - name: test
-    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
     securityContext:
       privileged: true
       capabilities:

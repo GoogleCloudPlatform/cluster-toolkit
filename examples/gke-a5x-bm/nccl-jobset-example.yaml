@@ -77,7 +77,7 @@ spec:
               resourceClaimTemplateName: nccl-test-compute-domain-channel
             containers:
             - name: nccl-test
-              image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+              image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
               securityContext:
                 capabilities:
                   add: ["IPC_LOCK"]

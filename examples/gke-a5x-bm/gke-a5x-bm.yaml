@@ -12,8 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# GKE A5X (VR200 NVL72) bare metal blueprint. A5X nodes use a custom COS node
-# image with the NVIDIA driver and IMEX preloaded (custom_image).
+# GKE A5X (VR200 NVL72) bare metal blueprint.
 
 blueprint_name: gke-a5x-bm
 
@@ -68,37 +67,27 @@ vars:
   ignore_node_count_changes: true
   k8s_service_account_name: workload-identity-k8s-sa
   accelerator_type: nvidia-vr200
-  # GKE version to use with the node image.
+  # GKE version for the cluster and A5X nodes. A5X needs 1.37.3-gke.1247000 or
+  # later: its COS image has the NVIDIA 620.70.10 driver and IMEX for VR200.
   version_prefix:
-
-  # --- Custom Node image ---
-  # Name of the custom COS node image with the NVIDIA driver and IMEX
-  # preloaded. GKE driver install is turned off and a
-  # DaemonSet loads the preloaded driver.
-  # Set in the deployment file.
-  custom_image:
-  custom_image_project: $(vars.project_id)
-  # Type of custom_image. Set value as:
-  #   image-builder: for an image built with Image Builder.
-  #   prebuilt: for a prebuilt GKE A5X node image.
-  custom_image_source: image-builder
-  # Used only if custom_image is "" (GKE-managed image).
+  # GKE release channel. New 1.37 patches for A5X land in RAPID before REGULAR.
+  release_channel: RAPID
+  # NVIDIA driver that GKE installs on the A5X nodes (LATEST or DEFAULT).
   gpu_driver_version: LATEST
 
-  # false (default): eth0 only, in the cluster VPC. The second host NIC isn't
-  # set up and no RDMA NICs are attached.
-  enable_dranet: false
+  # true (default): GKE accelerator network profile (2 IDPF + IRDMA + 8
+  # ConnectX-9 RDMA NICs) and GKE-managed DRANET, plus asapd-lite, l3d-lite and
+  # the all-mrdma ResourceClaimTemplate for RDMA workloads. Needed for
+  # workloads that span NVLink domains (racks).
+  # false: eth0 only, in the cluster VPC.
+  enable_dranet: true
 
   kueue_configuration_path: $(ghpc_stage("./kueue-configuration.yaml.tftpl"))
   nvidia_dra_driver_path: $(ghpc_stage("./nvidia-dra-driver.yaml.tftpl"))
-  # Driver DaemonSet for node images built with Image Builder (driver and IMEX
-  # preloaded under /var/lib/nvidia).
-  nvidia_driver_installer_path: $(ghpc_stage("./nvidia-preloaded-driver-installer.yaml.tftpl"))
-  # Driver DaemonSet for prebuilt GKE A5X node images.
-  nvidia_prebuilt_driver_installer_path: $(ghpc_stage("./nvidia-prebuilt-driver-installer.yaml"))
-  # NVIDIA driver version built into custom_image. Must match the NVIDIA bundle
-  # the image was built from. Used only with custom_image_source: image-builder.
-  nvidia_driver_version: ""
+  # RDMA components, applied only with enable_dranet: true.
+  asapd_lite_path: $(ghpc_stage("./asapd-lite.yaml"))
+  l3d_lite_path: $(ghpc_stage("./l3d-lite.yaml"))
+  rdma_claim_template_path: $(ghpc_stage("./all-mrdma-claim-template.yaml"))
 
 # Google provider 8.x (needed for the monitoring_components list below).
 # Setting terraform_providers replaces the default providers, so their
@@ -190,9 +179,11 @@ deployment_groups:
       - cidr_block: $(vars.authorized_cidr)
         display_name: "kubectl-access-network"
       version_prefix: $(vars.version_prefix)
-      # Not enrolled in a release channel for now: the custom node image is
-      # built for one GKE version.
-      release_channel: UNSPECIFIED
+      release_channel: $(vars.release_channel)
+      maintenance_exclusions:
+      - name: no-minor-or-node-upgrades-indefinite
+        exclusion_scope: NO_MINOR_OR_NODE_UPGRADES
+        exclusion_end_time_behavior: UNTIL_END_OF_SUPPORT
       # In the order GKE returns them, to avoid drift on re-deploy. DCGM is
       # listed so the module doesn't append it at the end.
       monitoring_components:
@@ -240,22 +231,18 @@ deployment_groups:
       disk_type: hyperdisk-balanced
       # The 4 local NVMe SSDs back ephemeral storage.
       local_ssd_count_ephemeral_storage: 4
-      # Auto-upgrade off: the custom node image is built for one GKE version.
-      # The cluster sets release_channel: UNSPECIFIED (see a5x-cluster).
-      auto_upgrade: false
-      auto_repair: false
-      # Off: the custom image loads an unsigned NVIDIA kernel module.
+      # Auto-upgrade on: required for standard images on a release-channel
+      # cluster. Auto-repair is GKE's default (on).
+      auto_upgrade: true
+      # Off, matching the GKE A5X guide (--no-enable-shielded-nodes).
       enable_secure_boot: false
-      # Node image.
-      image_type: '$(vars.custom_image == "" ? "COS_CONTAINERD" : "CUSTOM_CONTAINERD")'
-      node_image_config:
-        image: '$(vars.custom_image == "" ? null : vars.custom_image)'
-        image_project: '$(vars.custom_image == "" ? null : vars.custom_image_project)'
+      # Standard GKE COS image; GKE installs the NVIDIA driver and IMEX.
+      image_type: COS_CONTAINERD
       guest_accelerator:
       - type: $(vars.accelerator_type)
         count: 4
         gpu_driver_installation_config:
-          gpu_driver_version: '$(vars.custom_image == "" ? vars.gpu_driver_version : "INSTALLATION_DISABLED")'
+          gpu_driver_version: $(vars.gpu_driver_version)
       enable_dranet: $(vars.enable_dranet)
       kubernetes_labels:
         lustre.csi.storage.gke.io/multi-nic: '$(vars.enable_dranet ? "true" : "false")'
@@ -306,18 +293,17 @@ deployment_groups:
         template_vars:
           static_node_count: $(vars.static_node_count)
           num_node_pools: $(vars.num_node_pools)
-      # GPU driver DaemonSet, applied only when custom_image is set. Exactly one
-      # of the two below is applied, based on custom_image_source.
-      - name: nvidia-driver-installer
-        source: $(vars.nvidia_driver_installer_path)
-        enable: $(vars.custom_image != "" && vars.custom_image_source != "prebuilt")
-        wait_for_rollout: true
-        template_vars:
-          nvidia_driver_version: $(vars.nvidia_driver_version)
-      - name: nvidia-prebuilt-driver-installer
-        source: $(vars.nvidia_prebuilt_driver_installer_path)
-        enable: $(vars.custom_image != "" && vars.custom_image_source == "prebuilt")
-        wait_for_rollout: true
+      # RDMA (enable_dranet: true): asapd-lite sets up the ConnectX-9 RDMA VFs,
+      # l3d-lite probes them, and all-mrdma lets pods claim them through DRANET.
+      - name: asapd-lite
+        source: $(vars.asapd_lite_path)
+        enable: $(vars.enable_dranet)
+      - name: l3d-lite
+        source: $(vars.l3d_lite_path)
+        enable: $(vars.enable_dranet)
+      - name: all-mrdma-claim-template
+        source: $(vars.rdma_claim_template_path)
+        enable: $(vars.enable_dranet)
 
   - id: job-template
     source: modules/compute/gke-job-template

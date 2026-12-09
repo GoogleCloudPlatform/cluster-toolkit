@@ -6,10 +6,11 @@ The blueprint creates:
 
 * A VPC with Cloud NAT for the node network (`eth0`).
 * Service accounts for the nodes and for workloads (Workload Identity).
-* A GKE cluster (Dataplane V2, no release channel) with a system node pool.
+* A GKE cluster (Dataplane V2, RAPID release channel) with a system node pool. A maintenance exclusion blocks minor and node upgrades until end of support; nodes are upgraded only when you choose.
 * A workload policy for a 1x72 GPU topology, and one or more A5X node pools that use the A5X reservation, pinned to reservation sub-blocks.
-* A5X nodes on the custom node image with the NVIDIA driver and IMEX preloaded, and a DaemonSet that loads them.
+* A5X nodes on the standard GKE COS image (`COS_CONTAINERD`); GKE installs the NVIDIA driver and IMEX.
 * The NVIDIA DRA driver (ComputeDomains for multi-node NVLink) with its pod quota, JobSet and Kueue.
+* RDMA (`enable_dranet: true`, the default): the GKE accelerator network profile and GKE-managed DRANET for the 8 ConnectX-9 RDMA NICs, plus asapd-lite, l3d-lite and the `all-mrdma` ResourceClaimTemplate. See [RDMA](#rdma).
 * Cloud Storage buckets mounted through GCS FUSE, and the matching persistent volumes.
 * Two job templates: `nvidia-smi` on each node, and a fio storage benchmark.
 
@@ -24,11 +25,9 @@ The blueprint creates:
 
 2. Permissions for the user running `gcluster` to create networks, GKE clusters, service accounts and their IAM bindings, and Cloud Storage buckets: for example `roles/owner`, or `roles/compute.admin`, `roles/container.admin`, `roles/iam.serviceAccountAdmin`, `roles/iam.serviceAccountUser`, `roles/resourcemanager.projectIamAdmin` and `roles/storage.admin`. Listing reservation sub-blocks needs `roles/compute.viewer` on the reservation's project.
 3. Tools required: `gcloud`, `kubectl` and Terraform (version 1.12.2 or later). To build Cluster Toolkit from the repository instead of using the release bundle, you also need Go (version 1.26.11 or later) and `make`. [Cloud Shell](https://docs.cloud.google.com/shell/docs/launching-cloud-shell) has all of them; for another environment, see [install dependencies](https://docs.cloud.google.com/cluster-toolkit/docs/setup/install-dependencies).
-4. A Cloud Storage bucket in your project for the A5X files (A5X_BUCKET), with upload access for your Google Cloud account team.
-5. From your account team:
+4. From your account team:
    * allowlisting for the A5X machine type, and an A5X reservation;
-   * the files for creating the node image (Image Builder files or the prebuilt image archive), uploaded to A5X_BUCKET;
-   * the GKE version and NVIDIA driver version to use with the node image.
+   * access to a GKE version that supports A5X: 1.37.3-gke.1247000 or later.
 
 ## Get Cluster Toolkit
 
@@ -56,36 +55,9 @@ make
 ./gcluster --version
 ```
 
-## Get the node image
-
-A5X nodes use a custom COS node image with the NVIDIA driver and IMEX preloaded, created in your project in one of two ways. Set `custom_image_source` in the deployment file to match:
-
-* `prebuilt`: create the image from the prebuilt GKE A5X image archive (`IMAGE_NAME.tar.gz`) in your A5X bucket:
-
-    ```bash
-    gcloud compute images create IMAGE_NAME \
-      --project=PROJECT_ID \
-      --source-uri=gs://A5X_BUCKET/IMAGE_NAME.tar.gz \
-      --guest-os-features=UEFI_COMPATIBLE,IDPF \
-      --architecture=ARM64 \
-      --labels=gke-golden-image=non_prod
-    ```
-
-* `image-builder`: build the image with Image Builder, using the files and instructions from your account team.
-
-Each kind needs its own driver DaemonSet; the blueprint automatically installs the matching one. Check the image:
-
-```bash
-gcloud compute images describe IMAGE_NAME --project=PROJECT_ID \
-  --format='yaml(status,architecture,guestOsFeatures)'
-```
-
-* Expect `status: READY`, `architecture: ARM64`, and `UEFI_COMPATIBLE` and `IDPF` in `guestOsFeatures`.
-* Keep `cos` in `IMAGE_NAME`. GKE uses the `cos` in the name to identify the image as COS. Without it, the GPU device plugin doesn't run and the nodes report no GPUs.
-
 ## Create the cluster
 
-1. Create a Cloud Storage bucket for the Terraform state, separate from A5X_BUCKET:
+1. Create a Cloud Storage bucket for the Terraform state:
 
     ```bash
     gcloud storage buckets create gs://BUCKET_NAME \
@@ -116,10 +88,8 @@ gcloud compute images describe IMAGE_NAME --project=PROJECT_ID \
       reservation_project_id: PROJECT_ID # owner project if the reservation is shared
       pin_to_subblocks: true             # gcluster picks free sub-blocks and saves them below
       reservation_subblocks: {}          # sub-block map; leave empty on the first deploy
-      custom_image: IMAGE_NAME
-      custom_image_source: IMAGE_SOURCE  # image-builder or prebuilt
-      version_prefix: "GKE_VERSION"      # GKE version for the node image, from your account team
-      nvidia_driver_version: "DRIVER_VERSION"  # image-builder: driver in the image; comment out for prebuilt
+      version_prefix: "GKE_VERSION"      # RAPID version, 1.37.3-gke.1247000 or later
+      enable_dranet: true                # RDMA over the 8 ConnectX-9 NICs (see RDMA); false: eth0 only
     ```
 
 3. Deploy:
@@ -160,13 +130,22 @@ Save these sub-blocks for module "a5x-pool" to examples/gke-a5x-bm/gke-a5x-bm-de
 
 Set these in `vars` in `gke-a5x-bm.yaml`, or override them in the deployment file.
 
-* `custom_image_project` (default: `project_id`): the project that holds the node image.
-* `custom_image_source` (default `image-builder`): how `custom_image` was made, which selects the driver DaemonSet. `image-builder` installs `nvidia-preloaded-driver-installer`; `prebuilt` installs `nvidia-driver-installer` (from `nvidia-prebuilt-driver-installer.yaml`), which finds the driver version in the image.
-* `nvidia_driver_version` (`image-builder` only): the NVIDIA driver version built into `custom_image`. It must match the NVIDIA bundle the image was built from; the driver installer DaemonSet loads this version.
-* `version_prefix`: the GKE version to use with the node image.
+* `version_prefix`: the GKE version for the cluster and A5X nodes. It must be a version offered in the RAPID channel, 1.37.3-gke.1247000 or later: its COS image has the NVIDIA 620.70.10 driver and IMEX for VR200.
+* `gpu_driver_version` (default `LATEST`): the NVIDIA driver that GKE installs on the A5X nodes (`LATEST` or `DEFAULT`).
+* `release_channel` (default `RAPID`): the cluster's release channel. New GKE 1.37 patches for A5X reach RAPID first.
 * `ignore_node_count_changes` (default `true`): keeps A5X node pool size changes made outside Terraform (for example with `gcloud` or an autoscaling controller). Changing `static_node_count` still resizes the node pool. Set `false` to reset the size to `static_node_count` on every deploy.
 * Boot disk sizes: `system_node_pool_disk_size_gb` (200) and `a5x_node_pool_disk_size_gb` (400).
-* Node auto-upgrade and auto-repair are off for the A5X node pool; the cluster isn't in a release channel. The custom image is built for one GKE version.
+* Upgrades: node auto-upgrade and auto-repair are on for the A5X node pool (GKE requires auto-upgrade on release-channel clusters). A cluster maintenance exclusion (`NO_MINOR_OR_NODE_UPGRADES`, until end of support) keeps GKE from upgrading the nodes on its own; upgrade them yourself when you choose.
+
+### RDMA
+
+With `enable_dranet: true` (the default), the A5X node pools get the GKE accelerator network profile (`auto`) and GKE-managed DRANET, and the blueprint applies:
+
+* `asapd-lite.yaml`: a DaemonSet that sets up the ConnectX-9 RDMA virtual functions and their IPv6 addresses on each A5X node;
+* `l3d-lite.yaml`: a DaemonSet that probes the RDMA network;
+* `all-mrdma-claim-template.yaml`: the `all-mrdma` ResourceClaimTemplate, which gives a pod the 8 RDMA interfaces of its node (`mrdma.google.com`, IPVLAN).
+
+RDMA workloads claim `all-mrdma` in `resourceClaims`; see the [RDMA NCCL tests](#rdma-tests). Inside one NVLink domain (rack), NCCL sends traffic between nodes over multi-node NVLink; between NVLink domains, it uses RDMA. Set `enable_dranet: false` for `eth0` only, for example if your project has no RDMA network profile; workloads then stay within one rack.
 
 ### Day-2 node pool labels
 
@@ -174,6 +153,25 @@ The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `rec
 
 > [!NOTE]
 > Because labels are actively managed by Terraform rather than ignored, any labels added directly to the node pool outside Terraform (such as via `gcloud container node-pools update --node-labels` or the Google Cloud Console) will be reconciled back to what the blueprint specifies. If you prefer to manage labels outside of Terraform and ignore external drift, remove `"-node_config[0].labels"` from `reconfigure_ignores` in `gke-a5x-bm.yaml`.
+
+## Upgrade from the custom node image
+
+Earlier versions of this blueprint used a custom node image (`CUSTOM_CONTAINERD`) with the NVIDIA driver preloaded, and installed the driver with a DaemonSet. A5X node pools on the custom image can't be converted in place to the standard GKE image (`COS_CONTAINERD`), so the A5X nodes are recreated.
+
+> [!WARNING]
+> Recreating A5X nodes erases their Local SSD. Copy checkpoints and data you need to Cloud Storage first.
+
+1. Make sure the firmware and driver maintenance for GKE 1.37 has finished on all your A5X racks. Your account team schedules it.
+2. In your deployment file:
+   * remove `custom_image`, `custom_image_project`, `custom_image_source` and `nvidia_driver_version`;
+   * set `version_prefix` to 1.37.3-gke.1247000 or later.
+3. Use this version of `gke-a5x-bm.yaml`, either in a new deployment (new `deployment_name`) or in your existing one. For an existing deployment, run `./gcluster deploy` and review the plan before you apply. Expect:
+   * cluster changes: GKE version, release channel and maintenance exclusion;
+   * A5X node pools replaced;
+   * the driver DaemonSet removed.
+
+   Sub-block pinning keeps each node pool on the same rack.
+4. [Verify the cluster](#verify-the-cluster).
 
 ## Verify the cluster
 
@@ -192,21 +190,14 @@ The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `rec
 
     All nodes of a pinned node pool show the same `SUBBLOCK`. `EPHEMERAL` is about 46 TiB: the 4 local SSDs back ephemeral storage.
 
-3. The driver installer loaded the driver on every A5X node. With `custom_image_source: image-builder`:
+3. GKE installed the NVIDIA driver on every A5X node:
 
     ```bash
-    kubectl get daemonset -n kube-system nvidia-preloaded-driver-installer
-    kubectl logs -n kube-system -l k8s-app=nvidia-preloaded-driver-installer -c nvidia-driver-installer --tail=-1 --prefix \
-      | grep "GPU drivers successfully installed"
+    kubectl get pods -n kube-system -l k8s-app=nvidia-gpu-device-plugin -o wide
+    kubectl logs -n kube-system -l k8s-app=nvidia-gpu-device-plugin -c nvidia-driver-installer --tail=-1 --prefix | grep -i "620.70"
     ```
 
-    With `custom_image_source: prebuilt`:
-
-    ```bash
-    kubectl get daemonset -n kube-system nvidia-driver-installer
-    kubectl logs -n kube-system -l k8s-app=nvidia-driver-installer -c nvidia-driver-installer --tail=-1 --prefix \
-      | grep -E "Driver successfully moved and loaded|already installed"
-    ```
+    One `nvidia-gpu-device-plugin` pod per A5X node is `Running`, and the driver installer logs show driver 620.70.10.
 
 4. Every node can join multi-node NVLink:
 
@@ -248,9 +239,23 @@ The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `rec
     kubectl delete job storage-fio-job-SUFFIX
     ```
 
+8. With `enable_dranet: true`, RDMA is set up on every A5X node:
+
+    ```bash
+    kubectl get pods -n kube-system -l 'k8s-app in (asapd-lite,l3d-lite)' -o wide
+    for p in $(kubectl get pods -n kube-system -l k8s-app=asapd-lite -o name); do
+      echo "$p $(kubectl logs -n kube-system "$p" | grep -c 'Dynamically registering')"
+    done
+    kubectl get resourceclaimtemplates
+    kubectl get deviceclass mrdma.google.com
+    kubectl get daemonset -n gke-managed-networking-dra-driver networking-dra-driver
+    ```
+
+    One `asapd-lite` and one `l3d-lite` pod per A5X node are `Running`, each `asapd-lite` pod registers 8 RDMA interfaces, the `all-mrdma` template and the `mrdma.google.com` device class exist, and the GKE networking DRA driver has one pod ready per A5X node.
+
 ## Run NCCL tests
 
-The tests use the NCCL test image `us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6`, which has NCCL 2.32.6 and nccl-tests built in.
+The tests use the NCCL test image `us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6`, which has NCCL 2.32.6 and nccl-tests built in.
 
 Run one test at a time; each uses all 4 GPUs of a node.
 
@@ -324,9 +329,33 @@ Check for `via P2P/MNNVL` and `Out of bounds values : 0 OK`. Reference (2 nodes,
 
 The manifest creates a ComputeDomain and the JobSet; the delete command removes both. Delete them before running the test again with a different node count.
 
+### RDMA tests
+
+These need `enable_dranet: true` (verify step 8). Each test pod claims the 8 RDMA interfaces of its node (`all-mrdma`) and runs NCCL over RoCE v2 (`NCCL_NET=IB`, `NCCL_IB_HCA==mlx5_0,…,mlx5_7`, IPv6). Inside one NVLink domain, NCCL sets up RDMA but sends the data over multi-node NVLink.
+
+**ComputeDomain:** `nccl-test-compute-domain-rdma.yaml` creates a ComputeDomain over 2 nodes and 2 test pods, spread across NVLink domains when possible.
+
+```bash
+kubectl apply -f examples/gke-a5x-bm/nccl-test-compute-domain-rdma.yaml
+kubectl logs nccl-xdomain-host-1 | tail -n 1
+kubectl logs nccl-xdomain-host-2 | tail -n 1
+```
+
+When both pods print `Cross-Domain RDMA Pod Booted!`, run the 4 collectives with the `mpirun` command in the comment at the top of the manifest. To see the transport, add `-x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=INIT,NET`. Then delete the test:
+
+```bash
+kubectl delete -f examples/gke-a5x-bm/nccl-test-compute-domain-rdma.yaml
+```
+
+Check for `NET/IB : Using [0]mlx5_0 … [7]mlx5_7` and `Out of bounds values : 0 OK`. Reference (2 nodes, one rack): all-reduce about **1,470 GB/s**, all-gather, reduce-scatter and all-to-all about **1,080 GB/s** at 8 GiB, `via P2P/MNNVL`.
+
+To send the traffic between nodes over RDMA inside one rack, add `-x NCCL_MNNVL_ENABLE=0`. Check for `via NET/IB/…/GDRDMA`. Reference: all-reduce about **1,180 GB/s** at 8 GiB.
+
+**JobSet and Kueue:** `nccl-jobset-rdma-example.yaml` runs `all_gather_perf` as a JobSet through the `a5x` Kueue queue, with the same RDMA settings. Run and check it like `nccl-jobset-example.yaml` above. Reference (2 nodes, one rack): all-gather about **1,080 / 1,090 GB/s** at 8 GiB.
+
 ## Known limitations
 
-* Workloads can't span more than one rack: cross-rack (back-end) networking isn't enabled yet.
+* Workloads that span racks need `enable_dranet: true`: traffic between NVLink domains goes over the ConnectX-9 RDMA NICs.
 * Set `UCX_NET_DEVICES=eth0` and `NCCL_SOCKET_IFNAME=eth0` in your workloads so UCX and NCCL bind to `eth0`; the test manifests already do.
 * GPU persistence mode is disabled on A5X nodes.
 
