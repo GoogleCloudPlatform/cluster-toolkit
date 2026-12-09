@@ -93,11 +93,30 @@ docker rm -f kind-registry
 
 ## CI Trigger
 
-In GitHub Actions (`.github/workflows/k8s-kind-integration.yml`), this suite
-runs on `pull_request` to `develop` when anything compiled into `./gcluster`
-changes (`cmd/**`, `pkg/**`, `gcluster.go`, `go.mod`, `go.sum`, `Makefile`) or
-when `tools/k8s-kind-test/` or the workflow itself changes. It can also be
-triggered manually via `workflow_dispatch`.
+In Cloud Build (`tools/cloud-build/provision/pr-k8s-kind-e2e.tf`, trigger
+`PR-k8s-kind-e2e`), this suite runs automatically on pull requests targeting any
+branch (with `/gcbrun` approval for external contributors) whenever Go CLI
+source (`cmd/**`, `pkg/**`, `gcluster.go`, `go.mod`, `go.sum`, `Makefile`),
+`tools/k8s-kind-test/`, or the Cloud Build config changes.
 
-Because of the `paths:` filter, don't mark this check as a required status
-check; unrelated PRs would wait on it forever.
+The Terraform trigger embeds `tools/k8s-kind-test/ci/gce-run.sh` via `file()` so
+PR branches cannot alter what runs on the Cloud Build worker. `gce-run.sh`
+registers a short-lived ephemeral OS Login SSH key (`--ttl=1h`), provisions an
+ephemeral Ubuntu 24.04 `e2-standard-4` GCE VM on the `default` VPC with
+`--no-service-account --no-scopes` (verified via a 404 check on the metadata
+token endpoint) and a `time-to-live` label for `tools/cleanup.sh`, copies the
+workspace over SSH, builds `./gcluster`, runs `setup-cluster.sh` and
+`run-e2e.sh` as a non-root user, and deletes the VM and SSH key on exit.
+
+> **Maintainer note:** Because `pr-k8s-kind-e2e.tf` embeds `gce-run.sh` via
+> `file()`, edits to `gce-run.sh` must be tested via `gcloud builds submit`
+> below and take effect in the PR trigger after running `terraform apply` in
+> `tools/cloud-build/provision/`. Target projects must allow SSH to the
+> `default` VPC (and grant `roles/compute.osAdminLogin` if switching from the
+> legacy Cloud Build service account).
+
+To test unpushed local changes remotely in Cloud Build:
+
+```bash
+gcloud builds submit --project=hpc-toolkit-dev --config=tools/cloud-build/k8s-kind-e2e.yaml .
+```

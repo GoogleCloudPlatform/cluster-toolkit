@@ -11,6 +11,8 @@
 * `hpc-toolkit-pr-validation.yaml`: Cloud build config for the PR validation
   tests. The PR validation run `make tests` and validates against all
   pre-commits on all files.
+* `k8s-kind-e2e.yaml`: Manual `gcloud builds submit` config for running the
+  hermetic `kind` Kubernetes integration test on an ephemeral GCE VM.
 * `pr-ofe.yaml`: Cloud build config for sanity test installing the OFE virtual environment.
 * `project-cleanup.yaml`: Cloud build config that performs a regular cleanup of
   resources in the test project.

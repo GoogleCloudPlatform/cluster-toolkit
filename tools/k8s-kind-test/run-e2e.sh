@@ -92,6 +92,8 @@ cleanup() {
 	rm -rf "${WORKDIR}"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Install a gcloud tripwire first in PATH so any cloud CLI invocation fails loudly.
 STUB_BIN="${WORKDIR}/stub-bin"

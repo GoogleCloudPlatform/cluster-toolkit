@@ -26,9 +26,9 @@ Cloud Build logs bucket:
   `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`, and
   `PR-test-skills-full-eval`.
 - **Keep on the default/privileged Cloud Build logs buckets:** `DAILY-*`,
-  `WEEKLY-*`, `PR-test-*`, and `PR-OFE-test` (builds that access Secret
-  Manager or provision/clean up GCP infrastructure, so unprivileged PR check
-  service accounts cannot read or modify their logs).
+  `WEEKLY-*`, `PR-test-*`, `PR-OFE-test`, and `PR-k8s-kind-e2e` (builds that
+  access Secret Manager or provision/clean up GCP infrastructure, so
+  unprivileged PR check service accounts cannot read or modify their logs).
 
 Create the dedicated bucket before enabling `logsBucket` on PR check builds
 (Cloud Build requires the bucket to exist without a retention policy):
@@ -192,6 +192,7 @@ onto the updated `pr-skills-live-eval.yaml`.
 | [google_cloudbuild_trigger.hotfix_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.image_build_test_runner](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_go_build_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
+| [google_cloudbuild_trigger.pr_k8s_kind_e2e](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_venv](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_skills_smoke_eval](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |

@@ -96,7 +96,7 @@ docker push "${JOBSET_IMAGE_LOCAL}"
 echo "==> Caching JobSet ${JOBSET_VERSION} manifest in ${K8S_KIND_CACHE_DIR}..."
 mkdir -p "${K8S_KIND_CACHE_DIR}"
 JOBSET_MANIFEST="${K8S_KIND_CACHE_DIR}/jobset-${JOBSET_VERSION}.yaml"
-curl -fsSL \
+curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
 	"https://github.com/kubernetes-sigs/jobset/releases/download/${JOBSET_VERSION}/manifests.yaml" \
 	-o "${JOBSET_MANIFEST}"
 sha256_verify "${JOBSET_MANIFEST_SHA256}" "${JOBSET_MANIFEST}"
