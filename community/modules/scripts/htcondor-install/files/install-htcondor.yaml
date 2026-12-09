@@ -58,6 +58,25 @@
     ansible.builtin.yum:
       name: condor-{{ condor_version | default("26.*") | string }}
       state: "{{ 'latest' if (condor_version | default('26.*') | string) == '26.*' else 'present' }}"
+      update_cache: true
+  - name: Query installed HTCondor version
+    ansible.builtin.command:
+      argv:
+      - rpm
+      - -q
+      - --qf
+      - "%{VERSION}"
+      - condor
+    register: condor_installed_version
+    changed_when: false
+  - name: Verify installed HTCondor version is in [26.0.3, 26.1.0)
+    ansible.builtin.assert:
+      that:
+      - condor_installed_version.stdout is version('26.0.3', '>=')
+      - condor_installed_version.stdout is version('26.1.0', '<')
+      fail_msg: >-
+        Installed HTCondor version {{ condor_installed_version.stdout }} is
+        outside the required 26.0 LTS range [26.0.3, 26.1.0).
   - name: Ensure token directory
     ansible.builtin.file:
       path: /etc/condor/tokens.d

@@ -66,18 +66,40 @@ Because HTCondor is typically baked into a custom Packer VM image (for example,
 pool to HTCondor `26.0` (`>= 26.0.3`) requires both rebuilding the image and
 updating running pool VMs:
 
-1. **Rebuild the custom VM image** (e.g. `./gcluster deploy <deployment> --only packer`)
-   so new templates pick up HTCondor `26.0` (`>= 26.0.3`).
+1. **Update config and rebuild the custom VM image:** Update any pinned `25.*`
+   `condor_version` in your blueprint or deployment file, regenerate the
+   deployment (`./gcluster create <blueprint.yaml> -d <deployment.yaml> -w`),
+   and run `./gcluster deploy <deployment> --only primary,packer` so
+   `group: primary` uploads the updated `26.0` install scripts to GCS before
+   Packer builds the new image. Then run
+   `./gcluster deploy <deployment> --only pool` so MIG instance templates pick
+   up the new image.
 2. **Replace or upgrade running pool VMs:** `htcondor-central-manager` defaults
    to `update_policy = "PROACTIVE"` and will replace automatically on
    `gcluster deploy`, whereas `htcondor-access-point` and
    `htcondor-execute-point` default to `update_policy = "OPPORTUNISTIC"`.
    Re-running `gcluster deploy` alone will **not** replace an already-running
-   Access Point or idle Execute Point VMs — either trigger a rolling MIG
-   replacement (`gcloud compute instance-groups managed rolling-action replace`
-   or temporarily set `update_policy = "PROACTIVE"`), or switch the YUM repo to
-   `26.0` and run `sudo dnf upgrade -y condor && sudo systemctl restart condor`
-   on running Linux hosts.
+   Access Point or idle Execute Point VMs:
+   - **Replace regional MIG instances** (or temporarily set
+     `update_policy = "PROACTIVE"`):
+
+     ```shell
+     gcloud compute instance-groups managed update-instances <MIG_NAME> \
+       --all-instances --region <REGION> --project <PROJECT_ID> \
+       --minimal-action replace
+     ```
+
+   - **In-place Linux upgrade (alternative to VM replacement):** Import the
+     26.0 signing key
+     (`sudo rpm --import https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key`),
+     update both `baseurl` and `gpgkey` in `/etc/yum.repos.d/htcondor.repo` to
+     `26.0`, run `sudo dnf upgrade -y condor && sudo systemctl restart condor`,
+     and on the Access Point also upgrade the autoscaler Python bindings:
+     `sudo /usr/local/htcondor/bin/pip install --upgrade 'htcondor>=26.0.3,<26.1'`.
+   - **Windows Execute Points:** After `gcluster deploy` updates the instance
+     template with the `26.0` MSI startup script, replace or scale down
+     existing VMs so newly launched instances install HTCondor `26.0`
+     (`>= 26.0.3`).
 3. **Review HTCondor 26.0 behavioral changes** when migrating from `25.0`:
    multiple `QUEUE` statements per submit file are disabled by default,
    `condor_run` no longer implies `getenv = true` (use `-getenv`), and

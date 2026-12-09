@@ -24,17 +24,11 @@ variable "condor_version" {
   description = "Yum/DNF-compatible version string; leave unset to use latest 26.0 LTS release (examples: \"26.0.3\",\"26.*\")"
   type        = string
   default     = "26.*"
+  nullable    = false
 
   validation {
     error_message = "var.condor_version must be set to \"26.*\" for latest 26.0 release or to a specific \"26.0.y\" release with y >= 3."
-    condition = var.condor_version == "26.*" || try(
-      length(split(".", var.condor_version)) == 3 && alltrue([
-        for v in split(".", var.condor_version) : can(tonumber(v))
-      ]) && split(".", var.condor_version)[0] == "26"
-      && split(".", var.condor_version)[1] == "0"
-      && tonumber(split(".", var.condor_version)[2]) >= 3,
-      false
-    )
+    condition     = var.condor_version == "26.*" || can(regex("^26\\.0\\.([3-9]|[1-9][0-9]+)$", var.condor_version))
   }
 }
 

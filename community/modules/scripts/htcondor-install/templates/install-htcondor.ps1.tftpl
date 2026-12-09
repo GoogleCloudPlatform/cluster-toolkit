@@ -34,8 +34,24 @@ $args=$args + ' NEWPOOL="N"'
 $args=$args + ' RUNJOBS="N"'
 $args=$args + ' SUBMITJOBS="N"'
 $args=$args + ' INSTALLDIR="C:\Condor"'
-Start-Process "msiexec.exe" -Wait -ArgumentList "$args"
+$proc = Start-Process "msiexec.exe" -Wait -PassThru -ArgumentList "$args"
 Remove-Item "$htcondor_installer"
+if ($proc.ExitCode -notin @(0, 3010)) {
+  throw "HTCondor MSI installation failed with exit code $($proc.ExitCode)"
+}
+
+# verify installed HTCondor version is in [26.0.3, 26.1.0)
+$condor_version_output = (& "C:\Condor\bin\condor_version.exe" 2>&1) -join "`n"
+if ($LASTEXITCODE -ne 0) {
+  throw "Failed to run C:\Condor\bin\condor_version.exe (exit code $LASTEXITCODE): $condor_version_output"
+}
+if (-not ($condor_version_output -match '\$CondorVersion:\s+(\d+\.\d+\.\d+)\b')) {
+  throw "Unable to parse HTCondor version from output: $condor_version_output"
+}
+$installed_version = [version]$Matches[1]
+if ($installed_version -lt [version]'26.0.3' -or $installed_version -ge [version]'26.1.0') {
+  throw "Installed HTCondor version $installed_version is outside the required 26.0 LTS range [26.0.3, 26.1.0)."
+}
 
 # do not start HTCondor on boot by default. Allow startup script to download
 # configuration first and then start HTCondor
