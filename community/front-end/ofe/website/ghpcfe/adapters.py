@@ -31,20 +31,45 @@ class CustomAccountAdapter(DefaultAccountAdapter):
         return False  # No signups allowed
 
 
+def _is_authorised_email(email, patterns):
+    """Return True if email matches an exact email or @domain pattern."""
+    if not isinstance(email, str):
+        return False
+    normalized_email = email.strip().lower()
+    local, sep, domain = normalized_email.partition("@")
+    if (
+        not sep
+        or not local
+        or not domain
+        or "@" in domain
+        or any(ch.isspace() for ch in normalized_email)
+    ):
+        return False
+
+    email_domain = f"@{domain}"
+    for raw_pattern in patterns:
+        if not isinstance(raw_pattern, str):
+            continue
+        pattern = raw_pattern.strip().lower()
+        if not pattern:
+            continue
+        if pattern.startswith("@"):
+            if email_domain == pattern:
+                return True
+        elif normalized_email == pattern:
+            return True
+    return False
+
+
 class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
     """Adapter allowing simple whitelisting of users"""
 
     def is_open_for_signup(self, request, sociallogin):
         u = sociallogin.user
-        ret = False
-        authorised = AuthorisedUser.objects.all()
-        for entry in authorised:
-            if u.email == entry.pattern:  # exact email address match
-                ret = True
-                break
-            if u.email.endswith(entry.pattern):  # domain name match
-                ret = True
-                break
+        ret = _is_authorised_email(
+            u.email,
+            (entry.pattern for entry in AuthorisedUser.objects.all()),
+        )
         if ret:
             logger.info("User %s logged in with Google account.", u.email)
         else:
