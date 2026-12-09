@@ -92,7 +92,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml']
-    files: 'tools/cloud-build/daily-tests/builds/.*\.yaml'
+    files: 'tools/cloud-build/daily-tests/(builds/.*\.yaml|validate_tests_metadata\.py)'
     pass_filenames: false
     require_serial: true
   - id: skills-lint
