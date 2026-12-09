@@ -51,9 +51,6 @@ func parseExportImportArgs(args []string) (string, string) {
 }
 
 func runExportCmd(cmd *cobra.Command, args []string) {
-	runCtx, stopSignals := withSignalCommandContext(cmd)
-	defer stopSignals()
-
 	shell.SetTerraformParallelism(flagParallelism)
 	deplRoot, groupDir := parseExportImportArgs(args)
 
@@ -78,6 +75,7 @@ func runExportCmd(cmd *cobra.Command, args []string) {
 
 	checkDependencies(cmd, "terraform")
 
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
 	tf, err := shell.ConfigureTerraform(groupDir)
 	checkErr(err, ctx)
 

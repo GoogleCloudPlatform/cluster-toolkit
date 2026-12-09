@@ -12,25 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package cmd
+//go:build unix
+
+package shell
 
 import (
 	"context"
-	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"os"
 	"os/signal"
 	"syscall"
-
-	"github.com/spf13/cobra"
 )
 
-// notifySignalContext cancels the returned context on the first SIGINT or SIGTERM
-// and restores default signal handling so a second signal forces exit.
-func notifySignalContext(parent context.Context) (context.Context, func()) {
+// withSubprocessSignalContext intercepts non-ignored SIGINT/SIGTERM for the
+// duration of a Terraform or Packer subprocess when WithGracefulSignals is set.
+// Default signal handling is restored on the first signal so a second signal
+// forces immediate exit.
+func withSubprocessSignalContext(parent context.Context) (context.Context, func()) {
+	if !gracefulSignalsEnabled(parent) || parent.Err() != nil {
+		return parent, func() {}
+	}
+	var watched []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		if !signal.Ignored(sig) {
+			watched = append(watched, sig)
+		}
+	}
+	if len(watched) == 0 {
+		return parent, func() {}
+	}
+
 	ctx, cancel := context.WithCancelCause(parent)
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigCh, watched...)
 
 	stopped := make(chan struct{})
 	go func() {
@@ -39,8 +53,8 @@ func notifySignalContext(parent context.Context) (context.Context, func()) {
 		select {
 		case sig := <-sigCh:
 			signal.Stop(sigCh)
-			logging.Warn("Received %s signal; waiting for in-progress operation to finish cleanly (send signal again to force exit; may leave Terraform state locks behind)", sig)
-			cancel(fmt.Errorf("received signal %s", sig))
+			logging.Warn("Received signal %s; waiting for in-progress operation to finish cleanly (send signal again to force exit; may leave Terraform state locks behind)", sig)
+			cancel(SignalError{Signal: sig})
 		case <-ctx.Done():
 		}
 	}()
@@ -48,17 +62,5 @@ func notifySignalContext(parent context.Context) (context.Context, func()) {
 	return ctx, func() {
 		cancel(nil)
 		<-stopped
-	}
-}
-
-// withSignalCommandContext sets a signal-canceled context on cmd.
-// Call the returned cleanup function to stop signal handling and restore cmd's context.
-func withSignalCommandContext(cmd *cobra.Command) (context.Context, func()) {
-	origCtx := cmd.Context()
-	runCtx, stopSignals := notifySignalContext(commandContext(cmd))
-	cmd.SetContext(runCtx)
-	return runCtx, func() {
-		stopSignals()
-		cmd.SetContext(origCtx)
 	}
 }

@@ -89,9 +89,6 @@ func runDeployCmd(cmd *cobra.Command, args []string) {
 }
 
 func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
-	runCtx, stopSignals := withSignalCommandContext(cmd)
-	defer stopSignals()
-
 	shell.SetTerraformParallelism(flagParallelism)
 	artDir := getArtifactsDir(deplRoot)
 	checkErr(shell.CheckWritableDir(artDir), nil)
@@ -116,6 +113,11 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkDependencies(cmd, requiredTools...)
 	}
 
+	origCtx := cmd.Context()
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
+	cmd.SetContext(runCtx)
+	defer cmd.SetContext(origCtx)
+
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" && !stateBucketsAirGapped() {
 		checkErr(createGcsBucketsIfMissing(runCtx, withSelectedGroups(bp)), ctx)
 	}
@@ -124,7 +126,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 	checkErr(shell.ValidateDeploymentDirectory(groups, deplRoot), ctx)
 
 	for ig, group := range groups {
-		checkErr(runCtx.Err(), ctx)
+		checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
 		if !isGroupSelected(group.Name) {
 			logging.Info("skipping group %q", group.Name)
 			continue
@@ -149,7 +151,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 					Path: config.Root.Groups.At(ig).Name}, ctx)
 		}
 	}
-	checkErr(runCtx.Err(), ctx)
+	checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
 	if hasCdOverride {
 		checkErr(cdapi.ApplyOverrideToArtifacts(artDir, cdOverride), nil)
 	}
@@ -206,8 +208,8 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 }
 
 func deployPackerGroup(ctx context.Context, moduleDir string, applyBehavior shell.ApplyBehavior) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
 	}
 	if err := shell.ConfigurePacker(); err != nil {
 		return err
@@ -217,8 +219,8 @@ func deployPackerGroup(ctx context.Context, moduleDir string, applyBehavior shel
 		Full:    fmt.Sprintf("Proposed change: use packer to build image in %s", moduleDir),
 	}
 	buildImage := applyBehavior == shell.AutomaticApply || shell.ApplyChangesChoice(c)
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
 	}
 	if buildImage {
 		logging.Info("initializing packer module at %s", moduleDir)
@@ -272,10 +274,16 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 	}()
 
 	for _, bucket := range buckets {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
 		bucketName := bucket.name
 		if client == nil {
 			client, err = newGcsClient(ctx)
 			if err != nil {
+				if ctx.Err() != nil {
+					return shell.NormalizeCancelErr(ctx, err)
+				}
 				// Not being able to check says nothing about the bucket, and
 				// Terraform may authenticate differently. Let it decide.
 				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check, so a missing bucket will not be created automatically; Terraform will report any problem with the backend. To have gcluster check and create the bucket, set up local credentials (for example `gcloud auth application-default login`) and re-run.", err)
@@ -289,38 +297,53 @@ func createGcsBucketsIfMissing(ctx context.Context, bp config.Blueprint) error {
 		cancel()
 
 		if errors.Is(err, storage.ErrBucketNotExist) {
-			projectID := config.GetKeyFromBlueprint("project_id", bp)
-			region := config.GetKeyFromBlueprint("region", bp)
-			if projectID == "" {
-				_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
-				return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucketName, manualCmd)
-			}
-
-			if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+			if err := createMissingGcsBucket(ctx, bucketHandle, bucket, bp); err != nil {
 				return err
-			}
-
-			// Create the state bucket with Public Access Prevention enforced
-			bucketAttrs := &storage.BucketAttrs{
-				PublicAccessPrevention: storage.PublicAccessPreventionEnforced,
-			}
-			if region != "" {
-				bucketAttrs.Location = region
-			}
-
-			ctxCreate, cancelCreate := context.WithTimeout(ctx, 30*time.Second)
-			err = bucketHandle.Create(ctxCreate, projectID, bucketAttrs)
-			cancelCreate()
-
-			if err != nil {
-				return fmt.Errorf("failed to create GCS bucket %q: %w", bucketName, err)
 			}
 		} else if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return shell.NormalizeCancelErr(ctx, err)
 			}
 			logging.Warn("Unable to verify if GCS bucket %q exists: %v.%s", bucketName, err, localCredentialsNote(bucket))
 		}
+	}
+	return nil
+}
+
+func createMissingGcsBucket(ctx context.Context, bucketHandle *storage.BucketHandle, bucket stateBucket, bp config.Blueprint) error {
+	projectID := config.GetKeyFromBlueprint("project_id", bp)
+	region := config.GetKeyFromBlueprint("region", bp)
+	if projectID == "" {
+		_, manualCmd := describeBucketCreation(bucket, "<PROJECT_ID>", region)
+		return fmt.Errorf("cannot create the missing Terraform state bucket %q: project_id is missing or invalid in blueprint vars; set project_id, or create the bucket manually via `%s` and then re-run this command", bucket.name, manualCmd)
+	}
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
+	if err := confirmBucketCreation(bucket, projectID, region); err != nil {
+		return shell.NormalizeCancelErr(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
+
+	// Create the state bucket with Public Access Prevention enforced
+	bucketAttrs := &storage.BucketAttrs{
+		PublicAccessPrevention: storage.PublicAccessPreventionEnforced,
+	}
+	if region != "" {
+		bucketAttrs.Location = region
+	}
+
+	ctxCreate, cancelCreate := context.WithTimeout(ctx, 30*time.Second)
+	err := bucketHandle.Create(ctxCreate, projectID, bucketAttrs)
+	cancelCreate()
+
+	if err != nil {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, err)
+		}
+		return fmt.Errorf("failed to create GCS bucket %q: %w", bucket.name, err)
 	}
 	return nil
 }

@@ -77,9 +77,6 @@ var (
 var errUserAborted = errors.New("user declined state cleanup")
 
 func runDestroyCmd(cmd *cobra.Command, args []string) {
-	runCtx, stopSignals := withSignalCommandContext(cmd)
-	defer stopSignals()
-
 	shell.SetTerraformParallelism(flagParallelism)
 	deplRoot := args[0]
 	artifactsDir := getArtifactsDir(deplRoot)
@@ -94,6 +91,11 @@ func runDestroyCmd(cmd *cobra.Command, args []string) {
 	if hasSelectedGroupOfKind(bp, config.TerraformKind) {
 		checkDependencies(cmd, "terraform")
 	}
+
+	origCtx := cmd.Context()
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
+	cmd.SetContext(runCtx)
+	defer cmd.SetContext(origCtx)
 
 	checkErr(shell.ValidateDeploymentDirectory(bp.Groups, deplRoot), ctx)
 
@@ -168,8 +170,8 @@ func destroyGroups(runCtx context.Context, deplRoot string, artifactsDir string,
 	skippedGroups := map[config.GroupName]bool{}
 	destroyFailed := false
 	for i := len(bp.Groups) - 1; i >= 0; i-- {
-		if err := runCtx.Err(); err != nil {
-			return true, packerManifests, skippedGroups, err
+		if runCtx.Err() != nil {
+			return true, packerManifests, skippedGroups, shell.NormalizeCancelErr(runCtx, nil)
 		}
 		group := bp.Groups[i]
 		if !isGroupSelected(group.Name) {
@@ -209,7 +211,7 @@ func cleanupGroupFirewallsIfNeeded(runCtx context.Context, group config.Group, v
 			return true, err
 		}
 		if runCtx.Err() != nil {
-			return true, runCtx.Err()
+			return true, shell.NormalizeCancelErr(runCtx, err)
 		}
 		logging.Error("Failed to cleanup firewall rules for group %s: %v", group.Name, err)
 		return true, nil
@@ -257,7 +259,7 @@ func destroyGroup(runCtx context.Context, group config.Group, deplRoot string, a
 		res.failed = true
 		if runCtx.Err() != nil || i == 0 || !destroyChoice(bp.Groups[i-1].Name) || runCtx.Err() != nil {
 			res.shouldBreak = true
-			return res, runCtx.Err()
+			return res, shell.NormalizeCancelErr(runCtx, nil)
 		}
 	}
 	return res, nil
@@ -318,15 +320,15 @@ func destroyTerraformGroup(ctx context.Context, groupDir string) error {
 }
 
 func approveUnreachableGKEStateCleanup(ctx context.Context, origErr error) error {
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
 	switch getApplyBehavior() {
 	case shell.PromptBeforeApply:
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		promptMsg := "GKE cluster is unreachable. Do you want to force destroy the remaining infrastructure by removing GKE resources from the state? [y/n]: "
 		approved := confirmActionFunc(promptMsg)
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
 		}
 		if !approved {
 			return errUserAborted
@@ -416,8 +418,8 @@ func (w *computeServiceWrapper) FirewallsDelete(ctx context.Context, projectID s
 func listAssociatedFirewallRules(ctx context.Context, projectID string, computeService *compute.Service, networks []*compute.Network) ([]*compute.Firewall, error) {
 	var firewallsToDelete []*compute.Firewall
 	for _, network := range networks {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ctx.Err() != nil {
+			return nil, shell.NormalizeCancelErr(ctx, nil)
 		}
 		fwList, err := computeService.Firewalls.List(projectID).Filter(fmt.Sprintf("network=\"%s\"", network.SelfLink)).Context(ctx).Do()
 		if err != nil {
@@ -437,13 +439,13 @@ func confirmAndDeleteFirewallRules(ctx context.Context, projectID string, deploy
 	logging.Info("Found firewall rules to delete: %v", firewallNames)
 
 	if !flagAutoApprove {
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
 		}
 		prompt := fmt.Sprintf("Do you want to delete these %d firewall rules associated with deployment %s? [y/n]: ", len(firewallNames), deploymentName)
 		approved := confirmAction(prompt)
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
 		}
 		if !approved {
 			logging.Info("Skipping firewall rule deletion.")
@@ -455,8 +457,8 @@ func confirmAndDeleteFirewallRules(ctx context.Context, projectID string, deploy
 	// Delete firewall rules
 	var deletionErrors []string
 	for _, fwName := range firewallNames {
-		if err := ctx.Err(); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
 		}
 		logging.Info("Deleting firewall rule %s...", fwName)
 		_, err := computeService.FirewallsDelete(ctx, projectID, fwName)
@@ -465,7 +467,7 @@ func confirmAndDeleteFirewallRules(ctx context.Context, projectID string, deploy
 				return err
 			}
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return shell.NormalizeCancelErr(ctx, err)
 			}
 			// Log non-critical errors and continue trying to delete other rules
 			msg := fmt.Sprintf("Failed to delete firewall rule %s: %v", fwName, err)

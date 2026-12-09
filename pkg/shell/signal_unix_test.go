@@ -14,14 +14,14 @@
 
 //go:build unix
 
-package cmd
+package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
-	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,14 +37,14 @@ import (
 
 func init() {
 	switch {
-	case os.Getenv("GHPC_CMD_FAKE_TF") == "1":
-		runCmdFakeTerraform()
-	case os.Getenv("GHPC_CMD_SIGNAL_CHILD") == "1":
-		runCmdSignalChild()
+	case os.Getenv("GHPC_SHELL_FAKE_TF") == "1":
+		runShellFakeTerraform()
+	case os.Getenv("GHPC_SHELL_SIGNAL_CHILD") == "1":
+		runShellSignalChild()
 	}
 }
 
-func runCmdFakeTerraform() {
+func runShellFakeTerraform() {
 	subcmd := ""
 	if len(os.Args) > 1 {
 		subcmd = os.Args[1]
@@ -60,48 +60,59 @@ func runCmdFakeTerraform() {
 	case "apply":
 		lockFile := os.Getenv("E2E_LOCK_FILE")
 		readyFile := os.Getenv("E2E_READY_FILE")
-		sigFile := os.Getenv("E2E_SIG_FILE")
+		sigCountFile := os.Getenv("E2E_SIG_COUNT_FILE")
 		pidFile := os.Getenv("E2E_TF_PID_FILE")
 		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
 		_ = os.WriteFile(lockFile, []byte("locked"), 0644)
-		sigCh := make(chan os.Signal, 1)
+		sigCh := make(chan os.Signal, 4)
 		signal.Notify(sigCh, os.Interrupt)
 		_ = os.WriteFile(readyFile, []byte("ready"), 0644)
-		sig := <-sigCh
-		_ = os.WriteFile(sigFile, []byte(sig.String()), 0644)
-		_ = os.Remove(lockFile)
-		os.Exit(1)
+
+		<-sigCh
+		// Wait briefly like Terraform flushing state; a duplicate SIGINT during
+		// this window aborts without releasing the lock.
+		select {
+		case <-sigCh:
+			_ = os.WriteFile(sigCountFile, []byte("2"), 0644)
+			os.Exit(1)
+		case <-time.After(150 * time.Millisecond):
+			_ = os.WriteFile(sigCountFile, []byte("1"), 0644)
+			_ = os.Remove(lockFile)
+			os.Exit(1)
+		}
 	}
 	os.Exit(0)
 }
 
-func runCmdSignalChild() {
+func runShellSignalChild() {
 	workDir := os.Getenv("E2E_WORK_DIR")
 	exe, err := os.Executable()
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "os.Executable: %v\n", err)
 		os.Exit(2)
 	}
-	_ = os.Setenv("GHPC_CMD_SIGNAL_CHILD", "0")
-	_ = os.Setenv("GHPC_CMD_FAKE_TF", "1")
+	_ = os.Setenv("GHPC_SHELL_SIGNAL_CHILD", "0")
+	_ = os.Setenv("GHPC_SHELL_FAKE_TF", "1")
 	tf, err := tfexec.NewTerraform(workDir, exe)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "tfexec.NewTerraform: %v\n", err)
 		os.Exit(3)
 	}
 	_ = tf.SetWaitDelay(5 * time.Second)
-	ctx, stop := notifySignalContext(context.Background())
-	err = shell.Destroy(ctx, tf, shell.AutomaticApply, shell.TextOutput)
-	stop()
+	ctx := WithGracefulSignals(context.Background())
+	err = Destroy(ctx, tf, AutomaticApply, TextOutput)
 	if errors.Is(err, context.Canceled) {
 		os.Exit(42)
 	}
+	fmt.Fprintf(os.Stderr, "Destroy returned unexpected err: %v\n", err)
 	os.Exit(4)
 }
 
-func TestNotifySignalContextCancelsOnSignal(t *testing.T) {
+func TestWithSubprocessSignalContextCancelsOnSignal(t *testing.T) {
 	snapshot, restore := logging.CaptureForTesting(t)
 	defer restore()
 
-	ctx, cleanup := notifySignalContext(context.Background())
+	ctx, cleanup := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		cleanup()
 		t.Fatalf("syscall.Kill: %v", err)
@@ -118,25 +129,26 @@ func TestNotifySignalContextCancelsOnSignal(t *testing.T) {
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		t.Errorf("ctx.Err() = %v, want context.Canceled", ctx.Err())
 	}
-	if cause := context.Cause(ctx); cause == nil || !strings.Contains(cause.Error(), "terminated") {
-		t.Errorf("context.Cause(ctx) = %v, want cause mentioning terminated", cause)
+	var sigErr SignalError
+	if !errors.As(context.Cause(ctx), &sigErr) || sigErr.Signal != syscall.SIGTERM {
+		t.Errorf("context.Cause(ctx) = %v, want SignalError{SIGTERM}", context.Cause(ctx))
 	}
 	_, errOut := snapshot()
-	if !strings.Contains(errOut, "waiting for in-progress operation") {
+	if !strings.Contains(errOut, "Received signal terminated; waiting for in-progress operation") {
 		t.Errorf("expected graceful shutdown warning in stderr, got %q", errOut)
 	}
 }
 
-func waitForReadyFile(t *testing.T, path string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+func TestWithSubprocessSignalContextRespectsIgnoredSignal(t *testing.T) {
+	signal.Ignore(syscall.SIGTERM)
+	t.Cleanup(func() { signal.Reset(syscall.SIGTERM) })
+
+	_, cleanup := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
+	defer cleanup()
+
+	if !signal.Ignored(syscall.SIGTERM) {
+		t.Fatal("withSubprocessSignalContext re-enabled an ignored SIGTERM")
 	}
-	t.Fatalf("timed out waiting for ready file %s", path)
 }
 
 func readPIDFile(t *testing.T, path string) int {
@@ -152,55 +164,66 @@ func readPIDFile(t *testing.T, path string) int {
 	return pid
 }
 
-func runSignalForwardingCase(t *testing.T, exe string, sig syscall.Signal) {
+func runSignalForwardingCase(t *testing.T, exe string, sendSignal func(childPid int) error) {
 	t.Helper()
 	workDir := t.TempDir()
 	lockFile := filepath.Join(workDir, ".terraform.tfstate.lock.info")
 	readyFile := filepath.Join(workDir, "ready")
-	sigFile := filepath.Join(workDir, "sig")
+	sigCountFile := filepath.Join(workDir, "sig_count")
 	tfPidFile := filepath.Join(workDir, "tf.pid")
 
+	var stderr bytes.Buffer
 	child := exec.Command(exe)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	child.Stderr = &stderr
 	child.Env = append(os.Environ(),
-		"GHPC_CMD_SIGNAL_CHILD=1",
+		"GHPC_SHELL_SIGNAL_CHILD=1",
 		"E2E_WORK_DIR="+workDir,
 		"E2E_LOCK_FILE="+lockFile,
 		"E2E_READY_FILE="+readyFile,
-		"E2E_SIG_FILE="+sigFile,
+		"E2E_SIG_COUNT_FILE="+sigCountFile,
 		"E2E_TF_PID_FILE="+tfPidFile,
 	)
 	if err := child.Start(); err != nil {
 		t.Fatalf("child.Start: %v", err)
 	}
 	tfPid := 0
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- child.Wait() }()
 	waited := false
 	defer func() {
 		if tfPid > 0 {
 			_ = syscall.Kill(tfPid, syscall.SIGKILL)
 		}
 		if !waited && child.Process != nil {
-			_ = child.Process.Kill()
-			_ = child.Wait()
+			_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+			<-waitCh
 		}
 	}()
 
-	waitForReadyFile(t, readyFile, 5*time.Second)
+	waitForTestFile(t, readyFile, 5*time.Second)
 	tfPid = readPIDFile(t, tfPidFile)
 
-	if err := child.Process.Signal(sig); err != nil {
-		t.Fatalf("signal child: %v", err)
+	if err := sendSignal(child.Process.Pid); err != nil {
+		t.Fatalf("sendSignal: %v", err)
 	}
 
-	err := child.Wait()
-	waited = true
+	var err error
+	select {
+	case err = <-waitCh:
+		waited = true
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for child exit; stderr:\n%s", stderr.String())
+	}
+
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
-		t.Fatalf("expected child exit code 42 (context.Canceled), got err=%v", err)
+		t.Fatalf("expected child exit code 42 (context.Canceled), got err=%v\nstderr:\n%s", err, stderr.String())
 	}
 
-	sigData, err := os.ReadFile(sigFile)
-	if err != nil || !strings.Contains(string(sigData), "interrupt") {
-		t.Errorf("expected fake terraform to receive interrupt, got %q (err=%v)", string(sigData), err)
+	gotCount := strings.TrimSpace(mustReadFile(t, sigCountFile))
+	if gotCount != "1" {
+		t.Errorf("expected fake terraform to receive exactly 1 SIGINT, got %q", gotCount)
 	}
 	if _, err := os.Stat(lockFile); !os.IsNotExist(err) {
 		t.Errorf("expected lock file %s to be deleted, stat err=%v", lockFile, err)
@@ -217,15 +240,16 @@ func TestSignalForwardingToTerraformReleasesLock(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 
-	for _, tc := range []struct {
-		name string
-		sig  syscall.Signal
-	}{
-		{name: "SIGTERM", sig: syscall.SIGTERM},
-		{name: "SIGINT", sig: syscall.SIGINT},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runSignalForwardingCase(t, exe, tc.sig)
+	t.Run("SIGTERM to child pid", func(t *testing.T) {
+		runSignalForwardingCase(t, exe, func(childPid int) error {
+			return syscall.Kill(childPid, syscall.SIGTERM)
 		})
-	}
+	})
+
+	// Simulates interactive terminal Ctrl-C delivering SIGINT to the process group.
+	t.Run("SIGINT to process group", func(t *testing.T) {
+		runSignalForwardingCase(t, exe, func(childPid int) error {
+			return syscall.Kill(-childPid, syscall.SIGINT)
+		})
+	})
 }

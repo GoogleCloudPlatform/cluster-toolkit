@@ -17,6 +17,7 @@
 package shell
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 )
@@ -27,4 +28,8 @@ func setPackerProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}
+}
+
+func withTerraformExecContext(ctx context.Context) (context.Context, func()) {
+	return withoutInterruptCancel(ctx)
 }

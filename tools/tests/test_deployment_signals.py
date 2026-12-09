@@ -58,7 +58,9 @@ class DeploymentSignalForwardingTest(unittest.TestCase):
         self.deployment = deployment_mod.Deployment("dummy.yaml")
         self.deployment.workspace = self.workspace
 
-    def _run_signal_forwarding_scenario(self, sig: signal.Signals) -> None:
+    def _run_signal_forwarding_scenario(
+        self, sig: signal.Signals, expect_cleanup: bool
+    ) -> None:
         lock_file = os.path.join(self.workspace, ".terraform.tfstate.lock.info")
         ready_file = os.path.join(self.workspace, "ready")
         sig_file = os.path.join(self.workspace, "received_signal")
@@ -118,6 +120,7 @@ finally:
 """
         child_pid = None
         rc = None
+        stderr = b""
         try:
             with subprocess.Popen(
                 [sys.executable, "-c", runner_script],
@@ -131,19 +134,27 @@ finally:
                         child_pid = int(fh.read().strip())
 
                     proc.send_signal(sig)
-                    rc = proc.wait(timeout=10)
+                    _stdout, stderr = proc.communicate(timeout=10)
+                    rc = proc.returncode
                 finally:
                     if proc.poll() is None:
                         proc.kill()
-                        proc.wait()
+                        proc.communicate()
 
-            self.assertEqual(rc, -sig.value)
-            self.assertTrue(os.path.exists(sig_file), "child gcluster did not receive signal")
+            diag = stderr.decode("utf-8", errors="replace")
+            if expect_cleanup:
+                # Restored default SIGINT handler raises KeyboardInterrupt and runs finally.
+                self.assertNotEqual(rc, 0, diag)
+                self.assertIn("KeyboardInterrupt", diag)
+                self.assertTrue(os.path.exists(cleanup_marker), diag)
+            else:
+                # Restored default SIGTERM handler is SIG_DFL and exits immediately.
+                self.assertEqual(rc, -sig.value, diag)
+                self.assertFalse(os.path.exists(cleanup_marker), diag)
+            self.assertTrue(os.path.exists(sig_file), f"child gcluster did not receive signal\n{diag}")
             with open(sig_file, encoding="utf-8") as fh:
                 self.assertEqual(int(fh.read().strip()), sig.value)
-            self.assertFalse(os.path.exists(lock_file), "lock file was leaked")
-            # SIG_DFL skips finally cleanup.
-            self.assertFalse(os.path.exists(cleanup_marker))
+            self.assertFalse(os.path.exists(lock_file), f"lock file was leaked\n{diag}")
             with self.assertRaises(ProcessLookupError):
                 os.kill(child_pid, 0)
         finally:
@@ -152,10 +163,10 @@ finally:
                     os.kill(child_pid, signal.SIGKILL)
 
     def test_forwards_sigterm_and_waits_for_lock_release(self):
-        self._run_signal_forwarding_scenario(signal.SIGTERM)
+        self._run_signal_forwarding_scenario(signal.SIGTERM, expect_cleanup=False)
 
     def test_forwards_sigint_and_waits_for_lock_release(self):
-        self._run_signal_forwarding_scenario(signal.SIGINT)
+        self._run_signal_forwarding_scenario(signal.SIGINT, expect_cleanup=True)
 
     def test_normal_exit_and_nonzero_raises_called_process_error(self):
         self.deployment._run_gcluster([sys.executable, "-c", "import sys; sys.exit(0)"])
@@ -180,10 +191,12 @@ finally:
             mock.patch.object(deployment_mod.subprocess, "Popen") as mock_popen,
             mock.patch.object(deployment_mod.signal, "raise_signal") as mock_raise,
         ):
-            self.deployment._run_gcluster(["./gcluster", "deploy", "test", "--auto-approve"])
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                self.deployment._run_gcluster(["./gcluster", "deploy", "test", "--auto-approve"])
 
         mock_popen.assert_not_called()
         mock_raise.assert_called_once_with(signal.SIGTERM)
+        self.assertEqual(ctx.exception.returncode, -signal.SIGTERM.value)
 
     def test_signal_during_popen_forwards_once(self):
         handlers = {}
@@ -241,12 +254,45 @@ finally:
         fake_proc.send_signal.assert_called_once_with(signal.SIGTERM)
         mock_raise.assert_called_once_with(signal.SIGTERM)
 
+    def test_non_raising_restored_handler_still_raises_called_process_error(self):
+        handlers = {}
+
+        def fake_signal(signum, handler):
+            prev = handlers.get(signum, signal.SIG_DFL)
+            handlers[signum] = handler
+            return prev
+
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+
+        def wait_side_effect():
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+            fake_proc.poll.return_value = 1
+            return 1
+
+        fake_proc.wait.side_effect = wait_side_effect
+
+        with (
+            mock.patch.object(deployment_mod.signal, "signal", side_effect=fake_signal),
+            mock.patch.object(deployment_mod.subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(deployment_mod.signal, "raise_signal") as mock_raise,
+        ):
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                self.deployment._run_gcluster(["./gcluster", "deploy", "test", "--auto-approve"])
+
+        mock_raise.assert_called_once_with(signal.SIGTERM)
+        self.assertEqual(ctx.exception.returncode, 1)
+
     def test_non_main_thread_runs_without_installing_signal_handlers(self):
         errors = []
 
         def worker():
             try:
-                self.deployment._run_gcluster([sys.executable, "-c", "import sys; sys.exit(0)"])
+                with mock.patch.object(deployment_mod.subprocess, "run") as mock_run:
+                    self.deployment._run_gcluster(["./gcluster", "deploy", "test"])
+                mock_run.assert_called_once_with(
+                    ["./gcluster", "deploy", "test"], check=True, cwd=self.workspace
+                )
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
 
