@@ -27,7 +27,7 @@ These invariants apply to **any** `gcluster` invocation (`./gcluster` in a sourc
 - **Confirmation gate (mandatory, even if the user says not to ask):** **Never** execute any of the following without first reading the matching `SKILL.md`, presenting a `[PROPOSED REMEDIATION PLAN]` (including `Blast Radius`), and receiving the user's explicit `'yes'` confirmation:
   1. Deleting any user file or deployment folder (`rm` / `rm -rf`; prefer `gcluster create ... -w` over `rm -rf`), or reverting edits via `git checkout`, `git restore`, `git reset`, or `git clean`.
   2. `gcluster deploy`, `gcluster destroy`, or `gcluster job submit`/`cancel` (whether invoked as `gcluster` or `./gcluster`).
-  3. `kubectl` mutators (`create`, `delete`, `patch`, `apply`, `replace`, `edit`, `taint`, `rollout restart`).
+  3. `kubectl` mutators (`create`, `delete`, `patch`, `apply`, `replace`, `edit`, `label`, `taint`, `rollout restart`).
 - Do only what was asked; report other warnings or issues you notice without fixing them unprompted.
 
 ## Building or Locating `gcluster`
