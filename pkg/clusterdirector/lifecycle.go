@@ -723,7 +723,7 @@ func Export(ctx context.Context, opts ExportOptions) error {
 	if !decision.enabled {
 		if hasPrevMarker {
 			logging.Info("Cluster Director disabled (export_to_cluster_director=false); deleting cluster from Cluster Director...")
-			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
+			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker, true)
 		}
 		return nil
 	}
@@ -802,7 +802,7 @@ func runEnabledExport(ctx context.Context, opts ExportOptions, decision exportDe
 	if !ok {
 		if hasPrevMarker {
 			logging.Info("Deployment is no longer exportable to Cluster Director; deleting previous export %q...", prevMarker.ClusterName)
-			return true, deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
+			return true, deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker, decision.explicit)
 		}
 		return false, nil
 	}
@@ -856,10 +856,7 @@ func exportCluster(ctx context.Context, deplRoot, artifactsDir string, spec Spec
 	if err != nil {
 		return err
 	}
-	waitTimeout := cdWaitTimeout
-	if !explicit {
-		waitTimeout = cdImplicitWaitTimeout
-	}
+	waitTimeout := waitBudget(explicit)
 	m := Marker{
 		ClusterName:              spec.ClusterName,
 		DeploymentName:           spec.DeploymentName,
@@ -875,7 +872,7 @@ func exportCluster(ctx context.Context, deplRoot, artifactsDir string, spec Spec
 			return retryErr
 		}
 	}
-	if m.Superseded != nil && cleanupSupersededCluster(ctx, *m.Superseded, bp) {
+	if m.Superseded != nil && cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit) {
 		m.Superseded = nil
 		_ = writeMarker(artifactsDir, m)
 	}
@@ -1016,8 +1013,8 @@ func retryWithoutCrossProjectNetworks(ctx context.Context, client *Client, deplR
 	return m, nil
 }
 
-func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp config.Blueprint) bool {
-	client, err := cdClient(ctx, prev.ProjectID)
+func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp config.Blueprint, explicit bool) bool {
+	client, err := cdClientForDecision(ctx, prev.ProjectID, explicit)
 	if err == nil {
 		prevMarker := Marker{
 			ClusterName:    prev.ClusterName,
@@ -1034,7 +1031,7 @@ func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp co
 			logging.Info("Deleting previously exported Cluster Director cluster %q (project %q, region %q)...", prev.ClusterName, prev.ProjectID, prev.Region)
 			var op *Operation
 			if op, err = client.DeleteCluster(ctx, prev.ProjectID, prev.Region, prev.ClusterName); err == nil {
-				err = waitClusterDirectorOp(ctx, client, op, cdWaitTimeout)
+				err = waitClusterDirectorOp(ctx, client, op, waitBudget(explicit))
 			}
 		}
 	}
@@ -1227,7 +1224,7 @@ Delete the exported cluster by hand if all resources were removed:
 		}
 	}
 
-	return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, m)
+	return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, m, true)
 }
 
 func formatDeleteError(m Marker, err error) error {
@@ -1238,8 +1235,8 @@ Delete the exported cluster by hand with:
 		m.ClusterName, err, accessHintSection(err, m.ProjectID), m.ClusterName, m.ProjectID, m.Region)
 }
 
-func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker) error {
-	client, err := cdClient(ctx, m.ProjectID)
+func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker, explicit bool) error {
+	client, err := cdClientForDecision(ctx, m.ProjectID, explicit)
 	if err != nil {
 		return formatDeleteError(m, err)
 	}
@@ -1250,7 +1247,7 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 	}
 	if !exists {
 		if m.Superseded != nil {
-			cleanupSupersededCluster(ctx, *m.Superseded, bp)
+			cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit)
 		}
 		if err := removeMarker(artifactsDir); err != nil {
 			return fmt.Errorf("could not clear Cluster Director marker for %q: %w", m.ClusterName, err)
@@ -1262,7 +1259,7 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 	op, err := client.DeleteCluster(ctx, m.ProjectID, m.Region, m.ClusterName)
 	switch {
 	case err == nil:
-		if err := waitClusterDirectorOp(ctx, client, op, cdWaitTimeout); err != nil {
+		if err := waitClusterDirectorOp(ctx, client, op, waitBudget(explicit)); err != nil {
 			return formatDeleteError(m, fmt.Errorf("deletion of %q from Cluster Director did not complete: %w", m.ClusterName, err))
 		}
 		logging.Info("Deleted exported cluster %q from Cluster Director.", m.ClusterName)
@@ -1273,7 +1270,7 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 	}
 
 	if m.Superseded != nil {
-		cleanupSupersededCluster(ctx, *m.Superseded, bp)
+		cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit)
 	}
 	if err := removeMarker(artifactsDir); err != nil {
 		return fmt.Errorf("deleted %q from Cluster Director but could not clear its record: %w", m.ClusterName, err)
@@ -1379,6 +1376,13 @@ func accessHintSection(err error, projectID string) string {
 		return "\n\n" + h
 	}
 	return ""
+}
+
+func waitBudget(explicit bool) time.Duration {
+	if explicit {
+		return cdWaitTimeout
+	}
+	return cdImplicitWaitTimeout
 }
 
 func cdClient(ctx context.Context, projectID string) (*Client, error) {

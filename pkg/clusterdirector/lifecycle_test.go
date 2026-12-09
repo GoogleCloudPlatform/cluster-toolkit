@@ -1444,7 +1444,7 @@ func TestCleanupSupersededClusterWarnsWhenDeleteFails(t *testing.T) {
 	snapshot, restore := logging.CaptureForTesting(t)
 	defer restore()
 	prev := SupersededCluster{ClusterName: "oldid", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
-	cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"))
+	cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"), true)
 	_, errOut := snapshot()
 	if cleaned {
 		t.Error("cleanupSupersededCluster() = true on failing delete, want false")
@@ -2309,5 +2309,68 @@ func TestFormatExportErrorRetryHint(t *testing.T) {
 	}
 	if !strings.Contains(msg, "passing --export-to-cluster-director=true") {
 		t.Errorf("formatExportError() = %q, want note explaining --export-to-cluster-director=true side effect", msg)
+	}
+}
+
+func TestExportImplicitDefaultCleanupUsesFailFastBudget(t *testing.T) {
+	withFastPolling(t)
+	origWait := cdImplicitWaitTimeout
+	cdImplicitWaitTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { cdImplicitWaitTimeout = origWait })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			if strings.Contains(r.URL.Path, "/operations/") {
+				_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-del","done":false}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodDelete:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-del","done":false}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var seen []*Client
+	origNewClient := newCdClient
+	newCdClient = func(ctx context.Context, opts ...Option) (*Client, error) {
+		allOpts := append([]Option{WithEndpoint(srv.URL), WithHTTPClient(srv.Client())}, opts...)
+		c, err := NewClient(ctx, allOpts...)
+		if err == nil {
+			seen = append(seen, c)
+		}
+		return c, err
+	}
+	t.Cleanup(func() { newCdClient = origNewClient })
+
+	// 1. Implicit-default "no longer exportable" cleanup uses fail-fast client budget and wait timeout.
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	nonExportableBp := testBlueprint("us-central1-a")
+	nonExportableBp.ExportToClusterDirector = nil
+	nonExportableBp.Vars = config.NewDict(map[string]cty.Value{
+		"project_id":      cty.StringVal("my-project"),
+		"deployment_name": cty.StringVal("ctkdemo"),
+	})
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: nonExportableBp}); err != nil {
+		t.Fatalf("Export() implicit non-exportable cleanup timeout = %v, want nil with warning", err)
+	}
+
+	// 2. Implicit-default superseded-record cleanup also uses fail-fast budget and wait timeout.
+	prev := SupersededCluster{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+	if cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"), false); cleaned {
+		t.Error("cleanupSupersededCluster(..., explicit=false) on stalled delete = true, want false after implicit wait timeout")
+	}
+
+	if len(seen) != 2 {
+		t.Fatalf("captured %d clients, want 2", len(seen))
+	}
+	for i, c := range seen {
+		if c.maxRetries != cdImplicitMaxRetries || c.timeout != cdImplicitHTTPTimeout {
+			t.Errorf("client[%d] = (retries=%d, timeout=%v), want (%d, %v)",
+				i, c.maxRetries, c.timeout, cdImplicitMaxRetries, cdImplicitHTTPTimeout)
+		}
 	}
 }
