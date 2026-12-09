@@ -51,6 +51,9 @@ type Detection struct {
 // CommandRunner executes bounded local subprocess commands during provider probes.
 type CommandRunner func(timeout time.Duration, name string, args ...string) shell.CommandResult
 
+// KubeconfigLoader loads the merged client-go kubeconfig; injectable for hermetic tests.
+type KubeconfigLoader func() (*clientcmdapi.Config, error)
+
 // ProbeInput carries the loaded kubeconfig and CLI inputs passed to registered provider probes.
 type ProbeInput struct {
 	ClusterName string

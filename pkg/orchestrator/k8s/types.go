@@ -20,11 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
-
-// KubeconfigLoader loads the merged client-go kubeconfig; injectable for hermetic tests.
-type KubeconfigLoader func() (*clientcmdapi.Config, error)
 
 // TPUSliceAPIGroupVersion is the group-level Kubernetes API path exposed by the tpu.google.com slice controller
 // (covers both v1alpha1 and v1beta1).

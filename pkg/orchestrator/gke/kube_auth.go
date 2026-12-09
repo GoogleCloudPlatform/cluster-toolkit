@@ -145,7 +145,7 @@ func gkeNamedContext(cfg *clientcmdapi.Config, clusterName, location, projectID 
 	if cfg == nil || clusterName == "" || location == "" || projectID == "" {
 		return "", nil, false
 	}
-	return k8s.FindContextByCluster(cfg, gkeContextName(projectID, location, clusterName))
+	return orchestrator.FindContextByCluster(cfg, gkeContextName(projectID, location, clusterName))
 }
 
 // findKubeContext returns the gcloud-named context for (clusterName, location, projectID),
@@ -158,12 +158,12 @@ func findKubeContext(cfg *clientcmdapi.Config, clusterName, location, projectID 
 	if name, kubeCtx, ok := gkeNamedContext(cfg, clusterName, location, projectID); ok {
 		return name, kubeCtx, true
 	}
-	return k8s.FindContextByCluster(cfg, clusterName)
+	return orchestrator.FindContextByCluster(cfg, clusterName)
 }
 
 // resolveGKEContext resolves a GKE context before or outside Initialize: when clusterName is given it checks
 // the exact gcloud context name, then a zone-to-region gcloud context name (for regional clusters passed a zone),
-// then k8s.ResolveContext; when clusterName is empty it falls back to current-context.
+// then orchestrator.ResolveContext; when clusterName is empty it falls back to current-context.
 func resolveGKEContext(cfg *clientcmdapi.Config, clusterName, location, projectID string) (string, *clientcmdapi.Context, string, bool) {
 	clusterName = strings.TrimSpace(clusterName)
 	location = strings.TrimSpace(location)
@@ -177,7 +177,7 @@ func resolveGKEContext(cfg *clientcmdapi.Config, clusterName, location, projectI
 			}
 		}
 	}
-	return k8s.ResolveContext(cfg, clusterName)
+	return orchestrator.ResolveContext(cfg, clusterName)
 }
 
 func hasGKEFlags(projectID, location string) bool {
@@ -285,7 +285,7 @@ func isNonStandardGKEContext(ctxName string, kubeCtx *clientcmdapi.Context, auth
 			return true
 		}
 	}
-	return isConnectGatewayHost(k8s.ClusterServerHostname(cluster)) || isNonStandardGKEExec(auth)
+	return isConnectGatewayHost(orchestrator.ClusterServerHostname(cluster)) || isNonStandardGKEExec(auth)
 }
 
 func isIncompleteKubeContext(kubeCtx *clientcmdapi.Context, auth *clientcmdapi.AuthInfo, cluster *clientcmdapi.Cluster) bool {
@@ -300,7 +300,7 @@ func hasLegacyGCPAuthProvider(auth *clientcmdapi.AuthInfo) bool {
 }
 
 func hasNonGCloudExecPlugin(auth *clientcmdapi.AuthInfo) bool {
-	switch k8s.ExecPluginBaseName(auth) {
+	switch orchestrator.ExecPluginBaseName(auth) {
 	case "", gkeAuthPluginBinary, "gcloud", "gcloud.cmd", "gcloud.bat", "gcloud.ps1":
 		return false
 	default:
@@ -368,9 +368,9 @@ func detectGKE(in orchestrator.ProbeInput) (orchestrator.Detection, bool) {
 }
 
 func detectGKEOfflineReason(ctxName string, kubeCtx *clientcmdapi.Context, auth *clientcmdapi.AuthInfo, cluster *clientcmdapi.Cluster, gkeFlags bool) string {
-	host := k8s.ClusterServerHostname(cluster)
+	host := orchestrator.ClusterServerHostname(cluster)
 	switch {
-	case k8s.ExecPluginBaseName(auth) == gkeAuthPluginBinary:
+	case orchestrator.ExecPluginBaseName(auth) == gkeAuthPluginBinary:
 		return fmt.Sprintf("kubeconfig context %q authenticates via %s", ctxName, gkeAuthPluginBinary)
 	case strings.HasSuffix(host, ".gke.goog"):
 		return fmt.Sprintf("kubeconfig context %q targets GKE endpoint %s", ctxName, host)
@@ -389,7 +389,7 @@ func canProbeGKEServerVersion(runner orchestrator.CommandRunner, airGapped, hasS
 	if airGapped || !hasServer || strings.TrimSpace(ctxName) == "" || runner == nil || auth == nil {
 		return false
 	}
-	return auth.AuthProvider == nil && !k8s.HasClientCertificateAuth(auth) && !hasNonGCloudExecPlugin(auth)
+	return auth.AuthProvider == nil && !orchestrator.HasClientCertificateAuth(auth) && !hasNonGCloudExecPlugin(auth)
 }
 
 func probeGKEServerVersion(runner orchestrator.CommandRunner, airGapped, hasServer bool, ctxName string, auth *clientcmdapi.AuthInfo) (string, bool) {
@@ -399,7 +399,7 @@ func probeGKEServerVersion(runner orchestrator.CommandRunner, airGapped, hasServ
 	res := runner(
 		gkeVersionProbeProcessTimeout,
 		"kubectl",
-		k8s.WithContext(ctxName, []string{"version", "-o", "json", "--request-timeout=" + gkeVersionProbeTimeout})...,
+		orchestrator.WithContext(ctxName, []string{"version", "-o", "json", "--request-timeout=" + gkeVersionProbeTimeout})...,
 	)
 	if strings.TrimSpace(res.Stdout) == "" {
 		return "", false
@@ -488,7 +488,7 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 }
 
 func validateGKEExecAuth(auth *clientcmdapi.AuthInfo, userName string) string {
-	if k8s.ExecPluginBaseName(auth) != gkeAuthPluginBinary {
+	if orchestrator.ExecPluginBaseName(auth) != gkeAuthPluginBinary {
 		return fmt.Sprintf("user %q does not authenticate via %s", userName, gkeAuthPluginBinary)
 	}
 	if auth.Exec.Command != strings.TrimSpace(auth.Exec.Command) {
@@ -741,7 +741,7 @@ func isProbeTransportError(err error) bool {
 
 func probeAuthPluginName(cfg *rest.Config) string {
 	if cfg != nil {
-		if name := k8s.ExecPluginBaseName(&clientcmdapi.AuthInfo{Exec: cfg.ExecProvider}); name != "" {
+		if name := orchestrator.ExecPluginBaseName(&clientcmdapi.AuthInfo{Exec: cfg.ExecProvider}); name != "" {
 			return name
 		}
 		if cfg.AuthProvider != nil && strings.TrimSpace(cfg.AuthProvider.Name) != "" {
@@ -855,13 +855,13 @@ func (g *GKEOrchestrator) loadKubeconfig() (*clientcmdapi.Config, error) {
 	if g.kubeconfigLoader != nil {
 		return g.kubeconfigLoader()
 	}
-	return k8s.DefaultKubeconfigLoader()
+	return orchestrator.DefaultKubeconfigLoader()
 }
 
 // kubectlCommandLine renders a kubectl command, pinned like the ones gcluster runs, for users to copy.
 // Arguments that contain whitespace or commas (which PowerShell splits as arrays) are double-quoted.
 func kubectlCommandLine(kubeContext string, args ...string) string {
-	parts := append([]string{"kubectl"}, k8s.WithContext(kubeContext, args)...)
+	parts := append([]string{"kubectl"}, orchestrator.WithContext(kubeContext, args)...)
 	for i, p := range parts {
 		if strings.ContainsAny(p, " \t,") {
 			parts[i] = `"` + p + `"`
@@ -933,17 +933,17 @@ func kubectlFailureDetail(res shell.CommandResult) string {
 
 // kubectl runs kubectl against the context chosen by configureKubectl.
 func (g *GKEOrchestrator) kubectl(args ...string) shell.CommandResult {
-	return g.executor.ExecuteCommand("kubectl", k8s.WithContext(g.kubeContext, args)...)
+	return g.executor.ExecuteCommand("kubectl", orchestrator.WithContext(g.kubeContext, args)...)
 }
 
 // kubectlWithTimeout runs kubectl with a process timeout against the context chosen by configureKubectl.
 func (g *GKEOrchestrator) kubectlWithTimeout(timeout time.Duration, args ...string) shell.CommandResult {
-	return g.executor.ExecuteCommandWithTimeout(timeout, "kubectl", k8s.WithContext(g.kubeContext, args)...)
+	return g.executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(g.kubeContext, args)...)
 }
 
 // kubectlStream streams kubectl output against the context chosen by configureKubectl.
 func (g *GKEOrchestrator) kubectlStream(args ...string) error {
-	return g.executor.ExecuteCommandStream("kubectl", k8s.WithContext(g.kubeContext, args)...)
+	return g.executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(g.kubeContext, args)...)
 }
 
 const apiGroupProbeTimeout = 15 * time.Second
@@ -1098,7 +1098,7 @@ func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clu
 	originalNamespace := "default"
 	if cfg, err := g.loadKubeconfig(); err == nil {
 		if _, kubeCtx, ok := gkeNamedContext(cfg, clusterName, clusterLocation, projectID); ok {
-			originalNamespace = k8s.ContextNamespace(kubeCtx)
+			originalNamespace = orchestrator.ContextNamespace(kubeCtx)
 		}
 	}
 	if err := g.refreshGKEAuth(clusterName, clusterLocation, projectID, mode == endpointModeDNS); err != nil {

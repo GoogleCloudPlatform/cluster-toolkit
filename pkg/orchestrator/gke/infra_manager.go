@@ -1483,7 +1483,7 @@ func (g *GKEOrchestrator) pinnedContextNamespace() (string, bool) {
 	if kubeCtx == nil {
 		return "", false
 	}
-	return k8s.ContextNamespace(kubeCtx), true
+	return orchestrator.ContextNamespace(kubeCtx), true
 }
 
 func (g *GKEOrchestrator) validateTargetNamespaceExists(clusterName, location, projectID string) error {

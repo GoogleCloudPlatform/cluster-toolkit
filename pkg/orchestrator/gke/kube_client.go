@@ -692,7 +692,7 @@ func (d *DefaultKubeClient) ListJobSets(namespace string, labelSelector string) 
 func (d *DefaultKubeClient) GetCurrentNamespace(clusterName, location, projectID string) (string, error) {
 	loader := d.kubeconfigLoader
 	if loader == nil {
-		loader = k8s.DefaultKubeconfigLoader
+		loader = orchestrator.DefaultKubeconfigLoader
 	}
 	cfg, err := loader()
 	if err != nil {
@@ -711,5 +711,5 @@ func (d *DefaultKubeClient) GetCurrentNamespace(clusterName, location, projectID
 		}
 		return "", fmt.Errorf("no matching context found for cluster %q in kubeconfig. You can explicitly specify the namespace using the --gke-namespace flag", trimmedCluster)
 	}
-	return k8s.ContextNamespace(kubeCtx), nil
+	return orchestrator.ContextNamespace(kubeCtx), nil
 }
