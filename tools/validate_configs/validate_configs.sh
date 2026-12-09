@@ -143,6 +143,8 @@ EXCLUDE_EXAMPLE["community/examples/eda/eda-hybrid-cloud.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/primary-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/burst-cluster.yaml"]=
+EXCLUDE_EXAMPLE["community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml"]=
+EXCLUDE_EXAMPLE["community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/remote-desktop/hpc-slurm-remote-desktop-iap.yaml"]=
 
