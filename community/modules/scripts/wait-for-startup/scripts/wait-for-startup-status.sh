@@ -53,17 +53,37 @@ fi
 
 deadline=$((now + TIMEOUT))
 error_file=$(mktemp)
+trap 'rm -f "${error_file}"' EXIT
 fetch_cmd="gcloud compute instances get-serial-port-output ${INSTANCE_NAME} --port 1 --zone ${ZONE} --project ${PROJECT_ID}"
 # Match string for all finish types of the old guest agent and successful
 # finishes on the new guest agent
 FINISH_LINE="startup-script exit status"
-# Match string for failures on the new guest agent
-FINISH_LINE_ERR="Script \"startup-script\" failed with error:"
 
-# NEW: Accept also these finish lines as success.
-STARTUP_SCRIPT_SUCCEEDED_LINE="google-startup-scripts.service: Succeeded."
-STARTUP_SCRIPT_FINISHED_LINE="Finished Google Compute Engine Startup Scripts."
-STARTUP_SCRIPT_SERVICE_FINISHED_LINE="Finished google-startup-scripts.service - Google Compute Engine Startup Scripts."
+FAILURE_MARKERS=(
+	"Script \"startup-script\" failed with error:"
+	"google-startup-scripts.service: Failed"
+	"Failed to start google-startup-scripts.service"
+	"Failed google-startup-scripts.service"
+)
+
+# Maps "<literal serial-console substring>|<reason>" in priority order.
+# Covers legacy guest-agent messages, systemd unit messages (with or without
+# description), and the Go metadata script runner completion log.
+SUCCESS_MARKERS=(
+	"google-startup-scripts.service: Succeeded.|startup script succeeded line detected"
+	"Finished Google Compute Engine Startup Scripts.|startup script finished line detected"
+	"Finished google-startup-scripts.service - Google Compute Engine Startup Scripts.|startup script service finished line detected"
+	"Finished google-startup-scripts.service|startup script service finished line detected"
+	"Finished running startup scripts|startup script runner finished line detected"
+)
+
+GREP_FILTER_ARGS=(-e "${FINISH_LINE}")
+for marker in "${FAILURE_MARKERS[@]}"; do
+	GREP_FILTER_ARGS+=(-e "${marker}")
+done
+for entry in "${SUCCESS_MARKERS[@]}"; do
+	GREP_FILTER_ARGS+=(-e "${entry%%|*}")
+done
 
 NON_FATAL_ERRORS=(
 	"Internal error"
@@ -73,8 +93,10 @@ NON_FATAL_ERRORS=(
 until [[ now -gt deadline ]]; do
 	ser_log=$(
 		set -o pipefail
+		# Strip ANSI CSI color codes and CR emitted by systemd on serial consoles.
 		${fetch_cmd} 2>"${error_file}" |
-			c1grep "${FINISH_LINE}\|${FINISH_LINE_ERR}\|${STARTUP_SCRIPT_SUCCEEDED_LINE}\|${STARTUP_SCRIPT_FINISHED_LINE}\|${STARTUP_SCRIPT_SERVICE_FINISHED_LINE}"
+			sed -E $'s/\x1b\\[[0-9;?]*[[:alpha:]]//g; s/\r//g' |
+			c1grep -F "${GREP_FILTER_ARGS[@]}"
 	) || {
 		err=$(cat "${error_file}")
 		echo "$err"
@@ -98,42 +120,55 @@ done
 # This line checks for an exit code - the assumption is that there is a number
 # at the end of the line and it is an exit code.
 # Modified to correctly extract the last numeric exit status from the relevant log line.
-LAST_EXIT_STATUS=$(echo "${ser_log}" | grep -oP "(?<=Script \"startup-script\" failed with error: exit status )[0-9]+" | tail -n 1)
+LAST_EXIT_STATUS=$(grep -oP "(?<=Script \"startup-script\" failed with error: exit status )[0-9]+" <<<"${ser_log}" | tail -n 1 || true)
 if [[ -z "${LAST_EXIT_STATUS}" ]]; then
-	LAST_EXIT_STATUS=$(echo "${ser_log}" | grep -oP "(?<=startup-script exit status )[0-9]+" | tail -n 1)
+	LAST_EXIT_STATUS=$(grep -oP "(?<=startup-script exit status )[0-9]+" <<<"${ser_log}" | tail -n 1 || true)
 fi
 
 # This specific text is monitored for in tests, do not change.
 INSPECT_OUTPUT_TEXT="To inspect the startup script output, please run:"
 
-# --- Prioritize explicit failure from the script itself ---
-if [[ "${LAST_EXIT_STATUS}" == 1 ]]; then
+report_startup_error() {
 	echo "startup-script finished with errors, ${INSPECT_OUTPUT_TEXT}"
 	echo "${fetch_cmd}"
 	exit 1
+}
+
+# --- Prioritize explicit failure from the script or systemd unit ---
+if [[ -n "${LAST_EXIT_STATUS}" && "${LAST_EXIT_STATUS}" != "0" ]]; then
+	report_startup_error
+fi
+for marker in "${FAILURE_MARKERS[@]}"; do
+	if grep -qF -- "${marker}" <<<"${ser_log}"; then
+		report_startup_error
+	fi
+done
+
 # --- Then explicit success from the script itself ---
-elif [[ "${LAST_EXIT_STATUS}" == 0 ]]; then
+if [[ "${LAST_EXIT_STATUS}" == "0" ]]; then
 	echo "startup-script finished successfully"
 	exit 0
-elif echo "${ser_log}" | grep -qE "${STARTUP_SCRIPT_SUCCEEDED_LINE}"; then
-	echo "startup-script finished successfully (startup script succeeded line detected)"
-	exit 0
-elif echo "${ser_log}" | grep -qE "${STARTUP_SCRIPT_FINISHED_LINE}"; then
-	echo "startup-script finished successfully (startup script finished line detected)"
-	exit 0
-elif echo "${ser_log}" | grep -qE "${STARTUP_SCRIPT_SERVICE_FINISHED_LINE}"; then
-	echo "startup-script finished successfully (startup script service finished line detected)"
-	exit 0
+fi
+
+for entry in "${SUCCESS_MARKERS[@]}"; do
+	pattern="${entry%%|*}"
+	reason="${entry#*|}"
+	if grep -qF -- "${pattern}" <<<"${ser_log}"; then
+		echo "startup-script finished successfully (${reason})"
+		exit 0
+	fi
+done
+
 # --- If we reached deadline, it's a timeout ---
-elif [[ now -ge deadline ]]; then
+if [[ now -ge deadline ]]; then
 	echo "startup-script timed out after ${TIMEOUT} seconds"
 	echo "${INSPECT_OUTPUT_TEXT}"
 	echo "${fetch_cmd}"
 	exit 1
-# --- All other cases are considered failure or invalid state ---
-else
-	echo "Invalid or undetermined startup script status. Last detected exit status: '${LAST_EXIT_STATUS}'"
-	echo "${INSPECT_OUTPUT_TEXT}"
-	echo "${fetch_cmd}"
-	exit "${LAST_EXIT_STATUS}"
 fi
+
+# --- All other cases are considered failure or invalid state ---
+echo "Invalid or undetermined startup script status. Last detected exit status: '${LAST_EXIT_STATUS}'"
+echo "${INSPECT_OUTPUT_TEXT}"
+echo "${fetch_cmd}"
+exit "${LAST_EXIT_STATUS:-1}"

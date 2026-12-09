@@ -16,6 +16,11 @@
 - name: Ensure Desktop OS and Chrome Remote Desktop is installed
   hosts: localhost
   become: true
+  # Keep needrestart in list-only mode so apt package upgrades do not restart
+  # google-guest-agent or logging daemons while startup scripts are running.
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
   module_defaults:
     ansible.builtin.apt:
       update_cache: true
@@ -45,8 +50,6 @@
       ansible.builtin.apt:
         deb: /tmp/chrome-remote-desktop_current_amd64.deb
         lock_timeout: 300
-      environment:
-        DEBIAN_FRONTEND: noninteractive
       register: apt_result
       retries: 2
       delay: 30
@@ -66,8 +69,6 @@
       ansible.builtin.apt:
         deb: /tmp/chrome-remote-desktop_157.0.8103.19_amd64.deb
         lock_timeout: 300
-      environment:
-        DEBIAN_FRONTEND: noninteractive
       register: apt_fallback_result
       retries: 10
       delay: 30
