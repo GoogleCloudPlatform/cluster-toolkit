@@ -70,16 +70,7 @@ var (
 // IsDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
 // or VPC Service Controls 403 rejection rather than a Kubernetes RBAC denial.
 func IsDNSGatewayRejectedText(text string) bool {
-	return containsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
-}
-
-func containsAnyMarker(lower string, markers []string) bool {
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
+	return ContainsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
 }
 
 // IsForbiddenError reports whether err indicates a Kubernetes RBAC 403 Forbidden error,
@@ -97,14 +88,14 @@ func IsForbiddenError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if IsDNSGatewayRejectedText(msg) || containsAnyMarker(msg, nonRBACHTMLMarkers) {
+	if IsDNSGatewayRejectedText(msg) || ContainsAnyMarker(msg, nonRBACHTMLMarkers) {
 		return false
 	}
 	var statusErr apierrors.APIStatus
 	if errors.As(err, &statusErr) {
 		return statusErr.Status().Reason == metav1.StatusReasonForbidden
 	}
-	if containsAnyMarker(msg, nonRBACFallbackMarkers) {
+	if ContainsAnyMarker(msg, nonRBACFallbackMarkers) {
 		return false
 	}
 	return strings.Contains(msg, "error from server (forbidden)") ||
