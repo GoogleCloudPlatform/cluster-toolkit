@@ -58,7 +58,7 @@ Use **only** after a GKE or Kubernetes cluster already exists (`gcluster` = `./g
 
 ## Mandatory Confirmation Gate
 
-**Never** write files in the workspace, execute mutating commands, or emit ungated, ready-to-run mutating commands outside `[PROPOSED REMEDIATION PLAN]`. Group **all** state-changing steps together inside a single `[PROPOSED REMEDIATION PLAN]` requesting explicit `'yes'` confirmation (never place build, secret, or `kubectl apply` commands before or after the plan). Pure read-only answers omit the plan.
+**Never** write files in the workspace, execute mutating commands, or emit ungated, ready-to-run mutating commands outside `[PROPOSED REMEDIATION PLAN]`. Place all read-only preflight commands and YAML patch snippets (`secretKeyRef`, RDMA, ARM64 toleration) **before** `[PROPOSED REMEDIATION PLAN]`, and put a single `[PROPOSED REMEDIATION PLAN]` **last** with **all** state-changing steps (including builds, Secrets, `--dry-run-out`, and post-patch `kubectl apply`) inside its single `- **Proposed Action**:` code block requesting explicit `'yes'` confirmation; never add a post-plan section with shell commands. Pure read-only answers omit the plan.
 
 State-changing commands include:
 - `gcluster job submit` (including `--dry-run-out`, staging jobs), `gcluster job cancel`, `gcluster job inspect` (always writes/truncates a local log file and runs `kubectl exec` on SPS worker sidecars), `gcluster job config set|unset`, `gcluster job gke-template-extract`
