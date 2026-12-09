@@ -15,16 +15,16 @@
 """Unit tests for role checks and error handling in ClusterPartitionDeleteView.
 
 Like test_post_apply_state.py, these tests load views/clusters.py directly with
-its Django-dependent imports stubbed so they run under pytest without Django.
+its Django-dependent imports stubbed, so they run under both pytest and
+unittest without Django installed.
 """
 
 import importlib.util
 import sys
 import types
+import unittest
 from pathlib import Path
 from unittest import mock
-
-import pytest
 
 GHPCFE_DIR = Path(__file__).resolve().parents[1]
 CLUSTERS_VIEW_PATH = GHPCFE_DIR / "views" / "clusters.py"
@@ -350,338 +350,319 @@ def _load_clusters_view(records=None, fail_get=None):
     return module, manager
 
 
-# --- Bucket 1: Baseline happy paths (zero regressions for admins) ---
+PERMISSION_DENIED = {"success": False, "error": "Permission denied."}
+NOT_FOUND = {"success": False, "error": "Partition not found."}
 
 
-def test_cluster_admin_can_delete_target_partition_only():
-    target = _FakePartition(pk=42, name="batch")
-    sibling = _FakePartition(pk=43, name="gpu")
-    mod, manager = _load_clusters_view({42: target, 43: sibling})
-    admin = _StubUser(
-        username="cluster_admin",
-        is_authenticated=True,
-        is_superuser=False,
-        roles=(1,),
-    )
+class AdminPathTests(unittest.TestCase):
+    """Users with the admin role or superuser status can delete partitions."""
 
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(admin), partition_id=42
-    )
+    def test_cluster_admin_can_delete_target_partition_only(self):
+        target = _FakePartition(pk=42, name="batch")
+        sibling = _FakePartition(pk=43, name="gpu")
+        mod, manager = _load_clusters_view({42: target, 43: sibling})
+        admin = _StubUser(
+            username="cluster_admin",
+            is_authenticated=True,
+            is_superuser=False,
+            roles=(1,),
+        )
 
-    assert response.status_code == 200
-    assert response.data == {"success": True}
-    assert manager.get_calls == [42]
-    assert admin.role_check_calls == 1
-    assert target.deleted
-    assert not sibling.deleted
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(admin), partition_id=42
+        )
 
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"success": True})
+        self.assertEqual(manager.get_calls, [42])
+        self.assertEqual(admin.role_check_calls, 1)
+        self.assertTrue(target.deleted)
+        self.assertFalse(sibling.deleted)
 
-def test_multi_role_admin_can_delete_partition():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    admin = _StubUser(
-        username="multi_role_admin",
-        is_authenticated=True,
-        is_superuser=False,
-        roles=(1, 2, 3),
-    )
+    def test_multi_role_admin_can_delete_partition(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        admin = _StubUser(
+            username="multi_role_admin",
+            is_authenticated=True,
+            is_superuser=False,
+            roles=(1, 2, 3),
+        )
 
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(admin), partition_id=42
-    )
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(admin), partition_id=42
+        )
 
-    assert response.status_code == 200
-    assert response.data == {"success": True}
-    assert manager.get_calls == [42]
-    assert partition.deleted
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"success": True})
+        self.assertEqual(manager.get_calls, [42])
+        self.assertTrue(partition.deleted)
 
+    def test_superuser_can_delete_partition_without_role_query(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        superuser = _StubUser(
+            username="root",
+            is_authenticated=True,
+            is_superuser=True,
+            roles=(),
+        )
 
-def test_superuser_can_delete_partition_without_role_query():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    superuser = _StubUser(
-        username="root",
-        is_authenticated=True,
-        is_superuser=True,
-        roles=(),
-    )
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(superuser), partition_id=42
+        )
 
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(superuser), partition_id=42
-    )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"success": True})
+        self.assertEqual(superuser.role_check_calls, 0)
+        self.assertEqual(manager.get_calls, [42])
+        self.assertTrue(partition.deleted)
 
-    assert response.status_code == 200
-    assert response.data == {"success": True}
-    assert superuser.role_check_calls == 0
-    assert manager.get_calls == [42]
-    assert partition.deleted
+    def test_admin_missing_partition_returns_404(self):
+        mod, manager = _load_clusters_view({})
+        admin = _StubUser(is_authenticated=True, is_superuser=False, roles=(1,))
 
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(admin), partition_id=999
+        )
 
-def test_admin_missing_partition_returns_404():
-    mod, manager = _load_clusters_view({})
-    admin = _StubUser(is_authenticated=True, is_superuser=False, roles=(1,))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data, NOT_FOUND)
+        self.assertEqual(manager.get_calls, [999])
 
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(admin), partition_id=999
-    )
+    def test_admin_missing_partition_id_kwarg_returns_404(self):
+        mod, manager = _load_clusters_view({42: _FakePartition(pk=42)})
+        admin = _StubUser(is_authenticated=True, is_superuser=False, roles=(1,))
 
-    assert response.status_code == 404
-    assert response.data == {"success": False, "error": "Partition not found."}
-    assert manager.get_calls == [999]
+        response = mod.ClusterPartitionDeleteView().dispatch(_StubRequest(admin))
 
-
-def test_admin_missing_partition_id_kwarg_returns_404():
-    mod, manager = _load_clusters_view({42: _FakePartition(pk=42)})
-    admin = _StubUser(is_authenticated=True, is_superuser=False, roles=(1,))
-
-    response = mod.ClusterPartitionDeleteView().dispatch(_StubRequest(admin))
-
-    assert response.status_code == 404
-    assert response.data == {"success": False, "error": "Partition not found."}
-    assert manager.get_calls == [None]
-
-
-# --- Bucket 2 & 3: Negative guardrails & role enforcement ---
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data, NOT_FOUND)
+        self.assertEqual(manager.get_calls, [None])
 
 
-def test_unauthenticated_user_rejected_by_dispatch():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _StubUser(is_authenticated=False, is_superuser=True, roles=(1,))
+class RoleEnforcementTests(unittest.TestCase):
+    """Requests without the admin role are rejected before any lookup."""
 
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(user), partition_id=42
-    )
+    def _assert_rejected(self, response, manager, partition=None):
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data, PERMISSION_DENIED)
+        self.assertEqual(manager.get_calls, [])
+        if partition is not None:
+            self.assertFalse(partition.deleted)
 
-    assert response.status_code == 302
-    assert manager.get_calls == []
-    assert not partition.deleted
+    def test_unauthenticated_user_rejected_by_dispatch(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        user = _StubUser(is_authenticated=False, is_superuser=True, roles=(1,))
 
-
-def test_unauthenticated_direct_post_returns_403():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    anon = _MinimalUser(username="anon", is_authenticated=False)
-
-    response = mod.ClusterPartitionDeleteView().post(
-        _StubRequest(anon), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-def test_unauthenticated_superuser_direct_post_returns_403():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _StubUser(is_authenticated=False, is_superuser=True, roles=(1,))
-
-    response = mod.ClusterPartitionDeleteView().post(
-        _StubRequest(user), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert user.role_check_calls == 0
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-def test_none_user_direct_post_returns_403():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-
-    response = mod.ClusterPartitionDeleteView().post(
-        _StubRequest(None), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-@pytest.mark.parametrize(
-    "roles",
-    [
-        (),
-        (2,),
-        (3,),
-        (2, 3),
-    ],
-    ids=["no_roles", "normal_user", "viewer", "normal_and_viewer"],
-)
-def test_non_admin_roles_cannot_delete_partition(roles):
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _StubUser(
-        username="non_admin",
-        is_authenticated=True,
-        is_superuser=False,
-        roles=roles,
-    )
-
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(user), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-def test_minimal_user_without_role_attributes_cannot_delete_partition():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _MinimalUser(username="basic", is_authenticated=True)
-
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(user), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-def test_non_callable_has_admin_role_attribute_fails_closed():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _NonCallableRoleAttrUser()
-
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(user), partition_id=42
-    )
-
-    assert response.status_code == 403
-    assert response.data == {"success": False, "error": "Permission denied."}
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-def test_non_admin_gets_403_even_for_missing_partition():
-    mod, manager = _load_clusters_view({})
-    user = _StubUser(is_authenticated=True, is_superuser=False, roles=(2,))
-
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(user), partition_id=999
-    )
-
-    assert response.status_code == 403
-    assert manager.get_calls == []
-
-
-@pytest.mark.parametrize("method", ["GET", "PUT", "PATCH", "DELETE"])
-def test_non_post_methods_rejected_with_405(method):
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    admin = _StubUser(is_authenticated=True, is_superuser=True, roles=(1,))
-
-    response = mod.ClusterPartitionDeleteView().dispatch(
-        _StubRequest(admin, method=method), partition_id=42
-    )
-
-    assert response.status_code == 405
-    assert manager.get_calls == []
-    assert not partition.deleted
-
-
-# --- Bucket 4: Fault / error handling & logging ---
-
-
-def test_role_lookup_failure_fails_closed_with_generic_500():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view({42: partition})
-    user = _StubUser(
-        is_authenticated=True,
-        is_superuser=False,
-        fail_role_check=RuntimeError("database connection error"),
-    )
-
-    with mock.patch.object(mod.logger, "exception") as mock_log:
         response = mod.ClusterPartitionDeleteView().dispatch(
             _StubRequest(user), partition_id=42
         )
 
-    assert response.status_code == 500
-    assert response.data == {
-        "success": False,
-        "error": "Failed to verify permissions.",
-    }
-    assert "database connection error" not in response.data["error"]
-    assert manager.get_calls == []
-    assert not partition.deleted
-    mock_log.assert_called_once()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(manager.get_calls, [])
+        self.assertFalse(partition.deleted)
 
+    def test_unauthenticated_direct_post_returns_403(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        anon = _MinimalUser(username="anon", is_authenticated=False)
 
-def test_unexpected_get_error_returns_generic_500():
-    partition = _FakePartition(pk=42)
-    mod, manager = _load_clusters_view(
-        {42: partition},
-        fail_get=RuntimeError("database connection error"),
-    )
-    admin = _StubUser(is_authenticated=True, is_superuser=True, roles=(1,))
-
-    with mock.patch.object(mod.logger, "exception") as mock_log:
-        response = mod.ClusterPartitionDeleteView().dispatch(
-            _StubRequest(admin), partition_id=42
+        response = mod.ClusterPartitionDeleteView().post(
+            _StubRequest(anon), partition_id=42
         )
 
-    assert response.status_code == 500
-    assert response.data == {
-        "success": False,
-        "error": "Failed to delete partition.",
-    }
-    assert "database connection error" not in response.data["error"]
-    assert manager.get_calls == [42]
-    assert not partition.deleted
-    mock_log.assert_called_once()
+        self._assert_rejected(response, manager, partition)
 
+    def test_unauthenticated_superuser_direct_post_returns_403(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        user = _StubUser(is_authenticated=False, is_superuser=True, roles=(1,))
 
-def test_unexpected_delete_error_returns_generic_500():
-    partition = _FakePartition(
-        pk=42, fail_delete=RuntimeError("database connection error")
-    )
-    mod, manager = _load_clusters_view({42: partition})
-    admin = _StubUser(is_authenticated=True, is_superuser=True, roles=(1,))
-
-    with mock.patch.object(mod.logger, "exception") as mock_log:
-        response = mod.ClusterPartitionDeleteView().dispatch(
-            _StubRequest(admin), partition_id=42
+        response = mod.ClusterPartitionDeleteView().post(
+            _StubRequest(user), partition_id=42
         )
 
-    assert response.status_code == 500
-    assert response.data == {
-        "success": False,
-        "error": "Failed to delete partition.",
-    }
-    assert "database connection error" not in response.data["error"]
-    assert manager.get_calls == [42]
-    mock_log.assert_called_once()
+        self._assert_rejected(response, manager, partition)
+        self.assertEqual(user.role_check_calls, 0)
+
+    def test_none_user_direct_post_returns_403(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+
+        response = mod.ClusterPartitionDeleteView().post(
+            _StubRequest(None), partition_id=42
+        )
+
+        self._assert_rejected(response, manager, partition)
+
+    def test_non_admin_roles_cannot_delete_partition(self):
+        cases = {
+            "no_roles": (),
+            "normal_user": (2,),
+            "viewer": (3,),
+            "normal_and_viewer": (2, 3),
+        }
+        for case, roles in cases.items():
+            with self.subTest(case=case):
+                partition = _FakePartition(pk=42)
+                mod, manager = _load_clusters_view({42: partition})
+                user = _StubUser(
+                    username="non_admin",
+                    is_authenticated=True,
+                    is_superuser=False,
+                    roles=roles,
+                )
+
+                response = mod.ClusterPartitionDeleteView().dispatch(
+                    _StubRequest(user), partition_id=42
+                )
+
+                self._assert_rejected(response, manager, partition)
+
+    def test_minimal_user_without_role_attributes_cannot_delete_partition(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        user = _MinimalUser(username="basic", is_authenticated=True)
+
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(user), partition_id=42
+        )
+
+        self._assert_rejected(response, manager, partition)
+
+    def test_non_callable_has_admin_role_attribute_is_rejected(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        user = _NonCallableRoleAttrUser()
+
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(user), partition_id=42
+        )
+
+        self._assert_rejected(response, manager, partition)
+
+    def test_non_admin_gets_403_even_for_missing_partition(self):
+        mod, manager = _load_clusters_view({})
+        user = _StubUser(is_authenticated=True, is_superuser=False, roles=(2,))
+
+        response = mod.ClusterPartitionDeleteView().dispatch(
+            _StubRequest(user), partition_id=999
+        )
+
+        self._assert_rejected(response, manager)
+
+    def test_non_post_methods_rejected_with_405(self):
+        for method in ("GET", "PUT", "PATCH", "DELETE"):
+            with self.subTest(method=method):
+                partition = _FakePartition(pk=42)
+                mod, manager = _load_clusters_view({42: partition})
+                admin = _StubUser(
+                    is_authenticated=True, is_superuser=True, roles=(1,)
+                )
+
+                response = mod.ClusterPartitionDeleteView().dispatch(
+                    _StubRequest(admin, method=method), partition_id=42
+                )
+
+                self.assertEqual(response.status_code, 405)
+                self.assertEqual(manager.get_calls, [])
+                self.assertFalse(partition.deleted)
 
 
-# --- Contract checks against urls.py, models.py, and template caller ---
+class ErrorHandlingTests(unittest.TestCase):
+    """Unexpected errors are logged and return a standard JSON error."""
+
+    def test_role_lookup_failure_returns_generic_500(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view({42: partition})
+        user = _StubUser(
+            is_authenticated=True,
+            is_superuser=False,
+            fail_role_check=RuntimeError("database connection error"),
+        )
+
+        with mock.patch.object(mod.logger, "exception") as mock_log:
+            response = mod.ClusterPartitionDeleteView().dispatch(
+                _StubRequest(user), partition_id=42
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.data,
+            {"success": False, "error": "Failed to verify permissions."},
+        )
+        self.assertNotIn("database connection error", response.data["error"])
+        self.assertEqual(manager.get_calls, [])
+        self.assertFalse(partition.deleted)
+        mock_log.assert_called_once()
+
+    def test_unexpected_get_error_returns_generic_500(self):
+        partition = _FakePartition(pk=42)
+        mod, manager = _load_clusters_view(
+            {42: partition},
+            fail_get=RuntimeError("database connection error"),
+        )
+        admin = _StubUser(is_authenticated=True, is_superuser=True, roles=(1,))
+
+        with mock.patch.object(mod.logger, "exception") as mock_log:
+            response = mod.ClusterPartitionDeleteView().dispatch(
+                _StubRequest(admin), partition_id=42
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.data,
+            {"success": False, "error": "Failed to delete partition."},
+        )
+        self.assertNotIn("database connection error", response.data["error"])
+        self.assertEqual(manager.get_calls, [42])
+        self.assertFalse(partition.deleted)
+        mock_log.assert_called_once()
+
+    def test_unexpected_delete_error_returns_generic_500(self):
+        partition = _FakePartition(
+            pk=42, fail_delete=RuntimeError("database connection error")
+        )
+        mod, manager = _load_clusters_view({42: partition})
+        admin = _StubUser(is_authenticated=True, is_superuser=True, roles=(1,))
+
+        with mock.patch.object(mod.logger, "exception") as mock_log:
+            response = mod.ClusterPartitionDeleteView().dispatch(
+                _StubRequest(admin), partition_id=42
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(
+            response.data,
+            {"success": False, "error": "Failed to delete partition."},
+        )
+        self.assertNotIn("database connection error", response.data["error"])
+        self.assertEqual(manager.get_calls, [42])
+        mock_log.assert_called_once()
 
 
-def test_partition_delete_url_wiring():
-    src = URLS_PATH.read_text(encoding="utf-8")
-    assert '"clusters/partition-delete/<int:partition_id>"' in src
-    assert "ClusterPartitionDeleteView.as_view()" in src
+class CallerContractTests(unittest.TestCase):
+    """The URL route, role model and page script still match the view."""
+
+    def test_partition_delete_url_wiring(self):
+        src = URLS_PATH.read_text(encoding="utf-8")
+        self.assertIn('"clusters/partition-delete/<int:partition_id>"', src)
+        self.assertIn("ClusterPartitionDeleteView.as_view()", src)
+
+    def test_model_admin_role_contract(self):
+        src = MODELS_PATH.read_text(encoding="utf-8")
+        self.assertIn("CLUSTERADMIN = 1", src)
+        self.assertIn("def has_admin_role(self):", src)
+        self.assertIn("self.roles.filter(id=1).exists()", src)
+
+    def test_template_caller_uses_post_with_csrf_token(self):
+        src = UPDATE_FORM_TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertIn("url: '/clusters/partition-delete/' + partitionId", src)
+        self.assertIn("type: 'POST'", src)
+        self.assertIn("'csrfmiddlewaretoken': '{{ csrf_token }}'", src)
 
 
-def test_model_admin_role_contract():
-    src = MODELS_PATH.read_text(encoding="utf-8")
-    assert "CLUSTERADMIN = 1" in src
-    assert "def has_admin_role(self):" in src
-    assert "self.roles.filter(id=1).exists()" in src
-
-
-def test_template_caller_uses_post_with_csrf_token():
-    src = UPDATE_FORM_TEMPLATE_PATH.read_text(encoding="utf-8")
-    assert "url: '/clusters/partition-delete/' + partitionId" in src
-    assert "type: 'POST'" in src
-    assert "'csrfmiddlewaretoken': '{{ csrf_token }}'" in src
+if __name__ == "__main__":
+    unittest.main()
