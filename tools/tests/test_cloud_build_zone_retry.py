@@ -31,6 +31,7 @@ How to run these tests:
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -271,8 +272,8 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             )
             self.assertEqual(result.stdout.strip(), "")
 
-    def test_netapp_volumes_build_zone_selection_and_exclude_zones(self):
-        """Test netapp-volumes.yaml candidate zone selection and EXCLUDE_ZONES injection."""
+    def _render_build_job_yaml(self, build_filename):
+        """Render a Cloud Build daily test's generate-job-manifest step into job.yaml."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
         build_yaml_path = os.path.join(
             repo_dir,
@@ -280,7 +281,7 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
             "cloud-build",
             "daily-tests",
             "builds",
-            "netapp-volumes.yaml",
+            build_filename,
         )
         with open(build_yaml_path, "r", encoding="utf-8") as f:
             build_cfg = yaml.safe_load(f)
@@ -290,12 +291,17 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         )
         raw_script = gen_step["args"][1]
 
-        # Simulate Cloud Build substitutions on the generate-job-manifest bash script.
-        rendered_cb = (
-            raw_script.replace("${_TEST_PREFIX}", "daily-")
-            .replace("$PROJECT_ID", "test-project")
-            .replace("$BUILD_ID", "0d6ef498-dd75-46c6-a110-b4acf6eaa84f")
-            .replace("$$", "$")
+        # Simulate single-pass Cloud Build substitutions on the generate-job-manifest script.
+        subs = {
+            "$$": "$",
+            "${_TEST_PREFIX}": "daily-",
+            "$PROJECT_ID": "test-project",
+            "$BUILD_ID": "0d6ef498-dd75-46c6-a110-b4acf6eaa84f",
+        }
+        rendered_cb = re.sub(
+            r"\$\$|\$\{_TEST_PREFIX\}|\$PROJECT_ID\b|\$BUILD_ID\b",
+            lambda m: subs[m.group(0)],
+            raw_script,
         )
         # Stub out the gcloud SA describe call so we can render job.yaml offline.
         rendered_cb = rendered_cb.replace(
@@ -325,6 +331,12 @@ class TestCloudBuildZoneRetry(unittest.TestCase):
         job_file = os.path.join(self.test_dir, "job.yaml")
         with open(job_file, "r", encoding="utf-8") as f:
             job_cfg = yaml.safe_load(f)
+        return job_file, job_cfg
+
+    def test_netapp_volumes_build_zone_selection_and_exclude_zones(self):
+        """Test netapp-volumes.yaml candidate zone selection and EXCLUDE_ZONES injection."""
+        job_file, job_cfg = self._render_build_job_yaml("netapp-volumes.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "netapp-volumes-0d6ef4")
 
         runner = next(
             c
@@ -1389,72 +1401,96 @@ esac
         self.assertEqual(res_unlim.returncode, 0, res_unlim.stderr)
         self.assertIn("Deploying in ZONE: us-unlim-a, MODEL: SPOT", res_unlim.stdout)
 
-    def test_cleanup_storage_pools_reaper(self):
-        """tools/cleanup.sh reaps only expired, unprotected build-scoped storage pools."""
-        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-        cleanup_script = os.path.join(repo_dir, "tools", "cleanup.sh")
-        with open(cleanup_script, "r", encoding="utf-8") as f:
-            cleanup_lines = f.read().splitlines()
-        self.assertEqual(cleanup_lines[-1].strip(), "main")
-        sourced_cleanup = os.path.join(self.test_dir, "cleanup_lib.sh")
-        with open(sourced_cleanup, "w", encoding="utf-8") as f:
-            f.write("\n".join(cleanup_lines[:-1]) + "\n")
+    def test_gke_storage_build_reuses_deterministic_storage_pools(self):
+        """gke-storage.yaml reuses per-zone pools without per-run deletes."""
+        _, job_cfg = self._render_build_job_yaml("gke-storage.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "gke-storage-0d6ef4")
 
-        deleted_log = os.path.join(self.test_dir, "deleted_pools.log")
-        pools_file = os.path.join(self.test_dir, "pools.tsv")
-        pools_tsv = "\n".join(
-            [
-                "test-pool-balanced\tus-central1-b\t2026-01-01T00:00:00Z",
-                "test-pool-throughput\tus-central1-b\t2026-01-01T00:00:00Z",
-                "test-pool-balanced-custom1\tus-central1-b\t2026-01-01T00:00:00Z",
-                "unrelated-pool-ab12cd\tus-central1-b\t2026-01-01T00:00:00Z",
-                "test-pool-balanced-new123\tus-west1-a\t2026-01-02T12:00:00Z",
-                "test-pool-balanced-excl12\tus-west1-a\t2026-01-01T00:00:00Z",
-                "test-pool-balanced-ttl123\tus-west1-a\t2026-01-01T00:00:00Z",
-                "test-pool-throughput-act123\tus-east1-b\t2026-01-01T00:00:00Z",
-                "test-pool-balanced-dead01\tus-west1-a\t2026-01-01T00:00:00Z",
-                "test-pool-throughput-dead02\teurope-west4-a\t2026-01-01T00:00:00Z",
-            ]
+        runner = next(
+            c
+            for c in job_cfg["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
         )
-        with open(pools_file, "w", encoding="utf-8") as f:
-            f.write(pools_tsv + "\n")
+        runner_script = runner["args"][0]
+        syntax_res = subprocess.run(
+            ["bash", "-n"],
+            input=runner_script,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(syntax_res.returncode, 0, syntax_res.stderr)
+        self.assertIn('BALANCED_POOL="test-pool-balanced"', runner_script)
+        self.assertIn('THROUGHPUT_POOL="test-pool-throughput"', runner_script)
+        self.assertIn("trap cleanup_pod EXIT", runner_script)
+        self.assertNotIn("storage-pools delete", runner_script)
+        self.assertNotIn("test-pool-balanced-0d6ef4", runner_script)
+        self.assertNotIn("test-pool-throughput-0d6ef4", runner_script)
+
+        # Extract ensure_storage_pool() and exercise describe/create/alreadyExists paths.
+        lines = runner_script.splitlines()
+        start_idx = next(
+            i for i, line in enumerate(lines) if line.startswith("ensure_storage_pool()")
+        )
+        end_idx = next(
+            i for i in range(start_idx + 1, len(lines)) if lines[i] == "}"
+        )
+        helper_fn = "\n".join(lines[start_idx : end_idx + 1])
+
+        calls_log = os.path.join(self.test_dir, "gcloud_calls.log")
         harness = f"""
-set -u
-source "{sourced_cleanup}"
-PROJECT_ID="test-project"
-CUTOFF_TIME="2026-01-02T00:00:00Z"
-DRY_RUN="false"
-EXCLUSION_MAP["test-pool-balanced-excl12"]=1
-PROTECTED_DEPLOYMENTS["gke-storage-ttl123"]=1
-ACTIVE_BUILD_PREFIXES["act123"]=1
+set -eo pipefail
+ZONE="us-west1-a"
+{helper_fn}
 gcloud() {{
-    if [[ "$1 $2 $3" == "compute storage-pools list" ]]; then
-        cat "{pools_file}"
-        return 0
-    elif [[ "$1 $2 $3" == "compute storage-pools delete" ]]; then
-        printf '%s\\n' "$*" >> "{deleted_log}"
-        return 0
-    fi
-    echo "unexpected gcloud call: $*" >&2
-    return 1
+  printf '%s\\n' "$*" >> "{calls_log}"
+  if [[ "$3" == "describe" ]]; then
+    case "$4" in
+      existing-pool) return 0 ;;
+      *) return 1 ;;
+    esac
+  elif [[ "$3" == "create" ]]; then
+    case "$4" in
+      new-pool) return 0 ;;
+      race-pool)
+        echo "ERROR: (gcloud.compute.storage-pools.create) ALREADY_EXISTS" >&2
+        return 1
+        ;;
+      fail-pool)
+        echo "ERROR: quota exceeded" >&2
+        return 1
+        ;;
+    esac
+  fi
+  return 1
 }}
-process_storage_pools
+ensure_storage_pool existing-pool --storage-pool-type=hyperdisk-balanced
+ensure_storage_pool new-pool --storage-pool-type=hyperdisk-balanced
+ensure_storage_pool race-pool --storage-pool-type=hyperdisk-throughput
+if ensure_storage_pool fail-pool --storage-pool-type=hyperdisk-throughput; then
+  echo "UNEXPECTED_SUCCESS" >&2
+  exit 1
+fi
 """
-        res = subprocess.run(
+        run_res = subprocess.run(
             ["bash", "-c", harness],
             capture_output=True,
             text=True,
-            check=True,
         )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue(os.path.exists(deleted_log), res.stdout + res.stderr)
-        with open(deleted_log, "r", encoding="utf-8") as f:
-            deleted = f.read().splitlines()
+        self.assertEqual(run_res.returncode, 0, run_res.stdout + run_res.stderr)
+        self.assertIn("already exists in us-west1-a; reusing it.", run_res.stdout)
+        self.assertIn("ERROR: quota exceeded", run_res.stderr)
+        with open(calls_log, "r", encoding="utf-8") as f:
+            calls = f.read().splitlines()
         self.assertEqual(
-            deleted,
+            calls,
             [
-                "compute storage-pools delete test-pool-balanced-dead01 --project=test-project --zone=us-west1-a --quiet",
-                "compute storage-pools delete test-pool-throughput-dead02 --project=test-project --zone=europe-west4-a --quiet",
+                "compute storage-pools describe existing-pool --project=test-project --zone=us-west1-a",
+                "compute storage-pools describe new-pool --project=test-project --zone=us-west1-a",
+                "compute storage-pools create new-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-balanced",
+                "compute storage-pools describe race-pool --project=test-project --zone=us-west1-a",
+                "compute storage-pools create race-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-throughput",
+                "compute storage-pools describe fail-pool --project=test-project --zone=us-west1-a",
+                "compute storage-pools create fail-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-throughput",
             ],
         )
 

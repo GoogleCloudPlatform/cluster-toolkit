@@ -154,8 +154,6 @@ steps:
               RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              BUILD_ID_FULL=\$$BUILD_ID
-              BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
               bash tools/add_ttl_label.sh \$$SG_EXAMPLE
 

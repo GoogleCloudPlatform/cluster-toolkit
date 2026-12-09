@@ -145,58 +145,17 @@ steps:
 
               DEPLOYMENT_NAME="gke-storage-$$BUILD_ID_SHORT"
               SG_EXAMPLE=examples/storage-gke.yaml
-              BALANCED_POOL="test-pool-balanced-$$BUILD_ID_SHORT"
-              THROUGHPUT_POOL="test-pool-throughput-$$BUILD_ID_SHORT"
+              # Reuse deterministic per-zone pools (serialized by test-locks/gke-storage: 1)
+              # to avoid GCE Hyperdisk Storage Pool create/delete rate limits.
+              BALANCED_POOL="test-pool-balanced"
+              THROUGHPUT_POOL="test-pool-throughput"
               # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
               # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
               RUN_CLEANUP=false
               source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              CREATED_POOLS=()
-              cleanup_storage_and_pod() {
-                local exit_code=\$$?
-                if [ -n "\$${1:-}" ]; then
-                  exit_code="\$${1}"
-                fi
-                run_cleanup_pod "\$${exit_code}"
-                exit_code=\$$?
-
-                if [ -n "\$${ZONE:-}" ] && [ "\$${#CREATED_POOLS[@]}" -gt 0 ]; then
-                  local -a remaining_pools=("\$${CREATED_POOLS[@]}")
-                  local -a next_pools=()
-                  local attempt pool delete_output
-                  for attempt in {1..12}; do
-                    next_pools=()
-                    for pool in "\$${remaining_pools[@]}"; do
-                      echo "Cleaning up storage pool \$${pool} in \$${ZONE} (attempt \$${attempt}/12)..."
-                      if delete_output=\$(gcloud compute storage-pools delete "\$${pool}" --project="$PROJECT_ID" --zone="\$${ZONE}" --quiet 2>&1); then
-                        continue
-                      elif [[ "\$${delete_output}" == *"was not found"* || "\$${delete_output}" == *"NOT_FOUND"* ]]; then
-                        continue
-                      fi
-                      echo "Delete attempt \$${attempt}/12 for \$${pool} failed: \$${delete_output}" >&2
-                      next_pools+=("\$${pool}")
-                    done
-                    remaining_pools=("\$${next_pools[@]}")
-                    if [ "\$${#remaining_pools[@]}" -eq 0 ]; then
-                      break
-                    fi
-                    if [ "\$${attempt}" -lt 12 ]; then
-                      echo "Waiting 15s for disks to detach before retrying deletion of: \$${remaining_pools[*]}..."
-                      sleep 15
-                    fi
-                  done
-                  if [ "\$${#remaining_pools[@]}" -gt 0 ]; then
-                    echo "ERROR: Failed to delete storage pool(s) in \$${ZONE} after 12 attempts: \$${remaining_pools[*]}" >&2
-                    if [ "\$${exit_code}" -eq 0 ]; then
-                      exit_code=1
-                    fi
-                  fi
-                fi
-                exit "\$${exit_code}"
-              }
-              trap cleanup_storage_and_pod EXIT
-              trap 'cleanup_storage_and_pod 143' SIGTERM
-              trap 'cleanup_storage_and_pod 130' SIGINT
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
 
               # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
               echo "Checking for and clearing leaked Terraform state locks..."
@@ -215,28 +174,37 @@ steps:
               echo '      machine_type: n2d-standard-2'      >> \$$SG_EXAMPLE
               echo '      zone: \$(vars.zone)'               >> \$$SG_EXAMPLE
 
+              ensure_storage_pool() {
+                local pool_name="\$${1}"
+                shift
+                if gcloud compute storage-pools describe "\$${pool_name}" --project="$PROJECT_ID" --zone="\$$ZONE" >/dev/null 2>&1; then
+                  return 0
+                fi
+                echo "Storage pool '\$${pool_name}' does not exist in \$$ZONE. Creating it..."
+                local create_output
+                if ! create_output=\$(gcloud compute storage-pools create "\$${pool_name}" \
+                  --project="$PROJECT_ID" \
+                  --zone="\$$ZONE" \
+                  "\$$@" 2>&1); then
+                  if [[ "\$${create_output}" == *"already exists"* || "\$${create_output}" == *"ALREADY_EXISTS"* || "\$${create_output}" == *"alreadyExists"* ]]; then
+                    echo "Storage pool '\$${pool_name}' already exists in \$$ZONE; reusing it."
+                  else
+                    echo "\$${create_output}" >&2
+                    return 1
+                  fi
+                fi
+              }
+
               echo "Checking if required storage pools exist in \$$ZONE..."
-              CREATED_POOLS+=("\$${BALANCED_POOL}")
-              if ! gcloud compute storage-pools describe "\$${BALANCED_POOL}" --project=$PROJECT_ID --zone=\$$ZONE >/dev/null 2>&1; then
-                echo "Storage pool '\$${BALANCED_POOL}' does not exist in \$$ZONE. Creating it..."
-                gcloud compute storage-pools create "\$${BALANCED_POOL}" \
-                  --project=$PROJECT_ID \
-                  --zone=\$$ZONE \
-                  --provisioned-capacity=10240GB \
-                  --provisioned-iops=10000 \
-                  --provisioned-throughput=1024 \
-                  --storage-pool-type=hyperdisk-balanced
-              fi
-              CREATED_POOLS+=("\$${THROUGHPUT_POOL}")
-              if ! gcloud compute storage-pools describe "\$${THROUGHPUT_POOL}" --project=$PROJECT_ID --zone=\$$ZONE >/dev/null 2>&1; then
-                echo "Storage pool '\$${THROUGHPUT_POOL}' does not exist in \$$ZONE. Creating it..."
-                gcloud compute storage-pools create "\$${THROUGHPUT_POOL}" \
-                  --project=$PROJECT_ID \
-                  --zone=\$$ZONE \
-                  --provisioned-capacity=28672GB \
-                  --provisioned-throughput=500 \
-                  --storage-pool-type=hyperdisk-throughput
-              fi
+              ensure_storage_pool "\$${BALANCED_POOL}" \
+                --provisioned-capacity=10240GB \
+                --provisioned-iops=10000 \
+                --provisioned-throughput=1024 \
+                --storage-pool-type=hyperdisk-balanced
+              ensure_storage_pool "\$${THROUGHPUT_POOL}" \
+                --provisioned-capacity=28672GB \
+                --provisioned-throughput=500 \
+                --storage-pool-type=hyperdisk-throughput
 
               bash tools/add_ttl_label.sh "\$$SG_EXAMPLE"
               python3 tools/fix_vpc_name.py \$$SG_EXAMPLE "${_TEST_PREFIX}"

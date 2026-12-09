@@ -164,8 +164,6 @@ steps:
               source /workspace/tools/cloud-build/wait_for_available_zone.sh
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              BUILD_ID_FULL=\$$BUILD_ID
-              BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
               bash tools/add_ttl_label.sh "\$$BLUEPRINT"
               python3 tools/fix_vpc_name.py "\$$BLUEPRINT" "${_TEST_PREFIX}"
 
