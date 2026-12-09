@@ -160,7 +160,7 @@ for entry in "${SUCCESS_MARKERS[@]}"; do
 done
 
 # --- If we reached deadline, it's a timeout ---
-if [[ now -ge deadline ]]; then
+if [[ "${now}" -ge "${deadline}" ]]; then
 	echo "startup-script timed out after ${TIMEOUT} seconds"
 	echo "${INSPECT_OUTPUT_TEXT}"
 	echo "${fetch_cmd}"
