@@ -190,9 +190,9 @@ func defaultReadGroupTerraformState(ctx context.Context, groupDir string) (*tfjs
 		if err != nil {
 			return nil, fmt.Errorf("terraform is unavailable: %w", err)
 		}
-		st, err := tf.Show(ctx)
-		if ctx.Err() != nil {
-			return nil, shell.NormalizeCancelErr(ctx, err)
+		st, err := shell.ShowState(ctx, tf)
+		if errors.Is(err, context.Canceled) {
+			return nil, err
 		}
 		if err != nil {
 			return nil, fmt.Errorf("could not read its state: %w", err)
@@ -220,9 +220,9 @@ func defaultInitAndReadRemoteGroupState(ctx context.Context, groupDir string) (*
 	if err := shell.InitModule(ctx, tf); err != nil {
 		return nil, err
 	}
-	st, err := tf.Show(ctx)
-	if ctx.Err() != nil {
-		return nil, shell.NormalizeCancelErr(ctx, err)
+	st, err := shell.ShowState(ctx, tf)
+	if errors.Is(err, context.Canceled) {
+		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read its state: %w", err)

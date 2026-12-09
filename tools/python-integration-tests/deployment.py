@@ -67,13 +67,14 @@ class Deployment:
         self.project_id, self.username = self.get_posixAccount_info()
 
     def _run_gcluster(self, cmd):
-        """Run gcluster in a new session and forward SIGTERM/SIGINT once.
+        """Run gcluster in a new session and forward SIGTERM/SIGINT to it.
 
         A new session prevents interactive Ctrl-C from delivering a duplicate SIGINT.
-        Wait for gcluster to flush Terraform state locks, then re-raise the signal.
+        Wait for gcluster to flush Terraform state locks, then re-raise the signal
+        using the restored handler.
         """
         if threading.current_thread() is not threading.main_thread():
-            subprocess.run(cmd, check=True, cwd=self.workspace, start_new_session=True)
+            subprocess.run(cmd, check=True, cwd=self.workspace)
             return
 
         proc = None
@@ -85,7 +86,10 @@ class Deployment:
             if proc is not None and proc.poll() is None:
                 forwarded = True
                 with contextlib.suppress(ProcessLookupError):
-                    proc.send_signal(signum)
+                    if signum == signal.SIGINT and hasattr(os, "killpg"):
+                        os.killpg(proc.pid, signum)
+                    else:
+                        proc.send_signal(signum)
 
         def _forward_signal(signum, _frame):
             nonlocal received_signal
@@ -96,6 +100,7 @@ class Deployment:
         prev = {
             sig: signal.signal(sig, _forward_signal)
             for sig in (signal.SIGTERM, signal.SIGINT)
+            if signal.getsignal(sig) != signal.SIG_IGN
         }
         returncode = None
         try:
@@ -105,19 +110,20 @@ class Deployment:
                     _send(received_signal)
                 returncode = proc.wait()
         finally:
-            for sig, handler in prev.items():
-                signal.signal(sig, handler)
-            if proc is not None and proc.poll() is None:
-                _send(signal.SIGTERM)
-                proc.wait()
+            try:
+                if proc is not None and proc.poll() is None:
+                    _send(signal.SIGTERM)
+                    proc.wait()
+            finally:
+                for sig, handler in prev.items():
+                    signal.signal(sig, handler)
 
         if received_signal is not None:
-            signal.signal(received_signal, signal.SIG_DFL)
             signal.raise_signal(received_signal)
-            return
 
         if returncode != 0:
-            raise subprocess.CalledProcessError(returncode, cmd)
+            code = returncode if returncode is not None else -int(received_signal)
+            raise subprocess.CalledProcessError(code, cmd)
 
     def create_blueprint(self):
         cmd = [

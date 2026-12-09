@@ -31,6 +31,7 @@ import (
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/storage"
 	"github.com/spf13/cobra"
 	"github.com/zclconf/go-cty/cty"
 	. "gopkg.in/check.v1"
@@ -265,4 +266,65 @@ func TestDoDeployStopsOnContextCancellation(t *testing.T) {
 	if strings.Contains(errOut, "must not be edited directly") {
 		t.Errorf("unexpected blueprint-fix hint on cancellation: %q", errOut)
 	}
+}
+
+func TestCreateGcsBucketsIfMissingStopsOnCancel(t *testing.T) {
+	bp := config.Blueprint{
+		Vars: config.NewDict(map[string]cty.Value{
+			"project_id": cty.StringVal("my-project"),
+		}),
+		Groups: []config.Group{
+			{
+				Name: "group1",
+				TerraformBackend: config.TerraformBackend{
+					Type: "gcs",
+					Configuration: config.NewDict(map[string]cty.Value{
+						"bucket": cty.StringVal("test-bucket"),
+					}),
+				},
+			},
+		},
+	}
+
+	t.Run("pre-canceled context skips newGcsClient", func(t *testing.T) {
+		orig := newGcsClient
+		t.Cleanup(func() { newGcsClient = orig })
+		called := false
+		newGcsClient = func(context.Context) (*storage.Client, error) {
+			called = true
+			return nil, errors.New("should not be called")
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := createGcsBucketsIfMissing(ctx, bp)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if called {
+			t.Error("newGcsClient was called despite pre-canceled context")
+		}
+	})
+
+	t.Run("canceled during newGcsClient returns context.Canceled without credentials warning", func(t *testing.T) {
+		orig := newGcsClient
+		t.Cleanup(func() { newGcsClient = orig })
+		snapshot, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		newGcsClient = func(context.Context) (*storage.Client, error) {
+			cancel()
+			return nil, errors.New("dial canceled")
+		}
+
+		err := createGcsBucketsIfMissing(ctx, bp)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		_, errOut := snapshot()
+		if strings.Contains(errOut, "Unable to initialize a GCS client") {
+			t.Errorf("unexpected credentials warning on cancellation: %q", errOut)
+		}
+	})
 }

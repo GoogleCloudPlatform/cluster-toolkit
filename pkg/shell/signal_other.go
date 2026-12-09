@@ -12,20 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build linux
+//go:build !unix
 
 package shell
 
-import (
-	"os/exec"
-	"syscall"
-)
+import "context"
 
-// setPackerProcAttr isolates packer in its own process group so interactive
-// Ctrl-C does not send a duplicate SIGINT, while killing it if gcluster dies.
-func setPackerProcAttr(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGKILL,
-	}
+// withSubprocessSignalContext is a no-op on non-Unix systems (such as Windows),
+// where exec.CommandContext cancellation immediately terminates child processes
+// instead of sending a catchable interrupt signal.
+func withSubprocessSignalContext(parent context.Context) (context.Context, func()) {
+	return parent, func() {}
 }

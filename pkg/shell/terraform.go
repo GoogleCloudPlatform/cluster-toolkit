@@ -129,17 +129,32 @@ func tfExecPath() (string, error) {
 // flush state and release backend locks before forced termination.
 const DefaultTerraformWaitDelay = 60 * time.Second
 
-// NormalizeCancelErr returns ctx.Err() (with its cause, if distinct) when ctx
-// is canceled. This avoids a nil-pointer panic in terraform-exec's cmdErr.Error()
-// when Terraform exits 0 right after cancellation.
-func NormalizeCancelErr(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if cause := context.Cause(ctx); cause != nil && cause != ctxErr {
-			return fmt.Errorf("%w: %v", ctxErr, cause)
-		}
-		return ctxErr
+// runTF runs a terraform-exec call with per-subprocess signal interception
+// (when WithGracefulSignals is set) and OS-appropriate context cancellation,
+// normalizing cancellation errors before returning.
+func runTF(ctx context.Context, fn func(context.Context) error) error {
+	if ctx.Err() != nil {
+		return NormalizeCancelErr(ctx, nil)
 	}
-	return err
+	sigCtx, stopSig := withSubprocessSignalContext(ctx)
+	defer stopSig()
+	tfCtx, stopTF := withTerraformExecContext(sigCtx)
+	defer stopTF()
+	return NormalizeCancelErr(sigCtx, fn(tfCtx))
+}
+
+// ShowState reads the current Terraform state with graceful signal handling.
+func ShowState(ctx context.Context, tf TerraformCLI) (*tfjson.State, error) {
+	var state *tfjson.State
+	err := runTF(ctx, func(c context.Context) error {
+		var showErr error
+		state, showErr = tf.Show(c)
+		return showErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 // ConfigureTerraform returns a Terraform object used to execute commands
@@ -166,12 +181,16 @@ func ConfigureTerraform(workingDir string) (*tfexec.Terraform, error) {
 // will download plugins (e.g. google provider) as needed; no reliable mechanism
 // has been found (e.g. tfexec.PluginDir("/dev/null")) that avoids erroring on
 // properly-initialized root modules
-func needsInit(ctx context.Context, tf *tfexec.Terraform) bool {
+func needsInit(ctx context.Context, tf *tfexec.Terraform) (bool, error) {
 	getOpt := tfexec.Get(false)
 	backendOpt := tfexec.Backend(false)
-	e := tf.Init(ctx, getOpt, backendOpt)
-
-	return e != nil
+	err := runTF(ctx, func(c context.Context) error {
+		return tf.Init(c, getOpt, backendOpt)
+	})
+	if errors.Is(err, context.Canceled) {
+		return false, err
+	}
+	return err != nil, nil
 }
 
 // InitModule initializes the Terraform working directory when needed, returning
@@ -180,17 +199,18 @@ func InitModule(ctx context.Context, tf *tfexec.Terraform) error {
 	if ctx.Err() != nil {
 		return NormalizeCancelErr(ctx, nil)
 	}
-	var err error
-	if needsInit(ctx, tf) {
-		if ctx.Err() != nil {
-			return NormalizeCancelErr(ctx, nil)
-		}
-		logging.Info("Initializing deployment group %s", tf.WorkingDir())
-		err = tf.Init(ctx)
+	initNeeded, err := needsInit(ctx, tf)
+	if err != nil {
+		return err
 	}
-
-	if ctx.Err() != nil {
-		return NormalizeCancelErr(ctx, err)
+	if initNeeded {
+		logging.Info("Initializing deployment group %s", tf.WorkingDir())
+		err = runTF(ctx, func(c context.Context) error {
+			return tf.Init(c)
+		})
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "git must be available") {
@@ -209,9 +229,14 @@ func InitModule(ctx context.Context, tf *tfexec.Terraform) error {
 
 func outputModule(ctx context.Context, tf *tfexec.Terraform) (map[string]cty.Value, error) {
 	logging.Info("Collecting terraform outputs from %s", tf.WorkingDir())
-	output, err := tf.Output(ctx)
-	if ctx.Err() != nil {
-		return map[string]cty.Value{}, NormalizeCancelErr(ctx, err)
+	var output map[string]tfexec.OutputMeta
+	err := runTF(ctx, func(c context.Context) error {
+		var outErr error
+		output, outErr = tf.Output(c)
+		return outErr
+	})
+	if errors.Is(err, context.Canceled) {
+		return map[string]cty.Value{}, err
 	}
 	if err != nil {
 		return map[string]cty.Value{}, config.HintError{
@@ -286,9 +311,14 @@ func planModule(ctx context.Context, tf *tfexec.Terraform, path string, destroy 
 	if p := GetTerraformParallelism(); p > 0 {
 		planOpts = append(planOpts, tfexec.Parallelism(p))
 	}
-	wantsChange, err := tf.PlanJSON(ctx, &jsonOut, planOpts...)
-	if ctx.Err() != nil {
-		return false, NormalizeCancelErr(ctx, err)
+	var wantsChange bool
+	err := runTF(ctx, func(c context.Context) error {
+		var planErr error
+		wantsChange, planErr = tf.PlanJSON(c, &jsonOut, planOpts...)
+		return planErr
+	})
+	if errors.Is(err, context.Canceled) {
+		return false, err
 	}
 	if err != nil {
 		// Invoke `Plan` to get human-readable error.
@@ -299,9 +329,12 @@ func planModule(ctx context.Context, tf *tfexec.Terraform, path string, destroy 
 		if p := GetTerraformParallelism(); p > 0 {
 			fallbackOpts = append(fallbackOpts, tfexec.Parallelism(p))
 		}
-		_, plainError := tf.Plan(ctx, fallbackOpts...)
-		if ctx.Err() != nil {
-			return false, NormalizeCancelErr(ctx, plainError)
+		plainError := runTF(ctx, func(c context.Context) error {
+			_, pErr := tf.Plan(c, fallbackOpts...)
+			return pErr
+		})
+		if errors.Is(plainError, context.Canceled) {
+			return false, plainError
 		}
 		if plainError == nil { // shouldn't happen
 			plainError = err // fallback to original error (simple `exit status 1`)
@@ -325,9 +358,14 @@ func promptForApply(ctx context.Context, tf *tfexec.Terraform, path string, b Ap
 	case AutomaticApply:
 		return true, nil
 	case PromptBeforeApply:
-		plan, err := tf.ShowPlanFileRaw(ctx, path)
-		if ctx.Err() != nil {
-			return false, NormalizeCancelErr(ctx, err)
+		var plan string
+		err := runTF(ctx, func(c context.Context) error {
+			var showErr error
+			plan, showErr = tf.ShowPlanFileRaw(c, path)
+			return showErr
+		})
+		if errors.Is(err, context.Canceled) {
+			return false, err
 		}
 		if err != nil {
 			return false, nil
@@ -419,7 +457,6 @@ func applyPlan(ctx context.Context, tf *tfexec.Terraform, path string, of Output
 		tf.SetStderr(nil)
 	}()
 
-	var err error
 	switch of {
 	case JsonOutput:
 		jsonFilename := "gcluster_output-" + strings.ReplaceAll(tf.WorkingDir(), string(os.PathSeparator), ".") + ".json"
@@ -430,13 +467,16 @@ func applyPlan(ctx context.Context, tf *tfexec.Terraform, path string, of Output
 			return createErr
 		}
 		defer func() { _ = jsonFile.Close() }()
-		err = tf.ApplyJSON(ctx, jsonFile, applyOpts...)
+		return runTF(ctx, func(c context.Context) error {
+			return tf.ApplyJSON(c, jsonFile, applyOpts...)
+		})
 	case TextOutput:
-		err = tf.Apply(ctx, applyOpts...)
+		return runTF(ctx, func(c context.Context) error {
+			return tf.Apply(c, applyOpts...)
+		})
 	default:
 		panic("Unknown output format requested")
 	}
-	return NormalizeCancelErr(ctx, err)
 }
 
 func getOutputs(ctx context.Context, tf *tfexec.Terraform, b ApplyBehavior, o OutputFormat) (map[string]cty.Value, error) {
@@ -646,9 +686,9 @@ func isKubernetesResourceType(resType string) bool {
 
 // RemoveKubernetesResourcesFromState removes all kubernetes/helm/kubectl provider resources from the state
 func RemoveKubernetesResourcesFromState(ctx context.Context, tf TerraformCLI) error {
-	state, err := tf.Show(ctx)
-	if ctx.Err() != nil {
-		return NormalizeCancelErr(ctx, err)
+	state, err := ShowState(ctx, tf)
+	if errors.Is(err, context.Canceled) {
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf("failed to show state: %w", err)
@@ -665,9 +705,11 @@ func RemoveKubernetesResourcesFromState(ctx context.Context, tf TerraformCLI) er
 			continue
 		}
 		logging.Info("GKE cluster unreachable: removing resource %s from state", res.Address)
-		err := tf.StateRm(ctx, res.Address)
-		if ctx.Err() != nil {
-			return NormalizeCancelErr(ctx, err)
+		err := runTF(ctx, func(c context.Context) error {
+			return tf.StateRm(c, res.Address)
+		})
+		if errors.Is(err, context.Canceled) {
+			return err
 		}
 		if err != nil {
 			logging.Error("failed to remove resource %s from state: %v", res.Address, err)

@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,10 +104,20 @@ func TestExecPackerCmdCancellationAndWaitDelay(t *testing.T) {
 		t.Cleanup(func() { packerWaitDelay = origDelay })
 
 		binDir := t.TempDir()
-		script := "#!/bin/sh\n(sleep 5) &\nexit 0\n"
+		pidFile := filepath.Join(binDir, "sleep.pid")
+		script := "#!/bin/sh\nsleep 30 &\necho $! > \"" + pidFile + "\"\nexit 0\n"
 		if err := os.WriteFile(filepath.Join(binDir, "packer"), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			if b, err := os.ReadFile(pidFile); err == nil {
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+					if p, err := os.FindProcess(pid); err == nil {
+						_ = p.Kill()
+					}
+				}
+			}
+		})
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		start := time.Now()
@@ -114,7 +125,7 @@ func TestExecPackerCmdCancellationAndWaitDelay(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected nil error when main packer exited 0, got %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
 			t.Errorf("ExecPackerCmd hung waiting on grandchild pipe: %v", elapsed)
 		}
 	})

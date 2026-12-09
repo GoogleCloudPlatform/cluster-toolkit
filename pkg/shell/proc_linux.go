@@ -12,10 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build windows
+//go:build linux
 
 package shell
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+	"syscall"
+)
 
-func setPackerProcAttr(_ *exec.Cmd) {}
+// setPackerProcAttr isolates packer in its own process group so interactive
+// Ctrl-C does not send a duplicate SIGINT, while killing it if gcluster dies.
+func setPackerProcAttr(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid:   true,
+		Pdeathsig: syscall.SIGKILL,
+	}
+}
+
+// withTerraformExecContext returns ctx directly on Linux because tfexec
+// isolates Terraform in its own process group (Setpgid: true).
+func withTerraformExecContext(ctx context.Context) (context.Context, func()) {
+	return ctx, func() {}
+}

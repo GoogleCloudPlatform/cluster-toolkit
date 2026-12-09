@@ -42,7 +42,13 @@ func ConfigurePacker() error {
 
 // ExecPackerCmd runs packer in workingDir and streams output when printToScreen is true.
 func ExecPackerCmd(ctx context.Context, workingDir string, printToScreen bool, args ...string) error {
-	cmd := exec.CommandContext(ctx, "packer", args...)
+	if ctx.Err() != nil {
+		return NormalizeCancelErr(ctx, nil)
+	}
+	sigCtx, stopSig := withSubprocessSignalContext(ctx)
+	defer stopSig()
+
+	cmd := exec.CommandContext(sigCtx, "packer", args...)
 	cmd.Dir = workingDir
 	cmd.WaitDelay = packerWaitDelay
 	setPackerProcAttr(cmd)
@@ -62,8 +68,8 @@ func ExecPackerCmd(ctx context.Context, workingDir string, printToScreen bool, a
 	}
 
 	err := cmd.Run()
-	if ctx.Err() != nil {
-		return NormalizeCancelErr(ctx, err)
+	if sigCtx.Err() != nil {
+		return NormalizeCancelErr(sigCtx, err)
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return nil
