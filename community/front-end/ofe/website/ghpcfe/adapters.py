@@ -47,19 +47,12 @@ def _is_authorised_email(email: object, patterns: Iterable[object]) -> bool:
     ):
         return False
 
-    email_domain = f"@{domain}"
-    for raw_pattern in patterns:
-        if not isinstance(raw_pattern, str):
-            continue
-        pattern = raw_pattern.strip().lower()
-        if not pattern:
-            continue
-        if pattern.startswith("@"):
-            if email_domain == pattern:
-                return True
-        elif normalized_email == pattern:
-            return True
-    return False
+    allowed = {normalized_email, f"@{domain}"}
+    return any(
+        isinstance(raw_pattern, str)
+        and raw_pattern.strip().lower() in allowed
+        for raw_pattern in patterns
+    )
 
 
 class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
