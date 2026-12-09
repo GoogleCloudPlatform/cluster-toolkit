@@ -116,13 +116,16 @@ def _tpu_machine_type(family: str, chips: int) -> str:
 
 
 
-# Authoritative Go mappings matching pkg/config/hardware.go AcceleratorShorthandMap
+# Authoritative mappings matching pkg/config/machine_mappings.json (accelerator_shorthand_map)
 STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     # GPU mappings
     "l4-1": "g2-standard-12",
     "l4-2": "g2-standard-24",
     "l4-4": "g2-standard-48",
     "l4-8": "g2-standard-96",
+    "rtx-6000-1/8": "g4-standard-6",
+    "rtx-6000-1/4": "g4-standard-12",
+    "rtx-6000-1/2": "g4-standard-24",
     "rtx-6000-1": "g4-standard-48",
     "rtx-6000-2": "g4-standard-96",
     "rtx-6000-4": "g4-standard-192",

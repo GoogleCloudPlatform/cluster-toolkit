@@ -15,6 +15,7 @@
 
 """Unit tests for parse_xpk_to_gcluster.py."""
 
+import json
 import os
 import re
 import unittest
@@ -359,7 +360,7 @@ class ParseXpkToGclusterTest(unittest.TestCase):
     out_7x = parse_xpk_to_gcluster.parse_xpk_command("xpk workload create --workload j11 --tpu-type tpu7x-128")
     self.assertIn("--compute-type tpu7x-standard-4t --topology 4x4x8", out_7x)
 
-    # Literal keys in Go's AcceleratorShorthandMap pass through directly
+    # Literal keys in machine_mappings.json (accelerator_shorthand_map) pass through directly
     out_v6e4 = parse_xpk_to_gcluster.parse_xpk_command("xpk workload create --workload j12 --tpu-type v6e-4")
     self.assertIn("--compute-type v6e-4", out_v6e4)
 
@@ -371,6 +372,20 @@ class ParseXpkToGclusterTest(unittest.TestCase):
 
     out_h100 = parse_xpk_to_gcluster.parse_xpk_command("xpk workload create --workload j15 --device-type h100-80gb-8")
     self.assertIn("--compute-type h100-80gb-8", out_h100)
+
+    for shorthand, machine_type in (
+        ("rtx-6000-1/8", "g4-standard-6"),
+        ("rtx-6000-1/4", "g4-standard-12"),
+        ("rtx-6000-1/2", "g4-standard-24"),
+    ):
+      self.assertEqual(
+          parse_xpk_to_gcluster.get_machine_type(shorthand),
+          (machine_type, "N/A"),
+      )
+      out_rtx = parse_xpk_to_gcluster.parse_xpk_command(
+          f"xpk workload create --workload j16 --device-type {shorthand}"
+      )
+      self.assertIn(f"--compute-type {shorthand}", out_rtx)
 
   def test_pathways_gcs_location_warning(self):
     cmd = "xpk workload create-pathways --workload pw-job --tpu-type v6e-16"
@@ -481,46 +496,44 @@ class ParseXpkToGclusterTest(unittest.TestCase):
       self.assertIn("gcluster job submit --name job2", printed)
 
   def test_hardware_go_static_tables_golden(self):
-    """Verifies that embedded Python static tables match pkg/config/hardware.go byte-for-byte."""
+    """Verifies embedded Python tables match pkg/config/machine_mappings.json and pkg/config/hardware.go."""
     cur_dir = os.path.dirname(os.path.abspath(__file__))
-    hw_path = None
+    repo_root = None
     candidate = cur_dir
     while candidate != os.path.dirname(candidate):
       check_path = os.path.join(candidate, "pkg", "config", "hardware.go")
       if os.path.exists(check_path):
-        hw_path = check_path
+        repo_root = candidate
         break
       candidate = os.path.dirname(candidate)
 
-    if not hw_path or not os.path.exists(hw_path):
+    if not repo_root:
       self.skipTest(f"hardware.go not found relative to {cur_dir}")
 
-    with open(hw_path, "r", encoding="utf-8") as f:
-      content = f.read()
+    hw_path = os.path.join(repo_root, "pkg", "config", "hardware.go")
+    mappings_path = os.path.join(
+        repo_root, "pkg", "config", "machine_mappings.json"
+    )
 
-    # 1. Parse AcceleratorShorthandMap
-    shorthand_match = re.search(
-        r"var AcceleratorShorthandMap = map\[string\]string\{([^}]+)\}", content
+    with open(mappings_path, "r", encoding="utf-8") as f:
+      machine_mappings = json.load(f)
+
+    # 1. Parse accelerator_shorthand_map from machine_mappings.json
+    json_shorthands = machine_mappings.get("accelerator_shorthand_map")
+    self.assertTrue(
+        json_shorthands,
+        "Failed to locate accelerator_shorthand_map in machine_mappings.json",
     )
-    self.assertIsNotNone(
-        shorthand_match,
-        "Failed to locate AcceleratorShorthandMap in hardware.go",
-    )
-    go_shorthands = {}
-    for line in shorthand_match.group(1).strip().splitlines():
-      line = line.strip()
-      if not line or line.startswith("//"):
-        continue
-      m = re.match(r"\"([^\"]+)\":\s*\"([^\"]+)\",?", line)
-      if m:
-        go_shorthands[m.group(1)] = m.group(2)
 
     self.assertEqual(
         parse_xpk_to_gcluster.STATIC_ACCELERATOR_SHORTHAND_MAP,
-        go_shorthands,
+        json_shorthands,
         "STATIC_ACCELERATOR_SHORTHAND_MAP does not match"
-        " pkg/config/hardware.go AcceleratorShorthandMap",
+        " pkg/config/machine_mappings.json accelerator_shorthand_map",
     )
+
+    with open(hw_path, "r", encoding="utf-8") as f:
+      content = f.read()
 
     # 2. Parse common3DTopologies
     match_3d = re.search(
