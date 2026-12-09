@@ -59,6 +59,31 @@ A full example can be found in the [examples README][htc-example].
 
 [htc-example]: ../../../../examples/README.md#htc-htcondoryaml--
 
+## Upgrading Existing Pools to HTCondor 26.0
+
+Because HTCondor is typically baked into a custom Packer VM image (for example,
+`htcondor-10x` in `community/examples/htc-htcondor.yaml`), upgrading an existing
+pool to HTCondor `26.0` (`>= 26.0.3`) requires both rebuilding the image and
+updating running pool VMs:
+
+1. **Rebuild the custom VM image** (e.g. `./gcluster deploy <deployment> --only packer`)
+   so new templates pick up HTCondor `26.0` (`>= 26.0.3`).
+2. **Replace or upgrade running pool VMs:** `htcondor-central-manager` defaults
+   to `update_policy = "PROACTIVE"` and will replace automatically on
+   `gcluster deploy`, whereas `htcondor-access-point` and
+   `htcondor-execute-point` default to `update_policy = "OPPORTUNISTIC"`.
+   Re-running `gcluster deploy` alone will **not** replace an already-running
+   Access Point or idle Execute Point VMs — either trigger a rolling MIG
+   replacement (`gcloud compute instance-groups managed rolling-action replace`
+   or temporarily set `update_policy = "PROACTIVE"`), or switch the YUM repo to
+   `26.0` and run `sudo dnf upgrade -y condor && sudo systemctl restart condor`
+   on running Linux hosts.
+3. **Review HTCondor 26.0 behavioral changes** when migrating from `25.0`:
+   multiple `QUEUE` statements per submit file are disabled by default,
+   `condor_run` no longer implies `getenv = true` (use `-getenv`), and
+   `scheduler`/`local` universe jobs no longer inherit vanilla resource
+   defaults.
+
 ## Important note
 
 All POSIX users and HTCondor jobs can act as the service account attached to
@@ -133,7 +158,7 @@ No resources.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_condor_version"></a> [condor\_version](#input\_condor\_version) | Yum/DNF-compatible version string; leave unset to use latest 25.0 LTS release (examples: "25.0.0","25.*") | `string` | `"25.*"` | no |
+| <a name="input_condor_version"></a> [condor\_version](#input\_condor\_version) | Yum/DNF-compatible version string; leave unset to use latest 26.0 LTS release (examples: "26.0.3","26.*") | `string` | `"26.*"` | no |
 | <a name="input_enable_docker"></a> [enable\_docker](#input\_enable\_docker) | Install and enable docker daemon alongside HTCondor | `bool` | `true` | no |
 | <a name="input_http_proxy"></a> [http\_proxy](#input\_http\_proxy) | Set system default web (http and https) proxy for Windows HTCondor installation | `string` | `""` | no |
 | <a name="input_python_windows_installer_url"></a> [python\_windows\_installer\_url](#input\_python\_windows\_installer\_url) | URL of Python installer for Windows | `string` | `"https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"` | no |

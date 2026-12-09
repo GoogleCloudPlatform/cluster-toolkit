@@ -21,17 +21,18 @@ variable "enable_docker" {
 }
 
 variable "condor_version" {
-  description = "Yum/DNF-compatible version string; leave unset to use latest 25.0 LTS release (examples: \"25.0.0\",\"25.*\")"
+  description = "Yum/DNF-compatible version string; leave unset to use latest 26.0 LTS release (examples: \"26.0.3\",\"26.*\")"
   type        = string
-  default     = "25.*"
+  default     = "26.*"
 
   validation {
-    error_message = "var.condor_version must be set to \"25.*\" for latest 25.0 release or to a specific \"25.0.y\" release."
-    condition = var.condor_version == "25.*" || (
+    error_message = "var.condor_version must be set to \"26.*\" for latest 26.0 release or to a specific \"26.0.y\" release with y >= 3."
+    condition = var.condor_version == "26.*" || (
       length(split(".", var.condor_version)) == 3 && alltrue([
         for v in split(".", var.condor_version) : can(tonumber(v))
-      ]) && split(".", var.condor_version)[0] == "25"
+      ]) && split(".", var.condor_version)[0] == "26"
       && split(".", var.condor_version)[1] == "0"
+      && try(tonumber(split(".", var.condor_version)[2]) >= 3, false)
     )
   }
 }
