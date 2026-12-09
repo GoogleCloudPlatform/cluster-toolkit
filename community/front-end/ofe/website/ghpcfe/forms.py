@@ -28,6 +28,7 @@ from crispy_forms.layout import Layout, Field, Submit, Div, Hidden
 from crispy_forms.bootstrap import InlineCheckboxes
 
 from .cluster_manager import cloud_info
+from .cluster_manager import image as image_manager
 from .cluster_manager import validate_credential
 from .views.view_utils import RegistryDataHelper
 
@@ -1259,6 +1260,17 @@ class ImageForm(forms.ModelForm):
         startup_scripts = owned_scripts | authorized_scripts
 
         return startup_scripts
+
+    def clean(self):
+        cleaned_data = super().clean()
+        for field in image_manager.IMAGE_IDENTIFIER_FIELDS:
+            value = cleaned_data.get(field)
+            if not value:
+                continue
+            err = image_manager.validate_image_identifier(field, value)
+            if err:
+                self.add_error(field, err)
+        return cleaned_data
 
 class ImageImportForm(forms.ModelForm):
     """Custom form for Image model when importing an image"""
