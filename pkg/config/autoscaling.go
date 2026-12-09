@@ -24,9 +24,12 @@ import (
 )
 
 // Note: machine_mappings.json in this directory is the single source of truth for
-// mapping machine families to GKE accelerator labels and accelerator shorthands
-// (used by both autoscaling and config.AcceleratorShorthandMap) to machine types.
-// Update machine_mappings.json when adding support for new shorthands or machine families.
+// mapping machine families to GKE accelerator labels (machine_family_to_label_map)
+// and accelerator shorthands to machine types (accelerator_shorthand_map, backing
+// config.AcceleratorShorthandMap and config.IsKnownAccelerator).
+// Update machine_mappings.json when adding support for new shorthands or machine
+// families (and keep skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py
+// in sync for standalone skill usage).
 
 //go:embed machine_mappings.json
 var machineMappingsJSON []byte

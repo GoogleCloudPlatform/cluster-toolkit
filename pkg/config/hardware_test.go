@@ -15,6 +15,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -828,15 +829,33 @@ func TestIsKnownAccelerator(t *testing.T) {
 
 func TestAllJSONShorthandsResolve(t *testing.T) {
 	t.Parallel()
-	mappings := GetMachineMappings()
-	if len(mappings.AcceleratorShorthandMap) == 0 {
+	var raw struct {
+		AcceleratorShorthandMap map[string]string `json:"accelerator_shorthand_map"`
+	}
+	if err := json.Unmarshal(machineMappingsJSON, &raw); err != nil {
+		t.Fatalf("failed to unmarshal embedded machine_mappings.json: %v", err)
+	}
+	if len(raw.AcceleratorShorthandMap) == 0 {
 		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
 	}
+	if len(AcceleratorShorthandMap) != len(raw.AcceleratorShorthandMap) {
+		t.Fatalf("len(AcceleratorShorthandMap) = %d, want %d (matching machine_mappings.json)",
+			len(AcceleratorShorthandMap), len(raw.AcceleratorShorthandMap))
+	}
 
-	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
+	for shorthand, wantMachineType := range raw.AcceleratorShorthandMap {
 		t.Run(shorthand, func(t *testing.T) {
+			if shorthand == "" || shorthand != strings.ToLower(strings.TrimSpace(shorthand)) {
+				t.Errorf("JSON shorthand key %q must be non-empty, trimmed, and lowercase", shorthand)
+			}
+			if wantMachineType == "" || wantMachineType != strings.TrimSpace(wantMachineType) {
+				t.Errorf("JSON machine type %q for shorthand %q must be non-empty and trimmed", wantMachineType, shorthand)
+			}
 			if got := ResolveMachineType(shorthand); got != wantMachineType {
 				t.Errorf("ResolveMachineType(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+			if got := ResolveMachineType(strings.ToUpper(shorthand)); got != wantMachineType {
+				t.Errorf("ResolveMachineType(%q) = %q, want %q", strings.ToUpper(shorthand), got, wantMachineType)
 			}
 			if got := AcceleratorShorthandMap[shorthand]; got != wantMachineType {
 				t.Errorf("AcceleratorShorthandMap[%q] = %q, want %q", shorthand, got, wantMachineType)
