@@ -6464,6 +6464,122 @@ blueprints:
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     use: [network, compute_partition, homefs, slurm_login]
     settings: [cloud_parameters, enable_controller_public_ips, machine_type, slurm_conf_tpl]
+- path: community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml
+  blueprint_name: burst-cluster
+  scheduler: slurm
+  description: "Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster..."
+  machine_types: [h4d-highmem-192-lssd]
+  workloads: [hpc]
+  required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
+  vars:
+    burst_cluster_size: 0
+    burst_max_nodes: 16
+    burst_subnet_cidr: 10.130.0.0/20
+    compute_machine_type: h4d-highmem-192-lssd
+    deployment_name: burst-cluster
+    h4d_dws_flex_enabled: false
+    h4d_enable_spot_vm: false
+    h4d_reservation_name: ""
+    instance_image:
+      family: aci-cpu-rocky-linux-9-slurm-2605-amd64
+      project: advanced-compute-images
+    nfs_remote_mount: /exports/home
+    nfs_server_ip: null
+    primary_controller_ip: null
+    primary_subnet_cidr: 10.128.0.0/20
+    project_id: null
+    rdma_net_range: 192.168.128.0/18
+    region: us-central1
+    zone: us-central1-a
+  modules:
+  - id: network
+    source: modules/network/vpc
+    settings: [firewall_rules, network_address_range, network_name, subnetworks]
+  - id: homefs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, remote_mount, server_ip]
+  - id: h4d-rdma-net
+    source: modules/network/vpc
+    settings: [enable_cloud_nat, enable_cloud_router, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
+  - id: h4d_startup
+    source: modules/scripts/startup-script
+    settings: [install_ansible, local_ssd_filesystem, set_ofi_cloud_rdma_tunables]
+  - id: burst_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [h4d_startup, network]
+    settings: [additional_networks, allow_automatic_updates, bandwidth_tier, disk_type, dws_flex, enable_placement, enable_spot_vm, machine_type, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name]
+  - id: burst_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [burst_nodeset]
+    settings: [exclusive, is_default, partition_conf, partition_name]
+  - id: slurm_login
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
+    use: [network]
+    settings: [disk_type, machine_type]
+  - id: controller_startup
+    source: modules/scripts/startup-script
+    settings: [runners]
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    use: [network, burst_partition, slurm_login, homefs]
+    settings: [cloud_parameters, controller_startup_script, controller_state_disk, disk_type, enable_external_prolog_epilog, enable_slurm_auth, machine_type, slurm_cluster_name, slurm_conf_tpl]
+- path: community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml
+  blueprint_name: primary-cluster
+  scheduler: slurm
+  description: "Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster..."
+  machine_types: [c3-standard-8, h4d-highmem-192-lssd]
+  workloads: [hpc]
+  required_services: [compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
+  vars:
+    burst_subnet_cidr: 10.130.0.0/20
+    compute_machine_type: h4d-highmem-192-lssd
+    deployment_name: primary-cluster
+    h4d_cluster_size: 0
+    h4d_dws_flex_enabled: false
+    h4d_enable_spot_vm: false
+    h4d_max_nodes: 4
+    h4d_reservation_name: ""
+    instance_image:
+      family: aci-cpu-rocky-linux-9-slurm-2605-amd64
+      project: advanced-compute-images
+    primary_subnet_cidr: 10.128.0.0/20
+    project_id: null
+    rdma_net_range: 192.168.128.0/18
+    region: us-central1
+    zone: us-central1-a
+  modules:
+  - id: network
+    source: modules/network/vpc
+    settings: [firewall_rules, network_address_range, network_name, subnetworks]
+  - id: homefs
+    source: community/modules/file-system/nfs-server
+    use: [network]
+    settings: [boot_disk_type, disk_size, instance_image, local_mounts, machine_type, name, type]
+  - id: h4d-rdma-net
+    source: modules/network/vpc
+    settings: [enable_cloud_nat, enable_cloud_router, enable_internal_traffic, mtu, network_name, network_profile, network_routing_mode, nic_type, subnetworks]
+  - id: h4d_startup
+    source: modules/scripts/startup-script
+    settings: [install_ansible, local_ssd_filesystem, set_ofi_cloud_rdma_tunables]
+  - id: h4d_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [h4d_startup, network]
+    settings: [additional_networks, allow_automatic_updates, bandwidth_tier, disk_type, dws_flex, enable_placement, enable_spot_vm, machine_type, node_count_dynamic_max, node_count_static, on_host_maintenance, reservation_name]
+  - id: h4d_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [h4d_nodeset]
+    settings: [exclusive, is_default, partition_conf, partition_name]
+  - id: slurm_login
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
+    use: [network]
+    settings: [disk_type, machine_type]
+  - id: controller_startup
+    source: modules/scripts/startup-script
+    settings: [runners]
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    use: [network, h4d_partition, slurm_login, homefs]
+    settings: [cloud_parameters, controller_startup_script, controller_state_disk, disk_type, enable_external_prolog_epilog, enable_slurm_auth, machine_type, slurm_cluster_name]
 - path: community/examples/sycomp/sycomp-storage-ece.yaml
   blueprint_name: sycomp-storage-ece
   scheduler: none

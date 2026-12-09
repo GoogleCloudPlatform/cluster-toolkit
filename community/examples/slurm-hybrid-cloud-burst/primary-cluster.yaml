@@ -1,0 +1,219 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+blueprint_name: primary-cluster
+vars:
+  project_id: ## Set GCP Project ID Here ##
+  deployment_name: primary-cluster
+  region: us-central1
+  zone: us-central1-a
+  # Non-overlapping CIDR ranges for Primary and Burst VPC peering
+  primary_subnet_cidr: "10.128.0.0/20"
+  burst_subnet_cidr: "10.130.0.0/20"
+  rdma_net_range: "192.168.128.0/18"
+  instance_image:
+    # Rocky 9: aci-cpu-rocky-linux-9-slurm-2605-amd64
+    family: aci-cpu-rocky-linux-9-slurm-2605-amd64
+    project: advanced-compute-images
+  # Must be an H4D -lssd machine type (this blueprint attaches an IRDMA VPC,
+  # configures /mnt/lssd RAID0 local NVMe, and enables irdma_health_check).
+  compute_machine_type: h4d-highmem-192-lssd
+  h4d_cluster_size: 0
+  h4d_max_nodes: 4
+
+  # Provisioning model, select one, lack of selection will rely on on-demand capacity
+  h4d_reservation_name: ""
+  h4d_dws_flex_enabled: false
+  h4d_enable_spot_vm: false
+
+# Documentation for each of the modules used below can be found at
+# https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/modules/README.md
+deployment_groups:
+- group: setup
+  modules:
+  - id: network
+    source: modules/network/vpc
+    settings:
+      network_name: $(vars.deployment_name)-net
+      network_address_range: $(vars.primary_subnet_cidr)
+      subnetworks:
+      - subnet_name: $(vars.deployment_name)-subnet
+        subnet_region: $(vars.region)
+        subnet_ip: $(vars.primary_subnet_cidr)
+        subnet_private_access: true
+      # Open all TCP/UDP/ICMP from Burst subnet: required for srun -M callbacks
+      # to login nodes (ephemeral ports), NFS, and Slurm daemons.
+      firewall_rules:
+      - name: $(vars.deployment_name)-allow-peering
+        ranges: [$(vars.burst_subnet_cidr)]
+        allow:
+        - protocol: tcp
+          ports: ["0-65535"]
+        - protocol: udp
+          ports: ["0-65535"]
+        - protocol: icmp
+
+- group: cluster
+  modules:
+  - id: homefs
+    source: community/modules/file-system/nfs-server
+    use: [network]
+    settings:
+      name: $(vars.deployment_name)-nfs
+      local_mounts: [/home]
+      machine_type: c3-standard-8
+      boot_disk_type: hyperdisk-balanced
+      type: hyperdisk-balanced
+      disk_size: 2560
+      # Required: overrides top-level vars.instance_image so the NFS VM uses
+      # the base OS image instead of the Slurm image.
+      instance_image:
+        family: aci-cpu-rocky-linux-9-amd64
+        project: advanced-compute-images
+
+  - id: h4d-rdma-net
+    source: modules/network/vpc
+    settings:
+      network_name: $(vars.deployment_name)-rdma-net-0
+      mtu: 8896
+      network_profile: https://www.googleapis.com/compute/beta/projects/$(vars.project_id)/global/networkProfiles/$(vars.zone)-vpc-falcon
+      network_routing_mode: REGIONAL
+      enable_cloud_router: false
+      enable_cloud_nat: false
+      enable_internal_traffic: false
+      subnetworks:
+      - subnet_name: $(vars.deployment_name)-rdma-sub-0
+        subnet_region: $(vars.region)
+        subnet_ip: $(vars.rdma_net_range)
+        region: $(vars.region)
+      nic_type: "IRDMA"
+
+  - id: h4d_startup
+    source: modules/scripts/startup-script
+    settings:
+      install_ansible: false
+      set_ofi_cloud_rdma_tunables: true
+      local_ssd_filesystem:
+        fs_type: ext4
+        mountpoint: /mnt/lssd
+        permissions: "1777"
+
+  - id: h4d_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [h4d_startup, network]
+    settings:
+      # Unattended upgrades are disabled to prevent automatic daily updates which may lead to potential instability.
+      # For more details, see https://cloud.google.com/compute/docs/instances/create-hpc-vm#disable_automatic_updates
+      allow_automatic_updates: false
+      bandwidth_tier: gvnic_enabled
+      machine_type: $(vars.compute_machine_type)
+      node_count_static: $(vars.h4d_cluster_size)
+      node_count_dynamic_max: $(vars.h4d_max_nodes)
+      enable_placement: false
+      enable_spot_vm: $(vars.h4d_enable_spot_vm)
+
+      # Provisioning models
+      reservation_name: $(vars.h4d_reservation_name)
+      dws_flex:
+        enabled: $(vars.h4d_dws_flex_enabled)
+
+      disk_type: hyperdisk-balanced
+      on_host_maintenance: TERMINATE
+      additional_networks: $(h4d-rdma-net.instance_additional_networks)
+
+  - id: h4d_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use:
+    - h4d_nodeset
+    settings:
+      exclusive: false
+      partition_name: compute
+      is_default: true
+      partition_conf:
+        ResumeTimeout: 900
+        SuspendTimeout: 600
+
+  - id: slurm_login
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
+    use: [network]
+    settings:
+      machine_type: c3-standard-4
+      disk_type: hyperdisk-balanced
+
+  - id: controller_startup
+    source: modules/scripts/startup-script
+    settings:
+      runners:
+      - type: shell
+        destination: stage_scripts.sh
+        content: |
+          #!/bin/bash
+          SLURM_ROOT=/opt/apps/adm/slurm
+          PARTITION_NAME=$(h4d_partition.partitions[0].partition_name)
+          mkdir -m 0755 -p "${SLURM_ROOT}/scripts"
+
+          # enable the use of password-free sudo within Slurm jobs on all compute nodes
+          # feature is restricted to users with OS Admin Login IAM role
+          # https://cloud.google.com/iam/docs/understanding-roles#compute.osAdminLogin
+          mkdir -p "${SLURM_ROOT}/prolog_slurmd.d"
+          mkdir -p "${SLURM_ROOT}/epilog_slurmd.d"
+          if curl -f -s -o "${SLURM_ROOT}/scripts/sudo-oslogin" \
+              https://raw.githubusercontent.com/GoogleCloudPlatform/slurm-gcp/v6.10.10/tools/prologs-epilogs/sudo-oslogin; then
+            chmod 0755 "${SLURM_ROOT}/scripts/sudo-oslogin"
+            ln -sf "${SLURM_ROOT}/scripts/sudo-oslogin" "${SLURM_ROOT}/prolog_slurmd.d/sudo-oslogin.prolog_slurmd"
+            ln -sf "${SLURM_ROOT}/scripts/sudo-oslogin" "${SLURM_ROOT}/epilog_slurmd.d/sudo-oslogin.epilog_slurmd"
+          else
+            echo "ERROR: Failed to download sudo-oslogin script" >&2
+          fi
+
+          # enable an RDMA health check that runs prior to any H4D job
+          mkdir -p "${SLURM_ROOT}/partition-${PARTITION_NAME}-prolog_slurmd.d"
+          if curl -f -s -o "${SLURM_ROOT}/partition-${PARTITION_NAME}-prolog_slurmd.d/irdma_health_check.prolog_slurmd" \
+              https://raw.githubusercontent.com/GoogleCloudPlatform/slurm-gcp/v6.10.10/tools/prologs-epilogs/irdma_health_check; then
+            chmod 0755 "${SLURM_ROOT}/partition-${PARTITION_NAME}-prolog_slurmd.d/irdma_health_check.prolog_slurmd"
+          else
+            echo "ERROR: Failed to download irdma_health_check script" >&2
+          fi
+
+          # Demo-only: export master slurm.key to shared /home for Burst Cluster
+          if [ ! -s /etc/slurm/slurm.key ]; then
+            echo "ERROR: /etc/slurm/slurm.key is missing or empty." >&2
+            exit 1
+          fi
+          TMP_KEY="/home/.shared_slurm.key.tmp.$$"
+          if install -m 600 /etc/slurm/slurm.key "$TMP_KEY"; then
+            mv -f "$TMP_KEY" /home/.shared_slurm.key
+          else
+            echo "ERROR: Failed to securely copy slurm.key to /home" >&2
+            exit 1
+          fi
+
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    use: [network, h4d_partition, slurm_login, homefs]
+    settings:
+      slurm_cluster_name: primary
+      enable_slurm_auth: true
+      machine_type: c3-standard-4
+      disk_type: hyperdisk-balanced
+      # Use hyperdisk-balanced for consistency with the rest of the cluster
+      # (module default is pd-ssd); also persists /var/spool/slurm and slurm.key
+      # across controller re-creations.
+      controller_state_disk:
+        type: hyperdisk-balanced
+        size: 50
+      controller_startup_script: $(controller_startup.startup_script)
+      enable_external_prolog_epilog: true
+      cloud_parameters:
+        unkillable_step_timeout: 900

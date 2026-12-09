@@ -96,6 +96,9 @@ md_toc github examples/README.md | sed -e "s/\s-\s/ * /"
   * [hybrid-slurm-cluster (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
   * [primary-cluster.yaml (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
   * [burst-cluster.yaml (GCD)](#hybrid-slurm-cluster-gcd-) ![community-badge]
+  * [slurm-hybrid-cloud-burst](#slurm-hybrid-cloud-burst-) ![community-badge]
+    * [primary-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml)
+    * [burst-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml)
   * [eda-gcd-cluster.yaml (GCD)](#eda-gcd-clusteryaml-gcd-) ![community-badge]
   * [slurm-gke.yaml](#slurm-gkeyaml--) ![community-badge] ![experimental-badge]
   * [sycomp](#sycomp--) ![community-badge] ![experimental-badge]
@@ -314,6 +317,8 @@ the experimental badge (![experimental-badge]).
 | [community/examples/slurm-gke/slurm-gke.yaml](../community/examples/slurm-gke/slurm-gke.yaml) | slurm-on-gke (slinky) | n2d-standard-4, c2-standard-16, n2-standard-2 | Deploys a hybrid Slurm cluster with a GCE-based controller, login node, and debug partition alongside a GKE-backed compute partition managed by the Slinky Slurm operator. The blueprint also creates a VPC, a Filestore instance mounted at... |
 | [community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml](../community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml) | slurm | n2d-standard-64 | Creates a massive-scale, multi-region Slurm cluster provisioning up to 1,500 dynamic compute nodes (96,000 to 192,000 vCPUs) aggregated under a unified partition across 3 Google Cloud regions and 10 zones. |
 | [community/examples/slurm-high-throughput/hpc-slurm-scale.yaml](../community/examples/slurm-high-throughput/hpc-slurm-scale.yaml) | slurm | n2-standard-128 | Creates a high-performance, single-region auto-scaling Slurm cluster scaled up to 800 dynamic Spot or On-Demand compute nodes (102,400 vCPUs) across 4 zones with multi-zonal dynamic failover and Cloud NAT. |
+| [community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml) | slurm | h4d-highmem-192-lssd | Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster... |
+| [community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml](../community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml) | slurm | c3-standard-8, h4d-highmem-192-lssd | Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster... |
 | [community/examples/sycomp/sycomp-storage-ece.yaml](../community/examples/sycomp/sycomp-storage-ece.yaml) | none | - | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
 | [community/examples/sycomp/sycomp-storage-expansion.yaml](../community/examples/sycomp/sycomp-storage-expansion.yaml) | none | - | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
 | [community/examples/sycomp/sycomp-storage-slurm.yaml](../community/examples/sycomp/sycomp-storage-slurm.yaml) | slurm | n2-standard-2 | Deploys and expands an IBM Storage Scale cluster using the Sycomp Intelligent Data Storage Platform and exposes it to compute clients over NFS. |
@@ -2097,6 +2102,18 @@ This directory includes the following blueprints:
 The deployment instructions can be found in the [README](../community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/README.md).
 
 [hybrid-slurm-cluster (GCD)]: ../community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/README.md
+
+### [slurm-hybrid-cloud-burst] ![community-badge]
+
+Deploys a Multi-Cluster Slurm environment with Elastic Cloud Bursting across two autonomous projects in commercial Google Cloud Platform (GCP). Includes cross-cluster SAuth discovery, automatic compute node autoscaling on Burst Cluster, and shared `/home` filesystem mounting over VPC peering.
+
+This directory includes the following blueprints:
+* [`primary-cluster.yaml`](../community/examples/slurm-hybrid-cloud-burst/primary-cluster.yaml): Primary on-premises simulation cluster with persistent head node, static compute nodes, and dedicated NFS server `/home`.
+* [`burst-cluster.yaml`](../community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml): Cloud burst target cluster with dynamic autoscaling compute nodes.
+
+The deployment instructions can be found in the [README](../community/examples/slurm-hybrid-cloud-burst/README.md).
+
+[slurm-hybrid-cloud-burst]: ../community/examples/slurm-hybrid-cloud-burst/README.md
 
 ### [eda-gcd-cluster.yaml (GCD)] ![community-badge]
 
