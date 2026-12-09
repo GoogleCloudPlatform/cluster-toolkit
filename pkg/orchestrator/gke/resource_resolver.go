@@ -217,7 +217,7 @@ func (g *GKEOrchestrator) calculateResourceLimits(opts ManifestOptions, profile 
 			machineType = opts.ComputeType
 		}
 		vCPUs := g.getEffectiveCPUs(machineType, profile.CapacityCount)
-		logging.Info("Using cached capacity for CPU machine %s during limits calculation: %d", opts.ComputeType, vCPUs)
+		logging.Info("Using cached capacity for CPU machine %s during limits calculation: %d", machineType, vCPUs)
 		cpuMilli := calculateFullNodeCPURequestMilli(vCPUs, opts.GCSFuseEnabled)
 		return fmt.Sprintf("%dm", cpuMilli), "", "", "", nil
 	}

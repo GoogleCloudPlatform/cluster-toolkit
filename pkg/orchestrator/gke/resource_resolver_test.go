@@ -4150,3 +4150,23 @@ func TestGenerateGKENodeSelectorLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestGKECPUMachineCPULimitLogsResolvedMachineType(t *testing.T) {
+	g := &GKEOrchestrator{}
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+	cpu, mem, gpu, tpu, err := g.calculateResourceLimits(
+		ManifestOptions{ComputeType: "cpu", MachineType: "n2-standard-8"},
+		JobProfile{IsCPUMachine: true, CapacityCount: 8},
+	)
+	infoOut, _ := snap()
+	if err != nil {
+		t.Fatalf("calculateResourceLimits() unexpected error: %v", err)
+	}
+	if want := "Using cached capacity for CPU machine n2-standard-8 during limits calculation: 8"; !strings.Contains(infoOut, want) {
+		t.Errorf("calculateResourceLimits() logged %q, want it to contain %q", infoOut, want)
+	}
+	if cpu != "6910m" || mem != "" || gpu != "" || tpu != "" {
+		t.Errorf("calculateResourceLimits() = (%q, %q, %q, %q), want (%q, \"\", \"\", \"\")", cpu, mem, gpu, tpu, "6910m")
+	}
+}
