@@ -25,6 +25,9 @@ run_test() {
 	else
 		deployment_args=()
 	fi
+	# Optional comma-separated extra vars (name=value,...) for blueprints with
+	# required variables that have no default.
+	extra_vars=${3:-}
 	tmpdir="$(mktemp -d)"
 	exampleFile=$(basename "$example")
 	baseName=${exampleFile%.yaml}
@@ -50,6 +53,9 @@ run_test() {
 	ADDITIONAL_VARS=""
 	if grep -q "^[[:space:]]*authorized_cidr:" "${BP_PATH}"; then
 		ADDITIONAL_VARS=",authorized_cidr=1.2.3.4/32"
+	fi
+	if [ -n "${extra_vars}" ]; then
+		ADDITIONAL_VARS="${ADDITIONAL_VARS},${extra_vars}"
 	fi
 	${GHPC_PATH} create "${BP_PATH}" -l ERROR \
 		--skip-validators="${VALIDATORS_TO_SKIP}" "${deployment_args[@]}" \
@@ -143,6 +149,8 @@ EXCLUDE_EXAMPLE["community/examples/eda/eda-hybrid-cloud.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hpc-slurm-google-cloud-dedicated.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/primary-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/hybrid-slurm-cluster/burst-cluster.yaml"]=
+# Requires nfs_server_ip and primary_controller_ip; validated explicitly below.
+EXCLUDE_EXAMPLE["community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/hpc-slurm-google-cloud-dedicated/eda/eda-gcd-cluster.yaml"]=
 EXCLUDE_EXAMPLE["community/examples/remote-desktop/hpc-slurm-remote-desktop-iap.yaml"]=
 
@@ -175,5 +183,6 @@ run_test "community/examples/gke-inference-benchmarks/g4-diffusiongemma-26b-a4b/
 
 run_test "examples/cae/cae-slurm.yaml" "examples/cae/cae-slurm-deployment.yaml"
 run_test "community/examples/agentgateway-gke/agentgateway-gke.yaml" "community/examples/agentgateway-gke/agentgateway-gke-deployment.yaml"
+run_test "community/examples/slurm-hybrid-cloud-burst/burst-cluster.yaml" "" "nfs_server_ip=10.128.0.2,primary_controller_ip=10.128.0.3"
 
 echo "All configs have been validated successfully (passed)."
