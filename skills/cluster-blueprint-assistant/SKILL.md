@@ -277,7 +277,7 @@ Terraform's `${var.name}`.
 > **top level** (sibling to `ai_assisted:` and `vars:`, never inside `vars:`),
 > or pass `--export-to-cluster-director=false|true` to `gcluster deploy` (not
 > `gcluster create`, and not with `--only`/`--skip`). See
-> [`docs/cluster-director.md`](../../docs/cluster-director.md).
+> `docs/cluster-director.md` in a repo checkout.
 
 ```yaml
 # my-deployment.yaml
