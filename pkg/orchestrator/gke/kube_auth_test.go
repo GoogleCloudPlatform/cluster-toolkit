@@ -1647,7 +1647,7 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlStream (or orchestrator.WithContext outside pkg/orchestrator/gke)"
+	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
@@ -1783,6 +1783,20 @@ func f() {
 }`,
 			wantSubstrs: []string{
 				"kubeconfig.go:4 runs kubectl without the pinned context",
+			},
+		},
+		{
+			name:    "requires orchestrator.WithContext in non-gke subpackages",
+			relPath: "k8s/client.go",
+			src: `package k8s
+func f() {
+	exec.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...)
+	exec.ExecuteCommand("kubectl", WithContext(ctx, args)...)
+	exec.ExecuteCommand("kubectl", k8s.WithContext(ctx, args)...)
+}`,
+			wantSubstrs: []string{
+				"k8s/client.go:4 runs kubectl without the pinned context",
+				"k8s/client.go:5 runs kubectl without the pinned context",
 			},
 		},
 		{
