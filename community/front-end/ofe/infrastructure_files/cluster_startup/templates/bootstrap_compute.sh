@@ -13,11 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# shellcheck disable=SC1083
-BUCKET={{ server_bucket }}
-CLUSTER_ID={{ cluster.id }}
-SPACK_DIR={{ spack_dir }}
-USE_CONTAINERS={{ use_containers }}
+BUCKET='{{ server_bucket }}'
+CLUSTER_ID='{{ cluster.id }}'
+SPACK_DIR='{{ spack_dir }}'
+USE_CONTAINERS='{{ use_containers }}'
 
 echo "This is the startup script for the compute nodes on cluster ${CLUSTER_ID}"
 
