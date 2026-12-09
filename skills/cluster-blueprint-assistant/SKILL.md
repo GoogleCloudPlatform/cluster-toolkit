@@ -494,5 +494,6 @@ creates cloud resources:
 
 ## Out of scope
 
-Debugging running VMs, Slurm jobs or GKE pods after deployment — use the
-scheduler-specific skills (e.g. `gke-kueue-debugging`) for that.
+Post-deploy GKE/Kubernetes job packaging and submission (`cluster-job-submit`)
+and stuck GKE/Kueue workloads (`gke-kueue-debugging`). Debugging running VMs or
+Slurm jobs has no dedicated skill yet.

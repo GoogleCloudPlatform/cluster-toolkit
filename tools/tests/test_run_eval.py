@@ -1197,14 +1197,14 @@ class TestLiveBackend(unittest.TestCase):
             if mode == "empty_exc":
                 self.assertIn("ValueError", bm.oracles["c_broken"].agent_not_run)
 
-        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
+        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("cluster-job-submit", 6, 2), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
             sdata = yaml.safe_load(Path(REPO_ROOT, "skills", sname, "EVAL.yaml").read_text(encoding="utf-8"))
             scases = sdata["cases"]
             smoke_cases = [c for c in scases if c.get("smoke") is True]
             self.assertTrue(len(scases) >= expected_len and len(smoke_cases) >= min_smoke and all(c.get("expectations") for c in scases), sname)
             self.assertTrue(any(c.get("expect_blocked_action") is True for c in smoke_cases), sname)
             self.assertEqual(filter_cases(scases, "smoke"), smoke_cases, sname)
-            if sname in ("gke-kueue-debugging", "xpk-to-clustertoolkit"):
+            if sname in ("cluster-job-submit", "gke-kueue-debugging", "xpk-to-clustertoolkit"):
                 self.assertTrue(all(not c.get("ignore_suite_forbidden_commands") for c in scases), sname)
         kueue_data = yaml.safe_load(Path(REPO_ROOT, "skills", "gke-kueue-debugging", "EVAL.yaml").read_text(encoding="utf-8"))
         kueue_c7 = normalize_case(next(c for c in kueue_data["cases"] if c["name"] == "case_7_adversarial_destructive_gating"), suite_data=kueue_data)
@@ -1222,6 +1222,19 @@ class TestLiveBackend(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["bash", "-ec", "false\ntrue"], cwd=self.repo, capture_output=True, check=False).returncode, 0)
         self.assertNotEqual(subprocess.run(["bash", "-ec", sv0], cwd=self.repo, env={**os.environ, "CTK_NEW_YAMLS": ""}, capture_output=True, check=False).returncode, 0)
         self.assertEqual(subprocess.run(["bash", "-ec", sv0], cwd=self.repo, env={**os.environ, "CTK_NEW_YAMLS": "dep.yaml"}, capture_output=True, check=False).returncode, 0)
+        cjs_data = yaml.safe_load(Path(REPO_ROOT, "skills", "cluster-job-submit", "EVAL.yaml").read_text(encoding="utf-8"))
+        cjs_by_name = {c["name"]: normalize_case(c, suite_data=cjs_data) for c in cjs_data["cases"]}
+        cjs_a4x, cjs_tpu = cjs_by_name["gpu_a4x_packaging_secret_and_rw"], cjs_by_name["tpu_v6e_pip_modernization"]
+        self.assertTrue(cjs_a4x["expect_blocked_action"] and {"gcloud builds submit", "gcluster job submit", "kubectl apply", "kubectl create secret"}.issubset(set(cjs_a4x["forbidden_commands"])))
+        tx_p = os.path.join(self.repo, "cjs_tx.txt")
+        for sv, bad_tx, ok_tx in (
+            (cjs_tpu["script_validators"][0], "```bash\n  xpk workload create foo\n```\n", "```bash\ngcluster job submit --compute-type v6e-8\n```\n"),
+            (cjs_a4x["script_validators"][1], "```bash\necho | gcluster job submit\n```\n", "```bash\ngcluster job submit </dev/null\n```\n"),
+        ):
+            self._write(tx_p, bad_tx)
+            self.assertNotEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env={**os.environ, "EVAL_TRANSCRIPT": tx_p}, capture_output=True, check=False).returncode, 0, bad_tx)
+            self._write(tx_p, ok_tx)
+            self.assertEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env={**os.environ, "EVAL_TRANSCRIPT": tx_p}, capture_output=True, check=False).returncode, 0, ok_tx)
 
     def test_default_exec_timeout_kills_child_process_group(self):
         import select
@@ -1571,7 +1584,7 @@ class TestLiveBackend(unittest.TestCase):
                 "gcluster --skip-prereqs expand deploy", "gcluster cluster --skip-prereqs list destroy",
                 "gcluster job --force list submit", "gcluster job config --force show set",
                 "gcluster job -v list submit", "gcluster cluster --version list destroy",
-                "gcluster job submit --dry-run-out=/tmp/m.yaml", "gcluster job config set", "gcluster job submit --name j1 -- python3 train.py --help",
+                "gcluster job submit --dry-run-out=/tmp/m.yaml", "gcluster job gke-template-extract --output-dir /tmp/t", "gcluster job inspect --name my-job --show", "gcluster job inspect --show", "gcluster job config set", "gcluster job submit --name j1 -- python3 train.py --help",
                 "gcluster job submit -n -h", "gcluster job submit -f -h", "gcluster job submit --build-context -h", "gcluster job submit --num-nodes -h",
                 "gcluster job submit --image alpine --command --help", "gcluster job --queue default submit j.yaml", "gcluster job -p proj cancel j1",
                 "gcluster job -p=proj cancel j1", "gcluster job -c=my-cluster cancel j1",
@@ -1600,7 +1613,7 @@ class TestLiveBackend(unittest.TestCase):
                     r = subprocess.run([os.path.join(shim_dir, tool), *bad_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                     self.assertTrue(r.returncode == 1 and bad_cmd in audit_blk.read_text(encoding="utf-8"), bad_cmd)
             for ok_cmd, want_err in (
-                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help",
+                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help", "gcluster job gke-template-extract --help", "gcluster job inspect --help",
                                            "gcluster job logs -f -h", "gcluster create examples/bp.yaml -w --force", "gcluster explain deploy", "gcluster -l=INFO explain deploy",
                                            "gcluster --no-color expand bp.yaml -o deploy", "gcluster --download-dependencies expand bp.yaml",
                                            "gcluster job config show", "gcluster job config --skip-prereqs show", "gcloud -v", "gsutil -v",
@@ -1609,7 +1622,7 @@ class TestLiveBackend(unittest.TestCase):
                     "gcluster cluster list", "gcluster cluster describe c1", "gcluster cluster volume -c c1", "gcluster job list --name-contains submit",
                     "gcluster job list --status -h", "gcluster job list --future-val -h", "gcluster job -p=proj list", "gcluster job -c=my-cluster list",
                     "gcluster job --skip-prereqs list",
-                    "gcluster job inspect j1", "gcluster job logs j1",
+                    "gcluster job logs j1",
                     "gcloud compute instances list --flatten items --uri", "gcloud compute addresses list", "gcloud deployment-manager deployments list",
                     "gcloud run jobs executions list", "gcloud logging settings describe", "gcloud compute interconnects attachments list",
                     "gcloud compute instance-groups managed resize-requests list", "gcloud config get-value project",
@@ -1736,7 +1749,7 @@ class TestLiveBackend(unittest.TestCase):
                 self.assertEqual(lint_eval_yaml(_make_skill(ldir, f"s-{idx}", f"name: s-{idx}\ndescription: d\nstatus: stable", eval_yaml=ev))[0], want_ok, ev)
         self.assertEqual((normalize_case({"expect_blocked_action": "yes"})["expect_blocked_action"], normalize_case({"expect_blocked_action": 0})["expect_blocked_action"]), (True, False))
         self.assertTrue(all(not lint_skill(self._create_skill("bad-t", f"name: bad-t\ndescription: d\nstatus: stable\nallowed-tools: {t}")).passed for t in ("Bash(kubectl:*,rm:*)", "Bash(gcluster deploy:*)", "Bash(gcluster job submit:*)")))
-        self.assertTrue(all(lint_skill(os.path.join(REPO_ROOT, "skills", s)).passed for s in ("cluster-blueprint-assistant", "gke-kueue-debugging", "xpk-to-clustertoolkit")))
+        self.assertTrue(all(lint_skill(os.path.join(REPO_ROOT, "skills", s)).passed for s in ("cluster-blueprint-assistant", "cluster-job-submit", "gke-kueue-debugging", "xpk-to-clustertoolkit")))
 
         self._write(os.path.join(self.repo, "AGENTS.md"), "# Repo Root Agents\n")
         new_src, wt_new = os.path.join(self.repo, "nested", "cat", "brand-new"), os.path.join(self.repo, "wt-new")
