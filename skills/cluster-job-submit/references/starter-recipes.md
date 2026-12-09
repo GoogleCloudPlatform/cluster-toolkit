@@ -66,7 +66,7 @@ gcloud builds submit --quiet --project="${PROJECT_ID}" \
 ```yaml
 steps:
   - name: gcr.io/cloud-builders/docker
-    args: ["run", "--privileged", "--rm", "tonistiigi/binfmt", "--install", "arm64"]
+    args: ["run", "--privileged", "--rm", "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0", "--install", "arm64"]
   - name: gcr.io/cloud-builders/docker
     args: ["buildx", "create", "--name", "arm-builder", "--driver", "docker-container", "--use"]
   - name: gcr.io/cloud-builders/docker
@@ -82,13 +82,13 @@ gcloud builds submit --quiet --project="${PROJECT_ID}" --config=cloudbuild.yaml 
   --substitutions=_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${IMAGE_REPO}/train-arm64:v1" .
 ```
 
-QEMU emulation is slower; building natively on an ARM64 VM (`c4a`) or Apple Silicon via `docker buildx build --platform linux/arm64 --push` is faster.
+QEMU emulation is slower; in restricted environments, mirror the pinned `tonistiigi/binfmt` image to Artifact Registry, or build natively on an ARM64 VM (`c4a`) or Apple Silicon via `docker buildx build --platform linux/arm64 --push` (faster).
 
 ---
 
 ## 3. Illustrative `.dockerignore` & `.gcloudignore` (Exclude Weights & Secrets)
 
-Crane reads `.dockerignore` **only from the root of `--build-context`** (e.g., `./scripts/.dockerignore` for `--build-context="./scripts"`). Cloud Build uses `.gcloudignore` (or `.gitignore`, **not** `.dockerignore`).
+Crane reads `.dockerignore` **only from the root of `--build-context`** (e.g., `./scripts/.dockerignore` for `--build-context="./scripts"`). Cloud Build's source upload uses `.gcloudignore` (or `.gitignore`, **not** `.dockerignore`); the docker/buildx build step inside Cloud Build still applies `.dockerignore` from the uploaded context, so keep both.
 
 Patterns are root-anchored (prefix with `**/` to match subdirectories) and **last-match-wins**. Crane prepends 12 default ignores: `.git`, `.terraform`, `.ghpc`, `.ansible`, `vendor`, `bin`, `pkg`, `node_modules`, `*.log`, `tmp/`, `.DS_Store`, `__pycache__`.
 
@@ -202,7 +202,7 @@ gcluster job submit \
 
 ## 7. Injecting a Kubernetes `Secret` (`secretKeyRef`)
 
-If your blueprint provisions a Secret via `modules/security/kubernetes-secret`, populate it with gated `kubectl patch secret hf-secret` (keeping secrets out of Terraform state). Never print Secret values (`kubectl get secret -o yaml`/`-o jsonpath`).
+If your blueprint provisions a Secret via `modules/security/kubernetes-secret`, populate it post-deploy with gated `kubectl patch secret hf-secret --patch-file` from a `0600` temp file removed on exit (never inline `-p` token payloads, which leak to shell history and process arguments) or the `--from-env-file ... | kubectl replace -f -` flow below (keeping secrets out of Terraform state). Never print Secret values (`kubectl get secret -o yaml`/`-o jsonpath`).
 
 Otherwise, create the Secret (gated) without echoing the token:
 
@@ -211,6 +211,7 @@ Otherwise, create the Secret (gated) without echoing the token:
 # To rotate without last-applied-configuration, append:
 #   --dry-run=client -o yaml | kubectl --context "${KUBE_CONTEXT}" replace -f -
 (
+  set -e
   umask 077
   HF_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/hf-secret-XXXXXX")"
   trap '[ -t 0 ] && stty echo 2>/dev/null || true; rm -f "${HF_ENV_FILE}"' EXIT
@@ -218,8 +219,9 @@ Otherwise, create the Secret (gated) without echoing the token:
   trap 'exit 143' TERM
   printf 'Hugging Face token: ' >&2
   if [ -t 0 ]; then stty -echo; fi
-  IFS= read -r token
+  IFS= read -r token || { printf '\nAborted: no token read\n' >&2; exit 1; }
   printf '\n' >&2
+  [ -n "${token}" ] || { printf 'Aborted: empty token\n' >&2; exit 1; }
   printf 'hf_api_token=%s\n' "${token}" > "${HF_ENV_FILE}"
   unset token
   kubectl --context "${KUBE_CONTEXT}" create secret generic hf-secret \

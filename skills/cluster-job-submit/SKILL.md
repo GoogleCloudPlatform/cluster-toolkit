@@ -15,9 +15,9 @@
 
 name: cluster-job-submit
 description: >-
-  Package and submit post-deploy AI/ML workloads on GKE GPUs, TPUs, and serving
-  stacks (or generic Kubernetes) with gcluster job: resolve cluster context, run
-  pinned preflight checks, build images safely, protect secrets, mount writable
+  Package and submit post-deploy AI/ML workloads onto an existing GKE or
+  Kubernetes cluster with gcluster job: resolve cluster context, run pinned
+  preflight checks, build images safely, protect secrets, mount writable
   checkpoints, and observe startup.
 compatibility: "Requires gcluster and kubectl; GKE also requires gcloud and gke-gcloud-auth-plugin."
 metadata:
@@ -54,7 +54,7 @@ allowed-tools: >-
 
 > **Source of truth:** Answer from this file, [`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md), and live `gcluster job submit --help`. When drafting a `cloudbuild.yaml`, `.dockerignore`, standalone TPU command, Crane overlay, `Secret`/`secretKeyRef` snippet, RDMA patch, serving verification, or `k8s` command, **read [`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md) first** rather than guessing from memory or searching `examples/`. Do not grep `pkg/`, `cmd/`, `modules/`, or `.tf` files. If `gcluster --help` or a CLI error disagrees with this file, follow the CLI and tell the user.
 
-Use after a GKE or Kubernetes cluster exists (`gcluster` = `./gcluster` or `gcluster` on `PATH`).
+Use **only** after a GKE or Kubernetes cluster already exists (`gcluster` = `./gcluster` or `gcluster` on `PATH`). If no existing cluster or `gcluster job` command is named (for example, greenfield model fine-tuning, training, or serving), load `skills/cluster-blueprint-assistant/SKILL.md` first for hardware/HBM sizing and cluster provisioning.
 
 ## Mandatory Confirmation Gate
 
