@@ -1401,8 +1401,8 @@ esac
         self.assertEqual(res_unlim.returncode, 0, res_unlim.stderr)
         self.assertIn("Deploying in ZONE: us-unlim-a, MODEL: SPOT", res_unlim.stdout)
 
-    def test_gke_storage_build_reuses_deterministic_storage_pools(self):
-        """gke-storage.yaml reuses per-zone pools without per-run deletes."""
+    def test_gke_storage_build_pinned_to_us_central1_b(self):
+        """gke-storage.yaml stays pinned to pre-existing pools in us-central1-b."""
         _, job_cfg = self._render_build_job_yaml("gke-storage.yaml")
         self.assertEqual(job_cfg["metadata"]["name"], "gke-storage-0d6ef4")
 
@@ -1411,6 +1411,8 @@ esac
             for c in job_cfg["spec"]["template"]["spec"]["containers"]
             if c["name"] == "runner"
         )
+        runner_env = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertNotIn("OPTIONS_GCS_PATH", runner_env)
         runner_script = runner["args"][0]
         syntax_res = subprocess.run(
             ["bash", "-n"],
@@ -1419,79 +1421,79 @@ esac
             text=True,
         )
         self.assertEqual(syntax_res.returncode, 0, syntax_res.stderr)
-        self.assertIn('BALANCED_POOL="test-pool-balanced"', runner_script)
-        self.assertIn('THROUGHPUT_POOL="test-pool-throughput"', runner_script)
-        self.assertIn("trap cleanup_pod EXIT", runner_script)
-        self.assertNotIn("storage-pools delete", runner_script)
-        self.assertNotIn("test-pool-balanced-0d6ef4", runner_script)
-        self.assertNotIn("test-pool-throughput-0d6ef4", runner_script)
-
-        # Extract ensure_storage_pool() and exercise describe/create/alreadyExists paths.
-        lines = runner_script.splitlines()
-        start_idx = next(
-            i for i, line in enumerate(lines) if line.startswith("ensure_storage_pool()")
+        self.assertNotIn("wait_for_available_zone.sh", runner_script)
+        self.assertIn(
+            "gcloud compute storage-pools describe test-pool-balanced "
+            "--project=test-project --zone=us-central1-b",
+            runner_script,
         )
-        end_idx = next(
-            i for i in range(start_idx + 1, len(lines)) if lines[i] == "}"
+        self.assertIn(
+            "gcloud compute storage-pools describe test-pool-throughput "
+            "--project=test-project --zone=us-central1-b",
+            runner_script,
         )
-        helper_fn = "\n".join(lines[start_idx : end_idx + 1])
+        self.assertIn(
+            "--extra-vars=\"hyperdisk_balanced_pool=test-pool-balanced "
+            "hyperdisk_throughput_pool=test-pool-throughput\"",
+            runner_script,
+        )
 
-        calls_log = os.path.join(self.test_dir, "gcloud_calls.log")
-        harness = f"""
-set -eo pipefail
-ZONE="us-west1-a"
-{helper_fn}
-gcloud() {{
-  printf '%s\\n' "$*" >> "{calls_log}"
-  if [[ "$3" == "describe" ]]; then
-    case "$4" in
-      existing-pool) return 0 ;;
-      *) return 1 ;;
-    esac
-  elif [[ "$3" == "create" ]]; then
-    case "$4" in
-      new-pool) return 0 ;;
-      race-pool)
-        echo "ERROR: (gcloud.compute.storage-pools.create) ALREADY_EXISTS" >&2
-        return 1
-        ;;
-      fail-pool)
-        echo "ERROR: quota exceeded" >&2
-        return 1
-        ;;
-    esac
-  fi
-  return 1
-}}
-ensure_storage_pool existing-pool --storage-pool-type=hyperdisk-balanced
-ensure_storage_pool new-pool --storage-pool-type=hyperdisk-balanced
-ensure_storage_pool race-pool --storage-pool-type=hyperdisk-throughput
-if ensure_storage_pool fail-pool --storage-pool-type=hyperdisk-throughput; then
-  echo "UNEXPECTED_SUCCESS" >&2
-  exit 1
-fi
-"""
-        run_res = subprocess.run(
-            ["bash", "-c", harness],
+    def test_gke_managed_hyperdisk_pins_system_node_pool(self):
+        """gke-managed-hyperdisk.yaml pins system pool type and single zone."""
+        _, job_cfg = self._render_build_job_yaml("gke-managed-hyperdisk.yaml")
+        self.assertEqual(job_cfg["metadata"]["name"], "gke-managed-hyperdisk-0d6ef4")
+
+        runner = next(
+            c
+            for c in job_cfg["spec"]["template"]["spec"]["containers"]
+            if c["name"] == "runner"
+        )
+        runner_env = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertEqual(runner_env.get("REQUIRED_CPU_QUOTA"), "10")
+        self.assertEqual(runner_env.get("CPU_QUOTA_METRIC"), "N2D_CPUS")
+
+        runner_script = runner["args"][0]
+        syntax_res = subprocess.run(
+            ["bash", "-n"],
+            input=runner_script,
             capture_output=True,
             text=True,
         )
-        self.assertEqual(run_res.returncode, 0, run_res.stdout + run_res.stderr)
-        self.assertIn("already exists in us-west1-a; reusing it.", run_res.stdout)
-        self.assertIn("ERROR: quota exceeded", run_res.stderr)
-        with open(calls_log, "r", encoding="utf-8") as f:
-            calls = f.read().splitlines()
+        self.assertEqual(syntax_res.returncode, 0, syntax_res.stderr)
+
+        # Execute the rendered inline PyYAML edit against a temp copy of the blueprint.
+        match = re.search(
+            r"python3 -c '\n(.*?)\n' \"\$SG_EXAMPLE\"",
+            runner_script,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Inline PyYAML rewrite not found")
+        repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        src_bp = os.path.join(repo_dir, "examples", "gke-managed-hyperdisk.yaml")
+        tmp_bp = os.path.join(self.test_dir, "gke-managed-hyperdisk.yaml")
+        shutil.copyfile(src_bp, tmp_bp)
+
+        subprocess.run(
+            ["python3", "-c", match.group(1), tmp_bp],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with open(tmp_bp, "r", encoding="utf-8") as f:
+            updated_bp = yaml.safe_load(f)
+        gke_cluster = next(
+            m
+            for g in updated_bp["deployment_groups"]
+            for m in g["modules"]
+            if m["id"] == "gke_cluster"
+        )
         self.assertEqual(
-            calls,
-            [
-                "compute storage-pools describe existing-pool --project=test-project --zone=us-west1-a",
-                "compute storage-pools describe new-pool --project=test-project --zone=us-west1-a",
-                "compute storage-pools create new-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-balanced",
-                "compute storage-pools describe race-pool --project=test-project --zone=us-west1-a",
-                "compute storage-pools create race-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-throughput",
-                "compute storage-pools describe fail-pool --project=test-project --zone=us-west1-a",
-                "compute storage-pools create fail-pool --project=test-project --zone=us-west1-a --storage-pool-type=hyperdisk-throughput",
-            ],
+            gke_cluster["settings"]["system_node_pool_machine_type"],
+            "n2d-standard-4",
+        )
+        self.assertEqual(
+            gke_cluster["settings"]["system_node_pool_zones"],
+            ["$(vars.zone)"],
         )
 
 
