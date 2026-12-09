@@ -92,9 +92,14 @@ func runDestroyCmd(cmd *cobra.Command, args []string) {
 		checkDependencies(cmd, "terraform")
 	}
 
+	origCtx := cmd.Context()
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
+	cmd.SetContext(runCtx)
+	defer cmd.SetContext(origCtx)
+
 	checkErr(shell.ValidateDeploymentDirectory(bp.Groups, deplRoot), ctx)
 
-	skippedGroups, destroyFailed := destroyRunner(deplRoot, artifactsDir, bp, ctx)
+	skippedGroups, destroyFailed := destroyRunner(runCtx, deplRoot, artifactsDir, bp, ctx)
 
 	// Delete or shrink the Cluster Director export only when destruction
 	// succeeded. Because Terraform has already removed the selected
@@ -108,7 +113,7 @@ func runDestroyCmd(cmd *cobra.Command, args []string) {
 	}
 }
 
-func destroyRunner(deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx) (map[config.GroupName]bool, bool) {
+func destroyRunner(runCtx context.Context, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx) (map[config.GroupName]bool, bool) {
 	maxRetries := 1
 	if robustDestroy {
 		maxRetries = 3
@@ -117,7 +122,7 @@ func destroyRunner(deplRoot string, artifactsDir string, bp config.Blueprint, ct
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		logging.Info("Destroy attempt %d of %d", attempt, maxRetries)
 
-		destroyFailed, packerManifests, skippedGroups, err := destroyGroupsFunc(deplRoot, artifactsDir, bp, ctx)
+		destroyFailed, packerManifests, skippedGroups, err := destroyGroupsFunc(runCtx, deplRoot, artifactsDir, bp, ctx)
 
 		if !destroyFailed {
 			logging.Info("Successfully destroyed all selected groups.")
@@ -127,6 +132,10 @@ func destroyRunner(deplRoot string, artifactsDir string, bp config.Blueprint, ct
 
 		if errors.Is(err, errUserAborted) {
 			logging.Fatal("Destruction of %q failed: user declined state cleanup", deplRoot)
+			return nil, true
+		}
+		if errors.Is(err, context.Canceled) {
+			logging.Fatal("Destruction of %q interrupted: %v", deplRoot, err)
 			return nil, true
 		}
 
@@ -155,19 +164,22 @@ type destroyGroupResult struct {
 	shouldBreak bool
 }
 
-func destroyGroups(deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
+func destroyGroups(runCtx context.Context, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
 	// destroy in reverse order of creation!
 	packerManifests := []string{}
 	skippedGroups := map[config.GroupName]bool{}
 	destroyFailed := false
 	for i := len(bp.Groups) - 1; i >= 0; i-- {
+		if runCtx.Err() != nil {
+			return true, packerManifests, skippedGroups, shell.NormalizeCancelErr(runCtx, nil)
+		}
 		group := bp.Groups[i]
 		if !isGroupSelected(group.Name) {
 			logging.Info("skipping group %q", group.Name)
 			continue
 		}
 
-		res, err := destroyGroup(group, deplRoot, artifactsDir, bp, ctx, i)
+		res, err := destroyGroup(runCtx, group, deplRoot, artifactsDir, bp, ctx, i)
 		packerManifests = append(packerManifests, res.manifests...)
 		if res.skipped {
 			skippedGroups[group.Name] = true
@@ -175,7 +187,7 @@ func destroyGroups(deplRoot string, artifactsDir string, bp config.Blueprint, ct
 		if res.failed {
 			destroyFailed = true
 		}
-		if errors.Is(err, errUserAborted) {
+		if errors.Is(err, errUserAborted) || errors.Is(err, context.Canceled) {
 			return true, packerManifests, skippedGroups, err
 		}
 		if res.shouldBreak {
@@ -185,17 +197,32 @@ func destroyGroups(deplRoot string, artifactsDir string, bp config.Blueprint, ct
 	return destroyFailed, packerManifests, skippedGroups, nil
 }
 
-func destroyGroup(group config.Group, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx, i int) (destroyGroupResult, error) {
-	var res destroyGroupResult
-	if robustDestroy && groupHasNetworkModule(group) {
-		projectID, deploymentName, err := getProjectAndDeploymentVars(bp.Vars)
-		if err != nil {
-			logging.Error("Skipping firewall cleanup: could not get required variables. %v", err)
-			return destroyGroupResult{failed: true, shouldBreak: true}, nil
-		} else if err := cleanupFirewallRulesFunc(projectID, deploymentName); err != nil {
-			logging.Error("Failed to cleanup firewall rules for group %s: %v", group.Name, err)
-			return destroyGroupResult{failed: true, shouldBreak: true}, nil
+func cleanupGroupFirewallsIfNeeded(runCtx context.Context, group config.Group, vars config.Dict) (bool, error) {
+	if !robustDestroy || !groupHasNetworkModule(group) {
+		return false, nil
+	}
+	projectID, deploymentName, err := getProjectAndDeploymentVars(vars)
+	if err != nil {
+		logging.Error("Skipping firewall cleanup: could not get required variables. %v", err)
+		return true, nil
+	}
+	if err := cleanupFirewallRulesFunc(runCtx, projectID, deploymentName); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return true, err
 		}
+		if runCtx.Err() != nil {
+			return true, shell.NormalizeCancelErr(runCtx, err)
+		}
+		logging.Error("Failed to cleanup firewall rules for group %s: %v", group.Name, err)
+		return true, nil
+	}
+	return false, nil
+}
+
+func destroyGroup(runCtx context.Context, group config.Group, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx, i int) (destroyGroupResult, error) {
+	var res destroyGroupResult
+	if failed, err := cleanupGroupFirewallsIfNeeded(runCtx, group, bp.Vars); failed {
+		return destroyGroupResult{failed: true, shouldBreak: true}, err
 	}
 
 	groupDir := filepath.Join(deplRoot, string(group.Name))
@@ -213,7 +240,7 @@ func destroyGroup(group config.Group, deplRoot string, artifactsDir string, bp c
 		moduleDir := filepath.Join(groupDir, string(group.Modules[0].ID))
 		res.manifests = append(res.manifests, filepath.Join(moduleDir, "packer-manifest.json"))
 	case config.TerraformKind:
-		err = destroyTerraformGroupFunc(groupDir)
+		err = destroyTerraformGroupFunc(runCtx, groupDir)
 	default:
 		err = fmt.Errorf("group %q is an unsupported kind %q", groupDir, group.Kind().String())
 	}
@@ -223,16 +250,16 @@ func destroyGroup(group config.Group, deplRoot string, artifactsDir string, bp c
 			res.skipped = true
 			return res, nil
 		}
-		if errors.Is(err, errUserAborted) {
+		if errors.Is(err, errUserAborted) || errors.Is(err, context.Canceled) {
 			res.failed = true
 			res.shouldBreak = true
 			return res, err
 		}
 		logging.Error("failed to destroy group %q:\n%s", group.Name, renderError(err, *ctx))
 		res.failed = true
-		if i == 0 || !destroyChoice(bp.Groups[i-1].Name) {
+		if runCtx.Err() != nil || i == 0 || !destroyChoice(bp.Groups[i-1].Name) || runCtx.Err() != nil {
 			res.shouldBreak = true
-			return res, nil
+			return res, shell.NormalizeCancelErr(runCtx, nil)
 		}
 	}
 	return res, nil
@@ -265,47 +292,53 @@ func getProjectAndDeploymentVars(vars config.Dict) (string, string, error) {
 	return projectID, deploymentName, nil
 }
 
-func destroyTerraformGroup(groupDir string) error {
+func destroyTerraformGroup(ctx context.Context, groupDir string) error {
 	tf, err := shellConfigureTerraformFunc(groupDir)
 	if err != nil {
 		return err
 	}
 
-	err = shellDestroyFunc(tf, getApplyBehavior(), shell.TextOutput)
-	if err != nil {
-		if shell.IsKubernetesUnreachableError(err) {
-			if robustDestroy {
-				applyBehavior := getApplyBehavior()
-				forceDestroyApproved := false
-
-				switch applyBehavior {
-				case shell.PromptBeforeApply:
-					promptMsg := "GKE cluster is unreachable. Do you want to force destroy the remaining infrastructure by removing GKE resources from the state? [y/n]: "
-					if confirmActionFunc(promptMsg) {
-						forceDestroyApproved = true
-					} else {
-						return errUserAborted
-					}
-				case shell.AutomaticApply:
-					forceDestroyApproved = true
-				default:
-					return err
-				}
-
-				if forceDestroyApproved {
-					logging.Warn("GKE cluster is unreachable during destroy. Attempting to remove Kubernetes-related resources from state and retrying.")
-					if rmErr := shellRemoveKubernetesResourcesFromStateFunc(tf); rmErr != nil {
-						return fmt.Errorf("failed to clean unreachable Kubernetes resources from state: %w (original error: %v)", rmErr, err)
-					}
-					return shellDestroyFunc(tf, shell.AutomaticApply, shell.TextOutput)
-				}
-			} else {
-				return fmt.Errorf("GKE cluster is unreachable. You can attempt a robust destroy to force-clean the state by using the --robust flag (original error: %w)", err)
-			}
-		}
+	err = shellDestroyFunc(ctx, tf, getApplyBehavior(), shell.TextOutput)
+	if err == nil || errors.Is(err, context.Canceled) || !shell.IsKubernetesUnreachableError(err) {
 		return err
 	}
-	return nil
+	if !robustDestroy {
+		return fmt.Errorf("GKE cluster is unreachable. You can attempt a robust destroy to force-clean the state by using the --robust flag (original error: %w)", err)
+	}
+
+	if err := approveUnreachableGKEStateCleanup(ctx, err); err != nil {
+		return err
+	}
+	logging.Warn("GKE cluster is unreachable during destroy. Attempting to remove Kubernetes-related resources from state and retrying.")
+	if rmErr := shellRemoveKubernetesResourcesFromStateFunc(ctx, tf); rmErr != nil {
+		if errors.Is(rmErr, context.Canceled) {
+			return rmErr
+		}
+		return fmt.Errorf("failed to clean unreachable Kubernetes resources from state: %w (original error: %v)", rmErr, err)
+	}
+	return shellDestroyFunc(ctx, tf, shell.AutomaticApply, shell.TextOutput)
+}
+
+func approveUnreachableGKEStateCleanup(ctx context.Context, origErr error) error {
+	if ctx.Err() != nil {
+		return shell.NormalizeCancelErr(ctx, nil)
+	}
+	switch getApplyBehavior() {
+	case shell.PromptBeforeApply:
+		promptMsg := "GKE cluster is unreachable. Do you want to force destroy the remaining infrastructure by removing GKE resources from the state? [y/n]: "
+		approved := confirmActionFunc(promptMsg)
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
+		if !approved {
+			return errUserAborted
+		}
+		return nil
+	case shell.AutomaticApply:
+		return nil
+	default:
+		return origErr
+	}
 }
 
 func confirmAction(prompt string) bool {
@@ -329,18 +362,17 @@ func confirmAction(prompt string) bool {
 	}
 }
 
-func cleanupFirewallRules(projectID string, deploymentName string) error {
+func cleanupFirewallRules(ctx context.Context, projectID string, deploymentName string) error {
 	logging.Info("Cleaning up firewall rules for project %s, deployment %s", projectID, deploymentName)
 
-	ctx := context.Background()
 	creds, err := google.FindDefaultCredentials(ctx, compute.ComputeScope)
 	if err != nil {
-		return fmt.Errorf("failed to find default credentials: %v", err)
+		return fmt.Errorf("failed to find default credentials: %w", err)
 	}
 
 	computeService, err := compute.NewService(ctx, option.WithCredentials(creds))
 	if err != nil {
-		return fmt.Errorf("failed to create compute service: %v", err)
+		return fmt.Errorf("failed to create compute service: %w", err)
 	}
 
 	// NOTE: This is a partial solution. This implementation only
@@ -351,9 +383,9 @@ func cleanupFirewallRules(projectID string, deploymentName string) error {
 	// to get the exact network names.
 	filter := fmt.Sprintf("name eq \".*%s.*\"", deploymentName)
 	logging.Info("Using wildcard network filter: %s", filter)
-	networks, err := computeService.Networks.List(projectID).Filter(filter).Do()
+	networks, err := computeService.Networks.List(projectID).Filter(filter).Context(ctx).Do()
 	if err != nil {
-		return fmt.Errorf("failed to list networks with wildcard filter: %v", err)
+		return fmt.Errorf("failed to list networks with wildcard filter: %w", err)
 	}
 
 	if len(networks.Items) == 0 {
@@ -361,7 +393,7 @@ func cleanupFirewallRules(projectID string, deploymentName string) error {
 		return nil
 	}
 
-	firewallsToDelete, err := listAssociatedFirewallRules(projectID, computeService, networks.Items)
+	firewallsToDelete, err := listAssociatedFirewallRules(ctx, projectID, computeService, networks.Items)
 	if err != nil {
 		return err
 	}
@@ -371,24 +403,27 @@ func cleanupFirewallRules(projectID string, deploymentName string) error {
 		return nil
 	}
 
-	return confirmAndDeleteFirewallRules(projectID, deploymentName, &computeServiceWrapper{computeService}, firewallsToDelete)
+	return confirmAndDeleteFirewallRules(ctx, projectID, deploymentName, &computeServiceWrapper{computeService}, firewallsToDelete)
 }
 
 type computeServiceWrapper struct {
 	*compute.Service
 }
 
-func (w *computeServiceWrapper) FirewallsDelete(projectID string, firewall string) (*compute.Operation, error) {
-	return w.Firewalls.Delete(projectID, firewall).Do()
+func (w *computeServiceWrapper) FirewallsDelete(ctx context.Context, projectID string, firewall string) (*compute.Operation, error) {
+	return w.Firewalls.Delete(projectID, firewall).Context(ctx).Do()
 }
 
 // listAssociatedFirewallRules lists firewall rules associated with a given set of networks.
-func listAssociatedFirewallRules(projectID string, computeService *compute.Service, networks []*compute.Network) ([]*compute.Firewall, error) {
+func listAssociatedFirewallRules(ctx context.Context, projectID string, computeService *compute.Service, networks []*compute.Network) ([]*compute.Firewall, error) {
 	var firewallsToDelete []*compute.Firewall
 	for _, network := range networks {
-		fwList, err := computeService.Firewalls.List(projectID).Filter(fmt.Sprintf("network=\"%s\"", network.SelfLink)).Do()
+		if ctx.Err() != nil {
+			return nil, shell.NormalizeCancelErr(ctx, nil)
+		}
+		fwList, err := computeService.Firewalls.List(projectID).Filter(fmt.Sprintf("network=\"%s\"", network.SelfLink)).Context(ctx).Do()
 		if err != nil {
-			return nil, fmt.Errorf("failed to list firewall rules for network %s: %v", network.Name, err)
+			return nil, fmt.Errorf("failed to list firewall rules for network %s: %w", network.Name, err)
 		}
 		firewallsToDelete = append(firewallsToDelete, fwList.Items...)
 	}
@@ -396,7 +431,7 @@ func listAssociatedFirewallRules(projectID string, computeService *compute.Servi
 }
 
 // confirmAndDeleteFirewallRules confirms with the user and then deletes the specified firewall rules.
-func confirmAndDeleteFirewallRules(projectID string, deploymentName string, computeService firewallDeleter, firewallsToDelete []*compute.Firewall) error {
+func confirmAndDeleteFirewallRules(ctx context.Context, projectID string, deploymentName string, computeService firewallDeleter, firewallsToDelete []*compute.Firewall) error {
 	var firewallNames []string
 	for _, fw := range firewallsToDelete {
 		firewallNames = append(firewallNames, fw.Name)
@@ -404,8 +439,15 @@ func confirmAndDeleteFirewallRules(projectID string, deploymentName string, comp
 	logging.Info("Found firewall rules to delete: %v", firewallNames)
 
 	if !flagAutoApprove {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
 		prompt := fmt.Sprintf("Do you want to delete these %d firewall rules associated with deployment %s? [y/n]: ", len(firewallNames), deploymentName)
-		if !confirmAction(prompt) {
+		approved := confirmAction(prompt)
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
+		if !approved {
 			logging.Info("Skipping firewall rule deletion.")
 			return nil
 		}
@@ -415,9 +457,18 @@ func confirmAndDeleteFirewallRules(projectID string, deploymentName string, comp
 	// Delete firewall rules
 	var deletionErrors []string
 	for _, fwName := range firewallNames {
+		if ctx.Err() != nil {
+			return shell.NormalizeCancelErr(ctx, nil)
+		}
 		logging.Info("Deleting firewall rule %s...", fwName)
-		_, err := computeService.FirewallsDelete(projectID, fwName)
+		_, err := computeService.FirewallsDelete(ctx, projectID, fwName)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			if ctx.Err() != nil {
+				return shell.NormalizeCancelErr(ctx, err)
+			}
 			// Log non-critical errors and continue trying to delete other rules
 			msg := fmt.Sprintf("Failed to delete firewall rule %s: %v", fwName, err)
 			logging.Error("error deleting firewall rule: %s", msg)
@@ -433,7 +484,7 @@ func confirmAndDeleteFirewallRules(projectID string, deploymentName string, comp
 }
 
 type firewallDeleter interface {
-	FirewallsDelete(projectID string, firewall string) (*compute.Operation, error)
+	FirewallsDelete(ctx context.Context, projectID string, firewall string) (*compute.Operation, error)
 }
 
 func destroyChoice(nextGroup config.GroupName) bool {

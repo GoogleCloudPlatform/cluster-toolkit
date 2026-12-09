@@ -18,12 +18,16 @@ package shell
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"hpc-toolkit/pkg/config"
 	"io"
 	"os"
 	"os/exec"
-	"sync"
+	"runtime"
 )
+
+var packerWaitDelay = DefaultTerraformWaitDelay
 
 // ConfigurePacker errors if packer is not in the user PATH
 func ConfigurePacker() error {
@@ -36,58 +40,44 @@ func ConfigurePacker() error {
 	return nil
 }
 
-// ExecPackerCmd runs packer with arguments in the given working directory
-// optionally prints to stdout/stderr
-func ExecPackerCmd(workingDir string, printToScreen bool, args ...string) error {
-	cmd := exec.Command("packer", args...)
+// ExecPackerCmd runs packer in workingDir and streams output when printToScreen is true.
+func ExecPackerCmd(ctx context.Context, workingDir string, printToScreen bool, args ...string) error {
+	if ctx.Err() != nil {
+		return NormalizeCancelErr(ctx, nil)
+	}
+	sigCtx, stopSig := withSubprocessSignalContext(ctx)
+	defer stopSig()
+
+	cmd := exec.CommandContext(sigCtx, "packer", args...)
 	cmd.Dir = workingDir
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-
-	if err := cmd.Start(); err != nil {
-		return err
+	cmd.WaitDelay = packerWaitDelay
+	setPackerProcAttr(cmd)
+	if runtime.GOOS != "windows" {
+		cmd.Cancel = func() error {
+			return cmd.Process.Signal(os.Interrupt)
+		}
 	}
 
-	// capture stdout/stderr; print to screen in real-time or upon error
-	var wg sync.WaitGroup
-	var outBuf io.Writer
-	var errBuf io.Writer
-
+	var outBuf, errBuf bytes.Buffer
 	if printToScreen {
-		outBuf = newTimestampWriter(os.Stdout)
-		errBuf = newTimestampWriter(os.Stderr)
+		cmd.Stdout = newTimestampWriter(os.Stdout)
+		cmd.Stderr = newTimestampWriter(os.Stderr)
 	} else {
-		outBuf = bytes.NewBuffer([]byte{})
-		errBuf = bytes.NewBuffer([]byte{})
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		io.Copy(outBuf, stdout)
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		io.Copy(errBuf, stderr)
-	}()
-	wg.Wait()
 
-	if err := cmd.Wait(); err != nil {
+	err := cmd.Run()
+	if sigCtx.Err() != nil {
+		return NormalizeCancelErr(sigCtx, err)
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	if err != nil {
 		if !printToScreen {
-			if out, ok := outBuf.(*bytes.Buffer); ok {
-				// Explicitly ignore the error to satisfy the linter
-				_, _ = io.Copy(os.Stdout, out)
-			}
-			if errB, ok := errBuf.(*bytes.Buffer); ok {
-				// Explicitly ignore the error to satisfy the linter
-				_, _ = io.Copy(os.Stderr, errB)
-			}
+			_, _ = io.Copy(os.Stdout, &outBuf)
+			_, _ = io.Copy(os.Stderr, &errBuf)
 		}
 		return err
 	}

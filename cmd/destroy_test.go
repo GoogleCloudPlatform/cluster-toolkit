@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
@@ -47,7 +48,7 @@ func TestDestroyGroupsUnsupportedKind(t *testing.T) {
 	}
 	ctx := &config.YamlCtx{}
 
-	destroyFailed, _, _, _ := destroyGroups("", "", bp, ctx)
+	destroyFailed, _, _, _ := destroyGroups(context.Background(), "", "", bp, ctx)
 
 	if !destroyFailed {
 		t.Errorf("destroyGroups() failed to report destruction failure for unsupported kind.")
@@ -56,9 +57,15 @@ func TestDestroyGroupsUnsupportedKind(t *testing.T) {
 
 type mockFirewallDeleter struct {
 	deleteErr error
+	onDelete  func(context.Context, string) error
+	deleted   []string
 }
 
-func (m *mockFirewallDeleter) FirewallsDelete(projectID string, firewall string) (*compute.Operation, error) {
+func (m *mockFirewallDeleter) FirewallsDelete(ctx context.Context, projectID string, firewall string) (*compute.Operation, error) {
+	m.deleted = append(m.deleted, firewall)
+	if m.onDelete != nil {
+		return nil, m.onDelete(ctx, firewall)
+	}
 	return nil, m.deleteErr
 }
 
@@ -78,7 +85,7 @@ func TestConfirmAndDeleteFirewallRulesWithError(t *testing.T) {
 		{Name: "fw-2"},
 	}
 
-	err := confirmAndDeleteFirewallRules("test-project", "test-deployment", mockService, firewallsToDelete)
+	err := confirmAndDeleteFirewallRules(context.Background(), "test-project", "test-deployment", mockService, firewallsToDelete)
 
 	if err == nil {
 		t.Errorf("confirmAndDeleteFirewallRules() did not return an error when it should have.")
@@ -88,20 +95,84 @@ func TestConfirmAndDeleteFirewallRulesWithError(t *testing.T) {
 	// For this test, we are primarily concerned with the error propagation.
 }
 
+type runDestroyCmdTestCase struct {
+	name          string
+	robust        bool
+	autoApprove   bool
+	destroyFailed bool
+	mockErr       error
+	expectedCalls int
+	expectFatal   bool
+}
+
+func runDestroyRunnerCase(t *testing.T, tc runDestroyCmdTestCase) {
+	t.Helper()
+	origDestroyGroups := destroyGroupsFunc
+	origRobust := robustDestroy
+	origAutoApprove := flagAutoApprove
+	t.Cleanup(func() {
+		destroyGroupsFunc = origDestroyGroups
+		robustDestroy = origRobust
+		flagAutoApprove = origAutoApprove
+	})
+
+	destroyGroupsCallCount := 0
+	destroyGroupsFunc = func(_ context.Context, _ string, _ string, _ config.Blueprint, _ *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
+		destroyGroupsCallCount++
+		return tc.destroyFailed, []string{}, nil, tc.mockErr
+	}
+
+	robustDestroy = tc.robust
+	flagAutoApprove = tc.autoApprove
+
+	deplRoot := t.TempDir()
+	artifactsDir := filepath.Join(deplRoot, ".ghpc", "artifacts")
+	if err := os.MkdirAll(artifactsDir, 0755); err != nil {
+		t.Fatalf("Failed to create artifacts dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(artifactsDir, "expanded_blueprint.yaml"), []byte(""), 0644); err != nil {
+		t.Fatalf("Failed to write dummy blueprint file: %v", err)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	originalStderr := os.Stderr
+	os.Stderr = w
+	defer func() {
+		os.Stderr = originalStderr
+		_ = w.Close()
+		_ = r.Close()
+	}()
+
+	defer func() {
+		r := recover()
+		if (r != nil) != tc.expectFatal {
+			t.Errorf("runDestroyCmd() panic = %v, expectFatal = %v", r, tc.expectFatal)
+		}
+		if destroyGroupsCallCount != tc.expectedCalls {
+			t.Errorf("destroyGroupsCallCount = %d, expected %d", destroyGroupsCallCount, tc.expectedCalls)
+		}
+	}()
+
+	originalExit := logging.Exit
+	defer func() { logging.Exit = originalExit }()
+	logging.Exit = func(code int) {
+		panic(fmt.Sprintf("exit %d", code))
+	}
+
+	destroyRunner(context.Background(), deplRoot, artifactsDir, config.Blueprint{}, &config.YamlCtx{})
+}
+
 func TestRunDestroyCmd(t *testing.T) {
-	testCases := []struct {
-		name          string
-		robust        bool
-		autoApprove   bool
-		destroyFailed bool
-		abortRetries  bool
-		expectFatal   bool
-	}{
+	testCases := []runDestroyCmdTestCase{
 		{
 			name:          "robust and auto-approve",
 			robust:        true,
 			autoApprove:   true,
 			destroyFailed: false,
+			expectedCalls: 1,
 			expectFatal:   false,
 		},
 		{
@@ -109,6 +180,7 @@ func TestRunDestroyCmd(t *testing.T) {
 			robust:        true,
 			autoApprove:   false,
 			destroyFailed: false,
+			expectedCalls: 1,
 			expectFatal:   false,
 		},
 		{
@@ -116,6 +188,7 @@ func TestRunDestroyCmd(t *testing.T) {
 			robust:        false,
 			autoApprove:   true,
 			destroyFailed: false,
+			expectedCalls: 1,
 			expectFatal:   false,
 		},
 		{
@@ -123,6 +196,7 @@ func TestRunDestroyCmd(t *testing.T) {
 			robust:        false,
 			autoApprove:   false,
 			destroyFailed: false,
+			expectedCalls: 1,
 			expectFatal:   false,
 		},
 		{
@@ -130,6 +204,7 @@ func TestRunDestroyCmd(t *testing.T) {
 			robust:        true,
 			autoApprove:   true,
 			destroyFailed: true,
+			expectedCalls: 3,
 			expectFatal:   true,
 		},
 		{
@@ -137,85 +212,24 @@ func TestRunDestroyCmd(t *testing.T) {
 			robust:        true,
 			autoApprove:   false,
 			destroyFailed: true,
-			abortRetries:  true,
+			mockErr:       errUserAborted,
+			expectedCalls: 1,
+			expectFatal:   true,
+		},
+		{
+			name:          "robust, destroy failed, context canceled (no retries)",
+			robust:        true,
+			autoApprove:   true,
+			destroyFailed: true,
+			mockErr:       context.Canceled,
+			expectedCalls: 1,
 			expectFatal:   true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Mock destroyGroups to control its behavior
-			destroyGroupsCallCount := 0
-			destroyGroupsFunc = func(_ string, _ string, _ config.Blueprint, _ *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
-				destroyGroupsCallCount++
-				var err error
-				if tc.abortRetries {
-					err = errUserAborted
-				}
-				return tc.destroyFailed, []string{}, nil, err
-			}
-
-			// Set the flags
-			robustDestroy = tc.robust
-			flagAutoApprove = tc.autoApprove
-
-			// Create a dummy deployment directory
-			deplRoot, err := os.MkdirTemp("", "test-depl")
-			if err != nil {
-				t.Fatalf("Failed to create temp dir: %v", err)
-			}
-			defer os.RemoveAll(deplRoot)
-
-			// Create a dummy artifacts directory
-			artifactsDir := filepath.Join(deplRoot, ".ghpc", "artifacts")
-			if err := os.MkdirAll(artifactsDir, 0755); err != nil {
-				t.Fatalf("Failed to create artifacts dir: %v", err)
-			}
-
-			// Create a dummy blueprint file
-			bpFile := filepath.Join(artifactsDir, "expanded_blueprint.yaml")
-			if err := os.WriteFile(bpFile, []byte(""), 0644); err != nil {
-				t.Fatalf("Failed to write dummy blueprint file: %v", err)
-			}
-
-			// Capture logging output
-			_, w, _ := os.Pipe()
-			originalStderr := os.Stderr
-			os.Stderr = w
-			defer func() {
-				os.Stderr = originalStderr
-			}()
-
-			// Use a deferred function to check for fatal errors
-			defer func() {
-				if r := recover(); r != nil {
-					if !tc.expectFatal {
-						t.Errorf("runDestroyCmd() panicked unexpectedly: %v", r)
-					}
-				} else {
-					if tc.expectFatal {
-						t.Errorf("runDestroyCmd() did not panic when it should have.")
-					}
-				}
-
-				// Assert call count
-				expectedCalls := 1
-				if tc.robust && tc.destroyFailed && !tc.abortRetries {
-					expectedCalls = 3
-				}
-				if destroyGroupsCallCount != expectedCalls {
-					t.Errorf("destroyGroupsCallCount = %d, expected %d", destroyGroupsCallCount, expectedCalls)
-				}
-			}()
-
-			// Override the exit function to prevent the test from exiting
-			originalExit := logging.Exit
-			defer func() { logging.Exit = originalExit }()
-			logging.Exit = func(code int) {
-				panic(fmt.Sprintf("exit %d", code))
-			}
-
-			destroyRunner(deplRoot, artifactsDir, config.Blueprint{}, &config.YamlCtx{})
+			runDestroyRunnerCase(t, tc)
 		})
 	}
 }
@@ -370,7 +384,7 @@ func TestDestroyGroupsRobust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			robustDestroy = tc.robust
 			cleanupCalled := false
-			cleanupFirewallRulesFunc = func(projectID, deploymentName string) error {
+			cleanupFirewallRulesFunc = func(_ context.Context, projectID, deploymentName string) error {
 				cleanupCalled = true
 				if projectID != "test-project" || deploymentName != "test-deployment" {
 					t.Errorf("cleanup function called with wrong args: got %s, %s", projectID, deploymentName)
@@ -378,7 +392,7 @@ func TestDestroyGroupsRobust(t *testing.T) {
 				return tc.cleanupErr
 			}
 
-			destroyTerraformGroupFunc = func(groupDir string) error {
+			destroyTerraformGroupFunc = func(_ context.Context, groupDir string) error {
 				return nil // Do nothing
 			}
 
@@ -387,7 +401,7 @@ func TestDestroyGroupsRobust(t *testing.T) {
 			bp.Groups = []config.Group{tc.group}
 
 			// We only care about the failure flag, not the packer manifests
-			destroyFailed, _, _, _ := destroyGroups("", "", bp, &config.YamlCtx{})
+			destroyFailed, _, _, _ := destroyGroups(context.Background(), "", "", bp, &config.YamlCtx{})
 
 			if cleanupCalled != tc.expectCleanupCall {
 				t.Errorf("cleanupFirewallRules call was %v, expected %v", cleanupCalled, tc.expectCleanupCall)
@@ -503,13 +517,13 @@ func runUnreachableGKETestCase(t *testing.T, tc unreachableGKETestCase, unreacha
 	}
 
 	cleanupCalled := false
-	shellRemoveKubernetesResourcesFromStateFunc = func(tf shell.TerraformCLI) error {
+	shellRemoveKubernetesResourcesFromStateFunc = func(_ context.Context, tf shell.TerraformCLI) error {
 		cleanupCalled = true
 		return nil
 	}
 
 	destroyCallCount := 0
-	shellDestroyFunc = func(tf *tfexec.Terraform, b shell.ApplyBehavior, o shell.OutputFormat) error {
+	shellDestroyFunc = func(_ context.Context, tf *tfexec.Terraform, b shell.ApplyBehavior, o shell.OutputFormat) error {
 		destroyCallCount++
 		if destroyCallCount == 1 {
 			return tc.destroyErr
@@ -530,7 +544,7 @@ func runUnreachableGKETestCase(t *testing.T, tc unreachableGKETestCase, unreacha
 	}
 	defer os.RemoveAll(tmpDir)
 
-	err = destroyTerraformGroup(tmpDir)
+	err = destroyTerraformGroup(context.Background(), tmpDir)
 
 	if tc.expectErr && err == nil {
 		t.Errorf("expected error, got nil")
@@ -567,7 +581,7 @@ func TestDestroyGroupsRecordsSkippedGroups(t *testing.T) {
 	shellConfigureTerraformFunc = func(workingDir string) (*tfexec.Terraform, error) {
 		return tfexec.NewTerraform(workingDir, "dummy-terraform-path")
 	}
-	shellDestroyFunc = func(tf *tfexec.Terraform, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+	shellDestroyFunc = func(_ context.Context, tf *tfexec.Terraform, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
 		if filepath.Base(tf.WorkingDir()) == "network" {
 			return shell.ErrDestroySkipped
 		}
@@ -580,7 +594,7 @@ func TestDestroyGroupsRecordsSkippedGroups(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(deplRoot, string(g.Name)), 0755)
 	}
 	withGroupSelection(t, nil, nil)
-	failed, _, skipped, err := destroyGroups(deplRoot, t.TempDir(), bp, &config.YamlCtx{})
+	failed, _, skipped, err := destroyGroups(context.Background(), deplRoot, t.TempDir(), bp, &config.YamlCtx{})
 	if failed || err != nil {
 		t.Fatalf("destroyGroups() = (failed=%v, err=%v), want (false, nil)", failed, err)
 	}
@@ -626,7 +640,7 @@ func TestRunDestroyCmdInvokesClusterDirectorHookAndWarnsOnFailure(t *testing.T) 
 	deplRoot, _ := setupFakeDestroyDeployment(t)
 
 	// 1. Successful Terraform destroy calls deleteClusterDirectorFunc with skippedGroups.
-	destroyGroupsFunc = func(string, string, config.Blueprint, *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
+	destroyGroupsFunc = func(context.Context, string, string, config.Blueprint, *config.YamlCtx) (bool, []string, map[config.GroupName]bool, error) {
 		return false, nil, map[config.GroupName]bool{"network": true}, nil
 	}
 	hookCalls := 0
@@ -655,4 +669,98 @@ func TestRunDestroyCmdInvokesClusterDirectorHookAndWarnsOnFailure(t *testing.T) 
 	if hookCalls != 2 || !strings.Contains(errOut, "gcloud alpha cluster-director clusters delete ctkdemo") {
 		t.Errorf("runDestroyCmd() on CD failure: calls=%d errOut=%q, want warning with manual delete command", hookCalls, errOut)
 	}
+}
+
+func TestDestroyCancellationPropagatesWithoutPromptsOrRetries(t *testing.T) {
+	t.Run("firewall cleanup cancellation propagates non-nil context.Canceled", func(t *testing.T) {
+		origRobust := robustDestroy
+		origCleanup := cleanupFirewallRulesFunc
+		origDestroyTf := destroyTerraformGroupFunc
+		t.Cleanup(func() {
+			robustDestroy = origRobust
+			cleanupFirewallRulesFunc = origCleanup
+			destroyTerraformGroupFunc = origDestroyTf
+		})
+		robustDestroy = true
+		cleanupFirewallRulesFunc = func(_ context.Context, _, _ string) error {
+			return fmt.Errorf("failed to list networks: %w", context.Canceled)
+		}
+		tfCalled := false
+		destroyTerraformGroupFunc = func(_ context.Context, _ string) error {
+			tfCalled = true
+			return nil
+		}
+
+		bp := config.Blueprint{
+			Vars: config.NewDict(map[string]cty.Value{
+				"project_id":      cty.StringVal("p"),
+				"deployment_name": cty.StringVal("d"),
+			}),
+			Groups: []config.Group{{
+				Name:    "network",
+				Modules: []config.Module{{Source: "modules/network/vpc", Kind: config.TerraformKind}},
+			}},
+		}
+		withGroupSelection(t, nil, nil)
+		failed, _, _, err := destroyGroups(context.Background(), t.TempDir(), t.TempDir(), bp, &config.YamlCtx{})
+		if !failed || !errors.Is(err, context.Canceled) {
+			t.Fatalf("destroyGroups() = (failed=%v, err=%v), want (true, context.Canceled)", failed, err)
+		}
+		if tfCalled {
+			t.Error("expected terraform destroy not to run after firewall cleanup cancellation")
+		}
+	})
+
+	t.Run("terraform destroy cancellation breaks without prompting next group", func(t *testing.T) {
+		origDestroyTf := destroyTerraformGroupFunc
+		origAutoApprove := flagAutoApprove
+		t.Cleanup(func() {
+			destroyTerraformGroupFunc = origDestroyTf
+			flagAutoApprove = origAutoApprove
+		})
+		// PromptBeforeApply blocks on stdin in destroyChoice if cancellation does not stop the loop.
+		flagAutoApprove = false
+
+		var calls []string
+		destroyTerraformGroupFunc = func(_ context.Context, groupDir string) error {
+			calls = append(calls, filepath.Base(groupDir))
+			return context.Canceled
+		}
+
+		bp := testBlueprint("us-central1-a") // has 2 groups: network, compute
+		deplRoot := t.TempDir()
+		for _, g := range bp.Groups {
+			_ = os.MkdirAll(filepath.Join(deplRoot, string(g.Name)), 0755)
+		}
+		withGroupSelection(t, nil, nil)
+		failed, _, _, err := destroyGroups(context.Background(), deplRoot, t.TempDir(), bp, &config.YamlCtx{})
+		if !failed || !errors.Is(err, context.Canceled) {
+			t.Fatalf("destroyGroups() = (failed=%v, err=%v), want (true, context.Canceled)", failed, err)
+		}
+		if len(calls) != 1 || calls[0] != "compute" {
+			t.Errorf("expected only first reverse-order group [compute] to run, got %v", calls)
+		}
+	})
+
+	t.Run("confirmAndDeleteFirewallRules aborts loop on cancellation", func(t *testing.T) {
+		origAutoApprove := flagAutoApprove
+		flagAutoApprove = true
+		t.Cleanup(func() { flagAutoApprove = origAutoApprove })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		mockSvc := &mockFirewallDeleter{
+			onDelete: func(_ context.Context, _ string) error {
+				cancel()
+				return context.Canceled
+			},
+		}
+		fws := []*compute.Firewall{{Name: "fw-1"}, {Name: "fw-2"}}
+		err := confirmAndDeleteFirewallRules(ctx, "p", "d", mockSvc, fws)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if len(mockSvc.deleted) != 1 {
+			t.Errorf("expected loop to stop after first canceled delete, deleted=%v", mockSvc.deleted)
+		}
+	})
 }
