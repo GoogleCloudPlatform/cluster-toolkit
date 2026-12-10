@@ -125,6 +125,31 @@ class WaitForStartupStatusTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("startup-script finished with errors", res.stdout)
 
+    def test_startup_script_url_failure_overrides_runner_finished_line(self) -> None:
+        serial = (
+            'Script "startup-script-url" failed with error: exit status 2\n'
+            "Finished running startup scripts\n"
+        )
+        res = self._run_script(serial)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("startup-script finished with errors", res.stdout)
+
+    def test_startup_script_url_failure_overrides_legacy_zero_status(self) -> None:
+        serial = (
+            "google_metadata_script_runner: startup-script exit status 0\n"
+            'Script "startup-script-url" failed with error: exit status 2\n'
+        )
+        res = self._run_script(serial)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("startup-script finished with errors", res.stdout)
+
+    def test_nul_bytes_do_not_hide_finish_marker(self) -> None:
+        serial = "UEFI boot\x00\x00reset\nFinished running startup scripts\n"
+        res = self._run_script(serial)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("startup script runner finished line detected", res.stdout)
+        self.assertNotIn("binary file matches", res.stderr)
+
     def test_ansi_colored_systemd_finished_line(self) -> None:
         serial = (
             "[\x1b[0;32m  OK  \x1b[0m] Finished "
