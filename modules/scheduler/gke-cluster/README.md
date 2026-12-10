@@ -199,8 +199,8 @@ DaemonSet into its own `diagon` namespace on x86 Linux TPU and GPU nodes
 (requires `enable_ml_diagnostics: true`, `namespace != "diagon"`, and GKE
 `1.36.4-gke.1247000` or higher for Workload Monitoring and Auto-Capture;
 optionally set `ml_diagnostics_daemon_image` to pin or mirror the image). For
-full setup details covering APIs, Log Analytics, IAM, verification, and resource
-overhead, see the
+full setup details covering APIs, Observability Analytics, IAM, verification,
+and resource overhead, see the
 [Google Cloud ML Diagnostics guide](../../../docs/ml-diagnostics.md).
 
 ## License

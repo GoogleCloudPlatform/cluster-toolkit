@@ -7,6 +7,7 @@ For official product documentation, see:
 - [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview)
 - [ML Diagnostics with Cluster Toolkit](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit)
 - [ML Diagnostics Python SDK](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/sdk)
+- [ML Diagnostics Workload Monitoring](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring)
 
 For related Cluster Toolkit references, see:
 
@@ -18,7 +19,11 @@ For related Cluster Toolkit references, see:
 
 ### Preview access and regional availability
 
-Google Cloud ML Diagnostics is available in supported regions and may require Preview enrollment depending on your project and environment. Check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for current access requirements and supported regions before deploying.
+Google Cloud ML Diagnostics is generally available (GA) for JAX workloads on GKE (TorchTPU, vLLM, and Tunix on GKE are in Preview, with no allowlist request needed for SDK metrics, programmatic profiling, or on-demand profiling). Slurm, standalone Compute Engine VMs, and daemon-based continuous profiling and automatic capture are in Preview; contact your Google Cloud account team for Preview access.
+
+Enable `enable_ml_diagnostics_daemon` only in supported regions. Currently supported regions for the daemon are `asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, and `us-west1`. Check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) as additional regions are published.
+
+> **Note:** In `us-central1`, daemon registration, on-demand profiling, and continuous profiling work out of the box, while [workload monitoring](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) and auto-capture currently require project allowlisting. Contact your Google Cloud account team to request access.
 
 ### Required Google Cloud APIs
 
@@ -33,9 +38,9 @@ gcloud services enable \
   --project=<PROJECT_ID>
 ```
 
-### Enable Log Analytics (one-time project setup)
+### Enable Observability Analytics (one-time project setup)
 
-Before running diagnostics workloads, enable Log Analytics on the project's `_Default` Cloud Logging bucket. This is a one-time, project-wide change:
+Before running diagnostics workloads, enable Observability Analytics on the project's `_Default` Cloud Logging bucket. This is a one-time, project-wide change and requires the `logging.buckets.update` permission (included in roles such as `roles/logging.configWriter`):
 
 ```bash
 gcloud logging buckets update _Default \
@@ -56,10 +61,14 @@ In private networks or VPC Service Controls perimeters, compute nodes and VMs ne
 
 ## Enabling the ML Diagnostics daemon
 
-Blueprints that integrate the daemon expose the `enable_ml_diagnostics_daemon` variable under `vars:`. Because defaults can vary by blueprint and region, run `./gcluster explain <blueprint.yaml>` (or inspect `vars:` in the blueprint) to check the current default before deploying.
+Every blueprint that integrates the daemon currently defaults `enable_ml_diagnostics_daemon` to `false` (opt-in) under `vars:`. Run `./gcluster explain <blueprint.yaml>` (or inspect `vars:` in the blueprint) to view all customizable variables for a blueprint before deploying.
 
-- **Slurm and standalone VM blueprints** (`examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml`, `examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml`, and `examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml`) default `enable_ml_diagnostics_daemon` to `false` (opt-in).
-- **Overriding the default:** Set `enable_ml_diagnostics_daemon: true` (or `false`) under `vars:` in your deployment YAML file (`-d <deployment.yaml>`):
+Blueprints exposing `enable_ml_diagnostics_daemon`:
+
+- **GKE TPU blueprints:** `examples/gke-tpu-7x/` (`gke-tpu-7x.yaml`, `gke-tpu-7x-advanced.yaml`), `examples/gke-tpu-v6e/` (`gke-tpu-v6e.yaml`, `gke-tpu-v6e-advanced.yaml`), `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`, `examples/gke-tpu-v5e/gke-tpu-v5e.yaml`, and `examples/gke-tpu-v4/gke-tpu-v4.yaml`
+- **Slurm and standalone VM blueprints:** `examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml`, `examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml`, and `examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml`
+
+To opt in, set `enable_ml_diagnostics_daemon: true` under `vars:` in your deployment YAML file (`-d <deployment.yaml>`):
 
 ```yaml
 vars:
@@ -79,14 +88,15 @@ On GKE clusters, the `gke-cluster` module pairs GKE-managed ML Diagnostics with 
   ml_diagnostics_daemon_image: "us-central1-docker.pkg.dev/<PROJECT_ID>/<REPO>/mldiagnostics-daemon@sha256:<64-hex-digest>"
   ```
 
-- **Verification:** Confirm one `Running` pod per x86 TPU or GPU node and check that the logs contain `Received successful DaemonRegistrationResponse from backend`:
+- **Verification:** Confirm one `Running` pod per x86 TPU or GPU node and verify that every daemon pod logged `Received successful DaemonRegistrationResponse from backend` (the `kubectl logs` command below prints one registration line per pod; on clusters with more than 5 accelerator nodes, pass `--max-log-requests=<N>` if `kubectl` caps concurrent log streams):
 
   ```bash
   kubectl get pods -n diagon -l name=diagon-daemon -o wide
-  kubectl logs -n diagon ds/diagon-daemon --tail=50
+  kubectl logs -n diagon -l name=diagon-daemon -c diagon-daemon --prefix --tail=-1 \
+    | grep "Received successful DaemonRegistrationResponse from backend"
   ```
 
-For blueprint-specific examples, see [GKE TPU 7x README](../examples/gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon).
+For blueprint-specific examples, see the [GKE TPU 7x README](../examples/gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v6e README](../examples/gke-tpu-v6e/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v5p README](../examples/gke-tpu-v5p/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v5e README](../examples/gke-tpu-v5e/README.md#optional-google-cloud-ml-diagnostics-daemon), and [GKE TPU v4 README](../examples/gke-tpu-v4/README.md#optional-google-cloud-ml-diagnostics-daemon).
 
 ### Slurm and standalone VMs (`modules/scripts/startup-script`)
 
@@ -132,13 +142,7 @@ ML Diagnostics creates this regional bucket automatically on the first run.
 
 - **Slurm and standalone VMs:** `tpu_sa` and `vm_sa` receive `roles/hypercomputecluster.editor` (alongside `roles/logging.logWriter` and `roles/monitoring.metricWriter`) when `enable_ml_diagnostics_daemon: true`.
 - **GKE:** On ML Diagnostics-enabled GKE blueprints, SDK workloads run under Workload Identity (`workload-identity-k8s-sa`, mapped to `workload_service_account`, which holds `roles/hypercomputecluster.editor`). If a GKE workload using the Python SDK requires `hostNetwork: true` (for example, for multi-slice TPU performance), grant `roles/hypercomputecluster.editor` to `node_pool_service_account`.
-- **Least-privilege custom role alternative:** If you prefer not to grant `roles/hypercomputecluster.editor`, create a custom IAM role with the following permissions and pair it with Cloud Logging and Cloud Monitoring write permissions (`roles/logging.logWriter`, `roles/monitoring.metricWriter`) plus the storage bindings above:
-  - `hypercomputecluster.machineLearningRuns.create`
-  - `hypercomputecluster.machineLearningRuns.delete`
-  - `hypercomputecluster.machineLearningRuns.get`
-  - `hypercomputecluster.machineLearningRuns.list`
-  - `hypercomputecluster.machineLearningRuns.update`
-  - `hypercomputecluster.operations.get`
+- **Least-privilege custom role alternative:** If you prefer not to grant `roles/hypercomputecluster.editor`, create a custom IAM role using the permissions listed in [ML Diagnostics overview: IAM permissions](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview#iam-permissions), and pair it with Cloud Logging and Cloud Monitoring write permissions (`roles/logging.logWriter`, `roles/monitoring.metricWriter`) plus the regional or custom bucket storage bindings above.
 
 ### Custom profile bucket (`gcs_path`)
 
@@ -169,10 +173,10 @@ For full SDK examples, see the [ML Diagnostics Python SDK guide](https://docs.cl
 
 | Feature | GKE | Slurm | Standalone VMs |
 | :--- | :--- | :--- | :--- |
-| Run tracking and metrics | Supported | Supported | Supported |
-| On-demand profiling (port `9999`) | Supported | Supported | Supported |
-| Continuous profiling (TPUs) | Supported | Supported | Supported (TPU VMs) |
-| Workload Monitoring and Auto-Capture | Supported (GKE `1.36.4-gke.1247000+`) | Not supported (GKE-only) | Not supported (GKE-only) |
+| Run tracking and SDK metrics | GA for JAX; Preview for TorchTPU, vLLM, Tunix; daemon not required | Preview; daemon not required | Preview; daemon not required |
+| On-demand profiling (port `9999`) | GA for JAX (Preview for TorchTPU, vLLM, Tunix) via GKE operator without daemon; daemon-assisted in Preview | Preview; requires daemon | Preview; requires daemon |
+| Continuous profiling (TPUs) | Preview; requires daemon | Preview; requires daemon | Preview (TPU VMs); requires daemon |
+| Workload Monitoring and Auto-Capture | Workload Monitoring (GA) and Auto-Capture (Preview, requires daemon); GKE `1.36.4-gke.1247000+` (`us-central1` requires project allowlisting) | Not supported (GKE-only) | Not supported (GKE-only) |
 
 ## Daemon resource overhead
 

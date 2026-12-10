@@ -233,7 +233,7 @@ to install and run the daemon.
 
 For full setup details (including verification commands, custom `gcs_path`
 buckets, and IAM options), see the
-[Cluster Toolkit ML Diagnostics guide](../../../docs/ml-diagnostics.md).
+[Google Cloud ML Diagnostics guide](../../../docs/ml-diagnostics.md).
 
 #### Notes
 
