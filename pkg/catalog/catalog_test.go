@@ -590,7 +590,9 @@ func verifyLLMsFullOutput(t *testing.T, cat Catalog) {
 		t.Errorf("RenderLLMsFullTxt is not deterministic")
 	}
 	for _, want := range []string{
-		"uv tool install google-cloud-cluster-toolkit && gcluster init",
+		"uv tool install google-cloud-cluster-toolkit",
+		"gcluster init --append-instructions",
+		"ai_assisted: true",
 		"### examples/machine-learning/a3-ultragpu-8g/a3ultra-slurm-blueprint.yaml",
 		"gcloud services enable",
 		"lustre.googleapis.com",

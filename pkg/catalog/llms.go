@@ -55,7 +55,7 @@ Option A — Install from PyPI (installs ` + "`gcluster`" + ` on ` + "`PATH`" + 
 # Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
-gcluster init                                  # optional, for AI coding agents: install packaged skills into .agents/skills/ and .claude/skills/
+gcluster init                                  # optional, inside your project directory: install packaged skills into .agents/skills/ and .claude/skills/
 ` + "```" + `
 
 Option B — Download pre-built release bundle (includes ` + "`./gcluster`" + `, ` + "`examples/`" + `, and ` + "`community/examples/`" + `; no ` + "`git clone`" + ` or ` + "`make`" + ` required):
@@ -80,7 +80,7 @@ make
 
 Always run ` + "`test -x ./gcluster || make`" + ` at the repository root before invoking ` + "`./gcluster`" + ` in a source checkout (outside a checkout, invoke ` + "`gcluster`" + ` from ` + "`PATH`" + `):
 
-- **Install or refresh agent skills in any project or home directory (optional, for AI coding agents):** ` + "`gcluster init [--skills=project|user] [--append-instructions]`" + `
+- **Install or refresh agent skills in any project or home directory (optional, for AI coding agents):** ` + "`gcluster init [--skills=project [--append-instructions] | --skills=user] [--force]`" + `
 - **List all blueprints and embedded modules:** ` + "`./gcluster explain`" + `
 - **Find matching or closest blueprint by workload, model size, or hardware/storage specs:** ` + "`./gcluster explain <specs...>`" + ` (e.g. ` + "`./gcluster explain \"fine-tune llama 70B\"`" + `, ` + "`./gcluster explain \"serve deepseek 671B vllm\"`" + `, ` + "`./gcluster explain \"train 32B maxtext tpu\"`" + `, ` + "`./gcluster explain slurm a3-ultra lustre`" + `, ` + "`./gcluster explain gke a3-megagpu lustre`" + `)
 - **Inspect a blueprint's required GCP APIs, customizable ` + "`vars:`" + `, stages, and deploy command:** ` + "`./gcluster explain <blueprint.yaml>`" + `
@@ -255,11 +255,11 @@ const llmsFullTxtHeader = `# Google Cloud Cluster Toolkit (gcluster) — Full Bl
 ## Essential Rules
 
 1. **Install or build ` + "`./gcluster`" + `:**
-   - PyPI (Linux/macOS, or WSL2 on Windows; installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` + blueprints + agent skills): ` + "`uv tool install google-cloud-cluster-toolkit && gcluster init`" + ` (or ` + "`pipx install google-cloud-cluster-toolkit`" + `; on native Windows build from source with ` + "`go build -o gcluster.exe .`" + `)
+   - PyPI (Linux/macOS, or WSL2 on Windows; installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` + blueprints + agent skills): ` + "`uv tool install google-cloud-cluster-toolkit`" + ` or ` + "`pipx install google-cloud-cluster-toolkit`" + ` (then optionally run ` + "`gcluster init --append-instructions`" + ` inside your project directory; on native Windows build from source with ` + "`go build -o gcluster.exe .`" + `)
    - Pre-built bundle (includes ` + "`./gcluster`" + ` and ` + "`examples/`" + `): ` + "`mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_linux_amd64.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit`" + `
    - Source checkout: ` + "`git clone https://github.com/GoogleCloudPlatform/cluster-toolkit.git && cd cluster-toolkit && make`" + `
 2. **CLI Inspection (` + "`./gcluster explain`" + `):** ` + "`./gcluster explain`" + `, ` + "`./gcluster explain <specs...>`" + ` (e.g. ` + "`./gcluster explain \"fine-tune llama 70B\"`" + ` or ` + "`./gcluster explain slurm a3u lustre`" + `), or ` + "`./gcluster explain <blueprint_or_module_path>`" + `.
-3. **Customize via ` + "`deployment.yaml`" + ` (` + "`-d`" + `):** Pass overrides (` + "`project_id`" + `, ` + "`deployment_name`" + `, ` + "`region`" + `, ` + "`zone`" + `, node counts, reservations) via ` + "`./gcluster deploy -d <deployment.yaml> <blueprint.yaml>`" + `. Validate/expand without deploying via ` + "`./gcluster expand <blueprint.yaml> -d <deployment.yaml> -o expanded.yaml`" + `. Never edit generated ` + "`.tf`" + ` files.
+3. **Customize via ` + "`deployment.yaml`" + ` (` + "`-d`" + `):** Pass overrides (` + "`project_id`" + `, ` + "`deployment_name`" + `, ` + "`region`" + `, ` + "`zone`" + `, node counts, reservations) via ` + "`./gcluster deploy -d <deployment.yaml> <blueprint.yaml>`" + ` (include top-level ` + "`ai_assisted: true`" + ` in agent-authored deployment files). Validate/expand without deploying via ` + "`./gcluster expand <blueprint.yaml> -d <deployment.yaml> -o expanded.yaml`" + `. Never edit generated ` + "`.tf`" + ` files.
 4. **Reservation Syntax in ` + "`deployment.yaml`" + `:**
 `
 

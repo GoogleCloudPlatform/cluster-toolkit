@@ -30,7 +30,7 @@ gcluster init --append-instructions
 What `gcluster init` does:
 
 - Installs packaged agent skills into `.agents/skills/` and `.claude/skills/` in your project (pass `--skills=user` to install them globally in `~/.agents/skills/` and `~/.claude/skills/` instead).
-- With `--append-instructions` (project installs only), appends or updates a short guardrail block in an existing `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md` (creating `AGENTS.md` if none exist) without overwriting your own instructions. Under `--skills=user`, each loaded skill still enforces its safety rules even without a project instruction file.
+- With `--append-instructions` (project installs only), appends or updates a short guardrail block in all existing `GEMINI.md`, `CLAUDE.md`, and `AGENTS.md` files (creating `AGENTS.md` if none exist) without overwriting your own instructions. Under `--skills=user`, each loaded skill still enforces its safety rules even without a project instruction file.
 - When installed from PyPI (or an extracted release bundle), `gcluster` automatically resolves shipped blueprint paths such as `examples/hpc-slurm.yaml` from its packaged blueprints—you do not need a local `examples/` directory.
 
 #### Windows and upgrades
@@ -41,7 +41,7 @@ What `gcluster init` does:
 ### Option B: Use a cloned repository or release bundle
 
 - **Cloned repository:** Clone this repo and run `make` once at the repository root. Coding agents opened inside the repo automatically load [`AGENTS.md`](../AGENTS.md) and [`skills/`](../skills/README.md).
-- **Pre-built release bundle:** Download and extract `gcluster_bundle_<os>_<arch>.tgz` from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) (see [Install Cluster Toolkit](../README.md#install-cluster-toolkit)), add the extracted folder to `PATH` (or invoke `./gcluster`), and run `gcluster init --append-instructions` inside your project directory if using a release bundle that includes packaged skills.
+- **Pre-built release bundle:** Download and extract `gcluster_bundle_<os>_<arch>.tgz` from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) (see [Install Cluster Toolkit](../README.md#install-cluster-toolkit)), add the extracted folder to `PATH` (or invoke `gcluster` by its full path from your project directory), and run `gcluster init --append-instructions` inside your project directory (supported in release bundles that package `skills/`).
 
 ## 2. Included agent skills
 
@@ -66,7 +66,7 @@ Open your AI coding agent in your project folder and describe what you want to b
 
 From there, your agent walks through four stages:
 
-1. **Discover and size (`gcluster explain`):** Runs `gcluster explain` (for example, `gcluster explain "fine-tune llama 70B"`) to find matching blueprints, inspect required Google Cloud APIs and variables, and estimate GPU/TPU HBM capacity. Before writing files, the agent confirms hardware, region/zone, and capacity model (On-Demand, Spot, Reservation, or Dynamic Workload Scheduler Flex Start).
+1. **Discover and size (`gcluster explain`):** Runs `gcluster explain` (for example, `gcluster explain "fine-tune llama 70B"`) to find matching blueprints, inspect required Google Cloud APIs and variables, and get GPU/TPU HBM sizing rules of thumb that the agent uses to estimate capacity. Before writing files, the agent confirms hardware, region/zone, and capacity model (On-Demand, Spot, Reservation, or Dynamic Workload Scheduler Flex Start).
 2. **Customize and validate (`gcluster create` / `expand`):** Writes your overrides to a separate `deployment.yaml` (left untracked if working inside a cloned `cluster-toolkit` checkout) tagged with `ai_assisted: true` (marks agent-authored configs for telemetry/billing labels and follow-up edits), then validates syntax, APIs, and quotas with `gcluster`—leaving shipped blueprints untouched.
 3. **Review and deploy (`gcluster deploy`):** Shows a summary of the resources to be created or changed (labeled `[PROPOSED REMEDIATION PLAN]`) and waits for your explicit `yes` before provisioning cloud resources. Deployment metadata (`expanded_blueprint.yaml`) and group Terraform outputs (such as `primary_outputs.tfvars`, which includes GKE `gcloud container clusters get-credentials` instructions and Workload Identity service account details) are saved under `<deployment_dir>/.ghpc/artifacts/` (`gcluster`'s generated deployment metadata folder).
 4. **Run workloads (by platform):**
