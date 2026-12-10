@@ -916,6 +916,37 @@ func TestGKETPUBlueprintsDaemonDefaults(t *testing.T) {
 	t.Run("gke_tpu_7x_expand_and_validate", testGKETPU7xExpandAndValidate)
 }
 
+func assertGKETPU7xDaemonSetting(t *testing.T, bp config.Blueprint, want bool) {
+	t.Helper()
+	foundCluster := false
+	bp.WalkModulesSafe(func(_ config.ModulePath, m *config.Module) {
+		if m.ID != "gke-tpu-7x-cluster" {
+			return
+		}
+		foundCluster = true
+		got, err := bp.Eval(m.Settings.Get("enable_ml_diagnostics_daemon"))
+		if err != nil {
+			t.Fatalf("Eval(enable_ml_diagnostics_daemon): %v", err)
+		}
+		if !got.RawEquals(cty.BoolVal(want)) {
+			t.Errorf("gke-tpu-7x-cluster enable_ml_diagnostics_daemon = %#v, want %v", got, want)
+		}
+	})
+	if !foundCluster {
+		t.Fatal("gke-tpu-7x-cluster module not found after Expand")
+	}
+}
+
+func assertCapturedOutput(t *testing.T, infoOut, errOut, wantInfo, wantWarn string) {
+	t.Helper()
+	if (wantInfo == "" && infoOut != "") || (wantInfo != "" && !strings.Contains(infoOut, wantInfo)) {
+		t.Errorf("stdout=%q, wantInfo=%q", infoOut, wantInfo)
+	}
+	if (wantWarn == "" && errOut != "") || (wantWarn != "" && !strings.Contains(errOut, wantWarn)) {
+		t.Errorf("stderr=%q, wantWarn=%q", errOut, wantWarn)
+	}
+}
+
 func testGKETPU7xExpandAndValidate(t *testing.T) {
 	origFS := sourcereader.ModuleFS
 	sourcereader.ModuleFS = os.DirFS("..").(sourcereader.BaseFS)
@@ -928,12 +959,14 @@ func testGKETPU7xExpandAndValidate(t *testing.T) {
 		"test_zone_in_region", "test_machine_type_in_zone", "test_disk_type_in_zone", "test_reservation_exists",
 	}
 	for _, tc := range []struct {
-		name, region, zone, wantInfo string
-		overrideFalse                bool
+		name, region, zone, wantInfo, wantWarn string
+		overrideDaemon                         cty.Value
+		wantDaemon                             bool
 	}{
-		{"supported_region_silent", "us-central1", "us-central1-a", "", false},
-		{"unsupported_region_case1_info", "europe-west4", "europe-west4-a", `defaults to disabled in region "europe-west4"`, false},
-		{"unsupported_region_explicit_false_silent", "europe-west4", "europe-west4-a", "", true},
+		{"supported_region_silent", "us-central1", "us-central1-a", "", "", cty.NilVal, true},
+		{"unsupported_region_case1_info", "europe-west4", "europe-west4-a", `defaults to disabled in region "europe-west4"`, "", cty.NilVal, false},
+		{"unsupported_region_explicit_false_silent", "europe-west4", "europe-west4-a", "", "", cty.False, false},
+		{"unsupported_region_explicit_true_case2_warn", "europe-west4", "europe-west4-a", "", `Region "europe-west4"`, cty.True, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bp, _, err := config.NewBlueprint("../examples/gke-tpu-7x/gke-tpu-7x.yaml")
@@ -948,8 +981,8 @@ func testGKETPU7xExpandAndValidate(t *testing.T) {
 			} {
 				bp.Vars = bp.Vars.With(k, v)
 			}
-			if tc.overrideFalse {
-				bp.Vars = bp.Vars.With("enable_ml_diagnostics_daemon", cty.False)
+			if tc.overrideDaemon != cty.NilVal {
+				bp.Vars = bp.Vars.With("enable_ml_diagnostics_daemon", tc.overrideDaemon)
 			}
 			for _, name := range skipCloud {
 				bp.SkipValidator(name)
@@ -957,15 +990,14 @@ func testGKETPU7xExpandAndValidate(t *testing.T) {
 			if err := bp.Expand(); err != nil {
 				t.Fatalf("Expand: %v", err)
 			}
+			assertGKETPU7xDaemonSetting(t, bp, tc.wantDaemon)
 			snapshot, restore := logging.CaptureForTesting(t)
 			defer restore()
 			if err := validators.Execute(bp); err != nil {
 				t.Fatalf("validators.Execute: %v", err)
 			}
 			infoOut, errOut := snapshot()
-			if errOut != "" || (tc.wantInfo == "" && infoOut != "") || (tc.wantInfo != "" && !strings.Contains(infoOut, tc.wantInfo)) {
-				t.Errorf("stdout=%q stderr=%q, wantInfo=%q and empty stderr", infoOut, errOut, tc.wantInfo)
-			}
+			assertCapturedOutput(t, infoOut, errOut, tc.wantInfo, tc.wantWarn)
 		})
 	}
 }

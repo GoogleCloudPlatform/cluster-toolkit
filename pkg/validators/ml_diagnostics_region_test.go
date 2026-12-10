@@ -241,9 +241,8 @@ func TestMLDiagnosticsRegionCase1DefaultDisabled(t *testing.T) {
 		{"zone_gated_expr_unsupported", gkeBP(ctyMap{"zone": s("europe-west4-a"), enableMLDiagnosticsDaemonSetting: config.MustParseExpression(`var.zone == "us-central1-a"`).AsValue()}, daemonRef), fullInfo("europe-west4"), nil},
 		{"chained_global_ref", gkeBP(ctyMap{"region": s("asia-northeast1"), "alias": regionExpr, enableMLDiagnosticsDaemonSetting: config.GlobalRef("alias").AsValue()}, daemonRef), fullInfo("asia-northeast1"), nil},
 		{"string_false_region_expr", gkeBP(ctyMap{"region": s("europe-west4"), enableMLDiagnosticsDaemonSetting: config.MustParseExpression(`var.region == "us-central1" ? "true" : "false"`).AsValue()}, daemonRef), fullInfo("europe-west4"), nil},
-		{"broken_unrelated_var_case1_info", gkeBP(ctyMap{"region": s("europe-west4"), enableMLDiagnosticsDaemonSetting: regionExpr, "broken": config.GlobalRef("missing").AsValue()}, daemonRef), fullInfo("europe-west4"), nil},
-		{"broken_unrelated_var_supported_region_zonal_case2_warn", testBP(
-			ctyMap{"region": s("us-central1"), enableMLDiagnosticsDaemonSetting: regionExpr, "broken": config.GlobalRef("missing").AsValue()},
+		{"supported_region_zonal_override_case2_warn", testBP(
+			ctyMap{"region": s("us-central1"), enableMLDiagnosticsDaemonSetting: regionExpr},
 			daemonMod("gke", gkeClusterSrc, ctyMap{"cluster_availability_type": s("ZONAL"), "zone": s("europe-west4-a"), enableMLDiagnosticsDaemonSetting: daemonRef}),
 		), nil, []string{`Region "europe-west4"`, "--skip-validators=test_ml_diagnostics_region"}},
 		{"marked_expr_and_marked_region", gkeBP(ctyMap{"region": s("europe-west4").Mark("sensitive"), enableMLDiagnosticsDaemonSetting: regionExpr.Mark("sensitive")}, daemonRef), fullInfo("europe-west4"), nil},

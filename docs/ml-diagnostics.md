@@ -38,6 +38,8 @@ gcloud services enable \
   --project=<PROJECT_ID>
 ```
 
+Cluster Toolkit automatically runs the non-blocking `test_ml_diagnostics_apis` validator when ML Diagnostics or the daemon is enabled and warns if any required API is disabled. See [Blueprint Validation](blueprint-validation.md) for validator details.
+
 ### Enable Observability Analytics (one-time project setup)
 
 Before running diagnostics workloads, enable Observability Analytics on the project's `_Default` Cloud Logging bucket. This is a one-time, project-wide change and requires the `logging.buckets.update` permission (included in roles such as `roles/logging.configWriter`):
@@ -61,25 +63,25 @@ In private networks or VPC Service Controls perimeters, compute nodes and VMs ne
 
 ## Enabling the ML Diagnostics daemon
 
-Every blueprint that integrates the daemon currently defaults `enable_ml_diagnostics_daemon` to `false` (opt-in) under `vars:`. Run `./gcluster explain <blueprint.yaml>` (or inspect `vars:` in the blueprint) to view all customizable variables for a blueprint before deploying.
+The default value of `enable_ml_diagnostics_daemon` under `vars:` depends on the blueprint and region. Run `./gcluster explain <blueprint.yaml>` (or inspect `vars:` in the blueprint) to view all customizable variables before deploying:
 
-Blueprints exposing `enable_ml_diagnostics_daemon`:
+- **GKE TPU blueprints with region-gated defaults (`true` in supported regions, `false` elsewhere):** `examples/gke-tpu-7x/` (`gke-tpu-7x.yaml`, `gke-tpu-7x-advanced.yaml`), `examples/gke-tpu-v6e/` (`gke-tpu-v6e.yaml`, `gke-tpu-v6e-advanced.yaml`), `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`, and `examples/gke-tpu-v5e/gke-tpu-v5e.yaml`. When `vars.region` is one of the 7 supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`), `enable_ml_diagnostics_daemon` defaults to `true`; in other regions it defaults to `false` and the offline `test_ml_diagnostics_region` validator prints a non-blocking informational notice. If you are re-deploying an existing cluster in a supported region (`gcluster create -w` and `gcluster deploy`) that previously omitted this setting, explicitly set `enable_ml_diagnostics_daemon: false` in `vars:` first unless you are ready to enable the daemon, its required APIs, conditional project IAM bindings, and the `diagon` namespace.
+- **Opt-in blueprints (default `false`):** `examples/gke-tpu-v4/gke-tpu-v4.yaml` (TPU v4 runs in `us-central2`, which is not yet supported; leave disabled for now), `examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml`, `examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml`, and `examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml`.
 
-- **GKE TPU blueprints:** `examples/gke-tpu-7x/` (`gke-tpu-7x.yaml`, `gke-tpu-7x-advanced.yaml`), `examples/gke-tpu-v6e/` (`gke-tpu-v6e.yaml`, `gke-tpu-v6e-advanced.yaml`), `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`, `examples/gke-tpu-v5e/gke-tpu-v5e.yaml`, and `examples/gke-tpu-v4/gke-tpu-v4.yaml` (leave `enable_ml_diagnostics_daemon` disabled for `gke-tpu-v4.yaml` on TPU v4 in `us-central2` for now)
-- **Slurm and standalone VM blueprints:** `examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml`, `examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml`, and `examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml`
-
-To opt in, set `enable_ml_diagnostics_daemon: true` under `vars:` in your deployment YAML file (`-d <deployment.yaml>`):
+To override the blueprint default (to opt in on an opt-in blueprint or unsupported region, or to opt out in a supported region), set `enable_ml_diagnostics_daemon` under `vars:` in your deployment YAML file (`-d <deployment.yaml>`):
 
 ```yaml
 vars:
-  enable_ml_diagnostics_daemon: true
+  enable_ml_diagnostics_daemon: true # or false to opt out
 ```
+
+Explicitly enabling `enable_ml_diagnostics_daemon: true` in an unsupported region emits a non-blocking warning via `test_ml_diagnostics_region`.
 
 ### GKE (`modules/scheduler/gke-cluster`)
 
-On GKE clusters, the `gke-cluster` module pairs GKE-managed ML Diagnostics with the optional `diagon-daemon` DaemonSet:
+On GKE clusters, the `gke-cluster` module pairs GKE-managed ML Diagnostics with the `diagon-daemon` DaemonSet:
 
-- **Required cluster settings and GKE versions:** `enable_ml_diagnostics_daemon: true` requires `enable_ml_diagnostics: true` (which in turn requires `configure_workload_identity_sa: true`). ML Diagnostics requires GKE `1.35.0-gke.3065000` or higher (supporting continuous TPU profiling and on-demand profiling). Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher; on clusters targeting `1.35.`, enabling the daemon emits a non-blocking version warning while continuous and on-demand profiling remain functional. Set `version_prefix: "1.36."` (or later) to use Workload Monitoring and Auto-Capture.
+- **Required cluster settings and GKE versions:** `enable_ml_diagnostics_daemon: true` requires `enable_ml_diagnostics: true` (which in turn requires `configure_workload_identity_sa: true`). ML Diagnostics requires GKE `1.35.0-gke.3065000` or higher (supporting continuous TPU profiling and on-demand profiling). Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher; on clusters targeting `1.35.`, enabling the daemon emits a non-blocking version warning while continuous and on-demand profiling remain functional. New clusters using the 6 region-gated GKE TPU blueprints default `version_prefix` to `"1.36."` (while `gke-tpu-v4.yaml` stays on `"1.35."`); existing GKE `1.35` clusters stay on their current minor version until upgraded.
 - **Dedicated `diagon` namespace:** Enabling the daemon deploys the `diagon-daemon` DaemonSet into its own `diagon` namespace and schedules pods on x86 (`amd64`) Linux TPU and GPU nodes. Because Terraform creates and deletes the `diagon` namespace alongside the daemon, never set the cluster `namespace` (`user_namespace`) to `diagon` and do not deploy other workloads into it. If a manually created `diagon` namespace already exists on the cluster, confirm it is empty and delete it before deploying (`kubectl delete namespace diagon`).
 - **Rollout behavior:** Terraform applies the DaemonSet manifest without waiting for daemon pods to become ready (`wait_for_rollout = false`).
 - **Image pinning and private mirroring:** `ml_diagnostics_daemon_image` defaults to `us-central1-docker.pkg.dev/hypercomputediagon-release/daemon-docker/mldiagnostics-daemon:latest`. To pin a specific version or pull from a private Artifact Registry mirror, set `ml_diagnostics_daemon_image` on the `gke-cluster` module to a full image reference with a `:tag` or `@sha256:` digest. Avoid pinning `1.0.1`, which exceeds the container's `256Mi` memory limit during continuous profiling:
@@ -96,7 +98,7 @@ On GKE clusters, the `gke-cluster` module pairs GKE-managed ML Diagnostics with 
     | grep "Received successful DaemonRegistrationResponse from backend"
   ```
 
-For blueprint-specific examples, see the [GKE TPU 7x README](../examples/gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v6e README](../examples/gke-tpu-v6e/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v5p README](../examples/gke-tpu-v5p/README.md#optional-google-cloud-ml-diagnostics-daemon), [GKE TPU v5e README](../examples/gke-tpu-v5e/README.md#optional-google-cloud-ml-diagnostics-daemon), and [GKE TPU v4 README](../examples/gke-tpu-v4/README.md#optional-google-cloud-ml-diagnostics-daemon).
+For blueprint-specific examples, see the [GKE TPU 7x README](../examples/gke-tpu-7x/README.md#google-cloud-ml-diagnostics-daemon), [GKE TPU v6e README](../examples/gke-tpu-v6e/README.md#google-cloud-ml-diagnostics-daemon), [GKE TPU v5p README](../examples/gke-tpu-v5p/README.md#google-cloud-ml-diagnostics-daemon), [GKE TPU v5e README](../examples/gke-tpu-v5e/README.md#google-cloud-ml-diagnostics-daemon), and [GKE TPU v4 README](../examples/gke-tpu-v4/README.md#optional-google-cloud-ml-diagnostics-daemon).
 
 ### Slurm and standalone VMs (`modules/scripts/startup-script`)
 

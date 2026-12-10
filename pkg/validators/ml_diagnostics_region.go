@@ -82,41 +82,27 @@ func unwrapDaemonGlobalRefs(bp config.Blueprint, val cty.Value) (cty.Value, bool
 	}
 }
 
-// regionGatedDaemonExpr returns the leaf expression value and true when val
-// (directly or via global variable references) is an HCL expression referencing
-// only vars.region and/or vars.zone.
-func regionGatedDaemonExpr(bp config.Blueprint, val cty.Value) (cty.Value, bool) {
+// isRegionGatedDaemonExpr returns true when val (directly or via global variable
+// references) is an HCL expression referencing only vars.region and/or vars.zone.
+func isRegionGatedDaemonExpr(bp config.Blueprint, val cty.Value) bool {
 	unwrapped, ok := unwrapDaemonGlobalRefs(bp, val)
 	if !ok {
-		return cty.NilVal, false
+		return false
 	}
 	expr, ok := config.IsExpressionValue(unwrapped)
 	if !ok || len(expr.References()) == 0 {
-		return cty.NilVal, false
+		return false
 	}
 	for _, ref := range expr.References() {
 		if !ref.GlobalVar || (ref.Name != "region" && ref.Name != "zone") {
-			return cty.NilVal, false
+			return false
 		}
 	}
-	return unwrapped, true
+	return true
 }
 
-func evalScopedRegionExpr(bp config.Blueprint, exprVal cty.Value) cty.Value {
-	vars := map[string]cty.Value{}
-	for _, k := range []string{"region", "zone"} {
-		if v := evalUnmarked(bp, bp.Vars.Get(k)); v != cty.NilVal {
-			vars[k] = v
-		}
-	}
-	return evalUnmarked(config.Blueprint{Vars: config.NewDict(vars)}, exprVal)
-}
-
-func evalMLDiagnosticsDaemonBool(bp config.Blueprint, val, regionExpr cty.Value, isRegionGated bool) (bool, bool) {
+func evalMLDiagnosticsDaemonBool(bp config.Blueprint, val cty.Value) (bool, bool) {
 	v := evalUnmarked(bp, val)
-	if (v == cty.NilVal || !v.IsKnown()) && isRegionGated {
-		v = evalScopedRegionExpr(bp, regionExpr)
-	}
 	if v == cty.NilVal || !v.IsKnown() || v.IsNull() || (v.Type() != cty.Bool && v.Type() != cty.String) {
 		return false, false
 	}
@@ -128,8 +114,8 @@ func evalMLDiagnosticsDaemonBool(bp config.Blueprint, val, regionExpr cty.Value,
 }
 
 func classifyDaemonSetting(bp config.Blueprint, val cty.Value) daemonSettingState {
-	regionExpr, isRegionGated := regionGatedDaemonExpr(bp, val)
-	if on, ok := evalMLDiagnosticsDaemonBool(bp, val, regionExpr, isRegionGated); ok {
+	isRegionGated := isRegionGatedDaemonExpr(bp, val)
+	if on, ok := evalMLDiagnosticsDaemonBool(bp, val); ok {
 		if on {
 			return daemonSettingEnabled
 		}
