@@ -15,7 +15,11 @@
 package telemetry
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
 	"strings"
 	"testing"
 )
@@ -252,6 +256,70 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := getErrorType(errors.New(tc.msg)); got != tc.want {
 				t.Errorf("getErrorType(%q) = %s, want %s", tc.msg, got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeTimeoutNetErr struct{ msg string }
+
+func (e fakeTimeoutNetErr) Error() string   { return e.msg }
+func (e fakeTimeoutNetErr) Timeout() bool   { return true }
+func (e fakeTimeoutNetErr) Temporary() bool { return true }
+
+func TestClusterDirectorWrappedErrorCategories(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "wrapped context.DeadlineExceeded stays CD timeout",
+			err:  fmt.Errorf("could not export %q to Cluster Director: %w", "demo", context.DeadlineExceeded),
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "wrapped context.Canceled stays CD canceled",
+			err:  fmt.Errorf("could not export %q to Cluster Director: %w", "demo", context.Canceled),
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "wrapped os.ErrPermission on local marker stays CD failed",
+			err:  fmt.Errorf("could not read Cluster Director marker /tmp/demo/cluster-director-export.json: %w", os.ErrPermission),
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "wrapped net.OpError connection refused stays CD failed",
+			err: fmt.Errorf("could not export %q to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: %w",
+				"demo", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}),
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "wrapped net.Error timeout stays CD timeout",
+			err: fmt.Errorf("could not export %q to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: %w",
+				"demo", fakeTimeoutNetErr{msg: "i/o timeout"}),
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "non-CD wrapped context.DeadlineExceeded stays generic timeout",
+			err:  fmt.Errorf("terraform apply failed: %w", context.DeadlineExceeded),
+			want: ErrTypeTimeout,
+		},
+		{
+			name: "non-CD wrapped os.ErrPermission stays generic permission denied",
+			err:  fmt.Errorf("cannot read blueprint: %w", os.ErrPermission),
+			want: ErrTypePermissionDenied,
+		},
+		{
+			name: "non-CD wrapped net.OpError stays generic network error",
+			err:  fmt.Errorf("download failed: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}),
+			want: ErrTypeNetwork,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := getErrorType(tc.err); got != tc.want {
+				t.Errorf("getErrorType(%v) = %s, want %s", tc.err, got, tc.want)
 			}
 		})
 	}

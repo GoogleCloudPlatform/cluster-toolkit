@@ -1317,11 +1317,12 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 		if err := removeMarker(artifactsDir); err != nil {
 			return "", fmt.Errorf("could not clear Cluster Director marker for %q: %w", m.ClusterName, err)
 		}
-		return StatusDeleted, nil
+		return StatusSkipped, nil // record already absent: only the local marker was cleared
 	}
 
 	logging.Info("Deleting exported cluster %q from Cluster Director (project %q, region %q)...", m.ClusterName, m.ProjectID, m.Region)
 	op, err := client.DeleteCluster(ctx, m.ProjectID, m.Region, m.ClusterName)
+	status := StatusDeleted
 	switch {
 	case err == nil:
 		if err := waitClusterDirectorOp(ctx, client, op, waitBudget(explicit)); err != nil {
@@ -1330,6 +1331,7 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 		logging.Info("Deleted exported cluster %q from Cluster Director.", m.ClusterName)
 	case IsNotFound(err):
 		logging.Info("Cluster %q is not found in Cluster Director, nothing to do.", m.ClusterName)
+		status = StatusSkipped
 	default:
 		return "", formatDeleteError(m, err)
 	}
@@ -1340,7 +1342,7 @@ func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.B
 	if err := removeMarker(artifactsDir); err != nil {
 		return "", fmt.Errorf("deleted %q from Cluster Director but could not clear its record: %w", m.ClusterName, err)
 	}
-	return StatusDeleted, nil
+	return status, nil
 }
 
 func shrinkClusterDirectorExport(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker, survivingStates []*tfjson.State) (string, error) {

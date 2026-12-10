@@ -268,13 +268,15 @@ def verify_deleted(
             f"Expected HTTP 404 from Cluster Director after destroy for cluster {cluster_name!r} "
             f"(project={project_id!r}, region={region!r}), got HTTP {status}: {body}"
         )
-    if isinstance(body, dict) and isinstance(body.get("error"), dict):
-        err_status = body["error"].get("status")
-        if err_status is not None and err_status != "NOT_FOUND":
-            raise AssertionError(
-                f"Expected error.status='NOT_FOUND' on HTTP 404 from Cluster Director for "
-                f"cluster {cluster_name!r}, got {err_status!r}: {body}"
-            )
+    if not (
+        isinstance(body, dict)
+        and isinstance(body.get("error"), dict)
+        and body["error"].get("status") == "NOT_FOUND"
+    ):
+        raise AssertionError(
+            f"Expected JSON error.status='NOT_FOUND' on HTTP 404 from Cluster Director for "
+            f"cluster {cluster_name!r}, got: {body!r}"
+        )
 
     print(
         f"Verified Cluster Director export deleted: projects/{project_id}/locations/{region}"

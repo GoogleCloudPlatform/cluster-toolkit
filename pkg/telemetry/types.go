@@ -113,6 +113,8 @@ const (
 	EXPORT_TO_CLUSTER_DIRECTOR = "CLUSTER_TOOLKIT_EXPORT_TO_CLUSTER_DIRECTOR"
 	// CLUSTER_DIRECTOR_STATUS records the outcome of the Cluster Director
 	// lifecycle hook (exported, updated, deleted, shrunk, skipped, failed, or "").
+	// Warned failures on `destroy` and implicit-default `deploy` record "failed"
+	// while EXIT_CODE stays "0" and ERROR_TYPE stays "".
 	CLUSTER_DIRECTOR_STATUS = "CLUSTER_TOOLKIT_CLUSTER_DIRECTOR_STATUS"
 	EXPLAIN_TARGET          = "CLUSTER_TOOLKIT_EXPLAIN_TARGET"
 	IS_TEST_DATA            = "CLUSTER_TOOLKIT_IS_TEST_DATA"

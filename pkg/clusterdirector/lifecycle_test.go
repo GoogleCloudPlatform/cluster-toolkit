@@ -2642,3 +2642,123 @@ func TestDeleteOnStatusNoOpShrink(t *testing.T) {
 	}
 	assertSingleStatus(t, "shrink 404 not found", *statuses, StatusSkipped)
 }
+
+func TestStatusWireContract(t *testing.T) {
+	want := map[string]string{
+		"StatusExported": "exported",
+		"StatusUpdated":  "updated",
+		"StatusDeleted":  "deleted",
+		"StatusShrunk":   "shrunk",
+		"StatusSkipped":  "skipped",
+		"StatusFailed":   "failed",
+	}
+	got := map[string]string{
+		"StatusExported": StatusExported,
+		"StatusUpdated":  StatusUpdated,
+		"StatusDeleted":  StatusDeleted,
+		"StatusShrunk":   StatusShrunk,
+		"StatusSkipped":  StatusSkipped,
+		"StatusFailed":   StatusFailed,
+	}
+	for name, expected := range want {
+		if got[name] != expected {
+			t.Errorf("%s = %q, want telemetry wire value %q", name, got[name], expected)
+		}
+	}
+}
+
+func TestDeleteOnStatusAlreadyGone(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	bp := testBlueprint("us-central1-a")
+	marker := Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+	notFound := `{"error":{"code":404,"status":"NOT_FOUND","message":"gone"}}`
+
+	// 1. Record already gone before destroy (GET 404) -> StatusSkipped, marker cleared.
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, marker)
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, notFound)
+	})
+	statuses, onStatus := recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("already-gone Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "already gone (GET 404)", *statuses, StatusSkipped)
+	if _, ok, _ := readMarker(artDir); ok {
+		t.Error("marker not cleared after already-gone Delete()")
+	}
+
+	// 2. Record removed between GET and DELETE (DELETE 404) -> StatusSkipped.
+	artDir = t.TempDir()
+	_ = writeMarker(artDir, marker)
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, notFound)
+	})
+	statuses, onStatus = recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("DELETE-404 Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "already gone (DELETE 404)", *statuses, StatusSkipped)
+}
+
+func TestDeleteOnStatusShrinkCrossProjectRetry(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) {
+		return &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+			Resources: []*tfjson.StateResource{
+				{Mode: tfjson.ManagedResourceMode, Type: "google_compute_instance", AttributeValues: map[string]any{"name": "vm-1"}},
+				{
+					Mode: tfjson.DataResourceMode,
+					Type: "google_compute_subnetwork",
+					AttributeValues: map[string]any{
+						"self_link": "https://www.googleapis.com/compute/v1/projects/host-proj/regions/us-central1/subnetworks/shared-sub",
+						"network":   "https://www.googleapis.com/compute/v1/projects/host-proj/global/networks/shared-vpc",
+					},
+				},
+			},
+		}}}, nil
+	})
+	bp := testBlueprint("us-central1-a")
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+
+	patches := 0
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodPatch:
+			patches++
+			if patches == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"cannot access network in projects/host-proj"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"name":"operations/op-shrink-retry","done":true}`)
+		}
+	})
+
+	statuses, onStatus := recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{
+		DeplRoot:        t.TempDir(),
+		ArtifactsDir:    artDir,
+		Blueprint:       bp,
+		IsGroupSelected: groupSelector([]string{"compute"}, nil),
+		OnStatus:        onStatus,
+	}); err != nil {
+		t.Fatalf("cross-project shrink retry Delete() failed: %v", err)
+	}
+	if patches != 2 {
+		t.Errorf("PATCH count = %d, want 2", patches)
+	}
+	assertSingleStatus(t, "cross-project shrink retry", *statuses, StatusShrunk)
+	m, ok, err := readMarker(artDir)
+	if err != nil || !ok || !m.SkipCrossProjectNetworks {
+		t.Errorf("marker after cross-project shrink retry = (%+v, ok=%v, err=%v), want SkipCrossProjectNetworks=true", m, ok, err)
+	}
+}

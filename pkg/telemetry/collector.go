@@ -540,6 +540,12 @@ func getErrorType(err error) string {
 		return ""
 	}
 
+	errMsgExact := err.Error()
+	errMsg := strings.ToLower(errMsgExact)
+	if cat := getClusterDirectorErrorType(err, errMsg); cat != "" {
+		return cat
+	}
+
 	// Standard Go error checks
 	for _, m := range exactErrMatchers {
 		if errors.Is(err, m.target) {
@@ -556,8 +562,6 @@ func getErrorType(err error) string {
 		return ErrTypeNetwork
 	}
 
-	errMsgExact := err.Error()
-	errMsg := strings.ToLower(errMsgExact)
 	if cat := getExtendedErrorType(errMsgExact, errMsg); cat != "" {
 		return cat
 	}

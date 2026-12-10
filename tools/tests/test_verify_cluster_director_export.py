@@ -305,11 +305,18 @@ class VerifyClusterDirectorExportTest(unittest.TestCase):
                 vcd.verify_deleted(depl_dir, "my-proj", "us-central1", "e2eabc123", token="fake-token")
             mock_get.assert_called_once_with("my-proj", "us-central1", "e2eabc123", "fake-token")
 
-            with mock.patch.object(
-                vcd, "get_cluster", return_value=(404, {"error": {"code": 404, "status": "UNIMPLEMENTED"}})
+            for bad_body in (
+                {"error": {"code": 404, "status": "UNIMPLEMENTED"}},
+                {},
+                {"error": {"code": 404}},
+                "<html>404 Not Found</html>",
             ):
-                with self.assertRaisesRegex(AssertionError, "NOT_FOUND"):
-                    vcd.verify_deleted(depl_dir, "my-proj", "us-central1", "e2eabc123", token="fake-token")
+                with self.subTest(bad_body=bad_body):
+                    with mock.patch.object(vcd, "get_cluster", return_value=(404, bad_body)):
+                        with self.assertRaisesRegex(AssertionError, "NOT_FOUND"):
+                            vcd.verify_deleted(
+                                depl_dir, "my-proj", "us-central1", "e2eabc123", token="fake-token"
+                            )
 
     def test_verify_deleted_marker_still_present_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -361,7 +368,7 @@ class VerifyClusterDirectorExportTest(unittest.TestCase):
 
             os.remove(marker)
             with mock.patch.object(vcd, "get_access_token", return_value="fake-token"), mock.patch.object(
-                vcd, "get_cluster", return_value=(404, {})
+                vcd, "get_cluster", return_value=(404, {"error": {"code": 404, "status": "NOT_FOUND"}})
             ):
                 rc = vcd.main(
                     [

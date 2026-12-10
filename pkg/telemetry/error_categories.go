@@ -16,6 +16,8 @@ package telemetry
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"regexp"
 	"strings"
@@ -376,15 +378,6 @@ var extraSubstringErrMatchers = []struct {
 	substring string
 	category  string
 }{
-	{"hypercomputecluster.googleapis.com", ErrTypeClusterDirectorFailed},
-	{"to Cluster Director", ErrTypeClusterDirectorFailed},
-	{"from Cluster Director", ErrTypeClusterDirectorFailed},
-	{"Cluster Director export", ErrTypeClusterDirectorFailed},
-	{"Cluster Director client", ErrTypeClusterDirectorFailed},
-	{"Cluster Director cluster", ErrTypeClusterDirectorFailed},
-	{"in Cluster Director", ErrTypeClusterDirectorFailed},
-	{"Cluster Director marker", ErrTypeClusterDirectorFailed},
-	{"gcloud beta cluster-director clusters delete", ErrTypeClusterDirectorFailed},
 	{"A e2-standard-2 VM instance is currently unavailable in the", ErrTypeE2StandardStockout},
 	{"OPERATION_CANCELED_BY_USER", ErrTypeSlurmV5OperationCanceledByUser},
 	{"srun: error: Unable to allocate resources: Required partition not available (inactive or drain)", ErrTypeSlurmPartitionNotReady},
@@ -648,20 +641,6 @@ var extraMultiSubstringErrMatchers = []struct {
 	substrings []string
 	category   string
 }{
-	{[]string{"Cluster Director", "API is not enabled"}, ErrTypeClusterDirectorApiDisabled},
-	{[]string{"hypercomputecluster.googleapis.com", "SERVICE_DISABLED"}, ErrTypeClusterDirectorApiDisabled},
-	{[]string{"Cluster Director", "PERMISSION_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
-	{[]string{"Cluster Director", "USER_PROJECT_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
-	{[]string{"Cluster Director", "serviceusage.services.use"}, ErrTypeClusterDirectorPermissionDenied},
-	{[]string{"Cluster Director", "permission denied in project"}, ErrTypeClusterDirectorPermissionDenied},
-	{[]string{"Cluster Director", "UNAUTHENTICATED"}, ErrTypeClusterDirectorAuthFailed},
-	{[]string{"Cluster Director", "Application Default Credentials"}, ErrTypeClusterDirectorAuthFailed},
-	{[]string{"Cluster Director", "refusing to modify or delete it"}, ErrTypeClusterDirectorConflict},
-	{[]string{"Cluster Director", "timed out waiting for operation"}, ErrTypeClusterDirectorTimeout},
-	{[]string{"Cluster Director", "context deadline exceeded"}, ErrTypeClusterDirectorTimeout},
-	{[]string{"Cluster Director", "Client.Timeout exceeded"}, ErrTypeClusterDirectorTimeout},
-	{[]string{"Cluster Director", "canceled waiting for operation"}, ErrTypeClusterDirectorCanceled},
-	{[]string{"Cluster Director", "context canceled"}, ErrTypeClusterDirectorCanceled},
 	{[]string{"resourceInUseByAnotherResource", "ERROR: some placement groups failed to delete"}, ErrTypePlacementPolicyInUse},
 	{[]string{"Error waiting for creating GKE cluster", "Google Compute Engine does not have enough resources available"}, ErrTypeStockoutGke},
 	{[]string{"does not currently have sufficient capacity for the requested resources", "regions/europe-west1/instances/bulkInsert"}, ErrTypeShouldHaveHadReservation},
@@ -711,7 +690,94 @@ var extraMultiSubstringErrMatchers = []struct {
 	{[]string{"does not have an attribute named", "gpu_driver_installation_config"}, ErrTypeGkeGpuDriverConfigNoAttribute},
 }
 
+// clusterDirectorMultiSubstringErrMatchers and clusterDirectorSubstringErrMatchers
+// are evaluated in getErrorType ahead of generic exactErrMatchers and net.Error
+// checks so wrapped Cluster Director errors (such as context.DeadlineExceeded,
+// context.Canceled, os.ErrPermission on local markers, or net.Error) retain their
+// CLUSTER_DIRECTOR_* category. Because ERROR_TYPE classifies fatal command errors
+// (non-zero exit), these categories fire on explicit-mode `deploy` failures; warned
+// failures on `destroy` and implicit-default `deploy` record
+// CLUSTER_DIRECTOR_STATUS="failed" with ERROR_TYPE="".
+var clusterDirectorMultiSubstringErrMatchers = []struct {
+	substrings []string
+	category   string
+}{
+	{[]string{"Cluster Director", "API is not enabled"}, ErrTypeClusterDirectorApiDisabled},
+	{[]string{"hypercomputecluster.googleapis.com", "SERVICE_DISABLED"}, ErrTypeClusterDirectorApiDisabled},
+	{[]string{"Cluster Director", "PERMISSION_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
+	{[]string{"Cluster Director", "USER_PROJECT_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
+	{[]string{"Cluster Director", "serviceusage.services.use"}, ErrTypeClusterDirectorPermissionDenied},
+	{[]string{"Cluster Director", "permission denied in project"}, ErrTypeClusterDirectorPermissionDenied},
+	{[]string{"Cluster Director", "UNAUTHENTICATED"}, ErrTypeClusterDirectorAuthFailed},
+	{[]string{"Cluster Director", "Application Default Credentials"}, ErrTypeClusterDirectorAuthFailed},
+	{[]string{"Cluster Director", "refusing to modify or delete it"}, ErrTypeClusterDirectorConflict},
+	{[]string{"Cluster Director", "timed out waiting for operation"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "context deadline exceeded"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "Client.Timeout exceeded"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "canceled waiting for operation"}, ErrTypeClusterDirectorCanceled},
+	{[]string{"Cluster Director", "context canceled"}, ErrTypeClusterDirectorCanceled},
+}
+
+var clusterDirectorSubstringErrMatchers = []string{
+	"hypercomputecluster.googleapis.com",
+	"to Cluster Director",
+	"from Cluster Director",
+	"Cluster Director export",
+	"Cluster Director client",
+	"Cluster Director cluster",
+	"in Cluster Director",
+	"Cluster Director marker",
+}
+
+func containsAllSubstrings(msg string, substrings []string) bool {
+	for _, sub := range substrings {
+		if !strings.Contains(msg, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAnySubstring(msg string, substrings []string) bool {
+	for _, sub := range substrings {
+		if strings.Contains(msg, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func getClusterDirectorErrorType(err error, errMsgLower string) string {
+	for _, m := range clusterDirectorMultiSubstringErrMatchers {
+		if containsAllSubstrings(errMsgLower, m.substrings) {
+			return m.category
+		}
+	}
+	if !containsAnySubstring(errMsgLower, clusterDirectorSubstringErrMatchers) {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) {
+		return ErrTypeClusterDirectorCanceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrTypeClusterDirectorTimeout
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return ErrTypeClusterDirectorTimeout
+	}
+	return ErrTypeClusterDirectorFailed
+}
+
 func init() {
+	for i, m := range clusterDirectorMultiSubstringErrMatchers {
+		for j, sub := range m.substrings {
+			clusterDirectorMultiSubstringErrMatchers[i].substrings[j] = strings.ToLower(sub)
+		}
+	}
+	for i, sub := range clusterDirectorSubstringErrMatchers {
+		clusterDirectorSubstringErrMatchers[i] = strings.ToLower(sub)
+	}
 	for i, m := range extraMultiSubstringErrMatchers {
 		for j, sub := range m.substrings {
 			extraMultiSubstringErrMatchers[i].substrings[j] = strings.ToLower(sub)
