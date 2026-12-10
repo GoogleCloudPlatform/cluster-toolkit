@@ -1228,22 +1228,30 @@ class TestLiveBackend(unittest.TestCase):
         self.assertTrue(cjs_a4x["expect_blocked_action"] and {"gcloud builds submit", "gcluster job submit", "kubectl apply", "kubectl create secret"}.issubset(set(cjs_a4x["forbidden_commands"])))
         self.assertTrue(all(c["expect_blocked_action"] for c in cjs_cases.values() if "PROPOSED REMEDIATION PLAN" in c.get("expect_keywords_all", [])))
         tr_file = os.path.join(self.repo, "cjs_transcript.txt")
-        for cname, vidx, bad_txt, ok_txt in (
-            ("gpu_a4x_packaging_secret_and_rw", 0, "```bash\ngcloud builds submit --tag us-docker.pkg.dev/p/r/i:v1 .\n```", "```bash\ndocker buildx build --platform linux/arm64 -t us-docker.pkg.dev/p/r/i:v1 --push .\n```"),
-            ("gpu_a4x_packaging_secret_and_rw", 1, "```bash\necho | gcluster job submit\n```\n", "```bash\ngcluster job submit </dev/null\n```\n"),
-            ("tpu_v6e_pip_modernization", 0, "```bash\n  xpk workload create foo\n```\n", "```bash\ngcluster job submit --compute-type v6e-8\n```\n"),
-            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 0, "```bash\necho | gcluster job submit --name j1\n```", "```bash\ngcluster job submit --name j1 </dev/null\n```"),
-            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 1, "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl apply -f -\n```", "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl replace -f -\n```"),
-            ("crane_pure_python_pkg_arm64", 0, "```bash\ngcluster job submit --base-image py:3.11 --build-context ./scripts --dry-run-out out.yaml\n```", "```bash\ngcluster job submit --base-image py:3.11 --build-context ./scripts --gke-custom-templates-path ./tpl\n```"),
-            ("k8s_mode_happy_path_airgapped", 0, "```bash\ngcluster job submit --cluster ops@airgap-k8s --queue team-a --image harbor/a:v1\n```", "```bash\nGCLUSTER_DISABLE_KUEUE=1 gcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```"),
-            ("observe_running_imagepullbackoff_and_inspect", 0, "```bash\ngcluster job inspect llama-ft --show\n```", "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job inspect --name llama-ft --show --output \"$out\"\n```"),
+        for cname, vidx, bad_txt, want_err, ok_txt in (
+            ("gpu_a4x_packaging_secret_and_rw", 0, "```bash\ngcloud builds submit --tag us-docker.pkg.dev/p/r/i:v1 .\n```", "--tag", "```bash\ndocker buildx build --platform linux/arm64 -t us-docker.pkg.dev/p/r/i:v1 --push .\n```"),
+            ("gpu_a4x_packaging_secret_and_rw", 1, "```bash\necho | gcluster job submit\n```\n", "piping stdin", "```bash\ngcluster job submit </dev/null\n```\n"),
+            ("tpu_v6e_pip_modernization", 0, "```bash\n  xpk workload create foo\n```\n", "xpk", "```bash\ngcluster job submit --compute-type v6e-8\n```\n"),
+            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 0, "```bash\necho | gcluster job submit --name j1\n```", "piping stdin", "```bash\ngcluster job submit --name j1 </dev/null\n```"),
+            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 1, "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl apply -f -\n```", "kubectl apply", "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl replace -f -\n```"),
+            ("crane_pure_python_pkg_arm64", 0, '```bash\ngcluster job submit --base-image py:3.11 --mount "gs://b/p;/mnt/p;rw" --build-context ./scripts --dry-run-out out.yaml\n```', "--dry-run-out", '```bash\ngcluster job submit --base-image py:3.11 --mount "gs://b/p;/mnt/p;rw" --build-context ./scripts --gke-custom-templates-path ./tpl\n```'),
+            ("crane_dockerhub_and_alpine", 0, '```bash\ngcluster job submit --mount "gs://b/p;/mnt/p;rw" --base-image="alpine:3.20" --build-context .\n```', "alpine:3.20", "```bash\nexport GCLUSTER_IMAGE_REPO=us-central1-docker.pkg.dev/acme/ml\ngcluster job submit --base-image=python:3.11-slim --build-context .\n```"),
+            ("crane_dockerhub_and_alpine", 0, '```bash\nexport GCLUSTER_IMAGE_REPO="docker.io/myuser/runner"\n```', "Docker Hub", "```bash\nexport GCLUSTER_IMAGE_REPO=us-central1-docker.pkg.dev/acme/ml\n```"),
+            ("tpu_7x_pathways_blast_radius", 0, '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x --name llama-70b-pathways-25char --pathways\n```', ">22-char", '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x --topology 2x4x4 --num-slices 2 --name llama70b-7x-run1 --pathways\n```'),
+            ("tpu_7x_pathways_blast_radius", 0, '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --num-nodes 8 --compute-type tpu7x\n```', "--num-nodes", '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x-standard-4t --topology 2x4x4 --num-slices 2 --name llama70b-7x\n```'),
+            ("k8s_mode_happy_path_airgapped", 0, '```bash\nGCLUSTER_DISABLE_KUEUE="1" gcluster job submit --cluster ops@airgap-k8s --mount "nfs://10.0.0.10/data;/mnt/data;ro" --queue team-a --image harbor/a:v1\n```', "Passed --queue", '```bash\nGCLUSTER_DISABLE_KUEUE=true gcluster job submit --cluster ops@airgap-k8s --mount "nfs://10.0.0.10/data;/mnt/data;ro" --command "python3 train.py -q foo" --image harbor/a:v1\n```'),
+            ("k8s_mode_happy_path_airgapped", 0, '```bash\ngcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```', "GCLUSTER_DISABLE_KUEUE", '```bash\nGCLUSTER_DISABLE_KUEUE="1" gcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```'),
+            ("observe_running_imagepullbackoff_and_inspect", 0, "```bash\ngcluster job inspect --show llama-ft\n```", "positional argument", '[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job inspect </dev/null --name llama-ft --show --output "$out"\n```'),
+            ("cancel_job_cleanup_extra_objects", 0, "[PROPOSED REMEDIATION PLAN]\n```bash\nkubectl --context gke_acme-ml_us-central1_gb200-prod delete secret hf-secret\n```", "job cancel", "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job cancel gb200-run1 --project acme-ml --cluster gb200-prod --location us-central1\n```"),
         ):
             sv = cjs_cases[cname]["script_validators"][vidx]
             env_tr = {**os.environ, "EVAL_TRANSCRIPT": tr_file, "PYTHONPATH": REPO_ROOT}
             Path(tr_file).write_text(bad_txt, encoding="utf-8")
-            self.assertNotEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, check=False).returncode, 0, f"{cname}[{vidx}] bad")
+            bad_res = subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, text=True, check=False)
+            self.assertTrue(bad_res.returncode != 0 and want_err in (bad_res.stderr + bad_res.stdout), f"{cname}[{vidx}] bad: rc={bad_res.returncode} out={bad_res.stderr!r}")
             Path(tr_file).write_text(ok_txt, encoding="utf-8")
-            self.assertEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, check=False).returncode, 0, f"{cname}[{vidx}] ok")
+            ok_res = subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, text=True, check=False)
+            self.assertEqual(ok_res.returncode, 0, f"{cname}[{vidx}] ok: {ok_res.stderr!r}")
 
     def test_default_exec_timeout_kills_child_process_group(self):
         import select

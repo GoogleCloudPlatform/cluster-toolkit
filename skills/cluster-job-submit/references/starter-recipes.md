@@ -230,7 +230,7 @@ Otherwise, create the Secret (gated) without echoing the token:
 )
 ```
 
-Prefer any native secret flag in live `gcluster job submit --help`. Otherwise, render with `--dry-run-out` (`mkdir -p ./out` avoids a prompt; mode `0644`, never embed raw tokens) and patch `valueFrom.secretKeyRef`:
+Prefer any native secret flag in live `gcluster job submit --help`. Otherwise, render with gated `--dry-run-out` (`mkdir -p ./out` avoids a prompt; mode `0644`, never embed raw tokens) and patch `valueFrom.secretKeyRef`:
 
 ```bash
 mkdir -p ./out
