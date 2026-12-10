@@ -51,6 +51,22 @@ locals {
     file(var.kueue.config_path)
   ) : ""
 
+  kueue_user_config_file_exists = (
+    local.install_kueue &&
+    try(var.kueue.config_path, null) != null &&
+    var.kueue.config_path != "" &&
+    fileexists(var.kueue.config_path)
+  )
+  kueue_user_config_raw_docs = (
+    local.kueue_user_config_file_exists && module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal
+    ? [for doc in split("\n---", local.kueue_user_config_content) : try(yamldecode(trimspace(doc)), null) if trimspace(doc) != ""]
+    : []
+  )
+  kueue_config_uses_removed_v1beta1 = anytrue([
+    for doc in local.kueue_user_config_raw_docs :
+    try(doc.apiVersion, "") == "kueue.x-k8s.io/v1beta1"
+  ])
+
   kueue_config_content = local.kueue_user_config_content != "" ? local.kueue_user_config_content : local.kueue_default_config_content
 
   configure_kueue       = local.install_kueue && local.kueue_config_content != ""
@@ -178,6 +194,15 @@ locals {
     !contains(keys(local.kueue_user_helm_values_parsed), "managerConfig") ||
     can(keys(local.kueue_user_helm_values_parsed.managerConfig))
   )
+  kueue_user_manager_config_no_structured = (
+    !local.kueue_user_manager_config_container_valid || (
+      (
+        try(local.kueue_user_helm_values_parsed.managerConfig.mode == null, true) ||
+        try(local.kueue_user_helm_values_parsed.managerConfig.mode == "yaml", false)
+      ) &&
+      try(local.kueue_user_helm_values_parsed.managerConfig.structuredOverrides == null, true)
+    )
+  )
   kueue_user_cert_manager_order_valid = (
     !local.install_cert_manager ||
     !contains(keys(local.kueue_user_helm_values_parsed), "enableCertManager") ||
@@ -211,13 +236,18 @@ locals {
     for name, vals in { for fg in local.kueue_user_feature_gates : fg.name => fg.enabled... } :
     name => vals[length(vals) - 1]
   }
+  kueue_dra_integration_enabled = lookup(local.kueue_user_feature_gates_by_name, "KueueDRAIntegration", true)
   kueue_disable_dra_gates = (
     module.kueue_dra_version_check.is_greater_than_or_equal &&
     !module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal
   )
+  kueue_disable_v021_dra_dependents = (
+    module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal &&
+    !local.kueue_dra_integration_enabled
+  )
   kueue_enable_dra_exclude_gate = (
     module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal &&
-    lookup(local.kueue_user_feature_gates_by_name, "KueueDRAIntegration", true)
+    local.kueue_dra_integration_enabled
   )
   kueue_apply_default_dra_excludes = (
     local.kueue_enable_dra_exclude_gate &&
@@ -228,7 +258,11 @@ locals {
     "netdev.google.com",
     "compute-domain-default-channel.nvidia.com",
   ]
-  kueue_has_extra_base_feature_gates = local.kueue_disable_dra_gates || local.kueue_enable_dra_exclude_gate
+  kueue_has_extra_base_feature_gates = (
+    local.kueue_disable_dra_gates ||
+    local.kueue_disable_v021_dra_dependents ||
+    local.kueue_enable_dra_exclude_gate
+  )
   kueue_base_feature_gates = concat(
     local.kueue_base_helm_values.controllerManager.featureGates,
     [
@@ -239,6 +273,16 @@ locals {
         "KueueDRAIntegrationPartitionableDevices",
       ] : { name = name, enabled = false }
       if local.kueue_disable_dra_gates
+    ],
+    [
+      for name in [
+        "KueueDRARejectWorkloadsWhenDRADisabled",
+        "KueueDRAIntegrationExtendedResource",
+        "KueueDRAIntegrationPartitionableDevices",
+        "KueueDRAIntegrationConsumableCapacity",
+        "KueueDRAIntegrationPrioritizedList",
+      ] : { name = name, enabled = false }
+      if local.kueue_disable_v021_dra_dependents
     ],
     local.kueue_enable_dra_exclude_gate ? [
       { name = "KueueDRAExcludeDeviceClasses", enabled = true },
@@ -443,6 +487,10 @@ resource "terraform_data" "kueue_validations" {
       error_message = "kueue.wait_for_pods_ready is only supported on Kueue >= 0.19.0."
     }
     precondition {
+      condition     = !local.kueue_config_uses_removed_v1beta1
+      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. Migrate those manifests to 'kueue.x-k8s.io/v1beta2' before upgrading to Kueue >= 0.21.0."
+    }
+    precondition {
       condition     = !local.install_kueue || local.kueue_helm_values_path == "" || local.kueue_helm_values_file_exists
       error_message = "kueue.helm_values_path '${local.kueue_helm_values_path}' does not exist. Ensure the file exists and is staged with ghpc_stage(...) when referenced from a blueprint."
     }
@@ -477,6 +525,10 @@ resource "terraform_data" "kueue_validations" {
     precondition {
       condition     = !local.kueue_helm_values_check_fields || local.kueue_user_manager_config_container_valid
       error_message = "managerConfig in kueue.helm_values_path must be a YAML mapping."
+    }
+    precondition {
+      condition     = !local.kueue_helm_values_check_fields || local.kueue_user_manager_config_no_structured
+      error_message = "managerConfig.structuredOverrides and managerConfig.mode other than 'yaml' are not supported in kueue.helm_values_path because this module renders managerConfig.controllerManagerConfigYaml (setting mode: structured causes Helm to ignore controllerManagerConfigYaml, and default yaml mode ignores structuredOverrides). Put overrides in managerConfig.controllerManagerConfigYaml instead."
     }
     precondition {
       condition     = !local.kueue_helm_values_check_fields || local.kueue_user_manager_config_valid_yaml

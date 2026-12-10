@@ -37,8 +37,9 @@ spec:
     reclaimWithinCohort: Never
     withinClusterQueue: LowerPriority
   namespaceSelector: {}
-  admissionChecks:
-  - dynamic-slicing-ac
+  admissionChecksStrategy:
+    admissionChecks:
+    - name: dynamic-slicing-ac
   resourceGroups:
   - coveredResources: ["google.com/tpu"]
     flavors:

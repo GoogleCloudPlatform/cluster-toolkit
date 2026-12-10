@@ -160,6 +160,8 @@ variable "kueue" {
     # defaultKueueVersion constant in pkg/orchestrator/gke/kueue.go (note the 'v' prefix there)
     # and keep kueue/kueue-manager-config.yaml in sync with the chart's default manager configuration
     # (templates/manager/_config.tpl in Kueue >= 0.21.0).
+    # Existing 0.19.6 clusters must migrate kueue.x-k8s.io/v1beta1 resources to v1beta2 before
+    # upgrading to 0.21.0 (which skips 0.20.x and removes v1beta1 CRDs).
     version                         = optional(string, "0.21.0")
     install                         = optional(bool, false)
     config_path                     = optional(string, null)
