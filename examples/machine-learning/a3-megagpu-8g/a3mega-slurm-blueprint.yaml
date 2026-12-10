@@ -24,19 +24,18 @@ validators:
 
 vars:
   sys_net_range: 172.16.0.0/16
-  base_image:
-    project: advanced-compute-images
-    family: aci-gpu-u2404-cuda-132-nvidia-595-amd64
   a3mega_partition_name: a3mega
   local_mount_homefs: /home
   instance_image:
-    family: $(vars.final_image_family)
-    project: $(vars.project_id)
+    project: advanced-compute-images
+    family: aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-amd64
   disk_size_gb: 100
   enable_login_public_ips: true
   enable_controller_public_ips: true
+  enable_ops_agent: true
+  enable_nvidia_dcgm: true
+  enable_nvidia_persistenced: true
   localssd_mountpoint: /mnt/localssd
-  build_slurm_from_git_ref: 6.13.4
   #Provisioning models (set to true or fill in reservation name, pick only one)
   a3mega_reservation_name: ""  # supply reservation name
   a3mega_dws_flex_enabled: false
@@ -53,8 +52,6 @@ vars:
   per_unit_storage_throughput: 500
 
   # Optional overrides (defaults shown)
-  # Machine type of the temporary VM that builds the custom image.
-  image_build_machine_type: c2-standard-8
   # Number of statically provisioned nodes in the debug partition.
   debug_node_count_static: 0
   # Maximum number of dynamically provisioned nodes in the debug partition.
@@ -90,394 +87,6 @@ deployment_groups:
     outputs:
     - network_name
     - subnetwork_name
-
-- group: build_script
-  modules:
-  - id: image_build_script
-    source: modules/scripts/startup-script
-    settings:
-      install_ansible: true
-      enable_gpu_network_wait_online: true
-      configure_ssh_host_patterns:
-      - 10.0.0.*
-      - 10.1.0.*
-      - 10.2.0.*
-      - 10.3.0.*
-      - 10.4.0.*
-      - 10.5.0.*
-      - 10.6.0.*
-      - 10.7.0.*
-      - $(vars.slurm_cluster_name)*
-      docker:
-        enabled: true
-        world_writable: true
-      runners:
-      - type: data
-        destination: /etc/apt/preferences.d/block-broken-nvidia-container
-        content: |
-          Package: nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1
-          Pin: version 1.17.7-1
-          Pin-Priority: 100
-
-      # The following holds NVIDIA software that was already installed on the
-      # accelerator base image to be the same driver version. This reduces the
-      # risk of a driver version mismatch.
-      # Additional packages are held by:
-      # https://github.com/GoogleCloudPlatform/slurm-gcp/blob/master/ansible/group_vars/os_ubuntu.yml
-      - type: ansible-local
-        destination: hold-nvidia-packages.yml
-        content: |
-          ---
-          - name: Hold nvidia packages
-            hosts: all
-            become: true
-            vars:
-              nvidia_packages_to_hold:
-              - libnvidia-cfg1-*-server
-              - libnvidia-compute-*-server
-              - libnvidia-nscq*
-              - nvidia-compute-utils-*-server
-              - nvidia-fabricmanager*
-              - nvidia-utils-*-server
-              - nvidia-imex*
-              - nvidia-container-toolkit
-              - nvidia-container-toolkit-base
-              - libnvidia-container-tools
-              - libnvidia-container1
-            tasks:
-            - name: Hold nvidia packages
-              ansible.builtin.command:
-                argv:
-                - apt-mark
-                - hold
-                - "{{ item }}"
-              loop: "{{ nvidia_packages_to_hold }}"
-            - name: Remove HDF5 apt block before Slurm installation
-              ansible.builtin.file:
-                path: /etc/apt/preferences.d/block-hdf5
-                state: absent
-
-      # it is important that kernel upgrades do not occur before running the
-      # solution for building Slurm (which doesn't handle them well on the fly)
-      # if you follow this rule, any module which supports DKMS will be
-      # properly configured at the end of image building (gVNIC, NVIDIA, ...)
-      - type: shell
-        destination: prevent_google_compute_upgrades.sh
-        content: |
-          #!/bin/bash
-          set -e -o pipefail
-          apt-mark hold google-compute-engine
-          apt-mark hold google-compute-engine-oslogin
-          apt-mark hold google-guest-agent
-          apt-mark hold google-osconfig-agent
-      # "install_managed_lustre" is false because the base image already ships
-      # the Managed Lustre client (lustre-client-modules-dkms).
-      - type: data
-        destination: /var/tmp/slurm_vars.json
-        content: |
-          {
-            "reboot": false,
-            "install_cuda": false,
-            "install_ompi": true,
-            "install_lustre": false,
-            "install_managed_lustre": false,
-            "install_gcsfuse": true,
-            "allow_kernel_upgrades": false,
-            "monitoring_agent": "cloud-ops"
-          }
-      - type: shell
-        destination: install_slurm.sh
-        content: |
-          #!/bin/bash
-          set -e -o pipefail
-          # The base image ships its own Ansible in /usr/bin. Run the playbook with
-          # the Ansible that the startup-script module installs instead.
-          export PATH=/usr/local/ghpc-venv/bin:$PATH
-          apt-get update
-          apt-get install -y git
-          ansible-galaxy role install googlecloudplatform.google_cloud_ops_agents
-          ansible-pull \
-              -U https://github.com/GoogleCloudPlatform/slurm-gcp -C $(vars.build_slurm_from_git_ref) \
-              -i localhost, --limit localhost --connection=local \
-              -e @/var/tmp/slurm_vars.json \
-              ansible/playbook.yml
-
-      # this duplicates the ulimits configuration of the HPC VM Image
-      - type: data
-        destination: /etc/security/limits.d/99-unlimited.conf
-        content: |
-          * - memlock unlimited
-          * - nproc unlimited
-          * - stack unlimited
-          * - nofile 1048576
-          * - cpu unlimited
-          * - rtprio unlimited
-      - type: data
-        destination: /etc/enroot/enroot.conf
-        content: |
-          ENROOT_CONFIG_PATH     ${HOME}/.enroot
-          ENROOT_RUNTIME_PATH    /mnt/localssd/${UID}/enroot/runtime
-          ENROOT_CACHE_PATH      /mnt/localssd/${UID}/enroot/cache
-          ENROOT_DATA_PATH       /mnt/localssd/${UID}/enroot/data
-          ENROOT_TEMP_PATH       /mnt/localssd/${UID}/enroot
-      - type: shell
-        destination: fix_enroot_env.sh
-        content: |
-          #!/bin/bash
-          # 1. Disable Ubuntu 24.04 restriction on unprivileged user namespaces
-          # Required for enroot/pyxis to work
-          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            echo "kernel.apparmor_restrict_unprivileged_userns = 0" > /etc/sysctl.d/90-enroot-namespaces.conf
-          fi
-
-      - type: ansible-local
-        destination: configure_gpu_monitoring.yml
-        content: |
-          ---
-          - name: Configure DCGM, nvidia-persistenced & Ops Agent
-            hosts: all
-            become: true
-            vars:
-              enable_ops_agent: $(vars.enable_ops_agent)
-            tasks:
-            - name: Install NVIDIA DCGM
-              ansible.builtin.apt:
-                name: datacenter-gpu-manager-4-cuda13
-                state: present
-                update_cache: true
-            - name: Freeze NVIDIA DCGM
-              ansible.builtin.dpkg_selections:
-                name: datacenter-gpu-manager-4-cuda13
-                selection: hold
-            - name: Create nvidia-persistenced override directory
-              ansible.builtin.file:
-                path: /etc/systemd/system/nvidia-persistenced.service.d
-                state: directory
-                owner: root
-                group: root
-                mode: 0o755
-            - name: Configure nvidia-persistenced override
-              ansible.builtin.copy:
-                dest: /etc/systemd/system/nvidia-persistenced.service.d/persistence_mode.conf
-                owner: root
-                group: root
-                mode: 0o644
-                content: |
-                  [Service]
-                  ExecStart=
-                  ExecStart=/usr/bin/nvidia-persistenced --user nvidia-persistenced --verbose
-              notify: Reload SystemD
-            handlers:
-            - name: Reload SystemD
-              ansible.builtin.systemd:
-                daemon_reload: true
-            post_tasks:
-            - name: Enable Google Cloud Ops Agent
-              ansible.builtin.service:
-                name: google-cloud-ops-agent.service
-                state: "{{ 'started' if enable_ops_agent else 'stopped' }}"
-                enabled: "{{ enable_ops_agent }}"
-            - name: Disable NVIDIA DCGM by default (enable during boot on GPU nodes)
-              ansible.builtin.service:
-                name: nvidia-dcgm.service
-                state: stopped
-                enabled: false
-            - name: Disable nvidia-persistenced SystemD unit (enable during boot on GPU nodes)
-              ansible.builtin.service:
-                name: nvidia-persistenced.service
-                state: stopped
-                enabled: false
-
-      - type: ansible-local
-        destination: install_dmabuf.yml
-        content: |
-          ---
-          - name: Install patched DMABUF import helper
-            hosts: all
-            become: true
-            vars:
-              dmabuf_version: "1.1"
-            tasks:
-            - name: Setup apt-transport-artifact-registry repository
-              ansible.builtin.apt_repository:
-                repo: deb http://packages.cloud.google.com/apt apt-transport-artifact-registry-stable main
-                state: present
-                filename: artifact-registry
-
-            - name: Install driver dependencies
-              ansible.builtin.apt:
-                name:
-                - apt-transport-artifact-registry
-                - dkms
-                state: present
-                update_cache: true
-
-            - name: Setup gpudirect-tcpxo apt repository
-              ansible.builtin.apt_repository:
-                repo: deb [arch=all trusted=yes] ar+https://us-apt.pkg.dev/projects/gce-ai-infra gpudirect-tcpxo-apt main
-                state: present
-                filename: gpudirect-tcpxo
-
-            - name: Check if dmabuf-import-helper DKMS module is already installed
-              ansible.builtin.command:
-                cmd: dkms status -m dmabuf-import-helper -v {{ dmabuf_version }}
-              register: dkms_status
-              failed_when: false
-              changed_when: false
-
-            - name: Install and patch dmabuf-import-helper
-              block:
-                - name: Create temp directory for dmabuf package
-                  ansible.builtin.tempfile:
-                    state: directory
-                    suffix: dmabuf
-                  register: tempdir
-
-                - name: Download dmabuf-import-helper package
-                  ansible.builtin.command:
-                    cmd: apt-get download dmabuf-import-helper={{ dmabuf_version }}
-                    chdir: "{{ tempdir.path }}"
-                  register: download_res
-                  changed_when: download_res.rc == 0
-
-                - name: Extract dmabuf-import-helper deb package
-                  ansible.builtin.shell:
-                    cmd: dpkg-deb -x *.deb .
-                    chdir: "{{ tempdir.path }}"
-                  register: extract_res
-                  changed_when: extract_res.rc == 0
-
-                - name: Clean existing dmabuf source in /usr/src
-                  ansible.builtin.file:
-                    path: /usr/src/dmabuf-import-helper-{{ dmabuf_version }}
-                    state: absent
-
-                - name: Move dmabuf-import-helper source to /usr/src
-                  ansible.builtin.command:
-                    cmd: mv "{{ tempdir.path }}/usr/src/dmabuf-import-helper-{{ dmabuf_version }}" /usr/src/
-                  register: move_res
-                  changed_when: move_res.rc == 0
-
-                # Kernel 6.13 and later require the namespace as a string literal
-                - name: Patch import-helper.c for kernel 6.13 and later
-                  ansible.builtin.replace:
-                    path: /usr/src/dmabuf-import-helper-{{ dmabuf_version }}/import-helper.c
-                    regexp: 'MODULE_IMPORT_NS\(DMA_BUF\)'
-                    replace: 'MODULE_IMPORT_NS("DMA_BUF")'
-                  when: ansible_kernel is version('6.13', '>=')
-
-                - name: Add dmabuf-import-helper to DKMS
-                  ansible.builtin.command:
-                    cmd: dkms add -m dmabuf-import-helper -v {{ dmabuf_version }}
-                  when: "'added' not in dkms_status.stdout"
-
-                - name: Build dmabuf-import-helper via DKMS
-                  ansible.builtin.command:
-                    cmd: dkms build -m dmabuf-import-helper -v {{ dmabuf_version }}
-
-                - name: Install dmabuf-import-helper via DKMS
-                  ansible.builtin.command:
-                    cmd: dkms install -m dmabuf-import-helper -v {{ dmabuf_version }}
-
-                - name: Clean up temp directory
-                  ansible.builtin.file:
-                    path: "{{ tempdir.path }}"
-                    state: absent
-              when: "'installed' not in dkms_status.stdout"
-
-      - type: ansible-local
-        destination: aperture_devices.yml
-        content: |
-          ---
-          - name: Setup GPUDirect-TCPXO aperture devices
-            hosts: all
-            become: true
-            tasks:
-            - name: Mount aperture devices to /dev and make writable
-              ansible.builtin.copy:
-                dest: /etc/udev/rules.d/00-a3-megagpu.rules
-                owner: root
-                group: root
-                mode: 0o644
-                content: |
-                  ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x1ae0", ATTR{device}=="0x0084", TAG+="systemd", \
-                      RUN+="/usr/bin/mkdir --mode=0755 -p /dev/aperture_devices", \
-                      RUN+="/usr/bin/systemd-mount --type=none --options=bind --collect %S/%p /dev/aperture_devices/%k", \
-                      RUN+="/usr/bin/bash -c '/usr/bin/chmod 0666 /dev/aperture_devices/%k/resource*'"
-              notify: Update initramfs
-            handlers:
-            - name: Update initramfs
-              ansible.builtin.command: /usr/sbin/update-initramfs -u -k all
-      - type: shell
-        destination: remove_snap_gcloud.sh
-        content: |
-          #!/bin/bash
-          # IMPORTANT: This script should be run *last* in any sequence of setup steps
-          # that use 'gcloud' commands (such as 'gcloud storage').
-          # This is because removing the Snap version of the GCloud SDK can temporarily
-          # break existing 'gcloud' paths, which might disrupt other scripts still running
-          # that rely on the Snap-installed version.
-
-          set -e -o pipefail
-
-          # Remove the previously installed Google Cloud SDK (google-cloud-cli) and
-          # the LXD container manager, both of which might have been installed via Snap.
-          # This step is crucial to prevent conflicts with the upcoming APT installation
-          # and address potential issues with Snapd and NFS mounts in specific environments
-          snap remove google-cloud-cli lxd || true
-          # Install key and google-cloud-cli from apt repo
-          GCLOUD_APT_SOURCE="/etc/apt/sources.list.d/google-cloud-sdk.list"
-          if [ ! -f "${GCLOUD_APT_SOURCE}" ]; then
-              # indentation matters in EOT below; do not blindly edit!
-              cat <<EOT > "${GCLOUD_APT_SOURCE}"
-          deb [signed-by=/usr/share/keyrings/cloud.google.asc] https://packages.cloud.google.com/apt cloud-sdk main
-          EOT
-          fi
-          curl -o /usr/share/keyrings/cloud.google.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg
-          apt-get update
-          apt-get install --assume-yes google-cloud-cli
-          # Clean up the bash executable hash for subsequent steps using gcloud
-          hash -r
-
-- group: slurm-build
-  modules:
-  - id: slurm-image
-    source: modules/packer/custom-image
-    kind: packer
-    use:
-    - image_build_script
-    - sysnet
-    settings:
-      # building this image does not require a GPU-enabled VM but must *not* be
-      # run on a N-series VM otherwise, the "open" drivers will not install
-      machine_type: $(vars.image_build_machine_type)
-      source_image_family: $(vars.base_image.family)
-      source_image_project_id: [$(vars.base_image.project)]
-      image_family: $(vars.final_image_family)
-      disk_size: $(vars.disk_size_gb)
-      omit_external_ip: false
-
-      # Unattended upgrades are disabled in this blueprint so that software does not
-      # get updated daily and lead to potential instability in the cluster environment.
-      #
-      # Unattended Upgrades installs available security updates from the Ubuntu
-      # security pocket for installed packages daily by default. Administrators who
-      # disable this feature assume all responsibility for manually reviewing and
-      # patching their systems against vulnerabilities.
-      #
-      # To enable unattended upgrades, please remove this section.
-      metadata:
-        user-data: |
-          #cloud-config
-          create_hostname_file: true
-          write_files:
-          - path: /etc/apt/apt.conf.d/20auto-upgrades
-            permissions: '0644'
-            owner: root
-            content: |
-              APT::Periodic::Update-Package-Lists "0";
-              APT::Periodic::Unattended-Upgrade "0";
 
 - group: cluster
   modules:
@@ -634,6 +243,18 @@ deployment_groups:
   - id: a3mega_startup
     source: modules/scripts/startup-script
     settings:
+      install_ansible: false
+      enable_gpu_network_wait_online: true
+      configure_ssh_host_patterns:
+      - 10.0.0.*
+      - 10.1.0.*
+      - 10.2.0.*
+      - 10.3.0.*
+      - 10.4.0.*
+      - 10.5.0.*
+      - 10.6.0.*
+      - 10.7.0.*
+      - $(vars.slurm_cluster_name)*
       # When shutting down a VM with local SSD disks, we strongly recommend the
       # automatic migration of data following these instructions:
       # https://cloud.google.com/compute/docs/disks/local-ssd#stop_instance
@@ -642,8 +263,8 @@ deployment_groups:
       local_ssd_filesystem:
         mountpoint: $(vars.localssd_mountpoint)
         permissions: "1777" # must quote numeric filesystem permissions!
-      # Docker was successfully installed in the image, this configures it
-      # to use the A3-specific local SSD volumes to store container images
+      # Docker is pre-installed in the image; configure it to use the
+      # A3-specific local SSD volumes to store container images
       docker:
         enabled: true
         world_writable: true
@@ -658,45 +279,29 @@ deployment_groups:
       - $(gcs_training_data.mount_runner)
       - $(gcs_model_serving.client_install_runner)
       - $(gcs_model_serving.mount_runner)
-      - type: ansible-local
-        destination: slurm_aperture.yml
+      - type: data
+        destination: /etc/enroot/enroot.conf
         content: |
-          ---
-          - name: Configure Slurm to depend upon aperture devices
-            hosts: all
-            become: true
-            tasks:
-            - name: Create wait script for aperture devices
-              ansible.builtin.copy:
-                dest: /usr/local/bin/wait-for-aperture-devices.sh
-                owner: root
-                group: root
-                mode: 0o755
-                content: |
-                  #!/bin/bash
-                  # Wait up to 60 seconds for aperture devices to appear.
-                  for i in \$(seq 30); do
-                    # Check if the directory is not empty
-                    if [ -n "\$(ls -A /dev/aperture_devices 2>/dev/null)" ]; then
-                      exit 0
-                    fi
-                    sleep 2
-                  done
-                  exit 1
-            - name: Ensure slurmd starts after aperture devices are ready
-              ansible.builtin.copy:
-                dest: /etc/systemd/system/slurmd.service.d/aperture.conf
-                owner: root
-                group: root
-                mode: 0o644
-                content: |
-                  [Service]
-                  ExecCondition=/usr/local/bin/wait-for-aperture-devices.sh
-              notify: Reload SystemD
-            handlers:
-            - name: Reload SystemD
-              ansible.builtin.systemd:
-                daemon_reload: true
+          ENROOT_CONFIG_PATH     ${HOME}/.enroot
+          ENROOT_RUNTIME_PATH    $(vars.localssd_mountpoint)/${UID}/enroot/runtime
+          ENROOT_CACHE_PATH      $(vars.localssd_mountpoint)/${UID}/enroot/cache
+          ENROOT_DATA_PATH       $(vars.localssd_mountpoint)/${UID}/enroot/data
+          ENROOT_TEMP_PATH       $(vars.localssd_mountpoint)/${UID}/enroot
+      - type: shell
+        destination: fix_enroot_env.sh
+        content: |
+          #!/bin/bash
+          # 1. Disable Ubuntu 24.04 restriction on unprivileged user namespaces
+          # Required for enroot/pyxis to work
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "kernel.apparmor_restrict_unprivileged_userns = 0" > /etc/sysctl.d/90-enroot-namespaces.conf
+          fi
+
+          # 2. Ensure /etc/hostname exists (needed by enroot/pyxis)
+          if [ ! -f /etc/hostname ]; then
+            hostname > /etc/hostname
+          fi
       - type: ansible-local
         destination: enable_dcgm.yml
         content: |
@@ -811,20 +416,8 @@ deployment_groups:
           chmod 0755 "${SLURM_ROOT}/scripts/sudo-oslogin"
           ln -s "${SLURM_ROOT}/scripts/sudo-oslogin" "${SLURM_ROOT}/prolog_slurmd.d/sudo-oslogin.prolog_slurmd"
           ln -s "${SLURM_ROOT}/scripts/sudo-oslogin" "${SLURM_ROOT}/epilog_slurmd.d/sudo-oslogin.epilog_slurmd"
-          curl -s -o "${SLURM_ROOT}/scripts/rxdm" \
-              https://raw.githubusercontent.com/GoogleCloudPlatform/slurm-gcp/master/tools/prologs-epilogs/receive-data-path-manager-mega
-          chmod 0755 "${SLURM_ROOT}/scripts/rxdm"
-          ln -s "${SLURM_ROOT}/scripts/rxdm" "${SLURM_ROOT}/partition-$(vars.a3mega_partition_name)-prolog_slurmd.d/rxdm.prolog_slurmd"
-          ln -s "${SLURM_ROOT}/scripts/rxdm" "${SLURM_ROOT}/partition-$(vars.a3mega_partition_name)-epilog_slurmd.d/rxdm.epilog_slurmd"
           # enable a GPU health check that runs at the completion of all jobs on A3mega nodes
           ln -s "/slurm/scripts/tools/gpu-test" "${SLURM_ROOT}/partition-$(vars.a3mega_partition_name)-epilog_slurmd.d/gpu-test.epilog_slurmd"
-      - type: shell
-        destination: reset_enroot.sh
-        content: |
-          #!/bin/bash
-          # reset enroot to defaults of files under /home and running under /run
-          # allows basic enroot testing with reduced I/O performance
-          rm -f /etc/enroot/enroot.conf
 
   - id: slurm_login
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
@@ -850,13 +443,7 @@ deployment_groups:
       machine_type: $(vars.controller_machine_type)
       enable_cleanup_compute: true
       enable_external_prolog_epilog: true
-      slurm_conf_tpl: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc/long-prolog-slurm.conf.tpl
       controller_startup_script: $(controller_startup.startup_script)
-      login_startup_script: |
-        #!/bin/bash
-        # reset enroot to defaults of files under /home and running under /run
-        # allows basic enroot testing with reduced I/O performance
-        rm -f /etc/enroot/enroot.conf
       prolog_scripts:
       - filename: set_hostname_for_enroot.sh
         content: |

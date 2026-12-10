@@ -31,10 +31,10 @@ CONTAINER_IMAGE=./nvidia+pytorch+24.04-py3.sqsh
 # export NCCL_DEBUG_SUBSYS=INIT,NET
 
 # These parameters should not be modified
+# nccl-env-profile.sh auto-discovers NCCL_FASTRAK_CTRL_DEV, NCCL_SOCKET_IFNAME,
+# and NCCL_FASTRAK_IFNAME by PCI BDF (handles both enp6s0 and Ubuntu 24.04 enp6s0f0 naming).
+# shellcheck source=/dev/null
 NCCL_LIB_DIR="/var/lib/tcpxo/lib64" source /var/lib/tcpxo/lib64/nccl-env-profile.sh
-export NCCL_FASTRAK_CTRL_DEV=enp0s12
-export NCCL_FASTRAK_IFNAME=enp6s0,enp7s0,enp13s0,enp14s0,enp134s0,enp135s0,enp141s0,enp142s0
-export NCCL_SOCKET_IFNAME=enp0s12
 export NCCL_FASTRAK_LLCM_DEVICE_DIRECTORY=/dev/aperture_devices
 
 # Here we grab all the environment variables that need to be
@@ -51,7 +51,7 @@ CONTAINER_MOUNTS="/var/tmp:/var/tmp"
 CONTAINER_MOUNTS=${CONTAINER_MOUNTS},"$PWD:/nccl"
 
 # Mount required directories for GPUDirect-TCPXO functionality
-CONTAINER_MOUNTS=${CONTAINER_MOUNTS},"/var/lib/tcpxo/lib64/"
+CONTAINER_MOUNTS=${CONTAINER_MOUNTS},"/var/lib/tcpxo/lib64/,/dev/aperture_devices"
 
 # Run the workload
 srun -l \

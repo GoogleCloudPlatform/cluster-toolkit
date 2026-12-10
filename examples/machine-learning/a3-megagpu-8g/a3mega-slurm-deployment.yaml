@@ -28,7 +28,6 @@ vars:
   enable_ops_agent: true
   enable_nvidia_dcgm: true
   enable_nvidia_persistenced: true
-  final_image_family: slurm-a3mega
   slurm_cluster_name: # supply name for slurm cluster (lowercase letters, numbers, and hyphens, max 20 characters, must start with a letter)
   a3mega_cluster_size:  # supply cluster size
   a3mega_reservation_name: # supply reservation name
@@ -37,7 +36,6 @@ vars:
   a3mega_enable_spot_vm: false # To make use of Spot VMs, for more info visit: https://cloud.google.com/compute/docs/instances/spot
 
 ## --- Optional overrides (defaults shown) ---
-  # image_build_machine_type: c2-standard-8
   # debug_node_count_static: 0
   # debug_node_count_dynamic_max: 4
   # debug_machine_type: n2-standard-2
