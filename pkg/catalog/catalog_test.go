@@ -504,6 +504,7 @@ func verifyLLMsRenderOutputs(t *testing.T, cat Catalog) {
 	for _, want := range []string{
 		"./gcluster explain",
 		"./gcluster expand <blueprint.yaml> -d <deployment.yaml> -o expanded.yaml",
+		"docs/cluster-director.md",
 		"a3ultra-slurm-blueprint.yaml",
 		"a4x_max_reservation_name",
 		"gke-tpu-7x.yaml",

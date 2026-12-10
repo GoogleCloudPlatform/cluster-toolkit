@@ -32,6 +32,7 @@ import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/modulewriter"
+	"hpc-toolkit/pkg/shell"
 	"hpc-toolkit/pkg/sourcereader"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -610,7 +611,7 @@ func TestExampleBlueprintsExportLabels(t *testing.T) {
 
 func assertExampleClusterLabels(t *testing.T, bpPath string, bp config.Blueprint) {
 	t.Helper()
-	if blueprintHasGKE(bp) {
+	if BlueprintHasGKE(bp) {
 		return
 	}
 	spec, ok, err := buildSpecFromDeployment(context.Background(), t.TempDir(), bp, allGroups)
@@ -810,20 +811,30 @@ func testExportBlueprintFalseSkipsAndDeletesExisting(t *testing.T) {
 func testExportUnsetSettingPreservesAndUpdatesExistingMarker(t *testing.T) {
 	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
 	bp := testBlueprint("us-central1-a")
-	bp.ExportToClusterDirector = nil // Unset in blueprint (e.g. after deploy bp.yaml -w)
+	bp.ExportToClusterDirector = nil // Unset in blueprint (opt-out default: enabled)
 
-	// Without a marker, unset remains off and makes zero API calls.
+	// Without a marker, unset defaults to enabled and exports the cluster.
 	emptyArtDir := t.TempDir()
-	called := false
-	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) { called = true })
+	created := false
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			created = true
+			_, _ = io.WriteString(w, `{"name": "operations/op-create", "done": true}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
 	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: emptyArtDir, Blueprint: bp}); err != nil {
 		t.Fatalf("Export() with unset setting and no marker failed: %v", err)
 	}
-	if called {
-		t.Error("expected zero API calls when export_to_cluster_director is unset and no marker exists")
+	if !created {
+		t.Error("expected CreateCluster to be called when export_to_cluster_director is unset (opt-out default)")
+	}
+	if _, ok, _ := readMarker(emptyArtDir); !ok {
+		t.Error("expected marker to be written when export succeeds under opt-out default")
 	}
 
-	// With an existing marker, unset keeps the export alive rather than deleting it.
+	// With an existing marker, unset keeps the export alive and updates it.
 	artDir := t.TempDir()
 	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
 	deleted := false
@@ -1433,12 +1444,12 @@ func TestCleanupSupersededClusterWarnsWhenDeleteFails(t *testing.T) {
 	snapshot, restore := logging.CaptureForTesting(t)
 	defer restore()
 	prev := SupersededCluster{ClusterName: "oldid", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
-	cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"))
+	cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"), true)
 	_, errOut := snapshot()
 	if cleaned {
 		t.Error("cleanupSupersededCluster() = true on failing delete, want false")
 	}
-	if !strings.Contains(errOut, "gcloud alpha cluster-director clusters delete oldid") {
+	if !strings.Contains(errOut, "gcloud beta cluster-director clusters delete oldid") {
 		t.Errorf("cleanupSupersededCluster() output = %q, want a warning with the manual delete command", errOut)
 	}
 }
@@ -1645,6 +1656,23 @@ func TestApplyOverrideToArtifactsRoundTripAndPreviousExportSetting(t *testing.T)
 	stripped := strings.Replace(string(trueBytes), "export_to_cluster_director: true\n", "", 1)
 	if stripped != string(origBytes) {
 		t.Errorf("ApplyOverrideToArtifacts(true) altered expanded_blueprint.yaml beyond export_to_cluster_director")
+	}
+}
+
+func TestPreviousExportSettingIgnoresMarkerWithoutExplicitSetting(t *testing.T) {
+	deplDir := t.TempDir()
+	artDir := modulewriter.ArtifactsDir(deplDir)
+	if err := os.MkdirAll(artDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A marker written under the implicit default must NOT turn unset into an
+	// explicit setting (otherwise re-deploying with -w would turn warning-only
+	// default behavior into hard-fail explicit opt-in).
+	if err := writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := PreviousExportSetting(deplDir); ok {
+		t.Error("PreviousExportSetting() = (_, true) with marker only, want false so implicit default stays implicit")
 	}
 }
 
@@ -1871,5 +1899,478 @@ func TestAccessHintsIncludedOnInspectAndShrinkErrors(t *testing.T) {
 	}
 	if err := Delete(context.Background(), shrinkOpts); err == nil || !strings.Contains(err.Error(), "gcloud services enable") {
 		t.Errorf("Delete() partial-destroy SERVICE_DISABLED error = %v, want gcloud services enable hint", err)
+	}
+}
+
+func TestExportImplicitDefaultWarnsOnErrorWhileExplicitFails(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "SERVICE_DISABLED: API is disabled"}}`)
+	})
+
+	// 1. Implicit default (unset in blueprint and no CLI override): logs warning and returns nil.
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	artDir := t.TempDir()
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit opt-out default returned error %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "gcloud services enable") {
+		t.Errorf("Export() implicit-default warning = %q, want default skip warning with enable hint", errOut)
+	}
+	if _, ok, _ := readMarker(artDir); ok {
+		t.Error("marker must not be written when implicit-default export fails")
+	}
+
+	// 2. Explicit blueprint export_to_cluster_director=true: returns error.
+	explicitBp := testBlueprint("us-central1-a")
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: explicitBp}); err == nil {
+		t.Error("Export() with explicit blueprint true = nil on 403, want error")
+	}
+
+	// 3. Explicit CLI override --export-to-cluster-director=true on unset blueprint: returns error.
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, Override: &explicitTrue}); err == nil {
+		t.Error("Export() with explicit CLI true = nil on 403, want error")
+	}
+
+	// 4. Explicit opt-out (--export-to-cluster-director=false) with prior marker: returns error on delete failure.
+	optOutArtDir := t.TempDir()
+	priorMarker := Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+	_ = writeMarker(optOutArtDir, priorMarker)
+	explicitFalse := false
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: optOutArtDir, Blueprint: implicitBp, Override: &explicitFalse}); err == nil {
+		t.Error("Export() with explicit opt-out false + marker = nil on 403, want error")
+	}
+}
+
+func TestExportImplicitDefaultStaleRecordAndClientInitWarnings(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "SERVICE_DISABLED: API is disabled"}}`)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	priorMarker := Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+
+	// 1. Implicit default with a pre-existing marker: warns that the existing record
+	// may be out of date (with opt-out hint), returns nil, and preserves the marker.
+	staleArtDir := t.TempDir()
+	_ = writeMarker(staleArtDir, priorMarker)
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: staleArtDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit default with prior marker returned %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "existing Cluster Director record may be out of date") || strings.Count(errOut, "export_to_cluster_director: false") != 1 {
+		t.Errorf("Export() stale-record warning = %q, want stale-record warning with single opt-out hint", errOut)
+	}
+	gotMarker, ok, readErr := readMarker(staleArtDir)
+	if readErr != nil || !ok || gotMarker != priorMarker {
+		t.Errorf("marker after implicit-default update failure = (%+v, %v, %v), want preserved %+v", gotMarker, ok, readErr, priorMarker)
+	}
+
+	// 2. Implicit default when client creation fails (e.g. missing ADC): warning includes opt-out hint.
+	origNewClient := newCdClient
+	newCdClient = func(context.Context, ...Option) (*Client, error) {
+		return nil, errors.New("could not find Application Default Credentials")
+	}
+	t.Cleanup(func() { newCdClient = origNewClient })
+	snapshot, restore = logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp})
+	_, errOut = snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() under implicit default on ADC failure returned %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "export_to_cluster_director: false") {
+		t.Errorf("Export() ADC-failure warning = %q, want default skip warning with opt-out hint", errOut)
+	}
+}
+
+func TestExportImplicitDefaultPropagatesContextCanceled(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	if err := Export(ctx, ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Export() with canceled context under implicit default = %v, want context.Canceled", err)
+	}
+}
+
+func TestExportImplicitDefaultAirGappedSkips(t *testing.T) {
+	t.Setenv(shell.AirGappedEnvVar, "true")
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	calls := 0
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusForbidden)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp}); err != nil {
+		t.Fatalf("Export() under implicit default in air-gapped mode = %v, want nil", err)
+	}
+	if calls != 0 {
+		t.Errorf("HTTP calls under implicit default in air-gapped mode = %d, want 0", calls)
+	}
+
+	// Explicit opt-in still attempts export even when GCLUSTER_AIR_GAPPED=true.
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, Override: &explicitTrue}); err == nil || calls == 0 {
+		t.Errorf("explicit export in air-gapped mode: err=%v calls=%d, want non-nil error and >=1 HTTP call", err, calls)
+	}
+}
+
+func TestExportImplicitDefaultPollingFailureAndCleanupWarnings(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	origPoll := cdPollInterval
+	cdPollInterval = time.Millisecond
+	t.Cleanup(func() { cdPollInterval = origPoll })
+
+	// 1. CreateCluster succeeds (writes marker), then LRO polling fails under implicit default:
+	// warns that a record may already exist (not "Skipping...") and doesn't duplicate opt-out hints.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-1","done":false}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-1","done":true,"error":{"code":13,"message":"backend failure"}}`)
+	})
+
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	artDir := t.TempDir()
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: implicitBp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() on LRO polling failure under implicit default = %v, want nil", err)
+	}
+	if !strings.Contains(errOut, "a Cluster Director record may already exist") || strings.Contains(errOut, "Skipping Cluster Director export") {
+		t.Errorf("Export() post-create LRO failure warning = %q, want record-may-exist warning", errOut)
+	}
+	if strings.Count(errOut, "export_to_cluster_director: false") != 1 {
+		t.Errorf("Export() post-create LRO failure warning duplicated opt-out hint: %q", errOut)
+	}
+
+	// 2. Previously exported blueprint becomes non-exportable and cleanup fails under implicit default:
+	// logs cleanup-failed warning instead of update-failed warning.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"denied"}}`)
+	})
+	cleanupArtDir := t.TempDir()
+	_ = writeMarker(cleanupArtDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	nonExportableBp := testBlueprint("us-central1-a")
+	nonExportableBp.ExportToClusterDirector = nil
+	nonExportableBp.Vars = config.NewDict(map[string]cty.Value{
+		"project_id":      cty.StringVal("my-project"),
+		"deployment_name": cty.StringVal("ctkdemo"),
+	})
+	snapshot, restore = logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: cleanupArtDir, Blueprint: nonExportableBp})
+	_, errOut = snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() on non-exportable cleanup failure under implicit default = %v, want nil", err)
+	}
+	if !strings.Contains(errOut, "Cluster Director cleanup failed") || strings.Contains(errOut, "Cluster Director update failed") {
+		t.Errorf("Export() cleanup failure warning = %q, want cleanup-failed warning", errOut)
+	}
+}
+
+func TestExportImplicitDefaultCorruptMarkerWarns(t *testing.T) {
+	artDir := t.TempDir()
+	if err := os.WriteFile(markerPath(artDir), []byte(`{"cluster_name": "ctkd`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bp := testBlueprint("us-central1-a")
+	bp.ExportToClusterDirector = nil
+
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() with implicit default and corrupt marker = %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "Skipping Cluster Director export (enabled by default)") || !strings.Contains(errOut, "export_to_cluster_director: false") {
+		t.Errorf("Export() corrupt-marker warning = %q, want default skip warning with opt-out hint", errOut)
+	}
+
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, Override: &explicitTrue}); err == nil {
+		t.Fatal("Export() with explicit true and corrupt marker = nil, want error")
+	}
+	explicitFalse := false
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: bp, Override: &explicitFalse}); err == nil {
+		t.Fatal("Export() with explicit false and corrupt marker = nil, want error")
+	}
+}
+
+func TestWriteMarkerLeavesNoTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeMarker(dir, Marker{ClusterName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}); err != nil {
+		t.Fatalf("writeMarker() failed: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != cdMarkerFile {
+		t.Errorf("artifacts dir = %v, want only %s", entries, cdMarkerFile)
+	}
+}
+
+func TestExportImplicitDefaultNonExportableLogsInfoNotWarn(t *testing.T) {
+	bp := testBlueprint("us-central1-a")
+	bp.ExportToClusterDirector = nil
+	bp.Vars = config.NewDict(map[string]cty.Value{
+		"project_id":      cty.StringVal("my-project"),
+		"deployment_name": cty.StringVal("ctkdemo"),
+	})
+
+	snapshot, restore := logging.CaptureForTesting(t)
+	err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() with unset setting and missing region = %v, want nil", err)
+	}
+	if strings.Contains(errOut, "WARNING") {
+		t.Errorf("Export() under implicit default emitted WARNING on non-exportable blueprint: %q", errOut)
+	}
+
+	explicitTrue := true
+	snapshot, restore = logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp, Override: &explicitTrue})
+	_, errOut = snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() with explicit true and missing region = %v, want nil", err)
+	}
+	if !strings.Contains(errOut, "not exporting") {
+		t.Errorf("Export() with explicit true on missing region = %q, want warning", errOut)
+	}
+}
+
+func TestExportImplicitDefaultComputeScope(t *testing.T) {
+	storageOnlyState := &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+		Resources: []*tfjson.StateResource{
+			{Mode: tfjson.ManagedResourceMode, Type: "google_storage_bucket", AttributeValues: map[string]any{"name": "my-bucket"}},
+		},
+	}}}
+
+	calls := 0
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-1","done":true}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"nodes":[]}`)
+	})
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return storageOnlyState, nil })
+
+	// 1. Storage-only blueprint under implicit default: skipped cleanly without API calls.
+	bp := testBlueprint("us-central1-a")
+	bp.ExportToClusterDirector = nil
+	bp.Groups = []config.Group{{
+		Name:    "primary",
+		Modules: []config.Module{{Kind: config.TerraformKind, Source: "modules/file-system/cloud-storage-bucket"}},
+	}}
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp}); err != nil {
+		t.Fatalf("Export() storage-only under implicit default = %v, want nil", err)
+	}
+	if calls != 0 {
+		t.Errorf("HTTP calls for storage-only implicit default = %d, want 0", calls)
+	}
+
+	// 2. Explicit true still exports a storage-only blueprint.
+	explicitTrue := true
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp, Override: &explicitTrue}); err != nil {
+		t.Fatalf("Export() storage-only with explicit true = %v, want nil", err)
+	}
+	if calls == 0 {
+		t.Error("expected API calls for storage-only blueprint with explicit true")
+	}
+
+	// 3. Staged deploy: only storage group deployed in state, but blueprint declares Slurm in group 2 -> exports under implicit default.
+	calls = 0
+	stagedBp := testBlueprint("us-central1-a")
+	stagedBp.ExportToClusterDirector = nil
+	stagedBp.Groups = []config.Group{
+		{Name: "primary", Modules: []config.Module{{Kind: config.TerraformKind, Source: "modules/file-system/cloud-storage-bucket"}}},
+		{Name: "cluster", Modules: []config.Module{{Kind: config.TerraformKind, Source: "community/modules/scheduler/schedmd-slurm-gcp-v6-controller"}}},
+	}
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: stagedBp}); err != nil {
+		t.Fatalf("Export() staged Slurm blueprint under implicit default = %v, want nil", err)
+	}
+	if calls == 0 {
+		t.Error("expected API calls for staged Slurm blueprint under implicit default")
+	}
+
+	// 4. Custom module without a built-in compute module name, but with google_compute_instance in state -> exports under implicit default.
+	calls = 0
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	customBp := testBlueprint("us-central1-a")
+	customBp.ExportToClusterDirector = nil
+	customBp.Groups = []config.Group{{
+		Name:    "primary",
+		Modules: []config.Module{{Kind: config.TerraformKind, Source: "./custom-cluster"}},
+	}}
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: customBp}); err != nil {
+		t.Fatalf("Export() custom module with VM in state under implicit default = %v, want nil", err)
+	}
+	if calls == 0 {
+		t.Error("expected API calls for custom module with VM in state under implicit default")
+	}
+}
+
+func TestExportImplicitDefaultFailFastBudget(t *testing.T) {
+	// 1. Implicit default uses reduced retries and HTTP timeout vs. explicit default.
+	origNewClient := newCdClient
+	var implicitClient, explicitClient *Client
+	newCdClient = func(ctx context.Context, opts ...Option) (*Client, error) {
+		c := &Client{timeout: defaultTimeout, maxRetries: defaultMaxRetries}
+		for _, opt := range opts {
+			opt(c)
+		}
+		return c, nil
+	}
+	t.Cleanup(func() { newCdClient = origNewClient })
+
+	var err error
+	if implicitClient, err = cdClientForDecision(context.Background(), "my-project", false); err != nil {
+		t.Fatalf("cdClientForDecision(false) = %v", err)
+	}
+	if explicitClient, err = cdClientForDecision(context.Background(), "my-project", true); err != nil {
+		t.Fatalf("cdClientForDecision(true) = %v", err)
+	}
+	if implicitClient.maxRetries != cdImplicitMaxRetries || implicitClient.timeout != cdImplicitHTTPTimeout {
+		t.Errorf("implicit client = (retries=%d, timeout=%v), want (%d, %v)",
+			implicitClient.maxRetries, implicitClient.timeout, cdImplicitMaxRetries, cdImplicitHTTPTimeout)
+	}
+	if explicitClient.maxRetries != defaultMaxRetries || explicitClient.timeout != defaultTimeout {
+		t.Errorf("explicit client = (retries=%d, timeout=%v), want (%d, %v)",
+			explicitClient.maxRetries, explicitClient.timeout, defaultMaxRetries, defaultTimeout)
+	}
+
+	// 2. Implicit LRO wait times out at cdImplicitWaitTimeout and logs "still in progress" warning.
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	withFastPolling(t)
+	origWait := cdImplicitWaitTimeout
+	cdImplicitWaitTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { cdImplicitWaitTimeout = origWait })
+
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-slow","done":false}`)
+	})
+
+	bp := testBlueprint("us-central1-a")
+	bp.ExportToClusterDirector = nil
+	snapshot, restore := logging.CaptureForTesting(t)
+	err = Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: bp})
+	_, errOut := snapshot()
+	restore()
+	if err != nil {
+		t.Fatalf("Export() on implicit LRO timeout = %v, want nil with warning", err)
+	}
+	if !strings.Contains(errOut, "still in progress") {
+		t.Errorf("Export() implicit LRO timeout warning = %q, want 'still in progress'", errOut)
+	}
+}
+
+func TestFormatExportErrorRetryHint(t *testing.T) {
+	err := formatExportError(Spec{ClusterName: "ctkdemo", ProjectID: "my-project"}, "my-depl", errors.New("boom"))
+	msg := err.Error()
+	if !strings.Contains(msg, "Retry exporting with:\n  gcluster deploy my-depl\n") {
+		t.Errorf("formatExportError() = %q, want plain 'gcluster deploy my-depl' retry hint", msg)
+	}
+	if !strings.Contains(msg, "passing --export-to-cluster-director=true") {
+		t.Errorf("formatExportError() = %q, want note explaining --export-to-cluster-director=true side effect", msg)
+	}
+}
+
+func TestExportImplicitDefaultCleanupUsesFailFastBudget(t *testing.T) {
+	withFastPolling(t)
+	origWait := cdImplicitWaitTimeout
+	cdImplicitWaitTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { cdImplicitWaitTimeout = origWait })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			if strings.Contains(r.URL.Path, "/operations/") {
+				_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-del","done":false}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodDelete:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/operations/op-del","done":false}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var seen []*Client
+	origNewClient := newCdClient
+	newCdClient = func(ctx context.Context, opts ...Option) (*Client, error) {
+		allOpts := append([]Option{WithEndpoint(srv.URL), WithHTTPClient(srv.Client())}, opts...)
+		c, err := NewClient(ctx, allOpts...)
+		if err == nil {
+			seen = append(seen, c)
+		}
+		return c, err
+	}
+	t.Cleanup(func() { newCdClient = origNewClient })
+
+	// 1. Implicit-default "no longer exportable" cleanup uses fail-fast client budget and wait timeout.
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+	nonExportableBp := testBlueprint("us-central1-a")
+	nonExportableBp.ExportToClusterDirector = nil
+	nonExportableBp.Vars = config.NewDict(map[string]cty.Value{
+		"project_id":      cty.StringVal("my-project"),
+		"deployment_name": cty.StringVal("ctkdemo"),
+	})
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: artDir, Blueprint: nonExportableBp}); err != nil {
+		t.Fatalf("Export() implicit non-exportable cleanup timeout = %v, want nil with warning", err)
+	}
+
+	// 2. Implicit-default superseded-record cleanup also uses fail-fast budget and wait timeout.
+	prev := SupersededCluster{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"}
+	if cleaned := cleanupSupersededCluster(context.Background(), prev, testBlueprint("us-central1-a"), false); cleaned {
+		t.Error("cleanupSupersededCluster(..., explicit=false) on stalled delete = true, want false after implicit wait timeout")
+	}
+
+	if len(seen) != 2 {
+		t.Fatalf("captured %d clients, want 2", len(seen))
+	}
+	for i, c := range seen {
+		if c.maxRetries != cdImplicitMaxRetries || c.timeout != cdImplicitHTTPTimeout {
+			t.Errorf("client[%d] = (retries=%d, timeout=%v), want (%d, %v)",
+				i, c.maxRetries, c.timeout, cdImplicitMaxRetries, cdImplicitHTTPTimeout)
+		}
 	}
 }

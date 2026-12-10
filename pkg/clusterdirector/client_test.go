@@ -66,7 +66,7 @@ func TestCreateCluster(t *testing.T) {
 	if gotMethod != http.MethodPost {
 		t.Errorf("CreateCluster() method = %s, want %s", gotMethod, http.MethodPost)
 	}
-	if wantPath := "/v1alpha/projects/p/locations/us-central1/clusters"; gotPath != wantPath {
+	if wantPath := "/v1beta/projects/p/locations/us-central1/clusters"; gotPath != wantPath {
 		t.Errorf("CreateCluster() path = %s, want %s", gotPath, wantPath)
 	}
 	if wantQuery := "clusterId=ctktest"; gotQuery != wantQuery {
@@ -85,7 +85,7 @@ func TestCreateCluster(t *testing.T) {
 
 func TestGetCluster(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if want := "/v1alpha/projects/p/locations/us-central1/clusters/ctktest"; r.URL.Path != want {
+		if want := "/v1beta/projects/p/locations/us-central1/clusters/ctktest"; r.URL.Path != want {
 			t.Errorf("GetCluster() path = %s, want %s", r.URL.Path, want)
 		}
 		_, _ = io.WriteString(w, `{"name": "projects/p/locations/us-central1/clusters/ctktest", "labels": {"env": "dev"}}`)
@@ -128,7 +128,7 @@ func TestUpdateCluster(t *testing.T) {
 	if gotMethod != http.MethodPatch {
 		t.Errorf("UpdateCluster() method = %s, want %s", gotMethod, http.MethodPatch)
 	}
-	if wantPath := "/v1alpha/projects/p/locations/us-central1/clusters/ctktest"; gotPath != wantPath {
+	if wantPath := "/v1beta/projects/p/locations/us-central1/clusters/ctktest"; gotPath != wantPath {
 		t.Errorf("UpdateCluster() path = %s, want %s", gotPath, wantPath)
 	}
 	// The API rejects wildcards, so every path is listed explicitly.
@@ -182,7 +182,7 @@ func TestListNodes(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if want := "/v1alpha/projects/p/locations/us-central1/clusters/ctkdemo/nodes"; r.URL.Path != want {
+		if want := "/v1beta/projects/p/locations/us-central1/clusters/ctkdemo/nodes"; r.URL.Path != want {
 			t.Errorf("ListNodes() path = %s, want %s", r.URL.Path, want)
 		}
 		switch calls {
@@ -281,7 +281,7 @@ func TestWaitForOperation(t *testing.T) {
 	polls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		polls++
-		if want := "/v1alpha/operations/op-1"; r.URL.Path != want {
+		if want := "/v1beta/operations/op-1"; r.URL.Path != want {
 			t.Errorf("WaitForOperation() path = %s, want %s", r.URL.Path, want)
 		}
 		if polls < 2 {
@@ -352,7 +352,7 @@ func TestDefaultEndpointIsProd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() returned an unexpected error: %v", err)
 	}
-	want := "https://" + ProdEndpoint + "/v1alpha/projects/p/locations/us-central1/clusters"
+	want := "https://" + ProdEndpoint + "/v1beta/projects/p/locations/us-central1/clusters"
 	if got := client.baseURL("p", "us-central1"); got != want {
 		t.Errorf("baseURL() = %q, want %q", got, want)
 	}
@@ -363,7 +363,7 @@ func TestWithEndpointOverridesHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() returned an unexpected error: %v", err)
 	}
-	want := "http://127.0.0.1:8080/v1alpha/projects/p/locations/us-central1/clusters"
+	want := "http://127.0.0.1:8080/v1beta/projects/p/locations/us-central1/clusters"
 	if got := client.baseURL("p", "us-central1"); got != want {
 		t.Errorf("baseURL() = %q, want %q", got, want)
 	}
@@ -445,9 +445,9 @@ func TestWaitForOperationPollError(t *testing.T) {
 func TestClientMethodErrorsAndEmptyOrInvalidBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1alpha/projects/p/locations/us-central1/clusters/empty":
+		case "/v1beta/projects/p/locations/us-central1/clusters/empty":
 			w.WriteHeader(http.StatusOK)
-		case "/v1alpha/projects/p/locations/us-central1/clusters/badjson":
+		case "/v1beta/projects/p/locations/us-central1/clusters/badjson":
 			_, _ = io.WriteString(w, `{not-json`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
@@ -498,7 +498,7 @@ func TestClientRetriesTransientErrors(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1alpha/projects/p/locations/us-central1/clusters":
+		case "/v1beta/projects/p/locations/us-central1/clusters":
 			createCalls++
 			b, _ := io.ReadAll(r.Body)
 			bodies = append(bodies, string(b))
@@ -513,7 +513,7 @@ func TestClientRetriesTransientErrors(t *testing.T) {
 				return
 			}
 			_, _ = io.WriteString(w, `{"name": "operations/op-retry", "done": false}`)
-		case "/v1alpha/operations/op-retry":
+		case "/v1beta/operations/op-retry":
 			pollCalls++
 			if pollCalls == 1 {
 				w.WriteHeader(http.StatusGatewayTimeout)
@@ -684,7 +684,7 @@ func TestAccessHint(t *testing.T) {
 		{"API disabled", disabled, "gcloud services enable hypercomputecluster.googleapis.com --project=p"},
 		{"wrapped API disabled", fmt.Errorf("wrapped: %w", disabled), "gcloud services enable"},
 		{"quota project denied", quotaDenied, "roles/serviceusage.serviceUsageConsumer"},
-		{"permission denied", denied, "Permission denied in project \"p\""},
+		{"permission denied", denied, "roles/hypercomputecluster.editor"},
 		{"unauthenticated", unauthenticated, "gcloud auth application-default login"},
 		{"invalid argument", invalid, ""},
 		{"not an API error", errors.New("boom"), ""},
@@ -701,6 +701,9 @@ func TestAccessHint(t *testing.T) {
 			}
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("AccessHint() = %q, want it to contain %q", got, tc.want)
+			}
+			if strings.Contains(got, "roles/hypercomputecluster.admin") {
+				t.Errorf("AccessHint() = %q, must not recommend non-public ALPHA role roles/hypercomputecluster.admin", got)
 			}
 		})
 	}
