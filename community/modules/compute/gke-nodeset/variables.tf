@@ -150,9 +150,13 @@ variable "create_nfs_firewall_rule" {
     shared subnetwork. Note that GKE's default `gke-<cluster>-<hash>-node` tag
     is shared across all node pools in the GKE cluster. Set to false if you
     manage firewall rules yourself. If the GKE subnetwork is not one of the
-    cluster's exported subnetworks, also add its range to the controller's
-    extra_nfs_export_cidrs (so the controller exports to it without opening a
-    CIDR-wide firewall rule).
+    cluster's exported subnetworks, also add its primary IPv4 node range (not
+    secondary Pod/Service ranges) to the controller's `extra_nfs_export_cidrs`
+    when GKE nodes are in the controller's VPC (including Shared VPC) and
+    allowed by this rule (or by your own priority-998-or-less rule when
+    `create_nfs_firewall_rule` is `false`), or to `extra_nfs_client_cidrs` when
+    the GKE cluster connects from a peered VPC (since `source_tags` do not cross
+    VPC peering).
     EOD
   type        = bool
   default     = true
