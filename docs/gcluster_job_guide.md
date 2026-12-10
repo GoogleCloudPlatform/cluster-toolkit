@@ -150,30 +150,29 @@ Deploy the GKE cluster:
 
 ### 3.3 Hand Off Cluster Outputs and Run Pre-Submit Checks
 
-After `gcluster deploy` completes, Cluster Toolkit writes Terraform outputs for each deployment group (stage) to `<deployment_dir>/.ghpc/artifacts/<group>_outputs.tfvars` (`gcluster`'s generated metadata directory, for example `<CLUSTER_NAME>/.ghpc/artifacts/cluster_outputs.tfvars`). For GKE blueprints, note three exported fields:
+After `gcluster deploy` completes, Cluster Toolkit writes the expanded blueprint and Terraform outputs for each deployment group (stage) under `<deployment_dir>/.ghpc/artifacts/` (`gcluster`'s generated metadata directory). For GKE blueprints, inspect two files:
 
-* `cluster_id`: `projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER_NAME>` (used to configure `gcloud` and `gcluster job`).
-* `instructions`: Ready-to-run `gcloud container clusters get-credentials` command for connecting `kubectl`.
-* `k8s_service_account_name`: Kubernetes Service Account bound via Workload Identity (pass to `--service-account` when your workload accesses Cloud Storage or other Google Cloud APIs).
+* `expanded_blueprint.yaml`: Contains `project_id`, `region`/`zone`, and `deployment_name` (`cluster_name`) for configuring `gcloud` and `gcluster job`.
+* `<group>_outputs.tfvars` (for standard GKE blueprints, `primary_outputs.tfvars`): Contains `instructions_<cluster_module_id>` (for example, `instructions_gke_cluster`), which prints the ready-to-run `gcloud container clusters get-credentials` command and the Workload Identity Kubernetes Service Account name (default `workload-identity-k8s-sa`, passed to `--service-account` when your workload accesses Cloud Storage or other Google Cloud APIs).
 
 Use those values to pass `--project`, `--cluster`, and `--location` explicitly on `gcluster job submit`, or save them once as defaults with `gcluster job config set` (see [Section 4.1](#41-unified-job-submission)):
 
 ```bash
-# Inspect exported outputs from the deployed cluster
-cat <CLUSTER_NAME>/.ghpc/artifacts/*_outputs.tfvars
+# Inspect expanded blueprint settings and exported group outputs
+cat YOUR_CLUSTER_NAME/.ghpc/artifacts/primary_outputs.tfvars
 
 # Optional: save defaults for subsequent gcluster job commands
-./gcluster job config set project <PROJECT_ID>
-./gcluster job config set cluster <CLUSTER_NAME>
-./gcluster job config set location <REGION/ZONE>
+./gcluster job config set project YOUR_PROJECT_ID
+./gcluster job config set cluster YOUR_CLUSTER_NAME
+./gcluster job config set location YOUR_REGION_OR_ZONE
 ```
 
 Before submitting workloads—especially in non-interactive scripts or AI coding agent sessions—fetch cluster credentials and run two quick read-only checks:
 
 ```bash
-gcloud container clusters get-credentials <CLUSTER_NAME> \
-  --location <REGION/ZONE> \
-  --project <PROJECT_ID>
+gcloud container clusters get-credentials YOUR_CLUSTER_NAME \
+  --location YOUR_REGION_OR_ZONE \
+  --project YOUR_PROJECT_ID
 ```
 
 1. **Kueue queues (`LocalQueue`):** Kueue is a Kubernetes job-queueing controller installed on most AI/ML GKE blueprints. List available queues:
@@ -182,9 +181,9 @@ gcloud container clusters get-credentials <CLUSTER_NAME> \
     kubectl get localqueues -A
     ```
 
-   * Pass `--queue <LOCAL_QUEUE_NAME>` to `gcluster job submit` so it skips interactive queue-creation prompts.
+   * Pass `--queue YOUR_LOCAL_QUEUE` to `gcluster job submit` so it skips interactive queue-creation prompts.
    * In non-interactive scripts or agent sessions, append `</dev/null` so unexpected prompts fail fast instead of hanging (never pipe `yes |`, which auto-approves destructive prompts; see [Confirmation Prompts](#confirmation-prompts)).
-   * If Kueue is not installed or you want to submit without queueing, set `GCLUSTER_DISABLE_KUEUE=1`.
+   * If Kueue is not installed or you want to submit without queueing, set `GCLUSTER_DISABLE_KUEUE=1` (also prevents non-interactive GKE runs from auto-installing missing Kueue).
 
 2. **Cloud Storage FUSE CSI (Container Storage Interface) driver (only if using `--mount "gs://..."`):** Confirm `gcsfuse.csi.storage.gke.io` is installed before mounting Cloud Storage buckets:
 
@@ -192,7 +191,7 @@ gcloud container clusters get-credentials <CLUSTER_NAME> \
     kubectl get csidriver gcsfuse.csi.storage.gke.io
     ```
 
-    Some GKE blueprints (such as `examples/ml-gke.yaml` and standard `examples/gke-tpu-*` blueprints unless `enable_gcsfuse_csi: true` is set) omit the GCS FUSE CSI driver by default. If it is not found, add `enable_gcsfuse_csi: true` under `vars:` in your `deployment.yaml` and re-deploy (`./gcluster create <BLUEPRINT> -d deployment.yaml -w && ./gcluster deploy <CLUSTER_NAME>`) before using `gs://` mounts.
+    Some GKE blueprints (such as `examples/hpc-gke.yaml`, `examples/ml-gke.yaml`, `examples/gke-a3-highgpu/gke-a3-highgpu.yaml`, `examples/gke-g4/gke-g4.yaml`, and standard `examples/gke-tpu-*` blueprints) omit the GCS FUSE CSI driver by default. If it is not found, add `enable_gcsfuse_csi: true` under `vars:` in your `deployment.yaml` and re-deploy (`./gcluster create YOUR_BLUEPRINT -d deployment.yaml -w && ./gcluster deploy YOUR_CLUSTER_NAME`) before using `gs://` mounts.
 
 ## 4. Submit the Sample Job
 
@@ -905,12 +904,12 @@ SA_NAME="v6e-cluster-gke-wl-sa"
 IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner:latest"
 
 echo "Ensuring permissions for $SA_NAME..."
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet > /dev/null
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA_NAME}@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --condition=None --quiet > /dev/null
 
 echo "Submitting MaxText job to cluster $CLUSTER_NAME..."
 
@@ -925,7 +924,7 @@ fi
 
 "$GCLUSTER" job submit \
     --project "$PROJECT" \
-    --name maxtext-llama3-1-final-v6e8-2 \
+    --name maxtext-llama3-1-v6e8 \
     --cluster "$CLUSTER_NAME" \
     --location "$LOCATION" \
     --image "$IMAGE_NAME" \
@@ -959,20 +958,20 @@ You can verify the job status and check logs using `gcluster` or `kubectl`.
 
 ```bash
 # List jobs
-./gcluster job list --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+./gcluster job list --project "$PROJECT" --cluster "$CLUSTER_NAME" --location "$LOCATION"
 
 # View logs
-./gcluster job logs maxtext-llama3-1-final-v6e8-2 --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+./gcluster job logs maxtext-llama3-1-v6e8 --project "$PROJECT" --cluster "$CLUSTER_NAME" --location "$LOCATION"
 ```
 
 **Using `kubectl`**:
 
 ```bash
 # Get pods
-kubectl get pods --namespace default -l jobset.sigs.k8s.io/jobset-name=maxtext-llama3-1-final-v6e8-2
+kubectl get pods --namespace default -l jobset.sigs.k8s.io/jobset-name=maxtext-llama3-1-v6e8
 
 # View logs for a specific pod
-kubectl logs <POD_NAME> --namespace default
+kubectl logs YOUR_POD_NAME --namespace default
 ```
 
 ### 7.2 Llama3.1-8B on TPU v7x
@@ -1122,19 +1121,24 @@ python3 src/MaxText/train.py src/MaxText/configs/base.yml \
 
 ```bash
 #!/bin/bash
+set -euo pipefail
+
+# Configuration - UPDATE THESE (create the Artifact Registry repo once if it does not exist)
+REGION="us-central1"
+REPO="gcluster-repo"
 
 # Get current project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner-7x:latest"
 
 echo "Building image $IMAGE_NAME using Cloud Build..."
-gcloud builds submit --tag $IMAGE_NAME .
+gcloud builds submit --tag "$IMAGE_NAME" .
 
 echo "Image built successfully!"
 echo "Next step: update configuration variables in submit.sh and run ./submit.sh"
@@ -1144,50 +1148,55 @@ echo "Next step: update configuration variables in submit.sh and run ./submit.sh
 
 ```bash
 #!/bin/bash
-
-# Configuration - UPDATE THESE
-CLUSTER_NAME="tpu7x-cluster"
-LOCATION="<REGION/ZONE>"
-OUTPUT_DIR="gs://$PROJECT/maxtext_output_7x"
+set -euo pipefail
 
 # Look up project
 PROJECT=$(gcloud config get-value project)
 
 if [ -z "$PROJECT" ]; then
-  echo "Error: Could not determine GCP project. Please run 'gcloud config set project <PROJECT_ID>'"
+  echo "Error: Could not determine GCP project. Please run 'gcloud config set project YOUR_PROJECT_ID'"
   exit 1
 fi
 
-IMAGE_NAME=gcr.io/$PROJECT/maxtext-runner:latest
+# Configuration - UPDATE THESE
+CLUSTER_NAME="tpu7x-cluster"
+LOCATION="YOUR_REGION_OR_ZONE"  # GKE cluster region or zone
+REGION="us-central1"            # Artifact Registry region
+REPO="gcluster-repo"
+OUTPUT_DIR="gs://${PROJECT}/maxtext_output_7x"
+IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/maxtext-runner-7x:latest"
 
 echo "Ensuring permissions for tpu7x-cluster-gke-wl-sa..."
 # Note: Ensure the SA matches the one created by the 7x blueprint (tpu7x-cluster-gke-wl-sa)
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.logWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.admin" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/monitoring.metricWriter" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/logging.viewer" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-wl-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
 
 echo "Ensuring permissions for node pool service account..."
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --quiet > /dev/null
-gcloud projects add-iam-policy-binding $PROJECT --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/artifactregistry.reader" --condition=None --quiet > /dev/null
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:tpu7x-cluster-gke-np-sa@${PROJECT}.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --condition=None --quiet > /dev/null
 
 echo "Submitting MaxText job to cluster $CLUSTER_NAME..."
 
-# Navigate to cluster-toolkit root if running from maxtext_workload_v7x
-if [ -f "../gcluster" ]; then
+# Resolve gcluster from PATH, parent checkout, or current directory
+if command -v gcluster >/dev/null 2>&1; then
+  GCLUSTER="gcluster"
+elif [ -f "../gcluster" ]; then
   GCLUSTER="../gcluster"
 else
   GCLUSTER="./gcluster"
 fi
 
-$GCLUSTER job submit \
-    --name maxtext-llama3-1-final-tpu7x-32 \
-    --cluster $CLUSTER_NAME \
-    --location $LOCATION \
-    --image $IMAGE_NAME \
+"$GCLUSTER" job submit \
+    --project "$PROJECT" \
+    --name maxtext-llama3-1-tpu7x \
+    --cluster "$CLUSTER_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE_NAME" \
     --command "cd /app && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-7x-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
-    --compute-type tpu7x-32 \
+    --compute-type tpu7x \
     --num-slices 1 \
     --topology 2x4x4 \
     --priority medium \
@@ -1197,13 +1206,14 @@ $GCLUSTER job submit \
 To disable parallel containers and use a single container per VM, add the `--gke-disable-parallel-containers` flag:
 
 ```bash
-$GCLUSTER job submit \
-    --name maxtext-llama3-1-final-tpu7x-32 \
-    --cluster $CLUSTER_NAME \
-    --location $LOCATION \
-    --image $IMAGE_NAME \
+"$GCLUSTER" job submit \
+    --project "$PROJECT" \
+    --name maxtext-llama3-1-tpu7x \
+    --cluster "$CLUSTER_NAME" \
+    --location "$LOCATION" \
+    --image "$IMAGE_NAME" \
     --command "cd /app && sed -i 's/use_vertex_tensorboard=false/use_vertex_tensorboard=false run_name=llama3-1-7x-test1/g' run_maxtext.sh && bash run_maxtext.sh $OUTPUT_DIR" \
-    --compute-type tpu7x-32 \
+    --compute-type tpu7x \
     --num-slices 1 \
     --topology 2x4x4 \
     --priority medium \
@@ -1213,8 +1223,11 @@ $GCLUSTER job submit \
 
 #### 7.2.2 Build and Submit
 
+Update the configuration variables (`REGION`, `REPO`, `CLUSTER_NAME`, `LOCATION`, `OUTPUT_DIR`) in `build.sh` and `submit.sh`, then build and submit:
+
 ```bash
 cd maxtext_workload_v7x
+chmod +x build.sh submit.sh
 ./build.sh
 ./submit.sh
 ```
@@ -1227,10 +1240,10 @@ TPU v7x utilizes Megacore, which initializes 2 logical devices per chip. For a 3
 
 ```bash
 # List jobs
-./gcluster job list --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+./gcluster job list --project "$PROJECT" --cluster "$CLUSTER_NAME" --location "$LOCATION"
 
 # View logs
-./gcluster job logs maxtext-llama3-1-final-tpu7x-32 --project $PROJECT --cluster $CLUSTER_NAME --location $LOCATION
+./gcluster job logs maxtext-llama3-1-tpu7x --project "$PROJECT" --cluster "$CLUSTER_NAME" --location "$LOCATION"
 ```
 
 **Verification Highlights**:
