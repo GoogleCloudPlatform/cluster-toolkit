@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Manual / ad-hoc Cloud Build config for running the hermetic kind Kubernetes
-# integration test on unpushed local changes via:
+# Cloud Build config for the daily scheduled trigger (DAILY-k8s-kind-e2e) and
+# manual runs on unpushed local changes via:
 #   gcloud builds submit --project=hpc-toolkit-dev --config=tools/cloud-build/k8s-kind-e2e.yaml .
 #
-# Automated PR runs use the Terraform-managed trigger in
-# tools/cloud-build/provision/pr-k8s-kind-e2e.tf (which embeds gce-run.sh via
-# file() so PR branches cannot alter the Cloud Build orchestrator step).
+# Automated PR runs use PR-k8s-kind-e2e in tools/cloud-build/provision/k8s-kind-e2e.tf
+# (which embeds gce-run.sh via file() so PR branches cannot alter the Cloud Build step).
 ---
 steps:
 - id: kind-on-gce-vm

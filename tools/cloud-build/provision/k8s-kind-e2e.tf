@@ -52,7 +52,7 @@ resource "google_cloudbuild_trigger" "pr_k8s_kind_e2e" {
     "Makefile",
     "tools/k8s-kind-test/**",
     "tools/cloud-build/k8s-kind-e2e.yaml",
-    "tools/cloud-build/provision/pr-k8s-kind-e2e.tf",
+    "tools/cloud-build/provision/k8s-kind-e2e.tf",
   ]
 
   ignored_files = [
@@ -60,4 +60,29 @@ resource "google_cloudbuild_trigger" "pr_k8s_kind_e2e" {
   ]
 
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
+}
+
+resource "google_cloudbuild_trigger" "daily_k8s_kind_e2e" {
+  name        = "DAILY-k8s-kind-e2e"
+  description = "Runs the hermetic kind Kubernetes integration test for gcluster job against develop daily"
+  tags        = [local.notify_chat_tag]
+
+  git_file_source {
+    path      = "tools/cloud-build/k8s-kind-e2e.yaml"
+    revision  = local.ref_develop
+    uri       = var.repo_uri
+    repo_type = "GITHUB"
+  }
+
+  source_to_build {
+    uri       = var.repo_uri
+    ref       = local.ref_develop
+    repo_type = "GITHUB"
+  }
+}
+
+module "daily_k8s_kind_e2e_schedule" {
+  source   = "./trigger-schedule"
+  trigger  = google_cloudbuild_trigger.daily_k8s_kind_e2e
+  schedule = "0 1 * * *" # every day at 01:00 (Asia/Kolkata, trigger-schedule default)
 }
