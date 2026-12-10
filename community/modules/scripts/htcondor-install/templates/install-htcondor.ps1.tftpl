@@ -41,7 +41,7 @@ if ($proc.ExitCode -notin @(0, 3010)) {
 }
 
 # verify installed HTCondor version is in [26.0.3, 26.1.0)
-$condor_version_output = (& "C:\Condor\bin\condor_version.exe" 2>&1) -join "`n"
+$condor_version_output = (& "C:\Condor\bin\condor_version.exe") -join "`n"
 if ($LASTEXITCODE -ne 0) {
   throw "Failed to run C:\Condor\bin\condor_version.exe (exit code $LASTEXITCODE): $condor_version_output"
 }

@@ -67,13 +67,16 @@ pool to HTCondor `26.0` (`>= 26.0.3`) requires both rebuilding the image and
 updating running pool VMs:
 
 1. **Update config and rebuild the custom VM image:** Update any pinned `25.*`
-   `condor_version` in your blueprint or deployment file, regenerate the
-   deployment (`./gcluster create <blueprint.yaml> -d <deployment.yaml> -w`),
-   and run `./gcluster deploy <deployment> --only primary,packer` so
-   `group: primary` uploads the updated `26.0` install scripts to GCS before
-   Packer builds the new image. Then run
-   `./gcluster deploy <deployment> --only pool` so MIG instance templates pick
-   up the new image.
+   `condor_version` in your blueprint or deployment file, then regenerate the
+   deployment with `./gcluster create <blueprint.yaml> [-d <deployment.yaml>] -w`
+   (when upgrading from an older `gcluster` release, pass `--force` instead of
+   `-w` because `-w` rejects `ghpc_version` changes; note that overwriting a
+   deployment containing a `packer` group discards `packer-manifest.json`, so
+   remove superseded custom Packer images manually). Next, run
+   `./gcluster deploy <deployment> --only primary,packer` so `group: primary`
+   uploads the updated `26.0` install scripts to GCS before Packer builds the
+   new image, followed by `./gcluster deploy <deployment> --only pool` so MIG
+   instance templates pick up the new image.
 2. **Replace or upgrade running pool VMs:** `htcondor-central-manager` defaults
    to `update_policy = "PROACTIVE"` and will replace automatically on
    `gcluster deploy`, whereas `htcondor-access-point` and
@@ -94,7 +97,9 @@ updating running pool VMs:
      (`sudo rpm --import https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key`),
      update both `baseurl` and `gpgkey` in `/etc/yum.repos.d/htcondor.repo` to
      `26.0`, run `sudo dnf upgrade -y condor && sudo systemctl restart condor`,
-     and on the Access Point also upgrade the autoscaler Python bindings:
+     and verify the installed RPM meets the `>= 26.0.3` floor with
+     `rpm -q --qf '%{VERSION}\n' condor` (or `condor_version`). On the Access
+     Point, also upgrade the autoscaler Python bindings:
      `sudo /usr/local/htcondor/bin/pip install --upgrade 'htcondor>=26.0.3,<26.1'`.
    - **Windows Execute Points:** After `gcluster deploy` updates the instance
      template with the `26.0` MSI startup script, replace or scale down
