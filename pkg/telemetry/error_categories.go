@@ -714,6 +714,8 @@ var clusterDirectorMultiSubstringErrMatchers = []struct {
 	{[]string{"Cluster Director", "timed out waiting for operation"}, ErrTypeClusterDirectorTimeout},
 	{[]string{"Cluster Director", "context deadline exceeded"}, ErrTypeClusterDirectorTimeout},
 	{[]string{"Cluster Director", "Client.Timeout exceeded"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "i/o timeout"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "TLS handshake timeout"}, ErrTypeClusterDirectorTimeout},
 	{[]string{"Cluster Director", "canceled waiting for operation"}, ErrTypeClusterDirectorCanceled},
 	{[]string{"Cluster Director", "context canceled"}, ErrTypeClusterDirectorCanceled},
 }

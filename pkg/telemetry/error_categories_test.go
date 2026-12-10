@@ -192,6 +192,16 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 			want: ErrTypeClusterDirectorTimeout,
 		},
 		{
+			name: "dial i/o timeout",
+			msg:  "could not export \"demo\" to Cluster Director: Post \"https://hypercomputecluster.googleapis.com/v1beta/...\": dial tcp 192.0.2.10:443: i/o timeout",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "TLS handshake timeout",
+			msg:  "could not export \"demo\" to Cluster Director: Post \"https://hypercomputecluster.googleapis.com/v1beta/...\": net/http: TLS handshake timeout",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
 			name: "LRO canceled",
 			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: canceled waiting for operation op-1: context canceled",
 			want: ErrTypeClusterDirectorCanceled,
