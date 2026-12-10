@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hpc-toolkit/pkg/validators"
 	"io"
 	"os"
 	"reflect"
@@ -124,6 +125,7 @@ func hclEvalFunctions() map[string]function.Function {
 		"concat":     stdlib.ConcatFunc,
 		"contains":   stdlib.ContainsFunc,
 		"distinct":   stdlib.DistinctFunc,
+		"join":       stdlib.JoinFunc,
 		"jsonencode": stdlib.JSONEncodeFunc,
 		"length":     ctyLengthFunc(),
 		"lower":      stdlib.LowerFunc,
@@ -391,6 +393,62 @@ func TestMLDiagnosticsDaemonManifestsAndVersionCheck(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestMLDiagnosticsDaemonRegionCheckAndParity(t *testing.T) {
+	mainBody := parseHCLFile(t, gkeClusterDir+"/main.tf")
+	supportedVal := evalExpr(t, findBlockAttribute(t, mainBody.Blocks, "locals", "mldiagnostics_daemon_supported_regions"), nil)
+	if got, want := ctyStringSlice(t, supportedVal), validators.MLDiagnosticsDaemonSupportedRegions(); !slices.Equal(got, want) {
+		t.Fatalf("gke-cluster mldiagnostics_daemon_supported_regions = %v, want %v", got, want)
+	}
+
+	regionExpr := findBlockAttribute(t, mainBody.Blocks, "locals", "mldiagnostics_daemon_region")
+	checkBlock := findLabeledBlock(t, mainBody.Blocks, "check", "ml_diagnostics_daemon_region")
+	condExpr := findBlockAttribute(t, checkBlock.Body.Blocks, "assert", "condition")
+	errMsgExpr := findBlockAttribute(t, checkBlock.Body.Blocks, "assert", "error_message")
+
+	s, nullStr := cty.StringVal, cty.NullVal(cty.String)
+	cases := []struct {
+		name, avail, wantRegion string
+		region, zone            cty.Value
+		wantInList              bool
+	}{
+		{"regional_supported", "REGIONAL", "us-central1", s("us-central1"), nullStr, true},
+		{"regional_unsupported", "REGIONAL", "europe-west4", s("europe-west4"), s("us-central1-a"), false},
+		{"regional_null_region", "REGIONAL", "", nullStr, nullStr, false},
+		{"zonal_supported", "ZONAL", "us-central1", s("europe-west4"), s("us-central1-a"), true},
+		{"zonal_ai_zone", "ZONAL", "us-central1", s("europe-west4"), s("us-central1-ai1a"), true},
+		{"zonal_unsupported", "ZONAL", "europe-west4", s("us-central1"), s("europe-west4-b"), false},
+		{"zonal_null_zone", "ZONAL", "europe-west4", s("europe-west4"), nullStr, false},
+		{"zonal_empty_zone", "ZONAL", "us-east5", s("us-east5"), s(""), true},
+		{"zonal_plain_region_zone", "ZONAL", "us-east5", s("us-east5"), s("europe-west4"), true},
+	}
+
+	for _, tc := range cases {
+		for _, daemonEnabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_daemon_%t", tc.name, daemonEnabled), func(t *testing.T) {
+				ctx := varCtx(map[string]cty.Value{
+					"cluster_availability_type": s(tc.avail), "region": tc.region,
+					"zone": tc.zone, "enable_ml_diagnostics_daemon": cty.BoolVal(daemonEnabled),
+				})
+				gotRegionVal := evalExpr(t, regionExpr, ctx)
+				if got := gotRegionVal.AsString(); got != tc.wantRegion {
+					t.Fatalf("mldiagnostics_daemon_region = %q, want %q", got, tc.wantRegion)
+				}
+				ctx.Variables["local"] = cty.ObjectVal(map[string]cty.Value{
+					"mldiagnostics_daemon_supported_regions": supportedVal,
+					"mldiagnostics_daemon_region":            gotRegionVal,
+				})
+				if got, want := evalExpr(t, condExpr, ctx).True(), !daemonEnabled || tc.wantInList; got != want {
+					t.Fatalf("condition = %t, want %t", got, want)
+				}
+				errMsg := evalExpr(t, errMsgExpr, ctx).AsString()
+				if !strings.Contains(errMsg, fmt.Sprintf("%q", tc.wantRegion)) || !strings.Contains(errMsg, "https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview") {
+					t.Fatalf("unexpected error_message: %q", errMsg)
+				}
+			})
 		}
 	}
 }

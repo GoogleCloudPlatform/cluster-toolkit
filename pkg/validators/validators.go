@@ -88,6 +88,7 @@ const (
 	testMachineTypeInZone             = "test_machine_type_in_zone"
 	testReservationExistsName         = "test_reservation_exists"
 	testDiskTypeInZone                = "test_disk_type_in_zone"
+	testMLDiagnosticsRegionName       = "test_ml_diagnostics_region"
 )
 
 func implementations() map[string]func(config.Blueprint, config.Dict) error {
@@ -103,6 +104,7 @@ func implementations() map[string]func(config.Blueprint, config.Dict) error {
 		testMachineTypeInZone:             testMachineTypeInZoneAvailability,
 		testReservationExistsName:         testReservationExists,
 		testDiskTypeInZone:                testDiskTypeInZoneAvailability,
+		testMLDiagnosticsRegionName:       testMLDiagnosticsRegion,
 	}
 }
 
@@ -253,6 +255,10 @@ func defaults(bp config.Blueprint) []config.Validator {
 	defaults := []config.Validator{
 		{Validator: testModuleNotUsedName},
 		{Validator: testDeploymentVariableNotUsedName}}
+
+	// Run purely local region checks before test_project_exists so a missing
+	// project or credentials cannot short-circuit offline region notices.
+	defaults = append(defaults, defaultMLDiagnosticsRegionValidators(bp)...)
 
 	// always add the project ID validator before subsequent validators that can
 	// only succeed if credentials can access the project. If the project ID
