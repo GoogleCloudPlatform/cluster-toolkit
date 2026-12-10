@@ -41,7 +41,7 @@ const (
 
 var (
 	mlDiagnosticsManagedAPIs = []string{hypercomputeClusterAPI}
-	mlDiagnosticsDaemonAPIs  = []string{hypercomputeClusterAPI, "logging.googleapis.com", "monitoring.googleapis.com"}
+	mlDiagnosticsDaemonAPIs  = []string{hypercomputeClusterAPI, "logging.googleapis.com", "monitoring.googleapis.com", "cloudresourcemanager.googleapis.com"}
 	mlDiagnosticsAPITimeout  = 10 * time.Second
 	newMLDiagServiceUsage    = func(ctx context.Context, projectID string) (*serviceusage.Service, error) {
 		return serviceusage.NewService(ctx, option.WithQuotaProject(projectID))

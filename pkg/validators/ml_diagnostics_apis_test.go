@@ -264,7 +264,7 @@ func TestMLDiagnosticsAPIs_ResponseHelpersAndMultiProject(t *testing.T) {
 	if err := testMLDiagnosticsApis(bp, config.NewDict(bp.Vars.Items())); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !slices.Equal(env.initProjects, []string{"p1", "p2"}) || len(env.queried["p1"]) != 1 || len(env.queried["p2"]) != 3 {
+	if !slices.Equal(env.initProjects, []string{"p1", "p2"}) || len(env.queried["p1"]) != 1 || len(env.queried["p2"]) != 4 {
 		t.Fatalf("unexpected multi-project calls: inits=%v queried=%v", env.initProjects, env.queried)
 	}
 	_, errOut := snap()
