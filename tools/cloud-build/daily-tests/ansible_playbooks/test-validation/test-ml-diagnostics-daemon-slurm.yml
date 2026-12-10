@@ -13,6 +13,18 @@
 # limitations under the License.
 
 ---
+- name: Notice when Google Cloud ML Diagnostics daemon verification is skipped for unsupported region
+  ansible.builtin.debug:
+    msg: >-
+      SKIPPING Google Cloud ML Diagnostics daemon verification: region '{{ region | default('unset', true) }}'
+      is not in ml_diagnostics_daemon_supported_regions ({{ ml_diagnostics_daemon_supported_regions | join(', ') }}).
+  when:
+  - not ((enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool)
+  - ml_diagnostics_daemon_supported_regions is defined
+  - ml_diagnostics_daemon_supported_regions is sequence
+  - ml_diagnostics_daemon_supported_regions is not string
+  - (region | default('', true)) not in ml_diagnostics_daemon_supported_regions
+
 - name: Verify Google Cloud ML Diagnostics daemon on Slurm TPU nodes
   when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
   block:
