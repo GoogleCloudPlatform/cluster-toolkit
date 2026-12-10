@@ -881,8 +881,16 @@ func TestGKETPUBlueprintsDaemonDefaults(t *testing.T) {
 	t.Run("daily_tests_supported_regions_parity", func(t *testing.T) {
 		const wantEnableExpr = "{{ (region | default('', true)) in ml_diagnostics_daemon_supported_regions }}"
 		want := validators.MLDiagnosticsDaemonSupportedRegions()
-		for _, path := range []string{"../tools/cloud-build/daily-tests/tests/gke-tpu-7x.yml", "../tools/cloud-build/daily-tests/tests/gke-tpu-v6e.yml"} {
-			data, err := os.ReadFile(path)
+		for _, tc := range []struct {
+			path              string
+			forbidCLIOverride bool
+		}{
+			{"../tools/cloud-build/daily-tests/tests/gke-tpu-7x.yml", true},
+			{"../tools/cloud-build/daily-tests/tests/gke-tpu-v6e.yml", true},
+			{"../tools/cloud-build/daily-tests/tests/ml-a3-ultragpu-onspot-jbvms.yml", false},
+			{"../tools/cloud-build/daily-tests/tests/ml-tpu7x-onspot-slurm.yml", false},
+		} {
+			data, err := os.ReadFile(tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -892,13 +900,15 @@ func TestGKETPUBlueprintsDaemonDefaults(t *testing.T) {
 				CLIDeploymentVars map[string]any `yaml:"cli_deployment_vars"`
 			}
 			if err := yaml.Unmarshal(data, &cfg); err != nil {
-				t.Fatalf("parse %s: %v", path, err)
+				t.Fatalf("parse %s: %v", tc.path, err)
 			}
 			if !slices.Equal(cfg.SupportedRegions, want) || cfg.EnableDaemon != wantEnableExpr {
-				t.Errorf("%s regions=%v expr=%q, want %v / %q", path, cfg.SupportedRegions, cfg.EnableDaemon, want, wantEnableExpr)
+				t.Errorf("%s regions=%v expr=%q, want %v / %q", tc.path, cfg.SupportedRegions, cfg.EnableDaemon, want, wantEnableExpr)
 			}
-			if v, ok := cfg.CLIDeploymentVars["enable_ml_diagnostics_daemon"]; ok {
-				t.Errorf("%s cli_deployment_vars must not override enable_ml_diagnostics_daemon (got %#v)", path, v)
+			if tc.forbidCLIOverride {
+				if v, ok := cfg.CLIDeploymentVars["enable_ml_diagnostics_daemon"]; ok {
+					t.Errorf("%s cli_deployment_vars must not override enable_ml_diagnostics_daemon (got %#v)", tc.path, v)
+				}
 			}
 		}
 	})

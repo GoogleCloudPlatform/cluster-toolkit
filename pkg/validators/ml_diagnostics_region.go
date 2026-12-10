@@ -65,14 +65,14 @@ func evalZoneRegion(bp config.Blueprint, val cty.Value) string {
 }
 
 func unwrapDaemonGlobalRefs(bp config.Blueprint, val cty.Value) (cty.Value, bool) {
-	if val == cty.NilVal {
-		return cty.NilVal, false
-	}
 	visited := map[string]struct{}{}
 	for {
+		if val == cty.NilVal {
+			return cty.NilVal, false
+		}
 		name := directGlobalRefName(val)
 		if name == "" || name == "region" || name == "zone" || !bp.Vars.Has(name) {
-			return val, val != cty.NilVal
+			return val, true
 		}
 		if _, seen := visited[name]; seen {
 			return cty.NilVal, false
