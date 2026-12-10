@@ -2105,7 +2105,10 @@ var multiRegionRegionPrefixes = map[string][]string{
 	"ASIA": {"asia-"},
 }
 
-var gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
+// gcpRegionPattern matches GCP regions, including sovereign regions such as
+// u-france-east1. At least one hyphen is required so predefined dual-regions
+// such as NAM4 or ASIA1 are not treated as regions.
+var gcpRegionPattern = regexp.MustCompile(`^[a-z]+(?:-[a-z]+)+[0-9]+$`)
 
 // ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS PV RBAC, PVC existence and access modes).
 func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) error {

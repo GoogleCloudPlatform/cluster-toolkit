@@ -4049,6 +4049,11 @@ func TestRegionWithinBucketLocation(t *testing.T) {
 		{name: "unknown location is not evaluated", region: "us-central1", loc: bucketLocation{Location: "SOMETHING-NEW"}, want: true},
 		{name: "empty bucket location is not evaluated", region: "us-central1", want: true},
 		{name: "empty region is not evaluated", loc: bucketLocation{Location: "US-CENTRAL1"}, want: true},
+		{name: "regional mismatch without location type", region: "us-east1", loc: bucketLocation{Location: "US-CENTRAL1"}},
+		{name: "sovereign regional match without location type", region: "u-france-east1", loc: bucketLocation{Location: "U-FRANCE-EAST1"}, want: true},
+		{name: "sovereign regional mismatch without location type", region: "europe-west4", loc: bucketLocation{Location: "U-FRANCE-EAST1"}},
+		{name: "predefined dual-region without location type is not evaluated", region: "europe-west4", loc: bucketLocation{Location: "NAM4"}, want: true},
+		{name: "ASIA1 dual-region without location type is not evaluated", region: "us-central1", loc: bucketLocation{Location: "ASIA1"}, want: true},
 	}
 
 	for _, tt := range tests {
