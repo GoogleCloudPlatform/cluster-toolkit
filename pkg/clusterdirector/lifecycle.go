@@ -89,8 +89,9 @@ type ExportOptions struct {
 	Override *bool
 	// OnStatus, when non-nil, is called with the lifecycle outcome
 	// (StatusExported, StatusUpdated, StatusDeleted, StatusSkipped, or
-	// StatusFailed) whenever the Cluster Director lifecycle runs. It is not
-	// called when export is disabled and no previous export exists.
+	// StatusFailed) whenever the Cluster Director lifecycle runs, including
+	// StatusFailed on implicit-default failures that warn and return nil. It is
+	// not called when export is disabled and no previous export exists.
 	OnStatus func(string)
 }
 
@@ -310,11 +311,11 @@ func readMarker(artifactsDir string) (Marker, bool, error) {
 		return Marker{}, false, nil
 	}
 	if err != nil {
-		return Marker{}, false, err
+		return Marker{}, false, fmt.Errorf("could not read Cluster Director marker %s: %w", markerPath(artifactsDir), err)
 	}
 	var m Marker
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Marker{}, false, fmt.Errorf("could not read %s: %w", markerPath(artifactsDir), err)
+		return Marker{}, false, fmt.Errorf("could not read Cluster Director marker %s: %w", markerPath(artifactsDir), err)
 	}
 	return m, true, nil
 }
@@ -1053,7 +1054,7 @@ func retryWithoutCrossProjectNetworks(ctx context.Context, client *Client, deplR
 	}
 	m.SkipCrossProjectNetworks = true
 	if writeErr := writeMarker(artifactsDir, m); writeErr != nil {
-		return m, "", fmt.Errorf("exported %q without cross-project networks, but could not update marker: %w", fallbackSpec.ClusterName, writeErr)
+		return m, "", fmt.Errorf("exported %q without cross-project networks, but could not update Cluster Director marker: %w", fallbackSpec.ClusterName, writeErr)
 	}
 	return m, status, nil
 }
@@ -1172,7 +1173,7 @@ func updateExistingClusterOnDeploy(ctx context.Context, client *Client, artifact
 		return false, err
 	}
 	if writeErr := writeMarker(artifactsDir, m); writeErr != nil {
-		return false, fmt.Errorf("verified existing export %q, but could not record marker: %w", spec.ClusterName, writeErr)
+		return false, fmt.Errorf("verified existing Cluster Director export %q, but could not record marker: %w", spec.ClusterName, writeErr)
 	}
 	if SameResources(existing, cluster) {
 		logging.Info("Cluster %q is already exported to Cluster Director and up to date.", spec.ClusterName)

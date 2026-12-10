@@ -15,10 +15,12 @@
 """Verifies Cluster Director export lifecycle in integration tests."""
 
 import argparse
+import http.client
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +31,12 @@ MARKER_REL_PATH = os.path.join(".ghpc", "artifacts", "cluster-director-export.js
 IMPORTED_LABEL_KEY = "imported_from_cluster_toolkit"
 DEPLOYMENT_LABEL_KEY = "ghpc_deployment"
 REQUEST_TIMEOUT_SECONDS = 30
+TOKEN_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 1024 * 1024
+MAX_GET_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 1.0
+RETRIABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
+REQUIRED_STATE_FIELDS = ("project_id", "region", "cluster_name")
 
 
 def get_access_token() -> str:
@@ -40,11 +48,20 @@ def get_access_token() -> str:
     errors = []
     for cmd in commands:
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        except OSError as err:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=TOKEN_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
             errors.append(f"{' '.join(cmd)} failed to execute: {err}")
             continue
         token = res.stdout.strip()
+        if "\n" in token or "\r" in token:
+            errors.append(f"{' '.join(cmd)} returned invalid multiline token")
+            continue
         if res.returncode == 0 and token:
             return token
         errors.append(f"{' '.join(cmd)} (rc={res.returncode}): {res.stderr.strip()}")
@@ -56,22 +73,34 @@ def marker_path(deployment_dir: str) -> str:
     return os.path.join(deployment_dir, MARKER_REL_PATH)
 
 
-def read_marker(deployment_dir: str) -> Dict[str, Any]:
-    """Reads and validates the Cluster Director export marker file."""
-    path = marker_path(deployment_dir)
+def _read_json_record(path: str, label: str) -> Dict[str, Any]:
+    """Reads a JSON object file and validates required Cluster Director fields."""
     if not os.path.isfile(path):
-        raise AssertionError(f"Expected Cluster Director export marker not found: {path}")
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+        raise AssertionError(f"Expected {label} not found: {path}")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except json.JSONDecodeError as err:
+        raise AssertionError(f"{label} {path} contains invalid JSON: {err}") from err
     if not isinstance(data, dict):
-        raise AssertionError(f"Cluster Director export marker is not a JSON object: {path}")
-    for key in ("project_id", "region", "cluster_name"):
+        raise AssertionError(f"{label} is not a JSON object: {path}")
+    for key in REQUIRED_STATE_FIELDS:
         val = data.get(key)
         if not isinstance(val, str) or not val.strip():
             raise AssertionError(
-                f"Cluster Director export marker {path} missing required field {key!r}: {data}"
+                f"{label} {path} missing required field {key!r}: {data}"
             )
     return data
+
+
+def read_marker(deployment_dir: str) -> Dict[str, Any]:
+    """Reads and validates the Cluster Director export marker file."""
+    return _read_json_record(marker_path(deployment_dir), "Cluster Director export marker")
+
+
+def read_state_file(state_file: str) -> Dict[str, Any]:
+    """Reads and validates a saved Cluster Director export state file."""
+    return _read_json_record(state_file, "Cluster Director state file")
 
 
 def cluster_url(project_id: str, region: str, cluster_name: str) -> str:
@@ -83,10 +112,30 @@ def cluster_url(project_id: str, region: str, cluster_name: str) -> str:
     )
 
 
+def _parse_json_body(raw: str) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return raw
+
+
+def _fetch_cluster_once(req: urllib.request.Request) -> Tuple[int, Any]:
+    try:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES).decode("utf-8", errors="replace")
+            return resp.status, _parse_json_body(raw)
+    except urllib.error.HTTPError as err:
+        with err:
+            raw = err.read(MAX_RESPONSE_BYTES).decode("utf-8", errors="replace")
+        return err.code, _parse_json_body(raw)
+
+
 def get_cluster(
     project_id: str, region: str, cluster_name: str, token: str
 ) -> Tuple[int, Any]:
     """Fetches a Cluster Director cluster record and returns (http_status, parsed_body)."""
+    if "\n" in token or "\r" in token:
+        raise ValueError("Access token must not contain newline characters")
     url = cluster_url(project_id, region, cluster_name)
     req = urllib.request.Request(
         url,
@@ -97,20 +146,35 @@ def get_cluster(
         },
         method="GET",
     )
-    try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            try:
-                return resp.status, json.loads(raw) if raw else {}
-            except json.JSONDecodeError:
-                return resp.status, raw
-    except urllib.error.HTTPError as err:
-        raw = err.read().decode("utf-8", errors="replace")
+    for attempt in range(1, MAX_GET_ATTEMPTS + 1):
         try:
-            body: Any = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
-            body = raw
-        return err.code, body
+            status, body = _fetch_cluster_once(req)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            http.client.HTTPException,
+        ) as err:
+            if attempt >= MAX_GET_ATTEMPTS:
+                raise RuntimeError(
+                    f"GET {url} failed after {MAX_GET_ATTEMPTS} attempts: {err}"
+                ) from err
+            time.sleep(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+            continue
+        if status in RETRIABLE_HTTP_CODES and attempt < MAX_GET_ATTEMPTS:
+            time.sleep(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+            continue
+        return status, body
+    raise RuntimeError(f"GET {url} exhausted retry attempts")
+
+
+def _require_dict_field(container: Dict[str, Any], key: str, context: str) -> Dict[str, Any]:
+    val = container.get(key)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise AssertionError(f"Expected JSON object for {key!r} on {context}, got {val!r}")
+    return val
 
 
 def verify_exported(
@@ -141,27 +205,27 @@ def verify_exported(
     if not isinstance(body, dict):
         raise AssertionError(f"Expected JSON object from Cluster Director, got: {body!r}")
 
-    labels = body.get("labels") or {}
+    cluster_ctx = f"Cluster Director cluster {cluster_name!r}"
+    labels = _require_dict_field(body, "labels", cluster_ctx)
     if labels.get(IMPORTED_LABEL_KEY) != "true":
         raise AssertionError(
-            f"Expected label {IMPORTED_LABEL_KEY}='true' on Cluster Director cluster "
-            f"{cluster_name!r}, got labels={labels!r}"
+            f"Expected label {IMPORTED_LABEL_KEY}='true' on {cluster_ctx}, got labels={labels!r}"
         )
 
     target_depl_name = expected_deployment_name or marker_depl_name
     if target_depl_name and labels.get(DEPLOYMENT_LABEL_KEY) != target_depl_name:
         raise AssertionError(
-            f"Expected label {DEPLOYMENT_LABEL_KEY}={target_depl_name!r} on Cluster Director "
-            f"cluster {cluster_name!r}, got labels={labels!r}"
+            f"Expected label {DEPLOYMENT_LABEL_KEY}={target_depl_name!r} on "
+            f"{cluster_ctx}, got labels={labels!r}"
         )
 
-    orchestrator = body.get("orchestrator") or {}
-    compute_engine = orchestrator.get("computeEngine") or {}
-    existing_instances = compute_engine.get("existingInstances") or {}
+    orchestrator = _require_dict_field(body, "orchestrator", cluster_ctx)
+    compute_engine = _require_dict_field(orchestrator, "computeEngine", cluster_ctx)
+    existing_instances = _require_dict_field(compute_engine, "existingInstances", cluster_ctx)
     if not existing_instances:
         raise AssertionError(
-            f"Expected non-empty orchestrator.computeEngine.existingInstances on Cluster Director "
-            f"cluster {cluster_name!r}, got body={body!r}"
+            f"Expected non-empty orchestrator.computeEngine.existingInstances on "
+            f"{cluster_ctx}, got body={body!r}"
         )
 
     state = {
@@ -204,6 +268,13 @@ def verify_deleted(
             f"Expected HTTP 404 from Cluster Director after destroy for cluster {cluster_name!r} "
             f"(project={project_id!r}, region={region!r}), got HTTP {status}: {body}"
         )
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        err_status = body["error"].get("status")
+        if err_status is not None and err_status != "NOT_FOUND":
+            raise AssertionError(
+                f"Expected error.status='NOT_FOUND' on HTTP 404 from Cluster Director for "
+                f"cluster {cluster_name!r}, got {err_status!r}: {body}"
+            )
 
     print(
         f"Verified Cluster Director export deleted: projects/{project_id}/locations/{region}"
@@ -227,21 +298,31 @@ def main(argv: Optional[list] = None) -> int:
     dele.add_argument("--state-file", required=True)
 
     args = parser.parse_args(argv)
-    if args.command == "check-exported":
-        verify_exported(
-            deployment_dir=args.deployment_dir,
-            expected_deployment_name=args.deployment_name,
-            save_state_path=args.save_state,
-        )
-    elif args.command == "check-deleted":
-        with open(args.state_file, "r", encoding="utf-8") as f:
-            state = json.load(f)
-        verify_deleted(
-            deployment_dir=args.deployment_dir,
-            project_id=state["project_id"],
-            region=state["region"],
-            cluster_name=state["cluster_name"],
-        )
+    try:
+        if args.command == "check-exported":
+            verify_exported(
+                deployment_dir=args.deployment_dir,
+                expected_deployment_name=args.deployment_name,
+                save_state_path=args.save_state,
+            )
+        elif args.command == "check-deleted":
+            state = read_state_file(args.state_file)
+            verify_deleted(
+                deployment_dir=args.deployment_dir,
+                project_id=state["project_id"],
+                region=state["region"],
+                cluster_name=state["cluster_name"],
+            )
+    except (
+        AssertionError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        urllib.error.URLError,
+        http.client.HTTPException,
+    ) as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 1
     return 0
 
 

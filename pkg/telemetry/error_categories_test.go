@@ -183,8 +183,18 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 			want: ErrTypeClusterDirectorTimeout,
 		},
 		{
+			name: "HTTP client timeout with Client.Timeout only",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
 			name: "LRO canceled",
 			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: canceled waiting for operation op-1: context canceled",
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "HTTP request canceled",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: context canceled",
 			want: ErrTypeClusterDirectorCanceled,
 		},
 		{
@@ -193,8 +203,28 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 			want: ErrTypeClusterDirectorFailed,
 		},
 		{
+			name: "CD connection refused is not shadowed by Kubernetes rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: dial tcp 127.0.0.1:443: connect: connection refused",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "CD 502 Bad Gateway is not shadowed by generic HTTP rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: received unexpected HTTP status: 502 Bad Gateway",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "CD HTTP2 internal error is not shadowed by generic rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: stream error: INTERNAL_ERROR; received from peer",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
 			name: "malformed export marker",
-			msg:  "could not read /tmp/demo/.ghpc/artifacts/cluster-director-export.json: invalid character 'n'",
+			msg:  "could not read Cluster Director marker /tmp/demo/.ghpc/artifacts/cluster-director-export.json: invalid character 'n'",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "local marker EACCES is not misclassified as IAM permission denied",
+			msg:  "could not read Cluster Director marker /tmp/demo/.ghpc/artifacts/cluster-director-export.json: open /tmp/demo/.ghpc/artifacts/cluster-director-export.json: permission denied",
 			want: ErrTypeClusterDirectorFailed,
 		},
 		{
@@ -205,6 +235,16 @@ func TestClusterDirectorErrorCategories(t *testing.T) {
 		{
 			name: "flag conflict does not misclassify as CD failure",
 			msg:  "cannot combine --export-to-cluster-director with --only or --skip",
+			want: ErrTypeUnknown,
+		},
+		{
+			name: "unrelated error mentioning bare Cluster Director does not misclassify",
+			msg:  "invalid CLI flag documentation for Cluster Director",
+			want: ErrTypeUnknown,
+		},
+		{
+			name: "unrelated artifact error mentioning marker filename does not misclassify",
+			msg:  "failed to copy artifact cluster-director-export.json during backup",
 			want: ErrTypeUnknown,
 		},
 	}

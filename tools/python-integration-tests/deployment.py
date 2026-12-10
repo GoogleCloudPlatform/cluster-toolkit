@@ -16,6 +16,7 @@ import json
 import shutil
 import os
 import subprocess
+import sys
 import yaml
 import uuid
 import verify_cluster_director_export
@@ -129,13 +130,32 @@ class Deployment:
             cmd.append("--export-to-cluster-director=false")
 
         subprocess.run(cmd, check=True, cwd=self.workspace)
-        if self.export_to_cluster_director:
+        if self.export_to_cluster_director is True:
             self._cd_export_state = verify_cluster_director_export.verify_exported(
                 os.path.join(self.workspace, self.deployment_name),
                 expected_deployment_name=self.deployment_name,
             )
 
     def destroy(self):
+        if not self.workspace or not self.deployment_name:
+            return
+        depl_path = os.path.join(self.workspace, self.deployment_name)
+        if self.export_to_cluster_director is True and self._cd_export_state is None:
+            marker_file = verify_cluster_director_export.marker_path(depl_path)
+            if os.path.isfile(marker_file):
+                try:
+                    marker = verify_cluster_director_export.read_marker(depl_path)
+                    self._cd_export_state = {
+                        "project_id": marker["project_id"],
+                        "region": marker["region"],
+                        "cluster_name": marker["cluster_name"],
+                    }
+                except (AssertionError, OSError, ValueError) as err:
+                    print(
+                        f"Warning: could not read pre-destroy Cluster Director marker {marker_file}: {err}",
+                        file=sys.stderr,
+                    )
+
         cmd = [
               "./gcluster",
               "destroy",
@@ -144,20 +164,16 @@ class Deployment:
           ]
 
         subprocess.run(cmd, check=True, cwd=self.workspace)
-        try:
-            if self.export_to_cluster_director and self._cd_export_state:
-                verify_cluster_director_export.verify_deleted(
-                    os.path.join(self.workspace, self.deployment_name),
-                    project_id=self._cd_export_state["project_id"],
-                    region=self._cd_export_state["region"],
-                    cluster_name=self._cd_export_state["cluster_name"],
-                )
-                self._cd_export_state = None
-        finally:
-            if self.workspace and self.deployment_name:
-                tgz_path = os.path.join(self.workspace, f"{self.deployment_name}.tgz")
-                if os.path.exists(tgz_path):
-                    os.remove(tgz_path)
-                depl_path = os.path.join(self.workspace, self.deployment_name)
-                if os.path.exists(depl_path):
-                    shutil.rmtree(depl_path)
+        if self.export_to_cluster_director is True and self._cd_export_state:
+            verify_cluster_director_export.verify_deleted(
+                depl_path,
+                project_id=self._cd_export_state["project_id"],
+                region=self._cd_export_state["region"],
+                cluster_name=self._cd_export_state["cluster_name"],
+            )
+            self._cd_export_state = None
+        tgz_path = os.path.join(self.workspace, f"{self.deployment_name}.tgz")
+        if os.path.exists(tgz_path):
+            os.remove(tgz_path)
+        if os.path.exists(depl_path):
+            shutil.rmtree(depl_path)

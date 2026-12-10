@@ -2527,3 +2527,118 @@ func TestDeleteOnStatusOutcomes(t *testing.T) {
 	}
 	assertSingleStatus(t, "delete failed", *statuses, StatusFailed)
 }
+
+func TestExportOnStatusImplicitDefaultAndNoOp(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+
+	// 1. Implicit-default API failure warns, returns nil, and still reports StatusFailed.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"SERVICE_DISABLED: API is disabled"}}`)
+	})
+	implicitBp := testBlueprint("us-central1-a")
+	implicitBp.ExportToClusterDirector = nil
+	statuses, onStatus := recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("implicit-default Export() on 403 = %v, want nil with warning", err)
+	}
+	assertSingleStatus(t, "implicit default warned failure", *statuses, StatusFailed)
+
+	// 2. Implicit-default corrupt marker warns, returns nil, and reports StatusFailed.
+	corruptArtDir := t.TempDir()
+	if err := os.WriteFile(markerPath(corruptArtDir), []byte(`{"cluster_name":`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: corruptArtDir, Blueprint: implicitBp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("implicit-default Export() on corrupt marker = %v, want nil with warning", err)
+	}
+	assertSingleStatus(t, "implicit default corrupt marker", *statuses, StatusFailed)
+
+	// 3. Implicit-default air-gapped skip reports StatusSkipped.
+	t.Setenv(shell.AirGappedEnvVar, "true")
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: implicitBp, OnStatus: onStatus}); err != nil {
+		t.Fatalf("implicit-default air-gapped Export() = %v, want nil", err)
+	}
+	assertSingleStatus(t, "implicit default air-gapped skip", *statuses, StatusSkipped)
+	t.Setenv(shell.AirGappedEnvVar, "")
+
+	// 4. Re-deploy ALREADY_EXISTS with identical resources (no-op update) reports StatusSkipped.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":{"code":409,"status":"ALREADY_EXISTS","message":"exists"}}`)
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{
+				"name":"projects/my-project/locations/us-central1/clusters/ctkdemo",
+				"description":"Cluster Toolkit deployment: ctkdemo",
+				"labels":{"ghpc_deployment":"ctkdemo","imported_from_cluster_toolkit":"true"},
+				"orchestrator":{"computeEngine":{"existingInstances":{"ctk-nodes":{"project":"projects/my-project","labels":{"ghpc_deployment":"ctkdemo"}}}}}
+			}`)
+		case http.MethodPatch:
+			t.Errorf("unexpected PATCH on unchanged re-deploy")
+		}
+	})
+	statuses, onStatus = recordStatuses()
+	if err := Export(context.Background(), ExportOptions{DeplRoot: t.TempDir(), ArtifactsDir: t.TempDir(), Blueprint: testBlueprint("us-central1-a"), OnStatus: onStatus}); err != nil {
+		t.Fatalf("no-op redeploy Export() = %v, want nil", err)
+	}
+	assertSingleStatus(t, "no-op redeploy", *statuses, StatusSkipped)
+}
+
+func TestDeleteOnStatusNoOpShrink(t *testing.T) {
+	withFakeTerraformState(t, func(string) (*tfjson.State, error) { return fakeDeployedState(), nil })
+	bp := testBlueprint("us-central1-a")
+	artDir := t.TempDir()
+	_ = writeMarker(artDir, Marker{ClusterName: "ctkdemo", DeploymentName: "ctkdemo", ProjectID: "my-project", Region: "us-central1"})
+
+	// 1. Partial destroy shrink where remote cluster already matches surviving resources -> StatusSkipped.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{
+				"name":"projects/my-project/locations/us-central1/clusters/ctkdemo",
+				"description":"Cluster Toolkit deployment: ctkdemo",
+				"labels":{"ghpc_deployment":"ctkdemo","imported_from_cluster_toolkit":"true"},
+				"orchestrator":{"computeEngine":{"existingInstances":{"ctk-nodes":{"project":"projects/my-project","labels":{"ghpc_deployment":"ctkdemo"}}}}}
+			}`)
+		case http.MethodPatch:
+			t.Errorf("unexpected PATCH on unchanged partial destroy")
+		}
+	})
+	statuses, onStatus := recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{
+		DeplRoot:        t.TempDir(),
+		ArtifactsDir:    artDir,
+		Blueprint:       bp,
+		IsGroupSelected: groupSelector([]string{"compute"}, nil),
+		OnStatus:        onStatus,
+	}); err != nil {
+		t.Fatalf("no-op shrink Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "no-op shrink unchanged", *statuses, StatusSkipped)
+
+	// 2. Partial destroy shrink where UpdateCluster returns 404 NOT_FOUND -> StatusSkipped.
+	withFakeCdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{"name":"projects/my-project/locations/us-central1/clusters/ctkdemo","labels":{"ghpc_deployment":"ctkdemo"}}`)
+		case http.MethodPatch:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":404,"status":"NOT_FOUND","message":"gone"}}`)
+		}
+	})
+	statuses, onStatus = recordStatuses()
+	if err := Delete(context.Background(), DeleteOptions{
+		DeplRoot:        t.TempDir(),
+		ArtifactsDir:    artDir,
+		Blueprint:       bp,
+		IsGroupSelected: groupSelector([]string{"compute"}, nil),
+		OnStatus:        onStatus,
+	}); err != nil {
+		t.Fatalf("404 shrink Delete() failed: %v", err)
+	}
+	assertSingleStatus(t, "shrink 404 not found", *statuses, StatusSkipped)
+}

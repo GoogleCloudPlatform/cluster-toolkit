@@ -376,6 +376,15 @@ var extraSubstringErrMatchers = []struct {
 	substring string
 	category  string
 }{
+	{"hypercomputecluster.googleapis.com", ErrTypeClusterDirectorFailed},
+	{"to Cluster Director", ErrTypeClusterDirectorFailed},
+	{"from Cluster Director", ErrTypeClusterDirectorFailed},
+	{"Cluster Director export", ErrTypeClusterDirectorFailed},
+	{"Cluster Director client", ErrTypeClusterDirectorFailed},
+	{"Cluster Director cluster", ErrTypeClusterDirectorFailed},
+	{"in Cluster Director", ErrTypeClusterDirectorFailed},
+	{"Cluster Director marker", ErrTypeClusterDirectorFailed},
+	{"gcloud beta cluster-director clusters delete", ErrTypeClusterDirectorFailed},
 	{"A e2-standard-2 VM instance is currently unavailable in the", ErrTypeE2StandardStockout},
 	{"OPERATION_CANCELED_BY_USER", ErrTypeSlurmV5OperationCanceledByUser},
 	{"srun: error: Unable to allocate resources: Required partition not available (inactive or drain)", ErrTypeSlurmPartitionNotReady},
@@ -611,9 +620,6 @@ var extraSubstringErrMatchers = []struct {
 	{"has no installation candidate", ErrTypeNoCandidate},
 	{"Could not fetch serial port output: Cannot retrieve serial port output", ErrTypeSerialPortOutputInProgress},
 	{"Error: local-exec provisioner error", ErrTypeLocalExecProvisionerError},
-	{"Cluster Director", ErrTypeClusterDirectorFailed},
-	{"hypercomputecluster.googleapis.com", ErrTypeClusterDirectorFailed},
-	{"cluster-director-export.json", ErrTypeClusterDirectorFailed},
 }
 
 var extraRegexErrMatchers = []struct {
@@ -647,13 +653,15 @@ var extraMultiSubstringErrMatchers = []struct {
 	{[]string{"Cluster Director", "PERMISSION_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
 	{[]string{"Cluster Director", "USER_PROJECT_DENIED"}, ErrTypeClusterDirectorPermissionDenied},
 	{[]string{"Cluster Director", "serviceusage.services.use"}, ErrTypeClusterDirectorPermissionDenied},
-	{[]string{"Cluster Director", "Permission denied"}, ErrTypeClusterDirectorPermissionDenied},
+	{[]string{"Cluster Director", "permission denied in project"}, ErrTypeClusterDirectorPermissionDenied},
 	{[]string{"Cluster Director", "UNAUTHENTICATED"}, ErrTypeClusterDirectorAuthFailed},
 	{[]string{"Cluster Director", "Application Default Credentials"}, ErrTypeClusterDirectorAuthFailed},
 	{[]string{"Cluster Director", "refusing to modify or delete it"}, ErrTypeClusterDirectorConflict},
 	{[]string{"Cluster Director", "timed out waiting for operation"}, ErrTypeClusterDirectorTimeout},
 	{[]string{"Cluster Director", "context deadline exceeded"}, ErrTypeClusterDirectorTimeout},
+	{[]string{"Cluster Director", "Client.Timeout exceeded"}, ErrTypeClusterDirectorTimeout},
 	{[]string{"Cluster Director", "canceled waiting for operation"}, ErrTypeClusterDirectorCanceled},
+	{[]string{"Cluster Director", "context canceled"}, ErrTypeClusterDirectorCanceled},
 	{[]string{"resourceInUseByAnotherResource", "ERROR: some placement groups failed to delete"}, ErrTypePlacementPolicyInUse},
 	{[]string{"Error waiting for creating GKE cluster", "Google Compute Engine does not have enough resources available"}, ErrTypeStockoutGke},
 	{[]string{"does not currently have sufficient capacity for the requested resources", "regions/europe-west1/instances/bulkInsert"}, ErrTypeShouldHaveHadReservation},
