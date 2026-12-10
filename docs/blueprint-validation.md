@@ -40,6 +40,12 @@ Each validator is described below:
   * If Service Usage API is not enabled, this validator will fail and provide
     the user with instructions for enabling it
   * Manual test: `gcloud services list --enabled --project $(vars.project_id)`
+* `test_ml_diagnostics_apis`
+  * Inputs: `project_id` (string, optional when implicit); implicitly added when any module sets `enable_ml_diagnostics: true` (checks `hypercomputecluster.googleapis.com`) or `enable_ml_diagnostics_daemon: true` (checks `hypercomputecluster.googleapis.com`, `logging.googleapis.com`, `monitoring.googleapis.com`, and `cloudresourcemanager.googleapis.com`); explicit invocations check all four APIs
+  * PASS: if all required APIs for the enabled ML Diagnostics mode(s) are enabled in the target project(s)
+  * WARN (Non-blocking): if any required API is not enabled, logs a warning with the `gcloud services enable <disabled_apis> --project=<project_id>` command and opt-out/skip guidance (`enable_ml_diagnostics: false`, `enable_ml_diagnostics_daemon: false`, or `--skip-validators=test_ml_diagnostics_apis`), and allows deployment to continue
+  * SKIP: silently skipped in air-gapped environments (`GCLUSTER_AIR_GAPPED=true`); logs a non-blocking warning and skips the check if the Service Usage API is disabled, credentials lack `serviceusage.services.get` or `serviceusage.services.use` permissions (HTTP 403/400), or client initialization, credential, timeout, or transient API errors occur
+  * Manual test: `gcloud services list --enabled --project $(vars.project_id)`
 * `test_region_exists`
   * Inputs: `project_id` (string), `region` (string)
   * PASS: if region exists and is accessible within the project
