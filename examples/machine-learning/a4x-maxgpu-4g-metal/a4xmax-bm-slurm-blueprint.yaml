@@ -223,7 +223,7 @@ deployment_groups:
           set -e -x
           echo "Setting up asapd-lite service from Docker image..."
 
-          ASAPD_IMAGE="us-docker.pkg.dev/gce-ai-infra/asapd-lite/asapd-lite:v0.0.8"
+          ASAPD_IMAGE="us-docker.pkg.dev/gce-ai-infra/asapd-lite/asapd-lite:v0.0.13"
 
           # Authenticate Docker with gcloud
           gcloud auth configure-docker us-docker.pkg.dev -q
@@ -244,12 +244,15 @@ deployment_groups:
           [Service]
           TimeoutStartSec=0
           Restart=always
+          RestartSec=10
           ExecStartPre=-/usr/bin/docker pull $ASAPD_IMAGE
           ExecStartPre=-/usr/bin/docker stop %n
           ExecStartPre=-/usr/bin/docker rm %n
           ExecStart=/usr/bin/docker run --name %n \
             --privileged \
             --net=host \
+            --pid=host \
+            -e LD_LIBRARY_PATH=/asapd-lite/controller \
             -v /lib/modules:/lib/modules:ro \
             -v /usr/lib/libcuda:/usr/lib/libcuda \
             -v /var/lib/nvidia/lib64:/usr/local/nvidia/lib64 \
