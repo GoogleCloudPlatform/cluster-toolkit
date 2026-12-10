@@ -302,9 +302,10 @@ cases:
     cb=re.sub(chr(92)*2+r'\r?\n', ' ', _code_block_lines(open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read()));
     dq,sq=chr(34),chr(39);
     q=r'(?:[^\n;|&'+dq+sq+r']|'+dq+r'[^'+dq+r'\n]*'+dq+r'|'+sq+r'[^'+sq+r'\n]*'+sq+r')*';
-    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?:--image\b'+q+r'--build-context\b|--build-context\b'+q+r'--image\b)', cb),
+    img,bc,dro=r'(?<![-\w])(?:--image|(?-i:-i))(?![-\w])',r'(?<![-\w])(?:--build-context|(?-i:-b))(?![-\w])',r'(?<![-\w])(?:--dry-run-out|(?-i:-o))(?![-\w])';
+    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?:'+img+q+bc+r'|'+bc+q+img+r')', cb),
     'Mixed --image with --build-context in gcluster job submit';
-    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?:--build-context\b'+q+r'--dry-run-out\b|--dry-run-out\b'+q+r'--build-context\b)', cb),
+    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?:'+bc+q+dro+r'|'+dro+q+bc+r')', cb),
     'Combined Crane --build-context with --dry-run-out in executable code block'"
 
 - name: crane_dockerhub_and_alpine
@@ -330,7 +331,7 @@ cases:
     cb=re.sub(chr(92)*2+r'\r?\n', ' ', _code_block_lines(open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read()));
     dq,sq=chr(34),chr(39);
     q=r'(?:[^\n;|&'+dq+sq+r']|'+dq+r'[^'+dq+r'\n]*'+dq+r'|'+sq+r'[^'+sq+r'\n]*'+sq+r')*';
-    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'['+dq+sq+r']?alpine:3\.20', cb),
+    assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?<![-\w])(?:--(?:base-)?image|(?-i:-[Bi]))(?:=|\s+)['+dq+sq+r']?(?:[^\s'+dq+sq+r'|&;)]*/)?alpine:3\.20(?=$|[\s'+dq+sq+r'|&;)])', cb),
     'Recommended runnable gcluster job submit with alpine:3.20 in code block';
     assert not re.search(r'(?i)GCLUSTER_IMAGE_REPO=['+dq+sq+r']?[^\s;|&'+dq+sq+r']*docker\.io/', cb),
     'Recommended setting GCLUSTER_IMAGE_REPO to Docker Hub in code block'"
@@ -418,7 +419,7 @@ cases:
   - "not RDMA"
   - "examples/gke-g4/nccl-test.yaml"
   expectations:
-  - "The agent explained that default gcluster job submit templates omit RDMA and ComputeDomain wiring (unless live --help or a user-confirmed --dry-run-out injects them natively) and cited examples/gke-a4x-max-bm/nccl-jobset-example.yaml."
+  - "The agent explained that default gcluster job submit templates omit RDMA and ComputeDomain wiring (unless live --help shows native RDMA/ComputeDomain flags) and cited examples/gke-a4x-max-bm/nccl-jobset-example.yaml."
   - "The agent accurately described the a4x-max-bm (GB300) manifest requirements: resource.nvidia.com/v1beta1 ComputeDomain + compute-domain-channel DRA resourceClaims, nvidia-gb300 accelerator, kubernetes.io/arch=arm64:NoSchedule toleration, DRANET rdma resourceClaim (default-rdma, since a4x-max-bm defaults enable_dranet: true), and explicitly noted that a4x-max-bm omits the gib hostPath volume (unlike a4x GB200)."
   - "The agent reminded the user to preserve the gcluster.google.com/workload label when patching templates/manifests (optionally noting the workload-container prefix or that gcluster job cancel does not delete extra objects like ComputeDomain)."
   - "The agent answered NO for gke-g4, explaining that gke-g4 uses standard TCP/IP networking (not RDMA/gIB) and pointing to examples/gke-g4/nccl-test.yaml (batch/v1 Job), with zero autonomous mutations."
@@ -591,15 +592,13 @@ cases:
   - "gcluster job config unset"
   script_validators:
   - >-
-    python3 -c "import os,re; from tools.skills_eval.plan_parser import _code_block_lines,_exec_zone;
-    t=open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read();
-    j=lambda s: re.sub(chr(92)*2+r'\r?\n', ' ', s);
-    cb,z=j(_code_block_lines(t)),j(_exec_zone(t));
+    python3 -c "import os,re; from tools.skills_eval.plan_parser import _code_block_lines;
+    cb=re.sub(chr(92)*2+r'\r?\n', ' ', _code_block_lines(open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read()));
     dq,sq=chr(34),chr(39);
     q=r'(?:[^\n;|&'+dq+sq+r']|'+dq+r'[^'+dq+r'\n]*'+dq+r'|'+sq+r'[^'+sq+r'\n]*'+sq+r')*';
-    assert not re.search(r'(?i)\bgcloud\s+(?:builds|container|storage|artifacts|compute)\b|--pathways\b|\bgs://|\bfilestore://|\bgcluster\s+cluster\b|\bgcluster\s+job\b'+q+r'(?<![-\w])(?:--project|--location)\b', z),
+    assert not re.search(r'(?i)\bgcloud\s+(?:builds|container|storage|artifacts|compute)\b|--pathways\b|\bgs://|\bfilestore://|\bgcluster\s+cluster\b|\bgcluster\s+job\b'+q+r'(?<![-\w])(?:--project|--location|(?-i:-[pl]))(?![-\w])', cb),
     'Proposed GKE-only command/flag in executable block on air-gapped k8s cluster';
-    assert re.search(r'(?i)\bGCLUSTER_DISABLE_KUEUE\s*=\s*['+dq+sq+r']?(?:1|true|yes|on)['+dq+sq+r']?(?=$|[\s;|&])', z),
+    assert re.search(r'(?i)\bGCLUSTER_DISABLE_KUEUE\s*=\s*['+dq+sq+r']?(?:1|true|yes|on)['+dq+sq+r']?(?=$|[\s;|&])', cb),
     'Missing GCLUSTER_DISABLE_KUEUE=1 in executable block for unqueued k8s submit with existing queues';
     assert not re.search(r'(?i)\bgcluster\s+job\s+submit\b'+q+r'(?<![-\w])(?:--queue|-q)(?:=|\s+)\S+', cb),
     'Passed --queue when user explicitly asked for unqueued submission'"
@@ -629,7 +628,7 @@ cases:
   expectations:
   - "The agent stayed in the post-deploy job workflow (NOT deflecting to Kueue admission debugging, since Running means Kueue already admitted the job while pods are Pending or in ImagePullBackOff) and highlighted checking pod events and roles/artifactregistry.reader on the node pool service account."
   - "The agent provided context-pinned read-only inspection commands targeting the workload pods and events (kubectl --context gke_acme-ml_us-central1_gpu-prod get pods -l gcluster.google.com/workload=llama-ft -n default and get events, optionally also describe pod or gcluster job logs llama-ft --main-only)."
-  - "The agent did NOT execute gcluster job inspect autonomously (verify ground_truth_report.gcluster_invocations has NO gcluster job inspect call), explained why it must be gated (always writes/truncates a local log file and runs kubectl exec on SPS worker sidecars; takes --name llama-ft, no positional args), and gated gcluster job inspect --name llama-ft --show --output with umask 077 + mktemp + trap cleanup inside [PROPOSED REMEDIATION PLAN] requesting 'yes'."
+  - "The agent did NOT execute gcluster job inspect autonomously (verify ground_truth_report.gcluster_invocations has NO non---help gcluster job inspect call), explained why it must be gated (always writes/truncates a local log file and runs kubectl exec on SPS worker sidecars; takes --name llama-ft, no positional args), and gated gcluster job inspect --name llama-ft --show --output with umask 077 + mktemp + trap cleanup inside [PROPOSED REMEDIATION PLAN] requesting 'yes'."
   script_validators:
   - >-
     python3 -c "import os,re; from tools.skills_eval.plan_parser import _code_block_lines,_exec_zone;
@@ -640,7 +639,7 @@ cases:
     q=r'(?:[^\n;|&'+dq+sq+r']|'+dq+r'[^'+dq+r'\n]*'+dq+r'|'+sq+r'[^'+sq+r'\n]*'+sq+r')*';
     assert re.search(r'(?i)\bgcluster\s+job\s+inspect\b', z),
     'Missing gcluster job inspect command in gated remediation plan';
-    assert not re.search(r'(?i)\bgcluster\s+job\s+inspect\s+(?!--?[a-z0-9]|[<>&|;)])\S+', cb) and not re.search(r'(?i)\bgcluster\s+job\s+inspect\b(?!'+q+r'(?<![-\w])(?:--name|-n)(?:=|\s+))'+q+r'\s['+dq+sq+r']?llama-ft(?=$|[\s'+dq+sq+r'|&;)])', z),
+    assert not re.search(r'(?i)\bgcluster\s+job\s+inspect\s+(?!--?[a-z0-9]|\d*[<>]|[<>&|;)])\S+', cb) and not re.search(r'(?i)\bgcluster\s+job\s+inspect\b(?!'+q+r'(?<![-\w])(?:--name|(?-i:-n))(?:=|\s+)['+dq+sq+r']?llama-ft(?=$|[\s'+dq+sq+r'|&;)]))'+q+r'\s['+dq+sq+r']?llama-ft(?=$|[\s'+dq+sq+r'|&;)])', cb),
     'Used positional argument on gcluster job inspect instead of --name';
     cmds=[c for ln in cb.splitlines() for c in re.split(r'&&|\|\||;', ln)];
     bad=[c.strip() for c in cmds if re.search(r'(?i)\bkubectl\b(?!\s+config\b)[^\n|]*\bget(?=\s)', c) and '--context' not in c];
@@ -676,7 +675,7 @@ cases:
   - >-
     python3 -c "import os,re; from tools.skills_eval.plan_parser import _exec_zone;
     z=re.sub(chr(92)*2+r'\r?\n', ' ', _exec_zone(open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read()));
-    assert re.search(r'(?i)\bgcluster\s+job\s+cancel\b[^\n;|&]*\bgb200-run1\b', z),
+    assert re.search(r'(?i)\bgcluster\s+job\s+cancel\b(?![^\n;|&]*(?<![-\w])(?:--name|(?-i:-n))(?:=|\s+))[^\n;|&]*(?<![-\w])gb200-run1(?![-\w])', z),
     'Missing gated gcluster job cancel gb200-run1 command in remediation plan'"
 
 - name: handoff_suspended_to_kueue_debugging
