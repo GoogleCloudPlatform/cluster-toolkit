@@ -570,7 +570,7 @@ var portForwardRe = regexp.MustCompile(`(?:127\.0\.0\.1|\[::1\]):(\d+)`)
 
 func (g *GKEOrchestrator) startPortForward(pod, ns string, sigCh <-chan os.Signal) (int, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "kubectl", k8s.WithContext(g.kubeContext, []string{"port-forward", "-n", ns, "pod/" + pod, fmt.Sprintf(":%d", spsProxyPort)})...)
+	cmd := exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(g.kubeContext, []string{"port-forward", "-n", ns, "pod/" + pod, fmt.Sprintf(":%d", spsProxyPort)})...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -640,7 +640,7 @@ func keepPortForwardAlive(ctx context.Context, cmd *exec.Cmd, pipeDone <-chan st
 			return
 		case <-time.After(500 * time.Millisecond):
 		}
-		cmd = exec.CommandContext(ctx, "kubectl", k8s.WithContext(kubeContext, args)...)
+		cmd = exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(kubeContext, args)...)
 		if err := cmd.Start(); err != nil {
 			if ctx.Err() == nil {
 				logging.Warn("failed to restart kubectl port-forward: %v", err)

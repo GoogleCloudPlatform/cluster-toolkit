@@ -48,7 +48,7 @@ func (w *inspectWriter) runAndLog(description string, command string, args ...st
 
 func (w *inspectWriter) runAndLogResult(description string, command string, args ...string) (int, string) {
 	if command == "kubectl" {
-		args = k8s.WithContext(w.orc.kubeContext, args)
+		args = orchestrator.WithContext(w.orc.kubeContext, args)
 	}
 	outputStr := fmt.Sprintf("Description: %s\nCommand: %s %v\n", description, command, args)
 	_, _ = fmt.Fprint(w.writer, outputStr)

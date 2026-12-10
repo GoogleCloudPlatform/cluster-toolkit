@@ -178,7 +178,7 @@ func gkeExec() *clientcmdapi.ExecConfig {
 	}
 }
 
-func staticLoader(cfg *clientcmdapi.Config) k8s.KubeconfigLoader {
+func staticLoader(cfg *clientcmdapi.Config) orchestrator.KubeconfigLoader {
 	return func() (*clientcmdapi.Config, error) { return cfg, nil }
 }
 
@@ -1647,11 +1647,11 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlStream (or k8s.WithContext outside pkg/orchestrator/gke)"
+	return "runs kubectl without the pinned context; use g.kubectl / g.kubectlWithTimeout / g.kubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
-	if path.Dir(relPath) == "k8s" {
+	if path.Dir(relPath) == "." {
 		ident, ok := fun.(*ast.Ident)
 		return ok && ident.Name == "WithContext"
 	}
@@ -1660,7 +1660,7 @@ func isWithContextFun(relPath string, fun ast.Expr) bool {
 		return false
 	}
 	pkgIdent, ok := sel.X.(*ast.Ident)
-	return ok && pkgIdent.Name == "k8s"
+	return ok && pkgIdent.Name == "orchestrator"
 }
 
 func isPinnedWithContextArg(relPath string, call *ast.CallExpr, cmdIdx int) bool {
@@ -1753,18 +1753,18 @@ func f() {
 			name:    "enforces strict kube_auth.go wrapper and restoreNamespaceContext allowlists",
 			relPath: "gke/kube_auth.go",
 			src: `package gke
-func kubectl(args ...string) { g.executor.ExecuteCommand("kubectl", k8s.WithContext(g.kubeContext, args)...) }
+func kubectl(args ...string) { g.executor.ExecuteCommand("kubectl", orchestrator.WithContext(g.kubeContext, args)...) }
 func probeGKEServerVersion() {
-	runner(t, "kubectl", k8s.WithContext(ctx, args)...)
+	runner(t, "kubectl", orchestrator.WithContext(ctx, args)...)
 	runner(t, "kubectl", "version")
-	runner(t, "kubectl", k8s.WithContext("", args)...)
+	runner(t, "kubectl", orchestrator.WithContext("", args)...)
 }
 func restoreNamespaceContext() {
 	g.executor.ExecuteCommand("kubectl", "config", "set-context", ctx, "--namespace=ns")
 	g.executor.ExecuteCommand("kubectl", "config", "set-context", "--current", "--namespace=ns")
 	g.executor.ExecuteCommand("kubectl", "get", "pods")
 }
-func probeContext() { g.executor.ExecuteCommand("kubectl", k8s.WithContext(ctx, args)...) }`,
+func probeContext() { g.executor.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...) }`,
 			wantSubstrs: []string{
 				"gke/kube_auth.go:5 runs kubectl without the pinned context",
 				"gke/kube_auth.go:6 runs kubectl without the pinned context",
@@ -1774,15 +1774,29 @@ func probeContext() { g.executor.ExecuteCommand("kubectl", k8s.WithContext(ctx, 
 			},
 		},
 		{
-			name:    "allows bare WithContext inside package k8s and rejects blank context literal",
-			relPath: "k8s/client.go",
-			src: `package k8s
+			name:    "allows bare WithContext inside package orchestrator and rejects blank context literal",
+			relPath: "kubeconfig.go",
+			src: `package orchestrator
 func f() {
 	exec.ExecuteCommand("kubectl", WithContext(ctx, args)...)
 	exec.ExecuteCommand("kubectl", WithContext("   ", args)...)
 }`,
 			wantSubstrs: []string{
+				"kubeconfig.go:4 runs kubectl without the pinned context",
+			},
+		},
+		{
+			name:    "requires orchestrator.WithContext in non-gke subpackages",
+			relPath: "k8s/client.go",
+			src: `package k8s
+func f() {
+	exec.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...)
+	exec.ExecuteCommand("kubectl", WithContext(ctx, args)...)
+	exec.ExecuteCommand("kubectl", k8s.WithContext(ctx, args)...)
+}`,
+			wantSubstrs: []string{
 				"k8s/client.go:4 runs kubectl without the pinned context",
+				"k8s/client.go:5 runs kubectl without the pinned context",
 			},
 		},
 		{
@@ -1790,10 +1804,10 @@ func f() {
 			relPath: "detector.go",
 			src: `package orchestrator
 func f() {
-	runner(t, "kubectl", k8s.WithContext(ctx, args)...)
-	in.Runner(t, "kubectl", k8s.WithContext(ctx, args)...)
+	runner(t, "kubectl", WithContext(ctx, args)...)
+	in.Runner(t, "kubectl", WithContext(ctx, args)...)
 	runner(t, "kubectl", "version")
-	in.Runner(t, "kubectl", k8s.WithContext("", args)...)
+	in.Runner(t, "kubectl", WithContext("", args)...)
 }`,
 			wantSubstrs: []string{
 				"detector.go:5 runs kubectl without the pinned context",
@@ -1801,10 +1815,10 @@ func f() {
 			},
 		},
 		{
-			name:    "requires inline k8s.WithContext for os/exec in sps_client.go",
+			name:    "requires inline orchestrator.WithContext for os/exec in sps_client.go",
 			relPath: "gke/sps_client.go",
 			src: `package gke
-func startPortForward() { exec.CommandContext(ctx, "kubectl", k8s.WithContext(g.kubeContext, args)...) }
+func startPortForward() { exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(g.kubeContext, args)...) }
 func keepPortForwardAlive() { exec.CommandContext(ctx, "kubectl", args...) }
 func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 			wantSubstrs: []string{
@@ -1994,7 +2008,7 @@ func TestDefaultKubeClient_GetCurrentNamespaceErrors(t *testing.T) {
 
 	for _, tc := range []struct {
 		name        string
-		loader      k8s.KubeconfigLoader
+		loader      orchestrator.KubeconfigLoader
 		cluster     string
 		loc         string
 		proj        string

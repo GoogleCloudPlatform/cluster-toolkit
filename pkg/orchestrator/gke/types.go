@@ -236,7 +236,7 @@ type DefaultKubeClient struct {
 	dynClient        dynamic.Interface
 	discClient       gvrDiscoverer
 	gvrCache         *gvrDiscoveryCache
-	kubeconfigLoader k8s.KubeconfigLoader
+	kubeconfigLoader orchestrator.KubeconfigLoader
 	jobSetEnabled    func() bool
 }
 
@@ -352,7 +352,7 @@ type GKEOrchestrator struct {
 	httpOnce               sync.Once
 	// kubeconfigLoader reads the merged kubeconfig. nil means the default
 	// client-go loading rules (KUBECONFIG env or ~/.kube/config).
-	kubeconfigLoader k8s.KubeconfigLoader
+	kubeconfigLoader orchestrator.KubeconfigLoader
 	// kubeContext is the context set by configureKubectl; all kubectl and dynamic-client calls use it.
 	kubeContext      string
 	dynClientManaged bool
