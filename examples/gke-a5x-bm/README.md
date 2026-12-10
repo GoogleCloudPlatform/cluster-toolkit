@@ -31,12 +31,12 @@ The blueprint creates:
 
 ## Get Cluster Toolkit
 
-Download a Cluster Toolkit release bundle (v1.109.0 or later includes this blueprint):
+Download a Cluster Toolkit release bundle that includes this version of the blueprint (standard GKE image, RDMA): the first release after v1.110.0. Releases v1.109.0 and v1.110.0 include the earlier custom-image version.
 
 ```bash
 OS=linux        # or mac
 ARCH=amd64      # or arm64
-VERSION=<release_version>   # for example: v1.109.0
+VERSION=<release_version>   # a release after v1.110.0
 curl -LO https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${VERSION}/gcluster_bundle_${OS}_${ARCH}.tgz
 mkdir -p cluster-toolkit
 tar -xzf gcluster_bundle_${OS}_${ARCH}.tgz -C cluster-toolkit
@@ -156,22 +156,17 @@ The blueprint un-ignores node pool labels (`"-node_config[0].labels"` under `rec
 
 ## Upgrade from the custom node image
 
-Earlier versions of this blueprint used a custom node image (`CUSTOM_CONTAINERD`) with the NVIDIA driver preloaded, and installed the driver with a DaemonSet. A5X node pools on the custom image can't be converted in place to the standard GKE image (`COS_CONTAINERD`), so the A5X nodes are recreated.
+Earlier versions of this blueprint used a custom node image (`CUSTOM_CONTAINERD`) with the NVIDIA driver preloaded, and installed the driver with a DaemonSet. A5X node pools on the custom image can't be converted in place to the standard GKE image (`COS_CONTAINERD`), so the A5X nodes must be recreated, on GKE 1.37.3-gke.1247000 or later.
 
 > [!WARNING]
 > Recreating A5X nodes erases their Local SSD. Copy checkpoints and data you need to Cloud Storage first.
 
-1. Make sure the firmware and driver maintenance for GKE 1.37 has finished on all your A5X racks. Your account team schedules it.
-2. In your deployment file:
-   * remove `custom_image`, `custom_image_project`, `custom_image_source` and `nvidia_driver_version`;
-   * set `version_prefix` to 1.37.3-gke.1247000 or later.
-3. Use this version of `gke-a5x-bm.yaml`, either in a new deployment (new `deployment_name`) or in your existing one. For an existing deployment, run `./gcluster deploy` and review the plan before you apply. Expect:
-   * cluster changes: GKE version, release channel and maintenance exclusion;
-   * A5X node pools replaced;
-   * the driver DaemonSet removed.
+Running `./gcluster deploy` with this version of the blueprint on an existing custom-image deployment isn't supported. The `gke-cluster` module doesn't change the GKE version of an existing cluster, so the A5X node pools would be recreated on the old GKE version, which doesn't support the standard image on A5X. This version also changes other defaults: `release_channel` is `RAPID` (was `UNSPECIFIED`) and `enable_dranet` is `true` (was `false`).
 
-   Sub-block pinning keeps each node pool on the same rack.
-4. [Verify the cluster](#verify-the-cluster).
+Use one of these paths instead:
+
+* **New deployment:** create a cluster with this version of the blueprint and a new `deployment_name`, as in [Create the cluster](#create-the-cluster). Make sure the firmware and driver maintenance for GKE 1.37 has finished on your A5X racks first. If the new cluster uses the same racks as the old one, free them first: back up your data, then destroy the old deployment with the Cluster Toolkit version that created it.
+* **Existing cluster:** upgrade it with the manual steps from your account team (GKE control plane upgrade to 1.37.3-gke.1247000 or later, then A5X node pool recreation on `COS_CONTAINERD`). After a manual upgrade, don't run `./gcluster deploy` for that deployment from the earlier Cluster Toolkit version: it would try to change the cluster back to the earlier configuration.
 
 ## Verify the cluster
 
@@ -352,17 +347,17 @@ kubectl logs nccl-xdomain-host-1 | tail -n 1
 kubectl logs nccl-xdomain-host-2 | tail -n 1
 ```
 
-When both pods print `Cross-Domain RDMA Pod Booted!`, run the 4 collectives with the `mpirun` command in the comment at the top of the manifest. To see the transport, add `-x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=INIT,NET`. Then delete the test:
+When both pods print `Cross-Domain RDMA Pod Booted!`, run the 4 collectives with the `mpirun` command in the comment at the top of the manifest. The RDMA manifests log at `NCCL_DEBUG=WARN`; to see the transport, replace `-x NCCL_DEBUG` in the `mpirun` command with `-x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=INIT,NET`. Then delete the test:
 
 ```bash
 kubectl delete -f examples/gke-a5x-bm/nccl-test-compute-domain-rdma.yaml
 ```
 
-Check for `NET/IB : Using [0]mlx5_0 … [7]mlx5_7` and `Out of bounds values : 0 OK` for each collective. Inside one rack, the data goes `via P2P/MNNVL`.
+Check for `Out of bounds values : 0 OK` for each collective. With `NCCL_DEBUG=INFO`, also check for `NET/IB : Using [0]mlx5_0 … [7]mlx5_7`; inside one rack, the data goes `via P2P/MNNVL`.
 
-To send the traffic between nodes over RDMA inside one rack, add `-x NCCL_MNNVL_ENABLE=0`. Check for `via NET/IB/…/GDRDMA` and `Out of bounds values : 0 OK`.
+To send the traffic between nodes over RDMA inside one rack, also add `-x NCCL_MNNVL_ENABLE=0`. With `NCCL_DEBUG=INFO`, check for `via NET/IB/…/GDRDMA`, and for `Out of bounds values : 0 OK`.
 
-**JobSet and Kueue:** `nccl-jobset-rdma-example.yaml` runs `all_gather_perf` as a JobSet through the `a5x` Kueue queue, with the same RDMA settings. Run and check it like `nccl-jobset-example.yaml` above: `Out of bounds values : 0 OK`.
+**JobSet and Kueue:** `nccl-jobset-rdma-example.yaml` runs `all_gather_perf` as a JobSet through the `a5x` Kueue queue, with the same RDMA settings. Run it like `nccl-jobset-example.yaml` above, and check the head worker's log for `Out of bounds values : 0 OK`. This manifest logs at `NCCL_DEBUG=WARN`, so the `via P2P/MNNVL` check doesn't apply.
 
 When you finish the NCCL tests, delete the SSH key Secret:
 

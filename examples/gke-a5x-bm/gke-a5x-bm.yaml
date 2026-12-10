@@ -244,6 +244,10 @@ deployment_groups:
         gpu_driver_installation_config:
           gpu_driver_version: $(vars.gpu_driver_version)
       enable_dranet: $(vars.enable_dranet)
+      # The blueprint applies its own all-mrdma ResourceClaimTemplate (8 RDMA
+      # NICs, IPVLAN, as in the GKE A5X guide), so skip the node pool's generic
+      # default-rdma template.
+      install_dranet_template: false
       kubernetes_labels:
         lustre.csi.storage.gke.io/multi-nic: '$(vars.enable_dranet ? "true" : "false")'
         cloud.google.com/gke-networking-dra-driver: '$(vars.enable_dranet ? "true" : "false")'

@@ -14,7 +14,9 @@
 
 # l3d-lite DaemonSet for A5X RDMA (enable_dranet: true). Runs continuous and
 # on-demand network health probing across the RDMA virtual functions set up by
-# asapd-lite.
+# asapd-lite. Copied from the l3d-lite manifest in the GKE A5X user guide.
+# l3d-lite is published only with rolling tags, so the image tracks :latest as
+# in the GKE manifest; pin a digest if you need reproducible node scale-up.
 ---
 apiVersion: apps/v1
 kind: DaemonSet
