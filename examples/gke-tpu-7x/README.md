@@ -37,7 +37,7 @@ Before you start, make sure you have performed the following tasks:
      --project=<PROJECT_ID>
    ```
 
-   In supported regions, the Google Cloud ML Diagnostics daemon is enabled by default; see [Google Cloud ML Diagnostics daemon](#google-cloud-ml-diagnostics-daemon) for the additional required APIs, Log Analytics setup, or opt-out instructions.
+   In supported regions, the Google Cloud ML Diagnostics daemon is enabled by default; see [Google Cloud ML Diagnostics daemon](#google-cloud-ml-diagnostics-daemon) for the additional required APIs, Observability Analytics setup, or opt-out instructions.
 
 2. If you want to use the Google Cloud CLI for this task, [install](https://cloud.google.com/sdk/docs/install) and then [initialize](https://cloud.google.com/sdk/docs/initializing) the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running `gcloud components update`.
    - **NOTE**: For existing gcloud CLI installations, make sure to set the compute/region and compute/zone properties. By setting default locations, you can avoid errors in gcloud CLI like the following: One of [--zone, --region] must be supplied: Please specify location.
@@ -235,22 +235,22 @@ To test ML Diagnostics with a sample workload, refer to the [ML Diagnostics Samp
 <a id="optional-google-cloud-ml-diagnostics-daemon"></a>
 ### Google Cloud ML Diagnostics daemon
 
-Both `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml` deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) as a DaemonSet on TPU nodes by default in supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`), and default to `false` in other regions. For setup details, see the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview), [ML Diagnostics with Cluster Toolkit](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit), and the [Google Cloud ML Diagnostics guide](../../docs/ml-diagnostics.md).
+Both `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml` deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) as a DaemonSet on TPU nodes by default in supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`), and default to `false` in other regions. For setup details and the latest updates, see the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview), [ML Diagnostics with Cluster Toolkit](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit), and the [Google Cloud ML Diagnostics guide](../../docs/ml-diagnostics.md).
 
 To opt out in a supported region, uncomment `enable_ml_diagnostics_daemon: false` in the `vars` section of `examples/gke-tpu-7x/gke-tpu-7x-deployment.yaml`. To explicitly enable the daemon in another region, set `enable_ml_diagnostics_daemon: true` in `vars`.
 
-> **Note:** In `us-central1`, daemon registration, on-demand profiling, and continuous profiling work out of the box, while [workload monitoring](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) and auto-capture currently require project allowlisting. Contact your Google Cloud account team to request access.
+> **Note:** [Automatic profile capture](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) is in Preview and requires your project to be allowlisted. Contact your Google Cloud account team to request access.
 
 When enabled:
 
 - `enable_ml_diagnostics` must stay `true` on the `gke-tpu-7x-cluster` module (the blueprint default). ML Diagnostics requires GKE `1.35.0-gke.3065000` or higher.
-- For new clusters on `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml`, `version_prefix` in the `gke-tpu-7x-cluster` module settings defaults to `"1.36."` so Workload Monitoring and Auto-Capture (which require GKE `1.36.4-gke.1247000` or higher) are supported out of the box. Existing clusters deployed on GKE `1.35` stay on their current minor version because minor auto-upgrades are disabled; upgrade existing clusters via the GKE console or `gcloud container clusters upgrade` to use Workload Monitoring and Auto-Capture. To change the version prefix on a new cluster, edit `version_prefix` in the `gke-tpu-7x-cluster` module settings (if set to `"1.35."`, enabling the daemon prints a non-blocking version warning while continuous and on-demand profiling still work).
+- For new clusters on `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml`, `version_prefix` in the `gke-tpu-7x-cluster` module settings defaults to `"1.36."` to meet the GKE `1.36.4-gke.1247000+` requirement for Workload Monitoring (GA) and Auto-Capture (Preview; requires project allowlisting). Existing clusters deployed on GKE `1.35` stay on their current minor version because minor auto-upgrades are disabled; upgrade existing clusters via the GKE console or `gcloud container clusters upgrade` to use Workload Monitoring and Auto-Capture. To change the version prefix on a new cluster, edit `version_prefix` in the `gke-tpu-7x-cluster` module settings (if set to `"1.35."`, enabling the daemon prints a non-blocking version warning while continuous and on-demand profiling still work).
 - The `diagon-daemon` DaemonSet is deployed in its own `diagon` namespace and runs on x86 TPU and GPU nodes. This namespace is created and removed together with the daemon, so don't set the cluster `namespace` (`user_namespace`) to `diagon` or store other workloads in it. If the cluster already has a manually created `diagon` namespace, make sure nothing else runs in it and delete it first (`kubectl delete namespace diagon`).
 - The node pool service account is granted `roles/storage.objectUser` (read, write, and delete objects) and `roles/storage.bucketViewer`, limited by an IAM condition to the default ML Diagnostics buckets in the cluster's region (`diagon-<project_number>-<region>-*`), which ML Diagnostics creates on the first run. If your workloads write profiles to a custom `gcs_path` bucket, grant `node_pool_service_account` access to that bucket separately.
 - On-demand profiling and TPU continuous snapshots (port `9999`) work both with Workload Identity (for example, `gcluster job submit --enable-ml-diagnostics --service-account workload-identity-k8s-sa`) and with `hostNetwork: true`. Use Workload Identity for jobs that use the ML Diagnostics SDK; if an SDK job needs `hostNetwork: true` (for example, for multi-slice TPU performance), grant `roles/hypercomputecluster.editor` to `node_pool_service_account`. Plain jobs without the SDK can run without Workload Identity on GKE `1.36.4-gke.1247000` or higher.
 - Private clusters and clusters inside a VPC Service Controls perimeter need outbound HTTPS access to `us-central1-docker.pkg.dev` (daemon image) and `<region>-agentcommunication.googleapis.com`. Deployment does not wait for the daemon pods to become ready.
 
-Before deploying with the daemon enabled, enable these APIs in addition to the ones listed in [Before you begin](#before-you-begin), and turn on Log Analytics for the project's `_Default` log bucket (a one-time, project-wide change):
+Before deploying with the daemon enabled, enable these APIs in addition to the ones listed in [Before you begin](#before-you-begin), and turn on Observability Analytics for the project's `_Default` log bucket (a one-time, project-wide change requiring the `logging.buckets.update` permission):
 
 ```bash
 gcloud services enable \
@@ -266,11 +266,12 @@ gcloud logging buckets update _Default \
   --project=<PROJECT_ID>
 ```
 
-To check that the daemon is running after deployment, confirm there is one `Running` pod per TPU or GPU node and that the logs show `Received successful DaemonRegistrationResponse from backend`:
+To check that the daemon is running after deployment, confirm there is one `Running` pod per x86 TPU or GPU node and verify that every daemon pod logged `Received successful DaemonRegistrationResponse from backend` (prints one registration line per pod):
 
 ```bash
 kubectl get pods -n diagon -l name=diagon-daemon -o wide
-kubectl logs -n diagon ds/diagon-daemon --tail=50
+kubectl logs -n diagon -l name=diagon-daemon -c diagon-daemon --prefix --tail=-1 \
+  | grep "Received successful DaemonRegistrationResponse from backend"
 ```
 
 To pin a specific daemon version instead of `:latest`, or if your cluster has restricted registry access and you mirror the image to your own Artifact Registry, set `ml_diagnostics_daemon_image` in the `gke-tpu-7x-cluster` module settings to a full image reference with a tag or digest (avoid `1.0.1`, which exceeds the daemon's `256Mi` memory limit during continuous profiling):
