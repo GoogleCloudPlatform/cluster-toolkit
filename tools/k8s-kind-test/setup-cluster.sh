@@ -23,8 +23,9 @@ NAMESPACE="${NAMESPACE:-k8s-e2e}"
 REGISTRY_NAME="${REGISTRY_NAME:-kind-registry}"
 REGISTRY_PORT="${REGISTRY_PORT:-5001}"
 # Upstream images are pinned by multi-arch index digest; the local tags stay readable.
-REGISTRY_IMAGE="${REGISTRY_IMAGE:-registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373}"
-BASE_IMAGE_UPSTREAM="${BASE_IMAGE_UPSTREAM:-python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}"
+# Pull Docker Hub images via mirror.gcr.io to avoid unauthenticated 429 rate limits.
+REGISTRY_IMAGE="${REGISTRY_IMAGE:-mirror.gcr.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373}"
+BASE_IMAGE_UPSTREAM="${BASE_IMAGE_UPSTREAM:-mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}"
 BASE_IMAGE_LOCAL="localhost:${REGISTRY_PORT}/test/python:3.12-slim"
 JOBSET_VERSION="${JOBSET_VERSION:-v0.12.0}"
 JOBSET_MANIFEST_SHA256="${JOBSET_MANIFEST_SHA256:-a41aaf12dd0b7b0a3d626b8d6107f32c3dc889d7e7830adc46b8cdb77a8963bb}"
@@ -64,10 +65,12 @@ for bin in docker kind kubectl curl; do
 done
 
 echo "==> Starting local plain-HTTP OCI registry (${REGISTRY_NAME} on 127.0.0.1:${REGISTRY_PORT})..."
-if [[ "$(docker inspect -f '{{.State.Running}}' "${REGISTRY_NAME}" 2>/dev/null || true)" != "true" ]]; then
+reg_running="$(docker inspect -f '{{.State.Running}}' "${REGISTRY_NAME}" 2>/dev/null || true)"
+reg_port="$(docker port "${REGISTRY_NAME}" 5000/tcp 2>/dev/null | head -n 1 || true)"
+if [[ "${reg_running}" != "true" || "${reg_port}" != "127.0.0.1:${REGISTRY_PORT}" ]]; then
 	docker rm -f "${REGISTRY_NAME}" >/dev/null 2>&1 || true
 	docker run \
-		-d --restart=always \
+		-d \
 		-p "127.0.0.1:${REGISTRY_PORT}:5000" \
 		--network bridge \
 		--name "${REGISTRY_NAME}" \
@@ -86,23 +89,33 @@ echo "==> Mirroring ${BASE_IMAGE_UPSTREAM} (linux/${ARCH}) to ${BASE_IMAGE_LOCAL
 docker pull --platform "linux/${ARCH}" "${BASE_IMAGE_UPSTREAM}"
 docker tag "${BASE_IMAGE_UPSTREAM}" "${BASE_IMAGE_LOCAL}"
 docker push "${BASE_IMAGE_LOCAL}"
-curl -sf "http://127.0.0.1:${REGISTRY_PORT}/v2/test/python/tags/list" | grep -q '"3.12-slim"'
+reg_tags="$(curl -sf "http://127.0.0.1:${REGISTRY_PORT}/v2/test/python/tags/list")"
+grep -Fq -- '"3.12-slim"' <<<"${reg_tags}"
 
 echo "==> Mirroring JobSet ${JOBSET_VERSION} controller image (linux/${ARCH}) to ${JOBSET_IMAGE_LOCAL}..."
 docker pull --platform "linux/${ARCH}" "${JOBSET_IMAGE_UPSTREAM}"
 docker tag "${JOBSET_IMAGE_UPSTREAM}" "${JOBSET_IMAGE_LOCAL}"
 docker push "${JOBSET_IMAGE_LOCAL}"
 
-echo "==> Caching JobSet ${JOBSET_VERSION} manifest in ${K8S_KIND_CACHE_DIR}..."
 mkdir -p "${K8S_KIND_CACHE_DIR}"
 JOBSET_MANIFEST="${K8S_KIND_CACHE_DIR}/jobset-${JOBSET_VERSION}.yaml"
-curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
-	"https://github.com/kubernetes-sigs/jobset/releases/download/${JOBSET_VERSION}/manifests.yaml" \
-	-o "${JOBSET_MANIFEST}"
-sha256_verify "${JOBSET_MANIFEST_SHA256}" "${JOBSET_MANIFEST}"
+if [[ -f "${JOBSET_MANIFEST}" ]] && sha256_verify "${JOBSET_MANIFEST_SHA256}" "${JOBSET_MANIFEST}" >/dev/null 2>&1; then
+	echo "==> Reusing verified cached JobSet ${JOBSET_VERSION} manifest at ${JOBSET_MANIFEST}."
+else
+	echo "==> Caching JobSet ${JOBSET_VERSION} manifest in ${K8S_KIND_CACHE_DIR}..."
+	tmp_manifest="$(mktemp "${K8S_KIND_CACHE_DIR}/jobset-${JOBSET_VERSION}.yaml.XXXXXX")"
+	trap 'rm -f "${tmp_manifest}"' EXIT
+	curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
+		"https://github.com/kubernetes-sigs/jobset/releases/download/${JOBSET_VERSION}/manifests.yaml" \
+		-o "${tmp_manifest}"
+	sha256_verify "${JOBSET_MANIFEST_SHA256}" "${tmp_manifest}"
+	mv "${tmp_manifest}" "${JOBSET_MANIFEST}"
+	trap - EXIT
+fi
 
 echo "==> Creating kind cluster '${CLUSTER_NAME}'..."
-if kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+clusters="$(kind get clusters 2>/dev/null || true)"
+if grep -Fqx -- "${CLUSTER_NAME}" <<<"${clusters}"; then
 	kind delete cluster --name "${CLUSTER_NAME}"
 fi
 kind create cluster --name "${CLUSTER_NAME}" --config "${SCRIPT_DIR}/kind-config.yaml" --wait 180s
@@ -160,7 +173,6 @@ configure_tpu_worker() {
 	kubectl label node "${node}" \
 		node.kubernetes.io/instance-type=tpu7x-standard-4t \
 		tpu.google.com/type=tpu7x \
-		tpu.google.com/topology=2x2x2 \
 		tpu.google.com/slice-name=mock-slice-2x2x2 \
 		"tpu.google.com/partition-id-2x2x1=${part_id}" \
 		tpu.google.com/partition-id-2x2x2=pod0-r0-2x2x2-0 \

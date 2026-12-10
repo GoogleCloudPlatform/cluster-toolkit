@@ -49,6 +49,7 @@ if [[ ! -x "${GCLUSTER_BIN}" ]]; then
 	echo "gcluster binary not found or not executable at '${GCLUSTER_BIN}'. Run 'make' first." >&2
 	exit 1
 fi
+GCLUSTER_BIN="$(cd "$(dirname "${GCLUSTER_BIN}")" && pwd)/$(basename "${GCLUSTER_BIN}")"
 
 for bin in kubectl python3 curl; do
 	if ! command -v "${bin}" >/dev/null 2>&1; then
@@ -62,14 +63,32 @@ if [[ ! -f "${JOBSET_MANIFEST}" ]]; then
 	echo "Cached JobSet manifest not found at '${JOBSET_MANIFEST}'. Run setup-cluster.sh first." >&2
 	exit 1
 fi
+JOBSET_MANIFEST="$(cd "$(dirname "${JOBSET_MANIFEST}")" && pwd)/$(basename "${JOBSET_MANIFEST}")"
 
-# Pin KUBECONFIG explicitly before any subshell overrides HOME (e.g. read-only inspect test).
-export KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
+# Pin and resolve KUBECONFIG to absolute paths before isolating HOME or changing CWD (e.g. B3 inspect).
+raw_kubeconfig="${KUBECONFIG:-${HOME}/.kube/config}"
+resolved_kubeconfig=""
+IFS=':' read -r -a kc_entries <<<"${raw_kubeconfig}"
+for kc in "${kc_entries[@]}"; do
+	[[ -z "${kc}" ]] && continue
+	if [[ "${kc}" != /* && -e "${kc}" ]]; then
+		kc="$(cd "$(dirname "${kc}")" && pwd)/$(basename "${kc}")"
+	fi
+	resolved_kubeconfig="${resolved_kubeconfig:+${resolved_kubeconfig}:}${kc}"
+done
+export KUBECONFIG="${resolved_kubeconfig}"
 
 CURRENT_CTX="$(kubectl config current-context)"
 EXPECTED_CTX="kind-${CLUSTER_NAME}"
 if [[ "${CURRENT_CTX}" != "${EXPECTED_CTX}" ]]; then
 	echo "Refusing to run against context '${CURRENT_CTX}' (expected '${EXPECTED_CTX}')." >&2
+	exit 1
+fi
+
+CURRENT_NS="$(kubectl config view --minify --output 'jsonpath={..namespace}')"
+CURRENT_NS="${CURRENT_NS:-default}"
+if [[ "${CURRENT_NS}" != "${NAMESPACE}" ]]; then
+	echo "Refusing to run with context namespace '${CURRENT_NS}' (expected '${NAMESPACE}')." >&2
 	exit 1
 fi
 
@@ -80,9 +99,22 @@ if kubectl get crd jobsets.jobset.x-k8s.io >/dev/null 2>&1; then
 fi
 
 WORKDIR="$(mktemp -d)"
+mkdir -p "${WORKDIR}/home"
+export HOME="${WORKDIR}/home"
+unset DOCKER_CONFIG
 RO_DIR="${WORKDIR}/readonly-cwd"
 EGRESS_PID=""
+GCLOUD_MARKER=""
+EGRESS_MARKER=""
 cleanup() {
+	if [[ -n "${GCLOUD_MARKER}" && -f "${GCLOUD_MARKER}" ]]; then
+		echo "=== gcloud tripwire log ===" >&2
+		cat "${GCLOUD_MARKER}" >&2 || true
+	fi
+	if [[ -n "${EGRESS_MARKER}" && -s "${EGRESS_MARKER}" ]]; then
+		echo "=== egress tripwire log ===" >&2
+		cat "${EGRESS_MARKER}" >&2 || true
+	fi
 	if [[ -n "${EGRESS_PID}" ]]; then
 		kill "${EGRESS_PID}" 2>/dev/null || true
 	fi
@@ -102,7 +134,7 @@ mkdir -p "${STUB_BIN}"
 cat <<EOF >"${STUB_BIN}/gcloud"
 #!/usr/bin/env bash
 echo "TRIPWIRE: unexpected gcloud invocation: \$*" >&2
-touch "${GCLOUD_MARKER}"
+printf '%s\n' "\$*" >>"${GCLOUD_MARKER}"
 exit 99
 EOF
 chmod +x "${STUB_BIN}/gcloud"
@@ -163,27 +195,43 @@ fi
 rm -f "${EGRESS_MARKER}"
 
 # Start from a clean gcluster environment so a developer's shell cannot leak overrides.
+gcluster_bin="${GCLUSTER_BIN}"
 gcluster_vars="$(compgen -e | grep '^GCLUSTER_' || true)"
 while IFS= read -r var; do
 	if [[ -n "${var}" ]]; then
 		unset "${var}"
 	fi
 done <<<"${gcluster_vars}"
+GCLUSTER_BIN="${gcluster_bin}"
 export GCLUSTER_AIR_GAPPED=true
-export GCLUSTER_INSECURE_REGISTRY=true
 
 now_ms() {
 	python3 -c 'import time; print(time.monotonic_ns() // 1_000_000)'
 }
 
 assert_no_gcloud() {
+	if [[ -z "${EGRESS_PID}" ]] || ! kill -0 "${EGRESS_PID}" 2>/dev/null; then
+		echo "FAIL: egress tripwire listener is no longer running!" >&2
+		exit 1
+	fi
 	if [[ -f "${GCLOUD_MARKER}" ]]; then
-		echo "FAIL: gcloud tripwire was triggered!" >&2
+		echo "FAIL: gcloud tripwire was triggered:" >&2
+		cat "${GCLOUD_MARKER}" >&2
+		if [[ -n "${LAST_OUT}" ]]; then
+			echo "--- command output ---" >&2
+			echo "${LAST_OUT}" >&2
+			echo "----------------------" >&2
+		fi
 		exit 1
 	fi
 	if [[ -s "${EGRESS_MARKER}" ]]; then
 		echo "FAIL: egress tripwire recorded outbound network requests:" >&2
 		cat "${EGRESS_MARKER}" >&2
+		if [[ -n "${LAST_OUT}" ]]; then
+			echo "--- command output ---" >&2
+			echo "${LAST_OUT}" >&2
+			echo "----------------------" >&2
+		fi
 		exit 1
 	fi
 }
@@ -370,7 +418,8 @@ wait_for_pods_gone() {
 	for _ in $(seq 1 30); do
 		local out
 		# Retry on transient API errors instead of aborting under errexit/pipefail.
-		if out="$(kubectl get pods -n "${NAMESPACE}" -l "${selector}" -o name 2>&1)"; then
+		# Discard stderr so kubectl warnings cannot make out non-empty when 0 pods remain.
+		if out="$(kubectl get pods -n "${NAMESPACE}" -l "${selector}" -o name 2>/dev/null)"; then
 			if [[ -z "${out}" ]]; then
 				return 0
 			fi
@@ -393,6 +442,20 @@ install_jobset() {
 	sed "s#image: ${JOBSET_IMAGE_UPSTREAM_TAG}#image: ${JOBSET_IMAGE_LOCAL}#" "${JOBSET_MANIFEST}" >"${manifest}"
 	if ! grep -Fq -- "image: ${JOBSET_IMAGE_LOCAL}" "${manifest}"; then
 		echo "FAIL: could not rewrite the JobSet controller image to ${JOBSET_IMAGE_LOCAL}." >&2
+		exit 1
+	fi
+	local external_images
+	external_images="$(awk -v prefix="localhost:${REGISTRY_PORT}/" '
+		/^[[:space:]]*(-[[:space:]]*)?image:[[:space:]]*/ {
+			val = $0
+			sub(/^[[:space:]]*(-[[:space:]]*)?image:[[:space:]]*/, "", val)
+			gsub(/^["'\'']|["'\'']$/, "", val)
+			if (index(val, prefix) != 1) print val
+		}
+	' "${manifest}")"
+	if [[ -n "${external_images}" ]]; then
+		echo "FAIL: JobSet manifest still references images outside localhost:${REGISTRY_PORT}/:" >&2
+		echo "${external_images}" >&2
 		exit 1
 	fi
 	kubectl apply --server-side --force-conflicts -f "${manifest}"
@@ -551,7 +614,7 @@ echo "============================================================"
 echo "Phase B: JobSet Installed (No Kueue -> Tier-2 JobSet + Crane)"
 echo "============================================================"
 
-# B1a: Dynamic sub-slice 2x2x1 manifest (validates PartitionTree / partition-id-* without Kueue).
+# B1a: Dynamic sub-slice 2x2x1 manifest (validates 2x2x1 sub-slice generation without Kueue).
 DYN_2X2X1="${WORKDIR}/dyn-subslice.yaml"
 run_timed_ok "${FAST_CMD_MAX_MS}" "B1a dry-run dynamic sub-slice 2x2x1" \
 	"${GCLUSTER_BIN}" job submit \
@@ -659,6 +722,7 @@ EOF
 
 echo "--> [LIVE] B3 submit static-slice multi-host JobSet with Crane local-registry build & await"
 # Omit --compute-type and --topology to verify full auto-discovery from mock-slice-2x2x2.
+LAST_OUT=""
 "${GCLUSTER_BIN}" job submit \
 	--name t2-crane-tpu \
 	--node-constraint tpu.google.com/slice-name=mock-slice-2x2x2 \
@@ -722,6 +786,7 @@ wait_for_pods_gone "gcluster.google.com/workload=t2-crane-tpu"
 
 # B4: Live CPU worker JobSet verifies mixed-pool isolation (schedules onto CPU worker, not TPU).
 echo "--> [LIVE] B4 submit CPU worker JobSet & await"
+LAST_OUT=""
 "${GCLUSTER_BIN}" job submit \
 	--name t2-cpu-job \
 	--compute-type n2-standard-4 \
@@ -732,6 +797,14 @@ echo "--> [LIVE] B4 submit CPU worker JobSet & await"
 	--await-job-completion \
 	--timeout 120s
 assert_no_gcloud
+
+CPU_JOB_SPEC="$(kubectl get job t2-cpu-job-main-job-0 -n "${NAMESPACE}" \
+	-o jsonpath='{.spec.template.spec.nodeSelector.node\.kubernetes\.io/instance-type}|{.spec.template.spec.containers[0].resources.requests.cpu}|{.spec.template.spec.containers[0].resources.requests.memory}')"
+if [[ "${CPU_JOB_SPEC}" != "n2-standard-4|100m|128Mi" ]]; then
+	echo "FAIL [B4]: unexpected CPU JobSet child Job spec '${CPU_JOB_SPEC}', want 'n2-standard-4|100m|128Mi'" >&2
+	kubectl get job t2-cpu-job-main-job-0 -n "${NAMESPACE}" -o yaml >&2
+	exit 1
+fi
 
 CPU_POD_NODE="$(kubectl get pods -n "${NAMESPACE}" -l gcluster.google.com/workload=t2-cpu-job -o jsonpath='{.items[0].spec.nodeName}')"
 CPU_NODE_ROLE="$(kubectl get node "${CPU_POD_NODE}" -o jsonpath='{.metadata.labels.k8s-e2e\.cluster-toolkit\.io/role}')"
@@ -745,6 +818,7 @@ assert_contains "${LAST_OUT}" "CPU_JOB_OK" "B4 CPU logs"
 
 run_timed_ok "${FAST_CMD_MAX_MS}" "B4 cancel CPU JobSet" "${GCLUSTER_BIN}" job cancel t2-cpu-job
 wait_for_resource_deleted jobset t2-cpu-job
+wait_for_pods_gone "gcluster.google.com/workload=t2-cpu-job"
 
 assert_no_gcloud
 echo "============================================================"

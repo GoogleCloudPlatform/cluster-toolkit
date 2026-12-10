@@ -255,7 +255,9 @@ dump_diagnostics() {
 	"${k[@]}" describe pods -n k8s-e2e || true
 	"${k[@]}" get slices.slice.tpu.google.com,partitiontrees.partition.tpu.google.com -o wide || true
 	"${k[@]}" get events -n k8s-e2e --sort-by=.lastTimestamp || true
+	"${k[@]}" get events -n jobset-system --sort-by=.lastTimestamp || true
 	"${k[@]}" logs deployment/jobset-controller-manager -n jobset-system --tail=50 || true
+	docker logs kind-registry --tail=50 || true
 }
 trap dump_diagnostics ERR
 
