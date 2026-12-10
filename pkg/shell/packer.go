@@ -45,8 +45,8 @@ func ExecPackerCmd(ctx context.Context, workingDir string, printToScreen bool, a
 	if ctx.Err() != nil {
 		return NormalizeCancelErr(ctx, nil)
 	}
-	sigCtx, stopSig := withSubprocessSignalContext(ctx)
-	defer stopSig()
+	sigCtx, finishSig := withSubprocessSignalContext(ctx)
+	defer func() { _ = finishSig(nil) }()
 
 	cmd := exec.CommandContext(sigCtx, "packer", args...)
 	cmd.Dir = workingDir
@@ -67,9 +67,9 @@ func ExecPackerCmd(ctx context.Context, workingDir string, printToScreen bool, a
 		cmd.Stderr = &errBuf
 	}
 
-	err := cmd.Run()
-	if sigCtx.Err() != nil {
-		return NormalizeCancelErr(sigCtx, err)
+	err := finishSig(cmd.Run())
+	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		return err
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return nil

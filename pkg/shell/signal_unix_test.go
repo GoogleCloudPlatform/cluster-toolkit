@@ -112,26 +112,26 @@ func TestWithSubprocessSignalContextCancelsOnSignal(t *testing.T) {
 	snapshot, restore := logging.CaptureForTesting(t)
 	defer restore()
 
-	ctx, cleanup := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
+	ctx, finish := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		cleanup()
+		_ = finish(nil)
 		t.Fatalf("syscall.Kill: %v", err)
 	}
 
 	select {
 	case <-ctx.Done():
 	case <-time.After(3 * time.Second):
-		cleanup()
+		_ = finish(nil)
 		t.Fatal("timed out waiting for context cancellation on SIGTERM")
 	}
-	cleanup()
+	err := finish(nil)
 
-	if !errors.Is(ctx.Err(), context.Canceled) {
-		t.Errorf("ctx.Err() = %v, want context.Canceled", ctx.Err())
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("finish(nil) = %v, want context.Canceled", err)
 	}
 	var sigErr SignalError
-	if !errors.As(context.Cause(ctx), &sigErr) || sigErr.Signal != syscall.SIGTERM {
-		t.Errorf("context.Cause(ctx) = %v, want SignalError{SIGTERM}", context.Cause(ctx))
+	if !errors.As(err, &sigErr) || sigErr.Signal != syscall.SIGTERM {
+		t.Errorf("finish(nil) = %v, want SignalError{SIGTERM}", err)
 	}
 	_, errOut := snapshot()
 	if !strings.Contains(errOut, "Received signal terminated; waiting for in-progress operation") {
@@ -139,12 +139,41 @@ func TestWithSubprocessSignalContextCancelsOnSignal(t *testing.T) {
 	}
 }
 
+func TestWithSubprocessSignalContextDrainsSignalOnFastExit(t *testing.T) {
+	_, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	// Normal exit without a signal must not report cancellation.
+	_, finishNormal := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
+	if err := finishNormal(nil); err != nil {
+		t.Fatalf("finishNormal(nil) = %v, want nil", err)
+	}
+
+	// Fast exit immediately after a buffered signal must still report cancellation
+	// even if the watcher goroutine picks stopCh before reading sigCh.
+	for i := range 50 {
+		sigCh := make(chan os.Signal, 1)
+		sigCh <- os.Interrupt
+		_, finish := watchSubprocessSignals(context.Background(), sigCh, func() {})
+		err := finish(nil)
+		var sigErr SignalError
+		if !errors.Is(err, context.Canceled) || !errors.As(err, &sigErr) || sigErr.Signal != os.Interrupt {
+			t.Fatalf("iter %d: finish(nil) = %v, want context.Canceled wrapping SignalError{os.Interrupt}", i, err)
+		}
+	}
+}
+
 func TestWithSubprocessSignalContextRespectsIgnoredSignal(t *testing.T) {
 	signal.Ignore(syscall.SIGTERM)
-	t.Cleanup(func() { signal.Reset(syscall.SIGTERM) })
+	t.Cleanup(func() {
+		// signal.Reset does not clear signal.Ignore; Notify+Stop restores default disposition.
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM)
+		signal.Stop(ch)
+	})
 
-	_, cleanup := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
-	defer cleanup()
+	_, finish := withSubprocessSignalContext(WithGracefulSignals(context.Background()))
+	defer func() { _ = finish(nil) }()
 
 	if !signal.Ignored(syscall.SIGTERM) {
 		t.Fatal("withSubprocessSignalContext re-enabled an ignored SIGTERM")

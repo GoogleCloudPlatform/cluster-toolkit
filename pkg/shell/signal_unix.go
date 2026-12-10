@@ -21,16 +21,17 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 )
 
 // withSubprocessSignalContext intercepts non-ignored SIGINT/SIGTERM for the
 // duration of a Terraform or Packer subprocess when WithGracefulSignals is set.
-// Default signal handling is restored on the first signal so a second signal
-// forces immediate exit.
-func withSubprocessSignalContext(parent context.Context) (context.Context, func()) {
+// Call the returned finish function with the subprocess error to stop capture,
+// drain any pending signal, release resources, and normalize cancellation errors.
+func withSubprocessSignalContext(parent context.Context) (context.Context, func(error) error) {
 	if !gracefulSignalsEnabled(parent) || parent.Err() != nil {
-		return parent, func() {}
+		return parent, func(err error) error { return NormalizeCancelErr(parent, err) }
 	}
 	var watched []os.Signal
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
@@ -39,28 +40,46 @@ func withSubprocessSignalContext(parent context.Context) (context.Context, func(
 		}
 	}
 	if len(watched) == 0 {
-		return parent, func() {}
+		return parent, func(err error) error { return NormalizeCancelErr(parent, err) }
 	}
 
-	ctx, cancel := context.WithCancelCause(parent)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, watched...)
+	return watchSubprocessSignals(parent, sigCh, func() { signal.Stop(sigCh) })
+}
 
+func watchSubprocessSignals(parent context.Context, sigCh chan os.Signal, stopNotify func()) (context.Context, func(error) error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	stopCh := make(chan struct{})
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		defer signal.Stop(sigCh)
+		defer stopNotify()
 		select {
 		case sig := <-sigCh:
-			signal.Stop(sigCh)
-			logging.Warn("Received signal %s; waiting for in-progress operation to finish cleanly (send signal again to force exit; may leave Terraform state locks behind)", sig)
+			stopNotify()
 			cancel(SignalError{Signal: sig})
+			logging.Warn("Received signal %s; waiting for in-progress operation to finish cleanly (send signal again to force exit; may leave Terraform state locks behind)", sig)
+		case <-stopCh:
 		case <-ctx.Done():
 		}
 	}()
 
-	return ctx, func() {
-		cancel(nil)
-		<-stopped
+	var once sync.Once
+	var normErr error
+	return ctx, func(err error) error {
+		once.Do(func() {
+			stopNotify()
+			close(stopCh)
+			<-stopped
+			select {
+			case sig := <-sigCh:
+				cancel(SignalError{Signal: sig})
+			default:
+			}
+			normErr = NormalizeCancelErr(ctx, err)
+			cancel(nil)
+		})
+		return normErr
 	}
 }

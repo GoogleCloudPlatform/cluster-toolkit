@@ -21,6 +21,6 @@ import "context"
 // withSubprocessSignalContext is a no-op on non-Unix systems (such as Windows),
 // where exec.CommandContext cancellation immediately terminates child processes
 // instead of sending a catchable interrupt signal.
-func withSubprocessSignalContext(parent context.Context) (context.Context, func()) {
-	return parent, func() {}
+func withSubprocessSignalContext(parent context.Context) (context.Context, func(error) error) {
+	return parent, func(err error) error { return NormalizeCancelErr(parent, err) }
 }

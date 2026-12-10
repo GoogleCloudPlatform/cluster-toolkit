@@ -136,11 +136,11 @@ func runTF(ctx context.Context, fn func(context.Context) error) error {
 	if ctx.Err() != nil {
 		return NormalizeCancelErr(ctx, nil)
 	}
-	sigCtx, stopSig := withSubprocessSignalContext(ctx)
-	defer stopSig()
+	sigCtx, finishSig := withSubprocessSignalContext(ctx)
+	defer func() { _ = finishSig(nil) }()
 	tfCtx, stopTF := withTerraformExecContext(sigCtx)
 	defer stopTF()
-	return NormalizeCancelErr(sigCtx, fn(tfCtx))
+	return finishSig(fn(tfCtx))
 }
 
 // ShowState reads the current Terraform state with graceful signal handling.
