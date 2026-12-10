@@ -131,13 +131,16 @@ controller/proxy images were verified at v1.8.1. Gemini `gemini-2.5-flash` and t
 synthetic provider passed synchronous, streaming and metrics checks through the
 internal load balancer. Missing and valid provider-secret handling and Cloud
 Logging checks passed. Unchanged reapplication produced empty plans for all four
-groups. Managed IAM provisioning and real OpenAI/Anthropic requests were not tested.
+groups. In-place v1.7.0-to-v1.8.1 upgrades, managed IAM provisioning and real
+OpenAI/Anthropic requests were not tested.
 
-All Linux `make tests` targets passed; the helper-test stage was resumed after
-installing the pinned Ansible dependencies. Pinned-chart static validation, 61
-Python helper tests and applicable pre-commit checks (Python 3.12) passed, with
-93% coverage for the readiness script. The temporary cluster, network and load
-balancer resources were removed; both administrator-provisioned accounts remained.
+All Linux `make tests` targets passed. After installing the pinned Ansible
+dependencies, the helper-test stage was resumed with
+`make test-agentgateway test-ml-diagnostics-installer test-hotfix`. Pinned-chart
+static validation, 61 Python helper tests and applicable pre-commit checks
+(Python 3.12) passed, with 93% coverage for `files/readiness.py` only. The temporary
+cluster, network and load balancer resources were removed; both
+administrator-provisioned accounts remained.
 
 On October 28, 2026, agentgateway v1.7.0 passed the full Linux `make tests`
 suite, pinned-chart static validation (including optional providers), all 59

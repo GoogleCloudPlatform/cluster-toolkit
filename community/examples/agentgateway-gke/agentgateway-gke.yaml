@@ -183,9 +183,6 @@ deployment_groups:
       timeout: 900
       values_yaml:
       - |
-        controller:
-          extraEnv:
-            AGW_ENABLE_EXPERIMENTAL_GATEWAY_API_FEATURES: "false"
         inferenceExtension:
           enabled: false
 

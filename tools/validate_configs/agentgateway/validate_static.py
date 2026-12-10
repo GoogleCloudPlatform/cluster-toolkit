@@ -116,7 +116,6 @@ def main():
             rendered = subprocess.check_output([
                 "helm", "template", chart, f"oci://cr.agentgateway.dev/charts/{chart}",
                 "--version", agentgateway_version, "--namespace", "agentgateway-system", "--include-crds",
-                "--set", "controller.extraEnv.AGW_ENABLE_EXPERIMENTAL_GATEWAY_API_FEATURES=false",
             ])
             for resource in yaml.safe_load_all(rendered):
                 if resource and resource.get("kind") == "CustomResourceDefinition":

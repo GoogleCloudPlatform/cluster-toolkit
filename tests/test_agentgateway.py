@@ -255,7 +255,7 @@ class ReadinessTests(unittest.TestCase):
                 def get(_):
                     return {"metadata": {"annotations": {"gateway.networking.k8s.io/bundle-version": version}},
                             "status": {"conditions": [{"type": "Established", "status": "True"}]}}
-                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                with self.assertRaisesRegex(ValueError, r"Unsupported.*1\.5–1\.7"):
                     readiness.ready(get, "test", "gateway-api")
 
     def test_supported_gateway_api_versions_pass(self):
