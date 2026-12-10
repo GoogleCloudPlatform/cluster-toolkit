@@ -1,0 +1,179 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+
+- name: Verify Google Cloud ML Diagnostics daemon on VM
+  when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
+  block:
+  - name: Wait for diagon-daemon.service to be active
+    become: true
+    ansible.builtin.command:
+      argv:
+      - systemctl
+      - is-active
+      - diagon-daemon.service
+    register: ml_diagnostics_daemon_active
+    changed_when: false
+    retries: 12
+    delay: 15
+    until:
+    - (ml_diagnostics_daemon_active.rc | default(-1)) == 0
+    - (ml_diagnostics_daemon_active.stdout | default('') | trim) == 'active'
+
+  - name: Assert diagon-daemon.service is active
+    ansible.builtin.assert:
+      that:
+      - ml_diagnostics_daemon_active is not unreachable
+      - (ml_diagnostics_daemon_active.rc | default(-1)) == 0
+      - (ml_diagnostics_daemon_active.stdout | default('') | trim) == 'active'
+      fail_msg: >-
+        diagon-daemon.service did not become active
+        (unreachable={{ ml_diagnostics_daemon_active is unreachable }},
+        rc={{ ml_diagnostics_daemon_active.rc | default('n/a') }},
+        stdout={{ ml_diagnostics_daemon_active.stdout | default('') | trim }}).
+
+  - name: Wait for diagon-daemon.service backend registration
+    become: true
+    ansible.builtin.command:
+      argv:
+      - journalctl
+      - -b
+      - -u
+      - diagon-daemon.service
+      - --no-pager
+    register: ml_diagnostics_daemon_journal
+    changed_when: false
+    retries: 12
+    delay: 15
+    until:
+    - (ml_diagnostics_daemon_journal.rc | default(-1)) == 0
+    - "'Received successful DaemonRegistrationResponse from backend' in (ml_diagnostics_daemon_journal.stdout | default(''))"
+
+  - name: Assert diagon-daemon.service registered with backend
+    ansible.builtin.assert:
+      that:
+      - ml_diagnostics_daemon_journal is not unreachable
+      - (ml_diagnostics_daemon_journal.rc | default(-1)) == 0
+      - "'Received successful DaemonRegistrationResponse from backend' in (ml_diagnostics_daemon_journal.stdout | default(''))"
+      fail_msg: >-
+        diagon-daemon.service did not log backend registration in the current boot journal
+        (unreachable={{ ml_diagnostics_daemon_journal is unreachable }},
+        rc={{ ml_diagnostics_daemon_journal.rc | default('n/a') }}).
+
+  - name: Confirm diagon-daemon.service remains active after registration
+    become: true
+    ansible.builtin.command:
+      argv:
+      - systemctl
+      - is-active
+      - diagon-daemon.service
+    register: ml_diagnostics_daemon_still_active
+    changed_when: false
+
+  - name: Assert diagon-daemon.service remains active after registration
+    ansible.builtin.assert:
+      that:
+      - ml_diagnostics_daemon_still_active is not unreachable
+      - (ml_diagnostics_daemon_still_active.rc | default(-1)) == 0
+      - (ml_diagnostics_daemon_still_active.stdout | default('') | trim) == 'active'
+      fail_msg: >-
+        diagon-daemon.service is no longer active after registration
+        (unreachable={{ ml_diagnostics_daemon_still_active is unreachable }},
+        rc={{ ml_diagnostics_daemon_still_active.rc | default('n/a') }},
+        stdout={{ ml_diagnostics_daemon_still_active.stdout | default('') | trim }}).
+
+  rescue:
+  - name: Capture ML Diagnostics daemon diagnostics on reachable VM
+    when: >-
+      (ml_diagnostics_daemon_active | default({})) is not unreachable and
+      (ml_diagnostics_daemon_journal | default({})) is not unreachable and
+      (ml_diagnostics_daemon_still_active | default({})) is not unreachable
+    block:
+    - name: Capture diagon-daemon.service status on failure
+      become: true
+      ansible.builtin.command:
+        argv:
+        - systemctl
+        - status
+        - diagon-daemon.service
+        - --no-pager
+      register: ml_diagnostics_daemon_status
+      changed_when: false
+      failed_when: false
+
+    - name: Print diagon-daemon.service status on failure
+      ansible.builtin.debug:
+        msg:
+          rc: "{{ ml_diagnostics_daemon_status.rc | default('unknown') }}"
+          stdout: "{{ ml_diagnostics_daemon_status.stdout_lines | default([]) }}"
+          stderr: "{{ ml_diagnostics_daemon_status.stderr_lines | default([]) }}"
+
+    - name: Capture diagon-daemon.service journal logs on failure
+      become: true
+      ansible.builtin.command:
+        argv:
+        - journalctl
+        - -b
+        - -u
+        - diagon-daemon.service
+        - --no-pager
+        - -n
+        - "100"
+      register: ml_diagnostics_daemon_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Print diagon-daemon.service journal logs on failure
+      ansible.builtin.debug:
+        msg:
+          rc: "{{ ml_diagnostics_daemon_logs.rc | default('unknown') }}"
+          stdout: "{{ ml_diagnostics_daemon_logs.stdout_lines | default([]) }}"
+          stderr: "{{ ml_diagnostics_daemon_logs.stderr_lines | default([]) }}"
+
+    - name: Capture install_ml_diagnostics_agent journal logs on failure
+      become: true
+      ansible.builtin.command:
+        argv:
+        - journalctl
+        - -b
+        - -t
+        - install_ml_diagnostics_agent
+        - --no-pager
+        - -n
+        - "100"
+      register: ml_diagnostics_installer_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Print install_ml_diagnostics_agent journal logs on failure
+      ansible.builtin.debug:
+        msg:
+          rc: "{{ ml_diagnostics_installer_logs.rc | default('unknown') }}"
+          stdout: "{{ ml_diagnostics_installer_logs.stdout_lines | default([]) }}"
+          stderr: "{{ ml_diagnostics_installer_logs.stderr_lines | default([]) }}"
+
+  - name: Fail ML Diagnostics daemon verification
+    ansible.builtin.fail:
+      msg: >-
+        {{
+          'ML Diagnostics daemon verification failed: target VM became unreachable during verification.'
+          if (
+            (ml_diagnostics_daemon_active | default({})) is unreachable or
+            (ml_diagnostics_daemon_journal | default({})) is unreachable or
+            (ml_diagnostics_daemon_still_active | default({})) is unreachable
+          )
+          else
+          'ML Diagnostics daemon verification failed: diagon-daemon.service did not remain active and complete backend registration within the timeout.'
+        }}
