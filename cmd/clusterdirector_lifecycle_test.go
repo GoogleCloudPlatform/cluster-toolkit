@@ -190,3 +190,40 @@ func TestInheritExportToClusterDirectorOnOverwrite(t *testing.T) {
 		t.Errorf("telemetry EXPORT_TO_CLUSTER_DIRECTOR after inheriting false = %q, want %q", got, "false")
 	}
 }
+
+func TestClusterDirectorLifecycleRecordsTelemetryStatus(t *testing.T) {
+	prevCollector := telemetryCollector
+	t.Cleanup(func() { telemetryCollector = prevCollector })
+
+	deployCmd := &cobra.Command{Use: "deploy"}
+	deployCmd.SetContext(context.Background())
+
+	// Skipped outcome on an unexportable (GKE-only) blueprint.
+	telemetryCollector = telemetry.NewCollector(deployCmd, nil, telemetry.SOURCE)
+	gkeBp := testBlueprint("us-central1-a")
+	gkeBp.Groups = []config.Group{{
+		Name:    "gke",
+		Modules: []config.Module{{ID: "gke", Kind: config.TerraformKind, Source: "modules/scheduler/gke-cluster"}},
+	}}
+	if err := exportClusterDirector(deployCmd, t.TempDir(), t.TempDir(), gkeBp); err != nil {
+		t.Fatalf("exportClusterDirector() failed: %v", err)
+	}
+	if got, _ := telemetryCollector.GetMetadata(telemetry.CLUSTER_DIRECTOR_STATUS); got != cdapi.StatusSkipped {
+		t.Errorf("CLUSTER_DIRECTOR_STATUS = %q, want %q", got, cdapi.StatusSkipped)
+	}
+
+	// Failed outcome on a malformed marker during delete.
+	destroyCmd := &cobra.Command{Use: "destroy"}
+	destroyCmd.SetContext(context.Background())
+	telemetryCollector = telemetry.NewCollector(destroyCmd, nil, telemetry.SOURCE)
+	artDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(artDir, modulewriter.ClusterDirectorMarkerName), []byte("{bad json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteClusterDirector(destroyCmd, t.TempDir(), artDir, testBlueprint("us-central1-a"), nil); err == nil {
+		t.Fatal("deleteClusterDirector() on malformed marker succeeded, want error")
+	}
+	if got, _ := telemetryCollector.GetMetadata(telemetry.CLUSTER_DIRECTOR_STATUS); got != cdapi.StatusFailed {
+		t.Errorf("CLUSTER_DIRECTOR_STATUS = %q, want %q", got, cdapi.StatusFailed)
+	}
+}
