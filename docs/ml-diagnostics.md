@@ -21,9 +21,9 @@ For related Cluster Toolkit references, see:
 
 Google Cloud ML Diagnostics is generally available (GA) for JAX workloads on GKE (TorchTPU, vLLM, and Tunix on GKE are in Preview, with no allowlist request needed for SDK metrics, programmatic profiling, or on-demand profiling). Slurm, standalone Compute Engine VMs, and daemon-based continuous profiling and automatic capture are in Preview; contact your Google Cloud account team for Preview access.
 
-Enable `enable_ml_diagnostics_daemon` only in supported regions, and check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for updates.
+Enable `enable_ml_diagnostics_daemon` only in supported regions: `asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, and `us-west1`. Check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for updates.
 
-> **Note:** [Automatic profile capture](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) is in Preview and requires your project to be allowlisted. Contact your Google Cloud account team to request access.
+> **Note:** [Automatic profile capture](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) is in Preview and requires your project to be allowlisted. In `us-central1`, workload monitoring also currently requires project allowlisting, while daemon registration, on-demand profiling, and continuous profiling work without it. Contact your Google Cloud account team to request access.
 
 ### Required Google Cloud APIs
 
@@ -176,7 +176,7 @@ For full SDK examples, see the [ML Diagnostics Python SDK guide](https://docs.cl
 | Run tracking and SDK metrics | GA for JAX; Preview for TorchTPU, vLLM, Tunix; daemon not required | Preview; daemon not required | Preview; daemon not required |
 | On-demand profiling (port `9999`) | GA for JAX (Preview for TorchTPU, vLLM, Tunix) via GKE operator without daemon; daemon-assisted in Preview | Preview; requires daemon | Preview; requires daemon |
 | Continuous profiling (TPUs) | Preview; requires daemon | Preview; requires daemon | Preview (TPU VMs); requires daemon |
-| Workload Monitoring and Auto-Capture | Workload Monitoring (GA) and Auto-Capture (Preview; requires the daemon and allowlisting); GKE `1.36.4-gke.1247000+` | Not supported (GKE-only) | Not supported (GKE-only) |
+| Workload Monitoring and Auto-Capture | Workload Monitoring (GA) and Auto-Capture (Preview; requires the daemon and allowlisting); GKE `1.36.4-gke.1247000+` (in `us-central1`, Workload Monitoring also requires allowlisting) | Not supported (GKE-only) | Not supported (GKE-only) |
 
 ## Daemon resource overhead
 
