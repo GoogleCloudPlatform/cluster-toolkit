@@ -21,9 +21,9 @@ For related Cluster Toolkit references, see:
 
 Google Cloud ML Diagnostics is generally available (GA) for JAX workloads on GKE (TorchTPU, vLLM, and Tunix on GKE are in Preview, with no allowlist request needed for SDK metrics, programmatic profiling, or on-demand profiling). Slurm, standalone Compute Engine VMs, and daemon-based continuous profiling and automatic capture are in Preview; contact your Google Cloud account team for Preview access.
 
-Enable `enable_ml_diagnostics_daemon` only in supported regions. Currently supported regions for the daemon are `asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, and `us-west1`. Check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) as additional regions are published.
+Enable `enable_ml_diagnostics_daemon` only in supported regions, and check the [Google Cloud ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for updates.
 
-> **Note:** In `us-central1`, daemon registration, on-demand profiling, and continuous profiling work out of the box, while [workload monitoring](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) and auto-capture currently require project allowlisting. Contact your Google Cloud account team to request access.
+> **Note:** [Automatic profile capture](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) is in Preview and requires your project to be allowlisted. Contact your Google Cloud account team to request access.
 
 ### Required Google Cloud APIs
 
@@ -65,7 +65,7 @@ Every blueprint that integrates the daemon currently defaults `enable_ml_diagnos
 
 Blueprints exposing `enable_ml_diagnostics_daemon`:
 
-- **GKE TPU blueprints:** `examples/gke-tpu-7x/` (`gke-tpu-7x.yaml`, `gke-tpu-7x-advanced.yaml`), `examples/gke-tpu-v6e/` (`gke-tpu-v6e.yaml`, `gke-tpu-v6e-advanced.yaml`), `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`, `examples/gke-tpu-v5e/gke-tpu-v5e.yaml`, and `examples/gke-tpu-v4/gke-tpu-v4.yaml`
+- **GKE TPU blueprints:** `examples/gke-tpu-7x/` (`gke-tpu-7x.yaml`, `gke-tpu-7x-advanced.yaml`), `examples/gke-tpu-v6e/` (`gke-tpu-v6e.yaml`, `gke-tpu-v6e-advanced.yaml`), `examples/gke-tpu-v5p/gke-tpu-v5p.yaml`, `examples/gke-tpu-v5e/gke-tpu-v5e.yaml`, and `examples/gke-tpu-v4/gke-tpu-v4.yaml` (leave `enable_ml_diagnostics_daemon` disabled for `gke-tpu-v4.yaml` on TPU v4 in `us-central2` for now)
 - **Slurm and standalone VM blueprints:** `examples/machine-learning/tpu7x-standard-4t/tpu7x-slurm-blueprint.yaml`, `examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml`, and `examples/machine-learning/a4-highgpu-8g/a4high-vm.yaml`
 
 To opt in, set `enable_ml_diagnostics_daemon: true` under `vars:` in your deployment YAML file (`-d <deployment.yaml>`):
@@ -88,7 +88,7 @@ On GKE clusters, the `gke-cluster` module pairs GKE-managed ML Diagnostics with 
   ml_diagnostics_daemon_image: "us-central1-docker.pkg.dev/<PROJECT_ID>/<REPO>/mldiagnostics-daemon@sha256:<64-hex-digest>"
   ```
 
-- **Verification:** Confirm one `Running` pod per x86 TPU or GPU node and verify that every daemon pod logged `Received successful DaemonRegistrationResponse from backend` (the `kubectl logs` command below prints one registration line per pod; on clusters with more than 5 accelerator nodes, pass `--max-log-requests=<N>` if `kubectl` caps concurrent log streams):
+- **Verification:** Confirm one `Running` pod per x86 TPU or GPU node and verify that every daemon pod logged `Received successful DaemonRegistrationResponse from backend` (the `kubectl logs` command below prints one registration line per pod):
 
   ```bash
   kubectl get pods -n diagon -l name=diagon-daemon -o wide
@@ -176,7 +176,7 @@ For full SDK examples, see the [ML Diagnostics Python SDK guide](https://docs.cl
 | Run tracking and SDK metrics | GA for JAX; Preview for TorchTPU, vLLM, Tunix; daemon not required | Preview; daemon not required | Preview; daemon not required |
 | On-demand profiling (port `9999`) | GA for JAX (Preview for TorchTPU, vLLM, Tunix) via GKE operator without daemon; daemon-assisted in Preview | Preview; requires daemon | Preview; requires daemon |
 | Continuous profiling (TPUs) | Preview; requires daemon | Preview; requires daemon | Preview (TPU VMs); requires daemon |
-| Workload Monitoring and Auto-Capture | Workload Monitoring (GA) and Auto-Capture (Preview, requires daemon); GKE `1.36.4-gke.1247000+` (`us-central1` requires project allowlisting) | Not supported (GKE-only) | Not supported (GKE-only) |
+| Workload Monitoring and Auto-Capture | Workload Monitoring (GA) and Auto-Capture (Preview; requires the daemon and allowlisting); GKE `1.36.4-gke.1247000+` | Not supported (GKE-only) | Not supported (GKE-only) |
 
 ## Daemon resource overhead
 
