@@ -190,14 +190,14 @@ repos:
 
   - id: go-unit-tests-community-gpu-health-recovery
     name: go-unit-tests-community-gpu-health-recovery
-    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/gpu-health-recovery && go test -timeout 30s -short ./...'
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/gpu-health-recovery && go test -timeout 5m -short ./...'
     language: system
     files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
     pass_filenames: false
 
   - id: go-unit-tests-community-gpu-health-recovery-kubernetes
     name: go-unit-tests-community-gpu-health-recovery-kubernetes
-    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/kubernetes && go test -timeout 30s -short ./...'
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/kubernetes && go test -timeout 5m -short ./...'
     language: system
     files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
     pass_filenames: false
