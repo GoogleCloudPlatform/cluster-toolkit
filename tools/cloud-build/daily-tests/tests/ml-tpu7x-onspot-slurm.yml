@@ -22,7 +22,15 @@ controller_node: "{{ slurm_cluster_name }}-controller"
 network: "{{ deployment_name }}-net-1"
 scheduler: "slurm"
 instance_type: "tpu7x"
-enable_ml_diagnostics_daemon: true
+ml_diagnostics_daemon_supported_regions:
+- asia-south1
+- europe-west1
+- us-central1
+- us-east1
+- us-east4
+- us-east5
+- us-west1
+enable_ml_diagnostics_daemon: "{{ (region | default('', true)) in ml_diagnostics_daemon_supported_regions }}"
 post_deploy_tests:
 - test-validation/test-mounts.yml
 - test-validation/test-default-partition.yml

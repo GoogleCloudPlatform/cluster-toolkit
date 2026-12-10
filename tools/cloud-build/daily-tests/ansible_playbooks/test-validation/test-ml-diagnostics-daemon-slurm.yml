@@ -13,6 +13,18 @@
 # limitations under the License.
 
 ---
+- name: Notice when Google Cloud ML Diagnostics daemon verification is skipped for unsupported region
+  ansible.builtin.debug:
+    msg: >-
+      SKIPPING Google Cloud ML Diagnostics daemon verification: region '{{ region | default('unset', true) }}'
+      is not in ml_diagnostics_daemon_supported_regions ({{ ml_diagnostics_daemon_supported_regions | join(', ') }}).
+  when:
+  - not ((enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool)
+  - ml_diagnostics_daemon_supported_regions is defined
+  - ml_diagnostics_daemon_supported_regions is sequence
+  - ml_diagnostics_daemon_supported_regions is not string
+  - (region | default('', true)) not in ml_diagnostics_daemon_supported_regions
+
 - name: Verify Google Cloud ML Diagnostics daemon on Slurm TPU nodes
   when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
   block:
@@ -276,24 +288,45 @@
           stderr_lines: "{{ (ansible_failed_result | default({})).stderr_lines | default([]) }}"
 
     - name: Print failed loop item details when a looped verification task failed
+      vars:
+        _ml_diagnostics_failed_item_label: >-
+          {{
+            (item.item.item | default(item.item.name | default('unknown', true), true))
+            if (item.item is defined and item.item is mapping)
+            else (item.item | default('unknown', true))
+          }}
       ansible.builtin.debug:
         msg:
-          item: "{{ item.item | default('unknown') }}"
-          unreachable: "{{ item is unreachable }}"
+          item: "{{ _ml_diagnostics_failed_item_label }}"
+          unreachable: "{{ (item is unreachable) or (item.item is defined and item.item is mapping and (item.item is unreachable)) }}"
           rc: "{{ item.rc | default('n/a') }}"
           msg: "{{ item.msg | default('') }}"
           stdout_lines: "{{ (item.stdout_lines | default([]))[-20:] }}"
           stderr_lines: "{{ item.stderr_lines | default([]) }}"
       loop: "{{ (ansible_failed_result | default({})).results | default([]) }}"
       loop_control:
-        label: "{{ item.item | default('unknown') }}"
+        label: "{{ _ml_diagnostics_failed_item_label }}"
 
     - name: Determine reachable static TPU nodes for diagnostic capture
+      vars:
+        _ml_diagnostics_later_unreachable_nodes: >-
+          {{
+            (
+              ((ml_diagnostics_active_check | default({})).results | default([])) +
+              ((ml_diagnostics_registration_check | default({})).results | default([])) +
+              ((ml_diagnostics_post_registration_active_check | default({})).results | default([]))
+            )
+            | select('unreachable')
+            | map(attribute='item')
+            | unique
+            | list
+          }}
       ansible.builtin.set_fact:
         ml_diagnostics_rescue_nodes: "{{ (ml_diagnostics_rescue_nodes | default([])) + [item.item] }}"
       when:
       - item is not unreachable
       - item is not failed
+      - item.item not in _ml_diagnostics_later_unreachable_nodes
       loop: "{{ (ml_diagnostics_ssh_wait | default({})).results | default([]) }}"
       loop_control:
         label: "{{ item.item }}"
