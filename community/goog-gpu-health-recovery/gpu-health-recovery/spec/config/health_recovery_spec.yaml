@@ -1,0 +1,792 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Declarative HealthRecoverySpec for gpu-health-recovery.
+# Sections 1 and 3 describe the health check tests, their pass/fail criteria,
+# and how failures are attributed to a GPU or the node. Section 5
+# verdictMappings cover GCE Emergent Maintenance and the checks registered in
+# testRegistry (one verdict per attributed check). NVIDIA catalog actions
+# translate as: reset_gpu and restart_os -> reboot-os (in-place GPU reset
+# is not supported, so it escalates to an OS reboot); service_required ->
+# report-faulty-host; hold -> hold-node. Non-actionable or excluded catalog checks
+# (such as gpu_xid_warning, gpu_xid_154, and gpu_xid_159) are omitted from
+# testRegistry, attributionRules, and verdictMappings so Detection ignores them
+# and keeps them in RawOutput only; collection failures (upstream
+# check_collection) become NO_RESULT.
+
+apiVersion: healthrecovery.cloud.google.com/v1alpha1
+kind: HealthRecoverySpec
+metadata:
+  name: gpu-health-recovery-spec
+  specVersion: 1
+  targetPlatform:
+  - gb200
+  - gb300
+
+# 1. Test Registry (testRegistry):
+# Register health check tests, plugins, intrusiveness, and plugin parameters
+# (e.g., emergent-maintenance-check, dsx-hv-passive-check).
+testRegistry:
+- id: emergent-maintenance-check
+  # executable file name under <plugin_dir>; no '/', no $PATH lookup
+  plugin: gce-emergent-maintenance-plugin
+  args: ["check"]
+  intrusiveness: PASSIVE
+  timeoutSec: 60
+  parameters:
+    source: "mds"
+  checks:
+  - id: emergent_maintenance_pending
+    emittedValues:
+    - {name: emergent_maintenance_pending, type: boolean}
+    criteria:
+    - id: crit-emergent-maintenance-pending
+      signal: emergent_maintenance_pending
+      operator: NOT_EQUAL
+      value: true
+- id: dsx-hv-passive-check
+  plugin: dsx-hv-plugin
+  intrusiveness: PASSIVE
+  timeoutSec: 60
+  checks:
+  - id: cpu_count
+    emittedValues:
+    # plugin-derived: possible_cpu_count - online_cpu_count
+    - {name: offline_cpu_count, type: integer, unit: "count"}
+    criteria:
+    - id: crit-cpu-count
+      signal: offline_cpu_count
+      operator: EQUAL
+      value: 0  # healthy = every possible CPU is online
+  - id: numa_node_count
+    emittedValues:
+    - {name: numa_node_count, type: integer, unit: "count"}
+    criteria:
+    - id: crit-numa-node-count
+      signal: numa_node_count
+      operator: EQUAL
+      value: 34  # threshold expected_numa_node_count
+  - id: gpu_average_power_draw
+    emittedValues:
+    - {name: average_power_draw_w, type: float, unit: "watts"}
+    criteria:
+    - id: crit-gpu-average-power-draw-below-min
+      signal: average_power_draw_w
+      operator: GREATER_THAN_OR_EQUAL
+      value: 65  # threshold min_power_w
+    - id: crit-gpu-average-power-draw-above-max
+      signal: average_power_draw_w
+      operator: LESS_THAN_OR_EQUAL
+      value: 1500  # threshold max_power_w
+  - id: gpu_power_limit
+    emittedValues:
+    - {name: power_limit_w, type: float, unit: "watts"}
+    - {name: enforced_power_limit_w, type: float, unit: "watts"}
+    criteria:
+    - id: crit-gpu-power-limit-power-limit-w
+      signal: power_limit_w
+      operator: EQUAL
+      # threshold expected_power_limit_w (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 1200}
+      - {platform: gb300, value: 1400}
+    - id: crit-gpu-power-limit-enforced-power-limit-w
+      signal: enforced_power_limit_w
+      operator: EQUAL
+      # threshold expected_power_limit_w (per-architecture)
+      valueByPlatform:
+      - {platform: gb200, value: 1200}
+      - {platform: gb300, value: 1400}
+  - id: gpu_power_state
+    emittedValues:
+    - {name: gpu_pstate, type: integer, unit: "pstate"}
+    criteria:
+    - id: crit-gpu-power-state
+      signal: gpu_pstate
+      operator: EQUAL
+      value: 0  # threshold expected_gpu_pstate
+  - id: gpu_sensor_throttle
+    emittedValues:
+    - {name: hw_slowdown, type: boolean}
+    - {name: hw_thermal_slowdown, type: boolean}
+    - {name: hw_power_brake_slowdown, type: boolean}
+    criteria:
+    - id: crit-gpu-sensor-throttle-hw-thermal-slowdown
+      signal: hw_thermal_slowdown
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-gpu-sensor-throttle-hw-power-brake-slowdown
+      signal: hw_power_brake_slowdown
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-gpu-sensor-throttle-hw-slowdown
+      signal: hw_slowdown
+      operator: NOT_EQUAL
+      value: true
+  - id: rdma_linkflap_fatal
+    emittedValues:
+    # derived by the NV-HV plugin: max(outage_durations), 0 if no outages
+    - {name: max_outage_seconds, type: integer, unit: "seconds"}
+    criteria:
+    - id: crit-rdma-linkflap-fatal
+      signal: max_outage_seconds
+      operator: LESS_THAN
+      # threshold min_outage_seconds; equivalent to the NV-HV rule while
+      # fatal_flap_threshold = 1
+      value: 30
+      # NV-HV: "size(outage_durations.filter(d, d >= min_outage_seconds))
+      # >= fatal_flap_threshold"
+  - id: gpu_count
+    emittedValues:
+    - {name: gpu_count, type: integer, unit: "count"}
+    criteria:
+    - id: crit-gpu-count
+      signal: gpu_count
+      operator: EQUAL
+      value: 4  # threshold expected_gpu_count
+  - id: nvlink_active
+    emittedValues:
+    - {name: inactive_count, type: integer, unit: "count"}
+    criteria:
+    - id: crit-nvlink-active
+      signal: inactive_count
+      operator: LESS_THAN_OR_EQUAL
+      value: 0  # threshold max_inactive_nvlinks
+  - id: nvlink_bandwidth_count_speed
+    emittedValues:
+    - {name: link_count, type: integer, unit: "count"}
+    - {name: speed_mbytes_per_sec, type: integer, unit: "MB/s"}
+    criteria:
+    - id: crit-nvlink-bandwidth-count-speed-link-count
+      signal: link_count
+      operator: EQUAL
+      value: 18  # threshold expected_link_count
+    - id: crit-nvlink-bandwidth-count-speed-speed-mbytes-per-sec
+      signal: speed_mbytes_per_sec
+      operator: EQUAL
+      value: 53125  # threshold expected_speed_mbytes_per_sec
+  - id: nvlink_capabilities
+    emittedValues:
+    - {name: all_links_support_p2p, type: boolean}
+    - {name: all_links_support_sysmem_access, type: boolean}
+    - {name: all_links_support_p2p_atomics, type: boolean}
+    - {name: all_links_support_sysmem_atomics, type: boolean}
+    - {name: all_links_support_sli, type: boolean}
+    - {name: all_links_support_link, type: boolean}
+    criteria:
+    - id: crit-nvlink-capabilities-all-links-support-p2p
+      signal: all_links_support_p2p
+      operator: NOT_EQUAL
+      value: false
+    - id: crit-nvlink-capabilities-all-links-support-sysmem-access
+      signal: all_links_support_sysmem_access
+      operator: NOT_EQUAL
+      value: false
+    - id: crit-nvlink-capabilities-all-links-support-p2p-atomics
+      signal: all_links_support_p2p_atomics
+      operator: NOT_EQUAL
+      value: false
+    - id: crit-nvlink-capabilities-all-links-support-sysmem-atomics
+      signal: all_links_support_sysmem_atomics
+      operator: NOT_EQUAL
+      value: false
+    - id: crit-nvlink-capabilities-all-links-support-sli
+      signal: all_links_support_sli
+      operator: NOT_EQUAL
+      value: false
+    - id: crit-nvlink-capabilities-all-links-support-link
+      signal: all_links_support_link
+      operator: NOT_EQUAL
+      value: false
+  - id: nvlink_fabric
+    emittedValues:
+    - {name: fabric_registration_incomplete, type: boolean}
+    - {name: fabric_registration_failed, type: boolean}
+    criteria:
+    - id: crit-nvlink-fabric-fabric-registration-incomplete
+      signal: fabric_registration_incomplete
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-nvlink-fabric-fabric-registration-failed
+      signal: fabric_registration_failed
+      operator: NOT_EQUAL
+      value: true
+  - id: nvlink_fabric_health
+    emittedValues:
+    - {name: fabric_bandwidth_degraded, type: boolean}
+    - {name: fabric_route_recovery_in_progress, type: boolean}
+    - {name: fabric_route_unhealthy, type: boolean}
+    - {name: fabric_access_timeout_recovery, type: boolean}
+    criteria:
+    - id: crit-nvlink-fabric-health-fabric-bandwidth-degraded
+      signal: fabric_bandwidth_degraded
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-nvlink-fabric-health-fabric-route-recovery-in-progress
+      signal: fabric_route_recovery_in_progress
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-nvlink-fabric-health-fabric-route-unhealthy
+      signal: fabric_route_unhealthy
+      operator: NOT_EQUAL
+      value: true
+    - id: crit-nvlink-fabric-health-fabric-access-timeout-recovery
+      signal: fabric_access_timeout_recovery
+      operator: NOT_EQUAL
+      value: true
+  - id: nvlink_p2p
+    emittedValues:
+    - {name: unhealthy_p2p_peer_count, type: integer, unit: "count"}
+    criteria:
+    - id: crit-nvlink-p2p
+      signal: unhealthy_p2p_peer_count
+      operator: LESS_THAN_OR_EQUAL
+      value: 0  # threshold max_unhealthy_p2p_peers
+  # XID checks. The NV-HV plugin narrows each check's map to its own XID:
+  # {"<XID>": count}.
+  - id: gpu_xid_46
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-46
+      signal: xid_counts
+      key: "46"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_48
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-48
+      signal: xid_counts
+      key: "48"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_62
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-62
+      signal: xid_counts
+      key: "62"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_64
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-64
+      signal: xid_counts
+      key: "64"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_79
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-79
+      signal: xid_counts
+      key: "79"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_95
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-95
+      signal: xid_counts
+      key: "95"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_109
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-109
+      signal: xid_counts
+      key: "109"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_110
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-110
+      signal: xid_counts
+      key: "110"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_119
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-119
+      signal: xid_counts
+      key: "119"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_120
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-120
+      signal: xid_counts
+      key: "120"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_140
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-140
+      signal: xid_counts
+      key: "140"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_142
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-142
+      signal: xid_counts
+      key: "142"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_143
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-143
+      signal: xid_counts
+      key: "143"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_144
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-144-fatal
+      signal: fatal_xid_counts
+      key: "144"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_145
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-145-fatal
+      signal: fatal_xid_counts
+      key: "145"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_146
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-146-fatal
+      signal: fatal_xid_counts
+      key: "146"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_147
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-147-fatal
+      signal: fatal_xid_counts
+      key: "147"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_148
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-148-fatal
+      signal: fatal_xid_counts
+      key: "148"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_149
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-149-fatal
+      signal: fatal_xid_counts
+      key: "149"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_150
+    emittedValues:
+    - {name: fatal_xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-150-fatal
+      signal: fatal_xid_counts
+      key: "150"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_155
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-155
+      signal: xid_counts
+      key: "155"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_156
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-156
+      signal: xid_counts
+      key: "156"
+      operator: EQUAL
+      value: 0
+  - id: gpu_xid_158
+    emittedValues:
+    - {name: xid_counts, type: "map<string,integer>", unit: "count"}
+    criteria:
+    - id: crit-gpu-xid-158
+      signal: xid_counts
+      key: "158"
+      operator: EQUAL
+      value: 0
+
+# 2. Test Suites (testSuites):
+# Map named suite IDs (e.g., passive-suite) to lists of test IDs for
+# Detection and Validation.
+testSuites:
+- id: passive-suite
+  tests: [emergent-maintenance-check, dsx-hv-passive-check]
+
+# 3. Attribution Rules (attributionRules):
+# Define failure attribution rules for the Diagnostic engine.
+attributionRules:
+- {checkId: emergent_maintenance_pending, verdict: emergent_maintenance_pending}
+- {checkId: cpu_count, verdict: cpu_count}
+- {checkId: numa_node_count, verdict: numa_node_count}
+- {checkId: gpu_average_power_draw, verdict: gpu_average_power_draw}
+- {checkId: gpu_power_limit, verdict: gpu_power_limit}
+- {checkId: gpu_power_state, verdict: gpu_power_state}
+- {checkId: gpu_sensor_throttle, verdict: gpu_sensor_throttle}
+- {checkId: rdma_linkflap_fatal, verdict: rdma_linkflap_fatal}
+- {checkId: gpu_count, verdict: gpu_count}
+- {checkId: nvlink_active, verdict: nvlink_active}
+- checkId: nvlink_bandwidth_count_speed
+  verdict: nvlink_bandwidth_count_speed
+- {checkId: nvlink_capabilities, verdict: nvlink_capabilities}
+- {checkId: nvlink_fabric, verdict: nvlink_fabric}
+- {checkId: nvlink_fabric_health, verdict: nvlink_fabric_health}
+- {checkId: nvlink_p2p, verdict: nvlink_p2p}
+- {checkId: gpu_xid_46, verdict: gpu_xid_46}
+- {checkId: gpu_xid_48, verdict: gpu_xid_48}
+- {checkId: gpu_xid_62, verdict: gpu_xid_62}
+- {checkId: gpu_xid_64, verdict: gpu_xid_64}
+- {checkId: gpu_xid_79, verdict: gpu_xid_79}
+- {checkId: gpu_xid_95, verdict: gpu_xid_95}
+- {checkId: gpu_xid_109, verdict: gpu_xid_109}
+- {checkId: gpu_xid_110, verdict: gpu_xid_110}
+- {checkId: gpu_xid_119, verdict: gpu_xid_119}
+- {checkId: gpu_xid_120, verdict: gpu_xid_120}
+- {checkId: gpu_xid_140, verdict: gpu_xid_140}
+- {checkId: gpu_xid_142, verdict: gpu_xid_142}
+- {checkId: gpu_xid_143, verdict: gpu_xid_143}
+- {checkId: gpu_xid_144, verdict: gpu_xid_144}
+- {checkId: gpu_xid_145, verdict: gpu_xid_145}
+- {checkId: gpu_xid_146, verdict: gpu_xid_146}
+- {checkId: gpu_xid_147, verdict: gpu_xid_147}
+- {checkId: gpu_xid_148, verdict: gpu_xid_148}
+- {checkId: gpu_xid_149, verdict: gpu_xid_149}
+- {checkId: gpu_xid_150, verdict: gpu_xid_150}
+- {checkId: gpu_xid_155, verdict: gpu_xid_155}
+- {checkId: gpu_xid_156, verdict: gpu_xid_156}
+- {checkId: gpu_xid_158, verdict: gpu_xid_158}
+
+# 4. Recovery Action Registry (recoveryActionRegistry):
+# Register remediation actions, priority (lower integer = stricter/higher
+# priority), applicable entity (NODE or GPU), plugin name (resolved to
+# <plugin_dir>/<name> at startup; never a path), optional args (the plugin's
+# command-line arguments, for a binary that serves more than one plugin),
+# lifecycle (RESUME_AFTER_ACTION keeps the journey open for
+# --resume-after-recovery, TERMINAL_ESCALATION ends it), requireJourneyContext
+# (true hands the plugin the journey's failures, verdicts, actions taken and
+# journey log; default false), and opaque parameters.
+recoveryActionRegistry:
+- id: approve-emergent-maintenance
+  priority: 0
+  applicableEntity: NODE
+  plugin: gce-emergent-maintenance-plugin
+  args: ["execute"]
+  lifecycle: TERMINAL_ESCALATION
+- id: report-faulty-host
+  priority: 1
+  applicableEntity: NODE
+  plugin: gce-report-faulty-plugin
+  lifecycle: TERMINAL_ESCALATION
+  requireJourneyContext: true
+- id: reboot-os
+  priority: 2
+  applicableEntity: NODE
+  plugin: linux-os-reboot-plugin
+  lifecycle: RESUME_AFTER_ACTION
+- id: hold-node
+  priority: 3
+  applicableEntity: NODE
+  plugin: hold-node-plugin
+  lifecycle: TERMINAL_ESCALATION
+
+# 5. Verdict Mappings (verdictMappings):
+# Map failing check IDs/verdicts (exactly as emitted by Diagnosis) to an
+# ordered, non-empty recovery action ladder, an optional opaque category, and
+# the post-recovery validation suite. A verdict with no recovery step is
+# omitted from this list, never listed with an empty ladder.
+verdictMappings:
+# GCE Emergent Maintenance
+- verdict: emergent_maintenance_pending
+  recoveryActions: [approve-emergent-maintenance]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — XID Checks
+- verdict: gpu_xid_46
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_48
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_62
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_64
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_79
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_95
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_109
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_110
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_119
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_120
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_140
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_142
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [service_required]
+  recoveryActions: [report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_143
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_144
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_145
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_146
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_147
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_148
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_149
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_150
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_155
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_156
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_xid_158
+  # HV category: xid
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — NVLink Checks
+- verdict: nvlink_active
+  # HV category: nvlink
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: nvlink_bandwidth_count_speed
+  # HV category: nvlink
+  category: PERFORMANCE
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: nvlink_capabilities
+  # HV category: nvlink
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: nvlink_fabric
+  # HV category: nvlink
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: nvlink_fabric_health
+  # HV category: nvlink; no report-host-as-faulty step in ladder
+  category: BEHAVIOR_UNSPECIFIED
+  # NV-HV: [reset_gpu, restart_os, hold]
+  recoveryActions: [reboot-os, hold-node]
+  validationSuite: passive-suite
+- verdict: nvlink_p2p
+  # HV category: nvlink
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — GPU Checks
+- verdict: gpu_average_power_draw
+  # HV category: gpu
+  category: PERFORMANCE
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_power_limit
+  # HV category: gpu
+  category: PERFORMANCE
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_power_state
+  # HV category: gpu
+  category: PERFORMANCE
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: gpu_sensor_throttle
+  # HV category: gpu
+  category: PERFORMANCE
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — CPU Checks
+- verdict: cpu_count
+  # HV category: cpu; non-GPU host/network fault
+  category: BEHAVIOR_UNSPECIFIED
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+- verdict: numa_node_count
+  # HV category: cpu; non-GPU host/network fault
+  category: BEHAVIOR_UNSPECIFIED
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — Node Checks
+- verdict: gpu_count
+  # HV category: node; missing GPU on host (CHIP_ERROR in gcloud --help)
+  category: UNRECOVERABLE_GPU_ERROR
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite
+
+# NVIDIA Health Validation — InfiniBand / RDMA Checks
+- verdict: rdma_linkflap_fatal
+  # HV category: infiniband; non-GPU host/network fault
+  category: BEHAVIOR_UNSPECIFIED
+  # NV-HV: [reset_gpu, restart_os, service_required]
+  recoveryActions: [reboot-os, report-faulty-host]
+  validationSuite: passive-suite

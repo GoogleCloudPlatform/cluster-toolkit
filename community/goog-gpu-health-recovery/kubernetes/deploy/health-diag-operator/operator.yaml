@@ -1,0 +1,190 @@
+# Copyright 2026 "Google LLC"
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: accelhealth-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: health-diag-operator
+  namespace: accelhealth-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: health-diag-operator-role
+rules:
+- apiGroups: ["accelhealth.google.com"]
+  resources:
+  - diagnostics
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["accelhealth.google.com"]
+  resources:
+  - diagnosticjobs
+  - diagnosticjobs/status
+  - diagnosticjobs/finalizers
+  - diagnosticreports
+  - diagnosticreports/status
+  - diagnosticreports/finalizers
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["apps"]
+  resources: ["daemonsets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch", "patch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: health-diag-operator-binding
+subjects:
+- kind: ServiceAccount
+  name: health-diag-operator
+  namespace: accelhealth-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: health-diag-operator-role
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: accelhealth-node-agent
+  namespace: accelhealth-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: accelhealth-node-agent-role
+rules:
+- apiGroups: ["accelhealth.google.com"]
+  resources: ["diagnosticreports"]
+  verbs: ["get", "list", "watch", "create"]
+- apiGroups: ["accelhealth.google.com"]
+  resources: ["diagnosticreports/status"]
+  verbs: ["update"]
+# The node agent reads its own Node for the platform, GCE instance name and zone that gpu-health-recovery
+# must be told, until it has all three. RBAC cannot limit "get" to the agent's own Node.
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: accelhealth-node-agent-binding
+subjects:
+- kind: ServiceAccount
+  name: accelhealth-node-agent
+  namespace: accelhealth-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: accelhealth-node-agent-role
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: accelhealth-node-agent-isolation
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["accelhealth.google.com"]
+      apiVersions: ["v1alpha1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["diagnosticreports", "diagnosticreports/status"]
+  matchConditions:
+  - name: is-node-agent
+    expression: "request.userInfo.username == 'system:serviceaccount:accelhealth-system:accelhealth-node-agent'"
+  validations:
+  - expression: >-
+      has(request.userInfo.extra) &&
+      'authentication.kubernetes.io/node-name' in request.userInfo.extra &&
+      has(object.metadata.name) &&
+      object.metadata.name in request.userInfo.extra['authentication.kubernetes.io/node-name'] &&
+      has(object.spec.target.nodeName) &&
+      object.spec.target.nodeName == object.metadata.name
+    message: "accelhealth-node-agent may only modify the DiagnosticReport matching its own node"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: accelhealth-node-agent-isolation-binding
+spec:
+  policyName: accelhealth-node-agent-isolation
+  validationActions: ["Deny"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: health-diag-operator
+  namespace: accelhealth-system
+  labels:
+    app.kubernetes.io/name: health-diag-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: health-diag-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: health-diag-operator
+    spec:
+      serviceAccountName: health-diag-operator
+      containers:
+      - name: manager
+        image: <YOUR_REGISTRY>/<YOUR_REPO>/health-diag-operator:<TAG>
+        imagePullPolicy: Always
+        args:
+        - "--health-probe-bind-address=:8081"
+        - "--metrics-bind-address=:8080"
+        - "--diagnostic-namespace=accelhealth-system"
+        - "--passive-sidecar-image=<YOUR_REGISTRY>/<YOUR_REPO>/health-diag-operator:<TAG>"
+        - "--leader-elect=true"
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 15
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8081
+          initialDelaySeconds: 3
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
