@@ -61,6 +61,7 @@ FINISH_LINE="startup-script exit status"
 
 FAILURE_MARKERS=(
 	"Script \"startup-script\" failed with error:"
+	"Script \"startup-script-url\" failed with error:"
 	"google-startup-scripts.service: Failed"
 	"Failed to start google-startup-scripts.service"
 	"Failed google-startup-scripts.service"
@@ -90,13 +91,14 @@ NON_FATAL_ERRORS=(
 	"SERIAL_PORT_OUTPUT_IN_PROGRESS"
 )
 
-until [[ now -gt deadline ]]; do
+until [[ "${now}" -gt "${deadline}" ]]; do
 	ser_log=$(
 		set -o pipefail
-		# Strip ANSI CSI color codes and CR emitted by systemd on serial consoles.
+		# Strip NUL bytes, ANSI CSI color codes, and CR emitted on serial consoles.
 		${fetch_cmd} 2>"${error_file}" |
-			sed -E $'s/\x1b\\[[0-9;?]*[[:alpha:]]//g; s/\r//g' |
-			c1grep -F "${GREP_FILTER_ARGS[@]}"
+			LC_ALL=C tr -d '\000' |
+			LC_ALL=C sed -E $'s/\x1b\\[[0-9;?]*[[:alpha:]]//g; s/\r//g' |
+			c1grep -aF "${GREP_FILTER_ARGS[@]}"
 	) || {
 		err=$(cat "${error_file}")
 		echo "$err"
@@ -120,7 +122,7 @@ done
 # This line checks for an exit code - the assumption is that there is a number
 # at the end of the line and it is an exit code.
 # Modified to correctly extract the last numeric exit status from the relevant log line.
-LAST_EXIT_STATUS=$(grep -oP "(?<=Script \"startup-script\" failed with error: exit status )[0-9]+" <<<"${ser_log}" | tail -n 1 || true)
+LAST_EXIT_STATUS=$(grep -oP 'Script "startup-script(?:-url)?" failed with error: exit status \K[0-9]+' <<<"${ser_log}" | tail -n 1 || true)
 if [[ -z "${LAST_EXIT_STATUS}" ]]; then
 	LAST_EXIT_STATUS=$(grep -oP "(?<=startup-script exit status )[0-9]+" <<<"${ser_log}" | tail -n 1 || true)
 fi
