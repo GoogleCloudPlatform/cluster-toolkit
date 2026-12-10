@@ -259,6 +259,17 @@ The tests use the NCCL test image `us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/
 
 Run one test at a time; each uses all 4 GPUs of a node.
 
+The multi-node tests start `mpirun` over SSH. The test image has no SSH keys, so create a key pair for the tests in a Secret named `nccl-ssh-key`; the multi-node manifests mount it at `/root/.ssh`:
+
+```bash
+ssh-keygen -t ed25519 -N "" -f /tmp/nccl_id_ed25519
+kubectl create secret generic nccl-ssh-key \
+  --from-file=id_ed25519=/tmp/nccl_id_ed25519 \
+  --from-file=id_ed25519.pub=/tmp/nccl_id_ed25519.pub \
+  --from-file=authorized_keys=/tmp/nccl_id_ed25519.pub
+rm -f /tmp/nccl_id_ed25519 /tmp/nccl_id_ed25519.pub
+```
+
 ### Single node
 
 `nccl-test-single-node.yaml` runs `all_reduce_perf` on the 4 GPUs of one node.
@@ -270,7 +281,7 @@ kubectl logs nccl-test-single-node | grep -E "nccl-library|^\s+8589934592|Out of
 kubectl delete -f examples/gke-a5x-bm/nccl-test-single-node.yaml
 ```
 
-Expected: `nccl-library=23206` (NCCL 2.32.6) and `Out of bounds values : 0 OK`. Reference: about **1,020 GB/s** bus bandwidth at 8 GiB.
+Expected: `nccl-library=23206` (NCCL 2.32.6) and `Out of bounds values : 0 OK`.
 
 ### Two nodes over multi-node NVLink (ComputeDomain)
 
@@ -292,9 +303,9 @@ mpirun --allow-run-as-root \
   --hostfile /tmp/hostfile --bind-to none \
   --mca btl self,tcp --mca btl_tcp_if_include eth0 \
   --mca plm_rsh_no_tree_spawn 1 --mca btl_tcp_disable_family 6 \
-  --mca plm_rsh_agent "ssh -q -p 222 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o BatchMode=yes" \
+  --mca plm_rsh_agent "ssh -q -p 222 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes" \
   -x PATH="/var/nccl-tests/build:${PATH}" \
-  -x LD_LIBRARY_PATH="/var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64" \
+  -x LD_LIBRARY_PATH="/var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64:/usr/local/gib/lib64" \
   -x UCX_NET_DEVICES=eth0 \
   -x NCCL_DEBUG=INFO -x NCCL_DEBUG_SUBSYS=INIT \
   -x NCCL_SOCKET_IFNAME=eth0 -x NCCL_IB_DISABLE=1 -x NCCL_MNNVL_ENABLE=1 \
@@ -304,7 +315,7 @@ mpirun --allow-run-as-root \
 kubectl delete -f examples/gke-a5x-bm/nccl-test-compute-domain.yaml
 ```
 
-Check for `via P2P/MNNVL` and `Out of bounds values : 0 OK`. Reference (2 nodes, one rack): all-reduce about **1,470 GB/s**, all-gather about **1,080 / 1,090 GB/s** (out-of-place / in-place) at 8 GiB.
+Check for `via P2P/MNNVL` and `Out of bounds values : 0 OK`.
 
 ### Multiple nodes with JobSet and Kueue
 
@@ -325,7 +336,7 @@ kubectl logs "$HEAD" | grep -E "^\s+8589934592|Out of bounds|Avg bus"
 kubectl delete -f examples/gke-a5x-bm/nccl-jobset-example.yaml --ignore-not-found
 ```
 
-Check for `via P2P/MNNVL` and `Out of bounds values : 0 OK`. Reference (2 nodes, one rack): all-gather about **1,080 / 1,090 GB/s** (out-of-place / in-place) at 8 GiB.
+Check for `via P2P/MNNVL` and `Out of bounds values : 0 OK`.
 
 The manifest creates a ComputeDomain and the JobSet; the delete command removes both. Delete them before running the test again with a different node count.
 
@@ -347,11 +358,17 @@ When both pods print `Cross-Domain RDMA Pod Booted!`, run the 4 collectives with
 kubectl delete -f examples/gke-a5x-bm/nccl-test-compute-domain-rdma.yaml
 ```
 
-Check for `NET/IB : Using [0]mlx5_0 … [7]mlx5_7` and `Out of bounds values : 0 OK`. Reference (2 nodes, one rack): all-reduce about **1,470 GB/s**, all-gather, reduce-scatter and all-to-all about **1,080 GB/s** at 8 GiB, `via P2P/MNNVL`.
+Check for `NET/IB : Using [0]mlx5_0 … [7]mlx5_7` and `Out of bounds values : 0 OK` for each collective. Inside one rack, the data goes `via P2P/MNNVL`.
 
-To send the traffic between nodes over RDMA inside one rack, add `-x NCCL_MNNVL_ENABLE=0`. Check for `via NET/IB/…/GDRDMA`. Reference: all-reduce about **1,180 GB/s** at 8 GiB.
+To send the traffic between nodes over RDMA inside one rack, add `-x NCCL_MNNVL_ENABLE=0`. Check for `via NET/IB/…/GDRDMA` and `Out of bounds values : 0 OK`.
 
-**JobSet and Kueue:** `nccl-jobset-rdma-example.yaml` runs `all_gather_perf` as a JobSet through the `a5x` Kueue queue, with the same RDMA settings. Run and check it like `nccl-jobset-example.yaml` above. Reference (2 nodes, one rack): all-gather about **1,080 / 1,090 GB/s** at 8 GiB.
+**JobSet and Kueue:** `nccl-jobset-rdma-example.yaml` runs `all_gather_perf` as a JobSet through the `a5x` Kueue queue, with the same RDMA settings. Run and check it like `nccl-jobset-example.yaml` above: `Out of bounds values : 0 OK`.
+
+When you finish the NCCL tests, delete the SSH key Secret:
+
+```bash
+kubectl delete secret nccl-ssh-key
+```
 
 ## Known limitations
 

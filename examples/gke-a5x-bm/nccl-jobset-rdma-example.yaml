@@ -17,6 +17,15 @@
 # 8 ConnectX-9 RDMA VFs (all-mrdma, applied by the blueprint); asapd-lite must
 # be running. Kueue places all workers in one block, which can span NVLink
 # domains (racks); inside one domain NCCL uses NVLink, across domains RDMA.
+# mpirun uses SSH between the pods, and the test image has no SSH keys. Before
+# applying this file, create the nccl-ssh-key Secret (mounted at /root/.ssh):
+#   ssh-keygen -t ed25519 -N "" -f /tmp/nccl_id_ed25519
+#   kubectl create secret generic nccl-ssh-key \
+#     --from-file=id_ed25519=/tmp/nccl_id_ed25519 \
+#     --from-file=id_ed25519.pub=/tmp/nccl_id_ed25519.pub \
+#     --from-file=authorized_keys=/tmp/nccl_id_ed25519.pub
+#   rm -f /tmp/nccl_id_ed25519 /tmp/nccl_id_ed25519.pub
+# Delete it after the tests: kubectl delete secret nccl-ssh-key
 # Runs on 2 nodes by default. To change it, set the values marked
 # "# NUM_NODES".
 apiVersion: resource.nvidia.com/v1beta1
@@ -77,6 +86,10 @@ spec:
               emptyDir:
                 medium: "Memory"
                 sizeLimit: 250Gi
+            - name: ssh-key
+              secret:
+                secretName: nccl-ssh-key
+                defaultMode: 0600
             resourceClaims:
             - name: compute-domain-channel
               resourceClaimTemplateName: nccl-test-compute-domain-channel
@@ -106,7 +119,7 @@ spec:
               - name: OMPI_ALLOW_RUN_AS_ROOT_CONFIRM
                 value: "1"
               - name: LD_LIBRARY_PATH
-                value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64
+                value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64:/usr/local/gib/lib64
               - name: UCX_NET_DEVICES
                 value: eth0
               - name: NCCL_DEBUG
@@ -140,14 +153,14 @@ spec:
               - |
                 echo "Starting on ${MY_NODE_NAME} for a ${N_NODES}-node test"
                 set -ex
-                # Start sshd (port 222) for mpirun; the image has a shared root key.
+                # Start sshd (port 222) for mpirun; uses the nccl-ssh-key Secret at /root/.ssh.
                 mkdir -p /run/sshd
                 ssh-keygen -A
-                /usr/sbin/sshd -p 222 -o PermitRootLogin=yes -o PubkeyAuthentication=yes -o StrictModes=no
+                /usr/sbin/sshd -p 222 -o PermitRootLogin=prohibit-password -o PubkeyAuthentication=yes -o StrictModes=no
                 # Wait for every worker to come online, and build the hostfile.
                 for i in $(seq 0 $((N_NODES - 1))); do
                   OTHER=${MY_JOB_NAME}-${i}.${MY_SUBDOMAIN}
-                  until ssh -p 222 -o StrictHostKeyChecking=no -o BatchMode=yes ${OTHER} hostname; do
+                  until ssh -p 222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes ${OTHER} hostname; do
                     echo "Waiting for ${OTHER}..."
                     sleep 5
                   done
@@ -167,7 +180,7 @@ spec:
                     --mca orte_keep_fqdn_hostnames 1 \
                     --mca plm_rsh_no_tree_spawn 1 \
                     --mca btl_tcp_disable_family 6 \
-                    --mca plm_rsh_agent "ssh -q -p 222 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o BatchMode=yes" \
+                    --mca plm_rsh_agent "ssh -q -p 222 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes" \
                     -x PATH="/var/nccl-tests/build:${PATH}" \
                     -x LD_LIBRARY_PATH -x UCX_NET_DEVICES \
                     -x NCCL_DEBUG -x NCCL_SOCKET_IFNAME \
@@ -184,7 +197,7 @@ spec:
                 fi
                 # Other workers keep sshd up until the head worker exits.
                 HEAD_NODE=${MY_JOB_NAME}-0.${MY_SUBDOMAIN}
-                while ssh -p 222 -o StrictHostKeyChecking=no -o BatchMode=yes ${HEAD_NODE} hostname; do
+                while ssh -p 222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes ${HEAD_NODE} hostname; do
                   sleep 5
                 done
                 exit 0
@@ -193,6 +206,9 @@ spec:
                 mountPath: /usr/local/nvidia
               - name: shared-memory
                 mountPath: /dev/shm
+              - name: ssh-key
+                mountPath: /root/.ssh
+                readOnly: true
               resources:
                 requests:
                   nvidia.com/gpu: 4
