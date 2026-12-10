@@ -23,10 +23,10 @@
 #SBATCH --ntasks-per-node=8
 #SBATCH --nodes 8
 
+# nccl-env-profile.sh auto-discovers NCCL_FASTRAK_CTRL_DEV, NCCL_SOCKET_IFNAME,
+# and NCCL_FASTRAK_IFNAME by PCI BDF (handles both enp6s0 and Ubuntu 24.04 enp6s0f0 naming).
+# shellcheck source=/dev/null
 NCCL_LIB_DIR="/var/lib/tcpxo/lib64" source /var/lib/tcpxo/lib64/nccl-env-profile.sh
-export NCCL_FASTRAK_CTRL_DEV=enp0s12
-export NCCL_FASTRAK_IFNAME=enp6s0,enp7s0,enp13s0,enp14s0,enp134s0,enp135s0,enp141s0,enp142s0
-export NCCL_SOCKET_IFNAME=enp0s12
 export NCCL_FASTRAK_LLCM_DEVICE_DIRECTORY=/dev/aperture_devices
 
 source env/bin/activate
