@@ -188,6 +188,20 @@ repos:
     files: ^community/goog-gpu-health-recovery/kubernetes/.*\.go$
     pass_filenames: false
 
+  - id: go-unit-tests-community-gpu-health-recovery
+    name: go-unit-tests-community-gpu-health-recovery
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/gpu-health-recovery && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
+  - id: go-unit-tests-community-gpu-health-recovery-kubernetes
+    name: go-unit-tests-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/kubernetes && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
   - id: go-unit-tests-community-health-check
     name: go-unit-tests-community-health-check
     entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/cluster-health-check && go test -timeout 30s -short -v ./...'
@@ -200,7 +214,7 @@ repos:
     entry: bash -c 'unset $(git rev-parse --local-env-vars) && go test -tags=unit -timeout 30s -short -v $(go list ./... | grep -v /vendor/)'
     language: system
     files: \.go$
-    exclude: ^community/cluster-health-check/
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
     pass_filenames: false
 
   - id: go-mod-tidy-community-health-check
@@ -208,6 +222,20 @@ repos:
     entry: bash -c 'cd community/cluster-health-check && go mod tidy && git diff --exit-code go.mod go.sum'
     language: system
     files: ^community/cluster-health-check/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-mod-tidy-community-gpu-health-recovery
+    name: go-mod-tidy-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    name: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.go)$
     pass_filenames: false
 
   - id: go-imports
