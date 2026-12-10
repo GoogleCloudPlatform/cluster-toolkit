@@ -59,7 +59,7 @@ ZIP_MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip entry can store
 ZIP_MAX_EPOCH = 4354819199  # 2107-12-31 23:59:59, the latest time a zip entry can store
 
 SUMMARY = "Google Cloud Cluster Toolkit command line tool (gcluster)"
-HOMEPAGE = "https://cloud.google.com/cluster-toolkit"
+HOMEPAGE = "https://docs.cloud.google.com/cluster-toolkit/docs/overview"
 REPO = "https://github.com/GoogleCloudPlatform/cluster-toolkit"
 DESCRIPTION = f"""\
 # Google Cloud Cluster Toolkit
