@@ -232,7 +232,7 @@ To test ML Diagnostics with a sample workload, refer to the [ML Diagnostics Samp
 
 ### Optional: Google Cloud ML Diagnostics daemon
 
-Both `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml` can also deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) as a DaemonSet on the TPU nodes. It is disabled by default. To enable it, set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-7x/gke-tpu-7x-deployment.yaml`.
+Both `gke-tpu-7x.yaml` and `gke-tpu-7x-advanced.yaml` can also deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) as a DaemonSet on the TPU nodes. It is disabled by default. To enable it, set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-7x/gke-tpu-7x-deployment.yaml`. For full cross-environment documentation covering prerequisites, IAM, custom buckets, job setup, and daemon resource overhead, see the [Google Cloud ML Diagnostics guide](../../docs/ml-diagnostics.md).
 
 When enabled:
 

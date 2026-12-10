@@ -152,6 +152,7 @@ const llmsTxtMatrixAndDocsSection = `
 - [Gcluster Job Submission Guide](docs/gcluster_job_guide.md): Submitting and managing GPU and TPU JobSets on GKE.
 - [Cluster Director Export Guide](docs/cluster-director.md): Exporting Compute Engine and Slurm deployments to Cluster Director (enabled by default; opt out via ` + "`export_to_cluster_director: false`" + ` or ` + "`--export-to-cluster-director=false`" + `).
 - [Advanced GKE Infrastructure Features](docs/gke-advanced-features.md): Dynamic TPU slicing, Pathways, Multi-Tier Checkpointing (MTC), and NAP.
+- [Google Cloud ML Diagnostics Guide](docs/ml-diagnostics.md): Prerequisites, daemon setup (` + "`enable_ml_diagnostics_daemon`" + `), IAM, and profiling across GKE, Slurm, and standalone VMs.
 - [GPU Support Guide](docs/gpu-support.md): GPU machine types, drivers, and RDMA networking.
 - [Network Storage Guide](docs/network_storage.md): Managed Lustre, Filestore, Cloud Storage FUSE, and NetApp Volumes.
 `
