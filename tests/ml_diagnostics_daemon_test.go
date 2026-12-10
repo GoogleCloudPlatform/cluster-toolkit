@@ -654,21 +654,105 @@ func assertDiagonConditionalRoles(t *testing.T, raw any) {
 	}
 }
 
-func TestGKETPU7xBlueprintsDaemonOptIn(t *testing.T) {
-	for _, path := range []string{
-		"../examples/gke-tpu-7x/gke-tpu-7x.yaml",
-		"../examples/gke-tpu-7x/gke-tpu-7x-advanced.yaml",
-	} {
-		t.Run(path[strings.LastIndex(path, "/")+1:], func(t *testing.T) {
-			vars, modulesByID := loadBlueprintModules(t, path)
-			if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
-				t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
-			}
-			if got := modulesByID["gke-tpu-7x-cluster"].Settings["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
-				t.Fatalf("gke-tpu-7x-cluster.enable_ml_diagnostics_daemon = %#v, want %q", got, daemonToggleRef)
-			}
-			assertDiagonConditionalRoles(t, modulesByID["node_pool_service_account"].Settings["conditional_project_roles"])
-		})
+type gkeTPUBlueprintCase struct {
+	dir, file           string
+	versionPrefixViaVar bool
+}
+
+func assertGKETPUVersionPrefix(t *testing.T, clusterID string, viaVar bool, vars map[string]any, cluster blueprintModule) {
+	t.Helper()
+	wantCluster := "1.35."
+	if viaVar {
+		if got := vars["version_prefix"]; got != "1.35." {
+			t.Fatalf("vars.version_prefix = %#v, want %q", got, "1.35.")
+		}
+		wantCluster = "$(vars.version_prefix)"
+	}
+	if got := cluster.Settings["version_prefix"]; got != wantCluster {
+		t.Fatalf("%s.version_prefix = %#v, want %q", clusterID, got, wantCluster)
+	}
+}
+
+func assertGKETPUDeploymentFile(t *testing.T, deploymentPath string) {
+	t.Helper()
+	depBytes, err := os.ReadFile(deploymentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(depBytes), "# enable_ml_diagnostics_daemon: false") {
+		t.Fatalf("%s missing commented '# enable_ml_diagnostics_daemon: false' toggle", deploymentPath)
+	}
+	var dep struct {
+		Vars map[string]any `yaml:"vars"`
+	}
+	if err := yaml.Unmarshal(depBytes, &dep); err != nil {
+		t.Fatalf("failed to parse %s: %v", deploymentPath, err)
+	}
+	if val, ok := dep.Vars["enable_ml_diagnostics_daemon"]; ok {
+		t.Fatalf("%s must not actively set vars.enable_ml_diagnostics_daemon (got %#v)", deploymentPath, val)
+	}
+}
+
+func assertGKETPUWiring(t *testing.T, dir string, vars map[string]any, modulesByID map[string]blueprintModule) {
+	t.Helper()
+	clusterID, poolID := dir+"-cluster", dir+"-pool"
+	if got := vars["user_namespace"]; got != "default" {
+		t.Fatalf("vars.user_namespace = %#v, want %q", got, "default")
+	}
+	cluster := modulesByID[clusterID]
+	if cluster.Source != "modules/scheduler/gke-cluster" || !slices.Contains(cluster.Use, "workload_service_account") {
+		t.Fatalf("%s source=%q use=%v, want modules/scheduler/gke-cluster using workload_service_account", clusterID, cluster.Source, cluster.Use)
+	}
+	if got := cluster.Settings["namespace"]; got != "$(vars.user_namespace)" {
+		t.Fatalf("%s.namespace = %#v, want %q", clusterID, got, "$(vars.user_namespace)")
+	}
+	for _, saID := range []string{"node_pool_service_account", "workload_service_account"} {
+		if got := modulesByID[saID].Source; got != "modules/project/service-account" {
+			t.Fatalf("%s source = %q, want modules/project/service-account", saID, got)
+		}
+	}
+	pool := modulesByID[poolID]
+	if pool.Source != "modules/compute/gke-node-pool" || !slices.Contains(pool.Use, clusterID) || !slices.Contains(pool.Use, "node_pool_service_account") {
+		t.Fatalf("%s source=%q use=%v, want modules/compute/gke-node-pool using %s and node_pool_service_account", poolID, pool.Source, pool.Use, clusterID)
+	}
+}
+
+func assertGKETPUBlueprint(t *testing.T, tc gkeTPUBlueprintCase) {
+	t.Helper()
+	clusterID := tc.dir + "-cluster"
+	vars, modulesByID := loadBlueprintModules(t, "../examples/"+tc.dir+"/"+tc.file)
+	if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
+		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
+	}
+	cluster := modulesByID[clusterID]
+	if got, ok := cluster.Settings["enable_ml_diagnostics"].(bool); !ok || !got {
+		t.Fatalf("%s.enable_ml_diagnostics = %#v, want true", clusterID, cluster.Settings["enable_ml_diagnostics"])
+	}
+	if got := cluster.Settings["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
+		t.Fatalf("%s.enable_ml_diagnostics_daemon = %#v, want %q", clusterID, got, daemonToggleRef)
+	}
+	assertGKETPUVersionPrefix(t, clusterID, tc.versionPrefixViaVar, vars, cluster)
+	assertGKETPUWiring(t, tc.dir, vars, modulesByID)
+	assertDiagonConditionalRoles(t, modulesByID["node_pool_service_account"].Settings["conditional_project_roles"])
+	roles, _ := modulesByID["workload_service_account"].Settings["project_roles"].([]any)
+	if !slices.Contains(roles, any("hypercomputecluster.editor")) {
+		t.Fatalf("workload_service_account.project_roles = %#v, missing hypercomputecluster.editor", roles)
+	}
+	assertGKETPUDeploymentFile(t, "../examples/"+tc.dir+"/"+tc.dir+"-deployment.yaml")
+}
+
+func TestGKETPUBlueprintsDaemonOptIn(t *testing.T) {
+	cases := []gkeTPUBlueprintCase{
+		{dir: "gke-tpu-7x", file: "gke-tpu-7x.yaml"},
+		{dir: "gke-tpu-7x", file: "gke-tpu-7x-advanced.yaml"},
+		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e.yaml"},
+		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e-advanced.yaml", versionPrefixViaVar: true},
+		{dir: "gke-tpu-v5p", file: "gke-tpu-v5p.yaml"},
+		{dir: "gke-tpu-v5e", file: "gke-tpu-v5e.yaml"},
+		{dir: "gke-tpu-v4", file: "gke-tpu-v4.yaml"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) { assertGKETPUBlueprint(t, tc) })
 	}
 }
 
