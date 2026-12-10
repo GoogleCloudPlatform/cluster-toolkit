@@ -6,7 +6,7 @@
 
 Cluster Toolkit is highly customizable and extensible, addressing the deployment needs of a broad range of workloads—provisioning compute, networking, and storage in a repeatable manner:
 
-- **LLM training, fine-tuning, and serving on Google Kubernetes Engine (GKE):** Provision multi-node GPU (`A3` H100/H200, `A4` B200, `A4X` GB200, `G4` RTX PRO 6000) and Cloud TPU (`v5e`, `v5p`, `v6e`, `TPU 7x`) clusters with GPUDirect Remote Direct Memory Access (RDMA), Kueue/JobSet job queuing, Managed Lustre parallel storage, and Cloud Storage FUSE bucket mounts, and submit distributed GPU/TPU jobs with `gcluster job submit` (for workflows such as Llama/Qwen fine-tuning, JAX/MaxText LLM training, and DeepSeek/vLLM serving).
+- **LLM training, fine-tuning, and serving on Google Kubernetes Engine (GKE):** Provision multi-node GPU (`A3` H100/H200, `A4` B200, `A4X` GB200, `G4` RTX PRO 6000) and Cloud TPU (`v5e`, `v5p`, `v6e`, `TPU 7x`) clusters with GPUDirect Remote Direct Memory Access (RDMA), Kueue/JobSet job queuing, Managed Lustre parallel storage, and Cloud Storage FUSE bucket mounts. Submit distributed GPU/TPU training and fine-tuning jobs (such as Llama/Qwen and JAX/MaxText) with `gcluster job submit`, or deploy online model serving stacks (such as DeepSeek/vLLM) via Kubernetes manifests / `LeaderWorkerSet`.
 - **Slurm AI/ML and HPC clusters:** Deploy turnkey Slurm clusters on GPUs (`A3`, `A4`, `A4X`, `G4`), TPUs (`v5e`–`7x`), and HPC CPUs (`H4D` Cloud RDMA, `H3`, `C3`) for distributed training, scientific and engineering/EDA simulations (AlphaFold, GROMACS), and bursting on-prem HPC to the cloud.
 - **Cloud Batch and standalone VMs:** Repeatable blueprints for Message Passing Interface (MPI) jobs on Cloud Batch and standalone accelerator VMs.
 
@@ -54,7 +54,7 @@ Cluster Toolkit runs in Google Cloud Shell or on a local Linux, macOS, or Window
 
 Choose one of three installation methods:
 
-- [Using `uv`, `pipx`, or `pip` (PyPI)](#using-uv-pipx-or-pip-pypi) — best when working from your own project repo, using AI coding agents, or on Windows.
+- [Using `uv`, `pipx`, or `pip` (PyPI)](#using-uv-pipx-or-pip-pypi) — best for Linux and macOS (or WSL2 on Windows) when working from your own project repo or using AI coding agents.
 - [Using the pre-built bundle (recommended)](#using-the-pre-built-bundle-recommended) — quick Linux/macOS CLI setup without Python tooling.
 - [Building from source](#building-from-source) — for contributors modifying `gcluster`.
 
@@ -74,7 +74,7 @@ gcluster --version
 gcluster init --append-instructions
 ```
 
-When installed from PyPI, `gcluster` automatically resolves shipped blueprint paths such as `examples/hpc-slurm.yaml` from its packaged blueprints—you do not need a local `examples/` folder. On Windows, install inside a Python virtual environment on `PATH` (`pip install google-cloud-cluster-toolkit`) so packaged blueprints and skills resolve next to `gcluster.exe`. To upgrade later, run `uv tool upgrade google-cloud-cluster-toolkit` (or `pipx upgrade google-cloud-cluster-toolkit`) and re-run `gcluster init` to refresh unmodified skills.
+When installed from PyPI, `gcluster` automatically resolves shipped blueprint paths such as `examples/hpc-slurm.yaml` from its packaged blueprints—you do not need a local `examples/` folder. PyPI wheels are currently built for Linux and macOS (`amd64` / `arm64`); on Windows, use WSL2 or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). To upgrade later, run `uv tool upgrade google-cloud-cluster-toolkit` (or `pipx upgrade google-cloud-cluster-toolkit`) and re-run `gcluster init` with the same flags you used originally (for example, `--append-instructions` or `--skills=user`) to refresh unmodified skills.
 
 ### Using the pre-built bundle (recommended)
 
@@ -89,7 +89,7 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
 | **Linux (amd64 / arm64)** | ✅ | Pre-compiled on Debian Bullseye. |
 | **Google Cloud Shell** | ✅ | Native support via the Linux amd64 binary. |
 | **macOS (amd64 / arm64)** | ✅ | Native support via the Mac binary. |
-| **Windows** | ⚠️ | Pre-built bundle not provided; install via [PyPI](#using-uv-pipx-or-pip-pypi) (`pip install` in a venv) or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints that run local shell commands during deployment (Terraform `local-exec`). |
+| **Windows** | ⚠️ | Pre-built bundle and native Windows PyPI wheels are not yet provided; install via WSL2 ([PyPI](#using-uv-pipx-or-pip-pypi) or Linux bundle) or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints that run local shell commands during deployment (Terraform `local-exec`). |
 
 1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases):
 

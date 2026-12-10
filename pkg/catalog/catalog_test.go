@@ -507,6 +507,7 @@ func verifyLLMsRenderOutputs(t *testing.T, cat Catalog) {
 		"./gcluster explain",
 		`./gcluster explain "fine-tune llama 70B"`,
 		"./gcluster expand <blueprint.yaml> -d <deployment.yaml> -o expanded.yaml",
+		"ai_assisted: true",
 		"docs/ai-agent-quickstart.md",
 		"skills/cluster-job-submit/SKILL.md",
 		"docs/cluster-director.md",

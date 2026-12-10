@@ -183,7 +183,7 @@ gcloud container clusters get-credentials YOUR_CLUSTER_NAME \
 
    * Pass `--queue YOUR_LOCAL_QUEUE` to `gcluster job submit` so it skips interactive queue-creation prompts.
    * In non-interactive scripts or agent sessions, append `</dev/null` so unexpected prompts fail fast instead of hanging (never pipe `yes |`, which auto-approves destructive prompts; see [Confirmation Prompts](#confirmation-prompts)).
-   * If Kueue is not installed or you want to submit without queueing, set `GCLUSTER_DISABLE_KUEUE=1` (also prevents non-interactive GKE runs from auto-installing missing Kueue).
+   * If Kueue or JobSet is not installed or you want to submit without auto-installing missing add-ons on non-interactive GKE runs, set `GCLUSTER_DISABLE_KUEUE=1` / `GCLUSTER_DISABLE_JOBSET=1` (or `GCLUSTER_AIR_GAPPED=true`; see [Confirmation Prompts](#confirmation-prompts)).
 
 2. **Cloud Storage FUSE CSI (Container Storage Interface) driver (only if using `--mount "gs://..."`):** Confirm `gcsfuse.csi.storage.gke.io` is installed before mounting Cloud Storage buckets:
 

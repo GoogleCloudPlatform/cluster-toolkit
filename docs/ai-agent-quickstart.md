@@ -35,8 +35,8 @@ What `gcluster init` does:
 
 #### Windows and upgrades
 
-- **Windows:** Install inside a Python virtual environment on `PATH` (`pip install google-cloud-cluster-toolkit`) so packaged blueprints and skills resolve next to `gcluster.exe`.
-- **Upgrades:** After upgrading (`uv tool upgrade google-cloud-cluster-toolkit` or `pipx upgrade google-cloud-cluster-toolkit`), re-run `gcluster init` to refresh unmodified skill files.
+- **Windows:** PyPI wheels are currently built for Linux and macOS (`amd64` / `arm64`). On Windows, install via WSL2 (using the Linux PyPI or release bundle flow) or build natively from source (`go build -o gcluster.exe .`; see [Building from source](../README.md#building-from-source)).
+- **Upgrades:** After upgrading (`uv tool upgrade google-cloud-cluster-toolkit` or `pipx upgrade google-cloud-cluster-toolkit`), re-run `gcluster init` with the same flags you used originally (for example, `--append-instructions` or `--skills=user`) to refresh unmodified skill files.
 
 ### Option B: Use a cloned repository or release bundle
 
@@ -45,10 +45,12 @@ What `gcluster init` does:
 
 ## 2. Included agent skills
 
+All four bundled skills are currently experimental and evolve alongside `gcluster`.
+
 | Skill | What it helps you do |
 | :--- | :--- |
 | [`cluster-blueprint-assistant`](../skills/cluster-blueprint-assistant/SKILL.md) | Match plain-English workload prompts to official blueprints (`gcluster explain`), estimate GPU/TPU High Bandwidth Memory (HBM) requirements, customize settings in a separate `deployment.yaml`, validate, and deploy GKE, Slurm, or Cloud Batch clusters. |
-| [`cluster-job-submit`](../skills/cluster-job-submit/SKILL.md) | *(Experimental)* Package container images safely (full builds via Cloud Build vs. lightweight image layering with `crane`), check cluster queues and storage drivers, protect API tokens with Kubernetes Secrets, mount writable checkpoint storage, and submit or monitor workloads on an existing GKE or Kubernetes cluster. |
+| [`cluster-job-submit`](../skills/cluster-job-submit/SKILL.md) | Package container images safely (full builds via Cloud Build vs. lightweight image layering with `crane`), check cluster queues and storage drivers, protect API tokens with Kubernetes Secrets, mount writable checkpoint storage, and submit or monitor workloads on an existing GKE or Kubernetes cluster. |
 | [`gke-kueue-debugging`](../skills/gke-kueue-debugging/SKILL.md) | Diagnose why GKE training or batch jobs are stuck in `Pending` or `Suspended` under Kueue (Kubernetes job queueing—quotas, queue configs, topology-aware placement, or Dynamic Workload Scheduler capacity). |
 | [`xpk-to-clustertoolkit`](../skills/xpk-to-clustertoolkit/SKILL.md) | Migrate existing `xpk` (Accelerated Processing Kit CLI) cluster and workload workflows to Cluster Toolkit blueprints and `gcluster job submit`. |
 

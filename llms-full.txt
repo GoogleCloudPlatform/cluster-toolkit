@@ -6,7 +6,7 @@
 ## Essential Rules
 
 1. **Install or build `./gcluster`:**
-   - PyPI (installs `gcluster` on `PATH` + blueprints + agent skills): `uv tool install google-cloud-cluster-toolkit && gcluster init` (or `pipx install google-cloud-cluster-toolkit`; on Windows use `pip install` in a venv)
+   - PyPI (Linux/macOS, or WSL2 on Windows; installs `gcluster` on `PATH` + blueprints + agent skills): `uv tool install google-cloud-cluster-toolkit && gcluster init` (or `pipx install google-cloud-cluster-toolkit`; on native Windows build from source with `go build -o gcluster.exe .`)
    - Pre-built bundle (includes `./gcluster` and `examples/`): `mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_linux_amd64.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit`
    - Source checkout: `git clone https://github.com/GoogleCloudPlatform/cluster-toolkit.git && cd cluster-toolkit && make`
 2. **CLI Inspection (`./gcluster explain`):** `./gcluster explain`, `./gcluster explain <specs...>` (e.g. `./gcluster explain "fine-tune llama 70B"` or `./gcluster explain slurm a3u lustre`), or `./gcluster explain <blueprint_or_module_path>`.

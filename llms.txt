@@ -12,7 +12,7 @@ All installation options require the Google Cloud CLI (`gcloud`) and Terraform 1
 Option A — Install from PyPI (installs `gcluster` on `PATH` plus blueprints, agent skills, and `AGENTS.md`; use a persistent install rather than `uvx` / `pipx run` so packaged blueprints and skills stay on disk across sessions):
 
 ```bash
-# Linux / macOS (on Windows, use: pip install google-cloud-cluster-toolkit inside a venv)
+# Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
 gcluster init                                  # optional, for AI coding agents: install packaged skills into .agents/skills/ and .claude/skills/
@@ -55,6 +55,7 @@ Always run `test -x ./gcluster || make` at the repository root before invoking `
 Pass user overrides under `vars:` in `deployment.yaml` via `-d <deployment.yaml>` (or inline with `--vars key=value`). Never edit generated `.tf` files inside the deployment directory:
 
 ```yaml
+ai_assisted: true  # include in agent-authored deployment files
 vars:
   project_id: <PROJECT_ID>
   deployment_name: <DEPLOYMENT_NAME>

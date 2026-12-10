@@ -52,7 +52,7 @@ All installation options require the Google Cloud CLI (` + "`gcloud`" + `) and T
 Option A — Install from PyPI (installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` plus blueprints, agent skills, and ` + "`AGENTS.md`" + `; use a persistent install rather than ` + "`uvx`" + ` / ` + "`pipx run`" + ` so packaged blueprints and skills stay on disk across sessions):
 
 ` + "```bash" + `
-# Linux / macOS (on Windows, use: pip install google-cloud-cluster-toolkit inside a venv)
+# Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
 gcluster init                                  # optional, for AI coding agents: install packaged skills into .agents/skills/ and .claude/skills/
@@ -95,6 +95,7 @@ Always run ` + "`test -x ./gcluster || make`" + ` at the repository root before 
 Pass user overrides under ` + "`vars:`" + ` in ` + "`deployment.yaml`" + ` via ` + "`-d <deployment.yaml>`" + ` (or inline with ` + "`--vars key=value`" + `). Never edit generated ` + "`.tf`" + ` files inside the deployment directory:
 
 ` + "```yaml" + `
+ai_assisted: true  # include in agent-authored deployment files
 vars:
   project_id: <PROJECT_ID>
   deployment_name: <DEPLOYMENT_NAME>
@@ -254,7 +255,7 @@ const llmsFullTxtHeader = `# Google Cloud Cluster Toolkit (gcluster) — Full Bl
 ## Essential Rules
 
 1. **Install or build ` + "`./gcluster`" + `:**
-   - PyPI (installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` + blueprints + agent skills): ` + "`uv tool install google-cloud-cluster-toolkit && gcluster init`" + ` (or ` + "`pipx install google-cloud-cluster-toolkit`" + `; on Windows use ` + "`pip install`" + ` in a venv)
+   - PyPI (Linux/macOS, or WSL2 on Windows; installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` + blueprints + agent skills): ` + "`uv tool install google-cloud-cluster-toolkit && gcluster init`" + ` (or ` + "`pipx install google-cloud-cluster-toolkit`" + `; on native Windows build from source with ` + "`go build -o gcluster.exe .`" + `)
    - Pre-built bundle (includes ` + "`./gcluster`" + ` and ` + "`examples/`" + `): ` + "`mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_linux_amd64.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit`" + `
    - Source checkout: ` + "`git clone https://github.com/GoogleCloudPlatform/cluster-toolkit.git && cd cluster-toolkit && make`" + `
 2. **CLI Inspection (` + "`./gcluster explain`" + `):** ` + "`./gcluster explain`" + `, ` + "`./gcluster explain <specs...>`" + ` (e.g. ` + "`./gcluster explain \"fine-tune llama 70B\"`" + ` or ` + "`./gcluster explain slurm a3u lustre`" + `), or ` + "`./gcluster explain <blueprint_or_module_path>`" + `.
