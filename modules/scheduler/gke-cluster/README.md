@@ -189,6 +189,20 @@ addon and deploy the Inference Gateway CRDs. This feature requires a subnet with
 `purpose` set to `REGIONAL_MANAGED_PROXY` in the VPC. For more information, see
 the [GKE Inference Gateway documentation](https://cloud.google.com/kubernetes-engine/docs/how-to/serve-with-gke-inference-gateway).
 
+### Google Cloud ML Diagnostics
+
+Set `enable_ml_diagnostics: true` (alongside `configure_workload_identity_sa: true`,
+on GKE `1.35.0-gke.3065000` or higher) to enable GKE-managed Google Cloud ML
+Diagnostics and label `namespace` for the ML Diagnostics SDK. Set
+`enable_ml_diagnostics_daemon: true` to also deploy the `diagon-daemon`
+DaemonSet into its own `diagon` namespace on x86 Linux TPU and GPU nodes
+(requires `enable_ml_diagnostics: true`, `namespace != "diagon"`, and GKE
+`1.36.4-gke.1247000` or higher for Workload Monitoring and Auto-Capture;
+optionally set `ml_diagnostics_daemon_image` to pin or mirror the image). For
+full setup details covering APIs, Log Analytics, IAM, verification, and resource
+overhead, see the
+[Google Cloud ML Diagnostics guide](../../../docs/ml-diagnostics.md).
+
 ## License
 
 <!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->

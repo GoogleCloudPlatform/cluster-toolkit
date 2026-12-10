@@ -175,7 +175,8 @@ package during startup, and to `<region>-agentcommunication.googleapis.com` at
 runtime.
 
 For more information, see the
-[Google Cloud ML Diagnostics documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview)
+[Cluster Toolkit ML Diagnostics guide](../../../docs/ml-diagnostics.md),
+the [Google Cloud ML Diagnostics documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview),
 and
 [ML Diagnostics Daemon Installation](../../../modules/scripts/startup-script/README.md#ml-diagnostics-daemon-installation).
 

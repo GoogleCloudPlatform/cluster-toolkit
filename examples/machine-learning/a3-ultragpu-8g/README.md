@@ -167,7 +167,9 @@ instead of the default Compute Engine service account, even when
     re-apply (`./gcluster deploy -d examples/machine-learning/a3-ultragpu-8g/a3ultra-vm-deployment.yaml examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml -w`),
     and start them again; or
   * Refresh the deployment directory (`./gcluster create -d examples/machine-learning/a3-ultragpu-8g/a3ultra-vm-deployment.yaml examples/machine-learning/a3-ultragpu-8g/a3ultra-vm.yaml -w`,
-    which preserves Terraform state) and replace only the VM instances:
+    which preserves Terraform state), initialize the new `vm_sa` module
+    (`terraform -chdir=<DEPLOYMENT_NAME>/primary init`), and replace only the
+    VM instances:
     `terraform -chdir=<DEPLOYMENT_NAME>/primary apply -replace='module.a3ultra-vms.google_compute_instance.compute_vm[0]'`
     (repeat `-replace=...[i]` for each VM index).
   * Note that stopping or replacing VMs can discard ephemeral Local SSD data.
@@ -216,6 +218,10 @@ gcloud logging buckets update _Default \
 VMs also require outbound HTTPS access to `us-central1-apt.pkg.dev`,
 `packages.cloud.google.com`, and `<region>-agentcommunication.googleapis.com`
 to install and run the daemon.
+
+For full setup details (including verification commands, custom `gcs_path`
+buckets, and IAM options), see the
+[Cluster Toolkit ML Diagnostics guide](../../../docs/ml-diagnostics.md).
 
 #### Notes
 
