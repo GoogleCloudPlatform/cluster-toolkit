@@ -3978,6 +3978,10 @@ func TestNormalizeToRegion(t *testing.T) {
 		"northamerica-northeast1-b":   "northamerica-northeast1",
 		"northamerica-northeast1":     "northamerica-northeast1",
 		"europe-west4-a":              "europe-west4",
+		"u-france-east1":              "u-france-east1",
+		"u-france-east1-a":            "u-france-east1",
+		"us-central1-ai1a":            "us-central1",
+		" EUROPE-WEST4-AI1A ":         "europe-west4",
 		"":                            "",
 		"not-a-zone-or-region-at-all": "not-a-zone-or-region-at-all",
 	}

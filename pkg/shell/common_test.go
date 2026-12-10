@@ -199,6 +199,41 @@ func (s *MySuite) TestRandomString(c *C) {
 	c.Assert(res, Not(Equals), res2)
 }
 
+func (s *MySuite) TestExtractRegionAndIsZone(c *C) {
+	tests := []struct {
+		location string
+		region   string
+		isZone   bool
+	}{
+		// Standard regions and zones.
+		{"us-central1", "us-central1", false},
+		{"us-central1-a", "us-central1", true},
+		{"europe-west4-b", "europe-west4", true},
+		{"northamerica-northeast1", "northamerica-northeast1", false},
+		{"northamerica-northeast1-b", "northamerica-northeast1", true},
+		// Sovereign regions and zones have an extra leading segment.
+		{"u-france-east1", "u-france-east1", false},
+		{"u-france-east1-a", "u-france-east1", true},
+		// AI zones have a multi-character suffix.
+		{"us-central1-ai1a", "us-central1", true},
+		{"europe-west4-ai1a", "europe-west4", true},
+		{"us-south1-ai1b", "us-south1", true},
+		// Case is preserved.
+		{"US-CENTRAL1-A", "US-CENTRAL1", true},
+		// Anything else is returned unchanged.
+		{"", "", false},
+		{"us", "us", false},
+		{"not-a-zone", "not-a-zone", false},
+		{"us-central1-", "us-central1-", false},
+		{"us-central1-1", "us-central1-1", false},
+		{"projects/p/zones/us-central1-a", "projects/p/zones/us-central1-a", false},
+	}
+	for _, tc := range tests {
+		c.Check(ExtractRegion(tc.location), Equals, tc.region, Commentf("ExtractRegion(%q)", tc.location))
+		c.Check(IsZone(tc.location), Equals, tc.isZone, Commentf("IsZone(%q)", tc.location))
+	}
+}
+
 func (s *MySuite) TestAskForConfirmation_Yes(c *C) {
 	pipeRead, pipeWrite, err := os.Pipe()
 	c.Assert(err, IsNil)

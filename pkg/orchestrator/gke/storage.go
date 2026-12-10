@@ -2105,10 +2105,7 @@ var multiRegionRegionPrefixes = map[string][]string{
 	"ASIA": {"asia-"},
 }
 
-var (
-	gcpZonePattern   = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+-[a-z]$`)
-	gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
-)
+var gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
 
 // ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS PV RBAC, PVC existence and access modes).
 func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) error {
@@ -2786,11 +2783,7 @@ func cacheRegions(clusterLocation string, zones []string) []string {
 }
 
 func normalizeToRegion(location string) string {
-	loc := strings.ToLower(strings.TrimSpace(location))
-	if gcpZonePattern.MatchString(loc) {
-		return loc[:strings.LastIndex(loc, "-")]
-	}
-	return loc
+	return shell.ExtractRegion(strings.ToLower(strings.TrimSpace(location)))
 }
 
 // regionWithinBucketLocation returns true when the relationship cannot be determined.

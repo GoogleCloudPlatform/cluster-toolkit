@@ -344,6 +344,32 @@ func TestFetchMachineCapabilities_RegionalAutoprovisioningLocations(t *testing.T
 	}
 }
 
+func TestResolveCandidateZonesForMachineType_SovereignAndAILocations(t *testing.T) {
+	t.Parallel()
+	g := newTestGKEOrchestrator(nil)
+	g.napEnabled = true
+	g.clusterZones = []string{"u-france-east1-a", "u-france-east1-b"}
+
+	tests := []struct {
+		location     string
+		wantRegional bool
+		wantFirst    string
+	}{
+		{location: "u-france-east1", wantRegional: true, wantFirst: "u-france-east1-a"},
+		{location: "u-france-east1-b", wantRegional: false, wantFirst: "u-france-east1-b"},
+		{location: "us-central1-ai1a", wantRegional: false, wantFirst: "us-central1-ai1a"},
+	}
+	for _, tc := range tests {
+		zones, regional, err := g.resolveCandidateZonesForMachineType("n2-standard-32", tc.location)
+		if err != nil {
+			t.Fatalf("resolveCandidateZonesForMachineType(%q) err = %v", tc.location, err)
+		}
+		if regional != tc.wantRegional || len(zones) == 0 || zones[0] != tc.wantFirst {
+			t.Errorf("resolveCandidateZonesForMachineType(%q) = (%v, %v), want regional=%v with first zone %q", tc.location, zones, regional, tc.wantRegional, tc.wantFirst)
+		}
+	}
+}
+
 func TestFetchMachineCapabilities_Caching(t *testing.T) {
 	mtClient := &countingMachineTypeClient{
 		lookup: func(_, _, mt string) (*compute.MachineType, error) {
