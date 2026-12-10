@@ -1672,7 +1672,7 @@ blueprints:
     deployment_name: gke-tpu-7x
     enable_dynamic_slicing_for_tpus: false
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1751,7 +1751,7 @@ blueprints:
     deployment_name: gke-tpu-7x
     enable_dynamic_slicing_for_tpus: false
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1854,7 +1854,7 @@ blueprints:
     authorized_cidr: null
     compute_machine_type: null
     deployment_name: gke-tpu-v5e
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     num_slices: null
     project_id: null
@@ -1907,7 +1907,7 @@ blueprints:
     compute_machine_type: null
     deployment_name: null
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1966,7 +1966,7 @@ blueprints:
     compute_machine_type: ct6e-standard-4t
     deployment_name: gke-tpu-v6e
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1983,7 +1983,7 @@ blueprints:
     tpu_topology: 4x4
     user_namespace: default
     v6e_node_pool_disk_size_gb: 100
-    version_prefix: "1.35."
+    version_prefix: "1.36."
     zone: null
   modules:
   - id: gke-tpu-v6e-net-0
@@ -2044,7 +2044,7 @@ blueprints:
     compute_machine_type: ct6e-standard-4t
     deployment_name: gke-tpu-v6e
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null

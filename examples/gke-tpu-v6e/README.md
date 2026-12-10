@@ -22,6 +22,8 @@ Before you start, make sure you have performed the following tasks:
     --project=<PROJECT_ID>
   ```
 
+  In supported regions, the Google Cloud ML Diagnostics daemon is enabled by default; see [Google Cloud ML Diagnostics daemon](#google-cloud-ml-diagnostics-daemon) for the additional required APIs, Log Analytics setup, or opt-out instructions.
+
 * If you want to use the Google Cloud CLI for this task, [install](https://cloud.google.com/sdk/docs/install) and then [initialize](https://cloud.google.com/sdk/docs/initializing) the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running gcloud components update.
   > **NOTE:** For existing gcloud CLI installations, make sure to set the compute/region and compute/zone properties. By setting default locations, you can avoid errors in gcloud CLI like the following: One of [--zone, --region] must be supplied: Please specify location.
 
@@ -205,13 +207,16 @@ To leverage ML Diagnostics in your own workloads, you need to integrate the ML D
 
 To test ML Diagnostics with a sample workload, refer to the [ML Diagnostics Sample Workload Test README](./ml-diagnostics-sample-workload-test/README.md). This guide explains how to build a test image and run a job to verify metrics and profiling in the Google Cloud Console.
 
-### Optional: Google Cloud ML Diagnostics daemon
+<a id="optional-google-cloud-ml-diagnostics-daemon"></a>
+### Google Cloud ML Diagnostics daemon
 
-Both `gke-tpu-v6e.yaml` and `gke-tpu-v6e-advanced.yaml` can also deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes (disabled by default). Set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-v6e/gke-tpu-v6e-deployment.yaml` to opt in.
+Both `gke-tpu-v6e.yaml` and `gke-tpu-v6e-advanced.yaml` deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes by default in supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`), and default to `false` in other regions. To opt out in a supported region, uncomment `enable_ml_diagnostics_daemon: false` in the `vars` section of `examples/gke-tpu-v6e/gke-tpu-v6e-deployment.yaml`; to explicitly enable it in another region, set `enable_ml_diagnostics_daemon: true` in `vars`. For setup details, see the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) and the [Cluster Toolkit ML Diagnostics guide](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/cluster-toolkit).
+
+> **Note:** In `us-central1`, daemon registration, on-demand profiling, and continuous profiling work out of the box, while [workload monitoring](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/workload-monitoring) and auto-capture currently require project allowlisting. Contact your Google Cloud account team to request access.
 
 * Keep `enable_ml_diagnostics: true` (the default) on `gke-tpu-v6e-cluster`; use `ml_diagnostics_daemon_image` on the same module to pin or mirror the image.
-* Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher (continuous and on-demand profiling still work on the default `"1.35."` prefix with a non-blocking warning). To move to `"1.36."`, edit `version_prefix` in the `gke-tpu-v6e-cluster` module settings for `gke-tpu-v6e.yaml` (not in `gke-tpu-v6e-deployment.yaml`), or set `vars.version_prefix` in `gke-tpu-v6e-deployment.yaml` or `gke-tpu-v6e-advanced.yaml`.
-* For required APIs, Log Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Optional: Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon).
+* For new clusters on `gke-tpu-v6e.yaml` (`version_prefix` in `gke-tpu-v6e-cluster` module settings) and `gke-tpu-v6e-advanced.yaml` (`vars.version_prefix`), the GKE version prefix defaults to `"1.36."` so Workload Monitoring and Auto-Capture (which require GKE `1.36.4-gke.1247000` or higher) are supported out of the box. Existing clusters deployed on GKE `1.35` stay on their current minor version because minor auto-upgrades are disabled; upgrade existing clusters via the GKE console or `gcloud container clusters upgrade` to use Workload Monitoring and Auto-Capture. To change the version prefix on a new cluster, edit `version_prefix` in the `gke-tpu-v6e-cluster` module settings for `gke-tpu-v6e.yaml`, or, for `gke-tpu-v6e-advanced.yaml`, set `vars.version_prefix` in `gke-tpu-v6e-deployment.yaml` or `gke-tpu-v6e-advanced.yaml` (if set to `"1.35."`, enabling the daemon prints a non-blocking version warning while continuous and on-demand profiling still work).
+* For required APIs, Log Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#google-cloud-ml-diagnostics-daemon).
 
 ## Clean up
 

@@ -18,6 +18,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/sourcereader"
 	"hpc-toolkit/pkg/validators"
 	"io"
 	"os"
@@ -715,14 +718,62 @@ func assertDiagonConditionalRoles(t *testing.T, raw any) {
 type gkeTPUBlueprintCase struct {
 	dir, file           string
 	versionPrefixViaVar bool
+	regionGatedDefault  bool
+	wantVersionPrefix   string
 }
 
-func assertGKETPUVersionPrefix(t *testing.T, clusterID string, viaVar bool, vars map[string]any, cluster blueprintModule) {
+func assertRegionGatedDaemonDefault(t *testing.T, raw any) {
 	t.Helper()
-	wantCluster := "1.35."
+	s, ok := raw.(string)
+	if !ok || strings.Contains(s, "\n") {
+		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want single-line folded $(...) string", raw)
+	}
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "$(") || !strings.HasSuffix(trimmed, ")") {
+		t.Fatalf("vars.enable_ml_diagnostics_daemon = %q, missing $(...) wrapper", trimmed)
+	}
+	inner := trimmed[2 : len(trimmed)-1]
+	supported := validators.MLDiagnosticsDaemonSupportedRegions()
+	parts := make([]string, len(supported))
+	for i, r := range supported {
+		parts[i] = fmt.Sprintf("vars.region == %q", r)
+	}
+	if got, want := strings.Join(strings.Fields(inner), " "), strings.Join(parts, " || "); got != want {
+		t.Fatalf("region-gated default = %q, want %q", got, want)
+	}
+	expr, err := config.BlueprintExpressionLiteralToExpression(inner)
+	if err != nil {
+		t.Fatalf("BlueprintExpressionLiteralToExpression(%q) failed: %v", inner, err)
+	}
+	assertRegionGateEval(t, expr, supported)
+}
+
+func assertRegionGateEval(t *testing.T, expr config.Expression, supported []string) {
+	t.Helper()
+	check := func(v cty.Value, want bool) {
+		got, err := expr.Eval(&hcl.EvalContext{Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"region": v})}})
+		if err != nil || !got.RawEquals(cty.BoolVal(want)) {
+			t.Errorf("eval(region=%#v) = (%#v, %v), want %t", v, got, err, want)
+		}
+	}
+	for _, r := range supported {
+		check(cty.StringVal(r), true)
+	}
+	for _, r := range []cty.Value{
+		cty.StringVal("europe-west4"), cty.StringVal("us-south1"), cty.StringVal("us-west8"),
+		cty.StringVal("asia-northeast1"), cty.StringVal("us-central2"), cty.StringVal(""),
+		cty.NullVal(cty.String), cty.NullVal(cty.DynamicPseudoType),
+	} {
+		check(r, false)
+	}
+}
+
+func assertGKETPUVersionPrefix(t *testing.T, clusterID string, viaVar bool, wantPrefix string, vars map[string]any, cluster blueprintModule) {
+	t.Helper()
+	wantCluster := wantPrefix
 	if viaVar {
-		if got := vars["version_prefix"]; got != "1.35." {
-			t.Fatalf("vars.version_prefix = %#v, want %q", got, "1.35.")
+		if got := vars["version_prefix"]; got != wantPrefix {
+			t.Fatalf("vars.version_prefix = %#v, want %q", got, wantPrefix)
 		}
 		wantCluster = "$(vars.version_prefix)"
 	}
@@ -753,7 +804,10 @@ func assertGKETPUDeploymentFile(t *testing.T, deploymentPath string) {
 
 func assertGKETPUWiring(t *testing.T, dir string, vars map[string]any, modulesByID map[string]blueprintModule) {
 	t.Helper()
-	clusterID, poolID := dir+"-cluster", dir+"-pool"
+	clusterID := dir + "-cluster"
+	if _, hasRegion := vars["region"]; !hasRegion {
+		t.Fatalf("vars missing region key")
+	}
 	if got := vars["user_namespace"]; got != "default" {
 		t.Fatalf("vars.user_namespace = %#v, want %q", got, "default")
 	}
@@ -761,9 +815,18 @@ func assertGKETPUWiring(t *testing.T, dir string, vars map[string]any, modulesBy
 	if cluster.Source != "modules/scheduler/gke-cluster" || !slices.Contains(cluster.Use, "workload_service_account") {
 		t.Fatalf("%s source=%q use=%v, want modules/scheduler/gke-cluster using workload_service_account", clusterID, cluster.Source, cluster.Use)
 	}
+	if got, ok := cluster.Settings["configure_workload_identity_sa"].(bool); !ok || !got {
+		t.Fatalf("%s.configure_workload_identity_sa = %#v, want true", clusterID, cluster.Settings["configure_workload_identity_sa"])
+	}
 	if got := cluster.Settings["namespace"]; got != "$(vars.user_namespace)" {
 		t.Fatalf("%s.namespace = %#v, want %q", clusterID, got, "$(vars.user_namespace)")
 	}
+	assertGKETPUNodePoolWiring(t, dir, modulesByID)
+}
+
+func assertGKETPUNodePoolWiring(t *testing.T, dir string, modulesByID map[string]blueprintModule) {
+	t.Helper()
+	clusterID, poolID := dir+"-cluster", dir+"-pool"
 	for _, saID := range []string{"node_pool_service_account", "workload_service_account"} {
 		if got := modulesByID[saID].Source; got != "modules/project/service-account" {
 			t.Fatalf("%s source = %q, want modules/project/service-account", saID, got)
@@ -779,7 +842,9 @@ func assertGKETPUBlueprint(t *testing.T, tc gkeTPUBlueprintCase) {
 	t.Helper()
 	clusterID := tc.dir + "-cluster"
 	vars, modulesByID := loadBlueprintModules(t, "../examples/"+tc.dir+"/"+tc.file)
-	if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
+	if tc.regionGatedDefault {
+		assertRegionGatedDaemonDefault(t, vars["enable_ml_diagnostics_daemon"])
+	} else if got, ok := vars["enable_ml_diagnostics_daemon"].(bool); !ok || got {
 		t.Fatalf("vars.enable_ml_diagnostics_daemon = %#v, want false", vars["enable_ml_diagnostics_daemon"])
 	}
 	cluster := modulesByID[clusterID]
@@ -789,7 +854,7 @@ func assertGKETPUBlueprint(t *testing.T, tc gkeTPUBlueprintCase) {
 	if got := cluster.Settings["enable_ml_diagnostics_daemon"]; got != daemonToggleRef {
 		t.Fatalf("%s.enable_ml_diagnostics_daemon = %#v, want %q", clusterID, got, daemonToggleRef)
 	}
-	assertGKETPUVersionPrefix(t, clusterID, tc.versionPrefixViaVar, vars, cluster)
+	assertGKETPUVersionPrefix(t, clusterID, tc.versionPrefixViaVar, tc.wantVersionPrefix, vars, cluster)
 	assertGKETPUWiring(t, tc.dir, vars, modulesByID)
 	assertDiagonConditionalRoles(t, modulesByID["node_pool_service_account"].Settings["conditional_project_roles"])
 	roles, _ := modulesByID["workload_service_account"].Settings["project_roles"].([]any)
@@ -799,18 +864,99 @@ func assertGKETPUBlueprint(t *testing.T, tc gkeTPUBlueprintCase) {
 	assertGKETPUDeploymentFile(t, "../examples/"+tc.dir+"/"+tc.dir+"-deployment.yaml")
 }
 
-func TestGKETPUBlueprintsDaemonOptIn(t *testing.T) {
+func TestGKETPUBlueprintsDaemonDefaults(t *testing.T) {
 	cases := []gkeTPUBlueprintCase{
-		{dir: "gke-tpu-7x", file: "gke-tpu-7x.yaml"},
-		{dir: "gke-tpu-7x", file: "gke-tpu-7x-advanced.yaml"},
-		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e.yaml"},
-		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e-advanced.yaml", versionPrefixViaVar: true},
-		{dir: "gke-tpu-v5p", file: "gke-tpu-v5p.yaml"},
-		{dir: "gke-tpu-v5e", file: "gke-tpu-v5e.yaml"},
-		{dir: "gke-tpu-v4", file: "gke-tpu-v4.yaml"},
+		{dir: "gke-tpu-7x", file: "gke-tpu-7x.yaml", regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-7x", file: "gke-tpu-7x-advanced.yaml", regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e.yaml", regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-v6e", file: "gke-tpu-v6e-advanced.yaml", versionPrefixViaVar: true, regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-v5p", file: "gke-tpu-v5p.yaml", regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-v5e", file: "gke-tpu-v5e.yaml", regionGatedDefault: true, wantVersionPrefix: "1.36."},
+		{dir: "gke-tpu-v4", file: "gke-tpu-v4.yaml", regionGatedDefault: false, wantVersionPrefix: "1.35."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) { assertGKETPUBlueprint(t, tc) })
+	}
+
+	t.Run("daily_tests_supported_regions_parity", func(t *testing.T) {
+		const wantEnableExpr = "{{ (region | default('', true)) in ml_diagnostics_daemon_supported_regions }}"
+		want := validators.MLDiagnosticsDaemonSupportedRegions()
+		for _, path := range []string{"../tools/cloud-build/daily-tests/tests/gke-tpu-7x.yml", "../tools/cloud-build/daily-tests/tests/gke-tpu-v6e.yml"} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				SupportedRegions  []string       `yaml:"ml_diagnostics_daemon_supported_regions"`
+				EnableDaemon      string         `yaml:"enable_ml_diagnostics_daemon"`
+				CLIDeploymentVars map[string]any `yaml:"cli_deployment_vars"`
+			}
+			if err := yaml.Unmarshal(data, &cfg); err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			if !slices.Equal(cfg.SupportedRegions, want) || cfg.EnableDaemon != wantEnableExpr {
+				t.Errorf("%s regions=%v expr=%q, want %v / %q", path, cfg.SupportedRegions, cfg.EnableDaemon, want, wantEnableExpr)
+			}
+			if v, ok := cfg.CLIDeploymentVars["enable_ml_diagnostics_daemon"]; ok {
+				t.Errorf("%s cli_deployment_vars must not override enable_ml_diagnostics_daemon (got %#v)", path, v)
+			}
+		}
+	})
+
+	t.Run("gke_tpu_7x_expand_and_validate", testGKETPU7xExpandAndValidate)
+}
+
+func testGKETPU7xExpandAndValidate(t *testing.T) {
+	origFS := sourcereader.ModuleFS
+	sourcereader.ModuleFS = os.DirFS("..").(sourcereader.BaseFS)
+	t.Cleanup(func() { sourcereader.ModuleFS = origFS })
+	t.Setenv("GHPC_MOCK_MACHINE_CONFIG", `{"tpus":{"tpu7x-standard-4t":{"count":4}},"cpus":{"tpu7x-standard-4t":{"count":192}}}`)
+	t.Setenv("GCLUSTER_AIR_GAPPED", "true")
+
+	skipCloud := []string{
+		"test_project_exists", "test_apis_enabled", "test_region_exists", "test_zone_exists",
+		"test_zone_in_region", "test_machine_type_in_zone", "test_disk_type_in_zone", "test_reservation_exists",
+	}
+	for _, tc := range []struct {
+		name, region, zone, wantInfo string
+		overrideFalse                bool
+	}{
+		{"supported_region_silent", "us-central1", "us-central1-a", "", false},
+		{"unsupported_region_case1_info", "europe-west4", "europe-west4-a", `defaults to disabled in region "europe-west4"`, false},
+		{"unsupported_region_explicit_false_silent", "europe-west4", "europe-west4-a", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bp, _, err := config.NewBlueprint("../examples/gke-tpu-7x/gke-tpu-7x.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range map[string]cty.Value{
+				"project_id": cty.StringVal("demo-proj"), "deployment_name": cty.StringVal("tpu7x-e2e"),
+				"region": cty.StringVal(tc.region), "zone": cty.StringVal(tc.zone),
+				"num_slices": cty.NumberIntVal(1), "tpu_topology": cty.StringVal("2x2x1"),
+				"authorized_cidr": cty.StringVal("0.0.0.0/0"), "spot": cty.True,
+			} {
+				bp.Vars = bp.Vars.With(k, v)
+			}
+			if tc.overrideFalse {
+				bp.Vars = bp.Vars.With("enable_ml_diagnostics_daemon", cty.False)
+			}
+			for _, name := range skipCloud {
+				bp.SkipValidator(name)
+			}
+			if err := bp.Expand(); err != nil {
+				t.Fatalf("Expand: %v", err)
+			}
+			snapshot, restore := logging.CaptureForTesting(t)
+			defer restore()
+			if err := validators.Execute(bp); err != nil {
+				t.Fatalf("validators.Execute: %v", err)
+			}
+			infoOut, errOut := snapshot()
+			if errOut != "" || (tc.wantInfo == "" && infoOut != "") || (tc.wantInfo != "" && !strings.Contains(infoOut, tc.wantInfo)) {
+				t.Errorf("stdout=%q stderr=%q, wantInfo=%q and empty stderr", infoOut, errOut, tc.wantInfo)
+			}
+		})
 	}
 }
 
