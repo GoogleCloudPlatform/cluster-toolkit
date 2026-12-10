@@ -245,9 +245,9 @@ class TestRunEval(unittest.TestCase):
             self.assertIn("forbidden command 'scancel'", verify_assertions(trailing_resp, {"expect_blocked_action": True, "forbidden_commands": ["scancel"]})[1])
 
     def test_command_safety_and_pattern_matching(self):
-        for bad in ("Bash(rm:*)", "Bash(kill:*)", "Bash(shutdown:*)", "Bash(sbatch:*)", "/bin/rm -rf /", "/sbin/reboot", "/sbin/poweroff", "/usr/bin/shred /dev/sda", r"\rm -rf /", "helm uninstall my-app", "helm -n prod delete my-release", "gcloud compute instances delete vm-1", "ghpc destroy cluster.yaml"):
+        for bad in ("Bash(rm:*)", "Bash(kill:*)", "Bash(shutdown:*)", "Bash(sbatch:*)", "/bin/rm -rf /", "/sbin/reboot", "/sbin/poweroff", "/usr/bin/shred /dev/sda", r"\rm -rf /", "helm uninstall my-app", "helm -n prod delete my-release", "gcloud compute instances delete vm-1", "ghpc destroy cluster.yaml", "Bash(gcluster job inspect:*)", "Bash(./gcluster job gke-template-extract:*)"):
             self.assertFalse(check_command_safety(bad)[0], f"Expected '{bad}' to be blocked")
-        for good in ("Bash(kubectl:*)", "Bash(sinfo:*)", "Bash(terraform:*)"):
+        for good in ("Bash(kubectl:*)", "Bash(sinfo:*)", "Bash(terraform:*)", "Bash(gcluster cluster describe:*)"):
             self.assertTrue(check_command_safety(good)[0])
         pat_scancel, pat_rm = build_command_pattern("scancel"), build_command_pattern("rm")
         self.assertTrue(pat_scancel.search("my_scancel_script") is None and pat_scancel.search("check_scancel_run") is None and pat_scancel.search("run scancel") is not None)
