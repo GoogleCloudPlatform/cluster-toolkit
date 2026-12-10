@@ -20,6 +20,7 @@ environments (such as gcr.io/cloud-builders/gcloud) without external dependencie
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -40,6 +41,9 @@ def update_job_yaml(
     Returns:
         tuple of (extracted_zones: str, modified_content: str)
     """
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_var):
+        raise ValueError(f"Invalid env_var name: {env_var!r}")
+
     lines = content.splitlines(keepends=True)
 
     # 1. Locate the containers block
@@ -122,7 +126,7 @@ def update_job_yaml(
 
     c_lines = lines[target_start:target_end]
 
-    # 3. Search for EXCLUDE_ZONES inside target container
+    # 3. Search for env_var inside target container
     extracted_val = ""
     value_line_idx = -1
     env_line_idx = -1
@@ -188,6 +192,11 @@ def update_job_yaml(
         return extracted_val, content
 
     # 4. Inject or Update
+    quoted_zones = json.dumps(zones_to_inject)
+
+    def _env_block(ind: str) -> str:
+        return f"{ind}env:\n{ind}- name: {env_var}\n{ind}  value: {quoted_zones}\n"
+
     if value_line_idx != -1:
         old_line = lines[value_line_idx]
         prefix_match = re.match(r"^([ ]*(?:-\s*)?)value:", old_line)
@@ -196,7 +205,7 @@ def update_job_yaml(
             if prefix_match
             else re.match(r"^([ ]*)", old_line).group(1)
         )
-        lines[value_line_idx] = f'{prefix}value: "{zones_to_inject}"\n'
+        lines[value_line_idx] = f"{prefix}value: {quoted_zones}\n"
     elif env_line_idx != -1:
         if first_env_item_indent is not None:
             it_ind = first_env_item_indent
@@ -205,16 +214,12 @@ def update_job_yaml(
             it_ind = env_indent
             val_ind = it_ind + "  "
         injection = (
-            f'{it_ind}- name: {env_var}\n{val_ind}value: "{zones_to_inject}"\n'
+            f"{it_ind}- name: {env_var}\n{val_ind}value: {quoted_zones}\n"
         )
         lines.insert(env_line_idx + 1, injection)
     elif env_empty_idx != -1:
         # Replace empty flow list 'env: []' with block list
-        lines[env_empty_idx] = (
-            f'{env_indent}env:\n'
-            f'{env_indent}- name: {env_var}\n'
-            f'{env_indent}  value: "{zones_to_inject}"\n'
-        )
+        lines[env_empty_idx] = _env_block(env_indent)
     else:
         img_line_idx = -1
         img_ind = None
@@ -227,22 +232,12 @@ def update_job_yaml(
                 img_ind = m.group(1)
                 break
         if img_line_idx != -1:
-            injection = (
-                f'{img_ind}env:\n'
-                f'{img_ind}- name: {env_var}\n'
-                f'{img_ind}  value: "{zones_to_inject}"\n'
-            )
-            lines.insert(img_line_idx + 1, injection)
+            lines.insert(img_line_idx + 1, _env_block(img_ind))
         else:
             c_base_ind = " " * (
                 item_indent + 2 if item_indent is not None else 8
             )
-            injection = (
-                f'{c_base_ind}env:\n'
-                f'{c_base_ind}- name: {env_var}\n'
-                f'{c_base_ind}  value: "{zones_to_inject}"\n'
-            )
-            lines.insert(target_end, injection)
+            lines.insert(target_end, _env_block(c_base_ind))
 
     return extracted_val, "".join(lines)
 

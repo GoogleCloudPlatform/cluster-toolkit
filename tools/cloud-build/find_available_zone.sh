@@ -71,6 +71,10 @@ cleanup_tpu_nodes() {
 	done
 }
 
+is_capacity_error_output() {
+	printf '%s\n' "$1" | grep -i -E -- "RESOURCE[_ ]?EXHAUSTED|INSUFFICIENT_CAPACITY|ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available|not enough resources|resource pool is currently exhausted|stockout" >/dev/null
+}
+
 check_tpu_capacity() {
 	local zone=$1
 	local provisioning_model=$2
@@ -93,7 +97,7 @@ check_tpu_capacity() {
 		fi
 
 		if ! tpu_create_output=$("${gcloud_tpu_cmd[@]}" 2>&1); then
-			if echo "${tpu_create_output}" | grep -i -E -- "RESOURCE[_ ]?EXHAUSTED|INSUFFICIENT_CAPACITY|ZONE_RESOURCE_POOL_EXHAUSTED|not enough resources|stockout" >/dev/null; then
+			if is_capacity_error_output "${tpu_create_output}"; then
 				echo "INFO: Insufficient TPU capacity in ${zone} (${provisioning_model})."
 			else
 				echo "ERROR: Unexpected error during TPU create in ${zone} (${provisioning_model}): ${tpu_create_output}" >&2
@@ -178,10 +182,10 @@ check_vm_capacity() {
 			cleanup_vm_instances "${PROJECT_ID}" "${zone}" "${FULL_INSTANCE_PREFIX}"
 		fi
 	else
-		if [[ "${create_output}" != *"INSUFFICIENT_CAPACITY"* && "${create_output}" != *"ZONE_RESOURCE_POOL_EXHAUSTED"* ]]; then
-			echo "ERROR: Unexpected error during bulk create in ${zone}: ${create_output}" >&2
-		else
+		if is_capacity_error_output "${create_output}"; then
 			echo "INFO: Insufficient VM capacity for bulk create in ${zone} (Model: ${provisioning_model})."
+		else
+			echo "ERROR: Unexpected error during bulk create in ${zone}: ${create_output}" >&2
 		fi
 		cleanup_vm_instances "${PROJECT_ID}" "${zone}" "${FULL_INSTANCE_PREFIX}"
 	fi
@@ -406,7 +410,7 @@ select_lustre_zone() {
 	local region=$1
 	local preferred_zone=${2:-}
 	local candidates
-	candidates=$(echo "${LUSTRE_GCS_CONTENT}" | tr -d '\r' | sed 's/[[:space:]]//g' | grep -x -E -- "${region}-[a-z]" || true)
+	candidates=$(printf '%s\n' "${LUSTRE_ZONES}" | grep -x -E -- "${region}-[a-z]" || true)
 	if [[ -z "${candidates}" ]]; then
 		echo "INFO: No Managed Lustre candidate zones found in region ${region}."
 		return 2
@@ -454,10 +458,6 @@ if [[ "${LUSTRE_ONLY:-false}" == "true" ]]; then
 		echo "ERROR: ZONE must be set when LUSTRE_ONLY=true." >&2
 		exit 1
 	fi
-	if [[ -z "${LUSTRE_OPTIONS_GCS_PATH:-}" ]]; then
-		echo "ERROR: LUSTRE_OPTIONS_GCS_PATH must be set when LUSTRE_ONLY=true." >&2
-		exit 1
-	fi
 fi
 
 SELECTED_ZONE=""
@@ -465,16 +465,11 @@ SELECTED_LUSTRE_ZONE=""
 SUCCESS=false
 
 LUSTRE_ZONES=""
-LUSTRE_GCS_CONTENT=""
 if [[ "${CHECK_LUSTRE:-false}" == "true" || "${LUSTRE_ONLY:-false}" == "true" ]]; then
 	if [[ -n "${LUSTRE_OPTIONS_GCS_PATH:-}" ]]; then
 		echo "INFO: Reading Managed Lustre zones from ${LUSTRE_OPTIONS_GCS_PATH}..."
-		if ! LUSTRE_GCS_CONTENT=$(gcloud storage cat "${LUSTRE_OPTIONS_GCS_PATH}"); then
+		if ! LUSTRE_ZONES=$(gcloud storage cat "${LUSTRE_OPTIONS_GCS_PATH}"); then
 			echo "ERROR: Failed to read ${LUSTRE_OPTIONS_GCS_PATH}." >&2
-			exit 1
-		fi
-		if [[ -z "${LUSTRE_GCS_CONTENT//[[:space:]]/}" ]]; then
-			echo "ERROR: No valid zones found in ${LUSTRE_OPTIONS_GCS_PATH}" >&2
 			exit 1
 		fi
 	else
@@ -483,6 +478,11 @@ if [[ "${CHECK_LUSTRE:-false}" == "true" || "${LUSTRE_ONLY:-false}" == "true" ]]
 			echo "ERROR: Failed to fetch available Lustre locations: ${LUSTRE_ZONES}" >&2
 			exit 1
 		fi
+	fi
+	LUSTRE_ZONES=$(printf '%s\n' "${LUSTRE_ZONES}" | tr -d '\r' | sed 's/[[:space:]]//g; /^$/d')
+	if [[ -z "${LUSTRE_ZONES}" ]]; then
+		echo "ERROR: No valid Managed Lustre zones found." >&2
+		exit 1
 	fi
 fi
 
@@ -555,7 +555,7 @@ else
 				fi
 			fi
 
-			if [[ "${CHECK_LUSTRE:-false}" == "true" && -z "${LUSTRE_OPTIONS_GCS_PATH:-}" ]]; then
+			if [[ "${CHECK_LUSTRE:-false}" == "true" && "${DECOUPLE_LUSTRE_ZONE:-false}" != "true" ]]; then
 				if [[ -n "${LUSTRE_EXCLUDE_ZONES:-}" && "${LUSTRE_EXCLUDE_ZONES}" != "none" ]]; then
 					if [[ " ${LUSTRE_EXCLUDE_ZONES//,/ } " == *" ${ZONE} "* ]]; then
 						echo "INFO: Skipping ${ZONE} - Zone excluded due to known Managed Lustre capacity exhaustion."
@@ -586,7 +586,7 @@ else
 			fi
 
 			# Pre-check that at least one Managed Lustre zone exists in this region before probing compute capacity.
-			if [[ "${CHECK_LUSTRE:-false}" == "true" && -n "${LUSTRE_OPTIONS_GCS_PATH:-}" ]]; then
+			if [[ "${CHECK_LUSTRE:-false}" == "true" && "${DECOUPLE_LUSTRE_ZONE:-false}" == "true" ]]; then
 				lustre_rc=0
 				select_lustre_zone "${REGION}" "${ZONE}" || lustre_rc=$?
 				if [[ "${lustre_rc}" -ne 0 ]]; then
@@ -601,19 +601,10 @@ else
 			fi
 
 			reached_transient_probe=true
-			local_compute_ok=false
 			if [[ "${MACHINE_TYPE}" == "tpu" ]]; then
-				if check_tpu_capacity "${ZONE}" "${PROVISIONING_MODEL}"; then
-					local_compute_ok=true
-				fi
+				check_tpu_capacity "${ZONE}" "${PROVISIONING_MODEL}" || continue
 			else
-				if check_vm_capacity "${ZONE}" "${PROVISIONING_MODEL}"; then
-					local_compute_ok=true
-				fi
-			fi
-
-			if [[ "${local_compute_ok}" != "true" ]]; then
-				continue
+				check_vm_capacity "${ZONE}" "${PROVISIONING_MODEL}" || continue
 			fi
 
 			SELECTED_ZONE="${ZONE}"

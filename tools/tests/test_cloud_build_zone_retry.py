@@ -1175,7 +1175,23 @@ if [[ "$1 $2" == "storage cat" ]]; then
             printf "europe-west1-b\\nus-west3-b\\nus-central1-b\\n"
         fi
     fi
+elif [[ "$1 $2 $3" == "lustre locations list" ]]; then
+    if [[ "${LUSTRE_GCS_MOCK_CONTENT+x}" == "x" ]]; then
+        printf "%b" "${LUSTRE_GCS_MOCK_CONTENT}"
+    else
+        printf "europe-west1-b\\nus-west3-a\\nus-central1-a\\nus-central1-b\\nus-central1-c\\n"
+    fi
 elif [[ "$1 $2 $3" == "compute instances bulk" ]]; then
+    zone=""
+    for arg in "$@"; do
+        if [[ "$arg" == --zone=* ]]; then
+            zone="${arg#--zone=}"
+        fi
+    done
+    if [[ " ${VM_BULK_FAIL_ZONES:-} " == *" ${zone} "* ]]; then
+        echo "ERROR: (gcloud.compute.instances.bulk-create) RESOURCE_EXHAUSTED: no capacity" >&2
+        exit 1
+    fi
     exit 0
 elif [[ "$1 $2 $3" == "compute instances list" ]]; then
     echo "test-123456-01"
@@ -1254,6 +1270,8 @@ fi
             "PROVISIONING_MODEL",
             "ZONE",
             "LUSTRE_ONLY",
+            "DECOUPLE_LUSTRE_ZONE",
+            "LUSTRE_OPTIONS_GCS_PATH",
             "EXCLUDE_ZONES",
             "LUSTRE_EXCLUDE_ZONES",
         ):
@@ -1268,9 +1286,9 @@ fi
                 "NUM_NODES": "2",
                 "MIN_NODES": "2",
                 "CHECK_LUSTRE": "true",
+                "DECOUPLE_LUSTRE_ZONE": "true",
                 "REQUIRED_LUSTRE_GB": "18000",
                 "OPTIONS_GCS_PATH": "gs://bucket/compute.txt",
-                "LUSTRE_OPTIONS_GCS_PATH": "gs://bucket/lustre.txt",
             }
         )
         env.update(extra_env)
@@ -1447,7 +1465,7 @@ exit 0
         return res, env_map
 
     def test_lustre_only_mode_without_check_lustre_set(self):
-        """LUSTRE_ONLY=true still loads LUSTRE_OPTIONS_GCS_PATH even when CHECK_LUSTRE is false."""
+        """LUSTRE_ONLY=true still loads Lustre zones even when CHECK_LUSTRE is false."""
         res = self._run_find_available_zone_with_mock(
             {
                 "CHECK_LUSTRE": "false",
@@ -1460,19 +1478,35 @@ exit 0
         self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
 
     def test_lustre_only_mode_fails_fast_without_gcloud_calls(self):
-        """LUSTRE_ONLY=true validates ZONE and LUSTRE_OPTIONS_GCS_PATH before any gcloud call."""
+        """LUSTRE_ONLY=true validates ZONE before any gcloud call (LUSTRE_OPTIONS_GCS_PATH is optional)."""
         call_log = os.path.join(self.test_dir, "gcloud_failfast.log")
         with self.assertRaises(subprocess.CalledProcessError) as ctx:
             self._run_find_available_zone_with_mock(
                 {
                     "GCLOUD_CALL_LOG": call_log,
                     "LUSTRE_ONLY": "true",
-                    "ZONE": "us-central1-c",
-                    "LUSTRE_OPTIONS_GCS_PATH": "",
                 }
             )
-        self.assertIn("LUSTRE_OPTIONS_GCS_PATH must be set", ctx.exception.stderr)
+        self.assertIn("ZONE must be set when LUSTRE_ONLY=true", ctx.exception.stderr)
         self.assertFalse(os.path.exists(call_log))
+
+    def test_lustre_options_gcs_path_optional_override(self):
+        """Optional LUSTRE_OPTIONS_GCS_PATH overrides gcloud lustre locations list."""
+        call_log = os.path.join(self.test_dir, "gcloud_override.log")
+        res = self._run_find_available_zone_with_mock(
+            {
+                "GCLOUD_CALL_LOG": call_log,
+                "LUSTRE_ONLY": "true",
+                "ZONE": "us-central1-c",
+                "LUSTRE_OPTIONS_GCS_PATH": "gs://bucket/lustre.txt",
+            }
+        )
+        self.assertIn("OUT_ZONE=us-central1-c", res.stdout)
+        self.assertIn("OUT_LUSTRE_ZONE=us-central1-c", res.stdout)
+        with open(call_log, "r", encoding="utf-8") as f:
+            calls = f.read()
+        self.assertIn("storage cat gs://bucket/lustre.txt", calls)
+        self.assertNotIn("lustre locations list", calls)
 
     def test_submit_script_e2e_routes_lustre_exhaustion_without_excluding_compute_zone(self):
         """E2E: Lustre stockout adds LUSTRE_EXCLUDE_ZONES without adding EXCLUDE_ZONES."""
@@ -1692,15 +1726,29 @@ spec:
         self.assertIn("Couldn't find a zone to deploy", ctx.exception.stderr)
 
     def test_dynamic_mode_whitespace_only_lustre_gcs_fails_fast(self):
-        """Whitespace-only LUSTRE_GCS_CONTENT triggers immediate empty-file error."""
+        """Whitespace-only Lustre zones list triggers immediate empty-list error."""
         with self.assertRaises(subprocess.CalledProcessError) as ctx:
             self._run_find_available_zone_with_mock(
                 {
+                    "LUSTRE_OPTIONS_GCS_PATH": "gs://bucket/lustre.txt",
                     "LUSTRE_GCS_MOCK_CONTENT": "   \t\r\n  \n",
                 }
             )
-        self.assertIn("No valid zones found", ctx.exception.stderr)
+        self.assertIn("No valid Managed Lustre zones found", ctx.exception.stderr)
         self.assertNotIn("Couldn't find a zone to deploy", ctx.exception.stderr)
+
+    def test_check_vm_capacity_suppresses_resource_exhausted_output(self):
+        """check_vm_capacity suppresses raw RESOURCE_EXHAUSTED stderr via shared helper."""
+        res = self._run_find_available_zone_with_mock(
+            {
+                "CHECK_LUSTRE": "false",
+                "COMPUTE_GCS_MOCK_CONTENT": "us-central1-a\nus-central1-b\n",
+                "VM_BULK_FAIL_ZONES": "us-central1-a",
+            }
+        )
+        self.assertIn("OUT_ZONE=us-central1-b", res.stdout)
+        self.assertIn("Insufficient VM capacity for bulk create in us-central1-a", res.stdout)
+        self.assertNotIn("RESOURCE_EXHAUSTED", res.stderr)
 
     def test_dynamic_mode_static_elimination_fails_fast_without_lock_hold(self):
         """Dynamic builds eliminated statically before any quota/capacity probe fail fast."""
@@ -1888,13 +1936,16 @@ spec:
         self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_non_cap)
 
     def test_inject_lustre_zone_helper_and_build_yamls(self):
-        """inject_lustre_zone.sh injects zone into blueprints and is used by all 9 ml-*.yaml builds."""
+        """inject_lustre_zone.sh validates zone, ignores comments, and is used by all 9 ml-*.yaml builds."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
         inject_script = os.path.join(repo_dir, "tools", "cloud-build", "inject_lustre_zone.sh")
 
         bp_file = os.path.join(self.test_dir, "bp.yaml")
         with open(bp_file, "w", encoding="utf-8") as f:
-            f.write("vars:\n  remote_mount: lustrefs\n  lustre_size_gib: 18000\n")
+            f.write(
+                "# Example: remote_mount: lustrefs\n"
+                "vars:\n  remote_mount: lustrefs\n  lustre_size_gib: 18000\n"
+            )
 
         subprocess.run(["bash", inject_script, bp_file, "us-central1-a"], check=True)
         with open(bp_file, "r", encoding="utf-8") as f:
@@ -1908,6 +1959,15 @@ spec:
         )
         self.assertNotEqual(res_empty.returncode, 0)
         self.assertIn("ERROR: LUSTRE_ZONE not found", res_empty.stderr)
+
+        for bad_zone in ("examples/foo/bp.yaml", "us-central1-a&bad", "us-central1-a\ninjected: true"):
+            res_bad = subprocess.run(
+                ["bash", inject_script, bp_file, bad_zone],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("ERROR: Invalid LUSTRE_ZONE format", res_bad.stderr)
 
         for fname in (
             "ml-a3-highgpu-onspot-slurm.yaml",
@@ -1926,10 +1986,34 @@ spec:
             with open(build_path, "r", encoding="utf-8") as f:
                 content = f.read()
             self.assertIn('tools/cloud-build/inject_lustre_zone.sh "\\$$BLUEPRINT" "\\$$LUSTRE_ZONE"', content)
+            self.assertIn("- name: DECOUPLE_LUSTRE_ZONE", content)
+            self.assertNotIn("LUSTRE_OPTIONS_GCS_PATH", content)
             self.assertNotIn("Failed to inject LUSTRE_ZONE", content)
 
-    def test_wait_for_available_zone_disables_xtrace_in_subshell(self):
-        """wait_for_available_zone.sh disables xtrace in subshell without mutating caller."""
+    def test_update_job_exclude_zones_validates_env_var_and_escapes_value(self):
+        """update_job_exclude_zones.py rejects invalid env_var names and JSON-escapes values."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("update_job_exclude_zones", UPDATE_SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        for bad_name in ("BAD-NAME", "FOO\nbar", "1INVALID", ""):
+            with self.assertRaises(ValueError):
+                mod.update_job_yaml(SAMPLE_JOB_YAML, "us-central1-a", env_var=bad_name)
+
+        _, updated_yaml = mod.update_job_yaml(
+            SAMPLE_JOB_YAML, 'us-central1-a "quoted"\nline2', env_var="LUSTRE_EXCLUDE_ZONES"
+        )
+        parsed = yaml.safe_load(updated_yaml)
+        runner = next(
+            c for c in parsed["spec"]["template"]["spec"]["containers"] if c["name"] == "runner"
+        )
+        env_map = {e["name"]: e["value"] for e in runner["env"]}
+        self.assertEqual(env_map["LUSTRE_EXCLUDE_ZONES"], 'us-central1-a "quoted"\nline2')
+
+    def test_wait_for_available_zone_disables_xtrace_and_escapes_exports(self):
+        """wait_for_available_zone.sh disables xtrace and uses printf '%q' for exports."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
         wait_script = os.path.join(
             repo_dir, "tools", "cloud-build", "wait_for_available_zone.sh"
@@ -1937,15 +2021,38 @@ spec:
         with open(wait_script, "r", encoding="utf-8") as f:
             content = f.read()
         self.assertIn("\t\tset +x\n\t\tsource /workspace/tools/cloud-build/find_available_zone.sh", content)
+        self.assertIn("printf 'export ZONE=%q\\n'", content)
+        self.assertIn("printf 'export LUSTRE_ZONE=%q\\n'", content)
+        self.assertIn("printf 'export PROVISIONING_MODEL=%q\\n'", content)
 
-    def test_filter_zone_options_regional_lustre_and_managedlustre_sync(self):
-        """filter-zone-options.yaml allows regional Lustre for cross-zone builds and syncs managedlustreoptions.txt."""
+        marker = os.path.join(self.test_dir, "injected")
+        export_file = os.path.join(self.test_dir, "zone_export.sh")
+        probe = f'SPOT$(touch "{marker}")'
+        res = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'printf \'export PROVISIONING_MODEL=%q\\n\' "$1" > "$2"; source "$2"; printf "%s" "$PROVISIONING_MODEL"',
+                "_",
+                probe,
+                export_file,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(res.stdout, probe)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_filter_zone_options_regional_lustre_without_gcs_sync(self):
+        """filter-zone-options.yaml allows regional Lustre for DECOUPLE_LUSTRE_ZONE without managedlustreoptions.txt."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
         filter_yaml = os.path.join(repo_dir, "tools", "cloud-build", "filter-zone-options.yaml")
         with open(filter_yaml, "r", encoding="utf-8") as f:
             doc = yaml.safe_load(f)
 
         script = doc["steps"][0]["args"][1]
+        self.assertNotIn("sync_lustre_options", script)
         script = script.replace("${_GCS_BUCKET}", "gs://hpc-ctk1357").replace("$$", "$")
 
         work_dir = os.path.join(self.test_dir, "work")
@@ -1960,7 +2067,7 @@ spec:
             f.write(
                 "tags:\n- m.managed-lustre\nenv:\n"
                 "- name: OPTIONS_GCS_PATH\n  value: \"gs://${OPTIONS_BUCKET}/a4highoptions.txt\"\n"
-                "- name: LUSTRE_OPTIONS_GCS_PATH\n  value: \"gs://hpc-ctk1357/managedlustreoptions.txt\"\n"
+                "- name: DECOUPLE_LUSTRE_ZONE\n  value: \"true\"\n"
             )
         with open(os.path.join(builds_dir, "pfs-managed-lustre-vm.yaml"), "w", encoding="utf-8") as f:
             f.write(
@@ -2008,12 +2115,10 @@ fi
             a4_zones = f.read().splitlines()
         with open(os.path.join(gcs_dir, "exactoptions.txt"), "r", encoding="utf-8") as f:
             exact_zones = f.read().splitlines()
-        with open(os.path.join(gcs_dir, "managedlustreoptions.txt"), "r", encoding="utf-8") as f:
-            lustre_zones = f.read().splitlines()
 
         self.assertEqual(a4_zones, ["europe-north1-b"])
         self.assertEqual(exact_zones, ["europe-north1-a"])
-        self.assertEqual(lustre_zones, ["europe-north1-a", "europe-north1-c", "us-west3-c"])
+        self.assertFalse(os.path.exists(os.path.join(gcs_dir, "managedlustreoptions.txt")))
 
 
 if __name__ == "__main__":

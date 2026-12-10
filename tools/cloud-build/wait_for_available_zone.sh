@@ -40,10 +40,10 @@ while true; do
 		set +x
 		source /workspace/tools/cloud-build/find_available_zone.sh
 		# If it succeeds, these lines will execute and save the exports.
-		echo "export ZONE=\"${ZONE}\"" >"$ZONE_EXPORT"
-		echo "export LUSTRE_ZONE=\"${LUSTRE_ZONE:-}\"" >>"$ZONE_EXPORT"
+		printf 'export ZONE=%q\n' "${ZONE}" >"$ZONE_EXPORT"
+		printf 'export LUSTRE_ZONE=%q\n' "${LUSTRE_ZONE:-}" >>"$ZONE_EXPORT"
 		if [[ -n "${PROVISIONING_MODEL:-}" ]]; then
-			echo "export PROVISIONING_MODEL=\"${PROVISIONING_MODEL}\"" >>"$ZONE_EXPORT"
+			printf 'export PROVISIONING_MODEL=%q\n' "${PROVISIONING_MODEL}" >>"$ZONE_EXPORT"
 		fi
 	) 2>&1 | tee "$ZONE_OUTPUT"
 

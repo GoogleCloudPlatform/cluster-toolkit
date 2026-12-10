@@ -77,7 +77,7 @@ steps:
           echo "  Filestore is required"
         fi
         if grep -q "m.managed-lustre" "$$yaml"; then
-          if grep -q 'name: LUSTRE_OPTIONS_GCS_PATH' "$$yaml"; then
+          if grep -q 'name: DECOUPLE_LUSTRE_ZONE' "$$yaml"; then
             NEEDS_REGIONAL_LUSTRE["$$FILE_NAME"]=1
             echo "  Regional Managed Lustre is required"
           else
@@ -189,22 +189,9 @@ steps:
       fi
     }
 
-    # Sync managedlustreoptions.txt with standard GCP Lustre zones from AVAILABLE_LUSTRE
-    sync_lustre_options() {
-      echo "=== Syncing managedlustreoptions.txt ==="
-      echo "$${AVAILABLE_LUSTRE}" | tr -d '\r' | grep -E '^[a-z]+-[a-z0-9]+-[a-z]$$' | sort -u > "lustre_zones.txt" || true
-      if [ -s "lustre_zones.txt" ]; then
-        gcloud storage cp "lustre_zones.txt" "$${GCS_BUCKET}/managedlustreoptions.txt"
-        echo "  Updated $${GCS_BUCKET}/managedlustreoptions.txt"
-      else
-        echo "  WARNING: No standard Lustre zones found. Not updating managedlustreoptions.txt."
-      fi
-    }
-
     # Main execution entry point
     main() {
       fetch_availability
-      sync_lustre_options
       scan_test_requirements
 
       for file in "$${!FOUND_FILES[@]}"; do

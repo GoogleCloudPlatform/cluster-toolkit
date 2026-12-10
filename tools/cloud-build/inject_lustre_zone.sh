@@ -31,6 +31,11 @@ if [ -z "${LUSTRE_ZONE_VAL}" ]; then
 	exit 1
 fi
 
+if [[ ! "${LUSTRE_ZONE_VAL}" =~ ^[a-z]+-[a-z0-9]+-[a-z][a-z0-9]*$ ]]; then
+	echo "ERROR: Invalid LUSTRE_ZONE format: ${LUSTRE_ZONE_VAL}" >&2
+	exit 1
+fi
+
 if [ ! -f "${BLUEPRINT_FILE}" ]; then
 	echo "ERROR: Blueprint file not found: ${BLUEPRINT_FILE}" >&2
 	exit 1
@@ -38,7 +43,7 @@ fi
 
 sed -i -E "s/^([[:space:]]*)remote_mount: lustrefs([[:space:]]*)$/\1remote_mount: lustrefs\2\n\1zone: ${LUSTRE_ZONE_VAL}/" "${BLUEPRINT_FILE}"
 
-if ! grep -A1 -m1 "remote_mount: lustrefs" "${BLUEPRINT_FILE}" | grep -F -- "zone: ${LUSTRE_ZONE_VAL}" >/dev/null; then
+if ! grep -A1 -m1 -E '^[[:space:]]*remote_mount: lustrefs[[:space:]]*$' "${BLUEPRINT_FILE}" | grep -F -- "zone: ${LUSTRE_ZONE_VAL}" >/dev/null; then
 	echo "ERROR: Failed to inject LUSTRE_ZONE into ${BLUEPRINT_FILE}" >&2
 	exit 1
 fi

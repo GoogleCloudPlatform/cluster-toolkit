@@ -98,8 +98,8 @@ steps:
               value: "true"
             - name: REQUIRED_LUSTRE_GB
               value: "18000"
-            - name: LUSTRE_OPTIONS_GCS_PATH
-              value: "gs://hpc-ctk1357/managedlustreoptions.txt"
+            - name: DECOUPLE_LUSTRE_ZONE
+              value: "true"
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "false"
             - name: ANSIBLE_CONFIG

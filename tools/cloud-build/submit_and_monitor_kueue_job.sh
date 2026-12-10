@@ -87,55 +87,7 @@ inject_exclude_zones_into_job() {
 	local target_env_var=$1
 	local zones_val=$2
 	echo "INFO: Injecting ${target_env_var}='${zones_val}' into ${JOB_FILE} for attempt $((ATTEMPT + 1))..."
-	if [ "$target_env_var" = "EXCLUDE_ZONES" ]; then
-		python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$zones_val"
-	else
-		python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$zones_val" --env-var "$target_env_var"
-	fi
-}
-
-parse_capacity_logs() {
-	local mode=$1
-	awk -v mode="$mode" '
-	BEGIN {
-		cap_re = "(zone_resource_pool_exhausted|does not have enough resources available|not enough resources|resource[_ ]?exhausted|resource pool is currently exhausted|stockout)"
-	}
-	function flush_block(b, lb, is_lustre) {
-		if (b == "") return
-		lb = tolower(b)
-		is_lustre = (lb ~ /with[ \t]+[^\n]*google_lustre_instance/)
-		if (mode == "lustre") {
-			if (is_lustre && lb ~ cap_re) print b
-		} else {
-			if (!is_lustre) print b
-		}
-	}
-	{
-		gsub(/\r/, "")
-		gsub(/\033\[[0-9;]*[A-Za-z]/, "")
-		sub(/^[ \t]*[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+:[0-9]+(\.[0-9]+)?Z:?[ \t]*/, "")
-	}
-	/^[ \t]*(│[ \t]*)?Error:/ {
-		flush_block(block)
-		block = $0
-		next
-	}
-	/^[ \t]*(│[ \t]*)?Warning:/ || /^[ \t]*(╵|╷)[ \t]*$/ {
-		flush_block(block)
-		block = ""
-		next
-	}
-	block != "" {
-		block = block "\n" $0
-		next
-	}
-	mode == "non_lustre" {
-		print $0
-	}
-	END {
-		flush_block(block)
-	}
-	' "$JOB_LOGS" || true
+	python3 "${SCRIPT_DIR}/update_job_exclude_zones.py" --inject --file "$JOB_FILE" --zones "$zones_val" --env-var "$target_env_var"
 }
 
 while true; do
@@ -194,16 +146,99 @@ while true; do
 		exit 1
 	fi
 
-	# Dynamically extract failed zones from the job logs if failure was due to capacity exhaustion.
+	# Dynamically extract failed zones from the job logs in a single streaming awk pass.
 	# Route Managed Lustre resource exhaustion to LUSTRE_EXCLUDE_ZONES and compute exhaustion to EXCLUDE_ZONES independently.
 	FAILED_LUSTRE_ZONE=""
-	LUSTRE_BLOCK=$(parse_capacity_logs "lustre")
-	if [ -n "$LUSTRE_BLOCK" ]; then
-		FAILED_LUSTRE_ZONE=$(echo "$LUSTRE_BLOCK" | tr '[:upper:]' '[:lower:]' | sed -n -E "s/.*resource[_ ]?exhausted: not enough resources available to fulfill the request in (${ZONE_REGEX}).*/\1/p" | tail -n 1 || true)
-		if [ -z "$FAILED_LUSTRE_ZONE" ]; then
-			FAILED_LUSTRE_ZONE=$(sed -n -E "s/.*LUSTRE_ZONE: (${ZONE_REGEX}).*/\1/p" "$JOB_LOGS" | tail -n 1 || true)
-		fi
-	fi
+	FAILED_ZONE=""
+	cap_re_lower=$(printf '%s' "$CAPACITY_PATTERN" | tr '[:upper:]' '[:lower:]')
+	IFS='|' read -r FAILED_LUSTRE_ZONE FAILED_ZONE < <(awk -v cap_re="(${cap_re_lower})" -v zone_re="${ZONE_REGEX}" '
+	function extract_zone(text, re, m) {
+		if (match(text, re)) {
+			m = substr(text, RSTART, RLENGTH)
+			if (match(m, zone_re "$")) {
+				return substr(m, RSTART, RLENGTH)
+			}
+		}
+		return ""
+	}
+	function last_resource_zone(text, re, rest, z) {
+		rest = text
+		z = ""
+		while (match(rest, re)) {
+			z = extract_zone(substr(rest, RSTART, RLENGTH), re)
+			rest = substr(rest, RSTART + RLENGTH)
+		}
+		return z
+	}
+	function flush_block(b, lb, is_lustre, z) {
+		if (b == "") return
+		lb = tolower(b)
+		is_lustre = (lb ~ /with[ \t]+[^\n]*google_lustre_instance/)
+		if (lb ~ cap_re) {
+			z = last_resource_zone(lb, res_zone_re)
+			if (is_lustre) {
+				lustre_cap = 1
+				if (z != "") fl = z
+			} else {
+				compute_cap = 1
+				if (z != "") fc = z
+			}
+		}
+	}
+	BEGIN {
+		res_zone_re = "resource[_ ]?exhausted: not enough resources available to fulfill the request in " zone_re
+		lustre_zone_re = "LUSTRE_ZONE: " zone_re
+		deploy_zone_re = "Deploying in ZONE: " zone_re
+	}
+	{
+		gsub(/\r/, "")
+		gsub(/\033\[[0-9;]*[A-Za-z]/, "")
+		sub(/^[ \t]*[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+:[0-9]+(\.[0-9]+)?Z:?[ \t]*/, "")
+		z = extract_zone($0, lustre_zone_re)
+		if (z != "") last_lustre_zone = z
+		z = extract_zone($0, deploy_zone_re)
+		if (z != "") last_deploy_zone = z
+	}
+	/^[ \t]*(│[ \t]*)?Error:/ {
+		in_warning = 0
+		flush_block(block)
+		block = $0
+		next
+	}
+	/^[ \t]*(│[ \t]*)?Warning:/ {
+		flush_block(block)
+		block = ""
+		in_warning = 1
+		next
+	}
+	/^[ \t]*(╵|╷)[ \t]*$/ {
+		flush_block(block)
+		block = ""
+		in_warning = 0
+		next
+	}
+	block != "" {
+		block = block "\n" $0
+		next
+	}
+	in_warning {
+		next
+	}
+	{
+		ll = tolower($0)
+		if (ll ~ cap_re) {
+			compute_cap = 1
+			z = last_resource_zone(ll, res_zone_re)
+			if (z != "") fc = z
+		}
+	}
+	END {
+		flush_block(block)
+		if (lustre_cap && fl == "") fl = last_lustre_zone
+		if (compute_cap && fc == "") fc = last_deploy_zone
+		printf "%s|%s\n", fl, fc
+	}
+	' "$JOB_LOGS" || true)
 
 	if [ -n "$FAILED_LUSTRE_ZONE" ] && [ -f "$JOB_FILE" ]; then
 		echo "INFO: Detected Managed Lustre capacity/resource exhaustion in zone: ${FAILED_LUSTRE_ZONE}"
@@ -211,21 +246,10 @@ while true; do
 		inject_exclude_zones_into_job "LUSTRE_EXCLUDE_ZONES" "$ACCUMULATED_LUSTRE_EXCLUDE_ZONES"
 	fi
 
-	if [ "$IS_LUSTRE_ONLY" != "true" ]; then
-		NON_LUSTRE_LOGS=$(parse_capacity_logs "non_lustre")
-		FAILED_ZONE=$(echo "$NON_LUSTRE_LOGS" | tr '[:upper:]' '[:lower:]' | sed -n -E "s/.*resource[_ ]?exhausted: not enough resources available to fulfill the request in (${ZONE_REGEX}).*/\1/p" | tail -n 1 || true)
-		if [ -z "$FAILED_ZONE" ]; then
-			# Only fall back to deployed zone if non-Lustre logs confirm a VM/TPU/Filestore/NetApp capacity or stockout error.
-			if echo "$NON_LUSTRE_LOGS" | grep -i -E "$CAPACITY_PATTERN" >/dev/null; then
-				FAILED_ZONE=$(sed -n -E "s/.*Deploying in ZONE: (${ZONE_REGEX}).*/\1/p" "$JOB_LOGS" | tail -n 1 || true)
-			fi
-		fi
-
-		if [ -n "$FAILED_ZONE" ] && [ -f "$JOB_FILE" ]; then
-			echo "INFO: Detected capacity/resource exhaustion in zone: ${FAILED_ZONE}"
-			ACCUMULATED_EXCLUDE_ZONES=$(append_exclude_zone "$ACCUMULATED_EXCLUDE_ZONES" "$FAILED_ZONE")
-			inject_exclude_zones_into_job "EXCLUDE_ZONES" "$ACCUMULATED_EXCLUDE_ZONES"
-		fi
+	if [ "$IS_LUSTRE_ONLY" != "true" ] && [ -n "$FAILED_ZONE" ] && [ -f "$JOB_FILE" ]; then
+		echo "INFO: Detected capacity/resource exhaustion in zone: ${FAILED_ZONE}"
+		ACCUMULATED_EXCLUDE_ZONES=$(append_exclude_zone "$ACCUMULATED_EXCLUDE_ZONES" "$FAILED_ZONE")
+		inject_exclude_zones_into_job "EXCLUDE_ZONES" "$ACCUMULATED_EXCLUDE_ZONES"
 	fi
 
 	sleep "$RETRY_DELAY"
