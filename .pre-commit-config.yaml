@@ -174,6 +174,20 @@ repos:
     files: ^community/cluster-health-check/.*\.go$
     pass_filenames: false
 
+  - id: go-vet-community-gpu-health-recovery
+    name: go-vet-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/.*\.go$
+    pass_filenames: false
+
+  - id: go-vet-community-gpu-health-recovery-kubernetes
+    name: go-vet-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/.*\.go$
+    pass_filenames: false
+
   - id: go-unit-tests-community-health-check
     name: go-unit-tests-community-health-check
     entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/cluster-health-check && go test -timeout 30s -short -v ./...'
@@ -224,7 +238,7 @@ repos:
   hooks:
   - id: go-fmt
   - id: go-vet
-    exclude: ^community/cluster-health-check/
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
   - id: go-mod-tidy
 # Disabled temporarily due to https://github.com/go-critic/go-critic/issues/1388
 # - repo: https://github.com/tekwizely/pre-commit-golang
