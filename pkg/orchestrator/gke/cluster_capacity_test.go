@@ -1261,7 +1261,7 @@ func TestGetNodeCount(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterZones = tt.locations
 			})
 			result := orc.getNodeCount(tt.np)

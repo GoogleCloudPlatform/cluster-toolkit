@@ -43,7 +43,6 @@ import (
 	gcs "google.golang.org/api/storage/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -893,8 +892,8 @@ type wantGatewayManifest struct {
 
 func assertGatewayManifest(t *testing.T, manifest string, want wantGatewayManifest) {
 	t.Helper()
-	if err := ValidateJobSetManifest(manifest); err != nil {
-		t.Fatalf("ValidateJobSetManifest() failed for gateway manifest: %v\n%s", err, manifest)
+	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
+		t.Fatalf("k8s.ValidateJobSetManifest() failed for gateway manifest: %v\n%s", err, manifest)
 	}
 	docs := k8stest.SplitManifestDocs(t, manifest)
 	pv := k8stest.FindDoc(t, docs, "PersistentVolume")
@@ -1059,7 +1058,7 @@ func TestGCSFuseProfile_TemplateQuotesInjectedValues(t *testing.T) {
 
 // profileStorageManager returns a StorageManager whose namespace is preset so no cluster call is made.
 func profileStorageManager(customTemplatesPath string) *k8s.StorageManager {
-	return (newTestOrchestrator("", func(o *GKEOrchestrator) {
+	return (newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.CustomTemplatesPath = customTemplatesPath
 		o.client.Namespace = "default"
 	})).newStorageManager()
@@ -1371,7 +1370,7 @@ func TestGCSFuseGatewayNaming_LossySanitizationIsCollisionFree(t *testing.T) {
 }
 
 func TestGCSFuseProfile_BackwardCompatibility(t *testing.T) {
-	sm := newTestOrchestrator("").newStorageManager()
+	sm := newTestOrchestrator().newStorageManager()
 	infos, manifests, err := sm.ProcessMounts(
 		[]string{"gs://logs/run1;/logs;rw;options=implicit-dirs"},
 		orchestrator.JobDefinition{})
@@ -1531,14 +1530,14 @@ func TestGCSFuseProfile_DivergentOptionsCreateSeparateGateways(t *testing.T) {
 }
 
 func TestGCSFuseProfile_ResolveNamespaceErrors(t *testing.T) {
-	errSM := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	errSM := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.KubeClient = &k8stest.MockKubeClient{Err: fmt.Errorf("kubeconfig broken")}
 	}).newStorageManager()
 	if _, _, err := errSM.ProcessMounts([]string{"gs://bkt;/data;profile=training"}, orchestrator.JobDefinition{}); err == nil || !strings.Contains(err.Error(), "failed to resolve namespace for storage gateway") {
 		t.Errorf("expected failed to resolve namespace error, got: %v", err)
 	}
 
-	emptySM := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	emptySM := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.KubeClient = &k8stest.MockKubeClient{ExplicitEmpty: true}
 	}).newStorageManager()
 	if _, _, err := emptySM.ProcessMounts([]string{"gs://bkt;/data;profile=training"}, orchestrator.JobDefinition{}); err == nil || !strings.Contains(err.Error(), "Specify one explicitly with --gke-namespace") {
@@ -1638,7 +1637,7 @@ func TestProcessMounts_Filestore_SameInstanceTwoSpellings(t *testing.T) {
 }
 
 func TestInlineAttributes_RenderedIntoInlineCSIVolume(t *testing.T) {
-	sm := newTestOrchestrator("").newStorageManager()
+	sm := newTestOrchestrator().newStorageManager()
 
 	infos, manifests, err := sm.ProcessMounts(
 		[]string{"gs://my-bucket;/data;attributes=fileCacheCapacity=100Gi"},
@@ -1666,7 +1665,7 @@ func TestInlineAttributes_RenderedIntoInlineCSIVolume(t *testing.T) {
 func TestBuildVolumeSpec_AttributesOnlyApplyToInlineGCSFuse(t *testing.T) {
 	attrs := map[string]string{"fileCacheCapacity": "100Gi"}
 
-	spec := buildVolumeSpec(k8s.MountInfo{
+	spec := buildGCSFuseVolumeSpec(k8s.MountInfo{
 		Name: "vol-0", Source: "gs://my-bucket", Type: "gcsfuse",
 		ReadOnly: true, Options: "implicit-dirs", Attributes: attrs,
 	})
@@ -1687,14 +1686,15 @@ func TestBuildVolumeSpec_AttributesOnlyApplyToInlineGCSFuse(t *testing.T) {
 		t.Errorf("volumeAttributes = %#v, want %#v", got, want)
 	}
 
-	pvcSpec := buildVolumeSpec(k8s.MountInfo{
+	opts := &k8s.ManifestOptions{}
+	addVolumeOptions(opts, []k8s.MountInfo{{
 		Name: "vol-1", Source: "gcluster-gcsfuse-my-bucket-training", Type: "pvc", Attributes: attrs,
-	})
-	if _, leaked := pvcSpec["csi"]; leaked {
-		t.Errorf("attributes leaked onto a PVC volume: %#v", pvcSpec)
+	}})
+	if strings.Contains(opts.VolumesYAML, "csi:") || strings.Contains(opts.VolumesYAML, "fileCacheCapacity") {
+		t.Errorf("attributes leaked onto a PVC volume:\n%s", opts.VolumesYAML)
 	}
-	if _, ok := pvcSpec["persistentVolumeClaim"]; !ok {
-		t.Errorf("expected persistentVolumeClaim, got %#v", pvcSpec)
+	if !strings.Contains(opts.VolumesYAML, "persistentVolumeClaim:") {
+		t.Errorf("expected persistentVolumeClaim:\n%s", opts.VolumesYAML)
 	}
 }
 
@@ -1841,24 +1841,6 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		ns      = "ml-team"
 	)
 
-	t.Run("verifyStorageGateways and rollBackJob pin context", func(t *testing.T) {
-		mock := gatewayMock(nil)
-		mock.DeleteJobSetErr = fmt.Errorf("delete forbidden")
-		g := newTestGKEOrchestrator(nil)
-		g.client.KubeClient = mock
-		g.client.KubeContext = kubeCtx
-		g.client.Namespace = ns
-		g.client.DynClient = nopDynamicClient{}
-		manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + pvcName + "\n"
-		err := g.verifyStorageGateways(manifest, "train-job")
-		wantPVC := "kubectl --context " + kubeCtx + " delete pvc " + pvcName + " -n " + ns + " --ignore-not-found"
-		wantPV := "kubectl --context " + kubeCtx + " delete pv " + k8s.SanitizePVCName(pvcName+"-"+ns) + " --ignore-not-found"
-		wantJob := "kubectl --context " + kubeCtx + " delete jobset train-job -n " + ns
-		if err == nil || !strings.Contains(err.Error(), wantPVC) || !strings.Contains(err.Error(), wantPV) || !strings.Contains(err.Error(), wantJob) {
-			t.Fatalf("verifyStorageGateways() = %v, want %q, %q, and %q", err, wantPVC, wantPV, wantJob)
-		}
-	})
-
 	t.Run("deleteStorageGateway PV delete failure logs pinned context", func(t *testing.T) {
 		pvc := gatewayPVC(pvcName, pvName, time.Hour)
 		pvc.SetUID("pvc-uid")
@@ -1881,7 +1863,6 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		defer restore()
 		if err := g.client.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, k8s.CancelConfig{
 			ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
-			SkipSliceTeardownProbe:    true,
 		}); err != nil {
 			t.Fatalf("CancelJob() err = %v", err)
 		}
@@ -2117,7 +2098,7 @@ func TestCollectProfileMounts(t *testing.T) {
 		},
 	}
 
-	cloud := newTestCloud(newTestOrchestrator(""))
+	cloud := newTestCloud(newTestOrchestrator())
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, _, err := cloud.collectPreflightMounts(tt.mounts)
@@ -2132,7 +2113,7 @@ func TestCollectProfileMounts(t *testing.T) {
 }
 
 func TestCollectProfileMountsInvalidMount(t *testing.T) {
-	cloud := newTestCloud(newTestOrchestrator(""))
+	cloud := newTestCloud(newTestOrchestrator())
 	if _, _, err := cloud.collectPreflightMounts([]string{"gs://bkt;/data;profile=bogus"}); err == nil || !strings.Contains(err.Error(), "unsupported storage profile") {
 		t.Fatalf("collectPreflightMounts() = %v, want unsupported storage profile error", err)
 	}
@@ -2389,7 +2370,7 @@ func TestRunStorageProfilePreflightBucketRegionMismatch(t *testing.T) {
 }
 
 func TestCollectProfileMountsSplitsSubPath(t *testing.T) {
-	cloud := newTestCloud(newTestOrchestrator(""))
+	cloud := newTestCloud(newTestOrchestrator())
 	got, _, err := cloud.collectPreflightMounts([]string{"gs://bkt/sub/dir;/data;ro;profile=serving", "gs://bkt;/other;ro;profile=serving"})
 	if err != nil {
 		t.Fatalf("collectPreflightMounts() unexpected error: %v", err)
@@ -3090,101 +3071,6 @@ func assertRequested(t *testing.T, paths []string, wantParts ...string) {
 	t.Errorf("requested paths %v, want one containing %v", paths, wantParts)
 }
 
-const verifyClaim = "gcluster-gcsfuse-new-training-aaaaaa"
-
-var verifyManifest = `apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ` + verifyClaim + `
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: my-own-pvc
----
-apiVersion: jobset.x-k8s.io/v1alpha2
-kind: JobSet
-metadata:
-  name: job-new
-`
-
-func TestManifestGatewayClaims(t *testing.T) {
-	if got := manifestGatewayClaims(verifyManifest); !reflect.DeepEqual(got, []string{verifyClaim}) {
-		t.Errorf("manifestGatewayClaims() = %v, want [%s]", got, verifyClaim)
-	}
-	if got := manifestGatewayClaims("kind: JobSet\nmetadata:\n  name: x\n"); len(got) != 0 {
-		t.Errorf("manifestGatewayClaims() without gateways = %v, want none", got)
-	}
-}
-
-func TestVerifyStorageGateways(t *testing.T) {
-	freshPVC := func() unstructured.Unstructured { return gatewayPVC(verifyClaim, verifyClaim+"-default", time.Second) }
-	terminating := freshPVC()
-	terminating.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
-	tests := []struct {
-		name         string
-		pvc          *unstructured.Unstructured
-		pvClaimUID   string
-		rollbackErr  error
-		wantErr      []string
-		wantRollback bool
-	}{
-		{name: "healthy gateway keeps the job and leaves other gateways alone", pvc: func() *unstructured.Unstructured { p := freshPVC(); return &p }()},
-		{name: "gateway deleted by a concurrent cleanup rolls back", wantErr: []string{`job "job-new" was not started`, "concurrent cleanup"}, wantRollback: true},
-		{name: "terminating gateway rolls back", pvc: &terminating, wantErr: []string{"was not started"}, wantRollback: true},
-		{name: "gateway PV deleted by a concurrent cleanup rolls back", pvc: func() *unstructured.Unstructured {
-			p := gatewayPVC(verifyClaim, "gone-pv", time.Second)
-			return &p
-		}(), wantErr: []string{"was not started", "kubectl delete pv gone-pv --ignore-not-found"}, wantRollback: true},
-		{name: "PV still bound to a deleted claim rolls back", pvc: func() *unstructured.Unstructured { p := freshPVC(); return &p }(), pvClaimUID: "old-uid", wantErr: []string{"was not started", "kubectl delete pvc " + verifyClaim + " -n default"}, wantRollback: true},
-		{name: "PV bound to this claim keeps the job", pvc: func() *unstructured.Unstructured { p := freshPVC(); return &p }(), pvClaimUID: "new-uid"},
-		{name: "failed rollback tells the user how to clean up", rollbackErr: fmt.Errorf("forbidden"), wantErr: []string{"kubectl delete jobset job-new -n default", "forbidden"}, wantRollback: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			mock := gatewayMock(nil)
-			mock.DeleteJobSetErr = tc.rollbackErr
-			if tc.pvc != nil {
-				tc.pvc.SetUID("new-uid")
-				mock.Objects["persistentvolumeclaims"] = append(mock.Objects["persistentvolumeclaims"], *tc.pvc)
-			}
-			pv := managedStorageObject("PersistentVolume", verifyClaim+"-default")
-			if tc.pvClaimUID != "" {
-				pv.Object["spec"] = map[string]interface{}{"claimRef": map[string]interface{}{"uid": tc.pvClaimUID}}
-			}
-			mock.Objects["persistentvolumes"] = append(mock.Objects["persistentvolumes"], *pv)
-			g := newTestOrchestrator("", func(o *GKEOrchestrator) {
-				o.client.KubeClient = mock
-				o.client.Namespace = "default"
-				o.client.DynClient = nopDynamicClient{}
-			})
-			err := g.verifyStorageGateways(verifyManifest, "job-new")
-			if tc.wantErr == nil && err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			for _, want := range tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("error %v missing %q", err, want)
-				}
-			}
-			if got := slices.Contains(mock.DeletedJobSets, "job-new"); got != tc.wantRollback {
-				t.Errorf("rolled back = %v, want %v", got, tc.wantRollback)
-			}
-			assertDeleted(t, mock, nil, nil)
-		})
-	}
-}
-
-func TestVerifyStorageGateways_NoGatewaysIsANoOp(t *testing.T) {
-	mock := gatewayMock(nil)
-	if err := (newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.KubeClient = mock
-	})).verifyStorageGateways("kind: JobSet\nmetadata:\n  name: x\n", "x"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	assertDeleted(t, mock, nil, nil)
-}
-
 func TestProcessMounts_GCSFuseBackedPVC(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -3755,58 +3641,10 @@ func TestValidateClusterMounts_OffCloudGuards(t *testing.T) {
 	}
 }
 
-func assertTypeK8sCloudMountRejected(t *testing.T, sm *k8s.StorageManager, mockExec *k8stest.MockExecutor, proj, mount string) {
-	t.Helper()
-	err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
-		ProjectID: proj,
-		RawMounts: []string{mount},
-	})
-	if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI") || !strings.Contains(err.Error(), "is only supported on GKE clusters") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
-		t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI GKE-only error naming nfs://", mount, proj, err)
-	}
-	if strings.Contains(err.Error(), "requires a GCP project") {
-		t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", mount, proj, err)
-	}
-	if len(mockExec.Calls) != 0 {
-		t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", mount, proj, mockExec.Calls)
-	}
-}
-
-func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T) {
-	for _, proj := range []string{"ar-build-proj", ""} {
-		mockExec := k8stest.NewMockExecutor(nil)
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.projectID = proj
-		sm := orc.newStorageManager()
-		for _, m := range []string{"gs://my-bkt;/data", "gs://my-bkt;/data;profile=training", "filestore://my-inst/share;/data"} {
-			assertTypeK8sCloudMountRejected(t, sm, mockExec, proj, m)
-		}
-	}
-
-	// Positive allow-path: nfs:// on a TypeK8s orchestrator proceeds to cluster RBAC preflight.
-	nfsExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		k8stest.NFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
-	})
-	orc := newTestGKEOrchestrator(nfsExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.projectID = "ar-build-proj"
-	sm := orc.newStorageManager()
-	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
-		ProjectID: "ar-build-proj",
-		RawMounts: []string{"nfs://10.0.0.1/exports;/data"},
-	}); err != nil {
-		t.Fatalf("ValidateClusterMounts(nfs://) on TypeK8s unexpected error: %v", err)
-	}
-	if len(nfsExec.Calls) != 1 {
-		t.Errorf("ValidateClusterMounts(nfs://) on TypeK8s calls = %v, want 1 auth can-i check", nfsExec.Calls)
-	}
-}
-
 func TestValidateClusterMounts_ProgrammaticGKERequiresProjectAndCSIDriver(t *testing.T) {
 	// Programmatic GKE orchestrator (detectedGKE == false, no projectID) requires --project and runs the real CSI check once ProjectID is set.
 	progKC := &k8stest.MockKubeClient{Namespace: "default", GetCounts: map[string]int{}}
-	progOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	progOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.KubeClient = progKC
 	})
 	progSM := progOrc.newStorageManager()
@@ -4289,7 +4127,7 @@ func TestRunStorageProfilePreflightMixedDryRunAndAirGapped(t *testing.T) {
 		t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
 
 		snapshotInline, restoreInline := logging.CaptureForTesting(t)
-		sm := newTestOrchestrator("").newStorageManager()
+		sm := newTestOrchestrator().newStorageManager()
 		if err := sm.RunStorageProfilePreflight([]string{"gs://flat-bkt;/data"}, "proj", "us-central1", false); err != nil {
 			t.Fatalf("inline RunStorageProfilePreflight() unexpected error: %v", err)
 		}
@@ -4361,8 +4199,8 @@ func TestInlineGCSSubPathUsesOnlyDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateGKEManifest() unexpected error: %v", err)
 	}
-	if err := ValidateJobSetManifest(manifest); err != nil {
-		t.Fatalf("ValidateJobSetManifest() rejected inline only-dir JobSet: %v\n%s", err, manifest)
+	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
+		t.Fatalf("k8s.ValidateJobSetManifest() rejected inline only-dir JobSet: %v\n%s", err, manifest)
 	}
 	assertDecodedInlineOnlyDir(t, manifest, wantOpts)
 
@@ -4483,8 +4321,8 @@ func TestGCSFuseProfile_CheckpointingReadOnlyWarns(t *testing.T) {
 
 func assertSharedInlineCSIVolume(t *testing.T, manifest string, wantAttrs map[string]string, wantROByPath map[string]bool) {
 	t.Helper()
-	if err := ValidateJobSetManifest(manifest); err != nil {
-		t.Fatalf("ValidateJobSetManifest() failed: %v\n%s", err, manifest)
+	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
+		t.Fatalf("k8s.ValidateJobSetManifest() failed: %v\n%s", err, manifest)
 	}
 	_, templates := parseStrictJobSetTemplates(t, manifest)
 	if len(templates) == 0 {
@@ -4524,7 +4362,7 @@ func assertPodSpecSharedInlineCSI(t *testing.T, podSpec corev1.PodSpec, wantAttr
 }
 
 func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
-	sm := newTestOrchestrator("").newStorageManager()
+	sm := newTestOrchestrator().newStorageManager()
 
 	t.Run("ro then rw shares one rw CSI volume with sorted options and single warning", func(t *testing.T) {
 		snap, restore := logging.CaptureForTesting(t)
@@ -4629,7 +4467,7 @@ func TestStorageManager_BareUninitializedSkips(t *testing.T) {
 	renderedYAML := "apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: pv-a\nspec:\n  storageClassName: \"\"\n  capacity:\n    storage: 1Ti\n  nfs:\n    path: /export\n    server: 10.0.0.1\n"
 
 	// Bare orchestrator (no kubeClient, no kubeContext) skips cleanly for unit-test callers.
-	bareOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	bareOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Namespace = "default"
 	})
 	bareSM := bareOrc.newStorageManager()
@@ -4649,7 +4487,7 @@ func TestStorageManager_ClientInitErrorsFailFast(t *testing.T) {
 
 	// Real client-init failure (pinned kubeContext + unreadable kubeconfig) MUST fail fast and loud on live PV/PVC/StorageClass preflights.
 	initErr := errors.New("corrupt kubeconfig")
-	brokenOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	brokenOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Namespace = "default"
 		o.client.KubeContext = "gke_proj_loc_clus"
 		o.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, initErr }
@@ -4673,7 +4511,7 @@ func TestStorageManager_ClientInitErrorsFailFast(t *testing.T) {
 func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) {
 	// Broken kube client fails fast on live gs:// CSI check.
 	initErr := errors.New("corrupt kubeconfig")
-	brokenOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	brokenOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Namespace = "default"
 		o.client.KubeContext = "gke_proj_loc_clus"
 		o.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, initErr }
@@ -4836,7 +4674,7 @@ func TestGenerateFilestoreResources_RejectsReleasedGatewayPV(t *testing.T) {
 // withCloud returns a StorageManager for c's orchestrator served by c.
 func withCloud(c *gkeCloudMounts) *k8s.StorageManager {
 	if c.g == nil {
-		c.g = newTestOrchestrator("", func(o *GKEOrchestrator) { o.client.Namespace = "default" })
+		c.g = newTestOrchestrator(func(o *GKEOrchestrator) { o.client.Namespace = "default" })
 	}
 	sm := c.g.client.NewStorageManager(c)
 	c.sm = sm
@@ -4848,21 +4686,13 @@ func newTestCloud(orc *GKEOrchestrator) *gkeCloudMounts {
 }
 
 func TestNewStorageManagerServesGKECloudMounts(t *testing.T) {
-	gkeOrc := newTestOrchestrator(orchestrator.TypeGKE)
+	gkeOrc := newTestOrchestrator()
 	gkeSM := gkeOrc.newStorageManager()
 	if err := gkeSM.ValidateClusterMounts(orchestrator.JobDefinition{
 		ProjectID: "my-proj",
 		RawMounts: []string{"gs://my-bucket;/data"},
 	}); err != nil {
 		t.Fatalf("GKE ValidateClusterMounts(gs://) = %v, want nil", err)
-	}
-	k8sOrc := newTestOrchestrator(orchestrator.TypeK8s)
-	k8sSM := k8sOrc.newStorageManager()
-	if err := k8sSM.ValidateClusterMounts(orchestrator.JobDefinition{
-		ProjectID: "my-proj",
-		RawMounts: []string{"gs://my-bucket;/data"},
-	}); err == nil || !strings.Contains(err.Error(), "is only supported on GKE clusters") {
-		t.Fatalf("K8s ValidateClusterMounts(gs://) = %v, want GKE-only error", err)
 	}
 }
 
@@ -4894,7 +4724,6 @@ func TestValidateClusterMounts_ForbiddenFailsOpenForPVCAndCSIDriverChecks(t *tes
 func TestProcessMounts_GKEDryRunInspectsGCSFuseBackedPVC(t *testing.T) {
 	// GKE dry-run must still inspect PVCs so gke-gcsfuse/volumes is preserved in dry-run manifests.
 	gkeOrc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(gkeOrc, orchestrator.TypeGKE)
 	gkeOrc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{

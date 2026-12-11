@@ -685,31 +685,19 @@ func TestEnsureJobQueueCoverage_PathwaysFlavorAlignment(t *testing.T) {
 	cqJSON := `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue","resourceVersion":"11"},"spec":{"resourceGroups":[{"coveredResources":["google.com/tpu","cpu","memory"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"cpu","nominalQuota":480},{"name":"memory","nominalQuota":"2000G"}]},{"name":"flavor-tpu-v6e-slice","resources":[{"name":"google.com/tpu","nominalQuota":"16"}]}]}]}}`
 	rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
 
-	for _, tc := range []struct {
-		name       string
-		mode       orchestrator.Type
-		wantWrites []string
-		wantCQGets int
-	}{
-		{name: "GKE aligns without re-reading ClusterQueue", mode: orchestrator.TypeGKE, wantWrites: []string{"apply", "replace"}, wantCQGets: 1},
-		{name: "TypeK8s never mutates Kueue", mode: orchestrator.TypeK8s, wantWrites: nil, wantCQGets: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			orc, kc, writtenVerbs, _ := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
-			setTestMode(orc, tc.mode)
-			orc.resolvedHeadNodePool = "pathways-np"
-			orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
+	orc, kc, writtenVerbs, _ := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
+	orc.resolvedHeadNodePool = "pathways-np"
+	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
 
-			job := orchestrator.JobDefinition{IsPathwaysJob: true, KueueQueueName: "user-queue"}
-			if err := orc.ensureJobQueueCoverage(job, k8s.JobProfile{IsTPU: true}); err != nil {
-				t.Fatalf("ensureJobQueueCoverage() err = %v", err)
-			}
-			if !slices.Equal(*writtenVerbs, tc.wantWrites) {
-				t.Errorf("writes = %v, want %v", *writtenVerbs, tc.wantWrites)
-			}
-			if got := kc.GetCounts["clusterqueues"]; got != tc.wantCQGets {
-				t.Errorf("ClusterQueue KubeClient Get count = %d, want %d (no duplicate read)", got, tc.wantCQGets)
-			}
-		})
+	job := orchestrator.JobDefinition{IsPathwaysJob: true, KueueQueueName: "user-queue"}
+	if err := orc.ensureJobQueueCoverage(job, k8s.JobProfile{IsTPU: true}); err != nil {
+		t.Fatalf("ensureJobQueueCoverage() err = %v", err)
+	}
+	wantWrites := []string{"apply", "replace"}
+	if !slices.Equal(*writtenVerbs, wantWrites) {
+		t.Errorf("writes = %v, want %v", *writtenVerbs, wantWrites)
+	}
+	if got := kc.GetCounts["clusterqueues"]; got != 1 {
+		t.Errorf("ClusterQueue KubeClient Get count = %d, want 1 (no duplicate read)", got)
 	}
 }

@@ -106,7 +106,7 @@ func (c *Client) followJobLogs(ns, name, selector string, allContainers bool, st
 		streamCount = max(streamCount, fresh) // pods created while the probe waited
 	}
 	args := buildKubectlLogsArgs(ns, selector, allContainers, true, streamCount, -1)
-	return c.KubectlStream(args...)
+	return c.kubectlStream(args...)
 }
 
 // buildKubectlLogsArgs leaves the container to kubectl unless allContainers is set. kubectl (1.24+) then reads the

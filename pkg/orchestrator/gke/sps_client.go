@@ -226,10 +226,8 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if err != nil {
 		return err
 	}
-	if g.mode != orchestrator.TypeK8s {
-		if err := g.validatePathwaysHeadNodePool(resolved.HeadNodePool, job.ClusterName); err != nil {
-			return err
-		}
+	if err := g.validatePathwaysHeadNodePool(resolved.HeadNodePool, job.ClusterName); err != nil {
+		return err
 	}
 	job.Pathways = resolved
 	g.resolvedHeadNodePool = resolved.HeadNodePool
@@ -283,7 +281,7 @@ func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefi
 // ensureSPSPathwaysFlavorAlignment ensures the target ClusterQueue has a matching Pathways head flavor.
 // Expects prepareSPSWorkload to have already validated and set g.resolvedHeadNodePool and g.capacityLocation.
 func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobDefinition, ns string) error {
-	if job.DryRunManifest != "" || !g.client.KueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" || g.mode == orchestrator.TypeK8s {
+	if job.DryRunManifest != "" || !g.client.KueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" {
 		return nil
 	}
 	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace), "default")
@@ -350,7 +348,7 @@ func (g *GKEOrchestrator) buildSPSClientManifestOptions(job orchestrator.JobDefi
 	if fullImageName != "" {
 		pfpContainers = []string{"workload-container"}
 	}
-	pfpStr, err := g.generatePodFailurePolicy(job.RestartOnExitCodes, pfpContainers...)
+	pfpStr, err := k8s.GeneratePodFailurePolicy(job.RestartOnExitCodes, pfpContainers...)
 	if err != nil {
 		return k8s.ManifestOptions{}, err
 	}
@@ -369,8 +367,8 @@ func (g *GKEOrchestrator) buildSPSClientManifestOptions(job orchestrator.JobDefi
 		Env:                           job.Env,
 		PriorityClassName:             job.PriorityClassName,
 		ServiceAccountName:            job.ServiceAccountName,
-		ImagePullSecrets:              indentYaml(g.generateImagePullSecrets(pullSecrets), 16),
-		PodFailurePolicy:              indentYaml(pfpStr, 12),
+		ImagePullSecrets:              k8s.IndentYAML(k8s.GenerateImagePullSecrets(pullSecrets), 16),
+		PodFailurePolicy:              k8s.IndentYAML(pfpStr, 12),
 		MLDiagnosticsEnabled:          job.MLDiagnosticsEnabled,
 		IsPathwaysJob:                 true,
 		Pathways:                      job.Pathways,
@@ -395,7 +393,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	if err != nil {
 		return "", err
 	}
-	data := g.prepareJobSetTemplateData(opts, workloadContainerCommand(job.CommandToRun), "", false, false)
+	data := g.prepareJobSetTemplateData(opts, k8s.WorkloadContainerCommand(job.CommandToRun), "", false, false)
 	data.PathwaysRMEnabled = false
 	data.PathwaysWorkersEnabled = false
 	data.PathwaysProxyEnabled = true
@@ -410,7 +408,7 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	if err != nil {
 		return "", fmt.Errorf("failed to parse pathways jobset template: %w", err)
 	}
-	data.baseBlocks = baseBlocks
+	data.SetBaseBlocks(baseBlocks)
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", fmt.Errorf("failed to execute pathways jobset template: %w", err)
@@ -418,8 +416,8 @@ func (g *GKEOrchestrator) generateSPSClientManifest(job orchestrator.JobDefiniti
 	if err := validateSPSClientManifest(buf.String(), inst.Endpoint); err != nil {
 		return "", err
 	}
-	manifest := assembleManifest(buf.String(), opts.AdditionalManifests)
-	if err := ValidateJobSetManifest(manifest); err != nil {
+	manifest := k8s.AssembleManifest(buf.String(), opts.AdditionalManifests)
+	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
 		return "", err
 	}
 	return manifest, nil

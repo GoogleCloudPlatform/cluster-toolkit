@@ -79,7 +79,7 @@ func TestKubectlHelpers_PinContext(t *testing.T) {
 	if res := g.KubectlWithTimeout(time.Second, "exec", "pod/p"); res.ExitCode != 0 {
 		t.Errorf("kubectlWithTimeout call was not pinned; calls=%v", rec.Calls)
 	}
-	if err := g.KubectlStream("logs", "-f"); err != nil {
+	if err := g.kubectlStream("logs", "-f"); err != nil {
 		t.Fatal(err)
 	}
 	want := "kubectl --context " + k8stest.TestContext + " logs -f"
@@ -215,7 +215,7 @@ func identKubectlCmdArgIndex(call *ast.CallExpr) int {
 func isAllowedKubectlWrapper(relPath, funcName string) bool {
 	switch relPath {
 	case "k8s/kubectl.go":
-		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "KubectlStream"
+		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "kubectlStream"
 	case "gke/kube_auth.go":
 		return funcName == "probeGKEServerVersion"
 	default:
@@ -254,7 +254,7 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.KubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
+	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.kubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
@@ -361,7 +361,7 @@ func f() {
 			relPath: "k8s/kubectl.go",
 			src: `package k8s
 func Kubectl(args ...string) { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
-func KubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
+func kubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
 func ProbeContext() { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...) }
 func KubectlWithTimeout() { o.Executor.ExecuteCommandWithTimeout(d, "kubectl", "get", "pods") }`,
 			wantSubstrs: []string{

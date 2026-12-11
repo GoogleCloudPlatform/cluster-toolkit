@@ -48,7 +48,7 @@ func (c *Client) findSliceByName(name string) (SliceInfo, bool) {
 }
 
 func (c *Client) findTargetSlices(nodeConstraint map[string]string) ([]SliceInfo, error) {
-	names, err := ParseAffinityValues(TPUSliceNameLabel, strings.TrimSpace(nodeConstraint[TPUSliceNameLabel]))
+	names, err := parseAffinityValues(tpuSliceNameLabel, strings.TrimSpace(nodeConstraint[tpuSliceNameLabel]))
 	if err != nil || len(names) == 0 {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func sliceCandidateMachineType(s SliceInfo, wantType string) string {
 		return s.MachineType
 	}
 	if s.ChipsPerNode > 0 {
-		return DefaultTPUHardwareResolver.InferTPUMachine(cmp.Or(s.TPUType, wantType), "", s.ChipsPerNode)
+		return defaultTPUHardwareResolver.InferTPUMachine(cmp.Or(s.TPUType, wantType), "", s.ChipsPerNode)
 	}
 	return ""
 }
@@ -118,10 +118,10 @@ func validateK8sTPUTopology(machineType, topology string) error {
 		return fmt.Errorf("provided topology has invalid format %q", topology)
 	}
 	mt := strings.ToLower(strings.TrimSpace(machineType))
-	if topology == "1x1x1" && strings.HasPrefix(mt, "tpu7x") && DefaultTPUHardwareResolver.ChipsPerNode(mt) == 1 {
+	if topology == "1x1x1" && strings.HasPrefix(mt, "tpu7x") && defaultTPUHardwareResolver.ChipsPerNode(mt) == 1 {
 		return nil
 	}
-	if DefaultTPUHardwareResolver.IsTPUMachine(mt) {
+	if defaultTPUHardwareResolver.IsTPUMachine(mt) {
 		if err := config.ValidateHardwareRequest(mt, topology); err != nil {
 			// Newer GCE TPU families not yet in config's static 2D/3D shape tables still pass TopologyRegex.
 			if !strings.Contains(err.Error(), "topology family is unknown") {
@@ -143,7 +143,7 @@ func (c *Client) resolveK8sTPUChipsPerNode(machineType string, matchedPool PoolC
 		return chips
 	}
 	if c.Inventory != nil && c.Inventory.TPU != nil && c.Inventory.TPU.ChipsPerNode > 0 {
-		wantType := DefaultTPUHardwareResolver.NormalizeTPUType(machineType)
+		wantType := defaultTPUHardwareResolver.NormalizeTPUType(machineType)
 		if c.Inventory.TPU.TPUType == "" || wantType == "" || strings.EqualFold(c.Inventory.TPU.TPUType, wantType) {
 			return c.Inventory.TPU.ChipsPerNode
 		}
@@ -175,7 +175,7 @@ func (c *Client) validateSliceHardwareMatch(job *orchestrator.JobDefinition, sli
 		return fmt.Errorf("requested topology %q does not match slice %q topology %q", job.Topology, sliceName, s.Topology)
 	}
 	if job.Topology != "" && s.Topology == "" && s.NodesPerSlice > 0 {
-		chips := cmp.Or(s.ChipsPerNode, DefaultTPUHardwareResolver.ChipsPerNode(job.MachineType))
+		chips := cmp.Or(s.ChipsPerNode, defaultTPUHardwareResolver.ChipsPerNode(job.MachineType))
 		if chips > 0 {
 			nodes, err := config.CalculateAcceleratorNodes(job.MachineType, job.Topology, chips)
 			if err != nil {
@@ -190,11 +190,11 @@ func (c *Client) validateSliceHardwareMatch(job *orchestrator.JobDefinition, sli
 }
 
 func (c *Client) validateSliceTypeAndChipsMatch(job *orchestrator.JobDefinition, sliceName string, s SliceInfo) error {
-	resolver := DefaultTPUHardwareResolver
+	resolver := defaultTPUHardwareResolver
 	sameMachine := s.MachineType != "" && strings.EqualFold(strings.TrimSpace(job.MachineType), strings.TrimSpace(s.MachineType))
 	if !sameMachine && s.TPUType != "" {
 		jobTPUType := ""
-		if pool, ok := c.FindK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU && pool.TPUType != "" {
+		if pool, ok := c.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU && pool.TPUType != "" {
 			jobTPUType = pool.TPUType
 		} else {
 			jobTPUType = resolver.NormalizeTPUType(cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType)))
@@ -209,11 +209,11 @@ func (c *Client) validateSliceTypeAndChipsMatch(job *orchestrator.JobDefinition,
 	return nil
 }
 
-func DeriveSliceTopologyFromNodes(job *orchestrator.JobDefinition, s SliceInfo) string {
+func deriveSliceTopologyFromNodes(job *orchestrator.JobDefinition, s SliceInfo) string {
 	if s.NodesPerSlice <= 0 {
 		return ""
 	}
-	resolver := DefaultTPUHardwareResolver
+	resolver := defaultTPUHardwareResolver
 	chips := cmp.Or(s.ChipsPerNode, resolver.ChipsPerNode(job.MachineType))
 	if chips <= 0 {
 		return ""
@@ -229,11 +229,11 @@ func DeriveSliceTopologyFromNodes(job *orchestrator.JobDefinition, s SliceInfo) 
 	return topo
 }
 
-// ResolveAndValidateTPUSlices validates target TPU slice constraints and populates topology/nodes from
+// resolveAndValidateTPUSlices validates target TPU slice constraints and populates topology/nodes from
 // matching slices. On SchemeTPUSlice, standalone batch/v1 Indexed Jobs require an explicit READY slice
 // (they cannot dynamically provision new slices), whereas JobSet workloads without a slice constraint
 // provision fresh slices dynamically via JobSet slice-prefix and pod-template labels.
-func (c *Client) ResolveAndValidateTPUSlices(job *orchestrator.JobDefinition) (bool, error) {
+func (c *Client) resolveAndValidateTPUSlices(job *orchestrator.JobDefinition) (bool, error) {
 	if err := validateSliceNameConstraintNotEmpty(job.NodeConstraint); err != nil {
 		return false, err
 	}
@@ -242,8 +242,8 @@ func (c *Client) ResolveAndValidateTPUSlices(job *orchestrator.JobDefinition) (b
 	if !isSliceScheme && !hasSlices {
 		return false, nil
 	}
-	rawSlice := strings.TrimSpace(job.NodeConstraint[TPUSliceNameLabel])
-	names, err := ParseAffinityValues(TPUSliceNameLabel, rawSlice)
+	rawSlice := strings.TrimSpace(job.NodeConstraint[tpuSliceNameLabel])
+	names, err := parseAffinityValues(tpuSliceNameLabel, rawSlice)
 	if err != nil {
 		return false, err
 	}
@@ -264,17 +264,17 @@ func (c *Client) validateTPUSliceTargetCount(job *orchestrator.JobDefinition, ra
 	tier3 := !c.JobSetEnabled()
 	if len(names) == 0 {
 		if isSliceScheme && tier3 {
-			return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet cannot dynamically provision a new TPU slice; target an existing READY slice via --node-constraint %s=<ready-slice-name>", TPUSliceNameLabel)
+			return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet cannot dynamically provision a new TPU slice; target an existing READY slice via --node-constraint %s=<ready-slice-name>", tpuSliceNameLabel)
 		}
 		return nil
 	}
 	if tier3 && len(names) > 1 {
-		return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet cannot target multiple TPU slices (%q); specify a single existing READY slice via --node-constraint %s=<ready-slice-name>", rawSlice, TPUSliceNameLabel)
+		return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet cannot target multiple TPU slices (%q); specify a single existing READY slice via --node-constraint %s=<ready-slice-name>", rawSlice, tpuSliceNameLabel)
 	}
 	if isSliceScheme && !tier3 {
 		if need := max(1, job.NumSlices); len(names) < need {
 			return fmt.Errorf("--num-slices=%d requires at least %d distinct READY slices in --node-constraint %s (got %d: %s); omit --node-constraint %s to provision fresh slices dynamically",
-				need, need, TPUSliceNameLabel, len(names), strings.Join(names, ", "), TPUSliceNameLabel)
+				need, need, tpuSliceNameLabel, len(names), strings.Join(names, ", "), tpuSliceNameLabel)
 		}
 	}
 	return nil
@@ -308,9 +308,9 @@ func validateNamedTPUSliceReady(name string, s SliceInfo, isSliceScheme, tier3 b
 			return notReadyTPUSliceError(name, "Terminating", true)
 		}
 		return fmt.Errorf("TPU slice %q is terminating and cannot accept new workloads; omit --node-constraint %s to provision a fresh slice or target a READY slice",
-			name, TPUSliceNameLabel)
+			name, tpuSliceNameLabel)
 	}
-	if isSliceScheme && !s.IsSchedulable() {
+	if isSliceScheme && !s.isSchedulable() {
 		state := s.State
 		if s.Ready && s.NodesLabeledKnown && !s.NodesLabeled {
 			state = cmp.Or(s.NodesLabeledReason, "SliceNodesLabeled=False")
@@ -327,19 +327,19 @@ func missingTPUSliceError(sliceName string, tier3, sliceAPIDenied bool) error {
 	}
 	if tier3 {
 		return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet cannot dynamically provision TPU slice %q (not found in cluster inventory)%s; target an existing READY slice via --node-constraint %s=<ready-slice-name>",
-			sliceName, note, TPUSliceNameLabel)
+			sliceName, note, tpuSliceNameLabel)
 	}
-	return fmt.Errorf("TPU slice %q does not exist%s; target an existing READY slice via --node-constraint %s=<ready-slice-name>", sliceName, note, TPUSliceNameLabel)
+	return fmt.Errorf("TPU slice %q does not exist%s; target an existing READY slice via --node-constraint %s=<ready-slice-name>", sliceName, note, tpuSliceNameLabel)
 }
 
 func notReadyTPUSliceError(sliceName, state string, tier3 bool) error {
 	s := cmp.Or(state, "unknown")
 	if tier3 {
 		return fmt.Errorf("standalone batch/v1 Indexed Job without JobSet requires a READY TPU slice, but slice %q is not READY (state=%q); wait for it to become READY or target a READY slice via --node-constraint %s=<ready-slice-name>",
-			sliceName, s, TPUSliceNameLabel)
+			sliceName, s, tpuSliceNameLabel)
 	}
 	return fmt.Errorf("TPU slice %q is not READY (state=%q); wait for it to become READY or target a READY slice via --node-constraint %s=<ready-slice-name>",
-		sliceName, s, TPUSliceNameLabel)
+		sliceName, s, tpuSliceNameLabel)
 }
 
 func (c *Client) applyResolvedTargetSlices(job *orchestrator.JobDefinition, slices []SliceInfo, logTier3Reuse bool) (bool, error) {
@@ -380,7 +380,7 @@ func (c *Client) populateSliceTopology(job *orchestrator.JobDefinition, sliceNam
 		if s.Topology != "" {
 			job.Topology = s.Topology
 			logging.Info("Auto-discovered topology %q from TPU slice %q.", job.Topology, sliceName)
-		} else if derived := DeriveSliceTopologyFromNodes(job, s); derived != "" {
+		} else if derived := deriveSliceTopologyFromNodes(job, s); derived != "" {
 			job.Topology = derived
 			logging.Info("Derived topology %q from TPU slice %q (%d nodes).", job.Topology, sliceName, s.NodesPerSlice)
 		}
@@ -419,7 +419,7 @@ func (c *Client) resolveK8sTPUTopology(job *orchestrator.JobDefinition) (string,
 		return "", fmt.Errorf("--topology is required for TPU workloads because listing cluster nodes was denied (403 Forbidden; explicit mode)")
 	}
 	if c.LabelScheme() == SchemeTPUSlice && c.JobSetEnabled() && !hasSliceNameConstraint(job.NodeConstraint) {
-		return "", c.MissingTPUSliceTopologyError(job)
+		return "", c.missingTPUSliceTopologyError(job)
 	}
 	if c.LabelScheme() != SchemeTPUSlice && c.Inventory != nil && c.Inventory.TPU != nil && c.Inventory.TPU.Topology != "" {
 		logging.Info("Auto-discovered topology %q from Kubernetes inventory.", c.Inventory.TPU.Topology)
@@ -428,7 +428,7 @@ func (c *Client) resolveK8sTPUTopology(job *orchestrator.JobDefinition) (string,
 	return "", fmt.Errorf("--topology is required for TPU machine type %s", job.MachineType)
 }
 
-func (c *Client) MissingTPUSliceTopologyError(job *orchestrator.JobDefinition) error {
+func (c *Client) missingTPUSliceTopologyError(job *orchestrator.JobDefinition) error {
 	tpuType, clusterChips, hintChips, shapes, hasClusterInfo := c.resolveMissingTPUSliceContext(job)
 	exampleSlice := c.readySliceConstraintHint(tpuType, hintChips, job.NumSlices)
 
@@ -449,20 +449,20 @@ func (c *Client) MissingTPUSliceTopologyError(job *orchestrator.JobDefinition) e
 	if job.NumSlices > 1 {
 		reuseTarget = "existing slices"
 	}
-	fmt.Fprintf(&b, " To reuse %s, pass --node-constraint %s=%s.", reuseTarget, TPUSliceNameLabel, exampleSlice)
+	fmt.Fprintf(&b, " To reuse %s, pass --node-constraint %s=%s.", reuseTarget, tpuSliceNameLabel, exampleSlice)
 	return errors.New(b.String())
 }
 
 func (c *Client) resolveMissingTPUSliceContext(job *orchestrator.JobDefinition) (tpuType string, clusterChips, hintChips int, shapes []string, hasClusterInfo bool) {
 	rawReq := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
-	tpuType = DefaultTPUHardwareResolver.NormalizeTPUType(rawReq)
-	reqChips := DefaultTPUHardwareResolver.ChipsPerNode(job.MachineType)
+	tpuType = defaultTPUHardwareResolver.NormalizeTPUType(rawReq)
+	reqChips := defaultTPUHardwareResolver.ChipsPerNode(job.MachineType)
 	var poolMachine string
-	if pool, ok := c.FindK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU {
+	if pool, ok := c.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU {
 		hasClusterInfo = true
 		tpuType = cmp.Or(strings.TrimSpace(pool.TPUType), tpuType)
 		poolMachine = strings.TrimSpace(pool.MachineType)
-		clusterChips = cmp.Or(pool.TPUsPerNode, DefaultTPUHardwareResolver.ChipsPerNode(poolMachine))
+		clusterChips = cmp.Or(pool.TPUsPerNode, defaultTPUHardwareResolver.ChipsPerNode(poolMachine))
 		shapes = pool.Topologies
 	}
 	wantChips := cmp.Or(clusterChips, reqChips)
@@ -523,7 +523,7 @@ func (c *Client) readySliceHintNames(tpuType string, chipsPerNode, limit int) []
 }
 
 func sliceMatchesHintCandidate(s SliceInfo, tpuType string, chipsPerNode int) bool {
-	if !s.IsSchedulable() || s.Name == "" {
+	if !s.isSchedulable() || s.Name == "" {
 		return false
 	}
 	if chipsPerNode > 0 && s.ChipsPerNode > 0 && s.ChipsPerNode != chipsPerNode {
@@ -532,7 +532,7 @@ func sliceMatchesHintCandidate(s SliceInfo, tpuType string, chipsPerNode int) bo
 	return tpuType == "" || tpuType == "TPU" || s.TPUType == "" || strings.EqualFold(s.TPUType, tpuType)
 }
 
-func ParseAffinityValues(k string, v string) ([]string, error) {
+func parseAffinityValues(k string, v string) ([]string, error) {
 	if v == "" {
 		return nil, nil
 	}
@@ -555,27 +555,27 @@ func ParseAffinityValues(k string, v string) ([]string, error) {
 	return values, nil
 }
 
-const MaxTPUSlicePrefixLen = 35
+const maxTPUSlicePrefixLen = 35
 
 func hasSliceNameConstraint(nodeConstraint map[string]string) bool {
-	return strings.TrimSpace(nodeConstraint[TPUSliceNameLabel]) != ""
+	return strings.TrimSpace(nodeConstraint[tpuSliceNameLabel]) != ""
 }
 
 func hasSliceNameConstraintKey(nodeConstraint map[string]string) bool {
-	_, ok := nodeConstraint[TPUSliceNameLabel]
+	_, ok := nodeConstraint[tpuSliceNameLabel]
 	return ok
 }
 
 func validateSliceNameConstraintNotEmpty(nodeConstraint map[string]string) error {
-	if rawVal, hasKey := nodeConstraint[TPUSliceNameLabel]; hasKey && strings.TrimSpace(rawVal) == "" {
-		return fmt.Errorf("invalid node constraint for key %s: value must not be empty", TPUSliceNameLabel)
+	if rawVal, hasKey := nodeConstraint[tpuSliceNameLabel]; hasKey && strings.TrimSpace(rawVal) == "" {
+		return fmt.Errorf("invalid node constraint for key %s: value must not be empty", tpuSliceNameLabel)
 	}
 	return nil
 }
 
-// IsDynamicTPUSliceWorkload reports whether job is a dynamically provisioned TPU JobSet on a
+// isDynamicTPUSliceWorkload reports whether job is a dynamically provisioned TPU JobSet on a
 // SchemeTPUSlice cluster (non-Pathways, JobSet enabled, and no static slice-name constraint).
-func (c *Client) IsDynamicTPUSliceWorkload(job orchestrator.JobDefinition, isTPU bool) bool {
+func (c *Client) isDynamicTPUSliceWorkload(job orchestrator.JobDefinition, isTPU bool) bool {
 	return c.LabelScheme() == SchemeTPUSlice &&
 		isTPU &&
 		!job.IsPathwaysJob &&
@@ -586,13 +586,13 @@ func (c *Client) IsDynamicTPUSliceWorkload(job orchestrator.JobDefinition, isTPU
 // validateDynamicTPUSliceWorkloadName enforces slice-provisioner's 35-character slice-prefix cap
 // for dynamically provisioned TPU JobSets before image building or manifest rendering.
 func (c *Client) validateDynamicTPUSliceWorkloadName(job orchestrator.JobDefinition, isTPU bool) error {
-	if !c.IsDynamicTPUSliceWorkload(job, isTPU) {
+	if !c.isDynamicTPUSliceWorkload(job, isTPU) {
 		return nil
 	}
 	prefix := strings.TrimSpace(job.WorkloadName)
-	if len(prefix) > MaxTPUSlicePrefixLen {
+	if len(prefix) > maxTPUSlicePrefixLen {
 		return fmt.Errorf("workload name %q (%d chars) exceeds the %d-character limit for %s on tpu-slice JobSets; shorten --name",
-			prefix, len(prefix), MaxTPUSlicePrefixLen, TPUSlicePrefixLabel)
+			prefix, len(prefix), maxTPUSlicePrefixLen, tpuSlicePrefixLabel)
 	}
 	return nil
 }

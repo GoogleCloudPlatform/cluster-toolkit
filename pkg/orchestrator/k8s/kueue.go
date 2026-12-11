@@ -81,9 +81,9 @@ var kueueCRDs = []string{
 // kueueVersionsFor returns the ordered Kueue API versions to try for resource, putting any
 // session-cached working version first to avoid repeated 404 fallback probes on older clusters.
 func (c *Client) kueueVersionsFor(resource string) []string {
-	defaults := []string{KueueAPIVersion, KueueFallbackAPIVersion}
+	defaults := []string{KueueAPIVersion, kueueFallbackAPIVersion}
 	if resource == "topologies" {
-		defaults = []string{KueueAPIVersion, KueueFallbackAPIVersion, kueueTopologyAlphaAPIVersion}
+		defaults = []string{KueueAPIVersion, kueueFallbackAPIVersion, kueueTopologyAlphaAPIVersion}
 	}
 	c.kueueMu.Lock()
 	cached := c.kueueAPIVer
@@ -269,9 +269,9 @@ func (c *Client) ClearQueueIfKueueDisabled(job *orchestrator.JobDefinition) bool
 	return true
 }
 
-// ConfigureK8sKueueEnvironment resolves Kueue queueing on generic Kubernetes clusters where Kueue is installed,
+// configureK8sKueueEnvironment resolves Kueue queueing on generic Kubernetes clusters where Kueue is installed,
 // without creating or mutating ClusterQueues/LocalQueues.
-func (c *Client) ConfigureK8sKueueEnvironment(job *orchestrator.JobDefinition, ns string) error {
+func (c *Client) configureK8sKueueEnvironment(job *orchestrator.JobDefinition, ns string) error {
 	if job.KueueQueueName != "" {
 		return c.resolveExplicitK8sLocalQueue(job, ns)
 	}
@@ -355,6 +355,25 @@ func (c *Client) verifyExplicitK8sLocalQueueExists(cleanName, ns string) error {
 		return fmt.Errorf("LocalQueue %q does not exist in namespace %q (available: %s); specify an existing LocalQueue with --queue or ask your cluster administrator to create it", cleanName, ns, strings.Join(available, ", "))
 	}
 	return fmt.Errorf("LocalQueue %q does not exist in namespace %q; ask your cluster administrator to create it or omit --queue to submit unqueued", cleanName, ns)
+}
+
+// ExtractURIPart returns the path segment immediately following key in a slash-delimited URI or URL.
+// Comparison is case-insensitive.
+// E.g., ExtractURIPart("projects/p/regions/r/resourcePolicies/name", "regions") -> "r".
+func ExtractURIPart(uri, key string) string {
+	uri = strings.TrimSuffix(strings.TrimSpace(uri), "/")
+	for {
+		part, rest, found := strings.Cut(uri, "/")
+		if strings.EqualFold(part, key) {
+			val, _, _ := strings.Cut(rest, "/")
+			return val
+		}
+		if !found {
+			break
+		}
+		uri = rest
+	}
+	return ""
 }
 
 // parseKueueQueueName extracts and validates the Kueue LocalQueue name.
@@ -649,7 +668,7 @@ func (c *Client) prepareKueueManifest(targetVersion string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return WriteGeneratedManifest(cleanedManifests, kueueManifestFile(c.KubeContext))
+	return writeGeneratedManifest(cleanedManifests, kueueManifestFile(c.KubeContext))
 }
 
 func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb string) error {
@@ -1081,9 +1100,9 @@ func (c *Client) getKueuePodDetails() string {
 
 // --- PriorityClasses ---
 
-// ValidateK8sPriorityClass validates --priority in generic Kubernetes mode using a read-only check
+// validateK8sPriorityClass validates --priority in generic Kubernetes mode using a read-only check
 // without installing default PriorityClasses. 403 Forbidden warns and proceeds; missing fails fast.
-func (c *Client) ValidateK8sPriorityClass(requested string) error {
+func (c *Client) validateK8sPriorityClass(requested string) error {
 	if errs := validation.IsDNS1123Subdomain(requested); len(errs) > 0 {
 		return fmt.Errorf("invalid priority class name %q: %s", requested, strings.Join(errs, "; "))
 	}
@@ -1091,7 +1110,7 @@ func (c *Client) ValidateK8sPriorityClass(requested string) error {
 	if err != nil {
 		return fmt.Errorf("failed to verify PriorityClass %q: %w", requested, err)
 	}
-	exists, _, err := checkGVRResourceExists(kc, PriorityClassGVR, "priorityclass", requested, "")
+	exists, _, err := checkGVRResourceExists(kc, priorityClassGVR, "priorityclass", requested, "")
 	if err != nil {
 		return fmt.Errorf("failed to verify PriorityClass %q: %w", requested, err)
 	}
@@ -1106,7 +1125,7 @@ func (c *Client) getClusterPriorityClasses() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to list priority classes: %w", err)
 	}
-	items, err := kc.ListResources(PriorityClassGVR, "", "", "")
+	items, err := kc.ListResources(priorityClassGVR, "", "", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list priority classes: %w", err)
 	}
@@ -1328,7 +1347,7 @@ func (c *Client) waitWorkloadFinished(targetWorkloadName, clusterName, ns, timeo
 			if jobConsoleLink != "" {
 				logging.Error("Timed out waiting for job '%s' to finish. Check its status in the Cloud Console: %s", workloadName, jobConsoleLink)
 			} else {
-				logging.Error("Timed out waiting for job '%s' to finish. Run 'gcluster job inspect --name %s%s' for details.", workloadName, workloadName, c.JobCLIFlags(clusterName, ns))
+				logging.Error("Timed out waiting for job '%s' to finish. Run 'gcluster job inspect --name %s%s' for details.", workloadName, workloadName, c.jobCLIFlags(clusterName, ns))
 			}
 			return fmt.Errorf("job timed out%s", warnSuffix)
 		}

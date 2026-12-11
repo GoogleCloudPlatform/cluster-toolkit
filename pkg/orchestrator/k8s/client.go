@@ -106,9 +106,9 @@ func (c *Client) ClusterKind() string {
 	return cmp.Or(strings.TrimSpace(c.Guidance.ClusterKind), "Kubernetes cluster")
 }
 
-// JobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
+// jobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
 // the same Kubernetes cluster and namespace, with a leading space, or "" if neither is known.
-func (c *Client) JobCLIFlags(clusterName, ns string) string {
+func (c *Client) jobCLIFlags(clusterName, ns string) string {
 	var parts []string
 	if cl := cmp.Or(strings.TrimSpace(clusterName), strings.TrimSpace(c.KubeCluster), strings.TrimSpace(c.KubeContext)); cl != "" {
 		parts = append(parts, "--cluster", cl)
@@ -122,8 +122,8 @@ func (c *Client) JobCLIFlags(clusterName, ns string) string {
 	return " " + strings.Join(parts, " ")
 }
 
-// AllPodsLogsCommand renders a kubectl logs command for all pods of a JobSet or standalone batch/v1 Job.
-func (c *Client) AllPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
+// allPodsLogsCommand renders a kubectl logs command for all pods of a JobSet or standalone batch/v1 Job.
+func (c *Client) allPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
 	selector := workloadPodSelector(name, isBatchJob)
 	args := []string{"logs", "-n", namespace, "-l", selector, "--all-containers", "--prefix"}
 	if follow {
@@ -138,7 +138,7 @@ func (c *Client) FormatCancelCommand(name, clusterName, location, projectID, ns 
 	if c.Guidance.CancelCommand != nil {
 		return c.Guidance.CancelCommand(name, clusterName, location, projectID, ns)
 	}
-	return fmt.Sprintf("gcluster job cancel %s%s", name, c.JobCLIFlags(clusterName, ns))
+	return fmt.Sprintf("gcluster job cancel %s%s", name, c.jobCLIFlags(clusterName, ns))
 }
 
 // WorkloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
@@ -154,7 +154,7 @@ func (c *Client) MainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptio
 	if c.Guidance.MainOnlyLogsNotice != nil {
 		return c.Guidance.MainOnlyLogsNotice(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
-	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	cmdLine := c.allPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
 	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, run '%s'.", podCount, MaxLogRequests, cmdLine)
 }
 
@@ -163,7 +163,7 @@ func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsO
 	if c.Guidance.TooManyLogStreamsError != nil {
 		return c.Guidance.TooManyLogStreamsError(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
-	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	cmdLine := c.allPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
 	verb := "fetch"
 	if opts.Follow {
 		verb = "stream"
@@ -205,9 +205,9 @@ func (c *Client) KueueEnabled() bool {
 	return c.Addons.KueueEnabled
 }
 
-// ConfigureK8sContext pins the kubeconfig context for a generic Kubernetes cluster, matched by context or
+// configureK8sContext pins the kubeconfig context for a generic Kubernetes cluster, matched by context or
 // cluster name; an empty clusterName keeps the pinned context or falls back to the current-context.
-func (c *Client) ConfigureK8sContext(clusterName string) error {
+func (c *Client) configureK8sContext(clusterName string) error {
 	trimmed := strings.TrimSpace(clusterName)
 	if strings.TrimSpace(c.KubeContext) != "" && (trimmed == "" || trimmed == c.KubeCluster || trimmed == c.KubeContext) {
 		c.SetContext(c.KubeContext)

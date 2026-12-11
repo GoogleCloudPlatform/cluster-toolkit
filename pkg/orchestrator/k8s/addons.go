@@ -168,7 +168,7 @@ func (c *Client) installJobSetCRD(jobSetManifestsURL string) error {
 		return err
 	}
 
-	manifestPath, err := WriteGeneratedManifest(cleanedManifests, jobSetManifestFile(c.KubeContext))
+	manifestPath, err := writeGeneratedManifest(cleanedManifests, jobSetManifestFile(c.KubeContext))
 	if err != nil {
 		return err
 	}
@@ -648,10 +648,10 @@ func (c *Client) appendControllerTolerations(podSpec map[interface{}]interface{}
 // namespace (matching `kubectl apply -n`); cluster-scoped or self-namespaced manifests pass "".
 func (c *Client) ApplyManifests(manifests []byte, filename, namespace string) error {
 	logging.Info("Applying manifests for %s...", filename)
-	if _, err := WriteGeneratedManifest(manifests, filename); err != nil {
+	if _, err := writeGeneratedManifest(manifests, filename); err != nil {
 		return err
 	}
-	_, err := c.ApplyManifestYAML(manifests, namespace)
+	_, err := c.applyManifestYAML(manifests, namespace)
 	return err
 }
 
@@ -675,8 +675,8 @@ func validateGeneratedManifestFilename(filename string) error {
 	return nil
 }
 
-// WriteGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
-func WriteGeneratedManifest(manifests []byte, filename string) (string, error) {
+// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
+func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 	if err := validateGeneratedManifestFilename(filename); err != nil {
 		return "", err
 	}
@@ -1119,8 +1119,8 @@ func (c *Client) PreflightAddonMutations(decision AddonDecision) error {
 	return nil
 }
 
-// ResolveClusterAddons runs the full pure-Kubernetes add-on detection, decision, preflight, and install flow.
-func (c *Client) ResolveClusterAddons(job *orchestrator.JobDefinition, dryRun bool, policy AddonPolicy) error {
+// resolveClusterAddons runs the full pure-Kubernetes add-on detection, decision, preflight, and install flow.
+func (c *Client) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bool, policy AddonPolicy) error {
 	if c.Addons.Resolved {
 		return nil
 	}
@@ -1251,7 +1251,7 @@ func (c *Client) isTPUSliceManagedWorkload(job *orchestrator.JobDefinition) bool
 	if job == nil {
 		return false
 	}
-	if strings.TrimSpace(job.NodeConstraint[TPUSliceNameLabel]) != "" {
+	if strings.TrimSpace(job.NodeConstraint[tpuSliceNameLabel]) != "" {
 		return true
 	}
 	ct := strings.TrimSpace(job.ComputeType)
@@ -1259,7 +1259,7 @@ func (c *Client) isTPUSliceManagedWorkload(job *orchestrator.JobDefinition) bool
 	if ct == "" && mt == "" {
 		return c.Inventory != nil && c.Inventory.TPU != nil
 	}
-	return c.IsK8sTPURequest(ct, mt)
+	return c.isK8sTPURequest(ct, mt)
 }
 
 func (c *Client) shouldBypassMissingKueue(job *orchestrator.JobDefinition, kueueProbe kueueAddonProbe) bool {
@@ -1388,11 +1388,7 @@ func (c *Client) promptMissingAddons(missingJobSet, missingKueue, outdatedKueue 
 	}
 }
 
-// ValidateTier3Flags rejects workload shapes that cannot run as a standalone batch/v1 Indexed Job when JobSet is absent/disabled.
-func (c *Client) ValidateTier3Flags(job *orchestrator.JobDefinition) error {
-	return c.ValidateTier3FlagsWithWarn(job, true)
-}
-
+// ValidateTier3FlagsWithWarn rejects workload shapes that cannot run as a standalone batch/v1 Indexed Job when JobSet is absent/disabled.
 func (c *Client) ValidateTier3FlagsWithWarn(job *orchestrator.JobDefinition, warnRestarts bool) error {
 	if c.JobSetEnabled() {
 		return nil

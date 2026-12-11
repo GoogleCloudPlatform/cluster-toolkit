@@ -250,7 +250,7 @@ func (c *Client) reportWorkloadTerminal(workloadName, clusterName, ns, jobConsol
 		if jobConsoleLink != "" {
 			logging.Error("Job '%s' finished with status '%s'. Check details in the Cloud Console: %s", workloadName, terminalState, jobConsoleLink)
 		} else {
-			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.JobCLIFlags(clusterName, ns))
+			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.jobCLIFlags(clusterName, ns))
 		}
 		return fmt.Errorf("job completed unsuccessfully with status: %s", terminalState)
 	}

@@ -21,13 +21,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -867,5 +870,160 @@ func TestResetStorageCaches_PreservesClusterAPICaches(t *testing.T) {
 	}
 	if o.Inventory != inv || o.Addons != addons {
 		t.Errorf("resetStorageCaches() disturbed Inventory=%v or Addons=%+v", o.Inventory, o.Addons)
+	}
+}
+
+func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T) {
+	for _, proj := range []string{"ar-build-proj", ""} {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestK8sOrchestrator(mockExec)
+		sm := orc.client.NewStorageManager(nil)
+		for _, m := range []string{"gs://my-bkt;/data", "gs://my-bkt;/data;profile=training", "filestore://my-inst/share;/data"} {
+			err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+				ProjectID: proj,
+				RawMounts: []string{m},
+			})
+			if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI") || !strings.Contains(err.Error(), "is only supported on GKE clusters") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
+				t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI GKE-only error naming nfs://", m, proj, err)
+			}
+			if strings.Contains(err.Error(), "requires a GCP project") {
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", m, proj, err)
+			}
+			if len(mockExec.Calls) != 0 {
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", m, proj, mockExec.Calls)
+			}
+		}
+	}
+
+	// Positive allow-path: nfs:// on a TypeK8s orchestrator proceeds to cluster RBAC preflight.
+	nfsExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		k8stest.NFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+	})
+	orc := newTestK8sOrchestrator(nfsExec)
+	sm := orc.client.NewStorageManager(nil)
+	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "ar-build-proj",
+		RawMounts: []string{"nfs://10.0.0.1/exports;/data"},
+	}); err != nil {
+		t.Fatalf("ValidateClusterMounts(nfs://) on TypeK8s unexpected error: %v", err)
+	}
+	if len(nfsExec.Calls) != 1 {
+		t.Errorf("ValidateClusterMounts(nfs://) on TypeK8s calls = %v, want 1 auth can-i check", nfsExec.Calls)
+	}
+}
+
+func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
+	claim := "gcluster-nfs-10-0-0-1-export-abc123"
+	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n"
+	kc := &k8stest.MockKubeClient{
+		Namespace:       "ml",
+		DeleteJobSetErr: errors.New("delete forbidden"),
+	}
+	c := newTestClient(func(c *Client) {
+		c.KubeClient = kc
+		c.KubeContext = "ctx-1"
+		c.Namespace = "ml"
+	})
+	err := c.verifyStorageGateways(manifest, "train-job", nil)
+	wantPVC := "kubectl --context ctx-1 delete pvc " + claim + " -n ml --ignore-not-found"
+	wantPV := "kubectl --context ctx-1 delete pv " + SanitizePVCName(claim+"-ml") + " --ignore-not-found"
+	wantJob := "kubectl --context ctx-1 delete jobset train-job -n ml"
+	if err == nil || !strings.Contains(err.Error(), wantPVC) || !strings.Contains(err.Error(), wantPV) || !strings.Contains(err.Error(), wantJob) {
+		t.Fatalf("VerifyStorageGateways() = %v, want %q, %q, and %q", err, wantPVC, wantPV, wantJob)
+	}
+
+	// Tier-3 batch/v1 Job rollback path when JobSet is disabled.
+	kcBatch := &k8stest.MockKubeClient{Namespace: "ml"}
+	cBatch := newTestClient(func(c *Client) {
+		c.KubeClient = kcBatch
+		c.KubeContext = "ctx-1"
+		c.Namespace = "ml"
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
+	})
+	if err := cBatch.verifyStorageGateways(manifest, "t3-job", nil); err == nil || !strings.Contains(err.Error(), `job "t3-job" was not started`) {
+		t.Fatalf("VerifyStorageGateways(batch rollback) = %v, want rollback error", err)
+	}
+	if err := cBatch.verifyStorageGateways("kind: JobSet\nmetadata:\n  name: x\n", "x", nil); err != nil {
+		t.Fatalf("VerifyStorageGateways(no gateways) = %v, want nil", err)
+	}
+}
+
+func TestManifestGatewayClaims(t *testing.T) {
+	const claim = "gcluster-gcsfuse-new-training-aaaaaa"
+	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: my-own-pvc\n---\napiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: job-new\n"
+	if got := manifestGatewayClaims(manifest, []string{"gcluster-gcsfuse-"}); !reflect.DeepEqual(got, []string{claim}) {
+		t.Errorf("manifestGatewayClaims() = %v, want [%s]", got, claim)
+	}
+	if got := manifestGatewayClaims("kind: JobSet\nmetadata:\n  name: x\n", []string{"gcluster-gcsfuse-"}); len(got) != 0 {
+		t.Errorf("manifestGatewayClaims() without gateways = %v, want none", got)
+	}
+}
+
+func TestVerifyStorageGateways_Matrix(t *testing.T) {
+	const claim = "gcluster-gcsfuse-new-training-aaaaaa"
+	extra := []string{"gcluster-gcsfuse-", "gcluster-filestore-"}
+	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: my-own-pvc\n---\napiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: job-new\n"
+	mkPVC := func(volName string) unstructured.Unstructured {
+		return unstructured.Unstructured{Object: map[string]interface{}{
+			"kind":     "PersistentVolumeClaim",
+			"metadata": map[string]interface{}{"name": claim, "namespace": "default", "uid": "new-uid"},
+			"spec":     map[string]interface{}{"volumeName": volName},
+		}}
+	}
+	terminating := mkPVC(claim + "-default")
+	terminating.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+
+	tests := []struct {
+		name         string
+		pvc          *unstructured.Unstructured
+		pvClaimUID   string
+		rollbackErr  error
+		wantErr      []string
+		wantRollback bool
+	}{
+		{name: "healthy gateway keeps job", pvc: func() *unstructured.Unstructured { p := mkPVC(claim + "-default"); return &p }()},
+		{name: "gateway deleted rolls back", wantErr: []string{`job "job-new" was not started`, "concurrent cleanup"}, wantRollback: true},
+		{name: "terminating gateway rolls back", pvc: &terminating, wantErr: []string{"was not started"}, wantRollback: true},
+		{name: "gateway PV deleted rolls back", pvc: func() *unstructured.Unstructured { p := mkPVC("gone-pv"); return &p }(), wantErr: []string{"was not started", "kubectl delete pv gone-pv --ignore-not-found"}, wantRollback: true},
+		{name: "PV bound to deleted claim rolls back", pvc: func() *unstructured.Unstructured { p := mkPVC(claim + "-default"); return &p }(), pvClaimUID: "old-uid", wantErr: []string{"was not started", "kubectl delete pvc " + claim + " -n default"}, wantRollback: true},
+		{name: "PV bound to this claim keeps job", pvc: func() *unstructured.Unstructured { p := mkPVC(claim + "-default"); return &p }(), pvClaimUID: "new-uid"},
+		{name: "failed rollback instructs cleanup", rollbackErr: errors.New("forbidden"), wantErr: []string{"kubectl delete jobset job-new -n default", "forbidden"}, wantRollback: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &k8stest.MockKubeClient{
+				Namespace:       "default",
+				DeleteJobSetErr: tc.rollbackErr,
+				Objects:         map[string][]unstructured.Unstructured{},
+			}
+			if tc.pvc != nil {
+				mock.Objects["persistentvolumeclaims"] = []unstructured.Unstructured{*tc.pvc}
+			}
+			pv := unstructured.Unstructured{Object: map[string]interface{}{
+				"kind":     "PersistentVolume",
+				"metadata": map[string]interface{}{"name": claim + "-default"},
+			}}
+			if tc.pvClaimUID != "" {
+				pv.Object["spec"] = map[string]interface{}{"claimRef": map[string]interface{}{"uid": tc.pvClaimUID}}
+			}
+			mock.Objects["persistentvolumes"] = []unstructured.Unstructured{pv}
+			c := newTestClient(func(c *Client) {
+				c.KubeClient = mock
+				c.Namespace = "default"
+			})
+			err := c.verifyStorageGateways(manifest, "job-new", extra)
+			if tc.wantErr == nil && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("error %v missing %q", err, want)
+				}
+			}
+			if got := slices.Contains(mock.DeletedJobSets, "job-new"); got != tc.wantRollback {
+				t.Errorf("rolled back = %v, want %v", got, tc.wantRollback)
+			}
+		})
 	}
 }

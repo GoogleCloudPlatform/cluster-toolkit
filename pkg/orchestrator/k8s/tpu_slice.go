@@ -30,39 +30,39 @@ import (
 // slice.tpu.google.com discovery, manifest rendering, validation, diagnostics, and teardown.
 const (
 	TPUSliceResource                = "slices.slice.tpu.google.com"
-	TPUSliceLabelPrefix             = "tpu.google.com/"
-	TPUSliceNameLabel               = "tpu.google.com/slice-name"
-	TPUSliceSchedulerNameLabel      = "slice-scheduler.tpu.google.com/slice-name"
-	TPUSlicePrefixLabel             = "tpu.google.com/slice-prefix"
-	TPUSliceSchedulerPrefixLabel    = "slice-scheduler.tpu.google.com/slice-prefix"
-	TPUSliceOwnerNameLabel          = "tpu.google.com/owner-name"
-	TPUSliceOwnerNamespaceLabel     = "tpu.google.com/owner-namespace"
-	TPUSliceOwnerKindLabel          = "tpu.google.com/owner-kind"
-	TPUSliceSchedulerOwnerNameLabel = "slice-scheduler.tpu.google.com/owner-name"
-	TPUSliceSchedulerOwnerNSLabel   = "slice-scheduler.tpu.google.com/owner-namespace"
-	TPUSliceSchedulerOwnerKindLabel = "slice-scheduler.tpu.google.com/owner-kind"
-	TPUSliceLegacyFinalizer         = "tpu.google.com/delete-slice-cr"
-	TPUSliceSchedulerFinalizer      = "slice-scheduler.tpu.google.com/delete-slices"
-	TPUSliceTypeLabel               = "tpu.google.com/type"
-	TPUSliceTopologyLabel           = "tpu.google.com/topology"
-	TPUSlicePartitionLabelPrefix    = "tpu.google.com/partition-id-"
-	TPUNumSlicesAnnotation          = "tpu.google.com/num-slices"
-	TPUSliceGroupNameAnnotation     = "tpu.google.com/slice-group-name"
-	TPUSliceSchedulerName           = "slice-scheduler"
+	tpuSliceLabelPrefix             = "tpu.google.com/"
+	tpuSliceNameLabel               = "tpu.google.com/slice-name"
+	tpuSliceSchedulerNameLabel      = "slice-scheduler.tpu.google.com/slice-name"
+	tpuSlicePrefixLabel             = "tpu.google.com/slice-prefix"
+	tpuSliceSchedulerPrefixLabel    = "slice-scheduler.tpu.google.com/slice-prefix"
+	tpuSliceOwnerNameLabel          = "tpu.google.com/owner-name"
+	tpuSliceOwnerNamespaceLabel     = "tpu.google.com/owner-namespace"
+	tpuSliceOwnerKindLabel          = "tpu.google.com/owner-kind"
+	tpuSliceSchedulerOwnerNameLabel = "slice-scheduler.tpu.google.com/owner-name"
+	tpuSliceSchedulerOwnerNSLabel   = "slice-scheduler.tpu.google.com/owner-namespace"
+	tpuSliceSchedulerOwnerKindLabel = "slice-scheduler.tpu.google.com/owner-kind"
+	tpuSliceLegacyFinalizer         = "tpu.google.com/delete-slice-cr"
+	tpuSliceSchedulerFinalizer      = "slice-scheduler.tpu.google.com/delete-slices"
+	tpuSliceTypeLabel               = "tpu.google.com/type"
+	tpuSliceTopologyLabel           = "tpu.google.com/topology"
+	tpuSlicePartitionLabelPrefix    = "tpu.google.com/partition-id-"
+	tpuNumSlicesAnnotation          = "tpu.google.com/num-slices"
+	tpuSliceGroupNameAnnotation     = "tpu.google.com/slice-group-name"
+	tpuSliceSchedulerName           = "slice-scheduler"
 
-	// MaxSliceEvents caps the number of recent Slice events surfaced in inspect and logs output.
-	MaxSliceEvents = 20
+	// maxSliceEvents caps the number of recent Slice events surfaced in inspect and logs output.
+	maxSliceEvents = 20
 )
 
-// IsSchedulable reports whether the TPU slice is Ready, not terminating, and either has
+// isSchedulable reports whether the TPU slice is Ready, not terminating, and either has
 // SliceNodesLabeled=True or does not expose the SliceNodesLabeled condition.
-func (s SliceInfo) IsSchedulable() bool {
+func (s SliceInfo) isSchedulable() bool {
 	return s.Ready && !s.Terminating && (!s.NodesLabeledKnown || s.NodesLabeled)
 }
 
 // listTPUSlices queries slice.tpu.google.com/v1alpha1 (spec.{type,topology,partitionIds} and
 // status.conditions Ready) and falls back to v1beta1 strictly on NotFound/NoMatch.
-func listTPUSlices(lister ResourceLister, hw TPUHardwareResolver) ([]SliceInfo, bool, error) {
+func listTPUSlices(lister resourceLister, hw tpuHardwareResolver) ([]SliceInfo, bool, error) {
 	items, err := lister.ListResources(TPUSliceGVR, "", "", "")
 	if err != nil && IsNotFoundOrNoMatchError(err) {
 		items, err = lister.ListResources(TPUSliceV1Beta1GVR, "", "", "")
@@ -84,7 +84,7 @@ func listTPUSlices(lister ResourceLister, hw TPUHardwareResolver) ([]SliceInfo, 
 // It matches both JobSet-owned slices (owner-name=<ownerName>) and per-Job lifecycle slices created for
 // standard JobSet child Jobs (owner-name=<ownerName>-main-job-<index>), across legacy tpu.google.com/*
 // and slice-scheduler.tpu.google.com/* metadata keys.
-func listTPUSlicesByOwner(lister ResourceLister, ownerNamespace, ownerName string, hw TPUHardwareResolver) ([]SliceInfo, error) {
+func listTPUSlicesByOwner(lister resourceLister, ownerNamespace, ownerName string, hw tpuHardwareResolver) ([]SliceInfo, error) {
 	if lister == nil {
 		return nil, errListerRequired
 	}
@@ -148,7 +148,7 @@ func isJobSetChildOwner(ownerName, ownerKind, workloadName string) bool {
 }
 
 // parseTPUSliceListJSON parses the JSON output of `kubectl get slices -o json` into sorted SliceInfo entries.
-func parseTPUSliceListJSON(raw string, hw TPUHardwareResolver) ([]SliceInfo, error) {
+func parseTPUSliceListJSON(raw string, hw tpuHardwareResolver) ([]SliceInfo, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, nil
@@ -180,8 +180,8 @@ func parseTPUSliceListJSON(raw string, hw TPUHardwareResolver) ([]SliceInfo, err
 	return result, nil
 }
 
-// ParseTPUSliceJSON parses the JSON output of `kubectl get slice <name> -o json` into a SliceInfo entry.
-func ParseTPUSliceJSON(raw string, hw TPUHardwareResolver) (SliceInfo, error) {
+// parseTPUSliceJSON parses the JSON output of `kubectl get slice <name> -o json` into a SliceInfo entry.
+func parseTPUSliceJSON(raw string, hw tpuHardwareResolver) (SliceInfo, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return SliceInfo{}, fmt.Errorf("empty Slice JSON")
@@ -267,15 +267,15 @@ func formatSingleSliceReadiness(s SliceInfo) string {
 	return fmt.Sprintf("%s: %s", header, strings.Join(details, "; "))
 }
 
-func parseTPUSlice(obj unstructured.Unstructured, hw TPUHardwareResolver) SliceInfo {
+func parseTPUSlice(obj unstructured.Unstructured, hw tpuHardwareResolver) SliceInfo {
 	labels := obj.GetLabels()
 	rawType := firstNonEmpty(
 		nestedString(obj.Object, "spec", "type"),
-		labels[TPUSliceTypeLabel],
+		labels[tpuSliceTypeLabel],
 	)
 	topology := strings.ToLower(strings.TrimSpace(firstNonEmpty(
 		nestedString(obj.Object, "spec", "topology"),
-		labels[TPUSliceTopologyLabel],
+		labels[tpuSliceTopologyLabel],
 	)))
 	ready, reason, readyMsg, _ := FindCondition(obj.Object, "Ready")
 	nodesLabeled, nodesLabeledReason, _, nodesLabeledKnown := FindCondition(obj.Object, "SliceNodesLabeled")
@@ -304,22 +304,22 @@ func parseTPUSlice(obj unstructured.Unstructured, hw TPUHardwareResolver) SliceI
 
 	annotations := obj.GetAnnotations()
 	ownerName := firstNonEmpty(
-		labels[TPUSliceSchedulerOwnerNameLabel],
-		labels[TPUSliceOwnerNameLabel],
-		annotations[TPUSliceSchedulerOwnerNameLabel],
-		annotations[TPUSliceOwnerNameLabel],
+		labels[tpuSliceSchedulerOwnerNameLabel],
+		labels[tpuSliceOwnerNameLabel],
+		annotations[tpuSliceSchedulerOwnerNameLabel],
+		annotations[tpuSliceOwnerNameLabel],
 	)
 	ownerNamespace := firstNonEmpty(
-		labels[TPUSliceSchedulerOwnerNSLabel],
-		labels[TPUSliceOwnerNamespaceLabel],
-		annotations[TPUSliceSchedulerOwnerNSLabel],
-		annotations[TPUSliceOwnerNamespaceLabel],
+		labels[tpuSliceSchedulerOwnerNSLabel],
+		labels[tpuSliceOwnerNamespaceLabel],
+		annotations[tpuSliceSchedulerOwnerNSLabel],
+		annotations[tpuSliceOwnerNamespaceLabel],
 	)
 	ownerKind := firstNonEmpty(
-		labels[TPUSliceSchedulerOwnerKindLabel],
-		labels[TPUSliceOwnerKindLabel],
-		annotations[TPUSliceSchedulerOwnerKindLabel],
-		annotations[TPUSliceOwnerKindLabel],
+		labels[tpuSliceSchedulerOwnerKindLabel],
+		labels[tpuSliceOwnerKindLabel],
+		annotations[tpuSliceSchedulerOwnerKindLabel],
+		annotations[tpuSliceOwnerKindLabel],
 	)
 
 	return SliceInfo{
@@ -344,7 +344,7 @@ func parseTPUSlice(obj unstructured.Unstructured, hw TPUHardwareResolver) SliceI
 	}
 }
 
-func isAmbiguousSliceHostSize(hw TPUHardwareResolver, tpuType string, totalChips int) bool {
+func isAmbiguousSliceHostSize(hw tpuHardwareResolver, tpuType string, totalChips int) bool {
 	if tpuType == "" {
 		return false
 	}
@@ -358,7 +358,7 @@ func isAmbiguousSliceHostSize(hw TPUHardwareResolver, tpuType string, totalChips
 		hw.ChipsPerNode(hw.InferTPUMachine(tpuType, "", 4)) == 4
 }
 
-func hasMultipleHostChipSizes(hw TPUHardwareResolver, tpuType string) bool {
+func hasMultipleHostChipSizes(hw tpuHardwareResolver, tpuType string) bool {
 	seen := 0
 	for _, hint := range []int{1, 4, 8} {
 		c := hw.ChipsPerNode(hw.InferTPUMachine(tpuType, "", hint))
@@ -383,7 +383,7 @@ func sortSlices(sliceList []SliceInfo) {
 }
 
 // filterSliceEventsJSON parses a core/v1 EventList JSON payload, filters events targeting the named
-// slice.tpu.google.com Slice CRs, sorts chronologically, caps to the latest MaxSliceEvents, and formats
+// slice.tpu.google.com Slice CRs, sorts chronologically, caps to the latest maxSliceEvents, and formats
 // each event onto a single line.
 func filterSliceEventsJSON(raw string, wanted map[string]bool) string {
 	var list corev1.EventList
@@ -400,8 +400,8 @@ func filterSliceEventsJSON(raw string, wanted map[string]bool) string {
 		return ""
 	}
 	slices.SortStableFunc(matched, compareSliceEvents)
-	if len(matched) > MaxSliceEvents {
-		matched = matched[len(matched)-MaxSliceEvents:]
+	if len(matched) > maxSliceEvents {
+		matched = matched[len(matched)-maxSliceEvents:]
 	}
 	lines := make([]string, 0, len(matched))
 	for _, ev := range matched {

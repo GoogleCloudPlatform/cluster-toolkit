@@ -183,8 +183,8 @@ func TestConfigureK8sContext(t *testing.T) {
 				Contexts:       map[string]*clientcmdapi.Context{"cur-ctx": {Cluster: "c1"}},
 			}, nil
 		}
-		if err := c.ConfigureK8sContext(""); err != nil || c.KubeContext != "cur-ctx" || c.KubeCluster != "c1" {
-			t.Fatalf("ConfigureK8sContext(\"\") = (ctx=%q, cluster=%q, err=%v), want (cur-ctx, c1, nil)", c.KubeContext, c.KubeCluster, err)
+		if err := c.configureK8sContext(""); err != nil || c.KubeContext != "cur-ctx" || c.KubeCluster != "c1" {
+			t.Fatalf("configureK8sContext(\"\") = (ctx=%q, cluster=%q, err=%v), want (cur-ctx, c1, nil)", c.KubeContext, c.KubeCluster, err)
 		}
 	})
 
@@ -192,15 +192,15 @@ func TestConfigureK8sContext(t *testing.T) {
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return &clientcmdapi.Config{}, nil }
 		c.KubeContext = "pinned-ctx"
-		if err := c.ConfigureK8sContext("missing"); err == nil || !strings.Contains(err.Error(), "missing") || c.KubeContext != "" {
+		if err := c.configureK8sContext("missing"); err == nil || !strings.Contains(err.Error(), "missing") || c.KubeContext != "" {
 			t.Fatalf("expected missing-cluster error and cleared kubeContext, got (%q, %v)", c.KubeContext, err)
 		}
 
 		c.KubeContext = "pinned-ctx"
-		if err := c.ConfigureK8sContext("pinned-ctx"); err != nil || c.KubeContext != "pinned-ctx" {
+		if err := c.configureK8sContext("pinned-ctx"); err != nil || c.KubeContext != "pinned-ctx" {
 			t.Fatalf("expected matching pinned context reuse, got (%q, %v)", c.KubeContext, err)
 		}
-		if err := c.ConfigureK8sContext(""); err != nil || c.KubeContext != "pinned-ctx" {
+		if err := c.configureK8sContext(""); err != nil || c.KubeContext != "pinned-ctx" {
 			t.Fatalf("expected empty cluster to reuse pinned context, got (%q, %v)", c.KubeContext, err)
 		}
 	})
@@ -212,12 +212,12 @@ func TestConfigureK8sContext_ErrorCases(t *testing.T) {
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
 			return &clientcmdapi.Config{CurrentContext: "ghost-ctx"}, nil
 		}
-		if err := c.ConfigureK8sContext(""); err == nil || !strings.Contains(err.Error(), "ghost-ctx") {
+		if err := c.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), "ghost-ctx") {
 			t.Fatalf("expected dangling current-context error, got %v", err)
 		}
 
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return &clientcmdapi.Config{}, nil }
-		if err := c.ConfigureK8sContext(""); err == nil || !strings.Contains(err.Error(), "no current-context") {
+		if err := c.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), "no current-context") {
 			t.Fatalf("expected missing current-context error, got %v", err)
 		}
 	})
@@ -225,7 +225,7 @@ func TestConfigureK8sContext_ErrorCases(t *testing.T) {
 	t.Run("propagates kubeconfig load errors", func(t *testing.T) {
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, os.ErrPermission }
-		if err := c.ConfigureK8sContext("k8s-c"); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
+		if err := c.configureK8sContext("k8s-c"); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
 			t.Fatalf("expected kubeconfig load error to propagate, got %v", err)
 		}
 	})
@@ -250,13 +250,13 @@ func TestConfigureK8sContext_InventoryAndDynClientLifecycle(t *testing.T) {
 			})
 		})
 		dyn := primeInventoryAndDynClient(t, c, "k8s", managed)
-		if err := c.ConfigureK8sContext("cluster-b"); err != nil {
-			t.Fatalf("ConfigureK8sContext(switch ctx-a->ctx-b, managed=%v) error = %v", managed, err)
+		if err := c.configureK8sContext("cluster-b"); err != nil {
+			t.Fatalf("configureK8sContext(switch ctx-a->ctx-b, managed=%v) error = %v", managed, err)
 		}
 		if c.KubeContext != "ctx-b" || c.KubeCluster != "cluster-b" {
-			t.Errorf("ConfigureK8sContext(switch) = (ctx=%q, cluster=%q), want (ctx-b, cluster-b)", c.KubeContext, c.KubeCluster)
+			t.Errorf("configureK8sContext(switch) = (ctx=%q, cluster=%q), want (ctx-b, cluster-b)", c.KubeContext, c.KubeCluster)
 		}
-		label := fmt.Sprintf("ConfigureK8sContext(managed=%v)", managed)
+		label := fmt.Sprintf("configureK8sContext(managed=%v)", managed)
 		if c.Inventory != nil {
 			t.Errorf("%s: must clear cached inventory", label)
 		}
@@ -310,33 +310,33 @@ func TestConfigureK8sContext_ResetsStorageAndAddonCaches(t *testing.T) {
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
-		t.Fatalf("ConfigureK8sContext(cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
+	if err := c.configureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
+		t.Fatalf("configureK8sContext(cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
 	}
 	assertStorageCachesReset(t, c, "context switch")
 	if c.Addons.Resolved {
-		t.Fatal("ConfigureK8sContext(context switch) did not reset Addons")
+		t.Fatal("configureK8sContext(context switch) did not reset Addons")
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
-		t.Fatalf("ConfigureK8sContext(same cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
+	if err := c.configureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
+		t.Fatalf("configureK8sContext(same cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
 	}
 	assertStorageCachesReset(t, c, "same-context reuse")
 	if c.Addons.Resolved {
-		t.Fatal("ConfigureK8sContext(same-context reuse) did not reset Addons")
+		t.Fatal("configureK8sContext(same-context reuse) did not reset Addons")
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("unknown-cluster"); err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Fatalf("ConfigureK8sContext(unknown-cluster) = %v, want error containing \"was not found\"", err)
+	if err := c.configureK8sContext("unknown-cluster"); err == nil || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("configureK8sContext(unknown-cluster) = %v, want error containing \"was not found\"", err)
 	}
 	assertStorageCachesReset(t, c, "failed lookup")
 
 	c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("load fault") }
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-a"); err == nil || !strings.Contains(err.Error(), "load fault") {
-		t.Fatalf("ConfigureK8sContext(load fault) = %v, want load fault error", err)
+	if err := c.configureK8sContext("cluster-a"); err == nil || !strings.Contains(err.Error(), "load fault") {
+		t.Fatalf("configureK8sContext(load fault) = %v, want load fault error", err)
 	}
 	assertStorageCachesReset(t, c, "kubeconfig load fault")
 }

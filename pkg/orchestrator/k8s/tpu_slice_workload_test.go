@@ -146,12 +146,12 @@ func TestHasTPUSliceAPI_RespectsEnvSchemeOverride(t *testing.T) {
 }
 
 func TestTPUSlice_ForbidsSchedulerSliceNameLabel(t *testing.T) {
-	contract := TPUSliceManifestContract{
-		WorkloadLabelsYAML: TPUSlicePrefixLabel + ": dyn-job",
-		PodLabelsYAML:      TPUSliceTypeLabel + ": tpu7x\n" + TPUSliceTopologyLabel + ": 2x2x1",
+	contract := tpuSliceManifestContract{
+		WorkloadLabelsYAML: tpuSlicePrefixLabel + ": dyn-job",
+		PodLabelsYAML:      tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
 		CommPortEnabled:    true,
 		DynamicTPUSlice:    true,
-		SchedulerName:      TPUSliceSchedulerName,
+		SchedulerName:      tpuSliceSchedulerName,
 	}
 	jobSetWithSchedSliceName := `apiVersion: jobset.x-k8s.io/v1alpha2
 kind: JobSet
@@ -177,8 +177,8 @@ spec:
               ports:
               - containerPort: 8471
 `
-	if err := ValidateTPUSliceManifest(jobSetWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), TPUSliceSchedulerNameLabel) {
-		t.Errorf("validateTPUSliceManifest(JobSet scheduler slice-name) err = %v, want %s error", err, TPUSliceSchedulerNameLabel)
+	if err := validateTPUSliceManifest(jobSetWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceSchedulerNameLabel) {
+		t.Errorf("validateTPUSliceManifest(JobSet scheduler slice-name) err = %v, want %s error", err, tpuSliceSchedulerNameLabel)
 	}
 
 	podWithSchedSliceName := `apiVersion: jobset.x-k8s.io/v1alpha2
@@ -209,18 +209,18 @@ spec:
               ports:
               - containerPort: 8471
 `
-	if err := ValidateTPUSliceManifest(podWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), TPUSliceSchedulerNameLabel) {
-		t.Errorf("validateTPUSliceManifest(Pod scheduler slice-name) err = %v, want %s error", err, TPUSliceSchedulerNameLabel)
+	if err := validateTPUSliceManifest(podWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceSchedulerNameLabel) {
+		t.Errorf("validateTPUSliceManifest(Pod scheduler slice-name) err = %v, want %s error", err, tpuSliceSchedulerNameLabel)
 	}
 }
 
 func TestTPUSlice_ForbidsSliceNameOnStaticReuseWorkloadMetadata(t *testing.T) {
-	staticContract := TPUSliceManifestContract{
-		PodLabelsYAML:   TPUSliceTypeLabel + ": tpu7x\n" + TPUSliceTopologyLabel + ": 2x2x1",
+	staticContract := tpuSliceManifestContract{
+		PodLabelsYAML:   tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
 		CommPortEnabled: true,
 		DynamicTPUSlice: false,
 	}
-	for _, key := range []string{TPUSliceNameLabel, TPUSliceSchedulerNameLabel} {
+	for _, key := range []string{tpuSliceNameLabel, tpuSliceSchedulerNameLabel} {
 		jsManifest := fmt.Sprintf(`apiVersion: jobset.x-k8s.io/v1alpha2
 kind: JobSet
 metadata:
@@ -243,7 +243,7 @@ spec:
               ports:
               - containerPort: 8471
 `, key)
-		if err := ValidateTPUSliceManifest(jsManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
+		if err := validateTPUSliceManifest(jsManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("static JobSet with metadata.labels[%s] err = %v, want rejection", key, err)
 		}
 
@@ -265,19 +265,19 @@ spec:
         ports:
         - containerPort: 8471
 `, key)
-		if err := ValidateTPUSliceManifest(batchJobManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
+		if err := validateTPUSliceManifest(batchJobManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
 			t.Errorf("static batch Job with metadata.labels[%s] err = %v, want rejection", key, err)
 		}
 	}
 }
 
 func TestTPUSlice_RejectsEmptyStringForbiddenLabelsAndAnnotations(t *testing.T) {
-	contract := TPUSliceManifestContract{
-		WorkloadLabelsYAML: TPUSlicePrefixLabel + ": dyn-job",
-		PodLabelsYAML:      TPUSliceTypeLabel + ": tpu7x\n" + TPUSliceTopologyLabel + ": 2x2x1",
+	contract := tpuSliceManifestContract{
+		WorkloadLabelsYAML: tpuSlicePrefixLabel + ": dyn-job",
+		PodLabelsYAML:      tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
 		CommPortEnabled:    true,
 		DynamicTPUSlice:    true,
-		SchedulerName:      TPUSliceSchedulerName,
+		SchedulerName:      tpuSliceSchedulerName,
 	}
 	emptySliceNameLabel := `apiVersion: jobset.x-k8s.io/v1alpha2
 kind: JobSet
@@ -307,7 +307,7 @@ spec:
               ports:
               - containerPort: 8471
 `
-	if err := ValidateTPUSliceManifest(emptySliceNameLabel, contract, "hint"); err == nil || !strings.Contains(err.Error(), TPUSliceNameLabel) {
+	if err := validateTPUSliceManifest(emptySliceNameLabel, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceNameLabel) {
 		t.Errorf("empty-value slice-name label err = %v, want rejection", err)
 	}
 
@@ -340,7 +340,7 @@ spec:
               ports:
               - containerPort: 8471
 `
-	if err := ValidateTPUSliceManifest(emptyExclusiveAnnot, contract, "hint"); err == nil || !strings.Contains(err.Error(), "exclusive-topology") {
+	if err := validateTPUSliceManifest(emptyExclusiveAnnot, contract, "hint"); err == nil || !strings.Contains(err.Error(), "exclusive-topology") {
 		t.Errorf("empty-value exclusive-topology annotation err = %v, want rejection", err)
 	}
 }

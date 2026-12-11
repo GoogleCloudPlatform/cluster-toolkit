@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 
-	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 )
@@ -30,7 +29,7 @@ func init() {
 	RegisterProviders()
 }
 
-// RegisterProviders registers the GKE and generic Kubernetes orchestrator providers once.
+// RegisterProviders registers the GKE orchestrator provider once.
 func RegisterProviders() {
 	registerProvidersOnce.Do(func() {
 		orchestrator.RegisterProvider(orchestrator.ProviderSpec{
@@ -40,27 +39,11 @@ func RegisterProviders() {
 			Probe:          detectGKE,
 			Factory:        newDetectedOrchestrator,
 		})
-		// Temporary bridge until remaining Kubernetes manifest/scheduling/submit logic migrates to
-		// pkg/orchestrator/k8s in the follow-up PR.
-		orchestrator.RegisterProvider(orchestrator.ProviderSpec{
-			Type:          orchestrator.TypeK8s,
-			Prerequisites: []orchestrator.PrereqKind{orchestrator.PrereqKubectl},
-			Factory:       newDetectedOrchestrator,
-		})
 	})
 }
 
-// newDetectedOrchestrator builds the orchestrator for a detected cluster type.
-func newDetectedOrchestrator(det orchestrator.Detection) orchestrator.JobOrchestrator {
-	g := NewGKEOrchestrator()
-	g.mode = det.Type
-	if det.Type == orchestrator.TypeK8s {
-		g.client.ContextResolver = nil
-		g.client.Guidance = k8s.Guidance{}
-		g.client.KubeContext = det.KubeContext
-		g.client.KubeCluster = strings.TrimSpace(det.ClusterName)
-	}
-	return g
+func newDetectedOrchestrator(_ orchestrator.Detection) orchestrator.JobOrchestrator {
+	return NewGKEOrchestrator()
 }
 
 func gkeGuidance() k8s.Guidance {
@@ -103,10 +86,4 @@ func gkeMainOnlyLogsNotice(name, namespace string, opts orchestrator.LogsOptions
 func gkeTooManyLogStreamsError(name, namespace string, opts orchestrator.LogsOptions, podCount, _ int, _ bool) error {
 	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
 	return fmt.Errorf("job '%s' has %d pods matching logs query, which exceeds the max fetch limit (%d). Please view logs directly in the Google Cloud Console:\n%s", name, podCount, k8s.MaxLogRequests, consoleURL)
-}
-
-func (g *GKEOrchestrator) printK8sSubmissionLinks(job orchestrator.JobDefinition) {
-	flags := g.client.JobCLIFlags(job.ClusterName, job.GKENamespace)
-	logging.Info("Workload '%s' submitted. Run 'gcluster job logs %s%s' to stream logs or 'gcluster job inspect --name %s%s' for diagnostics.",
-		job.WorkloadName, job.WorkloadName, flags, job.WorkloadName, flags)
 }

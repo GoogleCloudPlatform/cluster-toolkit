@@ -21,17 +21,13 @@ import (
 
 var gkeGatewayClaimPrefixes = []string{gcsFuseGatewayPrefix + "-", filestoreGatewayPrefix + "-"}
 
-// CancelJob deletes a job from the cluster by name, waits for any owned dynamic TPU slices to tear down,
-// and reclaims unused gcluster-managed storage gateways.
+// CancelJob deletes a job from the cluster by name and reclaims unused gcluster-managed storage gateways.
 func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions) error {
 	g.client.Namespace = opts.GKENamespace
-	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
+	if err := g.configureGKEKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return err
 	}
-	var cfg k8s.CancelConfig
-	if g.mode != orchestrator.TypeK8s {
-		cfg.ExtraGatewayClaimPrefixes = gkeGatewayClaimPrefixes
-		cfg.SkipSliceTeardownProbe = true
-	}
-	return g.client.CancelJob(name, opts, cfg)
+	return g.client.CancelJob(name, opts, k8s.CancelConfig{
+		ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
+	})
 }

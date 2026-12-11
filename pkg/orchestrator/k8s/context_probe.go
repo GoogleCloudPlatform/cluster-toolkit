@@ -34,9 +34,6 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-// GKEAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
-const GKEAuthPluginBinary = "gke-gcloud-auth-plugin"
-
 // probeRequestTimeoutDuration keeps an unreachable endpoint from blocking for the full dial timeout.
 const probeRequestTimeoutDuration = 5 * time.Second
 
@@ -48,7 +45,7 @@ var (
 		"you must be logged in to the server",
 		"asked for the client to provide credentials",
 		"getting credentials",
-		GKEAuthPluginBinary,
+		"gke-gcloud-auth-plugin",
 		"fetch token",
 		"oauth2:",
 		"no valid id-token",
@@ -107,16 +104,16 @@ func ContainsAnyMarker(lower string, markers []string) bool {
 	return false
 }
 
-// ClassifyProbeFailure maps error text to a probeOutcome. Auth and invalid-config
+// classifyProbeFailure maps error text to a probeOutcome. Auth and invalid-config
 // markers win because client/plugin failures are often wrapped in transport prefixes.
-func ClassifyProbeFailure(stderr string) ProbeOutcome {
+func classifyProbeFailure(stderr string) ProbeOutcome {
 	s := strings.ToLower(stderr)
 	switch {
 	case ContainsAnyMarker(s, probeInvalidMarkers):
 		return probeInvalid
 	case ContainsAnyMarker(s, probeAuthMarkers):
 		return ProbeAuth
-	case IsDNSGatewayRejectedText(s):
+	case isDNSGatewayRejectedText(s):
 		return ProbeConnectivity
 	case ContainsAnyMarker(s, probeForbiddenMarkers):
 		return ProbeForbidden
@@ -190,7 +187,7 @@ func classifyProbeAPIStatus(err error, detail string, rawBody []byte) (ProbeOutc
 		return ProbeAuth, detail, true
 	case apierrors.IsForbidden(err) || code == http.StatusForbidden:
 		bodyText := strings.TrimSpace(string(rawBody))
-		if IsDNSGatewayRejectedText(err.Error()) || IsDNSGatewayRejectedText(bodyText) {
+		if isDNSGatewayRejectedText(err.Error()) || isDNSGatewayRejectedText(bodyText) {
 			return ProbeConnectivity, cmp.Or(formatProbeBodyDiagnostic(code, rawBody), detail), true
 		}
 		if IsForbiddenError(err) {
@@ -233,7 +230,7 @@ func classifyProbeRequestError(err error, rawBody []byte) (ProbeOutcome, string)
 	if outcome, msg, matched := classifyProbeAPIStatus(err, detail, rawBody); matched {
 		return outcome, msg
 	}
-	if outcome := ClassifyProbeFailure(detail); outcome != ProbeUnknown {
+	if outcome := classifyProbeFailure(detail); outcome != ProbeUnknown {
 		return outcome, detail
 	}
 	if isProbeTransportError(err) {
@@ -268,7 +265,7 @@ func probeAuthPluginName(cfg *rest.Config) string {
 			return cfg.AuthProvider.Name
 		}
 	}
-	return GKEAuthPluginBinary
+	return "credential-plugin"
 }
 
 // ProbeContext runs a bounded in-process read of /version against contextName.

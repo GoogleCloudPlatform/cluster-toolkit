@@ -28,7 +28,7 @@ func TestListEnvironments(t *testing.T) {
 			{ExitCode: 0, Stdout: `[{"name": "cluster-1", "location": "us-central1-a", "status": "RUNNING"}, {"name": "cluster-2", "location": "us-east1-b", "status": "STOPPED"}]`},
 		},
 	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
 
@@ -52,7 +52,7 @@ func TestGetClusterInfo(t *testing.T) {
 			{ExitCode: 0, Stdout: `{"name": "cluster-1", "location": "us-central1-a", "nodePools": [{"name": "pool-1", "config": {"machineType": "n2-standard-4"}, "count": 2, "status": "RUNNING"}]}`},
 		},
 	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
 
@@ -75,7 +75,7 @@ func TestDescribeEnvironment(t *testing.T) {
 			{ExitCode: 0, Stdout: "yaml output of describe"},
 		},
 	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
 

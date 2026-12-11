@@ -521,7 +521,7 @@ func TestGetJobStatus_FallbackAnd403Propagation(t *testing.T) {
 			o.DynClient = dyn
 			o.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
 		})
-		status, err := orc.GetJobStatus("tier3-job", false)
+		status, err := orc.getJobStatus("tier3-job", false)
 		if err != nil || status != "Succeeded" || jobSetListHits != 1 {
 			t.Fatalf("getJobStatus(NoMatch fallback) = (%q, %v, hits=%d), want (\"Succeeded\", nil, 1)", status, err, jobSetListHits)
 		}
@@ -540,7 +540,7 @@ func TestGetJobStatus_FallbackAnd403Propagation(t *testing.T) {
 			o.Namespace = "ml-ns"
 			o.DynClient = dyn
 		})
-		if _, err := orc.GetJobStatus("tier3-job", false); !apierrors.IsForbidden(err) {
+		if _, err := orc.getJobStatus("tier3-job", false); !apierrors.IsForbidden(err) {
 			t.Fatalf("getJobStatus(403) err = %v, want Forbidden", err)
 		}
 	})
@@ -692,14 +692,14 @@ func TestOrphanedTier3ServiceConflictAndBatchJobWorkloadLookup(t *testing.T) {
 		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		orc.Namespace = "ml"
 		orc.SetDynamicClient(dyn)
-		st, err := orc.GetJobStatus("orphan-svc", false)
-		if err != nil || st != OrphanedTier3ServiceStatus {
-			t.Fatalf("GetJobStatus(orphaned Tier-3 Service) = (%q, %v), want (%q, nil)", st, err, OrphanedTier3ServiceStatus)
+		st, err := orc.getJobStatus("orphan-svc", false)
+		if err != nil || st != orphanedTier3ServiceStatus {
+			t.Fatalf("getJobStatus(orphaned Tier-3 Service) = (%q, %v), want (%q, nil)", st, err, orphanedTier3ServiceStatus)
 		}
 		if jobGets != 1 || svcGets != 1 {
 			t.Errorf("expected at most 1 query per GVR, got jobGets=%d svcGets=%d", jobGets, svcGets)
 		}
-		if _, err := orc.GetJobStatus("err-svc", false); err == nil || !strings.Contains(err.Error(), "apiserver timeout") {
+		if _, err := orc.getJobStatus("err-svc", false); err == nil || !strings.Contains(err.Error(), "apiserver timeout") {
 			t.Fatalf("getJobStatus(unexpected Service error) err = %v, want apiserver timeout", err)
 		}
 	})
@@ -832,7 +832,7 @@ func TestLookupJobSetConflict_GKEForbiddenFallbackAndNoKindMatch(t *testing.T) {
 			o.Namespace = "ml"
 			o.DynClient = dyn
 		})
-		status, err := orc.GetJobStatus("gke-js", false)
+		status, err := orc.getJobStatus("gke-js", false)
 		if err != nil || status != "Pending" {
 			t.Fatalf("getJobStatus(GKE 403 list -> namespaced get) = (%q, %v), want (Pending, nil)", status, err)
 		}
@@ -860,7 +860,7 @@ func TestLookupJobSetConflict_GKEForbiddenFallbackAndNoKindMatch(t *testing.T) {
 			o.Namespace = "ml"
 			o.DynClient = dyn
 		})
-		if _, err := orc.GetJobStatus("collide", false); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+		if _, err := orc.getJobStatus("collide", false); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 			t.Fatalf("getJobStatus(NoKindMatch + unowned batch Job) err = %v, want collision error", err)
 		}
 	})
@@ -926,10 +926,10 @@ func TestStrictTier3ConflictAgainstJobSetOwnedObjects(t *testing.T) {
 	orc.Namespace = "ml"
 	orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 	orc.SetDynamicClient(dyn)
-	if _, err := orc.GetJobStatus("train-main-0", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+	if _, err := orc.getJobStatus("train-main-0", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Errorf("strict Tier-3 must reject colliding JobSet-owned child Job, got %v", err)
 	}
-	if _, err := orc.GetJobStatus("train-svc", true); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
+	if _, err := orc.getJobStatus("train-svc", true); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
 		t.Errorf("strict Tier-3 must reject colliding JobSet-owned Service, got %v", err)
 	}
 }
@@ -955,7 +955,7 @@ func TestNamespacedMissingCRD404TriggersStrictBatchJobCheck(t *testing.T) {
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.Namespace = "ml"
 	orc.SetDynamicClient(dyn)
-	if _, err := orc.GetJobStatus("taken", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+	if _, err := orc.getJobStatus("taken", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Errorf("namespaced missing-CRD 404 must run strict batch Job conflict check, got %v", err)
 	}
 }
@@ -980,7 +980,7 @@ func TestPodAggregatedStatusAndCrossNamespaceConflict(t *testing.T) {
 	if st, err := getPodAggregatedStatus(dyn, "ml", "j1"); err != nil || st != "Running" {
 		t.Errorf("getPodAggregatedStatus() = (%q, %v), want (Running, nil)", st, err)
 	}
-	if st, err := c.GetJobStatus("other-js", false); err != nil || st != "Suspended" {
-		t.Errorf("GetJobStatus(cross-ns) = (%q, %v), want (Suspended, nil)", st, err)
+	if st, err := c.getJobStatus("other-js", false); err != nil || st != "Suspended" {
+		t.Errorf("getJobStatus(cross-ns) = (%q, %v), want (Suspended, nil)", st, err)
 	}
 }

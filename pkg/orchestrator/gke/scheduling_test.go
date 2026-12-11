@@ -282,7 +282,7 @@ func TestRequiresWorkloadPolicy(t *testing.T) {
 
 func TestGetAffinity(t *testing.T) {
 	opts := k8s.SchedulingOptions{}
-	affinity, err := GetAffinity(opts)
+	affinity, err := k8s.GetAffinity(opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -397,7 +397,7 @@ func TestGetTolerations(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := GetTolerations(tt.acceleratorType)
+		got := k8s.GetTolerations(tt.acceleratorType)
 		if tt.wantToleration {
 			if got == nil {
 				t.Errorf("expected toleration for %s, got nil", tt.acceleratorType)
@@ -488,7 +488,7 @@ func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			affinity, err := GetAffinity(tt.opts)
+			affinity, err := k8s.GetAffinity(tt.opts)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error but got nil")
@@ -621,7 +621,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 		t.Errorf("getNodeSelector = %v, want %v", sel, wantSel)
 	}
 
-	aff, err := GetAffinity(k8s.SchedulingOptions{
+	aff, err := k8s.GetAffinity(k8s.SchedulingOptions{
 		ExcludeAccelerators: true,
 		ExcludedNodePools:   []string{"", "default-pool", "cpu-np", "cpu-np"},
 	})
@@ -638,12 +638,12 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 		t.Errorf("GetAffinity MatchExpressions = %+v, want %+v", exprs, wantExprs)
 	}
 
-	affWithUserGPU, err := GetAffinity(k8s.SchedulingOptions{
+	affWithUserGPU, err := k8s.GetAffinity(k8s.SchedulingOptions{
 		ExcludeAccelerators: true,
 		NodeAffinityLabels:  map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"},
 	})
 	if err != nil {
-		t.Fatalf("GetAffinity(with user GPU constraint) unexpected err: %v", err)
+		t.Fatalf("k8s.GetAffinity(with user GPU constraint) unexpected err: %v", err)
 	}
 	gpuExprs := affWithUserGPU.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
 	wantGPUExprs := []corev1.NodeSelectorRequirement{
@@ -651,7 +651,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if !reflect.DeepEqual(gpuExprs, wantGPUExprs) {
-		t.Errorf("GetAffinity(user GPU label) MatchExpressions = %+v, want %+v", gpuExprs, wantGPUExprs)
+		t.Errorf("k8s.GetAffinity(user GPU label) MatchExpressions = %+v, want %+v", gpuExprs, wantGPUExprs)
 	}
 }
 
@@ -1047,7 +1047,7 @@ func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testin
 	}
 	orc := newTestGKEOrchestrator(nil)
 	orc.client.KubeClient = kc
-	// Empty clusterDesc.NodePools (e.g. TypeK8s or unpopulated cluster inventory).
+	// Empty clusterDesc.NodePools (e.g., unpopulated cluster inventory).
 	opts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
 	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
 	if len(opts.ExcludedNodePools) != 0 {

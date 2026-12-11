@@ -41,19 +41,19 @@ const (
 	GKETPUTopologyLabel    = "cloud.google.com/gke-tpu-topology"
 	GKENodePoolLabel       = "cloud.google.com/gke-nodepool"
 	GKEAcceleratorLabel    = "cloud.google.com/gke-accelerator"
-	NvidiaGPUProductLabel  = "nvidia.com/gpu.product"
-	AMDGPUProductLabel     = "amd.com/gpu.product-name"
-	// BetaAMDGPUProductLabel is the legacy product-name label emitted alongside
-	// AMDGPUProductLabel by the AMD GPU Operator / ROCm/k8s-device-plugin Node Labeller.
-	BetaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
-	// IntelGPUProductLabel is emitted by Intel Device Plugins for Kubernetes / Node Feature Discovery (NFD)
+	nvidiaGPUProductLabel  = "nvidia.com/gpu.product"
+	amdGPUProductLabel     = "amd.com/gpu.product-name"
+	// betaAMDGPUProductLabel is the legacy product-name label emitted alongside
+	// amdGPUProductLabel by the AMD GPU Operator / ROCm/k8s-device-plugin Node Labeller.
+	betaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
+	// intelGPUProductLabel is emitted by Intel Device Plugins for Kubernetes / Node Feature Discovery (NFD)
 	// for Intel Data Center GPUs (e.g., Flex_170, Max_1550).
-	IntelGPUProductLabel = "gpu.intel.com/product"
+	intelGPUProductLabel = "gpu.intel.com/product"
 
 	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
-	BetaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
-	ControlPlaneRoleLabel = "node-role.kubernetes.io/control-plane"
-	MasterRoleLabel       = "node-role.kubernetes.io/master"
+	betaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
+	controlPlaneRoleLabel = "node-role.kubernetes.io/control-plane"
+	masterRoleLabel       = "node-role.kubernetes.io/master"
 
 	GKESystemTaintKey = "components.gke.io/gke-managed-components"
 	gkeDefaultPool    = "default-pool"
@@ -61,8 +61,8 @@ const (
 
 var errListerRequired = errors.New("Kubernetes resource lister is required for cluster inventory discovery")
 
-// ParseLabelScheme parses a user-supplied label scheme ("tpu-slice", "gke", "generic", or "" for auto).
-func ParseLabelScheme(raw string) (LabelScheme, error) {
+// parseLabelScheme parses a user-supplied label scheme ("tpu-slice", "gke", "generic", or "" for auto).
+func parseLabelScheme(raw string) (LabelScheme, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return SchemeAuto, nil
@@ -77,14 +77,14 @@ func ParseLabelScheme(raw string) (LabelScheme, error) {
 	}
 }
 
-// ResolveLabelSchemeOverride resolves an explicit label scheme override from
+// resolveLabelSchemeOverride resolves an explicit label scheme override from
 // GCLUSTER_LABEL_SCHEME via getenv (or os.Getenv when nil).
-func ResolveLabelSchemeOverride(getenv func(string) string) (LabelScheme, error) {
+func resolveLabelSchemeOverride(getenv func(string) string) (LabelScheme, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	envVal := getenv(LabelSchemeEnvVar)
-	scheme, err := ParseLabelScheme(envVal)
+	scheme, err := parseLabelScheme(envVal)
 	if err != nil {
 		return "", fmt.Errorf("invalid %s value %q: allowed values are tpu-slice, gke, generic", LabelSchemeEnvVar, envVal)
 	}
@@ -146,9 +146,9 @@ func calculateNodesFromTopology(topology string, chipsPerNode int) int {
 	return totalChips / chipsPerNode
 }
 
-// IsNoMatchError reports whether err indicates a missing Kubernetes API group, resource, or CRD
+// isNoMatchError reports whether err indicates a missing Kubernetes API group, resource, or CRD
 // (distinct from an object-level 404 NotFound).
-func IsNoMatchError(err error) bool {
+func isNoMatchError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -178,7 +178,7 @@ func IsNotFoundOrNoMatchError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if apierrors.IsNotFound(err) || IsNoMatchError(err) {
+	if apierrors.IsNotFound(err) || isNoMatchError(err) {
 		return true
 	}
 	var statusErr apierrors.APIStatus
@@ -193,12 +193,12 @@ func IsNotFoundOrNoMatchError(err error) bool {
 	return strings.Contains(msg, "error from server (notfound)")
 }
 
-// DiscoverInventory queries Kubernetes nodes, TPU Slices and PartitionTrees, and the non-privileged
+// discoverInventory queries Kubernetes nodes, TPU Slices and PartitionTrees, and the non-privileged
 // API group discovery endpoint (/apis/slice.tpu.google.com) without invoking gcloud.
 // When listing nodes fails with a Kubernetes RBAC 403 Forbidden error (multi-tenant RBAC), it enters
 // explicit mode cleanly and resolves the label scheme via API group discovery or opts.LabelSchemeOverride.
-func DiscoverInventory(lister ResourceLister, apiChecker APIGroupChecker, opts DiscoverOptions) (*Inventory, error) {
-	override, err := ParseLabelScheme(string(opts.LabelSchemeOverride))
+func discoverInventory(lister resourceLister, apiChecker apiGroupChecker, opts discoverOptions) (*Inventory, error) {
+	override, err := parseLabelScheme(string(opts.LabelSchemeOverride))
 	if err != nil {
 		return nil, err
 	}
@@ -227,8 +227,8 @@ func DiscoverInventory(lister ResourceLister, apiChecker APIGroupChecker, opts D
 	return inv, nil
 }
 
-// SummaryLines returns deterministic, human-readable lines describing the discovered cluster inventory.
-func (inv *Inventory) SummaryLines() []string {
+// summaryLines returns deterministic, human-readable lines describing the discovered cluster inventory.
+func (inv *Inventory) summaryLines() []string {
 	if inv == nil {
 		return nil
 	}
@@ -250,9 +250,9 @@ func (inv *Inventory) SummaryLines() []string {
 	return lines
 }
 
-// LogSummary emits deterministic INFO logs summarizing the discovered cluster inventory.
-func (inv *Inventory) LogSummary() {
-	for _, line := range inv.SummaryLines() {
+// logSummary emits deterministic INFO logs summarizing the discovered cluster inventory.
+func (inv *Inventory) logSummary() {
+	for _, line := range inv.summaryLines() {
 		logging.Info("%s", line)
 	}
 }
@@ -271,8 +271,8 @@ func (inv *Inventory) explicitSummaryLines() []string {
 	return lines
 }
 
-// HasGPUPools reports whether any discovered pool in the inventory is a GPU pool.
-func (inv *Inventory) HasGPUPools() bool {
+// hasGPUPools reports whether any discovered pool in the inventory is a GPU pool.
+func (inv *Inventory) hasGPUPools() bool {
 	if inv == nil {
 		return false
 	}
@@ -375,7 +375,7 @@ func countMatchingSlices(sliceList []SliceInfo, tpu *TPUInventory) (int, bool) {
 			continue
 		}
 		matchedAny = true
-		if s.IsSchedulable() {
+		if s.isSchedulable() {
 			readyCount++
 		}
 	}
@@ -441,7 +441,7 @@ func pluralize(n int, singular, plural string) string {
 	return plural
 }
 
-func discoverNodes(lister ResourceLister, inv *Inventory, hw TPUHardwareResolver, override LabelScheme) (nodeSignals, error) {
+func discoverNodes(lister resourceLister, inv *Inventory, hw tpuHardwareResolver, override LabelScheme) (nodeSignals, error) {
 	nodes, err := lister.ListResources(NodeGVR, "", "", "")
 	if err != nil {
 		if IsForbiddenError(err) {
@@ -468,7 +468,7 @@ func shouldProbeTPUSliceAPI(override LabelScheme, inv *Inventory, signals nodeSi
 	return true
 }
 
-func probeTPUSliceAPIGroup(apiChecker APIGroupChecker, inv *Inventory, signals nodeSignals, override LabelScheme) error {
+func probeTPUSliceAPIGroup(apiChecker apiGroupChecker, inv *Inventory, signals nodeSignals, override LabelScheme) error {
 	if apiChecker == nil || !shouldProbeTPUSliceAPI(override, inv, signals) {
 		return nil
 	}
@@ -482,7 +482,7 @@ func probeTPUSliceAPIGroup(apiChecker APIGroupChecker, inv *Inventory, signals n
 	return nil
 }
 
-func discoverTPUSliceCRDs(lister ResourceLister, apiChecker APIGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw TPUHardwareResolver, override LabelScheme) error {
+func discoverTPUSliceCRDs(lister resourceLister, apiChecker apiGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw tpuHardwareResolver, override LabelScheme) error {
 	if override == SchemeGKE || override == SchemeGeneric {
 		return nil
 	}
@@ -506,7 +506,7 @@ func discoverTPUSliceCRDs(lister ResourceLister, apiChecker APIGroupChecker, pro
 	return nil
 }
 
-func queryTPUSliceCRDs(lister ResourceLister, apiChecker APIGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw TPUHardwareResolver, override LabelScheme) (crdDiscoveryResult, error) {
+func queryTPUSliceCRDs(lister resourceLister, apiChecker apiGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw tpuHardwareResolver, override LabelScheme) (crdDiscoveryResult, error) {
 	shouldQuery := inv.TPUSliceAPIPresent || signals.hasTPUSliceLabels || override == SchemeTPUSlice
 	if !shouldQuery && (apiChecker == nil || probeErr != nil) && !signals.hasGKELabels {
 		shouldQuery = true
@@ -525,7 +525,7 @@ func queryTPUSliceCRDs(lister ResourceLister, apiChecker APIGroupChecker, probeE
 	return out, nil
 }
 
-func checkAutoSchemeFailClosed(override LabelScheme, inv *Inventory, signals nodeSignals, apiChecker APIGroupChecker, probeErr, sliceErr error) error {
+func checkAutoSchemeFailClosed(override LabelScheme, inv *Inventory, signals nodeSignals, apiChecker apiGroupChecker, probeErr, sliceErr error) error {
 	if override != SchemeAuto || signals.hasTPUSliceLabels || signals.hasGKELabels || inv.TPUSliceAPIPresent {
 		return nil
 	}
@@ -575,7 +575,7 @@ func resolveLabelScheme(override LabelScheme, tpuSliceDetected, gkeDetected bool
 	return SchemeGeneric
 }
 
-func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw TPUHardwareResolver, override LabelScheme) nodeSignals {
+func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw tpuHardwareResolver, override LabelScheme) nodeSignals {
 	signals := nodeSignals{
 		nodeSlices: make(map[string]*nodeSliceAgg),
 	}
@@ -599,7 +599,7 @@ func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw TPUHa
 	return signals
 }
 
-func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver, override LabelScheme) nodeSnapshot {
+func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver, override LabelScheme) nodeSnapshot {
 	labels := node.GetLabels()
 	cpuMilli, memMiB, tpus, gpus, inferredGPUType, gpuResourceName := parseNodeAllocatable(node)
 	hasTPUSlice, hasPartition := hasTPUSliceLabels(labels)
@@ -609,9 +609,9 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
-	rawInstance := firstNonEmpty(observedInstanceLabel, labels[BetaInstanceTypeLabel])
+	rawInstance := firstNonEmpty(observedInstanceLabel, labels[betaInstanceTypeLabel])
 	rawTPUType, topology := pickNodeTPULabels(labels, override)
-	sliceName := strings.TrimSpace(labels[TPUSliceNameLabel])
+	sliceName := strings.TrimSpace(labels[tpuSliceNameLabel])
 	nodePool := strings.TrimSpace(labels[GKENodePoolLabel])
 	if override == SchemeGKE || override == SchemeGeneric {
 		sliceName = ""
@@ -658,20 +658,20 @@ func gpuProductLabelKeys(gpuResourceName string) []string {
 	res := strings.ToLower(strings.TrimSpace(gpuResourceName))
 	switch {
 	case strings.HasPrefix(res, "nvidia.com/"):
-		return []string{NvidiaGPUProductLabel}
+		return []string{nvidiaGPUProductLabel}
 	case strings.HasPrefix(res, "amd.com/"):
-		return []string{AMDGPUProductLabel, BetaAMDGPUProductLabel}
+		return []string{amdGPUProductLabel, betaAMDGPUProductLabel}
 	case strings.HasPrefix(res, "gpu.intel.com/"):
-		return []string{IntelGPUProductLabel}
+		return []string{intelGPUProductLabel}
 	default:
 		return nil
 	}
 }
 
-// DefaultGPUProductLabelKey returns the standard vendor GPU product node label key for a known
+// defaultGPUProductLabelKey returns the standard vendor GPU product node label key for a known
 // gpuResourceName vendor prefix when a caller provides GPUProductLabel without GPUProductLabelKey.
 // Returns "" for empty or unrecognized vendors so callers fail closed rather than guessing a vendor label.
-func DefaultGPUProductLabelKey(gpuResourceName string) string {
+func defaultGPUProductLabelKey(gpuResourceName string) string {
 	if keys := gpuProductLabelKeys(gpuResourceName); len(keys) > 0 {
 		return keys[0]
 	}
@@ -689,23 +689,23 @@ func firstMatchingLabel(labels map[string]string, keys ...string) (key, val stri
 
 func pickNodeGPUProductLabel(labels map[string]string, gpuResourceName string) (key, val string) {
 	if strings.TrimSpace(gpuResourceName) == "" {
-		return firstMatchingLabel(labels, NvidiaGPUProductLabel, AMDGPUProductLabel, BetaAMDGPUProductLabel, IntelGPUProductLabel)
+		return firstMatchingLabel(labels, nvidiaGPUProductLabel, amdGPUProductLabel, betaAMDGPUProductLabel, intelGPUProductLabel)
 	}
 	return firstMatchingLabel(labels, gpuProductLabelKeys(gpuResourceName)...)
 }
 
 func pickNodeTPULabels(labels map[string]string, override LabelScheme) (rawType, topology string) {
 	if override == SchemeGKE {
-		rawType = firstNonEmpty(labels[GKETPUAcceleratorLabel], labels[TPUSliceTypeLabel])
-		topology = strings.ToLower(strings.TrimSpace(firstNonEmpty(labels[GKETPUTopologyLabel], labels[TPUSliceTopologyLabel])))
+		rawType = firstNonEmpty(labels[GKETPUAcceleratorLabel], labels[tpuSliceTypeLabel])
+		topology = strings.ToLower(strings.TrimSpace(firstNonEmpty(labels[GKETPUTopologyLabel], labels[tpuSliceTopologyLabel])))
 		return rawType, topology
 	}
-	rawType = firstNonEmpty(labels[TPUSliceTypeLabel], labels[GKETPUAcceleratorLabel])
-	topology = strings.ToLower(strings.TrimSpace(firstNonEmpty(labels[TPUSliceTopologyLabel], labels[GKETPUTopologyLabel])))
+	rawType = firstNonEmpty(labels[tpuSliceTypeLabel], labels[GKETPUAcceleratorLabel])
+	topology = strings.ToLower(strings.TrimSpace(firstNonEmpty(labels[tpuSliceTopologyLabel], labels[GKETPUTopologyLabel])))
 	return rawType, topology
 }
 
-func resolveNodeMachine(hw TPUHardwareResolver, isTPU bool, rawTPUType, rawInstance string, tpus int) (tpuType, machineType string) {
+func resolveNodeMachine(hw tpuHardwareResolver, isTPU bool, rawTPUType, rawInstance string, tpus int) (tpuType, machineType string) {
 	if !isTPU {
 		return "", rawInstance
 	}
@@ -972,7 +972,7 @@ func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
 		if pool.IsTPU || pool.IsGPU {
 			continue
 		}
-		if best == nil || IsBetterPool(name, pool, bestName, *best) {
+		if best == nil || isBetterPool(name, pool, bestName, *best) {
 			p := pool
 			best = &p
 			bestName = name
@@ -981,20 +981,20 @@ func selectCPUPoolCap(inv *Inventory) *PoolCapacity {
 	return best
 }
 
-// HasUsableCapacity reports whether the pool is usable for scheduling: CPU pools are always usable,
+// hasUsableCapacity reports whether the pool is usable for scheduling: CPU pools are always usable,
 // while GPU and TPU pools require > 0 allocatable accelerators per node.
-func (p PoolCapacity) HasUsableCapacity() bool {
+func (p PoolCapacity) hasUsableCapacity() bool {
 	return (!p.IsGPU || p.GPUsPerNode > 0) && (!p.IsTPU || p.TPUsPerNode > 0)
 }
 
-// PoolPreferenceScore ranks discovered pools by scheduling suitability:
+// poolPreferenceScore ranks discovered pools by scheduling suitability:
 // non-control-plane > usable accelerator capacity > non-system > ReadyNodes > 0.
-func PoolPreferenceScore(pool PoolCapacity) int {
+func poolPreferenceScore(pool PoolCapacity) int {
 	score := 0
 	if !pool.IsControlPlane {
 		score += 8
 	}
-	if pool.HasUsableCapacity() {
+	if pool.hasUsableCapacity() {
 		score += 4
 	}
 	if !pool.IsSystemPool {
@@ -1006,10 +1006,10 @@ func PoolPreferenceScore(pool PoolCapacity) int {
 	return score
 }
 
-// IsBetterPool reports whether cand should be preferred over cur using PoolPreferenceScore,
+// isBetterPool reports whether cand should be preferred over cur using poolPreferenceScore,
 // breaking ties by AllocatableCPUMilli and then lexicographic pool name.
-func IsBetterPool(candName string, cand PoolCapacity, curName string, cur PoolCapacity) bool {
-	candScore, curScore := PoolPreferenceScore(cand), PoolPreferenceScore(cur)
+func isBetterPool(candName string, cand PoolCapacity, curName string, cur PoolCapacity) bool {
+	candScore, curScore := poolPreferenceScore(cand), poolPreferenceScore(cur)
 	if candScore != curScore {
 		return candScore > curScore
 	}
@@ -1019,15 +1019,15 @@ func IsBetterPool(candName string, cand PoolCapacity, curName string, cur PoolCa
 	return candName < curName
 }
 
-// TopPreferredPools returns all pools tied for the highest PoolPreferenceScore in input order.
-func TopPreferredPools(candidates []PoolCapacity) []PoolCapacity {
+// topPreferredPools returns all pools tied for the highest poolPreferenceScore in input order.
+func topPreferredPools(candidates []PoolCapacity) []PoolCapacity {
 	if len(candidates) == 0 {
 		return nil
 	}
-	bestScore := PoolPreferenceScore(candidates[0])
+	bestScore := poolPreferenceScore(candidates[0])
 	top := []PoolCapacity{candidates[0]}
 	for _, c := range candidates[1:] {
-		s := PoolPreferenceScore(c)
+		s := poolPreferenceScore(c)
 		if s > bestScore {
 			bestScore = s
 			top = []PoolCapacity{c}
@@ -1088,7 +1088,7 @@ func matchGPUResourceRule(k string, rule gpuResourceRule) bool {
 func parseAllocatableGPUs(alloc map[string]interface{}) (int, string, string) {
 	var gpuKeys []string
 	for k := range alloc {
-		if IsGPUResourceName(k) {
+		if isGPUResourceName(k) {
 			gpuKeys = append(gpuKeys, k)
 		}
 	}
@@ -1109,9 +1109,9 @@ func parseAllocatableGPUs(alloc map[string]interface{}) (int, string, string) {
 	return 0, "", ""
 }
 
-// IsGPUResourceName reports whether key is a recognized Kubernetes GPU extended resource name
+// isGPUResourceName reports whether key is a recognized Kubernetes GPU extended resource name
 // (NVIDIA full/time-sliced/MIG, AMD, or Intel non-metadata GPU resource keys).
-func IsGPUResourceName(key string) bool {
+func isGPUResourceName(key string) bool {
 	k := strings.TrimSpace(key)
 	for _, rule := range gpuResourceRules {
 		if matchGPUResourceRule(k, rule) {
@@ -1121,10 +1121,10 @@ func IsGPUResourceName(key string) bool {
 	return false
 }
 
-// NormalizeGPUResourceName returns the canonical lowercase GPU extended resource name.
-func NormalizeGPUResourceName(key string) (string, bool) {
+// normalizeGPUResourceName returns the canonical lowercase GPU extended resource name.
+func normalizeGPUResourceName(key string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(key))
-	if !IsGPUResourceName(k) {
+	if !isGPUResourceName(k) {
 		return "", false
 	}
 	return k, true
@@ -1201,10 +1201,10 @@ func isNodeReady(node unstructured.Unstructured) bool {
 
 func hasTPUSliceLabels(labels map[string]string) (hasTPUSlice, hasPartition bool) {
 	for k := range labels {
-		if strings.HasPrefix(k, TPUSliceLabelPrefix) {
+		if strings.HasPrefix(k, tpuSliceLabelPrefix) {
 			hasTPUSlice = true
 		}
-		if strings.HasPrefix(k, TPUSlicePartitionLabelPrefix) {
+		if strings.HasPrefix(k, tpuSlicePartitionLabelPrefix) {
 			hasPartition = true
 		}
 	}
@@ -1221,8 +1221,8 @@ func hasGKELabels(labels map[string]string) bool {
 }
 
 func isControlPlaneNode(labels map[string]string) bool {
-	_, hasCtrl := labels[ControlPlaneRoleLabel]
-	_, hasMaster := labels[MasterRoleLabel]
+	_, hasCtrl := labels[controlPlaneRoleLabel]
+	_, hasMaster := labels[masterRoleLabel]
 	return hasCtrl || hasMaster
 }
 
@@ -1247,10 +1247,10 @@ func isSystemPoolNode(node unstructured.Unstructured, nodePool string) bool {
 
 // listTPUPartitionTrees queries partition.tpu.google.com/v1alpha1 and falls back to v1beta1
 // strictly on NotFound/NoMatch.
-func listTPUPartitionTrees(lister ResourceLister, hw TPUHardwareResolver) ([]PartitionTreeInfo, error) {
-	items, err := lister.ListResources(TPUPartitionTreeGVR, "", "", "")
+func listTPUPartitionTrees(lister resourceLister, hw tpuHardwareResolver) ([]PartitionTreeInfo, error) {
+	items, err := lister.ListResources(tpuPartitionTreeGVR, "", "", "")
 	if err != nil && IsNotFoundOrNoMatchError(err) {
-		items, err = lister.ListResources(TPUPartitionTreeV1Beta1GVR, "", "", "")
+		items, err = lister.ListResources(tpuPartitionTreeV1Beta1GVR, "", "", "")
 	}
 	if err != nil {
 		return nil, err
@@ -1278,7 +1278,7 @@ func comparePartitionTrees(a, b PartitionTreeInfo) int {
 //   - v1alpha1: status itself is the root node (status.{partitionId,partitionTypeInfo,childPartitions})
 //     and TPU type is carried in metadata.labels["tpu.google.com/type"] or partitionTypeInfo prefix.
 //   - v1beta1: status.acceleratorType plus a nested status.root.{topology,partitionId,childPartitions}.
-func parsePartitionTree(obj unstructured.Unstructured, hw TPUHardwareResolver) PartitionTreeInfo {
+func parsePartitionTree(obj unstructured.Unstructured, hw tpuHardwareResolver) PartitionTreeInfo {
 	labels := obj.GetLabels()
 	statusMap, _, _ := unstructured.NestedMap(obj.Object, "status")
 	rootNode := statusMap
@@ -1289,7 +1289,7 @@ func parsePartitionTree(obj unstructured.Unstructured, hw TPUHardwareResolver) P
 	inferredPrefix, _ := splitPartitionTypeInfo(nestedString(rootNode, "partitionTypeInfo"))
 	rawType := firstNonEmpty(
 		nestedString(obj.Object, "status", "acceleratorType"),
-		labels[TPUSliceTypeLabel],
+		labels[tpuSliceTypeLabel],
 		inferredPrefix,
 	)
 	rootTopo := extractNodeTopology(rootNode)
@@ -1370,7 +1370,7 @@ func extractTopologyFromPartitionID(id string) string {
 	return ""
 }
 
-func mergeNodeDerivedSlices(inv *Inventory, nodeSlices map[string]*nodeSliceAgg, hw TPUHardwareResolver) {
+func mergeNodeDerivedSlices(inv *Inventory, nodeSlices map[string]*nodeSliceAgg, hw tpuHardwareResolver) {
 	if len(nodeSlices) == 0 {
 		return
 	}
@@ -1399,7 +1399,7 @@ func preferredSliceAggValues(agg *nodeSliceAgg) (tpuType, machineType, topology 
 	return tpuType, machineType, topology, chips
 }
 
-func buildNodeDerivedSlice(agg *nodeSliceAgg, hw TPUHardwareResolver) SliceInfo {
+func buildNodeDerivedSlice(agg *nodeSliceAgg, hw tpuHardwareResolver) SliceInfo {
 	tpuType, machineType, topology, chips := preferredSliceAggValues(agg)
 	if chips == 0 && machineType != "" {
 		chips = hw.ChipsPerNode(machineType)
@@ -1428,7 +1428,7 @@ func buildNodeDerivedSlice(agg *nodeSliceAgg, hw TPUHardwareResolver) SliceInfo 
 	}
 }
 
-func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw TPUHardwareResolver) {
+func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw tpuHardwareResolver) {
 	tpuType, machineType, topology, nodeChips := preferredSliceAggValues(agg)
 	if s.TPUType == "" {
 		s.TPUType = tpuType
@@ -1450,7 +1450,7 @@ func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw TPUHardwareResolve
 	}
 }
 
-func updateEnrichedSliceChipsAndMachine(s *SliceInfo, nodeMachineType string, nodeChips int, hw TPUHardwareResolver) {
+func updateEnrichedSliceChipsAndMachine(s *SliceInfo, nodeMachineType string, nodeChips int, hw tpuHardwareResolver) {
 	s.ChipsPerNode = resolveEnrichedSliceChips(s, nodeMachineType, nodeChips, hw)
 	if nodeMachineType != "" || s.ChipsPerNode <= 0 || s.TPUType == "" {
 		return
@@ -1464,7 +1464,7 @@ func updateEnrichedSliceChipsAndMachine(s *SliceInfo, nodeMachineType string, no
 	}
 }
 
-func resolveEnrichedSliceChips(s *SliceInfo, nodeMachineType string, nodeChips int, hw TPUHardwareResolver) int {
+func resolveEnrichedSliceChips(s *SliceInfo, nodeMachineType string, nodeChips int, hw tpuHardwareResolver) int {
 	if nodeChips > 0 {
 		return nodeChips
 	}
@@ -1506,7 +1506,7 @@ func sliceNodesReady(readyNodes, totalNodes, nodesPerSlice int) bool {
 	return true
 }
 
-func buildTPUInventory(inv *Inventory, signals nodeSignals, hw TPUHardwareResolver) (*TPUInventory, *PoolCapacity) {
+func buildTPUInventory(inv *Inventory, signals nodeSignals, hw tpuHardwareResolver) (*TPUInventory, *PoolCapacity) {
 	primaryPool := selectPrimaryTPUPool(inv)
 	if primaryPool == nil && len(inv.Slices) == 0 && len(inv.PartitionTrees) == 0 {
 		return nil, nil
@@ -1534,7 +1534,7 @@ func buildTPUInventory(inv *Inventory, signals nodeSignals, hw TPUHardwareResolv
 	return tpu, primaryPool
 }
 
-func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInventory, hw TPUHardwareResolver) []string {
+func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInventory, hw tpuHardwareResolver) []string {
 	var poolTopos []string
 	for _, name := range inv.PoolNames {
 		pool := inv.Pools[name]
@@ -1554,7 +1554,7 @@ func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInvento
 	return poolTopos
 }
 
-func poolMatchesPrimaryTPU(pool PoolCapacity, tpu *TPUInventory, hw TPUHardwareResolver) bool {
+func poolMatchesPrimaryTPU(pool PoolCapacity, tpu *TPUInventory, hw tpuHardwareResolver) bool {
 	if !poolTPUTypeMatches(pool, tpu) {
 		return false
 	}
@@ -1578,7 +1578,7 @@ func poolTPUTypeMatches(pool PoolCapacity, tpu *TPUInventory) bool {
 	return pool.TPUType == tpu.TPUType
 }
 
-func applySliceAndTreeMetadata(inv *Inventory, primaryPool *PoolCapacity, poolTopos []string, tpu *TPUInventory, hw TPUHardwareResolver) {
+func applySliceAndTreeMetadata(inv *Inventory, primaryPool *PoolCapacity, poolTopos []string, tpu *TPUInventory, hw tpuHardwareResolver) {
 	applyDefaultSlice(inv, tpu)
 	backfillTPUFromPartitionTrees(inv, tpu)
 	tpu.Topologies = collectAllTopologies(inv, poolTopos, tpu)
@@ -1588,7 +1588,7 @@ func applySliceAndTreeMetadata(inv *Inventory, primaryPool *PoolCapacity, poolTo
 	inferInventoryTPUMachine(tpu, hw)
 }
 
-func inferInventoryTPUMachine(tpu *TPUInventory, hw TPUHardwareResolver) {
+func inferInventoryTPUMachine(tpu *TPUInventory, hw tpuHardwareResolver) {
 	if tpu.MachineType != "" || tpu.TPUType == "" {
 		return
 	}
@@ -1699,7 +1699,7 @@ func applyDefaultSlice(inv *Inventory, tpu *TPUInventory) {
 	if tpu.ChipsPerNode == 0 {
 		tpu.ChipsPerNode = defSlice.ChipsPerNode
 	}
-	if defSlice.IsSchedulable() {
+	if defSlice.isSchedulable() {
 		tpu.DefaultSliceName = defSlice.Name
 		if defSlice.Topology != "" {
 			tpu.Topology = defSlice.Topology
@@ -1750,7 +1750,7 @@ func selectDefaultSlice(sliceList []SliceInfo, tpu *TPUInventory) *SliceInfo {
 	for _, wantSchedulable := range []bool{true, false} {
 		for i := range sliceList {
 			s := &sliceList[i]
-			if s.Terminating || (wantSchedulable && !s.IsSchedulable()) {
+			if s.Terminating || (wantSchedulable && !s.isSchedulable()) {
 				continue
 			}
 			if sliceMatchesPrimaryTPU(*s, tpu) {
@@ -1814,7 +1814,7 @@ func normalizeUniqueSorted(values []string) []string {
 // Platform label schemes are never inferred from --node-constraint or --compute-type.
 func (c *Client) DiscoverK8sInventory() (*Inventory, error) {
 	c.Inventory = nil
-	schemeOverride, err := ResolveLabelSchemeOverride(c.Getenv())
+	schemeOverride, err := resolveLabelSchemeOverride(c.Getenv())
 	if err != nil {
 		return nil, err
 	}
@@ -1825,11 +1825,11 @@ func (c *Client) DiscoverK8sInventory() (*Inventory, error) {
 		}
 		return nil, fmt.Errorf("failed to initialize Kubernetes API client for node inventory discovery: %w", err)
 	}
-	var apiChecker APIGroupChecker
+	var apiChecker apiGroupChecker
 	if strings.TrimSpace(c.KubeContext) != "" {
 		apiChecker = c
 	}
-	inv, err := DiscoverInventory(kc, apiChecker, DiscoverOptions{
+	inv, err := discoverInventory(kc, apiChecker, discoverOptions{
 		LabelSchemeOverride: schemeOverride,
 		HardwareResolver:    gceTPUHardwareResolver{},
 	})
@@ -1837,6 +1837,6 @@ func (c *Client) DiscoverK8sInventory() (*Inventory, error) {
 		return nil, err
 	}
 	c.Inventory = inv
-	inv.LogSummary()
+	inv.logSummary()
 	return inv, nil
 }

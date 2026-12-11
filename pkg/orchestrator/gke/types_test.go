@@ -144,10 +144,10 @@ func TestIsPermissionDenied(t *testing.T) {
 }
 
 func TestEnvVarsHas(t *testing.T) {
-	env := EnvVars{{Name: "JAX_PLATFORMS", Value: "proxy,cpu"}, {Name: "ABSL_FLAGS"}}
+	env := k8s.EnvVars{{Name: "JAX_PLATFORMS", Value: "proxy,cpu"}, {Name: "ABSL_FLAGS"}}
 	tests := []struct {
 		name string
-		list EnvVars
+		list k8s.EnvVars
 		key  string
 		want bool
 	}{
@@ -160,7 +160,7 @@ func TestEnvVarsHas(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.list.Has(tt.key); got != tt.want {
-				t.Errorf("EnvVars%v.Has(%q) = %v, want %v", tt.list, tt.key, got, tt.want)
+				t.Errorf("k8s.EnvVars%v.Has(%q) = %v, want %v", tt.list, tt.key, got, tt.want)
 			}
 		})
 	}

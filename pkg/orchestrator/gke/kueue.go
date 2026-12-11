@@ -49,10 +49,6 @@ func (g *GKEOrchestrator) configureClusterEnvironment(job *orchestrator.JobDefin
 		return nil
 	}
 
-	if g.mode == orchestrator.TypeK8s {
-		return g.client.ConfigureK8sKueueEnvironment(job, ns)
-	}
-
 	explicitQueue := job.KueueQueueName != ""
 	localQueue, discovered, err := g.client.ResolveKueueQueue(job.KueueQueueName, ns)
 	if err != nil {
@@ -168,7 +164,7 @@ func (g *GKEOrchestrator) ensureClusterQueueCoverage(localQueueName, ns string, 
 		return cqName, cqObj, nil
 	}
 
-	if isEmpty && g.mode != orchestrator.TypeK8s {
+	if isEmpty {
 		if err := g.populateEmptyClusterQueue(cqName, needCPU, needMem); err != nil {
 			return "", nil, err
 		}
@@ -206,9 +202,6 @@ func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, need
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) error {
-	if g.mode == orchestrator.TypeK8s {
-		return nil
-	}
 	if detected, reason := g.checkDynamicSlicingViaGKE(); detected {
 		return fmt.Errorf("automatic Kueue installation/modification blocked: cluster %s is set up for Dynamic-Slicing (%s). Automatic installation or modification of Kueue could conflict with custom topology configurations. Please install Kueue and required CRDs manually", clusterName, reason)
 	}
@@ -219,16 +212,6 @@ func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) err
 func (g *GKEOrchestrator) DeleteAllKueueResources() error {
 	defer g.resetOwnedClusterAPICaches()
 	return g.client.DeleteAllKueueResources()
-}
-
-func (g *GKEOrchestrator) validatePriorityClassForMode(requested string) error {
-	if requested == "" {
-		return nil
-	}
-	if g.mode == orchestrator.TypeK8s {
-		return g.client.ValidateK8sPriorityClass(requested)
-	}
-	return g.client.EnsureAndValidatePriorityClass(requested)
 }
 
 // EnsureResourceFlavors ensures that Kueue ResourceFlavors exist for all GKE cluster capacity flavors.

@@ -35,11 +35,10 @@ func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error
 	if strings.TrimSpace(opts.ProjectID) == "" {
 		opts.ProjectID = strings.TrimSpace(g.projectID)
 	}
-	isGKE := g.isGKE(opts.ProjectID)
 
 	// 1. Setup Kubectl (Critical, fail fast)
-	if err := g.prepareInspectKubectl(opts, isGKE); err != nil {
-		return err
+	if err := g.configureGKEKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
+		return fmt.Errorf("failed to configure kubectl: %w", err)
 	}
 
 	// Resolve namespace context
@@ -71,32 +70,14 @@ func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error
 	writer := g.client.NewInspectWriter(outputTarget)
 	hasKueue := g.client.HasKueueInstalled()
 
-	if isGKE {
-		g.logGKEInfrastructure(writer, opts, targetNamespace)
-	}
-
-	g.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, g.hasTPUSliceAPI())
+	g.logGKEInfrastructure(writer, opts, targetNamespace)
+	g.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, g.client.HasTPUSliceAPI())
 
 	// --- Console Links ---
-	if isGKE {
-		logConsoleLinks(outputTarget, opts, targetNamespace)
-	}
+	logConsoleLinks(outputTarget, opts, targetNamespace)
 
 	logging.Info("Cluster inspection report saved to %s", filePath)
 	return nil
-}
-
-func (g *GKEOrchestrator) prepareInspectKubectl(opts orchestrator.InspectOptions, isGKE bool) error {
-	if isGKE {
-		if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
-			return fmt.Errorf("failed to configure kubectl: %w", err)
-		}
-		return nil
-	}
-	if err := g.configureK8sKubectl(opts.ClusterName); err != nil {
-		return fmt.Errorf("failed to configure kubectl: %w", err)
-	}
-	return g.client.VerifyClusterReachable()
 }
 
 func (g *GKEOrchestrator) logGKEInfrastructure(writer *k8s.InspectWriter, opts orchestrator.InspectOptions, targetNamespace string) {

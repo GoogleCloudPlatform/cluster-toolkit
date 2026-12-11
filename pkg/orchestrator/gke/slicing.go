@@ -26,7 +26,6 @@ import (
 
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
-	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,7 +38,7 @@ func dynamicSlicingCacheKey(computeType, topology, namespace, queueName string) 
 }
 
 func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID, queueName string) (bool, error) {
-	if g.mode == orchestrator.TypeK8s || !config.IsTPU(computeType) {
+	if !config.IsTPU(computeType) {
 		return false, nil
 	}
 
@@ -111,9 +110,6 @@ func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName 
 }
 
 func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string) (bool, error) {
-	if g.mode == orchestrator.TypeK8s {
-		return false, nil
-	}
 	if !config.IsTPU(machineType) {
 		return false, nil
 	}

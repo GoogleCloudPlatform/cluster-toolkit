@@ -504,8 +504,8 @@ func createFallbackInspectFile(clusterSegment, timestamp, defaultSuffix, fileNam
 	return nil, "", fmt.Errorf("failed to create log file %s (and fallback locations ~/.gcluster/logs and %s: %v): %w", cwdPath, os.TempDir(), tmpErr, cwdErr)
 }
 
-// VerifyClusterReachable probes c.KubeContext and returns an error for auth or connectivity failures.
-func (c *Client) VerifyClusterReachable() error {
+// verifyClusterReachable probes c.KubeContext and returns an error for auth or connectivity failures.
+func (c *Client) verifyClusterReachable() error {
 	outcome, stderr := c.ProbeContext(c.KubeContext)
 	detail := FirstLine(stderr)
 	switch outcome {

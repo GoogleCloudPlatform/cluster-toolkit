@@ -41,7 +41,7 @@ const (
 )
 
 func (c *Client) tpuSliceEnvOverride() (enabled, overridden bool) {
-	override, err := ResolveLabelSchemeOverride(c.Getenv())
+	override, err := resolveLabelSchemeOverride(c.Getenv())
 	if err != nil {
 		return false, false
 	}
@@ -59,6 +59,9 @@ func (c *Client) tpuSliceEnvOverride() (enabled, overridden bool) {
 func (c *Client) HasTPUSliceAPI() bool {
 	if c.Inventory != nil {
 		return c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice
+	}
+	if c.SkipTPUSliceProbe {
+		return false
 	}
 	if c.Executor == nil || strings.TrimSpace(c.KubeContext) == "" {
 		return false
@@ -78,18 +81,18 @@ func (c *Client) HasTPUSliceAPI() bool {
 	return err == nil && present
 }
 
-// ShouldEnableTPUCommPort reports whether TPU containers should declare containerPort 8471 (tpu-comm).
-func (c *Client) ShouldEnableTPUCommPort(isTPU, isPathways bool) bool {
+// shouldEnableTPUCommPort reports whether TPU containers should declare containerPort 8471 (tpu-comm).
+func (c *Client) shouldEnableTPUCommPort(isTPU, isPathways bool) bool {
 	return c.LabelScheme() == SchemeTPUSlice && isTPU && !isPathways
 }
 
-// BuildTPUSliceWorkloadLabels renders top-level JobSet.metadata.labels required by slice-provisioner
+// buildTPUSliceWorkloadLabels renders top-level JobSet.metadata.labels required by slice-provisioner
 // for dynamically provisioned TPU JobSets (tpu.google.com/slice-prefix, for both single- and multi-slice).
-func (c *Client) BuildTPUSliceWorkloadLabels(job orchestrator.JobDefinition, isTPU bool) (string, error) {
+func (c *Client) buildTPUSliceWorkloadLabels(job orchestrator.JobDefinition, isTPU bool) (string, error) {
 	if err := c.validateDynamicTPUSliceWorkloadName(job, isTPU); err != nil {
 		return "", err
 	}
-	if !c.IsDynamicTPUSliceWorkload(job, isTPU) {
+	if !c.isDynamicTPUSliceWorkload(job, isTPU) {
 		return "", nil
 	}
 	prefix := strings.TrimSpace(job.WorkloadName)
@@ -97,7 +100,7 @@ func (c *Client) BuildTPUSliceWorkloadLabels(job orchestrator.JobDefinition, isT
 		return "", nil
 	}
 	labels := map[string]string{
-		TPUSlicePrefixLabel: prefix,
+		tpuSlicePrefixLabel: prefix,
 	}
 	b, err := k8syaml.Marshal(labels)
 	if err != nil {
@@ -106,20 +109,20 @@ func (c *Client) BuildTPUSliceWorkloadLabels(job orchestrator.JobDefinition, isT
 	return strings.TrimRight(string(b), "\n"), nil
 }
 
-// BuildTPUSlicePodLabels renders the tpu.google.com/{type,topology} pod-template labels required by
+// buildTPUSlicePodLabels renders the tpu.google.com/{type,topology} pod-template labels required by
 // slice-provisioner / slice-scheduler on SchemeTPUSlice clusters (empty for non-TPU or non-tpu-slice jobs).
 // Dynamic JobSets receive tpu.google.com/slice-prefix on JobSet.metadata.labels instead of pod labels;
 // static slice reuse relies on nodeSelector/nodeAffinity and never emits slice-name as a pod label.
-func (c *Client) BuildTPUSlicePodLabels(job orchestrator.JobDefinition, schedOpts SchedulingOptions, profile JobProfile) (string, error) {
+func (c *Client) buildTPUSlicePodLabels(job orchestrator.JobDefinition, schedOpts SchedulingOptions, profile JobProfile) (string, error) {
 	if c.LabelScheme() != SchemeTPUSlice || !schedOpts.IsTPU || job.IsPathwaysJob {
 		return "", nil
 	}
 	labels := make(map[string]string, 2)
-	if tpuType := c.ResolveTPUSliceTypeLabel(job, profile); tpuType != "" {
-		labels[TPUSliceTypeLabel] = tpuType
+	if tpuType := c.resolveTPUSliceTypeLabel(job, profile); tpuType != "" {
+		labels[tpuSliceTypeLabel] = tpuType
 	}
 	if topo := strings.TrimSpace(schedOpts.Topology); topo != "" {
-		labels[TPUSliceTopologyLabel] = topo
+		labels[tpuSliceTopologyLabel] = topo
 	}
 	if len(labels) == 0 {
 		return "", nil
@@ -131,25 +134,25 @@ func (c *Client) BuildTPUSlicePodLabels(job orchestrator.JobDefinition, schedOpt
 	return strings.TrimRight(string(b), "\n"), nil
 }
 
-func ResolveWorkloadSchedulerName(explicitScheduler string, dynamicTPUSlice bool) string {
+func resolveWorkloadSchedulerName(explicitScheduler string, dynamicTPUSlice bool) string {
 	if s := strings.TrimSpace(explicitScheduler); s != "" {
 		return s
 	}
 	if dynamicTPUSlice {
-		return TPUSliceSchedulerName
+		return tpuSliceSchedulerName
 	}
 	return ""
 }
 
-func (c *Client) ResolveTPUSliceTypeLabel(job orchestrator.JobDefinition, profile JobProfile) string {
+func (c *Client) resolveTPUSliceTypeLabel(job orchestrator.JobDefinition, profile JobProfile) string {
 	if tpuType := c.resolveTPUSliceTypeFromTarget(job, profile); tpuType != "" {
 		return tpuType
 	}
 	rawType := cmp.Or(strings.TrimSpace(job.ComputeType), strings.TrimSpace(job.MachineType))
-	if DefaultTPUHardwareResolver.IsTPUMachine(job.MachineType) {
+	if defaultTPUHardwareResolver.IsTPUMachine(job.MachineType) {
 		rawType = job.MachineType
 	}
-	jobType := DefaultTPUHardwareResolver.NormalizeTPUType(rawType)
+	jobType := defaultTPUHardwareResolver.NormalizeTPUType(rawType)
 	if invType := c.inventoryTPUType(); invType != "" && c.matchesPrimaryInventoryTPU(jobType, cmp.Or(job.MachineType, job.ComputeType)) {
 		return invType
 	}
@@ -166,7 +169,7 @@ func (c *Client) resolveTPUSliceTypeFromTarget(job orchestrator.JobDefinition, p
 	if profile.K8sPool != nil && profile.K8sPool.TPUType != "" {
 		return profile.K8sPool.TPUType
 	}
-	if pool, ok := c.FindK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.TPUType != "" {
+	if pool, ok := c.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.TPUType != "" {
 		return pool.TPUType
 	}
 	return ""
@@ -179,16 +182,16 @@ func (c *Client) inventoryTPUType() string {
 	return c.Inventory.TPU.TPUType
 }
 
-// BuildTPUSliceGangAnnotations returns multi-slice gang scheduling annotations for slice-scheduler
+// buildTPUSliceGangAnnotations returns multi-slice gang scheduling annotations for slice-scheduler
 // when submitting a dynamically provisioned multi-slice TPU JobSet on a SchemeTPUSlice cluster.
-func BuildTPUSliceGangAnnotations(workloadName string, numSlices int, dynamicTPUSlice bool) map[string]string {
+func buildTPUSliceGangAnnotations(workloadName string, numSlices int, dynamicTPUSlice bool) map[string]string {
 	workloadName = strings.TrimSpace(workloadName)
 	if !dynamicTPUSlice || numSlices <= 1 || workloadName == "" {
 		return nil
 	}
 	return map[string]string{
-		TPUNumSlicesAnnotation:      strconv.Itoa(numSlices),
-		TPUSliceGroupNameAnnotation: workloadName,
+		tpuNumSlicesAnnotation:      strconv.Itoa(numSlices),
+		tpuSliceGroupNameAnnotation: workloadName,
 	}
 }
 
@@ -213,7 +216,7 @@ func (c *Client) fetchWorkloadSlices(ns, workloadName string, isBatchJob bool) (
 	listOK := false
 	res := c.Kubectl("get", TPUSliceResource, "-o", "json", KubectlReadTimeout)
 	if res.ExitCode == 0 {
-		if parsed, err := parseTPUSliceListJSON(res.Stdout, DefaultTPUHardwareResolver); err == nil {
+		if parsed, err := parseTPUSliceListJSON(res.Stdout, defaultTPUHardwareResolver); err == nil {
 			allSlices = parsed
 			listOK = true
 			if owned := filterOwnedTPUSlices(allSlices, ns, workloadName); len(owned) > 0 {
@@ -256,7 +259,7 @@ func (c *Client) fetchSlicesIndividually(names []string) []SliceInfo {
 			}
 			continue
 		}
-		if s, err := ParseTPUSliceJSON(res.Stdout, DefaultTPUHardwareResolver); err == nil {
+		if s, err := parseTPUSliceJSON(res.Stdout, defaultTPUHardwareResolver); err == nil {
 			matched = append(matched, s)
 		}
 	}
@@ -315,7 +318,7 @@ func collectStaticSliceNames(podSpecs []*corev1.PodSpec) []string {
 		if spec == nil {
 			continue
 		}
-		add(spec.NodeSelector[TPUSliceNameLabel])
+		add(spec.NodeSelector[tpuSliceNameLabel])
 		addAffinityStaticSliceNames(spec.Affinity, add)
 	}
 	return names
@@ -327,7 +330,7 @@ func addAffinityStaticSliceNames(affinity *corev1.Affinity, add func(string)) {
 	}
 	for _, term := range affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 		for _, expr := range term.MatchExpressions {
-			if expr.Key == TPUSliceNameLabel && expr.Operator == corev1.NodeSelectorOpIn {
+			if expr.Key == tpuSliceNameLabel && expr.Operator == corev1.NodeSelectorOpIn {
 				for _, v := range expr.Values {
 					add(v)
 				}
@@ -396,7 +399,7 @@ func (c *Client) formatSliceDiagnostics(ns, workloadName string, isBatchJob, onl
 
 func allSlicesReady(sliceList []SliceInfo) bool {
 	for _, s := range sliceList {
-		if !s.IsSchedulable() {
+		if !s.isSchedulable() {
 			return false
 		}
 	}
@@ -414,7 +417,7 @@ func parseExpectedYAMLMap(raw, fieldDesc string) (map[string]string, error) {
 	return expected, nil
 }
 
-func ValidateTPUSliceManifest(manifestContent string, contract TPUSliceManifestContract, hint string) error {
+func validateTPUSliceManifest(manifestContent string, contract tpuSliceManifestContract, hint string) error {
 	if contract.WorkloadLabelsYAML == "" && contract.PodLabelsYAML == "" && !contract.CommPortEnabled && !contract.DynamicTPUSlice {
 		return nil
 	}
@@ -438,7 +441,7 @@ func ValidateTPUSliceManifest(manifestContent string, contract TPUSliceManifestC
 	})
 }
 
-func validateTPUSliceWorkloadObject(obj WorkloadManifestObject, contract TPUSliceManifestContract, hint string, expectedWorkloadLabels, expectedPodLabels, expectedAnnots map[string]string) error {
+func validateTPUSliceWorkloadObject(obj WorkloadManifestObject, contract tpuSliceManifestContract, hint string, expectedWorkloadLabels, expectedPodLabels, expectedAnnots map[string]string) error {
 	prefix := "Job pod template"
 	if obj.Kind == "JobSet" {
 		prefix = fmt.Sprintf("replicatedJob %q", obj.JobName)
@@ -461,7 +464,7 @@ func validateJobTemplateTPUSliceLabels(obj WorkloadManifestObject, prefix, hint 
 	if obj.Kind != "JobSet" {
 		return nil
 	}
-	for _, forbiddenKey := range []string{TPUSliceNameLabel, TPUSliceSchedulerNameLabel, TPUSlicePrefixLabel, TPUSliceSchedulerPrefixLabel} {
+	for _, forbiddenKey := range []string{tpuSliceNameLabel, tpuSliceSchedulerNameLabel, tpuSlicePrefixLabel, tpuSliceSchedulerPrefixLabel} {
 		if val, exists := obj.jobLabels[forbiddenKey]; exists {
 			return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s template.metadata.labels must not set %s (%q) on tpu-slice workloads", prefix, forbiddenKey, val), hint))
 		}
@@ -483,13 +486,13 @@ func validateWorkloadTPUSliceLabels(kind, hint string, objectLabels, expected ma
 			return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s metadata.labels is missing required TPU slice label %s=%q", kind, k, want), hint))
 		}
 	}
-	for _, forbiddenKey := range []string{TPUSliceNameLabel, TPUSliceSchedulerNameLabel} {
+	for _, forbiddenKey := range []string{tpuSliceNameLabel, tpuSliceSchedulerNameLabel} {
 		if val, exists := objectLabels[forbiddenKey]; exists {
 			return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s metadata.labels must not set %s (%q) on tpu-slice workloads", kind, forbiddenKey, val), hint))
 		}
 	}
 	if !dynamicTPUSlice {
-		for _, forbiddenKey := range []string{TPUSlicePrefixLabel, TPUSliceSchedulerPrefixLabel} {
+		for _, forbiddenKey := range []string{tpuSlicePrefixLabel, tpuSliceSchedulerPrefixLabel} {
 			if val, exists := objectLabels[forbiddenKey]; exists {
 				return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s metadata.labels must not set %s (%q) when reusing a static TPU slice", kind, forbiddenKey, val), hint))
 			}
@@ -503,7 +506,7 @@ func validateDynamicTPUSliceContract(obj WorkloadManifestObject, prefix, hint, s
 		return err
 	}
 	if hasPodSliceNameSelector(obj.Tmpl.Spec) {
-		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s must not target %s in nodeSelector or nodeAffinity on dynamically provisioned TPU workloads", prefix, TPUSliceNameLabel), hint))
+		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s must not target %s in nodeSelector or nodeAffinity on dynamically provisioned TPU workloads", prefix, tpuSliceNameLabel), hint))
 	}
 	if schedulerName != "" && obj.Tmpl.Spec.SchedulerName != schedulerName {
 		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s is missing required schedulerName %q (got %q)", prefix, schedulerName, obj.Tmpl.Spec.SchedulerName), hint))
@@ -531,7 +534,7 @@ func validateNoDynamicExclusiveTopology(kind, prefix, hint string, objectAnnots,
 }
 
 func hasPodSliceNameSelector(spec corev1.PodSpec) bool {
-	if _, ok := spec.NodeSelector[TPUSliceNameLabel]; ok {
+	if _, ok := spec.NodeSelector[tpuSliceNameLabel]; ok {
 		return true
 	}
 	if spec.Affinity == nil || spec.Affinity.NodeAffinity == nil || spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
@@ -539,7 +542,7 @@ func hasPodSliceNameSelector(spec corev1.PodSpec) bool {
 	}
 	for _, term := range spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 		for _, expr := range term.MatchExpressions {
-			if expr.Key == TPUSliceNameLabel {
+			if expr.Key == tpuSliceNameLabel {
 				return true
 			}
 		}
@@ -548,7 +551,7 @@ func hasPodSliceNameSelector(spec corev1.PodSpec) bool {
 }
 
 func validatePodTPUSliceContract(prefix, hint string, expectedLabels map[string]string, commPortEnabled bool, tmpl *corev1.PodTemplateSpec) error {
-	for _, forbiddenKey := range []string{TPUSliceNameLabel, TPUSliceSchedulerNameLabel, TPUSlicePrefixLabel, TPUSliceSchedulerPrefixLabel} {
+	for _, forbiddenKey := range []string{tpuSliceNameLabel, tpuSliceSchedulerNameLabel, tpuSlicePrefixLabel, tpuSliceSchedulerPrefixLabel} {
 		if val, exists := tmpl.Labels[forbiddenKey]; exists {
 			return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s must not set pod label %s (%q) on tpu-slice workloads", prefix, forbiddenKey, val), hint))
 		}
@@ -589,7 +592,7 @@ func jobSetMayOwnTPUSlices(js *unstructured.Unstructured) bool {
 		return true
 	}
 	for _, f := range js.GetFinalizers() {
-		if f == TPUSliceLegacyFinalizer || f == TPUSliceSchedulerFinalizer {
+		if f == tpuSliceLegacyFinalizer || f == tpuSliceSchedulerFinalizer {
 			return true
 		}
 	}
@@ -619,17 +622,20 @@ func podTemplateMayOwnTPUSlices(tmpl *corev1.PodTemplateSpec) bool {
 	if len(collectStaticSliceNames([]*corev1.PodSpec{&tmpl.Spec})) > 0 {
 		return false
 	}
-	return tmpl.Spec.SchedulerName == TPUSliceSchedulerName || strings.TrimSpace(tmpl.Labels[TPUSliceTypeLabel]) != ""
+	return tmpl.Spec.SchedulerName == tpuSliceSchedulerName || strings.TrimSpace(tmpl.Labels[tpuSliceTypeLabel]) != ""
 }
 
 func hasSlicePrefixLabel(labels map[string]string) bool {
-	return strings.TrimSpace(labels[TPUSlicePrefixLabel]) != "" ||
-		strings.TrimSpace(labels[TPUSliceSchedulerPrefixLabel]) != ""
+	return strings.TrimSpace(labels[tpuSlicePrefixLabel]) != "" ||
+		strings.TrimSpace(labels[tpuSliceSchedulerPrefixLabel]) != ""
 }
 
 func (c *Client) canPollTPUSliceTeardown(workloadName string) bool {
 	if c.KubeClient == nil || strings.TrimSpace(workloadName) == "" {
 		return false
+	}
+	if c.SkipTPUSliceProbe {
+		return c.Inventory != nil && (c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice)
 	}
 	if enabled, overridden := c.tpuSliceEnvOverride(); overridden {
 		return enabled
@@ -681,7 +687,7 @@ func (c *Client) waitForOwnedSlicesTeardown(ns, workloadName string) {
 	var simulatedElapsed time.Duration
 	var state sliceTeardownState
 	for {
-		sliceList, err := listTPUSlicesByOwner(c.KubeClient, ns, workloadName, DefaultTPUHardwareResolver)
+		sliceList, err := listTPUSlicesByOwner(c.KubeClient, ns, workloadName, defaultTPUHardwareResolver)
 		if err != nil && isFatalSliceTeardownError(workloadName, err) {
 			return
 		}

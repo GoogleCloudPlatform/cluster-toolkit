@@ -39,13 +39,9 @@ import (
 	"google.golang.org/api/iterator"
 	gcs "google.golang.org/api/storage/v1"
 
-	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	k8syaml "sigs.k8s.io/yaml"
 )
 
 const (
@@ -333,105 +329,42 @@ func (c *gkeCloudMounts) generateGCSFuseProfileResources(pm k8s.ParsedMount, idx
 	return info, buf.String(), nil
 }
 
-// addVolumeOptions marshals and indents the volume and volume mount specifications into the manifest options.
+// addVolumeOptions marshals and indents the volume and volume mount specifications into the manifest options,
+// adding GKE GCSFuse CSI and Multi-Tier Checkpointing (MTC) volume specs as needed.
 func addVolumeOptions(opts *k8s.ManifestOptions, vols []k8s.MountInfo) {
-	var volSpecs []map[string]interface{}
-	var mountSpecs []map[string]interface{}
-	gcsFuseEnabled := false
-	seenVolumes := make(map[string]bool)
-	volWritable := make(map[string]bool)
-	for _, v := range vols {
-		if !v.ReadOnly {
-			volWritable[v.Name] = true
-		}
-	}
-
-	for _, v := range vols {
-		mountSpecs = append(mountSpecs, buildVolumeMountSpec(v))
-		if !seenVolumes[v.Name] {
-			seenVolumes[v.Name] = true
-			volInfo := v
-			if volWritable[v.Name] {
-				volInfo.ReadOnly = false
-			}
-			volSpecs = append(volSpecs, buildVolumeSpec(volInfo))
-		}
-		if v.Type == "gcsfuse" || v.NeedsGCSFuseSidecar {
-			gcsFuseEnabled = true
-		}
-	}
-
+	var extraVols, extraMounts []map[string]interface{}
 	// Pathways jobs get the MTC volume from pathways_jobset.tmpl, on worker pods only.
 	if opts.GKEMTCEnabled && !opts.IsPathwaysJob {
 		ramdiskDir := opts.GKEMTCRamdiskDirectory
-		mountSpecs = append(mountSpecs,
-			map[string]interface{}{"name": "cache", "mountPath": ramdiskDir},
-		)
-		volSpecs = append(volSpecs,
-			map[string]interface{}{"name": "cache", "csi": map[string]interface{}{"driver": multitierCheckpointCSIDriver}},
-		)
+		extraMounts = append(extraMounts, map[string]interface{}{"name": "cache", "mountPath": ramdiskDir})
+		extraVols = append(extraVols, map[string]interface{}{"name": "cache", "csi": map[string]interface{}{"driver": multitierCheckpointCSIDriver}})
 	}
-
-	if len(volSpecs) == 0 {
-		return
-	}
-
-	opts.GCSFuseEnabled = gcsFuseEnabled
-
-	if b, err := yaml.Marshal(mountSpecs); err == nil {
-		opts.VolumeMountsYAML = indentYaml(string(b), 16)
-	}
-	if b, err := yaml.Marshal(volSpecs); err == nil {
-		opts.VolumesYAML = indentYaml(string(b), 14)
-	}
+	k8s.AddVolumeOptions(opts, vols, buildGCSFuseVolumeSpec, extraVols, extraMounts)
 }
 
-func buildVolumeMountSpec(v k8s.MountInfo) map[string]interface{} {
-	mountSpec := map[string]interface{}{
-		"name":      v.Name,
-		"mountPath": v.MountPath,
+func buildGCSFuseVolumeSpec(v k8s.MountInfo) map[string]interface{} {
+	if v.Type != "gcsfuse" {
+		return nil
 	}
-	if v.SubPath != "" {
-		mountSpec["subPath"] = v.SubPath
+	// Keys derived here are rejected from attributes= by reservedVolumeAttributes;
+	// add any new derived key there too.
+	volumeAttributes := map[string]interface{}{
+		"bucketName": strings.TrimPrefix(v.Source, "gs://"),
 	}
-	if v.ReadOnly {
-		mountSpec["readOnly"] = true
+	if v.Options != "" {
+		volumeAttributes["mountOptions"] = v.Options
 	}
-	return mountSpec
-}
-
-func buildVolumeSpec(v k8s.MountInfo) map[string]interface{} {
-	spec := map[string]interface{}{
+	for key, value := range v.Attributes {
+		volumeAttributes[key] = value
+	}
+	return map[string]interface{}{
 		"name": v.Name,
-	}
-	switch v.Type {
-	case "gcsfuse":
-		// Keys derived here are rejected from attributes= by reservedVolumeAttributes;
-		// add any new derived key there too.
-		volumeAttributes := map[string]interface{}{
-			"bucketName": strings.TrimPrefix(v.Source, "gs://"),
-		}
-		if v.Options != "" {
-			volumeAttributes["mountOptions"] = v.Options
-		}
-		for key, value := range v.Attributes {
-			volumeAttributes[key] = value
-		}
-		spec["csi"] = map[string]interface{}{
+		"csi": map[string]interface{}{
 			"driver":           gcsFuseCSIDriver,
 			"readOnly":         v.ReadOnly,
 			"volumeAttributes": volumeAttributes,
-		}
-	case "hostPath":
-		spec["hostPath"] = map[string]interface{}{
-			"path": v.Source,
-		}
-	case "pvc":
-		spec["persistentVolumeClaim"] = map[string]interface{}{
-			"claimName": v.Source,
-		}
+		},
 	}
-	return spec
 }
 
 func (c *gkeCloudMounts) resolveFilestoreIP(projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
@@ -661,7 +594,7 @@ var (
 )
 
 func (c *gkeCloudMounts) ValidateCloudMounts(projectID, firstGCSMount, firstFilestoreMount string) error {
-	if !c.g.isGKE(projectID) {
+	if c.effectiveProjectID(projectID) == "" {
 		return k8s.CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), "requires a GCP project (--project)")
 	}
 	if firstGCSMount == "" {
@@ -1275,107 +1208,4 @@ func (c *gcpPreflightClient) rolePermissions(ctx context.Context, role string) (
 		return r.IncludedPermissions, nil
 	}
 	return nil, fmt.Errorf("unsupported role name %q", role)
-}
-
-// verifyStorageGateways runs after a successful apply and rolls the job back if a concurrent cleanup removed one of
-// its gateways.
-func (g *GKEOrchestrator) verifyStorageGateways(manifest, jobSetName string) error {
-	claims := manifestGatewayClaims(manifest)
-	if len(claims) == 0 {
-		return nil
-	}
-	if _, err := g.client.RequireKubeClient(); err != nil {
-		logging.Warn("Could not verify storage gateways: %v", err)
-		return nil
-	}
-	ns, err := g.client.CurrentNamespace("", "", "")
-	if err != nil {
-		logging.Warn("Could not verify storage gateways: %v", err)
-		return nil
-	}
-	for _, claim := range claims {
-		removed, pvName, err := g.gatewayRemoved(ns, claim)
-		if err != nil {
-			logging.Warn("Could not verify storage gateway '%s': %v", claim, err)
-			continue
-		}
-		if removed {
-			if pvName == "" {
-				pvName = k8s.SanitizePVCName(claim + "-" + ns)
-			}
-			return g.rollBackJob(ns, jobSetName, fmt.Errorf("storage gateway %q was removed by a concurrent cleanup; resubmit to recreate it "+
-				"(if it fails again, run `%s` and `%s`)",
-				claim,
-				k8s.KubectlCommandLine(g.client.KubeContext, "delete", "pvc", claim, "-n", ns, "--ignore-not-found"),
-				k8s.KubectlCommandLine(g.client.KubeContext, "delete", "pv", pvName, "--ignore-not-found")))
-		}
-	}
-	return nil
-}
-
-// gatewayRemoved reports whether the gateway PVC or its PV is gone, being deleted, or still bound to a deleted PVC,
-// along with the PVC's spec.volumeName when available.
-func (g *GKEOrchestrator) gatewayRemoved(ns, claim string) (bool, string, error) {
-	pvc, err := g.client.KubeClient.GetResource(k8s.PVCGVR, ns, claim)
-	if apierrors.IsNotFound(err) {
-		return true, "", nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	pvName, _, _ := unstructured.NestedString(pvc.Object, "spec", "volumeName")
-	if pvc.GetDeletionTimestamp() != nil || pvName == "" {
-		return pvc.GetDeletionTimestamp() != nil, pvName, nil
-	}
-	pv, err := g.client.KubeClient.GetResource(k8s.PVGVR, "", pvName)
-	if apierrors.IsNotFound(err) {
-		return true, pvName, nil
-	}
-	if err != nil {
-		return false, pvName, err
-	}
-	boundUID, _, _ := unstructured.NestedString(pv.Object, "spec", "claimRef", "uid")
-	return pv.GetDeletionTimestamp() != nil || (boundUID != "" && boundUID != string(pvc.GetUID())), pvName, nil
-}
-
-func (g *GKEOrchestrator) rollBackJob(ns, jobSetName string, cause error) error {
-	if !g.client.JobSetEnabled() {
-		return g.rollBackBatchJob(ns, jobSetName, cause)
-	}
-	if err := g.client.KubeClient.DeleteJobSet(ns, jobSetName); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("%w; rolling back job %q also failed, delete it with `%s`: %v", cause, jobSetName, k8s.KubectlCommandLine(g.client.KubeContext, "delete", "jobset", jobSetName, "-n", ns), err)
-	}
-	return fmt.Errorf("job %q was not started: %w", jobSetName, cause)
-}
-
-func (g *GKEOrchestrator) rollBackBatchJob(ns, name string, cause error) error {
-	if _, _, _, err := g.client.CancelFallbackBatchJob(ns, name); err != nil {
-		return fmt.Errorf("%w; rolling back batch/v1 job %q also failed, delete it with `%s` and `%s`: %v",
-			cause, name,
-			k8s.KubectlCommandLine(g.client.KubeContext, "delete", "job", name, "-n", ns),
-			k8s.KubectlCommandLine(g.client.KubeContext, "delete", "service", name, "-n", ns),
-			err)
-	}
-	return fmt.Errorf("job %q was not started: %w", name, cause)
-}
-
-// manifestGatewayClaims returns the toolkit gateway PVCs declared in manifest.
-func manifestGatewayClaims(manifest string) []string {
-	docs, err := k8s.SplitYAMLDocuments(manifest)
-	if err != nil {
-		return nil
-	}
-	var claims []string
-	for _, doc := range docs {
-		var obj struct {
-			Kind     string `json:"kind"`
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-		}
-		if k8syaml.Unmarshal([]byte(doc), &obj) == nil && obj.Kind == "PersistentVolumeClaim" && k8s.IsGatewayClaimName(obj.Metadata.Name, gkeGatewayClaimPrefixes) {
-			claims = append(claims, obj.Metadata.Name)
-		}
-	}
-	return claims
 }

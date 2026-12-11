@@ -24,7 +24,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -248,7 +247,7 @@ func TestResolveReservationTolerations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			g := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = gkeCluster{
 					NodePools: tt.nodePools,
 				}
@@ -310,12 +309,12 @@ func TestResolveTolerations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			g := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = gkeCluster{
 					NodePools: tt.nodePools,
 				}
 			})
-			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, config.IsTPU(tt.acceleratorType), "", tt.consumptionModel, tt.reservationName, 16)
+			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, tt.consumptionModel, tt.reservationName, 16)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -330,16 +329,16 @@ func TestResolveTolerations(t *testing.T) {
 
 func TestResolveTolerationsDoesNotMutateSharedArray(t *testing.T) {
 	// Verify that multiple calls to resolveTolerationsForWorkload do not mutate the underlying array returned by GetTolerations.
-	g := newTestOrchestrator("")
+	g := newTestOrchestrator()
 
 	// Call resolveTolerationsForWorkload for a TPU with Spot (which appends "spot")
-	got1, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "spot", "", 16)
+	got1, err := g.resolveTolerationsForWorkload("v5p-8", "spot", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on first call: %v", err)
 	}
 
 	// Call resolveTolerationsForWorkload for a TPU with standard consumption model (no Spot/Reservation)
-	got2, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "", "", 16)
+	got2, err := g.resolveTolerationsForWorkload("v5p-8", "", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on second call: %v", err)
 	}
@@ -1225,7 +1224,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.napEnabled = tt.napEnabled
 				o.napLimits = tt.napLimits
 			})
@@ -1264,7 +1263,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 
 func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T) {
 	t.Run("preserves_existing_flavor_default_capacity", func(t *testing.T) {
-		orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.napEnabled = true
 			o.napLimits = map[string]int64{"cpu": 256, "memory": 1024}
 		})
@@ -1279,7 +1278,7 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 	})
 
 	t.Run("adds_flavor_default_for_memory_only_nap_limit", func(t *testing.T) {
-		orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.napEnabled = true
 			o.napLimits = map[string]int64{"memory": 512}
 		})

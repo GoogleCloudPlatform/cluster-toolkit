@@ -17,7 +17,6 @@ package gke
 import (
 	"errors"
 	"fmt"
-	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -144,7 +143,7 @@ func cancelTestOrchestrator(kc k8s.KubeClient) *GKEOrchestrator {
 		"gcloud":  {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 		"kubectl": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 	})
-	return newTestOrchestrator("", func(o *GKEOrchestrator) {
+	return newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = ex
 		o.client.KubeClient = kc
 		o.client.Namespace = "default"
@@ -652,243 +651,6 @@ func (p *pollingSliceKubeClient) ListResources(gvr schema.GroupVersionResource, 
 	return p.MockKubeClient.ListResources(gvr, namespace, labelSelector, fieldSelector)
 }
 
-func makeOwnedSliceUnstructured(name, ns, owner string) unstructured.Unstructured {
-	labels := map[string]interface{}{k8s.TPUSliceOwnerNameLabel: owner}
-	if ns != "" {
-		labels[k8s.TPUSliceOwnerNamespaceLabel] = ns
-	}
-	return unstructured.Unstructured{Object: map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"name":   name,
-			"labels": labels,
-		},
-		"spec": map[string]interface{}{"type": "tpu7x", "topology": "2x2x2"},
-	}}
-}
-
-func TestCancelJob_TPUSliceTeardownWait(t *testing.T) {
-	t.Run("end_to_end_cancel_waits_for_owned_slices_and_isolates_namespaces", func(t *testing.T) {
-		polls := 0
-		var sleeps []time.Duration
-		otherNsSlice := makeOwnedSliceUnstructured("other-ns-dyn-job-0", "other-ns", "dyn-job")
-		dynJS := unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "jobset.x-k8s.io/v1alpha2",
-			"kind":       "JobSet",
-			"metadata": map[string]interface{}{
-				"name":      "dyn-job",
-				"namespace": "ml",
-				"labels":    map[string]interface{}{k8s.TPUSlicePrefixLabel: "dyn-job"},
-			},
-		}}
-		client := &pollingSliceKubeClient{
-			MockKubeClient: k8stest.MockKubeClient{
-				Namespace: "ml",
-				Objects:   map[string][]unstructured.Unstructured{"jobsets": {dynJS}},
-			},
-			t: t,
-			listSlices: func(_ schema.GroupVersionResource, labelSelector string) ([]unstructured.Unstructured, error) {
-				if labelSelector != "" {
-					t.Errorf("labelSelector = %q, want empty", labelSelector)
-				}
-				polls++
-				if polls == 1 {
-					return []unstructured.Unstructured{
-						makeOwnedSliceUnstructured("dyn-job-main-job-0", "ml", "dyn-job-main-job-0"),
-						makeOwnedSliceUnstructured("dyn-job-main-job-1", "ml", "dyn-job-main-job-1"),
-						otherNsSlice,
-					}, nil
-				}
-				if polls == 2 {
-					return []unstructured.Unstructured{
-						makeOwnedSliceUnstructured("dyn-job-main-job-1", "ml", "dyn-job-main-job-1"),
-						otherNsSlice,
-					}, nil
-				}
-				return []unstructured.Unstructured{otherNsSlice}, nil
-			},
-		}
-		readLogs, restore := logging.CaptureForTesting(t)
-		defer restore()
-
-		mockExec := k8stest.NewMockExecutor(nil)
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = k8stest.TestContext
-		orc.client.KubeCluster = k8stest.TestContext
-		orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
-		orc.client.KubeClient = client
-		orc.client.SliceTeardownTimeout = 120 * time.Second
-		orc.client.SliceTeardownInterval = 5 * time.Second
-		orc.client.SleepFunc = func(d time.Duration) { sleeps = append(sleeps, d) }
-
-		if err := orc.CancelJob("dyn-job", orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
-			t.Fatalf("CancelJob() err = %v", err)
-		}
-		infoLogs, errLogs := readLogs()
-		restore()
-
-		if polls != 3 || len(sleeps) != 2 {
-			t.Fatalf("polls=%d sleeps=%v, want 3 polls and 2 sleeps", polls, sleeps)
-		}
-		if len(mockExec.Calls) != 0 {
-			t.Errorf("CancelJob must run zero subprocesses during slice teardown wait, got %v", mockExec.Calls)
-		}
-		if len(client.Deleted["slices"]) != 0 {
-			t.Errorf("gcluster must never delete Slice CRs directly: %v", client.Deleted)
-		}
-		if strings.Count(infoLogs, "Waiting for TPU slice controller to release optical links...") != 2 {
-			t.Errorf("expected 2 wait logs (initial 2 slices + shrunken 1 slice), got:\n%s", infoLogs)
-		}
-		if !strings.Contains(infoLogs+errLogs, "released successfully") {
-			t.Errorf("expected release confirmation log, got:\n%s\n%s", infoLogs, errLogs)
-		}
-	})
-}
-
-func TestCancelJob_SkipsSlicePollForNonDynamicJobSets(t *testing.T) {
-	makeJS := func(name string, labels map[string]interface{}, finalizers []interface{}, podSpec map[string]interface{}, podLabels map[string]interface{}) unstructured.Unstructured {
-		meta := map[string]interface{}{"name": name, "namespace": "ml"}
-		if labels != nil {
-			meta["labels"] = labels
-		}
-		if finalizers != nil {
-			meta["finalizers"] = finalizers
-		}
-		tmpl := map[string]interface{}{"spec": podSpec}
-		if podLabels != nil {
-			tmpl["metadata"] = map[string]interface{}{"labels": podLabels}
-		}
-		return unstructured.Unstructured{Object: map[string]interface{}{
-			"apiVersion": "jobset.x-k8s.io/v1alpha2",
-			"kind":       "JobSet",
-			"metadata":   meta,
-			"spec": map[string]interface{}{
-				"replicatedJobs": []interface{}{
-					map[string]interface{}{
-						"name":     "main-job",
-						"template": map[string]interface{}{"spec": map[string]interface{}{"template": tmpl}},
-					},
-				},
-			},
-		}}
-	}
-
-	cases := []struct {
-		name      string
-		js        unstructured.Unstructured
-		wantPolls int
-	}{
-		{
-			name:      "cpu_jobset_skips_slice_poll_and_403_warning",
-			js:        makeJS("cpu-job", map[string]interface{}{"gcluster.google.com/workload": "cpu-job"}, nil, map[string]interface{}{}, nil),
-			wantPolls: 0,
-		},
-		{
-			name: "static_reuse_jobset_skips_slice_poll",
-			js: makeJS("static-job", map[string]interface{}{"gcluster.google.com/workload": "static-job"}, nil,
-				map[string]interface{}{"nodeSelector": map[string]interface{}{k8s.TPUSliceNameLabel: "ready-slice"}},
-				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
-			wantPolls: 0,
-		},
-		{
-			name: "static_reuse_with_slice_scheduler_skips_slice_poll",
-			js: makeJS("static-sched-job", map[string]interface{}{"gcluster.google.com/workload": "static-sched-job"}, nil,
-				map[string]interface{}{
-					"schedulerName": k8s.TPUSliceSchedulerName,
-					"nodeSelector":  map[string]interface{}{k8s.TPUSliceNameLabel: "ready-slice"},
-				},
-				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
-			wantPolls: 0,
-		},
-		{
-			name:      "dynamic_slice_prefix_jobset_polls",
-			js:        makeJS("dyn-prefix", map[string]interface{}{k8s.TPUSlicePrefixLabel: "dyn-prefix"}, nil, map[string]interface{}{}, nil),
-			wantPolls: 1,
-		},
-		{
-			name:      "finalizer_claimed_jobset_polls",
-			js:        makeJS("dyn-fin", nil, []interface{}{k8s.TPUSliceSchedulerFinalizer}, map[string]interface{}{}, nil),
-			wantPolls: 1,
-		},
-		{
-			name: "legacy_dynamic_jobset_without_static_selector_polls",
-			js: makeJS("dyn-legacy", nil, nil,
-				map[string]interface{}{"schedulerName": k8s.TPUSliceSchedulerName},
-				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
-			wantPolls: 1,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			polls := 0
-			client := &pollingSliceKubeClient{
-				MockKubeClient: k8stest.MockKubeClient{
-					Namespace: "ml",
-					Objects:   map[string][]unstructured.Unstructured{"jobsets": {tc.js}},
-				},
-				t: t,
-				listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
-					polls++
-					if tc.wantPolls == 0 {
-						return nil, apierrors.NewForbidden(k8s.TPUSliceGVR.GroupResource(), "", errors.New("denied"))
-					}
-					return nil, nil
-				},
-			}
-			readLogs, restore := logging.CaptureForTesting(t)
-			defer restore()
-
-			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-			setTestMode(orc, orchestrator.TypeK8s)
-			orc.client.KubeContext = k8stest.TestContext
-			orc.client.KubeCluster = k8stest.TestContext
-			orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
-			orc.client.KubeClient = client
-
-			if err := orc.CancelJob(tc.js.GetName(), orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
-				t.Fatalf("CancelJob(%s) err = %v", tc.name, err)
-			}
-			infoLogs, errLogs := readLogs()
-			restore()
-
-			if polls != tc.wantPolls {
-				t.Errorf("%s: slice polls = %d, want %d", tc.name, polls, tc.wantPolls)
-			}
-			if tc.wantPolls == 0 && strings.Contains(infoLogs+errLogs, "Insufficient RBAC permissions") {
-				t.Errorf("%s: unexpected 403 RBAC warning:\n%s\n%s", tc.name, infoLogs, errLogs)
-			}
-		})
-	}
-}
-
-func TestCancelJob_GetForbiddenStillPollsOwnedSlices(t *testing.T) {
-	polls := 0
-	client := &pollingSliceKubeClient{
-		MockKubeClient: k8stest.MockKubeClient{
-			Namespace: "ml",
-			GetErr:    apierrors.NewForbidden(schema.GroupResource{Group: "jobset.x-k8s.io", Resource: "jobsets"}, "dyn-job", errors.New("denied")),
-		},
-		t: t,
-		listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
-			polls++
-			return nil, nil
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.KubeContext = k8stest.TestContext
-	orc.client.KubeCluster = k8stest.TestContext
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
-	orc.client.KubeClient = client
-	if err := orc.CancelJob("dyn-job", orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
-		t.Fatalf("CancelJob(get 403) err = %v", err)
-	}
-	if polls != 1 {
-		t.Errorf("CancelJob(get 403) slice polls = %d, want 1", polls)
-	}
-}
-
 func TestCancelJob_TypeGKE403NeverPollsTPUSlices(t *testing.T) {
 	polls := 0
 	client := &pollingSliceKubeClient{
@@ -903,7 +665,6 @@ func TestCancelJob_TypeGKE403NeverPollsTPUSlices(t *testing.T) {
 		},
 	}
 	orc := cancelTestOrchestrator(client)
-	setTestMode(orc, orchestrator.TypeGKE)
 	if err := orc.CancelJob("gke-job", cancelOpts); err != nil {
 		t.Fatalf("CancelJob(TypeGKE 403) err = %v", err)
 	}

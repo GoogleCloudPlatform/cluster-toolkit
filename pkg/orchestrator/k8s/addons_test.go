@@ -173,7 +173,7 @@ func resolveAddonOnlyForTest(orc *Client, disableEnv, clusterName string) error 
 	}
 	orc.IsInteractiveFunc = func() bool { return false }
 	orc.Addons = AddonPlan{}
-	return orc.ResolveClusterAddons(&orchestrator.JobDefinition{ClusterName: clusterName}, false, AddonPolicy{
+	return orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: clusterName}, false, AddonPolicy{
 		AutoInstallNonInteractive: true,
 		UpgradeOutdatedKueue:      true,
 	})
@@ -900,12 +900,12 @@ func TestWriteGeneratedManifest(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	path, err := WriteGeneratedManifest([]byte("kind: ConfigMap\n"), "jobset-ctx.yaml")
+	path, err := writeGeneratedManifest([]byte("kind: ConfigMap\n"), "jobset-ctx.yaml")
 	if err != nil {
-		t.Fatalf("WriteGeneratedManifest() error = %v", err)
+		t.Fatalf("writeGeneratedManifest() error = %v", err)
 	}
 	if want := filepath.Join(home, ".gcluster", "generated", "jobset-ctx.yaml"); path != want {
-		t.Errorf("WriteGeneratedManifest() path = %q, want %q", path, want)
+		t.Errorf("writeGeneratedManifest() path = %q, want %q", path, want)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "kind: ConfigMap\n" {
 		t.Errorf("written manifest = %q, %v; want %q", got, err, "kind: ConfigMap\n")
@@ -2049,21 +2049,21 @@ func TestWriteGeneratedManifest_SecurityAndPerms(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	for _, bad := range []string{"", ".", "..", "../escape.yaml", "sub/dir.yaml", `sub\dir.yaml`} {
-		if _, err := WriteGeneratedManifest([]byte("kind: ConfigMap\n"), bad); err == nil {
-			t.Errorf("WriteGeneratedManifest(%q) succeeded, want invalid filename error", bad)
+		if _, err := writeGeneratedManifest([]byte("kind: ConfigMap\n"), bad); err == nil {
+			t.Errorf("writeGeneratedManifest(%q) succeeded, want invalid filename error", bad)
 		}
 	}
 
-	path, err := WriteGeneratedManifest([]byte("kind: ConfigMap\n"), "safe.yaml")
+	path, err := writeGeneratedManifest([]byte("kind: ConfigMap\n"), "safe.yaml")
 	if err != nil {
-		t.Fatalf("WriteGeneratedManifest(safe.yaml) err = %v", err)
+		t.Fatalf("writeGeneratedManifest(safe.yaml) err = %v", err)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("os.Stat(%s) err = %v", path, err)
 	}
 	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Errorf("WriteGeneratedManifest file mode = %04o, want 0600", perm)
+		t.Errorf("writeGeneratedManifest file mode = %04o, want 0600", perm)
 	}
 
 	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
@@ -2077,8 +2077,8 @@ func TestResolveClusterAddons_NonInteractiveAndCancel(t *testing.T) {
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
 		c.IsInteractiveFunc = func() bool { return false }
-		if err := c.ResolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
-			t.Fatalf("ResolveClusterAddons() err = %v", err)
+		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
+			t.Fatalf("resolveClusterAddons() err = %v", err)
 		}
 		if !c.Addons.Resolved || c.Addons.JobSetEnabled || c.Addons.KueueEnabled {
 			t.Errorf("Addons = %+v, want Resolved=true JobSetEnabled=false KueueEnabled=false", c.Addons)
@@ -2091,8 +2091,8 @@ func TestResolveClusterAddons_NonInteractiveAndCancel(t *testing.T) {
 		c.IsInteractiveFunc = func() bool { return true }
 		c.PromptLineFunc = func(string) (string, bool) { return "3", true }
 		c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
-		if err := c.ResolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err == nil || !strings.Contains(err.Error(), "canceled by user") {
-			t.Fatalf("ResolveClusterAddons(cancel) = %v, want cancel error", err)
+		if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err == nil || !strings.Contains(err.Error(), "canceled by user") {
+			t.Fatalf("resolveClusterAddons(cancel) = %v, want cancel error", err)
 		}
 	})
 }
@@ -2127,8 +2127,8 @@ func TestResolveClusterAddons_InteractiveInstall(t *testing.T) {
 	c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
 	c.HTTPClient = &mockHTTPClient{}
 
-	if err := c.ResolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
-		t.Fatalf("ResolveClusterAddons(interactive install) err = %v", err)
+	if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
+		t.Fatalf("resolveClusterAddons(interactive install) err = %v", err)
 	}
 	if !c.Addons.JobSetEnabled || !c.Addons.KueueEnabled {
 		t.Errorf("Addons = %+v, want both enabled", c.Addons)
@@ -2146,13 +2146,13 @@ func TestTier3FlagsAndJobSetAPIAbsentCache(t *testing.T) {
 	if c.shouldBypassMissingKueue(&orchestrator.JobDefinition{ComputeType: "ct-standard-16"}, kueueAddonProbe{state: addonStateMissing}) {
 		t.Errorf("expected no bypass for CPU workload on SchemeTPUSlice")
 	}
-	if err := c.ValidateTier3Flags(&orchestrator.JobDefinition{NumSlices: 2}); err == nil || !strings.Contains(err.Error(), "multi-slice") {
-		t.Errorf("ValidateTier3Flags(NumSlices=2) = %v", err)
+	if err := c.ValidateTier3FlagsWithWarn(&orchestrator.JobDefinition{NumSlices: 2}, true); err == nil || !strings.Contains(err.Error(), "multi-slice") {
+		t.Errorf("ValidateTier3FlagsWithWarn(NumSlices=2) = %v", err)
 	}
 	snap, restore := logging.CaptureForTesting(t)
 	defer restore()
-	if err := c.ValidateTier3Flags(&orchestrator.JobDefinition{NumSlices: 1, MaxRestarts: 3}); err != nil {
-		t.Errorf("ValidateTier3Flags(restarts) = %v", err)
+	if err := c.ValidateTier3FlagsWithWarn(&orchestrator.JobDefinition{NumSlices: 1, MaxRestarts: 3}, true); err != nil {
+		t.Errorf("ValidateTier3FlagsWithWarn(restarts) = %v", err)
 	}
 	_, errOut := snap()
 	if !strings.Contains(errOut, "backoffLimit=0") {

@@ -19,22 +19,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"hpc-toolkit/pkg/config"
-	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"cloud.google.com/go/filestore/apiv1/filestorepb"
-	"github.com/google/safetext/yamltemplate"
 	crm "google.golang.org/api/cloudresourcemanager/v1"
 	compute "google.golang.org/api/compute/v1"
 	iamapi "google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
-	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -46,9 +42,9 @@ const (
 	// nodePoolLabel is the GKE label for the node pool name.
 	nodePoolLabel = k8s.GKENodePoolLabel
 	// machineFamilyLabel is the GKE label selecting a GCE machine family (used by NAP).
-	machineFamilyLabel = "cloud.google.com/machine-family"
+	machineFamilyLabel = k8s.MachineFamilyLabel
 	// computeClassLabel is the GKE label selecting a custom ComputeClass.
-	computeClassLabel = "cloud.google.com/compute-class"
+	computeClassLabel = k8s.ComputeClassLabel
 	// placementPolicyNameLabel selects nodes carrying a named GCE compact placement or workload policy.
 	placementPolicyNameLabel = "cloud.google.com/placement-policy-name"
 	// placementGroupLabel is the GKE-managed compact placement group identifier used by NAP.
@@ -128,7 +124,6 @@ func newSubmissionSession() submissionSession {
 }
 
 type GKEOrchestrator struct {
-	mode              orchestrator.Type
 	client            *k8s.Client
 	projectID         string
 	clusterZones      []string
@@ -383,95 +378,6 @@ type dnsEndpointConfig struct {
 	Endpoint             string `json:"endpoint,omitempty"`
 }
 
-type ContainerData struct {
-	Name          string
-	ResourcesYAML string
-}
-
-// EnvVar represents a custom environment variable key-value pair.
-type EnvVar struct {
-	// Name is the environment variable key.
-	Name string
-	// Value is the environment variable value.
-	Value string
-}
-
-// EnvVars is the env list rendered into one container. The embedded workload templates call Has on the Env and
-// Pathways*Env fields to skip a default the user sets, so data rendered by those templates must expose them as
-// EnvVars.
-type EnvVars []EnvVar
-
-// Has reports whether the list sets the variable name.
-func (e EnvVars) Has(name string) bool {
-	return slices.ContainsFunc(e, func(v EnvVar) bool { return v.Name == name })
-}
-
-type jobSetTemplateData struct {
-	WorkloadName string
-	// Namespace is the namespace resolved for the submission; rendered as metadata.namespace so a saved manifest
-	// applies to the same namespace as the PV/PVC documents appended to it. Empty when unresolved (dry-run offline).
-	Namespace                     string
-	ClusterName                   string
-	Containers                    []ContainerData
-	ProjectID                     string
-	KueueQueueName                string
-	TtlSecondsAfterFinished       int
-	TerminationGracePeriodSeconds int
-	MaxRestarts                   int
-	NumSlices                     int
-	NodesPerSlice                 int
-	WorkerBackoffLimit            int
-	WorkerBackoffLimitPerIndex    int
-	PathwaysInstanceType          string
-	CommandToRun                  string
-	ResourcesString               string
-	ProxyArgsList                 []string
-	ServerArgsList                []string
-	WorkerArgsList                []string
-	FullImageName                 string
-	Command                       []string
-	ResourcesYAML                 string
-	AcceleratorTypeLabel          string
-	NodeSelector                  string
-	Affinity                      string
-	PodFailurePolicy              string
-	ImagePullSecrets              string
-	ServiceAccountName            string
-	WorkloadLabels                string
-	PodLabels                     string
-	TopologyAnnotation            string
-	SchedulerName                 string
-	SchedulingGates               string
-	Tolerations                   string
-	PriorityClassName             string
-	VolumesYAML                   string
-	VolumeMountsYAML              string
-	GCSFuseEnabled                bool
-	HostNetworkEnabled            bool
-	Pathways                      orchestrator.PathwaysJobDefinition
-	PathwaysProxyEnabled          bool   // pathways-head runs pathways-proxy (false for an SPS server)
-	PathwaysWorkloadEnabled       bool   // pathways-head runs the user's workload (false for headless and SPS)
-	PathwaysRMEnabled             bool   // pathways-head runs pathways-rm (false for an SPS client)
-	PathwaysWorkersEnabled        bool   // the JobSet has TPU workers (false for an SPS client)
-	PathwaysRMAddress             string // remote resource manager for the proxy (SPS client); empty means the local head
-	ExclusiveTopologyAnnotation   string
-	Verbose                       bool
-	Env                           EnvVars
-	PathwaysProxyEnv              EnvVars
-	PathwaysServerEnv             EnvVars
-	PathwaysWorkerEnv             EnvVars
-	IsTPU                         bool
-	TPUCommPortEnabled            bool
-	IsGPU                         bool
-	GKEMTCEnabled                 bool
-	GKEMTCRamdiskDirectory        string
-	MLDiagnosticsEnabled          bool
-	TelemetryCollectorImage       string
-	TelemetryCollectorPort        int
-	Subdomain                     string
-	baseBlocks                    map[string]*yamltemplate.Template
-}
-
 // parsedReservation holds the extracted components of a GCE reservation URI/path.
 type parsedReservation struct {
 	Project  string
@@ -612,18 +518,6 @@ type kubectlServerVersion struct {
 
 type kubectlVersionOutput struct {
 	ServerVersion *kubectlServerVersion `json:"serverVersion"`
-}
-
-type limitRangeSummary struct {
-	known       bool
-	defaults    map[corev1.ResourceName]bool
-	defaultReqs map[corev1.ResourceName]bool
-}
-
-type quotaRequirementCheck struct {
-	hardKey      corev1.ResourceName
-	resName      corev1.ResourceName
-	requireLimit bool
 }
 
 type cpuResourceGroupMatch struct {

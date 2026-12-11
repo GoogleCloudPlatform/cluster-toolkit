@@ -275,13 +275,13 @@ func assertClientNamespaceLoaderPropagation(t *testing.T) {
 	if ns, ok := (newTestClient(func(o *Client) {
 		o.KubeContext = "pinned"
 		o.KubeconfigLoader = k8stest.StaticLoader(nil)
-	})).PinnedContextNamespace(); ok || ns != "" {
+	})).pinnedContextNamespace(); ok || ns != "" {
 		t.Fatalf("pinnedContextNamespace(nil cfg) = (%q, %v), want (\"\", false)", ns, ok)
 	}
 	if ns, ok := (newTestClient(func(o *Client) {
 		o.KubeContext = "pinned"
 		o.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, k8stest.ErrLoadKubeconfig }
-	})).PinnedContextNamespace(); ok || ns != "" {
+	})).pinnedContextNamespace(); ok || ns != "" {
 		t.Fatalf("pinnedContextNamespace(load err) = (%q, %v), want (\"\", false)", ns, ok)
 	}
 }

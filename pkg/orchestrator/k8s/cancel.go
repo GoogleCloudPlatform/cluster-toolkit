@@ -70,24 +70,10 @@ func (c *Client) CancelJob(name string, opts orchestrator.CancelOptions, cfg Can
 	}
 	logging.Info("%s operation on Job '%s' completed successfully.", actionVerb, name)
 	if mayOwnTPUSlices {
-		c.waitForOwnedSlicesTeardownIfNeeded(foundNamespace, name, !cfg.SkipSliceTeardownProbe)
+		c.waitForOwnedSlicesTeardown(foundNamespace, name)
 	}
 	c.reclaimStorageGateways(foundNamespace, name, ownClaims, cfg.ExtraGatewayClaimPrefixes)
 	return nil
-}
-
-func (c *Client) waitForOwnedSlicesTeardownIfNeeded(ns, workloadName string, allowProbe bool) {
-	if allowProbe {
-		if !c.canPollTPUSliceTeardown(workloadName) {
-			return
-		}
-		c.waitForOwnedSlicesTeardown(ns, workloadName)
-		return
-	}
-	if c.KubeClient != nil && strings.TrimSpace(workloadName) != "" &&
-		c.Inventory != nil && (c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice) {
-		c.waitForOwnedSlicesTeardown(ns, workloadName)
-	}
 }
 
 func (c *Client) resolveCancelActionVerb(namespace, name string) (string, []string, bool) {
@@ -131,7 +117,7 @@ func (c *Client) peekBatchJobActionVerb(namespace, name string) (string, []strin
 }
 
 func (c *Client) cancelFallbackOrReportNotFound(namespace, name, actionVerb string, ownClaims []string, origErr, opErr error, jobSetAttempted bool, extraPrefixes []string) error {
-	deleted, fallbackVerb, fallbackClaims, fallbackErr := c.CancelFallbackBatchJob(namespace, name)
+	deleted, fallbackVerb, fallbackClaims, fallbackErr := c.cancelFallbackBatchJob(namespace, name)
 	if fallbackErr != nil {
 		return fallbackErr
 	}
@@ -160,10 +146,10 @@ func (c *Client) cancelFallbackOrReportNotFound(namespace, name, actionVerb stri
 		strings.ToLower(actionVerb), name, namespace, apierrors.NewNotFound(JobGVR.GroupResource(), name))
 }
 
-// CancelFallbackBatchJob deletes a standalone batch/v1 Job (and its companion headless Service) when the
+// cancelFallbackBatchJob deletes a standalone batch/v1 Job (and its companion headless Service) when the
 // JobSet API is absent (NoMatch) or the JobSet object is NotFound. It reads each object first and requires
 // label gcluster.google.com/workload=<name> so unrelated same-named objects are never deleted.
-func (c *Client) CancelFallbackBatchJob(namespace, name string) (bool, string, []string, error) {
+func (c *Client) cancelFallbackBatchJob(namespace, name string) (bool, string, []string, error) {
 	jobObj, err := c.KubeClient.GetResource(JobGVR, namespace, name)
 	if err != nil {
 		if !IsNotFoundOrNoMatchError(err) {

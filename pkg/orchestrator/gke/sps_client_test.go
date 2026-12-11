@@ -1541,7 +1541,7 @@ func TestRunSPSWorkload_AlignsKueuePathwaysFlavor(t *testing.T) {
 	})
 }
 
-func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T) {
+func TestEnsureSPSPathwaysFlavorAlignment_Validation(t *testing.T) {
 	t.Run("typo in --pathways-head-np fails fast before mounts or Kueue even on dry-run", func(t *testing.T) {
 		dryOut := filepath.Join(t.TempDir(), "sps-typo-dry.yaml")
 		h := newSPSKueueHarness(t, false)
@@ -1573,23 +1573,6 @@ func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T
 		}
 		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
 			t.Errorf("invalid head pool must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
-		}
-	})
-
-	t.Run("TypeK8s never queries or mutates Kueue", func(t *testing.T) {
-		h := newSPSKueueHarness(t, false)
-		setTestMode(h.orc, orchestrator.TypeK8s)
-		job := orchestrator.JobDefinition{
-			WorkloadName:   "sps-k8s",
-			ClusterName:    "k8s-cluster",
-			KueueQueueName: "cluster-queue",
-			Pathways:       orchestrator.PathwaysJobDefinition{HeadNodePool: "highmem-np"},
-		}
-		if err := h.orc.ensureSPSPathwaysFlavorAlignment(job, "default"); err != nil {
-			t.Fatalf("ensureSPSPathwaysFlavorAlignment(TypeK8s) err = %v", err)
-		}
-		if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
-			t.Errorf("TypeK8s must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 		}
 	})
 }
