@@ -28,6 +28,7 @@ NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-"0"}
 NCCL_SHM_DISABLE=${NCCL_SHM_DISABLE:-"0"}
 NCCL_DEBUG=${NCCL_DEBUG:-"INFO"}
 NCCL_DEBUG_SUBSYS=${NCCL_DEBUG_SUBSYS:-"INIT,ENV,NET,COLL,NVLS"}
+PRIMARY_NIC=${PRIMARY_NIC:-""}
 
 cat <<EOF
 This script will install the following packages using on this VM:
@@ -99,6 +100,25 @@ pip install -q -r "${SOFTWARE_INSTALL}"/ramble/requirements.txt
 # Create a new workspace for this work
 ramble workspace create -a -d "${TEST_DIR}"
 
+# Auto-detect the compute node's primary (default-route) IPv4 NIC unless
+# PRIMARY_NIC is set. This script typically runs on the login node, whose NIC
+# name differs from bare-metal compute nodes (e.g., enP6s6f0 vs. eth0).
+# Use --exclusive so the node's imex_prolog does not interrupt another job.
+if [ -z "${PRIMARY_NIC}" ]; then
+	echo "Detecting primary IPv4 NIC on a compute node..."
+	if ! PRIMARY_NIC=$(srun -N 1 --ntasks=1 --exclusive --time=00:02:00 \
+		bash -c "ip -o -4 route show to default | awk '{for (i = 1; i < NF; i++) if (\$i == \"dev\") {print \$(i + 1); exit}}'"); then
+		echo "ERROR: Failed to detect primary IPv4 NIC on a compute node. Set PRIMARY_NIC and re-run." >&2
+		exit 1
+	fi
+	PRIMARY_NIC=$(printf '%s\n' "${PRIMARY_NIC}" | tail -n 1 | tr -d '[:space:]')
+	if [ -z "${PRIMARY_NIC}" ]; then
+		echo "ERROR: Could not determine primary IPv4 NIC from compute node default route. Set PRIMARY_NIC and re-run." >&2
+		exit 1
+	fi
+fi
+echo "Using compute primary NIC: ${PRIMARY_NIC}"
+
 # Populate ramble.yaml
 cat <<EOF >"${TEST_DIR}"/configs/ramble.yaml
 # Ramble Configuration for NCCL Tests
@@ -152,7 +172,7 @@ ramble:
       # Open MPI bootstrap tuning
       OMPI_MCA_coll: "^hcoll"
       OMPI_MCA_btl: "tcp,self"
-      OMPI_MCA_btl_tcp_if_include: "eth0"
+      OMPI_MCA_btl_tcp_if_include: "${PRIMARY_NIC}"
       OMPI_MCA_pml: "^ucx"
       PMIX_MCA_gds: "^ds12"
 
@@ -162,7 +182,7 @@ ramble:
 
       # NCCL tuning
       NCCL_IB_GID_INDEX: 3
-      NCCL_SOCKET_IFNAME: eth0
+      NCCL_SOCKET_IFNAME: "${PRIMARY_NIC}"
       NCCL_NVLS_ENABLE: ${NCCL_NVLS_ENABLE}
       NCCL_MNNVL_ENABLE: ${NCCL_MNNVL_ENABLE}
       NCCL_P2P_DISABLE: ${NCCL_P2P_DISABLE}
