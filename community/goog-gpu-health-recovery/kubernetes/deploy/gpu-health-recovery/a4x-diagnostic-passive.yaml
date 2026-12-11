@@ -29,10 +29,8 @@ spec:
   template:
     spec:
       terminationGracePeriodSeconds: 2
-      # gpu-health-recovery reads pending host maintenance from the Compute Engine metadata server, and
-      # fails the whole run when it cannot. On node pools with Workload Identity Federation, the GKE
-      # metadata server answers pods instead and does not serve that path; pods on the host network
-      # reach the Compute Engine one.
+      # Bypass the GKE metadata server on Workload Identity Federation pools so gpu-health-recovery can
+      # read instance/upcoming-maintenance and instance/machine-type from the GCE VM metadata server.
       hostNetwork: true
       containers:
       - name: health-validation
@@ -66,11 +64,10 @@ spec:
           done
           # run_check [flag...] runs gpu-health-recovery once. Its report goes to verdict.json.tmp and its
           # log to the container log. A run without a report prints {"error": "<reason>"} instead:
-          # error_member is that member, or empty. The node agent supplies the node identity in
-          # directive.env; the tool looks nothing up itself.
+          # error_member is that member, or empty. gpu-health-recovery resolves platform, instance name
+          # and zone from the Compute Engine metadata server via /etc/gpu-health-recovery/cloud_config.json.
           run_check() {
             timeout -k 30 "${RUN_TIMEOUT_SECONDS}" gpu-health-recovery run \
-              --platform="${PLATFORM}" --instance-name="${INSTANCE_NAME}" --zone="${ZONE}" \
               --state-dir="${STATE_DIR}" --log-dir="${LOG_DIR}" "$@" \
               > "${V}/verdict.json.tmp" 2> /tmp/gpu-health-recovery.stderr
             rc=$?
@@ -79,7 +76,7 @@ spec:
             return "${rc}"
           }
           while true; do
-            RESUME_ACTION="" PLATFORM="" INSTANCE_NAME="" ZONE=""
+            RESUME_ACTION=""
             . "${V}/directive.env"
             if [ -n "${RESUME_ACTION}" ]; then
               run_check --resume-after-recovery="${RESUME_ACTION}"

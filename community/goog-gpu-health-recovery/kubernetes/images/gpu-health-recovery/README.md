@@ -41,14 +41,15 @@ builds on an amd64 machine without emulation.
 
 ## Layout
 
-The paths are the defaults of `gpu-health-recovery run`, so the check container passes only the node
-identity and the state and log directories.
+The paths are the defaults of `gpu-health-recovery run`, so the check container passes only the
+state and log directories.
 
 | Path | Content |
 | :-- | :-- |
 | `/usr/local/bin/gpu-health-recovery` | The engine CLI |
 | `/usr/lib/gpu-health-recovery/plugins/` | `dsx-hv-plugin`, `gce-emergent-maintenance-plugin`, `gce-report-faulty-plugin`, `linux-os-reboot-plugin`, `hold-node-plugin`: the file names the spec refers to. All must be there or every run fails at startup |
 | `/usr/lib/gpu-health-recovery/plugins/dsx-hv-plugin.config.json` | Tells `dsx-hv-plugin` where health-validation is. It must be next to the plugin |
+| `/etc/gpu-health-recovery/cloud_config.json` | Maps Compute Engine machine types to platforms when `--platform` is omitted |
 | `/etc/gpu-health-recovery/health_recovery_spec.yaml` | The spec shipped with the source |
 | `/usr/local/bin/health-validation` | NVIDIA health-validation `v0.3.3` by default, or the overridden `NVHV_VERSION` and `NVHV_COMMIT` |
 | `/usr/local/bin/journalctl` | The wrapper for the node's journal (see below) |
@@ -60,9 +61,8 @@ identity and the state and log directories.
 | `privileged`, `/dev` and the NVIDIA driver directory mounted, with the driver's `bin` on `PATH` and its `lib64` on `LD_LIBRARY_PATH` | health-validation reads all GPUs of the node through NVML. Test plugins inherit the environment of the container |
 | The host root mounted at `/host` (read-only is enough) | The `journalctl` wrapper |
 | `/usr/local/bin` ahead of any other `journalctl` on `PATH` | health-validation runs `journalctl` from `PATH` |
-| `hostNetwork: true`, or a node pool without Workload Identity Federation | The maintenance check reads `instance/upcoming-maintenance` from the Compute Engine metadata server. The GKE metadata server does not serve it, and a test that cannot run fails the whole run |
+| `hostNetwork: true`, or a node pool without Workload Identity Federation | Bypasses the GKE metadata server so `gpu-health-recovery` can read `instance/upcoming-maintenance` and `instance/machine-type` directly from the GCE VM metadata server; GKE's metadata server omits both, and a missing maintenance check or identity lookup fails the run |
 | `--state-dir` and `--log-dir` on the node, at the same paths as in the container | The journey must survive a reboot for `--resume-after-recovery`; `log_path` in a report is then a path on the node |
-| `--platform`, `--instance-name` and `--zone` | The tool looks nothing up. The node agent sidecar reads them from the Node and writes them to `directive.env` |
 
 ## health-validation and the node's journal
 

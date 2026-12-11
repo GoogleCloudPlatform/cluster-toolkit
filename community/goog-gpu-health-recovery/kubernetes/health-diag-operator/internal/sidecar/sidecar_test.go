@@ -28,7 +28,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,7 +35,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	accelhealthv1alpha1 "community/goog-gpu-health-recovery/kubernetes/apis/accelhealth/v1alpha1"
 )
@@ -121,18 +119,6 @@ func newClientBuilder(t *testing.T) *fake.ClientBuilder {
 		t.Fatalf("AddToScheme: %v", err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&accelhealthv1alpha1.DiagnosticReport{})
-}
-
-// onNodeRead returns client interceptors that call fn before each read of a Node.
-func onNodeRead(fn func()) interceptor.Funcs {
-	return interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*corev1.Node); ok {
-				fn()
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	}
 }
 
 // newTestAgent returns the Agent of cfg, by default for the diagnostic gpu-health on node-1 at boot-1.
@@ -726,12 +712,9 @@ func TestAgentSyncDirective(t *testing.T) {
 		name          string
 		report        *accelhealthv1alpha1.DiagnosticReport
 		currentBootID string
-		node          *corev1.Node
-		// identity is what the agent holds before the sync, when it is not read from node.
-		identity    NodeIdentity
-		wantErr     bool
-		wantGated   bool
-		wantContent string
+		wantErr       bool
+		wantGated     bool
+		wantContent   string
 	}{
 		{
 			name:          "missing_diagnostic_report_writes_empty_resume_action",
@@ -782,24 +765,6 @@ func TestAgentSyncDirective(t *testing.T) {
 			wantContent:   "RESUME_ACTION=\n",
 		},
 		{
-			name:          "node_identity_follows_the_resume_action",
-			report:        makeReport(metav1.ConditionTrue, `{"baselineBootID":"boot-1","performedAction":"RebootOS"}`),
-			currentBootID: "boot-1",
-			node: &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: map[string]string{labelAccelerator: "nvidia-gb200"}},
-				Spec:       corev1.NodeSpec{ProviderID: "gce://p/us-central1-b/node-1"},
-			},
-			wantContent: "RESUME_ACTION=reboot-os\nPLATFORM=gb200\nINSTANCE_NAME=node-1\nZONE=us-central1-b\n",
-		},
-		{
-			// The last guard of directive.env, which the check container sources: whatever the identity
-			// holds, only Compute Engine resource names are written.
-			name:          "identity_values_with_a_meaning_to_a_shell_are_left_out",
-			currentBootID: "boot-1",
-			identity:      NodeIdentity{Platform: "gb200; reboot", InstanceName: "$(hostname)", Zone: "us-central1-b"},
-			wantContent:   "RESUME_ACTION=\nZONE=us-central1-b\n",
-		},
-		{
 			name:          "empty_or_unknown_performed_action_writes_empty_resume_action",
 			report:        makeReport(metav1.ConditionTrue, `{"baselineBootID":"boot-1","performedAction":"UnknownAction"}`),
 			currentBootID: "boot-1",
@@ -822,12 +787,8 @@ func TestAgentSyncDirective(t *testing.T) {
 			if tc.report != nil {
 				builder = builder.WithObjects(tc.report)
 			}
-			if tc.node != nil {
-				builder = builder.WithObjects(tc.node)
-			}
 			directiveFile := filepath.Join(t.TempDir(), "directive.env")
 			agent := newTestAgent(t, Config{Client: builder.Build(), DirectiveFile: directiveFile, CurrentBootID: tc.currentBootID})
-			agent.identity = tc.identity
 
 			err := agent.SyncDirective(ctx)
 			if tc.wantErr {
@@ -1048,100 +1009,6 @@ func TestParseVerdictToResultOnRealReports(t *testing.T) {
 	}
 }
 
-// TestNodeIdentity checks the identity derived from a Node, both from the object (NodeIdentityFromNode)
-// and read through a client (ResolveNodeIdentity).
-func TestNodeIdentity(t *testing.T) {
-	t.Parallel()
-	node := func(providerID, accelerator string) *corev1.Node {
-		n := &corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
-			Spec:       corev1.NodeSpec{ProviderID: providerID},
-		}
-		if accelerator != "" {
-			n.Labels = map[string]string{labelAccelerator: accelerator}
-		}
-		return n
-	}
-	tests := []struct {
-		name string
-		node *corev1.Node
-		want NodeIdentity
-	}{
-		{
-			name: "a4x_node",
-			node: node("gce://my-project/us-central1-b/gke-c1-a4x-pool-8254c62a-109l", "nvidia-gb200"),
-			want: NodeIdentity{Platform: "gb200", InstanceName: "gke-c1-a4x-pool-8254c62a-109l", Zone: "us-central1-b"},
-		},
-		{
-			name: "a4x_max_node_in_a_domain_scoped_project",
-			node: node("gce://example.com:my-project/europe-west4-a/instance-1", "nvidia-gb300"),
-			want: NodeIdentity{Platform: "gb300", InstanceName: "instance-1", Zone: "europe-west4-a"},
-		},
-		{
-			name: "node_the_cloud_controller_has_not_initialized_yet_has_no_instance_name_or_zone",
-			node: node("", "nvidia-gb200"),
-			want: NodeIdentity{Platform: "gb200"},
-		},
-		{
-			name: "provider_id_of_another_cloud_is_ignored",
-			node: node("aws:///us-west-2a/i-0123456789abcdef0", "nvidia-gb200"),
-			want: NodeIdentity{Platform: "gb200"},
-		},
-		{
-			name: "provider_id_with_another_number_of_parts_is_ignored",
-			node: node("gce://p/us-central1-b/node-1/extra", "nvidia-gb200"),
-			want: NodeIdentity{Platform: "gb200"},
-		},
-		{
-			name: "node_without_an_accelerator_label_has_no_platform",
-			node: node("gce://p/us-central1-b/node-1", ""),
-			want: NodeIdentity{InstanceName: "node-1", Zone: "us-central1-b"},
-		},
-		{
-			name: "accelerator_of_another_vendor_is_passed_on_for_the_health_check_to_reject",
-			node: node("gce://p/us-central1-b/node-1", "tpu-v5-lite"),
-			want: NodeIdentity{Platform: "tpu-v5-lite", InstanceName: "node-1", Zone: "us-central1-b"},
-		},
-		{
-			name: "values_that_are_not_a_compute_engine_resource_name_are_left_empty",
-			node: node("gce://p/us-central1-b;reboot/$(id)", "nvidia-GB200"),
-			want: NodeIdentity{},
-		},
-		{
-			name: "instance_name_that_starts_with_a_digit_is_left_empty",
-			node: node("gce://p/us-central1-b/9node", "nvidia-gb200"),
-			want: NodeIdentity{Platform: "gb200", Zone: "us-central1-b"},
-		},
-		{
-			// Without a Node there is no identity, and reading it is an error.
-			name: "nil_node",
-			node: nil,
-			want: NodeIdentity{},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := NodeIdentityFromNode(tc.node)
-			if got != tc.want {
-				t.Errorf("NodeIdentityFromNode() = %+v, want %+v", got, tc.want)
-			}
-			if wantComplete := tc.want.Platform != "" && tc.want.InstanceName != "" && tc.want.Zone != ""; got.Complete() != wantComplete {
-				t.Errorf("Complete() = %t, want %t for %+v", got.Complete(), wantComplete, got)
-			}
-
-			builder := newClientBuilder(t)
-			if tc.node != nil {
-				builder = builder.WithObjects(tc.node)
-			}
-			got, err := ResolveNodeIdentity(context.Background(), builder.Build(), "node-1")
-			if got != tc.want || (err != nil) != (tc.node == nil) {
-				t.Errorf("ResolveNodeIdentity() = %+v, %v, want %+v and error=%t", got, err, tc.want, tc.node == nil)
-			}
-		})
-	}
-}
-
 // TestAgentSyncVerdictOnCheckError checks that a run without a report shows up in the DiagnosticReport and
 // neither clears nor invents a recovery recommendation.
 //
@@ -1204,110 +1071,6 @@ func TestAgentSyncVerdictOnCheckError(t *testing.T) {
 	rec, cond = sync(failure)
 	if rec.Outcome != accelhealthv1alpha1.OutcomePassed || cond == nil || cond.Status != metav1.ConditionFalse {
 		t.Errorf("after an older report: result = %+v, condition = %+v, want Passed and RecoveryRecommended=False unchanged", rec, cond)
-	}
-}
-
-// TestAgentSyncDirectiveCompletesTheNodeIdentity checks that the agent reads the Node again until the
-// cloud controller has set spec.providerID, and never after that.
-func TestAgentSyncDirectiveCompletesTheNodeIdentity(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: map[string]string{labelAccelerator: "nvidia-gb200"}}}
-	nodeReads := 0
-	c := newClientBuilder(t).WithObjects(node).WithInterceptorFuncs(onNodeRead(func() { nodeReads++ })).Build()
-
-	directiveFile := filepath.Join(t.TempDir(), "directive.env")
-	agent := newTestAgent(t, Config{Client: c, DirectiveFile: directiveFile})
-	clock := time.Date(2026, 11, 5, 21, 0, 0, 0, time.UTC)
-	agent.now = func() time.Time { return clock }
-	// syncAfter moves the clock forward by wait and checks directive.env and the number of Node reads so far.
-	syncAfter := func(wait time.Duration, wantReads int, wantContent string) {
-		t.Helper()
-		clock = clock.Add(wait)
-		if err := agent.SyncDirective(ctx); err != nil {
-			t.Fatalf("SyncDirective() unexpected error: %v", err)
-		}
-		raw, err := os.ReadFile(directiveFile)
-		if err != nil {
-			t.Fatalf("ReadFile() unexpected error: %v", err)
-		}
-		if string(raw) != wantContent || nodeReads != wantReads {
-			t.Errorf("after %s: directive = %q with %d Node reads, want %q with %d", wait, raw, nodeReads, wantContent, wantReads)
-		}
-	}
-
-	// 1. The Node has no providerID yet: the directive has the platform only.
-	const incomplete = "RESUME_ACTION=\nPLATFORM=gb200\n"
-	syncAfter(0, 1, incomplete)
-
-	// 2. The cloud controller sets the providerID. The agent reads the Node again after its wait, not before.
-	node.Spec.ProviderID = "gce://p/us-central1-b/node-1"
-	if err := c.Update(ctx, node); err != nil {
-		t.Fatalf("Update(Node) unexpected error: %v", err)
-	}
-	const complete = "RESUME_ACTION=\nPLATFORM=gb200\nINSTANCE_NAME=node-1\nZONE=us-central1-b\n"
-	syncAfter(identityRetryMin-time.Second, 1, incomplete)
-	syncAfter(time.Second, 2, complete)
-
-	// 3. A complete identity is final: the Node is not read again.
-	if err := c.Delete(ctx, node); err != nil {
-		t.Fatalf("Delete(Node) unexpected error: %v", err)
-	}
-	syncAfter(time.Hour, 2, complete)
-}
-
-// TestAgentSyncDirectiveBacksOffReadingAnIncompleteNodeIdentity checks the wait between two reads of a
-// Node whose identity stays incomplete: it doubles from identityRetryMin up to identityRetryMax, and it
-// counts from the end of a read.
-func TestAgentSyncDirectiveBacksOffReadingAnIncompleteNodeIdentity(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		// readTakes is how long each read of the Node takes, and syncFor how long the agent is run.
-		readTakes time.Duration
-		syncFor   time.Duration
-		// want is when each read starts, counted from the first.
-		want []time.Duration
-	}{
-		{
-			// Waits of 2s, 4s, ... 256s, then 5m each.
-			name:    "wait_doubles_up_to_the_maximum",
-			syncFor: 20 * time.Minute,
-			want: []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second, 62 * time.Second,
-				126 * time.Second, 254 * time.Second, 510 * time.Second, 810 * time.Second, 1110 * time.Second},
-		},
-		{
-			// Each read runs into its timeout. Were the wait counted from the start of the read, the
-			// first waits of 2s, 4s and 8s would be over when the read returns.
-			name:      "wait_counts_from_the_end_of_a_slow_read",
-			readTakes: identityReadTimeout,
-			syncFor:   2 * time.Minute,
-			want:      []time.Duration{0, 12 * time.Second, 26 * time.Second, 44 * time.Second, 70 * time.Second, 112 * time.Second},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			start := time.Date(2026, 11, 5, 21, 0, 0, 0, time.UTC)
-			clock := start
-			var readsAt []time.Duration
-			// There is no Node: every read fails, which leaves the identity incomplete like a Node without values.
-			c := newClientBuilder(t).WithInterceptorFuncs(onNodeRead(func() {
-				readsAt = append(readsAt, clock.Sub(start))
-				clock = clock.Add(tc.readTakes)
-			})).Build()
-			agent := newTestAgent(t, Config{Client: c, DirectiveFile: filepath.Join(t.TempDir(), "directive.env")})
-			agent.now = func() time.Time { return clock }
-
-			for ; clock.Sub(start) <= tc.syncFor; clock = clock.Add(time.Second) {
-				if err := agent.SyncDirective(context.Background()); err != nil {
-					t.Fatalf("SyncDirective() unexpected error: %v", err)
-				}
-			}
-			if !slices.Equal(readsAt, tc.want) {
-				t.Errorf("Node reads at %v after the start, want %v", readsAt, tc.want)
-			}
-		})
 	}
 }
 

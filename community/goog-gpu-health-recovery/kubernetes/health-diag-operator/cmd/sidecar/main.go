@@ -26,7 +26,6 @@ import (
 	"syscall"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -70,9 +69,7 @@ func main() {
 		log.Fatalf("failed to read current boot ID: %v", err)
 	}
 
-	// 2. Build a field-selector-scoped cache watching only DiagnosticReport/<nodeName>. The agent also reads
-	// its own Node, for the node identity the health check needs; those reads bypass the cache, so the
-	// sidecar never lists or watches Nodes.
+	// 2. Build a field-selector-scoped cache watching only DiagnosticReport/<nodeName>.
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(accelhealthv1alpha1.AddToScheme(scheme))
@@ -93,8 +90,7 @@ func main() {
 	k8sClient, err := client.New(restCfg, client.Options{
 		Scheme: scheme,
 		Cache: &client.CacheOptions{
-			Reader:     reportCache,
-			DisableFor: []client.Object{&corev1.Node{}},
+			Reader: reportCache,
 		},
 	})
 	if err != nil {

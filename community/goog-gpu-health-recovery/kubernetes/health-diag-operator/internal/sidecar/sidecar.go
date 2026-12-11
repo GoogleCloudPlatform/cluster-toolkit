@@ -35,7 +35,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -81,19 +80,11 @@ const (
 	labelPerformReboot         = "cloud.google.com/perform-reboot"
 	labelPerformMaintenance    = "cloud.google.com/perform-maintenance"
 
-	// labelAccelerator is the Node label the platform of the node is read from.
-	labelAccelerator = "cloud.google.com/gke-accelerator"
-
 	// maxConditionMessageBytes is the API limit on a status condition message. The result message of a
 	// failed run is capped at the same size.
 	maxConditionMessageBytes = 32768
 	// maxResultMessageBytes caps the result message of a run that passed or did not complete.
 	maxResultMessageBytes = 2048
-	// identityRetryMin and identityRetryMax bound the wait between two reads of an incomplete node identity,
-	// and identityReadTimeout bounds one read.
-	identityRetryMin    = 2 * time.Second
-	identityRetryMax    = 5 * time.Minute
-	identityReadTimeout = 10 * time.Second
 	// maxListedChecks is how many check IDs a result message names before it only counts the rest.
 	maxListedChecks = 10
 )
@@ -864,70 +855,9 @@ func appendUnique(dst []string, val string) []string {
 	return dst
 }
 
-// NodeIdentity is what gpu-health-recovery must be told about the node it runs on: it does not look
-// anything up itself. The sidecar reads it from the Node and hands it to the check container in
-// directive.env.
-type NodeIdentity struct {
-	// Platform is the gpu-health-recovery --platform value, such as "gb200".
-	Platform string
-	// InstanceName is the Compute Engine instance name of the node.
-	InstanceName string
-	// Zone is the Compute Engine zone of the node, such as "us-central1-b".
-	Zone string
-}
-
-// Complete reports whether every value of the identity is known.
-func (id NodeIdentity) Complete() bool {
-	return id.Platform != "" && id.InstanceName != "" && id.Zone != ""
-}
-
-// identityValue matches the values NodeIdentity may hold: a Compute Engine resource name, which is a
-// lowercase letter followed by lowercase letters, digits and hyphens. Platform names, instance names and
-// zones all are one, and it keeps directive.env, which a shell sources, free of characters with a meaning
-// to the shell.
-var identityValue = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
-
-// NodeIdentityFromNode derives the NodeIdentity of node:
-//   - Platform is the cloud.google.com/gke-accelerator label without its "nvidia-" prefix, so
-//     "nvidia-gb200" is "gb200";
-//   - Zone and InstanceName come from spec.providerID, "gce://<project>/<zone>/<instance>".
-//
-// A value that is missing or is not a Compute Engine resource name is left empty. The cloud controller
-// sets spec.providerID after the kubelet registers the Node, so a new Node can lack it for a moment.
-func NodeIdentityFromNode(node *corev1.Node) NodeIdentity {
-	if node == nil {
-		return NodeIdentity{}
-	}
-	valid := func(value string) string {
-		if identityValue.MatchString(value) {
-			return value
-		}
-		return ""
-	}
-	var id NodeIdentity
-	if accelerator := node.Labels[labelAccelerator]; accelerator != "" {
-		id.Platform = valid(strings.TrimPrefix(accelerator, "nvidia-"))
-	}
-	if rest, ok := strings.CutPrefix(node.Spec.ProviderID, "gce://"); ok {
-		if parts := strings.Split(rest, "/"); len(parts) == 3 {
-			id.Zone, id.InstanceName = valid(parts[1]), valid(parts[2])
-		}
-	}
-	return id
-}
-
-// ResolveNodeIdentity reads the Node named nodeName with reader and returns its NodeIdentity.
-func ResolveNodeIdentity(ctx context.Context, reader client.Reader, nodeName string) (NodeIdentity, error) {
-	var node corev1.Node
-	if err := reader.Get(ctx, types.NamespacedName{Name: nodeName}, &node); err != nil {
-		return NodeIdentity{}, fmt.Errorf("getting Node %q: %w", nodeName, err)
-	}
-	return NodeIdentityFromNode(&node), nil
-}
-
 // Config configures the Kubernetes Node Agent sidecar.
 type Config struct {
-	// Client reads and writes DiagnosticReport/<NodeName> and reads Node/<NodeName>.
+	// Client reads and writes DiagnosticReport/<NodeName>.
 	Client         client.Client
 	NodeName       string
 	DiagnosticName string
@@ -938,7 +868,7 @@ type Config struct {
 }
 
 // Agent watches the local verdict file and updates the node's DiagnosticReport CR,
-// and syncs the node's recovery-state downlink and the node identity to directive.env.
+// and syncs the node's recovery-state downlink to directive.env.
 type Agent struct {
 	client         client.Client
 	nodeName       string
@@ -948,12 +878,6 @@ type Agent struct {
 	currentBootID  string
 	pollInterval   time.Duration
 	lastVerdictRaw []byte
-
-	// identity is read from the Node until it is complete; see resolveIdentity.
-	identity         NodeIdentity
-	identityRetry    time.Duration
-	nextIdentityRead time.Time
-	now              func() time.Time
 }
 
 // NewAgent validates cfg and returns a configured sidecar Agent.
@@ -993,7 +917,6 @@ func NewAgent(cfg Config) (*Agent, error) {
 		directiveFile:  directiveFile,
 		currentBootID:  currentBootID,
 		pollInterval:   pollInterval,
-		now:            time.Now,
 	}, nil
 }
 
@@ -1023,17 +946,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-// SyncDirective evaluates DiagnosticReport/<nodeName> and writes directiveFile, the shell env file the check
-// container sources before each run: RESUME_ACTION=<action>, then PLATFORM, INSTANCE_NAME and ZONE for
-// the node identity values that are known (see resolveIdentity).
+// SyncDirective evaluates DiagnosticReport/<nodeName> and writes RESUME_ACTION=<action> to directiveFile,
+// the shell env file the check container sources before each run.
 // When RecoveryRecommended=True and recovery-state's baselineBootID does not match currentBootID,
 // SyncDirective holds off writing directiveFile so the diagnostic container waits after a reboot
 // until the operator advances baselineBootID and records performedAction.
 //
 //gocyclo:ignore
 func (a *Agent) SyncDirective(ctx context.Context) error {
-	a.resolveIdentity(ctx)
-
 	// 1. Fetch DiagnosticReport/<nodeName>; if missing or RecoveryRecommended != True, write empty RESUME_ACTION.
 	var report accelhealthv1alpha1.DiagnosticReport
 	err := a.client.Get(ctx, types.NamespacedName{Name: a.nodeName}, &report)
@@ -1060,7 +980,7 @@ func (a *Agent) SyncDirective(ctx context.Context) error {
 	}
 
 	// 3. Atomically write the directive to directiveFile, skipping disk writes when unchanged.
-	desired := []byte(a.directive(resumeAction))
+	desired := []byte("RESUME_ACTION=" + resumeAction + "\n")
 	if existing, readErr := os.ReadFile(a.directiveFile); readErr == nil && bytes.Equal(existing, desired) {
 		return nil
 	}
@@ -1075,52 +995,6 @@ func (a *Agent) SyncDirective(ctx context.Context) error {
 		return fmt.Errorf("renaming directive file %q to %q: %w", tmpFile, a.directiveFile, err)
 	}
 	return nil
-}
-
-// resolveIdentity reads the node identity from the Node until it is complete, waiting longer after each
-// read that leaves it incomplete. A complete identity is final: none of its values changes while the Node
-// exists. Until then directive.env has the values that are known, and the health check reports an error
-// for a missing one.
-func (a *Agent) resolveIdentity(ctx context.Context) {
-	if a.identity.Complete() || a.now().Before(a.nextIdentityRead) {
-		return
-	}
-	a.identityRetry = min(max(2*a.identityRetry, identityRetryMin), identityRetryMax)
-
-	readCtx, cancel := context.WithTimeout(ctx, identityReadTimeout)
-	defer cancel()
-	identity, err := ResolveNodeIdentity(readCtx, a.client, a.nodeName)
-	// The wait counts from the end of the read: a read that runs into identityReadTimeout would otherwise
-	// use up the first waits, and the next read would follow it at once.
-	a.nextIdentityRead = a.now().Add(a.identityRetry)
-	if err != nil {
-		log.Printf("reading the node identity failed, next attempt in %s: %v", a.identityRetry, err)
-		return
-	}
-	a.identity = identity
-	if !identity.Complete() {
-		log.Printf("node identity %+v is incomplete, reading it again in %s", identity, a.identityRetry)
-		return
-	}
-	log.Printf("node identity: %+v", identity)
-}
-
-// directive returns the content of directiveFile for resumeAction and the node identity. Every value is
-// a gpu-health-recovery action ID from mapActionToGHR or a Compute Engine resource name, so the file is safe for a shell
-// to source.
-func (a *Agent) directive(resumeAction string) string {
-	var b strings.Builder
-	b.WriteString("RESUME_ACTION=" + resumeAction + "\n")
-	for _, kv := range [][2]string{
-		{"PLATFORM", a.identity.Platform},
-		{"INSTANCE_NAME", a.identity.InstanceName},
-		{"ZONE", a.identity.Zone},
-	} {
-		if identityValue.MatchString(kv[1]) {
-			b.WriteString(kv[0] + "=" + kv[1] + "\n")
-		}
-	}
-	return b.String()
 }
 
 // SyncVerdict reads the local verdict file and upserts the parsed result and RecoveryRecommended

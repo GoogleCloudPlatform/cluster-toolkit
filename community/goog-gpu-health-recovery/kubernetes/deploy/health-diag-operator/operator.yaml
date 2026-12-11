@@ -89,11 +89,6 @@ rules:
 - apiGroups: ["accelhealth.google.com"]
   resources: ["diagnosticreports/status"]
   verbs: ["update"]
-# The node agent reads its own Node for the platform, GCE instance name and zone that gpu-health-recovery
-# must be told, until it has all three. RBAC cannot limit "get" to the agent's own Node.
-- apiGroups: [""]
-  resources: ["nodes"]
-  verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
