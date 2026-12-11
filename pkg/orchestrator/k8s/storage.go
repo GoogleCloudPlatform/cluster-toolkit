@@ -159,7 +159,7 @@ func (sm *StorageManager) dispatchMount(pm ParsedMount, idx int, job orchestrato
 		if sm.cloud == nil {
 			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountGKEOnlyReason)
 		}
-		return sm.cloud.CloudMountResources(pm, idx, job, state)
+		return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
 	default:
 		info := buildPodLevelMount(pm, idx, state)
 		if info.Type == "pvc" && sm.pvcNeedsGCSFuseSidecar(info.Source, job, state) {
@@ -183,7 +183,7 @@ func (sm *StorageManager) pvcNeedsGCSFuseSidecar(pvcName string, job orchestrato
 		logging.Warn("Could not resolve namespace to inspect PVC %q for GCSFuse CSI driver (%v); defaulting to \"default\".", pvcName, err)
 		ns = "default"
 	}
-	needsSidecar := sm.cloud.PVCNeedsGCSFuseSidecar(pvcName, ns)
+	needsSidecar := sm.cloud.PVCNeedsGCSFuseSidecar(sm, pvcName, ns)
 	if state != nil && state.pvcNeedsSidecar != nil {
 		state.pvcNeedsSidecar[pvcName] = needsSidecar
 	}
@@ -934,7 +934,7 @@ func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, fi
 	if sm.cloud == nil {
 		return CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), cloudMountGKEOnlyReason)
 	}
-	return sm.cloud.ValidateCloudMounts(projectID, firstGCSMount, firstFilestoreMount)
+	return sm.cloud.ValidateCloudMounts(sm, projectID, firstGCSMount, firstFilestoreMount)
 }
 
 // CloudMountUnsupportedError rejects a filestore:// or gs:// mount the target cluster cannot serve, for the given
@@ -1042,7 +1042,7 @@ func (sm *StorageManager) RunStorageProfilePreflight(rawMounts []string, project
 	if sm.cloud == nil {
 		return nil
 	}
-	return sm.cloud.StorageProfilePreflight(rawMounts, projectID, clusterLocation, dryRun)
+	return sm.cloud.StorageProfilePreflight(sm, rawMounts, projectID, clusterLocation, dryRun)
 }
 
 // resetStorageCaches clears the per-submit PVC inspection results and the NFS PersistentVolume permission check.

@@ -2107,10 +2107,12 @@ func TestCollectProfileMounts(t *testing.T) {
 		},
 	}
 
-	cloud := newTestCloud(newTestOrchestrator(""))
+	orc := newTestOrchestrator("")
+	sm := orc.newStorageManager()
+	cloud := newTestCloud(orc)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, err := cloud.collectPreflightMounts(tt.mounts)
+			got, _, err := cloud.collectPreflightMounts(sm, tt.mounts)
 			if err != nil {
 				t.Fatalf("collectPreflightMounts() unexpected error: %v", err)
 			}
@@ -2122,11 +2124,13 @@ func TestCollectProfileMounts(t *testing.T) {
 }
 
 func TestCollectProfileMountsInvalidMount(t *testing.T) {
-	cloud := newTestCloud(newTestOrchestrator(""))
-	if _, _, err := cloud.collectPreflightMounts([]string{"gs://bkt;/data;profile=bogus"}); err == nil || !strings.Contains(err.Error(), "unsupported storage profile") {
+	orc := newTestOrchestrator("")
+	sm := orc.newStorageManager()
+	cloud := newTestCloud(orc)
+	if _, _, err := cloud.collectPreflightMounts(sm, []string{"gs://bkt;/data;profile=bogus"}); err == nil || !strings.Contains(err.Error(), "unsupported storage profile") {
 		t.Fatalf("collectPreflightMounts() = %v, want unsupported storage profile error", err)
 	}
-	if _, _, err := cloud.collectPreflightMounts([]string{"gs://bkt;/data;options=implicit_dirs"}); err == nil || !strings.Contains(err.Error(), `"implicit-dirs"`) {
+	if _, _, err := cloud.collectPreflightMounts(sm, []string{"gs://bkt;/data;options=implicit_dirs"}); err == nil || !strings.Contains(err.Error(), `"implicit-dirs"`) {
 		t.Fatalf("collectPreflightMounts() = %v, want implicit-dirs suggestion error", err)
 	}
 }
@@ -2192,7 +2196,7 @@ func TestValidateStorageClassExists(t *testing.T) {
 			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 			orc.client.KubeClient = tt.kc
 			orc.preflightClient = &fakePreflightClient{}
-			found, err := newTestCloud(orc).validateStorageClassesExist([]profileMount{{Profile: "gcsfusecsi-training"}}, tt.dryRun)
+			found, err := newTestCloud(orc).validateStorageClassesExist(orc.newStorageManager(), []profileMount{{Profile: "gcsfusecsi-training"}}, tt.dryRun)
 			if found != tt.wantFound {
 				t.Errorf("validateStorageClassesExist() found = %v, want %v", found, tt.wantFound)
 			}
@@ -2379,8 +2383,10 @@ func TestRunStorageProfilePreflightBucketRegionMismatch(t *testing.T) {
 }
 
 func TestCollectProfileMountsSplitsSubPath(t *testing.T) {
-	cloud := newTestCloud(newTestOrchestrator(""))
-	got, _, err := cloud.collectPreflightMounts([]string{"gs://bkt/sub/dir;/data;ro;profile=serving", "gs://bkt;/other;ro;profile=serving"})
+	orc := newTestOrchestrator("")
+	sm := orc.newStorageManager()
+	cloud := newTestCloud(orc)
+	got, _, err := cloud.collectPreflightMounts(sm, []string{"gs://bkt/sub/dir;/data;ro;profile=serving", "gs://bkt;/other;ro;profile=serving"})
 	if err != nil {
 		t.Fatalf("collectPreflightMounts() unexpected error: %v", err)
 	}
@@ -4629,7 +4635,7 @@ func TestStorageManager_BareUninitializedSkips(t *testing.T) {
 	if err := bareSM.ValidateClusterMounts(orchestrator.JobDefinition{ProjectID: "proj", RawMounts: []string{"train-pvc;/data", "gs://bkt;/gcs"}, NumSlices: 1, NodesPerSlice: 1}); err != nil {
 		t.Errorf("bare ValidateClusterMounts() err = %v, want nil", err)
 	}
-	if found, err := newTestCloud(bareOrc).validateStorageClassesExist([]profileMount{{Profile: "gcsfusecsi-training"}}, false); !found || err != nil {
+	if found, err := newTestCloud(bareOrc).validateStorageClassesExist(bareSM, []profileMount{{Profile: "gcsfusecsi-training"}}, false); !found || err != nil {
 		t.Errorf("bare validateStorageClassesExist() = (%v, %v), want (true, nil)", found, err)
 	}
 }
@@ -4652,10 +4658,10 @@ func TestStorageManager_ClientInitErrorsFailFast(t *testing.T) {
 		t.Errorf("broken ValidateClusterMounts(pvc) err = %v, want wrapped %v with PVC mount validation", err, initErr)
 	}
 	brokenCloud := newTestCloud(brokenOrc)
-	if _, err := brokenCloud.validateStorageClassesExist([]profileMount{{Profile: "gcsfusecsi-training"}}, false); !errors.Is(err, initErr) {
+	if _, err := brokenCloud.validateStorageClassesExist(brokenSM, []profileMount{{Profile: "gcsfusecsi-training"}}, false); !errors.Is(err, initErr) {
 		t.Errorf("broken validateStorageClassesExist(live) err = %v, want wrapped %v", err, initErr)
 	}
-	if found, err := brokenCloud.validateStorageClassesExist([]profileMount{{Profile: "gcsfusecsi-training"}}, true); !found || err != nil {
+	if found, err := brokenCloud.validateStorageClassesExist(brokenSM, []profileMount{{Profile: "gcsfusecsi-training"}}, true); !found || err != nil {
 		t.Errorf("broken validateStorageClassesExist(dryRun) = (%v, %v), want (true, nil)", found, err)
 	}
 }
@@ -4677,7 +4683,7 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	orc503.client.KubeClient = &k8stest.MockKubeClient{
 		GetErrs: map[string]error{"csidrivers": apierrors.NewServiceUnavailable("apiserver busy")},
 	}
-	if err := newTestCloud(orc503).ValidateCloudMounts("proj", "gs://bkt", ""); !apierrors.IsServiceUnavailable(err) {
+	if err := newTestCloud(orc503).ValidateCloudMounts(orc503.newStorageManager(), "proj", "gs://bkt", ""); !apierrors.IsServiceUnavailable(err) {
 		t.Errorf("validateGCSFuseCSIDriverInstalled(503) err = %v, want ServiceUnavailable", err)
 	}
 
@@ -4686,7 +4692,7 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 		GetErrs: map[string]error{"csidrivers": apierrors.NewForbidden(k8s.CSIDriverGVR.GroupResource(), gcsFuseCSIDriver, errors.New("denied"))},
 	}
 	snap403, restore403 := logging.CaptureForTesting(t)
-	err403 := newTestCloud(orc403).ValidateCloudMounts("proj", "gs://bkt", "")
+	err403 := newTestCloud(orc403).ValidateCloudMounts(orc403.newStorageManager(), "proj", "gs://bkt", "")
 	_, warn403 := snap403()
 	restore403()
 	if err403 != nil || !strings.Contains(warn403, "Could not verify CSI driver") {
@@ -4697,7 +4703,7 @@ func TestValidateGCSFuseCSIDriverInstalled_FailClosedAndForbidden(t *testing.T) 
 	orc404.client.KubeClient = &k8stest.MockKubeClient{
 		GetErrs: map[string]error{"csidrivers": apierrors.NewNotFound(k8s.CSIDriverGVR.GroupResource(), gcsFuseCSIDriver)},
 	}
-	if err := newTestCloud(orc404).ValidateCloudMounts("proj", "gs://bkt", ""); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
+	if err := newTestCloud(orc404).ValidateCloudMounts(orc404.newStorageManager(), "proj", "gs://bkt", ""); err == nil || !strings.Contains(err.Error(), "not installed on this cluster") {
 		t.Errorf("validateGCSFuseCSIDriverInstalled(404) err = %v, want not-installed error", err)
 	}
 }
@@ -4708,7 +4714,7 @@ func TestValidateStorageClassesExist_DryRun503Warning(t *testing.T) {
 		GetErrs: map[string]error{"storageclasses": apierrors.NewServiceUnavailable("apiserver busy")},
 	}
 	snap, restore := logging.CaptureForTesting(t)
-	found, err := newTestCloud(orcSC503).validateStorageClassesExist([]profileMount{{Profile: "gcsfusecsi-training"}}, true)
+	found, err := newTestCloud(orcSC503).validateStorageClassesExist(orcSC503.newStorageManager(), []profileMount{{Profile: "gcsfusecsi-training"}}, true)
 	_, warnOut := snap()
 	restore()
 	if !found || err != nil {
@@ -4726,7 +4732,7 @@ func TestIsGCSFuseBackedPVC_SilentNotFoundVsForbiddenWarn(t *testing.T) {
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
 
-		if newTestCloud(orc).PVCNeedsGCSFuseSidecar("absent-pvc", "default") {
+		if newTestCloud(orc).PVCNeedsGCSFuseSidecar(orc.newStorageManager(), "absent-pvc", "default") {
 			t.Errorf("isGCSFuseBackedPVC(absent) = true, want false")
 		}
 		restore()
@@ -4746,7 +4752,7 @@ func TestIsGCSFuseBackedPVC_SilentNotFoundVsForbiddenWarn(t *testing.T) {
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
 
-		if newTestCloud(orc).PVCNeedsGCSFuseSidecar("secret-pvc", "default") {
+		if newTestCloud(orc).PVCNeedsGCSFuseSidecar(orc.newStorageManager(), "secret-pvc", "default") {
 			t.Errorf("isGCSFuseBackedPVC(403) = true, want false")
 		}
 		restore()
@@ -4773,7 +4779,7 @@ func TestIsGCSFuseBackedPVC_SilentNotFoundVsForbiddenWarn(t *testing.T) {
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
 
-		if newTestCloud(orc).PVCNeedsGCSFuseSidecar("pvc-1", "default") {
+		if newTestCloud(orc).PVCNeedsGCSFuseSidecar(orc.newStorageManager(), "pvc-1", "default") {
 			t.Errorf("expected false when PV is 403 and SC decode fails")
 		}
 		restore()
@@ -4814,10 +4820,9 @@ func TestGenerateFilestoreResources_RejectsReleasedGatewayPV(t *testing.T) {
 			return "10.0.0.5", "myinst", 1024, nil
 		},
 	}
-	cloud.sm = orc.newStorageManager()
 	pm := k8s.ParsedMount{Src: "filestore://myinst/vol1", Dest: "/mnt/fs"}
 	job := orchestrator.JobDefinition{WorkloadName: "w1", ProjectID: "proj", ClusterLocation: "us-central1-a"}
-	_, _, err := cloud.generateFilestoreResources(pm, 0, job, nil)
+	_, _, err := cloud.generateFilestoreResources(orc.newStorageManager(), pm, 0, job, nil)
 	if err == nil || !strings.Contains(err.Error(), "Released") {
 		t.Fatalf("generateFilestoreResources(Released PV) err = %v, want Released PV conflict error", err)
 	}
@@ -4828,13 +4833,11 @@ func withCloud(c *gkeCloudMounts) *k8s.StorageManager {
 	if c.g == nil {
 		c.g = newTestOrchestrator("", func(o *GKEOrchestrator) { o.client.Namespace = "default" })
 	}
-	sm := c.g.client.NewStorageManager(c)
-	c.sm = sm
-	return sm
+	return c.g.client.NewStorageManager(c)
 }
 
 func newTestCloud(orc *GKEOrchestrator) *gkeCloudMounts {
-	return &gkeCloudMounts{g: orc, sm: orc.newStorageManager()}
+	return &gkeCloudMounts{g: orc}
 }
 
 func TestNewStorageManagerServesGKECloudMounts(t *testing.T) {

@@ -76,10 +76,10 @@ func TestClassifyProbeFailure(t *testing.T) {
 		{"could not get token from provider", ProbeAuth},
 		{"google: could not find default credentials (application default credentials)", ProbeAuth},
 		{"oauth2/google: status code 400: reauthentication required", ProbeAuth},
-		{"error: unable to read certificate-authority /missing/ca.crt for local-k8s due to open /missing/ca.crt: no such file or directory", probeInvalid},
-		{"error: unable to read client-cert /missing/client.crt for admin due to open /missing/client.crt: no such file or directory", probeInvalid},
-		{"error: unable to read token file /missing/token: open /missing/token: no such file or directory", probeInvalid},
-		{`error: error loading config file "/tmp/corrupt.yaml": yaml: line 2: did not find expected key`, probeInvalid},
+		{"error: unable to read certificate-authority /missing/ca.crt for local-k8s due to open /missing/ca.crt: no such file or directory", ProbeInvalid},
+		{"error: unable to read client-cert /missing/client.crt for admin due to open /missing/client.crt: no such file or directory", ProbeInvalid},
+		{"error: unable to read token file /missing/token: open /missing/token: no such file or directory", ProbeInvalid},
+		{`error: error loading config file "/tmp/corrupt.yaml": yaml: line 2: did not find expected key`, ProbeInvalid},
 		{"Error from server (Forbidden): forbidden: User cannot get path \"/version\"", ProbeForbidden},
 		// GKE's DNS endpoint returns HTTP 403 when external traffic is disabled, IAM denies clusters.connect, or VPC-SC blocks access.
 		{"Error from server (Forbidden): control_plane_endpoints_config.dns_endpoint_config.allow_external_traffic is disabled, external access via DNS endpoint is not allowed", ProbeConnectivity},
@@ -110,8 +110,8 @@ func TestProbeContext_RefusesBlankContext(t *testing.T) {
 	orc := newMockedTestClient(exec)
 
 	outcome, stderr := orc.ProbeContext("   ")
-	if outcome != probeInvalid || len(exec.Calls) != 0 || !strings.Contains(stderr, "without an explicit --context") {
-		t.Fatalf("probeContext(whitespace) = (%v, %q), calls=%v; want (probeInvalid, refusal, 0 calls)", outcome, stderr, exec.Calls)
+	if outcome != ProbeInvalid || len(exec.Calls) != 0 || !strings.Contains(stderr, "without an explicit --context") {
+		t.Fatalf("probeContext(whitespace) = (%v, %q), calls=%v; want (ProbeInvalid, refusal, 0 calls)", outcome, stderr, exec.Calls)
 	}
 }
 
@@ -332,7 +332,7 @@ func TestProbeContextInProcess_TransportProxyAndTLS(t *testing.T) {
 }
 
 func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
-	t.Run("missing CA file and token file return probeInvalid", func(t *testing.T) {
+	t.Run("missing CA file and token file return ProbeInvalid", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			cfg  *clientcmdapi.Config
@@ -363,8 +363,8 @@ func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
 				orc.KubeconfigLoader = k8stest.StaticLoader(tc.cfg)
 
 				outcome, detail := orc.ProbeContext(k8stest.TestContext)
-				if outcome != probeInvalid {
-					t.Fatalf("probeContext(%s) = (%v, %q), want probeInvalid", tc.name, outcome, detail)
+				if outcome != ProbeInvalid {
+					t.Fatalf("probeContext(%s) = (%v, %q), want ProbeInvalid", tc.name, outcome, detail)
 				}
 			})
 		}

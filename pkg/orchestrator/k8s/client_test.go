@@ -55,8 +55,8 @@ func TestNewClient(t *testing.T) {
 	if _, ok := c.Executor.(*DefaultExecutor); !ok {
 		t.Fatalf("NewClient().Executor = %T, want *DefaultExecutor", c.Executor)
 	}
-	if c.ContextResolver != nil {
-		t.Fatalf("NewClient(nil).ContextResolver = non-nil, want nil")
+	if c.ContextResolver == nil {
+		t.Fatalf("NewClient(nil).ContextResolver = nil, want defaultContextResolver")
 	}
 
 	called := false
@@ -72,26 +72,23 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
-func TestClient_SetContext(t *testing.T) {
-	t.Parallel()
-	c := newTestClient(func(c *Client) {
-		c.KubeContext = "ctx-a"
-		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
-		c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
-		c.inspectedPVCs = map[string]PVCInspectResult{"default/pvc": {VolumeName: "pv-1"}}
-		c.nfsAuthChecked = true
-		c.tpuSliceAPIChecked, c.tpuSliceAPIPresent, c.tpuSliceAPIContext = true, true, "ctx-a"
-		c.probedContext = "ctx-a"
-		c.DynClient = &k8stest.StubDynClient{ID: "managed"}
-		c.dynClientManaged = true
-		c.dynClientContext = "ctx-a"
-	})
-	c.SetContext("ctx-b")
-	if c.KubeContext != "ctx-b" {
-		t.Errorf("KubeContext = %q, want ctx-b", c.KubeContext)
-	}
-	if c.Addons.Resolved || c.Inventory != nil || c.probedContext != "" {
-		t.Errorf("SetContext did not clear context caches: addons=%+v inv=%v probed=%q", c.Addons, c.Inventory, c.probedContext)
+func seedContextCaches(c *Client) {
+	c.KubeContext = "ctx-a"
+	c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
+	c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
+	c.inspectedPVCs = map[string]PVCInspectResult{"default/pvc": {VolumeName: "pv-1"}}
+	c.nfsAuthChecked = true
+	c.tpuSliceAPIChecked, c.tpuSliceAPIPresent, c.tpuSliceAPIContext = true, true, "ctx-a"
+	c.probedContext = "ctx-a"
+	c.DynClient = &k8stest.StubDynClient{ID: "managed"}
+	c.dynClientManaged = true
+	c.dynClientContext = "ctx-a"
+}
+
+func assertNonProbeCachesCleared(t *testing.T, c *Client) {
+	t.Helper()
+	if c.Addons.Resolved || c.Inventory != nil {
+		t.Errorf("SetContext did not clear context caches: addons=%+v inv=%v", c.Addons, c.Inventory)
 	}
 	if len(c.inspectedPVCs) != 0 || c.nfsAuthChecked {
 		t.Errorf("SetContext did not clear storage caches: pvcs=%v nfs=%v", c.inspectedPVCs, c.nfsAuthChecked)
@@ -101,6 +98,31 @@ func TestClient_SetContext(t *testing.T) {
 	}
 	if c.DynClient != nil || c.dynClientManaged || c.dynClientContext != "" {
 		t.Errorf("SetContext did not clear managed dynamic client: dyn=%v managed=%v ctx=%q", c.DynClient, c.dynClientManaged, c.dynClientContext)
+	}
+}
+
+func TestClient_SetContext(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(seedContextCaches)
+	c.SetContext("ctx-b")
+	if c.KubeContext != "ctx-b" || c.probedContext != "" {
+		t.Errorf("SetContext(ctx-b) = (ctx=%q, probed=%q), want (ctx-b, \"\")", c.KubeContext, c.probedContext)
+	}
+	assertNonProbeCachesCleared(t, c)
+}
+
+func TestClient_SetContext_ProbedClientPreservation(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(seedContextCaches)
+	c.SetContext("ctx-a")
+	if c.KubeContext != "ctx-a" || c.probedContext != "ctx-a" {
+		t.Errorf("SetContext(ctx-a) = (ctx=%q, probed=%q), want both ctx-a", c.KubeContext, c.probedContext)
+	}
+	assertNonProbeCachesCleared(t, c)
+
+	c.SetContext("")
+	if c.KubeContext != "" || c.probedContext != "" {
+		t.Errorf("SetContext(\"\") = (ctx=%q, probed=%q), want both empty", c.KubeContext, c.probedContext)
 	}
 }
 

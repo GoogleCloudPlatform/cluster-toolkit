@@ -36,6 +36,9 @@ func defaultContextResolver(cfg *clientcmdapi.Config, clusterName, _, _ string) 
 
 // NewClient constructs a Kubernetes Client wired to contextResolver (defaulting to orchestrator.ResolveContext when nil).
 func NewClient(contextResolver ContextResolver) *Client {
+	if contextResolver == nil {
+		contextResolver = defaultContextResolver
+	}
 	return &Client{
 		Executor:        &DefaultExecutor{},
 		ContextResolver: contextResolver,
@@ -43,9 +46,16 @@ func NewClient(contextResolver ContextResolver) *Client {
 }
 
 // SetContext pins KubeContext and clears context-scoped caches and managed dynamic client state.
+// A freshly probed HTTP client for ctxName is preserved so callers can probe before pinning without
+// rebuilding the transport.
 func (c *Client) SetContext(ctxName string) {
-	c.ResetContextCaches()
-	c.ResetManagedDynamicClient()
+	if ctxName == "" || c.probedContext != ctxName {
+		c.ClearProbedClient()
+	}
+	c.resetStorageCaches()
+	c.ResetAPICaches()
+	c.Addons = AddonPlan{}
+	c.clearManagedDynamicClient()
 	c.KubeContext = ctxName
 }
 

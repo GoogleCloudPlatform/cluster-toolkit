@@ -115,10 +115,7 @@ func (g *GKEOrchestrator) newStorageManager() *k8s.StorageManager {
 	if g.mode == orchestrator.TypeK8s {
 		return g.client.NewStorageManager(nil)
 	}
-	cloud := &gkeCloudMounts{g: g}
-	sm := g.client.NewStorageManager(cloud)
-	cloud.sm = sm
-	return sm
+	return g.client.NewStorageManager(&gkeCloudMounts{g: g})
 }
 
 func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
@@ -749,11 +746,25 @@ func (g *GKEOrchestrator) checkUnscheduledPods(ns, jobsetName string, isBatchJob
 	}
 	if len(unscheduled) == 0 {
 		if totalPods == 0 || hasPendingPod {
-			return g.client.FormatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
+			return g.formatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
 		}
 		return ""
 	}
 	return g.appendUnscheduledDiagnostics(ns, jobsetName, isBatchJob, jobPods, unscheduled)
+}
+
+func (g *GKEOrchestrator) formatPendingSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
+	if !g.hasTPUSliceAPI() {
+		return ""
+	}
+	return g.client.FormatPendingSliceDiagnostics(ns, workloadName, isBatchJob)
+}
+
+func (g *GKEOrchestrator) formatWorkloadSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
+	if !g.hasTPUSliceAPI() {
+		return ""
+	}
+	return g.client.FormatWorkloadSliceDiagnostics(ns, workloadName, isBatchJob)
 }
 
 func isPodPendingScheduling(phase, scheduledStatus string) bool {
@@ -781,7 +792,7 @@ func (g *GKEOrchestrator) appendUnscheduledDiagnostics(ns, jobsetName string, is
 	if podEvents := g.checkPodWarningEvents(ns, jobPods); podEvents != "" {
 		unscheduled = append(unscheduled, podEvents)
 	}
-	if sliceDiag := g.client.FormatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
+	if sliceDiag := g.formatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
 		unscheduled = append(unscheduled, sliceDiag)
 	}
 	return strings.Join(unscheduled, "\n")
@@ -801,14 +812,14 @@ func (g *GKEOrchestrator) waitForJobPods(ns, jobsetName string) (int, int, jobSe
 			return pods, streams, info, err
 		}
 		if i == 0 {
-			if sliceDiag := g.client.FormatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+			if sliceDiag := g.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
 				logging.Info("Waiting for job '%s' TPU slice(s) to become ready:\n%s", jobsetName, sliceDiag)
 			} else {
 				logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
 			}
 		}
 	}
-	if sliceDiag := g.client.FormatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+	if sliceDiag := g.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
 	}
 	if warnEvents := g.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {

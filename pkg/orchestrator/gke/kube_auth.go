@@ -656,7 +656,7 @@ func (g *GKEOrchestrator) regenerateKubeContext(clusterName, clusterLocation, pr
 			} else {
 				logging.Info("Cluster connectivity verified via %s endpoint (kubeconfig context '%s').", mode, contextName)
 			}
-			g.client.KubeContext = contextName
+			g.client.SetContext(contextName)
 			return nil
 		case k8s.ProbeAuth:
 			return authFailureError(clusterName, stderr)
@@ -667,7 +667,7 @@ func (g *GKEOrchestrator) regenerateKubeContext(clusterName, clusterLocation, pr
 			}
 		case k8s.ProbeUnknown:
 			logging.Warn("Could not verify connectivity to cluster '%s' via its %s endpoint (%s). Proceeding; subsequent Kubernetes API calls will report the underlying error.", clusterName, mode, k8s.FirstLine(stderr))
-			g.client.KubeContext = contextName
+			g.client.SetContext(contextName)
 			return nil
 		default:
 			return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", contextName, clusterName, k8s.FirstLine(stderr))
@@ -695,8 +695,7 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
 func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, projectID string) error {
 	g.resetClusterContextCaches()
-	g.client.KubeContext = ""
-	g.client.ResetManagedDynamicClient()
+	g.client.SetContext("")
 	defer func() {
 		if g.client.KubeContext == "" {
 			g.client.ResetManagedDynamicClient()
@@ -721,7 +720,7 @@ func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, proj
 	outcome, stderr := g.client.ProbeContext(check.contextName)
 	switch outcome {
 	case k8s.ProbeOK, k8s.ProbeForbidden:
-		g.client.KubeContext = check.contextName
+		g.client.SetContext(check.contextName)
 		logging.Info("Reusing existing kubeconfig context '%s' (%s endpoint); use 'kubectl --context %s' for manual commands. Set %s=1 to force a credential refresh.", check.contextName, check.mode, check.contextName, refreshCredentialsEnv)
 		return nil
 	case k8s.ProbeAuth:
@@ -734,7 +733,7 @@ func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, proj
 		logging.Warn("Existing kubeconfig context '%s' (%s endpoint) is unreachable from here (%s). Refreshing credentials...", check.contextName, check.mode, k8s.FirstLine(stderr))
 		avoid = check.mode
 	case k8s.ProbeUnknown:
-		g.client.KubeContext = check.contextName
+		g.client.SetContext(check.contextName)
 		logging.Warn("Could not verify existing kubeconfig context '%s' (%s). Reusing it; use 'kubectl --context %s' for manual commands, or set %s=1 to force a credential refresh.", check.contextName, k8s.FirstLine(stderr), check.contextName, refreshCredentialsEnv)
 		return nil
 	default:

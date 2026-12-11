@@ -209,11 +209,11 @@ type permissionCheck struct {
 	resource string
 }
 
-// gkeCloudMounts serves Filestore and Cloud Storage FUSE mounts on GKE for sm. instancesCache keeps the Filestore
-// instance list for sm's lifetime; getFilestoreIP and filestoreClient, when set, replace the Filestore API lookup.
+// gkeCloudMounts serves Filestore and Cloud Storage FUSE mounts on GKE. instancesCache keeps the Filestore
+// instance list for the StorageManager's lifetime; getFilestoreIP and filestoreClient, when set, replace the
+// Filestore API lookup.
 type gkeCloudMounts struct {
 	g               *GKEOrchestrator
-	sm              *k8s.StorageManager
 	getFilestoreIP  func(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error)
 	filestoreClient filestoreClient
 	instancesCache  []*filestorepb.Instance

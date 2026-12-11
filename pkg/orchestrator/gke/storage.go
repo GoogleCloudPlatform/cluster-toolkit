@@ -108,12 +108,12 @@ func (c *gkeCloudMounts) effectiveProjectID(jobProjectID string) string {
 // PVCNeedsGCSFuseSidecar reports whether an existing PVC is backed by the GCSFuse CSI driver
 // (via its storage-provisioner annotation, a bound PV with spec.csi.driver=gcsfuse.csi.storage.gke.io,
 // or a GCSFuse StorageClass), which requires the pod to carry the gke-gcsfuse/volumes: "true" webhook annotation.
-func (c *gkeCloudMounts) PVCNeedsGCSFuseSidecar(pvcName, ns string) bool {
+func (c *gkeCloudMounts) PVCNeedsGCSFuseSidecar(sm *k8s.StorageManager, pvcName, ns string) bool {
 	if strings.HasPrefix(pvcName, gcsFuseGatewayPrefix+"-") {
 		return true
 	}
 
-	info, ok := c.sm.InspectedPVC(ns, pvcName)
+	info, ok := sm.InspectedPVC(ns, pvcName)
 	var kc k8s.KubeClient
 	if !ok {
 		kc = c.g.client.UsableKubeClient()
@@ -195,14 +195,14 @@ func logGCSFuseInspectWarning(resourceKind, name, pvcName string, err error) {
 
 // CloudMountResources builds the volume and gateway PV/PVC manifest for a filestore:// mount or a gs:// mount
 // with a storage profile.
-func (c *gkeCloudMounts) CloudMountResources(pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
+func (c *gkeCloudMounts) CloudMountResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
 	if strings.HasPrefix(pm.Src, "filestore://") {
-		return c.generateFilestoreResources(pm, idx, job, state)
+		return c.generateFilestoreResources(sm, pm, idx, job, state)
 	}
-	return c.generateGCSFuseProfileResources(pm, idx, job, state)
+	return c.generateGCSFuseProfileResources(sm, pm, idx, job, state)
 }
 
-func (c *gkeCloudMounts) generateFilestoreResources(pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
+func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
 	src := pm.Src
 	trimmed := strings.TrimPrefix(src, "filestore://")
 	trimmed = strings.TrimRight(trimmed, "/")
@@ -235,13 +235,13 @@ func (c *gkeCloudMounts) generateFilestoreResources(pm k8s.ParsedMount, idx int,
 		IP:                    ip,
 		Share:                 share,
 		Capacity:              capacityStr,
-		GatewayMetadataParams: c.sm.GatewayMetadata(storageTypeFilestore, job.WorkloadName),
+		GatewayMetadataParams: sm.GatewayMetadata(storageTypeFilestore, job.WorkloadName),
 	}
-	info, pvYAML, pvName, ns, err := c.sm.RenderNFSGateway(params, pm, idx, job, state)
+	info, pvYAML, pvName, ns, err := sm.RenderNFSGateway(params, pm, idx, job, state)
 	if err != nil || pvYAML == "" {
 		return info, pvYAML, err
 	}
-	if err := c.sm.CheckExistingGatewayPV(pvName, pvcName, ns, pvYAML, job.DryRunManifest != ""); err != nil {
+	if err := sm.CheckExistingGatewayPV(pvName, pvcName, ns, pvYAML, job.DryRunManifest != ""); err != nil {
 		return k8s.MountInfo{}, "", err
 	}
 	return info, pvYAML, nil
@@ -265,7 +265,7 @@ func gcsFuseGatewayPVCName(bucket, profileShortName, specHash string) string {
 }
 
 // generateGCSFuseProfileResources renders the PV/PVC gateway backing a storage-profile mount.
-func (c *gkeCloudMounts) generateGCSFuseProfileResources(pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
+func (c *gkeCloudMounts) generateGCSFuseProfileResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
 	bucket := strings.TrimPrefix(pm.Src, "gs://")
 
 	profileShortName := strings.TrimPrefix(pm.Profile, "gcsfusecsi-")
@@ -277,7 +277,7 @@ func (c *gkeCloudMounts) generateGCSFuseProfileResources(pm k8s.ParsedMount, idx
 		logging.Warn("mount %q uses profile=checkpointing with read-only access (the default when mode is omitted); checkpoint writes to %q will fail. Set ';rw' (replacing ';ro' if present) in the --mount specification if the workload writes checkpoints.",
 			src, pm.Dest)
 	}
-	ns, err := c.sm.ResolveNamespace(job)
+	ns, err := sm.ResolveNamespace(job)
 	if err != nil {
 		return k8s.MountInfo{}, "", err
 	}
@@ -293,7 +293,7 @@ func (c *gkeCloudMounts) generateGCSFuseProfileResources(pm k8s.ParsedMount, idx
 		VolumeHandle:          bucket,
 		MountOptions:          k8s.SplitMountOptions(pm.Options),
 		VolumeAttributes:      pm.Attributes,
-		GatewayMetadataParams: c.sm.GatewayMetadata(storageTypeGCSFuse, job.WorkloadName),
+		GatewayMetadataParams: sm.GatewayMetadata(storageTypeGCSFuse, job.WorkloadName),
 	}
 
 	// Render once without names to derive the spec hash the names are built from.
@@ -333,7 +333,7 @@ func (c *gkeCloudMounts) generateGCSFuseProfileResources(pm k8s.ParsedMount, idx
 		logging.Warn("%s", msg)
 	}
 
-	if err := c.sm.CheckExistingGatewayPV(pvName, pvcName, ns, buf.String(), job.DryRunManifest != ""); err != nil {
+	if err := sm.CheckExistingGatewayPV(pvName, pvcName, ns, buf.String(), job.DryRunManifest != ""); err != nil {
 		return k8s.MountInfo{}, "", err
 	}
 
@@ -667,18 +667,18 @@ var (
 	gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
 )
 
-func (c *gkeCloudMounts) ValidateCloudMounts(projectID, firstGCSMount, firstFilestoreMount string) error {
+func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error {
 	if !c.g.isGKE(projectID) {
 		return k8s.CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), "requires a GCP project (--project)")
 	}
 	if firstGCSMount == "" {
 		return nil
 	}
-	return c.validateGCSFuseCSIDriver(firstGCSMount)
+	return c.validateGCSFuseCSIDriver(sm, firstGCSMount)
 }
 
-func (c *gkeCloudMounts) validateGCSFuseCSIDriver(mountSrc string) error {
-	kc, err := c.sm.OptionalFailClosedKubeClient()
+func (c *gkeCloudMounts) validateGCSFuseCSIDriver(sm *k8s.StorageManager, mountSrc string) error {
+	kc, err := sm.OptionalFailClosedKubeClient()
 	if err != nil {
 		return fmt.Errorf("failed to initialize Kubernetes client for CSI driver %q check: %w", gcsFuseCSIDriver, err)
 	}
@@ -707,14 +707,14 @@ func (c *gkeCloudMounts) validateGCSFuseCSIDriver(mountSrc string) error {
 
 // StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket,
 // and warns when inline gs:// mounts target flat-namespace buckets without implicit-dirs.
-func (c *gkeCloudMounts) StorageProfilePreflight(rawMounts []string, projectID, clusterLocation string, dryRun bool) error {
-	profileMounts, inlineBuckets, err := c.collectPreflightMounts(rawMounts)
+func (c *gkeCloudMounts) StorageProfilePreflight(sm *k8s.StorageManager, rawMounts []string, projectID, clusterLocation string, dryRun bool) error {
+	profileMounts, inlineBuckets, err := c.collectPreflightMounts(sm, rawMounts)
 	if err != nil || (len(profileMounts) == 0 && len(inlineBuckets) == 0) {
 		return err
 	}
 
 	if len(profileMounts) > 0 {
-		allFound, err := c.validateStorageClassesExist(profileMounts, dryRun)
+		allFound, err := c.validateStorageClassesExist(sm, profileMounts, dryRun)
 		if err != nil {
 			return err
 		}
@@ -730,14 +730,14 @@ func (c *gkeCloudMounts) StorageProfilePreflight(rawMounts []string, projectID, 
 	return c.runCloudStoragePreflight(projectID, clusterLocation, profileMounts, inlineBuckets, dryRun)
 }
 
-func (c *gkeCloudMounts) collectPreflightMounts(rawMounts []string) ([]profileMount, []string, error) {
+func (c *gkeCloudMounts) collectPreflightMounts(sm *k8s.StorageManager, rawMounts []string) ([]profileMount, []string, error) {
 	var profiles []profileMount
 	var inlineBuckets []string
 	seenProfile := map[string]bool{}
 	seenInline := map[string]bool{}
 
 	for _, vStr := range rawMounts {
-		pm, err := c.sm.ParseSingleVolume(vStr)
+		pm, err := sm.ParseSingleVolume(vStr)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -798,8 +798,8 @@ func splitAnywhereCacheZones(raw string) []string {
 	return zones
 }
 
-func (c *gkeCloudMounts) validateStorageClassesExist(mounts []profileMount, dryRun bool) (bool, error) {
-	kc, err := c.sm.OptionalFailClosedKubeClient()
+func (c *gkeCloudMounts) validateStorageClassesExist(sm *k8s.StorageManager, mounts []profileMount, dryRun bool) (bool, error) {
+	kc, err := sm.OptionalFailClosedKubeClient()
 	if err != nil {
 		if dryRun {
 			logging.Warn("Could not initialize Kubernetes client for StorageClass preflight (%v); skipping StorageClass check because this is a dry run.", err)

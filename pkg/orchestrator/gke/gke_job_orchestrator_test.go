@@ -6777,6 +6777,68 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 	})
 }
 
+func TestGKEWaitForJobPods_SkipsTPUSliceProbeInGKEMode(t *testing.T) {
+	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, GKE mode must never probe the
+	// TPU Slice API or emit TPU slice diagnostics in checkUnscheduledPods or waitForJobPods.
+	t.Setenv(k8s.LabelSchemeEnvVar, "tpu-slice")
+
+	t.Run("checkUnscheduledPods", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=gke-job -o jsonpath=": {{ExitCode: 0, Stdout: "gke-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
+			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":             {{ExitCode: 0, Stdout: ""}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		setTestMode(orc, orchestrator.TypeGKE)
+		orc.client.SetContext("gke_proj_us-central1_cluster")
+
+		msg := orc.checkUnscheduledPods("ml", "gke-job", false)
+		if !strings.Contains(msg, "gke-job-0 (Unschedulable:") {
+			t.Errorf("checkUnscheduledPods() = %q, want pod unschedulable diagnostics", msg)
+		}
+		if strings.Contains(msg, "TPU slice") || strings.Contains(msg, "waiting for TPU capacity") {
+			t.Errorf("GKE mode must not emit TPU slice diagnostics, got:\n%s", msg)
+		}
+		for _, call := range mockExec.Calls {
+			if strings.Contains(call, k8s.TPUSliceAPIGroupVersion) || strings.Contains(call, k8s.TPUSliceResource) {
+				t.Errorf("GKE mode unexpectedly queried TPU Slice API: %s", call)
+			}
+		}
+	})
+
+	t.Run("waitForJobPods", func(t *testing.T) {
+		origInterval := logsRetryInterval
+		logsRetryInterval = time.Millisecond
+		t.Cleanup(func() { logsRetryInterval = origInterval })
+
+		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
+		jobSetPolls := make([]shell.CommandResult, logsMaxAttempts)
+		for i := range jobSetPolls {
+			jobSetPolls[i] = shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 2\tworkload-container\n"}
+		}
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=gke-pending": emptyPods,
+			"kubectl get jobsets.jobset.x-k8s.io gke-pending -n ml":                jobSetPolls,
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		setTestMode(orc, orchestrator.TypeGKE)
+		orc.client.SetContext("gke_proj_us-central1_cluster")
+		orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
+
+		_, _, _, err := orc.waitForJobPods("ml", "gke-pending")
+		if err == nil {
+			t.Fatal("waitForJobPods() = nil, want timeout error")
+		}
+		if strings.Contains(err.Error(), "TPU slice") {
+			t.Errorf("GKE mode must not report TPU slice error, got: %v", err)
+		}
+		for _, call := range mockExec.Calls {
+			if strings.Contains(call, k8s.TPUSliceAPIGroupVersion) || strings.Contains(call, k8s.TPUSliceResource) {
+				t.Errorf("GKE mode unexpectedly queried TPU Slice API: %s", call)
+			}
+		}
+	})
+}
+
 func TestSubmitJob_TypeK8sMultiSliceDryRun(t *testing.T) {
 	orc, mockExec := makeTPUSliceK8sSubmitOrchestrator(t, false)
 	outPath := filepath.Join(t.TempDir(), "multislice.yaml")

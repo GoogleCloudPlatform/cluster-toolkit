@@ -700,7 +700,7 @@ const (
 	ProbeForbidden                 // reachable and authenticated; RBAC denies /version
 	ProbeConnectivity              // this endpoint is unreachable or untrusted from here
 	ProbeAuth                      // credentials are broken; another endpoint will not help
-	probeInvalid                   // blank context name or invalid kubeconfig/TLS setup
+	ProbeInvalid                   // blank context name or invalid kubeconfig/TLS setup
 	ProbeUnknown
 )
 
@@ -814,14 +814,14 @@ type StorageManager struct {
 // StorageManager.
 type CloudMounts interface {
 	// CloudMountResources builds the volume and gateway PV/PVC manifest for a cloud mount.
-	CloudMountResources(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error)
+	CloudMountResources(sm *StorageManager, pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error)
 	// PVCNeedsGCSFuseSidecar reports whether an existing PVC is backed by the Cloud Storage FUSE CSI driver, so the
 	// pod needs the sidecar.
-	PVCNeedsGCSFuseSidecar(pvcName, ns string) bool
+	PVCNeedsGCSFuseSidecar(sm *StorageManager, pvcName, ns string) bool
 	// ValidateCloudMounts checks that the cluster and project can serve gs:// or filestore:// mounts.
-	ValidateCloudMounts(projectID, firstGCSMount, firstFilestoreMount string) error
+	ValidateCloudMounts(sm *StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error
 	// StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket.
-	StorageProfilePreflight(rawMounts []string, projectID, clusterLocation string, dryRun bool) error
+	StorageProfilePreflight(sm *StorageManager, rawMounts []string, projectID, clusterLocation string, dryRun bool) error
 }
 
 // PVCInspectResult is the cached metadata inspected from an existing PersistentVolumeClaim.

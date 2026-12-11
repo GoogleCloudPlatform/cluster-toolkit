@@ -35,6 +35,7 @@ import (
 )
 
 // GKEAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
+// TODO(#6872): move back into pkg/orchestrator/gke once native k8s.Orchestrator replaces k8s_bridge.go.
 const GKEAuthPluginBinary = "gke-gcloud-auth-plugin"
 
 // probeRequestTimeoutDuration keeps an unreachable endpoint from blocking for the full dial timeout.
@@ -113,7 +114,7 @@ func ClassifyProbeFailure(stderr string) ProbeOutcome {
 	s := strings.ToLower(stderr)
 	switch {
 	case ContainsAnyMarker(s, probeInvalidMarkers):
-		return probeInvalid
+		return ProbeInvalid
 	case ContainsAnyMarker(s, probeAuthMarkers):
 		return ProbeAuth
 	case IsDNSGatewayRejectedText(s):
@@ -127,17 +128,17 @@ func ClassifyProbeFailure(stderr string) ProbeOutcome {
 	}
 }
 
-// classifyProbeSetupError maps pre-request kubeconfig/TLS setup errors to probeAuth or probeInvalid.
+// classifyProbeSetupError maps pre-request kubeconfig/TLS setup errors to ProbeAuth or ProbeInvalid.
 func classifyProbeSetupError(err error) (ProbeOutcome, string) {
 	msg := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(msg)
 	if ContainsAnyMarker(lower, probeInvalidMarkers) {
-		return probeInvalid, msg
+		return ProbeInvalid, msg
 	}
 	if ContainsAnyMarker(lower, probeAuthMarkers) {
 		return ProbeAuth, msg
 	}
-	return probeInvalid, msg
+	return ProbeInvalid, msg
 }
 
 func formatProbeBodyDiagnostic(code int32, rawBody []byte) string {
@@ -216,8 +217,8 @@ func isProbeConnectivityHTTPStatus(err error, code int32) bool {
 }
 
 // classifyProbeRequestError classifies in-process /version request errors.
-// Unlike setup errors, os.ErrNotExist is never mapped to probeInvalid here so missing
-// explicit-path exec credential binaries remain probeAuth and trigger credential refresh.
+// Unlike setup errors, os.ErrNotExist is never mapped to ProbeInvalid here so missing
+// explicit-path exec credential binaries remain ProbeAuth and trigger credential refresh.
 func classifyProbeRequestError(err error, rawBody []byte) (ProbeOutcome, string) {
 	detail := probeErrorDetail(err, rawBody)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -276,7 +277,7 @@ func probeAuthPluginName(cfg *rest.Config) string {
 // for reuse by GetDynamicClient.
 func (c *Client) ProbeContext(contextName string) (ProbeOutcome, string) {
 	if strings.TrimSpace(contextName) == "" {
-		return probeInvalid, "internal error: refusing to probe Kubernetes cluster without an explicit --context"
+		return ProbeInvalid, "internal error: refusing to probe Kubernetes cluster without an explicit --context"
 	}
 	if c.ContextProber != nil {
 		return c.ContextProber(contextName)

@@ -57,7 +57,7 @@ func newDetectedOrchestrator(det orchestrator.Detection) orchestrator.JobOrchest
 	g.mode = det.Type
 	if det.Type == orchestrator.TypeK8s {
 		g.client.ContextResolver = nil
-		g.client.KubeContext = det.KubeContext
+		g.client.SetContext(det.KubeContext)
 		g.client.KubeCluster = strings.TrimSpace(det.ClusterName)
 	}
 	return g
