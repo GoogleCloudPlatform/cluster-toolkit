@@ -170,7 +170,9 @@ func cancelTestOrchestrator(kc KubeClient) *GKEOrchestrator {
 		"kubectl": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 	})
 	return &GKEOrchestrator{executor: ex, kubeClient: kc, namespace: "default", dynClient: nopDynamicClient{},
-		kubeconfigLoader: staticLoader(clientcmdapi.NewConfig())}
+		kubeconfigLoader: staticLoader(clientcmdapi.NewConfig()),
+		clusterDescriber: gcloudFallbackClusterDescriber{},
+		contextProber:    func(string) (probeOutcome, string) { return probeOK, "" }}
 }
 
 var cancelOpts = orchestrator.CancelOptions{ClusterName: "c", ClusterLocation: "us-central1", ProjectID: "p"}
@@ -185,7 +187,12 @@ func TestCancelJob_SweepsGatewaysLeftByTTLExpiredJobs(t *testing.T) {
 		t.Fatalf("CancelJob() unexpected error: %v", err)
 	}
 	assertDeleted(t, mock, []string{testClaim}, []string{testPV})
-	orc.executor.(*MockExecutor).assertAllKubectlPinned(t, "gke_p_us-central1_c")
+	if orc.kubeContext != "gke_p_us-central1_c" {
+		t.Errorf("kubeContext = %q, want %q", orc.kubeContext, "gke_p_us-central1_c")
+	}
+	if len(orc.executor.(*MockExecutor).contexts) != 0 {
+		t.Errorf("expected 0 kubectl subprocess calls during CancelJob, got %v", orc.executor.(*MockExecutor).calls)
+	}
 }
 
 // TestCancelJob_NotFoundStillReclaimsAndReportsError covers cancelling a job

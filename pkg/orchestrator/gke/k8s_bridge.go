@@ -61,9 +61,7 @@ func RegisterProviders() {
 }
 
 func (g *GKEOrchestrator) configureK8sKubectl(clusterName string) error {
-	g.resetStorageCaches()
-	g.inventory = nil
-	g.addons = addonPlan{}
+	g.resetClusterContextCaches()
 	g.resetManagedDynamicClient()
 	trimmed := strings.TrimSpace(clusterName)
 	if strings.TrimSpace(g.kubeContext) != "" && (trimmed == "" || trimmed == g.k8sCluster || trimmed == g.kubeContext) {
@@ -75,7 +73,7 @@ func (g *GKEOrchestrator) configureK8sKubectl(clusterName string) error {
 		g.k8sCluster = ""
 		return fmt.Errorf("failed to load kubeconfig: %w", err)
 	}
-	if name, _, resolvedCluster, ok := k8s.ResolveContext(cfg, trimmed); ok {
+	if name, _, resolvedCluster, ok := orchestrator.ResolveContext(cfg, trimmed); ok {
 		g.kubeContext = name
 		if trimmed != "" {
 			g.k8sCluster = trimmed
@@ -89,7 +87,7 @@ func (g *GKEOrchestrator) configureK8sKubectl(clusterName string) error {
 	if trimmed != "" {
 		return fmt.Errorf("kubeconfig context or cluster %q was not found; check 'kubectl config get-contexts'", trimmed)
 	}
-	if dangling := k8s.DanglingCurrentContext(cfg); dangling != "" {
+	if dangling := orchestrator.DanglingCurrentContext(cfg); dangling != "" {
 		return fmt.Errorf("kubeconfig current-context %q was not found; run 'kubectl config get-contexts' or pass --cluster <context>", dangling)
 	}
 	return fmt.Errorf("no current-context configured in kubeconfig; run 'kubectl config use-context <context>' or pass --cluster <context>")

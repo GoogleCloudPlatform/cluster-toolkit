@@ -14,10 +14,11 @@
 # limitations under the License.
 """Packages prebuilt gcluster binaries as platform wheels for PyPI.
 
-Each wheel installs the gcluster binary onto PATH and the example blueprints
-to <prefix>/share/cluster-toolkit/. Run it from a clean checkout of the commit
-the binaries were built from; each binary's embedded Go build info (release
-tag, commit, OS/architecture) must match.
+Each wheel installs the gcluster binary onto PATH and the example blueprints,
+agent skills, and top-level agent docs to <prefix>/share/cluster-toolkit/. Run
+it from a clean checkout of the commit the binaries were built from; each
+binary's embedded Go build info (release tag, commit, OS/architecture) must
+match.
 
 Usage:
   python3 tools/build_wheels.py --name <package-name> --version 1.108.0 \\
@@ -47,6 +48,9 @@ WINDOWS_TAGS = {"windows_amd64": ["win_amd64"]}
 PLATFORMS = sorted([*LINUX_TAGS, *MACOS_ARCH, *WINDOWS_TAGS])
 
 EXAMPLE_DIRS = ["examples", "community/examples"]
+SKILLS_DIR = "skills"
+AGENT_FILES = ["AGENTS.md", "llms.txt", "llms-full.txt"]
+SKILL_SKIP_NAMES = {"EVAL.yaml"}
 SKIP_NAMES = {".DS_Store", "__pycache__"}
 SHARE_DIR = "share/cluster-toolkit"
 # Timestamp for wheel entries when neither SOURCE_DATE_EPOCH nor git is available.
@@ -55,7 +59,7 @@ ZIP_MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip entry can store
 ZIP_MAX_EPOCH = 4354819199  # 2107-12-31 23:59:59, the latest time a zip entry can store
 
 SUMMARY = "Google Cloud Cluster Toolkit command line tool (gcluster)"
-HOMEPAGE = "https://cloud.google.com/cluster-toolkit"
+HOMEPAGE = "https://docs.cloud.google.com/cluster-toolkit/docs/overview"
 REPO = "https://github.com/GoogleCloudPlatform/cluster-toolkit"
 DESCRIPTION = f"""\
 # Google Cloud Cluster Toolkit
@@ -63,8 +67,9 @@ DESCRIPTION = f"""\
 Cluster Toolkit is open-source software offered by Google Cloud which makes it
 easy for customers to deploy AI/ML and HPC environments on Google Cloud.
 
-This package installs the `gcluster` command and the example blueprints. The
-examples are installed to `<install prefix>/share/cluster-toolkit/` (with uv:
+This package installs the `gcluster` command, example blueprints, runtime agent
+skills, and top-level agent docs (`AGENTS.md`, `llms.txt`, `llms-full.txt`).
+They are installed to `<install prefix>/share/cluster-toolkit/` (with uv:
 `$(uv tool dir)/{{name}}/share/cluster-toolkit/`).
 
 ```shell
@@ -388,15 +393,26 @@ def _skipped(rel):
     return any(part in SKIP_NAMES for part in rel.split("/"))
 
 
-def _example_files(repo_root):
+def _skipped_skill_file(rel):
+    name = rel.rsplit("/", 1)[-1]
+    return name in SKILL_SKIP_NAMES or name.endswith("_test.py")
+
+
+def _share_files(repo_root):
     """Returns sorted (absolute path, path relative to repo root, mode) tuples.
 
-    In a git checkout, the tracked files and their git modes are used, so the
-    result doesn't depend on the build OS or core.fileMode.
+    Packages EXAMPLE_DIRS, every skills/*/ directory containing a SKILL.md
+    (excluding EVAL.yaml, *_test.py, and skills/README.md), and AGENT_FILES
+    (real files only; GEMINI.md/CLAUDE.md symlinks are intentionally omitted).
+
+    In a git checkout, the tracked files and their git modes are used via
+    `git ls-files -s -z`, so the result doesn't depend on the build OS or
+    core.fileMode.
     """
-    files = []
+    raw_files = []
     if is_git_root(repo_root):
-        out = _git(repo_root, "ls-files", "-s", "-z", "--", *EXAMPLE_DIRS) or b""
+        paths = [*EXAMPLE_DIRS, SKILLS_DIR, *AGENT_FILES]
+        out = _git(repo_root, "ls-files", "-s", "-z", "--", *paths) or b""
         for entry in out.decode().split("\0"):
             if not entry:
                 continue
@@ -405,31 +421,61 @@ def _example_files(repo_root):
             if _skipped(rel):
                 continue
             if git_mode == "120000":
-                raise ValueError(f"symlinks aren't supported in examples: {rel}")
+                raise ValueError(f"symlinks aren't supported in wheel data: {rel}")
             if git_mode not in ("100644", "100755"):
                 continue  # submodules aren't packaged
             full = os.path.join(repo_root, *rel.split("/"))
             if not os.path.isfile(full):
-                raise ValueError(f"tracked example file is missing: {rel}")
-            files.append((full, rel, 0o755 if git_mode == "100755" else 0o644))
+                raise ValueError(f"tracked package file is missing: {rel}")
+            raw_files.append((full, rel, 0o755 if git_mode == "100755" else 0o644))
     else:
-        for top in EXAMPLE_DIRS:
+        for top in [*EXAMPLE_DIRS, SKILLS_DIR]:
             for root, dirs, names in os.walk(os.path.join(repo_root, top)):
                 dirs[:] = [d for d in dirs if d not in SKIP_NAMES]
                 links = [n for n in dirs + names
                          if n not in SKIP_NAMES and os.path.islink(os.path.join(root, n))]
                 if links:
                     rel = os.path.relpath(os.path.join(root, links[0]), repo_root)
-                    raise ValueError(f"symlinks aren't supported in examples: {rel}")
+                    raise ValueError(f"symlinks aren't supported in wheel data: {rel}")
                 for n in names:
                     full = os.path.join(root, n)
                     rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
                     if not _skipped(rel):
                         mode = 0o755 if os.stat(full).st_mode & 0o111 else 0o644
-                        files.append((full, rel, mode))
+                        raw_files.append((full, rel, mode))
+        for rel in AGENT_FILES:
+            full = os.path.join(repo_root, rel)
+            if os.path.islink(full):
+                raise ValueError(f"symlinks aren't supported in wheel data: {rel}")
+            if os.path.isfile(full):
+                mode = 0o755 if os.stat(full).st_mode & 0o111 else 0o644
+                raw_files.append((full, rel, mode))
+
+    skill_prefix = SKILLS_DIR + "/"
+    valid_skills = {
+        rel.split("/")[1]
+        for _, rel, _ in raw_files
+        if rel.startswith(skill_prefix)
+        and len(rel.split("/")) == 3
+        and rel.endswith("/SKILL.md")
+    }
+    files = []
+    for full, rel, mode in raw_files:
+        if rel.startswith(skill_prefix):
+            parts = rel.split("/")
+            if len(parts) < 3 or parts[1] not in valid_skills or _skipped_skill_file(rel):
+                continue
+        files.append((full, rel, mode))
+
     for top in EXAMPLE_DIRS:
         if not any(rel.startswith(top + "/") for _, rel, _ in files):
             raise ValueError(f"no example files found in {os.path.join(repo_root, top)}")
+    if not any(rel.startswith(skill_prefix) for _, rel, _ in files):
+        raise ValueError(f"no skill files found in {os.path.join(repo_root, SKILLS_DIR)}")
+    packaged_rels = {rel for _, rel, _ in files}
+    for rel in AGENT_FILES:
+        if rel not in packaged_rels:
+            raise ValueError(f"required agent file is missing: {rel}")
     return sorted(files, key=lambda f: f[1])
 
 
@@ -457,7 +503,7 @@ def build_wheel(name, version, platform, binary, out_dir, repo_root, macos_min=N
     path = os.path.join(out_dir, f"{name_ver}-py3-none-{'.'.join(tags)}.whl")
 
     entries = [(f"{data_dir}/scripts/{exe}", _read(binary), 0o755)]
-    for full, rel, mode in _example_files(repo_root):
+    for full, rel, mode in _share_files(repo_root):
         entries.append((f"{data_dir}/data/{SHARE_DIR}/{rel}", _read(full), mode))
     entries.append((f"{dist_info}/LICENSE", _read(os.path.join(repo_root, "LICENSE")), 0o644))
     entries.append((f"{dist_info}/METADATA", _metadata(name, version), 0o644))
@@ -532,8 +578,10 @@ def main(argv=None):
             if not head:
                 raise ValueError(f"cannot read the current commit of {args.repo_root}")
             commit = head.decode().strip()
-            if _git(args.repo_root, "status", "--porcelain", "--", *EXAMPLE_DIRS, "LICENSE"):
-                raise ValueError("examples or LICENSE have uncommitted changes in --repo-root")
+            if _git(args.repo_root, "status", "--porcelain", "--",
+                    *EXAMPLE_DIRS, SKILLS_DIR, *AGENT_FILES, "LICENSE"):
+                raise ValueError(
+                    "examples, skills, agent docs, or LICENSE have uncommitted changes in --repo-root")
         specs = []
         for spec in args.binary:
             platform, sep, binary = spec.partition("=")

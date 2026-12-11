@@ -72,7 +72,7 @@
     - name: Create Cluster with gcluster
       register: deployment
       changed_when: deployment.changed
-      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve
+      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve --export-to-cluster-director=false
       args:
         chdir: "{{ workspace }}"
       environment:

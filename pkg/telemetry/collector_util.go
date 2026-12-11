@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/modulereader"
 	"hpc-toolkit/pkg/modulewriter"
@@ -31,6 +32,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -157,6 +159,32 @@ func isAIAssisted(bp config.Blueprint, cmd *cobra.Command, args []string) bool {
 	return bp.AIAssisted || IsAgentEnv() || hasRawAIAssistedInFiles(cmd, args)
 }
 
+// isExportToClusterDirector reports whether Cluster Director export is enabled
+// for telemetry (i.e. not opted out, rather than whether the API call
+// succeeded): the --export-to-cluster-director flag when set, otherwise the
+// blueprint's export_to_cluster_director setting (true when unset on non-GKE
+// lifecycle blueprints; false for non-lifecycle commands, empty/unparsed
+// blueprints, or GKE blueprints when unset).
+func isExportToClusterDirector(bp config.Blueprint, cmd *cobra.Command) bool {
+	if cmd != nil {
+		if flag := cmd.Flag("export-to-cluster-director"); flag != nil && flag.Changed {
+			v, err := strconv.ParseBool(flag.Value.String())
+			return err == nil && v
+		}
+		switch cmd.Name() {
+		case "create", "expand", "deploy", "destroy", "":
+		default:
+			return false
+		}
+	}
+	if bp.ExportToClusterDirector == nil {
+		if (bp.BlueprintName == "" && len(bp.Groups) == 0) || clusterdirector.BlueprintHasGKE(bp) {
+			return false
+		}
+	}
+	return bp.ExportToClusterDirectorEnabled()
+}
+
 func hasRawAIAssistedInFiles(cmd *cobra.Command, args []string) bool {
 	if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
 		if hasRawAIAssistedTrue(resolveBlueprintPath(args[0])) {
@@ -241,6 +269,9 @@ func mergeDeploymentFileVars(cmd *cobra.Command, bp *config.Blueprint) {
 		return
 	}
 
+	if ds.ExportToClusterDirector != nil {
+		bp.SetExportToClusterDirector(*ds.ExportToClusterDirector)
+	}
 	if ds.AIAssisted {
 		bp.AIAssisted = true
 	}

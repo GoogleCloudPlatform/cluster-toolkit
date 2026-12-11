@@ -205,6 +205,14 @@ To leverage ML Diagnostics in your own workloads, you need to integrate the ML D
 
 To test ML Diagnostics with a sample workload, refer to the [ML Diagnostics Sample Workload Test README](./ml-diagnostics-sample-workload-test/README.md). This guide explains how to build a test image and run a job to verify metrics and profiling in the Google Cloud Console.
 
+### Optional: Google Cloud ML Diagnostics daemon
+
+Both `gke-tpu-v6e.yaml` and `gke-tpu-v6e-advanced.yaml` can also deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes (disabled by default). Set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-v6e/gke-tpu-v6e-deployment.yaml` to opt in.
+
+* Keep `enable_ml_diagnostics: true` (the default) on `gke-tpu-v6e-cluster`; use `ml_diagnostics_daemon_image` on the same module to pin or mirror the image.
+* Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher (continuous and on-demand profiling still work on the default `"1.35."` prefix with a non-blocking warning). To move to `"1.36."`, edit `version_prefix` in the `gke-tpu-v6e-cluster` module settings for `gke-tpu-v6e.yaml` (not in `gke-tpu-v6e-deployment.yaml`), or set `vars.version_prefix` in `gke-tpu-v6e-deployment.yaml` or `gke-tpu-v6e-advanced.yaml`.
+* For required APIs, Log Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Optional: Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon).
+
 ## Clean up
 
 To avoid recurring charges for the resources used on this page, clean up the resources provisioned by Cluster Toolkit, including the VPC networks and GKE cluster:

@@ -74,8 +74,21 @@ var (
 	})
 )
 
+// checkStateBucketsOnCreate checks the Terraform state buckets while the
+// deployment folder is written. When deploy follows right away, as with
+// `gcluster deploy <blueprint>`, it only validates the bucket names: deploy
+// checks, and can create, the buckets itself, and checking twice would repeat
+// every message. In air-gapped mode it also only validates the names.
+func checkStateBucketsOnCreate(ctx context.Context, bp config.Blueprint, deployFollows bool) error {
+	if deployFollows || stateBucketsAirGapped() {
+		_, err := modulewriter.GetUniqueGcsBuckets(bp)
+		return err
+	}
+	return verifyGcsBuckets(ctx, bp)
+}
+
 func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
-	buckets, err := modulewriter.GetUniqueGcsBuckets(bp)
+	buckets, err := gcsStateBuckets(bp)
 	if err != nil {
 		return err
 	}
@@ -87,12 +100,14 @@ func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 		}
 	}()
 
-	for _, bucketName := range buckets {
+	for _, bucket := range buckets {
+		bucketName := bucket.name
 		if client == nil {
-			client, err = storage.NewClient(ctx)
+			client, err = newGcsClient(ctx)
 			if err != nil {
-				logging.Warn("Failed to initialize GCS client to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.", bucketName, err)
-				continue
+				// One warning is enough: the next bucket would fail the same way.
+				logging.Warn("Unable to initialize a GCS client to check the Terraform state bucket(s): %v. Skipping the check; it uses your local credentials (for example from `gcloud auth application-default login`), which Terraform may not need. Terraform will report any problem with the backend at deploy.", err)
+				return nil
 			}
 		}
 
@@ -104,7 +119,7 @@ func verifyGcsBuckets(ctx context.Context, bp config.Blueprint) error {
 		if errors.Is(err, storage.ErrBucketNotExist) {
 			logging.Warn("GCS backend bucket '%s' does not exist. It will be created during the deploy phase.", bucketName)
 		} else if err != nil {
-			logging.Warn("Failed to connect to GCS to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.", bucketName, err)
+			logging.Warn("Failed to connect to GCS to verify bucket '%s': %v. Ensure you have the necessary permissions and network access.%s", bucketName, err, localCredentialsNote(bucket))
 		}
 	}
 	return nil
@@ -125,7 +140,7 @@ func doCreate(cmd *cobra.Command, path string) string {
 	logging.Info("Creating deployment folder %q ...", deplDir)
 	checkErr(checkOverwriteAllowed(deplDir, bp, createFlags.overwriteDeployment, createFlags.forceOverwrite), ctx)
 	if os.Getenv("GHPC_SKIP_BUCKET_CREATION") != "true" {
-		checkErr(verifyGcsBuckets(cmd.Context(), bp), ctx)
+		checkErr(checkStateBucketsOnCreate(cmd.Context(), bp, cmd.Name() == "deploy"), ctx)
 	}
 	checkErr(modulewriter.WriteDeployment(bp, deplDir), ctx)
 	return deplDir
@@ -328,24 +343,28 @@ func creatorFromLabels(labels cty.Value) (string, bool) {
 }
 
 func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.YamlCtx) {
+	path = resolveBlueprintPath(path)
 	bp, ctx, err := config.NewBlueprint(path)
 	checkErr(err, ctx)
 
 	var ds config.DeploymentSettings
 	var dCtx config.YamlCtx
 	if expandFlags.deploymentFile != "" {
-		ds, dCtx, err = config.NewDeploymentSettings(expandFlags.deploymentFile)
+		ds, dCtx, err = readDeploymentFile(expandFlags.deploymentFile)
 		checkErr(err, &dCtx)
 	}
 	if err := setCLIVariables(&ds, expandFlags.cliVariables); err != nil {
 		logging.Fatal("Failed to set the variables at CLI: %v", err)
 	}
-	if err := setBackendConfig(&ds, expandFlags.cliBEConfigVars); err != nil {
+	if err := setBackendConfig(&ds, backendTypeToReplace(ds, bp), expandFlags.cliBEConfigVars); err != nil {
 		logging.Fatal("Failed to set the backend config at CLI: %v", err)
 	}
 
 	checkErr(mergeDeploymentSettings(&bp, ds), ctx)
 	setSubblockIO(cmd, &bp, path)
+	if override, ok := clusterDirectorFlagOverride(cmd); ok {
+		bp.SetExportToClusterDirector(override)
+	}
 
 	checkErr(setValidationLevel(&bp, expandFlags.validationLevel), ctx)
 	skipValidators(&bp)
@@ -356,6 +375,7 @@ func expandOrDie(cmd *cobra.Command, path string) (config.Blueprint, *config.Yam
 	bp.GhpcVersion = GitCommitInfo
 
 	setCreatorLabel(cmd, &bp)
+	inheritExportToClusterDirector(cmd, &bp)
 
 	// Expand the blueprint
 	checkErr(bp.Expand(), ctx)
@@ -375,6 +395,10 @@ func applyAgentEnvAttribution(cmd *cobra.Command, bp *config.Blueprint) {
 }
 
 func mergeDeploymentSettings(bp *config.Blueprint, ds config.DeploymentSettings) error {
+	if ds.ExportToClusterDirector != nil {
+		v := *ds.ExportToClusterDirector
+		bp.ExportToClusterDirector = &v
+	}
 	if ds.AIAssisted {
 		bp.AIAssisted = true
 	}

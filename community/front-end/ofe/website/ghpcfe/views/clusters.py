@@ -76,6 +76,28 @@ logger = logging.getLogger(__name__)
 
 class ClusterPartitionDeleteView(LoginRequiredMixin, View):
     def post(self, request, *args, **kwargs):
+        user = request.user
+        try:
+            is_admin = bool(getattr(user, "is_authenticated", False)) and (
+                bool(getattr(user, "is_superuser", False))
+                or (
+                    callable(getattr(user, "has_admin_role", None))
+                    and bool(user.has_admin_role())
+                )
+            )
+        except Exception:
+            logger.exception("Failed to verify permissions for partition deletion")
+            return JsonResponse(
+                {'success': False, 'error': 'Failed to verify permissions.'},
+                status=500,
+            )
+
+        if not is_admin:
+            return JsonResponse(
+                {'success': False, 'error': 'Permission denied.'},
+                status=403,
+            )
+
         partition_id = kwargs.get('partition_id')
         #logger.info(partition_id)
         try:
@@ -85,8 +107,12 @@ class ClusterPartitionDeleteView(LoginRequiredMixin, View):
             return JsonResponse({'success': True})
         except ClusterPartition.DoesNotExist:
             return JsonResponse({'success': False, 'error': 'Partition not found.'}, status=404)
-        except Exception as e:
-            return JsonResponse({'success': False, 'error': str(e)}, status=500)
+        except Exception:
+            logger.exception("Failed to delete partition ID: %s", partition_id)
+            return JsonResponse(
+                {'success': False, 'error': 'Failed to delete partition.'},
+                status=500,
+            )
 
 
 class ClusterListView(LoginRequiredMixin, generic.ListView):

@@ -20,10 +20,17 @@ import (
 	"context"
 	"errors"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/dependencies"
+	"hpc-toolkit/pkg/modulewriter"
 	"hpc-toolkit/pkg/shell"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/zclconf/go-cty/cty"
 	. "gopkg.in/check.v1"
 )
@@ -106,4 +113,139 @@ func (s *MySuite) TestSkipGKESecurityCheckFlag(c *C) {
 	flag := deployCmd.Flags().Lookup("skip-gke-security-check")
 	c.Assert(flag, NotNil)
 	c.Check(flag.DefValue, Equals, "false")
+}
+
+func setupFakeDeployEnv(t *testing.T) (string, string) {
+	t.Helper()
+	binDir := t.TempDir()
+	fakeName, fakeContent := "terraform", "#!/bin/sh\necho '{\"terraform_version\":\"1.12.2\"}'\n"
+	if runtime.GOOS == "windows" {
+		fakeName, fakeContent = "terraform.bat", "@echo off\r\necho {\"terraform_version\":\"1.12.2\"}\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, fakeName), []byte(fakeContent), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GHPC_SKIP_BUCKET_CREATION", "true")
+
+	deplRoot := t.TempDir()
+	artDir := modulewriter.ArtifactsDir(deplRoot)
+	if err := os.MkdirAll(artDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	bp := testBlueprint("us-central1-a")
+	bp.ExportToClusterDirector = nil
+	for _, g := range bp.Groups {
+		if err := os.MkdirAll(filepath.Join(deplRoot, string(g.Name)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expPath := filepath.Join(artDir, modulewriter.ExpandedBlueprintName)
+	if err := bp.Export(expPath); err != nil {
+		t.Fatal(err)
+	}
+	return deplRoot, expPath
+}
+
+func assertPersistedExportSetting(t *testing.T, label, expPath string, want *bool) {
+	t.Helper()
+	reloaded, _, err := config.NewBlueprint(expPath)
+	if err != nil {
+		t.Fatalf("%s: NewBlueprint(%s) error: %v", label, expPath, err)
+	}
+	if want == nil {
+		if reloaded.ExportToClusterDirector != nil {
+			t.Errorf("%s: reloaded ExportToClusterDirector = %v, want nil", label, *reloaded.ExportToClusterDirector)
+		}
+		return
+	}
+	if reloaded.ExportToClusterDirector == nil || *reloaded.ExportToClusterDirector != *want {
+		t.Errorf("%s: reloaded ExportToClusterDirector = %v, want %v", label, reloaded.ExportToClusterDirector, *want)
+	}
+}
+
+func TestRunDeployCmdInvokesExportHookAndSupportsOnlyWithoutCdFlag(t *testing.T) {
+	deplRoot, expPath := setupFakeDeployEnv(t)
+
+	origEnsure := ensureDependenciesFn
+	origDeployTf := deployTerraformGroupFunc
+	origExportCd := exportClusterDirectorFunc
+	origArtifactsFlag := flagArtifactsDir
+	t.Cleanup(func() {
+		ensureDependenciesFn = origEnsure
+		deployTerraformGroupFunc = origDeployTf
+		exportClusterDirectorFunc = origExportCd
+		flagArtifactsDir = origArtifactsFlag
+	})
+	flagArtifactsDir = ""
+	ensureDependenciesFn = func(_ dependencies.DownloadDecision, _ ...string) error { return nil }
+
+	var appliedGroups []string
+	deployTerraformGroupFunc = func(groupDir, _ string, _ shell.ApplyBehavior, _ shell.OutputFormat) error {
+		appliedGroups = append(appliedGroups, filepath.Base(groupDir))
+		return nil
+	}
+	exportCalls := 0
+	var exportedEnabled bool
+	var exportedExplicit bool
+	exportClusterDirectorFunc = func(_ *cobra.Command, _, _ string, gotBp config.Blueprint) error {
+		exportCalls++
+		exportedEnabled = gotBp.ExportToClusterDirectorEnabled()
+		exportedExplicit = gotBp.ExportToClusterDirector != nil
+		return nil
+	}
+
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name         string
+		flagName     string
+		flagVal      string
+		wantGroups   []string
+		wantEnabled  bool
+		wantExplicit bool
+		wantSaved    *bool
+	}{
+		{
+			name:        "--only implicit default",
+			flagName:    "only",
+			flagVal:     "network",
+			wantGroups:  []string{"network"},
+			wantEnabled: true,
+		},
+		{
+			name:         "explicit opt-out",
+			flagName:     "export-to-cluster-director",
+			flagVal:      "false",
+			wantGroups:   []string{"network", "compute"},
+			wantEnabled:  false,
+			wantExplicit: true,
+			wantSaved:    boolPtr(false),
+		},
+		{
+			name:         "explicit opt-in",
+			flagName:     "export-to-cluster-director",
+			flagVal:      "true",
+			wantGroups:   []string{"network", "compute"},
+			wantEnabled:  true,
+			wantExplicit: true,
+			wantSaved:    boolPtr(true),
+		},
+	}
+
+	for i, tc := range cases {
+		appliedGroups = nil
+		withGroupSelection(t, nil, nil)
+		cmd := addDeployFlags(&cobra.Command{Use: "deploy"})
+		cmd.SetContext(context.Background())
+		if err := cmd.Flags().Set(tc.flagName, tc.flagVal); err != nil {
+			t.Fatal(err)
+		}
+		runDeployCmd(cmd, []string{deplRoot})
+		if !slices.Equal(appliedGroups, tc.wantGroups) || exportCalls != i+1 || exportedEnabled != tc.wantEnabled || exportedExplicit != tc.wantExplicit {
+			t.Errorf("%s: applied=%v calls=%d enabled=%v explicit=%v, want %v, %d, %v, %v",
+				tc.name, appliedGroups, exportCalls, exportedEnabled, exportedExplicit,
+				tc.wantGroups, i+1, tc.wantEnabled, tc.wantExplicit)
+		}
+		assertPersistedExportSetting(t, tc.name, expPath, tc.wantSaved)
+	}
 }

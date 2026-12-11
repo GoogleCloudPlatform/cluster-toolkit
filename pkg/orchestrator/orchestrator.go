@@ -51,6 +51,9 @@ type Detection struct {
 // CommandRunner executes bounded local subprocess commands during provider probes.
 type CommandRunner func(timeout time.Duration, name string, args ...string) shell.CommandResult
 
+// KubeconfigLoader loads the merged client-go kubeconfig; injectable for hermetic tests.
+type KubeconfigLoader func() (*clientcmdapi.Config, error)
+
 // ProbeInput carries the loaded kubeconfig and CLI inputs passed to registered provider probes.
 type ProbeInput struct {
 	ClusterName string
@@ -165,6 +168,11 @@ type PathwaysJobDefinition struct {
 	HeadNodePool string // Resolved node pool to use for the Pathways head job.
 }
 
+// HasMode reports whether any Pathways execution mode flag is set.
+func (p PathwaysJobDefinition) HasMode() bool {
+	return p.RunSPSWorkload != "" || p.DeploySPS || p.Headless
+}
+
 type VolumeDefinition struct {
 	Name      string
 	Source    string // The raw <src>
@@ -193,6 +201,8 @@ type JobDefinition struct {
 	NodesPerSlice  int
 	// NumNodesSpecified reports that --num-nodes was explicitly passed on the CLI.
 	NumNodesSpecified             bool
+	CPURequest                    string // Optional Kubernetes CPU request quantity for CPU-only workloads (e.g. "8", "4500m").
+	MemoryRequest                 string // Optional Kubernetes memory request quantity for CPU-only workloads (e.g. "64Gi", "200G").
 	MaxRestarts                   int
 	TtlSecondsAfterFinished       int
 	TerminationGracePeriodSeconds int

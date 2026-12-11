@@ -156,6 +156,47 @@ func (s *zeroSuite) TestExpandProviders(c *C) {
 	}
 }
 
+func (s *zeroSuite) TestExpandClusterDirector(c *C) {
+	// Default: unset stays nil in expanded blueprints (so golden copies and
+	// expanded files remain unchanged), while ExportToClusterDirectorEnabled
+	// defaults to true (opt-out).
+	{
+		bp := Blueprint{
+			BlueprintName: "tree",
+			Vars:          NewDict(map[string]cty.Value{"deployment_name": cty.StringVal("green")}),
+		}
+		c.Assert(bp.expandVars(), IsNil)
+		c.Check(bp.ExportToClusterDirector, IsNil)
+		c.Check(bp.ExportToClusterDirectorEnabled(), Equals, true)
+	}
+
+	// Explicit top-level true -> preserved by expandVars
+	{
+		tr := true
+		bp := Blueprint{
+			BlueprintName:           "tree",
+			ExportToClusterDirector: &tr,
+			Vars:                    NewDict(map[string]cty.Value{"deployment_name": cty.StringVal("green")}),
+		}
+		c.Assert(bp.expandVars(), IsNil)
+		c.Assert(bp.ExportToClusterDirector, NotNil)
+		c.Check(*bp.ExportToClusterDirector, Equals, true)
+	}
+
+	// Explicit top-level false -> preserved by expandVars
+	{
+		f := false
+		bp := Blueprint{
+			BlueprintName:           "tree",
+			ExportToClusterDirector: &f,
+			Vars:                    NewDict(map[string]cty.Value{"deployment_name": cty.StringVal("green")}),
+		}
+		c.Assert(bp.expandVars(), IsNil)
+		c.Assert(bp.ExportToClusterDirector, NotNil)
+		c.Check(*bp.ExportToClusterDirector, Equals, false)
+	}
+}
+
 func (s *zeroSuite) TestAddListValue(c *C) {
 	mod := Module{ID: "TestModule"}
 
@@ -579,6 +620,35 @@ func (s *zeroSuite) TestExpandGlobalLabels(c *C) {
 		c.Check(labelsVal, DeepEquals, expectedLabels)
 	}
 
+	{ // ExportToClusterDirector true vs false produces identical global labels (no VM recreation on toggle)
+		bpEnabled := Blueprint{
+			BlueprintName: "tree",
+			Vars: NewDict(map[string]cty.Value{
+				"deployment_name": cty.StringVal("ctk-demo"),
+			}),
+		}
+		bpEnabled.expandGlobalLabels()
+		enabledLabels := bpEnabled.Vars.Get("labels")
+
+		f := false
+		bpDisabled := Blueprint{
+			BlueprintName:           "tree",
+			ExportToClusterDirector: &f,
+			Vars: NewDict(map[string]cty.Value{
+				"deployment_name": cty.StringVal("ctk-demo"),
+			}),
+		}
+		bpDisabled.expandGlobalLabels()
+		disabledLabels := bpDisabled.Vars.Get("labels")
+
+		expectedLabels := cty.ObjectVal(map[string]cty.Value{
+			"ghpc_blueprint":  cty.StringVal("tree"),
+			"ghpc_deployment": GlobalRef("deployment_name").AsValue(),
+		})
+		c.Check(enabledLabels, DeepEquals, expectedLabels)
+		c.Check(disabledLabels, DeepEquals, expectedLabels)
+	}
+
 	{ // AIAssisted true injects ghpc_ai_assisted label
 		bp := Blueprint{
 			BlueprintName: "tree",
@@ -673,6 +743,22 @@ func (s *zeroSuite) TestCheckInputValueMatchesType_Panic(c *C) {
 	err := bp.expandModule(mp, &m)
 	c.Assert(err, NotNil)
 	c.Check(err, ErrorMatches, ".*panic during type conversion for \"bad_input\".*")
+}
+
+func (s *zeroSuite) TestIsMellanoxRdmaMachine(c *C) {
+	for machineType, want := range map[string]bool{
+		"a3-ultragpu-8g":       true,
+		"a4-highgpu-8g":        true,
+		"a4x-highgpu-4g":       true,
+		"a4x-maxgpu-4g-metal":  true,
+		"a5x-highgpu-4g-metal": true,
+		"a3-megagpu-8g":        false,
+		"ct6e-standard-4t":     false,
+		"tpu7x-standard-4t":    false,
+		"":                     false,
+	} {
+		c.Check(isMellanoxRdmaMachine(machineType), Equals, want, Commentf("machine_type=%q", machineType))
+	}
 }
 
 func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
@@ -822,6 +908,102 @@ func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
 
 		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+	}
+
+	// Case 6: A4X and A5X pools both auto-detect to mrdma.google.com and share one template
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "a4x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4x-highgpu-4g"),
+			}),
+		}
+		m2 := Module{
+			ID:     "a5x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a5x-highgpu-4g-metal"),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		c.Check(bp.getDeviceClassName(&m1), Equals, "mrdma.google.com")
+		c.Check(bp.getDeviceClassName(&m2), Equals, "mrdma.google.com")
+
+		bp.deduplicateDranetTemplates()
+
+		// a4x-pool is first for mrdma.google.com, should install
+		c.Assert(bp.Groups[0].Modules[0].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+
+		// a5x-pool shares the class, should NOT install
+		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+	}
+
+	// Case 7: Explicit install_dranet_template: false is kept, and the module
+	// doesn't become the installer for its device class
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "a5x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet":           cty.BoolVal(true),
+				"machine_type":            cty.StringVal("a5x-highgpu-4g-metal"),
+				"install_dranet_template": cty.BoolVal(false),
+			}),
+		}
+		m2 := Module{
+			ID:     "a4x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4x-highgpu-4g"),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		bp.deduplicateDranetTemplates()
+
+		// a5x-pool opted out, stays false
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+
+		// a4x-pool is the first module that installs mrdma.google.com
+		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+	}
+
+	// Case 8: Explicit install_dranet_template: true is treated like unset
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "pool-a",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4-highgpu-8g"),
+			}),
+		}
+		m2 := Module{
+			ID:     "pool-b",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet":           cty.BoolVal(true),
+				"machine_type":            cty.StringVal("a4-highgpu-8g"),
+				"install_dranet_template": cty.BoolVal(true),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		bp.deduplicateDranetTemplates()
+
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
 		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
 	}
 

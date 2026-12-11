@@ -28,7 +28,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,14 +37,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
-
-	"gopkg.in/yaml.v2"
-	k8syaml "sigs.k8s.io/yaml"
 )
 
 const (
@@ -90,53 +83,53 @@ func (g *GKEOrchestrator) SetExecutor(e Executor) {
 	g.executor = e
 }
 
-func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
-	g.inventory = nil
-	g.dynClient = c
-	g.dynClientManaged = false
-	g.dynClientContext = ""
-	if d, isDefault := g.kubeClient.(*DefaultKubeClient); !isDefault || d == nil {
-		g.kubeClient = nil
-	}
-	if c == nil {
-		g.kubeClient = nil
-		return
-	}
-	g.syncKubeClient()
-}
-
-func (g *GKEOrchestrator) SetKubeClient(c KubeClient) {
-	g.inventory = nil
-	if d, ok := c.(*DefaultKubeClient); ok && d == nil {
-		c = nil
-	}
-	if c == nil {
-		g.kubeClient = nil
-		g.dynClient = nil
-		g.dynClientManaged = false
-		g.dynClientContext = ""
-		return
-	}
-	if d, ok := c.(*DefaultKubeClient); ok {
-		g.dynClient = d.dynClient
-		g.dynClientManaged = false
-		g.dynClientContext = ""
-	} else {
-		g.resetManagedDynamicClient()
-	}
-	g.kubeClient = c
-}
-
 func (g *GKEOrchestrator) resetStorageCaches() {
 	g.inspectedPVCs = make(map[string]pvcInspectResult)
 	g.nfsAuthChecked = false
+}
+
+// resetClusterAPICaches clears cluster- and context-scoped API discovery and read caches without
+// disturbing submission-wide add-on plans when a client is swapped.
+func (g *GKEOrchestrator) resetClusterAPICaches() {
+	g.kueueVersionMu.Lock()
+	g.kueueAPIVer = ""
+	g.kueueTopologyAPIVer = ""
+	g.localQueueClusterQueues = make(map[string]string)
+	g.resourceFlavorsCached = false
+	g.resourceFlavors = nil
+	g.kueueVersionMu.Unlock()
+	g.inventory = nil
+	g.dynamicSlicingCache = make(map[string]bool)
+	g.staticSlicingCache = make(map[string]bool)
+	g.topologyCache = make(map[string]cachedTopology)
+	g.discoveredTopologiesCache = make(map[string]map[string]bool)
+	g.slicingTopologiesChecked = false
+	g.slicingTopologiesDetected = false
+	g.sliceAdmissionCheckChecked = false
+	g.sliceAdmissionCheckDetected = false
+	g.sliceAdmissionChecks = nil
 	g.jobSetAPIProbed = false
 	g.jobSetAPIPresent = false
 	g.jobSetAPIContext = ""
+	g.tpuSliceAPIChecked = false
+	g.tpuSliceAPIPresent = false
+	g.tpuSliceAPIContext = ""
+	g.gvrCache.reset()
+}
+
+// resetClusterContextCaches clears all cluster-scoped caches whenever kubectl switches contexts.
+func (g *GKEOrchestrator) resetClusterContextCaches() {
+	g.clearProbedClient()
+	g.resetStorageCaches()
+	g.resetClusterAPICaches()
+	g.resourcePolicyCache = make(map[string]resourcePolicyCacheEntry)
+	g.addons = addonPlan{}
 }
 
 func (g *GKEOrchestrator) resetSubmissionSession() {
+	g.kueueVersionMu.Lock()
 	g.submissionSession = newSubmissionSession()
+	g.kueueVersionMu.Unlock()
 }
 
 // SubmitJob submits a job to the cluster. It processes the job definition,
@@ -145,6 +138,8 @@ func (g *GKEOrchestrator) resetSubmissionSession() {
 func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 	job.GKENamespace = strings.TrimSpace(job.GKENamespace)
 	job.Pathways.RunSPSWorkload = strings.TrimSpace(job.Pathways.RunSPSWorkload)
+	job.CPURequest = strings.TrimSpace(job.CPURequest)
+	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	g.namespace = job.GKENamespace
 	g.resetSubmissionSession()
 	logging.Info("Starting gcluster job submit workflow...")
@@ -158,7 +153,7 @@ func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 		return g.runSPSWorkload(job)
 	}
 
-	if err := g.prepareAndValidateSubmission(&job); err != nil {
+	if err := g.initializeJobSubmission(&job); err != nil {
 		return err
 	}
 
@@ -167,6 +162,9 @@ func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 		return err
 	}
 	if err := g.validatePostHardwareChecks(sm, &job, profile); err != nil {
+		return err
+	}
+	if err := g.ensureJobQueueCoverage(job, profile); err != nil {
 		return err
 	}
 
@@ -187,13 +185,6 @@ func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 	return nil
 }
 
-func (g *GKEOrchestrator) prepareAndValidateSubmission(job *orchestrator.JobDefinition) error {
-	if err := g.initializeJobSubmission(job); err != nil {
-		return err
-	}
-	return g.fetchClusterState(job)
-}
-
 func (g *GKEOrchestrator) validatePostHardwareChecks(sm *StorageManager, job *orchestrator.JobDefinition, profile JobProfile) error {
 	if err := g.validateTier3Workload(job, profile.IsTPU); err != nil {
 		return err
@@ -205,6 +196,25 @@ func (g *GKEOrchestrator) validatePostHardwareChecks(sm *StorageManager, job *or
 		return err
 	}
 	return g.pinTelemetryAndValidate(job, profile.IsTPU)
+}
+
+func (g *GKEOrchestrator) ensureJobQueueCoverage(job orchestrator.JobDefinition, profile JobProfile) error {
+	if job.DryRunManifest != "" || !g.kueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" {
+		return nil
+	}
+	needCPU := job.IsPathwaysJob || job.CPURequest != "" || (profile.IsCPUMachine && job.MemoryRequest == "")
+	needMem := job.IsPathwaysJob || job.MemoryRequest != ""
+	if !needCPU && !needMem {
+		return nil
+	}
+	cqName, cqObj, err := g.ensureClusterQueueCoverage(job.KueueQueueName, g.namespace, needCPU, needMem)
+	if err != nil {
+		return err
+	}
+	if job.IsPathwaysJob && g.mode != orchestrator.TypeK8s {
+		return g.ensurePathwaysFlavorAlignmentForCQ(cqName, cqObj)
+	}
+	return nil
 }
 
 // workloadTemplateName selects the JobSet workload template assumed before cluster add-on resolution.
@@ -262,6 +272,9 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *StorageManager, job o
 	} else if err := validateGKETPUNumNodes(job); err != nil {
 		return err
 	}
+	if err := k8s.ValidateCPURequestPreflight(job.ComputeType, job.CPURequest, job.MemoryRequest, job.IsPathwaysJob || job.Pathways.HasMode(), config.IsKnownAccelerator(job.ComputeType), g.mode != orchestrator.TypeK8s); err != nil {
+		return err
+	}
 	if !g.jobSetEnabled() {
 		if err := g.validateTier3FlagsWithWarn(&job, false); err != nil {
 			return err
@@ -301,7 +314,7 @@ func (g *GKEOrchestrator) ListJobs(opts orchestrator.ListOptions) ([]orchestrato
 		return nil, err
 	}
 
-	if _, err := g.getDynamicClient(); err != nil {
+	if _, err := g.requireKubeClient(); err != nil {
 		return nil, err
 	}
 
@@ -571,44 +584,74 @@ func (g *GKEOrchestrator) fetchLogsWithRetryForWorkload(ns, jobsetName, selector
 
 func (g *GKEOrchestrator) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) string {
 	podSelector := workloadPodSelector(jobsetName, isBatchJob)
-	res := g.kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "jsonpath="+unscheduledPodsJSONPath)
+	res := g.kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "jsonpath="+unscheduledPodsJSONPath, kubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return ""
 	}
 	var unscheduled []string
 	jobPods := make(map[string]bool)
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	totalPods := 0
+	hasPendingPod := false
+	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		parts := strings.Split(line, "\t")
-		if len(parts) < 3 {
+		if len(parts) < 2 {
 			continue
 		}
-		podName := parts[0]
-		scheduledStatus := parts[2]
+		totalPods++
+		podName := strings.TrimSpace(parts[0])
+		phase := strings.TrimSpace(parts[1])
+		scheduledStatus := ""
+		if len(parts) > 2 {
+			scheduledStatus = strings.TrimSpace(parts[2])
+		}
+		if isPodPendingScheduling(phase, scheduledStatus) {
+			hasPendingPod = true
+		}
 		if scheduledStatus == "False" {
 			jobPods["pod/"+podName] = true
-			var reason, msg string
-			if len(parts) > 3 {
-				reason = parts[3]
-			}
-			if len(parts) > 4 {
-				msg = parts[4]
-			}
-			if reason != "" || msg != "" {
-				unscheduled = append(unscheduled, fmt.Sprintf("%s (%s: %s)", podName, reason, msg))
-			} else {
-				unscheduled = append(unscheduled, fmt.Sprintf("%s (PodScheduled=False)", podName))
-			}
+			unscheduled = append(unscheduled, formatUnscheduledPodLine(podName, parts))
 		}
 	}
 	if len(unscheduled) == 0 {
+		if totalPods == 0 || hasPendingPod {
+			return g.formatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
+		}
 		return ""
 	}
+	return g.appendUnscheduledDiagnostics(ns, jobsetName, isBatchJob, jobPods, unscheduled)
+}
+
+func isPodPendingScheduling(phase, scheduledStatus string) bool {
+	if phase == "Running" || phase == "Succeeded" || phase == "Failed" {
+		return false
+	}
+	return scheduledStatus != "True"
+}
+
+func formatUnscheduledPodLine(podName string, parts []string) string {
+	var reason, msg string
+	if len(parts) > 3 {
+		reason = parts[3]
+	}
+	if len(parts) > 4 {
+		msg = parts[4]
+	}
+	if reason != "" || msg != "" {
+		return fmt.Sprintf("%s (%s: %s)", podName, reason, msg)
+	}
+	return fmt.Sprintf("%s (PodScheduled=False)", podName)
+}
+
+func (g *GKEOrchestrator) appendUnscheduledDiagnostics(ns, jobsetName string, isBatchJob bool, jobPods map[string]bool, unscheduled []string) string {
 	if podEvents := g.checkPodWarningEvents(ns, jobPods); podEvents != "" {
 		unscheduled = append(unscheduled, podEvents)
+	}
+	if sliceDiag := g.formatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
+		unscheduled = append(unscheduled, sliceDiag)
 	}
 	return strings.Join(unscheduled, "\n")
 }
@@ -627,8 +670,15 @@ func (g *GKEOrchestrator) waitForJobPods(ns, jobsetName string) (int, int, jobSe
 			return pods, streams, info, err
 		}
 		if i == 0 {
-			logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
+			if sliceDiag := g.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+				logging.Info("Waiting for job '%s' TPU slice(s) to become ready:\n%s", jobsetName, sliceDiag)
+			} else {
+				logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
+			}
 		}
+	}
+	if sliceDiag := g.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
 	}
 	if warnEvents := g.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job to start; %s reported warning events:\n%s", workloadKindLabel(info.isBatchJob), warnEvents)
@@ -788,7 +838,7 @@ func parseJobSetInfo(stdout string) jobSetInfo {
 }
 
 func (g *GKEOrchestrator) getJobPodStreams(ns, selector string) (int, int, error) {
-	res := g.kubectl("get", "pods", "-n", ns, "-l", selector, "-o", "jsonpath="+podContainersJSONPath)
+	res := g.kubectl("get", "pods", "-n", ns, "-l", selector, "-o", "jsonpath="+podContainersJSONPath, kubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return 0, 0, fmt.Errorf("failed to query pods: %s", res.Stderr)
 	}
@@ -949,118 +999,43 @@ func (g *GKEOrchestrator) validateJobConflicts(job orchestrator.JobDefinition) e
 
 // ApplyManifest validates the workload manifest and either saves it to outputManifestPath or applies it to the
 // cluster in g.namespace. SubmitJob resolves g.namespace (configureClusterEnvironment -> getCurrentNamespace) before
-// reaching this point; when it is empty, kubectl applies into the pinned context's namespace, which is the same value
-// getCurrentNamespace would resolve.
+// reaching this point; when it is empty, applyManifestYAML falls back to the pinned context's namespace, matching
+// getCurrentNamespace.
 func (g *GKEOrchestrator) ApplyManifest(manifestContent, outputManifestPath, workloadName string) error {
+	_, err := g.applyManifestWithTracking(manifestContent, outputManifestPath, workloadName)
+	return err
+}
+
+func (g *GKEOrchestrator) applyManifestWithTracking(manifestContent, outputManifestPath, workloadName string) (applyAttempted bool, err error) {
 	if err := ValidateJobSetManifest(manifestContent); err != nil {
-		return err
+		return false, err
 	}
 	if outputManifestPath != "" {
 		logging.Info("Saving GKE manifest to %s", outputManifestPath)
 		if err := os.WriteFile(outputManifestPath, []byte(manifestContent), 0644); err != nil {
-			return fmt.Errorf("failed to write GKE manifest to file %s: %w", outputManifestPath, err)
+			return false, fmt.Errorf("failed to write GKE manifest to file %s: %w", outputManifestPath, err)
 		}
 		logging.Info("GKE manifest saved successfully.")
-	} else {
-		// Submit will fail if a job with the same name already exists. The embedded workload templates render
-		// metadata.namespace from the same resolved namespace, but a custom template extracted before that
-		// existed does not, so pass -n as well: kubectl then places unnamespaced objects in the resolved
-		// namespace and rejects any object that declares a different one, instead of silently using the
-		// kubeconfig default.
-		logging.Info("Applying GKE manifest to cluster...")
-		err := g.applyManifests([]byte(manifestContent), workloadName+".yaml", g.namespace)
-		if err != nil {
-			return fmt.Errorf("failed to apply GKE manifest: %w", err)
-		}
-		if err := g.verifyStorageGateways(manifestContent, workloadName); err != nil {
-			return err
-		}
-		logging.Info("GKE workload deployed successfully.")
+		return false, nil
 	}
-	return nil
-}
-
-func (g *GKEOrchestrator) populateClusterMetadata(job *orchestrator.JobDefinition) error {
-
-	if job.IsPathwaysJob {
-		if job.Pathways.HeadNodePool != "" {
-			g.resolvedHeadNodePool = job.Pathways.HeadNodePool
-		} else {
-			g.resolvedHeadNodePool = g.autoDetectCPUNodePool()
-		}
-		if g.resolvedHeadNodePool == "" {
-			return fmt.Errorf("failed to auto-detect a suitable CPU node pool (expected 'cpu-np' or 'pathways-np') for Pathways head job. You can explicitly specify your head node pool name using the --pathways-head-np flag")
-		}
-		if err := g.validatePathwaysHeadNodePool(g.resolvedHeadNodePool, job.ClusterName); err != nil {
-			return err
-		}
-		job.Pathways.HeadNodePool = g.resolvedHeadNodePool
+	g.checkNamespaceResourcePolicies(manifestContent)
+	// Submit will fail if a job with the same name already exists. The embedded workload templates render
+	// metadata.namespace from the same resolved namespace, but a custom template extracted before that
+	// existed may omit it, so pass g.namespace to applyManifestYAML: unnamespaced objects adopt the resolved
+	// namespace and any object declaring a conflicting namespace is rejected before writing.
+	logging.Info("Applying GKE manifest to cluster...")
+	if _, err := writeGeneratedManifest([]byte(manifestContent), workloadName+".yaml"); err != nil {
+		return false, fmt.Errorf("failed to apply GKE manifest: %w", err)
 	}
-
-	capacity, nodePoolSAs, err := g.calculateClusterCapacity(g.clusterDesc, job.ClusterLocation)
+	attempted, err := g.applyManifestYAML([]byte(manifestContent), strings.TrimSpace(g.namespace))
 	if err != nil {
-		return err
+		return attempted, fmt.Errorf("failed to apply GKE manifest: %w", err)
 	}
-	g.capacity = capacity
-	g.nodePoolSAs = nodePoolSAs
-	logging.Info("Calculated cluster capacity: %+v", g.capacity)
-
-	return nil
-}
-
-func (g *GKEOrchestrator) autoDetectCPUNodePool() string {
-	var fallback string
-	for _, np := range g.clusterDesc.NodePools {
-		if (np.Name == "cpu-np" || np.Name == "pathways-np") && len(np.Config.Accelerators) == 0 && !config.IsTPU(np.Config.MachineType) && !g.isSystemPool(np) {
-			if g.getNodeCount(np) > 0 {
-				return np.Name
-			}
-			if fallback == "" {
-				fallback = np.Name
-			}
-		}
+	if err := g.verifyStorageGateways(manifestContent, workloadName); err != nil {
+		return true, err
 	}
-	return fallback
-}
-
-func (g *GKEOrchestrator) validatePathwaysHeadNodePool(poolName, clusterName string) error {
-	if len(g.clusterDesc.NodePools) == 0 {
-		return nil
-	}
-	var availablePools []string
-	for _, np := range g.clusterDesc.NodePools {
-		if g.isSystemPool(np) {
-			if np.Name == poolName {
-				return fmt.Errorf("Pathways head node pool '%s' in cluster '%s' is a GKE system node pool. Specify a non-system CPU node pool using --pathways-head-np", poolName, clusterName)
-			}
-			continue
-		}
-		if len(np.Config.Accelerators) == 0 && !config.IsTPU(np.Config.MachineType) && g.getNodeCount(np) > 0 {
-			availablePools = append(availablePools, np.Name)
-		}
-		if np.Name == poolName {
-			if len(np.Config.Accelerators) > 0 || config.IsTPU(np.Config.MachineType) {
-				return fmt.Errorf("Pathways head node pool '%s' in cluster '%s' is not a CPU node pool. The Pathways head pod must run on a CPU-only node pool", poolName, clusterName)
-			}
-			if g.getNodeCount(np) == 0 {
-				return fmt.Errorf("Pathways head node pool '%s' in cluster '%s' has 0 nodes and autoscaling is disabled (or max node count is 0), so the Pathways head pod cannot be scheduled. Enable autoscaling or resize node pool '%s', or specify a different node pool with --pathways-head-np", poolName, clusterName, poolName)
-			}
-			return nil
-		}
-	}
-	if len(availablePools) > 0 {
-		return fmt.Errorf("Pathways head node pool '%s' not found in cluster '%s' (available node pools: %s). Specify an existing CPU node pool using --pathways-head-np", poolName, clusterName, strings.Join(availablePools, ", "))
-	}
-	return fmt.Errorf("Pathways head node pool '%s' not found in cluster '%s'. Specify an existing CPU node pool using --pathways-head-np", poolName, clusterName)
-}
-
-func (g *GKEOrchestrator) isSystemPool(np gkeJobNodePool) bool {
-	for _, taint := range np.Config.Taints {
-		if taint.Key == k8s.GKESystemTaintKey && taint.Value == "true" {
-			return true
-		}
-	}
-	return false
+	logging.Info("GKE workload deployed successfully.")
+	return true, nil
 }
 
 func (g *GKEOrchestrator) initializeJobSubmission(job *orchestrator.JobDefinition) error {
@@ -1070,7 +1045,7 @@ func (g *GKEOrchestrator) initializeJobSubmission(job *orchestrator.JobDefinitio
 	if g.mode == orchestrator.TypeK8s {
 		return g.initializeK8sJobSubmission(job)
 	}
-	if err := g.populateClusterMetadata(job); err != nil {
+	if err := g.prepareClusterMetadata(job); err != nil {
 		return err
 	}
 
@@ -1124,486 +1099,6 @@ func (g *GKEOrchestrator) initializeK8sJobSubmission(job *orchestrator.JobDefini
 	}
 
 	return g.configureClusterEnvironment(job)
-}
-
-func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, location string) (ClusterCapacity, []string, error) {
-	var totalCPUs int
-	var totalMemoryMb int
-	var totalGPUs int
-	var totalTPUs int
-	var nodePoolSAs []string
-	flavors := make(map[string]FlavorCapacity)
-
-	g.machineTypeToThreadsPerCore = make(map[string]string)
-	for _, np := range clusterDesc.NodePools {
-		if g.isSystemPool(np) {
-			continue
-		}
-		if np.Config.AdvancedMachineFeatures != nil {
-			g.machineTypeToThreadsPerCore[np.Config.MachineType] = np.Config.AdvancedMachineFeatures.ThreadsPerCore
-		}
-		cpus, memMb, gpus, tpus, flavor, nodeLabels, sa, err := g.processNodePoolCapacity(np, location)
-		if err != nil {
-			return ClusterCapacity{}, nil, fmt.Errorf("failed to determine capacity for node pool '%s': %w. This may cause job scheduling to fail due to inaccurate cluster capacity calculations. Please verify that the cluster is accessible and that you have correct permissions.", np.Name, err)
-		}
-
-		totalCPUs += cpus
-		totalMemoryMb += memMb
-		totalGPUs += gpus
-		totalTPUs += tpus
-		if sa != "" {
-			nodePoolSAs = append(nodePoolSAs, sa)
-		}
-
-		fc := flavors[flavor]
-		fc.CPUs += cpus
-		fc.MemoryGi += memMb / 1024
-		fc.GPUs += gpus
-		fc.TPUs += tpus
-		fc.NodeLabels = nodeLabels
-		flavors[flavor] = fc
-	}
-
-	if err := g.populateNAPFlavors(flavors); err != nil {
-		return ClusterCapacity{}, nil, fmt.Errorf("failed to populate GKE Node Auto-Provisioning (NAP) flavors: %w", err)
-	}
-
-	capacity := ClusterCapacity{
-		CPUs:     totalCPUs,
-		MemoryGi: totalMemoryMb / 1024,
-		GPUs:     totalGPUs,
-		TPUs:     totalTPUs,
-		Flavors:  flavors,
-	}
-	return capacity, nodePoolSAs, nil
-}
-
-// isSharedCoreMachineType mirrors local.machine_shared_core in
-// modules/compute/gke-node-pool/threads_per_core_calc.tf: shared-core machine
-// types (e.g. e2-micro, e2-small, e2-medium, f1-micro, g1-small) have two
-// dash-separated parts (<family>-<tier>) and only expose 1 allocatable vCPU in
-// GKE even when guestCpus is 2.
-func isSharedCoreMachineType(machineType string) bool {
-	trimmed := strings.TrimSpace(machineType)
-	if trimmed == "" {
-		return false
-	}
-	return len(strings.Split(trimmed, "-")) <= 2
-}
-
-func (g *GKEOrchestrator) getThreadsPerCore(machineType string) string {
-	if tpc, ok := g.machineTypeToThreadsPerCore[machineType]; ok {
-		return tpc
-	}
-	for _, np := range g.clusterDesc.NodePools {
-		if g.isSystemPool(np) {
-			continue
-		}
-		if strings.EqualFold(np.Config.MachineType, machineType) && np.Config.AdvancedMachineFeatures != nil {
-			return np.Config.AdvancedMachineFeatures.ThreadsPerCore
-		}
-	}
-	return ""
-}
-
-func (g *GKEOrchestrator) getEffectiveCPUs(machineType string, guestCpus int) int {
-	if guestCpus <= 0 {
-		return 0
-	}
-	if isSharedCoreMachineType(machineType) {
-		return 1
-	}
-	if g.getThreadsPerCore(machineType) == "1" && !strings.HasPrefix(machineType, "t2a") && !strings.HasPrefix(machineType, "t2d") {
-		for k, cap := range g.machineCapCache {
-			if strings.HasPrefix(k, machineType+":") && cap.GuestCpus > 0 && guestCpus == cap.GuestCpus/2 && cap.GuestCpus != guestCpus {
-				return guestCpus
-			}
-		}
-		return guestCpus / 2
-	}
-	return guestCpus
-}
-
-func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location string) (cpus, memMb, gpus, tpus int, flavor string, nodeLabels map[string]string, sa string, err error) {
-	sa = strings.TrimSpace(np.Config.ServiceAccount)
-	if sa == "default" {
-		sa = ""
-	}
-
-	nodeCount := g.getNodeCount(np)
-	nodeLabels = make(map[string]string)
-
-	if nodeCount == 0 {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, nil
-	}
-
-	cap, err := g.FetchMachineCapabilities(np.Config.MachineType, location)
-	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, err
-	}
-
-	cpus = g.getEffectiveCPUs(np.Config.MachineType, cap.GuestCpus) * nodeCount
-	memMb = cap.MemoryMb * nodeCount
-
-	flavor = "flavor-default"
-	if np.Name == g.resolvedHeadNodePool {
-		flavor = "pathways-flavor"
-	}
-
-	accGpus, accTpus, accFlavor, accLabels, err := g.resolveAccelerators(np, cap, nodeCount)
-	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, sa, err
-	}
-
-	gpus = accGpus
-	tpus = accTpus
-	nodeLabels = accLabels
-	if accFlavor != "flavor-default" {
-		flavor = accFlavor
-	}
-
-	if flavor == "pathways-flavor" {
-		nodeLabels["cloud.google.com/gke-nodepool"] = np.Name
-	}
-
-	return cpus, memMb, gpus, tpus, flavor, nodeLabels, sa, nil
-}
-
-func (g *GKEOrchestrator) resolveAccelerators(np gkeJobNodePool, cap MachineTypeCap, nodeCount int) (gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {
-	if len(np.Config.Accelerators) > 0 {
-		gpus, tpus, flavor, nodeLabels, err = g.processAccelerators(np.Config.Accelerators, nodeCount, np.Config.MachineType)
-		if err != nil {
-			return 0, 0, "flavor-default", nil, fmt.Errorf("in node pool %s: %w", np.Name, err)
-		}
-		for _, acc := range np.Config.Accelerators {
-			if g.acceleratorToMachineType == nil {
-				g.acceleratorToMachineType = make(map[string]string)
-			}
-			g.acceleratorToMachineType[strings.ToLower(acc.AcceleratorType)] = np.Config.MachineType
-		}
-	} else if len(cap.Accelerators) > 0 {
-		gpus, tpus, flavor, nodeLabels = g.processCapabilitiesAccelerators(cap, nodeCount)
-		accType := cap.Accelerators[0].Type
-		if g.acceleratorToMachineType == nil {
-			g.acceleratorToMachineType = make(map[string]string)
-		}
-		g.acceleratorToMachineType[strings.ToLower(accType)] = np.Config.MachineType
-	} else {
-		return 0, 0, "flavor-default", make(map[string]string), nil
-	}
-
-	return gpus, tpus, flavor, nodeLabels, nil
-}
-
-func (g *GKEOrchestrator) processCapabilitiesAccelerators(cap MachineTypeCap, nodeCount int) (gpus, tpus int, flavor string, nodeLabels map[string]string) {
-	nodeLabels = make(map[string]string)
-	if len(cap.Accelerators) == 0 {
-		return 0, 0, "flavor-default", nodeLabels
-	}
-	count := cap.Accelerators[0].Count
-	accType := cap.Accelerators[0].Type
-	flavor = "flavor-" + strings.ToLower(accType)
-	if strings.Contains(strings.ToLower(accType), "tpu") {
-		tpus = count * nodeCount
-		nodeLabels["cloud.google.com/gke-tpu-accelerator"] = accType
-	} else {
-		gpus = count * nodeCount
-		nodeLabels["cloud.google.com/gke-accelerator"] = accType
-	}
-	return gpus, tpus, flavor, nodeLabels
-}
-
-func (g *GKEOrchestrator) getNodeCount(np gkeJobNodePool) int {
-	numZones := len(g.clusterZones)
-	if numZones == 0 {
-		numZones = 1
-	}
-
-	nodeCount := np.InitialNodeCount * numZones
-	if np.Autoscaling.Enabled {
-		var maxNodes int
-		if np.Autoscaling.TotalMaxNodeCount > 0 {
-			maxNodes = np.Autoscaling.TotalMaxNodeCount
-		} else {
-			maxNodes = np.Autoscaling.MaxNodeCount * numZones
-		}
-
-		if maxNodes > nodeCount {
-			nodeCount = maxNodes
-		}
-	}
-	return nodeCount
-}
-
-func (g *GKEOrchestrator) processAccelerators(accelerators []gkeAccelerator, nodeCount int, machineType string) (gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {
-	nodeLabels = make(map[string]string)
-	flavor = "flavor-default"
-
-	for _, acc := range accelerators {
-		count64, err := acc.AcceleratorCount.Int64()
-		if err != nil {
-			return 0, 0, "flavor-default", nodeLabels, fmt.Errorf("invalid acceleratorCount %q: %w", acc.AcceleratorCount, err)
-		}
-		count := int(count64)
-		if strings.Contains(strings.ToLower(acc.AcceleratorType), "tpu") {
-			tpus += count * nodeCount
-			flavor = "flavor-" + strings.ToLower(acc.AcceleratorType)
-			nodeLabels["cloud.google.com/gke-tpu-accelerator"] = acc.AcceleratorType
-		} else if strings.Contains(strings.ToLower(acc.AcceleratorType), "nvidia") || strings.Contains(strings.ToLower(acc.AcceleratorType), "gpu") {
-			gpus += count * nodeCount
-			flavor = "flavor-" + strings.ToLower(acc.AcceleratorType)
-			nodeLabels["cloud.google.com/gke-accelerator"] = acc.AcceleratorType
-		}
-	}
-	return gpus, tpus, flavor, nodeLabels, nil
-}
-
-func (g *GKEOrchestrator) queryAllMachineTypes() ([]string, error) {
-	var unique []string
-	uniqueMap := make(map[string]bool)
-	for _, np := range g.clusterDesc.NodePools {
-		if np.Config.MachineType != "" {
-			uniqueMap[np.Config.MachineType] = true
-		}
-	}
-	for k := range uniqueMap {
-		unique = append(unique, k)
-	}
-	return unique, nil
-}
-
-func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (string, bool, error) {
-
-	if g.topologyCache == nil {
-		g.topologyCache = make(map[string]string)
-	}
-
-	cacheKey := job.Topology + ":" + job.MachineType
-	if val, ok := g.topologyCache[cacheKey]; ok {
-		isDyn, err := g.verifyDynamicSlicingActive(ManifestOptions{
-			ClusterName:     job.ClusterName,
-			ClusterLocation: job.ClusterLocation,
-			ComputeType:     job.ComputeType,
-			MachineType:     job.MachineType,
-			Topology:        job.Topology,
-		})
-		if err != nil {
-			if isDyn {
-				return "", true, err
-			}
-			logging.Warn("Failed to verify if dynamic slicing is active: %v. Assuming not active.", err)
-		}
-		return val, isDyn, nil
-	}
-
-	top, dynSlicing, err := g.resolveDynamicSlicingTopology(job)
-	if err != nil {
-		return "", dynSlicing, err
-	}
-	if dynSlicing {
-		g.topologyCache[cacheKey] = top
-		return top, dynSlicing, nil
-	}
-
-	if job.Topology == "" {
-		topo, err := config.ResolveTopologyForChips(job.ComputeType, job.MachineType)
-		if err == nil {
-			logging.Info("Auto-resolved topology %s for shorthand %s", topo, job.ComputeType)
-			job.Topology = topo
-		} else {
-			if !strings.Contains(err.Error(), "invalid accelerator type format") {
-				return "", false, err
-			}
-		}
-	}
-
-	logging.Info("Auto-discovering Topology for %s...", job.MachineType)
-	accelLabel := g.GenerateGKENodeSelectorLabel(job.MachineType)
-	output, err := g.queryDiscoveredTopologies(accelLabel, job.MachineType)
-	if err != nil {
-		return "", false, err
-	}
-
-	topologies := g.parseTopologies(output)
-
-	parts := strings.Split(job.ComputeType, "-")
-	var requestedChips int
-	if len(parts) == 2 {
-		// If parts[1] is not a valid integer, Atoi returns 0.
-		// We ignore the error and fall back to resolving without size restriction.
-		requestedChips, _ = strconv.Atoi(parts[1])
-	}
-	res, err := g.selectTopology(job.Topology, topologies, job.MachineType, requestedChips)
-	if err == nil {
-		g.topologyCache[cacheKey] = res
-	}
-	return res, false, err
-}
-
-func calculateChipsFromTopology(topology string) int {
-	parts := strings.Split(topology, "x")
-	chips := 1
-	for _, p := range parts {
-		n, _ := strconv.Atoi(p)
-		if n > 0 {
-			chips *= n
-		}
-	}
-	return chips
-}
-
-func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string]bool, accelType string, requestedChips int) (string, error) {
-	if len(topologies) == 0 {
-		if requested != "" {
-			logging.Info("Warning: No active topologies discovered from Kueue or Nodes. Fast-tracking provided topology: %s", requested)
-			return requested, nil
-		}
-		return "", nil
-	}
-
-	if requested != "" {
-		if err := g.validateRequestedTopology(requested, topologies, accelType); err != nil {
-			return "", err
-		}
-		return requested, nil
-	}
-
-	if requestedChips > 0 {
-		for t := range topologies {
-			chips := calculateChipsFromTopology(t)
-			if chips == requestedChips {
-				logging.Info("Auto-discovered Topology matching requested size (%d chips): %s", requestedChips, t)
-				return t, nil
-			}
-		}
-		return "", fmt.Errorf("no discovered topologies match the requested size of %d chips", requestedChips)
-	}
-
-	uniqueTops := make([]string, 0, len(topologies))
-	for t := range topologies {
-		uniqueTops = append(uniqueTops, t)
-	}
-
-	if len(uniqueTops) == 1 {
-		logging.Info("Auto-discovered Topology: %s", uniqueTops[0])
-		return uniqueTops[0], nil
-	}
-
-	logging.Info("Warning: Multiple Topologies found (%v). Defaulting to the first one: %s", uniqueTops, uniqueTops[0])
-	return uniqueTops[0], nil
-}
-
-func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies map[string]bool, accelType string) error {
-	if topologies[requested] {
-		logging.Info("Validated provided Topology: %s", requested)
-		return nil
-	}
-
-	if g.napEnabled {
-		logging.Info("NAP is enabled. Allowing requested topology %s which differs from currently discovered limits (may trigger new node pool creation).", requested)
-		return nil
-	}
-
-	for t := range topologies {
-		fit, err := config.CheckTopologyContainment(requested, t, accelType)
-		if err != nil {
-			return fmt.Errorf("failed to check topology containment: %w", err)
-		}
-		if fit {
-			if !g.hasSlicingTopologies() {
-				var valid []string
-				for t := range topologies {
-					valid = append(valid, t)
-				}
-				slices.Sort(valid)
-				return fmt.Errorf("requested topology %s fits inside discovered limits but no slicing labels found. It must match discovered limits exactly: %v", requested, valid)
-			}
-			logging.Info("Validated provided Topology: %s", requested)
-			return nil
-		}
-	}
-
-	var valid []string
-	for t := range topologies {
-		valid = append(valid, t)
-	}
-	slices.Sort(valid)
-	return fmt.Errorf("requested topology %s is not valid for cluster. It must match or fit inside discovered limits: %v", requested, valid)
-}
-
-func (g *GKEOrchestrator) resolveDynamicSlicingTopology(job *orchestrator.JobDefinition) (string, bool, error) {
-	active, err := g.verifyDynamicSlicingActive(ManifestOptions{
-		ClusterName:     job.ClusterName,
-		ClusterLocation: job.ClusterLocation,
-		ComputeType:     job.ComputeType,
-		MachineType:     job.MachineType,
-		Topology:        job.Topology,
-	})
-	if err != nil {
-		if active {
-			return "", true, err
-		}
-		logging.Warn("Failed to verify if dynamic slicing is active: %v. Assuming not active.", err)
-	}
-	if active {
-		logging.Info("Dynamic-slicing detected. Skipping strict physical state queries for topology.")
-		if job.Topology != "" {
-			if err := config.Validate3DTopology(job.Topology, job.MachineType, true); err != nil {
-				return "", true, err
-			}
-			logging.Info("Validated provided Topology (Dynamic-Slicing): %s", job.Topology)
-			return job.Topology, true, nil
-		}
-		return "", true, nil
-	}
-	return "", false, nil
-}
-
-func (g *GKEOrchestrator) parseTopologies(output string) map[string]bool {
-	topologies := make(map[string]bool)
-	for _, top := range strings.Split(output, "\n") {
-		top = strings.TrimSpace(top)
-		if top != "" {
-			topologies[top] = true
-		}
-	}
-	return topologies
-}
-
-func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineType string) (string, error) {
-	selector := fmt.Sprintf("cloud.google.com/gke-tpu-accelerator=%s", accelLabel)
-
-	var nodePoolTopologies []string
-	for _, np := range g.clusterDesc.NodePools {
-		if strings.EqualFold(np.Config.MachineType, machineType) {
-			if np.PlacementPolicy != nil && np.PlacementPolicy.TpuTopology != "" {
-				nodePoolTopologies = append(nodePoolTopologies, np.PlacementPolicy.TpuTopology)
-			}
-		}
-	}
-
-	var output string
-	if g.kueueEnabled() {
-		res := g.kubectl("get", "resourceflavors.kueue.x-k8s.io", "-o", "jsonpath={range .items[*]}{.spec.nodeLabels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}", "-l", selector)
-		output = strings.TrimSpace(res.Stdout)
-	}
-
-	if output == "" {
-		res := g.kubectl("get", "nodes", "-o", "jsonpath={range .items[*]}{.metadata.labels.cloud\\.google\\.com/gke-tpu-topology}{\"\\n\"}{end}", "-l", selector)
-		if res.ExitCode != 0 {
-			if rawErr := kubectlOutputError(res); rawErr != nil && k8s.IsForbiddenError(rawErr) {
-				logging.Warn("Insufficient RBAC permissions to query Nodes for topology (403 Forbidden); falling back to node pool metadata topologies.")
-				return strings.Join(nodePoolTopologies, "\n"), nil
-			}
-			return "", kubectlCommandError("failed to query Nodes for topology", res)
-		}
-		output = strings.TrimSpace(res.Stdout)
-	}
-
-	if len(nodePoolTopologies) > 0 {
-		output = strings.Join(nodePoolTopologies, "\n") + "\n" + output
-	}
-	return strings.TrimSpace(output), nil
 }
 
 func (g *GKEOrchestrator) resolveBuildTargetNamespace(explicitNS, clusterName, location, projectID string, dryRun bool) (string, error) {
@@ -1696,8 +1191,9 @@ func (g *GKEOrchestrator) generateAndApplyJobManifest(opts ManifestOptions, prof
 	}
 
 	resolvedProject := cmp.Or(strings.TrimSpace(projectID), strings.TrimSpace(g.projectID))
-	if err := g.ApplyManifest(jobManifestContent, outputManifestPath, opts.WorkloadName); err != nil {
-		if outputManifestPath == "" {
+	applyAttempted, err := g.applyManifestWithTracking(jobManifestContent, outputManifestPath, opts.WorkloadName)
+	if err != nil {
+		if applyAttempted && outputManifestPath == "" {
 			g.rollbackPartialBatchJobService(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
 		}
 		return err
@@ -1728,7 +1224,7 @@ func (g *GKEOrchestrator) resolveTier3ClientAndNamespace(clusterName, location, 
 	return kc, ns
 }
 
-// rollbackPartialBatchJobService removes a gcluster-owned headless Service left behind if kubectl apply
+// rollbackPartialBatchJobService removes a gcluster-owned headless Service left behind if in-process apply
 // created the Service before batch/v1 Job admission failed. Never touches the Service if the Job exists
 // or if Job lookup fails with a non-NotFound error.
 func (g *GKEOrchestrator) rollbackPartialBatchJobService(name, clusterName, location, projectID string) {
@@ -1873,54 +1369,6 @@ func (g *GKEOrchestrator) lookupOwnedServiceForOwnerRef(ctx context.Context, ns,
 	return svcObj, true
 }
 
-// TODO: Make this a dynamic lookup using cloud.google.com/gke-tpu-accelerator & cloud.google.com/gke-accelerator
-func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) string {
-	resolvedLower := strings.ToLower(acceleratorType)
-
-	parts := strings.Split(resolvedLower, "-")
-
-	// Try matching first two parts (e.g., "g2-standard")
-	if len(parts) >= 2 {
-		family := parts[0] + "-" + parts[1]
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
-			return label
-		}
-	}
-
-	// Try matching first part (e.g., "v6e")
-	if len(parts) >= 1 {
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
-			return label
-		}
-	}
-
-	return acceleratorType
-}
-
-func (g *GKEOrchestrator) determineIfCPUMachine(job *orchestrator.JobDefinition) (bool, int, error) {
-	if _, exists := config.AcceleratorShorthandMap[job.MachineType]; exists {
-		return false, 0, nil
-	}
-
-	for _, realMachine := range config.AcceleratorShorthandMap {
-		if job.MachineType == realMachine {
-			return false, 0, nil
-		}
-	}
-
-	cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation)
-	if err != nil {
-		return false, 0, fmt.Errorf("failed to fetch machine capabilities for %s: %w", job.MachineType, err)
-	}
-
-	if len(cap.Accelerators) > 0 {
-		return false, 0, nil
-	}
-
-	logging.Info("Dynamically determined %s is a CPU-only machine during manifest preparation", job.MachineType)
-	return true, g.getEffectiveCPUs(job.MachineType, cap.GuestCpus), nil
-}
-
 func parseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
 	statusStr = "Unknown"
 	completionTime = ""
@@ -1998,13 +1446,12 @@ func (g *GKEOrchestrator) getKueueWorkloadStatus(client dynamic.Interface, ns st
 }
 
 func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns string, workloadName string) (string, error) {
-	gvrPod := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
-	podList, err := client.Resource(gvrPod).Namespace(ns).List(ctx, listOpts)
+	podList, err := client.Resource(podGVR).Namespace(ns).List(ctx, listOpts)
 	if err != nil {
 		return "", err
 	}
@@ -2014,7 +1461,6 @@ func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns st
 	}
 
 	allPending := true
-	atLeastOneRunning := false
 
 	for _, p := range podList.Items {
 		podStatus, ok := p.Object["status"].(map[string]interface{})
@@ -2023,7 +1469,6 @@ func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns st
 		}
 		phase, _ := podStatus["phase"].(string)
 		if phase == "Running" {
-			atLeastOneRunning = true
 			allPending = false
 			break
 		}
@@ -2034,9 +1479,6 @@ func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns st
 
 	if allPending {
 		return "Pending", nil
-	}
-	if atLeastOneRunning {
-		return "Running", nil
 	}
 	return "Running", nil
 }
@@ -2068,7 +1510,7 @@ func (g *GKEOrchestrator) getJobStatus(name string) (string, error) {
 }
 
 func (g *GKEOrchestrator) lookupJobSetConflict(client dynamic.Interface, name string, strict bool) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	if g.namespace != "" && (!strict || g.mode == orchestrator.TypeK8s) {
 		return g.lookupNamespacedJobSetConflict(ctx, client, g.namespace, name, strict)
@@ -2245,151 +1687,6 @@ func (g *GKEOrchestrator) parseKueueWorkloadStatus(obj map[string]interface{}) s
 	return "Unknown"
 }
 
-func (g *GKEOrchestrator) generatePodFailurePolicy(exitCodes []int, containerNames ...string) (string, error) {
-	if len(exitCodes) == 0 {
-		return "", nil
-	}
-
-	validCodes, err := dedupeValidExitCodes(exitCodes)
-	if err != nil || len(validCodes) == 0 {
-		return "", err
-	}
-
-	policy := map[string]interface{}{
-		"rules": buildPodFailureRules(validCodes, containerNames),
-	}
-	b, err := yaml.Marshal(policy)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
-func dedupeValidExitCodes(exitCodes []int) ([]int, error) {
-	var validCodes []int
-	seen := make(map[int]bool, len(exitCodes))
-	for _, code := range exitCodes {
-		if code < 1 || code > 255 {
-			return nil, fmt.Errorf("invalid exit code %d in restart-on-exit-codes: exit codes must be between 1 and 255", code)
-		}
-		if !seen[code] {
-			seen[code] = true
-			validCodes = append(validCodes, code)
-		}
-	}
-	// batch/v1 declares onExitCodes.values as +listType=set: the API server rejects unordered or duplicate
-	// lists ("must be ordered"), so sorting here is required, not cosmetic.
-	slices.Sort(validCodes)
-	return validCodes, nil
-}
-
-func buildPodFailureRules(validCodes []int, containerNames []string) []map[string]interface{} {
-	if len(containerNames) == 0 {
-		containerNames = []string{""} // one pod-wide rule
-	}
-	rules := make([]map[string]interface{}, 0, len(containerNames))
-	for _, cname := range containerNames {
-		onExitCodes := map[string]interface{}{"operator": "NotIn", "values": validCodes}
-		if cname != "" {
-			onExitCodes["containerName"] = cname
-		}
-		rules = append(rules, map[string]interface{}{"action": "FailJob", "onExitCodes": onExitCodes})
-	}
-	return rules
-}
-
-func (g *GKEOrchestrator) generateImagePullSecrets(secrets string) string {
-	if secrets == "" {
-		return ""
-	}
-	parts := strings.Split(secrets, ",")
-	var secretList []map[string]string
-	for _, s := range parts {
-		s = strings.TrimSpace(s)
-		if s != "" {
-			secretList = append(secretList, map[string]string{"name": s})
-		}
-	}
-	if len(secretList) == 0 {
-		return ""
-	}
-	b, _ := yaml.Marshal(secretList)
-	return string(b)
-}
-
-func (g *GKEOrchestrator) syncKubeClient() {
-	if g.kubeClient == nil {
-		g.kubeClient = &DefaultKubeClient{
-			dynClient:        g.dynClient,
-			kubeconfigLoader: g.kubeconfigLoader,
-			jobSetEnabled:    g.jobSetEnabled,
-		}
-	} else if defaultClient, ok := g.kubeClient.(*DefaultKubeClient); ok {
-		defaultClient.dynClient = g.dynClient
-		defaultClient.jobSetEnabled = g.jobSetEnabled
-		if g.kubeconfigLoader != nil {
-			defaultClient.kubeconfigLoader = g.kubeconfigLoader
-		}
-	}
-}
-
-func (g *GKEOrchestrator) needsDynamicClientInit() bool {
-	if g.kubeClient == nil {
-		return true
-	}
-	if defaultClient, ok := g.kubeClient.(*DefaultKubeClient); ok {
-		return defaultClient.dynClient == nil || (g.dynClientManaged && g.dynClientContext != g.kubeContext)
-	}
-	return false
-}
-
-func (g *GKEOrchestrator) resetManagedDynamicClient() {
-	if !g.dynClientManaged {
-		return
-	}
-	g.dynClient = nil
-	g.dynClientManaged = false
-	g.dynClientContext = ""
-	g.syncKubeClient()
-}
-
-// getDynamicClient builds the client for the context set by configureKubectl and caches it,
-// rebuilding automatically if a managed client's pinned kubeContext changes.
-func (g *GKEOrchestrator) getDynamicClient() (dynamic.Interface, error) {
-	if g.dynClient != nil && (!g.dynClientManaged || g.dynClientContext == g.kubeContext) {
-		g.syncKubeClient()
-		return g.dynClient, nil
-	}
-	g.resetManagedDynamicClient()
-	config, err := g.restConfig()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get kubeconfig: %w", err)
-	}
-	dynClient, err := dynamic.NewForConfig(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
-	}
-	g.dynClient = dynClient
-	g.dynClientManaged = true
-	g.dynClientContext = g.kubeContext
-	g.syncKubeClient()
-	return g.dynClient, nil
-}
-
-// restConfig builds a client-go config for the pinned context from the same kubeconfig
-// loader the rest of the orchestrator uses; an empty context means current-context.
-func (g *GKEOrchestrator) restConfig() (*rest.Config, error) {
-	cfg, err := g.loadKubeconfig()
-	if err != nil {
-		return nil, err
-	}
-	var configAccess clientcmd.ConfigAccess
-	if g.kubeconfigLoader == nil {
-		configAccess = clientcmd.NewDefaultPathOptions()
-	}
-	return clientcmd.NewNonInteractiveClientConfig(*cfg, g.kubeContext, &clientcmd.ConfigOverrides{}, configAccess).ClientConfig()
-}
-
 func (g *GKEOrchestrator) awaitJobCompletion(workloadName, clusterName, clusterLocation, projectID, timeout string, queued bool) error {
 	logging.Info("Waiting for job '%s' to complete...", workloadName)
 
@@ -2536,7 +1833,7 @@ func (g *GKEOrchestrator) formatDirectTimeoutError(ns, workloadName string, isBa
 }
 
 func (g *GKEOrchestrator) getJobSetStatus(workloadName, ns string) (string, error) {
-	statusRes := g.kubectl("get", "jobset", workloadName, "-n", ns, "-o", "json")
+	statusRes := g.kubectl("get", "jobset", workloadName, "-n", ns, "-o", "json", kubectlReadTimeout)
 	if statusRes.ExitCode != 0 {
 		return "", fmt.Errorf("failed to get final job status: %s\n%s", statusRes.Stderr, statusRes.Stdout)
 	}
@@ -2611,13 +1908,8 @@ func (g *GKEOrchestrator) findTargetWorkload(ns, workloadName string, timeout ti
 }
 
 func (g *GKEOrchestrator) findTargetWorkloadForKind(ns, workloadName string, timeout time.Duration, isBatchJob bool) (string, error) {
-	if g.needsDynamicClientInit() {
-		if _, err := g.getDynamicClient(); err != nil {
-			return "", fmt.Errorf("kubernetes client is not initialized: %w", err)
-		}
-	}
-	if g.kubeClient == nil {
-		return "", fmt.Errorf("kubernetes client is not initialized")
+	if _, err := g.requireKubeClient(); err != nil {
+		return "", fmt.Errorf("kubernetes client is not initialized: %w", err)
 	}
 
 	kindLower, kindTitle := "jobset", "JobSet"
@@ -2637,6 +1929,9 @@ func (g *GKEOrchestrator) findTargetWorkloadForKind(ns, workloadName string, tim
 			if targetWorkloadName != "" {
 				return targetWorkloadName, nil
 			}
+		}
+		if err != nil && (k8s.IsForbiddenError(err) || apierrors.IsUnauthorized(err)) {
+			break
 		}
 
 		if timeout <= 0 || time.Now().After(deadline) {
@@ -2685,12 +1980,12 @@ func (g *GKEOrchestrator) checkWorkloadWarningEvents(ns, workloadName string, is
 	var events []string
 	res := g.kubectl("get", "events", "-n", ns,
 		fmt.Sprintf("--field-selector=involvedObject.name=%s,involvedObject.kind=%s,type=Warning", workloadName, involvedKind),
-		"--request-timeout=10s",
+		kubectlReadTimeout,
 		"--no-headers")
 	if res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != "" {
 		events = append(events, strings.TrimSpace(res.Stdout))
 	}
-	podsRes := g.kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "name")
+	podsRes := g.kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "name", kubectlReadTimeout)
 	if podsRes.ExitCode == 0 {
 		jobPods := make(map[string]bool)
 		for _, line := range strings.Split(strings.TrimSpace(podsRes.Stdout), "\n") {
@@ -2711,7 +2006,7 @@ func (g *GKEOrchestrator) checkPodWarningEvents(ns string, jobPods map[string]bo
 	}
 	res := g.kubectl("get", "events", "-n", ns,
 		"--field-selector=involvedObject.kind=Pod",
-		"--request-timeout=10s",
+		kubectlReadTimeout,
 		"--no-headers")
 	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
 		return ""
@@ -2733,7 +2028,7 @@ func (g *GKEOrchestrator) checkPodWarningEvents(ns string, jobPods map[string]bo
 func (g *GKEOrchestrator) waitWorkloadFinished(targetWorkloadName, ns, timeout, jobConsoleLink, workloadName string) error {
 	logging.Info("Waiting for Kueue workload '%s' to be Finished...", targetWorkloadName)
 	waitRes := g.kubectl("wait", "--for=condition=Finished",
-		"workload", targetWorkloadName, "-n", ns, "--timeout="+timeout)
+		"workloads.kueue.x-k8s.io", targetWorkloadName, "-n", ns, "--timeout="+timeout)
 
 	if waitRes.ExitCode != 0 {
 		isBatchJob := !g.jobSetEnabled()
@@ -2757,411 +2052,6 @@ func (g *GKEOrchestrator) waitWorkloadFinished(targetWorkloadName, ns, timeout, 
 	return nil
 }
 
-func (g *GKEOrchestrator) addTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOptions, isGPU bool, isCPUMachine bool) error {
-	if schedOpts.Topology != "" {
-		if isGPU || isCPUMachine {
-			return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
-		}
-		if !schedOpts.IsDynamicSlicing && !schedOpts.IsStaticSlicing {
-			_, hasFallback := schedOpts.NodeAffinityLabels[tpuTopologyLabel]
-			if !hasFallback {
-				nodeSelector[tpuTopologyLabel] = schedOpts.Topology
-			}
-		}
-	}
-	return nil
-}
-
-func injectProvisioningLabels(nodeSelector map[string]string, provisioning string, reservation string) {
-	switch strings.ToLower(provisioning) {
-	case "spot":
-		nodeSelector["cloud.google.com/gke-provisioning"] = "spot"
-	case "on-demand":
-		nodeSelector["cloud.google.com/gke-provisioning"] = "standard"
-	case "reservation":
-		res := parseReservationURI(reservation)
-		if res.Name != "" {
-			nodeSelector["cloud.google.com/reservation-name"] = res.Name
-			nodeSelector["cloud.google.com/reservation-affinity"] = "specific"
-		}
-		if res.Project != "" {
-			nodeSelector["cloud.google.com/reservation-project"] = res.Project
-		}
-		if res.Block != "" {
-			nodeSelector["cloud.google.com/reservation-blocks"] = res.Block
-		}
-		if res.Subblock != "" {
-			nodeSelector["cloud.google.com/reservation-subblocks"] = res.Subblock
-		}
-	}
-}
-
-func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts SchedulingOptions, job orchestrator.JobDefinition, profile JobProfile) (string, error) {
-	nodeSelector := make(map[string]string)
-	existing, err := getNodeSelector(schedOpts)
-	if err != nil {
-		return "", err
-	}
-	for k, v := range existing {
-		nodeSelector[k] = v
-	}
-
-	// Inject unified consumption options
-	injectProvisioningLabels(nodeSelector, job.GKENAPProvisioning, job.GKENAPReservation)
-
-	accelLabel, isTPU, isGPU, err := g.resolveNodeSelectorAccelerator(job, profile)
-	if err != nil {
-		return "", err
-	}
-	if err := g.applyPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, job.MachineType, isTPU, isGPU, profile.IsCPUMachine); err != nil {
-		return "", err
-	}
-
-	if len(nodeSelector) == 0 {
-		return "", nil
-	}
-	b, err := yaml.Marshal(nodeSelector)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal nodeSelector: %w", err)
-	}
-	return indentYaml(string(b), 16), nil
-}
-
-func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
-	if g.mode == orchestrator.TypeK8s {
-		isTPU = profile.IsTPU || (!profile.IsCPUMachine && profile.K8sPool == nil && defaultTPUHardwareResolver.IsTPUMachine(job.MachineType))
-		isGPU = !profile.IsCPUMachine && !isTPU
-		if !profile.IsCPUMachine {
-			accelLabel = g.resolveK8sGKEAcceleratorLabel(job.MachineType, profile, isTPU)
-		}
-		return accelLabel, isTPU, isGPU, nil
-	}
-	cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation)
-	if err != nil {
-		return "", false, false, fmt.Errorf("failed to fetch machine capabilities: %w", err)
-	}
-	if len(cap.Accelerators) > 0 {
-		accelLabel = cap.Accelerators[0].Type
-	}
-	isTPU = !profile.IsCPUMachine && config.IsTPU(job.MachineType)
-	isGPU = !profile.IsCPUMachine && !isTPU
-	return accelLabel, isTPU, isGPU, nil
-}
-
-func (g *GKEOrchestrator) resolveK8sGKEAcceleratorLabel(machineType string, profile JobProfile, isTPU bool) string {
-	if isTPU {
-		return g.resolveK8sGKETPUAcceleratorLabel(machineType, profile)
-	}
-	if profile.K8sPool != nil && profile.K8sPool.IsGPU {
-		return strings.TrimSpace(profile.K8sPool.GKEAcceleratorLabel)
-	}
-	mapped := g.GenerateGKENodeSelectorLabel(machineType)
-	if mapped == "" || strings.Contains(mapped, "/") {
-		return ""
-	}
-	if config.ValidGPUAccelerators[strings.ToLower(mapped)] || !strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
-		return mapped
-	}
-	return ""
-}
-
-// resolveK8sGKETPUAcceleratorLabel prefers the observed pool label and falls back to the static machine map only
-// when no pool matched. GenerateGKENodeSelectorLabel echoes unmapped input (e.g. "ct5l-hightpu-8t", "bm-host"),
-// so a raw machine type is never emitted as the accelerator label.
-func (g *GKEOrchestrator) resolveK8sGKETPUAcceleratorLabel(machineType string, profile JobProfile) string {
-	if profile.K8sPool != nil && profile.K8sPool.IsTPU {
-		if obs := strings.TrimSpace(profile.K8sPool.GKETPUAcceleratorLabel); obs != "" && !strings.Contains(obs, "/") {
-			return obs
-		}
-		return ""
-	}
-	mapped := g.GenerateGKENodeSelectorLabel(machineType)
-	if mapped == "" || strings.Contains(mapped, "/") || strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
-		return ""
-	}
-	return mapped
-}
-
-func (g *GKEOrchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, machineType string, isTPU, isGPU, isCPUMachine bool) error {
-	if g.mode != orchestrator.TypeK8s || g.labelScheme() == k8s.SchemeGKE {
-		return g.applyGKEPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, machineType, isTPU, isGPU, isCPUMachine)
-	}
-	if schedOpts.Topology != "" && (isGPU || isCPUMachine) {
-		return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
-	}
-	if g.labelScheme() == k8s.SchemeGeneric || isGPU || isCPUMachine {
-		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, machineType, isGPU)
-	}
-	return nil
-}
-
-func (g *GKEOrchestrator) applyGKEPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, machineType string, isTPU, isGPU, isCPUMachine bool) error {
-	if accelLabel != "" && !isCPUMachine {
-		if isTPU {
-			nodeSelector["cloud.google.com/gke-tpu-accelerator"] = accelLabel
-		} else {
-			nodeSelector["cloud.google.com/gke-accelerator"] = accelLabel
-		}
-	} else if g.mode == orchestrator.TypeK8s && (isGPU || isTPU) {
-		g.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, machineType, isGPU)
-	}
-	return g.addTopologyLabel(nodeSelector, schedOpts, isGPU, isCPUMachine)
-}
-
-func (g *GKEOrchestrator) applyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, machineType string, isGPU bool) {
-	var pool k8s.PoolCapacity
-	if profile.K8sPool != nil {
-		pool = *profile.K8sPool
-	} else if strings.TrimSpace(machineType) != "" {
-		foundPool, ok := g.findK8sPoolForRequest("", machineType)
-		if !ok {
-			return
-		}
-		pool = foundPool
-	} else {
-		return
-	}
-	setIfUnconstrained := func(key, val string) {
-		if val == "" {
-			return
-		}
-		if _, inSel := nodeSelector[key]; inSel {
-			return
-		}
-		if _, inAff := affinityLabels[key]; inAff {
-			return
-		}
-		nodeSelector[key] = val
-	}
-	setIfUnconstrained(k8s.InstanceTypeLabel, pool.InstanceTypeLabel)
-	if isGPU {
-		setIfUnconstrained(k8s.NvidiaGPUProductLabel, pool.GPUProductLabel)
-	}
-}
-
-func (g *GKEOrchestrator) buildAffinity(schedOpts SchedulingOptions) (string, error) {
-	affinity, err := GetAffinity(schedOpts)
-	if err != nil {
-		return "", err
-	}
-	if affinity != nil {
-		b, err := k8syaml.Marshal(affinity)
-		if err != nil {
-			return "", fmt.Errorf("failed to marshal affinity: %w", err)
-		}
-		return indentYaml(string(b), 16), nil
-	}
-	return "", nil
-}
-
-func (g *GKEOrchestrator) buildTopologyAnnotation(topology string, machineType string, numSlices int, nodesPerSlice int, isSubSlicing bool) string {
-	if g.mode == orchestrator.TypeK8s && g.labelScheme() != k8s.SchemeGKE {
-		return ""
-	}
-	var topologyAnnotation map[string]string
-	if isSubSlicing {
-		topologyAnnotation = GetTopologyAnnotation(topology, machineType, numSlices, nodesPerSlice)
-	} else if topology != "" {
-		topologyAnnotation = map[string]string{
-			"cloud.google.com/gke-tpu-slice-topology": topology,
-		}
-	}
-	if len(topologyAnnotation) > 0 {
-		b, err := yaml.Marshal(topologyAnnotation)
-		if err == nil {
-			return indentYaml(string(b), 16)
-		}
-	}
-	return ""
-}
-
-// DeleteJobSet deletes a JobSet resource in the specified namespace.
-func (d *DefaultKubeClient) DeleteJobSet(namespace string, name string) error {
-	if d.dynClient == nil {
-		return fmt.Errorf("kubernetes dynamic client is not initialized")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	return d.dynClient.Resource(jobSetGVR).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
-}
-
-func (d *DefaultKubeClient) resource(gvr schema.GroupVersionResource, namespace string) (dynamic.ResourceInterface, error) {
-	if d.dynClient == nil {
-		return nil, fmt.Errorf("kubernetes dynamic client is not initialized")
-	}
-	if namespace == "" {
-		return d.dynClient.Resource(gvr), nil
-	}
-	return d.dynClient.Resource(gvr).Namespace(namespace), nil
-}
-
-const defaultKubeClientTimeout = 30 * time.Second
-
-// ListResources returns the raw objects of gvr in namespace matching labelSelector and fieldSelector.
-func (d *DefaultKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
-	r, err := d.resource(gvr, namespace)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	list, err := r.List(ctx, metav1.ListOptions{
-		LabelSelector: labelSelector,
-		FieldSelector: fieldSelector,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return list.Items, nil
-}
-
-// GetResource returns the raw object of gvr named name.
-func (d *DefaultKubeClient) GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
-	r, err := d.resource(gvr, namespace)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	return r.Get(ctx, name, metav1.GetOptions{})
-}
-
-// DeleteResource deletes the object of gvr named name, only if it still matches pre.
-func (d *DefaultKubeClient) DeleteResource(gvr schema.GroupVersionResource, namespace, name string, pre *metav1.Preconditions) error {
-	r, err := d.resource(gvr, namespace)
-	if err != nil {
-		return err
-	}
-	opts := metav1.DeleteOptions{Preconditions: pre}
-	if gvr == jobGVR {
-		bg := metav1.DeletePropagationBackground
-		opts.PropagationPolicy = &bg
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	return r.Delete(ctx, name, opts)
-}
-
-// ListWorkloads lists matching Kueue workloads in the specified namespace.
-func (d *DefaultKubeClient) ListWorkloads(namespace string, workloadName string) ([]string, error) {
-	return d.listWorkloadsWithUIDResolver(namespace, func() (string, error) {
-		return d.resolveWorkloadOwnerUID(namespace, workloadName)
-	})
-}
-
-func (d *DefaultKubeClient) listWorkloadsForBatchJob(namespace string, workloadName string) ([]string, error) {
-	return d.listWorkloadsWithUIDResolver(namespace, func() (string, error) {
-		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
-	})
-}
-
-func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resolveUID func() (string, error)) ([]string, error) {
-	if d.dynClient == nil {
-		return nil, fmt.Errorf("kubernetes dynamic client is not initialized")
-	}
-	uid, err := resolveUID()
-	if err != nil {
-		return nil, err
-	}
-
-	workloadList, err := listKueueWorkloads(d.dynClient, namespace, uid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list workloads in namespace %s: %w", namespace, err)
-	}
-
-	var matchedWorkloads []string
-	for _, item := range workloadList.Items {
-		matchedWorkloads = append(matchedWorkloads, item.GetName())
-	}
-	return matchedWorkloads, nil
-}
-
-func (d *DefaultKubeClient) isJobSetDisabled() bool {
-	if d.jobSetEnabled != nil {
-		return !d.jobSetEnabled()
-	}
-	v, _ := shell.ParseBoolEnv(os.Getenv(disableJobSetEnvVar))
-	return v
-}
-
-func (d *DefaultKubeClient) resolveWorkloadOwnerUID(namespace, workloadName string) (string, error) {
-	if d.isJobSetDisabled() {
-		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	jobset, err := d.dynClient.Resource(jobSetGVR).Namespace(namespace).Get(ctx, workloadName, metav1.GetOptions{})
-	if err == nil {
-		uid := string(jobset.GetUID())
-		if uid == "" {
-			return "", fmt.Errorf("jobset %s has no UID", workloadName)
-		}
-		return uid, nil
-	}
-	if !k8s.IsNotFoundOrNoMatchError(err) {
-		return "", fmt.Errorf("failed to get jobset %s in namespace %s: %w", workloadName, namespace, err)
-	}
-	return d.resolveBatchJobOwnerUID(namespace, workloadName, err)
-}
-
-func (d *DefaultKubeClient) resolveBatchJobOwnerUID(namespace, workloadName string, jobSetErr error) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	jobObj, jobErr := d.dynClient.Resource(jobGVR).Namespace(namespace).Get(ctx, workloadName, metav1.GetOptions{})
-	if jobErr != nil {
-		if jobSetErr != nil && k8s.IsNotFoundOrNoMatchError(jobErr) {
-			return "", fmt.Errorf("failed to get jobset %s in namespace %s: %w", workloadName, namespace, jobSetErr)
-		}
-		return "", fmt.Errorf("failed to get batch/v1 job %s in namespace %s: %w", workloadName, namespace, jobErr)
-	}
-	if jobObj.GetLabels()[workloadLabel] != workloadName {
-		if jobSetErr != nil {
-			return "", fmt.Errorf("failed to get jobset %s in namespace %s: %w", workloadName, namespace, jobSetErr)
-		}
-		return "", fmt.Errorf("batch/v1 job %s in namespace %s is not managed by gcluster", workloadName, namespace)
-	}
-	uid := string(jobObj.GetUID())
-	if uid == "" {
-		return "", fmt.Errorf("job %s has no UID", workloadName)
-	}
-	return uid, nil
-}
-
-// ListJobSets retrieves job statuses for JobSets matching the given label selector in the namespace.
-func (d *DefaultKubeClient) ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error) {
-	if d.dynClient == nil {
-		return nil, fmt.Errorf("kubernetes dynamic client is not initialized")
-	}
-	gvr := schema.GroupVersionResource{Group: "jobset.x-k8s.io", Version: "v1alpha2", Resource: "jobsets"}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
-	defer cancel()
-	list, err := d.dynClient.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labelSelector,
-	})
-
-	if err != nil {
-		return nil, err
-	}
-
-	var jobs []orchestrator.JobStatus
-	for _, item := range list.Items {
-		name := item.GetName()
-		creationParams := item.GetCreationTimestamp()
-		creationTime := creationParams.Format(time.RFC3339)
-
-		statusStr, completionTime := parseJobStatus(item.Object)
-
-		jobs = append(jobs, orchestrator.JobStatus{
-			Name:           name,
-			Status:         statusStr,
-			CreationTime:   creationTime,
-			CompletionTime: completionTime,
-		})
-	}
-
-	return jobs, nil
-}
-
 func (d *DefaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommand(name, args...)
 }
@@ -3175,30 +2065,4 @@ func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) erro
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
-}
-
-// GetCurrentNamespace resolves the target Kubernetes namespace from kubeconfig for the specified cluster.
-func (d *DefaultKubeClient) GetCurrentNamespace(clusterName, location, projectID string) (string, error) {
-	loader := d.kubeconfigLoader
-	if loader == nil {
-		loader = k8s.DefaultKubeconfigLoader
-	}
-	config, err := loader()
-	if err != nil {
-		return "", fmt.Errorf("failed to load kubeconfig: %w. You can explicitly specify the namespace using the --gke-namespace flag", err)
-	}
-
-	// Standard GKE context naming convention (with zone-to-region fallback) first, then bare cluster name or current-context fallback.
-	_, kubeCtx, _, ok := resolveGKEContext(config, clusterName, location, projectID)
-	if !ok {
-		trimmedCluster := strings.TrimSpace(clusterName)
-		if trimmedCluster == "" {
-			if config != nil && strings.TrimSpace(config.CurrentContext) != "" {
-				return "", fmt.Errorf("current-context %q was not found in kubeconfig and no cluster specified. You can explicitly specify the namespace using the --gke-namespace flag", config.CurrentContext)
-			}
-			return "", fmt.Errorf("no current-context set in kubeconfig and no cluster specified. You can explicitly specify the namespace using the --gke-namespace flag")
-		}
-		return "", fmt.Errorf("no matching context found for cluster %q in kubeconfig. You can explicitly specify the namespace using the --gke-namespace flag", trimmedCluster)
-	}
-	return k8s.ContextNamespace(kubeCtx), nil
 }

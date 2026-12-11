@@ -166,7 +166,7 @@ vars:
   enable_pathways_for_tpus: true
 ```
 
-*Note: Enabling Pathways statically provisions a `cpu-np` node pool (utilizing `n4-standard-64` by default) to host the coordinator head pod, while GKE autoscaling dynamically manages its size between 0 and 100 based on job load.*
+*Note: Enabling Pathways statically provisions a `cpu-np` node pool (utilizing `n4-standard-64` by default, configurable via `pathways_cpu_node_pool_machine_type`) to host the coordinator head pod, while GKE autoscaling dynamically manages its size between 0 and 100 based on job load (configurable via `pathways_cpu_node_pool_total_min_nodes` and `pathways_cpu_node_pool_total_max_nodes`).*
 
 ### 2. Verify Job Manifest (Dry-Run)
 
@@ -230,6 +230,18 @@ Once you have verified the manifest, submit the job to your live GKE cluster by 
    ```sh
    ./gcluster job cancel pathways-job
    ```
+
+## Configuring ML Diagnostics
+
+[Google Cloud ML Diagnostics](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) is enabled by default (`enable_ml_diagnostics: true` on `gke-tpu-v5p-cluster`, requiring GKE `1.35.0-gke.3065000` or higher). See the [SDK documentation](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/sdk) or the [ML Diagnostics Sample Workload Test README](../gke-tpu-v6e/ml-diagnostics-sample-workload-test/README.md) to run an instrumented job.
+
+### Optional: Google Cloud ML Diagnostics daemon
+
+`gke-tpu-v5p.yaml` can also deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes (disabled by default). Set `enable_ml_diagnostics_daemon: true` in the `vars` section of `examples/gke-tpu-v5p/gke-tpu-v5p-deployment.yaml` to opt in.
+
+* Keep `enable_ml_diagnostics: true` (the default) on `gke-tpu-v5p-cluster`; use `ml_diagnostics_daemon_image` on the same module to pin or mirror the image.
+* Workload Monitoring and Auto-Capture require GKE `1.36.4-gke.1247000` or higher (continuous and on-demand profiling still work on the default `"1.35."` prefix with a non-blocking warning). To move to `"1.36."`, edit `version_prefix` in the `gke-tpu-v5p-cluster` module settings of `examples/gke-tpu-v5p/gke-tpu-v5p.yaml` (not in `gke-tpu-v5p-deployment.yaml`).
+* For required APIs, Log Analytics setup, bucket-scoped IAM roles, the reserved `diagon` namespace, networking prerequisites, and `kubectl` verification commands, see [Optional: Google Cloud ML Diagnostics daemon](../gke-tpu-7x/README.md#optional-google-cloud-ml-diagnostics-daemon).
 
 ## Tear down the cluster
 

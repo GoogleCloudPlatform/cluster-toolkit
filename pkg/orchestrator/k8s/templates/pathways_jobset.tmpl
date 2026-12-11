@@ -119,9 +119,6 @@ spec:
               restartPolicy: Always
               {{- end }}
               resources:
-                limits:
-                  cpu: "8"
-                  memory: "32Gi"
                 requests:
                   cpu: "2"
                   memory: "8Gi"
@@ -141,7 +138,7 @@ spec:
 {{- end }}
               - "--gcs_scratch_location={{.Pathways.GCSLocation}}"
               {{- if gt .Pathways.ElasticSlices 0}}
-              - --num_elastic_slices={{.Pathways.ElasticSlices}}
+              - --num_elastic_instances={{.Pathways.ElasticSlices}}
               {{- end}}
               {{- range .ProxyArgsList }}
               - {{.}}
@@ -165,9 +162,6 @@ spec:
               restartPolicy: Always
               {{- end }}
               resources:
-                limits:
-                  cpu: "16"
-                  memory: "100Gi"
                 requests:
                   cpu: "8"
                   memory: "32Gi"
@@ -302,6 +296,8 @@ spec:
                   mountPath: /tmp
                 - name: sidecar-shared-memory
                   mountPath: /tmp/sidecar
+                - name: dshm
+                  mountPath: /dev/shm
                 {{- if .GKEMTCEnabled}}
                 - name: cache
                   mountPath: {{ printf "%q" .GKEMTCRamdiskDirectory }}
@@ -420,6 +416,11 @@ spec:
                   type: DirectoryOrCreate
               {{- if .Pathways.ColocatedPythonSidecarImage}}
               - name: sidecar-shared-memory
+                emptyDir:
+                  medium: Memory
+              # /dev/shm for the user's Python code in colocated-python-sidecar
+              # (for example Grain worker processes) instead of the 64 MB default.
+              - name: dshm
                 emptyDir:
                   medium: Memory
               {{- end}}

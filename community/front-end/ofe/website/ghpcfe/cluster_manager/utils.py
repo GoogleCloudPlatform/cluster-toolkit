@@ -71,6 +71,24 @@ def load_config(config_file=g_baseDir / "configuration.yaml", access_key=None):
     return g_config
 
 
+# A Spack directory is a plain absolute path on the cluster nodes.
+_SPACK_DIR_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+
+
+def validate_spack_dir(path):
+    """Return an error string if path is not a valid Spack directory, else None."""
+    if (
+        not isinstance(path, str)
+        or not _SPACK_DIR_RE.fullmatch(path)
+        or ".." in path.split("/")
+    ):
+        return (
+            "Spack directory must be an absolute path containing only "
+            "letters, digits, '.', '_', '-' and '/', with no '..' components."
+        )
+    return None
+
+
 # Terraform state prefixes by resource kind, placed under this database's
 # state namespace (see get_state_namespace). They mirror the on-disk working
 # directory names (clusters/cluster_<id>, fs/fs_<id>, ...), so an operator can

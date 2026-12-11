@@ -18,7 +18,7 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from .models import *  #pylint: disable=wildcard-import,unused-wildcard-import
 from .forms import UserCreationForm, UserUpdateForm
 import json
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 
 
 class UserAdmin(BaseUserAdmin):
@@ -136,9 +136,8 @@ class ContainerRegistryAdmin(admin.ModelAdmin):
 
     def display_build_info(self, obj):
         """Return pretty-printed JSON for build_info."""
-        # Safe to mark as safe because we’re controlling the <pre> block ourselves.
         pretty_json = json.dumps(obj.build_info, indent=2)
-        return mark_safe(f"<pre>{pretty_json}</pre>")
+        return format_html("<pre>{}</pre>", pretty_json)
     display_build_info.short_description = "Build Info (pretty-printed)"
 
     def get_registry_url(self, obj):

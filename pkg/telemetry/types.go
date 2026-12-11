@@ -36,6 +36,7 @@ const (
 	CONCORD                 = "CONCORD"
 	SOURCE                  = "SOURCE"
 	BINARY                  = "BINARY"
+	PIP                     = "PIP" // installed with pip, uv or pipx
 )
 
 // Collector encapsulates the telemetry state (avoids global variables).
@@ -107,6 +108,14 @@ const (
 	TERRAFORM_VERSION       = "CLUSTER_TOOLKIT_TERRAFORM_VERSION"
 	INSTALLATION_MODE       = "CLUSTER_TOOLKIT_INSTALLATION_MODE"
 	IS_AI_ASSISTED          = "CLUSTER_TOOLKIT_IS_AI_ASSISTED"
+	// EXPORT_TO_CLUSTER_DIRECTOR records whether exporting to Cluster Director
+	// was enabled for the command ("true" or "false").
+	EXPORT_TO_CLUSTER_DIRECTOR = "CLUSTER_TOOLKIT_EXPORT_TO_CLUSTER_DIRECTOR"
+	// CLUSTER_DIRECTOR_STATUS records the outcome of the Cluster Director
+	// lifecycle hook (exported, updated, deleted, shrunk, skipped, failed, or "").
+	// Warned failures on `destroy` and implicit-default `deploy` record "failed"
+	// while EXIT_CODE stays "0" and ERROR_TYPE stays "".
+	CLUSTER_DIRECTOR_STATUS = "CLUSTER_TOOLKIT_CLUSTER_DIRECTOR_STATUS"
 	EXPLAIN_TARGET          = "CLUSTER_TOOLKIT_EXPLAIN_TARGET"
 	IS_TEST_DATA            = "CLUSTER_TOOLKIT_IS_TEST_DATA"
 	EXIT_CODE               = "CLUSTER_TOOLKIT_EXIT_CODE"

@@ -132,9 +132,29 @@ variable "enable_gpu_acceleration" {
   description = <<-EOT
     Use hardware OpenGL for desktop sessions. Requires a GPU on the host and an
     image whose NVIDIA driver has graphics (not merely compute) support; falls
-    back to software rendering otherwise. Requires vnc_backend = "turbovnc".
-    See community/examples/remote-desktop/README.md for which image to use.
+    back to software rendering otherwise. vnc_backend = "turbovnc" is
+    recommended. See community/examples/remote-desktop/README.md for which
+    image to use.
     EOT
   type        = bool
   default     = false
+}
+
+variable "iap_backend_service" {
+  description = <<-EOT
+    Name of the backend service through which an HTTPS load balancer with
+    Identity-Aware Proxy reaches this host, such as one created by the
+    iap-backend-service module. When set, the broker also serves the load
+    balancer on TCP iap_listen_port, as whichever user IAP names. The instance
+    service account needs compute.backendServices.get. Leave null to serve
+    desktops only over an SSH tunnel.
+    EOT
+  type        = string
+  default     = null
+}
+
+variable "iap_listen_port" {
+  description = "TCP port the broker serves the load balancer on. Only used when iap_backend_service is set. Must be below 1024, so that only root can bind it."
+  type        = number
+  default     = 80
 }

@@ -43,7 +43,7 @@ spec:
       sizeLimit: 250Gi
   containers:
   - name: nccl-test
-    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
     resources:
       requests:
         cpu: 150m
@@ -57,7 +57,7 @@ spec:
       mountPath: /dev/shm
     env:
     - name: LD_LIBRARY_PATH
-      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64
+      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64:/usr/local/gib/lib64
     - name: UCX_NET_DEVICES
       value: eth0
     - name: NCCL_SOCKET_IFNAME

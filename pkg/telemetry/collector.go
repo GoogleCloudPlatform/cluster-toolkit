@@ -141,6 +141,12 @@ func (c *Collector) CollectMetrics(errorCode int, err error) {
 	c.metadata[TERRAFORM_VERSION] = getTerraformVersion()
 	c.metadata[INSTALLATION_MODE] = c.installationMode
 	c.metadata[IS_AI_ASSISTED] = strconv.FormatBool(isAIAssisted(c.blueprint, c.eventCmd, c.eventArgs))
+	if _, exists := c.metadata[EXPORT_TO_CLUSTER_DIRECTOR]; !exists {
+		c.metadata[EXPORT_TO_CLUSTER_DIRECTOR] = strconv.FormatBool(isExportToClusterDirector(c.blueprint, c.eventCmd))
+	}
+	if _, exists := c.metadata[CLUSTER_DIRECTOR_STATUS]; !exists {
+		c.metadata[CLUSTER_DIRECTOR_STATUS] = ""
+	}
 	if _, exists := c.metadata[EXPLAIN_TARGET]; !exists {
 		c.metadata[EXPLAIN_TARGET] = ""
 	}
@@ -534,6 +540,12 @@ func getErrorType(err error) string {
 		return ""
 	}
 
+	errMsgExact := err.Error()
+	errMsg := strings.ToLower(errMsgExact)
+	if cat := getClusterDirectorErrorType(err, errMsg); cat != "" {
+		return cat
+	}
+
 	// Standard Go error checks
 	for _, m := range exactErrMatchers {
 		if errors.Is(err, m.target) {
@@ -550,8 +562,6 @@ func getErrorType(err error) string {
 		return ErrTypeNetwork
 	}
 
-	errMsgExact := err.Error()
-	errMsg := strings.ToLower(errMsgExact)
 	if cat := getExtendedErrorType(errMsgExact, errMsg); cat != "" {
 		return cat
 	}

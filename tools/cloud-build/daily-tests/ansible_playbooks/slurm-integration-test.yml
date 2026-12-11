@@ -79,7 +79,7 @@
     - name: Create Cluster with gcluster
       register: deployment
       changed_when: deployment.changed
-      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve
+      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve --export-to-cluster-director=false
       args:
         chdir: "{{ workspace }}"
       environment:
@@ -323,6 +323,9 @@
       until: initial_node_count.rc == 0
       retries: 60
       delay: 15
+
+    - name: Reset SSH connection so PAM creates home directory on mounted /home
+      ansible.builtin.meta: reset_connection
 
     - name: Add instance labels for spot instances
       ansible.builtin.include_tasks: tasks/add-instance-labels.yml

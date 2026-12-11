@@ -1,0 +1,36 @@
+{
+  "schema_version": "v1",
+  "timestamp": "2026-12-04T17:59:03Z",
+  "journey_id": "bcd10fe5-c869-499a-abfe-6c24496f143e",
+  "report_type": "PASS_REPORT",
+  "journey_status": "CLOSED",
+  "latest_detection_result": {
+    "status": "HEALTHY",
+    "pass_count": 66,
+    "no_result_count": 2,
+    "fail_count": 0,
+    "not_run_checks": [
+      {
+        "test_id": "dsx-hv-passive-check",
+        "checks": [
+          {
+            "entity": {
+              "node": {}
+            },
+            "check_id": "rdma_linkflap_fatal",
+            "result": "NO_RESULT",
+            "error": "the plugin reported no measurement for this check"
+          },
+          {
+            "entity": {
+              "node": {}
+            },
+            "check_id": "gpu_xid_79",
+            "result": "NO_RESULT",
+            "error": "the plugin reported no measurement for this check"
+          }
+        ]
+      }
+    ]
+  }
+}

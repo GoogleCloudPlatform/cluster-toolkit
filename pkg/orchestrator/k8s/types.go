@@ -20,11 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
-
-// KubeconfigLoader loads the merged client-go kubeconfig; injectable for hermetic tests.
-type KubeconfigLoader func() (*clientcmdapi.Config, error)
 
 // TPUSliceAPIGroupVersion is the group-level Kubernetes API path exposed by the tpu.google.com slice controller
 // (covers both v1alpha1 and v1beta1).
@@ -154,6 +150,7 @@ type PoolCapacity struct {
 	GPUType                string
 	GPUResourceName        string
 	InstanceTypeLabel      string
+	GPUProductLabelKey     string
 	GPUProductLabel        string
 	GKEAcceleratorLabel    string
 	GKETPUAcceleratorLabel string
@@ -167,16 +164,24 @@ type PoolCapacity struct {
 
 // SliceInfo describes a discovered slice.tpu.google.com Slice resource or node-derived slice.
 type SliceInfo struct {
-	Name          string
-	Namespace     string
-	TPUType       string
-	MachineType   string
-	Topology      string
-	State         string
-	Ready         bool
-	NodesPerSlice int
-	ChipsPerNode  int
-	PartitionIDs  []string
+	Name               string
+	Namespace          string
+	TPUType            string
+	MachineType        string
+	Topology           string
+	State              string
+	Ready              bool
+	Terminating        bool
+	ReadyMessage       string
+	NodesLabeled       bool
+	NodesLabeledKnown  bool
+	NodesLabeledReason string
+	OwnerName          string
+	OwnerNamespace     string
+	OwnerKind          string
+	NodesPerSlice      int
+	ChipsPerNode       int
+	PartitionIDs       []string
 }
 
 // PartitionTreeInfo describes a discovered partition.tpu.google.com PartitionTree resource.
@@ -215,8 +220,8 @@ type Inventory struct {
 	Pools     map[string]PoolCapacity
 	PoolNames []string
 
-	// CPUPoolCap and TPUPoolCap are tracked separately so mixed CPU control-plane + TPU worker
-	// clusters never let small CPU nodes override TPU worker pod sizing.
+	// CPUPoolCap and TPUPoolCap are tracked separately so mixed CPU control-plane +
+	// accelerator worker clusters never let small CPU nodes override accelerator pod sizing.
 	CPUPoolCap *PoolCapacity
 	TPUPoolCap *PoolCapacity
 
@@ -238,7 +243,6 @@ type nodeSignals struct {
 	hasTPUSliceLabels  bool
 	hasGKELabels       bool
 	hasPartitionLabels bool
-	poolControlPlane   map[string]bool
 	nodeSlices         map[string]*nodeSliceAgg
 }
 
@@ -306,6 +310,8 @@ type poolBuilder struct {
 	readyGPUType          string
 	allInstanceLabel      observedLabel
 	readyInstanceLabel    observedLabel
+	allGPUProductKey      observedLabel
+	readyGPUProductKey    observedLabel
 	allGPUProductLabel    observedLabel
 	readyGPUProductLabel  observedLabel
 	allGKEAccelLabel      observedLabel
@@ -325,30 +331,31 @@ type poolBuilder struct {
 }
 
 type nodeSnapshot struct {
-	ready             bool
-	cpuMilli          int64
-	memMiB            int
-	tpus              int
-	gpus              int
-	isTPU             bool
-	isGPU             bool
-	tpuType           string
-	gpuType           string
-	gpuResourceName   string
-	instanceTypeLabel string
-	gpuProductLabel   string
-	gkeAccelLabel     string
-	gkeTPUAccelLabel  string
-	machineType       string
-	poolKey           string
-	nodePool          string
-	topology          string
-	sliceName         string
-	hasTPUSlice       bool
-	hasGKE            bool
-	hasPartition      bool
-	controlPlane      bool
-	systemPool        bool
+	ready              bool
+	cpuMilli           int64
+	memMiB             int
+	tpus               int
+	gpus               int
+	isTPU              bool
+	isGPU              bool
+	tpuType            string
+	gpuType            string
+	gpuResourceName    string
+	instanceTypeLabel  string
+	gpuProductLabelKey string
+	gpuProductLabel    string
+	gkeAccelLabel      string
+	gkeTPUAccelLabel   string
+	machineType        string
+	poolKey            string
+	nodePool           string
+	topology           string
+	sliceName          string
+	hasTPUSlice        bool
+	hasGKE             bool
+	hasPartition       bool
+	controlPlane       bool
+	systemPool         bool
 }
 
 type crdDiscoveryResult struct {

@@ -4,7 +4,11 @@
 
 [Cluster Toolkit](https://cloud.google.com/cluster-toolkit) is an open-source software provided by Google Cloud that makes it easy to deploy AI/ML and high performance computing (HPC) environments following Google Cloud best practices.
 
-Cluster Toolkit is highly customizable and extensible, addressing the deployment needs of a broad range of workloads, such as compute, networking, and storage, in a repeatable manner.
+Cluster Toolkit is highly customizable and extensible, addressing the deployment needs of a broad range of workloads—provisioning compute, networking, and storage in a repeatable manner:
+
+- **LLM training, fine-tuning, and serving on Google Kubernetes Engine (GKE):** Provision multi-node GPU (`A3` H100/H200, `A4` B200, `A4X` GB200, `G4` RTX PRO 6000) and Cloud TPU (`v5e`, `v5p`, `v6e`, `TPU 7x`) clusters with GPUDirect Remote Direct Memory Access (RDMA), Kueue/JobSet job queuing, Managed Lustre parallel storage, and Cloud Storage FUSE bucket mounts. Submit distributed GPU/TPU training and fine-tuning jobs (such as Llama/Qwen and JAX/MaxText) with `gcluster job submit`, or deploy online model serving stacks (such as DeepSeek/vLLM) via Kubernetes manifests / `LeaderWorkerSet`.
+- **Slurm AI/ML and HPC clusters:** Deploy turnkey Slurm clusters on GPUs (`A3`, `A4`, `A4X`, `G4`), TPUs (`v5e`–`7x`), and HPC CPUs (`H4D` Cloud RDMA, `H3`, `C3`) for distributed training, scientific and engineering/EDA simulations (AlphaFold, GROMACS), and bursting on-prem HPC to the cloud.
+- **Cloud Batch and standalone VMs:** Repeatable blueprints for Message Passing Interface (MPI) jobs on Cloud Batch and standalone accelerator VMs.
 
 ## Detailed documentation and main components
 
@@ -19,12 +23,14 @@ The main components of Cluster Toolkit include:
 
 For more information, see [Google Cluster Toolkit overview](https://cloud.google.com/cluster-toolkit/docs/overview).
 
-### Why use Cluster Toolkit (`gcluster`) instead of raw `gcloud` or raw Terraform?
+### Why use Cluster Toolkit (`gcluster`) instead of raw `gcloud`, raw Terraform, or Vertex AI?
 
-- **Turnkey Multi-NIC GPUDirect RDMA for AI Hypercomputer (A3 Ultra, A4, A4X):** GPU clusters with 8 NICs require secondary RoCE/MRDMA VPCs, `GKENetworkParamSet` objects, NCCL `gib` installers, and Kueue Topology-Aware Scheduling (TAS) or Slurm topology plugins—none of which a single `gcloud container clusters create` or `gcloud compute instances create` command configures.
-- **Automatic Cross-Module Wiring (`use:`):** Connecting a VPC, Private Service Access, Managed Lustre / Filestore / GCS FUSE (`network_storage`), and multiple Slurm partitions or GKE node pools takes a single `use: [vpc, homefs]` line instead of hundreds of lines of manual Terraform variable/output plumbing.
-- **Staged Deployment Groups (`deployment_groups`):** Automatically sequences multi-stage infrastructure (`cluster-env` → `image` → `cluster`) so Packer image builds and Kubernetes/Helm providers never fail during `terraform plan` before the cluster exists.
-- **Fast Pre-Deploy Validation:** Validates YAML syntax, module inputs, enabled GCP APIs, quotas, zones, and reservations in seconds via `./gcluster expand` / `./gcluster create` before Terraform runs.
+| Approach | Best for | Key capabilities / trade-offs |
+| :--- | :--- | :--- |
+| **Cluster Toolkit (`gcluster`)** | Self-managed GKE, Slurm, and Batch clusters for multi-node LLM training/fine-tuning, serving, and HPC on Google Cloud GPUs/TPUs. | Turnkey blueprints wire multi-NIC RDMA VPCs, storage (Managed Lustre, Filestore, Cloud Storage FUSE), and schedulers (Kueue/JobSet, Slurm) with pre-deploy validation and unified GKE job submission (`gcluster job submit`). |
+| **Raw `gcloud` / manual YAML** | Single-node clusters or quick one-off experiments. | Does not automate multi-NIC GPU RDMA networking (RoCE/MRDMA VPCs, `GKENetworkParamSet` objects, and NCCL GPUDirect RDMA plugins) or topology-aware job scheduling (Kueue Topology-Aware Scheduling / Slurm topology plugins). |
+| **Raw Terraform** | Custom non-HPC/AI cloud infrastructure built from scratch. | Requires hundreds of lines of manual variable/output plumbing instead of declarative cross-module wiring (`use:`), lacks multi-stage deployment ordering (`deployment_groups`: environment → VM image → cluster), and skips `gcluster` pre-deploy API/quota/reservation validation. |
+| **Vertex AI (Managed)** | Fully managed endpoints or managed training jobs when you don't need cluster-level control. | Less control over custom GKE/Slurm topologies, self-managed Spot or DWS Flex Start node pools, Managed Lustre, custom schedulers/Kueue queues, or self-hosted serving stacks. |
 
 ## AI Hypercomputer
 
@@ -34,37 +40,58 @@ Cluster Toolkit is an integral part of [Google Cloud AI Hypercomputer](https://c
 
 To get started with Cluster Toolkit deployments, you can follow one of the following quickstart guides:
 
+- [Use Cluster Toolkit with AI coding agents](docs/ai-agent-quickstart.md) — end-to-end setup for GKE, Slurm, and Cloud Batch from your own project folder.
+- [Create an AI-optimized GKE cluster](https://cloud.google.com/ai-hypercomputer/docs/create/gke-ai-hypercompute).
 - [Deploy an HPC cluster with Slurm](https://docs.cloud.google.com/cluster-toolkit/docs/quickstarts/slurm-cluster).
-- [Create a self-managed Slurm cluster with an A4 VM](https://docs.cloud.google.com/cluster-toolkit/docs/quickstarts/create-a-slurm-cluster-with-a4).
+- [Create a self-managed Slurm cluster with an A4 (B200 GPU) VM](https://docs.cloud.google.com/cluster-toolkit/docs/quickstarts/create-a-slurm-cluster-with-a4).
 - [Create a Cloud RDMA-enabled HPC Slurm cluster with H4D instances](https://docs.cloud.google.com/cluster-toolkit/docs/quickstarts/create-a-slurm-cluster-h4d).
 
 ## Install Cluster Toolkit
 
-To create a cluster using Cluster Toolkit, you can use either Cloud Shell, or a workstation that is running Linux or macOS.
+Cluster Toolkit runs in Google Cloud Shell or on a local Linux, macOS, or Windows workstation.
 
-Cloud Shell is an interactive development and operations environment that is accessible from your web browser. If you use Cloud Shell, the following dependencies are already pre-installed and you don't need to manually install dependencies.
+- **Dependencies:** Google Cloud CLI (`gcloud`), Terraform, and Packer. Cloud Shell pre-installs all of them; on a local workstation, follow [Install dependencies](https://cloud.google.com/cluster-toolkit/docs/setup/install-dependencies) or let `gcluster deploy` download missing Terraform/Packer binaries when prompted (or pass `--download-dependencies`).
 
-If you want to work from a Linux or macOS client or workstation, you must follow the steps in [Install dependencies](https://cloud.google.com/cluster-toolkit/docs/setup/install-dependencies) before you continue.
+Choose one of three installation methods:
 
-You can use two different methods to install Cluster Toolkit:
+- [Using `uv`, `pipx`, or `pip` (PyPI)](#using-uv-pipx-or-pip-pypi) — best for Linux and macOS (or WSL2 on Windows) when working from your own project repo or using AI coding agents.
+- [Using the pre-built bundle (recommended)](#using-the-pre-built-bundle-recommended) — quick Linux/macOS CLI setup without Python tooling.
+- [Building from source](#building-from-source) — for contributors modifying `gcluster`.
 
-- [Using the pre-built bundle (recommended)](#using-the-pre-built-bundle-recommended)
-- [Building from source](#building-from-source)
+### Using `uv`, `pipx`, or `pip` (PyPI)
+
+Install the pre-built `gcluster` binary, example blueprints, runtime agent skills, and agent documentation (`AGENTS.md`, `llms.txt`, `llms-full.txt`) onto your `PATH` from PyPI:
+
+```bash
+# Linux and macOS (use a persistent install, not ephemeral uvx / pipx run)
+uv tool install google-cloud-cluster-toolkit
+# or:
+pipx install google-cloud-cluster-toolkit
+# or inside an active Python virtual environment:
+pip install google-cloud-cluster-toolkit
+
+gcluster --version
+
+# Optional: inside your project directory, install AI coding agent skills and guardrails
+gcluster init --append-instructions
+```
+
+When installed from PyPI, `gcluster` automatically resolves shipped blueprint paths such as `examples/hpc-slurm.yaml` from its packaged blueprints—you do not need a local `examples/` folder. PyPI wheels are currently built for Linux and macOS (`amd64` / `arm64`); on Windows, use WSL2 or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). To upgrade later, run `uv tool upgrade google-cloud-cluster-toolkit` (or `pipx upgrade google-cloud-cluster-toolkit`, or `pip install -U google-cloud-cluster-toolkit` in your virtual environment) and re-run `gcluster init` with the same flags you used originally (for example, `--append-instructions` or `--skills=user`) to refresh unmodified skills.
 
 ### Using the pre-built bundle (recommended)
 
-For the easiest setup, download the appropriate bundle for your operating system and architecture from the [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) page. These bundles include the pre-compiled `gcluster` binary, the `examples` folder, and the `community/examples` folder.
+For a quick Linux or macOS setup without Python tooling, download the appropriate bundle for your operating system and architecture from the [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) page. These bundles include the pre-compiled `gcluster` binary, the `examples` folder, and the `community/examples` folder.
 
 #### Bundle compatibility matrix
 
-The pre-built bundles are compiled for Linux and macOS execution environments and support the deployment of the following cluster operating systems.
+The pre-built bundles are compiled for Linux and macOS and support running `gcluster` on the following workstation operating systems.
 
 | Platform | Support Status | Notes |
 | :--- | :---: | :--- |
 | **Linux (amd64 / arm64)** | ✅ | Pre-compiled on Debian Bullseye. |
 | **Google Cloud Shell** | ✅ | Native support via the Linux amd64 binary. |
 | **macOS (amd64 / arm64)** | ✅ | Native support via the Mac binary. |
-| **Windows** | ⚠️ | Pre-built bundle not provided; please [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints using shell-based `local-exec` provisioners. |
+| **Windows** | ⚠️ | Pre-built bundle and native Windows PyPI wheels are not yet provided; install via WSL2 ([PyPI](#using-uv-pipx-or-pip-pypi) or Linux bundle) or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints that run local shell commands during deployment (Terraform `local-exec`). |
 
 1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases):
 
@@ -98,14 +125,23 @@ make
 > [!NOTE]
 > You must [install dependencies](https://cloud.google.com/cluster-toolkit/docs/setup/install-dependencies) (such as Go and Terraform) before building, otherwise the `make` command fails. On Windows (PowerShell / Command Prompt), build directly using `go build -o gcluster.exe .`.
 
+## Use with AI coding agents
+
+Cluster Toolkit includes built-in agent skills, offline blueprint/module inspection (`gcluster explain`), and safety guardrails for AI coding agents supporting the open [Agent Skills](https://agentskills.io) format. For the full step-by-step walkthrough, see the [AI Coding Agent Quickstart](docs/ai-agent-quickstart.md):
+
+- **Inside any project repo:** After installing `gcluster` (from PyPI, a release bundle with packaged skills, or a source checkout—for bundles or checkouts, add the folder to `PATH` or invoke `gcluster` by its full path), run `gcluster init --append-instructions` to install packaged skills into `.agents/skills/` and `.claude/skills/` and safely add the guardrail block to your existing project instruction files (`GEMINI.md`, `CLAUDE.md`, `AGENTS.md`, creating `AGENTS.md` if none exist). Pass `--skills=user` (without `--append-instructions`) to install skills globally in your home directory instead.
+- **Inside a cloned `cluster-toolkit` repo:** Coding agents automatically load [`AGENTS.md`](AGENTS.md) and [`skills/`](skills/README.md), including `cluster-blueprint-assistant`, `cluster-job-submit`, `gke-kueue-debugging`, and `xpk-to-clustertoolkit`.
+- **Built-in guardrails:** Agents discover templates via `gcluster explain`, keep overrides in separate `deployment.yaml` files (left untracked in a cloned `cluster-toolkit` repo, tagged with `ai_assisted: true` for telemetry/billing attribution) without modifying shipped blueprints or running `terraform` directly, and ask for explicit confirmation before creating, mutating, or destroying cloud resources. See [`AGENTS.md`](AGENTS.md) and [`llms.txt`](llms.txt).
+
 ## Prerequisites
 
 Before deploying your first cluster, ensure the following are configured in your Google Cloud project.
 
 ### Enable APIs
 
-Several APIs must be enabled to deploy your cluster. While Terraform identifies missing APIs during `terraform apply`, enabling them upfront saves time. Required APIs typically include:
+Several APIs must be enabled to deploy your cluster. While missing APIs are detected during deployment, enabling them upfront saves time. Required APIs typically include:
 - Compute Engine API (`compute.googleapis.com`)
+- Kubernetes Engine API (`container.googleapis.com`) for GKE clusters
 - Managed Lustre API (`lustre.googleapis.com`) and Service Networking API (`servicenetworking.googleapis.com`) for AI Hypercomputer GPU/TPU blueprints
 - Filestore API (`file.googleapis.com`)
 - Cloud Storage API (`storage.googleapis.com`)
@@ -176,7 +212,8 @@ After installing `gcluster`, you can deploy, manage, and destroy infrastructure 
 
 | Command | Description |
 | :--- | :--- |
-| `./gcluster explain [MODULE \| BLUEPRINT \| SPECS...] [-f text\|yaml\|json]` | List available blueprints/modules, inspect required APIs, variables, and `use:` wiring, or match specs to the closest blueprint. |
+| `./gcluster explain [MODULE \| BLUEPRINT \| SPECS...] [-f text\|yaml\|json]` | List available blueprints/modules, inspect required APIs, variables, and `use:` wiring, or match hardware/workload prompts (e.g. `"fine-tune llama 70B"`, `slurm a3-ultra lustre`) to the closest blueprint with GPU/TPU High Bandwidth Memory (HBM) sizing guidance. |
+| `gcluster init [--skills=project [--append-instructions] \| --skills=user] [--force]` | Install or refresh packaged agent skills into project or user skill directories (`.agents/skills/`, `.claude/skills/`). |
 | `./gcluster deploy (<DEPLOYMENT_DIR> \| <BLUEPRINT_FILE>) [-d <DEPLOYMENT_FILE>]` | Create (if given a blueprint) and deploy all resources in a deployment directory. |
 | `./gcluster create <BLUEPRINT_FILE> [-d <DEPLOYMENT_FILE>]` | Generate a self-contained Terraform/Packer deployment directory from a blueprint. |
 | `./gcluster expand <BLUEPRINT_FILE> [-d <DEPLOYMENT_FILE>]` | Expand and validate a blueprint without writing the deployment directory. |
@@ -342,12 +379,13 @@ A cluster blueprint is the core configuration file (YAML) for your deployment. C
 
 ## Documentation guides (`docs/`)
 
-- **GPU & AI Hypercomputer:** [GPU Support](docs/gpu-support.md)
+- **GPU & AI Hypercomputer:** [GPU Support](docs/gpu-support.md), [ML Diagnostics](docs/ml-diagnostics.md)
 - **GKE Orchestration & Workloads:** [Gcluster Job Submission Guide](docs/gcluster_job_guide.md), [Advanced GKE Infrastructure Features](docs/gke-advanced-features.md), [GKE Cluster Management](docs/gke-cluster-management.md), [Migrating from XPK to Cluster Toolkit](docs/migration/xpk_to_clustertoolkit.md)
 - **Slurm on GCP:** [Slurm GCP Support](docs/slurm-gcp-support.md), [Slurm Advanced Features](docs/slurm-advanced-features.md), [Slurm Image Upgrade](docs/slurm-image-upgrade.md), [Slurm Topology](docs/slurm-topology.md), [Slurm DWS Flex-Start](docs/slurm-dws-flex.md), [Slurm DWS Calendar Mode](docs/slurm-dws-calendar.md), [Slurm Native Auth Migration](docs/slurm-native-auth-migration-guide.md), [CHS Slurm](docs/CHS-Slurm.md), [Hybrid Slurm Cluster](docs/hybrid-slurm-cluster/README.md), [Slurm Troubleshooting](docs/slurm-troubleshooting.md)
 - **Storage, Images & Batch:** [Network Storage](docs/network_storage.md), [VM Images](docs/vm-images.md), [Custom Image Building](docs/image-building.md), [Cloud Batch](docs/batch.md)
 - **Validation & Module Authoring:** [Blueprint Validation](docs/blueprint-validation.md), [Module Guidelines](docs/module-guidelines.md)
-- **LLM & AI Assistant Indexes:** [`llms.txt`](llms.txt) (concise index) and [`llms-full.txt`](llms-full.txt) (complete blueprint and module reference)
+- **Cluster Director:** [Export deployments to Cluster Director](docs/cluster-director.md)
+- **AI Coding Agents & LLM Indexes:** [AI Coding Agent Quickstart](docs/ai-agent-quickstart.md), [`llms.txt`](llms.txt) (concise index), and [`llms-full.txt`](llms-full.txt) (complete blueprint and module reference)
 
 ## Billing reports
 
