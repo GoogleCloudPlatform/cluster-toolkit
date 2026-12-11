@@ -107,6 +107,8 @@ func (g *GKEOrchestrator) resetSubmissionSession() {
 func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 	job.GKENamespace = strings.TrimSpace(job.GKENamespace)
 	job.Pathways.RunSPSWorkload = strings.TrimSpace(job.Pathways.RunSPSWorkload)
+	job.Pathways.ColocatedPythonSidecarImage = strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage)
+	job.GkeCustomTemplatesPath = strings.TrimSpace(job.GkeCustomTemplatesPath)
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	g.client.Namespace = job.GKENamespace
@@ -246,7 +248,7 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 			return err
 		}
 	}
-	if err := validateGKEJobMounts(sm, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != ""); err != nil {
+	if err := validateGKEJobMounts(sm, job.RawMounts, job.IsPathwaysJob, job.Pathways.HasColocatedSidecar()); err != nil {
 		return err
 	}
 	if err := validateTelemetryFlags(job, g.client.Getenv()); err != nil {

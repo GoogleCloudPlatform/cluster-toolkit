@@ -77,7 +77,8 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-func isPVCMountSource(src string) bool {
+// IsPVCMountSource reports whether src names an existing PersistentVolumeClaim (not a host path or URI scheme).
+func IsPVCMountSource(src string) bool {
 	first, _, _ := strings.Cut(src, "/")
 	return !strings.HasPrefix(src, "/") && !strings.Contains(first, ":")
 }
@@ -839,7 +840,7 @@ func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReq
 			firstFilestore = pm.Src
 		case strings.HasPrefix(pm.Src, "nfs://") && firstNFS == "":
 			firstNFS = pm.Src
-		case isPVCMountSource(pm.Src):
+		case IsPVCMountSource(pm.Src):
 			recordUserPVCRequest(&pvcReqs, idxByClaim, pm)
 		}
 	}
