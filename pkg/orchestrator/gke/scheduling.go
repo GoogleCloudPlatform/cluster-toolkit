@@ -192,16 +192,27 @@ func parseAffinityValues(k string, v string) ([]string, error) {
 // GetTopologyAnnotation returns the GKE and Kueue topology annotations for the given topology and slice count.
 // It dynamically selects the appropriate Kueue annotation key based on whether it is a single-slice or multi-slice job.
 func GetTopologyAnnotation(topology string, machineType string, numSlices int, nodesPerSlice int) map[string]string {
+	topology = strings.ToLower(strings.TrimSpace(topology))
 	if topology == "" {
 		return nil
 	}
 
-	annotationKey := "kueue.x-k8s.io/podset-required-topology"
 	annotations := map[string]string{
 		"cloud.google.com/gke-tpu-slice-topology": topology,
 	}
+	isTPU7x := strings.Contains(strings.ToLower(machineType), "tpu7x")
+	_, isTwisted := config.StripTwistedTopology(topology)
+	// TPU 7x super-slices (> 1 cube / > 64 chips) and twisted topologies do not have a
+	// cloud.google.com/gke-tpu-partition-<topology>-id node label. Leave Kueue TAS
+	// annotations to the Kueue slice controller's mutating webhook (mjobset.kb.io) so
+	// dry-run manifests do not contain non-existent partition labels or wrong slice sizes.
+	if isTwisted || (isTPU7x && calculateChipsFromTopology(topology) > 64) {
+		return annotations
+	}
+
+	annotationKey := "kueue.x-k8s.io/podset-required-topology"
 	partitionValue := fmt.Sprintf("%s%s-id", tpuSliceLabelPrefix, topology)
-	if strings.Contains(strings.ToLower(machineType), "tpu7x") {
+	if isTPU7x {
 		partitionValue = fmt.Sprintf("%s%s-id", tpuPartitionLabelPrefix, topology)
 	}
 	if numSlices > 1 {

@@ -49,6 +49,7 @@ func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, t
 
 	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
 	queue := strings.TrimSpace(queueName)
+	topology = strings.ToLower(strings.TrimSpace(topology))
 	cacheKey := dynamicSlicingCacheKey(computeType, topology, ns, queue)
 	if val, ok := g.dynamicSlicingCache[cacheKey]; ok {
 		return val, nil
@@ -100,7 +101,7 @@ func confirmDynamicSlicingTopology(topology, machineType, source string) (bool, 
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName string) (bool, error) {
-	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") {
+	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") || config.AcceleratorsPerVM(requestedMachineName) != 4 {
 		return false, nil
 	}
 	hasTopos, err := g.hasSlicingTopologies()
@@ -469,13 +470,18 @@ func (g *GKEOrchestrator) checkDynamicSlicingViaGKE() (bool, string) {
 }
 
 func validateTPU7xTopology(topology string, machineType string) error {
-	if topology == "" {
+	trimmed := strings.TrimSpace(topology)
+	if trimmed == "" {
 		return fmt.Errorf("topology must be specified explicitly via --topology flag for TPU 7x dynamic slicing")
 	}
-	if !config.TopologyRegex.MatchString(topology) {
-		return fmt.Errorf("invalid topology format %s", topology)
+	baseTopology, err := config.ValidateTPU7xTwistedTopology(trimmed, machineType)
+	if err != nil {
+		return err
 	}
-	return config.Validate3DTopology(topology, machineType, true)
+	if !config.TopologyRegex.MatchString(baseTopology) {
+		return fmt.Errorf("invalid topology format %s", trimmed)
+	}
+	return config.Validate3DTopology(trimmed, machineType, true)
 }
 
 func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noMatchMsg string, checked, detected *bool, match func(unstructured.Unstructured) bool) (bool, error) {

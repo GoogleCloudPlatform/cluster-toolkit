@@ -409,6 +409,7 @@ func (g *GKEOrchestrator) resolveMachineTypeViaLazyCapacity(computeType string) 
 }
 
 func (g *GKEOrchestrator) resolveTPURequirements(job *orchestrator.JobDefinition) (isDynamicSlicing bool, isStaticSlicing bool, err error) {
+	job.Topology = strings.ToLower(strings.TrimSpace(job.Topology))
 	isTPU7x := strings.Contains(strings.ToLower(job.MachineType), "tpu7x")
 	if isTPU7x && job.Topology == "" {
 		return false, false, fmt.Errorf("topology must be specified explicitly via --topology flag for TPU 7x machine type %s", job.MachineType)
@@ -845,13 +846,21 @@ func (g *GKEOrchestrator) queryAllMachineTypes() []string {
 	return slices.Collect(maps.Keys(uniqueMap))
 }
 
+func requireDynamicSlicingForTwisted(topology string) error {
+	if _, isTwisted := config.StripTwistedTopology(topology); isTwisted {
+		return fmt.Errorf("twisted topology %q requires TPU 7x dynamic slicing (PROVISION_ONLY workload policy and Kueue slice AdmissionCheck)", topology)
+	}
+	return nil
+}
+
 func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (string, bool, error) {
 	if g.topologyCache == nil {
 		g.topologyCache = make(map[string]cachedTopology)
 	}
 
 	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
-	cacheKey := job.ComputeType + ":" + job.Topology + ":" + job.MachineType + ":" + ns + ":" + strings.TrimSpace(job.KueueQueueName)
+	normTopo := strings.ToLower(strings.TrimSpace(job.Topology))
+	cacheKey := job.ComputeType + ":" + normTopo + ":" + job.MachineType + ":" + ns + ":" + strings.TrimSpace(job.KueueQueueName)
 	if val, ok := g.topologyCache[cacheKey]; ok {
 		return val.topology, val.isDynamicSlicing, nil
 	}
@@ -864,12 +873,16 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		g.topologyCache[cacheKey] = cachedTopology{topology: top, isDynamicSlicing: true}
 		return top, true, nil
 	}
+	if err := requireDynamicSlicingForTwisted(normTopo); err != nil {
+		return "", false, err
+	}
 
-	if job.Topology == "" {
+	if normTopo == "" {
 		topo, err := config.ResolveTopologyForChips(job.ComputeType, job.MachineType)
 		if err == nil {
 			logging.Info("Auto-resolved topology %s for shorthand %s", topo, job.ComputeType)
 			job.Topology = topo
+			normTopo = topo
 		} else {
 			if !strings.Contains(err.Error(), "invalid accelerator type format") {
 				return "", false, err
@@ -891,7 +904,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		// We ignore the error and fall back to resolving without size restriction.
 		requestedChips, _ = strconv.Atoi(parts[1])
 	}
-	res, err := g.selectTopology(job.Topology, topologies, job.MachineType, requestedChips)
+	res, err := g.selectTopology(normTopo, topologies, job.MachineType, requestedChips)
 	if err == nil {
 		g.topologyCache[cacheKey] = cachedTopology{topology: res, isDynamicSlicing: false}
 	}
@@ -899,13 +912,17 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 }
 
 func calculateChipsFromTopology(topology string) int {
-	parts := strings.Split(topology, "x")
+	base, _ := config.StripTwistedTopology(topology)
+	if base == "" {
+		return 0
+	}
 	chips := 1
-	for _, p := range parts {
-		n, _ := strconv.Atoi(p)
-		if n > 0 {
-			chips *= n
+	for _, p := range strings.Split(base, "x") {
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 {
+			return 0
 		}
+		chips *= n
 	}
 	return chips
 }
@@ -989,12 +1006,13 @@ func (g *GKEOrchestrator) resolveDynamicSlicingTopology(job *orchestrator.JobDef
 	}
 	if active {
 		logging.Info("Dynamic-slicing detected. Skipping strict physical state queries for topology.")
-		if job.Topology != "" {
-			if err := config.Validate3DTopology(job.Topology, job.MachineType, true); err != nil {
+		topo := strings.ToLower(strings.TrimSpace(job.Topology))
+		if topo != "" {
+			if err := config.Validate3DTopology(topo, job.MachineType, true); err != nil {
 				return "", true, err
 			}
-			logging.Info("Validated provided Topology (Dynamic-Slicing): %s", job.Topology)
-			return job.Topology, true, nil
+			logging.Info("Validated provided Topology (Dynamic-Slicing): %s", topo)
+			return topo, true, nil
 		}
 		return "", true, nil
 	}
