@@ -654,14 +654,23 @@ variable "extra_nfs_client_cidrs" {
   description = <<-EOD
     Additional IPv4 CIDR ranges allowed to mount NFS exports from the controller
     (/home, /opt/apps, the Slurm key directory and other controller-hosted
-    network storage). By default exports are limited to the primary subnetwork
-    ranges of the controller, login nodes, nodesets and dynamic nodesets
-    (nodeset_dyn). Add ranges here for clients in other subnetworks, such as GKE
-    nodesets outside the cluster's exported subnetworks, externally managed
-    dynamic nodes, or hosts in peered VPCs that must mount controller storage.
-    Entries must be canonical IPv4 CIDR ranges of /8 or narrower (no host bits
-    or leading zeros). When create_nfs_firewall_rules is true, this also opens a
-    CIDR-wide priority-998 firewall allow rule for these ranges. After changing
+    network storage) and, when `create_nfs_firewall_rules` is `true`, allowed
+    through a CIDR-wide priority-998 VPC firewall allow rule on the controller's
+    primary VPC (`nic0`). By default exports are limited to the primary
+    subnetwork ranges of the controller, login nodes, nodesets and dynamic
+    nodesets (`nodeset_dyn`). Add ranges here for clients that need both NFS
+    export access and a CIDR-wide priority-998 firewall allow rule, such as
+    untagged externally managed dynamic nodes or hosts in peered VPCs (including
+    peered GKE clusters, since `source_tags` do not cross VPC peering). For
+    clients already covered by a same-VPC tag-scoped firewall rule (such as
+    same-VPC GKE nodesets in a separate subnetwork or tagged dynamic nodes), or
+    for Private Service Connect consumer networks reaching the controller via
+    `controller_network_attachment` (which arrives on `nic1` and is governed by
+    consumer-VPC firewall rules), use `extra_nfs_export_cidrs` instead so no
+    CIDR-wide firewall rule is opened on the controller's primary VPC. Listing a
+    range in both variables still opens the firewall allow rule when
+    `create_nfs_firewall_rules` is `true`. Entries must be canonical IPv4 CIDR
+    ranges of /8 or narrower (no host bits or leading zeros). After changing
     this on a running cluster, redeploy and then run
     `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
     controller to update its exports.
@@ -689,6 +698,51 @@ variable "extra_nfs_client_cidrs" {
   }
 }
 
+variable "extra_nfs_export_cidrs" {
+  description = <<-EOD
+    Additional IPv4 CIDR ranges added to the controller's NFS exports
+    (`/etc/exports.d/slurm.exports`) without creating a CIDR-wide VPC firewall
+    allow rule. Use this when clients live outside the cluster's exported
+    subnetworks and either already have same-VPC tag-scoped or operator-managed
+    (priority 998 or less) firewall access to the controller — such as a
+    same-VPC `gke-nodeset` in a separate subnetwork (add its primary IPv4 node
+    range, not secondary Pod/Service ranges, when `create_nfs_firewall_rule` is
+    `true` or covered by your own allow rule) or externally managed dynamic
+    nodes in the controller's VPC tagged with the Slurm cluster name — or reach
+    the controller over a Private Service Connect `controller_network_attachment`
+    (which arrives on `nic1` and is governed by consumer-VPC firewall rules).
+    Clients in peered VPCs cannot use `source_tags` and still require
+    `extra_nfs_client_cidrs`. Listing a range in both `extra_nfs_export_cidrs`
+    and `extra_nfs_client_cidrs` still opens the firewall allow rule when
+    `create_nfs_firewall_rules` is `true`. Entries must be canonical IPv4 CIDR
+    ranges of /8 or narrower (no host bits or leading zeros). After changing
+    this on a running cluster, redeploy and then run
+    `sudo /slurm/scripts/setup_network_storage.py --refresh-exports` on the
+    controller to update its exports.
+    EOD
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for c in var.extra_nfs_export_cidrs : try(cidrsubnet(c, 0, 0) == c, false)])
+    error_message = "Each entry in extra_nfs_export_cidrs must be a canonical CIDR range with no leading zeros or host bits set, e.g. 10.0.0.0/16."
+  }
+
+  validation {
+    condition     = alltrue([for c in var.extra_nfs_export_cidrs : !can(regex(":", c))])
+    error_message = "extra_nfs_export_cidrs supports IPv4 ranges only."
+  }
+
+  validation {
+    condition = alltrue([
+      for c in var.extra_nfs_export_cidrs :
+      !try(cidrsubnet(c, 0, 0) == c, false) || can(regex(":", c)) || try(tonumber(split("/", c)[1]), 0) >= 8
+    ])
+    error_message = "extra_nfs_export_cidrs must not contain ranges broader than /8; such ranges would export controller storage to (nearly) every host."
+  }
+}
+
 variable "nfs_export_root_squash" {
   description = <<-EOD
     If true, export cluster-internal controller mounts (/home, /opt/apps and
@@ -710,10 +764,11 @@ variable "create_nfs_firewall_rules" {
   description = <<-EOD
     If true, create VPC firewall rules that allow NFS traffic (TCP/UDP ports
     111, 2049 and 20048) to the controller only from instances tagged with the
-    Slurm cluster name and from extra_nfs_client_cidrs, and deny it from all
-    other sources. Set to false if you manage firewall rules yourself, for
-    example in a Shared VPC where the deployer cannot create firewall rules in the
-    host project.
+    Slurm cluster name and from `extra_nfs_client_cidrs`, and deny it from all
+    other sources (ranges in `extra_nfs_export_cidrs` are added to NFS exports
+    only, without a CIDR-wide firewall allow rule). Set to false if you manage
+    firewall rules yourself, for example in a Shared VPC where the deployer
+    cannot create firewall rules in the host project.
     EOD
   type        = bool
   default     = true
