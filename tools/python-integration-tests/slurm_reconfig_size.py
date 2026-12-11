@@ -27,10 +27,21 @@ class SlurmReconfigureSize(test.SlurmTest):
     def runTest(self):
         # Check 5 nodes are available
         self.assert_equal(len(self.get_nodes()), 5)
-        
-        self.deployment = Deployment(SlurmReconfigureSize.RECONFIG_BP)
-        self.deployment.deploy()
-        
+        initial_cd_state = self.deployment._cd_export_state
+        self.assertIsNotNone(
+            initial_cd_state,
+            "Expected initial deployment to export to Cluster Director",
+        )
+
+        reconfig_deployment = Deployment(SlurmReconfigureSize.RECONFIG_BP)
+        reconfig_deployment.deploy()
+        self.deployment = reconfig_deployment
+        self.assert_equal(
+            self.deployment._cd_export_state,
+            initial_cd_state,
+            "Expected in-place reconfig to preserve Cluster Director export identity",
+        )
+
         # Wait 90 seconds for reconfig
         time.sleep(90)
 

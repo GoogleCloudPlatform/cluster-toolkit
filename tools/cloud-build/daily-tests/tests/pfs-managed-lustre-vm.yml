@@ -32,3 +32,8 @@ custom_vars:
   num_slurm_nodes: 1
   mounts:
   - /lustre
+# Exercise the implicit default (no --export-to-cluster-director flag) end-to-end.
+cluster_director_export_mode: implicit
+cluster_director_min_networks: 1
+cluster_director_expected_storage_types:
+- lustre
