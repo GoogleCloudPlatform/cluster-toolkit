@@ -267,13 +267,51 @@ variable "gpu_operator" {
 }
 
 variable "nvidia_dra_driver" {
-  description = "Installs [Nvidia DRA driver](https://github.com/NVIDIA/k8s-dra-driver-gpu) which supports Dynamic Resource Allocation for NVIDIA GPUs in Kubernetes"
+  description = "Installs [Nvidia DRA driver](https://github.com/NVIDIA/k8s-dra-driver-gpu) which supports Dynamic Resource Allocation for NVIDIA GPUs in Kubernetes. Any `tolerations` specified are appended to the default GPU and arm64 tolerations on the `kubeletPlugin` DaemonSet."
   type = object({
     install          = optional(bool, false)
     version          = optional(string, "v25.3.0")
     accelerator_type = optional(string, "nvidia-gb200")
+    tolerations = optional(list(object({
+      key      = optional(string, null)
+      operator = optional(string, null)
+      value    = optional(string, null)
+      effect   = optional(string, null)
+    })), [])
   })
   default = {}
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.nvidia_dra_driver.tolerations, null) != null ? var.nvidia_dra_driver.tolerations : []) :
+      t.operator == null || contains(["Equal", "Exists"], t.operator)
+    ])
+    error_message = "Each nvidia_dra_driver.tolerations entry must have operator 'Equal', 'Exists', or null."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.nvidia_dra_driver.tolerations, null) != null ? var.nvidia_dra_driver.tolerations : []) :
+      t.effect == null || t.effect == "" || contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)
+    ])
+    error_message = "Each nvidia_dra_driver.tolerations entry must have a Kubernetes effect ('NoSchedule', 'PreferNoSchedule', 'NoExecute'), empty string, or null (not GKE taint spellings such as 'NO_SCHEDULE')."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.nvidia_dra_driver.tolerations, null) != null ? var.nvidia_dra_driver.tolerations : []) :
+      !(t.operator == "Exists" && t.value != null && t.value != "")
+    ])
+    error_message = "nvidia_dra_driver.tolerations entries with operator 'Exists' must not set a non-empty value."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in(try(var.nvidia_dra_driver.tolerations, null) != null ? var.nvidia_dra_driver.tolerations : []) :
+      !((t.key == null || t.key == "") && t.operator != "Exists")
+    ])
+    error_message = "nvidia_dra_driver.tolerations entries with an empty or omitted key must set operator to 'Exists'."
+  }
 }
 
 variable "gib" {
