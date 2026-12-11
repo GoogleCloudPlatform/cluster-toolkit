@@ -2614,8 +2614,8 @@ blueprints:
     project_id: null
     region: null
     slurm_cluster_name: null
-    source_image_family: aci-gpu-u2204-cuda-130-nvidia-580-amd64
-    source_image_project_id: advanced-compute-images
+    source_image_family: ubuntu-2204-lts
+    source_image_project_id: ubuntu-os-cloud
     sys_net_range: 172.16.0.0/16
     tcpx_kernel_login: null
     tcpx_kernel_password: null
