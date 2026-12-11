@@ -24,6 +24,7 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
 
 	compute "google.golang.org/api/compute/v1"
@@ -116,7 +117,7 @@ func TestProcessNodePoolCapacity_Hyperthreading(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockExecutor := NewMockExecutor(tt.mockResponses)
+			mockExecutor := k8stest.NewMockExecutor(tt.mockResponses)
 			orc := newTestGKEOrchestrator(mockExecutor)
 			orc.projectID = "mock-project"
 			orc.machineTypeToThreadsPerCore = make(map[string]string)
@@ -343,7 +344,7 @@ func TestProcessNodePoolCapacity_FlavorsAndLabels(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockExecutor := NewMockExecutor(tt.mockResponses)
+			mockExecutor := k8stest.NewMockExecutor(tt.mockResponses)
 			orc := newTestGKEOrchestrator(mockExecutor)
 			orc.projectID = "mock-project"
 			orc.resolvedHeadNodePool = tt.resolvedHeadNodePool
@@ -387,7 +388,7 @@ func TestCalculateClusterCapacity_MultipleCPUPools(t *testing.T) {
 			{ExitCode: 0, Stdout: `{"guestCpus": 4, "memoryMb": 16384}`},
 		},
 	}
-	mockExecutor := NewMockExecutor(mockResponses)
+	mockExecutor := k8stest.NewMockExecutor(mockResponses)
 	orc := newTestGKEOrchestrator(mockExecutor)
 	orc.projectID = "test-project"
 
@@ -511,7 +512,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolPreflight(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 			orc.clusterDesc = gkeCluster{NodePools: tt.pools}
 			job := &orchestrator.JobDefinition{
 				ClusterName:     "test-cluster",
@@ -537,7 +538,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolCapacity(t *testing.T) {
 	setupMockMachineConfig(t)
 
 	t.Run("scale-to-zero cpu-np with autoscaling enabled (min=0, max>0) succeeds and creates pathways-flavor", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.machineCapCache["n2-standard-16:us-central1-a"] = MachineTypeCap{GuestCpus: 16, MemoryMb: 65536}
 		orc.clusterDesc = gkeCluster{
 			NodePools: []gkeJobNodePool{{
@@ -568,7 +569,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolCapacity(t *testing.T) {
 	})
 
 	t.Run("autoDetectCPUNodePool prefers pool with capacity over 0-node disabled pool", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc = gkeCluster{
 			NodePools: []gkeJobNodePool{
 				{
@@ -671,7 +672,7 @@ func TestPrepareClusterMetadata_ZeroMachineTypeAPICalls(t *testing.T) {
 			return nil, errors.New("unexpected API call")
 		},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.projectID = "test-proj"
 	orc.machineTypeClient = mtClient
 	orc.clusterDesc = gkeCluster{
@@ -750,7 +751,7 @@ func TestCalculateClusterCapacity_ConcurrentPrefetchDeduplicates(t *testing.T) {
 			}
 		},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.projectID = "test-proj"
 	orc.machineTypeClient = mtClient
 	orc.clusterDesc = gkeCluster{
@@ -795,7 +796,7 @@ func TestCalculateClusterCapacity_ErrorRollbackPreservesMetadata(t *testing.T) {
 			return &compute.MachineType{Name: mt, GuestCpus: 32, MemoryMb: 131072}, nil
 		},
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.projectID = "test-proj"
 	orc.machineTypeClient = mtClient
 	// Put broken-pool BEFORE good-gpu so the capacity loop fails before touching good-gpu,
@@ -853,7 +854,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 				return &compute.MachineType{Name: mt, GuestCpus: 16, MemoryMb: 65536}, nil
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.projectID = "test-proj"
 		orc.machineTypeClient = mtClient
 		orc.clusterDesc = gkeCluster{
@@ -872,7 +873,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 
 	t.Run("pre-populated Flavors skips API call and marks resolved", func(t *testing.T) {
 		mtClient := &countingMachineTypeClient{}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.machineTypeClient = mtClient
 		orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 8}}}
 		orc.clusterDesc = gkeCluster{
@@ -888,7 +889,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 
 	t.Run("empty node pools without NAP skips API call and marks resolved", func(t *testing.T) {
 		mtClient := &countingMachineTypeClient{}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.machineTypeClient = mtClient
 		if err := orc.ensureClusterCapacity(); err != nil {
 			t.Fatalf("ensureClusterCapacity() err = %v", err)
@@ -955,7 +956,7 @@ func TestPrefetchPoolMachineCapabilities_ConcurrencyBoundAndLogOrder(t *testing.
 			Config:           gkeNodePoolConfig{MachineType: fmt.Sprintf("n2-standard-%d", i+2)},
 		}
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.projectID = "test-proj"
 	orc.machineTypeClient = mtClient
 	orc.clusterDesc = gkeCluster{
@@ -1001,7 +1002,7 @@ func assertDiscoveryLogsInOrder(t *testing.T, out string, poolCount int, zones [
 func TestPrepareClusterMetadata_SkipsZeroNodesAndSeedsIntegratedAccelerators(t *testing.T) {
 	setupMockMachineConfig(t)
 	mtClient := &countingMachineTypeClient{}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.machineTypeClient = mtClient
 	orc.clusterDesc = gkeCluster{
 		NodePools: []gkeJobNodePool{
@@ -1056,7 +1057,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				return &compute.MachineType{Name: mt, GuestCpus: 16, MemoryMb: 65536}, nil
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.projectID = "test-proj"
 		orc.machineTypeClient = mtClient
 		orc.resolvedHeadNodePool = "head-pool"
@@ -1086,7 +1087,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				return &compute.MachineType{Name: mt, GuestCpus: 16, MemoryMb: 65536}, nil
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.projectID = "test-proj"
 		orc.machineTypeClient = mtClient
 		cluster := gkeCluster{
@@ -1125,7 +1126,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 				return &compute.MachineType{Name: mt, GuestCpus: 16, MemoryMb: 65536}, nil
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.projectID = "test-proj"
 		orc.machineTypeClient = mtClient
 		orc.napEnabled = true
@@ -1152,7 +1153,7 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 }
 
 func TestPathwaysHeadPool_RejectsIntegratedAcceleratorPools(t *testing.T) {
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.clusterDesc = gkeCluster{
 		NodePools: []gkeJobNodePool{
 			{Name: "cpu-np-a3", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "a3-highgpu-8g"}},
@@ -1260,9 +1261,9 @@ func TestGetNodeCount(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{
-				clusterZones: tt.locations,
-			}
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.clusterZones = tt.locations
+			})
 			result := orc.getNodeCount(tt.np)
 			if result != tt.expected {
 				t.Errorf("getNodeCount() = %d, expected %d", result, tt.expected)

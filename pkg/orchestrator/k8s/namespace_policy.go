@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package gke
+package k8s
 
 import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
-	"hpc-toolkit/pkg/orchestrator/k8s"
 	"maps"
 	"slices"
 	"strings"
@@ -49,17 +48,15 @@ func (s limitRangeSummary) satisfies(res corev1.ResourceName, requireLimit bool)
 	return s.known && (s.defaults[res] || (!requireLimit && s.defaultReqs[res]))
 }
 
-const customTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
-
 // checkNamespaceResourcePolicies warns on namespace LimitRange/ResourceQuota conflicts for pods
 // with unbounded CPU/memory; warn-only so mutating webhooks or globalDefault PriorityClasses are never blocked.
-func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string) {
+func (c *Client) checkNamespaceResourcePolicies(manifestContent string) {
 	pods := collectWorkloadPods(manifestContent)
 	if !anyPodHasUnboundedCPUMem(pods) {
 		return
 	}
-	ns := strings.TrimSpace(g.namespace)
-	kc, listNS, ok := g.policyPreflightTarget(ns)
+	ns := strings.TrimSpace(c.Namespace)
+	kc, listNS, ok := c.policyPreflightTarget(ns)
 	if !ok {
 		return
 	}
@@ -101,23 +98,23 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 	}
 }
 
-func (g *GKEOrchestrator) policyPreflightTarget(ns string) (KubeClient, string, bool) {
-	kc := g.usableKubeClient()
+func (c *Client) policyPreflightTarget(ns string) (KubeClient, string, bool) {
+	kc := c.UsableKubeClient()
 	if kc == nil {
 		return nil, "", false
 	}
 	if ns != "" {
 		return kc, ns, true
 	}
-	if strings.TrimSpace(g.kubeContext) != "" {
-		pinned, ok := g.pinnedContextNamespace()
+	if strings.TrimSpace(c.KubeContext) != "" {
+		pinned, ok := c.pinnedContextNamespace()
 		if !ok || strings.TrimSpace(pinned) == "" {
-			logging.Warn("Could not resolve namespace for pinned context %q during resource policy preflight; skipping LimitRange and ResourceQuota preflight checks.", g.kubeContext)
+			logging.Warn("Could not resolve namespace for pinned context %q during resource policy preflight; skipping LimitRange and ResourceQuota preflight checks.", c.KubeContext)
 			return nil, "", false
 		}
 		return kc, strings.TrimSpace(pinned), true
 	}
-	if d, ok := kc.(*DefaultKubeClient); ok && d.kubeconfigLoader == nil {
+	if d, ok := kc.(*DefaultKubeClient); ok && d.KubeconfigLoader == nil {
 		logging.Warn("Could not resolve namespace for resource policy preflight (no kubeconfig context configured); skipping LimitRange and ResourceQuota preflight checks.")
 		return nil, "", false
 	}
@@ -136,7 +133,7 @@ func (g *GKEOrchestrator) policyPreflightTarget(ns string) (KubeClient, string, 
 
 func collectWorkloadPods(manifestContent string) []*corev1.PodSpec {
 	var pods []*corev1.PodSpec
-	_ = forEachWorkloadJobSpec(manifestContent, func(_, _ string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
+	_ = ForEachWorkloadJobSpec(manifestContent, func(_, _ string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
 		specCopy := tmpl.Spec
 		pods = append(pods, &specCopy)
 		return nil
@@ -218,14 +215,14 @@ func fetchNamespacePolicyList[Item any](kc KubeClient, gvr schema.GroupVersionRe
 	rawItems, err := kc.ListResources(gvr, ns, "", "")
 	if err != nil {
 		reason := err.Error()
-		if k8s.IsForbiddenError(err) {
+		if IsForbiddenError(err) {
 			reason = "403 Forbidden"
 		}
 		return nil, fmt.Sprintf("Could not read %s in %s (%s); skipping %s preflight check.", kind, nsDesc, reason, kind), false
 	}
 	items := make([]Item, 0, len(rawItems))
 	for i := range rawItems {
-		decoded, err := decodeUnstructured[Item](&rawItems[i])
+		decoded, err := DecodeUnstructured[Item](&rawItems[i])
 		if err != nil {
 			return nil, fmt.Sprintf("Could not parse %s list in %s (%v); skipping %s preflight check.", kind, nsDesc, err, kind), false
 		}

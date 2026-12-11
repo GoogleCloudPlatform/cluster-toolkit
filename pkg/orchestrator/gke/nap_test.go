@@ -24,9 +24,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
@@ -247,11 +247,11 @@ func TestResolveReservationTolerations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &GKEOrchestrator{
-				clusterDesc: gkeCluster{
+			g := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.clusterDesc = gkeCluster{
 					NodePools: tt.nodePools,
-				},
-			}
+				}
+			})
 			got := g.resolveReservationTolerations(tt.machineType, tt.reservationName)
 			if len(got) != len(tt.wantTolerations) {
 				t.Fatalf("expected %d tolerations, got %d", len(tt.wantTolerations), len(got))
@@ -309,12 +309,12 @@ func TestResolveTolerations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			g := &GKEOrchestrator{
-				clusterDesc: gkeCluster{
+			g := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.clusterDesc = gkeCluster{
 					NodePools: tt.nodePools,
-				},
-			}
-			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, config.IsTPU(tt.acceleratorType), "", tt.consumptionModel, tt.reservationName, 16)
+				}
+			})
+			got, err := g.resolveTolerationsForWorkload(tt.acceleratorType, tt.consumptionModel, tt.reservationName, 16)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -329,16 +329,16 @@ func TestResolveTolerations(t *testing.T) {
 
 func TestResolveTolerationsDoesNotMutateSharedArray(t *testing.T) {
 	// Verify that multiple calls to resolveTolerationsForWorkload do not mutate the underlying array returned by GetTolerations.
-	g := &GKEOrchestrator{}
+	g := newTestOrchestrator()
 
 	// Call resolveTolerationsForWorkload for a TPU with Spot (which appends "spot")
-	got1, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "spot", "", 16)
+	got1, err := g.resolveTolerationsForWorkload("v5p-8", "spot", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on first call: %v", err)
 	}
 
 	// Call resolveTolerationsForWorkload for a TPU with standard consumption model (no Spot/Reservation)
-	got2, err := g.resolveTolerationsForWorkload("v5p-8", true, "", "", "", 16)
+	got2, err := g.resolveTolerationsForWorkload("v5p-8", "", "", 16)
 	if err != nil {
 		t.Fatalf("unexpected error on second call: %v", err)
 	}
@@ -676,7 +676,7 @@ func TestResolveTPUWorkloadPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockExecutor := NewMockExecutor(tt.mockResponses)
+			mockExecutor := k8stest.NewMockExecutor(tt.mockResponses)
 			g := newTestGKEOrchestrator(mockExecutor)
 			g.projectID = tt.job.ProjectID
 			g.clusterDesc.NodePools = tt.nodePools
@@ -1117,7 +1117,7 @@ func TestValidateNAPReservation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockExecutor := NewMockExecutor(tt.mockResponses)
+			mockExecutor := k8stest.NewMockExecutor(tt.mockResponses)
 			g := newTestGKEOrchestrator(mockExecutor)
 			g.projectID = tt.job.ProjectID
 
@@ -1224,10 +1224,10 @@ func TestPopulateNAPFlavors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := &GKEOrchestrator{
-				napEnabled: tt.napEnabled,
-				napLimits:  tt.napLimits,
-			}
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.napEnabled = tt.napEnabled
+				o.napLimits = tt.napLimits
+			})
 			flavors := make(map[string]FlavorCapacity)
 			err := orc.populateNAPFlavors(flavors)
 			if (err != nil) != tt.wantErr {
@@ -1263,10 +1263,10 @@ func TestPopulateNAPFlavors(t *testing.T) {
 
 func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T) {
 	t.Run("preserves_existing_flavor_default_capacity", func(t *testing.T) {
-		orc := &GKEOrchestrator{
-			napEnabled: true,
-			napLimits:  map[string]int64{"cpu": 256, "memory": 1024},
-		}
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+			o.napEnabled = true
+			o.napLimits = map[string]int64{"cpu": 256, "memory": 1024}
+		})
 		existing := FlavorCapacity{CPUs: 64, MemoryGi: 256}
 		flavors := map[string]FlavorCapacity{"flavor-default": existing}
 		if err := orc.populateNAPFlavors(flavors); err != nil {
@@ -1278,10 +1278,10 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 	})
 
 	t.Run("adds_flavor_default_for_memory_only_nap_limit", func(t *testing.T) {
-		orc := &GKEOrchestrator{
-			napEnabled: true,
-			napLimits:  map[string]int64{"memory": 512},
-		}
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+			o.napEnabled = true
+			o.napLimits = map[string]int64{"memory": 512}
+		})
 		flavors := map[string]FlavorCapacity{}
 		if err := orc.populateNAPFlavors(flavors); err != nil {
 			t.Fatalf("populateNAPFlavors() err = %v", err)
@@ -1294,7 +1294,7 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 
 func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T) {
 	t.Run("transient list failure returns error without calling create", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
 			},
@@ -1307,15 +1307,15 @@ func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T
 		if err == nil || !strings.Contains(err.Error(), "failed to list workload policies") {
 			t.Fatalf("resolveWorkloadPolicy() err = %v, want failed to list workload policies", err)
 		}
-		for _, call := range mockExec.calls {
+		for _, call := range mockExec.Calls {
 			if strings.Contains(call, "resource-policies create") {
-				t.Errorf("must not call resource-policies create after list failure, got calls: %v", mockExec.calls)
+				t.Errorf("must not call resource-policies create after list failure, got calls: %v", mockExec.Calls)
 			}
 		}
 	})
 
 	t.Run("403 on list falls back to canonical name without calling create", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud compute resource-policies describe tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-project --format=json": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) The resource was not found"},
 			},
@@ -1328,9 +1328,9 @@ func TestResolveWorkloadPolicy_PropagatesListFailureWithoutCreating(t *testing.T
 		if err != nil || got != "tpu7x-16-2x2x2-placement-policy" {
 			t.Fatalf("resolveWorkloadPolicy(403 list) = (%q, %v), want canonical policy", got, err)
 		}
-		for _, call := range mockExec.calls {
+		for _, call := range mockExec.Calls {
 			if strings.Contains(call, "resource-policies create") {
-				t.Errorf("must not call resource-policies create after 403 list, got calls: %v", mockExec.calls)
+				t.Errorf("must not call resource-policies create after 403 list, got calls: %v", mockExec.Calls)
 			}
 		}
 	})
@@ -1368,7 +1368,7 @@ func TestParseNAPLimits_LoopOrderPreservesMaxSpecificLimit(t *testing.T) {
 		},
 	}
 
-	orc := newTestGKEOrchestrator(NewMockExecutor(mockResponses))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
 	if _, err := orc.Initialize("my-cluster", "us-central1-a", "my-project"); err != nil {
 		t.Fatalf("Initialize failed: %v", err)
 	}
@@ -1388,7 +1388,7 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	}
 	var apiCalls atomic.Int32
 	cmd := "gcloud compute resource-policies describe ds-pol --region=us-central1 --project=my-proj --format=json"
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{cmd: {{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}}})
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{cmd: {{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}}})
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 	orc.clusterDesc.NodePools = pools
@@ -1404,8 +1404,8 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	got, err := orc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false)
 	restore()
 	_, warnLogs := snap()
-	if err != nil || got != "" || apiCalls.Load() != 1 || len(mockExec.calls) != 1 {
-		t.Fatalf("got (%q, %v) api=%d gcloud=%d, want empty and 1/1", got, err, apiCalls.Load(), len(mockExec.calls))
+	if err != nil || got != "" || apiCalls.Load() != 1 || len(mockExec.Calls) != 1 {
+		t.Fatalf("got (%q, %v) api=%d gcloud=%d, want empty and 1/1", got, err, apiCalls.Load(), len(mockExec.Calls))
 	}
 	if w := strings.Count(warnLogs, "Could not verify placement policy"); w != 1 {
 		t.Errorf("warn count = %d, want 1; log=%q", w, warnLogs)
@@ -1419,7 +1419,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	pool := func(name, topo, pol string) gkeJobNodePool {
 		return gkeJobNodePool{Name: name, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: topo}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: pol}}
 	}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.sliceAdmissionCheckDetected = true
 	orc.clusterDesc.NodePools = []gkeJobNodePool{pool("skip-topo", "8x8x8", "ignored"), pool("ds", "2x2x2", "ds-pol"), pool("st", "2x2x2", "static-pol")}
 	var queried []string
@@ -1439,7 +1439,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	}
 
 	// Pure static makes zero calls; slicing-capable 503 fails closed live and skips on dry-run.
-	staticOrc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	staticOrc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	staticOrc.clusterDesc.NodePools = []gkeJobNodePool{pool("st", "2x2x2", "static-pol")}
 	staticOrc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
 		return nil, &gkeAPIStatusError{StatusCode: http.StatusServiceUnavailable}
@@ -1457,7 +1457,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 
 	// Cached 404 followed by createWorkloadPolicy 409 must not panic on nil entry.policy.
 	createCmd := "gcloud compute resource-policies create workload-policy tpu7x-16-2x2x2-placement-policy --region=us-central1 --project=my-proj --type=HIGH_THROUGHPUT --accelerator-topology=2x2x2"
-	cOrc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{createCmd: {{ExitCode: 1, Stderr: "already exists (409)"}}}))
+	cOrc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{createCmd: {{ExitCode: 1, Stderr: "already exists (409)"}}}))
 	cOrc.setResourcePolicyCache("tpu7x-16-2x2x2-placement-policy", resourcePolicyCacheEntry{})
 	if err := cOrc.createWorkloadPolicy("tpu7x-16-2x2x2-placement-policy", "us-central1", "my-proj", "2x2x2"); err != nil {
 		t.Fatalf("createWorkloadPolicy(409 after cached 404) err = %v", err)
@@ -1489,7 +1489,7 @@ func TestFindPolicyInClusterNodePools_CachedEntries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 			orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 			orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np-0", tc.pol, ""), testTPU7xPolicyPool("np-1", tc.pol, "")}
 			orc.setResourcePolicyCache(tc.pol, tc.entry)
@@ -1514,7 +1514,7 @@ func TestFindPolicyInClusterNodePools_CachedEntries(t *testing.T) {
 
 func TestFindPolicyInClusterNodePools_InlineModesSkipGCE(t *testing.T) {
 	var calls atomic.Int32
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 	orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 	orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("ds", "ds-pol", "PROVISION_ONLY"), testTPU7xPolicyPool("st", "st-pol", "AUTO_CONNECT")}
@@ -1528,7 +1528,7 @@ func TestFindPolicyInClusterNodePools_InlineModesSkipGCE(t *testing.T) {
 func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 	t.Run("missing region or project skips unverified policy with warning", func(t *testing.T) {
 		var calls atomic.Int32
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "pol", "")}
@@ -1544,7 +1544,7 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 	})
 
 	t.Run("GCE 404 skips missing policy with warning", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "missing-pol", "")}
 		orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
@@ -1562,7 +1562,7 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 
 	t.Run("GPU pool skips mode verification even when sliceControllerConfig enabled", func(t *testing.T) {
 		var calls atomic.Int32
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
 		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 		orc.clusterDesc.NodePools = []gkeJobNodePool{{

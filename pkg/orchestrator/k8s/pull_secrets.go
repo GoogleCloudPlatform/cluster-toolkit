@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"path"
@@ -25,6 +26,7 @@ import (
 	"strings"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -67,19 +69,10 @@ var (
 	}
 )
 
-// IsDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
+// isDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
 // or VPC Service Controls 403 rejection rather than a Kubernetes RBAC denial.
-func IsDNSGatewayRejectedText(text string) bool {
-	return containsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
-}
-
-func containsAnyMarker(lower string, markers []string) bool {
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
+func isDNSGatewayRejectedText(text string) bool {
+	return ContainsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
 }
 
 // IsForbiddenError reports whether err indicates a Kubernetes RBAC 403 Forbidden error,
@@ -97,14 +90,14 @@ func IsForbiddenError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if IsDNSGatewayRejectedText(msg) || containsAnyMarker(msg, nonRBACHTMLMarkers) {
+	if isDNSGatewayRejectedText(msg) || ContainsAnyMarker(msg, nonRBACHTMLMarkers) {
 		return false
 	}
 	var statusErr apierrors.APIStatus
 	if errors.As(err, &statusErr) {
 		return statusErr.Status().Reason == metav1.StatusReasonForbidden
 	}
-	if containsAnyMarker(msg, nonRBACFallbackMarkers) {
+	if ContainsAnyMarker(msg, nonRBACFallbackMarkers) {
 		return false
 	}
 	return strings.Contains(msg, "error from server (forbidden)") ||
@@ -113,11 +106,11 @@ func IsForbiddenError(err error) bool {
 		strings.HasSuffix(msg, " is forbidden")
 }
 
-// DiscoverImagePullSecrets returns the comma-separated names of the kubernetes.io/dockerconfigjson Secrets
+// discoverImagePullSecrets returns the comma-separated names of the kubernetes.io/dockerconfigjson Secrets
 // in namespace whose auths entries match images, using the same host/path matching as the kubelet's
 // credential keyring. It returns "" when the client is unavailable, Secrets cannot be listed, or the pods'
 // ServiceAccount already lists imagePullSecrets, and skips an image when several secrets match it.
-func DiscoverImagePullSecrets(client ResourceReader, namespace, serviceAccount string, images []string) string {
+func discoverImagePullSecrets(client resourceReader, namespace, serviceAccount string, images []string) string {
 	if client == nil || len(images) == 0 {
 		return ""
 	}
@@ -153,7 +146,7 @@ func DiscoverImagePullSecrets(client ResourceReader, namespace, serviceAccount s
 // deferToServiceAccount reports whether discovery must leave the pods' imagePullSecrets empty: the ServiceAccount
 // admission plugin copies the ServiceAccount's imagePullSecrets only into pods that declare none, so attaching
 // discovered secrets would silently drop them. An unreadable ServiceAccount is treated the same way.
-func deferToServiceAccount(client ResourceReader, namespace, name string) bool {
+func deferToServiceAccount(client resourceReader, namespace, name string) bool {
 	if name == "" {
 		name = "default"
 	}
@@ -274,4 +267,22 @@ func splitHostPort(hostport string) (string, string) {
 		return host, port
 	}
 	return hostport, ""
+}
+
+// ResolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value
+// attaches none), otherwise the dockerconfigjson secrets in the target namespace matching images.
+// An unavailable API client or an RBAC denial degrades to no secrets; a namespace that cannot be resolved is an error.
+func (c *Client) ResolveImagePullSecrets(job orchestrator.JobDefinition, images []string) (string, error) {
+	if job.ImagePullSecrets != "" || job.ImagePullSecretsSpecified {
+		return job.ImagePullSecrets, nil
+	}
+	kc := c.UsableKubeClient()
+	if kc == nil {
+		return "", nil
+	}
+	ns, err := c.CurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve the target namespace for imagePullSecrets discovery: %w", err)
+	}
+	return discoverImagePullSecrets(kc, ns, job.ServiceAccountName, images), nil
 }

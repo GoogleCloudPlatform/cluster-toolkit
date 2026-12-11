@@ -17,6 +17,8 @@ package gke
 import (
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"os"
 	"slices"
 	"strings"
@@ -61,20 +63,20 @@ func parseTestClusterQueueYAML(t *testing.T, rawYAML string) parsedTestClusterQu
 	return cq
 }
 
-func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeFn func(verb, content string) shell.CommandResult) (*GKEOrchestrator, *MockKubeClient, *[]string, *[]string) {
+func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeFn func(verb, content string) shell.CommandResult) (*GKEOrchestrator, *k8stest.MockKubeClient, *[]string, *[]string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
 	var writtenVerbs, writtenContents []string
-	kc := &MockKubeClient{
+	kc := &k8stest.MockKubeClient{
 		Namespace:  "default",
 		GetCounts:  make(map[string]int),
 		ListCounts: make(map[string]int),
 		Objects: map[string][]unstructured.Unstructured{
 			"localqueues":     {testLocalQueueObject("default", "user-queue", "cluster-queue")},
-			"clusterqueues":   {testUnstructuredFromJSON(t, cqJSON)},
+			"clusterqueues":   {k8stest.UnstructuredFromJSON(t, cqJSON)},
 			"resourceflavors": testUnstructuredListFromJSON(t, rfListJSON),
 		},
 	}
@@ -117,8 +119,8 @@ func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeF
 		},
 	}
 	orc := newTestGKEOrchestrator(mock)
-	orc.kubeClient = kc
-	orc.namespace = "default"
+	orc.client.KubeClient = kc
+	orc.client.Namespace = "default"
 	return orc, kc, &writtenVerbs, &writtenContents
 }
 
@@ -278,7 +280,7 @@ func TestEnsurePathwaysFlavorAlignment_LabelLessAndWrongLabelCases(t *testing.T)
 		orc.resolvedHeadNodePool = "pathways-np"
 		orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
 
-		cqObj := testUnstructuredFromJSON(t, cqJSON)
+		cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 		if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 			t.Fatalf("ensurePathwaysFlavorAlignmentForCQ failed: %v", err)
 		}
@@ -293,7 +295,7 @@ func TestEnsurePathwaysFlavorAlignment_LabelLessAndWrongLabelCases(t *testing.T)
 		orc, _, writtenVerbs, _ := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
 		orc.resolvedHeadNodePool = "pathways-np"
 
-		cqObj := testUnstructuredFromJSON(t, cqJSON)
+		cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 		if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 			t.Fatalf("ensurePathwaysFlavorAlignmentForCQ failed: %v", err)
 		}
@@ -309,7 +311,7 @@ func TestEnsurePathwaysFlavorAlignment_LabelLessAndWrongLabelCases(t *testing.T)
 		orc.resolvedHeadNodePool = "pathways-np"
 		orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "pathways-np"}, {Name: "tpu-np"}}
 
-		cqObj := testUnstructuredFromJSON(t, cqJSON)
+		cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 		if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 			t.Fatalf("ensurePathwaysFlavorAlignmentForCQ failed: %v", err)
 		}
@@ -356,7 +358,7 @@ func TestEnsurePathwaysFlavorAlignment_RepairsWrongOrStrayLabels(t *testing.T) {
 			orc.resolvedHeadNodePool = "pathways-np"
 			orc.clusterDesc.NodePools = tc.pools
 
-			cqObj := testUnstructuredFromJSON(t, cqJSON)
+			cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 			if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 				t.Fatalf("ensurePathwaysFlavorAlignmentForCQ failed: %v", err)
 			}
@@ -421,7 +423,7 @@ func TestEnsurePathwaysFlavorAlignment_ApplyReplaceAndConflictRetry(t *testing.T
 			orc.resolvedHeadNodePool = "pathways-np"
 			orc.clusterDesc.NodePools = tc.pools
 
-			cqObj := testUnstructuredFromJSON(t, cqJSON)
+			cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 			err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj)
 			if err == nil {
 				t.Fatalf("expected error, got nil")
@@ -446,11 +448,11 @@ func TestEnsurePathwaysFlavorAlignment_TransientConflictRetriesAndSucceeds(t *te
 	freshCQJSON := strings.Replace(cqJSON, `"resourceVersion":"98765"`, `"resourceVersion":"98766"`, 1)
 	replaceAttempts := 0
 	var orc *GKEOrchestrator
-	var kc *MockKubeClient
+	var kc *k8stest.MockKubeClient
 	orc, kc, writtenVerbs, writtenContents := newPathwaysAlignmentHarness(t, freshCQJSON, rfJSON, func(verb, _ string) shell.CommandResult {
 		if verb == "apply" {
 			// Simulate the newly created ResourceFlavor becoming visible on the retry LIST.
-			kc.Objects["resourceflavors"] = append(kc.Objects["resourceflavors"], testUnstructuredFromJSON(t, `{"metadata":{"name":"pathways-flavor-pathways-np"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"pathways-np"}}}`))
+			kc.Objects["resourceflavors"] = append(kc.Objects["resourceflavors"], k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"pathways-flavor-pathways-np"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"pathways-np"}}}`))
 		}
 		if verb == "replace" {
 			replaceAttempts++
@@ -463,7 +465,7 @@ func TestEnsurePathwaysFlavorAlignment_TransientConflictRetriesAndSucceeds(t *te
 	orc.resolvedHeadNodePool = "pathways-np"
 	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
 
-	staleObj := testUnstructuredFromJSON(t, cqJSON)
+	staleObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 	if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &staleObj); err != nil {
 		t.Fatalf("expected retry to succeed after single 409, got: %v", err)
 	}
@@ -526,7 +528,7 @@ func TestResolvePathwaysResourceQuota_CopiesNonAcceleratorAndNilGuards(t *testin
 		orc.resolvedHeadNodePool = "highmem-np"
 		orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "highmem-np"}}
 
-		cqObj := testUnstructuredFromJSON(t, cqJSON)
+		cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 		if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -656,7 +658,7 @@ func TestResourceFlavorsSessionCache_SharedAndInvalidated(t *testing.T) {
 	if err != nil || !slices.Equal(topos, []string{"2x4"}) {
 		t.Fatalf("queryResourceFlavorTopologies() = (%v, %v), want ([2x4], nil)", topos, err)
 	}
-	cqObj := testUnstructuredFromJSON(t, cqJSON)
+	cqObj := k8stest.UnstructuredFromJSON(t, cqJSON)
 	if err := orc.ensurePathwaysFlavorAlignmentForCQ("cluster-queue", &cqObj); err != nil {
 		t.Fatalf("ensurePathwaysFlavorAlignmentForCQ() err = %v", err)
 	}
@@ -683,31 +685,19 @@ func TestEnsureJobQueueCoverage_PathwaysFlavorAlignment(t *testing.T) {
 	cqJSON := `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue","resourceVersion":"11"},"spec":{"resourceGroups":[{"coveredResources":["google.com/tpu","cpu","memory"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"cpu","nominalQuota":480},{"name":"memory","nominalQuota":"2000G"}]},{"name":"flavor-tpu-v6e-slice","resources":[{"name":"google.com/tpu","nominalQuota":"16"}]}]}]}}`
 	rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
 
-	for _, tc := range []struct {
-		name       string
-		mode       orchestrator.Type
-		wantWrites []string
-		wantCQGets int
-	}{
-		{name: "GKE aligns without re-reading ClusterQueue", mode: orchestrator.TypeGKE, wantWrites: []string{"apply", "replace"}, wantCQGets: 1},
-		{name: "TypeK8s never mutates Kueue", mode: orchestrator.TypeK8s, wantWrites: nil, wantCQGets: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			orc, kc, writtenVerbs, _ := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
-			orc.mode = tc.mode
-			orc.resolvedHeadNodePool = "pathways-np"
-			orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
+	orc, kc, writtenVerbs, _ := newPathwaysAlignmentHarness(t, cqJSON, rfJSON, nil)
+	orc.resolvedHeadNodePool = "pathways-np"
+	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "cpu-np"}, {Name: "pathways-np"}}
 
-			job := orchestrator.JobDefinition{IsPathwaysJob: true, KueueQueueName: "user-queue"}
-			if err := orc.ensureJobQueueCoverage(job, JobProfile{IsTPU: true}); err != nil {
-				t.Fatalf("ensureJobQueueCoverage() err = %v", err)
-			}
-			if !slices.Equal(*writtenVerbs, tc.wantWrites) {
-				t.Errorf("writes = %v, want %v", *writtenVerbs, tc.wantWrites)
-			}
-			if got := kc.GetCounts["clusterqueues"]; got != tc.wantCQGets {
-				t.Errorf("ClusterQueue KubeClient Get count = %d, want %d (no duplicate read)", got, tc.wantCQGets)
-			}
-		})
+	job := orchestrator.JobDefinition{IsPathwaysJob: true, KueueQueueName: "user-queue"}
+	if err := orc.ensureJobQueueCoverage(job, k8s.JobProfile{IsTPU: true}); err != nil {
+		t.Fatalf("ensureJobQueueCoverage() err = %v", err)
+	}
+	wantWrites := []string{"apply", "replace"}
+	if !slices.Equal(*writtenVerbs, wantWrites) {
+		t.Errorf("writes = %v, want %v", *writtenVerbs, wantWrites)
+	}
+	if got := kc.GetCounts["clusterqueues"]; got != 1 {
+		t.Errorf("ClusterQueue KubeClient Get count = %d, want 1 (no duplicate read)", got)
 	}
 }

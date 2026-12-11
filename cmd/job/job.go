@@ -22,6 +22,7 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"github.com/spf13/cobra"
 )
@@ -321,6 +322,7 @@ func validateTypeGKEFlags(det orchestrator.Detection, cluster, loc, proj string)
 
 func init() {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 
 	JobCmd.PersistentFlags().StringVarP(&clusterName, "cluster", "c", "", "Name of the target GKE cluster or Kubernetes kubeconfig context (optional in Kubernetes mode when current-context is set).")
 	JobCmd.PersistentFlags().StringVarP(&location, "location", "l", "", "Location (region or zone) of the GKE cluster (GKE only).")

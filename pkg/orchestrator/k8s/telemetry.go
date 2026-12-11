@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
 
 	"golang.org/x/mod/semver"
 	corev1 "k8s.io/api/core/v1"
@@ -38,9 +39,9 @@ const (
 	TelemetryCollectorContainerName = "ai-telemetry-collector"
 	// TPUWorkloadNameLabel is the pod label used by cluster PodMonitors to group TPU metrics per workload.
 	TPUWorkloadNameLabel = "tpu-workload-name"
-	// ManagedMLDiagnosticsLabel asks GKE's managed webhook to inject its own collector; it must not be set
+	// managedMLDiagnosticsLabel asks GKE's managed webhook to inject its own collector; it must not be set
 	// on a workload that already carries the native sidecar, or two collectors scrape the same chips.
-	ManagedMLDiagnosticsLabel = "managed-mldiagnostics-gke"
+	managedMLDiagnosticsLabel = "managed-mldiagnostics-gke"
 	// telemetryCollectorHealthPort is the collector's own health-check listener.
 	telemetryCollectorHealthPort = 13133
 	// tpuSliceBuilderPort is libtpu's default SliceBuilder/ICI worker gRPC port on hostNetwork.
@@ -75,14 +76,14 @@ func ValidateTelemetryPort(port int) error {
 	return nil
 }
 
-// TelemetryImageFromEnv returns the collector image configured through GCLUSTER_TELEMETRY_IMAGE, or "".
-func TelemetryImageFromEnv() string {
+// telemetryImageFromEnv returns the collector image configured through GCLUSTER_TELEMETRY_IMAGE, or "".
+func telemetryImageFromEnv() string {
 	return strings.TrimSpace(os.Getenv(TelemetryImageEnvVar))
 }
 
-// DiscoverTelemetryImage returns the newest ai-telemetry-collector (or workload-observability-agent) image
+// discoverTelemetryImage returns the newest ai-telemetry-collector (or workload-observability-agent) image
 // cached on the cluster's TPU nodes, preferring nodes whose instance type matches machineType.
-func DiscoverTelemetryImage(lister ResourceLister, machineType string) (string, error) {
+func discoverTelemetryImage(lister resourceLister, machineType string) (string, error) {
 	if lister == nil {
 		return "", fmt.Errorf("unable to auto-discover the ML Diagnostics collector image without an active Kubernetes client; %s", telemetryImageHint)
 	}
@@ -301,8 +302,69 @@ func containerListeningOn(pod corev1.PodSpec, port int32, skipInit int) string {
 // ValidateNoManagedWebhookLabel rejects the GKE managed-webhook label on a workload object when the native
 // sidecar is injected, so a stale custom workload_labels block cannot produce two collectors.
 func ValidateNoManagedWebhookLabel(contextPrefix, hint string, objectLabels map[string]string) error {
-	if objectLabels[ManagedMLDiagnosticsLabel] == "true" {
-		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s sets label %s=\"true\" while the native %q sidecar is injected; remove the label (GKE's managed webhook would add a second collector)", contextPrefix, ManagedMLDiagnosticsLabel, TelemetryCollectorContainerName), hint))
+	if objectLabels[managedMLDiagnosticsLabel] == "true" {
+		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s sets label %s=\"true\" while the native %q sidecar is injected; remove the label (GKE's managed webhook would add a second collector)", contextPrefix, managedMLDiagnosticsLabel, TelemetryCollectorContainerName), hint))
 	}
 	return nil
+}
+
+// AmbientTelemetryImage returns GCLUSTER_TELEMETRY_IMAGE unless --ml-diagnostics-image was given explicitly
+// (an explicit empty value opts out of the environment default, mirroring --image-pull-secret="").
+func AmbientTelemetryImage(job orchestrator.JobDefinition) string {
+	if job.MLDiagnosticsImageSpecified {
+		return ""
+	}
+	return telemetryImageFromEnv()
+}
+
+// ValidateK8sTelemetryFlags is the pure (no cluster access) preflight for ML Diagnostics options on generic Kubernetes.
+func ValidateK8sTelemetryFlags(job orchestrator.JobDefinition) error {
+	if !job.MLDiagnosticsEnabled {
+		if strings.TrimSpace(job.MLDiagnosticsImage) != "" || job.MLDiagnosticsImageSpecified || job.MLDiagnosticsTelemetryPort != 0 {
+			return fmt.Errorf("--ml-diagnostics-image and --ml-diagnostics-telemetry-port require --enable-ml-diagnostics")
+		}
+		return nil
+	}
+	if job.MLDiagnosticsTelemetryPort == 0 {
+		return nil
+	}
+	return ValidateTelemetryPort(job.MLDiagnosticsTelemetryPort)
+}
+
+func k8sTelemetrySidecarTrigger(job orchestrator.JobDefinition) string {
+	switch {
+	case strings.TrimSpace(job.MLDiagnosticsImage) != "":
+		return "--ml-diagnostics-image"
+	case AmbientTelemetryImage(job) != "":
+		return TelemetryImageEnvVar
+	default:
+		return "the non-GKE target"
+	}
+}
+
+// resolveK8sTelemetryCollector returns the native collector sidecar image and metrics port for generic Kubernetes.
+// When unset, the collector image is auto-discovered from the cluster's TPU node image cache.
+func (c *Client) resolveK8sTelemetryCollector(job orchestrator.JobDefinition, isTPU bool) (string, int, error) {
+	if err := ValidateK8sTelemetryFlags(job); err != nil {
+		return "", 0, err
+	}
+	if !job.MLDiagnosticsEnabled {
+		return "", 0, nil
+	}
+	if !isTPU {
+		return "", 0, fmt.Errorf("ML Diagnostics collector sidecar injection (selected by %s) is only supported for TPU workloads (got compute-type=%q, machine-type=%q); omit --enable-ml-diagnostics for non-TPU workloads", k8sTelemetrySidecarTrigger(job), job.ComputeType, job.MachineType)
+	}
+	img := strings.TrimSpace(job.MLDiagnosticsImage)
+	if img == "" {
+		if img = AmbientTelemetryImage(job); img != "" {
+			logging.Info("Using ML Diagnostics collector image from %s: %s", TelemetryImageEnvVar, img)
+		}
+	}
+	if img == "" {
+		var err error
+		if img, err = discoverTelemetryImage(c.UsableKubeClient(), job.MachineType); err != nil {
+			return "", 0, err
+		}
+	}
+	return img, EffectiveTelemetryPort(img, job.MLDiagnosticsTelemetryPort), nil
 }
