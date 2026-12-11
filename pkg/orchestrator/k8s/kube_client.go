@@ -47,9 +47,9 @@ const KueueAPIVersion = "v1beta2"
 // KueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
 const KueueFallbackAPIVersion = "v1beta1"
 
-// ListKueueWorkloads queries Kueue Workload objects using v1beta2 first and transparently falls back
+// listKueueWorkloads queries Kueue Workload objects using v1beta2 first and transparently falls back
 // to v1beta1 strictly on NotFound/NoMatch errors for compatibility with older Kueue clusters.
-func ListKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured.UnstructuredList, error) {
+func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured.UnstructuredList, error) {
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
@@ -90,13 +90,13 @@ func ParseJobStatus(obj map[string]interface{}) (statusStr, completionTime strin
 	}
 
 	if conditions, ok := statusMap["conditions"].([]interface{}); ok {
-		ParseConditions(conditions, &statusStr, &completionTime)
+		parseConditions(conditions, &statusStr, &completionTime)
 	}
 
 	return
 }
 
-func ParseConditions(conditions []interface{}, statusStr *string, completionTime *string) {
+func parseConditions(conditions []interface{}, statusStr *string, completionTime *string) {
 	for _, c := range conditions {
 		cond, ok := c.(map[string]interface{})
 		if !ok {
@@ -248,7 +248,7 @@ func (c *Client) SetDynamicClient(dyn dynamic.Interface) {
 	} else {
 		c.syncKubeClient()
 	}
-	c.ResetAPICaches()
+	c.resetAPICaches()
 }
 
 // SetKubeClient injects a KubeClient (clearing managed dynamic state and cached cluster API state).
@@ -277,7 +277,7 @@ func (c *Client) SetKubeClient(kc KubeClient) {
 		c.ResetManagedDynamicClient()
 		c.KubeClient = kc
 	}
-	c.ResetAPICaches()
+	c.resetAPICaches()
 }
 
 func (c *Client) getKubeClient() KubeClient {
@@ -523,9 +523,9 @@ func ProbeGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kind
 	}
 }
 
-// CheckGVRResourceExists reports whether a Kubernetes object exists via KubeClient,
+// checkGVRResourceExists reports whether a Kubernetes object exists via KubeClient,
 // logging a warning when 403 Forbidden causes it to assume existence.
-func CheckGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kindLabel, name, namespace string) (exists, forbidden bool, err error) {
+func checkGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kindLabel, name, namespace string) (exists, forbidden bool, err error) {
 	exists, forbidden, err = ProbeGVRResourceExists(kc, gvr, kindLabel, name, namespace)
 	if forbidden {
 		logging.Warn("Insufficient RBAC permissions to read %s %s (403 Forbidden). Assuming it exists.", kindLabel, name)
@@ -683,7 +683,7 @@ func (d *DefaultKubeClient) ListWorkloads(namespace string, workloadName string)
 	})
 }
 
-func (d *DefaultKubeClient) ListWorkloadsForBatchJob(namespace string, workloadName string) ([]string, error) {
+func (d *DefaultKubeClient) listWorkloadsForBatchJob(namespace string, workloadName string) ([]string, error) {
 	return d.listWorkloadsWithUIDResolver(namespace, func() (string, error) {
 		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
 	})
@@ -698,7 +698,7 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 		return nil, err
 	}
 
-	workloadList, err := ListKueueWorkloads(d.dynClient, namespace, uid)
+	workloadList, err := listKueueWorkloads(d.dynClient, namespace, uid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list workloads in namespace %s: %w", namespace, err)
 	}

@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"testing"
 )
 
@@ -71,9 +72,9 @@ func TestExtractURIPart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractURIPart(tt.uri, tt.key)
+			got := k8s.ExtractURIPart(tt.uri, tt.key)
 			if got != tt.expected {
-				t.Errorf("extractURIPart(%q, %q) = %q, want %q", tt.uri, tt.key, got, tt.expected)
+				t.Errorf("k8s.ExtractURIPart(%q, %q) = %q, want %q", tt.uri, tt.key, got, tt.expected)
 			}
 		})
 	}

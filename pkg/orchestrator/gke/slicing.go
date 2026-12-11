@@ -177,7 +177,7 @@ func (g *GKEOrchestrator) checkQueueDynamicSlicing(queueName, ns, requestedMachi
 	if queueName == "" || len(g.sliceAdmissionChecks) == 0 {
 		return false, false, nil
 	}
-	cqName, err := g.lookupLocalQueueClusterQueue(queueName, ns)
+	cqName, err := g.client.LookupLocalQueueClusterQueue(queueName, ns)
 	if err != nil {
 		return false, false, classifyQueueSlicingReadErr(err, fmt.Sprintf("LocalQueue %q in namespace %q", queueName, ns))
 	}
@@ -185,7 +185,7 @@ func (g *GKEOrchestrator) checkQueueDynamicSlicing(queueName, ns, requestedMachi
 	if err != nil {
 		return false, false, fmt.Errorf("failed to query ClusterQueue %q for dynamic slicing check: %w", cqName, err)
 	}
-	cqObj, err := g.getKueueResource(kc, "clusterqueues", "", cqName)
+	cqObj, err := g.client.GetKueueResource(kc, "clusterqueues", "", cqName)
 	if err != nil {
 		return false, false, classifyQueueSlicingReadErr(err, fmt.Sprintf("ClusterQueue %q", cqName))
 	}
@@ -496,7 +496,7 @@ func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noM
 	if err != nil {
 		return false, fmt.Errorf("failed to query %s: %w", label, err)
 	}
-	items, err := g.listKueueResource(kc, resource, "", "")
+	items, err := g.client.ListKueueResource(kc, resource, "", "")
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):

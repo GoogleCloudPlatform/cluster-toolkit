@@ -199,7 +199,7 @@ func TestValidateNamespaceExists(t *testing.T) {
 				o.Namespace = tt.namespace
 			})
 
-			err := orch.ValidateTargetNamespaceExists("test-cluster", "us-central1-a", "test-project", "Kubernetes cluster")
+			err := orch.ValidateTargetNamespaceExists("test-cluster", "us-central1-a", "test-project")
 
 			if tt.wantErr {
 				if err == nil {

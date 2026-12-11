@@ -136,9 +136,9 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 		},
 	}
 
-	got, err := ListTPUSlicesByOwner(lister, "ml", "my-job", nil)
+	got, err := listTPUSlicesByOwner(lister, "ml", "my-job", nil)
 	if err != nil || len(got) != 1 {
-		t.Fatalf("ListTPUSlicesByOwner() = (%+v, %v), want 1 slice", got, err)
+		t.Fatalf("listTPUSlicesByOwner() = (%+v, %v), want 1 slice", got, err)
 	}
 	wantCalls := []listCall{{TPUSliceGVR, ""}, {TPUSliceV1Beta1GVR, ""}}
 	if !reflect.DeepEqual(calls, wantCalls) {
@@ -170,11 +170,11 @@ func TestListTPUSlicesByOwner_InputValidation(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if _, err := ListTPUSlicesByOwner(nil, "ml", "my-job", nil); err == nil {
-		t.Errorf("ListTPUSlicesByOwner(nil lister) = nil, want error")
+	if _, err := listTPUSlicesByOwner(nil, "ml", "my-job", nil); err == nil {
+		t.Errorf("listTPUSlicesByOwner(nil lister) = nil, want error")
 	}
-	if emptyGot, err := ListTPUSlicesByOwner(lister, "ml", "   ", nil); err != nil || len(emptyGot) != 0 {
-		t.Errorf("ListTPUSlicesByOwner(blank owner) = (%+v, %v), want (nil, nil)", emptyGot, err)
+	if emptyGot, err := listTPUSlicesByOwner(lister, "ml", "   ", nil); err != nil || len(emptyGot) != 0 {
+		t.Errorf("listTPUSlicesByOwner(blank owner) = (%+v, %v), want (nil, nil)", emptyGot, err)
 	}
 }
 
@@ -203,8 +203,8 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return []unstructured.Unstructured{alphaSlice}, nil
 		},
 	}
-	if got, err := ListTPUSlicesByOwner(alphaLister, "ml", "alpha-job", nil); err != nil || len(got) != 1 || alphaCalls != 1 {
-		t.Fatalf("ListTPUSlicesByOwner(v1alpha1) = (%+v, %v, calls=%d), want 1 slice in 1 call", got, err, alphaCalls)
+	if got, err := listTPUSlicesByOwner(alphaLister, "ml", "alpha-job", nil); err != nil || len(got) != 1 || alphaCalls != 1 {
+		t.Fatalf("listTPUSlicesByOwner(v1alpha1) = (%+v, %v, calls=%d), want 1 slice in 1 call", got, err, alphaCalls)
 	}
 
 	forbErr := apierrors.NewForbidden(TPUSliceGVR.GroupResource(), "", errors.New("denied"))
@@ -215,8 +215,8 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return nil, forbErr
 		},
 	}
-	if _, err := ListTPUSlicesByOwner(forbLister, "ml", "my-job", nil); !errors.Is(err, forbErr) || calls != 1 {
-		t.Errorf("ListTPUSlicesByOwner(403) = (%v, calls=%d), want 403 in 1 call", err, calls)
+	if _, err := listTPUSlicesByOwner(forbLister, "ml", "my-job", nil); !errors.Is(err, forbErr) || calls != 1 {
+		t.Errorf("listTPUSlicesByOwner(403) = (%v, calls=%d), want 403 in 1 call", err, calls)
 	}
 }
 
@@ -233,12 +233,12 @@ func TestFilterOwnedTPUSlices_NamespaceAndLifecycle(t *testing.T) {
 		{Name: "s-wrong-kind", OwnerName: "train-main-job-2", OwnerNamespace: "ns-a", OwnerKind: "StatefulSet"},
 		{Name: "s-unscoped", OwnerName: "train"},
 	}
-	got := FilterOwnedTPUSlices(all, "ns-a", "train")
+	got := filterOwnedTPUSlices(all, "ns-a", "train")
 	if len(got) != 3 || got[0].Name != "s-js" || got[1].Name != "s-child-0" || got[2].Name != "s-unscoped" {
-		t.Fatalf("FilterOwnedTPUSlices(ns-a, train) = %+v, want [s-js, s-child-0, s-unscoped]", got)
+		t.Fatalf("filterOwnedTPUSlices(ns-a, train) = %+v, want [s-js, s-child-0, s-unscoped]", got)
 	}
-	if empty := FilterOwnedTPUSlices(all, "ns-a", "  "); len(empty) != 0 {
-		t.Errorf("FilterOwnedTPUSlices(blank) = %+v, want empty", empty)
+	if empty := filterOwnedTPUSlices(all, "ns-a", "  "); len(empty) != 0 {
+		t.Errorf("filterOwnedTPUSlices(blank) = %+v, want empty", empty)
 	}
 }
 
@@ -250,11 +250,11 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	if err != nil || parsed.OwnerName != longOwner || parsed.OwnerNamespace != "ns-a" || parsed.OwnerKind != "JobSet" {
 		t.Fatalf("ParseTPUSliceJSON(annotation owner-name) = (%+v, %v)", parsed, err)
 	}
-	if matched := FilterOwnedTPUSlices([]SliceInfo{parsed}, "ns-a", longOwner); len(matched) != 1 {
-		t.Errorf("FilterOwnedTPUSlices(ns-a, longOwner) = %+v, want 1 match", matched)
+	if matched := filterOwnedTPUSlices([]SliceInfo{parsed}, "ns-a", longOwner); len(matched) != 1 {
+		t.Errorf("filterOwnedTPUSlices(ns-a, longOwner) = %+v, want 1 match", matched)
 	}
-	if matched := FilterOwnedTPUSlices([]SliceInfo{parsed}, "ns-b", longOwner); len(matched) != 0 {
-		t.Errorf("FilterOwnedTPUSlices(ns-b, longOwner) = %+v, want 0 matches", matched)
+	if matched := filterOwnedTPUSlices([]SliceInfo{parsed}, "ns-b", longOwner); len(matched) != 0 {
+		t.Errorf("filterOwnedTPUSlices(ns-b, longOwner) = %+v, want 0 matches", matched)
 	}
 
 	allAnnotJSON := `{"metadata":{"name":"s-all-annot","annotations":{"tpu.google.com/owner-name":"train","tpu.google.com/owner-namespace":"ns-a","tpu.google.com/owner-kind":"JobSet"}},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
@@ -262,18 +262,18 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	if err != nil || parsedAnnot.OwnerName != "train" || parsedAnnot.OwnerNamespace != "ns-a" || parsedAnnot.OwnerKind != "JobSet" {
 		t.Fatalf("ParseTPUSliceJSON(all-annotation owner) = (%+v, %v)", parsedAnnot, err)
 	}
-	if matched := FilterOwnedTPUSlices([]SliceInfo{parsedAnnot}, "ns-a", "train"); len(matched) != 1 {
-		t.Errorf("FilterOwnedTPUSlices(ns-a, train) = %+v, want 1 match", matched)
+	if matched := filterOwnedTPUSlices([]SliceInfo{parsedAnnot}, "ns-a", "train"); len(matched) != 1 {
+		t.Errorf("filterOwnedTPUSlices(ns-a, train) = %+v, want 1 match", matched)
 	}
-	if matched := FilterOwnedTPUSlices([]SliceInfo{parsedAnnot}, "ns-b", "train"); len(matched) != 0 {
-		t.Errorf("FilterOwnedTPUSlices(ns-b, train) = %+v, want 0 matches (cross-namespace isolation)", matched)
+	if matched := filterOwnedTPUSlices([]SliceInfo{parsedAnnot}, "ns-b", "train"); len(matched) != 0 {
+		t.Errorf("filterOwnedTPUSlices(ns-b, train) = %+v, want 0 matches (cross-namespace isolation)", matched)
 	}
 }
 
 func TestFormatSliceReadiness(t *testing.T) {
 	t.Parallel()
-	if got := FormatSliceReadiness(nil); got != "" {
-		t.Errorf("FormatSliceReadiness(nil) = %q, want empty", got)
+	if got := formatSliceReadiness(nil); got != "" {
+		t.Errorf("formatSliceReadiness(nil) = %q, want empty", got)
 	}
 	pending := SliceInfo{
 		Name:               "my-job-main-job-0",
@@ -286,42 +286,42 @@ func TestFormatSliceReadiness(t *testing.T) {
 		NodesLabeledKnown:  true,
 		NodesLabeledReason: "LabelingNodes",
 	}
-	formatted := FormatSliceReadiness([]SliceInfo{pending})
+	formatted := formatSliceReadiness([]SliceInfo{pending})
 	for _, want := range []string{"my-job-main-job-0", "waiting for TPU capacity / gang completion", "Ready=False reason=NotCreated: waiting on slice controller", "SliceNodesLabeled=False reason=LabelingNodes"} {
 		if !strings.Contains(formatted, want) {
-			t.Errorf("FormatSliceReadiness missing %q:\n%s", want, formatted)
+			t.Errorf("formatSliceReadiness missing %q:\n%s", want, formatted)
 		}
 	}
 
 	withPart := pending
 	withPart.PartitionIDs = []string{"p-0"}
-	if out := FormatSliceReadiness([]SliceInfo{withPart}); strings.Contains(out, "spec.partitionIds is empty") || !strings.Contains(out, "Ready=False reason=NotCreated") {
-		t.Errorf("FormatSliceReadiness(with partitionIds) = %q", out)
+	if out := formatSliceReadiness([]SliceInfo{withPart}); strings.Contains(out, "spec.partitionIds is empty") || !strings.Contains(out, "Ready=False reason=NotCreated") {
+		t.Errorf("formatSliceReadiness(with partitionIds) = %q", out)
 	}
-	readyOut := FormatSliceReadiness([]SliceInfo{{Name: "s-ready", TPUType: "tpu7x", Topology: "2x2x2", Ready: true, State: "READY", NodesLabeledKnown: true, NodesLabeled: true}})
+	readyOut := formatSliceReadiness([]SliceInfo{{Name: "s-ready", TPUType: "tpu7x", Topology: "2x2x2", Ready: true, State: "READY", NodesLabeledKnown: true, NodesLabeled: true}})
 	if readyOut != "Slice s-ready (type=tpu7x, topology=2x2x2): Ready (READY)" {
-		t.Errorf("FormatSliceReadiness(ready) = %q", readyOut)
+		t.Errorf("formatSliceReadiness(ready) = %q", readyOut)
 	}
-	readyEmptyState := FormatSliceReadiness([]SliceInfo{{Name: "s-plain", Ready: true}})
+	readyEmptyState := formatSliceReadiness([]SliceInfo{{Name: "s-plain", Ready: true}})
 	if readyEmptyState != "Slice s-plain: Ready (Ready)" {
-		t.Errorf("FormatSliceReadiness(ready empty state) = %q", readyEmptyState)
+		t.Errorf("formatSliceReadiness(ready empty state) = %q", readyEmptyState)
 	}
-	readyUnlabeled := FormatSliceReadiness([]SliceInfo{{Name: "s-lbl", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, State: "READY", NodesLabeledKnown: true, NodesLabeled: false, NodesLabeledReason: "LabelingNodes"}})
+	readyUnlabeled := formatSliceReadiness([]SliceInfo{{Name: "s-lbl", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, State: "READY", NodesLabeledKnown: true, NodesLabeled: false, NodesLabeledReason: "LabelingNodes"}})
 	if !strings.Contains(readyUnlabeled, "Ready (READY); SliceNodesLabeled=False reason=LabelingNodes") {
-		t.Errorf("FormatSliceReadiness(ready + unlabeled) = %q", readyUnlabeled)
+		t.Errorf("formatSliceReadiness(ready + unlabeled) = %q", readyUnlabeled)
 	}
-	termOut := FormatSliceReadiness([]SliceInfo{{Name: "s-term", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, Terminating: true, State: "Terminating"}})
+	termOut := formatSliceReadiness([]SliceInfo{{Name: "s-term", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, Terminating: true, State: "Terminating"}})
 	if termOut != "Slice s-term (type=tpu7x, topology=2x2x1): Terminating" {
-		t.Errorf("FormatSliceReadiness(terminating) = %q, want clean Terminating without capacity wait", termOut)
+		t.Errorf("formatSliceReadiness(terminating) = %q, want clean Terminating without capacity wait", termOut)
 	}
 }
 
 func TestParseTPUSliceListJSON(t *testing.T) {
 	t.Parallel()
 	listJSON := `{"items":[null,{"metadata":{"name":"s2","deletionTimestamp":"2026-11-25T00:00:00Z"},"spec":{"type":"tpu7x","topology":"2x2x1"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY","message":"synced"}]}},{"metadata":{"name":"s1"},"spec":{"type":"v6e","topology":"2x2","partitionIds":["p0"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}]}`
-	list, err := ParseTPUSliceListJSON(listJSON, testHardwareResolver{})
+	list, err := parseTPUSliceListJSON(listJSON, testHardwareResolver{})
 	if err != nil || len(list) != 2 {
-		t.Fatalf("ParseTPUSliceListJSON = (%+v, %v), want 2 sorted non-null slices", list, err)
+		t.Fatalf("parseTPUSliceListJSON = (%+v, %v), want 2 sorted non-null slices", list, err)
 	}
 	if list[0].Name != "s1" || !list[0].Ready || list[0].MachineType == "" {
 		t.Errorf("list[0] = %+v, want sorted ready s1 with resolved MachineType", list[0])
@@ -336,16 +336,16 @@ func TestParseTPUSliceListJSON(t *testing.T) {
 
 func TestParseTPUSliceListJSON_EdgeCases(t *testing.T) {
 	t.Parallel()
-	if emptyList, err := ParseTPUSliceListJSON("  ", nil); err != nil || len(emptyList) != 0 {
-		t.Errorf("ParseTPUSliceListJSON(empty) = (%+v, %v), want nil, nil", emptyList, err)
+	if emptyList, err := parseTPUSliceListJSON("  ", nil); err != nil || len(emptyList) != 0 {
+		t.Errorf("parseTPUSliceListJSON(empty) = (%+v, %v), want nil, nil", emptyList, err)
 	}
 	for _, bad := range []string{"{bad", "null"} {
-		if _, err := ParseTPUSliceListJSON(bad, nil); err == nil {
-			t.Errorf("ParseTPUSliceListJSON(%q) = nil, want error", bad)
+		if _, err := parseTPUSliceListJSON(bad, nil); err == nil {
+			t.Errorf("parseTPUSliceListJSON(%q) = nil, want error", bad)
 		}
 	}
-	if unnamed, err := ParseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`, nil); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
-		t.Errorf("ParseTPUSliceListJSON(unnamed item) = (%+v, %v), want [s-ok]", unnamed, err)
+	if unnamed, err := parseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`, nil); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
+		t.Errorf("parseTPUSliceListJSON(unnamed item) = (%+v, %v), want [s-ok]", unnamed, err)
 	}
 }
 
@@ -415,14 +415,14 @@ func TestFilterSliceEventsJSON_ChronologicalCapAndAPIVersionFilter(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := FilterSliceEventsJSON(string(raw), map[string]bool{"slice-a": true, "slice-b": true})
+	out := filterSliceEventsJSON(string(raw), map[string]bool{"slice-a": true, "slice-b": true})
 	lines := strings.Split(out, "\n")
 	if len(lines) != MaxSliceEvents {
 		t.Fatalf("len(lines) = %d, want %d:\n%s", len(lines), MaxSliceEvents, out)
 	}
 	for _, forbid := range []string{"older-00", "older-01", "WrongGroup", "WrongKind"} {
 		if strings.Contains(out, forbid) {
-			t.Errorf("FilterSliceEventsJSON unexpectedly included %q:\n%s", forbid, out)
+			t.Errorf("filterSliceEventsJSON unexpectedly included %q:\n%s", forbid, out)
 		}
 	}
 	if !strings.HasSuffix(lines[len(lines)-1], "slice-a [Warning] CapacityWait: line1 | line2 | line3") {
