@@ -49,8 +49,6 @@ func (s limitRangeSummary) satisfies(res corev1.ResourceName, requireLimit bool)
 	return s.known && (s.defaults[res] || (!requireLimit && s.defaultReqs[res]))
 }
 
-const customTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
-
 // checkNamespaceResourcePolicies warns on namespace LimitRange/ResourceQuota conflicts for pods
 // with unbounded CPU/memory; warn-only so mutating webhooks or globalDefault PriorityClasses are never blocked.
 func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string) {
@@ -58,7 +56,7 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 	if !anyPodHasUnboundedCPUMem(pods) {
 		return
 	}
-	ns := strings.TrimSpace(g.namespace)
+	ns := strings.TrimSpace(g.client.Namespace)
 	kc, listNS, ok := g.policyPreflightTarget(ns)
 	if !ok {
 		return
@@ -75,10 +73,10 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 		wg      sync.WaitGroup
 	)
 	wg.Go(func() {
-		lrItems, lrWarn, lrOK = fetchNamespacePolicyList[corev1.LimitRange](kc, limitRangeGVR, "limitrange", listNS, nsDesc)
+		lrItems, lrWarn, lrOK = fetchNamespacePolicyList[corev1.LimitRange](kc, k8s.LimitRangeGVR, "limitrange", listNS, nsDesc)
 	})
 	wg.Go(func() {
-		rqItems, rqWarn, rqOK = fetchNamespacePolicyList[corev1.ResourceQuota](kc, resourceQuotaGVR, "resourcequota", listNS, nsDesc)
+		rqItems, rqWarn, rqOK = fetchNamespacePolicyList[corev1.ResourceQuota](kc, k8s.ResourceQuotaGVR, "resourcequota", listNS, nsDesc)
 	})
 	wg.Wait()
 
@@ -101,23 +99,23 @@ func (g *GKEOrchestrator) checkNamespaceResourcePolicies(manifestContent string)
 	}
 }
 
-func (g *GKEOrchestrator) policyPreflightTarget(ns string) (KubeClient, string, bool) {
-	kc := g.usableKubeClient()
+func (g *GKEOrchestrator) policyPreflightTarget(ns string) (k8s.KubeClient, string, bool) {
+	kc := g.client.UsableKubeClient()
 	if kc == nil {
 		return nil, "", false
 	}
 	if ns != "" {
 		return kc, ns, true
 	}
-	if strings.TrimSpace(g.kubeContext) != "" {
-		pinned, ok := g.pinnedContextNamespace()
+	if strings.TrimSpace(g.client.KubeContext) != "" {
+		pinned, ok := g.client.PinnedContextNamespace()
 		if !ok || strings.TrimSpace(pinned) == "" {
-			logging.Warn("Could not resolve namespace for pinned context %q during resource policy preflight; skipping LimitRange and ResourceQuota preflight checks.", g.kubeContext)
+			logging.Warn("Could not resolve namespace for pinned context %q during resource policy preflight; skipping LimitRange and ResourceQuota preflight checks.", g.client.KubeContext)
 			return nil, "", false
 		}
 		return kc, strings.TrimSpace(pinned), true
 	}
-	if d, ok := kc.(*DefaultKubeClient); ok && d.kubeconfigLoader == nil {
+	if d, ok := kc.(*k8s.DefaultKubeClient); ok && d.KubeconfigLoader == nil {
 		logging.Warn("Could not resolve namespace for resource policy preflight (no kubeconfig context configured); skipping LimitRange and ResourceQuota preflight checks.")
 		return nil, "", false
 	}
@@ -214,7 +212,7 @@ func anyPodHasUnboundedCPUMem(pods []*corev1.PodSpec) bool {
 	return false
 }
 
-func fetchNamespacePolicyList[Item any](kc KubeClient, gvr schema.GroupVersionResource, kind, ns, nsDesc string) ([]Item, string, bool) {
+func fetchNamespacePolicyList[Item any](kc k8s.KubeClient, gvr schema.GroupVersionResource, kind, ns, nsDesc string) ([]Item, string, bool) {
 	rawItems, err := kc.ListResources(gvr, ns, "", "")
 	if err != nil {
 		reason := err.Error()
@@ -225,7 +223,7 @@ func fetchNamespacePolicyList[Item any](kc KubeClient, gvr schema.GroupVersionRe
 	}
 	items := make([]Item, 0, len(rawItems))
 	for i := range rawItems {
-		decoded, err := decodeUnstructured[Item](&rawItems[i])
+		decoded, err := k8s.DecodeUnstructured[Item](&rawItems[i])
 		if err != nil {
 			return nil, fmt.Sprintf("Could not parse %s list in %s (%v); skipping %s preflight check.", kind, nsDesc, err, kind), false
 		}
@@ -280,7 +278,7 @@ func checkLimitRangeDefault(nsDesc, lrName string, resName corev1.ResourceName, 
 	var exceeding []string
 	for _, c := range missing {
 		if reqQty, hasReq := c.Resources.Requests[resName]; hasReq && reqQty.Cmp(defQty) > 0 {
-			exceeding = append(exceeding, fmt.Sprintf("Container %q requests %s %s, which exceeds LimitRange %q default %s limit (%s) in %s; Pod creation may be rejected unless a mutating admission webhook overrides limits, the LimitRange default is raised/removed, or explicit limits are set via %s.", c.Name, resName, reqQty.String(), lrName, resName, defQty.String(), nsDesc, customTemplatesExtractHint))
+			exceeding = append(exceeding, fmt.Sprintf("Container %q requests %s %s, which exceeds LimitRange %q default %s limit (%s) in %s; Pod creation may be rejected unless a mutating admission webhook overrides limits, the LimitRange default is raised/removed, or explicit limits are set via %s.", c.Name, resName, reqQty.String(), lrName, resName, defQty.String(), nsDesc, k8s.CustomTemplatesExtractHint))
 		}
 	}
 	if len(exceeding) > 0 {
@@ -392,9 +390,9 @@ func formatQuotaWarning(nsDesc, rqName string, chk quotaRequirementCheck, contai
 	if mayExcludeDefaultPriority {
 		exceptionHint += " or a globalDefault PriorityClass excludes this quota"
 	}
-	remediation := "Add a namespace LimitRange with defaults or set explicit resources via " + customTemplatesExtractHint + "."
+	remediation := "Add a namespace LimitRange with defaults or set explicit resources via " + k8s.CustomTemplatesExtractHint + "."
 	if !chk.requireLimit {
-		remediation = "Pass both --cpu and --memory (for CPU-only jobs), add a namespace LimitRange with defaults, or set explicit resources via " + customTemplatesExtractHint + "."
+		remediation = "Pass both --cpu and --memory (for CPU-only jobs), add a namespace LimitRange with defaults, or set explicit resources via " + k8s.CustomTemplatesExtractHint + "."
 	}
 	return fmt.Sprintf("ResourceQuota %q in %s requires explicit %s, but container(s) (%s) omit it and no LimitRange sets a default; Pod creation may be rejected unless %s. %s", rqName, nsDesc, chk.hardKey, containerNames, exceptionHint, remediation)
 }

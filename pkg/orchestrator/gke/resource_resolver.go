@@ -207,28 +207,88 @@ func selectCandidateZoneErr(prev, next error) error {
 	return next
 }
 
-func (g *GKEOrchestrator) calculateResourceLimits(opts ManifestOptions, profile JobProfile) (cpu, mem, gpu, tpu string, err error) {
-	if profile.IsCPUMachine {
-		if g.mode == orchestrator.TypeK8s {
-			return calculateK8sCPUResourceLimit(profile, opts.GCSFuseEnabled), "", "", "", nil
+const (
+	gcsFuseCPUMilli    int64 = 250
+	gcsFuseMemoryMiB   int64 = 256
+	gcsFuseMemoryBytes int64 = gcsFuseMemoryMiB * k8s.MiBBytes
+)
+
+func warnFractionalCPUOptions(machineType, cpuReq, memReq string, gcsFuseEnabled bool, effectiveCPUs, memoryMb int) {
+	if cpuReq == "" {
+		logging.Warn("--memory is set without --cpu; pods on shared CPU nodes receive minimal CPU share when sibling pods are busy; consider setting --cpu as well")
+	} else if memReq == "" {
+		logging.Warn("--cpu is set without --memory; pods on shared CPU nodes have no memory reservation and are prioritized for OOM eviction; consider setting --memory as well")
+	}
+	if !gcsFuseEnabled {
+		return
+	}
+	warnGCSFuseCPUHeadroom(machineType, cpuReq, effectiveCPUs)
+	warnGCSFuseMemoryHeadroom(machineType, memReq, memoryMb)
+}
+
+func warnGCSFuseCPUHeadroom(machineType, cpuReq string, effectiveCPUs int) {
+	if cpuReq == "" || effectiveCPUs <= 0 {
+		return
+	}
+	qty, err := k8s.ParseCPURequest(cpuReq)
+	if err != nil {
+		return
+	}
+	allocMilli := k8s.CalculateAllocatableCPUMilli(effectiveCPUs)
+	allocQty := resource.NewMilliQuantity(allocMilli, resource.DecimalSI)
+	headroomMilli := max(0, allocMilli-gcsFuseCPUMilli)
+	headroomQty := resource.NewMilliQuantity(headroomMilli, resource.DecimalSI)
+	if qty.Cmp(*headroomQty) > 0 {
+		logging.Warn("--cpu %s leaves less than %dm headroom on machine type %s for the GKE GCS FUSE CSI sidecar (pre-GKE 1.37.2 tiered allocatable CPU estimate: %s); pods may stay Pending unless you lower --cpu to at most %s or add the gke-gcsfuse/cpu-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", cpuReq, gcsFuseCPUMilli, machineType, allocQty.String(), headroomQty.String())
+	}
+}
+
+func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
+	if memReq == "" || memoryMb <= 0 {
+		return
+	}
+	qty, err := k8s.ParseMemoryRequest(memReq)
+	if err != nil {
+		return
+	}
+	allocBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
+	if allocBytes <= gcsFuseMemoryBytes {
+		logging.Warn("--memory %s on machine type %s (pre-GKE 1.37.2 tiered allocatable memory estimate %s) leaves less than %dMi for the GKE GCS FUSE CSI sidecar; pods may stay Pending unless you use a larger --compute-type or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, machineType, k8s.FormatAllocatableMemory(allocBytes), gcsFuseMemoryMiB)
+		return
+	}
+	headroomBytes := allocBytes - gcsFuseMemoryBytes
+	headroomQty := resource.NewQuantity(headroomBytes, resource.BinarySI)
+	if qty.Cmp(*headroomQty) > 0 {
+		logging.Warn("--memory %s leaves less than %dMi headroom on machine type %s for the GKE GCS FUSE CSI sidecar (pre-GKE 1.37.2 tiered allocatable memory estimate: %s); pods may stay Pending on clusters older than GKE 1.37.2 unless you lower --memory to at most %s or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, gcsFuseMemoryMiB, machineType, k8s.FormatAllocatableMemory(allocBytes), k8s.FormatAllocatableMemory(headroomBytes))
+	}
+}
+
+func (g *GKEOrchestrator) calculatePlatformResourceLimits(opts k8s.ManifestOptions, profile k8s.JobProfile) (cpu, mem, gpu, tpu string, err error) {
+	if g.mode == orchestrator.TypeK8s {
+		if profile.IsCPUMachine {
+			return k8s.CalculateK8sCPUResourceLimit(profile), "", "", "", nil
 		}
+		return g.client.CalculateK8sMachineResourceLimits(opts, profile)
+	}
+	if profile.IsCPUMachine {
 		machineType := opts.MachineType
 		if machineType == "" {
 			machineType = opts.ComputeType
 		}
 		vCPUs := g.getEffectiveCPUs(machineType, profile.CapacityCount)
 		logging.Info("Using cached capacity for CPU machine %s during limits calculation: %d", machineType, vCPUs)
-		cpuMilli := calculateFullNodeCPURequestMilli(vCPUs, opts.GCSFuseEnabled)
+		var sidecarCPUMilli int64
+		if opts.GCSFuseEnabled {
+			sidecarCPUMilli = gcsFuseCPUMilli
+		}
+		cpuMilli := k8s.CalculateFullNodeCPURequestMilli(vCPUs, sidecarCPUMilli)
 		return fmt.Sprintf("%dm", cpuMilli), "", "", "", nil
 	}
+	return g.calculateGCPMachineResourceLimits(opts, g.client.GenerateGKENodeSelectorLabel(opts.ComputeType))
+}
 
-	var cpuLim, memLim, gpuLim, tpuLim string
-	if g.mode == orchestrator.TypeK8s {
-		cpuLim, memLim, gpuLim, tpuLim, err = g.calculateK8sMachineResourceLimits(opts, profile)
-	} else {
-		mapped := g.GenerateGKENodeSelectorLabel(opts.ComputeType)
-		cpuLim, memLim, gpuLim, tpuLim, err = g.calculateGCPMachineResourceLimits(opts, mapped)
-	}
+func (g *GKEOrchestrator) calculateResourceLimits(opts k8s.ManifestOptions, profile k8s.JobProfile) (cpu, mem, gpu, tpu string, err error) {
+	cpuLim, memLim, gpuLim, tpuLim, err := g.calculatePlatformResourceLimits(opts, profile)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("cluster resolution failed for %s: %w", opts.ComputeType, err)
 	}
@@ -245,7 +305,7 @@ func (g *GKEOrchestrator) calculateResourceLimits(opts ManifestOptions, profile 
 	return cpuLim, memLim, gpuLim, tpuLim, nil
 }
 
-func (g *GKEOrchestrator) calculateGCPMachineResourceLimits(opts ManifestOptions, mapped string) (cpu, mem, gpu, tpu string, err error) {
+func (g *GKEOrchestrator) calculateGCPMachineResourceLimits(opts k8s.ManifestOptions, mapped string) (cpu, mem, gpu, tpu string, err error) {
 	machineName := opts.MachineType
 
 	count, err := g.FetchMachineCapacity(machineName, opts.ClusterLocation)
@@ -328,48 +388,8 @@ func (g *GKEOrchestrator) resolveJobMachineType(computeType, napProvisioning, na
 	return machineName, nil
 }
 
-// GenerateGKENodeSelectorLabel maps a GCE machine type or shorthand to its GKE accelerator node-selector label,
-// returning acceleratorType unchanged when no mapping applies.
-func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) string {
-	resolvedLower := strings.ToLower(acceleratorType)
-
-	parts := strings.Split(resolvedLower, "-")
-
-	// Try matching first two parts (e.g., "g2-standard").
-	if len(parts) >= 2 {
-		family := parts[0] + "-" + parts[1]
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
-			return label
-		}
-	}
-
-	// Try matching first part (e.g., "v6e").
-	if len(parts) >= 1 {
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
-			return label
-		}
-	}
-
-	return acceleratorType
-}
-
-var gceCPUMachinePrefixes = []string{
-	"e2-", "f1-", "g1-",
-	"n1-", "n2-", "n2d-", "n4-", "n4a-", "n4d-",
-	"c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
-	"t2a-", "t2d-",
-	"m1-", "m2-", "m3-", "m4-",
-	"h3-", "h4d-", "x4-", "z3-",
-}
-
-func hasGCECPUPrefix(lower string) bool {
-	return slices.ContainsFunc(gceCPUMachinePrefixes, func(prefix string) bool {
-		return strings.HasPrefix(lower, prefix)
-	})
-}
-
 func isKnownGCECPUMachineSeries(lower string) bool {
-	return strings.HasPrefix(lower, "custom-") || hasGCECPUPrefix(lower)
+	return strings.HasPrefix(lower, "custom-") || k8s.HasGCECPUPrefix(lower)
 }
 
 func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasComputeClass bool) (string, error) {
@@ -527,57 +547,50 @@ func (g *GKEOrchestrator) resolveGPUPlacementPolicy(job *orchestrator.JobDefinit
 	return nil
 }
 
-func (g *GKEOrchestrator) resolveK8sHardwareWithCPUValidation(job *orchestrator.JobDefinition) (JobProfile, bool, bool, error) {
-	profile, isDynamicSlicing, isStaticSlicing, err := g.resolveK8sHardwareRequirements(job)
-	if err != nil {
-		return JobProfile{}, false, false, err
+func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
+	if g.mode == orchestrator.TypeK8s {
+		return g.client.ResolveK8sHardwareWithCPUValidation(job)
 	}
-	if err := validateK8sCPUJobResources(cmp.Or(job.MachineType, job.ComputeType), job.CPURequest, job.MemoryRequest, profile); err != nil {
-		return JobProfile{}, false, false, err
-	}
-	return profile, isDynamicSlicing, isStaticSlicing, nil
+	return g.resolveGKEHardware(job)
 }
 
-func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefinition) (profile JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
-	if g.mode == orchestrator.TypeK8s {
-		return g.resolveK8sHardwareWithCPUValidation(job)
-	}
+func (g *GKEOrchestrator) resolveGKEHardware(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
 	if job.ComputeType == "" {
-		return JobProfile{}, false, false, nil
+		return k8s.JobProfile{}, false, false, nil
 	}
 
 	hasComputeClass := strings.TrimSpace(job.NodeConstraint[computeClassLabel]) != ""
 	machineName, err := g.resolveJobMachineType(job.ComputeType, job.GKENAPProvisioning, job.GKENAPReservation, hasComputeClass)
 	if err != nil {
-		return JobProfile{}, false, false, err
+		return k8s.JobProfile{}, false, false, err
 	}
 	job.MachineType = machineName
 	if config.IsTPU(machineName) {
 		isDynamicSlicing, isStaticSlicing, err = g.resolveGKETPUHardware(job)
 		if err != nil {
-			return JobProfile{}, false, false, err
+			return k8s.JobProfile{}, false, false, err
 		}
 	} else {
 		if err := g.resolveGPUPlacementPolicy(job); err != nil {
-			return JobProfile{}, isDynamicSlicing, isStaticSlicing, err
+			return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 		}
 	}
 	profile, err = g.determineIfCPUMachine(job.ComputeType, job.MachineType, job.ClusterLocation)
 	if err != nil {
-		return JobProfile{}, isDynamicSlicing, isStaticSlicing, err
+		return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 	}
 	profile.IsTPU = !profile.IsCPUMachine && config.IsTPU(machineName)
 	if err := validateCPUJobResources(job.MachineType, job.CPURequest, job.MemoryRequest, profile); err != nil {
-		return JobProfile{}, isDynamicSlicing, isStaticSlicing, err
+		return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 	}
 	if !profile.IsCPUMachine {
 		if err := g.checkStaticAttachedGPUMachineError(job.ComputeType, job.MachineType); err != nil {
-			return JobProfile{}, isDynamicSlicing, isStaticSlicing, err
+			return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 		}
 	}
 
 	if err := g.validateConsumptionForStaticCluster(job); err != nil {
-		return JobProfile{}, isDynamicSlicing, isStaticSlicing, err
+		return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 	}
 
 	return profile, isDynamicSlicing, isStaticSlicing, nil
@@ -690,36 +703,33 @@ func (g *GKEOrchestrator) checkStaticAttachedGPUMachineError(computeType, machin
 	return nil
 }
 
-func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, clusterLocation string) (JobProfile, error) {
+func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, clusterLocation string) (k8s.JobProfile, error) {
 	if config.IsKnownAccelerator(computeType) || config.IsKnownAccelerator(machineType) {
-		return JobProfile{}, nil
+		return k8s.JobProfile{}, nil
 	}
 	if _, isAttachedAccel := g.acceleratorToMachineType[strings.ToLower(strings.TrimSpace(computeType))]; isAttachedAccel {
-		return JobProfile{}, nil
+		return k8s.JobProfile{}, nil
 	}
 	if len(g.staticAttachedGPUAccelerators(machineType)) > 0 {
-		return JobProfile{}, nil
+		return k8s.JobProfile{}, nil
 	}
 
 	cap, err := g.FetchMachineCapabilities(machineType, clusterLocation)
 	if err != nil {
-		return JobProfile{}, fmt.Errorf("failed to fetch machine capabilities for %s: %w", machineType, err)
+		return k8s.JobProfile{}, fmt.Errorf("failed to fetch machine capabilities for %s: %w", machineType, err)
 	}
 
 	if len(cap.Accelerators) > 0 {
-		return JobProfile{}, nil
+		return k8s.JobProfile{}, nil
 	}
 
 	logging.Info("Dynamically determined %s is a CPU-only machine during manifest preparation", machineType)
-	return JobProfile{
+	return k8s.JobProfile{
 		IsCPUMachine:  true,
 		CapacityCount: g.getEffectiveCPUs(machineType, cap.GuestCpus),
 		MemoryMb:      cap.MemoryMb,
 	}, nil
 }
-
-// errTPUNumNodes is shared by the GKE preflight and the k8s post-discovery TPU --num-nodes checks.
-var errTPUNumNodes = errors.New("--num-nodes cannot be used with TPU jobs (it is calculated automatically from topology)")
 
 // validateGKETPUNumNodes rejects --num-nodes on GKE TPU jobs before any cluster access or add-on prompts. In k8s
 // mode the equivalent check runs after node discovery, since custom TPU pools are only identifiable from inventory.
@@ -728,7 +738,7 @@ func validateGKETPUNumNodes(job orchestrator.JobDefinition) error {
 		return nil
 	}
 	if config.IsTPU(job.ComputeType) {
-		return errTPUNumNodes
+		return k8s.ErrTPUNumNodes
 	}
 	return nil
 }
@@ -752,22 +762,6 @@ func (g *GKEOrchestrator) resolveGKETPUHardware(job *orchestrator.JobDefinition)
 	return isDynamicSlicing, isStaticSlicing, nil
 }
 
-func isCandidateCompatibleForComputeType(computeType, candidate string) bool {
-	if !config.IsTPU(candidate) {
-		return true
-	}
-	topo, err := config.ResolveTopologyForChips(strings.ToLower(computeType), candidate)
-	if err != nil {
-		return true
-	}
-	nodes, err := config.CalculateAcceleratorNodes(candidate, topo, 0)
-	if err != nil {
-		return false
-	}
-	hostChips := config.AcceleratorsPerVM(candidate)
-	return nodes == 1 || hostChips == 4
-}
-
 func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachineType string) (string, error) {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(computeType)), "tpu-") {
 		return "", fmt.Errorf("compute type %q is an accelerator label, not a shorthand", computeType)
@@ -782,7 +776,7 @@ func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachin
 
 	var inCluster []string
 	for _, c := range candidates {
-		if !isCandidateCompatibleForComputeType(computeType, c) {
+		if !k8s.IsCandidateCompatibleForComputeType(computeType, c) {
 			continue
 		}
 		if slices.ContainsFunc(clusterMachineTypes, func(cmt string) bool { return strings.EqualFold(cmt, c) }) {
@@ -850,7 +844,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		g.topologyCache = make(map[string]cachedTopology)
 	}
 
-	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
+	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
 	cacheKey := job.ComputeType + ":" + job.Topology + ":" + job.MachineType + ":" + ns + ":" + strings.TrimSpace(job.KueueQueueName)
 	if val, ok := g.topologyCache[cacheKey]; ok {
 		return val.topology, val.isDynamicSlicing, nil
@@ -1014,10 +1008,10 @@ func (g *GKEOrchestrator) nodePoolTopologiesForMachine(machineType string) []str
 	return topologies
 }
 
-func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc KubeClient, accelLabel string) ([]string, bool, error) {
+func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc k8s.KubeClient, accelLabel string) ([]string, bool, error) {
 	// ResourceFlavors store accelerator selectors under spec.nodeLabels (not metadata.labels),
 	// so server-side metadata labelSelector misses standard Kueue flavors; filter client-side.
-	items, err := g.listResourceFlavorsCached(kc)
+	items, err := g.client.ListResourceFlavorsCached(kc)
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):
@@ -1070,14 +1064,14 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 
 	nodePoolTopologies := g.nodePoolTopologiesForMachine(machineType)
 
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize Kubernetes client for topology discovery: %w", err)
 	}
 
 	var discovered []string
 	hasUnpinned := false
-	if g.kueueEnabled() {
+	if g.client.KueueEnabled() {
 		discovered, hasUnpinned, err = g.queryResourceFlavorTopologies(kc, accelLabel)
 		if err != nil {
 			return nil, err
@@ -1109,134 +1103,7 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 	return maps.Clone(result), nil
 }
 
-const (
-	mibBytes             int64 = 1024 * 1024
-	gkeEvictionMemoryMiB int64 = 100
-	gcsFuseCPUMilli      int64 = 250
-	gcsFuseMemoryMiB     int64 = 256
-	gcsFuseMemoryBytes   int64 = gcsFuseMemoryMiB * mibBytes
-)
-
-// formatAllocatableMemory floors bytes to MiB (~GiB when >= 1 GiB) so remediation hints never exceed allocatable.
-func formatAllocatableMemory(bytes int64) string {
-	if bytes < mibBytes {
-		return fmt.Sprintf("%d bytes", bytes)
-	}
-	mib := bytes / mibBytes
-	if mib >= 1024 {
-		return fmt.Sprintf("%dMi (~%dGi)", mib, mib/1024)
-	}
-	return fmt.Sprintf("%dMi", mib)
-}
-
-func warnFractionalCPUOptions(machineType, cpuReq, memReq string, gcsFuseEnabled bool, effectiveCPUs, memoryMb int) {
-	if cpuReq == "" {
-		logging.Warn("--memory is set without --cpu; pods on shared CPU nodes receive minimal CPU share when sibling pods are busy; consider setting --cpu as well")
-	} else if memReq == "" {
-		logging.Warn("--cpu is set without --memory; pods on shared CPU nodes have no memory reservation and are prioritized for OOM eviction; consider setting --memory as well")
-	}
-	if !gcsFuseEnabled {
-		return
-	}
-	warnGCSFuseCPUHeadroom(machineType, cpuReq, effectiveCPUs)
-	warnGCSFuseMemoryHeadroom(machineType, memReq, memoryMb)
-}
-
-func warnGCSFuseCPUHeadroom(machineType, cpuReq string, effectiveCPUs int) {
-	if cpuReq == "" || effectiveCPUs <= 0 {
-		return
-	}
-	qty, err := k8s.ParseCPURequest(cpuReq)
-	if err != nil {
-		return
-	}
-	allocMilli := calculateAllocatableCPUMilli(effectiveCPUs)
-	allocQty := resource.NewMilliQuantity(allocMilli, resource.DecimalSI)
-	headroomMilli := max(0, allocMilli-gcsFuseCPUMilli)
-	headroomQty := resource.NewMilliQuantity(headroomMilli, resource.DecimalSI)
-	if qty.Cmp(*headroomQty) > 0 {
-		logging.Warn("--cpu %s leaves less than %dm headroom on machine type %s for the GKE GCS FUSE CSI sidecar (pre-GKE 1.37.2 tiered allocatable CPU estimate: %s); pods may stay Pending unless you lower --cpu to at most %s or add the gke-gcsfuse/cpu-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", cpuReq, gcsFuseCPUMilli, machineType, allocQty.String(), headroomQty.String())
-	}
-}
-
-func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
-	if memReq == "" || memoryMb <= 0 {
-		return
-	}
-	qty, err := k8s.ParseMemoryRequest(memReq)
-	if err != nil {
-		return
-	}
-	allocBytes := calculateAllocatableMemoryBytes(memoryMb)
-	if allocBytes <= gcsFuseMemoryBytes {
-		logging.Warn("--memory %s on machine type %s (pre-GKE 1.37.2 tiered allocatable memory estimate %s) leaves less than %dMi for the GKE GCS FUSE CSI sidecar; pods may stay Pending unless you use a larger --compute-type or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, machineType, formatAllocatableMemory(allocBytes), gcsFuseMemoryMiB)
-		return
-	}
-	headroomBytes := allocBytes - gcsFuseMemoryBytes
-	headroomQty := resource.NewQuantity(headroomBytes, resource.BinarySI)
-	if qty.Cmp(*headroomQty) > 0 {
-		logging.Warn("--memory %s leaves less than %dMi headroom on machine type %s for the GKE GCS FUSE CSI sidecar (pre-GKE 1.37.2 tiered allocatable memory estimate: %s); pods may stay Pending on clusters older than GKE 1.37.2 unless you lower --memory to at most %s or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, gcsFuseMemoryMiB, machineType, formatAllocatableMemory(allocBytes), formatAllocatableMemory(headroomBytes))
-	}
-}
-
-// calculateAllocatableMemoryBytes estimates GKE allocatable memory using tiered system reservations plus 100 MiB eviction headroom.
-func calculateAllocatableMemoryBytes(memoryMb int) int64 {
-	if memoryMb <= 0 {
-		return 0
-	}
-	totalBytes := int64(memoryMb) * mibBytes
-	evictionBytes := gkeEvictionMemoryMiB * mibBytes
-	if memoryMb < 1024 {
-		return max(0, totalBytes-255*mibBytes-evictionBytes)
-	}
-	var reserveBytes int64
-	tiers := []struct {
-		spanMiB int64
-		pct     int64
-	}{
-		{4096, 25},   // first 4 GiB: 25%
-		{4096, 20},   // next 4 GiB (4..8 GiB): 20%
-		{8192, 10},   // next 8 GiB (8..16 GiB): 10%
-		{114688, 6},  // next 112 GiB (16..128 GiB): 6%
-		{1 << 60, 2}, // above 128 GiB: 2%
-	}
-	remaining := int64(memoryMb)
-	for _, tier := range tiers {
-		if remaining <= 0 {
-			break
-		}
-		chunk := min(remaining, tier.spanMiB)
-		reserveBytes += (chunk * mibBytes * tier.pct) / 100
-		remaining -= chunk
-	}
-	return max(0, totalBytes-reserveBytes-evictionBytes)
-}
-
-// calculateMaxAllocatableMemoryBytes returns the GKE 1.37.2+ upper-bound allocatable memory.
-func calculateMaxAllocatableMemoryBytes(memoryMb int) int64 {
-	legacy := calculateAllocatableMemoryBytes(memoryMb)
-	if memoryMb < 1024 {
-		return legacy
-	}
-	// Min GKE 1.37.2+ reserve: 15Mi*8 (min max-pods) + 500Mi (COS) + 100Mi eviction.
-	const minGKE137ReserveMiB = 15*8 + 500 + gkeEvictionMemoryMiB
-	totalBytes := int64(memoryMb) * mibBytes
-	return max(legacy, totalBytes-minGKE137ReserveMiB*mibBytes)
-}
-
-// calculateMaxAllocatableCPUMilli returns the GKE 1.37.2+ upper-bound allocatable CPU (1000m reserve cap).
-func calculateMaxAllocatableCPUMilli(vCPUs int) int64 {
-	if vCPUs <= 0 {
-		return 0
-	}
-	legacy := calculateAllocatableCPUMilli(vCPUs)
-	if vCPUs <= 1 {
-		return legacy
-	}
-	return max(legacy, int64(vCPUs)*1000-1000)
-}
-
-func validateCPUJobResources(machineType, cpuReq, memReq string, profile JobProfile) error {
+func validateCPUJobResources(machineType, cpuReq, memReq string, profile k8s.JobProfile) error {
 	cpuReq = strings.TrimSpace(cpuReq)
 	memReq = strings.TrimSpace(memReq)
 	if cpuReq == "" && memReq == "" {
@@ -1251,64 +1118,6 @@ func validateCPUJobResources(machineType, cpuReq, memReq string, profile JobProf
 	return validateMemoryRequestBound(machineType, memReq, profile.MemoryMb)
 }
 
-func validateK8sCPUJobResources(machineType, cpuReq, memReq string, profile JobProfile) error {
-	cpuReq = strings.TrimSpace(cpuReq)
-	memReq = strings.TrimSpace(memReq)
-	if cpuReq == "" && memReq == "" {
-		return nil
-	}
-	if !profile.IsCPUMachine {
-		return fmt.Errorf("--cpu and --memory are only supported for CPU workloads, not accelerator machine type %q", machineType)
-	}
-	target := cmp.Or(machineType, "discovered CPU node pool")
-	if err := validateK8sCPURequestBound(target, cpuReq, profile.AllocatableCPUMilli); err != nil {
-		return err
-	}
-	memMiB := 0
-	if profile.K8sPool != nil {
-		memMiB = profile.K8sPool.MemMiBPerNode
-	}
-	return validateK8sMemoryRequestBound(target, memReq, memMiB)
-}
-
-func validateK8sCPURequestBound(target, cpuReq string, allocatableMilli int64) error {
-	if cpuReq == "" {
-		return nil
-	}
-	qty, err := k8s.ParseCPURequest(cpuReq)
-	if err != nil {
-		return err
-	}
-	if allocatableMilli <= 0 {
-		return nil
-	}
-	allocQty := resource.NewMilliQuantity(allocatableMilli, resource.DecimalSI)
-	if qty.Cmp(*allocQty) > 0 {
-		return fmt.Errorf("requested --cpu %s exceeds node allocatable CPU (%s) for %s; lower --cpu to at most %s, choose a larger --compute-type, or omit --cpu/--memory for full-node sizing", cpuReq, allocQty.String(), target, allocQty.String())
-	}
-	return nil
-}
-
-func validateK8sMemoryRequestBound(target, memReq string, memMiB int) error {
-	if memReq == "" {
-		return nil
-	}
-	qty, err := k8s.ParseMemoryRequest(memReq)
-	if err != nil {
-		return err
-	}
-	if memMiB <= 0 {
-		return nil
-	}
-	allocBytes := int64(memMiB) * mibBytes
-	allocQty := resource.NewQuantity(allocBytes, resource.BinarySI)
-	if qty.Cmp(*allocQty) > 0 {
-		allocDesc := formatAllocatableMemory(allocBytes)
-		return fmt.Errorf("requested --memory %s exceeds node allocatable memory (%s) for %s; lower --memory to at most %s, choose a larger --compute-type, or omit --cpu/--memory for full-node sizing", memReq, allocDesc, target, allocDesc)
-	}
-	return nil
-}
-
 func validateCPURequestBound(machineType, cpuReq string, effectiveCPUs int) error {
 	if cpuReq == "" {
 		return nil
@@ -1320,8 +1129,8 @@ func validateCPURequestBound(machineType, cpuReq string, effectiveCPUs int) erro
 	if effectiveCPUs <= 0 {
 		return nil
 	}
-	legacyMilli := calculateAllocatableCPUMilli(effectiveCPUs)
-	maxMilli := calculateMaxAllocatableCPUMilli(effectiveCPUs)
+	legacyMilli := k8s.CalculateAllocatableCPUMilli(effectiveCPUs)
+	maxMilli := k8s.CalculateMaxAllocatableCPUMilli(effectiveCPUs)
 	maxQty := resource.NewMilliQuantity(maxMilli, resource.DecimalSI)
 	unit := "effective vCPUs"
 	if effectiveCPUs == 1 {
@@ -1352,11 +1161,11 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	if memoryMb <= 0 {
 		return nil
 	}
-	legacyBytes := calculateAllocatableMemoryBytes(memoryMb)
-	maxBytes := calculateMaxAllocatableMemoryBytes(memoryMb)
+	legacyBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
+	maxBytes := k8s.CalculateMaxAllocatableMemoryBytes(memoryMb)
 	maxQty := resource.NewQuantity(maxBytes, resource.BinarySI)
 	if qty.Cmp(*maxQty) > 0 {
-		allocDesc := formatAllocatableMemory(maxBytes)
+		allocDesc := k8s.FormatAllocatableMemory(maxBytes)
 		boundLabel := "estimated allocatable memory"
 		if maxBytes > legacyBytes {
 			boundLabel = "estimated GKE 1.37.2+ upper-bound allocatable memory"
@@ -1365,13 +1174,13 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	}
 	legacyQty := resource.NewQuantity(legacyBytes, resource.BinarySI)
 	if qty.Cmp(*legacyQty) > 0 {
-		const defaultMaxPodsReserveMiB = 15*110 + 500 + gkeEvictionMemoryMiB
-		defaultPodsBytes := max(legacyBytes, int64(memoryMb)*mibBytes-defaultMaxPodsReserveMiB*mibBytes)
+		const defaultMaxPodsReserveMiB = 15*110 + 500 + k8s.GKEEvictionMemoryMiB
+		defaultPodsBytes := max(legacyBytes, int64(memoryMb)*k8s.MiBBytes-defaultMaxPodsReserveMiB*k8s.MiBBytes)
 		podDensityHint := "higher max-pods-per-node"
 		if qty.Cmp(*resource.NewQuantity(defaultPodsBytes, resource.BinarySI)) > 0 {
 			podDensityHint = "default or higher max-pods-per-node"
 		}
-		logging.Warn("Requested --memory %s exceeds the pre-GKE 1.37.2 tiered allocatable estimate (%s) for %s; pods may remain Pending on clusters older than GKE 1.37.2 or with %s.", memReq, formatAllocatableMemory(legacyBytes), machineType, podDensityHint)
+		logging.Warn("Requested --memory %s exceeds the pre-GKE 1.37.2 tiered allocatable estimate (%s) for %s; pods may remain Pending on clusters older than GKE 1.37.2 or with %s.", memReq, k8s.FormatAllocatableMemory(legacyBytes), machineType, podDensityHint)
 	}
 	return nil
 }
@@ -1385,54 +1194,4 @@ func (g *GKEOrchestrator) resolveParallelContainerCount(job orchestrator.JobDefi
 		return 2
 	}
 	return 1
-}
-
-// calculateAllocatableCPUMilli mirrors modules/compute/gke-node-pool/outputs.tf
-func calculateAllocatableCPUMilli(vCPUs int) int64 {
-	if vCPUs <= 0 {
-		return 0
-	}
-	// GKE CPU reservations: 60m (1st core), 10m (2nd), 10m (3rd & 4th), 2.5m/core (>4)
-	var reserveMilli int64 = 60
-	if vCPUs > 1 {
-		reserveMilli += 10
-	}
-	if vCPUs > 2 {
-		thirdFourth := min(vCPUs-2, 2)
-		reserveMilli += int64(thirdFourth) * 5
-	}
-	if vCPUs > 4 {
-		reserveMilli += int64(vCPUs-4) * 5 / 2 // 2.5m per core
-	}
-	return int64(vCPUs)*1000 - reserveMilli
-}
-
-func calculateK8sCPUResourceLimit(profile JobProfile, hasGCSFuse bool) string {
-	if profile.AllocatableCPUMilli > 0 {
-		return fmt.Sprintf("%dm", calculateFullNodeCPURequestFromAllocatableMilli(profile.AllocatableCPUMilli, hasGCSFuse))
-	}
-	if profile.CapacityCount <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%dm", calculateFullNodeCPURequestMilli(profile.CapacityCount, hasGCSFuse))
-}
-
-func calculateFullNodeCPURequestFromAllocatableMilli(allocatable int64, hasGCSFuse bool) int64 {
-	var request int64
-	if allocatable > 2000 {
-		// Leave headroom for 1 CPU of system DaemonSets
-		request = allocatable - 1000
-	} else {
-		// On small nodes, take just over half to guarantee scheduling
-		request = allocatable/2 + 100
-	}
-	if hasGCSFuse {
-		request -= gcsFuseCPUMilli
-	}
-	return max(100, request)
-}
-
-// calculateFullNodeCPURequestMilli mirrors modules/compute/gke-job-template/main.tf
-func calculateFullNodeCPURequestMilli(vCPUs int, hasGCSFuse bool) int64 {
-	return calculateFullNodeCPURequestFromAllocatableMilli(calculateAllocatableCPUMilli(vCPUs), hasGCSFuse)
 }

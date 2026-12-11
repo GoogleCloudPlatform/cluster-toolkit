@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"io"
 	"net"
 	"net/http"
@@ -33,12 +34,6 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
 
 func newTestGoogleRESTClient(t *testing.T, srv *httptest.Server, env map[string]string) googleRESTClient {
 	t.Helper()
@@ -540,7 +535,7 @@ func TestGoogleRESTClient_RetryStopsOnMaxAttemptsAndAuthError(t *testing.T) {
 
 	var transportAttempts atomic.Int32
 	c2 := &googleRESTClient{
-		httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		httpClient: &http.Client{Transport: k8stest.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			if transportAttempts.Add(1) == 1 {
 				return nil, io.ErrUnexpectedEOF
 			}
@@ -564,7 +559,7 @@ func TestGoogleRESTClient_RetryCancelsCleanly(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		var attempts atomic.Int32
 		c := &googleRESTClient{
-			httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			httpClient: &http.Client{Transport: k8stest.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 				attempts.Add(1)
 				cancel()
 				return &http.Response{
@@ -661,7 +656,7 @@ func TestGoogleRESTClient_RetryErrorClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var attempts atomic.Int32
 			c := &googleRESTClient{
-				httpClient: &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				httpClient: &http.Client{Transport: k8stest.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 					if attempts.Add(1) == 1 {
 						return nil, tc.transportErr
 					}

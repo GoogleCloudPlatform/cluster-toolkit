@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
 
 	"google.golang.org/api/option"
@@ -83,7 +84,7 @@ func TestDescribeResourcePolicy_InProcessOutcomes(t *testing.T) {
 	var calls atomic.Int32
 	var gotPath string
 	d, _ := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"tpu7x-ds","workloadPolicy":{"type":"HIGH_THROUGHPUT","acceleratorTopology":"8x8x8","acceleratorTopologyMode":"PROVISION_ONLY"}}`, &calls, &gotPath)
-	mockExec := NewMockExecutor(nil)
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.resourcePolicyDescriber = d
 
@@ -98,8 +99,8 @@ func TestDescribeResourcePolicy_InProcessOutcomes(t *testing.T) {
 	if want := "/compute/v1/projects/my-proj/regions/us-central1/resourcePolicies/tpu7x-ds"; gotPath != want || calls.Load() != 1 {
 		t.Errorf("path=%q want=%q calls=%d", gotPath, want, calls.Load())
 	}
-	if len(mockExec.calls) != 0 {
-		t.Errorf("unexpected gcloud calls: %v", mockExec.calls)
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("unexpected gcloud calls: %v", mockExec.Calls)
 	}
 }
 
@@ -107,7 +108,7 @@ func TestDescribeResourcePolicy_ParseNonWorkloadAndMalformedJSON(t *testing.T) {
 	t.Run("absent workloadPolicy yields cached zero-value fields", func(t *testing.T) {
 		var calls atomic.Int32
 		d, _ := newTestPolicyHTTPServer(t, http.StatusOK, `{"name":"gp","region":"us-central1","groupPlacementPolicy":{"collocation":"COLLOCATED"}}`, &calls, nil)
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.resourcePolicyDescriber = d
 
 		pol, err := orc.describeResourcePolicyCached("gp", "us-central1-a", "my-proj")
@@ -121,7 +122,7 @@ func TestDescribeResourcePolicy_ParseNonWorkloadAndMalformedJSON(t *testing.T) {
 
 	t.Run("malformed JSON returns parse error without caching", func(t *testing.T) {
 		d, _ := newTestPolicyHTTPServer(t, http.StatusOK, `{invalid-json`, nil, nil)
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.resourcePolicyDescriber = d
 
 		pol, err := orc.describeResourcePolicyCached("bad", "us-central1-a", "my-proj")
@@ -137,7 +138,7 @@ func TestDescribeResourcePolicy_ParseNonWorkloadAndMalformedJSON(t *testing.T) {
 func TestDescribeResourcePolicy_NotFoundNegativeCache(t *testing.T) {
 	var calls404 atomic.Int32
 	d404, _ := newTestPolicyHTTPServer(t, http.StatusNotFound, `{"error":{"message":"not found"}}`, &calls404, nil)
-	mockExec := NewMockExecutor(nil)
+	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.resourcePolicyDescriber = d404
 	for range 2 {
@@ -145,14 +146,14 @@ func TestDescribeResourcePolicy_NotFoundNegativeCache(t *testing.T) {
 			t.Fatalf("404: got (%+v, %v), want (nil, nil)", pol, err)
 		}
 	}
-	if calls404.Load() != 1 || len(mockExec.calls) != 0 {
-		t.Errorf("404: http=%d gcloud=%v, want 1 and empty", calls404.Load(), mockExec.calls)
+	if calls404.Load() != 1 || len(mockExec.Calls) != 0 {
+		t.Errorf("404: http=%d gcloud=%v, want 1 and empty", calls404.Load(), mockExec.Calls)
 	}
 }
 
 func TestDescribeResourcePolicy_InvalidAndTransientUncached(t *testing.T) {
 	d503, _ := newTestPolicyHTTPServer(t, http.StatusServiceUnavailable, `{"error":{"message":"busy"}}`, nil, nil)
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.resourcePolicyDescriber = d503
 	for _, in := range [][3]string{
 		{"", "us-central1-a", "p"}, {".", "us-central1-a", "p"}, {"..", "us-central1-a", "p"}, {"/", "us-central1-a", "p"},
@@ -212,7 +213,7 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := newTestPolicyHTTPServer(t, tc.httpStatus, `{"error":{"message":"auth"}}`, nil, nil)
-			orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{cmd: {tc.gcloudRes}}))
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{cmd: {tc.gcloudRes}}))
 			orc.resourcePolicyDescriber = d
 
 			pol, err := orc.describeResourcePolicyCached("pol", "us-central1-a", "my-proj")
@@ -224,7 +225,7 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 	}
 
 	t.Run("gcloud 404 populates negative cache", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			cmd: {{ExitCode: 1, Stderr: "ERROR: (gcloud.compute.resource-policies.describe) Could not fetch resource: - The resource 'pol' was not found"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
@@ -233,13 +234,13 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 				t.Fatalf("got (%+v, %v), want (nil, nil)", pol, err)
 			}
 		}
-		if len(mockExec.calls) != 1 {
-			t.Errorf("gcloud calls = %d, want 1 (negative cached)", len(mockExec.calls))
+		if len(mockExec.Calls) != 1 {
+			t.Errorf("gcloud calls = %d, want 1 (negative cached)", len(mockExec.Calls))
 		}
 	})
 
 	t.Run("bare bypass + missing gcloud returns raw HandleExecError", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{cmd: {missingBin}}))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{cmd: {missingBin}}))
 		_, err := orc.describeResourcePolicyCached("pol", "us-central1-a", "my-proj")
 		if err == nil || !strings.Contains(err.Error(), "failed to execute gcloud") || strings.Contains(err.Error(), "and gcloud fallback is unavailable") {
 			t.Fatalf("err = %v, want raw HandleExecError without empty fallback cause", err)
@@ -300,7 +301,7 @@ func TestDescribeResourcePolicy_UniverseAndBypassOverrides(t *testing.T) {
 	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
 
 	var gotHost, gotUniversePath string
-	rt := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := &http.Client{Transport: k8stest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		gotHost = r.URL.Host
 		gotUniversePath = r.URL.EscapedPath()
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
@@ -311,7 +312,7 @@ func TestDescribeResourcePolicy_UniverseAndBypassOverrides(t *testing.T) {
 		t.Fatalf("universe err=%v host=%q path=%q", err, gotHost, gotUniversePath)
 	}
 
-	failClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	failClient := &http.Client{Transport: k8stest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Errorf("in-process Compute API must be bypassed")
 		return nil, errors.New("unexpected HTTP call")
 	})}
@@ -385,7 +386,7 @@ func TestCheckNodePoolsDynamicSlicing_Deduplicates141Pools(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{cmd: tc.gcloudRes})
+			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{cmd: tc.gcloudRes})
 			orc := newTestGKEOrchestrator(mockExec)
 			orc.projectID = "my-proj"
 			orc.clusterDesc.Locations = []string{"us-central1-a"}
@@ -399,7 +400,7 @@ func TestCheckNodePoolsDynamicSlicing_Deduplicates141Pools(t *testing.T) {
 			got, err := orc.checkNodePoolsDynamicSlicing("tpu7x-standard-4t", "2x2x2", tc.loc, tc.proj)
 			restore()
 			_, warnLogs := snap()
-			assertDedupPoolOutcome(t, got, err, calls.Load(), len(mockExec.calls), len(tc.gcloudRes), tc.want, tc.wantErrSub, warnLogs, tc.wantWarns)
+			assertDedupPoolOutcome(t, got, err, calls.Load(), len(mockExec.Calls), len(tc.gcloudRes), tc.want, tc.wantErrSub, warnLogs, tc.wantWarns)
 		})
 	}
 }

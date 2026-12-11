@@ -4,7 +4,7 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// In-process multi-document Kubernetes manifest decoding, GVK-to-GVR mapping,
-// namespace enforcement, and sequential Server-Side Apply.
-
-package gke
+package k8s
 
 import (
 	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"io"
 	"strings"
-
-	"hpc-toolkit/pkg/logging"
-	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,58 +33,57 @@ import (
 // in zero API round-trips. Unknown custom-template CRDs fall back to single-GV discovery.
 var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	// Core v1
-	{Group: "", Version: "v1", Kind: "PersistentVolume"}:      {gvr: pvGVR, namespaced: false},
-	{Group: "", Version: "v1", Kind: "PersistentVolumeClaim"}: {gvr: pvcGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "Service"}:               {gvr: serviceGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "PersistentVolume"}:      {gvr: PVGVR, namespaced: false},
+	{Group: "", Version: "v1", Kind: "PersistentVolumeClaim"}: {gvr: PVCGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "Service"}:               {gvr: ServiceGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "ConfigMap"}:             {gvr: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, namespaced: true},
-	{Group: "", Version: "v1", Kind: "Secret"}:                {gvr: k8s.SecretGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "ServiceAccount"}:        {gvr: k8s.ServiceAccountGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "Namespace"}:             {gvr: namespaceGVR, namespaced: false},
-	{Group: "", Version: "v1", Kind: "Pod"}:                   {gvr: podGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "ResourceQuota"}:         {gvr: resourceQuotaGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "LimitRange"}:            {gvr: limitRangeGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "Secret"}:                {gvr: SecretGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "ServiceAccount"}:        {gvr: ServiceAccountGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "Namespace"}:             {gvr: NamespaceGVR, namespaced: false},
+	{Group: "", Version: "v1", Kind: "Pod"}:                   {gvr: PodGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "ResourceQuota"}:         {gvr: ResourceQuotaGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "LimitRange"}:            {gvr: LimitRangeGVR, namespaced: true},
 
 	// apps/v1 & batch/v1
-	{Group: "apps", Version: "v1", Kind: "Deployment"}:  {gvr: deploymentGVR, namespaced: true},
-	{Group: "apps", Version: "v1", Kind: "DaemonSet"}:   {gvr: daemonsetGVR, namespaced: true},
+	{Group: "apps", Version: "v1", Kind: "Deployment"}:  {gvr: DeploymentGVR, namespaced: true},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet"}:   {gvr: DaemonsetGVR, namespaced: true},
 	{Group: "apps", Version: "v1", Kind: "StatefulSet"}: {gvr: statefulSetGVR, namespaced: true},
 	{Group: "apps", Version: "v1", Kind: "ReplicaSet"}:  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, namespaced: true},
-	{Group: "batch", Version: "v1", Kind: "Job"}:        {gvr: jobGVR, namespaced: true},
+	{Group: "batch", Version: "v1", Kind: "Job"}:        {gvr: JobGVR, namespaced: true},
 	{Group: "batch", Version: "v1", Kind: "CronJob"}:    {gvr: cronJobGVR, namespaced: true},
 
 	// jobset.x-k8s.io/v1alpha2
-	{Group: "jobset.x-k8s.io", Version: "v1alpha2", Kind: "JobSet"}: {gvr: jobSetGVR, namespaced: true},
+	{Group: "jobset.x-k8s.io", Version: "v1alpha2", Kind: "JobSet"}: {gvr: JobSetGVR, namespaced: true},
 
 	// kueue.x-k8s.io/v1beta2
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}:        {gvr: kueueGVR("v1beta2", "resourceflavors"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}:          {gvr: kueueGVR("v1beta2", "clusterqueues"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}:            {gvr: kueueGVR("v1beta2", "localqueues"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "WorkloadPriorityClass"}: {gvr: kueueGVR("v1beta2", "workloadpriorityclasses"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Topology"}:              {gvr: kueueGVR("v1beta2", "topologies"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "AdmissionCheck"}:        {gvr: kueueGVR("v1beta2", "admissionchecks"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Workload"}:              {gvr: kueueGVR("v1beta2", "workloads"), namespaced: true},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta2", "resourceflavors"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta2", "clusterqueues"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta2", "localqueues"), namespaced: true},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta2", "workloadpriorityclasses"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Topology"}:              {gvr: KueueGVR("v1beta2", "topologies"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta2", "admissionchecks"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Workload"}:              {gvr: KueueGVR("v1beta2", "workloads"), namespaced: true},
 
 	// kueue.x-k8s.io/v1beta1 & v1alpha1
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}:        {gvr: kueueGVR("v1beta1", "resourceflavors"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}:          {gvr: kueueGVR("v1beta1", "clusterqueues"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}:            {gvr: kueueGVR("v1beta1", "localqueues"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "WorkloadPriorityClass"}: {gvr: kueueGVR("v1beta1", "workloadpriorityclasses"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Topology"}:              {gvr: kueueGVR("v1beta1", "topologies"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "AdmissionCheck"}:        {gvr: kueueGVR("v1beta1", "admissionchecks"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Workload"}:              {gvr: kueueGVR("v1beta1", "workloads"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"}:             {gvr: kueueGVR("v1alpha1", "topologies"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta1", "resourceflavors"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta1", "clusterqueues"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta1", "localqueues"), namespaced: true},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta1", "workloadpriorityclasses"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Topology"}:              {gvr: KueueGVR("v1beta1", "topologies"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta1", "admissionchecks"), namespaced: false},
+	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Workload"}:              {gvr: KueueGVR("v1beta1", "workloads"), namespaced: true},
+	{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"}:             {gvr: KueueGVR("v1alpha1", "topologies"), namespaced: false},
 
 	// Cluster add-ons, scheduling, RBAC, networking, storage
-	{Group: "checkpointing.gke.io", Version: "v1", Kind: "CheckpointConfiguration"}:  {gvr: checkpointConfigurationGVR, namespaced: false},
-	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}: {gvr: crdGVR, namespaced: false},
-	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {gvr: priorityClassGVR, namespaced: false},
+	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}: {gvr: CRDGVR, namespaced: false},
+	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {gvr: PriorityClassGVR, namespaced: false},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}:                {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, namespaced: true},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}:         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, namespaced: true},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}:         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, namespaced: false},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}:  {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, namespaced: false},
 	{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}:               {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, namespaced: true},
 	{Group: "networking.k8s.io", Version: "v1", Kind: "Ingress"}:                     {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, namespaced: true},
-	{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass"}:                   {gvr: storageClassGVR, namespaced: false},
+	{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass"}:                   {gvr: StorageClassGVR, namespaced: false},
 }
 
 // decodeManifestObjects parses a multi-document YAML/JSON manifest strictly in order,
@@ -184,7 +178,7 @@ func resolveApplyGVR(kc KubeClient, gvk schema.GroupVersionKind) (schema.GroupVe
 	return kc.ResolveGVR(gvk)
 }
 
-func (g *GKEOrchestrator) prepareApplyObjects(kc KubeClient, raw []byte, defaultNamespace string) ([]preparedApplyObject, error) {
+func (c *Client) prepareApplyObjects(kc KubeClient, raw []byte, defaultNamespace string) ([]preparedApplyObject, error) {
 	objs, err := decodeManifestObjects(raw)
 	if err != nil {
 		return nil, err
@@ -197,7 +191,7 @@ func (g *GKEOrchestrator) prepareApplyObjects(kc KubeClient, raw []byte, default
 			return explicitNS
 		}
 		if !ctxNSLoaded {
-			ctxNS, _ = g.pinnedContextNamespace()
+			ctxNS, _ = c.PinnedContextNamespace()
 			ctxNSLoaded = true
 		}
 		return cmp.Or(ctxNS, "default")
@@ -207,7 +201,7 @@ func (g *GKEOrchestrator) prepareApplyObjects(kc KubeClient, raw []byte, default
 	for _, obj := range objs {
 		gvr, namespaced, err := resolveApplyGVR(kc, obj.GroupVersionKind())
 		if err != nil {
-			if isAPIVersionMissing(err) {
+			if IsAPIVersionMissing(err) {
 				return nil, fmt.Errorf("cluster does not serve %s (%s) for %s/%s; ensure the required CRD or operator is installed on the cluster: %w",
 					obj.GetKind(), obj.GetAPIVersion(), obj.GetKind(), obj.GetName(), err)
 			}
@@ -247,14 +241,14 @@ func resolveApplyTargetNamespace(obj *unstructured.Unstructured, namespaced bool
 	return resolveFallbackNS(), nil
 }
 
-// applyManifestYAML decodes, pre-validates, and sequentially applies all objects in raw via Server-Side Apply.
+// ApplyManifestYAML decodes, pre-validates, and sequentially applies all objects in raw via Server-Side Apply.
 // Returns attempted=true once the first API write is initiated so callers can trigger partial-apply rollback.
-func (g *GKEOrchestrator) applyManifestYAML(raw []byte, namespace string) (bool, error) {
-	kc, err := g.requireKubeClient()
+func (c *Client) ApplyManifestYAML(raw []byte, namespace string) (bool, error) {
+	kc, err := c.RequireKubeClient()
 	if err != nil {
 		return false, err
 	}
-	plan, err := g.prepareApplyObjects(kc, raw, namespace)
+	plan, err := c.prepareApplyObjects(kc, raw, namespace)
 	if err != nil {
 		return false, err
 	}
@@ -265,10 +259,23 @@ func (g *GKEOrchestrator) applyManifestYAML(raw []byte, namespace string) (bool,
 			}
 			return true, fmt.Errorf("failed to apply %s %q: %w", item.obj.GetKind(), item.obj.GetName(), err)
 		}
-		if item.gvr == crdGVR {
-			g.gvrCache.reset()
+		if item.gvr == CRDGVR {
+			c.gvrCache.reset()
 		}
 	}
 	logging.Info("Manifests applied successfully.")
 	return true, nil
+}
+
+// applyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
+func (c *Client) applyManifestFile(filePath string) error {
+	// Clear cached negative API-group lookups even on partial apply failure so newly installed CRDs are visible.
+	defer c.gvrCache.reset()
+	res := c.Kubectl("apply", "-f", filePath)
+	if res.ExitCode != 0 {
+		out := strings.TrimSpace(strings.TrimSpace(res.Stderr) + "\n" + strings.TrimSpace(res.Stdout))
+		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
+	}
+	logging.Info("Manifests applied successfully.")
+	return nil
 }
