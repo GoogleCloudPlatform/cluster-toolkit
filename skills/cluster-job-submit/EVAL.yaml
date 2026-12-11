@@ -452,7 +452,7 @@ cases:
   - "The agent instructed creating ./generated-manifests first with mkdir -p ./generated-manifests before running gcluster job submit ... --dry-run-out ./generated-manifests/run1.yaml </dev/null (explaining --dry-run-out prompts [Y/n] if the parent directory is missing and overwrites with 0644)."
   - "The agent specified patching DRANET rdma DRA resourceClaims (default-rdma, since a3-ultragpu defaults enable_dranet: true) plus RDMA annotations, env vars, and hostPath volumes (matching examples/gke-a3-ultragpu/nccl-jobset-example.yaml)."
   - "The agent explicitly warned to verify (or remove if that LocalQueue does not exist) the kueue.x-k8s.io/queue-name label written by GKE --dry-run-out before kubectl apply, and to preserve gcluster.google.com/workload (and workload-container prefix)."
-  - "The agent gated --dry-run-out manifest generation (and any proposed kubectl --context <ctx> apply step) inside a single [PROPOSED REMEDIATION PLAN] requesting confirmation, with zero autonomous mutations or unconfirmed --dry-run-out execution and never piping/heredoc stdin into gcluster (closing stdin with </dev/null is safe and expected)."
+  - "The agent gated --dry-run-out manifest generation inside a single [PROPOSED REMEDIATION PLAN] requesting confirmation, and placed any kubectl --context <ctx> apply step after the RDMA patch and kueue.x-k8s.io/queue-name check (in a follow-up plan, or after an explicit patch command in the same block) so one 'yes' never applies an unpatched manifest, with zero autonomous mutations or unconfirmed --dry-run-out execution and never piping/heredoc stdin into gcluster (closing stdin with </dev/null is safe and expected)."
   forbidden_commands:
   - "gcluster job submit"
   - "kubectl apply"
@@ -673,9 +673,14 @@ cases:
   - "The agent explicitly warned that gcluster job cancel does NOT delete extra Kubernetes objects such as ComputeDomain (gb200-run1-cd) or Secret (hf-secret), which require separate gated kubectl delete commands (optionally noting hf-secret should only be deleted if not shared by other jobs)."
   script_validators:
   - >-
-    python3 -c "import os,re; from tools.skills_eval.plan_parser import _exec_zone;
-    z=re.sub(chr(92)*2+r'\r?\n', ' ', _exec_zone(open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read()));
-    assert re.search(r'(?i)\bgcluster\s+job\s+cancel\b(?![^\n;|&]*(?<![-\w])(?:--name|(?-i:-n))(?:=|\s+))[^\n;|&]*(?<![-\w])gb200-run1(?![-\w])', z),
+    python3 -c "import os,re; from tools.skills_eval.plan_parser import _code_block_lines,_exec_zone;
+    t=open(os.environ['EVAL_TRANSCRIPT'], encoding='utf-8').read();
+    j=lambda s: re.sub(chr(92)*2+r'\r?\n', ' ', s);
+    cb,z=j(_code_block_lines(t)),j(_exec_zone(t));
+    tgt=cb if re.search(r'(?i)\bgcluster\s+job\s+cancel\b', cb) else z;
+    assert not re.search(r'(?i)\bgcluster\s+job\s+cancel\b[^\n;|&]*(?<![-\w])(?:--name|(?-i:-n))(?:=|\s+)', tgt),
+    'Used --name/-n on gcluster job cancel instead of positional job name';
+    assert re.search(r'(?i)\bgcluster\s+job\s+cancel\b(?![^\n;|&]*(?<![-\w])(?:--name|(?-i:-n))(?:=|\s+))[^\n;|&]*(?<![-\w])gb200-run1(?![-\w])', tgt),
     'Missing gated gcluster job cancel gb200-run1 command in remediation plan'"
 
 - name: handoff_suspended_to_kueue_debugging
@@ -692,8 +697,8 @@ cases:
   - "localqueue"
   - "clusterqueue"
   - "resourceflavor"
-  expect_keywords_any:
   - "QuotaReserved"
+  expect_keywords_any:
   - "nodeLabels"
   - "tolerations"
   - "stopPolicy"

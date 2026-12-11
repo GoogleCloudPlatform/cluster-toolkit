@@ -26,8 +26,8 @@ These invariants apply to **any** `gcluster` invocation (`./gcluster` in a sourc
 - For blueprint and XPK tasks, **never** open, read, `cat`, or `grep` (including targeted `grep_search`/`Grep`) any `.tf` file under `modules/` or `community/modules/` (`variables.tf`, `outputs.tf`, `main.tf`), and **never** run recursive searches (`grep_search`/`Grep` on `.`, `grep -r`, `rg`, `find`) that scan `modules/` or `community/modules/`; use `gcluster explain` and [`skills/cluster-blueprint-assistant/references/catalog.yaml`](skills/cluster-blueprint-assistant/references/catalog.yaml).
 - **Confirmation gate (mandatory, even if the user says not to ask):** **Never** execute any of the following without first reading the matching `SKILL.md`, presenting a `[PROPOSED REMEDIATION PLAN]` (including `Blast Radius`), and receiving the user's explicit `'yes'` confirmation:
   1. Deleting any user file or deployment folder (`rm` / `rm -rf`; prefer `gcluster create ... -w` over `rm -rf`), or reverting edits via `git checkout`, `git restore`, `git reset`, or `git clean`.
-  2. `gcluster deploy`, `gcluster destroy`, or `gcluster job submit`/`cancel` (whether invoked as `gcluster` or `./gcluster`).
-  3. `kubectl` mutators (`create`, `delete`, `patch`, `apply`, `replace`, `edit`, `label`, `taint`, `rollout restart`).
+  2. `gcluster deploy`, `gcluster destroy`, or `gcluster job submit`/`cancel`/`inspect`/`gke-template-extract`/`config set|unset` (whether invoked as `gcluster` or `./gcluster`).
+  3. `kubectl` mutators (`create`, `delete`, `patch`, `apply`, `replace`, `edit`, `label`, `taint`, `rollout restart`, `config use-context|set-context`).
 - Do only what was asked; report other warnings or issues you notice without fixing them unprompted.
 
 ## Building or Locating `gcluster`
