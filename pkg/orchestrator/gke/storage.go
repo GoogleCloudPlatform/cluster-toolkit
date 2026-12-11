@@ -1751,22 +1751,28 @@ func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, existing, r
 	replaceSuffix := fmt.Sprintf(
 		"To replace %s gateway once existing jobs finish: cancel those jobs "+
 			"(`%s` lists them under Used By), then run "+
-			"`%s && %s`, and resubmit. "+
+			"`%s` and `%s`, and resubmit. "+
 			"%s is not affected (reclaimPolicy: Retain)",
 		targetDesc,
 		kubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
 		kubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns),
 		kubectlCommandLine(kubeCtx, "delete", "pv", pvName),
 		dataDesc)
-	if existing.Spec.NFS != nil && rendered.Spec.NFS != nil &&
-		(existing.Spec.NFS.Server != rendered.Spec.NFS.Server || existing.Spec.NFS.Path != rendered.Spec.NFS.Path) {
-		existingExport := formatNFSExport(existing.Spec.NFS.Server, existing.Spec.NFS.Path)
-		renderedExport := formatNFSExport(rendered.Spec.NFS.Server, rendered.Spec.NFS.Path)
-		return fmt.Errorf(
-			"gateway PV %q (for namespace %q) already serves a different NFS export %q (requested %q). "+
-				"If both exports are needed concurrently (for example when Filestore share names collide after PVC sanitization), "+
-				"pre-provision a distinct PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\". %s",
-			pvName, ns, existingExport, renderedExport, replaceSuffix)
+	if existing.Spec.NFS != nil && rendered.Spec.NFS != nil {
+		if existing.Spec.NFS.Server != rendered.Spec.NFS.Server || existing.Spec.NFS.Path != rendered.Spec.NFS.Path {
+			existingExport := formatNFSExport(existing.Spec.NFS.Server, existing.Spec.NFS.Path)
+			renderedExport := formatNFSExport(rendered.Spec.NFS.Server, rendered.Spec.NFS.Path)
+			return fmt.Errorf(
+				"gateway PV %q (for namespace %q) already serves a different NFS export %q (requested %q). "+
+					"If both exports are needed concurrently (for example when Filestore share names collide after PVC sanitization), "+
+					"pre-provision a distinct PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\". %s",
+				pvName, ns, existingExport, renderedExport, replaceSuffix)
+		}
+		if !storageQuantitiesEqual(existing.Spec.Capacity.Storage, rendered.Spec.Capacity.Storage) {
+			return fmt.Errorf(
+				"gateway PV %q (for namespace %q) has capacity %q, while %s now requests %q (for example after resizing a Filestore share). %s",
+				pvName, ns, existing.Spec.Capacity.Storage, targetDesc, rendered.Spec.Capacity.Storage, replaceSuffix)
+		}
 	}
 	return fmt.Errorf(
 		"gateway PV %q already exists with different settings (created by an older gcluster version or a custom template). "+

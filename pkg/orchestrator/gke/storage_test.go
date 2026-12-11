@@ -3178,7 +3178,7 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 	}{
 		{name: "absent PV"},
 		{name: "matching Bound PV", pvJSON: matchingPVJSON},
-		{name: "mismatched PV", pvJSON: mismatchedPVJSON, wantErr: []string{"already exists with different settings", `namespace "default"`, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default && kubectl delete pv " + pvName, "Bucket data is not affected"}},
+		{name: "mismatched PV", pvJSON: mismatchedPVJSON, wantErr: []string{"already exists with different settings", `namespace "default"`, "kubectl describe pvc " + pvcName + " -n default", "`kubectl delete pvc " + pvcName + " -n default` and `kubectl delete pv " + pvName + "`", "Bucket data is not affected"}, forbidSubs: []string{"&&"}},
 		{name: "Terminating PV is waited out, then recreated", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{}}},
 		{name: "Terminating PV that outlives the wait explains pending deletion", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{ExitCode: 1, Stdout: "Timed out waiting for the condition"}}, gone: []shell.CommandResult{{Stdout: "persistentvolume/" + pvName + "\n"}}, wantErr: []string{"is being deleted", "PVC default/" + pvcName, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default --ignore-not-found"}},
 		{name: "Terminating PV wait deadline exceeded explains pending deletion", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{ExitCode: 1, Stderr: "context deadline exceeded"}}, gone: []shell.CommandResult{{Stdout: "persistentvolume/" + pvName + "\n"}}, wantErr: []string{"is being deleted", "PVC default/" + pvcName, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default --ignore-not-found"}},
@@ -7034,6 +7034,36 @@ func TestFilestoreGateway_ReleasedAndBoundPVLifecycle(t *testing.T) {
 			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
 		}, []string{testNFSCanICmd})
 	})
+
+	t.Run("reports capacity drift after Filestore resize", func(t *testing.T) {
+		existingObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`)
+		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+		}))
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {existingObj}},
+		}
+		sm := &StorageManager{
+			orchestrator: orc,
+			getFilestoreIP: func(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
+				return "10.0.0.2", "myinst", 2048, nil
+			},
+		}
+		_, _, err := sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
+		assertErrContains(t, err,
+			`(for namespace "default")`,
+			`"1024Gi"`,
+			`"2048Gi"`,
+			"resizing a Filestore share",
+			"`kubectl delete pvc "+pvcName+" -n default` and `kubectl delete pv "+pvName+"`",
+			"this NFS export",
+			"NFS export data",
+		)
+		if strings.Contains(err.Error(), "older gcluster version") || strings.Contains(err.Error(), "&&") {
+			t.Fatalf("capacity drift error should not mention older version or shell && chaining: %v", err)
+		}
+	})
 }
 
 func TestFilestoreGateway_SameJobCollision(t *testing.T) {
@@ -7114,11 +7144,12 @@ func TestFilestoreGateway_CrossJobExportCollision(t *testing.T) {
 				tc.wantExisting,
 				tc.wantRequested,
 				`--mount "<pvc-name>;<dest>"`,
+				"`kubectl delete pvc "+pvcName+" -n default` and `kubectl delete pv "+pvName+"`",
 				"this NFS export",
 				"NFS export data",
 			)
-			if strings.Contains(err.Error(), "older gcluster version") {
-				t.Fatalf("cross-job export collision should not emit older-version error: %v", err)
+			if strings.Contains(err.Error(), "older gcluster version") || strings.Contains(err.Error(), "&&") {
+				t.Fatalf("cross-job export collision should not emit older-version error or shell && chaining: %v", err)
 			}
 		})
 	}
