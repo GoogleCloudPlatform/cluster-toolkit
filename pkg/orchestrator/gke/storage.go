@@ -2168,9 +2168,22 @@ func (sm *StorageManager) customTemplatesPath(job orchestrator.JobDefinition) st
 	return ""
 }
 
+func isInClusterSPSWorkload(job orchestrator.JobDefinition) bool {
+	return strings.TrimSpace(job.Pathways.RunSPSWorkload) != "" && (job.ImageName != "" || job.BaseImage != "")
+}
+
+func appliesPathwaysMountTargetCheck(job orchestrator.JobDefinition) (applies, inClusterSPS bool) {
+	inClusterSPS = isInClusterSPSWorkload(job)
+	if len(job.RawMounts) == 0 {
+		return false, inClusterSPS
+	}
+	return inClusterSPS || (job.IsPathwaysJob && strings.TrimSpace(job.Pathways.RunSPSWorkload) == ""), inClusterSPS
+}
+
 func (sm *StorageManager) resolvePathwaysMountTargets(job orchestrator.JobDefinition) pathwaysMountTargets {
-	defaultHead := job.Pathways.RunsWorkloadContainer()
-	defaultWorker := strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
+	inClusterSPS := isInClusterSPSWorkload(job)
+	defaultHead := inClusterSPS || job.Pathways.RunsWorkloadContainer()
+	defaultWorker := !inClusterSPS && job.Pathways.HasColocatedSidecar()
 	customDir := sm.customTemplatesPath(job)
 	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
 		return pathwaysMountTargets{head: defaultHead, worker: defaultWorker}
@@ -2191,29 +2204,31 @@ func (sm *StorageManager) resolvePathwaysMountTargets(job orchestrator.JobDefini
 }
 
 func (sm *StorageManager) validatePathwaysMountTargets(job orchestrator.JobDefinition) error {
-	if len(job.RawMounts) == 0 || !job.IsPathwaysJob || job.Pathways.RunSPSWorkload != "" {
+	applies, inClusterSPS := appliesPathwaysMountTargetCheck(job)
+	if !applies {
 		return nil
 	}
 	targets := sm.resolvePathwaysMountTargets(job)
-	if targets.head || targets.worker {
+	if targets.head || (!inClusterSPS && targets.worker) {
 		return nil
 	}
 	customDir := sm.customTemplatesPath(job)
-	hasDefaultTarget := job.Pathways.RunsWorkloadContainer() || strings.TrimSpace(job.Pathways.ColocatedPythonSidecarImage) != ""
+	hasDefaultTarget := inClusterSPS || job.Pathways.RunsWorkloadContainer() || job.Pathways.HasColocatedSidecar()
 	if hasDefaultTarget && k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
 		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, customDir, templateExtractCmd)
 	}
-	return k8s.PathwaysNoMountTargetError(job.Pathways.Headless, job.Pathways.DeploySPS)
+	return job.Pathways.NoMountTargetError()
 }
 
 func (sm *StorageManager) effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string, customExtra bool) {
-	if job.Pathways.RunSPSWorkload != "" {
+	inClusterSPS := isInClusterSPSWorkload(job)
+	if !inClusterSPS && strings.TrimSpace(job.Pathways.RunSPSWorkload) != "" {
 		return 1, "", false
 	}
 	numSlices, nodesPerSlice := max(1, job.NumSlices), max(1, job.NodesPerSlice)
 	workerNodes := numSlices * nodesPerSlice
 	workerBreakdown := fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
-	if !job.IsPathwaysJob {
+	if !job.IsPathwaysJob && !inClusterSPS {
 		return workerNodes, workerBreakdown, false
 	}
 	targets := sm.resolvePathwaysMountTargets(job)

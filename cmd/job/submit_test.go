@@ -1977,15 +1977,33 @@ func TestSubmitCmd_PathwaysHeadlessAndSPSMounts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customPathwaysDir, "pathways_jobset.tmpl"), []byte("kind: JobSet\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	missingDir := filepath.Join(t.TempDir(), "missing-templates")
+	notADirFile := filepath.Join(t.TempDir(), "templates-file")
+	if err := os.WriteFile(notADirFile, []byte("kind: JobSet\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
-		name      string
-		extraArgs []string
-		wantErr   string
+		name          string
+		extraArgs     []string
+		wantErr       string
+		wantMounts    []string
+		wantSidecar   string
+		wantCustomDir string
 	}{
+		{
+			name:       "standard mode without sidecar succeeds and forwards mount",
+			extraArgs:  []string{"--image", "busybox:latest", "--command", "echo hi", "--mount", "gs://my-bucket;/data"},
+			wantMounts: []string{"gs://my-bucket;/data"},
+		},
 		{
 			name:      "headless with mount and no sidecar fails",
 			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data"},
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "headless with mount and whitespace-only sidecar fails",
+			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "   "},
 			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
 		},
 		{
@@ -1999,22 +2017,42 @@ func TestSubmitCmd_PathwaysHeadlessAndSPSMounts(t *testing.T) {
 			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
 		},
 		{
-			name:      "headless with mount and colocated sidecar succeeds",
-			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "sidecar:latest"},
+			name:        "headless with mount and padded colocated sidecar succeeds and trims sidecar",
+			extraArgs:   []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", " sidecar:latest "},
+			wantMounts:  []string{"gs://my-bucket;/data"},
+			wantSidecar: "sidecar:latest",
 		},
 		{
-			name:      "deploy-sps with mount and colocated sidecar succeeds",
-			extraArgs: []string{"--pathways-deploy-sps", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "sidecar:latest"},
+			name:        "deploy-sps with mount and colocated sidecar succeeds",
+			extraArgs:   []string{"--pathways-deploy-sps", "--mount", "gs://my-bucket;/data", "--pathways-colocated-python-sidecar-image", "sidecar:latest"},
+			wantMounts:  []string{"gs://my-bucket;/data"},
+			wantSidecar: "sidecar:latest",
 		},
 		{
-			name:      "headless with mount and custom pathways_jobset.tmpl defers to orchestrator",
-			extraArgs: []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", customPathwaysDir},
+			name:          "headless with mount and padded custom pathways_jobset.tmpl defers to orchestrator",
+			extraArgs:     []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", " " + customPathwaysDir + " "},
+			wantMounts:    []string{"gs://my-bucket;/data"},
+			wantCustomDir: customPathwaysDir,
+		},
+		{
+			name:          "headless with mount and missing custom dir defers to orchestrator template validation",
+			extraArgs:     []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", missingDir},
+			wantMounts:    []string{"gs://my-bucket;/data"},
+			wantCustomDir: missingDir,
+		},
+		{
+			name:          "headless with mount and file custom template path defers to orchestrator template validation",
+			extraArgs:     []string{"--pathways-headless", "--mount", "gs://my-bucket;/data", "--gke-custom-templates-path", notADirFile},
+			wantMounts:    []string{"gs://my-bucket;/data"},
+			wantCustomDir: notADirFile,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setupSubmitTestEnv(t)
+			mockOrc := &mockOrchestrator{}
+			gkeOrchestratorFactory = func() orchestrator.JobOrchestrator { return mockOrc }
 			args := append([]string{
 				"submit",
 				"--pathways",
@@ -2030,12 +2068,26 @@ func TestSubmitCmd_PathwaysHeadlessAndSPSMounts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
+				assertSubmittedPathwaysMountFields(t, mockOrc.SubmittedJob, tc.wantMounts, tc.wantSidecar, tc.wantCustomDir)
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("got err = %v, want containing %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func assertSubmittedPathwaysMountFields(t *testing.T, got orchestrator.JobDefinition, wantMounts []string, wantSidecar, wantCustomDir string) {
+	t.Helper()
+	if !slices.Equal(got.RawMounts, wantMounts) {
+		t.Errorf("SubmittedJob.RawMounts = %v, want %v", got.RawMounts, wantMounts)
+	}
+	if got.Pathways.ColocatedPythonSidecarImage != wantSidecar {
+		t.Errorf("SubmittedJob.Pathways.ColocatedPythonSidecarImage = %q, want %q", got.Pathways.ColocatedPythonSidecarImage, wantSidecar)
+	}
+	if got.GkeCustomTemplatesPath != wantCustomDir {
+		t.Errorf("SubmittedJob.GkeCustomTemplatesPath = %q, want %q", got.GkeCustomTemplatesPath, wantCustomDir)
 	}
 }
 

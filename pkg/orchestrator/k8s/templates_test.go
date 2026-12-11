@@ -566,3 +566,30 @@ func TestHasCustomWorkloadTemplateAndQuietLoad(t *testing.T) {
 		t.Errorf("LoadWorkloadTemplateQuiet() emitted logs: infos=%q warns=%q", *infos, *warns)
 	}
 }
+
+func TestHasCustomWorkloadTemplate_InvalidAndMissingPaths(t *testing.T) {
+	regularFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	customDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(customDir, PathwaysJobSetTemplate), []byte("kind: JobSet\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want bool
+	}{
+		{name: "whitespace only", dir: "   ", want: false},
+		{name: "missing directory", dir: missingDir, want: false},
+		{name: "regular file path defers to validation", dir: regularFile, want: true},
+		{name: "padded valid custom directory", dir: " " + customDir + " ", want: true},
+	} {
+		if got := HasCustomWorkloadTemplate(tc.dir, PathwaysJobSetTemplate); got != tc.want {
+			t.Errorf("HasCustomWorkloadTemplate(%s: %q) = %v, want %v", tc.name, tc.dir, got, tc.want)
+		}
+	}
+}

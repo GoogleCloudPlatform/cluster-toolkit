@@ -5723,6 +5723,170 @@ spec:
 	})
 }
 
+func TestValidateClusterMounts_InClusterSPSAndProbeFields(t *testing.T) {
+	rwoJSON := `{"spec":{"accessModes":["ReadWriteOnce"]},"status":{"accessModes":["ReadWriteOnce"]}}`
+	freshDir := t.TempDir()
+	if err := k8s.ExtractDefaultTemplates(freshDir, true); err != nil {
+		t.Fatalf("ExtractDefaultTemplates failed: %v", err)
+	}
+	renamedHeadDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: custom-head
+    template:
+      spec:
+        template:
+          spec:
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            containers:
+            - name: workload-container
+              image: workload:latest
+`)
+	workerOnlyDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: workload-container
+              image: workload:latest
+  - name: worker
+    template:
+      spec:
+        template:
+          spec:
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            containers:
+            - name: pathways-worker
+              image: worker:latest
+`)
+	spsCheckDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            {{- if and (not .PathwaysRMEnabled) (not .PathwaysWorkersEnabled) .PathwaysProxyEnabled .PathwaysWorkloadEnabled .PathwaysRMAddress }}
+            volumes:
+{{reindent 14 (StructuralData .VolumesYAML)}}
+            {{- end }}
+            containers:
+            - name: workload-container
+              image: workload:latest
+`)
+
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = pvcKubeClientFromJSON(t, "default", "train-pvc", rwoJSON)
+	sm := &StorageManager{orchestrator: orc}
+
+	baseSPS := orchestrator.JobDefinition{
+		ImageName: "workload:latest",
+		RawMounts: []string{"train-pvc;/data"},
+		NumSlices: 2,
+		Pathways:  orchestrator.PathwaysJobDefinition{RunSPSWorkload: "my-sps"},
+	}
+	for _, dir := range []string{freshDir, spsCheckDir} {
+		job := baseSPS
+		job.GkeCustomTemplatesPath = dir
+		if err := sm.ValidateClusterMounts(job); err != nil {
+			t.Errorf("ValidateClusterMounts(in-cluster SPS dir=%q) unexpected err = %v", dir, err)
+		}
+	}
+
+	renamedJob := baseSPS
+	renamedJob.GkeCustomTemplatesPath = renamedHeadDir
+	if err := sm.ValidateClusterMounts(renamedJob); err == nil || !strings.Contains(err.Error(), "Multi-Attach") || !strings.Contains(err.Error(), "gke-template-extract") {
+		t.Errorf("ValidateClusterMounts(in-cluster SPS renamed head) = %v, want Multi-Attach + extract hint", err)
+	}
+
+	workerOnlyJob := baseSPS
+	workerOnlyJob.GkeCustomTemplatesPath = workerOnlyDir
+	if err := sm.validatePathwaysMountTargets(workerOnlyJob); err == nil || !strings.Contains(err.Error(), "attaches --mount volumes to no pod") {
+		t.Errorf("validatePathwaysMountTargets(in-cluster SPS worker-only) = %v, want custom no-pod error", err)
+	}
+}
+
+func TestBuildPathwaysMountProbeData_PopulatesLocalJobFields(t *testing.T) {
+	job := orchestrator.JobDefinition{
+		RawMounts:                  []string{"/host/path;/data"},
+		ServiceAccountName:         "ksa-train",
+		Env:                        map[string]string{"HEAD_FLAG": "1"},
+		GKEMTCEnabled:              true,
+		GKEMTCRamdiskDirectory:     "/tmp/mtc",
+		MLDiagnosticsEnabled:       true,
+		MLDiagnosticsImage:         "registry.local/diag:v1",
+		MLDiagnosticsTelemetryPort: 9123,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			ColocatedPythonSidecarImage: "   ",
+			WorkerArgs:                  "--xla_dump_to=/data --flag",
+			WorkerEnv:                   map[string]string{"W": "2"},
+		},
+	}
+	data := buildPathwaysMountProbeData(job)
+	type probeSummary struct {
+		GCSFuse       bool
+		HostNetwork   bool
+		Sidecar       string
+		ServiceAcct   string
+		MTCEnabled    bool
+		MTCDir        string
+		MLDiagEnabled bool
+		CollectorImg  string
+		CollectorPort int
+		WorkerArgs    []string
+		WorkerEnvLen  int
+		EnvLen        int
+	}
+	got := probeSummary{
+		GCSFuse:       data.GCSFuseEnabled,
+		HostNetwork:   data.HostNetworkEnabled,
+		Sidecar:       data.Pathways.ColocatedPythonSidecarImage,
+		ServiceAcct:   data.ServiceAccountName,
+		MTCEnabled:    data.GKEMTCEnabled,
+		MTCDir:        data.GKEMTCRamdiskDirectory,
+		MLDiagEnabled: data.MLDiagnosticsEnabled,
+		CollectorImg:  data.TelemetryCollectorImage,
+		CollectorPort: data.TelemetryCollectorPort,
+		WorkerArgs:    data.WorkerArgsList,
+		WorkerEnvLen:  len(data.PathwaysWorkerEnv),
+		EnvLen:        len(data.Env),
+	}
+	want := probeSummary{
+		ServiceAcct:   "ksa-train",
+		MTCEnabled:    true,
+		MTCDir:        "/tmp/mtc",
+		MLDiagEnabled: true,
+		CollectorImg:  "registry.local/diag:v1",
+		CollectorPort: 9123,
+		WorkerArgs:    []string{"--xla_dump_to=/data", "--flag"},
+		WorkerEnvLen:  1,
+		EnvLen:        1,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("buildPathwaysMountProbeData() = %+v, want %+v", got, want)
+	}
+	gcsData := buildPathwaysMountProbeData(orchestrator.JobDefinition{RawMounts: []string{"gs://my-bucket;/data"}})
+	if !gcsData.GCSFuseEnabled || !gcsData.HostNetworkEnabled {
+		t.Errorf("gcs probe data = (GCSFuse=%v, HostNetwork=%v), want (true, true)", gcsData.GCSFuseEnabled, gcsData.HostNetworkEnabled)
+	}
+}
+
 func TestValidateClusterMounts_ReadOnlyManyAndEmptyAccessModes(t *testing.T) {
 	roxJSON := `{"spec":{"accessModes":["ReadOnlyMany"]},"status":{"accessModes":["ReadOnlyMany"]}}`
 	for _, pvcJSON := range []string{roxJSON, `{}`} {

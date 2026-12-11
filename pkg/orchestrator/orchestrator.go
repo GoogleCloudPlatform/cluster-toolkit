@@ -176,6 +176,24 @@ func (p PathwaysJobDefinition) RunsWorkloadContainer() bool {
 	return !p.Headless && !p.DeploySPS
 }
 
+// HasColocatedSidecar reports whether a colocated Python sidecar image is configured.
+func (p PathwaysJobDefinition) HasColocatedSidecar() bool {
+	return strings.TrimSpace(p.ColocatedPythonSidecarImage) != ""
+}
+
+// NoMountTargetError returns the error for passing --mount to a Pathways job mode whose
+// default template runs no container that mounts user volumes, or nil when
+// RunsWorkloadContainer reports true.
+func (p PathwaysJobDefinition) NoMountTargetError() error {
+	if p.DeploySPS {
+		return fmt.Errorf("--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps (SPS servers have no workload container, and TPU workers mount user volumes only when a colocated Python sidecar is enabled); to mount volumes on a workload targeting the SPS instance, pass --mount with in-cluster --pathways-run-sps-workload (--image or --base-image), or customize pathways_jobset.tmpl via --gke-custom-templates-path")
+	}
+	if p.Headless {
+		return fmt.Errorf("--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless (headless Pathways jobs have no workload container on pathways-head, and TPU workers mount user volumes only when a colocated Python sidecar is enabled), or customize pathways_jobset.tmpl via --gke-custom-templates-path")
+	}
+	return nil
+}
+
 type VolumeDefinition struct {
 	Name      string
 	Source    string // The raw <src>

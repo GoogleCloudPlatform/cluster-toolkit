@@ -673,8 +673,22 @@ def parse_workload_create(
 
   for env_val in parsed.env:
     cmd.extend(["--env", env_val])
+  headless_without_sidecar = (
+      "--pathways-headless" in cmd
+      and "--pathways-colocated-python-sidecar-image" not in cmd
+  )
   seen_dests: dict[str, int] = {}
-  for storage_val in parsed.storage:
+  if headless_without_sidecar and parsed.storage:
+    dropped = ", ".join(f"`{s}`" for s in parsed.storage)
+    warnings.append(
+        f"Omitted `--storage` ({dropped}) because headless Pathways workloads"
+        " (`--pathways-headless`) do not run a workload container and xpk does"
+        " not attach storage in headless mode. Pass"
+        " `--colocated-python-sidecar-image` (or re-add `--mount` with"
+        " `--pathways-colocated-python-sidecar-image`) if worker sidecars need"
+        " those mounts."
+    )
+  for storage_val in () if headless_without_sidecar else parsed.storage:
     if storage_val.startswith(("s3://", "http://", "https://", "ftp://")):
       warnings.append(
           f"Storage URI '{storage_val}' uses an unsupported scheme. Cluster"
