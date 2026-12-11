@@ -3178,7 +3178,7 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 	}{
 		{name: "absent PV"},
 		{name: "matching Bound PV", pvJSON: matchingPVJSON},
-		{name: "mismatched PV", pvJSON: mismatchedPVJSON, wantErr: []string{"already exists with different settings", `namespace "default"`, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default && kubectl delete pv " + pvName, "Bucket data is not affected"}},
+		{name: "mismatched PV", pvJSON: mismatchedPVJSON, wantErr: []string{"already exists with different settings", `namespace "default"`, "kubectl describe pvc " + pvcName + " -n default", "`kubectl delete pvc " + pvcName + " -n default` and `kubectl delete pv " + pvName + "`", "Bucket data is not affected"}, forbidSubs: []string{"&&"}},
 		{name: "Terminating PV is waited out, then recreated", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{}}},
 		{name: "Terminating PV that outlives the wait explains pending deletion", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{ExitCode: 1, Stdout: "Timed out waiting for the condition"}}, gone: []shell.CommandResult{{Stdout: "persistentvolume/" + pvName + "\n"}}, wantErr: []string{"is being deleted", "PVC default/" + pvcName, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default --ignore-not-found"}},
 		{name: "Terminating PV wait deadline exceeded explains pending deletion", pvJSON: terminatingPVJSON, wait: []shell.CommandResult{{ExitCode: 1, Stderr: "context deadline exceeded"}}, gone: []shell.CommandResult{{Stdout: "persistentvolume/" + pvName + "\n"}}, wantErr: []string{"is being deleted", "PVC default/" + pvcName, "kubectl describe pvc " + pvcName + " -n default", "kubectl delete pvc " + pvcName + " -n default --ignore-not-found"}},
@@ -6741,7 +6741,7 @@ func TestGenerateFilestoreResources_RejectsReleasedGatewayPV(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	pvcName := truncatePVCName(sanitizePVCName(fmt.Sprintf("%s-%s-%s", filestoreGatewayPrefix, "myinst", "vol1")), maxGeneratedPVCNameLength)
+	pvcName := filestoreGatewayPVCName("myinst", "vol1")
 	pvName := pvcName + "-default"
 
 	releasedPV := unstructured.Unstructured{Object: map[string]any{
@@ -6754,7 +6754,9 @@ func TestGenerateFilestoreResources_RejectsReleasedGatewayPV(t *testing.T) {
 		},
 		"status": map[string]any{"phase": "Released"},
 	}}
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+	}))
 	orc.namespace = "default"
 	orc.kubeClient = &MockKubeClient{
 		Namespace: "default",
@@ -6772,5 +6774,411 @@ func TestGenerateFilestoreResources_RejectsReleasedGatewayPV(t *testing.T) {
 	_, _, err := sm.generateFilestoreResources(pm, 0, job, state)
 	if err == nil || !strings.Contains(err.Error(), "Released") {
 		t.Fatalf("generateFilestoreResources(Released PV) err = %v, want Released PV conflict error", err)
+	}
+}
+
+func TestCheckExistingGatewayPV_ClaimRef(t *testing.T) {
+	const pvName = "gcluster-nfs-10-0-0-1-export-abc123-default"
+	const pvcName = "gcluster-nfs-10-0-0-1-export-abc123"
+	delPVCmd := "kubectl delete pv " + pvName + " --ignore-not-found --wait=true --timeout=60s"
+
+	renderedYAML := `apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ` + pvName + `
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 1Ti
+  nfs:
+    path: /export
+    server: 10.0.0.1
+`
+
+	t.Run("matching claimRef succeeds", func(t *testing.T) {
+		pvObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := &StorageManager{orchestrator: orc}
+		if err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected matching claimRef to pass, got: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		claimRef string
+		want     []string
+		forbid   []string
+	}{
+		{
+			name:     "different PVC same namespace",
+			claimRef: `"namespace":"default","name":"other-pvc"`,
+			want: []string{
+				"default/other-pvc",
+				"kubectl --context ctx-prod delete pvc other-pvc -n default",
+			},
+		},
+		{
+			name:     "same PVC different namespace",
+			claimRef: `"namespace":"other-ns","name":"` + pvcName + `"`,
+			want: []string{
+				"other-ns/" + pvcName,
+				"kubectl --context ctx-prod delete pvc " + pvcName + " -n other-ns",
+			},
+		},
+		{
+			name:     "claimRef with namespace only",
+			claimRef: `"namespace":"other-ns"`,
+			want: []string{
+				`namespace "other-ns" (empty claimRef.name)`,
+			},
+			forbid: []string{"delete pvc", "other-ns/"},
+		},
+		{
+			name:     "claimRef with name only",
+			claimRef: `"name":"other-pvc"`,
+			want: []string{
+				`PersistentVolumeClaim "other-pvc" (missing claimRef.namespace)`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pvObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{`+tc.claimRef+`},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+			}
+			orc.kubeContext = "ctx-prod"
+			sm := &StorageManager{orchestrator: orc}
+			err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+			assertErrContains(t, err, append(tc.want,
+				"kubectl --context ctx-prod delete pv "+pvName,
+				`--mount "<pvc-name>;<dest>"`,
+			)...)
+			for _, f := range tc.forbid {
+				if strings.Contains(err.Error(), f) {
+					t.Fatalf("error %q must not contain %q", err.Error(), f)
+				}
+			}
+			if strings.Count(err.Error(), "default/"+pvcName) != 1 {
+				t.Fatalf("expected target claim default/%s to appear once, got: %v", pvcName, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		claimRef string
+		want     string
+	}{
+		{
+			name:     "malformed non-map spec.claimRef fails closed",
+			claimRef: `"not-a-map"`,
+			want:     "claimRef.name",
+		},
+		{
+			name:     "malformed non-string claimRef.name fails closed",
+			claimRef: `{"name":123,"namespace":"default"}`,
+			want:     "claimRef.name",
+		},
+		{
+			name:     "malformed non-string claimRef.namespace fails closed",
+			claimRef: `{"name":"other-pvc","namespace":123}`,
+			want:     "claimRef.namespace",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pvObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":`+tc.claimRef+`,"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+			}
+			sm := &StorageManager{orchestrator: orc}
+			err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+			assertErrContains(t, err, "failed to parse existing gateway PV", tc.want)
+		})
+	}
+
+	t.Run("Released PV with stale claimRef is still deleted and recreated", func(t *testing.T) {
+		pvObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"other-ns","name":"old-pvc"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Released"}}`)
+		exec := NewMockExecutor(map[string][]shell.CommandResult{
+			delPVCmd: {{ExitCode: 0}},
+		})
+		orc := newTestGKEOrchestrator(exec)
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := &StorageManager{orchestrator: orc}
+		if err := sm.checkExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected Released PV to be recreated, got: %v", err)
+		}
+		if wantCalls := []string{delPVCmd}; !slices.Equal(exec.calls, wantCalls) {
+			t.Fatalf("exec.calls = %v, want %v", exec.calls, wantCalls)
+		}
+	})
+}
+
+func assertErrContains(t *testing.T, err error, wantSubstrings ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error containing %q, got nil", wantSubstrings)
+	}
+	for _, want := range wantSubstrings {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing substring %q", err.Error(), want)
+		}
+	}
+}
+
+func testFilestoreIPResolver(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
+	return "10.0.0.2", "myinst", 1024, nil
+}
+
+func assertFilestoreGatewayLifecycleCase(t *testing.T, scenario, pvJSON string, mockResults map[string][]shell.CommandResult, wantCalls []string) {
+	t.Helper()
+	const pvcName = "gcluster-filestore-myinst-share"
+	wantInfo := MountInfo{
+		Name:      "vol-0",
+		Source:    pvcName,
+		MountPath: "/data",
+		Type:      "pvc",
+		ReadOnly:  true,
+	}
+
+	exec := NewMockExecutor(mockResults)
+	orc := newTestGKEOrchestrator(exec)
+	orc.kubeClient = &MockKubeClient{
+		Namespace: "default",
+		Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {testUnstructuredFromJSON(t, pvJSON)}},
+	}
+	sm := &StorageManager{orchestrator: orc, getFilestoreIP: testFilestoreIPResolver}
+	infos, manifests, err := sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
+	if err != nil {
+		t.Fatalf("%s: ProcessMounts failed: %v", scenario, err)
+	}
+	if !slices.Equal(exec.calls, wantCalls) {
+		t.Fatalf("%s: exec.calls = %v, want %v", scenario, exec.calls, wantCalls)
+	}
+	if len(infos) != 1 || !reflect.DeepEqual(infos[0], wantInfo) {
+		t.Fatalf("%s: infos = %+v, want [%+v]", scenario, infos, wantInfo)
+	}
+	if len(manifests) != 1 {
+		t.Fatalf("%s: len(manifests) = %d, want 1", scenario, len(manifests))
+	}
+	verifyFilestoreManifest(t, manifests[0], pvcName, "10.0.0.2", "/share", "1024Gi")
+}
+
+func TestFilestoreGateway_RBACParity(t *testing.T) {
+	mockDeny := NewMockExecutor(map[string][]shell.CommandResult{
+		testNFSCanICmd: {
+			{ExitCode: 1, Stdout: "no\n"},
+			{ExitCode: 1, Stdout: "no\n"},
+		},
+	})
+	sm := &StorageManager{orchestrator: newTestGKEOrchestrator(mockDeny), getFilestoreIP: testFilestoreIPResolver}
+	err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "my-proj",
+		RawMounts: []string{"filestore://myinst/share;/data"},
+	})
+	assertErrContains(t, err, "returned no")
+
+	_, _, err = sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{ProjectID: "my-proj"})
+	assertErrContains(t, err, "returned no")
+	if wantCalls := []string{testNFSCanICmd, testNFSCanICmd}; !slices.Equal(mockDeny.calls, wantCalls) {
+		t.Fatalf("mockDeny.calls = %v, want %v", mockDeny.calls, wantCalls)
+	}
+
+	t.Run("dry-run skips PV create RBAC check", func(t *testing.T) {
+		mockDryRun := NewMockExecutor(nil)
+		smDryRun := &StorageManager{orchestrator: newTestGKEOrchestrator(mockDryRun), getFilestoreIP: testFilestoreIPResolver}
+		_, manifests, err := smDryRun.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{
+			ProjectID:      "my-proj",
+			DryRunManifest: "out.yaml",
+		})
+		if err != nil {
+			t.Fatalf("dry-run ProcessMounts unexpected error: %v", err)
+		}
+		if len(mockDryRun.calls) != 0 {
+			t.Fatalf("dry-run should skip kubectl auth can-i, got calls: %v", mockDryRun.calls)
+		}
+		if len(manifests) != 1 {
+			t.Fatalf("expected 1 manifest in dry-run, got %d", len(manifests))
+		}
+	})
+}
+
+func TestFilestoreGateway_ReleasedAndBoundPVLifecycle(t *testing.T) {
+	const pvcName = "gcluster-filestore-myinst-share"
+	const pvName = pvcName + "-default"
+	delPVCmd := "kubectl delete pv " + pvName + " --ignore-not-found --wait=true --timeout=60s"
+
+	t.Run("recreates Released filestore PV", func(t *testing.T) {
+		releasedJSON := `{"metadata":{"name":"` + pvName + `","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Released"}}`
+		assertFilestoreGatewayLifecycleCase(t, "Released filestore PV", releasedJSON, map[string][]shell.CommandResult{
+			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+			delPVCmd:       {{ExitCode: 0}},
+		}, []string{testNFSCanICmd, delPVCmd})
+	})
+
+	t.Run("reuses Bound PV with equivalent 1Ti capacity", func(t *testing.T) {
+		bound1TiJSON := `{"metadata":{"name":"` + pvName + `"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"` + pvcName + `"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`
+		assertFilestoreGatewayLifecycleCase(t, "Bound 1Ti filestore PV", bound1TiJSON, map[string][]shell.CommandResult{
+			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+		}, []string{testNFSCanICmd})
+	})
+
+	t.Run("reports capacity drift after Filestore resize", func(t *testing.T) {
+		existingObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/share","server":"10.0.0.2"}},"status":{"phase":"Bound"}}`)
+		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+			testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+		}))
+		orc.kubeClient = &MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {existingObj}},
+		}
+		sm := &StorageManager{
+			orchestrator: orc,
+			getFilestoreIP: func(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
+				return "10.0.0.2", "myinst", 2048, nil
+			},
+		}
+		_, _, err := sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
+		assertErrContains(t, err,
+			`(for namespace "default")`,
+			`"1024Gi"`,
+			`"2048Gi"`,
+			"resizing a Filestore share",
+			"`kubectl delete pvc "+pvcName+" -n default` and `kubectl delete pv "+pvName+"`",
+			"this NFS export",
+			"NFS export data",
+		)
+		if strings.Contains(err.Error(), "older gcluster version") || strings.Contains(err.Error(), "&&") {
+			t.Fatalf("capacity drift error should not mention older version or shell && chaining: %v", err)
+		}
+	})
+}
+
+func TestFilestoreGateway_SameJobCollision(t *testing.T) {
+	sm := &StorageManager{getFilestoreIP: testFilestoreIPResolver}
+	_, _, err := sm.ProcessMounts([]string{
+		"filestore://myinst/my_share;/d1",
+		"filestore://myinst/my-share;/d2",
+	}, orchestrator.JobDefinition{})
+	assertErrContains(t, err,
+		"collides between distinct exports",
+		`"10.0.0.2:/my_share"`,
+		`"10.0.0.2:/my-share"`,
+	)
+}
+
+func TestMountBuildState_RecordGatewayTarget(t *testing.T) {
+	state := &mountBuildState{}
+	if err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my_share"); err != nil {
+		t.Fatalf("first recordGatewayTarget unexpected error: %v", err)
+	}
+	if err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my_share"); err != nil {
+		t.Fatalf("identical recordGatewayTarget unexpected error: %v", err)
+	}
+	err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my-share")
+	assertErrContains(t, err, "collides between distinct exports")
+}
+
+func TestFilestoreGateway_CrossJobExportCollision(t *testing.T) {
+	const pvcName = "gcluster-filestore-myinst-my-share"
+	const pvName = pvcName + "-default"
+
+	for _, tc := range []struct {
+		name           string
+		existingServer string
+		existingPath   string
+		resolvedIP     string
+		mountSrc       string
+		wantExisting   string
+		wantRequested  string
+	}{
+		{
+			name:           "different share path on same IPv4 server",
+			existingServer: "10.0.0.2",
+			existingPath:   "/my_share",
+			resolvedIP:     "10.0.0.2",
+			mountSrc:       "filestore://myinst/my-share;/data",
+			wantExisting:   `"10.0.0.2:/my_share"`,
+			wantRequested:  `"10.0.0.2:/my-share"`,
+		},
+		{
+			name:           "different IPv6 server on same share path",
+			existingServer: "fd12::1",
+			existingPath:   "/my_share",
+			resolvedIP:     "fd12::2",
+			mountSrc:       "filestore://myinst/my_share;/data",
+			wantExisting:   `"[fd12::1]:/my_share"`,
+			wantRequested:  `"[fd12::2]:/my_share"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			existingObj := testUnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1024Gi"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"`+tc.existingPath+`","server":"`+tc.existingServer+`"}},"status":{"phase":"Bound"}}`)
+			orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+				testNFSCanICmd: {{ExitCode: 0, Stdout: "yes\n"}},
+			}))
+			orc.kubeClient = &MockKubeClient{
+				Namespace: "default",
+				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {existingObj}},
+			}
+			sm := &StorageManager{
+				orchestrator: orc,
+				getFilestoreIP: func(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
+					return tc.resolvedIP, "myinst", 1024, nil
+				},
+			}
+			_, _, err := sm.ProcessMounts([]string{tc.mountSrc}, orchestrator.JobDefinition{})
+			assertErrContains(t, err,
+				`(for namespace "default")`,
+				tc.wantExisting,
+				tc.wantRequested,
+				`--mount "<pvc-name>;<dest>"`,
+				"`kubectl delete pvc "+pvcName+" -n default` and `kubectl delete pv "+pvName+"`",
+				"this NFS export",
+				"NFS export data",
+			)
+			if strings.Contains(err.Error(), "older gcluster version") || strings.Contains(err.Error(), "&&") {
+				t.Fatalf("cross-job export collision should not emit older-version error or shell && chaining: %v", err)
+			}
+		})
+	}
+}
+
+func TestFilestoreGateway_NamingTruncation(t *testing.T) {
+	if got := filestoreGatewayPVCName("myinst", "my_share"); got != "gcluster-filestore-myinst-my-share" {
+		t.Errorf("short filestoreGatewayPVCName = %q, want legacy name", got)
+	}
+
+	// Exact boundary: budget = maxGeneratedPVCNameLength - len("gcluster-filestore-") = 170.
+	const inst = "inst"
+	budget := maxGeneratedPVCNameLength - len(filestoreGatewayPrefix+"-")
+	exactShare := strings.Repeat("a", budget-len(inst+"-"))
+	want189 := filestoreGatewayPrefix + "-" + inst + "-" + exactShare
+	if got := filestoreGatewayPVCName(inst, exactShare); got != want189 || len(got) != maxGeneratedPVCNameLength {
+		t.Errorf("189-char filestoreGatewayPVCName = %q (len=%d), want %q (len=%d)", got, len(got), want189, maxGeneratedPVCNameLength)
+	}
+
+	overA := filestoreGatewayPVCName(inst, exactShare+"a")
+	overB := filestoreGatewayPVCName(inst, exactShare+"b")
+	if overA == overB || overA == want189 || len(overA) > maxGeneratedPVCNameLength || len(overB) > maxGeneratedPVCNameLength {
+		t.Errorf("190-char filestoreGatewayPVCName did not switch cleanly to shortenWithDigest: a=%q (len=%d) b=%q (len=%d)", overA, len(overA), overB, len(overB))
+	}
+
+	longShare := strings.Repeat("segment/", 25) + "leaf"
+	a := filestoreGatewayPVCName("filestore-inst", longShare+"-a")
+	b := filestoreGatewayPVCName("filestore-inst", longShare+"-b")
+	if a == b || len(a) > maxGeneratedPVCNameLength || len(b) > maxGeneratedPVCNameLength {
+		t.Errorf("overlong filestoreGatewayPVCName collision or overflow: a=%q (len=%d) b=%q (len=%d)", a, len(a), b, len(b))
 	}
 }
