@@ -42,6 +42,34 @@
 - name: Destroy block
   block:
 
+  - name: Check for saved Cluster Director export state before destroy
+    run_once: true
+    ansible.builtin.stat:
+      path: "/tmp/cd-export-{{ deployment_name }}.json"
+    register: cd_state_before_destroy
+    when: (cluster_director_export_mode | default('disabled')) != 'disabled'
+
+  - name: Check for Cluster Director export marker before destroy
+    run_once: true
+    ansible.builtin.stat:
+      path: "{{ workspace }}/{{ deployment_name }}/.ghpc/artifacts/cluster-director-export.json"
+    register: cd_marker_before_destroy
+    when:
+    - (cluster_director_export_mode | default('disabled')) != 'disabled'
+    - not (cd_state_before_destroy.stat.exists | default(false))
+
+  - name: Save Cluster Director marker state before destroy
+    run_once: true
+    ansible.builtin.copy:
+      src: "{{ workspace }}/{{ deployment_name }}/.ghpc/artifacts/cluster-director-export.json"
+      dest: "/tmp/cd-export-{{ deployment_name }}.json"
+      remote_src: true
+      mode: "0600"
+    when:
+    - (cluster_director_export_mode | default('disabled')) != 'disabled'
+    - not ((cd_state_before_destroy.stat | default({})).exists | default(false))
+    - (cd_marker_before_destroy.stat | default({})).exists | default(false)
+
   - name: Destroy deployment
     register: gcluster_destroy
     changed_when: gcluster_destroy.changed
@@ -56,7 +84,39 @@
     environment:
       TF_IN_AUTOMATION: "TRUE"
 
+  - name: Check for Cluster Director export state after destroy
+    run_once: true
+    ansible.builtin.stat:
+      path: "/tmp/cd-export-{{ deployment_name }}.json"
+    register: cd_state_after_destroy
+    when: (cluster_director_export_mode | default('disabled')) != 'disabled'
+
+  - name: Verify Cluster Director export was deleted
+    run_once: true
+    changed_when: false
+    ansible.builtin.command:
+      argv:
+      - python3
+      - tools/python-integration-tests/verify_cluster_director_export.py
+      - check-deleted
+      - --deployment-dir
+      - "{{ deployment_name }}"
+      - --state-file
+      - "/tmp/cd-export-{{ deployment_name }}.json"
+    args:
+      chdir: "{{ workspace }}"
+    when:
+    - (cluster_director_export_mode | default('disabled')) != 'disabled'
+    - cd_state_after_destroy.stat.exists | default(false)
+
   always:
+  - name: Clean up temporary Cluster Director state file
+    run_once: true
+    ansible.builtin.file:
+      path: "/tmp/cd-export-{{ deployment_name }}.json"
+      state: absent
+    when: (cluster_director_export_mode | default('disabled')) != 'disabled'
+
   - name: Run post destroy tasks
     ansible.builtin.include_tasks: "{{ post_destroy_task }}"
     loop: "{{ post_destroy_tasks | default([]) }}"

@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CLUSTER_DIRECTOR_API_BASE = "https://hypercomputecluster.googleapis.com/v1beta"
 MARKER_REL_PATH = os.path.join(".ghpc", "artifacts", "cluster-director-export.json")
@@ -37,6 +37,11 @@ MAX_GET_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 1.0
 RETRIABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
 REQUIRED_STATE_FIELDS = ("project_id", "region", "cluster_name")
+STORAGE_TYPE_FIELDS = {
+    "bucket": ("existingBucket", "bucket"),
+    "filestore": ("existingFilestore", "filestore"),
+    "lustre": ("existingLustre", "lustre"),
+}
 
 
 def get_access_token() -> str:
@@ -177,11 +182,83 @@ def _require_dict_field(container: Dict[str, Any], key: str, context: str) -> Di
     return val
 
 
+def _verify_network_resources(
+    body: Dict[str, Any], min_networks: int, cluster_ctx: str
+) -> int:
+    if min_networks < 0:
+        raise ValueError(f"min_networks must be >= 0, got {min_networks}")
+    network_resources = _require_dict_field(body, "networkResources", cluster_ctx)
+    valid_count = 0
+    for res_id, res in network_resources.items():
+        res_ctx = f"{cluster_ctx} networkResources[{res_id!r}]"
+        if not isinstance(res, dict):
+            if min_networks > 0:
+                raise AssertionError(f"Expected JSON object for {res_ctx}, got {res!r}")
+            continue
+        cfg = _require_dict_field(res, "config", res_ctx)
+        existing = _require_dict_field(cfg, "existingNetwork", res_ctx)
+        net = existing.get("network")
+        subnet = existing.get("subnetwork")
+        if (
+            isinstance(net, str)
+            and net.strip()
+            and isinstance(subnet, str)
+            and subnet.strip()
+        ):
+            valid_count += 1
+        elif min_networks > 0:
+            raise AssertionError(
+                f"Expected non-empty config.existingNetwork.network and subnetwork on "
+                f"{res_ctx}, got {res!r}"
+            )
+    if valid_count < min_networks:
+        raise AssertionError(
+            f"Expected at least {min_networks} exported network(s) on {cluster_ctx}, "
+            f"found {valid_count}: {network_resources!r}"
+        )
+    return valid_count
+
+
+def _verify_storage_resources(
+    body: Dict[str, Any], expected_storage_types: Sequence[str], cluster_ctx: str
+) -> List[str]:
+    unknown = [t for t in expected_storage_types if t not in STORAGE_TYPE_FIELDS]
+    if unknown:
+        raise ValueError(
+            f"Unsupported expected storage type(s): {unknown!r}; "
+            f"valid choices are {sorted(STORAGE_TYPE_FIELDS)!r}"
+        )
+    storage_resources = _require_dict_field(body, "storageResources", cluster_ctx)
+    found_types = set()
+    for res_id, res in storage_resources.items():
+        res_ctx = f"{cluster_ctx} storageResources[{res_id!r}]"
+        if not isinstance(res, dict):
+            if expected_storage_types:
+                raise AssertionError(f"Expected JSON object for {res_ctx}, got {res!r}")
+            continue
+        cfg = _require_dict_field(res, "config", res_ctx)
+        for stype, (cfg_key, val_key) in STORAGE_TYPE_FIELDS.items():
+            sub = cfg.get(cfg_key)
+            if isinstance(sub, dict):
+                val = sub.get(val_key)
+                if isinstance(val, str) and val.strip():
+                    found_types.add(stype)
+    missing = [t for t in expected_storage_types if t not in found_types]
+    if missing:
+        raise AssertionError(
+            f"Expected storage resource type(s) {missing!r} on {cluster_ctx}, "
+            f"found {sorted(found_types)!r}: {storage_resources!r}"
+        )
+    return sorted(found_types)
+
+
 def verify_exported(
     deployment_dir: str,
     expected_deployment_name: Optional[str] = None,
     save_state_path: Optional[str] = None,
     token: Optional[str] = None,
+    min_networks: int = 0,
+    expected_storage_types: Optional[Sequence[str]] = None,
 ) -> Dict[str, str]:
     """Asserts the export marker exists and Cluster Director returns the exported cluster."""
     marker = read_marker(deployment_dir)
@@ -228,6 +305,11 @@ def verify_exported(
             f"{cluster_ctx}, got body={body!r}"
         )
 
+    network_count = _verify_network_resources(body, min_networks, cluster_ctx)
+    storage_types = _verify_storage_resources(
+        body, list(expected_storage_types or ()), cluster_ctx
+    )
+
     state = {
         "project_id": project_id,
         "region": region,
@@ -242,7 +324,8 @@ def verify_exported(
 
     print(
         f"Verified Cluster Director export: projects/{project_id}/locations/{region}"
-        f"/clusters/{cluster_name} (deployment={target_depl_name})"
+        f"/clusters/{cluster_name} (deployment={target_depl_name}, "
+        f"networks={network_count}, storage={storage_types})"
     )
     return state
 
@@ -294,6 +377,20 @@ def main(argv: Optional[list] = None) -> int:
     exp.add_argument("--deployment-dir", required=True)
     exp.add_argument("--deployment-name", default=None)
     exp.add_argument("--save-state", default=None)
+    exp.add_argument(
+        "--min-networks",
+        type=int,
+        default=0,
+        help="Minimum number of exported existingNetwork entries expected.",
+    )
+    exp.add_argument(
+        "--expect-storage-type",
+        action="append",
+        choices=sorted(STORAGE_TYPE_FIELDS),
+        default=[],
+        dest="expect_storage_types",
+        help="Storage resource type expected on the exported cluster (repeatable).",
+    )
 
     dele = sub.add_parser("check-deleted", help="Verify exported cluster was deleted (HTTP 404).")
     dele.add_argument("--deployment-dir", required=True)
@@ -306,6 +403,8 @@ def main(argv: Optional[list] = None) -> int:
                 deployment_dir=args.deployment_dir,
                 expected_deployment_name=args.deployment_name,
                 save_state_path=args.save_state,
+                min_networks=args.min_networks,
+                expected_storage_types=args.expect_storage_types,
             )
         elif args.command == "check-deleted":
             state = read_state_file(args.state_file)

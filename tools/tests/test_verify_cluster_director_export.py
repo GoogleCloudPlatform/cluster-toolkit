@@ -24,6 +24,7 @@ import tempfile
 import unittest
 import urllib.error
 from unittest import mock
+import yaml
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PY_INT_DIR = os.path.join(REPO_ROOT, "tools", "python-integration-tests")
@@ -387,6 +388,271 @@ class VerifyClusterDirectorExportTest(unittest.TestCase):
             rc = vcd.main(["check-deleted", "--deployment-dir", depl_dir, "--state-file", bad_state])
             self.assertEqual(rc, 1)
 
+    def test_verify_exported_min_networks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            depl_dir = os.path.join(tmp, "jbvm-abc123")
+            _write_marker(
+                depl_dir,
+                {
+                    "project_id": "my-proj",
+                    "region": "us-central1",
+                    "cluster_name": "jbvmabc123",
+                    "deployment_name": "jbvm-abc123",
+                },
+            )
+            body = _valid_cluster_body("jbvm-abc123")
+            body["networkResources"] = {
+                f"net-{i}": {
+                    "config": {
+                        "existingNetwork": {
+                            "network": f"projects/my-proj/global/networks/vpc-{i // 8}",
+                            "subnetwork": f"projects/my-proj/regions/us-central1/subnetworks/sub-{i}",
+                        }
+                    }
+                }
+                for i in range(10)
+            }
+            with mock.patch.object(vcd, "get_cluster", return_value=(200, body)):
+                vcd.verify_exported(
+                    depl_dir,
+                    expected_deployment_name="jbvm-abc123",
+                    token="fake-token",
+                    min_networks=10,
+                )
+                with self.assertRaisesRegex(AssertionError, "at least 11 exported network"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="jbvm-abc123",
+                        token="fake-token",
+                        min_networks=11,
+                    )
+                with self.assertRaisesRegex(ValueError, "min_networks must be >= 0"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="jbvm-abc123",
+                        token="fake-token",
+                        min_networks=-1,
+                    )
+
+            bad_body = _valid_cluster_body("jbvm-abc123")
+            bad_body["networkResources"] = {
+                "net-0": {"config": {"existingNetwork": {"network": "projects/p/global/networks/n"}}}
+            }
+            with mock.patch.object(vcd, "get_cluster", return_value=(200, bad_body)):
+                with self.assertRaisesRegex(AssertionError, "existingNetwork.network and subnetwork"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="jbvm-abc123",
+                        token="fake-token",
+                        min_networks=1,
+                    )
+
+    def test_verify_exported_expected_storage_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            depl_dir = os.path.join(tmp, "storage-abc123")
+            _write_marker(
+                depl_dir,
+                {
+                    "project_id": "my-proj",
+                    "region": "us-central1",
+                    "cluster_name": "storabc123",
+                    "deployment_name": "storage-abc123",
+                },
+            )
+            body = _valid_cluster_body("storage-abc123")
+            body["storageResources"] = {
+                "ctk-lustre-0": {
+                    "config": {
+                        "existingLustre": {
+                            "lustre": "projects/my-proj/locations/us-central1-a/instances/l0"
+                        }
+                    }
+                },
+                "ctk-filestore-0": {
+                    "config": {
+                        "existingFilestore": {
+                            "filestore": "projects/my-proj/locations/us-central1-a/instances/f0"
+                        }
+                    }
+                },
+                "ctk-bucket-0": {
+                    "config": {
+                        "existingBucket": {
+                            "bucket": "my-cluster-bucket"
+                        }
+                    }
+                },
+            }
+            with mock.patch.object(vcd, "get_cluster", return_value=(200, body)):
+                vcd.verify_exported(
+                    depl_dir,
+                    expected_deployment_name="storage-abc123",
+                    token="fake-token",
+                    expected_storage_types=["lustre", "filestore", "bucket"],
+                )
+                with self.assertRaisesRegex(ValueError, "Unsupported expected storage type"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="storage-abc123",
+                        token="fake-token",
+                        expected_storage_types=["netapp"],
+                    )
+
+            lustre_only = _valid_cluster_body("storage-abc123")
+            lustre_only["storageResources"] = {
+                "ctk-lustre-0": {
+                    "config": {
+                        "existingLustre": {
+                            "lustre": "projects/my-proj/locations/us-central1-a/instances/l0"
+                        }
+                    }
+                }
+            }
+            with mock.patch.object(vcd, "get_cluster", return_value=(200, lustre_only)):
+                with self.assertRaisesRegex(AssertionError, r"\['filestore'\]"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="storage-abc123",
+                        token="fake-token",
+                        expected_storage_types=["lustre", "filestore"],
+                    )
+
+            empty_val = _valid_cluster_body("storage-abc123")
+            empty_val["storageResources"] = {
+                "ctk-bucket-0": {"config": {"existingBucket": {"bucket": "   "}}}
+            }
+            with mock.patch.object(vcd, "get_cluster", return_value=(200, empty_val)):
+                with self.assertRaisesRegex(AssertionError, r"\['bucket'\]"):
+                    vcd.verify_exported(
+                        depl_dir,
+                        expected_deployment_name="storage-abc123",
+                        token="fake-token",
+                        expected_storage_types=["bucket"],
+                    )
+
+    def test_cli_network_and_storage_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            depl_dir = os.path.join(tmp, "lustre-abc123")
+            _write_marker(
+                depl_dir,
+                {
+                    "project_id": "my-proj",
+                    "region": "us-central1",
+                    "cluster_name": "lustabc123",
+                    "deployment_name": "lustre-abc123",
+                },
+            )
+            body = _valid_cluster_body("lustre-abc123")
+            body["networkResources"] = {
+                "net-0": {
+                    "config": {
+                        "existingNetwork": {
+                            "network": "projects/my-proj/global/networks/n0",
+                            "subnetwork": "projects/my-proj/regions/us-central1/subnetworks/s0",
+                        }
+                    }
+                }
+            }
+            body["storageResources"] = {
+                "lustre-0": {
+                    "config": {
+                        "existingLustre": {
+                            "lustre": "projects/my-proj/locations/us-central1-a/instances/l0"
+                        }
+                    }
+                }
+            }
+            with mock.patch.object(vcd, "get_access_token", return_value="fake-token"), mock.patch.object(
+                vcd, "get_cluster", return_value=(200, body)
+            ):
+                rc = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=lustre",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+
+                rc_fail = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=filestore",
+                    ]
+                )
+                self.assertEqual(rc_fail, 1)
+
+                # Regression checks: main() must actually forward --min-networks and every
+                # repeated --expect-storage-type flag (not only the first).
+                rc_min_net_fail = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "2",
+                    ]
+                )
+                self.assertEqual(rc_min_net_fail, 1)
+
+                rc_second_storage_fail = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=lustre",
+                        "--expect-storage-type=filestore",
+                    ]
+                )
+                self.assertEqual(rc_second_storage_fail, 1)
+
+            body_two_storage = _valid_cluster_body("lustre-abc123")
+            body_two_storage["networkResources"] = body["networkResources"]
+            body_two_storage["storageResources"] = {
+                **body["storageResources"],
+                "filestore-0": {
+                    "config": {
+                        "existingFilestore": {
+                            "filestore": "projects/my-proj/locations/us-central1-a/instances/f0"
+                        }
+                    }
+                },
+            }
+            with mock.patch.object(vcd, "get_access_token", return_value="fake-token"), mock.patch.object(
+                vcd, "get_cluster", return_value=(200, body_two_storage)
+            ):
+                rc_two_storage_ok = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=lustre",
+                        "--expect-storage-type=filestore",
+                    ]
+                )
+                self.assertEqual(rc_two_storage_ok, 0)
+
 
 class DeploymentClusterDirectorTest(unittest.TestCase):
     def test_deployment_verifies_cd_export_when_enabled(self):
@@ -527,6 +793,65 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(marker))
             self.assertTrue(os.path.isdir(depl_dir))
             self.assertTrue(os.path.isfile(tgz_path))
+
+    def test_deploy_skips_create_directory_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bp_path = os.path.join(tmp, "slurm-reconfig-after.yaml")
+            with open(bp_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "blueprint_name: slurm-reconfig\n"
+                    "export_to_cluster_director: true\n"
+                    "vars:\n"
+                    "  zone: us-central1-a\n"
+                )
+            depl = deployment.Deployment(bp_path)
+            depl.workspace = tmp
+            depl.deployment_name = "abc123-slurm-reconfig"
+            depl.parse_blueprint(bp_path)
+            expected_state = {
+                "project_id": "my-proj",
+                "region": "us-central1",
+                "cluster_name": "cabc1234",
+            }
+            with mock.patch.object(depl, "create_deployment_directory") as mock_create, mock.patch.object(
+                deployment, "subprocess"
+            ) as mock_sub, mock.patch.object(
+                vcd, "verify_exported", return_value=expected_state
+            ):
+                depl.deploy(create_directory=False)
+            mock_create.assert_not_called()
+            mock_sub.run.assert_called_once()
+            self.assertEqual(depl._cd_export_state, expected_state)
+
+
+class DailyTestClusterDirectorConfigTest(unittest.TestCase):
+    def test_reconfig_blueprints_enable_cd_export(self):
+        bp_dir = os.path.join(REPO_ROOT, "tools", "python-integration-tests", "blueprints")
+        with open(os.path.join(bp_dir, "slurm-reconfig-before.yaml"), encoding="utf-8") as f:
+            before = yaml.safe_load(f)
+        with open(os.path.join(bp_dir, "slurm-reconfig-after.yaml"), encoding="utf-8") as f:
+            after = yaml.safe_load(f)
+        self.assertIs(before.get("export_to_cluster_director"), True)
+        self.assertIs(after.get("export_to_cluster_director"), True)
+        self.assertEqual(before.get("blueprint_name"), after.get("blueprint_name"))
+
+    def test_ansible_daily_test_cd_configs_are_valid(self):
+        tests_dir = os.path.join(REPO_ROOT, "tools", "cloud-build", "daily-tests", "tests")
+        expected = {
+            "pfs-managed-lustre-slurm.yml": ("explicit", 1, ["lustre"]),
+            "slurm-storage.yml": ("explicit", 1, ["bucket"]),
+            "pfs-managed-lustre-vm.yml": ("implicit", 1, ["lustre"]),
+            "ml-a3-ultragpu-onspot-jbvms.yml": ("explicit", 10, ["filestore"]),
+        }
+        for filename, (mode, min_nets, storage_types) in expected.items():
+            with self.subTest(filename=filename):
+                with open(os.path.join(tests_dir, filename), encoding="utf-8") as f:
+                    cfg = yaml.safe_load(f)
+                self.assertEqual(cfg.get("cluster_director_export_mode"), mode)
+                self.assertEqual(cfg.get("cluster_director_min_networks"), min_nets)
+                self.assertEqual(cfg.get("cluster_director_expected_storage_types"), storage_types)
+                for stype in storage_types:
+                    self.assertIn(stype, vcd.STORAGE_TYPE_FIELDS)
 
 
 if __name__ == "__main__":

@@ -48,3 +48,8 @@ cli_deployment_vars:
   a3u_provisioning_model: SPOT
   base_network_name: "{{ test_name }}"
   enable_ml_diagnostics_daemon: "{{ enable_ml_diagnostics_daemon | bool | string | lower }}"
+cluster_director_export_mode: explicit
+# 2 gVNIC VPC subnets + 8 RoCE RDMA subnets on a3-ultragpu-8g.
+cluster_director_min_networks: 10
+cluster_director_expected_storage_types:
+- filestore
