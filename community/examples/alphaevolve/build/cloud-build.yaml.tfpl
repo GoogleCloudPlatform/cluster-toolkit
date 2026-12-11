@@ -84,6 +84,13 @@ steps:
         cp -r "/tmp/local_backup/$$BACKUP_NAME/." "user_examples/$$BACKUP_NAME/"
       fi
       rm -rf /tmp/local_backup
+
+      # If _TARGET_DIR was passed as an absolute path, map/symlink to user_examples/<name> if found in workspace
+      EXAMPLE_NAME=$$(basename "${_TARGET_DIR}")
+      if [ -d "user_examples/$$EXAMPLE_NAME" ] && [ ! -d "${_TARGET_DIR}" ]; then
+        mkdir -p "$$(dirname "${_TARGET_DIR}")" 2>/dev/null || true
+        ln -s "$$(pwd)/user_examples/$$EXAMPLE_NAME" "${_TARGET_DIR}" 2>/dev/null || true
+      fi
     else
       echo "No remote repository specified. Using local workspace source."
       RAW_DIR="${_TARGET_DIR}"
@@ -91,6 +98,10 @@ steps:
       if [ -n "$$BACKUP_NAME" ] && [ -d "$$BACKUP_NAME" ]; then
         mkdir -p "user_examples/$$BACKUP_NAME"
         cp -r "$$BACKUP_NAME/." "user_examples/$$BACKUP_NAME/"
+      fi
+      if [ -n "$$BACKUP_NAME" ] && [ -d "user_examples/$$BACKUP_NAME" ] && [ ! -d "${_TARGET_DIR}" ]; then
+        mkdir -p "$$(dirname "${_TARGET_DIR}")" 2>/dev/null || true
+        ln -s "$$(pwd)/user_examples/$$BACKUP_NAME" "${_TARGET_DIR}" 2>/dev/null || true
       fi
     fi
 
@@ -139,7 +150,7 @@ steps:
     fi
 
     # 3. Check Controller Image
-    CONTROLLER_CONTENT_HASH=$$(find infrastructure/build/controller.Dockerfile infrastructure/batch_configs/eval-batch.yaml -type f -exec sha256sum {} + | sort | sha256sum | cut -c1-16)
+    CONTROLLER_CONTENT_HASH=$$(find infrastructure/build/controller.Dockerfile infrastructure/batch_configs/eval-batch.yaml infrastructure/slurm_configs/eval-slurm.sh -type f -exec sha256sum {} + | sort | sha256sum | cut -c1-16)
     CONTROLLER_HASH=$$(printf -- '%s-%s' "$$BASE_TAG" "$$CONTROLLER_CONTENT_HASH" | sha256sum | cut -c1-16)
     CTRL_REPO="${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO_NAME}/${_USER_EXPERIMENT_NAME}-controller"
     CTRL_TAG="$$CTRL_REPO:$$CONTROLLER_HASH"

@@ -4323,7 +4323,7 @@ blueprints:
   deployment_path: community/examples/alphaevolve/alpha-evolve-deployment.yaml
   blueprint_name: alpha-evolve-platform
   scheduler: none
-  description: "Deploys the Google Cloud infrastructure and per-experiment software environments required to run scalable AlphaEvolve evolutionary code optimization experiments on Cloud Batch and Vertex AI Colab Enterprise."
+  description: "Deploys the Google Cloud infrastructure and per-experiment software environments required to run scalable AlphaEvolve evolutionary code optimization experiments on Cloud Batch, Slurm, and Vertex AI Colab Enterprise."
   machine_types: [n2-standard-4]
   required_services: [cloudbuild.googleapis.com, cloudresourcemanager.googleapis.com, compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
   vars:
@@ -4409,7 +4409,7 @@ blueprints:
   deployment_path: community/examples/alphaevolve/alpha-evolve-deployment.yaml
   blueprint_name: alpha-evolve-platform
   scheduler: none
-  description: "Deploys the Google Cloud infrastructure and per-experiment software environments required to run scalable AlphaEvolve evolutionary code optimization experiments on Cloud Batch and Vertex AI Colab Enterprise."
+  description: "Deploys the Google Cloud infrastructure and per-experiment software environments required to run scalable AlphaEvolve evolutionary code optimization experiments on Cloud Batch, Slurm, and Vertex AI Colab Enterprise."
   machine_types: [n2-standard-4]
   required_services: [aiplatform.googleapis.com, discoveryengine.googleapis.com, iam.googleapis.com, serviceusage.googleapis.com, storage.googleapis.com]
   vars:
@@ -4467,7 +4467,170 @@ blueprints:
     settings: [bucket_name, files, repo_ref, repo_url]
   - id: compute-colab
     source: community/modules/compute/colab
-    settings: [colab_machine_type, deployment_name, environment_variables, mount_gcs_bucket, mount_path, project_id, region, runtime_user]
+    settings: [colab_machine_type, deployment_name, environment_variables, labels, mount_gcs_bucket, mount_path, project_id, region, runtime_user]
+- path: community/examples/alphaevolve/alpha-evolve-slurm.yaml
+  deployment_path: community/examples/alphaevolve/alpha-evolve-deployment.yaml
+  blueprint_name: alpha-evolve-slurm
+  scheduler: slurm
+  description: "Deploys the Google Cloud infrastructure and per-experiment software environments required to run scalable AlphaEvolve evolutionary code optimization experiments on Cloud Batch, Slurm, and Vertex AI Colab Enterprise."
+  machine_types: [n2-standard-4]
+  required_services: [cloudbuild.googleapis.com, compute.googleapis.com, iam.googleapis.com, storage.googleapis.com]
+  vars:
+    base_evaluator_image: "python:3.12-slim-bookworm"
+    cloud_build_dir: solutions/alphaevolve
+    cloud_build_path: "$(ghpc_stage(\"./build/cloud-build.yaml.tfpl\"))"
+    cloud_build_service_account: "$(\"${vars.infra_deployment_name}-build-sa@${vars.project_id}.iam.gserviceaccount.com\")"
+    concurrency: 4
+    controller_disk_size_gb: 150
+    controller_service_account: "$(\"${vars.infra_deployment_name}-ctrl-sa@${vars.project_id}.iam.gserviceaccount.com\")"
+    deployment_name: "$(\"${vars.slurm_deployment_prefix}-${vars.user_experiment_name}\")"
+    eval_advanced_machine_features:
+      threads_per_core: 1
+    eval_disk_type: pd-standard
+    eval_enable_spot_vm: false
+    eval_guest_accelerator: []
+    eval_instance_image: $(vars.slurm_instance_image)
+    eval_instance_image_custom: false
+    eval_machine_type: n2-standard-4
+    eval_max_nodes: 16
+    eval_partition_exclusive: false
+    eval_partition_suspend_time: 300
+    example_dir: user_examples/adaptive_sort_cpp
+    existing_bucket_name: alpha-evolve-existing-bucket
+    idle_timeout: 5
+    infra_artifact_repo: "$(\"${vars.infra_deployment_name}-repo\")"
+    infra_deployment_name: alpha-evolve-infra
+    is_example_dir_local: false
+    max_duration: 6
+    max_duration_seconds: 3600
+    max_programs_evaluated: 20
+    max_programs_generated: 100
+    model: gemini-3.8-flash
+    mount_path: /mnt/disks/share
+    num_samplers: 4
+    poll_interval: 4
+    programs_dir: program_candidates
+    project_id: null
+    region: us-central1
+    repo_ref: main
+    repo_url: "https://github.com/GoogleCloudPlatform/hpc-solutions.git"
+    slurm_cluster_name: aeexp1
+    slurm_cpus_per_task: 2
+    slurm_deployment_prefix: ae-slm
+    slurm_gpus: 0
+    slurm_instance_image:
+      family: aci-cpu-rocky-linux-9-slurm-2605-amd64
+      project: advanced-compute-images
+    slurm_mem: 8G
+    slurm_nodes: 1
+    slurm_ntasks_per_node: 1
+    slurm_partition: evalcpu
+    user_experiment_name: experiment-1
+    zone: "$(\"${vars.region}-a\")"
+  modules:
+  - id: validate-experiment
+    source: "git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/validate-experiment"
+    settings: [cloud_build_dir, concurrency, evaluation_mode, example_dir, idle_timeout, max_duration, max_duration_seconds, max_programs_evaluated, max_programs_generated, model, num_samplers, poll_interval, repo_ref, repo_url, slurm_cluster_name, slurm_partition, user_experiment_name]
+  - id: artifact-repository
+    source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git"
+    settings: [format, location, project_id, repository_id]
+  - id: evaluator-sa
+    source: modules/project/service-account
+    settings: [name, project_roles]
+  - id: evaluator-bucket-iam
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam"
+    settings: [conditional_bindings, mode, storage_buckets]
+  - id: experiment-pubsub
+    source: "git::https://github.com/terraform-google-modules/terraform-google-pubsub.git"
+    settings: [create_topic, project_id, pull_subscriptions, topic]
+  - id: evaluator-pubsub-iam
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam"
+    settings: [bindings, mode, project, pubsub_topics]
+  - id: subscription-iam
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_subscriptions_iam"
+    settings: [bindings, mode, project, pubsub_subscriptions]
+  - id: cloud-build
+    source: community/modules/container/cloud-build
+    settings: [cloud_build_dir, cloud_build_template_path, is_target_dir_local, project_id, region, repo_ref, repo_url, service_account_email, target_dir, template_vars]
+  - id: stage-experiment-source
+    source: community/modules/file-system/gcs-sync
+    settings: [bucket_name, directories, repo_ref, repo_url]
+  - id: experiment-metadata
+    source: community/modules/project/project-metadata
+    settings: [metadata, project_id]
+  - id: experiment-env-file
+    source: community/modules/file-system/gcs-objects
+    settings: [bucket_name, files]
+  - id: network
+    source: modules/network/vpc
+    settings: [enable_cloud_nat, enable_iap_ssh_ingress]
+  - id: shared_bucket_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: eval_source_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: eval_data_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: eval_candidates_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: eval_logs_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: eval_meta_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings: [fs_type, local_mount, mount_options, remote_mount]
+  - id: slurm_mgmt_sa
+    source: modules/project/service-account
+    settings: [name, project_roles]
+  - id: slurm_login_sa
+    source: modules/project/service-account
+    settings: [name, project_roles]
+  - id: slurmrestd_fw
+    source: modules/network/firewall-rules
+    use: [network]
+    settings: [ingress_rules]
+  - id: nodeset-sa-user-iam
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam"
+    settings: [bindings, mode, project, service_accounts]
+  - id: controller_startup
+    source: modules/scripts/startup-script
+    settings: [bucket_viewers, runners]
+  - id: eval_startup
+    source: modules/scripts/startup-script
+    settings: [bucket_viewers, runners]
+  - id: login_startup
+    source: modules/scripts/startup-script
+    settings: [bucket_viewers, runners]
+  - id: controller_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [network, controller_startup, shared_bucket_fs]
+    settings: [allow_automatic_updates, instance_image, machine_type, name, node_count_dynamic_max, node_count_static, service_account_email]
+  - id: controller_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [controller_nodeset]
+    settings: [exclusive, partition_name, suspend_time]
+  - id: eval_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [network, eval_startup, eval_source_fs, eval_data_fs, eval_candidates_fs, eval_logs_fs, eval_meta_fs]
+    settings: [advanced_machine_features, allow_automatic_updates, disk_type, enable_spot_vm, guest_accelerator, instance_image, instance_image_custom, machine_type, name, node_count_dynamic_max, node_count_static, service_account_email]
+  - id: eval_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [eval_nodeset]
+    settings: [exclusive, partition_conf, partition_name, suspend_time]
+  - id: slurm_login
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
+    use: [network, login_startup]
+    settings: [enable_login_public_ips, enable_oslogin, instance_image, machine_type, name_prefix, service_account_email]
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    use: [network, controller_partition, eval_partition, slurm_login]
+    settings: [disk_size_gb, enable_controller_public_ips, enable_default_mounts, enable_slurm_auth, epilog_scripts, instance_image, service_account_email, slurm_cluster_name]
+  - id: show-instructions
+    source: "git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/show-instructions"
+    settings: [bucket_name, evaluation_mode, slurm_cluster_name, user_experiment_name, zone]
 - path: community/examples/apptainer-artifact-registry-openfoam.yaml
   blueprint_name: apptainer-artifact-registry-openfoam
   scheduler: none

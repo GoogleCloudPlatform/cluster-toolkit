@@ -1,0 +1,438 @@
+#!/bin/bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Slurm batch script to run the containerized AlphaEvolve Controller on the
+# dedicated controller partition (`aectrl`).
+#
+# Usage (from the Slurm login node):
+#   sbatch /opt/alphaevolve/controller-slurm.sh <user_experiment_name> [mount_path]
+# Or with environment variables:
+#   sbatch --export=ALL,_USER_EXPERIMENT_NAME=experiment-1 /opt/alphaevolve/controller-slurm.sh
+#
+# Runs the built controller Docker image directly (via Apptainer by default on
+# Rocky Linux 9, or via Docker when `_SLURM_CONTAINER_RUNTIME=docker`), minting
+# and periodically refreshing a host Slurm JWT so the containerized controller
+# talks to `slurmrestd` over HTTP(S) without host Slurm CLI binaries.
+
+#SBATCH --job-name=ae-controller
+#SBATCH --partition=aectrl
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=2
+#SBATCH --output=ae-controller-%j.out
+#SBATCH --error=ae-controller-%j.err
+
+set -euo pipefail
+
+export PATH="/usr/local/bin:${PATH}"
+export PYTHONUNBUFFERED=1
+
+if [[ $# -ge 1 && -n "$1" ]]; then
+	export _USER_EXPERIMENT_NAME="$1"
+fi
+if [[ $# -ge 2 && -n "$2" ]]; then
+	export _MOUNT_PATH="$2"
+fi
+export _MOUNT_PATH="${_MOUNT_PATH:-/mnt/disks/share}"
+
+if [[ ! "${_USER_EXPERIMENT_NAME:-}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+	echo "ERROR: _USER_EXPERIMENT_NAME must match ^[a-z0-9][a-z0-9-]{0,62}$." >&2
+	exit 1
+fi
+if [[ "${_MOUNT_PATH}" != /* || "${_MOUNT_PATH}" == *".."* ]]; then
+	echo "ERROR: _MOUNT_PATH must be an absolute path without '..'." >&2
+	exit 1
+fi
+
+# Parse .env files as inert KEY=VALUE pairs using an explicit allowlist instead
+# of sourcing them as executable shell scripts.
+load_env_file() {
+	local env_path="$1"
+	local key val
+	local parser_pid
+	exec 3< <(
+		/usr/bin/python3 - "${env_path}" <<'PYEOF'
+import os
+import stat
+import sys
+
+ALLOWED_KEYS = frozenset({
+    "PYTHONUNBUFFERED",
+    "_PROJECT_ID",
+    "_REGION",
+    "_ZONE",
+    "_CLOUD_BUCKET_NAME",
+    "_PROGRAMS_DIR",
+    "_DEPLOYMENT_NAME",
+    "_PUBSUB_TOPIC",
+    "_PUBSUB_SUBSCRIPTION",
+    "_REPO_NAME",
+    "_LOCATION",
+    "_BASE_URL",
+    "_COLLECTION",
+    "_ENGINE",
+    "_ASSISTANT",
+    "_EVALUATION_MODE",
+    "_CONCURRENCY",
+    "_NUM_SAMPLERS",
+    "_POLL_INTERVAL",
+    "_MODEL",
+    "_MAX_PROGRAMS_GENERATED",
+    "_MAX_PROGRAMS_EVALUATED",
+    "_MAX_DURATION",
+    "_IDLE_TIMEOUT",
+    "_MAX_DURATION_SECONDS",
+    "_DELETE_SUCCEEDED_JOBS",
+    "_CONTROLLER_IMAGE_URI",
+    "_EVALUATOR_IMAGE_URI",
+    "_EVALUATOR_SIF_PATH",
+    "_EVALUATOR_SERVICE_ACCOUNT_EMAIL",
+    "_SLURM_PARTITION",
+    "_SLURM_NODES",
+    "_SLURM_NTASKS_PER_NODE",
+    "_SLURM_CPUS_PER_TASK",
+    "_SLURM_MEM",
+    "_SLURM_GPUS",
+    "_SLURM_REST_URL",
+    "_SLURM_ALLOW_INSECURE_HTTP",
+    "_SLURM_REST_API_VERSION",
+    "_SLURM_USER_NAME",
+    "_SLURM_CONTAINER_RUNTIME",
+    "_SLURM_JWT_LIFESPAN_SECS",
+    "_SLURM_JWT_REFRESH_SECS",
+})
+
+path = sys.argv[1]
+fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+try:
+  st = os.fstat(fd)
+  if not stat.S_ISREG(st.st_mode):
+    raise OSError(f"Not a regular file: {path}")
+  with os.fdopen(fd, "rb") as f:
+    fd = -1
+    raw = f.read(1048577)
+finally:
+  if fd >= 0:
+    os.close(fd)
+
+if len(raw) > 1048576:
+  raise OSError(f"Env file exceeds 1 MiB limit: {path}")
+
+out = sys.stdout.buffer
+for raw_line in raw.decode("utf-8").splitlines():
+  line = raw_line.strip()
+  if not line or line.startswith("#") or "=" not in line:
+    continue
+  if line.startswith("export "):
+    line = line[len("export "):].strip()
+  key, val = line.split("=", 1)
+  key = key.strip()
+  if key not in ALLOWED_KEYS:
+    continue
+  val = val.strip()
+  if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+    val = val[1:-1]
+  if "\x00" in val or "\r" in val or "\n" in val:
+    raise ValueError(f"Control character in {key} inside {path}")
+  out.write(key.encode("ascii") + b"\x00" + val.encode("utf-8") + b"\x00")
+PYEOF
+	)
+	parser_pid=$!
+	while IFS= read -r -d '' key <&3 && IFS= read -r -d '' val <&3; do
+		declare -gx "${key}=${val}"
+	done
+	exec 3<&-
+	wait "${parser_pid}"
+}
+
+if [[ -e "${_MOUNT_PATH}/config/variables-infra.env" ]]; then
+	load_env_file "${_MOUNT_PATH}/config/variables-infra.env"
+fi
+if [[ -e "${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/variables.env" ]]; then
+	load_env_file "${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/variables.env"
+else
+	echo "ERROR: Missing ${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/variables.env" >&2
+	exit 1
+fi
+
+LOGS_DIR="${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/logs"
+mkdir -p "${LOGS_DIR}" || true
+
+if [[ -z "${_CONTROLLER_IMAGE_URI:-}" ]]; then
+	echo "ERROR: _CONTROLLER_IMAGE_URI is not set in variables.env." >&2
+	exit 1
+fi
+
+# Resolve slurmrestd endpoint (Cluster Toolkit v6 exposes slurmrestd on port 6842).
+if [[ -z "${_SLURM_REST_URL:-}" ]]; then
+	CTRL_HOST="$(scontrol show config 2>/dev/null | awk -F= '/^SlurmctldHost/{gsub(/^[ \t]+|\(.*/, "", $2); print $2; exit}' || true)"
+	if [[ -z "${CTRL_HOST}" ]]; then
+		echo "ERROR: _SLURM_REST_URL is unset and SlurmctldHost could not be detected via scontrol." >&2
+		exit 1
+	fi
+	export _SLURM_REST_URL="http://${CTRL_HOST}:6842"
+fi
+if [[ "${_SLURM_REST_URL}" == http://* && ! "${_SLURM_REST_URL}" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$) ]]; then
+	echo "WARN: _SLURM_REST_URL (${_SLURM_REST_URL}) uses plaintext HTTP on a non-loopback host; configure https:// with TLS termination or set _SLURM_ALLOW_INSECURE_HTTP=true for private VPC-only slurmrestd." >&2
+fi
+
+export _SLURM_USER_NAME="${_SLURM_USER_NAME:-${SLURM_JOB_USER:-$(id -un)}}"
+export _SLURM_CONTAINER_RUNTIME="${_SLURM_CONTAINER_RUNTIME:-auto}"
+export _EVALUATION_MODE="slurm"
+
+JWT_LIFESPAN_SECS="${_SLURM_JWT_LIFESPAN_SECS:-7200}"
+JWT_REFRESH_SECS="${_SLURM_JWT_REFRESH_SECS:-3600}"
+if [[ ! "${JWT_LIFESPAN_SECS}" =~ ^[1-9][0-9]*$ || ! "${JWT_REFRESH_SECS}" =~ ^[1-9][0-9]*$ ]]; then
+	echo "ERROR: _SLURM_JWT_LIFESPAN_SECS and _SLURM_JWT_REFRESH_SECS must be positive integers." >&2
+	exit 1
+fi
+
+TOKEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ae_ctrl_run.XXXXXX")"
+chmod 700 "${TOKEN_DIR}"
+JWT_HOST_FILE="${TOKEN_DIR}/slurm.jwt"
+ENV_FILE="${TOKEN_DIR}/controller.env"
+REFRESHER_PID=""
+CHILD_PID=""
+
+cleanup() {
+	if [[ -n "${REFRESHER_PID}" ]]; then
+		kill "${REFRESHER_PID}" 2>/dev/null || true
+		wait "${REFRESHER_PID}" 2>/dev/null || true
+	fi
+	rm -rf "${TOKEN_DIR}"
+}
+trap cleanup EXIT
+
+forward_signal() {
+	if [[ -n "${CHILD_PID}" ]]; then
+		kill -TERM "${CHILD_PID}" 2>/dev/null || true
+		wait "${CHILD_PID}" 2>/dev/null || true
+	fi
+}
+trap forward_signal TERM INT
+
+mint_jwt() {
+	local raw token tmp_jwt
+	raw="$(scontrol token "lifespan=${JWT_LIFESPAN_SECS}")"
+	token="${raw#SLURM_JWT=}"
+	if [[ -z "${token}" ]]; then
+		echo "ERROR: scontrol token returned an empty JWT." >&2
+		return 1
+	fi
+	tmp_jwt="${TOKEN_DIR}/.slurm.jwt.tmp.$$"
+	(
+		umask 077
+		printf '%s\n' "${token}" >"${tmp_jwt}"
+	)
+	mv -f "${tmp_jwt}" "${JWT_HOST_FILE}"
+}
+
+mint_jwt
+
+# Periodically refresh the mounted Slurm JWT so multi-hour runs (up to 24h) never expire.
+(
+	while sleep "${JWT_REFRESH_SECS}"; do
+		mint_jwt || echo "WARN: Failed to refresh Slurm JWT; will retry next cycle." >&2
+	done
+) &
+REFRESHER_PID=$!
+
+fetch_ar_token() {
+	local token=""
+	token="$(/usr/bin/python3 -c '
+import json, urllib.request
+req = urllib.request.Request(
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+    headers={"Metadata-Flavor": "Google"},
+)
+with urllib.request.urlopen(req, timeout=10) as r:
+    print(json.loads(r.read().decode())["access_token"])
+' 2>/dev/null || true)"
+	if [[ -z "${token}" ]] && command -v gcloud >/dev/null 2>&1; then
+		token="$(gcloud auth print-access-token 2>/dev/null || true)"
+	fi
+	printf '%s' "${token}"
+}
+
+resolve_image_key() {
+	local image_uri="$1"
+	local token="$2"
+	AR_TOKEN="${token}" /usr/bin/python3 - "${image_uri}" <<'PYEOF'
+import hashlib, os, sys, urllib.request
+uri, token = sys.argv[1], os.environ.get("AR_TOKEN", "")
+digest = ""
+try:
+  registry, rest = uri.split("/", 1)
+  if "@sha256:" in rest:
+    digest = rest.split("@sha256:", 1)[1]
+  else:
+    repo, tag = (rest.rsplit(":", 1) if ":" in rest else (rest, "latest"))
+    url = f"https://{registry}/v2/{repo}/manifests/{tag}"
+    headers = {
+        "Accept": (
+            "application/vnd.oci.image.index.v1+json, "
+            "application/vnd.docker.distribution.manifest.list.v2+json, "
+            "application/vnd.oci.image.manifest.v1+json, "
+            "application/vnd.docker.distribution.manifest.v2+json"
+        )
+    }
+    if token:
+      headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers, method="HEAD")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+      hdr = resp.headers.get("Docker-Content-Digest", "")
+      if hdr.startswith("sha256:"):
+        digest = hdr.split(":", 1)[1]
+except Exception:
+  digest = ""
+key_src = digest or uri
+print(hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:16])
+PYEOF
+}
+
+stage_sif_image() {
+	local role="$1"
+	local image_uri="$2"
+	local ar_token="$3"
+	local cache_dir="${HOME}/.ae_images"
+	mkdir -p "${cache_dir}"
+	chmod 0755 "${cache_dir}"
+	local img_key sif_path tmp_sif
+	img_key="$(resolve_image_key "${image_uri}" "${ar_token}")"
+	sif_path="${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif"
+	if [[ ! -f "${sif_path}" ]]; then
+		tmp_sif="${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.$$"
+		echo "Staging ${role} image ${image_uri} -> ${sif_path}..." >&2
+		if [[ -n "${ar_token}" ]]; then
+			APPTAINER_DOCKER_USERNAME="oauth2accesstoken" \
+				APPTAINER_DOCKER_PASSWORD="${ar_token}" \
+				apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2
+		else
+			apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2
+		fi
+		mv -f "${tmp_sif}" "${sif_path}"
+	else
+		echo "Reusing cached ${role} SIF image: ${sif_path}" >&2
+	fi
+	printf '%s' "${sif_path}"
+}
+
+export _SLURM_JWT_FILE="/run/alphaevolve/slurm.jwt"
+
+write_container_env_file() {
+	(
+		umask 077
+		/usr/bin/python3 - "${ENV_FILE}" <<'PYEOF'
+import os, sys
+keys = [
+    "PYTHONUNBUFFERED",
+    "_PROJECT_ID",
+    "_REGION",
+    "_ZONE",
+    "_CLOUD_BUCKET_NAME",
+    "_MOUNT_PATH",
+    "_PROGRAMS_DIR",
+    "_DEPLOYMENT_NAME",
+    "_USER_EXPERIMENT_NAME",
+    "_PUBSUB_TOPIC",
+    "_PUBSUB_SUBSCRIPTION",
+    "_REPO_NAME",
+    "_LOCATION",
+    "_BASE_URL",
+    "_COLLECTION",
+    "_ENGINE",
+    "_ASSISTANT",
+    "_EVALUATION_MODE",
+    "_CONCURRENCY",
+    "_NUM_SAMPLERS",
+    "_POLL_INTERVAL",
+    "_MODEL",
+    "_MAX_PROGRAMS_GENERATED",
+    "_MAX_PROGRAMS_EVALUATED",
+    "_MAX_DURATION",
+    "_IDLE_TIMEOUT",
+    "_MAX_DURATION_SECONDS",
+    "_DELETE_SUCCEEDED_JOBS",
+    "_CONTROLLER_IMAGE_URI",
+    "_EVALUATOR_IMAGE_URI",
+    "_EVALUATOR_SIF_PATH",
+    "_EVALUATOR_SERVICE_ACCOUNT_EMAIL",
+    "_SLURM_PARTITION",
+    "_SLURM_NODES",
+    "_SLURM_NTASKS_PER_NODE",
+    "_SLURM_CPUS_PER_TASK",
+    "_SLURM_MEM",
+    "_SLURM_GPUS",
+    "_SLURM_REST_URL",
+    "_SLURM_ALLOW_INSECURE_HTTP",
+    "_SLURM_REST_API_VERSION",
+    "_SLURM_JWT_FILE",
+    "_SLURM_USER_NAME",
+    "_SLURM_CONTAINER_RUNTIME",
+]
+with open(sys.argv[1], "w", encoding="utf-8") as out:
+  for k in keys:
+    v = os.environ.get(k)
+    if v is not None and v != "":
+      clean = v.replace("\r", "").replace("\n", "")
+      out.write(f"{k}={clean}\n")
+PYEOF
+	)
+}
+
+SOURCE_DIR="${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/source"
+
+if [[ "${_SLURM_CONTAINER_RUNTIME}" == "apptainer" ]] || { [[ "${_SLURM_CONTAINER_RUNTIME}" == "auto" ]] && command -v apptainer >/dev/null 2>&1; }; then
+	AR_TOKEN="$(fetch_ar_token)"
+	CONTROLLER_SIF_PATH="$(stage_sif_image "controller" "${_CONTROLLER_IMAGE_URI}" "${AR_TOKEN}")"
+	if [[ -n "${_EVALUATOR_IMAGE_URI:-}" && -z "${_EVALUATOR_SIF_PATH:-}" ]]; then
+		export _EVALUATOR_SIF_PATH
+		_EVALUATOR_SIF_PATH="$(stage_sif_image "evaluator" "${_EVALUATOR_IMAGE_URI}" "${AR_TOKEN}")"
+	fi
+	write_container_env_file
+
+	echo "Launching containerized AlphaEvolve controller via Apptainer (REST URL: ${_SLURM_REST_URL})..."
+	apptainer exec --cleanenv \
+		--env-file "${ENV_FILE}" \
+		--bind "${_MOUNT_PATH}:${_MOUNT_PATH}" \
+		--bind "${TOKEN_DIR}:/run/alphaevolve:ro" \
+		"${CONTROLLER_SIF_PATH}" \
+		/opt/venv/bin/python -m alpha_evolve.runner --mode controller "${SOURCE_DIR}" &
+	CHILD_PID=$!
+	wait "${CHILD_PID}"
+elif [[ "${_SLURM_CONTAINER_RUNTIME}" == "docker" ]] || { [[ "${_SLURM_CONTAINER_RUNTIME}" == "auto" ]] && command -v docker >/dev/null 2>&1; }; then
+	export DOCKER_CONFIG="${TOKEN_DIR}/docker"
+	(umask 077 && mkdir -p "${DOCKER_CONFIG}")
+	AR_TOKEN="$(fetch_ar_token)"
+	if [[ -n "${AR_TOKEN}" && "${_CONTROLLER_IMAGE_URI}" == *"/"* ]]; then
+		printf '%s' "${AR_TOKEN}" | docker login -u oauth2accesstoken --password-stdin "https://${_CONTROLLER_IMAGE_URI%%/*}" >/dev/null
+	fi
+	docker pull "${_CONTROLLER_IMAGE_URI}"
+	write_container_env_file
+
+	echo "Launching containerized AlphaEvolve controller via Docker (REST URL: ${_SLURM_REST_URL})..."
+	docker run --rm --network=host \
+		--user "$(id -u):$(id -g)" \
+		--env-file "${ENV_FILE}" \
+		-v "${_MOUNT_PATH}:${_MOUNT_PATH}" \
+		-v "${TOKEN_DIR}:/run/alphaevolve:ro" \
+		"${_CONTROLLER_IMAGE_URI}" \
+		--mode controller "${SOURCE_DIR}" &
+	CHILD_PID=$!
+	wait "${CHILD_PID}"
+else
+	echo "ERROR: Neither apptainer nor docker was found to run ${_CONTROLLER_IMAGE_URI}." >&2
+	exit 1
+fi
