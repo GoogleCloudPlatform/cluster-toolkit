@@ -593,6 +593,66 @@ class VerifyClusterDirectorExportTest(unittest.TestCase):
                 )
                 self.assertEqual(rc_fail, 1)
 
+                # Regression checks: main() must actually forward --min-networks and every
+                # repeated --expect-storage-type flag (not only the first).
+                rc_min_net_fail = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "2",
+                    ]
+                )
+                self.assertEqual(rc_min_net_fail, 1)
+
+                rc_second_storage_fail = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=lustre",
+                        "--expect-storage-type=filestore",
+                    ]
+                )
+                self.assertEqual(rc_second_storage_fail, 1)
+
+            body_two_storage = _valid_cluster_body("lustre-abc123")
+            body_two_storage["networkResources"] = body["networkResources"]
+            body_two_storage["storageResources"] = {
+                **body["storageResources"],
+                "filestore-0": {
+                    "config": {
+                        "existingFilestore": {
+                            "filestore": "projects/my-proj/locations/us-central1-a/instances/f0"
+                        }
+                    }
+                },
+            }
+            with mock.patch.object(vcd, "get_access_token", return_value="fake-token"), mock.patch.object(
+                vcd, "get_cluster", return_value=(200, body_two_storage)
+            ):
+                rc_two_storage_ok = vcd.main(
+                    [
+                        "check-exported",
+                        "--deployment-dir",
+                        depl_dir,
+                        "--deployment-name",
+                        "lustre-abc123",
+                        "--min-networks",
+                        "1",
+                        "--expect-storage-type=lustre",
+                        "--expect-storage-type=filestore",
+                    ]
+                )
+                self.assertEqual(rc_two_storage_ok, 0)
+
 
 class DeploymentClusterDirectorTest(unittest.TestCase):
     def test_deployment_verifies_cd_export_when_enabled(self):
@@ -733,6 +793,35 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(marker))
             self.assertTrue(os.path.isdir(depl_dir))
             self.assertTrue(os.path.isfile(tgz_path))
+
+    def test_deploy_skips_create_directory_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bp_path = os.path.join(tmp, "slurm-reconfig-after.yaml")
+            with open(bp_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "blueprint_name: slurm-reconfig\n"
+                    "export_to_cluster_director: true\n"
+                    "vars:\n"
+                    "  zone: us-central1-a\n"
+                )
+            depl = deployment.Deployment(bp_path)
+            depl.workspace = tmp
+            depl.deployment_name = "abc123-slurm-reconfig"
+            depl.parse_blueprint(bp_path)
+            expected_state = {
+                "project_id": "my-proj",
+                "region": "us-central1",
+                "cluster_name": "cabc1234",
+            }
+            with mock.patch.object(depl, "create_deployment_directory") as mock_create, mock.patch.object(
+                deployment, "subprocess"
+            ) as mock_sub, mock.patch.object(
+                vcd, "verify_exported", return_value=expected_state
+            ):
+                depl.deploy(create_directory=False)
+            mock_create.assert_not_called()
+            mock_sub.run.assert_called_once()
+            self.assertEqual(depl._cd_export_state, expected_state)
 
 
 class DailyTestClusterDirectorConfigTest(unittest.TestCase):

@@ -117,9 +117,10 @@ class Deployment:
         self.upload_deployment()
         self.print_download_command()
 
-    def deploy(self):
-        # Create deployment directory
-        self.create_deployment_directory()
+    def deploy(self, create_directory: bool = True):
+        if create_directory:
+            # Create deployment directory
+            self.create_deployment_directory()
         cmd = [
               "./gcluster",
               "deploy",
