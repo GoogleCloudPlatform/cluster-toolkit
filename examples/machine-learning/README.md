@@ -41,7 +41,7 @@ Use the `--only` flag to have the command act on only the specified, comma-separ
 ./gcluster destroy deployment-name --only image
 ```
 
-- Deploy only the `cluster-env` group (for `a3ultra-slurm-blueprint.yaml`, `a4high-slurm-blueprint.yaml`, `a4xhigh-slurm-blueprint.yaml`, and `tpu7x-slurm-blueprint.yaml`, which have groups `cluster-env` and `cluster`; `a4xmax-bm-slurm-blueprint.yaml` has groups `image-env`, `image`, `cluster-env`, and `cluster`):
+- Deploy only the `cluster-env` group (for `a3ultra-slurm-blueprint.yaml`, `a4high-slurm-blueprint.yaml`, `a4xhigh-slurm-blueprint.yaml`, `a4xmax-bm-slurm-blueprint.yaml`, and `tpu7x-slurm-blueprint.yaml`, which have groups `cluster-env` and `cluster`):
 
 ```bash
 ./gcluster deploy -d examples/machine-learning/a4-highgpu-8g/a4high-slurm-deployment.yaml examples/machine-learning/a4-highgpu-8g/a4high-slurm-blueprint.yaml --only cluster-env

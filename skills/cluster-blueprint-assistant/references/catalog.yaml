@@ -3205,26 +3205,19 @@ blueprints:
   machine_types: [a4x-maxgpu-4g-metal]
   accelerators: [nvidia-gb300]
   workloads: [ml-training, ml-inference]
-  required_services: [compute.googleapis.com, iam.googleapis.com, logging.googleapis.com, lustre.googleapis.com, servicenetworking.googleapis.com, storage.googleapis.com]
+  required_services: [compute.googleapis.com, iam.googleapis.com, lustre.googleapis.com, servicenetworking.googleapis.com, storage.googleapis.com]
   vars:
     a4x_max_cluster_size: null
     a4x_max_node_count_dynamic_max: 0
     a4x_max_reservation_name: null
     benchmark_dir: "$(ghpc_stage(\"system_benchmarks\"))"
-    build_from_image_family: ubuntu-accelerator-2404-arm64-with-nvidia-580
-    build_from_image_project: ubuntu-os-accelerator-images
-    build_slurm_from_git_ref: 6.13.4
-    built_image_family: slurm-ubuntu2404-a4x-max-metal
     controller_machine_type: c4a-highcpu-16
     deployment_name: null
     disk_size_gb: 100
     enable_multinic: true
-    image_build_disk_type: hyperdisk-balanced
-    image_build_machine_type: c4a-highcpu-16
-    image_disk_size_gb: 100
     instance_image:
-      family: $(vars.built_image_family)
-      project: $(vars.project_id)
+      family: aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-arm64
+      project: advanced-compute-images
     lnet_primary_nic_bootcmd: "for _ in 1 2 3 4 5 6 7 8 9 10; do ip route show default | grep -q '^default' && break; sleep 1; done; ip route show default | awk '/^default/ { for (i = 1; i < NF; i++) if ($i == \"dev\") { n = i + 1; print \"options lnet networks=\\\"tcp(\" $n \")\\\"\"; exit } }' > /etc/modprobe.d/.lnet.conf.tmp; if [ -s /etc/modprobe.d/.lnet.conf.tmp ]; then mv -f /etc/modprobe.d/.lnet.conf.tmp /etc/modprobe.d/lnet.conf; else rm -f /etc/modprobe.d/.lnet.conf.tmp; if grep -qx 'options lnet networks=\"tcp(eth0)\"' /etc/modprobe.d/lnet.conf 2>/dev/null; then rm -f /etc/modprobe.d/lnet.conf; fi; fi"
     lnet_primary_nic_user_data: "$(\"#cloud-config\\nbootcmd:\\n- |\\n  ${vars.lnet_primary_nic_bootcmd}\\n\")"
     local_ssd_mountpoint: /mnt/localssd
@@ -3232,8 +3225,6 @@ blueprints:
     lustre_instance_id: "$(\"${vars.deployment_name}-lustre\")"
     lustre_size_gib: 18000
     multinic_client_tag: "$(\"${vars.deployment_name}-multinic-client\")"
-    nccl_plugin_image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-gib-a4x-max-arm64
-    nccl_plugin_version: v1.1.1
     net0_range: 10.1.1.0/24
     net1_range: 10.1.2.0/24
     per_unit_storage_throughput: 500
@@ -3244,15 +3235,6 @@ blueprints:
     region: null
     zone: null
   modules:
-  - id: a4x-max-slurm-image-net
-    source: modules/network/vpc
-  - id: slurm-build-script
-    source: modules/scripts/startup-script
-    settings: [runners]
-  - id: slurm-a4x-max-image
-    source: modules/packer/custom-image
-    use: [a4x-max-slurm-image-net, slurm-build-script]
-    settings: [disk_size, disk_type, image_family, machine_type, metadata, omit_external_ip, source_image_family, source_image_project_id]
   - id: a4x-max-slurm-net-0
     source: modules/network/vpc
     settings: [enable_internal_traffic, enable_ipv6_ula, firewall_rules, mtu, network_name, subnetworks]
@@ -3281,7 +3263,7 @@ blueprints:
     settings: [fs_type, local_mount, mount_options, remote_mount]
   - id: a4x_max_startup
     source: modules/scripts/startup-script
-    settings: [docker, local_ssd_filesystem, runners]
+    settings: [docker, install_ansible, local_ssd_filesystem, runners]
   - id: a4x_max_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [a4x-max-slurm-net-0, a4x_max_startup]
