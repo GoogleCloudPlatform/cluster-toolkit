@@ -255,6 +255,7 @@ locals {
   )
   kueue_dra_excluded_device_classes = [
     "mrdma.google.com",
+    "irdma.google.com",
     "netdev.google.com",
     "compute-domain-default-channel.nvidia.com",
   ]
@@ -432,13 +433,13 @@ locals {
     { for k, v in local.kueue_base_manager_config : k => v if !contains(keys(local.kueue_user_manager_config), k) },
     { for k, v in local.kueue_user_manager_config : k => v if v != null },
     { for k, uv in local.kueue_user_manager_config : k => merge(
-      { for sk, sv in local.kueue_base_manager_config[k] : sk => sv if !contains(keys(uv), sk) },
+      { for sk, sv in try(local.kueue_base_manager_config[k], {}) : sk => sv if !contains(keys(uv), sk) },
       { for sk, sv in uv : sk => sv if sv != null },
       { for sk, suv in uv : sk => merge(
-        { for gk, gv in local.kueue_base_manager_config[k][sk] : gk => gv if !contains(keys(suv), gk) },
+        { for gk, gv in try(local.kueue_base_manager_config[k][sk], {}) : gk => gv if !contains(keys(suv), gk) },
         { for gk, gv in suv : gk => gv if gv != null }
-      ) if suv != null && can(keys(local.kueue_base_manager_config[k][sk])) && can(keys(suv)) }
-    ) if uv != null && can(keys(local.kueue_base_manager_config[k])) && can(keys(uv)) }
+      ) if suv != null && can(keys(try(local.kueue_base_manager_config[k][sk], {}))) && can(keys(suv)) }
+    ) if uv != null && can(keys(try(local.kueue_base_manager_config[k], {}))) && can(keys(uv)) }
   )
 
   kueue_manager_config_values_yaml = (

@@ -817,6 +817,7 @@ func assertDefaultExcludeDeviceClassNames(t *testing.T, cfg map[string]any) {
 	got, hasKey, nonNull := extractExcludeDeviceClassNames(t, cfg)
 	want := []string{
 		"mrdma.google.com",
+		"irdma.google.com",
 		"netdev.google.com",
 		"compute-domain-default-channel.nvidia.com",
 	}
@@ -1210,6 +1211,63 @@ func TestKueueHelmValuesDRAExcludeV021(t *testing.T) {
 	t.Run("disabling_dra_integration_allows_reject_override", func(t *testing.T) {
 		assertDRAExcludeDisabledIntegrationRejectOverride(t, parsed)
 	})
+	t.Run("strips_nulls_in_user_only_map_sections", func(t *testing.T) {
+		assertNullSubkeysStrippedWithoutBaseSection(t, parsed)
+	})
+}
+
+func assertNullSubkeysStrippedWithoutBaseSection(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	assertNullResourcesStrippedOnVersion(t, parsed, "0.19.6", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeResourcePrefixes:
+        - networking.gke.io.networks/
+      excludeDeviceClassNames: null
+    objectRetentionPolicies:
+      workloads:
+        afterFinished: null
+        afterDeactivatedByKueue: "1h"
+`)
+	assertNullResourcesStrippedOnVersion(t, parsed, "0.21.0", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAExcludeDeviceClasses
+      enabled: false
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeResourcePrefixes:
+        - networking.gke.io.networks/
+      excludeDeviceClassNames: null
+`)
+}
+
+func assertNullResourcesStrippedOnVersion(t *testing.T, parsed kueueParsedHCL, version, content string) {
+	t.Helper()
+	p := writeTempValuesFile(t, "null-subkeys-"+version+".yaml", content)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: version, helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors on %s: %v", version, errs)
+	}
+	cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
+	if got, hasKey, nonNull := extractExcludeDeviceClassNames(t, cfg); hasKey || nonNull {
+		t.Fatalf("%s: expected excludeDeviceClassNames omitted (not emitted as null), got %v (hasKey=%t nonNull=%t)", version, got, hasKey, nonNull)
+	}
+	prefixes := cfg["resources"].(map[string]any)["excludeResourcePrefixes"].([]any)
+	if len(prefixes) != 1 || prefixes[0] != "networking.gke.io.networks/" {
+		t.Fatalf("%s: expected excludeResourcePrefixes preserved, got %#v", version, prefixes)
+	}
+	if orp, ok := cfg["objectRetentionPolicies"].(map[string]any); ok {
+		wls := orp["workloads"].(map[string]any)
+		if _, hasAfterFinished := wls["afterFinished"]; hasAfterFinished {
+			t.Fatalf("%s: expected nested null key afterFinished omitted, got %#v", version, wls)
+		}
+		if wls["afterDeactivatedByKueue"] != "1h" {
+			t.Fatalf("%s: expected afterDeactivatedByKueue=1h, got %#v", version, wls)
+		}
+	}
 }
 
 func assertDRAExcludeMergesResourcePrefixes(t *testing.T, parsed kueueParsedHCL) {
