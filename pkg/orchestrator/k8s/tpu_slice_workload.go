@@ -192,12 +192,12 @@ func BuildTPUSliceGangAnnotations(workloadName string, numSlices int, dynamicTPU
 	}
 }
 
-// FetchWorkloadSlices queries slice.tpu.google.com Slice CRs owned by workloadName (scoped to ns
+// fetchWorkloadSlices queries slice.tpu.google.com Slice CRs owned by workloadName (scoped to ns
 // when owner-namespace is present), falling back to static slice lookup when the workload targets
 // pre-existing slice(s) via nodeSelector or nodeAffinity.
 // Standalone batch/v1 Jobs never own dynamically provisioned Slices and resolve static slices only.
 // Returns the discovered slices and any static slice names referenced by the workload.
-func (c *Client) FetchWorkloadSlices(ns, workloadName string, isBatchJob bool) ([]SliceInfo, []string) {
+func (c *Client) fetchWorkloadSlices(ns, workloadName string, isBatchJob bool) ([]SliceInfo, []string) {
 	workloadName = strings.TrimSpace(workloadName)
 	if workloadName == "" {
 		return nil, nil
@@ -213,10 +213,10 @@ func (c *Client) FetchWorkloadSlices(ns, workloadName string, isBatchJob bool) (
 	listOK := false
 	res := c.Kubectl("get", TPUSliceResource, "-o", "json", KubectlReadTimeout)
 	if res.ExitCode == 0 {
-		if parsed, err := ParseTPUSliceListJSON(res.Stdout, DefaultTPUHardwareResolver); err == nil {
+		if parsed, err := parseTPUSliceListJSON(res.Stdout, DefaultTPUHardwareResolver); err == nil {
 			allSlices = parsed
 			listOK = true
-			if owned := FilterOwnedTPUSlices(allSlices, ns, workloadName); len(owned) > 0 {
+			if owned := filterOwnedTPUSlices(allSlices, ns, workloadName); len(owned) > 0 {
 				return owned, nil
 			}
 		}
@@ -336,7 +336,7 @@ func addAffinityStaticSliceNames(affinity *corev1.Affinity, add func(string)) {
 	}
 }
 
-func (c *Client) FetchSliceEvents(sliceList []SliceInfo) string {
+func (c *Client) fetchSliceEvents(sliceList []SliceInfo) string {
 	wanted := wantedSliceNames(sliceList)
 	if len(wanted) == 0 {
 		return ""
@@ -348,7 +348,7 @@ func (c *Client) FetchSliceEvents(sliceList []SliceInfo) string {
 	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
 		return ""
 	}
-	return FilterSliceEventsJSON(res.Stdout, wanted)
+	return filterSliceEventsJSON(res.Stdout, wanted)
 }
 
 func wantedSliceNames(sliceList []SliceInfo) map[string]bool {
@@ -361,15 +361,15 @@ func wantedSliceNames(sliceList []SliceInfo) map[string]bool {
 	return wanted
 }
 
-// FormatWorkloadSliceDiagnostics returns formatted Slice readiness and events for a workload,
+// formatWorkloadSliceDiagnostics returns formatted Slice readiness and events for a workload,
 // or "" if slice.tpu.google.com is absent or no associated Slice CRs exist.
-func (c *Client) FormatWorkloadSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
+func (c *Client) formatWorkloadSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
 	return c.formatSliceDiagnostics(ns, workloadName, isBatchJob, false)
 }
 
-// FormatPendingSliceDiagnostics returns Slice readiness and events only when at least one
+// formatPendingSliceDiagnostics returns Slice readiness and events only when at least one
 // associated Slice CR is not Ready (for example waiting on TPU capacity, gang completion, or node labeling).
-func (c *Client) FormatPendingSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
+func (c *Client) formatPendingSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
 	return c.formatSliceDiagnostics(ns, workloadName, isBatchJob, true)
 }
 
@@ -377,7 +377,7 @@ func (c *Client) formatSliceDiagnostics(ns, workloadName string, isBatchJob, onl
 	if !c.HasTPUSliceAPI() {
 		return ""
 	}
-	sliceList, _ := c.FetchWorkloadSlices(ns, workloadName, isBatchJob)
+	sliceList, _ := c.fetchWorkloadSlices(ns, workloadName, isBatchJob)
 	if len(sliceList) == 0 {
 		return ""
 	}
@@ -385,10 +385,10 @@ func (c *Client) formatSliceDiagnostics(ns, workloadName string, isBatchJob, onl
 		return ""
 	}
 	var parts []string
-	if summary := FormatSliceReadiness(sliceList); summary != "" {
+	if summary := formatSliceReadiness(sliceList); summary != "" {
 		parts = append(parts, summary)
 	}
-	if events := c.FetchSliceEvents(sliceList); events != "" {
+	if events := c.fetchSliceEvents(sliceList); events != "" {
 		parts = append(parts, "Slice events:\n"+events)
 	}
 	return strings.Join(parts, "\n")
@@ -578,10 +578,10 @@ func hasContainerPort(containers []corev1.Container, port int32) bool {
 	return false
 }
 
-// JobSetMayOwnTPUSlices inspects a pre-delete JobSet to determine whether it could own dynamically
+// jobSetMayOwnTPUSlices inspects a pre-delete JobSet to determine whether it could own dynamically
 // provisioned slice.tpu.google.com Slice CRs. Returning false for CPU, GPU, GKE-labeled, and static-reuse
 // JobSets avoids unnecessary cluster-scoped Slice lists and spurious 403 RBAC warnings on non-TPU clusters.
-func JobSetMayOwnTPUSlices(js *unstructured.Unstructured) bool {
+func jobSetMayOwnTPUSlices(js *unstructured.Unstructured) bool {
 	if js == nil {
 		return true
 	}
@@ -627,7 +627,7 @@ func hasSlicePrefixLabel(labels map[string]string) bool {
 		strings.TrimSpace(labels[TPUSliceSchedulerPrefixLabel]) != ""
 }
 
-func (c *Client) CanPollTPUSliceTeardown(workloadName string) bool {
+func (c *Client) canPollTPUSliceTeardown(workloadName string) bool {
 	if c.KubeClient == nil || strings.TrimSpace(workloadName) == "" {
 		return false
 	}
@@ -667,12 +667,12 @@ func (c *Client) teardownElapsed(start time.Time, simulatedElapsed time.Duration
 	return time.Since(start)
 }
 
-// WaitForOwnedSlicesTeardown waits (bounded, default 120s) after deleting a JobSet for any
+// waitForOwnedSlicesTeardown waits (bounded, default 120s) after deleting a JobSet for any
 // dynamically provisioned slice.tpu.google.com Slice CRs owned by the workload to be reclaimed
 // by slice-provisioner's finalizer. Uses g.kubeClient directly (zero subprocesses) and never
 // deletes Slice CRs directly.
-func (c *Client) WaitForOwnedSlicesTeardown(ns, workloadName string) {
-	if !c.CanPollTPUSliceTeardown(workloadName) {
+func (c *Client) waitForOwnedSlicesTeardown(ns, workloadName string) {
+	if !c.canPollTPUSliceTeardown(workloadName) {
 		return
 	}
 	timeout, interval, sleepFn := c.sliceTeardownConfig()
@@ -681,7 +681,7 @@ func (c *Client) WaitForOwnedSlicesTeardown(ns, workloadName string) {
 	var simulatedElapsed time.Duration
 	var state sliceTeardownState
 	for {
-		sliceList, err := ListTPUSlicesByOwner(c.KubeClient, ns, workloadName, DefaultTPUHardwareResolver)
+		sliceList, err := listTPUSlicesByOwner(c.KubeClient, ns, workloadName, DefaultTPUHardwareResolver)
 		if err != nil && isFatalSliceTeardownError(workloadName, err) {
 			return
 		}
@@ -750,7 +750,7 @@ func sliceNames(sliceList []SliceInfo) []string {
 	return names
 }
 
-func ValidSliceNames(sliceList []SliceInfo) []string {
+func validSliceNames(sliceList []SliceInfo) []string {
 	names := make([]string, 0, len(sliceList))
 	for _, s := range sliceList {
 		if s.Name != "" && len(validation.IsDNS1123Subdomain(s.Name)) == 0 {

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 
 	"k8s.io/client-go/dynamic"
@@ -133,15 +134,15 @@ func TestClient_ResetAPICaches(t *testing.T) {
 		c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 	})
-	c.ResetAPICaches()
+	c.resetAPICaches()
 	if c.Inventory != nil {
-		t.Error("ResetAPICaches kept the cached inventory")
+		t.Error("resetAPICaches kept the cached inventory")
 	}
 	if c.tpuSliceAPIChecked || c.tpuSliceAPIPresent || c.tpuSliceAPIContext != "" {
-		t.Error("ResetAPICaches kept the TPU Slice API probe result")
+		t.Error("resetAPICaches kept the TPU Slice API probe result")
 	}
 	if !c.Addons.Resolved {
-		t.Error("ResetAPICaches disturbed submission-wide add-on plan")
+		t.Error("resetAPICaches disturbed submission-wide add-on plan")
 	}
 }
 
@@ -338,4 +339,62 @@ func TestConfigureK8sContext_ResetsStorageAndAddonCaches(t *testing.T) {
 		t.Fatalf("ConfigureK8sContext(load fault) = %v, want load fault error", err)
 	}
 	assertStorageCachesReset(t, c, "kubeconfig load fault")
+}
+
+func TestClientGuidance_Defaults(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(func(o *Client) { o.KubeContext = "dev-ctx" })
+	opts := orchestrator.LogsOptions{ClusterName: "c1", GKENamespace: "ml"}
+	if got := c.ClusterKind(); got != "Kubernetes cluster" {
+		t.Errorf("default ClusterKind() = %q, want Kubernetes cluster", got)
+	}
+	if got := c.FormatCancelCommand("j1", "", "ignored", "ignored", "ml"); got != "gcluster job cancel j1 --cluster dev-ctx --gke-namespace ml" {
+		t.Errorf("default FormatCancelCommand() = %q", got)
+	}
+	if got := c.WorkloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "" {
+		t.Errorf("default WorkloadConsoleURL() = %q, want empty", got)
+	}
+	if got := c.MainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); !strings.Contains(got, "6 pods") || !strings.Contains(got, "kubectl --context dev-ctx logs") {
+		t.Errorf("default MainOnlyLogsNotice() = %q", got)
+	}
+	if err := c.TooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || !strings.Contains(err.Error(), "exceeds the max fetch limit") {
+		t.Errorf("default TooManyLogStreamsError() = %v", err)
+	}
+}
+
+func TestClientGuidance_Overrides(t *testing.T) {
+	t.Parallel()
+	opts := orchestrator.LogsOptions{ClusterName: "c1", GKENamespace: "ml"}
+	c := newTestClient(func(o *Client) {
+		o.Guidance = Guidance{
+			ClusterKind: "GKE",
+			CancelCommand: func(name, cluster, loc, proj, ns string) string {
+				return "custom cancel " + name + " " + cluster + " " + loc + " " + proj + " " + ns
+			},
+			WorkloadConsoleURL: func(cluster, loc, proj, ns, name string) string {
+				return "https://console.test/" + proj + "/" + loc + "/" + cluster + "/" + ns + "/" + name
+			},
+			MainOnlyLogsNotice: func(name, ns string, _ orchestrator.LogsOptions, _, _ int, _ bool) string {
+				return "custom main-only " + name + " " + ns
+			},
+			TooManyLogStreamsError: func(name, ns string, _ orchestrator.LogsOptions, _, _ int, _ bool) error {
+				return errors.New("custom too many " + name + " " + ns)
+			},
+		}
+	})
+	if got := c.ClusterKind(); got != "GKE" {
+		t.Errorf("override ClusterKind() = %q, want GKE", got)
+	}
+	if got := c.FormatCancelCommand("j1", "c1", "us-central1", "p1", "ml"); got != "custom cancel j1 c1 us-central1 p1 ml" {
+		t.Errorf("override FormatCancelCommand() = %q", got)
+	}
+	if got := c.WorkloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "https://console.test/p1/us-central1/c1/ml/j1" {
+		t.Errorf("override WorkloadConsoleURL() = %q", got)
+	}
+	if got := c.MainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); got != "custom main-only j1 ml" {
+		t.Errorf("override MainOnlyLogsNotice() = %q", got)
+	}
+	if err := c.TooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || err.Error() != "custom too many j1 ml" {
+		t.Errorf("override TooManyLogStreamsError() = %v", err)
+	}
 }

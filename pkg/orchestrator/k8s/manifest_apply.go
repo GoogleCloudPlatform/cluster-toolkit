@@ -47,10 +47,10 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	// apps/v1 & batch/v1
 	{Group: "apps", Version: "v1", Kind: "Deployment"}:  {gvr: DeploymentGVR, namespaced: true},
 	{Group: "apps", Version: "v1", Kind: "DaemonSet"}:   {gvr: DaemonsetGVR, namespaced: true},
-	{Group: "apps", Version: "v1", Kind: "StatefulSet"}: {gvr: StatefulSetGVR, namespaced: true},
+	{Group: "apps", Version: "v1", Kind: "StatefulSet"}: {gvr: statefulSetGVR, namespaced: true},
 	{Group: "apps", Version: "v1", Kind: "ReplicaSet"}:  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, namespaced: true},
 	{Group: "batch", Version: "v1", Kind: "Job"}:        {gvr: JobGVR, namespaced: true},
-	{Group: "batch", Version: "v1", Kind: "CronJob"}:    {gvr: CronJobGVR, namespaced: true},
+	{Group: "batch", Version: "v1", Kind: "CronJob"}:    {gvr: cronJobGVR, namespaced: true},
 
 	// jobset.x-k8s.io/v1alpha2
 	{Group: "jobset.x-k8s.io", Version: "v1alpha2", Kind: "JobSet"}: {gvr: JobSetGVR, namespaced: true},
@@ -75,7 +75,6 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"}:             {gvr: KueueGVR("v1alpha1", "topologies"), namespaced: false},
 
 	// Cluster add-ons, scheduling, RBAC, networking, storage
-	{Group: "checkpointing.gke.io", Version: "v1", Kind: "CheckpointConfiguration"}:  {gvr: CheckpointConfigurationGVR, namespaced: false},
 	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}: {gvr: CRDGVR, namespaced: false},
 	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {gvr: PriorityClassGVR, namespaced: false},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}:                {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, namespaced: true},
@@ -268,8 +267,8 @@ func (c *Client) ApplyManifestYAML(raw []byte, namespace string) (bool, error) {
 	return true, nil
 }
 
-// ApplyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
-func (c *Client) ApplyManifestFile(filePath string) error {
+// applyManifestFile applies a cluster-wide add-on release manifest file via kubectl apply -f.
+func (c *Client) applyManifestFile(filePath string) error {
 	// Clear cached negative API-group lookups even on partial apply failure so newly installed CRDs are visible.
 	defer c.gvrCache.reset()
 	res := c.Kubectl("apply", "-f", filePath)

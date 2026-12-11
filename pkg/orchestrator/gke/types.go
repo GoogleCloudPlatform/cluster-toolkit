@@ -34,9 +34,7 @@ import (
 	iamapi "google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
@@ -58,11 +56,6 @@ const (
 	// multitierCheckpointCSIDriver is the CSI driver for Multi-Tier Checkpointing (MTC).
 	multitierCheckpointCSIDriver = "multitier-checkpoint.csi.storage.gke.io"
 )
-
-// HTTPClient abstracts HTTP GET calls for testability and thread safety.
-type HTTPClient interface {
-	Get(url string) (*http.Response, error)
-}
 
 type MachineTypeClient interface {
 	GetMachineType(project, zone, machineType string) (*compute.MachineType, error)
@@ -120,19 +113,7 @@ type submissionSession struct {
 	sliceAdmissionCheckChecked  bool
 	sliceAdmissionCheckDetected bool
 	// sliceAdmissionChecks maps each accelerator.gke.io/slice AdmissionCheck name to whether Active=True.
-	sliceAdmissionChecks    map[string]bool
-	localQueueClusterQueues map[string]string
-	kueueAPIVer             string
-	kueueTopologyAPIVer     string
-	githubProbed            bool
-	githubOnline            bool
-	// jobSetAPI* caches the lightweight /apis/jobset.x-k8s.io probe per kubeContext on 403 fallback paths.
-	jobSetAPIProbed  bool
-	jobSetAPIPresent bool
-	jobSetAPIContext string
-	// resourceFlavorsCached caches successful cluster-wide LIST resourceflavors results for the session.
-	resourceFlavorsCached bool
-	resourceFlavors       []unstructured.Unstructured
+	sliceAdmissionChecks map[string]bool
 }
 
 func newSubmissionSession() submissionSession {
@@ -143,7 +124,6 @@ func newSubmissionSession() submissionSession {
 		topologyCache:             make(map[string]cachedTopology),
 		discoveredTopologiesCache: make(map[string]map[string]bool),
 		resourcePolicyCache:       make(map[string]resourcePolicyCacheEntry),
-		localQueueClusterQueues:   make(map[string]string),
 	}
 }
 
@@ -156,18 +136,12 @@ type GKEOrchestrator struct {
 	machineTypeClient MachineTypeClient
 	machineCapMu      sync.RWMutex
 	machineCapCache   map[string]MachineTypeCap
-	kueueVersionMu    sync.Mutex
 	napEnabled        bool
 	napLimits         map[string]int64
 	submissionSession
-	httpClient              HTTPClient
-	httpOnce                sync.Once
 	preflightClient         storagePreflightClient
 	clusterDescriber        gkeClusterDescriber
 	resourcePolicyDescriber gceResourcePolicyDescriber
-	// isInteractiveFunc and promptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
-	isInteractiveFunc func() bool
-	promptLineFunc    func(string) (string, bool)
 }
 
 // Types for GetClusterInfo unmarshaling
@@ -201,12 +175,6 @@ func (c gkeClusterDescribe) String() string {
 		sb.WriteString("\n")
 	}
 	return sb.String()
-}
-
-// permissionCheck is one `kubectl auth can-i <verb> <resource>` query.
-type permissionCheck struct {
-	verb     string
-	resource string
 }
 
 // gkeCloudMounts serves Filestore and Cloud Storage FUSE mounts on GKE for sm. instancesCache keeps the Filestore
@@ -415,37 +383,6 @@ type dnsEndpointConfig struct {
 	Endpoint             string `json:"endpoint,omitempty"`
 }
 
-// Types for JobSet status unmarshaling
-
-type JobSetCondition struct {
-	Type               string `json:"type"`
-	Status             string `json:"status"`
-	LastTransitionTime string `json:"lastTransitionTime"`
-}
-
-type JobSetStatus struct {
-	Spec struct {
-		Suspend bool `json:"suspend"`
-	} `json:"spec"`
-	Status struct {
-		Conditions []JobSetCondition `json:"conditions"`
-	} `json:"status"`
-}
-
-type jobSetInfo struct {
-	terminalState   string
-	suspended       bool
-	firstJob        string
-	expectedPods    int
-	expectedStreams int
-	queried         bool
-	isBatchJob      bool
-}
-
-func (info jobSetInfo) terminal() bool {
-	return info.terminalState == "Completed" || info.terminalState == "Failed"
-}
-
 type ContainerData struct {
 	Name          string
 	ResourcesYAML string
@@ -535,46 +472,6 @@ type jobSetTemplateData struct {
 	baseBlocks                    map[string]*yamltemplate.Template
 }
 
-type kueueWorkloadCondition struct {
-	Type               string `json:"type"`
-	Status             string `json:"status"`
-	Message            string `json:"message"`
-	LastTransitionTime string `json:"lastTransitionTime"`
-}
-
-type kueueWorkloadPodSet struct {
-	Count int `json:"count"`
-}
-
-type kueueWorkloadOwnerRef struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-}
-
-type kueueWorkload struct {
-	Metadata struct {
-		Name              string                  `json:"name"`
-		Namespace         string                  `json:"namespace"`
-		CreationTimestamp string                  `json:"creationTimestamp"`
-		OwnerReferences   []kueueWorkloadOwnerRef `json:"ownerReferences"`
-	} `json:"metadata"`
-	Spec struct {
-		PriorityClassName string                `json:"priorityClassName"`
-		PodSets           []kueueWorkloadPodSet `json:"podSets"`
-	} `json:"spec"`
-	Status struct {
-		Admission *struct {
-			PodSetAssignments []kueueWorkloadPodSet `json:"podSetAssignments"`
-		} `json:"admission"`
-		ReclaimablePods []kueueWorkloadPodSet    `json:"reclaimablePods"`
-		Conditions      []kueueWorkloadCondition `json:"conditions"`
-	} `json:"status"`
-}
-
-type kueueWorkloadList struct {
-	Items []kueueWorkload `json:"items"`
-}
-
 // parsedReservation holds the extracted components of a GCE reservation URI/path.
 type parsedReservation struct {
 	Project  string
@@ -610,25 +507,6 @@ type gceResourcePolicyRaw struct {
 		AcceleratorTopologyMode string `json:"acceleratorTopologyMode"`
 		Type                    string `json:"type"`
 	} `json:"workloadPolicy"`
-}
-
-// extractURIPart returns the path segment immediately following the given key segment in a slash-delimited URI or URL.
-// Comparison is case-insensitive.
-// E.g., extractURIPart("projects/p/regions/r/resourcePolicies/name", "regions") -> "r"
-func extractURIPart(uri, key string) string {
-	uri = strings.TrimSuffix(strings.TrimSpace(uri), "/")
-	for {
-		part, rest, found := strings.Cut(uri, "/")
-		if strings.EqualFold(part, key) {
-			val, _, _ := strings.Cut(rest, "/")
-			return val
-		}
-		if !found {
-			break
-		}
-		uri = rest
-	}
-	return ""
 }
 
 // isPermissionDenied returns true if the error text indicates a GCP IAM permission denial (403).
@@ -734,58 +612,6 @@ type kubectlServerVersion struct {
 
 type kubectlVersionOutput struct {
 	ServerVersion *kubectlServerVersion `json:"serverVersion"`
-}
-
-// addonState represents the 3-state classification of an optional Kubernetes workload add-on (JobSet or Kueue),
-// plus an explicit Disabled state when pinned off by environment variable.
-type addonState int
-
-const (
-	addonStateUnknown addonState = iota
-	addonStateInstalled
-	addonStatePartial
-	addonStateMissing
-	addonStateDisabled
-)
-
-type jobSetAddonProbe struct {
-	state     addonState
-	crdExists bool
-	epReady   bool
-	epErr     error
-	checkedEP bool
-}
-
-type kueueAddonProbe struct {
-	state          addonState
-	crdExists      bool
-	dep            *appsv1.Deployment
-	depForbidden   bool
-	currentVersion string
-}
-
-type jobSetRawProbe struct {
-	ready        bool
-	probe        jobSetAddonProbe
-	crdExists    bool
-	crdForbidden bool
-	svcExists    bool
-	svcForbidden bool
-	epForbidden  bool
-}
-
-type kueueRawProbe struct {
-	crdInstalled bool
-	crdForbidden bool
-	dep          *appsv1.Deployment
-	depInstalled bool
-	depForbidden bool
-}
-
-type addonActions struct {
-	installJobSet bool
-	installKueue  bool
-	upgradeKueue  bool
 }
 
 type limitRangeSummary struct {

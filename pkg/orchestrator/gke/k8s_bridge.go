@@ -15,7 +15,6 @@
 package gke
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 	"sync"
@@ -41,8 +40,8 @@ func RegisterProviders() {
 			Probe:          detectGKE,
 			Factory:        newDetectedOrchestrator,
 		})
-		// Temporary bridge until pure-Kubernetes domain files (cancel.go, kueue.go, infra_manager.go,
-		// manifest_generator.go, scheduling.go) migrate to pkg/orchestrator/k8s in the follow-up PRs.
+		// Temporary bridge until remaining Kubernetes manifest/scheduling/submit logic migrates to
+		// pkg/orchestrator/k8s in the follow-up PR.
 		orchestrator.RegisterProvider(orchestrator.ProviderSpec{
 			Type:          orchestrator.TypeK8s,
 			Prerequisites: []orchestrator.PrereqKind{orchestrator.PrereqKubectl},
@@ -57,40 +56,57 @@ func newDetectedOrchestrator(det orchestrator.Detection) orchestrator.JobOrchest
 	g.mode = det.Type
 	if det.Type == orchestrator.TypeK8s {
 		g.client.ContextResolver = nil
+		g.client.Guidance = k8s.Guidance{}
 		g.client.KubeContext = det.KubeContext
 		g.client.KubeCluster = strings.TrimSpace(det.ClusterName)
 	}
 	return g
 }
 
-// k8sJobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
-// the same Kubernetes cluster and namespace, with a leading space, or "" if neither is known.
-func (g *GKEOrchestrator) k8sJobCLIFlags(clusterName, ns string) string {
-	var parts []string
-	if c := cmp.Or(strings.TrimSpace(clusterName), strings.TrimSpace(g.client.KubeCluster), strings.TrimSpace(g.client.KubeContext)); c != "" {
-		parts = append(parts, "--cluster", c)
+func gkeGuidance() k8s.Guidance {
+	return k8s.Guidance{
+		ClusterKind:            "GKE cluster",
+		CancelCommand:          formatGKECancelCommand,
+		WorkloadConsoleURL:     gkeWorkloadConsoleURL,
+		MainOnlyLogsNotice:     gkeMainOnlyLogsNotice,
+		TooManyLogStreamsError: gkeTooManyLogStreamsError,
 	}
-	if n := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace)); n != "" {
-		parts = append(parts, "--gke-namespace", n)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " " + strings.Join(parts, " ")
 }
 
-func (g *GKEOrchestrator) allPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
-	selector := k8s.WorkloadPodSelector(name, isBatchJob)
-	args := []string{"logs", "-n", namespace, "-l", selector, "--all-containers", "--prefix"}
-	if follow {
-		args = append(args, "-f")
+func formatGKECancelCommand(name, clusterName, location, projectID, ns string) string {
+	parts := []string{"gcluster", "job", "cancel", name}
+	if c := strings.TrimSpace(clusterName); c != "" {
+		parts = append(parts, "--cluster", c)
 	}
-	args = append(args, fmt.Sprintf("--max-log-requests=%d", maxReqs), "--tail=-1")
-	return k8s.KubectlCommandLine(g.client.KubeContext, args...)
+	if l := strings.TrimSpace(location); l != "" {
+		parts = append(parts, "--location", l)
+	}
+	if p := strings.TrimSpace(projectID); p != "" {
+		parts = append(parts, "--project", p)
+	}
+	if trimmedNS := strings.TrimSpace(ns); trimmedNS != "" {
+		parts = append(parts, "--gke-namespace", trimmedNS)
+	}
+	return strings.Join(parts, " ")
+}
+
+func gkeWorkloadConsoleURL(clusterName, location, projectID, _, workloadName string) string {
+	return fmt.Sprintf("https://console.cloud.google.com/kubernetes/workload/gke/%s/%s/details/%s?project=%s",
+		location, clusterName, workloadName, projectID)
+}
+
+func gkeMainOnlyLogsNotice(name, namespace string, opts orchestrator.LogsOptions, podCount, _ int, _ bool) string {
+	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
+	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, use the Google Cloud Console:\n%s", podCount, k8s.MaxLogRequests, consoleURL)
+}
+
+func gkeTooManyLogStreamsError(name, namespace string, opts orchestrator.LogsOptions, podCount, _ int, _ bool) error {
+	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
+	return fmt.Errorf("job '%s' has %d pods matching logs query, which exceeds the max fetch limit (%d). Please view logs directly in the Google Cloud Console:\n%s", name, podCount, k8s.MaxLogRequests, consoleURL)
 }
 
 func (g *GKEOrchestrator) printK8sSubmissionLinks(job orchestrator.JobDefinition) {
-	flags := g.k8sJobCLIFlags(job.ClusterName, job.GKENamespace)
+	flags := g.client.JobCLIFlags(job.ClusterName, job.GKENamespace)
 	logging.Info("Workload '%s' submitted. Run 'gcluster job logs %s%s' to stream logs or 'gcluster job inspect --name %s%s' for diagnostics.",
 		job.WorkloadName, job.WorkloadName, flags, job.WorkloadName, flags)
 }

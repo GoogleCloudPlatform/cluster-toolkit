@@ -299,20 +299,20 @@ func parseReservationURI(resName string) parsedReservation {
 		return parsedReservation{Name: strings.ToLower(resName)}
 	}
 
-	name := extractURIPart(resName, "reservations")
+	name := k8s.ExtractURIPart(resName, "reservations")
 	if name == "" {
 		name = resolveFallbackName(strings.Split(resName, "/"))
 	}
-	subblock := extractURIPart(resName, "reservationsubblocks")
+	subblock := k8s.ExtractURIPart(resName, "reservationsubblocks")
 	if subblock == "" {
-		subblock = extractURIPart(resName, "subblocks")
+		subblock = k8s.ExtractURIPart(resName, "subblocks")
 	}
 
 	return parsedReservation{
-		Project:  strings.ToLower(extractURIPart(resName, "projects")),
-		Zone:     strings.ToLower(extractURIPart(resName, "zones")),
+		Project:  strings.ToLower(k8s.ExtractURIPart(resName, "projects")),
+		Zone:     strings.ToLower(k8s.ExtractURIPart(resName, "zones")),
 		Name:     strings.ToLower(name),
-		Block:    strings.ToLower(extractURIPart(resName, "reservationblocks")),
+		Block:    strings.ToLower(k8s.ExtractURIPart(resName, "reservationblocks")),
 		Subblock: strings.ToLower(subblock),
 	}
 }

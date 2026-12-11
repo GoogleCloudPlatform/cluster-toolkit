@@ -81,13 +81,6 @@ const (
 	storageAPITimeout = 30 * time.Second
 )
 
-// isToolkitGatewayClaimName reports whether claim names a storage gateway PVC that gcluster generated.
-func isToolkitGatewayClaimName(claim string) bool {
-	return k8s.IsNFSGatewayClaimName(claim) ||
-		strings.HasPrefix(claim, gcsFuseGatewayPrefix+"-") ||
-		strings.HasPrefix(claim, filestoreGatewayPrefix+"-")
-}
-
 func selectPVCProvisioner(candidates ...string) string {
 	var provisioner string
 	for _, ann := range candidates {
@@ -1356,7 +1349,7 @@ func (g *GKEOrchestrator) rollBackJob(ns, jobSetName string, cause error) error 
 }
 
 func (g *GKEOrchestrator) rollBackBatchJob(ns, name string, cause error) error {
-	if _, _, _, err := g.cancelFallbackBatchJob(ns, name); err != nil {
+	if _, _, _, err := g.client.CancelFallbackBatchJob(ns, name); err != nil {
 		return fmt.Errorf("%w; rolling back batch/v1 job %q also failed, delete it with `%s` and `%s`: %v",
 			cause, name,
 			k8s.KubectlCommandLine(g.client.KubeContext, "delete", "job", name, "-n", ns),
@@ -1380,7 +1373,7 @@ func manifestGatewayClaims(manifest string) []string {
 				Name string `json:"name"`
 			} `json:"metadata"`
 		}
-		if k8syaml.Unmarshal([]byte(doc), &obj) == nil && obj.Kind == "PersistentVolumeClaim" && isToolkitGatewayClaimName(obj.Metadata.Name) {
+		if k8syaml.Unmarshal([]byte(doc), &obj) == nil && obj.Kind == "PersistentVolumeClaim" && k8s.IsGatewayClaimName(obj.Metadata.Name, gkeGatewayClaimPrefixes) {
 			claims = append(claims, obj.Metadata.Name)
 		}
 	}

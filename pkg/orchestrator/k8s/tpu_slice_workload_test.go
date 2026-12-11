@@ -33,7 +33,7 @@ func TestFetchWorkloadSlices_BatchJobStaticLookupAndIndividualFallback(t *testin
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "tpu-slice-ctx"
 
-		gotSlices, staticNames := orc.FetchWorkloadSlices("ml", "shared-name", true)
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "shared-name", true)
 		if len(staticNames) != 1 || staticNames[0] != "static-job-slice" || len(gotSlices) != 1 || gotSlices[0].Name != "static-job-slice" {
 			t.Fatalf("fetchWorkloadSlices(isBatchJob=true) = (%+v, %v), want static-job-slice only", gotSlices, staticNames)
 		}
@@ -52,7 +52,7 @@ func TestFetchWorkloadSlices_BatchJobStaticLookupAndIndividualFallback(t *testin
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "tpu-slice-ctx"
 
-		gotSlices, staticNames := orc.FetchWorkloadSlices("ml", "cpu-job", true)
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "cpu-job", true)
 		if len(gotSlices) != 0 || len(staticNames) != 0 {
 			t.Fatalf("fetchWorkloadSlices(non-TPU batch Job) = (%+v, %v), want nil, nil", gotSlices, staticNames)
 		}
@@ -75,7 +75,7 @@ func TestFetchWorkloadSlices_IndividualFallbackAndForbiddenFiltering(t *testing.
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "tpu-slice-ctx"
 
-		gotSlices, staticNames := orc.FetchWorkloadSlices("ml", "fallback", false)
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "fallback", false)
 		if len(staticNames) != 3 || len(gotSlices) != 1 || gotSlices[0].Name != "s1" {
 			t.Fatalf("fetchWorkloadSlices(individual fallback) = (%+v, %v), want [s1] + 3 names", gotSlices, staticNames)
 		}
@@ -116,7 +116,7 @@ func TestFormatPendingSliceDiagnostics_AllReadyReturnsEmpty(t *testing.T) {
 	orc := newMockedTestClient(mockExec)
 	orc.KubeContext = "tpu-slice-ctx"
 
-	if msg := orc.FormatPendingSliceDiagnostics("ml", "ready-job", false); msg != "" {
+	if msg := orc.formatPendingSliceDiagnostics("ml", "ready-job", false); msg != "" {
 		t.Errorf("formatPendingSliceDiagnostics(all slices Ready) = %q, want empty", msg)
 	}
 	if len(mockExec.Calls) != 2 {

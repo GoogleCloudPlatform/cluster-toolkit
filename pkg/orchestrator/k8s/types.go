@@ -18,11 +18,13 @@ import (
 	"context"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
@@ -475,9 +477,83 @@ func (o ManifestOptions) IsFractionalCPU() bool {
 // ContextResolver maps a cluster request to a kubeconfig context name, context entry, and resolved cluster name.
 type ContextResolver func(cfg *clientcmdapi.Config, clusterName, location, projectID string) (string, *clientcmdapi.Context, string, bool)
 
+// HTTPClient abstracts HTTP GET calls for testability and thread safety.
+type HTTPClient interface {
+	Get(url string) (*http.Response, error)
+}
+
+// Guidance supplies optional stateless platform-specific user-facing labels, URLs, and log/cancel hints.
+// Zero-value fields fall back to generic Kubernetes defaults.
+type Guidance struct {
+	ClusterKind            string
+	CancelCommand          func(name, clusterName, location, projectID, ns string) string
+	WorkloadConsoleURL     func(clusterName, location, projectID, ns, workloadName string) string
+	MainOnlyLogsNotice     func(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string
+	TooManyLogStreamsError func(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error
+}
+
+// AddonPolicy controls non-interactive add-on installation and Kueue upgrade behavior.
+type AddonPolicy struct {
+	AutoInstallNonInteractive bool
+	// UpgradeOutdatedKueue enables destructive Kueue replacement (deleting existing Kueue CRDs,
+	// custom resources, and deployment before installing the target version) when an outdated
+	// Kueue deployment is detected.
+	UpgradeOutdatedKueue bool
+}
+
+// AddonDecision is the resolved add-on plan and planned mutations returned by PlanClusterAddons.
+type AddonDecision struct {
+	Plan              AddonPlan
+	InstallJobSet     bool
+	InstallKueue      bool
+	UpgradeKueue      bool
+	kueueProbe        kueueAddonProbe
+	kueueNeedsUpgrade bool
+}
+
+// HasActions reports whether any add-on installation or upgrade mutation is planned.
+func (d AddonDecision) HasActions() bool {
+	return d.InstallJobSet || d.InstallKueue || d.UpgradeKueue
+}
+
+// CancelConfig configures optional platform-specific cancel behavior.
+// Zero-value CancelConfig selects generic Kubernetes behavior.
+type CancelConfig struct {
+	// ExtraGatewayClaimPrefixes lists additional platform gateway PVC name prefixes
+	// (beyond "gcluster-nfs-") eligible for unused-gateway reclamation.
+	ExtraGatewayClaimPrefixes []string
+	// SkipSliceTeardownProbe disables probing /apis/slice.tpu.google.com when Inventory is nil.
+	SkipSliceTeardownProbe bool
+}
+
+// InspectWriter runs diagnostic commands and writes their output to an inspect log stream.
+type InspectWriter struct {
+	Writer io.Writer
+	client *Client
+}
+
+// ExtractURIPart returns the path segment immediately following key in a slash-delimited URI or URL.
+// Comparison is case-insensitive.
+// E.g., ExtractURIPart("projects/p/regions/r/resourcePolicies/name", "regions") -> "r".
+func ExtractURIPart(uri, key string) string {
+	uri = strings.TrimSuffix(strings.TrimSpace(uri), "/")
+	for {
+		part, rest, found := strings.Cut(uri, "/")
+		if strings.EqualFold(part, key) {
+			val, _, _ := strings.Cut(rest, "/")
+			return val
+		}
+		if !found {
+			break
+		}
+		uri = rest
+	}
+	return ""
+}
+
 // Client owns Kubernetes cluster access, kubeconfig context pinning, API discovery caches,
-// node/slice inventory, and generic Kubernetes storage state. Outer orchestrators compose it as
-// a named field (one-way dependency: outer -> k8s.Client).
+// node/slice inventory, add-on lifecycle state, and generic Kubernetes storage state. Outer
+// orchestrators compose it as a named field (one-way dependency: outer -> k8s.Client).
 type Client struct {
 	Executor Executor
 	// KubeconfigLoader reads the merged kubeconfig. nil means the default
@@ -485,6 +561,8 @@ type Client struct {
 	KubeconfigLoader orchestrator.KubeconfigLoader
 	// ContextResolver maps a cluster request to its kubeconfig context; nil defaults to orchestrator.ResolveContext.
 	ContextResolver ContextResolver
+	// Guidance configures optional stateless platform-specific user-facing strings and links.
+	Guidance Guidance
 	// KubeContext is the pinned kubeconfig context; all kubectl and dynamic-client calls use it.
 	KubeContext string
 	// KubeCluster is the kubeconfig context or cluster name a generic Kubernetes cluster was selected by.
@@ -508,8 +586,27 @@ type Client struct {
 	probeHardTimeout time.Duration
 	// Connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	Connectivity *ConnectivityChecker
+	githubProbed bool
+	githubOnline bool
+	// HTTPClient fetches remote add-on release manifests; initialized lazily to a 30s http.Client when nil.
+	HTTPClient HTTPClient
+	httpOnce   sync.Once
+	// IsInteractiveFunc and PromptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
+	IsInteractiveFunc func() bool
+	PromptLineFunc    func(string) (string, bool)
 	// Addons caches the resolved 3-state JobSet/Kueue matrix once per submission.
 	Addons AddonPlan
+	// jobSetAPI* caches the lightweight /apis/jobset.x-k8s.io probe per kubeContext on 403 fallback paths.
+	jobSetAPIProbed  bool
+	jobSetAPIPresent bool
+	jobSetAPIContext string
+	// kueueMu guards the per-session Kueue API version and read caches below.
+	kueueMu                 sync.Mutex
+	kueueAPIVer             string
+	kueueTopologyAPIVer     string
+	localQueueClusterQueues map[string]string
+	resourceFlavorsCached   bool
+	resourceFlavors         []unstructured.Unstructured
 	// Inventory caches pure-Kubernetes node, slice, and label-scheme discovery results for the current run.
 	Inventory *Inventory
 	// tpuSliceAPI* caches the lightweight /apis/slice.tpu.google.com probe per kubeContext when inventory is nil.
@@ -526,13 +623,6 @@ type Client struct {
 	nfsAuthChecked bool
 	// CustomTemplatesPath is the --gke-custom-templates-path directory overriding the embedded templates.
 	CustomTemplatesPath string
-}
-
-// CheckpointConfigurationGVR defines the GroupVersionResource for GKE CheckpointConfiguration resources.
-var CheckpointConfigurationGVR = schema.GroupVersionResource{
-	Group:    "checkpointing.gke.io",
-	Version:  "v1",
-	Resource: "checkpointconfigurations",
 }
 
 // NamespaceGVR defines the GroupVersionResource for core Kubernetes Namespace resources.
@@ -569,7 +659,7 @@ var JobGVR = schema.GroupVersionResource{
 	Resource: "jobs",
 }
 
-var CronJobGVR = schema.GroupVersionResource{
+var cronJobGVR = schema.GroupVersionResource{
 	Group:    "batch",
 	Version:  "v1",
 	Resource: "cronjobs",
@@ -581,7 +671,7 @@ var DeploymentGVR = schema.GroupVersionResource{
 	Resource: "deployments",
 }
 
-var StatefulSetGVR = schema.GroupVersionResource{
+var statefulSetGVR = schema.GroupVersionResource{
 	Group:    "apps",
 	Version:  "v1",
 	Resource: "statefulsets",
@@ -711,7 +801,7 @@ type AddonPlan struct {
 }
 
 // ConnectivityChecker holds injectable environment and GitHub reachability probe hooks.
-// Per-submission probe results are cached in submissionSession (githubProbed/githubOnline).
+// Per-submission probe results are cached on Client (githubProbed/githubOnline).
 type ConnectivityChecker struct {
 	Getenv func(string) string
 	Probe  func(ctx context.Context) bool
@@ -924,4 +1014,131 @@ type existingGatewayPV struct {
 	Status struct {
 		Phase string `yaml:"phase"`
 	} `yaml:"status"`
+}
+
+// permissionCheck is one `kubectl auth can-i <verb> <resource>` query.
+type permissionCheck struct {
+	verb     string
+	resource string
+}
+
+// addonState represents the 3-state classification of an optional Kubernetes workload add-on (JobSet or Kueue),
+// plus an explicit Disabled state when pinned off by environment variable.
+type addonState int
+
+const (
+	addonStateUnknown addonState = iota
+	addonStateInstalled
+	addonStatePartial
+	addonStateMissing
+	addonStateDisabled
+)
+
+type jobSetAddonProbe struct {
+	state     addonState
+	crdExists bool
+	epReady   bool
+	epErr     error
+	checkedEP bool
+}
+
+type kueueAddonProbe struct {
+	state          addonState
+	crdExists      bool
+	dep            *appsv1.Deployment
+	depForbidden   bool
+	currentVersion string
+}
+
+type jobSetRawProbe struct {
+	ready        bool
+	probe        jobSetAddonProbe
+	crdExists    bool
+	crdForbidden bool
+	svcExists    bool
+	svcForbidden bool
+	epForbidden  bool
+}
+
+type kueueRawProbe struct {
+	crdInstalled bool
+	crdForbidden bool
+	dep          *appsv1.Deployment
+	depInstalled bool
+	depForbidden bool
+}
+
+type addonActions struct {
+	installJobSet bool
+	installKueue  bool
+	upgradeKueue  bool
+}
+
+type jobSetCondition struct {
+	Type               string `json:"type"`
+	Status             string `json:"status"`
+	LastTransitionTime string `json:"lastTransitionTime"`
+}
+
+type jobSetStatus struct {
+	Spec struct {
+		Suspend bool `json:"suspend"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []jobSetCondition `json:"conditions"`
+	} `json:"status"`
+}
+
+type jobSetInfo struct {
+	terminalState   string
+	suspended       bool
+	firstJob        string
+	expectedPods    int
+	expectedStreams int
+	queried         bool
+	isBatchJob      bool
+}
+
+func (info jobSetInfo) terminal() bool {
+	return info.terminalState == "Completed" || info.terminalState == "Failed"
+}
+
+type kueueWorkloadCondition struct {
+	Type               string `json:"type"`
+	Status             string `json:"status"`
+	Message            string `json:"message"`
+	LastTransitionTime string `json:"lastTransitionTime"`
+}
+
+type kueueWorkloadPodSet struct {
+	Count int `json:"count"`
+}
+
+type kueueWorkloadOwnerRef struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type kueueWorkload struct {
+	Metadata struct {
+		Name              string                  `json:"name"`
+		Namespace         string                  `json:"namespace"`
+		CreationTimestamp string                  `json:"creationTimestamp"`
+		OwnerReferences   []kueueWorkloadOwnerRef `json:"ownerReferences"`
+	} `json:"metadata"`
+	Spec struct {
+		PriorityClassName string                `json:"priorityClassName"`
+		PodSets           []kueueWorkloadPodSet `json:"podSets"`
+	} `json:"spec"`
+	Status struct {
+		Admission *struct {
+			PodSetAssignments []kueueWorkloadPodSet `json:"podSetAssignments"`
+		} `json:"admission"`
+		ReclaimablePods []kueueWorkloadPodSet    `json:"reclaimablePods"`
+		Conditions      []kueueWorkloadCondition `json:"conditions"`
+	} `json:"status"`
+}
+
+type kueueWorkloadList struct {
+	Items []kueueWorkload `json:"items"`
 }

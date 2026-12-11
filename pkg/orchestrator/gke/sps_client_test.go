@@ -1158,7 +1158,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 		{
 			name:             "crd_403_falls_back_to_apis_discovery",
 			jobQueue:         "   ",
-			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			kueueAPIRes:      shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): not found"},
 			wantOmitQueue:    true,
 			wantKueueEnabled: false,
@@ -1184,7 +1184,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 				},
 			}
 			if tc.kueueCRD {
-				kc.Objects["customresourcedefinitions"] = []unstructured.Unstructured{testCRDObject(kueueCRDName)}
+				kc.Objects["customresourcedefinitions"] = []unstructured.Unstructured{testCRDObject(k8s.KueueCRDName)}
 			}
 			if tc.kueueCRDErr != nil {
 				kc.GetErrs = map[string]error{"customresourcedefinitions": tc.kueueCRDErr}
@@ -1268,7 +1268,7 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1288,7 +1288,7 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1305,7 +1305,7 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 		orc.client.KubeContext = "ctx-a"
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), k8s.KueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1410,7 +1410,7 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			Objects: map[string][]unstructured.Unstructured{
 				"jobsets":                   {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
 				"pods":                      {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
-				"customresourcedefinitions": {testCRDObject(kueueCRDName)},
+				"customresourcedefinitions": {testCRDObject(k8s.KueueCRDName)},
 				"localqueues":               {testLocalQueueObject("default", "cluster-queue", "cluster-queue")},
 				"clusterqueues":             {k8stest.UnstructuredFromJSON(t, cqJSON)},
 				"resourceflavors":           testUnstructuredListFromJSON(t, rfJSON),

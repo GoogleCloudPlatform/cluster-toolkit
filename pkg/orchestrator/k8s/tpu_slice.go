@@ -78,13 +78,13 @@ func listTPUSlices(lister ResourceLister, hw TPUHardwareResolver) ([]SliceInfo, 
 	return result, true, nil
 }
 
-// ListTPUSlicesByOwner lists cluster-scoped slice.tpu.google.com Slice resources owned by ownerName
+// listTPUSlicesByOwner lists cluster-scoped slice.tpu.google.com Slice resources owned by ownerName
 // (scoped to ownerNamespace when both ownerNamespace and a slice's owner-namespace label are non-empty),
 // falling back from v1alpha1 to v1beta1 strictly on NotFound/NoMatch.
 // It matches both JobSet-owned slices (owner-name=<ownerName>) and per-Job lifecycle slices created for
 // standard JobSet child Jobs (owner-name=<ownerName>-main-job-<index>), across legacy tpu.google.com/*
 // and slice-scheduler.tpu.google.com/* metadata keys.
-func ListTPUSlicesByOwner(lister ResourceLister, ownerNamespace, ownerName string, hw TPUHardwareResolver) ([]SliceInfo, error) {
+func listTPUSlicesByOwner(lister ResourceLister, ownerNamespace, ownerName string, hw TPUHardwareResolver) ([]SliceInfo, error) {
 	if lister == nil {
 		return nil, errListerRequired
 	}
@@ -99,12 +99,12 @@ func ListTPUSlicesByOwner(lister ResourceLister, ownerNamespace, ownerName strin
 	if err != nil {
 		return nil, err
 	}
-	return FilterOwnedTPUSlices(allSlices, ownerNamespace, ownerName), nil
+	return filterOwnedTPUSlices(allSlices, ownerNamespace, ownerName), nil
 }
 
-// FilterOwnedTPUSlices returns the subset of slices owned by workloadName (scoped to ownerNamespace
+// filterOwnedTPUSlices returns the subset of slices owned by workloadName (scoped to ownerNamespace
 // when both ownerNamespace and a slice's OwnerNamespace are set).
-func FilterOwnedTPUSlices(all []SliceInfo, ownerNamespace, workloadName string) []SliceInfo {
+func filterOwnedTPUSlices(all []SliceInfo, ownerNamespace, workloadName string) []SliceInfo {
 	workloadName = strings.TrimSpace(workloadName)
 	if workloadName == "" {
 		return nil
@@ -147,8 +147,8 @@ func isJobSetChildOwner(ownerName, ownerKind, workloadName string) bool {
 	return true
 }
 
-// ParseTPUSliceListJSON parses the JSON output of `kubectl get slices -o json` into sorted SliceInfo entries.
-func ParseTPUSliceListJSON(raw string, hw TPUHardwareResolver) ([]SliceInfo, error) {
+// parseTPUSliceListJSON parses the JSON output of `kubectl get slices -o json` into sorted SliceInfo entries.
+func parseTPUSliceListJSON(raw string, hw TPUHardwareResolver) ([]SliceInfo, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, nil
@@ -203,9 +203,9 @@ func ParseTPUSliceJSON(raw string, hw TPUHardwareResolver) (SliceInfo, error) {
 	return parsed, nil
 }
 
-// FormatSliceReadiness renders concise human-readable readiness status for discovered TPU Slice CRs,
+// formatSliceReadiness renders concise human-readable readiness status for discovered TPU Slice CRs,
 // highlighting terminating slices, empty spec.partitionIds (capacity / gang wait), and Ready=False / SliceNodesLabeled=False states.
-func FormatSliceReadiness(sliceList []SliceInfo) string {
+func formatSliceReadiness(sliceList []SliceInfo) string {
 	if len(sliceList) == 0 {
 		return ""
 	}
@@ -382,10 +382,10 @@ func sortSlices(sliceList []SliceInfo) {
 	})
 }
 
-// FilterSliceEventsJSON parses a core/v1 EventList JSON payload, filters events targeting the named
+// filterSliceEventsJSON parses a core/v1 EventList JSON payload, filters events targeting the named
 // slice.tpu.google.com Slice CRs, sorts chronologically, caps to the latest MaxSliceEvents, and formats
 // each event onto a single line.
-func FilterSliceEventsJSON(raw string, wanted map[string]bool) string {
+func filterSliceEventsJSON(raw string, wanted map[string]bool) string {
 	var list corev1.EventList
 	if err := json.Unmarshal([]byte(raw), &list); err != nil {
 		return ""

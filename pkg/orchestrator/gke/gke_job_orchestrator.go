@@ -16,58 +16,30 @@ package gke
 
 import (
 	"cmp"
-	"context"
-	"encoding/json"
 	"fmt"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/imagebuilder"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
-	"hpc-toolkit/pkg/shell"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 )
 
 const (
-	// jobSetInfoJSONPath reads terminalState, the Suspended condition status, and the first replicated job's
-	// name on line 1 (tab-separated), followed by "<replicas> <parallelism>\t<container names>" per replicated job.
-	jobSetInfoJSONPath = `{.status.terminalState}{"\t"}{.status.conditions[?(@.type=="Suspended")].status}{"\t"}{.spec.replicatedJobs[0].name}{"\n"}{range .spec.replicatedJobs[*]}{.replicas}{" "}{.template.spec.parallelism}{"\t"}{.template.spec.template.spec.initContainers[*].name}{" "}{.template.spec.template.spec.containers[*].name}{"\n"}{end}`
-
-	// podContainersJSONPath prints one line per pod with all container names for pod and stream counting.
-	podContainersJSONPath = `{range .items[*]}{.spec.initContainers[*].name}{" "}{.spec.containers[*].name}{" "}{.spec.ephemeralContainers[*].name}{"\n"}{end}`
-
 	// spsEndpointFormat is the address SPS clients use to reach an SPS instance's resource manager,
 	// formatted with the instance's workload name.
 	spsEndpointFormat = "%[1]s-pathways-head-0-0.%[1]s:29001"
-
-	// unscheduledPodsJSONPath prints one tab-separated line per pod with name, phase, and PodScheduled condition status/reason/message.
-	unscheduledPodsJSONPath = `{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\t"}{.status.conditions[?(@.type=="PodScheduled")].status}{"\t"}{.status.conditions[?(@.type=="PodScheduled")].reason}{"\t"}{.status.conditions[?(@.type=="PodScheduled")].message}{"\n"}{end}`
 )
 
-// logsRetryInterval is the wait between waitForJobPods and fetchLogsWithRetry attempts; tests shorten it.
-var logsRetryInterval = 5 * time.Second
-
-// directAwaitSleep sleeps between awaitWorkloadDirect poll attempts; tests override it to avoid real-time waits.
-var directAwaitSleep = time.Sleep
-
-// logsMaxAttempts bounds both wait loops: 12 attempts 5s apart (~1 minute plus kubectl latency).
-const logsMaxAttempts = 12
-
 func NewGKEOrchestrator() *GKEOrchestrator {
+	client := k8s.NewClient(resolveGKEContext)
+	client.Guidance = gkeGuidance()
 	return &GKEOrchestrator{
-		client:            k8s.NewClient(resolveGKEContext),
+		client:            client,
 		machineTypeClient: &DefaultMachineTypeClient{},
 		machineCapCache:   make(map[string]MachineTypeCap),
 		submissionSession: newSubmissionSession(),
@@ -100,11 +72,6 @@ func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) s
 	return g.client.GenerateGKENodeSelectorLabel(acceleratorType)
 }
 
-func (g *GKEOrchestrator) resetClusterAPICaches() {
-	g.client.ResetAPICaches()
-	g.resetOwnedClusterAPICaches()
-}
-
 func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.client.ResetContextCaches()
 	g.resetOwnedClusterAPICaches()
@@ -128,14 +95,6 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 	return g.configureGKEKubectl(clusterName, clusterLocation, projectID)
 }
 
-func (g *GKEOrchestrator) validateTargetNamespaceExists(clusterName, location, projectID string) error {
-	clusterKind := "GKE cluster"
-	if g.mode == orchestrator.TypeK8s {
-		clusterKind = "Kubernetes cluster"
-	}
-	return g.client.ValidateTargetNamespaceExists(clusterName, location, projectID, clusterKind)
-}
-
 func (g *GKEOrchestrator) hasTPUSliceAPI() bool {
 	if g.client.Inventory != nil {
 		return g.client.HasTPUSliceAPI()
@@ -146,21 +105,6 @@ func (g *GKEOrchestrator) hasTPUSliceAPI() bool {
 	return g.client.HasTPUSliceAPI()
 }
 
-func (g *GKEOrchestrator) canPollTPUSliceTeardown(workloadName string) bool {
-	if g.mode == orchestrator.TypeK8s {
-		return g.client.CanPollTPUSliceTeardown(workloadName)
-	}
-	return g.client.KubeClient != nil && strings.TrimSpace(workloadName) != "" &&
-		g.client.Inventory != nil && (g.client.Inventory.TPUSliceAPIPresent || g.client.Inventory.LabelScheme == k8s.SchemeTPUSlice)
-}
-
-func (g *GKEOrchestrator) waitForOwnedSlicesTeardown(ns, workloadName string) {
-	if !g.canPollTPUSliceTeardown(workloadName) {
-		return
-	}
-	g.client.WaitForOwnedSlicesTeardown(ns, workloadName)
-}
-
 func (g *GKEOrchestrator) resolveGPUResourceName(computeType, machineType string, profile k8s.JobProfile) string {
 	if g.mode == orchestrator.TypeK8s {
 		return g.client.ResolveGPUResourceName(computeType, machineType, profile)
@@ -169,13 +113,6 @@ func (g *GKEOrchestrator) resolveGPUResourceName(computeType, machineType string
 		return res
 	}
 	return "nvidia.com/gpu"
-}
-
-func (g *GKEOrchestrator) isK8sTPURequest(computeType, machineType string) bool {
-	if g.mode != orchestrator.TypeK8s {
-		return config.IsTPU(machineType) || config.IsTPU(computeType)
-	}
-	return g.client.IsK8sTPURequest(computeType, machineType)
 }
 
 func (g *GKEOrchestrator) shouldEnableTPUCommPort(isTPU, isPathways bool) bool {
@@ -196,13 +133,6 @@ func (g *GKEOrchestrator) configureK8sKubectl(clusterName string) error {
 // resetOwnedClusterAPICaches clears the cluster- and context-scoped API discovery and read caches GKEOrchestrator
 // owns, without disturbing submission-wide add-on plans.
 func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
-	g.kueueVersionMu.Lock()
-	g.kueueAPIVer = ""
-	g.kueueTopologyAPIVer = ""
-	g.localQueueClusterQueues = make(map[string]string)
-	g.resourceFlavorsCached = false
-	g.resourceFlavors = nil
-	g.kueueVersionMu.Unlock()
 	g.dynamicSlicingCache = make(map[string]bool)
 	g.staticSlicingCache = make(map[string]bool)
 	g.topologyCache = make(map[string]cachedTopology)
@@ -212,9 +142,6 @@ func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
 	g.sliceAdmissionCheckChecked = false
 	g.sliceAdmissionCheckDetected = false
 	g.sliceAdmissionChecks = nil
-	g.jobSetAPIProbed = false
-	g.jobSetAPIPresent = false
-	g.jobSetAPIContext = ""
 }
 
 // resetOwnedContextCaches clears the resource-policy cache GKEOrchestrator owns whenever kubectl switches contexts.
@@ -223,10 +150,8 @@ func (g *GKEOrchestrator) resetOwnedContextCaches() {
 }
 
 func (g *GKEOrchestrator) resetSubmissionSession() {
-	g.kueueVersionMu.Lock()
 	g.submissionSession = newSubmissionSession()
 	g.client.ResetSubmissionState()
-	g.kueueVersionMu.Unlock()
 }
 
 // SubmitJob submits a job to the cluster. It processes the job definition,
@@ -373,7 +298,7 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 		return err
 	}
 	if !g.client.JobSetEnabled() {
-		if err := g.validateTier3FlagsWithWarn(&job, false); err != nil {
+		if err := g.validateGKETier3Flags(&job, false); err != nil {
 			return err
 		}
 	}
@@ -401,621 +326,38 @@ func (g *GKEOrchestrator) finishJobSubmission(job orchestrator.JobDefinition) er
 		g.printSubmissionLinks(job)
 	}
 	if job.AwaitJobCompletion {
-		return g.awaitJobCompletion(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, job.Timeout, strings.TrimSpace(job.KueueQueueName) != "")
+		return g.client.AwaitCompletion(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, job.Timeout, strings.TrimSpace(job.KueueQueueName) != "")
 	}
 	return nil
 }
 
-// ListJobs retrieves a list of jobs in the GKE cluster.
-// It filters jobs based on the provided ListOptions.
+// ListJobs retrieves a list of jobs in the cluster filtered by opts.
 func (g *GKEOrchestrator) ListJobs(opts orchestrator.ListOptions) ([]orchestrator.JobStatus, error) {
 	g.client.Namespace = opts.GKENamespace
 	logging.Info("Listing jobs in cluster '%s'...", opts.ClusterName)
 	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return nil, err
 	}
-
-	if _, err := g.client.RequireKubeClient(); err != nil {
-		return nil, err
-	}
-
-	ns, err := g.client.CurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-
-	list, err := g.listWorkloadsWithFallback(ns)
-	if err != nil {
-		return nil, err
-	}
-
-	var filteredJobs []orchestrator.JobStatus
-	for _, job := range list {
-		if opts.NameContains != "" && !strings.Contains(job.Name, opts.NameContains) {
-			continue
-		}
-
-		if opts.Status != "" && !strings.EqualFold(job.Status, opts.Status) {
-			continue
-		}
-
-		filteredJobs = append(filteredJobs, job)
-	}
-
-	return filteredJobs, nil
+	return g.client.ListJobs(opts)
 }
 
-func (g *GKEOrchestrator) listWorkloadsWithFallback(ns string) ([]orchestrator.JobStatus, error) {
-	if !g.client.JobSetEnabled() {
-		return g.listStandaloneBatchJobs(ns)
-	}
-	list, err := g.client.KubeClient.ListJobSets(ns, k8s.WorkloadLabel)
-	if err != nil {
-		if !g.isJobSetAPIAbsent(err) {
-			return nil, fmt.Errorf("failed to list jobsets in namespace %s: %w", ns, err)
-		}
-		logging.Info("JobSet API unavailable in namespace %q; listing standalone batch/v1 Jobs.", ns)
-		return g.listStandaloneBatchJobs(ns)
-	}
-	batchJobs, batchErr := g.listStandaloneBatchJobs(ns)
-	if batchErr != nil {
-		if k8s.IsForbiddenError(batchErr) {
-			logging.Info("Skipping standalone batch/v1 Job listing in namespace %q due to RBAC permissions: %v", ns, batchErr)
-		} else {
-			logging.Warn("Unable to list standalone batch/v1 Jobs in namespace %q: %v", ns, batchErr)
-		}
-		return list, nil
-	}
-	seen := make(map[string]bool, len(list))
-	for _, j := range list {
-		seen[j.Name] = true
-	}
-	for _, bj := range batchJobs {
-		if !seen[bj.Name] {
-			list = append(list, bj)
-		}
-	}
-	return list, nil
-}
-
-func (g *GKEOrchestrator) listStandaloneBatchJobs(ns string) ([]orchestrator.JobStatus, error) {
-	items, err := g.client.KubeClient.ListResources(k8s.JobGVR, ns, k8s.WorkloadLabel+",!jobset.sigs.k8s.io/jobset-name", "")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list batch/v1 jobs in namespace %s: %w", ns, err)
-	}
-	var jobs []orchestrator.JobStatus
-	for i := range items {
-		item := items[i]
-		if isJobSetOwnedJob(&item) || item.GetLabels()[k8s.WorkloadLabel] != item.GetName() {
-			continue
-		}
-		statusStr, completionTime := parseBatchJobStatus(item.Object)
-		jobs = append(jobs, orchestrator.JobStatus{
-			Name:           item.GetName(),
-			Status:         statusStr,
-			CreationTime:   item.GetCreationTimestamp().Format(time.RFC3339),
-			CompletionTime: completionTime,
-		})
-	}
-	return jobs, nil
-}
-
-func isJobSetOwnedJob(obj *unstructured.Unstructured) bool {
-	if obj == nil {
-		return false
-	}
-	if _, hasJS := obj.GetLabels()["jobset.sigs.k8s.io/jobset-name"]; hasJS {
-		return true
-	}
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.Kind == "JobSet" {
-			return true
-		}
-	}
-	return false
-}
-
-func parseBatchJobStatus(obj map[string]interface{}) (string, string) {
-	statusStr := "Unknown"
-	completionTime := ""
-
-	statusMap, hasStatus := obj["status"].(map[string]interface{})
-	if hasStatus {
-		if compTime, ok := statusMap["completionTime"].(string); ok && compTime != "" {
-			completionTime = compTime
-		}
-		if conditions, ok := statusMap["conditions"].([]interface{}); ok {
-			k8s.ParseConditions(conditions, &statusStr, &completionTime)
-		}
-	}
-	if statusStr != "Unknown" {
-		return statusStr, completionTime
-	}
-	if specMap, ok := obj["spec"].(map[string]interface{}); ok {
-		if suspend, ok := specMap["suspend"].(bool); ok && suspend {
-			return "Suspended", completionTime
-		}
-	}
-	if !hasStatus {
-		return "Pending", completionTime
-	}
-	return parseBatchJobActiveCounters(obj, statusMap, completionTime)
-}
-
-func parseBatchJobActiveCounters(obj, statusMap map[string]interface{}, completionTime string) (string, string) {
-	active, _, _ := unstructured.NestedInt64(statusMap, "active")
-	if active > 0 {
-		return "Running", completionTime
-	}
-	succeeded, _, _ := unstructured.NestedInt64(statusMap, "succeeded")
-	completions, hasCompletions, _ := unstructured.NestedInt64(obj, "spec", "completions")
-	if succeeded > 0 && (!hasCompletions || completions <= 1 || succeeded >= completions) {
-		return "Succeeded", completionTime
-	}
-	if failed, _, _ := unstructured.NestedInt64(statusMap, "failed"); failed > 0 {
-		return "Failed", completionTime
-	}
-	if succeeded > 0 {
-		return "Running", completionTime
-	}
-	return "Pending", completionTime
-}
-
-// GetJobLogs fetches the logs for a specific job in the GKE cluster.
+// GetJobLogs fetches the logs for a specific job in the cluster.
 func (g *GKEOrchestrator) GetJobLogs(name string, opts orchestrator.LogsOptions) (string, error) {
 	g.client.Namespace = opts.GKENamespace
 	logging.Info("Fetching logs for job '%s' in cluster '%s'...", name, opts.ClusterName)
 	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return "", err
 	}
-
-	foundNamespace, err := g.client.CurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
-	if err != nil {
-		return "", err
-	}
-
-	podCount, streamCount, jsInfo, err := g.waitForJobPods(foundNamespace, name)
-	if err != nil {
-		return "", err
-	}
-	if podCount == 0 {
-		return "Job exists but has no live logs available (it may have finished or failed to start pods)", nil
-	}
-
-	// Pods appear in batches (and after the leader with InOrder startup), so size decisions on the spec.
-	jsInfo = g.ensureJobSetInfo(foundNamespace, name, jsInfo)
-	livePods := podCount
-	podCount = max(podCount, jsInfo.expectedPods)
-	streamCount = scaleExpectedStreams(livePods, streamCount, podCount, jsInfo.expectedStreams)
-	if opts.MainOnly == nil && podCount > 5 {
-		if podCount <= k8s.MaxLogRequests {
-			logging.Info("Job has %d pods (> 5). Defaulting to --main-only logs. To fetch logs from all pods, run with --main-only=false.", podCount)
-		} else {
-			logging.Info("%s", g.mainOnlyLogsNotice(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob))
-		}
-	}
-	selector, mainOnly := g.resolveLogsSelectorForWorkload(name, opts.MainOnly, podCount, jsInfo.firstJob, jsInfo.isBatchJob)
-	if podCount > k8s.MaxLogRequests && !mainOnly {
-		return "", g.tooManyLogStreamsError(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob)
-	}
-
-	allContainers := !mainOnly
-	if opts.Follow {
-		return "", g.followJobLogs(foundNamespace, name, selector, allContainers, streamCount, jsInfo.isBatchJob)
-	}
-	return g.fetchJobLogs(foundNamespace, name, selector, allContainers, streamCount, jsInfo.isBatchJob)
+	return g.client.GetJobLogs(name, opts)
 }
 
-func (g *GKEOrchestrator) mainOnlyLogsNotice(name, namespace string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
-	if g.mode == orchestrator.TypeK8s {
-		cmdLine := g.allPodsLogsCommand(namespace, name, streamCount, opts.Follow, isBatchJob)
-		return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, run '%s'.", podCount, k8s.MaxLogRequests, cmdLine)
-	}
-	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
-	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, use the Google Cloud Console:\n%s", podCount, k8s.MaxLogRequests, consoleURL)
-}
-
-func (g *GKEOrchestrator) tooManyLogStreamsError(name, namespace string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
-	if g.mode == orchestrator.TypeK8s {
-		cmdLine := g.allPodsLogsCommand(namespace, name, streamCount, opts.Follow, isBatchJob)
-		verb := "fetch"
-		if opts.Follow {
-			verb = "stream"
-		}
-		return fmt.Errorf("job %q has %d pods matching logs query, which exceeds the max fetch limit (%d). Omit --main-only=false to %s only the main pod's logs, or %s all logs directly via '%s'", name, podCount, k8s.MaxLogRequests, verb, verb, cmdLine)
-	}
-	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
-	return fmt.Errorf("job '%s' has %d pods matching logs query, which exceeds the max fetch limit (%d). Please view logs directly in the Google Cloud Console:\n%s", name, podCount, k8s.MaxLogRequests, consoleURL)
-}
-
-func (g *GKEOrchestrator) fetchJobLogs(ns, name, selector string, allContainers bool, streamCount int, isBatchJob bool) (string, error) {
-	res, err := g.fetchLogsWithRetryForWorkload(ns, name, selector, allContainers, streamCount, -1, isBatchJob)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(res.Stdout) == "" {
-		if schedMsg := g.checkUnscheduledPods(ns, name, isBatchJob); schedMsg != "" {
-			return fmt.Sprintf("Job pods are waiting to be scheduled (no container logs available yet):\n%s", schedMsg), nil
-		}
-		return "Job exists but has no live logs available (it may have finished or failed to start pods)", nil
-	}
-	return res.Stdout, nil
-}
-
-func (g *GKEOrchestrator) followJobLogs(ns, name, selector string, allContainers bool, streamCount int, isBatchJob bool) error {
-	logging.Info("Streaming logs for job '%s'...", name)
-	res, err := g.fetchLogsWithRetryForWorkload(ns, name, selector, allContainers, streamCount, 1, isBatchJob)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(res.Stdout) == "" {
-		if schedMsg := g.checkUnscheduledPods(ns, name, isBatchJob); schedMsg != "" {
-			logging.Warn("Job pods are waiting to be scheduled (no container logs available yet):\n%s", schedMsg)
-		}
-	}
-	if _, fresh, err := g.getJobPodStreams(ns, selector); err == nil {
-		streamCount = max(streamCount, fresh) // pods created while the probe waited
-	}
-	args := g.buildKubectlLogsArgs(ns, selector, allContainers, true, streamCount, -1)
-	return g.client.KubectlStream(args...)
-}
-
-// buildKubectlLogsArgs leaves the container to kubectl unless allContainers is set. kubectl (1.24+) then reads the
-// pod's kubectl.kubernetes.io/default-container, else spec.containers[0]; native sidecars are never picked.
-func (g *GKEOrchestrator) buildKubectlLogsArgs(ns, selector string, allContainers, follow bool, streamCount, tail int) []string {
-	args := []string{"logs", "-n", ns, "-l", selector}
-	if allContainers {
-		args = append(args, "--all-containers")
-	}
-	if follow {
-		args = append(args, "-f")
-	}
-	maxReqs := k8s.MaxLogRequests
-	if allContainers && streamCount > maxReqs {
-		maxReqs = streamCount
-	}
-	args = append(args, fmt.Sprintf("--max-log-requests=%d", maxReqs), fmt.Sprintf("--tail=%d", tail))
-	return args
-}
-
-func (g *GKEOrchestrator) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, allContainers bool, streamCount, tail int, isBatchJob bool) (shell.CommandResult, error) {
-	var res shell.CommandResult
-	cmdArgs := g.buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
-	for i := 0; i < logsMaxAttempts; i++ {
-		if i > 0 {
-			time.Sleep(logsRetryInterval)
-		}
-		res = g.client.Kubectl(cmdArgs...)
-		if res.ExitCode == 0 {
-			return res, nil
-		}
-
-		if strings.Contains(res.Stderr, "is waiting to start") {
-			if i == 0 {
-				if schedMsg := g.checkUnscheduledPods(ns, jobsetName, isBatchJob); schedMsg != "" {
-					logging.Warn("Job pods are waiting to be scheduled:\n%s", schedMsg)
-				} else {
-					logging.Info("Job containers are waiting to start (likely pulling images). Waiting...")
-				}
-			}
-			continue
-		}
-
-		return res, fmt.Errorf("failed to get logs: %s\n%s", res.Stderr, res.Stdout)
-	}
-
-	if schedMsg := g.checkUnscheduledPods(ns, jobsetName, isBatchJob); schedMsg != "" {
-		return res, fmt.Errorf("timed out waiting for job to start; unscheduled pods:\n%s\nlatest error: %s\n%s", schedMsg, res.Stderr, res.Stdout)
-	}
-	if warnEvents := g.checkWorkloadWarningEvents(ns, jobsetName, isBatchJob); warnEvents != "" {
-		return res, fmt.Errorf("timed out waiting for job to start; %s reported warning events:\n%s\nlatest error: %s\n%s", workloadKindLabel(isBatchJob), warnEvents, res.Stderr, res.Stdout)
-	}
-	return res, fmt.Errorf("timed out waiting for job to start; latest error: %s\n%s", res.Stderr, res.Stdout)
-}
-
-func (g *GKEOrchestrator) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) string {
-	podSelector := k8s.WorkloadPodSelector(jobsetName, isBatchJob)
-	res := g.client.Kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "jsonpath="+unscheduledPodsJSONPath, k8s.KubectlReadTimeout)
-	if res.ExitCode != 0 {
-		return ""
-	}
-	var unscheduled []string
-	jobPods := make(map[string]bool)
-	totalPods := 0
-	hasPendingPod := false
-	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 2 {
-			continue
-		}
-		totalPods++
-		podName := strings.TrimSpace(parts[0])
-		phase := strings.TrimSpace(parts[1])
-		scheduledStatus := ""
-		if len(parts) > 2 {
-			scheduledStatus = strings.TrimSpace(parts[2])
-		}
-		if isPodPendingScheduling(phase, scheduledStatus) {
-			hasPendingPod = true
-		}
-		if scheduledStatus == "False" {
-			jobPods["pod/"+podName] = true
-			unscheduled = append(unscheduled, formatUnscheduledPodLine(podName, parts))
-		}
-	}
-	if len(unscheduled) == 0 {
-		if totalPods == 0 || hasPendingPod {
-			return g.client.FormatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
-		}
-		return ""
-	}
-	return g.appendUnscheduledDiagnostics(ns, jobsetName, isBatchJob, jobPods, unscheduled)
-}
-
-func isPodPendingScheduling(phase, scheduledStatus string) bool {
-	if phase == "Running" || phase == "Succeeded" || phase == "Failed" {
-		return false
-	}
-	return scheduledStatus != "True"
-}
-
-func formatUnscheduledPodLine(podName string, parts []string) string {
-	var reason, msg string
-	if len(parts) > 3 {
-		reason = parts[3]
-	}
-	if len(parts) > 4 {
-		msg = parts[4]
-	}
-	if reason != "" || msg != "" {
-		return fmt.Sprintf("%s (%s: %s)", podName, reason, msg)
-	}
-	return fmt.Sprintf("%s (PodScheduled=False)", podName)
-}
-
-func (g *GKEOrchestrator) appendUnscheduledDiagnostics(ns, jobsetName string, isBatchJob bool, jobPods map[string]bool, unscheduled []string) string {
-	if podEvents := g.checkPodWarningEvents(ns, jobPods); podEvents != "" {
-		unscheduled = append(unscheduled, podEvents)
-	}
-	if sliceDiag := g.client.FormatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
-		unscheduled = append(unscheduled, sliceDiag)
-	}
-	return strings.Join(unscheduled, "\n")
-}
-
-// waitForJobPods polls until the JobSet (or fallback batch/v1 Job) has at least one pod, or returns 0 pods if already finished.
-// If it queries the workload while waiting, it returns the parsed jobSetInfo so the caller does not re-query it.
-func (g *GKEOrchestrator) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, error) {
-	info := jobSetInfo{isBatchJob: !g.client.JobSetEnabled()}
-	selector := k8s.WorkloadPodSelector(jobsetName, info.isBatchJob)
-	for i := 0; i < logsMaxAttempts; i++ {
-		if i > 0 {
-			time.Sleep(logsRetryInterval)
-		}
-		pods, streams, done, err := g.pollJobPodsOnce(ns, jobsetName, &selector, &info)
-		if err != nil || done {
-			return pods, streams, info, err
-		}
-		if i == 0 {
-			if sliceDiag := g.client.FormatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
-				logging.Info("Waiting for job '%s' TPU slice(s) to become ready:\n%s", jobsetName, sliceDiag)
-			} else {
-				logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
-			}
-		}
-	}
-	if sliceDiag := g.client.FormatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
-		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
-	}
-	if warnEvents := g.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
-		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job to start; %s reported warning events:\n%s", workloadKindLabel(info.isBatchJob), warnEvents)
-	}
-	if info.suspended {
-		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start: job is still queued (%s suspended, waiting for Kueue admission); re-run once admitted or check gcluster job inspect", jobsetName, workloadKindLabel(info.isBatchJob))
-	}
-	return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job to start: no pods created for job '%s'", jobsetName)
-}
-
-func workloadKindLabel(isBatchJob bool) string {
-	if isBatchJob {
-		return "Job"
-	}
-	return "JobSet"
-}
-
-func (g *GKEOrchestrator) pollJobPodsOnce(ns, jobsetName string, selector *string, info *jobSetInfo) (int, int, bool, error) {
-	pods, streams, err := g.getJobPodStreams(ns, *selector)
-	if err != nil || pods > 0 {
-		return pods, streams, true, err
-	}
-	queried, err := g.getJobSetInfo(ns, jobsetName)
-	if err != nil {
-		return 0, 0, true, err
-	}
-	*info = queried
-	if info.isBatchJob {
-		batchSel := k8s.WorkloadPodSelector(jobsetName, true)
-		if *selector != batchSel {
-			*selector = batchSel
-			if pods, streams, err := g.getJobPodStreams(ns, *selector); err != nil || pods > 0 {
-				return pods, streams, true, err
-			}
-		}
-	}
-	return 0, 0, info.terminal(), nil
-}
-
-func (g *GKEOrchestrator) getJobSetInfo(ns, jobsetName string) (jobSetInfo, error) {
-	if !g.client.JobSetEnabled() {
-		return g.getBatchJobInfo(ns, jobsetName)
-	}
-	res := g.client.Kubectl("get", "jobsets.jobset.x-k8s.io", jobsetName, "-n", ns, "-o", "jsonpath="+jobSetInfoJSONPath, k8s.KubectlReadTimeout)
-	if res.ExitCode != 0 {
-		if rawErr := k8s.KubectlOutputError(res); rawErr != nil && g.isJobSetAPIAbsent(rawErr) {
-			return g.getBatchJobInfo(ns, jobsetName)
-		}
-		return jobSetInfo{}, k8s.KubectlCommandError(fmt.Sprintf("failed to read status of job '%s'", jobsetName), res)
-	}
-	info := parseJobSetInfo(res.Stdout)
-	info.queried = true
-	return info, nil
-}
-
-func (g *GKEOrchestrator) getBatchJobInfo(ns, name string) (jobSetInfo, error) {
-	res := g.client.Kubectl("get", "job", name, "-n", ns, "-o", "json", k8s.KubectlReadTimeout)
-	if res.ExitCode != 0 {
-		if rawErr := k8s.KubectlOutputError(res); rawErr != nil && k8s.IsNotFoundOrNoMatchError(rawErr) {
-			return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
-		}
-		return jobSetInfo{}, k8s.KubectlCommandError(fmt.Sprintf("failed to read status of job '%s'", name), res)
-	}
-	if strings.TrimSpace(res.Stdout) == "" {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
-	}
-	var jobObj batchv1.Job
-	if err := json.Unmarshal([]byte(res.Stdout), &jobObj); err != nil {
-		return jobSetInfo{}, fmt.Errorf("failed to parse batch/v1 Job '%s': %w", name, err)
-	}
-	if jobObj.Labels[k8s.WorkloadLabel] != name {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
-	}
-	return parseBatchJobInfo(jobObj), nil
-}
-
-func parseBatchJobInfo(jobObj batchv1.Job) jobSetInfo {
-	expectedPods := 1
-	if jobObj.Spec.Parallelism != nil && *jobObj.Spec.Parallelism >= 0 {
-		expectedPods = int(*jobObj.Spec.Parallelism)
-	} else if jobObj.Spec.Completions != nil && *jobObj.Spec.Completions >= 0 {
-		expectedPods = int(*jobObj.Spec.Completions)
-	}
-	containers := len(jobObj.Spec.Template.Spec.InitContainers) + len(jobObj.Spec.Template.Spec.Containers)
-	info := jobSetInfo{
-		queried:         true,
-		isBatchJob:      true,
-		suspended:       jobObj.Spec.Suspend != nil && *jobObj.Spec.Suspend,
-		expectedPods:    expectedPods,
-		expectedStreams: expectedPods * containers,
-	}
-	for _, c := range jobObj.Status.Conditions {
-		if c.Status != corev1.ConditionTrue {
-			continue
-		}
-		switch c.Type {
-		case batchv1.JobComplete, "Succeeded":
-			info.terminalState = "Completed"
-		case batchv1.JobFailed:
-			info.terminalState = "Failed"
-		case batchv1.JobSuspended:
-			info.suspended = true
-		}
-	}
-	return info
-}
-
-func (g *GKEOrchestrator) ensureJobSetInfo(ns, jobsetName string, info jobSetInfo) jobSetInfo {
-	if info.queried {
-		return info
-	}
-	queried, err := g.getJobSetInfo(ns, jobsetName)
-	if err != nil {
-		logging.Warn("Failed to query JobSet: %v", err)
-		return info
-	}
-	return queried
-}
-
-// parseJobSetInfo parses the output of jobSetInfoJSONPath. Each line after the tab-separated header is one
-// replicated job; a missing replicas or parallelism field defaults to 1 (the API default), so a blank line
-// still counts as one pod, while an explicit 0 counts as zero.
-func parseJobSetInfo(stdout string) jobSetInfo {
-	stdout = strings.ReplaceAll(stdout, "\r\n", "\n")
-	header, rest, _ := strings.Cut(stdout, "\n")
-	var info jobSetInfo
-	if parts := strings.Split(header, "\t"); len(parts) == 3 {
-		info.terminalState = strings.TrimSpace(parts[0])
-		info.suspended = strings.Contains(parts[1], "True")
-		info.firstJob = strings.TrimSpace(parts[2])
-	}
-	rest = strings.TrimRight(rest, "\n")
-	if rest == "" {
-		return info
-	}
-	for _, line := range strings.Split(rest, "\n") {
-		countsPart, containersPart, _ := strings.Cut(line, "\t")
-		pods := 1
-		for _, f := range strings.Fields(countsPart) {
-			if n, err := strconv.Atoi(f); err == nil && n >= 0 {
-				pods *= n
-			}
-		}
-		info.expectedPods += pods
-		if containers := len(strings.Fields(containersPart)); containers > 0 {
-			info.expectedStreams += pods * containers
-		}
-	}
-	return info
-}
-
-func (g *GKEOrchestrator) getJobPodStreams(ns, selector string) (int, int, error) {
-	res := g.client.Kubectl("get", "pods", "-n", ns, "-l", selector, "-o", "jsonpath="+podContainersJSONPath, k8s.KubectlReadTimeout)
-	if res.ExitCode != 0 {
-		return 0, 0, fmt.Errorf("failed to query pods: %s", res.Stderr)
-	}
-	stdout := strings.TrimSpace(res.Stdout)
-	if stdout == "" {
-		return 0, 0, nil
-	}
-	pods, streams := 0, 0
-	for _, line := range strings.Split(stdout, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		pods++
-		streams += len(fields)
-	}
-	return pods, streams, nil
-}
-
-// resolveLogsSelectorForWorkload returns the pod selector and whether logs are main-only. Main-only selects rank-0 of the
-// first replicated job (for JobSets) or rank-0 completion index (for fallback batch/v1 Indexed Jobs).
-func (g *GKEOrchestrator) resolveLogsSelectorForWorkload(name string, optsMainOnly *bool, podCount int, firstJob string, isBatchJob bool) (string, bool) {
-	mainOnly := podCount > 5
-	if optsMainOnly != nil {
-		mainOnly = *optsMainOnly
-	}
-	selector := k8s.WorkloadPodSelector(name, isBatchJob)
-	if isBatchJob {
-		if mainOnly {
-			return selector + ",batch.kubernetes.io/job-completion-index=0", true
-		}
-		return selector, false
-	}
-
-	if mainOnly {
-		if firstJob != "" {
-			selector += ",jobset.sigs.k8s.io/replicatedjob-name=" + firstJob
-		} else {
-			logging.Info("Falling back to the rank-0 pod of every replicated job in '%s'.", name)
-		}
-		selector = fmt.Sprintf("%s,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0", selector)
-	}
-
-	return selector, mainOnly
-}
-
-func (g *GKEOrchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) error {
+func (g *GKEOrchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing, isStaticSlicing bool) error {
 	return g.submitWorkloadTemplate(g.resolveWorkloadTemplateName(job), job, fullImageName, profile, isDynamicSlicing, isStaticSlicing)
 }
 
 // submitWorkloadTemplate renders and applies the manifest for tmplName. Every workload template has an explicit
 // case; an unknown name is an internal error rather than a silent fallback to the JobSet path.
-func (g *GKEOrchestrator) submitWorkloadTemplate(tmplName string, job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) error {
+func (g *GKEOrchestrator) submitWorkloadTemplate(tmplName string, job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing, isStaticSlicing bool) error {
 	switch tmplName {
 	case k8s.PathwaysJobSetTemplate:
 		manifestContent, err := g.GeneratePathwaysManifest(job, fullImageName, profile, isDynamicSlicing, isStaticSlicing)
@@ -1058,14 +400,14 @@ func (g *GKEOrchestrator) validateJobConflicts(job orchestrator.JobDefinition) e
 	if job.DryRunManifest != "" {
 		return nil
 	}
-	status, err := g.getJobStatus(job.WorkloadName)
+	status, err := g.client.GetJobStatus(job.WorkloadName, g.mode == orchestrator.TypeK8s)
 	if err != nil {
 		return err
 	}
 	if status != "" {
 		ns := cmp.Or(strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace))
-		hint := g.formatCancelHintInNamespace(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, ns)
-		if status == orphanedTier3ServiceStatus {
+		hint := g.client.FormatCancelCommand(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, ns)
+		if status == k8s.OrphanedTier3ServiceStatus {
 			return fmt.Errorf("a leftover headless Service named '%s' from a previous job already exists in namespace '%s'. You can remove it using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, ns, hint)
 		}
 		return fmt.Errorf("job with name '%s' already exists in state '%s'. You can cancel the existing job using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, status, hint)
@@ -1100,7 +442,7 @@ func (g *GKEOrchestrator) applyManifestWithTracking(manifestContent, outputManif
 	// existed may omit it, so pass g.client.Namespace to ApplyManifestYAML: unnamespaced objects adopt the resolved
 	// namespace and any object declaring a conflicting namespace is rejected before writing.
 	logging.Info("Applying GKE manifest to cluster...")
-	if _, err := writeGeneratedManifest([]byte(manifestContent), workloadName+".yaml"); err != nil {
+	if _, err := k8s.WriteGeneratedManifest([]byte(manifestContent), workloadName+".yaml"); err != nil {
 		return false, fmt.Errorf("failed to apply GKE manifest: %w", err)
 	}
 	attempted, err := g.client.ApplyManifestYAML([]byte(manifestContent), strings.TrimSpace(g.client.Namespace))
@@ -1142,12 +484,12 @@ func (g *GKEOrchestrator) initializeJobSubmission(job *orchestrator.JobDefinitio
 		if err := g.ValidateClusterState(job); err != nil {
 			return err
 		}
-	} else if g.mode == orchestrator.TypeK8s || g.client.IsEnvTruthy(k8s.DisableJobSetEnvVar) || g.client.IsEnvTruthy(k8s.DisableKueueEnvVar) || g.isAirGapped() {
+	} else if g.mode == orchestrator.TypeK8s || g.client.IsEnvTruthy(k8s.DisableJobSetEnvVar) || g.client.IsEnvTruthy(k8s.DisableKueueEnvVar) || g.client.IsAirGapped() {
 		if err := g.resolveClusterAddons(job, true); err != nil {
 			return err
 		}
 	}
-	if err := g.validateTier3Flags(job); err != nil {
+	if err := g.validateGKETier3Flags(job, true); err != nil {
 		return err
 	}
 	if err := g.validateResolvedCustomTemplate(*job); err != nil {
@@ -1250,807 +592,14 @@ func (g *GKEOrchestrator) generateAndApplyJobManifest(opts k8s.ManifestOptions, 
 	applyAttempted, err := g.applyManifestWithTracking(jobManifestContent, outputManifestPath, opts.WorkloadName)
 	if err != nil {
 		if applyAttempted && outputManifestPath == "" {
-			g.rollbackPartialBatchJobService(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
+			g.client.RollbackPartialBatchJobService(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
 		}
 		return err
 	}
 	if outputManifestPath == "" {
-		g.attachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
+		g.client.AttachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
 	}
 	return nil
-}
-
-// resolveTier3ClientAndNamespace lazily prepares the Kubernetes client and target namespace for
-// post-apply Tier-3 headless Service ownership/rollback helpers without reading host kubeconfig when unconfigured.
-func (g *GKEOrchestrator) resolveTier3ClientAndNamespace(clusterName, location, projectID string) (k8s.KubeClient, string) {
-	kc := g.client.UsableKubeClient()
-	if kc == nil {
-		return nil, ""
-	}
-	ns := strings.TrimSpace(g.client.Namespace)
-	if ns == "" && strings.TrimSpace(g.client.KubeContext) != "" {
-		resolved, err := g.client.CurrentNamespace(clusterName, location, projectID)
-		if err == nil {
-			ns = strings.TrimSpace(resolved)
-			if ns != "" {
-				g.client.Namespace = ns
-			}
-		}
-	}
-	return kc, ns
-}
-
-// rollbackPartialBatchJobService removes a gcluster-owned headless Service left behind if in-process apply
-// created the Service before batch/v1 Job admission failed. Never touches the Service if the Job exists
-// or if Job lookup fails with a non-NotFound error.
-func (g *GKEOrchestrator) rollbackPartialBatchJobService(name, clusterName, location, projectID string) {
-	if name == "" {
-		return
-	}
-	kc, ns := g.resolveTier3ClientAndNamespace(clusterName, location, projectID)
-	if kc == nil || ns == "" {
-		return
-	}
-	_, err := kc.GetResource(k8s.JobGVR, ns, name)
-	if err == nil {
-		return
-	}
-	if !apierrors.IsNotFound(err) {
-		logging.Warn("Could not verify whether batch/v1 Job %q exists in namespace %q after apply failure (%v); a headless Service may remain. Run '%s' if cleanup is needed.",
-			name, ns, err, g.formatCancelHintInNamespace(name, clusterName, location, projectID, ns))
-		return
-	}
-	if _, delErr := g.deleteOwnedFallbackService(ns, name); delErr != nil {
-		logging.Warn("Failed to clean up headless Service %q in namespace %q after partial batch/v1 Job apply (%v); run '%s' to remove it.",
-			name, ns, delErr, g.formatCancelHintInNamespace(name, clusterName, location, projectID, ns))
-	}
-}
-
-// attachBatchJobServiceOwnerRefWithTarget binds the Tier-3 headless Service to its batch/v1 Job via metadata.ownerReferences
-// (with controller=true and without blockOwnerDeletion to avoid jobs/finalizers RBAC requirements), so Kubernetes
-// garbage-collects the Service when ttlSecondsAfterFinished deletes the Job and prevents stale DNS selectors.
-func (g *GKEOrchestrator) attachBatchJobServiceOwnerRefWithTarget(name, clusterName, location, projectID string) {
-	if name == "" {
-		return
-	}
-	_, ns := g.resolveTier3ClientAndNamespace(clusterName, location, projectID)
-	if g.client.DynClient == nil || ns == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	jobUID, ok := g.lookupOwnedBatchJobUID(ctx, ns, name)
-	if !ok {
-		return
-	}
-	svcObj, ok := g.lookupOwnedServiceForOwnerRef(ctx, ns, name)
-	if !ok {
-		return
-	}
-	patchBytes, conflictOwner := buildOwnerRefJSONPatch(svcObj.GetOwnerReferences(), name, jobUID)
-	if conflictOwner != "" {
-		logging.Warn("Headless Service %q in namespace %q is already controlled by %s; skipping Job ownerReference patch. Run '%s' to clean up the Service after the Job expires.",
-			name, ns, conflictOwner, g.formatCancelHintInNamespace(name, clusterName, location, projectID, ns))
-		return
-	}
-	if len(patchBytes) == 0 {
-		return
-	}
-	if _, err := g.client.DynClient.Resource(k8s.ServiceGVR).Namespace(ns).Patch(ctx, name, k8stypes.JSONPatchType, patchBytes, metav1.PatchOptions{}); err != nil {
-		logging.Warn("Could not attach Job ownerReference to headless Service %q in namespace %q (%v); run '%s' to clean up the Service after the Job expires.", name, ns, err, g.formatCancelHintInNamespace(name, clusterName, location, projectID, ns))
-	}
-}
-
-func buildOwnerRefJSONPatch(existing []metav1.OwnerReference, name, jobUID string) ([]byte, string) {
-	for _, ref := range existing {
-		if string(ref.UID) == jobUID {
-			return nil, ""
-		}
-		if ref.Controller != nil && *ref.Controller {
-			return nil, fmt.Sprintf("%s/%s (uid %s)", ref.Kind, ref.Name, ref.UID)
-		}
-	}
-	ownerRef := metav1.OwnerReference{
-		APIVersion: "batch/v1",
-		Kind:       "Job",
-		Name:       name,
-		UID:        k8stypes.UID(jobUID),
-		Controller: new(true),
-	}
-	type jsonPatchOp struct {
-		Op    string `json:"op"`
-		Path  string `json:"path"`
-		Value any    `json:"value"`
-	}
-	patchOp := jsonPatchOp{
-		Op:    "add",
-		Path:  "/metadata/ownerReferences",
-		Value: []metav1.OwnerReference{ownerRef},
-	}
-	if len(existing) > 0 {
-		patchOp.Path = "/metadata/ownerReferences/-"
-		patchOp.Value = ownerRef
-	}
-	patchBytes, err := json.Marshal([]jsonPatchOp{patchOp})
-	if err != nil {
-		return nil, ""
-	}
-	return patchBytes, ""
-}
-
-func (g *GKEOrchestrator) formatCancelHintInNamespace(name, clusterName, location, projectID, ns string) string {
-	if g.mode == orchestrator.TypeK8s {
-		return fmt.Sprintf("gcluster job cancel %s%s", name, g.k8sJobCLIFlags(clusterName, ns))
-	}
-	parts := []string{"gcluster", "job", "cancel", name}
-	if c := strings.TrimSpace(clusterName); c != "" {
-		parts = append(parts, "--cluster", c)
-	}
-	if l := strings.TrimSpace(location); l != "" {
-		parts = append(parts, "--location", l)
-	}
-	if p := strings.TrimSpace(projectID); p != "" {
-		parts = append(parts, "--project", p)
-	}
-	if trimmedNS := strings.TrimSpace(ns); trimmedNS != "" {
-		parts = append(parts, "--gke-namespace", trimmedNS)
-	}
-	return strings.Join(parts, " ")
-}
-
-func (g *GKEOrchestrator) lookupOwnedBatchJobUID(ctx context.Context, ns, name string) (string, bool) {
-	jobObj, err := g.client.DynClient.Resource(k8s.JobGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		logging.Warn("Could not read batch/v1 Job %q UID to attach ownerReferences to headless Service %q: %v", name, name, err)
-		return "", false
-	}
-	if jobObj == nil || jobObj.GetLabels()[k8s.WorkloadLabel] != name || jobObj.GetUID() == "" {
-		return "", false
-	}
-	return string(jobObj.GetUID()), true
-}
-
-func (g *GKEOrchestrator) lookupOwnedServiceForOwnerRef(ctx context.Context, ns, name string) (*unstructured.Unstructured, bool) {
-	svcObj, err := g.client.DynClient.Resource(k8s.ServiceGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if !k8s.IsNotFoundOrNoMatchError(err) {
-			logging.Warn("Could not inspect headless Service %q before attaching ownerReferences: %v", name, err)
-		}
-		return nil, false
-	}
-	if svcObj == nil || svcObj.GetLabels()[k8s.WorkloadLabel] != name || isJobSetOwnedJob(svcObj) {
-		return nil, false
-	}
-	return svcObj, true
-}
-
-func (g *GKEOrchestrator) getKueueWorkloadStatus(client dynamic.Interface, ns string, uid string) (string, error) {
-	wlList, err := k8s.ListKueueWorkloads(client, ns, uid)
-	if err != nil {
-		return "", err
-	}
-	if len(wlList.Items) > 0 {
-		wlObj := wlList.Items[0]
-		return g.parseKueueWorkloadStatus(wlObj.Object), nil
-	}
-	return "", nil
-}
-
-func (g *GKEOrchestrator) getPodAggregatedStatus(client dynamic.Interface, ns string, workloadName string) (string, error) {
-	listOpts := metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), k8s.DefaultKubeListTimeout)
-	defer cancel()
-	podList, err := client.Resource(k8s.PodGVR).Namespace(ns).List(ctx, listOpts)
-	if err != nil {
-		return "", err
-	}
-
-	if len(podList.Items) == 0 {
-		return "Pending", nil
-	}
-
-	allPending := true
-
-	for _, p := range podList.Items {
-		podStatus, ok := p.Object["status"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		phase, _ := podStatus["phase"].(string)
-		if phase == "Running" {
-			allPending = false
-			break
-		}
-		if phase != "Pending" {
-			allPending = false
-		}
-	}
-
-	if allPending {
-		return "Pending", nil
-	}
-	return "Running", nil
-}
-
-const orphanedTier3ServiceStatus = "orphaned-service"
-
-func (g *GKEOrchestrator) getJobStatus(name string) (string, error) {
-	client, err := g.client.GetDynamicClient()
-	if err != nil {
-		return "", err
-	}
-	if g.client.JobSetEnabled() {
-		status, noMatch, err := g.lookupJobSetConflict(client, name, true)
-		if err != nil || status != "" {
-			return status, err
-		}
-		if status, err := g.lookupBatchJobConflict(client, name, noMatch); err != nil || status != "" {
-			return status, err
-		}
-		return g.lookupServiceConflict(client, name, !noMatch)
-	}
-	if status, err := g.lookupBatchJobConflict(client, name, true); err != nil || status != "" {
-		return status, err
-	}
-	if status, _, err := g.lookupJobSetConflict(client, name, false); err != nil || status != "" {
-		return status, err
-	}
-	return g.lookupServiceConflict(client, name, false)
-}
-
-func (g *GKEOrchestrator) lookupJobSetConflict(client dynamic.Interface, name string, strict bool) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), k8s.DefaultKubeListTimeout)
-	defer cancel()
-	if g.client.Namespace != "" && (!strict || g.mode == orchestrator.TypeK8s) {
-		return g.lookupNamespacedJobSetConflict(ctx, client, g.client.Namespace, name, strict)
-	}
-	list, err := client.Resource(k8s.JobSetGVR).Namespace("").List(ctx, metav1.ListOptions{
-		FieldSelector: fmt.Sprintf("metadata.name=%s", name),
-	})
-	if err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) {
-			return "", true, nil
-		}
-		if k8s.IsForbiddenError(err) {
-			if strict && g.client.Namespace != "" {
-				return g.lookupNamespacedJobSetConflict(ctx, client, g.client.Namespace, name, true)
-			}
-			if !strict {
-				return "", false, nil
-			}
-		}
-		return "", false, fmt.Errorf("failed to search for jobset %s across namespaces: %w", name, err)
-	}
-	if len(list.Items) > 1 {
-		return "", false, fmt.Errorf("found multiple jobsets named %s in different namespaces; this is not currently supported", name)
-	}
-	if len(list.Items) == 0 {
-		return "", false, nil
-	}
-	st, err := g.resolveWorkloadObjectStatus(client, name, list.Items[0], false)
-	return st, false, err
-}
-
-func (g *GKEOrchestrator) lookupNamespacedJobSetConflict(ctx context.Context, client dynamic.Interface, ns, name string, strict bool) (string, bool, error) {
-	obj, err := client.Resource(k8s.JobSetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) {
-			return "", k8s.IsNoMatchError(err), nil
-		}
-		if !strict && k8s.IsForbiddenError(err) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("failed to check existing jobset %s in namespace %s: %w", name, ns, err)
-	}
-	if obj == nil {
-		return "", false, nil
-	}
-	st, err := g.resolveWorkloadObjectStatus(client, name, *obj, false)
-	return st, false, err
-}
-
-func (g *GKEOrchestrator) lookupBatchJobConflict(client dynamic.Interface, name string, strict bool) (string, error) {
-	if g.client.Namespace == "" {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), k8s.DefaultKubeClientTimeout)
-	defer cancel()
-	return g.lookupNamespacedBatchJobConflict(ctx, client, g.client.Namespace, name, strict)
-}
-
-func (g *GKEOrchestrator) lookupNamespacedBatchJobConflict(ctx context.Context, client dynamic.Interface, ns, name string, strict bool) (string, error) {
-	obj, err := client.Resource(k8s.JobGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) || (!strict && k8s.IsForbiddenError(err)) {
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to check existing batch/v1 job %s in namespace %s: %w", name, ns, err)
-	}
-	if obj == nil {
-		return "", nil
-	}
-	if isJobSetOwnedJob(obj) || obj.GetLabels()[k8s.WorkloadLabel] != name {
-		if strict {
-			return "", fmt.Errorf("a batch/v1 Job named %q already exists in namespace %q (not managed by gcluster); resubmit with a different --name", name, ns)
-		}
-		return "", nil
-	}
-	return g.resolveWorkloadObjectStatus(client, name, *obj, true)
-}
-
-func (g *GKEOrchestrator) lookupServiceConflict(client dynamic.Interface, name string, checkOwnedOrphan bool) (string, error) {
-	if g.client.Namespace == "" || name == "" {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), k8s.DefaultKubeClientTimeout)
-	defer cancel()
-	svc, err := client.Resource(k8s.ServiceGVR).Namespace(g.client.Namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) || k8s.IsForbiddenError(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to check existing service %s in namespace %s: %w", name, g.client.Namespace, err)
-	}
-	if svc == nil {
-		return "", nil
-	}
-	if svc.GetLabels()[k8s.WorkloadLabel] == name && !isJobSetOwnedJob(svc) {
-		if checkOwnedOrphan {
-			return orphanedTier3ServiceStatus, nil
-		}
-		return "", nil
-	}
-	if !checkOwnedOrphan {
-		return "", fmt.Errorf("a Kubernetes Service named %q already exists in namespace %q (not managed by gcluster); resubmit with a different --name", name, g.client.Namespace)
-	}
-	return "", nil
-}
-
-func (g *GKEOrchestrator) resolveWorkloadObjectStatus(client dynamic.Interface, name string, obj unstructured.Unstructured, isBatchJob bool) (string, error) {
-	ns := obj.GetNamespace()
-	metadata, ok := obj.Object["metadata"].(map[string]interface{})
-	if !ok {
-		return "", fmt.Errorf("failed to get JobSet metadata")
-	}
-	uid, _ := metadata["uid"].(string)
-
-	if g.client.KueueEnabled() && uid != "" {
-		wlStatus, err := g.getKueueWorkloadStatus(client, ns, uid)
-		if err == nil && (wlStatus == "QuotaReserved" || wlStatus == "Evicted") {
-			return wlStatus, nil
-		}
-	}
-
-	var status string
-	if isBatchJob {
-		status, _ = parseBatchJobStatus(obj.Object)
-	} else {
-		status, _ = k8s.ParseJobStatus(obj.Object)
-	}
-
-	if status == "Running" {
-		podStatus, err := g.getPodAggregatedStatus(client, ns, name)
-		if err != nil {
-			return status, nil
-		}
-		return podStatus, nil
-	}
-
-	return status, nil
-}
-
-func (g *GKEOrchestrator) parseKueueWorkloadStatus(obj map[string]interface{}) string {
-	status, ok := obj["status"].(map[string]interface{})
-	if !ok {
-		return "Unknown"
-	}
-	conditions, ok := status["conditions"].([]interface{})
-	if !ok || len(conditions) == 0 {
-		return "Unknown"
-	}
-
-	var latestCondition map[string]interface{}
-	var latestTime string
-
-	for _, c := range conditions {
-		cond, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		condStatus, _ := cond["status"].(string)
-		if condStatus != "True" {
-			continue
-		}
-		transitionTime, _ := cond["lastTransitionTime"].(string)
-		if latestTime == "" || transitionTime > latestTime {
-			latestTime = transitionTime
-			latestCondition = cond
-		}
-	}
-
-	if latestCondition != nil {
-		cType, _ := latestCondition["type"].(string)
-		return cType
-	}
-
-	return "Unknown"
-}
-
-func (g *GKEOrchestrator) awaitJobCompletion(workloadName, clusterName, clusterLocation, projectID, timeout string, queued bool) error {
-	logging.Info("Waiting for job '%s' to complete...", workloadName)
-
-	if _, err := g.client.GetDynamicClient(); err != nil {
-		return fmt.Errorf("failed to get dynamic client: %w", err)
-	}
-
-	ns, err := g.client.CurrentNamespace(clusterName, clusterLocation, projectID)
-	if err != nil {
-		return fmt.Errorf("failed to get current namespace: %w", err)
-	}
-
-	jobConsoleLink := ""
-	if g.mode != orchestrator.TypeK8s {
-		jobConsoleLink = fmt.Sprintf("https://console.cloud.google.com/kubernetes/workload/gke/%s/%s/details/%s?project=%s",
-			clusterLocation, clusterName, workloadName, projectID)
-	}
-
-	if !g.client.KueueEnabled() || !queued {
-		return g.awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink)
-	}
-
-	targetWorkloadName, err := g.findTargetWorkload(ns, workloadName, 60*time.Second)
-	if err != nil {
-		return err
-	}
-
-	err = g.waitWorkloadFinished(targetWorkloadName, ns, timeout, jobConsoleLink, workloadName)
-	if err != nil {
-		return err
-	}
-
-	logging.Info("Job '%s' has finished. Checking final status...", workloadName)
-
-	status, err := g.getFinalWorkloadStatus(workloadName, ns)
-	if err != nil {
-		return err
-	}
-
-	return g.reportWorkloadTerminal(workloadName, clusterName, ns, jobConsoleLink, status)
-}
-
-const maxDirectAwaitTimeout = 168 * time.Hour
-
-func parseDirectAwaitTimeout(timeout string) (time.Duration, error) {
-	trimmed := strings.TrimSpace(timeout)
-	if trimmed == "" || trimmed == "-1s" {
-		return maxDirectAwaitTimeout, nil
-	}
-	dur, err := time.ParseDuration(trimmed)
-	if err != nil {
-		return 0, fmt.Errorf("invalid --timeout value %q: %w", timeout, err)
-	}
-	if dur < 0 {
-		return maxDirectAwaitTimeout, nil
-	}
-	return dur, nil
-}
-
-func (g *GKEOrchestrator) readDirectWorkloadInfo(ns, workloadName string) (jobSetInfo, error) {
-	if !g.client.JobSetEnabled() {
-		return g.getBatchJobInfo(ns, workloadName)
-	}
-	return g.getJobSetInfo(ns, workloadName)
-}
-
-func (g *GKEOrchestrator) getFinalWorkloadStatus(workloadName, ns string) (string, error) {
-	if !g.client.JobSetEnabled() {
-		info, err := g.getBatchJobInfo(ns, workloadName)
-		if err != nil {
-			return "", err
-		}
-		if info.terminalState != "" {
-			return info.terminalState, nil
-		}
-		if info.suspended {
-			return "Suspended", nil
-		}
-		return "Running", nil
-	}
-	return g.getJobSetStatus(workloadName, ns)
-}
-
-func isPermanentAwaitError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return k8s.IsForbiddenError(err) || k8s.IsNotFoundOrNoMatchError(err) || strings.Contains(strings.ToLower(err.Error()), "not found in namespace")
-}
-
-func (g *GKEOrchestrator) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink string) error {
-	dur, err := parseDirectAwaitTimeout(timeout)
-	if err != nil {
-		return err
-	}
-	pollInterval := calculatePollInterval(dur)
-	deadline := time.Now().Add(dur)
-	warnedTransient := false
-	for {
-		info, err := g.readDirectWorkloadInfo(ns, workloadName)
-		if err != nil {
-			if isPermanentAwaitError(err) || dur == 0 || time.Now().After(deadline) {
-				return err
-			}
-			if !warnedTransient {
-				logging.Warn("Transient error polling job '%s' status (%v); retrying until timeout...", workloadName, err)
-				warnedTransient = true
-			}
-			directAwaitSleep(pollInterval)
-			continue
-		}
-		if info.terminal() {
-			return g.reportWorkloadTerminal(workloadName, clusterName, ns, jobConsoleLink, info.terminalState)
-		}
-		if dur == 0 || time.Now().After(deadline) {
-			return g.formatDirectTimeoutError(ns, workloadName, info.isBatchJob)
-		}
-		directAwaitSleep(pollInterval)
-	}
-}
-
-func (g *GKEOrchestrator) reportWorkloadTerminal(workloadName, clusterName, ns, jobConsoleLink, terminalState string) error {
-	if terminalState != "Completed" {
-		if jobConsoleLink != "" {
-			logging.Error("Job '%s' finished with status '%s'. Check details in the Cloud Console: %s", workloadName, terminalState, jobConsoleLink)
-		} else {
-			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, g.k8sJobCLIFlags(clusterName, ns))
-		}
-		return fmt.Errorf("job completed unsuccessfully with status: %s", terminalState)
-	}
-	if jobConsoleLink != "" {
-		logging.Info("Job '%s' completed successfully. View details in the Cloud Console: %s", workloadName, jobConsoleLink)
-	} else {
-		logging.Info("Job '%s' completed successfully.", workloadName)
-	}
-	return nil
-}
-
-func (g *GKEOrchestrator) formatDirectTimeoutError(ns, workloadName string, isBatchJob bool) error {
-	if warnEvents := g.checkWorkloadWarningEvents(ns, workloadName, isBatchJob); warnEvents != "" {
-		return fmt.Errorf("job timed out\nWorkload warning events:\n%s", warnEvents)
-	}
-	return fmt.Errorf("job timed out")
-}
-
-func (g *GKEOrchestrator) getJobSetStatus(workloadName, ns string) (string, error) {
-	statusRes := g.client.Kubectl("get", "jobset", workloadName, "-n", ns, "-o", "json", k8s.KubectlReadTimeout)
-	if statusRes.ExitCode != 0 {
-		return "", fmt.Errorf("failed to get final job status: %s\n%s", statusRes.Stderr, statusRes.Stdout)
-	}
-
-	var jsStatus JobSetStatus
-	if err := json.Unmarshal([]byte(statusRes.Stdout), &jsStatus); err != nil {
-		return "", fmt.Errorf("failed to parse jobset status JSON: %w", err)
-	}
-
-	if terminal := getTerminalJobSetCondition(jsStatus.Status.Conditions); terminal != "" {
-		return terminal, nil
-	}
-
-	if latest := getLatestActiveJobSetCondition(jsStatus.Status.Conditions); latest != "" {
-		return latest, nil
-	}
-
-	if jsStatus.Spec.Suspend {
-		return "Suspended", nil
-	}
-
-	return "Running", nil
-}
-
-func getTerminalJobSetCondition(conditions []JobSetCondition) string {
-	for _, cond := range conditions {
-		if cond.Status == "True" {
-			switch cond.Type {
-			case "Completed", "JobSetCompleted", "Succeeded":
-				return "Completed"
-			case "Failed", "JobSetFailed":
-				return "Failed"
-			}
-		}
-	}
-	return ""
-}
-
-func getLatestActiveJobSetCondition(conditions []JobSetCondition) string {
-	var latestCondition JobSetCondition
-	var latestTime time.Time
-
-	for _, cond := range conditions {
-		if cond.Status != "True" || cond.LastTransitionTime == "" {
-			continue
-		}
-		transitionTime, err := time.Parse(time.RFC3339, cond.LastTransitionTime)
-		if err != nil {
-			continue
-		}
-		if transitionTime.After(latestTime) {
-			latestTime = transitionTime
-			latestCondition = cond
-		}
-	}
-	return latestCondition.Type
-}
-
-func calculatePollInterval(timeout time.Duration) time.Duration {
-	pollInterval := 2 * time.Second
-	if timeout < pollInterval {
-		pollInterval = timeout / 2
-		if pollInterval < 100*time.Millisecond {
-			pollInterval = 100 * time.Millisecond
-		}
-	}
-	return pollInterval
-}
-
-func (g *GKEOrchestrator) findTargetWorkload(ns, workloadName string, timeout time.Duration) (string, error) {
-	return g.findTargetWorkloadForKind(ns, workloadName, timeout, !g.client.JobSetEnabled())
-}
-
-func (g *GKEOrchestrator) findTargetWorkloadForKind(ns, workloadName string, timeout time.Duration, isBatchJob bool) (string, error) {
-	if _, err := g.client.RequireKubeClient(); err != nil {
-		return "", fmt.Errorf("kubernetes client is not initialized: %w", err)
-	}
-
-	kindLower, kindTitle := "jobset", "JobSet"
-	if isBatchJob {
-		kindLower, kindTitle = "job", "Job"
-	}
-	logging.Info("Discovering Kueue workload for %s '%s'...", kindLower, workloadName)
-	pollInterval := calculatePollInterval(timeout)
-	deadline := time.Now().Add(timeout)
-
-	var lastErr error
-	for {
-		matchedWorkloads, err := g.listKueueWorkloadsForKind(ns, workloadName, isBatchJob)
-		lastErr = err
-		if err == nil && len(matchedWorkloads) > 0 {
-			targetWorkloadName := matchedWorkloads[len(matchedWorkloads)-1]
-			if targetWorkloadName != "" {
-				return targetWorkloadName, nil
-			}
-		}
-		if err != nil && (k8s.IsForbiddenError(err) || apierrors.IsUnauthorized(err)) {
-			break
-		}
-
-		if timeout <= 0 || time.Now().After(deadline) {
-			break
-		}
-		directAwaitSleep(pollInterval)
-	}
-
-	warnEvents := g.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
-	return "", formatMissingKueueWorkloadError(kindLower, kindTitle, workloadName, warnEvents, timeout, lastErr)
-}
-
-func formatMissingKueueWorkloadError(kindLower, kindTitle, workloadName, warnEvents string, timeout time.Duration, lastErr error) error {
-	var warnSuffix string
-	if warnEvents != "" {
-		warnSuffix = fmt.Sprintf("\n%s warning events:\n%s", kindTitle, warnEvents)
-	}
-	if lastErr != nil {
-		return fmt.Errorf("failed to find Kueue workload for %s %s: %w%s", kindLower, workloadName, lastErr, warnSuffix)
-	}
-	if timeout <= 0 {
-		return fmt.Errorf("failed to find Kueue workload for %s %s%s", kindLower, workloadName, warnSuffix)
-	}
-	return fmt.Errorf("failed to find Kueue workload for %s %s (timed out waiting for Kueue to create workload)%s", kindLower, workloadName, warnSuffix)
-}
-
-func (g *GKEOrchestrator) listKueueWorkloadsForKind(ns, workloadName string, isBatchJob bool) ([]string, error) {
-	if isBatchJob {
-		if d, ok := g.client.KubeClient.(*k8s.DefaultKubeClient); ok {
-			return d.ListWorkloadsForBatchJob(ns, workloadName)
-		}
-	}
-	return g.client.KubeClient.ListWorkloads(ns, workloadName)
-}
-
-func (g *GKEOrchestrator) checkJobSetWarningEvents(ns, workloadName string) string {
-	return g.checkWorkloadWarningEvents(ns, workloadName, false)
-}
-
-func (g *GKEOrchestrator) checkWorkloadWarningEvents(ns, workloadName string, isBatchJob bool) string {
-	if workloadName == "" {
-		return ""
-	}
-	involvedKind := workloadKindLabel(isBatchJob)
-	podSelector := k8s.WorkloadPodSelector(workloadName, isBatchJob)
-	var events []string
-	res := g.client.Kubectl("get", "events", "-n", ns,
-		fmt.Sprintf("--field-selector=involvedObject.name=%s,involvedObject.kind=%s,type=Warning", workloadName, involvedKind),
-		k8s.KubectlReadTimeout,
-		"--no-headers")
-	if res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != "" {
-		events = append(events, strings.TrimSpace(res.Stdout))
-	}
-	podsRes := g.client.Kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "name", k8s.KubectlReadTimeout)
-	if podsRes.ExitCode == 0 {
-		jobPods := make(map[string]bool)
-		for _, line := range strings.Split(strings.TrimSpace(podsRes.Stdout), "\n") {
-			if name := strings.TrimSpace(line); name != "" {
-				jobPods[name] = true
-			}
-		}
-		if podEvents := g.checkPodWarningEvents(ns, jobPods); podEvents != "" {
-			events = append(events, podEvents)
-		}
-	}
-	return strings.Join(events, "\n")
-}
-
-func (g *GKEOrchestrator) checkPodWarningEvents(ns string, jobPods map[string]bool) string {
-	if len(jobPods) == 0 {
-		return ""
-	}
-	res := g.client.Kubectl("get", "events", "-n", ns,
-		"--field-selector=involvedObject.kind=Pod",
-		k8s.KubectlReadTimeout,
-		"--no-headers")
-	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
-		return ""
-	}
-	var matched []string
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		line = strings.TrimSpace(line)
-		fields := strings.Fields(line)
-		if len(fields) < 4 || !jobPods[fields[3]] {
-			continue
-		}
-		if fields[1] == "Warning" || fields[2] == "NotTriggerScaleUp" || fields[2] == "FailedScheduling" {
-			matched = append(matched, line)
-		}
-	}
-	return strings.Join(matched, "\n")
-}
-
-func (g *GKEOrchestrator) waitWorkloadFinished(targetWorkloadName, ns, timeout, jobConsoleLink, workloadName string) error {
-	logging.Info("Waiting for Kueue workload '%s' to be Finished...", targetWorkloadName)
-	waitRes := g.client.Kubectl("wait", "--for=condition=Finished",
-		"workloads.kueue.x-k8s.io", targetWorkloadName, "-n", ns, "--timeout="+timeout)
-
-	if waitRes.ExitCode != 0 {
-		isBatchJob := !g.client.JobSetEnabled()
-		warnEvents := g.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
-		var warnSuffix string
-		if warnEvents != "" {
-			kind := workloadKindLabel(isBatchJob)
-			logging.Error("%s '%s' reported warning events:\n%s", kind, workloadName, warnEvents)
-			warnSuffix = fmt.Sprintf("\n%s warning events:\n%s", kind, warnEvents)
-		}
-		if strings.Contains(waitRes.Stderr, "timed out waiting") || strings.Contains(waitRes.Stdout, "timed out waiting") {
-			if jobConsoleLink != "" {
-				logging.Error("Timed out waiting for job '%s' to finish. Check its status in the Cloud Console: %s", workloadName, jobConsoleLink)
-			} else {
-				logging.Error("Timed out waiting for job '%s' to finish. Run 'gcluster job inspect --name %s%s' for details.", workloadName, workloadName, g.k8sJobCLIFlags("", ns))
-			}
-			return fmt.Errorf("job timed out%s", warnSuffix)
-		}
-		return fmt.Errorf("error waiting for job completion: %s\n%s%s", waitRes.Stderr, waitRes.Stdout, warnSuffix)
-	}
-	return nil
-}
-
-func scaleExpectedStreams(livePods, liveStreams, expectedPods, expectedStreams int) int {
-	streams := max(liveStreams, expectedStreams)
-	if expectedStreams == 0 && livePods > 0 && expectedPods > livePods {
-		perPod := max(1, (liveStreams+livePods-1)/livePods)
-		streams = max(streams, expectedPods*perPod)
-	}
-	return max(expectedPods, streams)
 }
 
 // isGKE reports whether this orchestrator targets a GKE cluster in projectID.

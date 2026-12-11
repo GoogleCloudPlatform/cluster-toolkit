@@ -15,6 +15,7 @@
 package k8s
 
 import (
+	"cmp"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
@@ -49,29 +50,125 @@ func (c *Client) SetContext(ctxName string) {
 	c.KubeContext = ctxName
 }
 
-// ResetAPICaches clears cluster-scoped API discovery and read caches without disturbing submission-wide
+// resetAPICaches clears cluster-scoped API discovery and read caches without disturbing submission-wide
 // add-on plans when a client is swapped.
-func (c *Client) ResetAPICaches() {
+func (c *Client) resetAPICaches() {
 	c.gvrCache.reset()
 	c.Inventory = nil
 	c.resetTPUSliceAPICache()
+	c.jobSetAPIProbed = false
+	c.jobSetAPIPresent = false
+	c.jobSetAPIContext = ""
+	c.resetKueueCaches()
+}
+
+func (c *Client) resetKueueCachesLocked() {
+	c.kueueAPIVer = ""
+	c.kueueTopologyAPIVer = ""
+	c.localQueueClusterQueues = make(map[string]string)
+	c.resourceFlavorsCached = false
+	c.resourceFlavors = nil
+}
+
+func (c *Client) resetKueueCaches() {
+	c.kueueMu.Lock()
+	c.resetKueueCachesLocked()
+	c.kueueMu.Unlock()
 }
 
 // ResetContextCaches clears all cluster-scoped caches whenever kubectl switches contexts.
 func (c *Client) ResetContextCaches() {
 	c.ClearProbedClient()
 	c.resetStorageCaches()
-	c.ResetAPICaches()
+	c.resetAPICaches()
 	c.Addons = AddonPlan{}
 }
 
 // ResetSubmissionState clears the per-submission state so a reused client starts every submission
-// without a stale add-on plan, node inventory, storage check, or TPU Slice API probe result.
+// without a stale add-on plan, node inventory, storage check, connectivity probe, Kueue cache, or TPU Slice API probe result.
 func (c *Client) ResetSubmissionState() {
+	c.kueueMu.Lock()
+	defer c.kueueMu.Unlock()
 	c.Addons = AddonPlan{}
 	c.Inventory = nil
+	c.githubProbed = false
+	c.githubOnline = false
+	c.jobSetAPIProbed = false
+	c.jobSetAPIPresent = false
+	c.jobSetAPIContext = ""
+	c.resetKueueCachesLocked()
 	c.resetStorageCaches()
 	c.resetTPUSliceAPICache()
+}
+
+// ClusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
+func (c *Client) ClusterKind() string {
+	return cmp.Or(strings.TrimSpace(c.Guidance.ClusterKind), "Kubernetes cluster")
+}
+
+// JobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
+// the same Kubernetes cluster and namespace, with a leading space, or "" if neither is known.
+func (c *Client) JobCLIFlags(clusterName, ns string) string {
+	var parts []string
+	if cl := cmp.Or(strings.TrimSpace(clusterName), strings.TrimSpace(c.KubeCluster), strings.TrimSpace(c.KubeContext)); cl != "" {
+		parts = append(parts, "--cluster", cl)
+	}
+	if n := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(c.Namespace)); n != "" {
+		parts = append(parts, "--gke-namespace", n)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " " + strings.Join(parts, " ")
+}
+
+// AllPodsLogsCommand renders a kubectl logs command for all pods of a JobSet or standalone batch/v1 Job.
+func (c *Client) AllPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
+	selector := workloadPodSelector(name, isBatchJob)
+	args := []string{"logs", "-n", namespace, "-l", selector, "--all-containers", "--prefix"}
+	if follow {
+		args = append(args, "-f")
+	}
+	args = append(args, fmt.Sprintf("--max-log-requests=%d", maxReqs), "--tail=-1")
+	return KubectlCommandLine(c.KubeContext, args...)
+}
+
+// FormatCancelCommand returns the platform-formatted gcluster job cancel command hint.
+func (c *Client) FormatCancelCommand(name, clusterName, location, projectID, ns string) string {
+	if c.Guidance.CancelCommand != nil {
+		return c.Guidance.CancelCommand(name, clusterName, location, projectID, ns)
+	}
+	return fmt.Sprintf("gcluster job cancel %s%s", name, c.JobCLIFlags(clusterName, ns))
+}
+
+// WorkloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
+func (c *Client) WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
+	if c.Guidance.WorkloadConsoleURL != nil {
+		return c.Guidance.WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName)
+	}
+	return ""
+}
+
+// MainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
+func (c *Client) MainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
+	if c.Guidance.MainOnlyLogsNotice != nil {
+		return c.Guidance.MainOnlyLogsNotice(name, ns, opts, podCount, streamCount, isBatchJob)
+	}
+	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, run '%s'.", podCount, MaxLogRequests, cmdLine)
+}
+
+// TooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
+func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
+	if c.Guidance.TooManyLogStreamsError != nil {
+		return c.Guidance.TooManyLogStreamsError(name, ns, opts, podCount, streamCount, isBatchJob)
+	}
+	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	verb := "fetch"
+	if opts.Follow {
+		verb = "stream"
+	}
+	return fmt.Errorf("job %q has %d pods matching logs query, which exceeds the max fetch limit (%d). Omit --main-only=false to %s only the main pod's logs, or %s all logs directly via '%s'", name, podCount, MaxLogRequests, verb, verb, cmdLine)
 }
 
 // LabelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.

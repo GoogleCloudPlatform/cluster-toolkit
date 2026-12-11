@@ -1866,7 +1866,12 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		pv.SetUID("pv-uid")
 		pv.Object["spec"] = map[string]interface{}{"claimRef": map[string]interface{}{"uid": "pvc-uid"}}
 		mock := &k8stest.MockKubeClient{
-			Objects:    map[string][]unstructured.Unstructured{"persistentvolumes": {pv}},
+			Namespace: ns,
+			Objects: map[string][]unstructured.Unstructured{
+				"jobsets":                {*jobSetWithClaims("job-a", false, pvcName)},
+				"persistentvolumeclaims": {pvc},
+				"persistentvolumes":      {pv},
+			},
 			DeleteErrs: map[string]error{"persistentvolumes": fmt.Errorf("forbidden")},
 		}
 		g := newTestGKEOrchestrator(nil)
@@ -1874,7 +1879,12 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		g.client.KubeContext = kubeCtx
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		g.deleteStorageGateway(ns, pvc.DeepCopy())
+		if err := g.client.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, k8s.CancelConfig{
+			ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
+			SkipSliceTeardownProbe:    true,
+		}); err != nil {
+			t.Fatalf("CancelJob() err = %v", err)
+		}
 		_, errOut := snap()
 		want := "kubectl --context " + kubeCtx + " delete pv " + pvName
 		if !strings.Contains(errOut, want) {

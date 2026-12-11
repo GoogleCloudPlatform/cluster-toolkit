@@ -243,14 +243,14 @@ func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
 	}
 	kc := g.client.UsableKubeClient()
 	if kc == nil {
-		return g.hasKueueInstalled(), nil
+		return g.client.HasKueueInstalled(), nil
 	}
-	exists, forbidden, err := k8s.ProbeGVRResourceExists(kc, k8s.CRDGVR, "Kueue CRD", kueueCRDName, "")
+	exists, forbidden, err := k8s.ProbeGVRResourceExists(kc, k8s.CRDGVR, "Kueue CRD", k8s.KueueCRDName, "")
 	if err != nil {
 		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
 	}
 	if forbidden {
-		if present, checked := g.probeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+		if present, checked := g.client.ProbeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
 			return present, nil
 		}
 	}
@@ -271,7 +271,7 @@ func (g *GKEOrchestrator) applySPSKueueAndHeadDefaults(job *orchestrator.JobDefi
 			KueueEnabled:  hasKueue,
 		}
 	}
-	if !g.clearQueueIfKueueDisabled(job) && job.KueueQueueName == "" {
+	if !g.client.ClearQueueIfKueueDisabled(job) && job.KueueQueueName == "" {
 		job.KueueQueueName = inst.KueueQueueName
 	}
 	if inst.HeadNodePool == "" {
@@ -505,7 +505,7 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 		}
 	}
 	var warnSuffix string
-	if warnEvents := g.checkJobSetWarningEvents(ns, name); warnEvents != "" {
+	if warnEvents := g.client.CheckJobSetWarningEvents(ns, name); warnEvents != "" {
 		warnSuffix = fmt.Sprintf("\nJobSet warning events:\n%s", warnEvents)
 	}
 	return "", fmt.Errorf("timed out after %s waiting for the SPS proxy of %q%s", spsProxyStartTimeout, name, warnSuffix)

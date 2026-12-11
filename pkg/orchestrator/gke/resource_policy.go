@@ -64,13 +64,13 @@ func parseResourcePolicyURI(policyStr string) parsedResourcePolicy {
 		return parsedResourcePolicy{Name: policyStr}
 	}
 
-	name := extractURIPart(policyStr, "resourcepolicies")
+	name := k8s.ExtractURIPart(policyStr, "resourcepolicies")
 	if name == "." || name == ".." {
 		name = ""
 	}
 	return parsedResourcePolicy{
-		Project: extractURIPart(policyStr, "projects"),
-		Region:  extractURIPart(policyStr, "regions"),
+		Project: k8s.ExtractURIPart(policyStr, "projects"),
+		Region:  k8s.ExtractURIPart(policyStr, "regions"),
 		Name:    name,
 	}
 }

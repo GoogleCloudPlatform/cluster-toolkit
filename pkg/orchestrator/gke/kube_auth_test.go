@@ -1592,11 +1592,6 @@ func assertInspectSanitizesClusterFilename(t *testing.T, orc *GKEOrchestrator) {
 	if err != nil || strings.Contains(string(inspectBytes), "mock error:") {
 		t.Fatalf("sanitized inspect output err=%v or contained mock error:\n%s", err, string(inspectBytes))
 	}
-	for _, degenerate := range []string{"", "../..", ":::", "___"} {
-		if got := sanitizeInspectFileSegment(degenerate); got != "cluster" {
-			t.Errorf("sanitizeInspectFileSegment(%q) = %q, want \"cluster\"", degenerate, got)
-		}
-	}
 }
 
 func TestTypeK8s_ConfigureKubectlUnseeded(t *testing.T) {
@@ -1963,9 +1958,6 @@ func assertTypeK8sDefaultLogsInfoOutput(t *testing.T, orc *GKEOrchestrator, want
 func assertTypeK8sBatchedSlowStartStreamScaling(t *testing.T) {
 	t.Helper()
 	// Verify both JobSet container counting and live-pod ceiling fallback when only 2 of 12 pods are scheduled.
-	if streams := scaleExpectedStreams(2, 6, 12, 0); streams != 36 {
-		t.Errorf("scaleExpectedStreams(2, 6, 12, 0) = %d, want 36", streams)
-	}
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl get pods": {
 			{ExitCode: 0, Stdout: "c1 c2 c3\nc1 c2 c3\n"},

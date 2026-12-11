@@ -65,7 +65,7 @@ func KubectlOutputError(res shell.CommandResult) error {
 	return errors.New(strings.TrimSpace(res.Stderr + "\n" + res.Stdout))
 }
 
-func KubectlCommandError(prefix string, res shell.CommandResult) error {
+func kubectlCommandError(prefix string, res shell.CommandResult) error {
 	detail := strings.TrimSpace(res.Stderr + "\n" + res.Stdout)
 	if detail == "" {
 		if res.Err != nil {
@@ -224,8 +224,8 @@ func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) erro
 // KubectlReadTimeout bounds one kubectl read made while diagnosing a webhook or inspecting cluster resources.
 const KubectlReadTimeout = "--request-timeout=10s"
 
-// KubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
-const KubectlWriteTimeout = "--request-timeout=30s"
+// kubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
+const kubectlWriteTimeout = "--request-timeout=30s"
 
 func isAllDigits(s string) bool {
 	if s == "" {

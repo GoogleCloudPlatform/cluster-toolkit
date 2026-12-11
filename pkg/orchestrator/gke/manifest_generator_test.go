@@ -8183,144 +8183,6 @@ func TestK8sGPUWorkloadTolerations(t *testing.T) {
 	}
 }
 
-func TestControllerTolerations_DiscoveredNonNvidiaGPUs(t *testing.T) {
-	t.Parallel()
-	deploymentYAML := func(name string, preExisting string) []byte {
-		return []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    metadata:\n      labels:\n        app: ctrl\n    spec:\n" + preExisting + "      containers:\n      - name: manager\n        image: ctrl:v1\n")
-	}
-	noSchedTol := func(key string) corev1.Toleration {
-		return corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
-	}
-	inv := &k8s.Inventory{
-		LabelScheme: k8s.SchemeGeneric,
-		PoolNames:   []string{"amd", "cpu", "intel", "nv", "restarting"},
-		Pools: map[string]k8s.PoolCapacity{
-			"amd":        {IsGPU: true, GPUResourceName: "amd.com/gpu", GPUsPerNode: 8},
-			"cpu":        {IsGPU: false, GPUResourceName: "ignored.com/gpu", AllocatableCPUMilli: 16000},
-			"intel":      {IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUsPerNode: 4},
-			"nv":         {IsGPU: true, GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8},
-			"restarting": {IsGPU: true, GPUResourceName: "", GPUsPerNode: 0},
-		},
-	}
-
-	k8sOrc := NewGKEOrchestrator()
-	setTestMode(k8sOrc, orchestrator.TypeK8s)
-	k8sOrc.client.Inventory = inv
-
-	// Exact NoSchedule+Exists match is deduplicated.
-	jsOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n        effect: NoSchedule\n"))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests() err = %v", err)
-	}
-	assertControllerTolerations(t, jsOut, []corev1.Toleration{
-		noSchedTol("amd.com/gpu"),
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-		noSchedTol("gpu.intel.com/xe"),
-	})
-
-	// Empty-effect Exists toleration covers all effects including NoSchedule, so it is deduplicated.
-	allEffectsOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n"))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests(empty effect) err = %v", err)
-	}
-	assertControllerTolerations(t, allEffectsOut, []corev1.Toleration{
-		{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists},
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-		noSchedTol("gpu.intel.com/xe"),
-	})
-
-	// NoExecute-only Exists toleration does NOT cover NoSchedule, so NoSchedule is still appended.
-	noExecOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Exists\n        effect: NoExecute\n"))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests(NoExecute) err = %v", err)
-	}
-	assertControllerTolerations(t, noExecOut, []corev1.Toleration{
-		{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute},
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-		noSchedTol("amd.com/gpu"),
-		noSchedTol("gpu.intel.com/xe"),
-	})
-
-	// Equal+value toleration does NOT cover arbitrary taint values, so Exists+NoSchedule is still appended.
-	equalOut, err := k8sOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, "      tolerations:\n      - key: amd.com/gpu\n        operator: Equal\n        value: \"true\"\n        effect: NoSchedule\n"))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests(Equal) err = %v", err)
-	}
-	assertControllerTolerations(t, equalOut, []corev1.Toleration{
-		{Key: "amd.com/gpu", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule},
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-		noSchedTol("amd.com/gpu"),
-		noSchedTol("gpu.intel.com/xe"),
-	})
-
-	// Kueue controller injects the same sorted non-NVIDIA keys.
-	kueueOut, err := k8sOrc.cleanAndProcessManifests(deploymentYAML("kueue-controller-manager", ""), k8sOrc.injectKueueControllerTolerations)
-	if err != nil {
-		t.Fatalf("cleanAndProcessManifests(kueue) err = %v", err)
-	}
-	assertControllerTolerations(t, kueueOut, []corev1.Toleration{
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-		noSchedTol("amd.com/gpu"),
-		noSchedTol("gpu.intel.com/xe"),
-	})
-
-	// Non-nil inventory with only CPU and NVIDIA pools adds no extra tolerations beyond the default 2.
-	nvOnlyOrc := NewGKEOrchestrator()
-	setTestMode(nvOnlyOrc, orchestrator.TypeK8s)
-	nvOnlyOrc.client.Inventory = &k8s.Inventory{
-		LabelScheme: k8s.SchemeGeneric,
-		PoolNames:   []string{"cpu", "nv"},
-		Pools: map[string]k8s.PoolCapacity{
-			"cpu": {MachineType: "n2-standard-32", AllocatableCPUMilli: 31000},
-			"nv":  {IsGPU: true, GPUResourceName: "nvidia.com/gpu", GPUsPerNode: 8},
-		},
-	}
-	nvOnlyOut, err := nvOnlyOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, ""))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests(CPU+NVIDIA only) err = %v", err)
-	}
-	assertControllerTolerations(t, nvOnlyOut, []corev1.Toleration{
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-	})
-
-	// Nil inventory (GKE mode) keeps the exact default 2 tolerations.
-	gkeOrc := NewGKEOrchestrator()
-	gkeOut, err := gkeOrc.cleanJobSetManifests(deploymentYAML(jobSetControllerManagerName, ""))
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests(GKE) err = %v", err)
-	}
-	assertControllerTolerations(t, gkeOut, []corev1.Toleration{
-		noSchedTol("nvidia.com/gpu"),
-		noSchedTol(k8s.GKESystemTaintKey),
-	})
-}
-
-func assertControllerTolerations(t *testing.T, manifest []byte, want []corev1.Toleration) {
-	t.Helper()
-	var dep struct {
-		Spec struct {
-			Template struct {
-				Spec struct {
-					Tolerations []corev1.Toleration `json:"tolerations"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-	}
-	doc := strings.Split(strings.TrimSpace(string(manifest)), "\n---")[0]
-	if err := k8syaml.Unmarshal([]byte(doc), &dep); err != nil {
-		t.Fatalf("unmarshal controller Deployment: %v\n%s", err, doc)
-	}
-	if !slices.Equal(dep.Spec.Template.Spec.Tolerations, want) {
-		t.Errorf("controller tolerations = %+v, want %+v", dep.Spec.Template.Spec.Tolerations, want)
-	}
-}
-
 type e2eGPUManifestCase struct {
 	name          string
 	inv           *k8s.Inventory
@@ -8563,12 +8425,6 @@ func TestK8sGPUCaseConsistency_CustomVendorResource(t *testing.T) {
 		},
 	}
 
-	gotCtrl := orc.discoveredControllerGPUResources()
-	wantCtrl := []string{"amd.com/gpu", "vendor.example.com/CustomGPU"}
-	if !slices.Equal(gotCtrl, wantCtrl) {
-		t.Errorf("discoveredControllerGPUResources() = %v, want %v", gotCtrl, wantCtrl)
-	}
-
 	gotRes := orc.resolveGPUResourceName("custom", "custom", k8s.JobProfile{GPUResourceName: "vendor.example.com/CustomGPU"})
 	gotTols := k8s.K8sGPUTolerations(gotRes)
 	wantTols := []corev1.Toleration{{Key: "vendor.example.com/CustomGPU", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
@@ -8697,15 +8553,6 @@ func renderTPUSliceJobSetForTest(t *testing.T, orc *GKEOrchestrator, job *orches
 		t.Fatalf("GenerateGKEManifest() err = %v", err)
 	}
 	return parseRenderedJobSet(t, manifest)
-}
-
-func mustMarshalEventList(t *testing.T, events ...corev1.Event) string {
-	t.Helper()
-	b, err := json.Marshal(corev1.EventList{Items: events})
-	if err != nil {
-		t.Fatalf("marshal EventList: %v", err)
-	}
-	return string(b)
 }
 
 func assertDynamicPodTPUSliceContract(t *testing.T, podTmpl corev1.PodTemplateSpec, wantType, wantTopo string) {
@@ -9600,9 +9447,6 @@ func TestTPUSlice_ExplicitModeNonGCETPUTypes(t *testing.T) {
 			Topology:     "2x2x2",
 			NumSlices:    1,
 		}
-		if !orc.shouldBypassMissingKueue(&job, kueueAddonProbe{state: addonStateMissing}) {
-			t.Errorf("shouldBypassMissingKueue(%s) = false, want true on SchemeTPUSlice ExplicitMode", ct)
-		}
 		profile, _, _, err := orc.resolveHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("resolveHardwareRequirements(%s ExplicitMode) err = %v", ct, err)
@@ -9636,9 +9480,6 @@ func TestTPUSlice_ExplicitModeNonGCETPUTypes(t *testing.T) {
 			NumNodesSpecified: true,
 			NodesPerSlice:     2,
 			NumSlices:         1,
-		}
-		if orc.shouldBypassMissingKueue(&job, kueueAddonProbe{state: addonStateMissing}) {
-			t.Errorf("shouldBypassMissingKueue(%s) = true, want false for non-TPU machine in ExplicitMode", tc.computeType)
 		}
 		profile, _, _, err := orc.resolveHardwareRequirements(&job)
 		if err != nil {
