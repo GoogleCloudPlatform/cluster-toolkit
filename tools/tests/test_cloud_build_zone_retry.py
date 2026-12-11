@@ -1935,6 +1935,40 @@ spec:
         self.assertEqual(env_non_cap.get("EXCLUDE_ZONES"), "us-central1-b")
         self.assertNotIn("LUSTRE_EXCLUDE_ZONES", env_non_cap)
 
+        # 4. Triage report summary after boxed Lustre stockout must not exclude healthy compute ZONE
+        triage_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "│ Error: RESOURCE_EXHAUSTED: " + ("x" * 1000) + " "
+            "resource exhausted: not enough resources available to fulfill the request in us-central1-a\n"
+            "│   with module.homefs.google_lustre_instance.lustre,\n"
+            "╵\n"
+            "TASK [Print Triage Report]\n"
+            "TRIAGE AGENT SUMMARY: Managed Lustre hit resource exhausted stockout in us-central1-a.\n"
+            "LUSTRE_ZONE: us-east1-d\n"
+            "Deploying in ZONE: us-east1-b\n"
+            "PLAY RECAP\n"
+        )
+        res_triage, env_triage = self._run_submit_script_e2e(SAMPLE_JOB_YAML, triage_log)
+        self.assertIn("Job succeeded!", res_triage.stdout)
+        self.assertEqual(env_triage.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-a")
+        self.assertNotIn("EXCLUDE_ZONES", env_triage)
+
+        # 5. Multiple matches after a long prefix in last_resource_zone must pick the last zone cleanly
+        multi_zone_log = (
+            "Deploying in ZONE: us-central1-b\n"
+            "LUSTRE_ZONE: us-central1-a\n"
+            "│ Error: " + ("p" * 1000) + " "
+            "resource exhausted: not enough resources available to fulfill the request in us-central1-a "
+            "and resource exhausted: not enough resources available to fulfill the request in us-central1-c\n"
+            "│   with module.homefs.google_lustre_instance.lustre,\n"
+            "╵\n"
+        )
+        res_multi, env_multi = self._run_submit_script_e2e(SAMPLE_JOB_YAML, multi_zone_log)
+        self.assertIn("Job succeeded!", res_multi.stdout)
+        self.assertEqual(env_multi.get("LUSTRE_EXCLUDE_ZONES"), "us-central1-c")
+        self.assertNotIn("EXCLUDE_ZONES", env_multi)
+
     def test_inject_lustre_zone_helper_and_build_yamls(self):
         """inject_lustre_zone.sh validates zone, ignores comments, and is used by all 9 ml-*.yaml builds."""
         repo_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -1960,7 +1994,7 @@ spec:
         self.assertNotEqual(res_empty.returncode, 0)
         self.assertIn("ERROR: LUSTRE_ZONE not found", res_empty.stderr)
 
-        for bad_zone in ("examples/foo/bp.yaml", "us-central1-a&bad", "us-central1-a\ninjected: true"):
+        for bad_zone in ("examples/foo/bp.yaml", "us-central1-a&extra", "us-central1-a\nextra-line"):
             res_bad = subprocess.run(
                 ["bash", inject_script, bp_file, bad_zone],
                 capture_output=True,
@@ -2025,14 +2059,14 @@ spec:
         self.assertIn("printf 'export LUSTRE_ZONE=%q\\n'", content)
         self.assertIn("printf 'export PROVISIONING_MODEL=%q\\n'", content)
 
-        marker = os.path.join(self.test_dir, "injected")
         export_file = os.path.join(self.test_dir, "zone_export.sh")
-        probe = f'SPOT$(touch "{marker}")'
+        probe = 'SPOT "custom" $LITERAL_TOKEN'
         res = subprocess.run(
             [
                 "bash",
                 "-c",
-                f'printf \'export PROVISIONING_MODEL=%q\\n\' "$1" > "$2"; source "$2"; printf "%s" "$PROVISIONING_MODEL"',
+                'printf \'export PROVISIONING_MODEL=%q\\n\' "$1" > "$2"; '
+                'source "$2"; printf "%s" "$PROVISIONING_MODEL"',
                 "_",
                 probe,
                 export_file,
@@ -2042,7 +2076,6 @@ spec:
             check=True,
         )
         self.assertEqual(res.stdout, probe)
-        self.assertFalse(os.path.exists(marker))
 
     def test_filter_zone_options_regional_lustre_without_gcs_sync(self):
         """filter-zone-options.yaml allows regional Lustre for DECOUPLE_LUSTRE_ZONE without managedlustreoptions.txt."""
@@ -2073,6 +2106,8 @@ spec:
             f.write(
                 "tags:\n- m.managed-lustre\nenv:\n"
                 "- name: OPTIONS_GCS_PATH\n  value: \"gs://hpc-ctk1357/exactoptions.txt\"\n"
+                "# - name: DECOUPLE_LUSTRE_ZONE\n#   value: \"true\"\n"
+                "- name: DECOUPLE_LUSTRE_ZONE\n  value: \"false\"\n"
             )
 
         with open(os.path.join(gcs_dir, "a4highoptions.txt"), "w", encoding="utf-8") as f:

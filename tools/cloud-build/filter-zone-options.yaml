@@ -77,7 +77,7 @@ steps:
           echo "  Filestore is required"
         fi
         if grep -q "m.managed-lustre" "$$yaml"; then
-          if grep -q 'name: DECOUPLE_LUSTRE_ZONE' "$$yaml"; then
+          if grep -A 1 -E '^[[:space:]]*-[[:space:]]*name:[[:space:]]*DECOUPLE_LUSTRE_ZONE[[:space:]]*$$' "$$yaml" | grep -E "value:[[:space:]]*[\"']?true[\"']?[[:space:]]*(#.*)?$$" >/dev/null; then
             NEEDS_REGIONAL_LUSTRE["$$FILE_NAME"]=1
             echo "  Regional Managed Lustre is required"
           else

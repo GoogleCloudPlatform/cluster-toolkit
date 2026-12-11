@@ -161,12 +161,13 @@ while true; do
 		}
 		return ""
 	}
-	function last_resource_zone(text, re, rest, z) {
+	function last_resource_zone(text, re, rest, matched, z) {
 		rest = text
 		z = ""
 		while (match(rest, re)) {
-			z = extract_zone(substr(rest, RSTART, RLENGTH), re)
+			matched = substr(rest, RSTART, RLENGTH)
 			rest = substr(rest, RSTART + RLENGTH)
+			z = extract_zone(matched, re)
 		}
 		return z
 	}
@@ -194,6 +195,21 @@ while true; do
 		gsub(/\r/, "")
 		gsub(/\033\[[0-9;]*[A-Za-z]/, "")
 		sub(/^[ \t]*[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+:[0-9]+(\.[0-9]+)?Z:?[ \t]*/, "")
+	}
+	/^[ \t]*TASK \[Print Triage Report\]/ || /TRIAGE AGENT SUMMARY:/ {
+		flush_block(block)
+		block = ""
+		in_warning = 0
+		in_triage = 1
+		next
+	}
+	in_triage && /^[ \t]*(TASK \[|PLAY \[|PLAY RECAP)/ {
+		in_triage = 0
+	}
+	in_triage {
+		next
+	}
+	{
 		z = extract_zone($0, lustre_zone_re)
 		if (z != "") last_lustre_zone = z
 		z = extract_zone($0, deploy_zone_re)
