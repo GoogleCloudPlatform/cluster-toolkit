@@ -1,0 +1,87 @@
+{
+  "schema_version": "v1",
+  "timestamp": "",
+  "journey_id": "",
+  "report_type": "RECOVERY_REPORT",
+  "journey_status": "OPEN",
+  "latest_detection_result": {
+    "status": "UNHEALTHY",
+    "pass_count": 98,
+    "no_result_count": 0,
+    "fail_count": 2,
+    "failed_checks": [
+      {
+        "test_id": "dsx-hv-passive-check",
+        "checks": [
+          {
+            "entity": {
+              "gpu": {
+                "uuid": "GPU-0008-0000-0000-0000"
+              }
+            },
+            "check_id": "xid_a",
+            "result": "FAIL",
+            "values": {
+              "count": 1
+            },
+            "messages": [
+              "xid_a detected"
+            ]
+          },
+          {
+            "entity": {
+              "gpu": {
+                "uuid": "GPU-0009-0000-0000-0000"
+              }
+            },
+            "check_id": "xid_a",
+            "result": "FAIL",
+            "values": {
+              "count": 1
+            },
+            "messages": [
+              "xid_a detected"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "latest_diagnostic_result": {
+    "verdicts": [
+      {
+        "target": {
+          "gpu": {
+            "uuid": "GPU-0008-0000-0000-0000"
+          }
+        },
+        "failures": [
+          "xid_a"
+        ]
+      },
+      {
+        "target": {
+          "gpu": {
+            "uuid": "GPU-0009-0000-0000-0000"
+          }
+        },
+        "failures": [
+          "xid_a"
+        ]
+      }
+    ]
+  },
+  "recovery_guide": {
+    "action_id": "reboot",
+    "targets": [
+      {
+        "node": {}
+      }
+    ],
+    "recovery_command": "cmd-reboot",
+    "next_validation_suite_on_return": [
+      "suite_passive"
+    ],
+    "customer_message": "Detected xid_a on GPU (GPU-0008-0000-0000-0000); xid_a on GPU (GPU-0009-0000-0000-0000). Follow these steps: (1) Drain the node and stop running GPU workloads. (2) Run the command listed in 'recovery_command' field. (3) After the command completes and the instance is back up, run 'sudo gpu-health-recovery run' again with the same flags as this run, adding or updating --resume-after-recovery=reboot, to re-validate GPU health."
+  }
+}

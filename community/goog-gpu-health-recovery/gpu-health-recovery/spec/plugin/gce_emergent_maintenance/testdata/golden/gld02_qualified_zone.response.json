@@ -1,0 +1,1 @@
+{"schema_version":"v1","response":{"command":"gcloud compute instances perform-maintenance a4x-node-01 --zone=projects/111111111111/zones/us-east4-b"}}

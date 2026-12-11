@@ -1,0 +1,65 @@
+{
+  "schema_version": "v1",
+  "timestamp": "2026-12-04T17:59:04Z",
+  "journey_id": "c3aa521a-0c97-4f58-974c-94c201503bac",
+  "report_type": "RECOVERY_REPORT",
+  "journey_status": "OPEN",
+  "latest_detection_result": {
+    "status": "UNHEALTHY",
+    "pass_count": 67,
+    "no_result_count": 0,
+    "fail_count": 1,
+    "failed_checks": [
+      {
+        "test_id": "dsx-hv-passive-check",
+        "checks": [
+          {
+            "entity": {
+              "gpu": {
+                "uuid": "GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91"
+              }
+            },
+            "check_id": "nvlink_fabric_health",
+            "result": "FAIL",
+            "values": {
+              "fabric_access_timeout_recovery": true,
+              "fabric_bandwidth_degraded": true,
+              "fabric_route_recovery_in_progress": true,
+              "fabric_route_unhealthy": true
+            },
+            "messages": [
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric bandwidth is not Full.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric route recovery is in progress.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric has an unhealthy route.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric access timeout recovery is active."
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "latest_diagnostic_result": {
+    "verdicts": [
+      {
+        "target": {
+          "gpu": {
+            "uuid": "GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91"
+          }
+        },
+        "failures": [
+          "nvlink_fabric_health"
+        ]
+      }
+    ]
+  },
+  "recovery_guide": {
+    "action_id": "hold-node",
+    "targets": [
+      {
+        "node": {}
+      }
+    ],
+    "recovery_command": "echo 'Hold this node: keep it drained and do not repair or report it on its own yet. Once a threshold number of other nodes in the same NVLink domain have also reached hold (recommended: 3), have the whole domain repaired together by reporting the sub-block as faulty (https://docs.cloud.google.com/ai-hypercomputer/docs/manage/report-faulty-sub-block) or opening a support ticket.'",
+    "customer_message": "Unrecoverable fault detected (nvlink_fabric_health on GPU (GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91)). Follow these steps: (1) Hold this node: keep it drained and do not repair or report it on its own yet. Once a threshold number of other nodes in the same NVLink domain have also reached hold (recommended: 3), have the whole domain repaired together by reporting the sub-block as faulty (https://docs.cloud.google.com/ai-hypercomputer/docs/manage/report-faulty-sub-block) or opening a support ticket. (2) Drain the node and move workloads off this instance. (3) Run the command listed in 'recovery_command' field. (4) After the issue is resolved, run 'sudo gpu-health-recovery run' again with the same flags as this run, without --resume-after-recovery."
+  }
+}
