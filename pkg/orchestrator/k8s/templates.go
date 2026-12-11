@@ -52,12 +52,12 @@ var (
 
 func templateFuncs() yamltemplate.FuncMap {
 	return yamltemplate.FuncMap{
-		"reindent": ReindentYAML,
+		"reindent": reindentYAML,
 	}
 }
 
-// ReindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
-func ReindentYAML(indent int, s string) string {
+// reindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
+func reindentYAML(indent int, s string) string {
 	lines := strings.Split(strings.Trim(s, "\n"), "\n")
 	minIndent := -1
 	for _, line := range lines {

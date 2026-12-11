@@ -36,8 +36,10 @@ import (
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8syaml "sigs.k8s.io/yaml"
 )
 
 const (
@@ -1049,4 +1051,107 @@ func (sm *StorageManager) RunStorageProfilePreflight(rawMounts []string, project
 func (c *Client) resetStorageCaches() {
 	c.inspectedPVCs = make(map[string]PVCInspectResult)
 	c.nfsAuthChecked = false
+}
+
+// verifyStorageGateways runs after a successful apply and rolls the job back if a concurrent cleanup removed one of
+// its toolkit-managed storage gateways.
+func (c *Client) verifyStorageGateways(manifest, jobSetName string, extraPrefixes []string) error {
+	claims := manifestGatewayClaims(manifest, extraPrefixes)
+	if len(claims) == 0 {
+		return nil
+	}
+	if _, err := c.RequireKubeClient(); err != nil {
+		logging.Warn("Could not verify storage gateways: %v", err)
+		return nil
+	}
+	ns, err := c.CurrentNamespace("", "", "")
+	if err != nil {
+		logging.Warn("Could not verify storage gateways: %v", err)
+		return nil
+	}
+	for _, claim := range claims {
+		removed, pvName, err := c.gatewayRemoved(ns, claim)
+		if err != nil {
+			logging.Warn("Could not verify storage gateway '%s': %v", claim, err)
+			continue
+		}
+		if removed {
+			if pvName == "" {
+				pvName = SanitizePVCName(claim + "-" + ns)
+			}
+			return c.rollBackJob(ns, jobSetName, fmt.Errorf("storage gateway %q was removed by a concurrent cleanup; resubmit to recreate it "+
+				"(if it fails again, run `%s` and `%s`)",
+				claim,
+				KubectlCommandLine(c.KubeContext, "delete", "pvc", claim, "-n", ns, "--ignore-not-found"),
+				KubectlCommandLine(c.KubeContext, "delete", "pv", pvName, "--ignore-not-found")))
+		}
+	}
+	return nil
+}
+
+// gatewayRemoved reports whether the gateway PVC or its PV is gone, being deleted, or still bound to a deleted PVC,
+// along with the PVC's spec.volumeName when available.
+func (c *Client) gatewayRemoved(ns, claim string) (bool, string, error) {
+	pvc, err := c.KubeClient.GetResource(PVCGVR, ns, claim)
+	if apierrors.IsNotFound(err) {
+		return true, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	pvName, _, _ := unstructured.NestedString(pvc.Object, "spec", "volumeName")
+	if pvc.GetDeletionTimestamp() != nil || pvName == "" {
+		return pvc.GetDeletionTimestamp() != nil, pvName, nil
+	}
+	pv, err := c.KubeClient.GetResource(PVGVR, "", pvName)
+	if apierrors.IsNotFound(err) {
+		return true, pvName, nil
+	}
+	if err != nil {
+		return false, pvName, err
+	}
+	boundUID, _, _ := unstructured.NestedString(pv.Object, "spec", "claimRef", "uid")
+	return pv.GetDeletionTimestamp() != nil || (boundUID != "" && boundUID != string(pvc.GetUID())), pvName, nil
+}
+
+func (c *Client) rollBackJob(ns, jobSetName string, cause error) error {
+	if !c.JobSetEnabled() {
+		return c.rollBackBatchJob(ns, jobSetName, cause)
+	}
+	if err := c.KubeClient.DeleteJobSet(ns, jobSetName); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("%w; rolling back job %q also failed, delete it with `%s`: %v", cause, jobSetName, KubectlCommandLine(c.KubeContext, "delete", "jobset", jobSetName, "-n", ns), err)
+	}
+	return fmt.Errorf("job %q was not started: %w", jobSetName, cause)
+}
+
+func (c *Client) rollBackBatchJob(ns, name string, cause error) error {
+	if _, _, _, err := c.cancelFallbackBatchJob(ns, name); err != nil {
+		return fmt.Errorf("%w; rolling back batch/v1 job %q also failed, delete it with `%s` and `%s`: %v",
+			cause, name,
+			KubectlCommandLine(c.KubeContext, "delete", "job", name, "-n", ns),
+			KubectlCommandLine(c.KubeContext, "delete", "service", name, "-n", ns),
+			err)
+	}
+	return fmt.Errorf("job %q was not started: %w", name, cause)
+}
+
+// manifestGatewayClaims returns the toolkit gateway PVCs declared in manifest.
+func manifestGatewayClaims(manifest string, extraPrefixes []string) []string {
+	docs, err := SplitYAMLDocuments(manifest)
+	if err != nil {
+		return nil
+	}
+	var claims []string
+	for _, doc := range docs {
+		var obj struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		if k8syaml.Unmarshal([]byte(doc), &obj) == nil && obj.Kind == "PersistentVolumeClaim" && IsGatewayClaimName(obj.Metadata.Name, extraPrefixes) {
+			claims = append(claims, obj.Metadata.Name)
+		}
+	}
+	return claims
 }

@@ -59,7 +59,7 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
 		},
 	}}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mockExec
 		o.client.KubeClient = kube
 		o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
@@ -414,7 +414,7 @@ func TestValidateMTCConfig(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = tt.clusterDesc
 				o.client.DynClient = tt.dynClient
 				o.client.KubeClient = tt.kubeClient
@@ -501,7 +501,7 @@ func TestLegacyMTCDriverGSA(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
 			})
 			var gotName string
@@ -596,7 +596,7 @@ func TestVerifyCheckpointConfigurationCR(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.client.DynClient = tt.dynClient
 			})
 			err := orc.verifyCheckpointConfigurationCR(&orchestrator.JobDefinition{}, docRemediation)
@@ -1453,7 +1453,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 			clusterDesc.AddonsConfig = &gkeAddonsConfig{
 				HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
 			}
-			orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = clusterDesc
 				o.machineCapCache = tt.machineCaps
 				o.client.DynClient = newMTCTestDynamicClient(tt.cr, tt.getDS)
@@ -1709,12 +1709,11 @@ func makeAddonMatrixResponses(canIAllowed bool) map[string][]shell.CommandResult
 	}
 }
 
-func makeInstallReadyAddonOrchestrator(t *testing.T, mode orchestrator.Type, jsState, kueueState testAddonState) (*GKEOrchestrator, *k8stest.MockExecutor) {
+func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAddonState) (*GKEOrchestrator, *k8stest.MockExecutor) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
 	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, mode)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
 	orc.client.HTTPClient = &mockHTTPClient{
@@ -1730,8 +1729,6 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, mode orchestrator.Type, jsS
 
 type addonMatrixCase struct {
 	name           string
-	mode           orchestrator.Type
-	scheme         k8s.LabelScheme
 	computeType    string
 	jsState        testAddonState
 	kueueState     testAddonState
@@ -1753,10 +1750,7 @@ func runAddonMatrixCase(t *testing.T, tc addonMatrixCase) {
 	t.Helper()
 	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
 	shell.SetDefaultAirGapped(false)
-	orc, mockExec := makeInstallReadyAddonOrchestrator(t, tc.mode, tc.jsState, tc.kueueState)
-	if tc.scheme != "" {
-		orc.client.Inventory = &k8s.Inventory{LabelScheme: tc.scheme}
-	}
+	orc, mockExec := makeInstallReadyAddonOrchestrator(t, tc.jsState, tc.kueueState)
 	probeCalls := 0
 	promptCalls := 0
 	orc.client.Connectivity = &k8s.ConnectivityChecker{
@@ -1816,94 +1810,37 @@ func assertAddonMatrixOutcome(t *testing.T, tc addonMatrixCase, orc *GKEOrchestr
 func TestResolveClusterAddons_PolicyMatrix(t *testing.T) {
 	cases := []addonMatrixCase{
 		{
-			name: "both_installed_zero_prompts_zero_probes",
-			mode: orchestrator.TypeGKE, jsState: testAddonInstalled, kueueState: testAddonInstalled,
+			name:    "both_installed_zero_prompts_zero_probes",
+			jsState: testAddonInstalled, kueueState: testAddonInstalled,
 			interactive: true, connected: true, wantJobSet: true, wantKueue: true,
 		},
 		{
-			name: "partial_jobset_fails_fast_without_apply",
-			mode: orchestrator.TypeK8s, jsState: testAddonPartial, kueueState: testAddonInstalled,
-			interactive: true, connected: true, wantErr: "JobSet is only partly installed",
-		},
-		{
-			name: "partial_kueue_fails_fast_without_apply",
-			mode: orchestrator.TypeGKE, jsState: testAddonInstalled, kueueState: testAddonPartial,
+			name:    "partial_kueue_fails_fast_without_apply",
+			jsState: testAddonInstalled, kueueState: testAddonPartial,
 			interactive: true, connected: true, wantErr: "Kueue is only partly installed",
 		},
 		{
-			name: "partial_kueue_fails_fast_even_on_dry_run",
-			mode: orchestrator.TypeK8s, jsState: testAddonInstalled, kueueState: testAddonPartial,
-			dryRun: true, wantErr: "Kueue is only partly installed",
-		},
-		{
-			name: "tpu_slice_missing_kueue_silent_continue_zero_probe_zero_prompt",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeTPUSlice, computeType: "tpu7x", jsState: testAddonInstalled, kueueState: testAddonMissing,
-			interactive: true, connected: true, wantJobSet: true, wantKueue: false,
-		},
-		{
-			name: "tpu_slice_cpu_workload_missing_kueue_prompts_normally",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeTPUSlice, computeType: "n2-standard-8", jsState: testAddonInstalled, kueueState: testAddonMissing,
-			interactive: true, promptAnswers: []string{"2"}, connected: true,
-			wantJobSet: true, wantKueue: false, wantPrompts: 1, wantProbes: 1,
-		},
-		{
-			name: "interactive_connected_k8s_both_missing_choice_continue_single_prompt",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeGeneric, jsState: testAddonMissing, kueueState: testAddonMissing,
-			interactive: true, promptAnswers: []string{"invalid", "2"}, connected: true,
-			wantJobSet: false, wantKueue: false, wantPrompts: 2, wantProbes: 1,
-		},
-		{
-			name: "interactive_connected_gke_both_missing_choice_cancel",
-			mode: orchestrator.TypeGKE, jsState: testAddonMissing, kueueState: testAddonMissing,
+			name:    "interactive_connected_gke_both_missing_choice_cancel",
+			jsState: testAddonMissing, kueueState: testAddonMissing,
 			interactive: true, promptAnswers: []string{"3"}, connected: true,
 			wantErr: "canceled by user", wantPrompts: 1, wantProbes: 1,
 		},
 		{
-			name: "interactive_connected_k8s_both_missing_choice_install",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeGeneric, jsState: testAddonMissing, kueueState: testAddonMissing,
-			interactive: true, promptAnswers: []string{"1"}, connected: true,
-			wantJobSet: true, wantKueue: true, wantPrompts: 1, wantProbes: 1, wantApplyCount: 3,
-		},
-		{
-			name: "interactive_prompt_eof_on_k8s_cancels_fail_closed",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeGeneric, jsState: testAddonMissing, kueueState: testAddonMissing,
+			name:    "interactive_prompt_eof_on_gke_cancels_fail_closed",
+			jsState: testAddonMissing, kueueState: testAddonInstalled,
 			interactive: true, promptEOF: true, connected: true,
 			wantErr: "canceled by user", wantPrompts: 1, wantProbes: 1,
 		},
 		{
-			name: "interactive_prompt_eof_on_gke_cancels_fail_closed",
-			mode: orchestrator.TypeGKE, jsState: testAddonMissing, kueueState: testAddonInstalled,
-			interactive: true, promptEOF: true, connected: true,
-			wantErr: "canceled by user", wantPrompts: 1, wantProbes: 1,
-		},
-		{
-			name: "noninteractive_connected_gke_missing_installs_fresh_cluster",
-			mode: orchestrator.TypeGKE, jsState: testAddonMissing, kueueState: testAddonInstalled,
+			name:    "noninteractive_connected_gke_missing_installs_fresh_cluster",
+			jsState: testAddonMissing, kueueState: testAddonInstalled,
 			interactive: false, connected: true,
 			wantJobSet: true, wantKueue: true, wantProbes: 1, wantApplyCount: 1,
 		},
 		{
-			name: "noninteractive_connected_k8s_missing_continues_with_zero_probes",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeGeneric, jsState: testAddonMissing, kueueState: testAddonMissing,
-			interactive: false, connected: true,
-			wantJobSet: false, wantKueue: false, wantProbes: 0,
-		},
-		{
-			name: "airgapped_gke_missing_continues_without_probe_or_install",
-			mode: orchestrator.TypeGKE, jsState: testAddonMissing, kueueState: testAddonMissing,
+			name:    "airgapped_gke_missing_continues_without_probe_or_install",
+			jsState: testAddonMissing, kueueState: testAddonMissing,
 			interactive: true, connected: true, airGapped: true,
-			wantJobSet: false, wantKueue: false, wantProbes: 0,
-		},
-		{
-			name: "offline_probe_k8s_missing_continues_without_prompt_or_install",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeTPUSlice, jsState: testAddonMissing, kueueState: testAddonMissing,
-			interactive: true, connected: false,
-			wantJobSet: false, wantKueue: false, wantProbes: 1,
-		},
-		{
-			name: "dryrun_k8s_missing_continues_without_probe_or_prompt",
-			mode: orchestrator.TypeK8s, scheme: k8s.SchemeGeneric, jsState: testAddonMissing, kueueState: testAddonMissing,
-			interactive: true, connected: true, dryRun: true,
 			wantJobSet: false, wantKueue: false, wantProbes: 0,
 		},
 	}
@@ -1912,40 +1849,6 @@ func TestResolveClusterAddons_PolicyMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runAddonMatrixCase(t, tc)
 		})
-	}
-}
-
-func TestResolveClusterAddons_DisableEnvVars(t *testing.T) {
-	t.Parallel()
-	mockExec := k8stest.NewMockExecutor(nil)
-	kc := &k8stest.MockKubeClient{
-		Namespace:  "default",
-		GetCounts:  map[string]int{},
-		ListCounts: map[string]int{},
-		GetErr:     errors.New("unexpected KubeClient GetResource"),
-	}
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.client.KubeClient = kc
-	setTestMode(orc, orchestrator.TypeK8s)
-	probeCalls := 0
-	orc.client.Connectivity = &k8s.ConnectivityChecker{
-		Getenv: func(k string) string {
-			if k == k8s.DisableKueueEnvVar || k == k8s.DisableJobSetEnvVar {
-				return "1"
-			}
-			return ""
-		},
-		Probe: func(context.Context) bool { probeCalls++; return true },
-	}
-
-	if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "local"}, false); err != nil {
-		t.Fatalf("resolveClusterAddons(disabled envs) err = %v", err)
-	}
-	if orc.client.JobSetEnabled() || orc.client.KueueEnabled() {
-		t.Fatalf("expected both add-ons disabled, got jobset=%v kueue=%v", orc.client.JobSetEnabled(), orc.client.KueueEnabled())
-	}
-	if len(kc.GetCounts) != 0 || len(kc.ListCounts) != 0 || len(mockExec.Calls) != 0 || probeCalls != 0 {
-		t.Fatalf("expected 0 API/kubectl/probe calls when disabled, got gets=%v lists=%v kubectl=%v probes=%d", kc.GetCounts, kc.ListCounts, mockExec.Calls, probeCalls)
 	}
 }
 
@@ -1982,175 +1885,9 @@ func resolveKueueOnlyForTest(orc *GKEOrchestrator, clusterName string) error {
 	return resolveAddonOnlyForTest(orc, k8s.DisableJobSetEnvVar, clusterName)
 }
 
-func TestResolveClusterAddons_OlderKueuePreservedInTypeK8s(t *testing.T) {
-	mockExec := k8stest.NewMockExecutor(nil)
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	kc := testHealthyAddonsKubeClient("default")
-	kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
-	orc.client.KubeClient = kc
-	if err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "k8s"}, false); err != nil {
-		t.Fatalf("resolveClusterAddons(older Kueue on TypeK8s) err = %v", err)
-	}
-	if len(commandsWithPrefix(mockExec, "kubectl delete")) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
-		t.Errorf("older Kueue on TypeK8s must never be deleted or overwritten; calls=%v", mockExec.Calls)
-	}
-}
-
-func TestValidateTier3Workload_StaticSliceReuseGuard(t *testing.T) {
-	t.Parallel()
-	readyInv := &k8s.Inventory{
-		LabelScheme: k8s.SchemeTPUSlice,
-		TPU:         &k8s.TPUInventory{TPUType: "tpu7x", MachineType: "tpu7x-standard-4t", DefaultSliceName: "ready-slice", Topology: "2x2x1", NodesPerSlice: 1, ChipsPerNode: 4},
-		Slices: []k8s.SliceInfo{
-			{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x2", Ready: false, State: "CREATING", NodesPerSlice: 2},
-			{Name: "ready-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, State: "READY", NodesPerSlice: 1},
-		},
-	}
-
-	tests := []struct {
-		name      string
-		inv       *k8s.Inventory
-		job       orchestrator.JobDefinition
-		wantErr   string
-		wantSlice string
-	}{
-		{
-			name:    "rejects_multi_slice_without_jobset",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 2},
-			wantErr: "multi-slice workloads (--num-slices=2) require JobSet",
-		},
-		{
-			name:    "rejects_pathways_without_jobset",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, IsPathwaysJob: true},
-			wantErr: "Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet",
-		},
-		{
-			name:      "allows_explicit_ready_slice_reuse",
-			inv:       readyInv,
-			job:       orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice"}},
-			wantSlice: "ready-slice",
-		},
-		{
-			name:    "rejects_explicit_non_ready_slice",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
-			wantErr: "is not READY",
-		},
-		{
-			name:    "rejects_explicit_missing_slice",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "does-not-exist"}},
-			wantErr: "cannot dynamically provision TPU slice",
-		},
-		{
-			name:    "rejects_explicit_topology_mismatch",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice"}},
-			wantErr: "does not match slice",
-		},
-		{
-			name:    "rejects_unnamed_slice_even_when_ready_slice_exists",
-			inv:     readyInv,
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
-			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
-		},
-		{
-			name:    "rejects_slice_inventory_unavailable_without_named_slice",
-			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
-			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
-		},
-		{
-			name:      "allows_slice_inventory_unavailable_with_named_slice",
-			inv:       &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
-			job:       orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"}},
-			wantSlice: "precreated-slice",
-		},
-		{
-			name:    "rejects_nodes_200_slices_403_with_unknown_named_slice",
-			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: false, SliceInventoryUnavailable: true},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"}},
-			wantErr: "Slice objects could not be listed",
-		},
-		{
-			name: "known_non_ready_slice_still_rejected_when_slice_inventory_unavailable",
-			inv: &k8s.Inventory{
-				LabelScheme:               k8s.SchemeTPUSlice,
-				SliceInventoryUnavailable: true,
-				Slices:                    []k8s.SliceInfo{{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, State: "Provisioning"}},
-			},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
-			wantErr: "is not READY",
-		},
-		{
-			name:    "rejects_nodes_403_slices_200_empty_with_unknown_named_slice",
-			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: false},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "nonexistent-slice"}},
-			wantErr: "cannot dynamically provision TPU slice",
-		},
-		{
-			name:    "rejects_pipe_delimited_multi_slice_in_explicit_mode",
-			inv:     &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice, ExplicitMode: true, SliceInventoryUnavailable: true},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "slice-a|slice-b"}},
-			wantErr: "cannot target multiple TPU slices",
-		},
-		{
-			name: "explicit_mode_with_populated_slices_enforces_ready_validation",
-			inv: &k8s.Inventory{
-				LabelScheme:  k8s.SchemeTPUSlice,
-				ExplicitMode: true,
-				Slices:       []k8s.SliceInfo{{Name: "pending-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: false, State: "Provisioning"}},
-			},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "pending-slice"}},
-			wantErr: "is not READY",
-		},
-		{
-			name: "explicit_mode_with_populated_ready_slice_still_requires_explicit_constraint",
-			inv: &k8s.Inventory{
-				LabelScheme:  k8s.SchemeTPUSlice,
-				ExplicitMode: true,
-				Slices:       []k8s.SliceInfo{{Name: "ready-s", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, NodesPerSlice: 1}},
-			},
-			job:     orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
-			wantErr: "target an existing READY slice via --node-constraint tpu.google.com/slice-name=<ready-slice-name>",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-				o.submissionSession = submissionSession{}
-				o.client.Inventory = tc.inv
-				o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false, KueueEnabled: false}
-			})
-			job := tc.job
-			err := orc.validateTier3Workload(&job, true)
-			if err == nil {
-				_, err = orc.client.ResolveAndValidateTPUSlices(&job)
-			}
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("Tier-3 slice validation err = %v, want substring %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Tier-3 slice validation unexpected err = %v", err)
-			}
-			if got := job.NodeConstraint[k8s.TPUSliceNameLabel]; got != tc.wantSlice {
-				t.Errorf("bound slice = %q, want %q", got, tc.wantSlice)
-			}
-		})
-	}
-}
-
 func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetries(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeGKE)
 	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Namespace: "default",
 		Objects: map[string][]unstructured.Unstructured{
@@ -2189,7 +1926,7 @@ func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetrie
 }
 
 func TestValidateTier3Workload_GKECoSchedulingAndOfflineProbeWarn(t *testing.T) {
-	gkeTier3 := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+	gkeTier3 := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.submissionSession = submissionSession{}
 		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
 	})
@@ -2214,7 +1951,6 @@ func TestValidateTier3Workload_GKECoSchedulingAndOfflineProbeWarn(t *testing.T) 
 func TestResolveClusterAddons_OfflineOutdatedKueueWarnsAndContinues(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeGKE)
 	kc := testHealthyAddonsKubeClient("default")
 	kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
 	orc.client.KubeClient = kc
@@ -2245,7 +1981,6 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 			"kubectl auth can-i": canIYes,
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeGKE)
 		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Namespace: "default",
 			Objects: map[string][]unstructured.Unstructured{
@@ -2270,7 +2005,7 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 
 func TestAddonAndTier3EdgeCases(t *testing.T) {
 	t.Run("configureClusterEnvironment_unqueued_clears_queue_and_warns", func(t *testing.T) {
-		orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.Namespace = "default"
 			o.submissionSession = submissionSession{}
 			o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
@@ -2285,51 +2020,9 @@ func TestAddonAndTier3EdgeCases(t *testing.T) {
 	})
 }
 
-func TestHasGKENodePoolLabel_MultiPool(t *testing.T) {
-	poolWithLabel := &k8s.PoolCapacity{MachineType: "ct6e-standard-4t", NodePoolName: "tpu-pool"}
-	poolWithoutLabel := &k8s.PoolCapacity{MachineType: "n2-standard-8", NodePoolName: ""}
-	gkeInv := &k8s.Inventory{
-		LabelScheme: k8s.SchemeGKE,
-		PoolNames:   []string{"tpu", "cpu"},
-		Pools: map[string]k8s.PoolCapacity{
-			"tpu": *poolWithLabel,
-			"cpu": *poolWithoutLabel,
-		},
-	}
-	orcGKE := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = gkeInv
-	})
-	if !orcGKE.hasGKENodePoolLabel("ct6e-standard-4t", poolWithLabel) {
-		t.Errorf("expected true for target pool with NodePoolName")
-	}
-	if orcGKE.hasGKENodePoolLabel("n2-standard-8", poolWithoutLabel) {
-		t.Errorf("expected false for target pool without NodePoolName even when another pool has one")
-	}
-	if !orcGKE.hasGKENodePoolLabel("a3-highgpu-8g", nil) {
-		t.Errorf("expected true for scaled-to-zero target pool on SchemeGKE cluster where other pools carry gke-nodepool")
-	}
-
-	orcExplicit := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
-	})
-	if !orcExplicit.hasGKENodePoolLabel("ct6e-standard-4t", nil) {
-		t.Errorf("expected true for SchemeGKE in ExplicitMode")
-	}
-
-	orcGeneric := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGeneric, PoolNames: []string{"tpu"}, Pools: map[string]k8s.PoolCapacity{"tpu": *poolWithLabel}}
-	})
-	if orcGeneric.hasGKENodePoolLabel("ct6e-standard-4t", poolWithLabel) {
-		t.Errorf("expected false for SchemeGeneric")
-	}
-}
-
 func TestValidateGKETier3Flags_RejectsPathways(t *testing.T) {
 	t.Parallel()
-	orc := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
 	})
 	if err := orc.validateGKETier3Flags(&orchestrator.JobDefinition{IsPathwaysJob: true}, false); err == nil || !strings.Contains(err.Error(), "Pathways workloads") {

@@ -167,8 +167,8 @@ func TestReindentYAML(t *testing.T) {
 		{name: "tab-indented lines count as column zero", indent: 2, in: "\tkey: val\n  other: 1", want: "  \tkey: val\n    other: 1"},
 	}
 	for _, tc := range cases {
-		if got := ReindentYAML(tc.indent, tc.in); got != tc.want {
-			t.Errorf("%s: ReindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
+		if got := reindentYAML(tc.indent, tc.in); got != tc.want {
+			t.Errorf("%s: reindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
 		}
 	}
 }
@@ -273,7 +273,7 @@ func TestLoadWorkloadTemplate_PodTemplateTPUSliceLabelsAndPort(t *testing.T) {
 		WorkloadName:                  "tpu-job",
 		PodLabels:                     "tpu.google.com/topology: 2x2x1\ntpu.google.com/type: tpu7x",
 		TerminationGracePeriodSeconds: 30,
-		SchedulerName:                 TPUSliceSchedulerName,
+		SchedulerName:                 tpuSliceSchedulerName,
 		TPUCommPortEnabled:            true,
 		Containers: []struct {
 			Name          string

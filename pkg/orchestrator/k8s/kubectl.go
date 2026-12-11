@@ -127,15 +127,15 @@ func (c *Client) KubectlWithTimeout(timeout time.Duration, args ...string) shell
 	return c.Executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlStream streams kubectl output against the context chosen by ConfigureKubectl.
-func (c *Client) KubectlStream(args ...string) error {
+// kubectlStream streams kubectl output against the context chosen by ConfigureKubectl.
+func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
 const apiGroupProbeTimeout = 15 * time.Second
 
 // HasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
-// via the non-privileged API discovery endpoint (implements k8s.APIGroupChecker).
+// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
 func (c *Client) HasAPIGroupVersion(groupVersion string) (bool, error) {
 	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
 		return r == '/' || unicode.IsSpace(r)
@@ -200,10 +200,6 @@ func isAPIGroupNotFoundText(text string) bool {
 	return strings.Contains(lower, "error from server (notfound)") ||
 		strings.Contains(lower, "the server could not find the requested resource") ||
 		strings.Contains(lower, "404 page not found")
-}
-
-func (c *Client) SetExecutor(e Executor) {
-	c.Executor = e
 }
 
 func (d *DefaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {

@@ -31,7 +31,7 @@ func (c *Client) CurrentNamespace(clusterName, location, projectID string) (stri
 		return c.Namespace, nil
 	}
 
-	if ns, ok := c.PinnedContextNamespace(); ok {
+	if ns, ok := c.pinnedContextNamespace(); ok {
 		c.Namespace = ns
 		return ns, nil
 	}
@@ -43,8 +43,8 @@ func (c *Client) CurrentNamespace(clusterName, location, projectID string) (stri
 	return ns, nil
 }
 
-// PinnedContextNamespace reads the namespace of c.KubeContext from kubeconfig.
-func (c *Client) PinnedContextNamespace() (string, bool) {
+// pinnedContextNamespace reads the namespace of c.KubeContext from kubeconfig.
+func (c *Client) pinnedContextNamespace() (string, bool) {
 	if c.KubeContext == "" {
 		return "", false
 	}

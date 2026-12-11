@@ -44,8 +44,8 @@ import (
 // KueueAPIVersion is the primary GVR version used for Kueue resources (Kueue v0.15+).
 const KueueAPIVersion = "v1beta2"
 
-// KueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
-const KueueFallbackAPIVersion = "v1beta1"
+// kueueFallbackAPIVersion is the fallback GVR version for older pre-installed Kueue clusters (e.g. v0.10.x).
+const kueueFallbackAPIVersion = "v1beta1"
 
 // listKueueWorkloads queries Kueue Workload objects using v1beta2 first and transparently falls back
 // to v1beta1 strictly on NotFound/NoMatch errors for compatibility with older Kueue clusters.
@@ -54,7 +54,7 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 		LabelSelector: fmt.Sprintf("kueue.x-k8s.io/job-uid=%s", uid),
 	}
 	list := func(ver string) (*unstructured.UnstructuredList, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 		defer cancel()
 		return client.Resource(KueueGVR(ver, "workloads")).Namespace(ns).List(ctx, listOpts)
 	}
@@ -62,7 +62,7 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 	if err == nil || !IsNotFoundOrNoMatchError(err) {
 		return wlList, err
 	}
-	return list(KueueFallbackAPIVersion)
+	return list(kueueFallbackAPIVersion)
 }
 
 func ParseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
@@ -136,8 +136,8 @@ var kubeMetaCodecs = func() serializer.CodecFactory {
 }()
 
 const (
-	DefaultKubeClientTimeout = 15 * time.Second
-	DefaultKubeListTimeout   = 30 * time.Second
+	defaultKubeClientTimeout = 15 * time.Second
+	defaultKubeListTimeout   = 30 * time.Second
 	defaultKubeWriteTimeout  = 30 * time.Second
 	defaultKubeClientQPS     = 50
 	defaultKubeClientBurst   = 100
@@ -493,7 +493,7 @@ func DecodeUnstructured[T any](obj *unstructured.Unstructured) (*T, error) {
 // IsAPIVersionMissing reports whether err means the API group/version/resource itself is not served
 // by the apiserver (as opposed to a named object returning 404 NotFound).
 func IsAPIVersionMissing(err error) bool {
-	if IsNoMatchError(err) {
+	if isNoMatchError(err) {
 		return true
 	}
 	if !apierrors.IsNotFound(err) {
@@ -554,7 +554,7 @@ func (d *DefaultKubeClient) ListResources(gvr schema.GroupVersionResource, names
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	list, err := r.List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
@@ -572,7 +572,7 @@ func (d *DefaultKubeClient) GetResource(gvr schema.GroupVersionResource, namespa
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return r.Get(ctx, name, metav1.GetOptions{})
 }
@@ -588,7 +588,7 @@ func (d *DefaultKubeClient) DeleteResource(gvr schema.GroupVersionResource, name
 		bg := metav1.DeletePropagationBackground
 		opts.PropagationPolicy = &bg
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return r.Delete(ctx, name, opts)
 }
@@ -644,7 +644,7 @@ func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.Grou
 	if d.discClient == nil {
 		return schema.GroupVersionResource{}, false, fmt.Errorf("%w: cannot resolve resource mapping for %s", errDiscClientUninitialized, gvk)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	gv := gvk.GroupVersion()
 	list, err := d.discClient.DiscoverGroupVersionResources(ctx, gv.String())

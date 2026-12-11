@@ -22,7 +22,7 @@ import (
 	"strings"
 )
 
-var DefaultTPUHardwareResolver = gceTPUHardwareResolver{}
+var defaultTPUHardwareResolver = gceTPUHardwareResolver{}
 
 // gceTPUFamilies centralizes GCE/GKE/TPU-slice family tokens and observed cluster-label shorthands
 // (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to gceTPUHardwareResolver
@@ -111,7 +111,7 @@ func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
 }
 
 func resolveFallbackTPUChips(machineType string) int {
-	if chips := DefaultTPUHardwareResolver.ChipsPerNode(machineType); chips > 0 {
+	if chips := defaultTPUHardwareResolver.ChipsPerNode(machineType); chips > 0 {
 		return chips
 	}
 	return 4
@@ -333,7 +333,7 @@ func g2GPUCountFromVCPUs(vcpuStr string) (count int, ok, defaulted bool) {
 
 func inferFallbackGPUCount(machineType string) (count int, isGPU, defaulted bool) {
 	trimmed := strings.TrimSpace(machineType)
-	if _, ok := NormalizeGPUResourceName(trimmed); ok {
+	if _, ok := normalizeGPUResourceName(trimmed); ok {
 		return 1, true, true
 	}
 	if strings.Contains(trimmed, "/") {

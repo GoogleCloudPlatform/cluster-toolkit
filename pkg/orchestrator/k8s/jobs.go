@@ -261,7 +261,7 @@ func (c *Client) reportWorkloadTerminal(workloadName, clusterName, ns, jobConsol
 		if jobConsoleLink != "" {
 			logging.Error("Job '%s' finished with status '%s'. Check details in the Cloud Console: %s", workloadName, terminalState, jobConsoleLink)
 		} else {
-			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.JobCLIFlags(clusterName, ns))
+			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.jobCLIFlags(clusterName, ns))
 		}
 		return fmt.Errorf("job completed unsuccessfully with status: %s", terminalState)
 	}
@@ -356,8 +356,8 @@ const (
 	// name on line 1 (tab-separated), followed by "<replicas> <parallelism>\t<container names>" per replicated job.
 	jobSetInfoJSONPath = `{.status.terminalState}{"\t"}{.status.conditions[?(@.type=="Suspended")].status}{"\t"}{.spec.replicatedJobs[0].name}{"\n"}{range .spec.replicatedJobs[*]}{.replicas}{" "}{.template.spec.parallelism}{"\t"}{.template.spec.template.spec.initContainers[*].name}{" "}{.template.spec.template.spec.containers[*].name}{"\n"}{end}`
 
-	// OrphanedTier3ServiceStatus marks a leftover standalone gcluster headless Service whose Job is gone.
-	OrphanedTier3ServiceStatus = "orphaned-service"
+	// orphanedTier3ServiceStatus marks a leftover standalone gcluster headless Service whose Job is gone.
+	orphanedTier3ServiceStatus = "orphaned-service"
 )
 
 func workloadKindLabel(isBatchJob bool) string {
@@ -689,7 +689,7 @@ func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	podList, err := client.Resource(PodGVR).Namespace(ns).List(ctx, listOpts)
 	if err != nil {
@@ -723,10 +723,10 @@ func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (
 	return "Running", nil
 }
 
-// GetJobStatus checks whether a conflicting JobSet, batch/v1 Job, or headless Service named name already exists.
+// getJobStatus checks whether a conflicting JobSet, batch/v1 Job, or headless Service named name already exists.
 // When namespaceScopedOnly is true and c.Namespace is set, strict JobSet lookup queries only c.Namespace instead
 // of listing JobSets across all namespaces.
-func (c *Client) GetJobStatus(name string, namespaceScopedOnly bool) (string, error) {
+func (c *Client) getJobStatus(name string, namespaceScopedOnly bool) (string, error) {
 	client, err := c.GetDynamicClient()
 	if err != nil {
 		return "", err
@@ -751,7 +751,7 @@ func (c *Client) GetJobStatus(name string, namespaceScopedOnly bool) (string, er
 }
 
 func (c *Client) lookupJobSetConflict(client dynamic.Interface, name string, strict, namespaceScopedOnly bool) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	if c.Namespace != "" && (!strict || namespaceScopedOnly) {
 		return c.lookupNamespacedJobSetConflict(ctx, client, c.Namespace, name, strict)
@@ -787,7 +787,7 @@ func (c *Client) lookupNamespacedJobSetConflict(ctx context.Context, client dyna
 	obj, err := client.Resource(JobSetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if IsNotFoundOrNoMatchError(err) {
-			return "", IsNoMatchError(err), nil
+			return "", isNoMatchError(err), nil
 		}
 		if !strict && IsForbiddenError(err) {
 			return "", false, nil
@@ -805,7 +805,7 @@ func (c *Client) lookupBatchJobConflict(client dynamic.Interface, name string, s
 	if c.Namespace == "" {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return c.lookupNamespacedBatchJobConflict(ctx, client, c.Namespace, name, strict)
 }
@@ -834,7 +834,7 @@ func (c *Client) lookupServiceConflict(client dynamic.Interface, name string, ch
 	if c.Namespace == "" || name == "" {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	svc, err := client.Resource(ServiceGVR).Namespace(c.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -848,7 +848,7 @@ func (c *Client) lookupServiceConflict(client dynamic.Interface, name string, ch
 	}
 	if svc.GetLabels()[WorkloadLabel] == name && !isJobSetOwnedJob(svc) {
 		if checkOwnedOrphan {
-			return OrphanedTier3ServiceStatus, nil
+			return orphanedTier3ServiceStatus, nil
 		}
 		return "", nil
 	}
@@ -1032,7 +1032,7 @@ func (c *Client) followJobLogs(ns, name, selector string, allContainers bool, st
 		streamCount = max(streamCount, fresh) // pods created while the probe waited
 	}
 	args := buildKubectlLogsArgs(ns, selector, allContainers, true, streamCount, -1)
-	return c.KubectlStream(args...)
+	return c.kubectlStream(args...)
 }
 
 // buildKubectlLogsArgs leaves the container to kubectl unless allContainers is set. kubectl (1.24+) then reads the
@@ -1272,4 +1272,15 @@ func scaleExpectedStreams(livePods, liveStreams, expectedPods, expectedStreams i
 		streams = max(streams, expectedPods*perPod)
 	}
 	return max(expectedPods, streams)
+}
+
+// ValidateGKEMultiHostTier3 rejects multi-host TPU jobs without JobSet on GKE-labeled clusters unless a single
+// TPU node pool is pinned via cloud.google.com/gke-nodepool.
+func ValidateGKEMultiHostTier3(job *orchestrator.JobDefinition) error {
+	pinnedPool := strings.TrimSpace(job.NodeConstraint[GKENodePoolLabel])
+	if job.NodesPerSlice > 1 && (pinnedPool == "" || strings.Contains(pinnedPool, "|")) {
+		return fmt.Errorf("multi-host TPU workloads (nodes_per_slice=%d) without JobSet on GKE cannot guarantee intra-node-pool pod co-scheduling and may split pods across TPU node pools; install/enable JobSet (or unset %s if set), or pin a single TPU node pool via --node-constraint %s=<node-pool>",
+			job.NodesPerSlice, DisableJobSetEnvVar, GKENodePoolLabel)
+	}
+	return nil
 }

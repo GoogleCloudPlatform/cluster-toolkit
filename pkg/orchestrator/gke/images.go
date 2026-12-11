@@ -237,12 +237,3 @@ func activeWorkloadImages(job orchestrator.JobDefinition, fullImageName, telemet
 	}
 	return images
 }
-
-// ambientTelemetryImage returns GCLUSTER_TELEMETRY_IMAGE unless --ml-diagnostics-image was given explicitly
-// (an explicit empty value opts out of the environment default, mirroring --image-pull-secret="").
-func ambientTelemetryImage(job orchestrator.JobDefinition) string {
-	if job.MLDiagnosticsImageSpecified {
-		return ""
-	}
-	return k8s.TelemetryImageFromEnv()
-}
