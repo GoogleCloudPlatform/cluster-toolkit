@@ -93,8 +93,8 @@ Each validator is described below:
   * FAIL: if any deployment variable is unused in the blueprint
 * `test_ml_diagnostics_region`
   * Inputs: none when implicit; optional `region` (string) when defined explicitly (if omitted, falls back to `vars.region` or `vars.zone`)
-  * Behavior: Runs offline before `test_project_exists` and does not require `project_id` or cloud credentials. When implicit, attaches automatically whenever a module enables `enable_ml_diagnostics_daemon`. Always non-blocking: logs a warning when the Google Cloud ML Diagnostics daemon is enabled in an unsupported region (or when an explicit `region` input is unsupported) and stays silent for supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`).
-  * Skip: Pass `--skip-validators=test_ml_diagnostics_region` or set `-l IGNORE` to silence warnings. See the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for setup details.
+  * Behavior: Runs offline before `test_project_exists` and does not require `project_id` or cloud credentials. When implicit, attaches automatically whenever a module enables `enable_ml_diagnostics_daemon` or evaluates a region/zone-gated default expression to `false`. Always non-blocking: logs a warning to stderr when the Google Cloud ML Diagnostics daemon is enabled in an unsupported region (or when an explicit `region` input is unsupported), prints an informational notice to stdout when a region/zone-gated default resolves to `false` in an unsupported region, and stays silent for supported regions (`asia-south1`, `europe-west1`, `us-central1`, `us-east1`, `us-east4`, `us-east5`, `us-west1`) or explicit `enable_ml_diagnostics_daemon: false`.
+  * Skip: Pass `--skip-validators=test_ml_diagnostics_region` or set `-l IGNORE` to silence notices and warnings. See the [ML Diagnostics overview](https://docs.cloud.google.com/tpu/docs/ml-diagnostics/overview) for setup details.
 
 ### Explicit Blueprint Validators
 

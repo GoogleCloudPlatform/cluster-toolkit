@@ -40,7 +40,6 @@ cli_deployment_vars:
   authorized_cidr: "{{ build_ip.stdout }}/32"
   user_namespace: ai-workloads
   spot: "{{ enable_spot | default(true) }}"
-  enable_ml_diagnostics_daemon: "{{ enable_ml_diagnostics_daemon | bool | string | lower }}"
 custom_vars:
   project: "{{ project }}"
   user_namespace: ai-workloads

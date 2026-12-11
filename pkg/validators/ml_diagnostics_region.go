@@ -17,6 +17,7 @@ package validators
 import (
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,6 +38,14 @@ var (
 	gcpZoneRegex = regexp.MustCompile(`^([a-z]+-[a-z0-9]+[0-9]+)-[a-z][a-z0-9]*$`)
 )
 
+type daemonSettingState uint8
+
+const (
+	daemonSettingIgnored daemonSettingState = iota
+	daemonSettingEnabled
+	daemonSettingRegionDefaultDisabled
+)
+
 // MLDiagnosticsDaemonSupportedRegions returns a fresh sorted slice of the
 // Google Cloud regions currently supported by the Google Cloud ML Diagnostics daemon.
 func MLDiagnosticsDaemonSupportedRegions() []string {
@@ -55,15 +64,66 @@ func evalZoneRegion(bp config.Blueprint, val cty.Value) string {
 	return extractRegionFromZone(z)
 }
 
-// isMLDiagnosticsDaemonOn reports whether val evaluates to a known truthy bool
-// or string (matching Terraform boolean coercion).
-func isMLDiagnosticsDaemonOn(bp config.Blueprint, val cty.Value) bool {
-	v := evalUnmarked(bp, val)
-	if v == cty.NilVal || !v.IsKnown() || v.IsNull() || (v.Type() != cty.Bool && v.Type() != cty.String) {
+func unwrapDaemonGlobalRefs(bp config.Blueprint, val cty.Value) (cty.Value, bool) {
+	visited := map[string]struct{}{}
+	for {
+		if val == cty.NilVal {
+			return cty.NilVal, false
+		}
+		name := directGlobalRefName(val)
+		if name == "" || name == "region" || name == "zone" || !bp.Vars.Has(name) {
+			return val, true
+		}
+		if _, seen := visited[name]; seen {
+			return cty.NilVal, false
+		}
+		visited[name] = struct{}{}
+		val = bp.Vars.Get(name)
+	}
+}
+
+// isRegionGatedDaemonExpr returns true when val (directly or via global variable
+// references) is an HCL expression referencing only vars.region and/or vars.zone.
+func isRegionGatedDaemonExpr(bp config.Blueprint, val cty.Value) bool {
+	unwrapped, ok := unwrapDaemonGlobalRefs(bp, val)
+	if !ok {
 		return false
 	}
+	expr, ok := config.IsExpressionValue(unwrapped)
+	if !ok || len(expr.References()) == 0 {
+		return false
+	}
+	for _, ref := range expr.References() {
+		if !ref.GlobalVar || (ref.Name != "region" && ref.Name != "zone") {
+			return false
+		}
+	}
+	return true
+}
+
+func evalMLDiagnosticsDaemonBool(bp config.Blueprint, val cty.Value) (bool, bool) {
+	v := evalUnmarked(bp, val)
+	if v == cty.NilVal || !v.IsKnown() || v.IsNull() || (v.Type() != cty.Bool && v.Type() != cty.String) {
+		return false, false
+	}
 	converted, err := convert.Convert(v, cty.Bool)
-	return err == nil && converted.IsKnown() && !converted.IsNull() && converted.True()
+	if err != nil || !converted.IsKnown() || converted.IsNull() {
+		return false, false
+	}
+	return converted.True(), true
+}
+
+func classifyDaemonSetting(bp config.Blueprint, val cty.Value) daemonSettingState {
+	isRegionGated := isRegionGatedDaemonExpr(bp, val)
+	if on, ok := evalMLDiagnosticsDaemonBool(bp, val); ok {
+		if on {
+			return daemonSettingEnabled
+		}
+		if isRegionGated {
+			return daemonSettingRegionDefaultDisabled
+		}
+	}
+	return daemonSettingIgnored
 }
 
 func moduleSourceMatches(source, suffix string) bool {
@@ -120,7 +180,7 @@ func defaultMLDiagnosticsRegionValidators(bp config.Blueprint) []config.Validato
 	needs := false
 	bp.WalkModulesSafe(func(_ config.ModulePath, m *config.Module) {
 		if !needs && m.Settings.Has(enableMLDiagnosticsDaemonSetting) &&
-			isMLDiagnosticsDaemonOn(bp, m.Settings.Get(enableMLDiagnosticsDaemonSetting)) {
+			classifyDaemonSetting(bp, m.Settings.Get(enableMLDiagnosticsDaemonSetting)) != daemonSettingIgnored {
 			needs = true
 		}
 	})
@@ -170,25 +230,36 @@ func testMLDiagnosticsRegion(bp config.Blueprint, inputs config.Dict) error {
 		return runExplicitMLDiagnosticsRegionValidator(bp, inputs)
 	}
 
-	seen := map[string]struct{}{}
-	var unsupported []string
+	warned := map[string]struct{}{}
+	defaultDisabled := map[string]struct{}{}
 	bp.WalkModulesSafe(func(_ config.ModulePath, m *config.Module) {
-		if !m.Settings.Has(enableMLDiagnosticsDaemonSetting) ||
-			!isMLDiagnosticsDaemonOn(bp, m.Settings.Get(enableMLDiagnosticsDaemonSetting)) {
+		if !m.Settings.Has(enableMLDiagnosticsDaemonSetting) {
+			return
+		}
+		state := classifyDaemonSetting(bp, m.Settings.Get(enableMLDiagnosticsDaemonSetting))
+		if state == daemonSettingIgnored {
 			return
 		}
 		region := resolveMLDiagnosticsModuleRegion(bp, *m)
 		if region == "" || slices.Contains(mlDiagnosticsDaemonSupportedRegions, region) {
 			return
 		}
-		if _, dup := seen[region]; !dup {
-			seen[region] = struct{}{}
-			unsupported = append(unsupported, region)
+		if state == daemonSettingEnabled {
+			warned[region] = struct{}{}
+		} else {
+			defaultDisabled[region] = struct{}{}
 		}
 	})
-	slices.Sort(unsupported)
-	for _, region := range unsupported {
+	for _, region := range slices.Sorted(maps.Keys(warned)) {
 		warnUnsupportedMLDiagnosticsRegion(region)
+	}
+	for _, region := range slices.Sorted(maps.Keys(defaultDisabled)) {
+		if _, alreadyWarned := warned[region]; !alreadyWarned {
+			logging.Info(
+				"Google Cloud ML Diagnostics daemon defaults to disabled in region %q (supported regions: %s). See %s. To explicitly enable it anyway, set enable_ml_diagnostics_daemon: true in your deployment variables.",
+				region, strings.Join(mlDiagnosticsDaemonSupportedRegions, ", "), mlDiagnosticsDocsURL,
+			)
+		}
 	}
 	return nil
 }
