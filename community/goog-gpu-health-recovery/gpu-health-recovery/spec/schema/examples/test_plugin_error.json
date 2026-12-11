@@ -1,0 +1,7 @@
+{
+  "schema_version": "v1",
+  "error": {
+    "reason": "health-validation produced no verdict after 3 attempts: last exit code 2",
+    "raw_output": "{\"tool_info\":{\"catalog_version\":\"\",\"binary_version\":\"v0.3.3\"},\"node_verdict\":null}"
+  }
+}
