@@ -114,7 +114,7 @@ deployment_groups:
       runners:
       # Allow non-root users to access NVIDIA GPU performance counters for profiling (e.g. Nsight)
       - type: data
-        destination: /etc/modprobe.d/nvidia-profiling.conf
+        destination: /etc/modprobe.d/zz-nvidia-profiling.conf
         content: |
           options nvidia NVreg_RestrictProfilingToAdminUsers=0
       - type: ansible-local
