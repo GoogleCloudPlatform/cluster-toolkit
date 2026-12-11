@@ -12,7 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Requires Cluster Toolkit (gcluster) v1.109.0 or later.
 blueprint_name: alpha-evolve-platform
+
+validators:
+- validator: test_apis_enabled
+  # Upstream artifact-registry and pubsub metadata declare unused APIs
+  # (accesscontextmanager, secretmanager, bigquery) not enabled by
+  # alpha-evolve-infra.yaml; keep all other blueprint validators active.
+  skip: true
 
 vars:
   # === GCP Project & Deployment Infrastructure ===
@@ -31,7 +39,7 @@ vars:
 
   # === AlphaEvolve API Config ===
   concurrency: 4 # number of concurrent candidates to AlphaEvolve will generate at one time.
-  # See supported models: https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/reference-guide/api-reference#supported_models
+  # See supported models: https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/reference-guide/api-reference#supported-models
   model: gemini-3.8-flash
   max_programs_generated: 100 # max number of programs AE API will generate in total
   max_duration: 6 # Absolute maximum wall-clock lifespan of the experiment run in hours (valid range: 1 to 24)
@@ -174,6 +182,7 @@ deployment_groups:
       project_id: $(vars.project_id)
       topic: $(vars.infra_deployment_name)-batch-notifications
       create_topic: false
+      grant_token_creator: false
       pull_subscriptions:
       - name: $(vars.deployment_name)-subscription
         filter: 'hasPrefix(attributes.JobName, "projects/$(project-info.project_number)/locations/$(vars.region)/jobs/$(vars.deployment_name)-")'
