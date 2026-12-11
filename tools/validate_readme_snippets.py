@@ -330,7 +330,14 @@ NESTED_OBJECT_KEYS: dict[tuple[str, str], set[str]] = {
     ("modules/management/kubectl-apply", "nvidia_dra_driver"): {
         "accelerator_type",
         "install",
+        "tolerations",
         "version",
+    },
+    ("modules/management/kubectl-apply", "nvidia_dra_driver.tolerations"): {
+        "effect",
+        "key",
+        "operator",
+        "value",
     },
     ("modules/management/kubectl-apply", "gib"): {
         "install",

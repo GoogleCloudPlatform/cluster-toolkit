@@ -239,6 +239,83 @@ module "install_k8s_aibom" {
   depends_on   = [var.gke_cluster_exists, module.install_k8s_aibom_crds, module.configure_kueue]
 }
 
+locals {
+  nvidia_dra_driver_default_tolerations = [
+    tomap({
+      key      = "nvidia.com/gpu"
+      operator = "Equal"
+      value    = "present"
+      effect   = "NoSchedule"
+    }),
+    tomap({
+      key      = "kubernetes.io/arch"
+      operator = "Equal"
+      value    = "arm64"
+      effect   = "NoSchedule"
+    }),
+  ]
+
+  nvidia_dra_driver_tolerations = distinct(concat(
+    local.nvidia_dra_driver_default_tolerations,
+    [
+      for t in(try(var.nvidia_dra_driver.tolerations, null) != null ? var.nvidia_dra_driver.tolerations : []) :
+      tomap({ for tk, tv in t : tk => tv if tv != null })
+    ]
+  ))
+
+  nvidia_dra_driver_values = !local.install_nvidia_dra_driver ? "" : yamlencode({
+    nvidiaDriverRoot = "/home/kubernetes/bin/nvidia"
+    resources = {
+      gpus = {
+        enabled = false
+      }
+    }
+    controller = {
+      affinity = {
+        nodeAffinity = {
+          requiredDuringSchedulingIgnoredDuringExecution = {
+            nodeSelectorTerms = [
+              {
+                matchExpressions = [
+                  {
+                    key      = "nvidia.com/gpu"
+                    operator = "DoesNotExist"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+    kubeletPlugin = {
+      affinity = {
+        nodeAffinity = {
+          requiredDuringSchedulingIgnoredDuringExecution = {
+            nodeSelectorTerms = [
+              {
+                matchExpressions = [
+                  {
+                    key      = "cloud.google.com/gke-accelerator"
+                    operator = "In"
+                    values   = [var.nvidia_dra_driver.accelerator_type]
+                  },
+                  {
+                    key      = "kubernetes.io/arch"
+                    operator = "In"
+                    values   = ["arm64"]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+      tolerations = local.nvidia_dra_driver_tolerations
+    }
+  })
+}
+
 module "install_nvidia_dra_driver" {
   count      = local.install_nvidia_dra_driver ? 1 : 0
   depends_on = [module.kubectl_apply_manifests, var.gke_cluster_exists, module.configure_kueue]
@@ -251,50 +328,7 @@ module "install_nvidia_dra_driver" {
   namespace        = "nvidia-dra-driver-gpu"              # The target namespace
   create_namespace = true                                 # Equivalent to --create-namespace
 
-  # Use the 'values' argument to pass the YAML content
-  # This corresponds to the -f <(cat <<EOF ... EOF) part
-  values_yaml = [<<EOF
-      nvidiaDriverRoot: /home/kubernetes/bin/nvidia
-      resources:
-        gpus:
-          enabled: false
-
-      controller:
-        affinity:
-            nodeAffinity:
-              requiredDuringSchedulingIgnoredDuringExecution:
-                nodeSelectorTerms:
-                - matchExpressions:
-                  - key: "nvidia.com/gpu"
-                    operator: "DoesNotExist"
-
-      kubeletPlugin:
-        affinity:
-          nodeAffinity:
-            requiredDuringSchedulingIgnoredDuringExecution:
-              nodeSelectorTerms:
-                - matchExpressions:
-                    - key: cloud.google.com/gke-accelerator
-                      operator: In
-                      values:
-                        - ${var.nvidia_dra_driver.accelerator_type}
-                    - key: kubernetes.io/arch
-                      operator: In
-                      values:
-                        - arm64
-
-        tolerations:
-          - key: nvidia.com/gpu
-            operator: Equal
-            value: present
-            effect: NoSchedule
-          - key: kubernetes.io/arch
-            operator: Equal
-            value: arm64
-            effect: NoSchedule
-
-      EOF
-  ]
+  values_yaml = [local.nvidia_dra_driver_values]
 
   atomic          = true
   cleanup_on_fail = true
