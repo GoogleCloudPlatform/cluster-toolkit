@@ -140,6 +140,10 @@ check_vm_capacity() {
 		--min-count="${MIN_NODES}"
 	)
 
+	if [[ "${MACHINE_TYPE}" =~ ^(t2a|c4a)- ]]; then
+		gcloud_cmd+=(--image-family="debian-12-arm64" --image-project="debian-cloud")
+	fi
+
 	if [[ "${provisioning_model}" == "SPOT" ]]; then
 		gcloud_cmd+=(--instance-termination-action="${TERMINATION_ACTION}")
 	else
@@ -316,6 +320,76 @@ check_lustre_quota() {
 		return 1
 	fi
 }
+
+NETAPP_QUOTA_ID="FlexStoragePoolCapacityGiBPerRegion"
+declare -A NETAPP_QUOTA_CACHE
+check_netapp_quota() {
+	local region=$1
+	local required_capacity=${REQUIRED_NETAPP_GB:-0}
+
+	if [[ "$required_capacity" -le 0 ]]; then
+		return 0
+	fi
+
+	if [[ -n "${NETAPP_QUOTA_CACHE[$region]:-}" ]]; then
+		return "${NETAPP_QUOTA_CACHE[$region]}"
+	fi
+
+	if [[ "${NETAPP_QUOTA_INFO_FETCHED}" != "true" ]]; then
+		echo "WARN: Could not fetch NetApp quota limit (${NETAPP_QUOTA_ID}) for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
+	local limit
+	if ! limit=$(jq -r --arg region "$region" '
+		[.[].dimensionsInfos[]? | select((.dimensions?.region? // "") == $region) | (.details?.value? // "0") | tonumber] as $exact |
+		[.[].dimensionsInfos[]? | select((.applicableLocations? // []) | index($region) != null) | (.details?.value? // "0") | tonumber] as $fallback |
+		(if ($exact | length) > 0 then $exact else $fallback end) as $vals |
+		if ($vals | length) == 0 then empty
+		else ([$vals[] | select(. >= 0)] | if length > 0 then (min | floor) else -1 end)
+		end
+	' <<<"${NETAPP_QUOTA_INFO_JSON}" 2>/dev/null) || [[ -z "$limit" ]]; then
+		echo "WARN: Could not fetch NetApp quota limit (${NETAPP_QUOTA_ID}) for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
+	if [[ "${limit}" -lt 0 ]]; then
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
+	if [[ "${limit}" -eq 0 ]]; then
+		echo "INFO: NetApp quota limit (${NETAPP_QUOTA_ID}) for $region is explicitly 0. Skipping zone."
+		NETAPP_QUOTA_CACHE[$region]=1
+		return 1
+	fi
+
+	if [[ "${NETAPP_STORAGE_POOLS_FETCHED}" != "true" ]]; then
+		echo "WARN: Could not list NetApp storage pools for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
+	local usage
+	if ! usage=$(jq -r --arg region "$region" '([.[]? | select((.name? // "" | split("/")[3]? // "") as $loc | ($loc | length > 0) and ($loc == $region or ($loc | startswith($region + "-")))) | select(((.serviceLevel? // "") | ascii_upcase) == "FLEX") | .capacityGib | select(. != null) | tonumber] | add // 0) | floor' <<<"${NETAPP_STORAGE_POOLS_JSON}" 2>/dev/null) || [[ -z "$usage" ]]; then
+		echo "WARN: Failed to parse NetApp storage pools usage for $region. Failing-open and assuming capacity exists." >&2
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	fi
+
+	local remaining=$((limit - usage))
+	if [[ "$remaining" -ge "$required_capacity" ]]; then
+		NETAPP_QUOTA_CACHE[$region]=0
+		return 0
+	else
+		echo "INFO: Insufficient NetApp quota (FLEX/${NETAPP_QUOTA_ID}) in $region (Limit: $limit, Usage: $usage, Required: $required_capacity)."
+		NETAPP_QUOTA_CACHE[$region]=1
+		return 1
+	fi
+}
+
 declare -A CPU_QUOTA_CACHE
 check_cpu_quota() {
 	local region=$1
@@ -401,6 +475,51 @@ if [[ "${CHECK_LUSTRE:-false}" == "true" ]]; then
 	fi
 fi
 
+NETAPP_ZONES=""
+NETAPP_QUOTA_INFO_JSON=""
+NETAPP_QUOTA_INFO_FETCHED=""
+NETAPP_STORAGE_POOLS_JSON=""
+NETAPP_STORAGE_POOLS_FETCHED=""
+if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
+	echo "INFO: Fetching available NetApp Volumes locations and quota data..."
+	netapp_err_file=$(mktemp)
+	if ! netapp_loc_json=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="json" 2>"${netapp_err_file}"); then
+		echo "ERROR: Failed to fetch available NetApp locations: $(<"${netapp_err_file}")" >&2
+		rm -f "${netapp_err_file}"
+		exit 1
+	fi
+	if ! NETAPP_ZONES=$(jq -r '
+		.[]? |
+		select(
+			((.metadata?.supportedServiceLevels? // []) | index("FLEX") != null) and
+			((.metadata?.flexPerformanceTier? // "") != "LIMITED") and
+			(((.metadata?.supportedFlexPerformance? // []) | length == 0) or any((.metadata?.supportedFlexPerformance? // [])[]; . == "FLEX_PERFORMANCE_DEFAULT" or . == "FLEX_PERFORMANCE_CUSTOM"))
+		) | (.locationId // ((.name? // "") | split("/")[3]? // empty))
+	' <<<"${netapp_loc_json}" 2>"${netapp_err_file}"); then
+		echo "ERROR: Failed to parse NetApp locations JSON: $(<"${netapp_err_file}")" >&2
+		rm -f "${netapp_err_file}"
+		exit 1
+	fi
+
+	if NETAPP_QUOTA_INFO_JSON=$(gcloud beta quotas info list --service=netapp.googleapis.com --project="${PROJECT_ID}" \
+		--filter="quotaId=${NETAPP_QUOTA_ID}" --format="json" 2>"${netapp_err_file}"); then
+		NETAPP_QUOTA_INFO_FETCHED="true"
+	else
+		echo "WARN: Failed to fetch NetApp quota info (${NETAPP_QUOTA_ID}): $(<"${netapp_err_file}")" >&2
+		NETAPP_QUOTA_INFO_JSON=""
+		NETAPP_QUOTA_INFO_FETCHED="false"
+	fi
+
+	if NETAPP_STORAGE_POOLS_JSON=$(gcloud netapp storage-pools list --location="-" --project="${PROJECT_ID}" --format="json" 2>"${netapp_err_file}"); then
+		NETAPP_STORAGE_POOLS_FETCHED="true"
+	else
+		echo "WARN: Failed to list NetApp storage pools: $(<"${netapp_err_file}")" >&2
+		NETAPP_STORAGE_POOLS_JSON=""
+		NETAPP_STORAGE_POOLS_FETCHED="false"
+	fi
+	rm -f "${netapp_err_file}"
+fi
+
 for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 	echo "INFO: Trying provisioning model: ${PROVISIONING_MODEL}"
 
@@ -440,6 +559,17 @@ for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 			fi
 			if ! check_lustre_quota "${ZONE}"; then
 				echo "INFO: Skipping ${ZONE} - Lustre quota check failed in zone ${ZONE}."
+				continue
+			fi
+		fi
+
+		if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
+			if ! echo "${NETAPP_ZONES}" | grep -Fx -q -e "${ZONE}" -e "${REGION}"; then
+				echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone or region."
+				continue
+			fi
+			if ! check_netapp_quota "${REGION}"; then
+				echo "INFO: Skipping ${ZONE} - NetApp quota check failed in region ${REGION}."
 				continue
 			fi
 		fi

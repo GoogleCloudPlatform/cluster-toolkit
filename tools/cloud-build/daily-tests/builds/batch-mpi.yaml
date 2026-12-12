@@ -82,6 +82,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -95,6 +96,8 @@ steps:
           - name: runner
             image: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/test-runner:$BUILD_ID
             env:
+            - name: PROJECT_ID
+              value: "$PROJECT_ID"
             - name: BUILD_ID
               value: "$BUILD_ID"
             - name: ANSIBLE_HOST_KEY_CHECKING
@@ -105,6 +108,24 @@ steps:
               value: "${_TEST_PREFIX}"
             - name: SPACK_CACHE_WRF
               value: "$$SPACK_CACHE_WRF"
+            - name: MACHINE_TYPE
+              value: "c2-standard-60"
+            - name: NUM_NODES
+              value: "2"
+            - name: MIN_NODES
+              value: "2"
+            - name: INSTANCE_PREFIX
+              value: "batchmpi"
+            - name: OPTIONS_GCS_PATH
+              value: "gs://hpc-ctk1357/batchoptions.txt"
+            - name: ENABLE_SPOT_FALLBACK
+              value: "true"
+            - name: CHECK_FILESTORE
+              value: "true"
+            - name: REQUIRED_FILESTORE_GB
+              value: "2560"
+            - name: REQUIRED_FILESTORE_TIER
+              value: "BASIC_SSD"
             - name: GCLUSTER_GCS_PATH
               value: "$$GCLUSTER_GCS_PATH"
             - name: TRIAGE_GCS_BUCKET
@@ -139,8 +160,7 @@ steps:
               RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              BUILD_ID_FULL=\$$BUILD_ID
-              BUILD_ID_SHORT=\$${BUILD_ID_FULL:0:6}
+              source /workspace/tools/cloud-build/wait_for_available_zone.sh
               bash tools/add_ttl_label.sh \$$SG_EXAMPLE
 
               sed -i "s/#   spack mirror add .*/spack mirror add --scope site gcs_cache \$${SPACK_CACHE_WRF//\//\\\/}/" \$$SG_EXAMPLE
@@ -151,10 +171,12 @@ steps:
               echo '    settings:'                                          >> \$$SG_EXAMPLE
               echo '      instance_name: \$(spack-builder.name[0])'         >> \$$SG_EXAMPLE
               echo '      timeout: 10800'                                   >> \$$SG_EXAMPLE
+              echo '      zone: \$(vars.zone)'                              >> \$$SG_EXAMPLE
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=\$$BUILD_ID" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/batch-mpi.yml" \
+                --extra-vars="region=\$${REGION} zone=\$${ZONE}" \
                 --extra-vars="triage_gcs_bucket_override=\$$TRIAGE_GCS_BUCKET" \
                 --extra-vars="triage_project_number_override=\$$TRIAGE_PROJECT_NUMBER" \
                 --extra-vars="triage_invoker_sa_override=\$$TRIAGE_INVOKER_SA" \

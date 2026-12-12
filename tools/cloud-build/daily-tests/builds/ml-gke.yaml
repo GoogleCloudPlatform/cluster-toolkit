@@ -78,6 +78,7 @@ steps:
     spec:
       suspend: true # Required for Kueue: the job must be created in suspended state for Kueue to manage it
       backoffLimit: 0
+      activeDeadlineSeconds: 14400
       template:
         metadata:
           annotations:
@@ -91,8 +92,26 @@ steps:
           - name: runner
             image: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/test-runner:$BUILD_ID
             env:
+            - name: PROJECT_ID
+              value: "$PROJECT_ID"
             - name: BUILD_ID
               value: "$BUILD_ID"
+            - name: MACHINE_TYPE
+              value: "g2-standard-4"
+            - name: NUM_NODES
+              value: "1"
+            - name: MIN_NODES
+              value: "1"
+            - name: INSTANCE_PREFIX
+              value: "mlgke"
+            - name: OPTIONS_GCS_PATH
+              value: "gs://hpc-ctk1357/mlgkeoptions.txt"
+            - name: ENABLE_SPOT_FALLBACK
+              value: "true"
+            - name: REQUIRED_CPU_QUOTA
+              value: "10"
+            - name: CPU_QUOTA_METRIC
+              value: "N2D_CPUS"
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "false"
             - name: ANSIBLE_CONFIG
@@ -133,19 +152,41 @@ steps:
               RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
+              source /workspace/tools/cloud-build/wait_for_available_zone.sh
 
               # adding vm to act as remote node
               echo '  - id: remote-node'                     >> \$$SG_EXAMPLE
               echo '    source: modules/compute/vm-instance' >> \$$SG_EXAMPLE
               echo '    use: [network1]'                     >> \$$SG_EXAMPLE
               echo '    settings:'                           >> \$$SG_EXAMPLE
-              echo '      machine_type: n2d-standard-2'       >> \$$SG_EXAMPLE
-              echo '      zone: asia-southeast1-b'           >> \$$SG_EXAMPLE
+              echo '      machine_type: n2d-standard-2'      >> \$$SG_EXAMPLE
+              echo "      zone: \$${ZONE}"                   >> \$$SG_EXAMPLE
 
-              echo '  - id: ubuntu_pool'                               >> \$$SG_EXAMPLE
-              echo '    source: modules/compute/gke-node-pool'         >> \$$SG_EXAMPLE
-              echo '    use: [gke_cluster]'                            >> \$$SG_EXAMPLE
-              echo '    settings: {name: ubuntu, image_type: UBUNTU_CONTAINERD, host_maintenance_interval: AS_NEEDED}' >> \$$SG_EXAMPLE
+              echo '  - id: ubuntu_pool'                        >> \$$SG_EXAMPLE
+              echo '    source: modules/compute/gke-node-pool'  >> \$$SG_EXAMPLE
+              echo '    use: [gke_cluster]'                     >> \$$SG_EXAMPLE
+              echo '    settings:'                              >> \$$SG_EXAMPLE
+              echo '      name: ubuntu'                         >> \$$SG_EXAMPLE
+              echo '      image_type: UBUNTU_CONTAINERD'        >> \$$SG_EXAMPLE
+              echo '      machine_type: e2-standard-4'          >> \$$SG_EXAMPLE
+              echo '      host_maintenance_interval: AS_NEEDED' >> \$$SG_EXAMPLE
+
+              python3 -c '
+              import sys, yaml
+              path = sys.argv[1]
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              cluster = next(
+                  m for g in data.get("deployment_groups", [])
+                  for m in g.get("modules", [])
+                  if m.get("id") == "gke_cluster"
+              )
+              settings = cluster.setdefault("settings", {})
+              settings["system_node_pool_machine_type"] = "n2d-standard-4"
+              settings["system_node_pool_zones"] = "\$(vars.zones)"
+              with open(path, "w") as f:
+                  yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
+              ' "\$$SG_EXAMPLE"
 
               IP=\$(curl ifconfig.me)
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$SG_EXAMPLE
@@ -154,6 +195,7 @@ steps:
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/base-integration-test.yml \
                 --user="$$OSLOGIN_USER" --extra-vars="project=$PROJECT_ID build=$$BUILD_ID_SHORT full_build_id=$BUILD_ID" \
                 --extra-vars="@tools/cloud-build/daily-tests/tests/ml-gke.yml" \
+                --extra-vars="region=\$${REGION} zone=\$${ZONE}" \
                 --extra-vars="triage_gcs_bucket_override=$$TRIAGE_GCS_BUCKET" \
                 --extra-vars="triage_project_number_override=$$TRIAGE_PROJECT_NUMBER" \
                 --extra-vars="triage_invoker_sa_override=$$TRIAGE_INVOKER_SA" \
