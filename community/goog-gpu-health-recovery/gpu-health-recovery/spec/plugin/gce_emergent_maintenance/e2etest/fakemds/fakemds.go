@@ -235,7 +235,14 @@ func (s *Server) nextStepLocked(path string) Step {
 		return step
 	}
 	if path != Path {
-		return Step{Status: http.StatusNotFound, Body: "fakemds: no route for " + path}
+		return Step{
+			Status: http.StatusNotFound,
+			Body:   "fakemds: route not found",
+			Header: map[string]string{
+				"Content-Type":           "text/plain; charset=utf-8",
+				"X-Content-Type-Options": "nosniff",
+			},
+		}
 	}
 	if len(s.steps) == 0 {
 		return Step{Status: http.StatusInternalServerError, Body: "fakemds: no steps scripted"}
