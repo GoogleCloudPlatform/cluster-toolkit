@@ -183,12 +183,7 @@ modules. For support with the underlying modules, see the instructions in the
 
 ## Modules
 
-| Name | Source | Version |
-| ---- | ------ | ------- |
-| <a name="module_fallback_gpu"></a> [fallback\_gpu](#module\_fallback\_gpu) | ../../../../modules/internal/gpu-definition | n/a |
-| <a name="module_fallback_instance_validation"></a> [fallback\_instance\_validation](#module\_fallback\_instance\_validation) | ../../../../modules/internal/instance_validations | n/a |
-| <a name="module_gpu"></a> [gpu](#module\_gpu) | ../../../../modules/internal/gpu-definition | n/a |
-| <a name="module_instance_validation"></a> [instance\_validation](#module\_instance\_validation) | ../../../../modules/internal/instance_validations | n/a |
+No modules.
 
 ## Resources
 

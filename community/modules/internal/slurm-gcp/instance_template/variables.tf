@@ -21,6 +21,13 @@ variable "project_id" {
   description = "Project ID to create resources in."
 }
 
+variable "service_account_email_provided" {
+  type        = bool
+  description = "When true, service_account.email is guaranteed non-null by the caller so per-template project lookup is skipped."
+  default     = false
+  nullable    = false
+}
+
 variable "on_host_maintenance" {
   type        = string
   description = "Instance availability Policy"
