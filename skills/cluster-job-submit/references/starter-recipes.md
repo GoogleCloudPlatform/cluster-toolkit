@@ -230,7 +230,7 @@ Otherwise, create the Secret (gated) without echoing the token:
 )
 ```
 
-Prefer any native secret flag in live `gcluster job submit --help`. Otherwise, render with `--dry-run-out` (`mkdir -p ./out` avoids a prompt; mode `0644`, never embed raw tokens) and patch `valueFrom.secretKeyRef`:
+Prefer any native secret flag in live `gcluster job submit --help`. Otherwise, render with gated `--dry-run-out` (`mkdir -p ./out` avoids a prompt; mode `0644`, never embed raw tokens) and patch `valueFrom.secretKeyRef`:
 
 ```bash
 mkdir -p ./out
@@ -265,7 +265,7 @@ Before `kubectl apply`, **preserve `gcluster.google.com/workload: llama-finetune
 
 ## 8. Multi-Node GPU RDMA/gIB & `ComputeDomain` Patching
 
-Unless live `gcluster job submit --help` (or a user-confirmed `--dry-run-out`) injects RDMA/`ComputeDomain` natively, default templates omit GPUDirect RDMA/gIB `hostPath` volumes, DRANET `rdma` claims, and NVIDIA DRA `ComputeDomain` objects:
+Unless live `gcluster job submit --help` shows native RDMA/`ComputeDomain` flags (never run `--dry-run-out` yourself to check), default templates omit GPUDirect RDMA/gIB `hostPath` volumes, DRANET `rdma` claims, and NVIDIA DRA `ComputeDomain` objects:
 
 - **`a3-highgpu` / `a3-megagpu`:** Start from `examples/gke-<family>/nccl-*.yaml`, or merge RDMA annotations, env vars, and `hostPath` volumes into `--dry-run-out` output.
 - **`a3-ultragpu` / `a4`:** Default `enable_dranet: true`; add DRANET `rdma` DRA `resourceClaims` (`default-rdma`) from `examples/gke-<family>/nccl-jobset-example.yaml` plus RDMA annotations, env vars, and `hostPath` volumes.
