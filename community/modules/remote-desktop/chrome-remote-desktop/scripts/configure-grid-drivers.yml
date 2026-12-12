@@ -16,6 +16,11 @@
 - name: Ensure nvidia grid drivers and other binaries are installed
   hosts: localhost
   become: true
+  # Keep needrestart in list-only mode so apt/gdebi upgrades do not restart
+  # google-guest-agent or logging daemons while startup scripts are running.
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
   vars:
     dist_settings:
       bullseye:
