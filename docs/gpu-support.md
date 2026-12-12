@@ -113,6 +113,28 @@ information, see the SchedMD documentation:
 [slurm-gcp]: https://github.com/GoogleCloudPlatform/slurm-gcp
 [cloud_parameters]: https://github.com/GoogleCloudPlatform/hpc-toolkit/tree/main/community/modules/scheduler/schedmd-slurm-gcp-v6-controller#input_cloud_parameters
 
+## Non-root GPU Profiling
+
+Dedicated-GPU Packer blueprints configure
+`/etc/modprobe.d/zz-nvidia-profiling.conf` with
+`options nvidia NVreg_RestrictProfilingToAdminUsers=0` so non-root users can
+access GPU hardware performance counters with tools such as Nsight Systems
+(`nsys`) and Nsight Compute (`ncu`).
+
+* **Security tradeoff ([CVE-2018-6260](https://github.com/advisories/GHSA-ppf8-x3x5-v226)):**
+  This relaxes NVIDIA's default admin-only restriction. Because the Slurm GPU
+  blueprints default to `exclusive: false`, multiple users may share a GPU
+  node unless configured otherwise. For strict multi-tenant isolation, either
+  remove `/etc/modprobe.d/zz-nvidia-profiling.conf` (or set
+  `NVreg_RestrictProfilingToAdminUsers=1`) in your image build, or set
+  `exclusive: true` on the Slurm partition.
+* **Existing clusters:** Clusters that pass `--skip` on the Packer image
+  group will not pick up this setting automatically; rebuild the Packer image
+  to apply it. On `a4x-vm.yaml`, updating the boot image replaces running VMs.
+* **Fractional vGPUs:** Guest-side configuration alone does not enable
+  performance counter profiling on fractional vGPUs (such as
+  `ml-slurm-g4-vgpu.yaml`), which require host-side enablement.
+
 ## Further Reading
 
 * [Cloud GPU Documentation](https://cloud.google.com/compute/docs/gpus/)
