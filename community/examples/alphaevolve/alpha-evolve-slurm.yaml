@@ -1,0 +1,583 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Requires Cluster Toolkit (gcluster) v1.108.0 or later.
+blueprint_name: alpha-evolve-slurm
+
+vars:
+  # Keep user_experiment_name <= 15 chars so <deployment_name>-eval-sa (ae-slm-<exp>-eval-sa)
+  # stays within GCP's 30-character service account ID ceiling (-mgmt <= 27, -login <= 28).
+  slurm_deployment_prefix: ae-slm
+  user_experiment_name: experiment-1
+  deployment_name: $(vars.slurm_deployment_prefix)-$(vars.user_experiment_name)
+  slurm_cluster_name: aeexp1 # unique <= 10 lowercase alphanumeric chars per concurrent cluster
+  zone: $(vars.region)-a
+  cloud_build_service_account: "$(vars.infra_deployment_name)-build-sa@$(vars.project_id).iam.gserviceaccount.com"
+  controller_service_account: "$(vars.infra_deployment_name)-ctrl-sa@$(vars.project_id).iam.gserviceaccount.com"
+
+  # === Shared Experiment Config (duplicated from alpha-evolve-experiment.yaml) ===
+  cloud_build_dir: "solutions/alphaevolve"
+  cloud_build_path: $(ghpc_stage("./build/cloud-build.yaml.tfpl"))
+  base_evaluator_image: python:3.12-slim-bookworm
+  example_dir: "user_examples/adaptive_sort_cpp"
+  is_example_dir_local: false
+  mount_path: "/mnt/disks/share"
+  programs_dir: "program_candidates"
+  concurrency: 4
+  model: gemini-3.8-flash
+  max_programs_generated: 100
+  max_programs_evaluated: 20
+  num_samplers: 4
+  poll_interval: 4
+  max_duration: 6
+  idle_timeout: 5
+  max_duration_seconds: 3600
+
+  # === Slurm Cluster & Evaluator Config ===
+  controller_disk_size_gb: 150
+  slurm_partition: evalcpu # lowercase alphanumeric <= 14 chars
+  eval_machine_type: n2-standard-4 # with threads_per_core=1, Slurm exposes physical cores (half of vCPUs on SMT shapes)
+  # Boot disk type for evaluator nodes (default pd-standard). Override for shapes
+  # that reject pd-standard: pd-balanced or pd-ssd for g2-* (g2-* also rejects
+  # hyperdisk-balanced); hyperdisk-balanced for c3-*, c4-*, c4a-*, h3-*, a3-*,
+  # and a4-* (pd-balanced/pd-ssd also work on c3-*, a3-highgpu-*, a3-megagpu-*,
+  # and pd-balanced works on h3-*).
+  eval_disk_type: pd-standard
+  # Override to {threads_per_core: null} (or {}) for non-SMT or shared-core shapes
+  # (c4a-*, t2a-*, t2d-*, h3-*, shared-core e2-*); a top-level null var is rejected by gcluster.
+  eval_advanced_machine_features:
+    threads_per_core: 1
+  eval_max_nodes: 16
+  eval_partition_exclusive: false
+  eval_partition_suspend_time: 300
+  # Default x86_64 CPU Slurm image pinned consistently across controller, login,
+  # and nodesets so all cluster VMs stay on the same Slurm version across gcluster
+  # releases. Override slurm_instance_image to upgrade to a newer
+  # advanced-compute-images Slurm release across all cluster nodes together.
+  slurm_instance_image:
+    family: aci-cpu-rocky-linux-9-slurm-2605-amd64
+    project: advanced-compute-images
+  # Evaluator VM image (defaults to slurm_instance_image). For GPU or ARM64 VMs,
+  # point to a custom image derived from a matching Slurm base image (e.g.,
+  # aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-amd64 in advanced-compute-images)
+  # with apptainer preinstalled, and set eval_instance_image_custom: true.
+  eval_instance_image: $(vars.slurm_instance_image)
+  # Set true when eval_instance_image points to a custom image family/project.
+  eval_instance_image_custom: false
+  # Attached accelerators for n1-* VMs (e.g. [{type: nvidia-tesla-t4, count: 1}]).
+  # Leave empty for CPU VMs and fixed-GPU machine families (g2-*, a2-*, a3-*, a4-*).
+  eval_guest_accelerator: []
+  # Set true to use Spot VMs (jobs submit with requeue=false; preemptions report PREEMPTION_ERROR).
+  eval_enable_spot_vm: false
+  slurm_nodes: 1
+  slurm_ntasks_per_node: 1
+  slurm_cpus_per_task: 2 # ensure slurm_ntasks_per_node * slurm_cpus_per_task <= Slurm CPUs per node (physical cores when threads_per_core=1)
+  slurm_mem: "8G"
+  slurm_gpus: 0 # when > 0, also configure a GPU eval_machine_type, compatible eval_disk_type, and custom GPU eval_instance_image (+ eval_instance_image_custom: true)
+
+deployment_groups:
+- group: validation
+  modules:
+  - id: validate-experiment
+    source: git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/validate-experiment
+    settings:
+      repo_url: $(vars.repo_url)
+      repo_ref: $(vars.repo_ref)
+      user_experiment_name: $(vars.user_experiment_name)
+      cloud_build_dir: $(vars.cloud_build_dir)
+      example_dir: $(vars.example_dir)
+      evaluation_mode: "slurm"
+      slurm_cluster_name: $(vars.slurm_cluster_name)
+      slurm_partition: $(vars.slurm_partition)
+      max_duration: $(vars.max_duration)
+      idle_timeout: $(vars.idle_timeout)
+      model: $(vars.model)
+      num_samplers: $(vars.num_samplers)
+      concurrency: $(vars.concurrency)
+      max_programs_generated: $(vars.max_programs_generated)
+      max_programs_evaluated: $(vars.max_programs_evaluated)
+      poll_interval: $(vars.poll_interval)
+      max_duration_seconds: $(vars.max_duration_seconds)
+
+- group: experiment-env
+  modules:
+  - id: artifact-repository
+    source: git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git
+    settings:
+      project_id: $(vars.project_id)
+      location: $(vars.region)
+      format: DOCKER
+      repository_id: $(vars.deployment_name)-repo
+
+  - id: evaluator-sa
+    source: modules/project/service-account
+    settings:
+      name: "eval-sa"
+      project_roles:
+      - artifactregistry.reader
+      - logging.logWriter
+
+  # Requires Uniform Bucket-Level Access (UBLA) on existing_bucket_name for
+  # IAM conditional bindings. Scopes evaluator-sa object access strictly to this
+  # experiment's subdirectories (read-only for source, data, and epilog markers;
+  # read-write only for candidate outputs and logs).
+  # Note: Cloud Storage IAM allow policies do not support objectListPrefix
+  # (Credential Access Boundaries only), so bucket-level listing is granted on
+  # roles/storage.objectViewer for gcsfuse only_dir mounts. Matching folders/
+  # prefixes are also required because gcsfuse 4.x GetStorageLayout checks
+  # storage.objects.list on projects/_/buckets/<bucket>/folders/<prefix>/ even
+  # on flat-namespace buckets. Object names across the shared bucket are
+  # listable, though reads/writes stay prefix-scoped; use a dedicated bucket if
+  # listing isolation across experiments is required.
+  - id: evaluator-bucket-iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam
+    settings:
+      storage_buckets:
+      - $(vars.existing_bucket_name)
+      mode: additive
+      conditional_bindings:
+      - role: roles/storage.objectViewer
+        title: "ae-eval-ro-$(vars.user_experiment_name)"
+        description: "Read-only access to source, data, and Slurm epilog markers for $(vars.user_experiment_name), plus bucket listing for gcsfuse."
+        members:
+        - "serviceAccount:$(evaluator-sa.service_account_email)"
+        expression: >-
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/objects/$(vars.user_experiment_name)/source/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/objects/$(vars.user_experiment_name)/data/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/objects/$(vars.user_experiment_name)/.ae_slurm_meta/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/folders/$(vars.user_experiment_name)/source/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/folders/$(vars.user_experiment_name)/data/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/folders/$(vars.user_experiment_name)/.ae_slurm_meta/") ||
+          (resource.type == "storage.googleapis.com/Bucket" && resource.name == "projects/_/buckets/$(vars.existing_bucket_name)")
+      - role: roles/storage.objectUser
+        title: "ae-eval-rw-$(vars.user_experiment_name)"
+        description: "Read-write access to candidate outputs and logs for $(vars.user_experiment_name)."
+        members:
+        - "serviceAccount:$(evaluator-sa.service_account_email)"
+        expression: >-
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/objects/$(vars.user_experiment_name)/$(vars.programs_dir)/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/objects/$(vars.user_experiment_name)/logs/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/folders/$(vars.user_experiment_name)/$(vars.programs_dir)/") ||
+          resource.name.startsWith("projects/_/buckets/$(vars.existing_bucket_name)/folders/$(vars.user_experiment_name)/logs/")
+
+  - id: experiment-pubsub
+    source: git::https://github.com/terraform-google-modules/terraform-google-pubsub.git
+    settings:
+      project_id: $(vars.project_id)
+      topic: $(vars.infra_deployment_name)-batch-notifications
+      create_topic: false
+      pull_subscriptions:
+      - name: $(vars.deployment_name)-subscription
+        filter: 'hasPrefix(attributes.JobName, "slurm/$(vars.deployment_name)-workers-")'
+
+- group: pubsub-iam
+  modules:
+  - id: evaluator-pubsub-iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam
+    settings:
+      project: $(vars.project_id)
+      pubsub_topics:
+      - $(vars.infra_deployment_name)-batch-notifications
+      mode: additive
+      bindings:
+        roles/pubsub.publisher:
+        - "serviceAccount:$(evaluator-sa.service_account_email)"
+
+  - id: subscription-iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_subscriptions_iam
+    settings:
+      project: $(vars.project_id)
+      pubsub_subscriptions:
+      - $(experiment-pubsub.subscription_names[0])
+      mode: additive
+      bindings:
+        roles/pubsub.subscriber:
+        - "serviceAccount:$(vars.controller_service_account)"
+        roles/pubsub.viewer:
+        - "serviceAccount:$(vars.controller_service_account)"
+
+- group: cloud-build
+  modules:
+  - id: cloud-build
+    source: community/modules/container/cloud-build
+    settings:
+      project_id: $(vars.project_id)
+      region: $(vars.region)
+      repo_url: $(vars.repo_url)
+      repo_ref: $(vars.repo_ref)
+      cloud_build_dir: $(vars.cloud_build_dir)
+      target_dir: $(vars.example_dir)
+      is_target_dir_local: $(vars.is_example_dir_local)
+      cloud_build_template_path: $(vars.cloud_build_path)
+      service_account_email: $(vars.cloud_build_service_account)
+      template_vars:
+        _PROJECT_ID: $(vars.project_id)
+        _REGION: $(vars.region)
+        _REPO_NAME: $(artifact-repository.artifact_name)
+        _INFRA_REPO_NAME: $(vars.infra_artifact_repo)
+        _USER_EXPERIMENT_NAME: $(vars.user_experiment_name)
+        _BASE_EVALUATOR_IMAGE: $(vars.base_evaluator_image)
+
+- group: experiment-setup
+  modules:
+  - id: stage-experiment-source
+    source: community/modules/file-system/gcs-sync
+    settings:
+      bucket_name: $(vars.existing_bucket_name)
+      repo_url: $(vars.repo_url)
+      repo_ref: $(vars.repo_ref)
+      directories:
+      - source_path: "$(vars.cloud_build_dir)/$(vars.example_dir)"
+        destination_path: $(vars.user_experiment_name)/source
+
+  - id: experiment-metadata
+    source: community/modules/project/project-metadata
+    settings:
+      project_id: $(vars.project_id)
+      metadata:
+      - key: "$(vars.user_experiment_name)_USER_EXPERIMENT_NAME"
+        value: $(vars.user_experiment_name)
+
+  - id: experiment-env-file
+    source: community/modules/file-system/gcs-objects
+    settings:
+      bucket_name: $(vars.existing_bucket_name)
+      files:
+      - destination_path: "$(vars.user_experiment_name)/variables.env"
+        content: |
+          _PROJECT_ID="$(vars.project_id)"
+          _REGION="$(vars.region)"
+          _ZONE="$(vars.zone)"
+          _EVALUATION_MODE="slurm"
+          _PUBSUB_SUBSCRIPTION="$(experiment-pubsub.subscription_names[0])"
+          _REPO_NAME="$(artifact-repository.artifact_name)"
+          _MOUNT_PATH="$(vars.mount_path)"
+          _DEPLOYMENT_NAME="$(vars.deployment_name)"
+          _USER_EXPERIMENT_NAME="$(vars.user_experiment_name)"
+          _PROGRAMS_DIR="$(vars.programs_dir)"
+          _CONCURRENCY="$(vars.concurrency)"
+          _NUM_SAMPLERS="$(vars.num_samplers)"
+          _POLL_INTERVAL="$(vars.poll_interval)"
+          _MODEL="$(vars.model)"
+          _MAX_PROGRAMS_GENERATED="$(vars.max_programs_generated)"
+          _MAX_PROGRAMS_EVALUATED="$(vars.max_programs_evaluated)"
+          _MAX_DURATION="$(vars.max_duration)"
+          _IDLE_TIMEOUT="$(vars.idle_timeout)"
+          _MAX_DURATION_SECONDS="$(vars.max_duration_seconds)"
+          _CONTROLLER_IMAGE_URI="$(vars.region)-docker.pkg.dev/$(vars.project_id)/$(artifact-repository.artifact_name)/$(vars.user_experiment_name)-controller:latest"
+          _EVALUATOR_IMAGE_URI="$(vars.region)-docker.pkg.dev/$(vars.project_id)/$(artifact-repository.artifact_name)/$(vars.user_experiment_name)-evaluator:latest"
+          _EVALUATOR_SERVICE_ACCOUNT_EMAIL="$(evaluator-sa.service_account_email)"
+          _SLURM_PARTITION="$(vars.slurm_partition)"
+          _SLURM_NODES="$(vars.slurm_nodes)"
+          _SLURM_NTASKS_PER_NODE="$(vars.slurm_ntasks_per_node)"
+          _SLURM_CPUS_PER_TASK="$(vars.slurm_cpus_per_task)"
+          _SLURM_MEM="$(vars.slurm_mem)"
+          _SLURM_GPUS="$(vars.slurm_gpus)"
+          # Cluster Toolkit's slurmrestd defaults to HTTP on port 6842 inside the private VPC.
+          # When TLS termination is configured in front of slurmrestd, switch _SLURM_REST_URL
+          # to https:// and set _SLURM_ALLOW_INSECURE_HTTP="false".
+          _SLURM_REST_URL="http://$(vars.slurm_cluster_name)-controller:6842"
+          _SLURM_ALLOW_INSECURE_HTTP="true"
+          _SLURM_CONTAINER_RUNTIME="apptainer"
+
+- group: slurm-cluster
+  modules:
+  - id: network
+    source: modules/network/vpc
+    settings:
+      enable_iap_ssh_ingress: true
+      enable_cloud_nat: true
+
+  - id: shared_bucket_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: $(vars.mount_path)
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,allow_other,implicit_dirs,file_mode=0666,dir_mode=0777,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: eval_source_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: "$(vars.mount_path)/$(vars.user_experiment_name)/source"
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,ro,allow_other,implicit_dirs,only_dir=$(vars.user_experiment_name)/source,file_mode=0444,dir_mode=0555,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: eval_data_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: "$(vars.mount_path)/$(vars.user_experiment_name)/data"
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,ro,allow_other,implicit_dirs,only_dir=$(vars.user_experiment_name)/data,file_mode=0444,dir_mode=0555,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: eval_candidates_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: "$(vars.mount_path)/$(vars.user_experiment_name)/$(vars.programs_dir)"
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,allow_other,implicit_dirs,only_dir=$(vars.user_experiment_name)/$(vars.programs_dir),file_mode=0666,dir_mode=0777,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: eval_logs_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: "$(vars.mount_path)/$(vars.user_experiment_name)/logs"
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,allow_other,implicit_dirs,only_dir=$(vars.user_experiment_name)/logs,file_mode=0666,dir_mode=0777,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: eval_meta_fs
+    source: modules/file-system/pre-existing-network-storage
+    settings:
+      remote_mount: $(vars.existing_bucket_name)
+      local_mount: "$(vars.mount_path)/$(vars.user_experiment_name)/.ae_slurm_meta"
+      fs_type: gcsfuse
+      mount_options: "defaults,_netdev,ro,allow_other,implicit_dirs,only_dir=$(vars.user_experiment_name)/.ae_slurm_meta,file_mode=0444,dir_mode=0555,metadata_cache_ttl_secs=0,metadata_cache_negative_ttl_secs=0"
+
+  - id: slurm_mgmt_sa
+    source: modules/project/service-account
+    settings:
+      name: "mgmt"
+      project_roles:
+      - compute.instanceAdmin.v1
+      - logging.logWriter
+      - monitoring.metricWriter
+
+  - id: slurm_login_sa
+    source: modules/project/service-account
+    settings:
+      name: "login"
+      project_roles:
+      - logging.logWriter
+
+  # Restrict plaintext slurmrestd (TCP 6842) on slurm_controller to aectrl VMs
+  # so evaluator nodes running untrusted candidate code (and other VPC VMs)
+  # cannot reach it. Priorities 900/950 override the VPC's default priority-1000
+  # allow-internal rule.
+  - id: slurmrestd_fw
+    source: modules/network/firewall-rules
+    use: [network]
+    settings:
+      ingress_rules:
+      - name: $(vars.deployment_name)-allow-aectrl-slurmrestd
+        description: Allow AlphaEvolve controller VMs (aectrl) to reach slurmrestd on TCP 6842
+        priority: 900
+        source_service_accounts:
+        - $(vars.controller_service_account)
+        target_service_accounts:
+        - $(slurm_mgmt_sa.service_account_email)
+        allow:
+        - protocol: tcp
+          ports: ["6842"]
+      - name: $(vars.deployment_name)-deny-other-slurmrestd
+        description: Deny all other VPC ingress to slurmrestd on TCP 6842
+        priority: 950
+        source_ranges: ["0.0.0.0/0"]
+        target_service_accounts:
+        - $(slurm_mgmt_sa.service_account_email)
+        deny:
+        - protocol: tcp
+          ports: ["6842"]
+
+  - id: nodeset-sa-user-iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam
+    settings:
+      project: $(vars.project_id)
+      service_accounts:
+      - $(vars.controller_service_account)
+      - $(evaluator-sa.service_account_email)
+      mode: additive
+      bindings:
+        roles/iam.serviceAccountUser:
+        - "serviceAccount:$(slurm_mgmt_sa.service_account_email)"
+
+  - id: controller_startup
+    source: modules/scripts/startup-script
+    settings:
+      bucket_viewers:
+      - "serviceAccount:$(vars.controller_service_account)"
+      runners:
+      - type: shell
+        destination: install_controller_tools.sh
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          if ! command -v apptainer >/dev/null 2>&1; then
+            dnf install -y epel-release && dnf install -y apptainer
+          fi
+
+  - id: eval_startup
+    source: modules/scripts/startup-script
+    settings:
+      bucket_viewers:
+      - "serviceAccount:$(evaluator-sa.service_account_email)"
+      runners:
+      - type: data
+        destination: /etc/alphaevolve/slurm_epilog.env
+        content: |
+          AE_MOUNT_PATH=$(vars.mount_path)
+          AE_EXPERIMENT_NAME=$(vars.user_experiment_name)
+          AE_PROJECT_ID=$(vars.project_id)
+          AE_PUBSUB_TOPIC=$(vars.infra_deployment_name)-batch-notifications
+          AE_PROGRAMS_DIR=$(vars.programs_dir)
+      - type: shell
+        destination: install_apptainer.sh
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          if ! command -v apptainer >/dev/null 2>&1; then
+            if ! command -v dnf >/dev/null 2>&1; then
+              echo "ERROR: apptainer is not preinstalled on this image and automatic installation requires dnf (Rocky/RHEL). Use a custom eval_instance_image with apptainer preinstalled (and set eval_instance_image_custom=true)." >&2
+              exit 1
+            fi
+            RPM_DIR="/home/.ae_rpms"
+            mkdir -p -m 0755 "${RPM_DIR}"
+            if [[ -f "${RPM_DIR}/.done" ]] && compgen -G "${RPM_DIR}/*.rpm" >/dev/null; then
+              dnf install -y --disablerepo="*" "${RPM_DIR}"/*.rpm || {
+                dnf install -y epel-release
+                dnf install -y apptainer
+              }
+            else
+              dnf install -y epel-release dnf-plugins-core
+              TMP_RPMS="/var/tmp/ae_rpms.$$"
+              mkdir -m 0700 "${TMP_RPMS}"
+              trap 'rm -rf "${TMP_RPMS}"' EXIT
+              if dnf download --resolve --destdir="${TMP_RPMS}" apptainer; then
+                COPIED=0
+                for rpm_file in "${TMP_RPMS}"/*.rpm; do
+                  [[ -f "${rpm_file}" ]] || continue
+                  base="${rpm_file##*/}"
+                  cp -f "${rpm_file}" "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" && mv -f "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" "${RPM_DIR}/${base}"
+                  COPIED=1
+                done
+                if [[ "${COPIED}" -eq 1 ]]; then
+                  touch "${RPM_DIR}/.done"
+                fi
+              fi
+              dnf install -y apptainer
+            fi
+          fi
+
+  - id: login_startup
+    source: modules/scripts/startup-script
+    settings:
+      bucket_viewers:
+      - "serviceAccount:$(slurm_login_sa.service_account_email)"
+      runners:
+      - type: data
+        source: $(ghpc_stage("./scripts/controller-slurm.sh"))
+        destination: /opt/alphaevolve/controller-slurm.sh
+      - type: shell
+        destination: chmod_controller_script.sh
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          chmod 0755 /opt/alphaevolve/controller-slurm.sh
+
+  - id: controller_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use: [network, controller_startup, shared_bucket_fs]
+    settings:
+      name: aectrl
+      machine_type: n2-standard-4
+      instance_image: $(vars.slurm_instance_image)
+      node_count_static: 0
+      node_count_dynamic_max: 4
+      allow_automatic_updates: false
+      service_account_email: $(vars.controller_service_account)
+
+  - id: controller_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [controller_nodeset]
+    settings:
+      partition_name: aectrl
+      exclusive: false
+      suspend_time: 300
+
+  - id: eval_nodeset
+    source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
+    use:
+    - network
+    - eval_startup
+    - eval_source_fs
+    - eval_data_fs
+    - eval_candidates_fs
+    - eval_logs_fs
+    - eval_meta_fs
+    settings:
+      name: $(vars.slurm_partition)
+      machine_type: $(vars.eval_machine_type)
+      disk_type: $(vars.eval_disk_type)
+      instance_image: $(vars.eval_instance_image)
+      instance_image_custom: $(vars.eval_instance_image_custom)
+      guest_accelerator: $(vars.eval_guest_accelerator)
+      enable_spot_vm: $(vars.eval_enable_spot_vm)
+      node_count_static: 0
+      node_count_dynamic_max: $(vars.eval_max_nodes)
+      allow_automatic_updates: false
+      service_account_email: $(evaluator-sa.service_account_email)
+      advanced_machine_features: $(vars.eval_advanced_machine_features)
+
+  - id: eval_partition
+    source: community/modules/compute/schedmd-slurm-gcp-v6-partition
+    use: [eval_nodeset]
+    settings:
+      partition_name: $(vars.slurm_partition)
+      exclusive: $(vars.eval_partition_exclusive)
+      suspend_time: $(vars.eval_partition_suspend_time)
+      partition_conf:
+        PreemptMode: CANCEL
+
+  - id: slurm_login
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
+    use: [network, login_startup]
+    settings:
+      name_prefix: login
+      machine_type: n2-standard-4
+      instance_image: $(vars.slurm_instance_image)
+      enable_oslogin: true
+      enable_login_public_ips: false
+      service_account_email: $(slurm_login_sa.service_account_email)
+
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    use:
+    - network
+    - controller_partition
+    - eval_partition
+    - slurm_login
+    settings:
+      slurm_cluster_name: $(vars.slurm_cluster_name)
+      disk_size_gb: $(vars.controller_disk_size_gb)
+      instance_image: $(vars.slurm_instance_image)
+      enable_default_mounts: true
+      enable_controller_public_ips: false
+      enable_slurm_auth: true
+      service_account_email: $(slurm_mgmt_sa.service_account_email)
+      epilog_scripts:
+      - filename: epilog_pubsub.sh
+        source: $(ghpc_stage("./scripts/epilog_pubsub.sh"))
+
+- group: instructions
+  modules:
+  - id: show-instructions
+    source: git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/show-instructions
+    settings:
+      bucket_name: $(vars.existing_bucket_name)
+      user_experiment_name: $(vars.user_experiment_name)
+      evaluation_mode: "slurm"
+      slurm_cluster_name: $(vars.slurm_cluster_name)
+      zone: $(vars.zone)

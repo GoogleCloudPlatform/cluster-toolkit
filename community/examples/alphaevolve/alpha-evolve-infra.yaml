@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Requires Cluster Toolkit (gcluster) v1.108.0 or later.
 blueprint_name: alpha-evolve-platform
 
 vars:
@@ -222,6 +223,10 @@ deployment_groups:
       mount_gcs_bucket: $(vars.existing_bucket_name)
       mount_path: $(vars.colab_mount_path)
       colab_machine_type: $(vars.colab_machine_type)
+      labels:
+        goog-packaged-solution: alphaevolve
+        goog-ec-src: alphaevolve-notebook
+        ae_component: notebook
       environment_variables:
         _CLOUD_BUCKET_NAME: $(vars.existing_bucket_name)
         _PROJECT_ID: $(vars.project_id)

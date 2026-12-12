@@ -4,17 +4,25 @@ This directory contains declarative [Cluster Toolkit (`gcluster`)](https://docs.
 
 The core Python framework, user examples, and evaluator modules are located in [`solutions/alphaevolve`](https://github.com/GoogleCloudPlatform/hpc-solutions/tree/main/solutions/alphaevolve) in the [Google Cloud HPC Solutions](https://github.com/GoogleCloudPlatform/hpc-solutions) repository.
 
+The solution uses the AlphaEvolve API of **Gemini Enterprise** (see [Supported Models](https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/reference-guide/api-reference#supported-models)).
+
+Agent skills for authoring, deploying, and validating AlphaEvolve experiments are also available in this repository:
+
+* [`alphaevolve-experiment-creator`](../../../skills/alphaevolve-experiment-creator/SKILL.md) (design, scaffold, containerize, and offline-test experiments)
+* [`alphaevolve-experiment-deployer`](../../../skills/alphaevolve-experiment-deployer/SKILL.md) (base infrastructure and Cloud Batch deployment, headless smoke validation, and teardown)
+* [`alphaevolve-slurm-deployer`](../../../skills/alphaevolve-slurm-deployer/SKILL.md) (dedicated Slurm v6 cluster deployment, Apptainer/MPI validation, and teardown)
+
 ---
 
 ## What the solution provides
 
 The solution provides an end-to-end flow for the configuration, deployment, and execution of the infrastructure required for AlphaEvolve optimization problems:
 
-* **Configure**: Define the overall configuration of the cloud environment (e.g., region, VM type, consumption model etc). These settings are configured in the [`alpha-evolve-deployment.yaml`](alpha-evolve-deployment.yaml) file.
-* **Deploy the Base Infrastructure**: Use Cluster Toolkit to deploy the base infrastructure required for running optimizations. In this step, necessary APIs are activated, service accounts set up, a shared Artifact Registry repository created for the base container image, a Pub/Sub topic, and a Vertex AI Colab Enterprise runtime is provisioned. This base infrastructure can be reused for multiple optimization problems. The infrastructure-as-code for this is defined in [`alpha-evolve-infra.yaml`](alpha-evolve-infra.yaml).
-* **Configure the Software Environment**: Configure and deploy the software environment for your specific optimization problem. This Software Environment is defined in [`alpha-evolve-experiment.yaml`](alpha-evolve-experiment.yaml). It uses Cluster Toolkit (which invokes Cloud Build and Artifact Registry) to build a container image that sets up the adequate environment for your code to run in. Experiment containers inherit from the pre-built shared vanilla base image (`alpha-evolve-base:latest`), making experiment container builds fast (2–3 seconds) and cleanly isolating dependencies.
+* **Configure**: Define the overall configuration of the cloud environment (e.g., region, VM type, consumption model, etc.). These settings are configured in the [`alpha-evolve-deployment.yaml`](alpha-evolve-deployment.yaml) file.
+* **Deploy the Base Infrastructure**: Use Cluster Toolkit to deploy the base infrastructure required for running optimizations. In this step, necessary APIs are activated, service accounts set up, a shared Artifact Registry repository created for the base container image, a Pub/Sub topic created, and a Vertex AI Colab Enterprise runtime provisioned. This base infrastructure can be reused for multiple optimization problems. The infrastructure-as-code for this is defined in [`alpha-evolve-infra.yaml`](alpha-evolve-infra.yaml).
+* **Configure the Software Environment**: Configure and deploy the software environment for your specific optimization problem using either [`alpha-evolve-experiment.yaml`](alpha-evolve-experiment.yaml) (Cloud Batch) or [`alpha-evolve-slurm.yaml`](alpha-evolve-slurm.yaml) (dedicated private Slurm v6 cluster). Both use Cluster Toolkit (which invokes Cloud Build and Artifact Registry) to build container images inheriting from the pre-built shared vanilla base image (`alpha-evolve-base:latest`), making experiment container builds fast (2–3 seconds) and cleanly isolating dependencies.
 
-The solution expects a pre-configured GCS bucket where it will store the experiment artifacts. This allows the user to tear down the aforementioned infrastructure when not in use.
+The solution expects a pre-configured GCS bucket where it will store the experiment artifacts. This allows you to tear down the infrastructure when not in use.
 
 ## Blueprints Overview
 
@@ -22,15 +30,16 @@ The solution splits infrastructure into reusable base components and per-experim
 
 * **[`alpha-evolve-deployment.yaml`](alpha-evolve-deployment.yaml)**: Global configuration settings for your cloud environment (project, region, bucket, and Git repository attributes).
 * **[`alpha-evolve-infra.yaml`](alpha-evolve-infra.yaml)**: Deploys the reusable base infrastructure required for running optimizations:
-  * Activates required GCP APIs (Cloud Batch, Pub/Sub, Artifact Registry, Discovery Engine, Cloud Build, Vertex AI).
+  * Activates required GCP APIs (Gemini Enterprise / Discovery Engine, Cloud Batch, Pub/Sub, Artifact Registry, Cloud Build, Vertex AI / Colab Enterprise).
   * Configures dedicated Service Accounts and IAM permissions.
   * Creates a shared Artifact Registry repository for storing the base container image (`alpha-evolve-base:latest`).
-  * Creates Pub/Sub notification topics for Batch job tracking.
+  * Creates Pub/Sub notification topics for job tracking.
   * Provisions a Vertex AI Colab Enterprise custom runtime.
-* **[`alpha-evolve-experiment.yaml`](alpha-evolve-experiment.yaml)**: Builds and stages the software environment for a specific optimization problem:
+* **[`alpha-evolve-experiment.yaml`](alpha-evolve-experiment.yaml)**: Builds and stages the software environment for a specific optimization problem running on **Cloud Batch**:
   * Invokes Cloud Build to build and cache the shared base container image (`alpha-evolve-base:latest`) on first run, and constructs problem-specific controller and evaluator container images inheriting from it.
   * Generates and stages Batch job execution templates and environment configurations to Cloud Storage (GCS).
   * Creates Pub/Sub subscriptions for tracking experiment worker events.
+* **[`alpha-evolve-slurm.yaml`](alpha-evolve-slurm.yaml)**: Alternative per-experiment blueprint that runs the same AlphaEvolve framework on a private **Slurm** cluster (using `slurmrestd` with JWT auth, Apptainer containers, `srun --mpi=pmix`, and a compute-node Pub/Sub epilog). Reuses the base infrastructure from `alpha-evolve-infra.yaml`. See [Slurm Execution Mode](#slurm-execution-mode-alternative-to-cloud-batch).
 
 ---
 
@@ -43,8 +52,14 @@ Ensure you have:
 * **Google Cloud SDK** installed:
   * If not installed, follow the [Google Cloud SDK Installation Guide](https://cloud.google.com/sdk/docs/install).
   * For standard Linux distributions (like Debian/Ubuntu), you can use: `sudo apt-get install google-cloud-cli`.
-* **Cluster Toolkit (`gcluster`)** installed:
+* **Cluster Toolkit (`gcluster`) v1.108.0 or later** installed:
   * For detailed instructions, see the [Cluster Toolkit Documentation](https://docs.cloud.google.com/cluster-toolkit/docs/setup/configure-environment).
+  * Verify your installed version with:
+
+    ```bash
+    gcluster --version
+    ```
+
   * **Note**: To run `gcluster` from any directory, add the directory containing the `gcluster` binary to your `PATH`. For example:
 
     ```bash
@@ -59,7 +74,7 @@ Ensure you have:
 
 > **WARNING**: The following resources will be deployed as part of this solution. Billing accrual may occur as resources are created and used.
 
-* Discovery Engine
+* Gemini Enterprise (Discovery Engine)
 * Cloud Build
 * Cloud Batch
 * Artifact Registry
@@ -95,18 +110,18 @@ export BUCKET_NAME=<YOUR_BUCKET_NAME>   # must be globally unique
 export USER_EMAIL=<YOUR_USER_EMAIL>     # Google Cloud user email (e.g. user@example.com) for Colab Enterprise runtime
 ```
 
-And then create your GCS bucket (or skip if your bucket already exists):
+And then create your GCS bucket (or skip if your bucket already exists; add `--uniform-bucket-level-access` if you plan to deploy Slurm mode):
 
 ```bash
 gcloud storage buckets create gs://${BUCKET_NAME} --project=${PROJECT_ID} --location=${REGION} \
-    --public-access-prevention
+  --public-access-prevention --uniform-bucket-level-access
 ```
 
 **IMPORTANT**: The bucket name has to be globally unique. If your first attempt fails, try another name.
 
 ### Deploy the Base Infrastructure
 
-We use Cluster Toolkit to set up the base infrastructure (APIs, GCS bucket, Pub/Sub, Artifact Registry, and the Colab Enterprise runtime).
+We use Cluster Toolkit to set up the base infrastructure (APIs, GCS bucket IAM, Pub/Sub, Artifact Registry, Discovery Engine, and the Colab Enterprise runtime).
 
 ```bash
 gcluster deploy alpha-evolve-infra.yaml -d alpha-evolve-deployment.yaml -o ../deployment \
@@ -117,7 +132,7 @@ gcluster deploy alpha-evolve-infra.yaml -d alpha-evolve-deployment.yaml -o ../de
   -w -l IGNORE --auto-approve
 ```
 
-**IMPORTANT**: The `gcluster deploy` command must be run from the directory containing this README file as shown in the example above.
+**IMPORTANT**: The `gcluster deploy` command must be run from `community/examples/alphaevolve/` (the directory containing this README file) as shown in the example above.
 
 When completed the output will look something like:
 
@@ -135,7 +150,7 @@ When completed the output will look something like:
 
 ### Create the Software Environment for an experiment
 
-We use Cluster Toolkit to create the software environment for an experiment, i.e., the container image that is used to run (and compile - if appropriate) your code. Under the hood, Cluster Toolkit will use Cloud Build to build the container image and store it in Artifact Registry.
+We use Cluster Toolkit to create the software environment for an experiment, i.e., the container image that is used to run (and compile, if appropriate) your code. Under the hood, Cluster Toolkit will use Cloud Build to build the container image and store it in Artifact Registry.
 
 #### Option A: Deploying with a Pre-shipped Example
 
@@ -190,7 +205,7 @@ When deploying your own custom experiment developed locally on your build machin
    Cloud Build automatically packages and uploads your local directory as a build overlay to build container images in the cloud, while `gcs-objects` uploads your local source files directly to Cloud Storage.
 
 > **IMPORTANT**
-> The `gcluster deploy` command must be run from the directory containing this README file as shown in the example above.
+> The `gcluster deploy` command must be run from `community/examples/alphaevolve/` (the directory containing this README file) as shown in the example above.
 
 When complete, the output will look something like:
 
@@ -227,15 +242,15 @@ Now you can connect to Vertex AI Colab Enterprise and run the experiment.
 2. **Import the notebook from Cloud Storage**:
    * Click the **Import** button (represented by an upload icon) at the top of the page.
    * In the **Import notebooks** dialog, select **Cloud Storage** as the import source.
-   * Browse your GCS bucket (configured as `BUCKET_NAME` in your deployment) and select the notebook file at `notebook/run_notebook.ipynb` (i.e., `gs://<YOUR_BUCKET_NAME>/notebook/run_notebook.ipynb`).
+   * Browse your GCS bucket (configured as `BUCKET_NAME` in your deployment) and select `notebook/run_notebook.ipynb` — or paste `<YOUR_BUCKET_NAME>/notebook/run_notebook.ipynb` directly (omit the `gs://` prefix in the text box).
    * Click **Import**. The notebook will now appear under your **My notebooks** list. Click on it to open it.
 3. **Connect to your custom runtime**:
-   * Open the notebook.
-   * Click the **Connect** dropdown in the top-right corner of the Colab Enterprise interface and select **Connect to custom runtime**.
-   * Select the custom runtime provisioned by your deployment (named after your `deployment_name`, e.g., `alpha-evolve-infra` or the custom name you configured).
+   * Open the notebook **before** running any cells (running a cell first will spin up an unconfigured `Default` runtime).
+   * Click the **Connect** dropdown in the top-right corner of the Colab Enterprise interface and select **Connect to a runtime** -> **Connect to an existing runtime**.
+   * Select the custom runtime provisioned by your deployment (e.g., `colab-alpha-evolve-infra-compute-colab-...-rt`).
    * Click **Connect**.
 4. **Run the controller**:
-   * Run the cells in the notebook to start the controller container and begin your experiment. The notebook is configured to dynamically discover available experiments from GCP project metadata and load your environment variables from GCS via an interactive prompt.
+   * Step through the cells sequentially from the top (do **not** click **Run all**, since a second tutorial section later in the notebook also contains a controller submission cell). The notebook verifies the `/data` GCS mount, discovers your deployed experiment, validates Cloud Batch and AlphaEvolve API connectivity, and submits the controller job.
 5. **Validate Successful Run**:
    * You can monitor candidate scores and progress directly in the notebook cell execution output, specifically by executing cells under the 'Process Results Plot Optimization' section.
 6. **Find Generated Code and Results**:
@@ -243,13 +258,97 @@ Now you can connect to Vertex AI Colab Enterprise and run the experiment.
 
 ---
 
+## Slurm Execution Mode (Alternative to Cloud Batch)
+
+Instead of `alpha-evolve-experiment.yaml` (Cloud Batch), you can deploy [`alpha-evolve-slurm.yaml`](alpha-evolve-slurm.yaml) on top of the same `alpha-evolve-infra.yaml` base deployment to evaluate candidates on a dedicated private Slurm cluster with Apptainer and native `srun --mpi=pmix`.
+
+### Additional Prerequisites & Naming Limits
+
+* **Base infrastructure deployed:** Run `alpha-evolve-infra.yaml` first (provides the Discovery Engine, Artifact Registry base image, Pub/Sub topic, and controller/build service accounts).
+* **Uniform Bucket-Level Access (UBLA):** Required on `existing_bucket_name` because `alpha-evolve-slurm.yaml` applies prefix-scoped conditional IAM bindings for the evaluator service account. (Because IAM allow policies do not support `objectListPrefix`, object *names* across the shared bucket are listable while reads/writes stay prefix-scoped; use a dedicated bucket if cross-experiment listing isolation is required.)
+* **`user_experiment_name`:** Lowercase alphanumeric and hyphens, **<= 15 characters** (keeps `<deployment_name>-eval-sa` within GCP's 30-character service account ID limit).
+* **`slurm_cluster_name`:** Lowercase alphanumeric, **<= 10 characters**, unique per concurrent Slurm cluster.
+* **`slurm_partition`:** Lowercase alphanumeric, **<= 14 characters** (default: `evalcpu`).
+
+### Supported Machine Types, GPUs, and Spot VMs
+
+| Machine Class | Supported | Notes / Required Variables |
+| :--- | :---: | :--- |
+| **x86\_64 CPU with SMT** (`n2-*`, `n2d-*`, `c2-*`, `c3-*`, `c4-*`) | Yes | Set `--vars eval_machine_type=<type>`. For `c3-*` and `c4-*` (which reject the default `pd-standard` boot disk), set `--vars eval_disk_type=hyperdisk-balanced` (`pd-balanced` and `pd-ssd` also work on `c3-*`). Because `eval_nodeset` defaults `eval_advanced_machine_features.threads_per_core` to `1`, Slurm allocates **physical cores** (half the vCPU count on SMT shapes — e.g., `n2-standard-4` exposes `2` Slurm CPUs, not `4`). Ensure `slurm_ntasks_per_node * slurm_cpus_per_task <= physical cores`. |
+| **x86\_64 non-SMT / shared-core CPU** (`h3-*`, `t2d-*`, shared-core `e2-*`) | With config | Compute Engine rejects `threads_per_core: 1` on non-SMT (`h3-*`, `t2d-*`) and shared-core (`e2-micro`, `e2-small`, `e2-medium`) shapes, and removing `advanced_machine_features` does not disable it because `schedmd-slurm-gcp-v6-nodeset` defaults `threads_per_core` to `1`. Set `eval_advanced_machine_features: {threads_per_core: null}` in a `-d` deployment YAML file (or pass `--vars eval_advanced_machine_features={}`), and set `--vars eval_disk_type=hyperdisk-balanced` (or `pd-balanced`) for `h3-*`, which rejects `pd-standard` and `pd-ssd`. |
+| **GPU VMs** (`g2-*`, `a2-*`, `a3-*`, `a4-*`, or `n1-*` + attached GPU) | Custom image | Set `eval_machine_type`, `slurm_gpus` (`> 0`), and a compatible `eval_disk_type`: `pd-balanced` or `pd-ssd` for `g2-*` (`g2-*` rejects both `pd-standard` and `hyperdisk-balanced`); `hyperdisk-balanced` for `a3-*` and `a4-*` (`pd-balanced` and `pd-ssd` also work on `a3-highgpu-*` and `a3-megagpu-*`; `a2-*` and `n1-*` accept the default `pd-standard`). Because `eval_startup` only auto-installs `apptainer` via `dnf` on Rocky/RHEL images and the `slurm-2605` GPU base images are Ubuntu (`family: aci-gpu-u2404-slurm-2605-cuda-132-nvidia-595-amd64`, `project: advanced-compute-images`, matching `slurm_instance_image`'s Slurm version), build a custom image derived from that family with `apptainer` preinstalled, point `eval_instance_image` to your custom image, and set `eval_instance_image_custom: true` (and use a CUDA-compatible `base_evaluator_image` if required). For `n1-*` VMs, also set `eval_guest_accelerator` (e.g., `[{type: nvidia-tesla-t4, count: 1}]`); leave `[]` for fixed-GPU shapes (`g2`/`a2`/`a3`/`a4`). Multi-NIC / reservation-bound shapes (`a3-megagpu-*`, `a3-ultragpu-*`, `a4-*`) additionally require customizing `eval_nodeset` networking (`additional_networks`) and reservations in `alpha-evolve-slurm.yaml`. |
+| **ARM64 CPU** (`c4a-*`, `t2a-*`) | Custom image | Requires a custom `arm64` `eval_instance_image` matching `slurm_instance_image`'s Slurm version with `apptainer` preinstalled, `eval_instance_image_custom: true`, `eval_advanced_machine_features: {threads_per_core: null}` in a `-d` file (or `--vars eval_advanced_machine_features={}`, since non-SMT ARM64 families reject `threads_per_core: 1`), `--vars eval_disk_type=hyperdisk-balanced` for `c4a-*` (`t2a-*` accepts `pd-standard`/`pd-balanced`/`pd-ssd` and rejects `hyperdisk-balanced`), and an `arm64` evaluator image (customizing `cloud-build.yaml.tfpl` while keeping the controller image `amd64` for the `n2-standard-4` `aectrl` partition). Because `controller-slurm.sh` runs on `aectrl` (`amd64`) and calls `apptainer pull` without `--arch` when `_EVALUATOR_SIF_PATH` is unset, also pre-stage the `arm64` `.sif` under shared `/home` (e.g., `/home/<user>/.ae_images/<user_experiment_name>-evaluator-arm64.sif`, pulled via `apptainer pull --arch arm64` with Artifact Registry credentials from an `aectrl` or evaluator Slurm allocation — `slurm_login` lacks `apptainer` and `artifactregistry.reader` — or copied there) and pass that expanded absolute path via `sbatch --export=ALL,_EVALUATOR_SIF_PATH=/home/<user>/.ae_images/<user_experiment_name>-evaluator-arm64.sif /opt/alphaevolve/controller-slurm.sh <user_experiment_name>` so `controller-slurm.sh` skips cross-architecture staging (ensure the file exists at that exact path on evaluator nodes so `eval-slurm.sh` does not fall back to pulling `_EVALUATOR_IMAGE_URI` per job), or customize `scripts/controller-slurm.sh` to pass `--arch arm64` for the evaluator pull. |
+| **TPU** (`v5e`, `v6e`) | No | Uses `schedmd-slurm-gcp-v6-nodeset` (Compute Engine VMs). Use Cloud Batch (`alpha-evolve-experiment.yaml`) for TPU examples such as `tpu_gemm_cloud_batch`. |
+| **Spot VMs** | Yes | Set `--vars eval_enable_spot_vm=true`. Evaluator jobs submit with `requeue: false` (and `PreemptMode: CANCEL`); preempted jobs (`NODE_FAIL` / `PREEMPTED`) are reported as `PREEMPTION_ERROR` with `score: None` (without adding `compile_success: 0.0`) and archived cleanly, matching Cloud Batch. |
+
+### Deploy a Slurm Experiment
+
+Run from `community/examples/alphaevolve/`:
+
+```bash
+# Example: 2-node x 2-task/node (4 MPI ranks) run on n2-standard-4 (2 physical cores/node)
+gcluster deploy alpha-evolve-slurm.yaml -d alpha-evolve-deployment.yaml -o ../deployment \
+  --vars project_id=${PROJECT_ID} \
+  --vars region=${REGION} \
+  --vars zone=${REGION}-a \
+  --vars existing_bucket_name=${BUCKET_NAME} \
+  --vars user_experiment_name=fsi-slm \
+  --vars slurm_cluster_name=aefsi1 \
+  --vars example_dir=user_examples/fsi_var_monte_carlo \
+  --vars eval_machine_type=n2-standard-4 \
+  --vars eval_max_nodes=4 \
+  --vars slurm_nodes=2 \
+  --vars slurm_ntasks_per_node=2 \
+  --vars slurm_cpus_per_task=1 \
+  --vars slurm_mem=8G \
+  --vars concurrency=1 \
+  -w -l IGNORE --auto-approve
+```
+
+*(For single-node non-MPI examples such as `user_examples/signal_processing`, keep the defaults `slurm_nodes=1`, `slurm_ntasks_per_node=1`, `slurm_cpus_per_task=2`. For map/list overrides like `eval_advanced_machine_features` (e.g., `{threads_per_core: null}` or `{}`), `slurm_instance_image`, `eval_instance_image`, and `eval_guest_accelerator`, set them in a deployment YAML file passed via `-d`, along with `eval_instance_image_custom: true` when using a custom evaluator image.)*
+
+### Submit & Monitor on the Slurm Login Node
+
+1. Connect to the private login node over IAP SSH and submit the containerized controller job:
+
+   ```bash
+   gcloud compute ssh aefsi1-login-001 --zone=${REGION}-a --project=${PROJECT_ID} --tunnel-through-iap \
+     --command='sbatch /opt/alphaevolve/controller-slurm.sh fsi-slm'
+   ```
+
+   The first run stages the controller and evaluator OCI images into `~/.ae_images/*.sif` (keyed by image digest), creates or resumes `gs://${BUCKET_NAME}/${USER_EXPERIMENT_NAME}/current_experiment.json`, and submits evaluator jobs via `slurmrestd`.
+
+2. Monitor queue, accounting, and logs:
+   * Slurm queue & history: `squeue --me` and `sacct --format=JobID,JobName%30,AllocNodes,AllocCPUS,NTasks,State,ExitCode,Elapsed`
+   * Controller logs: `~/ae-controller-<job_id>.out` / `.err` on the login node
+   * Evaluator logs & outputs in GCS:
+     * `gs://${BUCKET_NAME}/${USER_EXPERIMENT_NAME}/logs/slurm_<job_id>_<slurm_id>.out` (combined stdout; MPI runs tag lines with `rank=<id>`) and `.err`
+     * `gs://${BUCKET_NAME}/${USER_EXPERIMENT_NAME}/logs/evaluator_<candidate_id>.log` (written by rank `0` only)
+     * `gs://${BUCKET_NAME}/${USER_EXPERIMENT_NAME}/results.csv` and `archive/program_candidates/`
+   * For multi-node MPI authoring guidance (SPMD `srun --mpi=pmix` vs. Cloud Batch `eval-batch.yaml`), see [CREATE_EXPERIMENT.md](https://github.com/GoogleCloudPlatform/hpc-solutions/blob/main/solutions/alphaevolve/CREATE_EXPERIMENT.md#slurm--multi-node-mpi-evaluators).
+
+### Security & Networking Notes
+
+* **Split read-only/read-write `gcsfuse` mounts:** Evaluator nodes mount `source/`, `data/`, and `.ae_slurm_meta/` read-only, and only `program_candidates/` and `logs/` read-write.
+* **`slurmrestd` isolation:** Cluster Toolkit's built-in `slurmrestd` serves HTTP on TCP `6842` inside the private VPC (`_SLURM_ALLOW_INSECURE_HTTP="true"` in `variables.env`). The `slurmrestd_fw` VPC firewall rules (priorities `900` / `950`) allow TCP `6842` ingress to `slurm_controller` only from `aectrl` controller VMs and deny all other VPC sources, including evaluator nodes running untrusted candidate code. If you place a TLS proxy in front of `slurmrestd`, switch `_SLURM_REST_URL` to `https://` and `_SLURM_ALLOW_INSECURE_HTTP` to `"false"`.
+
+### Teardown
+
+Dynamic `aectrl` nodes auto-suspend after `300` seconds and evaluator nodes (`slurm_partition`, default `evalcpu`) auto-suspend after `eval_partition_suspend_time` seconds (default `300`), while the Slurm controller and login VMs remain running until destroyed:
+
+```bash
+gcluster destroy ../deployment/ae-slm-<user_experiment_name> --auto-approve
+```
+
+---
+
 ## Where to go from here?
 
 **If you want to end your experimentation...**
-... tear down your infrastructure. See section [Cleanup and Data Access](#cleanup-and-data-access) for instructions on how to do this. To stop a running experiment, simply delete the `current_experiment.json` file located under your `user_experiment_name` directory within the GCS Bucket. There is no need to submit any API call to AlphaEvolve to terminate the experiment.
+... tear down your infrastructure. See section [Cleanup and Data Access](#cleanup-and-data-access) for instructions on how to do this. To stop a running experiment, delete the `current_experiment.json` file located under your `user_experiment_name` directory within the GCS Bucket (for Slurm runs, also cancel active Slurm jobs with `scancel` on the login node). There is no need to submit any API call to AlphaEvolve to terminate the experiment.
 
 **If you want to pause your experimentation for a while...**
-... note that while Cloud Batch evaluation worker VMs only spin up on demand during active experiment runs, the **Colab Enterprise runtime (`n2-standard-4`) remains active** and incurs compute charges while running. An automatic **180-minute (3-hour) idle shutdown** is enabled on the runtime to power down inactive VMs and prevent continuous billing if left unattended. To halt billing immediately when inactive, simply disconnect or stop the runtime session from Colab. To resume experimentation later, re-connect to the runtime session in Jupyter / Colab. The experiment state is saved in `current_experiment.json` on GCS, allowing paused experiments to resume seamlessly from where they left off. Note that if an experiment encounters an unrecoverable failure and enters a `FAILED` state, the platform automatically deletes `current_experiment.json` so that re-running the controller initiates a fresh, clean restart.
+... note that while Cloud Batch evaluation worker VMs only spin up on demand during active experiment runs, the **Colab Enterprise runtime (`n2-standard-4`) remains active** and incurs compute charges while running. An automatic **180-minute (3-hour) idle shutdown** is enabled on the runtime to power down inactive VMs and prevent continuous billing if left unattended. To halt billing immediately when inactive, disconnect or stop the runtime session from Colab. To resume experimentation later, re-connect to the runtime session in Jupyter / Colab. The experiment state is saved in `current_experiment.json` on GCS, allowing paused experiments to resume seamlessly from where they left off. Note that if an experiment encounters an unrecoverable failure and enters a `FAILED` state, the platform automatically deletes `current_experiment.json` so that re-running the controller initiates a fresh, clean restart.
 
 ## Cleanup and Data Access
 
@@ -261,7 +360,7 @@ To review all the provisioned workspaces staged for deployment:
 ls ../deployment/
 ```
 
-For each workspace (e.g., `alpha-evolve-infra`, `ae-exp-experiment-1`), run the destroy command from this directory:
+For each workspace (e.g., `alpha-evolve-infra`, `ae-exp-experiment-1`, `ae-slm-experiment-1`), run the destroy command from `community/examples/alphaevolve/`:
 
 ```bash
 gcluster destroy ../deployment/<workspace_name> --auto-approve
