@@ -205,6 +205,7 @@ variable "login_nodes" {
       enable_uefi_networking       = optional(bool)
     })
     metadata              = optional(map(string), {})
+    instance_metadata     = optional(map(string))
     min_cpu_platform      = optional(string)
     num_instances         = optional(number, 1)
     on_host_maintenance   = optional(string)
@@ -272,6 +273,23 @@ variable "login_nodes" {
       ]
     ]))
     error_message = "In var.login_nodes[*].additional_networks, 'network_attachment' must be the full resource URI: projects/{project}/regions/{region}/networkAttachments/{name}."
+  }
+
+  validation {
+    condition = alltrue([
+      for ln in var.login_nodes : (
+        ln.instance_metadata == null ? true : length(setintersection(keys(ln.instance_metadata), [
+          "startup-script",
+          "slurm_bucket_path",
+          "slurm_cluster_name",
+          "slurm_instance_role",
+          "slurm_login_group",
+          "universe_domain",
+          "enable-oslogin",
+        ])) == 0
+      )
+    ])
+    error_message = "In var.login_nodes[*].instance_metadata, Slurm-reserved keys (startup-script, slurm_bucket_path, slurm_cluster_name, slurm_instance_role, slurm_login_group, universe_domain, enable-oslogin) cannot be set."
   }
 }
 

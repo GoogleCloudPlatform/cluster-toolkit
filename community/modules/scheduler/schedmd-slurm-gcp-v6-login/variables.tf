@@ -351,8 +351,39 @@ variable "machine_type" {
 
 variable "metadata" {
   type        = map(string)
-  description = "Metadata, provided as a map."
+  description = "Metadata applied to the login instance template, provided as a map. Changes trigger instance replacement; for in-place metadata updates on login instances, use `instance_metadata`."
   default     = {}
+}
+
+variable "instance_metadata" {
+  type        = map(string)
+  description = <<-EOD
+    Metadata applied directly to login instances, provided as a map. Unlike
+    `metadata` (which is baked into the instance template and forces instance
+    replacement on change), `instance_metadata` updates running instances in
+    place and overrides non-reserved keys from `metadata` on collision (falling
+    back to template metadata for keys not specified here). Note that
+    boot-only scripts will not re-run when `instance_metadata` changes on
+    existing instances. When `null` (default), Terraform leaves instance
+    metadata unmanaged and preserves out-of-band keys (such as `ssh-keys`
+    added by `gcloud compute ssh`). When non-null (including `{}`), Terraform
+    manages instance metadata authoritatively and prunes any out-of-band keys
+    not defined in the template or `instance_metadata`.
+    EOD
+  default     = null
+
+  validation {
+    condition = var.instance_metadata == null ? true : length(setintersection(keys(var.instance_metadata), [
+      "startup-script",
+      "slurm_bucket_path",
+      "slurm_cluster_name",
+      "slurm_instance_role",
+      "slurm_login_group",
+      "universe_domain",
+      "enable-oslogin",
+    ])) == 0
+    error_message = "var.instance_metadata cannot contain Slurm-reserved keys: startup-script, slurm_bucket_path, slurm_cluster_name, slurm_instance_role, slurm_login_group, universe_domain, enable-oslogin."
+  }
 }
 
 variable "min_cpu_platform" {
