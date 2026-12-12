@@ -132,16 +132,15 @@ func (g Group) Kind() ModuleKind {
 
 // Module return the module with the given ID
 func (bp *Blueprint) Module(id ModuleID) (*Module, error) {
-	var mod *Module
-	bp.WalkModulesSafe(func(_ ModulePath, m *Module) {
-		if m.ID == id {
-			mod = m
+	for ig := range bp.Groups {
+		g := &bp.Groups[ig]
+		for im := range g.Modules {
+			if g.Modules[im].ID == id {
+				return &g.Modules[im], nil
+			}
 		}
-	})
-	if mod == nil {
-		return nil, UnknownModuleError{id}
 	}
-	return mod, nil
+	return nil, UnknownModuleError{id}
 }
 
 func HintSpelling(s string, dict []string, err error) error {

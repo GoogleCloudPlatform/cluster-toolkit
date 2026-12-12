@@ -319,11 +319,11 @@ module "slurm_controller" {
   instance_image_custom        = var.instance_image_custom
   labels                       = var.labels
   login_nodes                  = flatten([module.slurm_login.login_nodes])
-  network_storage              = flatten([module.managed-lustre.network_storage, flatten([module.projectsfs.network_storage, flatten([module.homefs.network_storage])])])
-  nodeset                      = flatten([module.h3_partition.nodeset, flatten([module.a2_16_partition.nodeset, flatten([module.a2_8_partition.nodeset, flatten([module.c3_partition.nodeset, flatten([module.c2d_partition.nodeset, flatten([module.c2_partition.nodeset, flatten([module.n2_partition.nodeset])])])])])])])
-  nodeset_dyn                  = flatten([module.h3_partition.nodeset_dyn, flatten([module.a2_16_partition.nodeset_dyn, flatten([module.a2_8_partition.nodeset_dyn, flatten([module.c3_partition.nodeset_dyn, flatten([module.c2d_partition.nodeset_dyn, flatten([module.c2_partition.nodeset_dyn, flatten([module.n2_partition.nodeset_dyn])])])])])])])
-  nodeset_tpu                  = flatten([module.h3_partition.nodeset_tpu, flatten([module.a2_16_partition.nodeset_tpu, flatten([module.a2_8_partition.nodeset_tpu, flatten([module.c3_partition.nodeset_tpu, flatten([module.c2d_partition.nodeset_tpu, flatten([module.c2_partition.nodeset_tpu, flatten([module.n2_partition.nodeset_tpu])])])])])])])
-  partitions                   = flatten([module.h3_partition.partitions, flatten([module.a2_16_partition.partitions, flatten([module.a2_8_partition.partitions, flatten([module.c3_partition.partitions, flatten([module.c2d_partition.partitions, flatten([module.c2_partition.partitions, flatten([module.n2_partition.partitions])])])])])])])
+  network_storage              = flatten([module.managed-lustre.network_storage, module.projectsfs.network_storage, module.homefs.network_storage])
+  nodeset                      = flatten([module.h3_partition.nodeset, module.a2_16_partition.nodeset, module.a2_8_partition.nodeset, module.c3_partition.nodeset, module.c2d_partition.nodeset, module.c2_partition.nodeset, module.n2_partition.nodeset])
+  nodeset_dyn                  = flatten([module.h3_partition.nodeset_dyn, module.a2_16_partition.nodeset_dyn, module.a2_8_partition.nodeset_dyn, module.c3_partition.nodeset_dyn, module.c2d_partition.nodeset_dyn, module.c2_partition.nodeset_dyn, module.n2_partition.nodeset_dyn])
+  nodeset_tpu                  = flatten([module.h3_partition.nodeset_tpu, module.a2_16_partition.nodeset_tpu, module.a2_8_partition.nodeset_tpu, module.c3_partition.nodeset_tpu, module.c2d_partition.nodeset_tpu, module.c2_partition.nodeset_tpu, module.n2_partition.nodeset_tpu])
+  partitions                   = flatten([module.h3_partition.partitions, module.a2_16_partition.partitions, module.a2_8_partition.partitions, module.c3_partition.partitions, module.c2d_partition.partitions, module.c2_partition.partitions, module.n2_partition.partitions])
   project_id                   = var.project_id
   region                       = var.region
   service_account_email        = module.controller_sa.service_account_email
