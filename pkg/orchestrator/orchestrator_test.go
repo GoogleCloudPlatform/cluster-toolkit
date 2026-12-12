@@ -306,3 +306,79 @@ func TestValidateK8sSubmitJob(t *testing.T) {
 		})
 	}
 }
+
+func TestPathwaysJobDefinition_RunsWorkloadContainer(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		pw   PathwaysJobDefinition
+		want bool
+	}{
+		{name: "standard", pw: PathwaysJobDefinition{}, want: true},
+		{name: "headless", pw: PathwaysJobDefinition{Headless: true}, want: false},
+		{name: "deploy_sps", pw: PathwaysJobDefinition{DeploySPS: true}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pw.RunsWorkloadContainer(); got != tc.want {
+				t.Errorf("RunsWorkloadContainer() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPathwaysJobDefinition_HasColocatedSidecarAndNoMountTargetError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		image string
+		want  bool
+	}{
+		{image: "", want: false},
+		{image: "   \t ", want: false},
+		{image: "sidecar:v1", want: true},
+		{image: " sidecar:v1 ", want: true},
+	} {
+		pw := PathwaysJobDefinition{ColocatedPythonSidecarImage: tc.image}
+		if got := pw.HasColocatedSidecar(); got != tc.want {
+			t.Errorf("HasColocatedSidecar(%q) = %v, want %v", tc.image, got, tc.want)
+		}
+	}
+
+	if err := (PathwaysJobDefinition{}).NoMountTargetError(); err != nil {
+		t.Errorf("standard NoMountTargetError() = %v, want nil", err)
+	}
+	for _, tc := range []struct {
+		name     string
+		pw       PathwaysJobDefinition
+		wantSubs []string
+	}{
+		{
+			name: "deploy_sps",
+			pw:   PathwaysJobDefinition{DeploySPS: true},
+			wantSubs: []string{
+				"--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps",
+				"--pathways-run-sps-workload",
+				"--image",
+				"--base-image",
+				"--gke-custom-templates-path",
+			},
+		},
+		{
+			name: "headless",
+			pw:   PathwaysJobDefinition{Headless: true},
+			wantSubs: []string{
+				"--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+				"--gke-custom-templates-path",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.pw.NoMountTargetError()
+			for _, sub := range tc.wantSubs {
+				if err == nil || !strings.Contains(err.Error(), sub) {
+					t.Errorf("NoMountTargetError() = %v, want substring %q", err, sub)
+				}
+			}
+		})
+	}
+}

@@ -3448,6 +3448,189 @@ func TestSubmitJob_PathwaysMountCollisionFailsBeforeClusterCalls(t *testing.T) {
 	}
 }
 
+func TestSubmitJob_PathwaysHeadlessOrSPSMountsRequireSidecar(t *testing.T) {
+	freshDir := t.TempDir()
+	if err := k8s.ExtractDefaultTemplates(freshDir, true); err != nil {
+		t.Fatalf("ExtractDefaultTemplates failed: %v", err)
+	}
+	legacyDir := writeLegacyPathwaysTemplate(t)
+	noVolumesDir := writeCustomPathwaysTemplate(t, `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: {{.WorkloadName}}
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: workload-container
+              image: workload:latest
+  - name: worker
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: pathways-worker
+              image: worker:latest
+`)
+	missingDir := filepath.Join(t.TempDir(), "missing-templates")
+	notADirFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADirFile, []byte("kind: JobSet\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantCustomNoPodErr := fmt.Sprintf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with 'gcluster job gke-template-extract", k8s.PathwaysJobSetTemplate, noVolumesDir)
+
+	tests := []struct {
+		name      string
+		headless  bool
+		deploySPS bool
+		runSPS    string
+		image     string
+		sidecar   string
+		customDir string
+		wantErr   string
+	}{
+		{
+			name:     "headless without sidecar rejects mount before cluster calls",
+			headless: true,
+			wantErr:  "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:     "headless with whitespace-only sidecar rejects mount before cluster calls",
+			headless: true,
+			sidecar:  "   ",
+			wantErr:  "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "deploy-sps without sidecar rejects mount before cluster calls",
+			deploySPS: true,
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-deploy-sps",
+		},
+		{
+			name:      "headless without sidecar and fresh custom template still rejects mount",
+			headless:  true,
+			customDir: freshDir,
+			wantErr:   "--mount requires --pathways-colocated-python-sidecar-image when used with --pathways-headless",
+		},
+		{
+			name:      "headless without sidecar and missing custom dir reports template access error",
+			headless:  true,
+			customDir: missingDir,
+			wantErr:   "could not be accessed",
+		},
+		{
+			name:      "headless without sidecar and file custom template path reports not a directory",
+			headless:  true,
+			customDir: notADirFile,
+			wantErr:   "is not a directory",
+		},
+		{
+			name:      "headless without sidecar but padded legacy custom template proceeds past local preflight",
+			headless:  true,
+			customDir: " " + legacyDir + " ",
+		},
+		{
+			name:     "headless with sidecar proceeds past local preflight",
+			headless: true,
+			sidecar:  " sidecar:latest ",
+		},
+		{
+			name:      "deploy-sps with sidecar proceeds past local preflight",
+			deploySPS: true,
+			sidecar:   "sidecar:latest",
+		},
+		{
+			name:      "standard with custom template attaching no volumes reports custom template error",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "headless with sidecar and custom template attaching no volumes reports custom template error",
+			headless:  true,
+			sidecar:   "sidecar:latest",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "deploy-sps with sidecar and custom template attaching no volumes reports custom template error",
+			deploySPS: true,
+			sidecar:   "sidecar:latest",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "in-cluster run-sps-workload with custom template attaching no volumes fails before cluster calls",
+			runSPS:    "my-sps",
+			image:     "workload:latest",
+			customDir: noVolumesDir,
+			wantErr:   wantCustomNoPodErr,
+		},
+		{
+			name:      "in-cluster run-sps-workload with fresh custom template proceeds past local preflight",
+			runSPS:    "my-sps",
+			image:     "workload:latest",
+			customDir: freshDir,
+		},
+		{
+			name:      "terminal run-sps-workload remains delegated to runSPSWorkload",
+			runSPS:    "my-sps",
+			customDir: noVolumesDir,
+			wantErr:   "--mount requires --image or --base-image when used with --pathways-run-sps-workload",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			job := orchestrator.JobDefinition{
+				WorkloadName:           "pw-mount-job",
+				ClusterName:            "test-cluster",
+				ClusterLocation:        "us-central1-a",
+				ProjectID:              "test-project",
+				IsPathwaysJob:          true,
+				ImageName:              tc.image,
+				RawMounts:              []string{"gs://bucket;/data"},
+				GkeCustomTemplatesPath: tc.customDir,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					Headless:                    tc.headless,
+					DeploySPS:                   tc.deploySPS,
+					RunSPSWorkload:              tc.runSPS,
+					ColocatedPythonSidecarImage: tc.sidecar,
+					GCSLocation:                 "gs://bucket/pathways",
+				},
+			}
+			err := orc.SubmitJob(job)
+			assertPathwaysMountPreflightOutcome(t, orc, mockExec, strings.TrimSpace(tc.customDir), tc.wantErr, err)
+		})
+	}
+}
+
+func assertPathwaysMountPreflightOutcome(t *testing.T, orc *GKEOrchestrator, mockExec *MockExecutor, wantCustomDir, wantErr string, err error) {
+	t.Helper()
+	if orc.gkeCustomTemplatesPath != wantCustomDir {
+		t.Errorf("orc.gkeCustomTemplatesPath = %q, want %q", orc.gkeCustomTemplatesPath, wantCustomDir)
+	}
+	if wantErr == "" {
+		reachedCluster := len(mockExec.calls) > 0 || len(mockExec.streamCalls) > 0
+		reachedHeadPoolDetect := err != nil && strings.Contains(err.Error(), "auto-detect a suitable CPU node pool")
+		if !reachedCluster && !reachedHeadPoolDetect {
+			t.Fatalf("SubmitJob() stopped in local preflight before post-preflight initialization: err = %v", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("SubmitJob() error = %v, want containing %q", err, wantErr)
+	}
+	if len(mockExec.calls) != 0 || len(mockExec.streamCalls) != 0 {
+		t.Errorf("SubmitJob() ran commands before failing preflight: %v %v", mockExec.calls, mockExec.streamCalls)
+	}
+}
+
 type mockNamespaceableResource struct {
 	dynamic.NamespaceableResourceInterface
 	getFunc  func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error)

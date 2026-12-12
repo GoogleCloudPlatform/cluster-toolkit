@@ -414,7 +414,7 @@ func workloadContainerNames(parallelContainers int) []string {
 // always scoped; a headless or SPS Pathways head has no workload container, so its rule stays pod-wide.
 func podFailurePolicyContainers(opts ManifestOptions) []string {
 	if opts.IsPathwaysJob {
-		if !opts.Pathways.Headless && !opts.Pathways.DeploySPS {
+		if opts.Pathways.RunsWorkloadContainer() {
 			return []string{"workload-container"}
 		}
 		return nil
@@ -917,6 +917,7 @@ func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinitio
 	}
 	warnPathwaysHostNetworkManifest(buf.String(), opts, data.HostNetworkEnabled)
 	warnPathwaysWorkerRestartPolicy(buf.String())
+	warnPathwaysMountManifest(buf.String(), data)
 
 	manifest := assembleManifest(buf.String(), opts.AdditionalManifests)
 	if err := ValidateJobSetManifest(manifest); err != nil {
@@ -1054,6 +1055,348 @@ func warnPathwaysWorkerRestartPolicy(jobSet string) bool {
 	return false
 }
 
+const mountProbeVolumeName = "gcluster-mount-probe"
+
+func podSpecDeclaresVolume(podSpec *corev1.PodSpec, volumeName string) bool {
+	return slices.ContainsFunc(podSpec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == volumeName
+	})
+}
+
+func rawMountsMayUseGCSFuse(rawMounts []string) bool {
+	sm := &StorageManager{}
+	for _, raw := range rawMounts {
+		pm, err := sm.parseSingleVolume(raw)
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(pm.Src, "gs://") || isPVCMountSource(pm.Src) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildPathwaysMountProbeData(job orchestrator.JobDefinition) jobSetTemplateData {
+	probePathways := job.Pathways
+	probePathways.ColocatedPythonSidecarImage = strings.TrimSpace(probePathways.ColocatedPythonSidecarImage)
+	probePathways.HeadNodePool = cmp.Or(strings.TrimSpace(probePathways.HeadNodePool), "probe-head-np")
+	probePathways.ServerImage = cmp.Or(strings.TrimSpace(probePathways.ServerImage), "probe-server:latest")
+	probePathways.ProxyServerImage = cmp.Or(strings.TrimSpace(probePathways.ProxyServerImage), "probe-proxy:latest")
+	probePathways.WorkerImage = cmp.Or(strings.TrimSpace(probePathways.WorkerImage), "probe-worker:latest")
+	probePathways.GCSLocation = cmp.Or(strings.TrimSpace(probePathways.GCSLocation), "gs://probe-bucket")
+
+	data := jobSetTemplateData{
+		WorkloadName:                  "probe",
+		NumSlices:                     max(1, job.NumSlices),
+		NodesPerSlice:                 max(1, job.NodesPerSlice),
+		PathwaysInstanceType:          "tpuv6e:2x2",
+		FullImageName:                 "probe-workload:latest",
+		Command:                       []string{"/bin/true"},
+		VolumesYAML:                   indentYaml("- name: "+mountProbeVolumeName+"\n  emptyDir: {}\n", 14),
+		VolumeMountsYAML:              indentYaml("- name: "+mountProbeVolumeName+"\n  mountPath: /"+mountProbeVolumeName+"\n", 16),
+		GCSFuseEnabled:                rawMountsMayUseGCSFuse(job.RawMounts),
+		ServiceAccountName:            job.ServiceAccountName,
+		HostNetworkEnabled:            strings.TrimSpace(job.ServiceAccountName) == "",
+		Env:                           sortedEnvVars(job.Env),
+		WorkerArgsList:                strings.Fields(probePathways.WorkerArgs),
+		PathwaysProxyEnv:              sortedEnvVars(probePathways.ProxyEnv),
+		PathwaysServerEnv:             sortedEnvVars(probePathways.ServerEnv),
+		PathwaysWorkerEnv:             sortedEnvVars(probePathways.WorkerEnv),
+		GKEMTCEnabled:                 job.GKEMTCEnabled,
+		GKEMTCRamdiskDirectory:        job.GKEMTCRamdiskDirectory,
+		MLDiagnosticsEnabled:          job.MLDiagnosticsEnabled,
+		TelemetryCollectorImage:       job.MLDiagnosticsImage,
+		TelemetryCollectorPort:        k8s.EffectiveTelemetryPort(job.MLDiagnosticsImage, job.MLDiagnosticsTelemetryPort),
+		Pathways:                      probePathways,
+		PathwaysProxyEnabled:          !probePathways.DeploySPS,
+		PathwaysWorkloadEnabled:       probePathways.RunsWorkloadContainer(),
+		PathwaysRMEnabled:             true,
+		PathwaysWorkersEnabled:        true,
+		TerminationGracePeriodSeconds: 30,
+	}
+	if isInClusterSPSWorkload(job) {
+		_, rmAddr := spsInstanceRef(job.Pathways.RunSPSWorkload)
+		data.PathwaysRMEnabled = false
+		data.PathwaysWorkersEnabled = false
+		data.PathwaysProxyEnabled = true
+		data.PathwaysWorkloadEnabled = true
+		data.PathwaysRMAddress = rmAddr
+	}
+	return data
+}
+
+// probeCustomPathwaysMountTargets renders a custom pathways_jobset.tmpl with a sentinel user volume
+// to determine which pod roles (pathways-head, worker) actually declare .VolumesYAML in pod.Spec.Volumes.
+// Returns ok=false if the template cannot be probed cleanly or attaches the volume to an unrecognized
+// replicatedJob, signaling callers to fall back conservatively.
+func probeCustomPathwaysMountTargets(customDir string, job orchestrator.JobDefinition) (headAttaches, workerAttaches, ok bool) {
+	tmpl, baseBlocks, err := k8s.LoadWorkloadTemplateQuiet(customDir, k8s.PathwaysJobSetTemplate)
+	if err != nil {
+		return false, false, false
+	}
+	data := buildPathwaysMountProbeData(job)
+	data.baseBlocks = baseBlocks
+
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return false, false, false
+	}
+
+	var sawKnownJob, otherAttaches bool
+	err = forEachWorkloadJobSpec(buf.String(), func(kind, jobName string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
+		if kind != "JobSet" || tmpl == nil {
+			return nil
+		}
+		declares := podSpecDeclaresVolume(&tmpl.Spec, mountProbeVolumeName)
+		switch jobName {
+		case "pathways-head":
+			sawKnownJob = true
+			headAttaches = declares
+		case "worker":
+			sawKnownJob = true
+			workerAttaches = declares
+		default:
+			if declares {
+				otherAttaches = true
+			}
+		}
+		return nil
+	})
+	if err != nil || !sawKnownJob || otherAttaches {
+		return false, false, false
+	}
+	return headAttaches, workerAttaches, true
+}
+
+func parseUserVolumeNames(volumesYAML string) map[string]bool {
+	reindented := k8s.ReindentYAML(0, volumesYAML)
+	if reindented == "" {
+		return nil
+	}
+	var vols []corev1.Volume
+	if err := k8syaml.Unmarshal([]byte(reindented), &vols); err != nil || len(vols) == 0 {
+		return nil
+	}
+	names := make(map[string]bool, len(vols))
+	for _, v := range vols {
+		if v.Name != "" {
+			names[v.Name] = true
+		}
+	}
+	return names
+}
+
+func podUserVolumeAttachment(tmpl *corev1.PodTemplateSpec, userVolNames map[string]bool, gcsFuseEnabled bool) (hasVols, hasGCSFuse, mountedInContainer bool) {
+	if tmpl == nil {
+		return false, false, false
+	}
+	hasGCSFuse = gcsFuseEnabled && tmpl.Annotations["gke-gcsfuse/volumes"] == "true"
+	for _, v := range tmpl.Spec.Volumes {
+		if userVolNames[v.Name] {
+			hasVols = true
+			break
+		}
+	}
+	for _, c := range slices.Concat(tmpl.Spec.InitContainers, tmpl.Spec.Containers) {
+		for _, m := range c.VolumeMounts {
+			if userVolNames[m.Name] {
+				return hasVols, hasGCSFuse, true
+			}
+		}
+	}
+	return hasVols, hasGCSFuse, false
+}
+
+func describePathwaysUserVolumeImpact(hasVols, hasGCSFuse, mounted bool) (subject, effect string) {
+	switch {
+	case hasVols && hasGCSFuse:
+		if mounted {
+			return "user --mount volumes and gke-gcsfuse/volumes", "attaches user volumes and spawns GCS FUSE sidecars"
+		}
+		return "user --mount volumes and gke-gcsfuse/volumes", "attaches unused volumes and spawns unused GCS FUSE sidecars"
+	case hasVols:
+		if mounted {
+			return "user --mount volumes", "attaches user volumes"
+		}
+		return "user --mount volumes", "attaches unused volumes"
+	default:
+		return "gke-gcsfuse/volumes", "spawns unused GCS FUSE sidecars"
+	}
+}
+
+func warnPathwaysMountManifest(jobSet string, data jobSetTemplateData) {
+	needVolumeWarn := data.VolumesYAML != "" || data.GCSFuseEnabled
+	needWorkerRefWarn := data.PathwaysWorkersEnabled && data.VolumeMountsYAML != "" && (len(data.WorkerArgsList) > 0 || len(data.PathwaysWorkerEnv) > 0)
+	if !needVolumeWarn && !needWorkerRefWarn {
+		return
+	}
+	workerTmpl, headTmpl, err := extractPathwaysPodTemplates(jobSet)
+	if err != nil {
+		return
+	}
+	if needVolumeWarn {
+		warnPathwaysUserVolumes(workerTmpl, headTmpl, data)
+	}
+	if needWorkerRefWarn {
+		warnPathwaysWorkerArgsEnvUnmountedPaths(workerTmpl, data)
+	}
+}
+
+// warnPathwaysUserVolumes logs a warning when a custom or stale pathways_jobset.tmpl renders user
+// --mount volumes or gke-gcsfuse/volumes on pathways-head without a workload container (headless /
+// deploy-SPS) or on worker pods without a colocated Python sidecar.
+func warnPathwaysUserVolumes(workerTmpl, headTmpl *corev1.PodTemplateSpec, data jobSetTemplateData) bool {
+	userVolNames := parseUserVolumeNames(data.VolumesYAML)
+	warned := false
+	if !data.PathwaysWorkloadEnabled {
+		if hasVols, hasGCSFuse, _ := podUserVolumeAttachment(headTmpl, userVolNames, data.GCSFuseEnabled); hasVols || hasGCSFuse {
+			subject, effect := describePathwaysUserVolumeImpact(hasVols, hasGCSFuse, false)
+			logging.Warn("The rendered Pathways pathways-head pod declares %s without a workload container; this %s on the head pod. %s", subject, effect, pathwaysTemplateExtractHint)
+			warned = true
+		}
+	}
+	if data.PathwaysWorkersEnabled && !data.Pathways.HasColocatedSidecar() {
+		if hasVols, hasGCSFuse, mounted := podUserVolumeAttachment(workerTmpl, userVolNames, data.GCSFuseEnabled); hasVols || hasGCSFuse {
+			intentionallyMounted := hasVols && mounted
+			subject, effect := describePathwaysUserVolumeImpact(hasVols, hasGCSFuse, intentionallyMounted)
+			note := ""
+			if intentionallyMounted {
+				note = "Ignore this if you intentionally mount user volumes on worker pods without a colocated Python sidecar. "
+			}
+			logging.Warn("The rendered Pathways worker pod declares %s without --pathways-colocated-python-sidecar-image; this %s on TPU worker hosts. %s%s", subject, effect, note, pathwaysTemplateExtractHint)
+			warned = true
+		}
+	}
+	return warned
+}
+
+func parseUserMountPaths(volumeMountsYAML string) []string {
+	reindented := k8s.ReindentYAML(0, volumeMountsYAML)
+	if reindented == "" {
+		return nil
+	}
+	var mounts []corev1.VolumeMount
+	if err := k8syaml.Unmarshal([]byte(reindented), &mounts); err != nil || len(mounts) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(mounts))
+	var paths []string
+	for _, m := range mounts {
+		p := normalizeMountPath(strings.TrimSpace(m.MountPath))
+		if p == "" || p == "." || p == "/" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func isMountPathLeftDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '=', ':', ',', ';', '"', '\'', '(', '[', '{':
+		return true
+	default:
+		return false
+	}
+}
+
+func isMountPathRightDelim(b byte) bool {
+	switch b {
+	case '/', ' ', '\t', '\r', '\n', ':', ',', ';', '"', '\'', ')', ']', '}':
+		return true
+	default:
+		return false
+	}
+}
+
+func hasMountPathLeftBoundary(s string, start int) bool {
+	if start == 0 || isMountPathLeftDelim(s[start-1]) {
+		return true
+	}
+	const fileScheme = "file://"
+	if start >= len(fileScheme) && strings.EqualFold(s[start-len(fileScheme):start], fileScheme) {
+		schemeStart := start - len(fileScheme)
+		return schemeStart == 0 || isMountPathLeftDelim(s[schemeStart-1])
+	}
+	return false
+}
+
+func valueReferencesMountPath(s, mountPath string) bool {
+	if mountPath == "" || mountPath == "/" || !strings.Contains(s, mountPath) {
+		return false
+	}
+	for off := 0; off < len(s); {
+		idx := strings.Index(s[off:], mountPath)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(mountPath)
+		if hasMountPathLeftBoundary(s, start) && (end == len(s) || isMountPathRightDelim(s[end])) {
+			return true
+		}
+		off = start + 1
+	}
+	return false
+}
+
+func containerMountedPaths(podSpec *corev1.PodSpec, containerName string) map[string]bool {
+	mounted := make(map[string]bool)
+	for _, c := range slices.Concat(podSpec.InitContainers, podSpec.Containers) {
+		if c.Name != containerName {
+			continue
+		}
+		for _, m := range c.VolumeMounts {
+			if m.MountPath != "" {
+				mounted[normalizeMountPath(m.MountPath)] = true
+			}
+		}
+	}
+	return mounted
+}
+
+func workerArgsOrEnvMentionPath(workerArgs []string, workerEnv EnvVars, mountPath string) bool {
+	for _, arg := range workerArgs {
+		if valueReferencesMountPath(arg, mountPath) {
+			return true
+		}
+	}
+	for _, e := range workerEnv {
+		if valueReferencesMountPath(e.Value, mountPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// warnPathwaysWorkerArgsEnvUnmountedPaths logs a warning when --pathways-worker-args or
+// --pathways-worker-env references a user --mount path that is not mounted on pathways-worker.
+func warnPathwaysWorkerArgsEnvUnmountedPaths(workerTmpl *corev1.PodTemplateSpec, data jobSetTemplateData) bool {
+	if workerTmpl == nil || !data.PathwaysWorkersEnabled || data.VolumeMountsYAML == "" || (len(data.WorkerArgsList) == 0 && len(data.PathwaysWorkerEnv) == 0) {
+		return false
+	}
+	workerMounted := containerMountedPaths(&workerTmpl.Spec, "pathways-worker")
+	var referenced []string
+	for _, p := range parseUserMountPaths(data.VolumeMountsYAML) {
+		if !workerMounted[p] && workerArgsOrEnvMentionPath(data.WorkerArgsList, data.PathwaysWorkerEnv, p) {
+			referenced = append(referenced, fmt.Sprintf("%q", p))
+		}
+	}
+	if len(referenced) == 0 {
+		return false
+	}
+	joined := strings.Join(referenced, ", ")
+	if data.Pathways.HasColocatedSidecar() {
+		logging.Warn("--pathways-worker-args/--pathways-worker-env references --mount path(s) %s, which are not mounted on container \"pathways-worker\" even though --pathways-colocated-python-sidecar-image is set (pathways-worker will write to container-local storage instead). Render .VolumeMountsYAML on pathways-worker in your custom pathways_jobset.tmpl. %s", joined, pathwaysTemplateExtractHint)
+		return true
+	}
+	logging.Warn("--pathways-worker-args/--pathways-worker-env references --mount path(s) %s, which are not mounted on TPU worker pods unless --pathways-colocated-python-sidecar-image is set (pathways-worker will write to container-local storage instead). To mount user volumes on worker pods without a colocated sidecar, customize pathways_jobset.tmpl via --gke-custom-templates-path.", joined)
+	return true
+}
+
 func (g *GKEOrchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOptions, isTPU bool) string {
 	if opts.IsDynamicSlicing || opts.IsStaticSlicing || opts.isFractionalCPU() || opts.DynamicTPUSlice {
 		return ""
@@ -1079,7 +1422,8 @@ func (g *GKEOrchestrator) prepareJobSetTemplateData(opts ManifestOptions, comman
 	if opts.Pathways.ProxyArgs != "" {
 		proxyArgsList = strings.Fields(opts.Pathways.ProxyArgs)
 	}
-	if opts.Pathways.ColocatedPythonSidecarImage != "" {
+	opts.Pathways.ColocatedPythonSidecarImage = strings.TrimSpace(opts.Pathways.ColocatedPythonSidecarImage)
+	if opts.Pathways.HasColocatedSidecar() {
 		proxyArgsList = withSidecarNameArg(proxyArgsList)
 	}
 	var serverArgsList []string
@@ -1145,7 +1489,7 @@ func (g *GKEOrchestrator) prepareJobSetTemplateData(opts ManifestOptions, comman
 		HostNetworkEnabled:            hostNetworkEnabled,
 		Pathways:                      opts.Pathways,
 		PathwaysProxyEnabled:          !opts.Pathways.DeploySPS,
-		PathwaysWorkloadEnabled:       !opts.Pathways.Headless && !opts.Pathways.DeploySPS,
+		PathwaysWorkloadEnabled:       opts.Pathways.RunsWorkloadContainer(),
 		PathwaysRMEnabled:             true,
 		PathwaysWorkersEnabled:        true,
 		ExclusiveTopologyAnnotation:   exclusiveTopology,

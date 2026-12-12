@@ -155,10 +155,34 @@ func parseTextTemplate(customDir, name string, quiet bool) (*template.Template, 
 	return template.New(name).Parse(string(data))
 }
 
+// HasCustomWorkloadTemplate reports whether customDir contains a custom override entry for template name.
+// Non-ENOENT stat errors and non-directory customDir paths return true so callers defer to template
+// validation rather than assuming the embedded default.
+func HasCustomWorkloadTemplate(customDir, name string) bool {
+	dir := strings.TrimSpace(customDir)
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	if !info.IsDir() {
+		return true
+	}
+	_, err = os.Stat(filepath.Join(dir, name))
+	return err == nil || !os.IsNotExist(err)
+}
+
 // LoadWorkloadTemplate parses the workload template name together with the base.tmpl blocks it renders via
 // .RenderBlock, each overlaid with any override found in customDir.
 func LoadWorkloadTemplate(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
 	return loadWorkloadTemplate(customDir, name, false)
+}
+
+// LoadWorkloadTemplateQuiet loads a workload template and its base.tmpl blocks without logging loading or legacy messages.
+func LoadWorkloadTemplateQuiet(customDir, name string) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {
+	return loadWorkloadTemplate(customDir, name, true)
 }
 
 func loadWorkloadTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, map[string]*yamltemplate.Template, error) {

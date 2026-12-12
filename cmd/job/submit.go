@@ -115,6 +115,8 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 			}
 		}
 		pathways.RunSPSWorkload = strings.TrimSpace(pathways.RunSPSWorkload)
+		pathways.ColocatedPythonSidecarImage = strings.TrimSpace(pathways.ColocatedPythonSidecarImage)
+		gkeCustomTemplatesPath = strings.TrimSpace(gkeCustomTemplatesPath)
 		if cmd.Flags().Changed("pathways-run-sps-workload") && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("--pathways-run-sps-workload cannot be empty")
 		}
@@ -516,14 +518,46 @@ func validateSPSModeFlags(cmd *cobra.Command) error {
 	if isSPSTerminalRun() && len(volumeStr) > 0 {
 		return fmt.Errorf("--mount requires --image or --base-image when used with --pathways-run-sps-workload")
 	}
-	if pathways.RunSPSWorkload != "" && cmd != nil {
-		for _, name := range unsupportedRunSPSWorkloadFlags {
-			if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
-				return fmt.Errorf("--pathways-run-sps-workload connects to an existing SPS instance and cannot be used with --%s", name)
-			}
+	if err := validateUnsupportedRunSPSWorkloadFlags(cmd); err != nil {
+		return err
+	}
+	if err := validateDeploySPSFlags(); err != nil {
+		return err
+	}
+	return validatePathwaysMountTargetFlags()
+}
+
+func validateUnsupportedRunSPSWorkloadFlags(cmd *cobra.Command) error {
+	if pathways.RunSPSWorkload == "" || cmd == nil {
+		return nil
+	}
+	for _, name := range unsupportedRunSPSWorkloadFlags {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			return fmt.Errorf("--pathways-run-sps-workload connects to an existing SPS instance and cannot be used with --%s", name)
 		}
 	}
-	return validateDeploySPSFlags()
+	return nil
+}
+
+func validatePathwaysMountTargetFlags() error {
+	if len(volumeStr) == 0 || pathways.RunsWorkloadContainer() || pathways.HasColocatedSidecar() {
+		return nil
+	}
+	if shouldDeferCustomPathwaysTemplateCheck(gkeCustomTemplatesPath) {
+		return nil
+	}
+	return pathways.NoMountTargetError()
+}
+
+func shouldDeferCustomPathwaysTemplateCheck(customDir string) bool {
+	dir := strings.TrimSpace(customDir)
+	if dir == "" {
+		return false
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return true
+	}
+	return k8s.HasCustomWorkloadTemplate(dir, k8s.PathwaysJobSetTemplate)
 }
 
 // validateDeploySPSFlags rejects flags that have no effect on an SPS instance, which runs no workload.

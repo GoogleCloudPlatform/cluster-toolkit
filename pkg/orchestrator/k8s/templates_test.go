@@ -538,3 +538,58 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", *warns)
 	}
 }
+
+func TestHasCustomWorkloadTemplateAndQuietLoad(t *testing.T) {
+	if HasCustomWorkloadTemplate("", PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(\"\") = true, want false")
+	}
+
+	baseOnly := t.TempDir()
+	writeCustomBase(t, baseOnly, "{{- define \"workload_labels\" -}}\nteam: platform\n{{- end -}}\n")
+	if HasCustomWorkloadTemplate(baseOnly, PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(baseOnly) = true, want false when only base.tmpl exists")
+	}
+
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, PathwaysJobSetTemplate), []byte("kind: JobSet\nname: {{.WorkloadName}}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !HasCustomWorkloadTemplate(legacyDir, PathwaysJobSetTemplate) {
+		t.Error("HasCustomWorkloadTemplate(legacyDir) = false, want true")
+	}
+
+	infos, warns := captureTemplateLogs(t)
+	if _, _, err := LoadWorkloadTemplateQuiet(legacyDir, PathwaysJobSetTemplate); err != nil {
+		t.Fatalf("LoadWorkloadTemplateQuiet() error = %v, want nil", err)
+	}
+	if len(*infos) != 0 || len(*warns) != 0 {
+		t.Errorf("LoadWorkloadTemplateQuiet() emitted logs: infos=%q warns=%q", *infos, *warns)
+	}
+}
+
+func TestHasCustomWorkloadTemplate_InvalidAndMissingPaths(t *testing.T) {
+	regularFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	customDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(customDir, PathwaysJobSetTemplate), []byte("kind: JobSet\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want bool
+	}{
+		{name: "whitespace only", dir: "   ", want: false},
+		{name: "missing directory", dir: missingDir, want: false},
+		{name: "regular file path defers to validation", dir: regularFile, want: true},
+		{name: "padded valid custom directory", dir: " " + customDir + " ", want: true},
+	} {
+		if got := HasCustomWorkloadTemplate(tc.dir, PathwaysJobSetTemplate); got != tc.want {
+			t.Errorf("HasCustomWorkloadTemplate(%s: %q) = %v, want %v", tc.name, tc.dir, got, tc.want)
+		}
+	}
+}
