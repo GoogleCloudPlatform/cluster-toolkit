@@ -89,11 +89,12 @@ var (
 	gkeNapProvisioning string
 	gkeNapReservation  string
 
-	envVars           []string
-	pathwaysProxyEnv  []string
-	pathwaysServerEnv []string
-	pathwaysWorkerEnv []string
-	validEnvKeyRegex  = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
+	envVars            []string
+	pathwaysProxyEnv   []string
+	pathwaysServerEnv  []string
+	pathwaysWorkerEnv  []string
+	pathwaysSidecarEnv []string
+	validEnvKeyRegex   = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
 )
 
 var SubmitCmd = &cobra.Command{
@@ -153,7 +154,7 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 			return err
 		}
 
-		for _, envs := range [][]string{envVars, pathwaysProxyEnv, pathwaysServerEnv, pathwaysWorkerEnv} {
+		for _, envs := range [][]string{envVars, pathwaysProxyEnv, pathwaysServerEnv, pathwaysWorkerEnv, pathwaysSidecarEnv} {
 			if err := validateEnvFlags(envs); err != nil {
 				return err
 			}
@@ -239,6 +240,7 @@ func init() {
 	SubmitCmd.Flags().StringArrayVar(&pathwaysServerEnv, "pathways-server-env", []string{}, "Pathways server container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringArrayVar(&pathwaysWorkerEnv, "pathways-worker-env", []string{}, "Pathways worker container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringVar(&pathways.ColocatedPythonSidecarImage, "pathways-colocated-python-sidecar-image", "", "Optional colocated Python sidecar image sharing /tmp/sidecar with workers. Auto-matches public cloud-pathways server/proxy tags; pass matching image flags for custom or digest-only sidecars.")
+	SubmitCmd.Flags().StringArrayVar(&pathwaysSidecarEnv, "pathways-sidecar-env", []string{}, "Colocated Python sidecar container env var in KEY=VALUE format (repeatable; requires --pathways-colocated-python-sidecar-image). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringVar(&pathways.HeadNodePool, "pathways-head-np", "", "The node pool to use for the Pathways head job. If empty, it will be auto-detected (looking for 'cpu-np' or 'pathways-np').")
 
 	SubmitCmd.Flags().BoolVar(&gkeMtcEnabled, "gke-mtc-enabled", false, "Enable Multi-Tier Checkpointing (MTC).")
@@ -423,6 +425,7 @@ func applyPathwaysSubmitDefaults(cmd *cobra.Command) {
 	pathways.ProxyEnv = parseEnvFlags(pathwaysProxyEnv)
 	pathways.ServerEnv = parseEnvFlags(pathwaysServerEnv)
 	pathways.WorkerEnv = parseEnvFlags(pathwaysWorkerEnv)
+	pathways.SidecarEnv = parseEnvFlags(pathwaysSidecarEnv)
 }
 
 // isSPSTerminalRun reports whether --pathways-run-sps-workload runs the command on this machine (no image given).
@@ -458,12 +461,23 @@ func validatePathwaysFlags(cmd *cobra.Command) error {
 		if err := validateNonNegativeInt32("--pathways-max-slice-restarts", pathways.MaxSliceRestarts); err != nil {
 			return err
 		}
-		return nil
+		return validatePathwaysSidecarEnvFlags()
 	}
-	if !reflect.DeepEqual(pathways, orchestrator.PathwaysJobDefinition{}) || len(pathwaysProxyEnv) > 0 || len(pathwaysServerEnv) > 0 || len(pathwaysWorkerEnv) > 0 || hasChangedPathwaysFlags(cmd) {
+	if !reflect.DeepEqual(pathways, orchestrator.PathwaysJobDefinition{}) || hasPathwaysEnvFlags() || hasChangedPathwaysFlags(cmd) {
 		return fmt.Errorf("pathways flags specified but --pathways flag is missing")
 	}
 	return nil
+}
+
+func validatePathwaysSidecarEnvFlags() error {
+	if len(pathwaysSidecarEnv) > 0 && strings.TrimSpace(pathways.ColocatedPythonSidecarImage) == "" {
+		return fmt.Errorf("--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image")
+	}
+	return nil
+}
+
+func hasPathwaysEnvFlags() bool {
+	return len(pathwaysProxyEnv) > 0 || len(pathwaysServerEnv) > 0 || len(pathwaysWorkerEnv) > 0 || len(pathwaysSidecarEnv) > 0
 }
 
 // validateNonNegativeInt32 checks that a flag backed by a Kubernetes int32
@@ -502,6 +516,7 @@ var unsupportedRunSPSWorkloadFlags = []string{
 	"pathways-worker-args",
 	"pathways-server-env",
 	"pathways-worker-env",
+	"pathways-sidecar-env",
 	"pathways-elastic-slices",
 	"pathways-max-slice-restarts",
 	"gke-mtc-enabled",

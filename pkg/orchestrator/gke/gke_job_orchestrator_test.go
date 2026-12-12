@@ -6154,6 +6154,18 @@ func TestValidateSubmitLocalPreflight_CPURequests(t *testing.T) {
 			job:     orchestrator.JobDefinition{ComputeType: "v5lite-8", CPURequest: "4"},
 			wantErr: "not accelerator compute type \"v5lite-8\"",
 		},
+		{
+			name: "Pathways sidecar env without sidecar image fails locally",
+			job: orchestrator.JobDefinition{
+				ComputeType:   "v6e-8",
+				IsPathwaysJob: true,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					GCSLocation: "gs://pw-bkt",
+					SidecarEnv:  map[string]string{"FOO": "bar"},
+				},
+			},
+			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(nil)
