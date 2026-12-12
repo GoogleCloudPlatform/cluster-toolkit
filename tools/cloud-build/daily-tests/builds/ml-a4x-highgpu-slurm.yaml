@@ -96,6 +96,14 @@ steps:
           - name: runner
             image: us-central1-docker.pkg.dev/$PROJECT_ID/hpc-toolkit-repo/test-runner:$BUILD_ID
             env:
+            - name: CHECK_LUSTRE
+              value: "true"
+            - name: REQUIRED_LUSTRE_GB
+              value: "18000"
+            - name: LUSTRE_ONLY
+              value: "true"
+            - name: DECOUPLE_LUSTRE_ZONE
+              value: "true"
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "false"
             - name: ANSIBLE_CONFIG
@@ -142,15 +150,18 @@ steps:
               RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
-              REGION=us-central1
-              ZONE=us-central1-b
-
+              export REGION=us-central1
+              export ZONE=us-central1-b
+              echo "Sourcing wait_for_available_zone.sh to determine Lustre zone."
+              source /workspace/tools/cloud-build/wait_for_available_zone.sh
 
               bash tools/add_ttl_label.sh \$$BLUEPRINT
               python3 tools/fix_vpc_name.py \$$BLUEPRINT "${_TEST_PREFIX}"
 
               sed -i -e '/deletion_protection:/{n;s/enabled: true/enabled: false/}' \$$BLUEPRINT
               sed -i -e '/reason:/d' \$$BLUEPRINT
+              sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
+              bash tools/cloud-build/inject_lustre_zone.sh "\$$BLUEPRINT" "\$$LUSTRE_ZONE"
 
               ansible-playbook tools/cloud-build/daily-tests/ansible_playbooks/slurm-integration-test.yml \
                 --extra-vars="test_prefix=${_TEST_PREFIX}" --extra-vars="use_fixed_vpc=true" \

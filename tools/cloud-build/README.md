@@ -43,7 +43,7 @@ cd tools/cloud-build/provision
 
 ## Zone Stockout Handling and EXCLUDE_ZONES
 
-When integration tests experience GCP physical capacity exhaustion (e.g., Compute Engine Spot VM stockout or Managed Lustre storage exhaustion), `submit_and_monitor_kueue_job.sh` catches the failure, extracts the exhausted zone, and automatically injects `EXCLUDE_ZONES="<zone>"` into the test job manifest for the next retry attempt.
+When integration tests experience GCP physical capacity exhaustion, `submit_and_monitor_kueue_job.sh` catches the failure, extracts the exhausted zone, and automatically injects `EXCLUDE_ZONES="<zone>"` for compute/Filestore/NetApp exhaustion or `LUSTRE_EXCLUDE_ZONES="<zone>"` for Managed Lustre storage exhaustion into the test job manifest for the next retry attempt (preserving a healthy compute `ZONE` on decoupled builds).
 
 If you need to proactively prevent a test from attempting specific zones on Attempt 1, you can define `EXCLUDE_ZONES` directly in your test's container environment or Cloud Build trigger:
 
