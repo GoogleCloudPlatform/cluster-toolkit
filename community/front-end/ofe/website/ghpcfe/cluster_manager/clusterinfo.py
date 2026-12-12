@@ -369,6 +369,11 @@ class ClusterInfo:
             raise
 
     def _prepare_bootstrap_gcs(self):
+        # Forms and the API validate spackdir, but Model.save() does not and
+        # older rows are never revalidated, so check it again here.
+        error = utils.validate_spack_dir(self.cluster.spackdir)
+        if error:
+            raise ValueError(f"Cluster {self.cluster.id}: {error}")
         template_dir = (
             self.config["baseDir"]
             / "infrastructure_files"

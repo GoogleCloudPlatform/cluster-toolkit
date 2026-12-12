@@ -34,8 +34,14 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// Overall timeout for Cluster Director operations.
-const cdWaitTimeout = 30 * time.Minute
+// Overall timeouts and retry budgets for Cluster Director operations.
+// Explicit exports use the full budget; implicit-default exports fail fast so
+// unreachable networks or stalled operations do not block default deploys.
+const (
+	cdWaitTimeout         = 30 * time.Minute
+	cdImplicitHTTPTimeout = 20 * time.Second
+	cdImplicitMaxRetries  = 1
+)
 
 // Artifact filenames written under `<deplRoot>/.ghpc/artifacts/`.
 const (
@@ -50,10 +56,28 @@ var errGroupNotDeployed = errors.New("group has not been initialized or deployed
 
 var (
 	cdPollInterval          = 10 * time.Second
+	cdImplicitWaitTimeout   = 5 * time.Minute
 	newCdClient             = NewClient
 	readGroupTerraformState = defaultReadGroupTerraformState
 	initRemoteGroupState    = defaultInitAndReadRemoteGroupState
 )
+
+// Outcome statuses reported to ExportOptions.OnStatus and DeleteOptions.OnStatus
+// for CLI telemetry.
+const (
+	StatusExported = "exported"
+	StatusUpdated  = "updated"
+	StatusDeleted  = "deleted"
+	StatusShrunk   = "shrunk"
+	StatusSkipped  = "skipped"
+	StatusFailed   = "failed"
+)
+
+func reportStatus(fn func(string), status string) {
+	if fn != nil {
+		fn(status)
+	}
+}
 
 // ExportOptions configures an Export run at the end of `gcluster deploy`.
 type ExportOptions struct {
@@ -63,6 +87,12 @@ type ExportOptions struct {
 	// Override is non-nil when --export-to-cluster-director was explicitly
 	// passed on the CLI.
 	Override *bool
+	// OnStatus, when non-nil, is called with the lifecycle outcome
+	// (StatusExported, StatusUpdated, StatusDeleted, StatusSkipped, or
+	// StatusFailed) whenever the Cluster Director lifecycle runs, including
+	// StatusFailed on implicit-default failures that warn and return nil. It is
+	// not called when export is disabled and no previous export exists.
+	OnStatus func(string)
 }
 
 // DeleteOptions configures a Delete (or partial-destroy shrink) run at the end
@@ -74,6 +104,10 @@ type DeleteOptions struct {
 	Override        *bool
 	IsGroupSelected func(config.GroupName) bool
 	SkippedGroups   map[config.GroupName]bool
+	// OnStatus, when non-nil, is called with the lifecycle outcome
+	// (StatusDeleted, StatusShrunk, StatusSkipped, or StatusFailed) when an
+	// export marker exists and cleanup is attempted.
+	OnStatus func(string)
 }
 
 // SupersededCluster records a previously exported cluster whose ID, region, or
@@ -110,10 +144,11 @@ func ApplyOverrideToArtifacts(artDir string, enabled bool) error {
 	return bp.Export(expPath)
 }
 
-// PreviousExportSetting returns the export_to_cluster_director decision saved
-// in an existing deployment folder so `gcluster create -w` and `gcluster deploy
-// <bp.yaml> -w` preserve a previous `--export-to-cluster-director` choice when
-// neither the blueprint, deployment file, nor CLI flag sets one explicitly.
+// PreviousExportSetting returns an explicit export_to_cluster_director decision
+// saved in an existing deployment folder so `gcluster create -w` and
+// `gcluster deploy <bp.yaml> -w` preserve a previous `--export-to-cluster-director`
+// choice (such as an opt-out `false` or explicit `true`) when neither the
+// blueprint, deployment file, nor CLI flag sets one explicitly.
 func PreviousExportSetting(deplDir string) (bool, bool) {
 	artDir := modulewriter.ArtifactsDir(deplDir)
 	expPath := filepath.Join(artDir, modulewriter.ExpandedBlueprintName)
@@ -121,9 +156,6 @@ func PreviousExportSetting(deplDir string) (bool, bool) {
 		if prev, _, readErr := config.NewBlueprint(expPath); readErr == nil && prev.ExportToClusterDirector != nil {
 			return *prev.ExportToClusterDirector, true
 		}
-	}
-	if _, hasMarker, err := readMarker(artDir); err == nil && hasMarker {
-		return true, true
 	}
 	return false, false
 }
@@ -251,7 +283,23 @@ func writeMarker(artifactsDir string, m Marker) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(markerPath(artifactsDir), append(data, '\n'), 0644)
+	// Replace atomically so an interrupted write never leaves a truncated marker.
+	tmp, err := os.CreateTemp(artifactsDir, cdMarkerFile+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), markerPath(artifactsDir))
 }
 
 // readMarker returns the marker, or ok=false when the deployment was never
@@ -263,11 +311,11 @@ func readMarker(artifactsDir string) (Marker, bool, error) {
 		return Marker{}, false, nil
 	}
 	if err != nil {
-		return Marker{}, false, err
+		return Marker{}, false, fmt.Errorf("could not read Cluster Director marker %s: %w", markerPath(artifactsDir), err)
 	}
 	var m Marker
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Marker{}, false, fmt.Errorf("could not read %s: %w", markerPath(artifactsDir), err)
+		return Marker{}, false, fmt.Errorf("could not read Cluster Director marker %s: %w", markerPath(artifactsDir), err)
 	}
 	return m, true, nil
 }
@@ -305,6 +353,16 @@ func cleanModuleSource(src string) string {
 func hasModuleName(src, name string) bool {
 	s := cleanModuleSource(src)
 	return s == name || strings.HasSuffix(s, "/"+name)
+}
+
+// hasModulePrefix reports whether the final path segment of module source src
+// starts with prefix.
+func hasModulePrefix(src, prefix string) bool {
+	s := sourcereader.ToSlash(cleanModuleSource(src))
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return strings.HasPrefix(s, prefix)
 }
 
 func builtInToolkitModulePath(src string) (string, bool) {
@@ -358,10 +416,10 @@ func internalBucketModules(bp config.Blueprint) map[string]bool {
 	return ignored
 }
 
-// blueprintHasGKE reports whether any module in the blueprint is a GKE
+// BlueprintHasGKE reports whether any module in the blueprint is a GKE
 // scheduler or node-pool module (`gke-cluster`, `gke-node-pool`, or
 // `pre-existing-gke-cluster`).
-func blueprintHasGKE(bp config.Blueprint) bool {
+func BlueprintHasGKE(bp config.Blueprint) bool {
 	for _, g := range bp.Groups {
 		for _, m := range g.Modules {
 			if hasModuleName(m.Source, "gke-cluster") || hasModuleName(m.Source, "gke-node-pool") || hasModuleName(m.Source, "pre-existing-gke-cluster") {
@@ -370,6 +428,28 @@ func blueprintHasGKE(bp config.Blueprint) bool {
 		}
 	}
 	return false
+}
+
+// BlueprintHasCompute reports whether any module in the blueprint is a built-in
+// Compute Engine VM, MIG, Slurm, or HTCondor cluster compute module.
+func BlueprintHasCompute(bp config.Blueprint) bool {
+	for _, g := range bp.Groups {
+		for _, m := range g.Modules {
+			if moduleIsCompute(m.Source) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func moduleIsCompute(src string) bool {
+	return hasModuleName(src, "vm-instance") ||
+		hasModuleName(src, "mig") ||
+		hasModulePrefix(src, "schedmd-slurm-gcp-") ||
+		hasModuleName(src, "htcondor-execute-point") ||
+		hasModuleName(src, "htcondor-central-manager") ||
+		hasModuleName(src, "htcondor-access-point")
 }
 
 // blueprintHasMIG reports whether any module in any group of the blueprint
@@ -474,6 +554,11 @@ func readGroupStateForDiscovery(ctx context.Context, bp config.Blueprint, group 
 
 func allGroups(config.GroupName) bool { return true }
 
+type specBuildOptions struct {
+	skipLog        func(string, ...any)
+	requireCompute bool
+}
+
 // buildSpecFromDeployment assembles an export spec by inspecting the Terraform
 // state of the groups selected by include.
 //
@@ -481,15 +566,23 @@ func allGroups(config.GroupName) bool { return true }
 // example it declares no project or region, no Terraform group has any
 // deployed resources, or it is a GKE deployment).
 func buildSpecFromDeployment(ctx context.Context, deplRoot string, bp config.Blueprint, include func(config.GroupName) bool) (Spec, bool, error) {
+	return buildSpecFromDeploymentOpts(ctx, deplRoot, bp, include, specBuildOptions{skipLog: logging.Warn})
+}
+
+func buildSpecFromDeploymentOpts(ctx context.Context, deplRoot string, bp config.Blueprint, include func(config.GroupName) bool, opts specBuildOptions) (Spec, bool, error) {
+	skipLog := opts.skipLog
+	if skipLog == nil {
+		skipLog = logging.Warn
+	}
 	projectID := stringVar(bp, "project_id")
 	region := stringVar(bp, "region")
 	deploymentName := stringVar(bp, "deployment_name")
 
 	if projectID == "" || region == "" || deploymentName == "" {
-		logging.Warn("Cluster Director: not exporting, the blueprint must set project_id, region and deployment_name as literal values")
+		skipLog("Cluster Director: not exporting, the blueprint must set project_id, region and deployment_name as literal values")
 		return Spec{}, false, nil
 	}
-	if blueprintHasGKE(bp) {
+	if BlueprintHasGKE(bp) {
 		logging.Info("Cluster Director: skipping export for GKE deployment %q (exporting GKE clusters is not supported yet)", deploymentName)
 		return Spec{}, false, nil
 	}
@@ -499,13 +592,17 @@ func buildSpecFromDeployment(ctx context.Context, deplRoot string, bp config.Blu
 		return Spec{}, false, err
 	}
 	if len(states) == 0 {
-		logging.Warn("Cluster Director: not exporting, no deployed Terraform resources found")
+		skipLog("Cluster Director: not exporting, no deployed Terraform resources found")
 		return Spec{}, false, nil
 	}
 
 	d := DiscoverWithOptions(states, DiscoverOptions{IgnoreBucketsFromModules: internalBucketModules(bp)})
 	if len(d.ContainerClusters) > 0 {
 		logging.Info("Cluster Director: skipping export for GKE deployment %q (exporting GKE clusters is not supported yet)", deploymentName)
+		return Spec{}, false, nil
+	}
+	if opts.requireCompute && !BlueprintHasCompute(bp) && !d.HasCompute {
+		skipLog("Cluster Director: skipping default export for %q (no Compute Engine or cluster compute resources found; set export_to_cluster_director: true to export anyway)", deploymentName)
 		return Spec{}, false, nil
 	}
 
@@ -587,21 +684,25 @@ func resolveBlueprintClusterID(bp config.Blueprint, deploymentName string, disco
 	return ResolveClusterID(deploymentName, migs)
 }
 
+// exportDecision captures whether export is enabled and whether the setting
+// came from an explicit configuration (CLI flag, deployment file, or blueprint)
+// rather than the opt-out default.
+type exportDecision struct {
+	enabled  bool
+	explicit bool
+}
+
 // effectiveExportDecision resolves whether export is enabled and whether it was
-// explicitly set to false. When neither Override nor Blueprint sets a value
-// (both nil), an existing marker keeps the deployment exported rather than
-// treating an unset field as an opt-out.
-func effectiveExportDecision(bp config.Blueprint, override *bool, hasMarker bool) (enabled bool, explicitlyDisabled bool) {
+// explicitly set. Export is opt-out, so leaving Override and Blueprint unset
+// enables export under the implicit default.
+func effectiveExportDecision(bp config.Blueprint, override *bool) exportDecision {
 	if override != nil {
-		return *override, !*override
+		return exportDecision{enabled: *override, explicit: true}
 	}
 	if bp.ExportToClusterDirector != nil {
-		return *bp.ExportToClusterDirector, !*bp.ExportToClusterDirector
+		return exportDecision{enabled: *bp.ExportToClusterDirector, explicit: true}
 	}
-	if hasMarker {
-		return true, false
-	}
-	return false, false
+	return exportDecision{enabled: true, explicit: false}
 }
 
 // verifyClusterOwnership ensures that an existing Cluster Director record
@@ -629,40 +730,130 @@ func hasClusterContent(c *Cluster) bool {
 }
 
 // Export is called by `gcluster deploy` once the infrastructure is up.
-// Failures fail the command: an export that did not happen must never look
-// like one that did.
+// When export is explicitly enabled (`export_to_cluster_director: true` or
+// `--export-to-cluster-director=true`) or explicitly disabled with an existing
+// export to clean up, failures fail the command. When export runs under the
+// implicit opt-out default, failures log a warning and return nil so
+// deployments without Cluster Director API or IAM setup still succeed.
 func Export(ctx context.Context, opts ExportOptions) error {
+	status, err := runExport(ctx, opts)
+	if err != nil {
+		reportStatus(opts.OnStatus, StatusFailed)
+		return err
+	}
+	if status != "" {
+		reportStatus(opts.OnStatus, status)
+	}
+	return nil
+}
+
+func runExport(ctx context.Context, opts ExportOptions) (string, error) {
+	decision := effectiveExportDecision(opts.Blueprint, opts.Override)
 	prevMarker, hasPrevMarker, prevErr := readMarker(opts.ArtifactsDir)
 	if prevErr != nil {
-		return prevErr
-	}
-	enabled, explicitlyDisabled := effectiveExportDecision(opts.Blueprint, opts.Override, hasPrevMarker)
-	if !enabled {
-		if explicitlyDisabled && hasPrevMarker {
-			logging.Info("Cluster Director disabled (export_to_cluster_director=false); deleting cluster from Cluster Director...")
-			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
+		if decision.explicit {
+			return "", prevErr
 		}
-		return nil
+		logging.Warn("Skipping Cluster Director export (enabled by default): %v\n"+
+			"Fix or remove that file (removing it can orphan an existing Cluster Director record), "+
+			"or set export_to_cluster_director: false to opt out.", prevErr)
+		return StatusFailed, nil
+	}
+	if !decision.enabled {
+		if hasPrevMarker {
+			logging.Info("Cluster Director disabled (export_to_cluster_director=false); deleting cluster from Cluster Director...")
+			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker, true)
+		}
+		return "", nil
+	}
+	if skipAirGappedImplicitExport(decision, hasPrevMarker) {
+		return StatusSkipped, nil
+	}
+	status, isCleanup, err := runEnabledExport(ctx, opts, decision, prevMarker, hasPrevMarker)
+	if err != nil {
+		if handledErr := handleImplicitExportError(ctx, opts.ArtifactsDir, decision, hasPrevMarker, isCleanup, err); handledErr != nil {
+			return "", handledErr
+		}
+		return StatusFailed, nil
+	}
+	return status, nil
+}
+
+func skipAirGappedImplicitExport(decision exportDecision, hasPrevMarker bool) bool {
+	if decision.explicit || hasPrevMarker || !shell.IsKnownAirGapped() {
+		return false
+	}
+	logging.Info("Cluster Director: skipping default export in air-gapped environment (%s=true)", shell.AirGappedEnvVar)
+	return true
+}
+
+func handleImplicitExportError(ctx context.Context, artifactsDir string, decision exportDecision, hasPrevMarker, isCleanup bool, err error) error {
+	if decision.explicit || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return err
+	}
+	_, hasMarkerNow, _ := readMarker(artifactsDir)
+	warnImplicitExportFailure(err, hasPrevMarker, hasMarkerNow, isCleanup)
+	return nil
+}
+
+func warnImplicitExportFailure(err error, hasPrevMarker, hasMarkerNow, isCleanup bool) {
+	if isCleanup {
+		logging.Warn("Cluster Director cleanup failed (the previous Cluster Director record may still exist): %v", err)
+		return
+	}
+	hasOptOutHint := strings.Contains(err.Error(), "export_to_cluster_director: false")
+	switch {
+	case hasPrevMarker:
+		logImplicitExportWarning("Cluster Director update failed (the existing Cluster Director record may be out of date)",
+			"To opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	case hasMarkerNow && errors.Is(err, context.DeadlineExceeded):
+		logImplicitExportWarning("Cluster Director export is still in progress (timed out waiting under default export; a Cluster Director record may already exist)",
+			"To opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	case hasMarkerNow:
+		logImplicitExportWarning("Cluster Director export did not complete (a Cluster Director record may already exist)",
+			"To opt out and remove it, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	default:
+		logImplicitExportWarning("Skipping Cluster Director export (enabled by default)",
+			"To disable export, set export_to_cluster_director: false or pass --export-to-cluster-director=false.", err, hasOptOutHint)
+	}
+}
+
+func logImplicitExportWarning(prefix, optOutHint string, err error, hasOptOutHint bool) {
+	if hasOptOutHint {
+		logging.Warn("%s: %v", prefix, err)
+		return
+	}
+	logging.Warn("%s: %v\n%s", prefix, err, optOutHint)
+}
+
+func runEnabledExport(ctx context.Context, opts ExportOptions, decision exportDecision, prevMarker Marker, hasPrevMarker bool) (string, bool, error) {
+	skipLog := logging.Warn
+	if !decision.explicit {
+		skipLog = logging.Info
 	}
 	// --only and --skip are not consulted. The exported cluster reflects the
 	// current state of all deployed groups in the deployment, not just the
 	// subset of groups applied by this invocation.
-	spec, ok, err := buildSpecFromDeployment(ctx, opts.DeplRoot, opts.Blueprint, allGroups)
+	spec, ok, err := buildSpecFromDeploymentOpts(ctx, opts.DeplRoot, opts.Blueprint, allGroups, specBuildOptions{
+		skipLog:        skipLog,
+		requireCompute: !decision.explicit && !hasPrevMarker,
+	})
 	if err != nil {
-		return fmt.Errorf("cannot export to Cluster Director: %w", err)
+		return "", false, fmt.Errorf("cannot export to Cluster Director: %w", err)
 	}
 	if !ok {
 		if hasPrevMarker {
 			logging.Info("Deployment is no longer exportable to Cluster Director; deleting previous export %q...", prevMarker.ClusterName)
-			return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker)
+			status, delErr := deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, prevMarker, decision.explicit)
+			return status, true, delErr
 		}
-		return nil
+		return StatusSkipped, false, nil
 	}
 	prev, skipCrossNets := reconcileWithPrevMarker(&spec, prevMarker, hasPrevMarker)
 
 	cluster, err := spec.Cluster()
 	if err != nil {
-		return fmt.Errorf(`cannot export %q to Cluster Director: %w
+		return "", false, fmt.Errorf(`cannot export %q to Cluster Director: %w
 
 The infrastructure was deployed successfully and has NOT been rolled back.
 Correct the blueprint and retry, or set export_to_cluster_director: false in the
@@ -672,7 +863,8 @@ blueprint (or pass --export-to-cluster-director=false) to skip exporting`, spec.
 		logging.Info("Cluster Director: could not write request payload artifact %s: %v", requestPath(opts.ArtifactsDir), err)
 	}
 
-	return exportCluster(ctx, opts.DeplRoot, opts.ArtifactsDir, spec, cluster, prev, skipCrossNets, opts.Blueprint)
+	status, err := exportCluster(ctx, opts.DeplRoot, opts.ArtifactsDir, spec, cluster, prev, skipCrossNets, decision.explicit, opts.Blueprint)
+	return status, false, err
 }
 
 func sameLocationAsSpec(m Marker, spec Spec) bool {
@@ -703,11 +895,12 @@ func reconcileWithPrevMarker(spec *Spec, prevMarker Marker, hasPrev bool) (*Supe
 	return prevMarker.Superseded, skipCrossNets
 }
 
-func exportCluster(ctx context.Context, deplRoot, artifactsDir string, spec Spec, cluster *Cluster, prev *SupersededCluster, skipCrossNets bool, bp config.Blueprint) error {
-	client, err := cdClient(ctx, spec.ProjectID)
+func exportCluster(ctx context.Context, deplRoot, artifactsDir string, spec Spec, cluster *Cluster, prev *SupersededCluster, skipCrossNets, explicit bool, bp config.Blueprint) (string, error) {
+	client, err := cdClientForDecision(ctx, spec.ProjectID, explicit)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("could not initialize Cluster Director client: %w", err)
 	}
+	waitTimeout := waitBudget(explicit)
 	m := Marker{
 		ClusterName:              spec.ClusterName,
 		DeploymentName:           spec.DeploymentName,
@@ -716,21 +909,22 @@ func exportCluster(ctx context.Context, deplRoot, artifactsDir string, spec Spec
 		SkipCrossProjectNetworks: skipCrossNets,
 		Superseded:               prev,
 	}
-	if err := createOrUpdateCluster(ctx, client, deplRoot, artifactsDir, spec, cluster, m); err != nil {
+	status, err := createOrUpdateCluster(ctx, client, deplRoot, artifactsDir, spec, cluster, m, waitTimeout)
+	if err != nil {
 		var retryErr error
-		m, retryErr = retryWithoutCrossProjectNetworks(ctx, client, deplRoot, artifactsDir, spec, err, m)
+		m, status, retryErr = retryWithoutCrossProjectNetworks(ctx, client, deplRoot, artifactsDir, spec, err, m, waitTimeout)
 		if retryErr != nil {
-			return retryErr
+			return "", retryErr
 		}
 	}
-	if m.Superseded != nil && cleanupSupersededCluster(ctx, *m.Superseded, bp) {
+	if m.Superseded != nil && cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit) {
 		m.Superseded = nil
 		_ = writeMarker(artifactsDir, m)
 	}
 
 	logExportedNodeCount(ctx, client, spec)
 	logging.Info("View cluster in Cluster Director: %s", ConsoleURL(spec.ProjectID, spec.Region, spec.ClusterName))
-	return nil
+	return status, nil
 }
 
 func resourceProject(path string) string {
@@ -833,10 +1027,10 @@ func isCrossProjectNetworkRejection(err error, cross []NetworkPair) bool {
 	return mentionsCrossProjectNetwork(raw, cross)
 }
 
-func retryWithoutCrossProjectNetworks(ctx context.Context, client *Client, deplRoot, artifactsDir string, spec Spec, origErr error, m Marker) (Marker, error) {
+func retryWithoutCrossProjectNetworks(ctx context.Context, client *Client, deplRoot, artifactsDir string, spec Spec, origErr error, m Marker, waitTimeout time.Duration) (Marker, string, error) {
 	cross, inProject := splitCrossProjectNetworks(spec.ProjectID, spec.Networks)
 	if !isCrossProjectNetworkRejection(origErr, cross) {
-		return m, origErr
+		return m, "", origErr
 	}
 	cause := origErr
 	if u := errors.Unwrap(origErr); u != nil {
@@ -847,25 +1041,26 @@ func retryWithoutCrossProjectNetworks(ctx context.Context, client *Client, deplR
 	fallbackSpec.Networks = inProject
 	fallbackCluster, err := fallbackSpec.Cluster()
 	if err != nil {
-		return m, origErr
+		return m, "", origErr
 	}
 	if writeErr := writeRequestPayload(artifactsDir, fallbackCluster); writeErr != nil {
 		logging.Info("Cluster Director: could not write request payload artifact %s: %v", requestPath(artifactsDir), writeErr)
 	}
 	// Only persist SkipCrossProjectNetworks=true after the fallback succeeds so
 	// a failing fallback does not permanently drop Shared VPC networks.
-	if err := createOrUpdateCluster(ctx, client, deplRoot, artifactsDir, fallbackSpec, fallbackCluster, m); err != nil {
-		return m, err
+	status, err := createOrUpdateCluster(ctx, client, deplRoot, artifactsDir, fallbackSpec, fallbackCluster, m, waitTimeout)
+	if err != nil {
+		return m, "", err
 	}
 	m.SkipCrossProjectNetworks = true
 	if writeErr := writeMarker(artifactsDir, m); writeErr != nil {
-		return m, fmt.Errorf("exported %q without cross-project networks, but could not update marker: %w", fallbackSpec.ClusterName, writeErr)
+		return m, "", fmt.Errorf("exported %q without cross-project networks, but could not update Cluster Director marker: %w", fallbackSpec.ClusterName, writeErr)
 	}
-	return m, nil
+	return m, status, nil
 }
 
-func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp config.Blueprint) bool {
-	client, err := cdClient(ctx, prev.ProjectID)
+func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp config.Blueprint, explicit bool) bool {
+	client, err := cdClientForDecision(ctx, prev.ProjectID, explicit)
 	if err == nil {
 		prevMarker := Marker{
 			ClusterName:    prev.ClusterName,
@@ -882,14 +1077,14 @@ func cleanupSupersededCluster(ctx context.Context, prev SupersededCluster, bp co
 			logging.Info("Deleting previously exported Cluster Director cluster %q (project %q, region %q)...", prev.ClusterName, prev.ProjectID, prev.Region)
 			var op *Operation
 			if op, err = client.DeleteCluster(ctx, prev.ProjectID, prev.Region, prev.ClusterName); err == nil {
-				err = waitClusterDirectorOp(ctx, client, op)
+				err = waitClusterDirectorOp(ctx, client, op, waitBudget(explicit))
 			}
 		}
 	}
 	if err != nil && !IsNotFound(err) {
 		logging.Warn(`could not delete the previously exported Cluster Director cluster %q: %v
 Delete it by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 			prev.ClusterName, err, prev.ClusterName, prev.ProjectID, prev.Region)
 		return false
 	}
@@ -910,11 +1105,11 @@ func logExportedNodeCount(ctx context.Context, client *Client, spec Spec) {
 		spec.ClusterName, spec.Region, DeploymentLabel, spec.DeploymentName)
 }
 
-func waitClusterDirectorOp(ctx context.Context, client *Client, op *Operation) error {
+func waitClusterDirectorOp(ctx context.Context, client *Client, op *Operation, timeout time.Duration) error {
 	if op != nil && op.Name != "" && !op.Done {
 		logging.Info("Waiting for Cluster Director operation %s (this typically takes 1-3 minutes)...", op.Name)
 	}
-	_, err := client.WaitForOperation(ctx, op, cdPollInterval, cdWaitTimeout)
+	_, err := client.WaitForOperation(ctx, op, cdPollInterval, timeout)
 	return err
 }
 
@@ -923,7 +1118,8 @@ func formatExportError(spec Spec, deplRoot string, err error) error {
 
 The infrastructure was deployed successfully and has NOT been rolled back.
 Retry exporting with:
-  gcluster deploy %s --export-to-cluster-director=true
+  gcluster deploy %s
+(passing --export-to-cluster-director=true instead also makes later export failures fail gcluster deploy; the flag is saved)
 or set export_to_cluster_director: false in the blueprint (or pass --export-to-cluster-director=false) to skip exporting`,
 		spec.ClusterName, err, accessHintSection(err, spec.ProjectID), deplRoot)
 }
@@ -940,52 +1136,59 @@ The cluster is still exported, but with its previous resource set`,
 // ALREADY_EXISTS. The marker is written as soon as CreateCluster is accepted
 // (before polling the LRO) and on ALREADY_EXISTS once ownership is verified so
 // an interrupted or timed-out operation can still be cleaned up by destroy.
-func createOrUpdateCluster(ctx context.Context, client *Client, deplRoot, artifactsDir string, spec Spec, cluster *Cluster, m Marker) error {
+func createOrUpdateCluster(ctx context.Context, client *Client, deplRoot, artifactsDir string, spec Spec, cluster *Cluster, m Marker, waitTimeout time.Duration) (string, error) {
 	op, err := client.CreateCluster(ctx, spec.ProjectID, spec.Region, spec.ClusterName, cluster)
 	switch {
 	case err == nil:
 		if writeErr := writeMarker(artifactsDir, m); writeErr != nil {
-			return fmt.Errorf("started exporting %q to Cluster Director, but could not record marker: %w", spec.ClusterName, writeErr)
+			return "", fmt.Errorf("started exporting %q to Cluster Director, but could not record marker: %w", spec.ClusterName, writeErr)
 		}
 		logging.Info("Exporting deployment %q to Cluster Director as cluster %q...", spec.DeploymentName, spec.ClusterName)
-		if err := waitClusterDirectorOp(ctx, client, op); err != nil {
-			return formatExportError(spec, deplRoot, fmt.Errorf("export of %q did not complete: %w", spec.ClusterName, err))
+		if err := waitClusterDirectorOp(ctx, client, op, waitTimeout); err != nil {
+			return "", formatExportError(spec, deplRoot, fmt.Errorf("export of %q did not complete: %w", spec.ClusterName, err))
 		}
 		logging.Info("Exported cluster %q to Cluster Director.", spec.ClusterName)
-		return nil
+		return StatusExported, nil
 	case IsAlreadyExists(err):
-		return updateExistingClusterOnDeploy(ctx, client, artifactsDir, spec, cluster, m)
+		updated, err := updateExistingClusterOnDeploy(ctx, client, artifactsDir, spec, cluster, m, waitTimeout)
+		if err != nil {
+			return "", err
+		}
+		if !updated {
+			return StatusSkipped, nil
+		}
+		return StatusUpdated, nil
 	default:
-		return formatExportError(spec, deplRoot, err)
+		return "", formatExportError(spec, deplRoot, err)
 	}
 }
 
-func updateExistingClusterOnDeploy(ctx context.Context, client *Client, artifactsDir string, spec Spec, cluster *Cluster, m Marker) error {
+func updateExistingClusterOnDeploy(ctx context.Context, client *Client, artifactsDir string, spec Spec, cluster *Cluster, m Marker, waitTimeout time.Duration) (bool, error) {
 	existing, getErr := client.GetCluster(ctx, spec.ProjectID, spec.Region, spec.ClusterName)
 	if getErr != nil {
-		return fmt.Errorf("could not inspect existing Cluster Director cluster %q: %w%s",
+		return false, fmt.Errorf("could not inspect existing Cluster Director cluster %q: %w%s",
 			spec.ClusterName, getErr, accessHintSection(getErr, spec.ProjectID))
 	}
 	if err := verifyClusterOwnership(existing, spec.ClusterName, spec.DeploymentName); err != nil {
-		return err
+		return false, err
 	}
 	if writeErr := writeMarker(artifactsDir, m); writeErr != nil {
-		return fmt.Errorf("verified existing export %q, but could not record marker: %w", spec.ClusterName, writeErr)
+		return false, fmt.Errorf("verified existing Cluster Director export %q, but could not record marker: %w", spec.ClusterName, writeErr)
 	}
 	if SameResources(existing, cluster) {
 		logging.Info("Cluster %q is already exported to Cluster Director and up to date.", spec.ClusterName)
-		return nil
+		return false, nil
 	}
 	logging.Info("Cluster %q is already exported to Cluster Director, updating its resource set...", spec.ClusterName)
 	op, err := client.UpdateCluster(ctx, spec.ProjectID, spec.Region, spec.ClusterName, cluster, UpdateResourceMask)
 	if err != nil {
-		return formatUpdateError(spec, err)
+		return false, formatUpdateError(spec, err)
 	}
-	if err := waitClusterDirectorOp(ctx, client, op); err != nil {
-		return formatUpdateError(spec, fmt.Errorf("update of %q did not complete: %w", spec.ClusterName, err))
+	if err := waitClusterDirectorOp(ctx, client, op, waitTimeout); err != nil {
+		return false, formatUpdateError(spec, fmt.Errorf("update of %q did not complete: %w", spec.ClusterName, err))
 	}
 	logging.Info("Updated exported cluster %q in Cluster Director.", spec.ClusterName)
-	return nil
+	return true, nil
 }
 
 func allSelectedTerraformSkipped(bp config.Blueprint, isSelected func(config.GroupName) bool, skippedGroups map[config.GroupName]bool) bool {
@@ -1031,7 +1234,7 @@ func verifyRemoteClusterForDelete(ctx context.Context, client *Client, m Marker,
 		return false, fmt.Errorf(`could not inspect %q in Cluster Director before deletion: %w%s
 
 Delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 			m.ClusterName, getErr, accessHintSection(getErr, m.ProjectID), m.ClusterName, m.ProjectID, m.Region)
 	}
 	if err := verifyClusterOwnership(existing, m.ClusterName, ownerDeployment); err != nil {
@@ -1044,29 +1247,41 @@ Delete the exported cluster by hand with:
 // `<opts.ArtifactsDir>/cluster-director-export.json` after `gcluster destroy`
 // has torn down the selected Terraform groups.
 func Delete(ctx context.Context, opts DeleteOptions) error {
+	status, err := runDelete(ctx, opts)
+	if err != nil {
+		reportStatus(opts.OnStatus, StatusFailed)
+		return err
+	}
+	if status != "" {
+		reportStatus(opts.OnStatus, status)
+	}
+	return nil
+}
+
+func runDelete(ctx context.Context, opts DeleteOptions) (string, error) {
 	isSelected := opts.IsGroupSelected
 	if isSelected == nil {
 		isSelected = allGroups
 	}
 	if allSelectedTerraformSkipped(opts.Blueprint, isSelected, opts.SkippedGroups) {
-		return nil
+		return "", nil
 	}
 	m, ok, err := readMarker(opts.ArtifactsDir)
 	if err != nil || !ok {
-		return err
+		return "", err
 	}
 
 	surviving := func(n config.GroupName) bool {
 		return !isSelected(n) || opts.SkippedGroups[n]
 	}
-	enabled, _ := effectiveExportDecision(opts.Blueprint, opts.Override, true)
-	if enabled && hasTerraformGroupMatching(opts.Blueprint, surviving) {
+	decision := effectiveExportDecision(opts.Blueprint, opts.Override)
+	if decision.enabled && hasTerraformGroupMatching(opts.Blueprint, surviving) {
 		survivingStates, err := gatherTerraformStates(ctx, opts.DeplRoot, opts.Blueprint, surviving)
 		if err != nil {
-			return fmt.Errorf(`cannot verify surviving Terraform state during partial destroy: %w
+			return "", fmt.Errorf(`cannot verify surviving Terraform state during partial destroy: %w
 
 Delete the exported cluster by hand if all resources were removed:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 				err, m.ClusterName, m.ProjectID, m.Region)
 		}
 		if len(survivingStates) > 0 {
@@ -1074,63 +1289,65 @@ Delete the exported cluster by hand if all resources were removed:
 		}
 	}
 
-	return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, m)
+	return deleteExportedCluster(ctx, opts.ArtifactsDir, opts.Blueprint, m, true)
 }
 
 func formatDeleteError(m Marker, err error) error {
 	return fmt.Errorf(`could not delete %q from Cluster Director: %w%s
 
 Delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 		m.ClusterName, err, accessHintSection(err, m.ProjectID), m.ClusterName, m.ProjectID, m.Region)
 }
 
-func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker) error {
-	client, err := cdClient(ctx, m.ProjectID)
+func deleteExportedCluster(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker, explicit bool) (string, error) {
+	client, err := cdClientForDecision(ctx, m.ProjectID, explicit)
 	if err != nil {
-		return formatDeleteError(m, err)
+		return "", formatDeleteError(m, err)
 	}
 
 	exists, err := verifyRemoteClusterForDelete(ctx, client, m, bp)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !exists {
 		if m.Superseded != nil {
-			cleanupSupersededCluster(ctx, *m.Superseded, bp)
+			cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit)
 		}
 		if err := removeMarker(artifactsDir); err != nil {
-			return fmt.Errorf("could not clear Cluster Director marker for %q: %w", m.ClusterName, err)
+			return "", fmt.Errorf("could not clear Cluster Director marker for %q: %w", m.ClusterName, err)
 		}
-		return nil
+		return StatusSkipped, nil // record already absent: only the local marker was cleared
 	}
 
 	logging.Info("Deleting exported cluster %q from Cluster Director (project %q, region %q)...", m.ClusterName, m.ProjectID, m.Region)
 	op, err := client.DeleteCluster(ctx, m.ProjectID, m.Region, m.ClusterName)
+	status := StatusDeleted
 	switch {
 	case err == nil:
-		if err := waitClusterDirectorOp(ctx, client, op); err != nil {
-			return formatDeleteError(m, fmt.Errorf("deletion of %q from Cluster Director did not complete: %w", m.ClusterName, err))
+		if err := waitClusterDirectorOp(ctx, client, op, waitBudget(explicit)); err != nil {
+			return "", formatDeleteError(m, fmt.Errorf("deletion of %q from Cluster Director did not complete: %w", m.ClusterName, err))
 		}
 		logging.Info("Deleted exported cluster %q from Cluster Director.", m.ClusterName)
 	case IsNotFound(err):
 		logging.Info("Cluster %q is not found in Cluster Director, nothing to do.", m.ClusterName)
+		status = StatusSkipped
 	default:
-		return formatDeleteError(m, err)
+		return "", formatDeleteError(m, err)
 	}
 
 	if m.Superseded != nil {
-		cleanupSupersededCluster(ctx, *m.Superseded, bp)
+		cleanupSupersededCluster(ctx, *m.Superseded, bp, explicit)
 	}
 	if err := removeMarker(artifactsDir); err != nil {
-		return fmt.Errorf("deleted %q from Cluster Director but could not clear its record: %w", m.ClusterName, err)
+		return "", fmt.Errorf("deleted %q from Cluster Director but could not clear its record: %w", m.ClusterName, err)
 	}
-	return nil
+	return status, nil
 }
 
-func shrinkClusterDirectorExport(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker, survivingStates []*tfjson.State) error {
+func shrinkClusterDirectorExport(ctx context.Context, artifactsDir string, bp config.Blueprint, m Marker, survivingStates []*tfjson.State) (string, error) {
 	if stringVar(bp, "project_id") == "" || stringVar(bp, "region") == "" || stringVar(bp, "deployment_name") == "" {
-		return nil
+		return StatusSkipped, nil
 	}
 	spec := buildSpecFromStates(bp, survivingStates)
 	if m.ClusterName != "" {
@@ -1141,28 +1358,34 @@ func shrinkClusterDirectorExport(ctx context.Context, artifactsDir string, bp co
 	}
 	client, err := cdClient(ctx, m.ProjectID)
 	if err != nil {
-		return formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", err)
+		return "", formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", err)
 	}
-	if err := applyShrinkSpec(ctx, client, artifactsDir, bp, m, spec); err != nil {
+	shrunk, err := applyShrinkSpec(ctx, client, artifactsDir, bp, m, spec)
+	if err != nil {
 		cross, inProject := splitCrossProjectNetworks(spec.ProjectID, spec.Networks)
 		if !isCrossProjectNetworkRejection(err, cross) {
-			return err
+			return "", err
 		}
 		logging.Warn("Cluster Director: cross-project Shared VPC network(s) %v were rejected (%v); retrying shrink without cross-project networks", cross, err)
 		spec.Networks = inProject
-		if retryErr := applyShrinkSpec(ctx, client, artifactsDir, bp, m, spec); retryErr != nil {
-			return retryErr
+		var retryErr error
+		shrunk, retryErr = applyShrinkSpec(ctx, client, artifactsDir, bp, m, spec)
+		if retryErr != nil {
+			return "", retryErr
 		}
 		m.SkipCrossProjectNetworks = true
 		_ = writeMarker(artifactsDir, m)
 	}
-	return nil
+	if !shrunk {
+		return StatusSkipped, nil
+	}
+	return StatusShrunk, nil
 }
 
-func applyShrinkSpec(ctx context.Context, client *Client, artifactsDir string, bp config.Blueprint, m Marker, spec Spec) error {
+func applyShrinkSpec(ctx context.Context, client *Client, artifactsDir string, bp config.Blueprint, m Marker, spec Spec) (bool, error) {
 	cluster, err := spec.Cluster()
 	if err != nil {
-		return formatShrinkError(m, "cannot update the Cluster Director export", "Correct the blueprint and retry", err)
+		return false, formatShrinkError(m, "cannot update the Cluster Director export", "Correct the blueprint and retry", err)
 	}
 	if err := writeRequestPayload(artifactsDir, cluster); err != nil {
 		logging.Info("Cluster Director: could not write request payload artifact %s: %v", requestPath(artifactsDir), err)
@@ -1170,24 +1393,25 @@ func applyShrinkSpec(ctx context.Context, client *Client, artifactsDir string, b
 
 	unchanged, err := inspectClusterBeforeShrink(ctx, client, bp, m, cluster)
 	if err != nil || unchanged {
-		return err
+		return false, err
 	}
 
 	logging.Info("Partial destroy: shrinking the Cluster Director export for %q to the surviving resources...", m.ClusterName)
 	op, err := client.UpdateCluster(ctx, m.ProjectID, m.Region, m.ClusterName, cluster, UpdateResourceMask)
 	switch {
 	case err == nil:
-		if err := waitClusterDirectorOp(ctx, client, op); err != nil {
-			return formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", fmt.Errorf("update of %q did not complete: %w", m.ClusterName, err))
+		if err := waitClusterDirectorOp(ctx, client, op, cdWaitTimeout); err != nil {
+			return false, formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", fmt.Errorf("update of %q did not complete: %w", m.ClusterName, err))
 		}
 		logging.Info("Updated exported cluster %q in Cluster Director.", m.ClusterName)
 		logging.Info("View cluster in Cluster Director: %s", ConsoleURL(m.ProjectID, m.Region, m.ClusterName))
+		return true, nil
 	case IsNotFound(err):
 		logging.Info("Cluster %q is not found in Cluster Director, nothing to update.", m.ClusterName)
+		return false, nil
 	default:
-		return formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", err)
+		return false, formatShrinkError(m, "could not update the Cluster Director export", "Resolve the error and retry", err)
 	}
-	return nil
 }
 
 func inspectClusterBeforeShrink(ctx context.Context, client *Client, bp config.Blueprint, m Marker, desired *Cluster) (bool, error) {
@@ -1217,7 +1441,7 @@ func formatShrinkError(m Marker, prefix, action string, err error) error {
 	return fmt.Errorf(`%s for %q: %w%s
 
 %s, or delete the exported cluster by hand with:
-  gcloud alpha cluster-director clusters delete %s --project=%s --location=%s`,
+  gcloud beta cluster-director clusters delete %s --project=%s --location=%s`,
 		prefix, m.ClusterName, err, accessHintSection(err, m.ProjectID), action, m.ClusterName, m.ProjectID, m.Region)
 }
 
@@ -1228,8 +1452,26 @@ func accessHintSection(err error, projectID string) string {
 	return ""
 }
 
+func waitBudget(explicit bool) time.Duration {
+	if explicit {
+		return cdWaitTimeout
+	}
+	return cdImplicitWaitTimeout
+}
+
 func cdClient(ctx context.Context, projectID string) (*Client, error) {
-	return newCdClient(ctx,
+	return cdClientForDecision(ctx, projectID, true)
+}
+
+func cdClientForDecision(ctx context.Context, projectID string, explicit bool) (*Client, error) {
+	opts := []Option{
 		WithQuotaProject(projectID),
-		WithUserAgent("cluster-toolkit/"+config.GetToolkitVersion()))
+		WithUserAgent("cluster-toolkit/" + config.GetToolkitVersion()),
+	}
+	if !explicit {
+		opts = append(opts,
+			WithRetry(cdImplicitMaxRetries, time.Second),
+			WithTimeout(cdImplicitHTTPTimeout))
+	}
+	return newCdClient(ctx, opts...)
 }

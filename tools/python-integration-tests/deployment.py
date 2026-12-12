@@ -16,8 +16,10 @@ import json
 import shutil
 import os
 import subprocess
+import sys
 import yaml
 import uuid
+import verify_cluster_director_export
 
 class Deployment:
     def __init__(self, blueprint: str):
@@ -29,6 +31,8 @@ class Deployment:
         self.deployment_name = None
         self.blueprint_name = None
         self.zone = None
+        self.export_to_cluster_director = False
+        self._cd_export_state = None
 
     def run_command(self, cmd: str, err_msg: str = None) -> subprocess.CompletedProcess:
         res = subprocess.run(cmd, shell=True, universal_newlines=True, check=True,
@@ -40,6 +44,7 @@ class Deployment:
             content = yaml.safe_load(file)
         self.zone = content["vars"]["zone"]
         self.blueprint_name = content["blueprint_name"]
+        self.export_to_cluster_director = content.get("export_to_cluster_director") is True
 
     def get_posixAccount_info(self):
         # Extract the username from posixAccounts
@@ -112,19 +117,46 @@ class Deployment:
         self.upload_deployment()
         self.print_download_command()
 
-    def deploy(self):
-        # Create deployment directory
-        self.create_deployment_directory()
+    def deploy(self, create_directory: bool = True):
+        if create_directory:
+            # Create deployment directory
+            self.create_deployment_directory()
         cmd = [
               "./gcluster",
               "deploy",
               self.deployment_name,
               "--auto-approve"
           ]
+        if self.export_to_cluster_director is not True:
+            cmd.append("--export-to-cluster-director=false")
 
         subprocess.run(cmd, check=True, cwd=self.workspace)
+        if self.export_to_cluster_director is True:
+            self._cd_export_state = verify_cluster_director_export.verify_exported(
+                os.path.join(self.workspace, self.deployment_name),
+                expected_deployment_name=self.deployment_name,
+            )
 
     def destroy(self):
+        if not self.workspace or not self.deployment_name:
+            return
+        depl_path = os.path.join(self.workspace, self.deployment_name)
+        if self.export_to_cluster_director is True and self._cd_export_state is None:
+            marker_file = verify_cluster_director_export.marker_path(depl_path)
+            if os.path.isfile(marker_file):
+                try:
+                    marker = verify_cluster_director_export.read_marker(depl_path)
+                    self._cd_export_state = {
+                        "project_id": marker["project_id"],
+                        "region": marker["region"],
+                        "cluster_name": marker["cluster_name"],
+                    }
+                except (AssertionError, OSError, ValueError) as err:
+                    print(
+                        f"Warning: could not read pre-destroy Cluster Director marker {marker_file}: {err}",
+                        file=sys.stderr,
+                    )
+
         cmd = [
               "./gcluster",
               "destroy",
@@ -133,5 +165,16 @@ class Deployment:
           ]
 
         subprocess.run(cmd, check=True, cwd=self.workspace)
-        os.remove(f"{self.deployment_name}.tgz")
-        shutil.rmtree(self.deployment_name)
+        if self.export_to_cluster_director is True and self._cd_export_state:
+            verify_cluster_director_export.verify_deleted(
+                depl_path,
+                project_id=self._cd_export_state["project_id"],
+                region=self._cd_export_state["region"],
+                cluster_name=self._cd_export_state["cluster_name"],
+            )
+            self._cd_export_state = None
+        tgz_path = os.path.join(self.workspace, f"{self.deployment_name}.tgz")
+        if os.path.exists(tgz_path):
+            os.remove(tgz_path)
+        if os.path.exists(depl_path):
+            shutil.rmtree(depl_path)

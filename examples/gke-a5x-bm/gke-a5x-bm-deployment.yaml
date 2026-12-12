@@ -61,18 +61,13 @@ vars:
   # Leave {} on the first deploy; gcluster fills it in.
   reservation_subblocks: {}
 
-  # GKE version to use with the node image.
+  # GKE version for the cluster and A5X nodes, a RAPID version. A5X needs
+  # 1.37.3-gke.1247000 or later (COS image with the NVIDIA 620.70.10 driver and
+  # IMEX for VR200).
   version_prefix:
 
-  # Custom COS node image (NVIDIA driver and IMEX preloaded) in this project.
-  custom_image:
-
-  # Type of custom_image. Set value as:
-  #   image-builder: for an image built with Image Builder.
-  #   prebuilt: for a prebuilt GKE A5X node image.
-  custom_image_source: image-builder
-
-  # NVIDIA driver version built into custom_image.
-  # Required when custom_image_source is "image-builder".
-  # Comment out this line when custom_image_source is "prebuilt".
-  nvidia_driver_version:
+  # true: GKE accelerator network profile and GKE-managed DRANET for the 8
+  # ConnectX-9 RDMA NICs, plus asapd-lite, l3d-lite and the all-mrdma
+  # ResourceClaimTemplate for RDMA workloads (needed across racks).
+  # false: eth0 only, no RDMA.
+  enable_dranet: true

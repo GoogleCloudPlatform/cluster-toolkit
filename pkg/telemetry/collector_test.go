@@ -73,6 +73,7 @@ func TestCollectMetrics_Extensible(t *testing.T) {
 		INSTALLATION_MODE,
 		IS_AI_ASSISTED,
 		EXPORT_TO_CLUSTER_DIRECTOR,
+		CLUSTER_DIRECTOR_STATUS,
 		EXPLAIN_TARGET,
 		IS_TEST_DATA,
 		EXIT_CODE,
@@ -3154,6 +3155,19 @@ func TestSetMetadata_ExplainTargetPreserved(t *testing.T) {
 	}
 }
 
+func TestSetMetadata_ClusterDirectorStatusPreserved(t *testing.T) {
+	t.Setenv("GHPC_AI_ASSISTED", "false")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cmd := &cobra.Command{Use: "deploy"}
+	c := NewCollector(cmd, nil, SOURCE)
+	c.SetMetadata(CLUSTER_DIRECTOR_STATUS, "exported")
+	c.CollectMetrics(0, nil)
+
+	if got, _ := c.GetMetadata(CLUSTER_DIRECTOR_STATUS); got != "exported" {
+		t.Errorf("CLUSTER_DIRECTOR_STATUS = %q, want %q", got, "exported")
+	}
+}
+
 func TestGetMachineCategory(t *testing.T) {
 	tests := []struct {
 		name string
@@ -3697,7 +3711,7 @@ func TestIsExportToClusterDirector(t *testing.T) {
 	newCmd := func(setTo string) *cobra.Command {
 		cmd := &cobra.Command{Use: "deploy"}
 		var v bool
-		cmd.Flags().BoolVar(&v, "export-to-cluster-director", false, "")
+		cmd.Flags().BoolVar(&v, "export-to-cluster-director", true, "")
 		if setTo != "" {
 			if err := cmd.Flags().Set("export-to-cluster-director", setTo); err != nil {
 				t.Fatalf("Set(%q) returned an unexpected error: %v", setTo, err)
@@ -3706,19 +3720,36 @@ func TestIsExportToClusterDirector(t *testing.T) {
 		return cmd
 	}
 
+	validBp := config.Blueprint{BlueprintName: "test-bp"}
+	gkeBp := config.Blueprint{
+		BlueprintName: "gke-bp",
+		Groups: []config.Group{{
+			Name:    "primary",
+			Modules: []config.Module{{Source: "modules/scheduler/gke-cluster"}},
+		}},
+	}
+	gkeExplicitBp := gkeBp
+	gkeExplicitBp.ExportToClusterDirector = &enabled
 	tests := []struct {
 		name string
 		bp   config.Blueprint
 		cmd  *cobra.Command
 		want bool
 	}{
-		{name: "defaults to false", bp: config.Blueprint{}, cmd: newCmd(""), want: false},
-		{name: "nil command uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: nil, want: true},
-		{name: "blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd(""), want: true},
-		{name: "blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd(""), want: false},
-		{name: "flag true overrides blueprint false", bp: config.Blueprint{ExportToClusterDirector: &disabled}, cmd: newCmd("true"), want: true},
-		{name: "flag false overrides blueprint true", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: newCmd("false"), want: false},
-		{name: "command without the flag uses the blueprint", bp: config.Blueprint{ExportToClusterDirector: &enabled}, cmd: &cobra.Command{Use: "destroy"}, want: true},
+		{name: "defaults to true for valid lifecycle blueprint", bp: validBp, cmd: newCmd(""), want: true},
+		{name: "gke blueprint defaults to false when unset", bp: gkeBp, cmd: newCmd(""), want: false},
+		{name: "gke blueprint respects explicit true", bp: gkeExplicitBp, cmd: newCmd(""), want: true},
+		{name: "empty blueprint defaults to false", bp: config.Blueprint{}, cmd: newCmd(""), want: false},
+		{name: "non-lifecycle explain command returns false", bp: validBp, cmd: &cobra.Command{Use: "explain"}, want: false},
+		{name: "non-lifecycle job submit command returns false", bp: validBp, cmd: &cobra.Command{Use: "submit"}, want: false},
+		{name: "nil command with explicit true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: nil, want: true},
+		{name: "nil command with explicit false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: nil, want: false},
+		{name: "blueprint true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: newCmd(""), want: true},
+		{name: "blueprint false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: newCmd(""), want: false},
+		{name: "flag true overrides blueprint false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: newCmd("true"), want: true},
+		{name: "flag false overrides blueprint true", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &enabled}, cmd: newCmd("false"), want: false},
+		{name: "destroy command without the flag uses explicit false", bp: config.Blueprint{BlueprintName: "test-bp", ExportToClusterDirector: &disabled}, cmd: &cobra.Command{Use: "destroy"}, want: false},
+		{name: "destroy command without the flag defaults to true", bp: validBp, cmd: &cobra.Command{Use: "destroy"}, want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3729,6 +3760,17 @@ func TestIsExportToClusterDirector(t *testing.T) {
 	}
 }
 
+func TestCollectMetricsPreservesPresetExportToClusterDirector(t *testing.T) {
+	cmd := &cobra.Command{Use: "deploy"}
+	c := NewCollector(cmd, nil, SOURCE)
+	c.blueprint = config.Blueprint{BlueprintName: "test-bp"}
+	c.SetMetadata(EXPORT_TO_CLUSTER_DIRECTOR, "false")
+	c.CollectMetrics(0, nil)
+	if got, _ := c.GetMetadata(EXPORT_TO_CLUSTER_DIRECTOR); got != "false" {
+		t.Errorf("CollectMetrics() overwrote preset EXPORT_TO_CLUSTER_DIRECTOR = %q, want %q", got, "false")
+	}
+}
+
 func TestGetBlueprintMergesDeploymentFileExportToClusterDirector(t *testing.T) {
 	dir := t.TempDir()
 	bpPath := filepath.Join(dir, "bp.yaml")
@@ -3736,7 +3778,7 @@ func TestGetBlueprintMergesDeploymentFileExportToClusterDirector(t *testing.T) {
 		t.Fatal(err)
 	}
 	depPath := filepath.Join(dir, "deployment.yaml")
-	if err := os.WriteFile(depPath, []byte("export_to_cluster_director: true\nvars:\n  project_id: p\n"), 0644); err != nil {
+	if err := os.WriteFile(depPath, []byte("export_to_cluster_director: false\nvars:\n  project_id: p\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3747,7 +3789,7 @@ func TestGetBlueprintMergesDeploymentFileExportToClusterDirector(t *testing.T) {
 	}
 
 	bp := getBlueprint(cmd, []string{bpPath})
-	if !isExportToClusterDirector(bp, cmd) {
-		t.Error("isExportToClusterDirector() = false when export_to_cluster_director: true is set in -d deployment.yaml, want true")
+	if isExportToClusterDirector(bp, cmd) {
+		t.Error("isExportToClusterDirector() = true when export_to_cluster_director: false is set in -d deployment.yaml, want false")
 	}
 }

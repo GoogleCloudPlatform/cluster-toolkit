@@ -15,6 +15,7 @@ gcluster [SUBCOMMAND]
 ### Subcommands - gcluster
 
 * [`explain`](#gcluster-explain): Discover and inspect blueprints, embedded modules, and cluster specs
+* [`init`](#gcluster-init): Install or refresh packaged agent skills in a project or user home directory
 * [`deploy`](#gcluster-deploy): Deploy an AI/ML or HPC cluster on Google Cloud
 * [`create`](#gcluster-create): Create a new deployment
 * [`expand`](#gcluster-expand): Expand the blueprint without creating a new deployment
@@ -79,6 +80,35 @@ Limits are only listed when they can be read exactly. Other rules, such as ones 
 ./gcluster explain modules/file-system/managed-lustre --format=json
 ```
 
+## gcluster init
+
+`gcluster init` installs or refreshes packaged Cluster Toolkit agent skills (such as `cluster-blueprint-assistant`, `gke-kueue-debugging`, and `xpk-to-clustertoolkit`) into the standard project or user skill directories used by Gemini CLI, Claude Code, Codex, and Cursor. Re-running after upgrading `gcluster` refreshes unmodified skill files and prunes files or skills removed from newer releases while skipping locally modified files unless `--force` is passed.
+
+### Usage - init
+
+```bash
+gcluster init [flags]
+```
+
+### Flags - init
+
+* `--append-instructions`: Safely append or update the `gcluster` guardrail block in project-level `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md` (creates `AGENTS.md` if none exist; only supported with `--skills=project`).
+* `--force`: Overwrite locally modified skill files, remove locally modified files dropped in newer releases, recreate corrupt manifests, and take over mismatched-skill folders without deleting unrelated files.
+* `--skills <string>`: Where to install skills: `"project"` (`./.agents/skills` and `./.claude/skills`) or `"user"` (`~/.agents/skills` and `~/.claude/skills`) (default `"project"`).
+
+### Examples - init
+
+```bash
+# Install or refresh skills in the current project directory
+gcluster init
+
+# Install or refresh skills globally in your home directory
+gcluster init --skills=user
+
+# Install skills and upsert the guardrail block in project instruction files
+gcluster init --append-instructions
+```
+
 ## gcluster deploy
 
 `gcluster deploy` deploys a cluster on Google Cloud using the deployment directory created by `gcluster create` or creates one from a supplied blueprint file.
@@ -94,9 +124,9 @@ gcluster deploy (<DEPLOYMENT_DIRECTORY> | <BLUEPRINT_FILE>) [flags]
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
 * `-a, --artifacts <string>`: Artifacts directory (automatically configured if unset).
 * `--auto-approve`: Automatically approve proposed changes without prompting.
-* `--backend-config <strings>`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config <strings>`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file <string>`: Deployment file to override blueprint variables and backend configuration.
-* `--export-to-cluster-director`: Export the deployment to Cluster Director, overriding the blueprint's `export_to_cluster_director` setting (off by default). Pass `=true` to export or update the exported cluster, or `=false` to skip exporting, or to delete a previous export while keeping the infrastructure. Can't be combined with `--only` or `--skip`. See [Export deployments to Cluster Director](../docs/cluster-director.md).
+* `--export-to-cluster-director`: Export the deployment to Cluster Director, overriding the blueprint's `export_to_cluster_director` setting (on by default; pass `=false` to skip exporting or delete a previous export while keeping infrastructure, or `=true` to make export failures fail `gcluster deploy`; deployments that can't be exported, such as GKE, are still skipped). Can't be combined with `--only` or `--skip`. See [Export deployments to Cluster Director](../docs/cluster-director.md).
 * `--force`: Forces overwrite of existing deployment directory. If set, `--overwrite-deployment` is implied and no validation is performed on the existing deployment directory.
 * `--json-output`: Write Terraform output to JSON file (instead of default English text to console).
 * `--only <strings>`: Only apply to groups with the given names (comma-separated).
@@ -128,7 +158,7 @@ gcluster create <BLUEPRINT_FILE> [flags]
 ### Flags - create
 
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
-* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file string`: Deployment file to override blueprint variables and backend configuration.
 * `--force`: Forces overwrite of existing deployment directory. If set, `--overwrite-deployment` is implied and no validation is performed on the existing deployment directory.
 * `-h, --help`: display detailed help for the create command.
@@ -178,7 +208,7 @@ gcluster expand BLUEPRINT_NAME [flags]
 ### Flags - expand
 
 * `--add-creator-label`: Add label `ghpc_creator` to the expanded blueprint. When not set, an existing deployment keeps the `ghpc_creator` label it was created with (or none); a new deployment gets it for `@google.com` accounts. Changing this flag on an existing deployment changes labels on every resource and forces replacement of immutable ones such as instance templates.
-* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times.
+* `--backend-config strings`: Comma-separated list of `name=value` variables to set Terraform backend configuration. Can be used multiple times. Replaces `terraform_backend_defaults` of the blueprint and deployment file (per-group `terraform_backend` blocks are kept). The type defaults to `gcs`; pass `type=` explicitly to replace a backend of another type.
 * `-d, --deployment-file string`: Deployment file to override blueprint variables and backend configuration.
 * `-o, --out string`: Output file for the expanded HPC Environment Definition (default `"expanded.yaml"`).
 * `--skip-validators strings`: Validators to skip (comma-separated).

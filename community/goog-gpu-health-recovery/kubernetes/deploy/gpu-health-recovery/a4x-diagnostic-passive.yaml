@@ -1,0 +1,205 @@
+# Copyright 2026 "Google LLC"
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# NVIDIA health-validation + GCE gpu-health-recovery as a Passive DiagnosticJob (DaemonSet) for GKE A4X
+# (nvidia-gb200) and A4X Max (nvidia-gb300) clusters. The check container runs gpu-health-recovery every
+# INTERVAL_SECONDS and hands each result to the node agent sidecar through /var/run/accelhealth.
+# The image is built from images/gpu-health-recovery.
+apiVersion: accelhealth.google.com/v1alpha1
+kind: Diagnostic
+metadata:
+  name: gpu-health-tests-3m
+  labels:
+    accelhealth.google.com/builtin: "true"
+    accelhealth.google.com/accelerator-family: "GPU"
+spec:
+  description: "Passive continuous hardware health checks via GCE gpu-health-recovery (container loop)"
+  acceleratorFamily: GPU
+  template:
+    spec:
+      terminationGracePeriodSeconds: 2
+      # Bypass the GKE metadata server on Workload Identity Federation pools so gpu-health-recovery can
+      # read instance/upcoming-maintenance and instance/machine-type from the GCE VM metadata server.
+      hostNetwork: true
+      containers:
+      - name: health-validation
+        image: <YOUR_REGISTRY>/<YOUR_REPO>/gpu-health-recovery:<TAG>
+        imagePullPolicy: Always
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -u
+          V=/var/run/accelhealth
+          mkdir -p "${V}" "${STATE_DIR}" "${LOG_DIR}"
+          while [ ! -f "${V}/directive.env" ]; do
+            sleep 1
+          done
+          # Wait up to GPU_READY_TIMEOUT_SECONDS for NVIDIA drivers and kubelet GPU plugin/DRA registration,
+          # proceeding on timeout so broken-driver or missing-GPU faults still get reported.
+          deadline=$(($(date +%s) + ${GPU_READY_TIMEOUT_SECONDS:-300}))
+          while true; do
+            if { ls /host/var/lib/kubelet/device-plugins/nvidia*.sock >/dev/null 2>&1 || \
+                 ls /host/var/lib/kubelet/plugins/gpu.nvidia.com/*.sock >/dev/null 2>&1; } && \
+               command -v nvidia-smi >/dev/null 2>&1 && \
+               timeout 10 nvidia-smi -L >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "Timed out after ${GPU_READY_TIMEOUT_SECONDS:-300}s waiting for GPU driver and kubelet plugin readiness; proceeding with health check" >&2
+              break
+            fi
+            sleep 2
+          done
+          # run_check [flag...] runs gpu-health-recovery once. Its report goes to verdict.json.tmp and its
+          # log to the container log. A run without a report prints {"error": "<reason>"} instead:
+          # error_member is that member, or empty. gpu-health-recovery resolves platform, instance name
+          # and zone from the Compute Engine metadata server via /etc/gpu-health-recovery/cloud_config.json.
+          run_check() {
+            timeout -k 30 "${RUN_TIMEOUT_SECONDS}" gpu-health-recovery run \
+              --state-dir="${STATE_DIR}" --log-dir="${LOG_DIR}" "$@" \
+              > "${V}/verdict.json.tmp" 2> /tmp/gpu-health-recovery.stderr
+            rc=$?
+            cat /tmp/gpu-health-recovery.stderr >&2
+            error_member=$(sed -n '2s/^  \("error": ".*"\)$/\1/p' "${V}/verdict.json.tmp")
+            return "${rc}"
+          }
+          while true; do
+            RESUME_ACTION=""
+            . "${V}/directive.env"
+            if [ -n "${RESUME_ACTION}" ]; then
+              run_check --resume-after-recovery="${RESUME_ACTION}"
+              rc=$?
+              # Nothing to resume: the journey already passed, was cut short by the reboot, or went
+              # away with the state directory. Start over with a plain run.
+              case "${error_member}" in
+                *'no open journey to resume'*)
+                  run_check
+                  rc=$?
+                  ;;
+              esac
+            else
+              run_check
+              rc=$?
+            fi
+            if [ "${rc}" -ne 0 ] || [ ! -s "${V}/verdict.json.tmp" ]; then
+              # No report. Publish why, so that the DiagnosticReport does not keep the last verdict:
+              # the timeout, the tool's own "error" member, or for a usage error or a kill, the
+              # last line of its stderr.
+              if [ "${rc}" -eq 124 ]; then
+                error_member="\"error\": \"gpu-health-recovery did not finish within RUN_TIMEOUT_SECONDS=${RUN_TIMEOUT_SECONDS}\""
+              elif [ -z "${error_member}" ]; then
+                reason=$(grep -v '^usage:' /tmp/gpu-health-recovery.stderr | tail -n 1 | tr -d '\000-\037' | cut -c1-1000 | sed 's/\\/\\\\/g; s/"/\\"/g')
+                error_member="\"error\": \"gpu-health-recovery exited with status ${rc} without a report: ${reason}\""
+              fi
+              printf '{"timestamp": "%s", %s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${error_member}" > "${V}/verdict.json.tmp"
+            fi
+            mv -f "${V}/verdict.json.tmp" "${V}/verdict.json"
+            cat "${V}/verdict.json"
+            # The tool never deletes anything: clear archived journeys and cap the report-host-as-faulty log bundles on
+            # the node boot disk, keeping the newest, which the current report may point to.
+            rm -rf -- "${STATE_DIR:?}/archive"
+            ls -1dt "${LOG_DIR}"/journey_logs/* 2>/dev/null | tail -n +41 | xargs -r rm -rf --
+            sleep "${INTERVAL_SECONDS}"
+          done
+        env:
+        - name: STATE_DIR
+          value: "/var/lib/gpu-health-recovery"
+        - name: LOG_DIR
+          value: "/var/log/gpu-health-recovery"
+        - name: GPU_READY_TIMEOUT_SECONDS
+          value: "300"
+        # TODO: React to a customer-initiated remediation/re-validation signal to trigger an
+        # immediate health check run (or restart the diagnostic pod) instead of waiting INTERVAL_SECONDS.
+        - name: INTERVAL_SECONDS
+          value: "180"
+        # A run takes up to about 160s: 60s for each of the two tests, 30s for the recovery plugin,
+        # and the time to stop a plugin that overruns.
+        - name: RUN_TIMEOUT_SECONDS
+          value: "200"
+        # /usr/local/bin has the journalctl that health-validation calls: a wrapper that reads the
+        # journal of the node under /host.
+        - name: PATH
+          value: "/usr/local/nvidia/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: LD_LIBRARY_PATH
+          value: "/usr/local/nvidia/lib64:/usr/lib/aarch64-linux-gnu:/usr/lib/x86_64-linux-gnu"
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        volumeMounts:
+        - name: dev
+          mountPath: /dev
+        - name: nvidia-install-dir
+          mountPath: /usr/local/nvidia
+          readOnly: true
+        - name: host-root
+          mountPath: /host
+          readOnly: true
+        - name: ghr-state
+          mountPath: /var/lib/gpu-health-recovery
+        - name: ghr-logs
+          mountPath: /var/log/gpu-health-recovery
+      volumes:
+      - name: dev
+        hostPath:
+          path: /dev
+          type: Directory
+      # GKE Container-Optimized OS installs NVIDIA drivers under /home/kubernetes/bin/nvidia. On non-GKE
+      # clusters, point this path at your host's NVIDIA driver directory, or append the host paths to the
+      # end of PATH and LD_LIBRARY_PATH so /usr/local/bin/journalctl and container libraries are not shadowed.
+      - name: nvidia-install-dir
+        hostPath:
+          path: /home/kubernetes/bin/nvidia
+          type: DirectoryOrCreate
+      - name: host-root
+        hostPath:
+          path: /
+          type: Directory
+      # The state and log directories are on the node at the paths the tool reports, so the journey
+      # survives a reboot and log_path in a report is a path on the node.
+      - name: ghr-state
+        hostPath:
+          path: /var/lib/gpu-health-recovery
+          type: DirectoryOrCreate
+      - name: ghr-logs
+        hostPath:
+          path: /var/log/gpu-health-recovery
+          type: DirectoryOrCreate
+---
+apiVersion: accelhealth.google.com/v1alpha1
+kind: DiagnosticJob
+metadata:
+  name: gpu-health-test-run
+spec:
+  type: Passive
+  target:
+    nodeSelector:
+      matchExpressions:
+      - key: cloud.google.com/gke-accelerator
+        operator: In
+        values:
+        - "nvidia-gb200"
+        - "nvidia-gb300"
+  diagnostics:
+  - name: gpu-health-tests-3m
+  remediation:
+    mode: Recommend
+    quarantineActions:
+    - Label

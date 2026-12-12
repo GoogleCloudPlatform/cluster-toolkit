@@ -18,13 +18,16 @@ import (
 	"cmp"
 	"fmt"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
+	k8syaml "sigs.k8s.io/yaml"
 )
 
 // gpuWorkloadPolicyTopologies maps GPU machine-type prefixes that require a GCE
@@ -53,24 +56,7 @@ func requiresWorkloadPolicy(machineType string) bool {
 	return strings.Contains(strings.ToLower(machineType), "tpu7x") || gpuWorkloadPolicyTopology(machineType) != ""
 }
 
-type SchedulingOptions struct {
-	PlacementPolicy     string
-	Topology            string
-	Scheduler           string
-	MachineType         string
-	IsTPU               bool
-	IsNAP               bool
-	ClusterNAPEnabled   bool
-	PinCPUMachine       bool
-	ExcludeAccelerators bool
-	NodeAffinityLabels  map[string]string
-	ExcludedNodePools   []string
-	IsDynamicSlicing    bool
-	IsStaticSlicing     bool
-	OmitGKENodePool     bool
-}
-
-func getNodeSelector(opts SchedulingOptions) (map[string]string, error) {
+func getNodeSelector(opts k8s.SchedulingOptions) (map[string]string, error) {
 	nodeSelector := make(map[string]string)
 
 	if opts.PlacementPolicy != "" {
@@ -125,7 +111,7 @@ func excludedNodePoolValues(extra []string) []string {
 	return excluded
 }
 
-func GetAffinity(opts SchedulingOptions) (*corev1.Affinity, error) {
+func GetAffinity(opts k8s.SchedulingOptions) (*corev1.Affinity, error) {
 	term := corev1.NodeSelectorTerm{}
 	if !opts.OmitGKENodePool {
 		term.MatchExpressions = append(term.MatchExpressions, corev1.NodeSelectorRequirement{
@@ -150,7 +136,7 @@ func GetAffinity(opts SchedulingOptions) (*corev1.Affinity, error) {
 			continue
 		}
 
-		values, err := parseAffinityValues(k, v)
+		values, err := k8s.ParseAffinityValues(k, v)
 		if err != nil {
 			return nil, err
 		}
@@ -180,43 +166,31 @@ func GetAffinity(opts SchedulingOptions) (*corev1.Affinity, error) {
 	}, nil
 }
 
-func parseAffinityValues(k string, v string) ([]string, error) {
-	if v == "" {
-		return nil, nil
-	}
-
-	if k == tpuTopologyLabel && strings.Contains(v, "|") {
-		return nil, fmt.Errorf("multiple topologies in node constraints are not supported for key %s: got %q. GKE Warden validation rejects templates targeting multiple topologies", k, v)
-	}
-
-	var values []string
-	for _, val := range strings.Split(v, "|") {
-		trimmed := strings.TrimSpace(val)
-		if trimmed == "" {
-			return nil, fmt.Errorf("invalid node constraint for key %s: empty element in %q", k, v)
-		}
-		if !slices.Contains(values, trimmed) {
-			values = append(values, trimmed)
-		}
-	}
-
-	return values, nil
-}
-
 // GetTopologyAnnotation returns the GKE and Kueue topology annotations for the given topology and slice count.
 // It dynamically selects the appropriate Kueue annotation key based on whether it is a single-slice or multi-slice job.
 func GetTopologyAnnotation(topology string, machineType string, numSlices int, nodesPerSlice int) map[string]string {
+	topology = strings.ToLower(strings.TrimSpace(topology))
 	if topology == "" {
 		return nil
 	}
 
-	annotationKey := "kueue.x-k8s.io/podset-required-topology"
 	annotations := map[string]string{
 		"cloud.google.com/gke-tpu-slice-topology": topology,
 	}
-	partitionValue := fmt.Sprintf("cloud.google.com/gke-tpu-slice-%s-id", topology)
-	if strings.Contains(machineType, "tpu7x") {
-		partitionValue = fmt.Sprintf("cloud.google.com/gke-tpu-partition-%s-id", topology)
+	isTPU7x := strings.Contains(strings.ToLower(machineType), "tpu7x")
+	_, isTwisted := config.StripTwistedTopology(topology)
+	// TPU 7x super-slices (> 1 cube / > 64 chips) and twisted topologies do not have a
+	// cloud.google.com/gke-tpu-partition-<topology>-id node label. Leave Kueue TAS
+	// annotations to the Kueue slice controller's mutating webhook (mjobset.kb.io) so
+	// dry-run manifests do not contain non-existent partition labels or wrong slice sizes.
+	if isTwisted || (isTPU7x && calculateChipsFromTopology(topology) > 64) {
+		return annotations
+	}
+
+	annotationKey := "kueue.x-k8s.io/podset-required-topology"
+	partitionValue := fmt.Sprintf("%s%s-id", tpuSliceLabelPrefix, topology)
+	if isTPU7x {
+		partitionValue = fmt.Sprintf("%s%s-id", tpuPartitionLabelPrefix, topology)
 	}
 	if numSlices > 1 {
 		annotationKey = "kueue.x-k8s.io/podset-slice-required-topology"
@@ -308,7 +282,7 @@ func (g *GKEOrchestrator) hasStaticNodePoolForMachineType(machineType, provision
 }
 
 func (g *GKEOrchestrator) isEligibleStaticCPUPool(np gkeJobNodePool, machineType, prov, reservationName string) bool {
-	if np.Name == "default-pool" || g.isSystemPool(np) || len(np.Config.Accelerators) > 0 ||
+	if np.Name == "default-pool" || isSystemPool(np) || len(np.Config.Accelerators) > 0 ||
 		g.getNodeCount(np) == 0 || !strings.EqualFold(np.Config.MachineType, machineType) {
 		return false
 	}
@@ -352,8 +326,25 @@ func headPoolMatchesUserMachine(headMachine, targetMachine string, constraints m
 	return strings.EqualFold(headMachine, targetMachine)
 }
 
-func isToleratedProvisioningTaint(t gkeTaint, effect, prov, reservationName string) bool {
-	if effect != "NO_SCHEDULE" && effect != "NOSCHEDULE" {
+// normalizeGKETaintEffect maps GKE Container API NodeTaint.Effect enum values
+// (NO_SCHEDULE, NO_EXECUTE, PREFER_NO_SCHEDULE) and case-insensitive Kubernetes
+// taint effect names to canonical corev1.TaintEffect values.
+func normalizeGKETaintEffect(effect string) corev1.TaintEffect {
+	trimmed := strings.TrimSpace(effect)
+	switch strings.ToUpper(trimmed) {
+	case "NO_SCHEDULE", "NOSCHEDULE":
+		return corev1.TaintEffectNoSchedule
+	case "PREFER_NO_SCHEDULE", "PREFERNOSCHEDULE":
+		return corev1.TaintEffectPreferNoSchedule
+	case "NO_EXECUTE", "NOEXECUTE":
+		return corev1.TaintEffectNoExecute
+	default:
+		return corev1.TaintEffect(trimmed)
+	}
+}
+
+func isToleratedProvisioningTaint(t gkeTaint, effect corev1.TaintEffect, prov, reservationName string) bool {
+	if effect != corev1.TaintEffectNoSchedule {
 		return false
 	}
 	if prov == "spot" && t.Key == "cloud.google.com/gke-provisioning" && t.Value == "spot" {
@@ -372,15 +363,11 @@ func hasBlockingTaint(taints []gkeTaint, prov, reservationName string, copiesAll
 		return false
 	}
 	return slices.ContainsFunc(taints, func(t gkeTaint) bool {
-		effect := strings.ToUpper(strings.TrimSpace(t.Effect))
+		effect := normalizeGKETaintEffect(t.Effect)
 		if isToleratedProvisioningTaint(t, effect, prov, reservationName) {
 			return false
 		}
-		switch effect {
-		case "NO_SCHEDULE", "NOSCHEDULE", "NO_EXECUTE", "NOEXECUTE":
-			return true
-		}
-		return false
+		return effect == corev1.TaintEffectNoSchedule || effect == corev1.TaintEffectNoExecute
 	})
 }
 
@@ -444,14 +431,7 @@ func provisioningMismatchesPool(prov, reservationName string, np gkeJobNodePool)
 	}
 }
 
-func (g *GKEOrchestrator) isCandidatePathwaysHeadPool(np gkeJobNodePool) bool {
-	return (np.Name == "cpu-np" || np.Name == "pathways-np") &&
-		len(np.Config.Accelerators) == 0 &&
-		!config.IsTPU(np.Config.MachineType) &&
-		!g.isSystemPool(np)
-}
-
-func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts *SchedulingOptions, prov, reservationName string) bool {
+func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts *k8s.SchedulingOptions, prov, reservationName string) bool {
 	if g.getNodeCount(headNP) == 0 ||
 		!headPoolMatchesUserMachine(headNP.Config.MachineType, schedOpts.MachineType, schedOpts.NodeAffinityLabels) ||
 		provisioningMismatchesPool(prov, reservationName, headNP) {
@@ -462,20 +442,200 @@ func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts
 	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints)
 }
 
-// applyCPUHeadPoolAvoidance excludes incompatible Pathways head pools via NotIn so
-// Kueue skips pathways-flavor and falls through to flavor-default on static and NAP clusters.
-func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *SchedulingOptions, provisioning, reservationName string) {
-	if schedOpts == nil ||
-		!g.kueueEnabled() ||
+func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *k8s.SchedulingOptions) bool {
+	return schedOpts == nil ||
+		!g.client.KueueEnabled() ||
 		!schedOpts.PinCPUMachine ||
+		len(g.clusterDesc.NodePools) == 0 ||
 		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != "" {
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != ""
+}
+
+// applyCPUHeadPoolAvoidance excludes incompatible or deleted Pathways head pools via NotIn so
+// Kueue skips pathways-flavor* and falls through to flavor-default on static and NAP clusters.
+func (g *GKEOrchestrator) applyCPUHeadPoolAvoidance(schedOpts *k8s.SchedulingOptions, provisioning, reservationName string, dryRun bool) {
+	if g.shouldSkipCPUHeadPoolAvoidance(schedOpts) {
 		return
 	}
+	var customHeadPools map[string]bool
+	if !dryRun {
+		customHeadPools = g.pathwaysFlavorNodePools()
+	}
 	prov := strings.ToLower(strings.TrimSpace(provisioning))
+	existingPools := make(map[string]bool, len(g.clusterDesc.NodePools))
 	for _, headNP := range g.clusterDesc.NodePools {
-		if g.isCandidatePathwaysHeadPool(headNP) && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
+		existingPools[headNP.Name] = true
+		if !isCPUOnlyNodePool(headNP) || isSystemPool(headNP) {
+			continue
+		}
+		isHeadPool := isCandidatePathwaysHeadPool(headNP) || customHeadPools[headNP.Name]
+		if isHeadPool && g.shouldExcludeHeadPool(headNP, schedOpts, prov, reservationName) {
 			schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, headNP.Name)
 		}
 	}
+	schedOpts.ExcludedNodePools = append(schedOpts.ExcludedNodePools, missingExcludedHeadPools(customHeadPools, existingPools)...)
+}
+
+func missingExcludedHeadPools(customHeadPools, existingPools map[string]bool) []string {
+	var missing []string
+	for pool := range customHeadPools {
+		if !existingPools[pool] {
+			missing = append(missing, pool)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+func (g *GKEOrchestrator) addTopologyLabel(nodeSelector map[string]string, schedOpts k8s.SchedulingOptions, isGPU bool, isCPUMachine bool) error {
+	if schedOpts.Topology != "" {
+		if isGPU || isCPUMachine {
+			return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
+		}
+		if !schedOpts.IsDynamicSlicing && !schedOpts.IsStaticSlicing {
+			_, hasFallback := schedOpts.NodeAffinityLabels[tpuTopologyLabel]
+			if !hasFallback {
+				nodeSelector[tpuTopologyLabel] = schedOpts.Topology
+			}
+		}
+	}
+	return nil
+}
+
+func injectProvisioningLabels(nodeSelector map[string]string, provisioning string, reservation string) {
+	switch strings.ToLower(provisioning) {
+	case "spot":
+		nodeSelector["cloud.google.com/gke-provisioning"] = "spot"
+	case "on-demand":
+		nodeSelector["cloud.google.com/gke-provisioning"] = "standard"
+	case "reservation":
+		res := parseReservationURI(reservation)
+		if res.Name != "" {
+			nodeSelector["cloud.google.com/reservation-name"] = res.Name
+			nodeSelector["cloud.google.com/reservation-affinity"] = "specific"
+		}
+		if res.Project != "" {
+			nodeSelector["cloud.google.com/reservation-project"] = res.Project
+		}
+		if res.Block != "" {
+			nodeSelector["cloud.google.com/reservation-blocks"] = res.Block
+		}
+		if res.Subblock != "" {
+			nodeSelector["cloud.google.com/reservation-subblocks"] = res.Subblock
+		}
+	}
+}
+
+func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts k8s.SchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) (string, error) {
+	nodeSelector := make(map[string]string)
+	existing, err := getNodeSelector(schedOpts)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range existing {
+		nodeSelector[k] = v
+	}
+
+	// Inject unified consumption options
+	injectProvisioningLabels(nodeSelector, job.GKENAPProvisioning, job.GKENAPReservation)
+
+	accelLabel, isTPU, isGPU, err := g.resolveNodeSelectorAccelerator(job, profile)
+	if err != nil {
+		return "", err
+	}
+	if err := g.applyPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, job.ComputeType, job.MachineType, isTPU, isGPU, profile.IsCPUMachine); err != nil {
+		return "", err
+	}
+
+	if len(nodeSelector) == 0 {
+		return "", nil
+	}
+	b, err := yaml.Marshal(nodeSelector)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal nodeSelector: %w", err)
+	}
+	return indentYaml(string(b), 16), nil
+}
+
+func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile k8s.JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
+	if g.mode == orchestrator.TypeK8s {
+		target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
+		isTPU = k8s.IsK8sTPUTarget(job.ComputeType, job.MachineType, profile)
+		isGPU = !profile.IsCPUMachine && !isTPU
+		if !profile.IsCPUMachine {
+			accelLabel = g.client.ResolveK8sGKEAcceleratorLabel(target, profile, isTPU)
+		}
+		return accelLabel, isTPU, isGPU, nil
+	}
+	cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation)
+	if err != nil {
+		return "", false, false, fmt.Errorf("failed to fetch machine capabilities: %w", err)
+	}
+	if len(cap.Accelerators) > 0 {
+		accelLabel = cap.Accelerators[0].Type
+	}
+	isTPU = !profile.IsCPUMachine && config.IsTPU(job.MachineType)
+	isGPU = !profile.IsCPUMachine && !isTPU
+	return accelLabel, isTPU, isGPU, nil
+}
+
+func (g *GKEOrchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts k8s.SchedulingOptions, profile k8s.JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
+	if g.mode != orchestrator.TypeK8s || g.client.LabelScheme() == k8s.SchemeGKE {
+		return g.applyGKEPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, computeType, machineType, isTPU, isGPU, isCPUMachine)
+	}
+	if schedOpts.Topology != "" && (isGPU || isCPUMachine) {
+		return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
+	}
+	if g.client.LabelScheme() == k8s.SchemeGeneric || isGPU || isCPUMachine {
+		g.client.ApplyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
+	}
+	return nil
+}
+
+func (g *GKEOrchestrator) applyGKEPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts k8s.SchedulingOptions, profile k8s.JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
+	if accelLabel != "" && !isCPUMachine {
+		if isTPU {
+			nodeSelector[k8s.GKETPUAcceleratorLabel] = accelLabel
+		} else {
+			nodeSelector[k8s.GKEAcceleratorLabel] = accelLabel
+		}
+	} else if g.mode == orchestrator.TypeK8s && (isGPU || isTPU) {
+		g.client.ApplyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
+	}
+	return g.addTopologyLabel(nodeSelector, schedOpts, isGPU, isCPUMachine)
+}
+
+func (g *GKEOrchestrator) buildAffinity(schedOpts k8s.SchedulingOptions) (string, error) {
+	affinity, err := GetAffinity(schedOpts)
+	if err != nil {
+		return "", err
+	}
+	if affinity != nil {
+		b, err := k8syaml.Marshal(affinity)
+		if err != nil {
+			return "", fmt.Errorf("failed to marshal affinity: %w", err)
+		}
+		return indentYaml(string(b), 16), nil
+	}
+	return "", nil
+}
+
+func (g *GKEOrchestrator) buildTopologyAnnotation(opts k8s.ManifestOptions) string {
+	var topologyAnnotation map[string]string
+	if g.mode == orchestrator.TypeK8s && g.client.LabelScheme() != k8s.SchemeGKE {
+		topologyAnnotation = k8s.BuildTPUSliceGangAnnotations(opts.WorkloadName, opts.NumSlices, opts.DynamicTPUSlice)
+	} else if opts.IsDynamicSlicing || opts.IsStaticSlicing {
+		topologyAnnotation = GetTopologyAnnotation(opts.Topology, opts.MachineType, opts.NumSlices, opts.NodesPerSlice)
+	} else if opts.Topology != "" {
+		topologyAnnotation = map[string]string{
+			"cloud.google.com/gke-tpu-slice-topology": opts.Topology,
+		}
+	}
+	if len(topologyAnnotation) > 0 {
+		b, err := yaml.Marshal(topologyAnnotation)
+		if err == nil {
+			return indentYaml(string(b), 16)
+		}
+	}
+	return ""
 }

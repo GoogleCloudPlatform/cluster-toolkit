@@ -22,10 +22,20 @@ controller_node: "{{ slurm_cluster_name }}-controller"
 network: "{{ deployment_name }}-net-1"
 scheduler: "slurm"
 instance_type: "tpu7x"
+ml_diagnostics_daemon_supported_regions:
+- asia-south1
+- europe-west1
+- us-central1
+- us-east1
+- us-east4
+- us-east5
+- us-west1
+enable_ml_diagnostics_daemon: "{{ (region | default('', true)) in ml_diagnostics_daemon_supported_regions }}"
 post_deploy_tests:
 - test-validation/test-mounts.yml
 - test-validation/test-default-partition.yml
 - test-validation/test-tpu-slurm.yml
+- test-validation/test-ml-diagnostics-daemon-slurm.yml
 custom_vars:
   gpu_partition: tpu
   tpu_partition: tpu
@@ -51,3 +61,4 @@ cli_deployment_vars:
   tpu_dynamic_max_nodes: 1
   tpu_accelerator_topology: 2x2x1
   tpu_enable_spot_vm: true
+  enable_ml_diagnostics_daemon: "{{ enable_ml_diagnostics_daemon | bool | string | lower }}"

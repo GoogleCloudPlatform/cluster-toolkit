@@ -171,7 +171,13 @@ subcommands as well:
 > name=value variables to set Terraform Backend configuration in blueprints.
 > This feature only supports variables of string type. If you set configuration
 > in both the blueprint and CLI, the tool uses values at CLI. "gcs" is set as
-> type by default.
+> type by default. If the blueprint or deployment file sets a backend of
+> another type, you must pass `type=` explicitly (for example `type=s3` to keep
+> that backend type, or `type=gcs` to switch to a GCS backend). The flag
+> replaces the whole `terraform_backend_defaults` block of the blueprint or
+> deployment file: settings that you do not repeat on the command line are
+> dropped. A `terraform_backend` block set on a deployment group is not
+> changed.
 
 **Note:** GCS buckets created for Terraform state are not deleted by the `./gcluster destroy` command and must be deleted manually.
 
@@ -205,7 +211,7 @@ the experimental badge (![experimental-badge]).
 | :--- | :--- | :--- | :--- |
 | [examples/batch-mpi.yaml](./batch-mpi.yaml) | batch | c2-standard-16, c2-standard-60 | This blueprint demonstrates how to use Spack to run a real MPI job on Batch. |
 | [examples/batch.yaml](./batch.yaml) | batch | n2-standard-4 | This example demonstrates how to use the Cluster Toolkit to set up a Google Cloud Batch job that mounts a Filestore instance and runs startup scripts. |
-| [examples/cae/cae-slurm.yaml](./cae/cae-slurm.yaml) | slurm | h3-standard-88, c3-highmem-176 | The Computer Aided Engineering (CAE) blueprint captures a reference architecture where the right cloud components are assembled to optimally cater to the requirements of computationally-intensive CAE workloads. Specifically, it is... |
+| [examples/cae/cae-slurm.yaml](./cae/cae-slurm.yaml) | slurm | h4d-highmem-192-lssd, c4d-highmem-192, g4-standard-48 | The Computer Aided Engineering (CAE) blueprint captures a reference architecture where the right cloud components are assembled to optimally cater to the requirements of computationally-intensive CAE workloads. Specifically, it is... |
 | [examples/gke-a3-highgpu-inference-gateway.yaml](./gke-a3-highgpu-inference-gateway.yaml) | gke | a3-highgpu-8g, n2d-standard-2 | This blueprint provisions a GKE cluster with A3 High machines, pre-configured to support the GKE Inference Gateway. It automates the setup of necessary networking components, such as a proxy-only subnet, and installs the required Custom... |
 | [examples/gke-a3-highgpu/gke-a3-highgpu.yaml](./gke-a3-highgpu/gke-a3-highgpu.yaml) | gke | a3-highgpu-8g | This blueprint provisions a GKE cluster with A3 High nodes (a3-highgpu-8g). Refer to the A3 High Deployment Guide for detailed instructions. |
 | [examples/gke-a3-megagpu/gke-a3-megagpu.yaml](./gke-a3-megagpu/gke-a3-megagpu.yaml) | gke | a3-megagpu-8g | This blueprint shows how to provision a GKE cluster with A3 Mega machines in the toolkit. Deploy an A3 Mega GKE cluster for ML training has the steps documented. |
@@ -303,6 +309,7 @@ the experimental badge (![experimental-badge]).
 | [community/examples/htc-slurm.yaml](../community/examples/htc-slurm.yaml) | slurm | c2-standard-30, n2-standard-2, n2-standard-4 | This blueprint provisions a cluster using the Slurm scheduler in a configuration tuned for the execution of many short-duration, loosely-coupled (non-MPI) jobs. |
 | [community/examples/kms-key-per-service.yaml](../community/examples/kms-key-per-service.yaml) | slurm | n2-standard-2 | The same CMEK Slurm cluster as kms-key.yaml, but with one key per class of resource instead of one shared key, each granted only to the service agent that uses it: the Compute Engine agent can decrypt the disks and nothing else, the... |
 | [community/examples/kms-key.yaml](../community/examples/kms-key.yaml) | slurm | n2-standard-2 | An end-to-end CMEK Slurm cluster. The kms-key module creates one Cloud KMS key ring and symmetric CryptoKey, kms-key-iam grants the service agents that encrypt with it, and every encrypted resource picks the key up through use... |
+| [community/examples/remote-desktop/hpc-slurm-remote-desktop-iap.yaml](../community/examples/remote-desktop/hpc-slurm-remote-desktop-iap.yaml) | slurm | n2-standard-4, n2-standard-8 | These blueprints deploy browser-based Linux desktops alongside a Slurm cluster, using the novnc-runtime and novnc-desktop modules. Users reach an XFCE session over noVNC in a browser, with sessions created per user from their OS Login... |
 | [community/examples/remote-desktop/hpc-slurm-remote-desktop.yaml](../community/examples/remote-desktop/hpc-slurm-remote-desktop.yaml) | slurm | n2-standard-4, n2-standard-8 | These blueprints deploy browser-based Linux desktops alongside a Slurm cluster, using the novnc-runtime and novnc-desktop modules. Users reach an XFCE session over noVNC in a browser, with sessions created per user from their OS Login... |
 | [community/examples/slurm-gke/slurm-gke.yaml](../community/examples/slurm-gke/slurm-gke.yaml) | slurm-on-gke (slinky) | n2d-standard-4, c2-standard-16, n2-standard-2 | Deploys a hybrid Slurm cluster with a GCE-based controller, login node, and debug partition alongside a GKE-backed compute partition managed by the Slinky Slurm operator. The blueprint also creates a VPC, a Filestore instance mounted at... |
 | [community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml](../community/examples/slurm-high-throughput/hpc-slurm-multiregion-scale.yaml) | slurm | n2d-standard-64 | Creates a massive-scale, multi-region Slurm cluster provisioning up to 1,500 dynamic compute nodes (96,000 to 192,000 vCPUs) aggregated under a unified partition across 3 Google Cloud regions and 10 zones. |
@@ -983,11 +990,12 @@ requirements of computationally-intensive CAE workloads. Specifically, it is
 architected around Google Cloud’s VM families that provide a high memory bandwidth
 and a balanced memory/flop ratio, which is particularly useful for per-core licensed
 CAE software. The solution caters also to large CAE use cases, requiring multiple nodes
-that are tightly-coupled via MPI. Special high-memory shapes support even very
-memory-demanding workloads with up to 16GB/core. For file IO, different Google managed
-high performance NFS storage services are available. For very IO demanding workloads,
-third party parallel file systems can be integrated. The scheduling of the workloads
-is done by a workload manager.
+that are tightly-coupled via MPI over Cloud RDMA. Special high-memory shapes support
+even very memory-demanding workloads with up to 16GB/core, while GPU partitions support
+GPU-accelerated CAE solvers and visualization workloads. For file IO, Google managed
+high-performance NFS storage services (Filestore) are used for `/home` and `/apps`, and
+Google Cloud Managed Lustre provides a high-throughput parallel file system for
+`/scratch`. The scheduling of the workloads is done by the Slurm workload manager.
 
 The CAE blueprint is intended to be a starting point for more tailored explorations
 or installations of specific CAE codes, as provided by ISVs separately.
@@ -998,10 +1006,11 @@ A detailed documentation is provided in this [README](cae/README.md).
 
 For this example the following is needed in the selected region:
 
-* Cloud Filestore API: Basic SSD capacity (GB) per region: **5,120 GB**
-* Cloud Filestore API: High Scale SSD capacity (GB) per region: **10,240 GB**
-* Compute Engine API: H3 CPUs: **88/node** active in `balance` partition up to 880
-* Compute Engine API: C3-highmem CPUs: **176/node** active in `highmem` partition up to 1,760
+* Cloud Filestore API: Basic SSD capacity (GB) per region: **5,120 GB** (`/home` and `/apps`)
+* Managed Lustre API: **9,000 GiB** at `1000 MB/s/TiB` (`/scratch`)
+* Compute Engine API: H4D CPUs: **192/node** active in `h4d` partition up to 1,920 (plus Local SSD and Hyperdisk Balanced)
+* Compute Engine API: C4D CPUs: **192/node** active in `highmem` partition up to 1,920
+* Compute Engine API: G4 CPUs & NVIDIA RTX PRO 6000 GPUs: **48 CPUs and 1 GPU/node** active in `g4` partition up to 96 CPUs and 2 GPUs (preemptible GPU quota by default for DWS Flex-Start; standard GPU quota for reservations and on-demand)
 * Compute Engine API: N1 CPUs: **8/node** active in `desktop` node.
 * Compute Engine API: T4 GPUs: **1/node** active in `desktop` node.
 * Compute Engine API: N2 CPUs: **8** for login and **16** for controller
@@ -2256,7 +2265,7 @@ deployment_groups:
 * **toolkit_modules_url** and **toolkit_modules_version** (optional): The blueprint schema provides the optional fields `toolkit_modules_url` and `toolkit_modules_version` to version a blueprint. When these fields are provided, any module in the blueprint with a reference to an embedded module in its source field will be updated to reference the specified GitHub source and toolkit version in the deployment folder. `toolkit_modules_url` specifies the base URL of the GitHub repository containing the modules and `toolkit_modules_version` specifies the version of the modules to use. `toolkit_modules_url` and `toolkit_modules_version` should be provided together when in use.
 * **terraform_backend_defaults** (optional): Configures a default Terraform state backend (for example, `type: gcs` with `configuration: {bucket: <BUCKET_NAME>}`) inherited by every Terraform deployment group unless overridden on the group's `terraform_backend` field.
 * **validators** (optional): Customizes or skips individual pre-flight checks (see [`docs/blueprint-validation.md`](../docs/blueprint-validation.md)). The validation severity is set with the `-l, --validation-level` CLI flag (`ERROR` (default), `WARNING`, or `IGNORE`), which overrides any blueprint-level `validation_level`.
-* **export_to_cluster_director** (optional): Set to `true` to export the deployed Compute Engine or Slurm cluster to Cluster Director after `gcluster deploy` (default `false`; GKE blueprints are skipped). Can also be set in the deployment file, and the `gcluster deploy --export-to-cluster-director` flag overrides it. See [`docs/cluster-director.md`](../docs/cluster-director.md).
+* **export_to_cluster_director** (optional): Controls exporting the deployed Compute Engine or Slurm cluster to Cluster Director after `gcluster deploy` (default `true` with warning-only fallback on errors; set `false` to opt out or `true` explicitly to fail deploy on export errors; blueprints with GKE modules are skipped). Can also be set in the deployment file, and the `gcluster deploy --export-to-cluster-director` flag overrides it. See [`docs/cluster-director.md`](../docs/cluster-director.md).
 * **terraform_providers** (optional): Replaces the default `{google, google-beta}` Terraform provider map (`source`, `version`, and `configuration` blocks) across Terraform deployment groups that do not define their own group-level `terraform_providers` (any provider omitted from the map is not generated).
 
 ### Deployment Variables

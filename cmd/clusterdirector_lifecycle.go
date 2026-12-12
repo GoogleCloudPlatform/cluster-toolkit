@@ -19,7 +19,9 @@ import (
 	"errors"
 	cdapi "hpc-toolkit/pkg/clusterdirector"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/telemetry"
 	"path/filepath"
+	"strconv"
 
 	"github.com/spf13/cobra"
 )
@@ -37,8 +39,8 @@ func validateClusterDirectorFlags(cmd *cobra.Command) error {
 // `gcluster deploy` to override the blueprint's `export_to_cluster_director`
 // setting (true to export/update, false to skip or delete from Cluster Director).
 func addClusterDirectorFlags(c *cobra.Command) *cobra.Command {
-	c.Flags().BoolVar(&flagExportToClusterDirector, "export-to-cluster-director", false,
-		"Export the deployment to Cluster Director, overriding the blueprint's export_to_cluster_director setting (true to export or update, false to skip, or to delete a previous export)")
+	c.Flags().BoolVar(&flagExportToClusterDirector, "export-to-cluster-director", true,
+		"Export the deployment to Cluster Director, overriding the blueprint's export_to_cluster_director setting (on by default; pass =false to skip or delete a previous export, or =true to make export failures fail the command; deployments that can't be exported, such as GKE, are still skipped)")
 	return c
 }
 
@@ -80,7 +82,12 @@ func inheritExportToClusterDirector(cmd *cobra.Command, bp *config.Blueprint) {
 	}
 	if prev, hasPrev := cdapi.PreviousExportSetting(filepath.Join(createFlags.outputDir, name)); hasPrev {
 		bp.SetExportToClusterDirector(prev)
+		setTelemetryMetadata(telemetry.EXPORT_TO_CLUSTER_DIRECTOR, strconv.FormatBool(prev))
 	}
+}
+
+func recordClusterDirectorStatus(status string) {
+	setTelemetryMetadata(telemetry.CLUSTER_DIRECTOR_STATUS, status)
 }
 
 func exportClusterDirector(cmd *cobra.Command, deplRoot string, artifactsDir string, bp config.Blueprint) error {
@@ -89,6 +96,7 @@ func exportClusterDirector(cmd *cobra.Command, deplRoot string, artifactsDir str
 		ArtifactsDir: artifactsDir,
 		Blueprint:    bp,
 		Override:     clusterDirectorOverridePtr(cmd),
+		OnStatus:     recordClusterDirectorStatus,
 	})
 }
 
@@ -100,5 +108,6 @@ func deleteClusterDirector(cmd *cobra.Command, deplRoot string, artifactsDir str
 		Override:        clusterDirectorOverridePtr(cmd),
 		IsGroupSelected: isGroupSelected,
 		SkippedGroups:   skippedGroups,
+		OnStatus:        recordClusterDirectorStatus,
 	})
 }

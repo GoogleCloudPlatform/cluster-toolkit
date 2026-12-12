@@ -15,27 +15,34 @@
 package gke
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
+	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestGetNodeSelector(t *testing.T) {
 	tests := []struct {
 		name      string
-		opts      SchedulingOptions
+		opts      k8s.SchedulingOptions
 		wantKey   string
 		wantValue string
 		wantErr   bool
 	}{
 		{
 			name: "basic labels inclusion",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "compact-placement",
 				NodeAffinityLabels: map[string]string{
 					"key": "value",
@@ -46,7 +53,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "tpu placement policy label",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "tpu7x-16-2x2x2-placement-policy",
 				IsTPU:           true,
 			},
@@ -55,7 +62,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "non-tpu placement policy label",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "compact-placement",
 				MachineType:     "a3-highgpu-8g",
 				IsTPU:           false,
@@ -65,7 +72,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "a4x workload policy label",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "gb200-4-1x72-placement-policy",
 				MachineType:     "a4x-highgpu-4g",
 			},
@@ -74,7 +81,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "tpu placement policy with relative URI is sanitized to bare name",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "projects/my-proj/regions/us-central1/resourcePolicies/tpu-policy",
 				IsTPU:           true,
 			},
@@ -83,7 +90,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "non-tpu placement policy with HTTPS URL is sanitized to bare name",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "https://www.googleapis.com/compute/v1/projects/my-proj/regions/us-central1/resourcePolicies/gpu-policy",
 				MachineType:     "a3-ultragpu-8g",
 				IsTPU:           false,
@@ -93,7 +100,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "placement policy with trailing slash is sanitized to bare name",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				PlacementPolicy: "projects/my-proj/regions/us-central1/resourcePolicies/trailing-policy/",
 				IsTPU:           true,
 			},
@@ -102,7 +109,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "skip pipe separated values (goes to affinity)",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"pipe-key": "val1|val2",
 				},
@@ -111,7 +118,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "single value topology inclusion",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"cloud.google.com/gke-tpu-topology": "4x4",
 				},
@@ -121,7 +128,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "case insensitivity canonicalization",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"cloud.google.com/gke-tpu-topology": "4X4",
 				},
@@ -131,7 +138,7 @@ func TestGetNodeSelector(t *testing.T) {
 		},
 		{
 			name: "invalid topology format fails",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"cloud.google.com/gke-tpu-topology": "invalid",
 				},
@@ -173,13 +180,13 @@ func TestGetNodeSelector(t *testing.T) {
 func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 	tests := []struct {
 		name        string
-		opts        SchedulingOptions
+		opts        k8s.SchedulingOptions
 		wantLabels  map[string]string
 		absentLabel string
 	}{
 		{
 			name: "static GPU: policy name only",
-			opts: SchedulingOptions{PlacementPolicy: "h100-compact", MachineType: "a3-highgpu-8g"},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "h100-compact", MachineType: "a3-highgpu-8g"},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "h100-compact",
 			},
@@ -187,7 +194,7 @@ func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 		},
 		{
 			name: "NAP GPU: policy name plus placement group",
-			opts: SchedulingOptions{PlacementPolicy: "h100-compact", MachineType: "a3-highgpu-8g", IsNAP: true},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "h100-compact", MachineType: "a3-highgpu-8g", IsNAP: true},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "h100-compact",
 				placementGroupLabel:      "h100-compact",
@@ -195,7 +202,7 @@ func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 		},
 		{
 			name: "NAP CPU: policy name plus placement group",
-			opts: SchedulingOptions{PlacementPolicy: "c2-compact", MachineType: "c2-standard-60", IsNAP: true},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "c2-compact", MachineType: "c2-standard-60", IsNAP: true},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "c2-compact",
 				placementGroupLabel:      "c2-compact",
@@ -203,7 +210,7 @@ func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 		},
 		{
 			name: "NAP A4X: workload policy only, no placement group",
-			opts: SchedulingOptions{PlacementPolicy: "gb200-4-1x72-placement-policy", MachineType: "a4x-highgpu-4g", IsNAP: true},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "gb200-4-1x72-placement-policy", MachineType: "a4x-highgpu-4g", IsNAP: true},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "gb200-4-1x72-placement-policy",
 			},
@@ -211,7 +218,7 @@ func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 		},
 		{
 			name: "NAP TPU 7x: workload policy only, no placement group",
-			opts: SchedulingOptions{PlacementPolicy: "tpu7x-16-2x2x2-placement-policy", MachineType: "tpu7x-standard-4t", IsTPU: true, IsNAP: true},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "tpu7x-16-2x2x2-placement-policy", MachineType: "tpu7x-standard-4t", IsTPU: true, IsNAP: true},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "tpu7x-16-2x2x2-placement-policy",
 			},
@@ -219,7 +226,7 @@ func TestGetNodeSelector_PlacementLabelsByProvisioning(t *testing.T) {
 		},
 		{
 			name: "NAP TPU v5e: policy name only",
-			opts: SchedulingOptions{PlacementPolicy: "v5e-compact", MachineType: "ct5lp-hightpu-4t", IsTPU: true, IsNAP: true},
+			opts: k8s.SchedulingOptions{PlacementPolicy: "v5e-compact", MachineType: "ct5lp-hightpu-4t", IsTPU: true, IsNAP: true},
 			wantLabels: map[string]string{
 				placementPolicyNameLabel: "v5e-compact",
 			},
@@ -274,7 +281,7 @@ func TestRequiresWorkloadPolicy(t *testing.T) {
 }
 
 func TestGetAffinity(t *testing.T) {
-	opts := SchedulingOptions{}
+	opts := k8s.SchedulingOptions{}
 	affinity, err := GetAffinity(opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -345,6 +352,60 @@ func TestGetTopologyAnnotation(t *testing.T) {
 			wantSize:      "1",
 		},
 		{
+			name:          "single slice - tpu7x twisted superslice omits fake partition label",
+			topology:      "4x4x8_twisted",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "multislice - tpu7x twisted superslice omits fake partition label and slice size",
+			topology:      "4x4x8_twisted",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     2,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "single slice - tpu7x untwisted superslice omits fake partition label",
+			topology:      "4x4x8",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "multislice - tpu7x untwisted superslice omits fake partition label and slice size",
+			topology:      "4x4x8",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     2,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
+			name:          "single slice - tpu7x single cube 4x4x4 boundary keeps partition label",
+			topology:      "4x4x4",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 16,
+			wantKey:       "kueue.x-k8s.io/podset-required-topology",
+			wantVal:       "cloud.google.com/gke-tpu-partition-4x4x4-id",
+		},
+		{
+			name:          "mixed-case padded twisted topology is normalized",
+			topology:      " 4X4X8_TWISTED ",
+			machineType:   "tpu7x-standard-4t",
+			numSlices:     1,
+			nodesPerSlice: 32,
+			wantKey:       "",
+			wantVal:       "",
+		},
+		{
 			name:          "empty topology",
 			topology:      "",
 			machineType:   "v6e-standard-8t",
@@ -357,14 +418,21 @@ func TestGetTopologyAnnotation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := GetTopologyAnnotation(tt.topology, tt.machineType, tt.numSlices, tt.nodesPerSlice)
-			if tt.topology == "" {
+			wantTopo := strings.ToLower(strings.TrimSpace(tt.topology))
+			if wantTopo == "" {
 				if got != nil {
 					t.Errorf("Expected nil for empty topology, got %v", got)
 				}
 				return
 			}
-			if got["cloud.google.com/gke-tpu-slice-topology"] != tt.topology {
-				t.Errorf("Expected topology %s, got %v", tt.topology, got["cloud.google.com/gke-tpu-slice-topology"])
+			if got["cloud.google.com/gke-tpu-slice-topology"] != wantTopo {
+				t.Errorf("Expected topology %s, got %v", wantTopo, got["cloud.google.com/gke-tpu-slice-topology"])
+			}
+			if tt.wantKey == "" {
+				if len(got) != 1 {
+					t.Errorf("Expected only gke-tpu-slice-topology annotation, got %v", got)
+				}
+				return
 			}
 			if got[tt.wantKey] != tt.wantVal {
 				t.Errorf("Expected %s = %s, got %v", tt.wantKey, tt.wantVal, got[tt.wantKey])
@@ -406,7 +474,7 @@ func TestGetTolerations(t *testing.T) {
 }
 
 func TestGetNodeSelector_DynamicTopology(t *testing.T) {
-	opts := SchedulingOptions{
+	opts := k8s.SchedulingOptions{
 		NodeAffinityLabels: map[string]string{
 			"normal-key":                        "value",
 			"pipe-key":                          "val1|val2",
@@ -433,14 +501,14 @@ func TestGetNodeSelector_DynamicTopology(t *testing.T) {
 func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
 	tests := []struct {
 		name       string
-		opts       SchedulingOptions
+		opts       k8s.SchedulingOptions
 		wantKey    string
 		wantValues []string
 		wantErr    bool
 	}{
 		{
 			name: "pipe separated values (non-topology)",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"pipe-key": "val1|val2",
 				},
@@ -450,7 +518,7 @@ func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
 		},
 		{
 			name: "multiple topologies in constraint fails",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				Topology: "2x2x1",
 				NodeAffinityLabels: map[string]string{
 					"cloud.google.com/gke-tpu-topology": "2x2x2|2x2x1",
@@ -460,7 +528,7 @@ func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
 		},
 		{
 			name: "null safety with whitespace (now fails)",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				Topology: "2x2x1",
 				NodeAffinityLabels: map[string]string{
 					"cloud.google.com/gke-tpu-topology": " | ",
@@ -470,7 +538,7 @@ func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
 		},
 		{
 			name: "empty element in list",
-			opts: SchedulingOptions{
+			opts: k8s.SchedulingOptions{
 				NodeAffinityLabels: map[string]string{
 					"pipe-key": "val1||val2",
 				},
@@ -526,11 +594,11 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	tpuJob := orchestrator.JobDefinition{
 		MachineType: "tpu7x-standard-4t",
 	}
-	tpuOpts := SchedulingOptions{
+	tpuOpts := k8s.SchedulingOptions{
 		PlacementPolicy: "tpu7x-16-2x2x2-placement-policy",
 		IsTPU:           true,
 	}
-	tpuSelectorStr, err := g.buildNodeSelectorWithProfile(tpuOpts, tpuJob, JobProfile{})
+	tpuSelectorStr, err := g.buildNodeSelectorWithProfile(tpuOpts, tpuJob, k8s.JobProfile{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -545,11 +613,11 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	nonTpuJob := orchestrator.JobDefinition{
 		MachineType: "a3-highgpu-8g",
 	}
-	nonTpuOpts := SchedulingOptions{
+	nonTpuOpts := k8s.SchedulingOptions{
 		PlacementPolicy: "compact-placement-group",
 		MachineType:     "a3-highgpu-8g",
 	}
-	nonTpuSelectorStr, err := g.buildNodeSelectorWithProfile(nonTpuOpts, nonTpuJob, JobProfile{})
+	nonTpuSelectorStr, err := g.buildNodeSelectorWithProfile(nonTpuOpts, nonTpuJob, k8s.JobProfile{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -563,7 +631,7 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	// 2b. Non-TPU workload under NAP additionally gets cloud.google.com/gke-placement-group
 	napOpts := nonTpuOpts
 	napOpts.IsNAP = true
-	napSelectorStr, err := g.buildNodeSelectorWithProfile(napOpts, nonTpuJob, JobProfile{})
+	napSelectorStr, err := g.buildNodeSelectorWithProfile(napOpts, nonTpuJob, k8s.JobProfile{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -578,11 +646,11 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	uriJob := orchestrator.JobDefinition{
 		MachineType: "tpu7x-standard-4t",
 	}
-	uriOpts := SchedulingOptions{
+	uriOpts := k8s.SchedulingOptions{
 		PlacementPolicy: "projects/my-proj/regions/us-central1/resourcePolicies/tpu7x-16-2x2x2-placement-policy/",
 		IsTPU:           true,
 	}
-	uriSelectorStr, err := g.buildNodeSelectorWithProfile(uriOpts, uriJob, JobProfile{})
+	uriSelectorStr, err := g.buildNodeSelectorWithProfile(uriOpts, uriJob, k8s.JobProfile{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -594,7 +662,7 @@ func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	t.Parallel()
 
-	sel, err := getNodeSelector(SchedulingOptions{
+	sel, err := getNodeSelector(k8s.SchedulingOptions{
 		MachineType:       "C3-Standard-44",
 		PinCPUMachine:     true,
 		ClusterNAPEnabled: true,
@@ -614,7 +682,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 		t.Errorf("getNodeSelector = %v, want %v", sel, wantSel)
 	}
 
-	aff, err := GetAffinity(SchedulingOptions{
+	aff, err := GetAffinity(k8s.SchedulingOptions{
 		ExcludeAccelerators: true,
 		ExcludedNodePools:   []string{"", "default-pool", "cpu-np", "cpu-np"},
 	})
@@ -631,7 +699,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 		t.Errorf("GetAffinity MatchExpressions = %+v, want %+v", exprs, wantExprs)
 	}
 
-	affWithUserGPU, err := GetAffinity(SchedulingOptions{
+	affWithUserGPU, err := GetAffinity(k8s.SchedulingOptions{
 		ExcludeAccelerators: true,
 		NodeAffinityLabels:  map[string]string{"cloud.google.com/gke-accelerator": "nvidia-l4"},
 	})
@@ -858,8 +926,8 @@ func TestApplyCPUHeadPoolAvoidance_ConstraintsTaintsAndSpot(t *testing.T) {
 			t.Parallel()
 			orc := newTestGKEOrchestrator(nil)
 			orc.clusterDesc.NodePools = []gkeJobNodePool{tc.headNP}
-			schedOpts := SchedulingOptions{MachineType: tc.machineType, PinCPUMachine: tc.pinCPUMachine, NodeAffinityLabels: tc.constraints}
-			orc.applyCPUHeadPoolAvoidance(&schedOpts, tc.provisioning, tc.reservation)
+			schedOpts := k8s.SchedulingOptions{MachineType: tc.machineType, PinCPUMachine: tc.pinCPUMachine, NodeAffinityLabels: tc.constraints}
+			orc.applyCPUHeadPoolAvoidance(&schedOpts, tc.provisioning, tc.reservation, false)
 			gotExcluded := len(schedOpts.ExcludedNodePools) > 0 && schedOpts.ExcludedNodePools[0] == tc.headNP.Name
 			if gotExcluded != tc.wantExcluded {
 				t.Errorf("ExcludedNodePools = %v, wantExcluded = %v", schedOpts.ExcludedNodePools, tc.wantExcluded)
@@ -877,17 +945,17 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 
 	orc := newTestGKEOrchestrator(nil)
 	orc.clusterDesc.NodePools = pools
-	schedOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
-	orc.applyCPUHeadPoolAvoidance(&schedOpts, "", "")
+	schedOpts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&schedOpts, "", "", false)
 	if !slices.Equal(schedOpts.ExcludedNodePools, []string{"cpu-np", "pathways-np"}) {
 		t.Errorf("ExcludedNodePools = %v, want [cpu-np pathways-np]", schedOpts.ExcludedNodePools)
 	}
 
 	orcNoKueue := newTestGKEOrchestrator(nil)
 	orcNoKueue.clusterDesc.NodePools = pools
-	orcNoKueue.addons = addonPlan{resolved: true, jobSetEnabled: true, kueueEnabled: false}
-	noKueueOpts := SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
-	orcNoKueue.applyCPUHeadPoolAvoidance(&noKueueOpts, "", "")
+	orcNoKueue.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
+	noKueueOpts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcNoKueue.applyCPUHeadPoolAvoidance(&noKueueOpts, "", "", false)
 	if len(noKueueOpts.ExcludedNodePools) != 0 {
 		t.Errorf("expected no exclusions when Kueue is disabled, got %v", noKueueOpts.ExcludedNodePools)
 	}
@@ -904,5 +972,149 @@ func TestApplyCPUHeadPoolAvoidance_MultipleHeadPoolsAndKueueDisabled(t *testing.
 	}}
 	if !orcTaintedNAP.shouldPinCPUMachine(true, "", "", "", "", "n2d-standard-64") {
 		t.Errorf("expected NAP full-node CPU job to pin when only matching static pool is tainted")
+	}
+}
+
+func TestNormalizeGKETaintEffect(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want corev1.TaintEffect
+	}{
+		{"NO_SCHEDULE", corev1.TaintEffectNoSchedule},
+		{"NoSchedule", corev1.TaintEffectNoSchedule},
+		{"  noschedule  ", corev1.TaintEffectNoSchedule},
+		{"PREFER_NO_SCHEDULE", corev1.TaintEffectPreferNoSchedule},
+		{"PreferNoSchedule", corev1.TaintEffectPreferNoSchedule},
+		{"NO_EXECUTE", corev1.TaintEffectNoExecute},
+		{"NoExecute", corev1.TaintEffectNoExecute},
+		{"  CustomEffect  ", corev1.TaintEffect("CustomEffect")},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeGKETaintEffect(tc.in); got != tc.want {
+			t.Errorf("normalizeGKETaintEffect(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_CustomPathwaysFlavorPools(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-my-head"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"my-head"}}},{"metadata":{"name":"other-cpu"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"general-cpu"}}}]}`
+	pools := []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+		{Name: "my-head", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-highmem-80"}},
+		{Name: "general-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}},
+	}
+
+	noShell := &mockExecutor{
+		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+			t.Errorf("unexpected subprocess during ResourceFlavor lookup: %s %s", name, strings.Join(args, " "))
+			return shell.CommandResult{ExitCode: 1}
+		},
+	}
+	kc := &k8stest.MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(noShell)
+	orc.client.KubeClient = kc
+	orc.clusterDesc.NodePools = pools
+
+	incompat := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&incompat, "", "", false)
+	if !slices.Equal(incompat.ExcludedNodePools, []string{"cpu-np", "my-head"}) {
+		t.Errorf("incompatible job ExcludedNodePools = %v, want [cpu-np my-head]", incompat.ExcludedNodePools)
+	}
+
+	compat := k8s.SchedulingOptions{MachineType: "n4-highmem-80", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&compat, "", "", false)
+	if !slices.Equal(compat.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("compatible job ExcludedNodePools = %v, want [cpu-np] (my-head matches)", compat.ExcludedNodePools)
+	}
+	if kc.ListCounts["resourceflavors"] != 1 {
+		t.Errorf("ResourceFlavor KubeClient list calls = %d, want 1 (session-cached)", kc.ListCounts["resourceflavors"])
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_DeletedPathwaysFlavorPools(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor-z-gone"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"z-gone"}}},{"metadata":{"name":"pathways-flavor-a-gone"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"a-gone"}}},{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
+	orc := newTestGKEOrchestrator(nil)
+	orc.client.KubeClient = &k8stest.MockKubeClient{
+		Namespace: "default",
+		Objects:   map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+	}
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+	}
+
+	opts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
+	if !slices.Equal(opts.ExcludedNodePools, []string{"cpu-np", "a-gone", "z-gone"}) {
+		t.Errorf("ExcludedNodePools = %v, want [cpu-np a-gone z-gone]", opts.ExcludedNodePools)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_DryRunAndForbiddenRF(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor-my-head"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"my-head"}}}]}`
+	pools := []gkeJobNodePool{
+		{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-standard-64"}},
+		{Name: "my-head", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n4-highmem-80"}},
+	}
+
+	kcDry := &k8stest.MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orcDry := newTestGKEOrchestrator(nil)
+	orcDry.client.KubeClient = kcDry
+	orcDry.clusterDesc.NodePools = pools
+	dryOpts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcDry.applyCPUHeadPoolAvoidance(&dryOpts, "", "", true)
+	if kcDry.ListCounts["resourceflavors"] != 0 {
+		t.Errorf("dryRun must not list ResourceFlavors, got %d calls", kcDry.ListCounts["resourceflavors"])
+	}
+	if !slices.Equal(dryOpts.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("dryRun ExcludedNodePools = %v, want [cpu-np]", dryOpts.ExcludedNodePools)
+	}
+
+	kcForbidden := &k8stest.MockKubeClient{
+		Namespace: "default",
+		ListErrs: map[string]error{
+			"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "", errors.New("forbidden")),
+		},
+	}
+	orcForbidden := newTestGKEOrchestrator(nil)
+	orcForbidden.client.KubeClient = kcForbidden
+	orcForbidden.clusterDesc.NodePools = pools
+	forbOpts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orcForbidden.applyCPUHeadPoolAvoidance(&forbOpts, "", "", false)
+	if !slices.Equal(forbOpts.ExcludedNodePools, []string{"cpu-np"}) {
+		t.Errorf("403 fallback ExcludedNodePools = %v, want [cpu-np]", forbOpts.ExcludedNodePools)
+	}
+}
+
+func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testing.T) {
+	t.Parallel()
+	const rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-highmem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"highmem-np"}}}]}`
+	kc := &k8stest.MockKubeClient{
+		Namespace:  "default",
+		Objects:    map[string][]unstructured.Unstructured{"resourceflavors": testUnstructuredListFromJSON(t, rfJSON)},
+		ListCounts: make(map[string]int),
+	}
+	orc := newTestGKEOrchestrator(nil)
+	orc.client.KubeClient = kc
+	// Empty clusterDesc.NodePools (e.g. TypeK8s or unpopulated cluster inventory).
+	opts := k8s.SchedulingOptions{MachineType: "c3-standard-44", PinCPUMachine: true}
+	orc.applyCPUHeadPoolAvoidance(&opts, "", "", false)
+	if len(opts.ExcludedNodePools) != 0 {
+		t.Errorf("empty NodePools must not exclude pathways-flavor pools, got %v", opts.ExcludedNodePools)
+	}
+	if kc.ListCounts["resourceflavors"] != 0 {
+		t.Errorf("empty NodePools must skip ResourceFlavors LIST, got %d calls", kc.ListCounts["resourceflavors"])
 	}
 }

@@ -1024,10 +1024,12 @@ func (bp *Blueprint) getMachineType(m *Module) string {
 	return ""
 }
 
+// Keep in sync with local.is_mellanox_rdma_machine in modules/compute/gke-node-pool/main.tf.
 func isMellanoxRdmaMachine(machineType string) bool {
 	return machineType == "a3-ultragpu-8g" ||
 		strings.HasPrefix(machineType, "a4-") ||
-		strings.HasPrefix(machineType, "a4x-")
+		strings.HasPrefix(machineType, "a4x-") ||
+		strings.HasPrefix(machineType, "a5x-")
 }
 
 func (bp *Blueprint) getDeviceClassName(m *Module) string {
@@ -1046,6 +1048,17 @@ func (bp *Blueprint) getDeviceClassName(m *Module) string {
 	return "netdev.google.com"
 }
 
+// isDranetTemplateOptedOut reports whether the module explicitly sets
+// install_dranet_template: false, for example because the blueprint applies its
+// own ResourceClaimTemplate for the device class.
+func (bp *Blueprint) isDranetTemplateOptedOut(m *Module) bool {
+	if !m.Settings.Has("install_dranet_template") {
+		return false
+	}
+	val, err := bp.Eval(m.Settings.Get("install_dranet_template"))
+	return err == nil && val.Type() == cty.Bool && val.False()
+}
+
 func (bp *Blueprint) deduplicateDranetTemplates() {
 	installedTemplates := make(map[string]ModuleID)
 
@@ -1059,6 +1072,13 @@ func (bp *Blueprint) deduplicateDranetTemplates() {
 		}
 
 		deviceClassName := bp.getDeviceClassName(m)
+
+		// Respect an explicit opt-out: keep install_dranet_template = false and
+		// don't make this module the installer for the device class.
+		if bp.isDranetTemplateOptedOut(m) {
+			logging.Info("DRANET: Module %s sets install_dranet_template: false; skipping ResourceClaimTemplate installation for class %s", m.ID, deviceClassName)
+			return
+		}
 
 		// Check for duplicates
 		if primaryModuleID, exists := installedTemplates[deviceClassName]; exists {

@@ -16,6 +16,8 @@ package gke
 
 import (
 	"errors"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +67,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 
 	t.Run("GKE webhook mode on CPU emits label and zero initContainers", func(t *testing.T) {
 		t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud compute machine-types describe n2-standard-4 --zone=us-central1-a --format=json": {cpuResp, cpuResp},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
@@ -82,7 +84,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 			NodesPerSlice:        1,
 			MLDiagnosticsEnabled: true,
 		}
-		profile := JobProfile{IsCPUMachine: true, CapacityCount: 4}
+		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4}
 		opts, err := orc.PrepareManifestOptions(job, "alpine:3.20", profile, false, false)
 		if err != nil {
 			t.Fatalf("PrepareManifestOptions failed: %v", err)
@@ -108,7 +110,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 			projectID   string
 			computeType string
 			machineType string
-			profile     JobProfile
+			profile     k8s.JobProfile
 			img         string
 			envImg      string
 			wantTrigger string
@@ -121,7 +123,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 				projectID:   "gke-proj",
 				computeType: "n2-standard-4",
 				machineType: "n2-standard-4",
-				profile:     JobProfile{IsCPUMachine: true, CapacityCount: 4},
+				profile:     k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4},
 				img:         "registry.local/ai-telemetry-collector:v1",
 			},
 			{
@@ -131,7 +133,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 				projectID:   "gke-proj",
 				computeType: "g2-standard-48",
 				machineType: "g2-standard-48",
-				profile:     JobProfile{CapacityCount: 4},
+				profile:     k8s.JobProfile{CapacityCount: 4},
 				envImg:      "registry.local/ai-telemetry-collector:v1",
 			},
 			{
@@ -141,12 +143,12 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 				projectID:   "",
 				computeType: "g2-standard-48",
 				machineType: "g2-standard-48",
-				profile:     JobProfile{CapacityCount: 4},
+				profile:     k8s.JobProfile{CapacityCount: 4},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Setenv("GCLUSTER_TELEMETRY_IMAGE", tc.envImg)
-				mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+				mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 					"gcloud compute machine-types describe n2-standard-4 --zone=us-central1-a --format=json":  {cpuResp},
 					"gcloud compute machine-types describe g2-standard-48 --zone=us-central1-a --format=json": {gpuResp},
 				})
@@ -208,7 +210,7 @@ func TestMLDiagnostics_NativeSidecarRendering(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {tpu7xResp, tpu7xResp},
 			})
 			orc := newTestGKEOrchestrator(mockExec)
@@ -231,7 +233,7 @@ func TestMLDiagnostics_NativeSidecarRendering(t *testing.T) {
 				MLDiagnosticsTelemetryPort:    tc.port,
 				Env:                           tc.userEnv,
 			}
-			profile := JobProfile{CapacityCount: 4}
+			profile := k8s.JobProfile{CapacityCount: 4}
 			opts, err := orc.PrepareManifestOptions(job, "registry.local/jax:v7x", profile, false, false)
 			if err != nil {
 				t.Fatalf("PrepareManifestOptions failed: %v", err)
@@ -312,12 +314,12 @@ func newTelemetryResolutionJob() orchestrator.JobDefinition {
 func TestResolveTelemetryCollector_PrecedenceAndNodeCache(t *testing.T) {
 	setupMockMachineConfig(t)
 	baseTPUJob := newTelemetryResolutionJob()
-	profile := JobProfile{CapacityCount: 4}
+	profile := k8s.JobProfile{CapacityCount: 4}
 
 	t.Run("flag beats GCLUSTER_TELEMETRY_IMAGE and node cache; env ignored when MLDiagnosticsEnabled is false", func(t *testing.T) {
 		t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "registry.local/env-collector:v2")
 		orc := newCachedTestOrchestrator()
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"nodes": {makeNodeWithImages("tpu-0", "4", []string{"registry.local/ai-telemetry-collector:v0"})},
 			},
@@ -367,7 +369,7 @@ func TestResolveTelemetryCollector_PrecedenceAndNodeCache(t *testing.T) {
 		_ = unstructured.SetNestedField(matchingNodeNew.Object, int64(4), "status", "allocatable", "google.com/tpu")
 
 		orc := newCachedTestOrchestrator()
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"nodes": {
 					makeNodeWithImages("cpu-0", "0", []string{"registry.local/ai-telemetry-collector:v999"}),
@@ -382,7 +384,7 @@ func TestResolveTelemetryCollector_PrecedenceAndNodeCache(t *testing.T) {
 			t.Fatalf("got collector image %q (err=%v), want registry.local/ai-telemetry-collector:v1.10.0", opts.TelemetryCollectorImage, err)
 		}
 
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"nodes": {makeNodeWithImages("tpu-0", "4",
 					[]string{"registry.local/workload-observability-agent@sha256:abcd"},
@@ -400,7 +402,7 @@ func TestResolveTelemetryCollector_PrecedenceAndNodeCache(t *testing.T) {
 // TestValidateTelemetryFlags pins the orchestrator-side guards for programmatic callers that bypass the CLI checks.
 func TestValidateTelemetryFlags(t *testing.T) {
 	t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
-	orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{}))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{}))
 	orc.projectID = "gke-proj"
 	for _, tc := range []struct {
 		name    string
@@ -437,11 +439,11 @@ func TestValidateTelemetryFlags(t *testing.T) {
 func TestResolveTelemetryCollector_ExplicitEmptyImageOnGKE(t *testing.T) {
 	setupMockMachineConfig(t)
 	baseTPUJob := newTelemetryResolutionJob()
-	profile := JobProfile{CapacityCount: 4}
+	profile := k8s.JobProfile{CapacityCount: 4}
 	t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "registry.local/env-collector:v2")
 	orc := newCachedTestOrchestrator()
 	orc.projectID = "gke-proj"
-	orc.kubeClient = &MockKubeClient{Objects: map[string][]unstructured.Unstructured{
+	orc.client.KubeClient = &k8stest.MockKubeClient{Objects: map[string][]unstructured.Unstructured{
 		"nodes": {makeNodeWithImages("tpu-0", "4", []string{"registry.local/ai-telemetry-collector:v0"})},
 	}}
 	gkeJob := baseTPUJob
@@ -467,14 +469,14 @@ func TestResolveTelemetryCollector_ErrorPaths(t *testing.T) {
 	setupMockMachineConfig(t)
 	t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
 	baseTPUJob := newTelemetryResolutionJob()
-	profile := JobProfile{CapacityCount: 4}
+	profile := k8s.JobProfile{CapacityCount: 4}
 
 	orc := newCachedTestOrchestrator()
 	if _, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "no running TPU nodes") {
 		t.Errorf("expected zero-TPU-nodes error, got: %v", err)
 	}
 
-	orc.kubeClient = &MockKubeClient{
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Objects: map[string][]unstructured.Unstructured{
 			"nodes": {makeNodeWithImages("tpu-no-collector", "4", []string{"registry.local/pause:3.9"})},
 		},
@@ -483,18 +485,18 @@ func TestResolveTelemetryCollector_ErrorPaths(t *testing.T) {
 		t.Errorf("expected TPU-node-without-collector error, got: %v", err)
 	}
 
-	orc.kubeClient = &MockKubeClient{
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		ListErrs: map[string]error{"nodes": apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))},
 	}
 	if _, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "lacking permission to list cluster nodes") || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
 		t.Errorf("expected actionable --ml-diagnostics-image error on 403 node list, got: %v", err)
 	}
 
-	offlineOrc := &GKEOrchestrator{
-		kubeClient:       &DefaultKubeClient{},
-		machineCapCache:  testMachineCapCache(),
-		kubeconfigLoader: func() (*clientcmdapi.Config, error) { return nil, errors.New("must not read host kubeconfig") },
-	}
+	offlineOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+		o.client.KubeClient = &k8s.DefaultKubeClient{}
+		o.machineCapCache = testMachineCapCache()
+		o.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("must not read host kubeconfig") }
+	})
 	if _, err := offlineOrc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
 		t.Errorf("expected actionable offline error without reading host kubeconfig, got: %v", err)
 	}
@@ -523,7 +525,7 @@ func TestGeneratePathwaysManifest_DualSidecarStrictAcrossModes(t *testing.T) {
 		{name: "deploy-sps Pathways", deploySPS: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 				"gcloud compute machine-types describe tpu-v6e-slice --zone=us-central1-a --format=json": {tpuResp},
 			})
 			orc := newTestGKEOrchestrator(mockExec)
@@ -560,7 +562,7 @@ func TestGeneratePathwaysManifest_DualSidecarStrictAcrossModes(t *testing.T) {
 				pwJob.CommandToRun = ""
 			}
 
-			manifest, err := orc.GeneratePathwaysManifest(pwJob, fullImg, JobProfile{CapacityCount: 4}, false, false)
+			manifest, err := orc.GeneratePathwaysManifest(pwJob, fullImg, k8s.JobProfile{CapacityCount: 4}, false, false)
 			if err != nil {
 				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
 			}
@@ -631,7 +633,7 @@ func assertContainerEnvContains(t *testing.T, c corev1.Container, key, wantVal s
 
 func TestResolveTelemetryCollector_PartialTPUInputs(t *testing.T) {
 	t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.projectID = "gke-proj"
 	for _, partial := range []orchestrator.JobDefinition{
 		{WorkloadName: "ct-only", ComputeType: "v6e-4", MLDiagnosticsEnabled: true, MLDiagnosticsImage: "registry.local/col:v1"},
@@ -645,17 +647,19 @@ func TestResolveTelemetryCollector_PartialTPUInputs(t *testing.T) {
 
 func TestIsGKE_UsesDetectedPlatformMode(t *testing.T) {
 	t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
-	k8sOrc := &GKEOrchestrator{mode: orchestrator.TypeK8s, projectID: "ar-build-proj"}
+	k8sOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
+		o.projectID = "ar-build-proj"
+	})
 	if k8sOrc.isGKE("ar-build-proj") {
 		t.Errorf("k8sOrc.isGKE(%q) = true, want false", "ar-build-proj")
 	}
 
-	gkeOrc := &GKEOrchestrator{mode: orchestrator.TypeGKE}
+	gkeOrc := newTestOrchestrator(orchestrator.TypeGKE)
 	if !gkeOrc.isGKE("") {
 		t.Errorf("gkeOrc.isGKE(\"\") = false, want true")
 	}
 
-	unsetOrc := &GKEOrchestrator{}
+	unsetOrc := newTestOrchestrator("")
 	if unsetOrc.isGKE("") {
 		t.Errorf("unsetOrc.isGKE(\"\") = true, want false")
 	}
