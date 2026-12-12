@@ -393,7 +393,7 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 - **Add to ignores (`attr`):** Prevents unwanted node pool downgrades (e.g. `version`) or destructive drift after GKE auto-upgrades.
 - **Subtract from ignores (`-attr`):** Un-ignores a field (like `"-node_config[0].labels"`) so changes in `vars:` or `deployment.yaml` take effect in-place.
 
-> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
+> **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile`, matching the effective `accelerator_network_profile` value such as `"auto"` or `"auto-share"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
 
 ### Preserving External Node Count Resizes (`ignore_node_count_changes`)
 
@@ -501,6 +501,7 @@ limitations under the License.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_accelerator_network_profile"></a> [accelerator\_network\_profile](#input\_accelerator\_network\_profile) | Accelerator Network Profile (ANP) to configure when `enable_dranet` is true.<br/>Supported values are `"auto"` and `"auto-share"`. If null, defaults to `"auto"` when `enable_dranet` is true.<br/>`"auto-share"` attaches secondary host/DCN gVNICs to the cluster's default VPC (for example, to enable Multi-NIC Managed Lustre)<br/>and is supported on `a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`, `a4-highgpu-8g-lowmem`,<br/>`a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`, `ct6e-standard-8t`,<br/>`tpu7-standard-4t`, and `tpu7x-standard-4t`.<br/>Newer platforms (`a4x-maxgpu-4g-metal`, `a5x-highgpu-4g-metal`) already share the default VPC under `"auto"`,<br/>and `a3-highgpu-8g` / `a3-megagpu-8g` must remain on `"auto"`. | `string` | `null` | no |
 | <a name="input_accelerator_topology_mode"></a> [accelerator\_topology\_mode](#input\_accelerator\_topology\_mode) | The accelerator topology mode for the resource policy. It accepts values like `PROVISION_ONLY` or `AUTO_CONNECT`. Note that `enable_queued_provisioning` (DWS) is not supported when `accelerator_topology_mode` is set to `PROVISION_ONLY`. | `string` | `null` | no |
 | <a name="input_additional_networks"></a> [additional\_networks](#input\_additional\_networks) | Additional network interface details for GKE, if any. Providing additional networks adds additional node networks to the node pool | <pre>list(object({<br/>    network            = string<br/>    subnetwork         = string<br/>    subnetwork_project = string<br/>    network_ip         = string<br/>    nic_type           = string<br/>    stack_type         = string<br/>    queue_count        = number<br/>    access_config = list(object({<br/>      nat_ip       = string<br/>      network_tier = string<br/>    }))<br/>    ipv6_access_config = list(object({<br/>      network_tier = string<br/>    }))<br/>    alias_ip_range = list(object({<br/>      ip_cidr_range         = string<br/>      subnetwork_range_name = string<br/>    }))<br/>  }))</pre> | `[]` | no |
 | <a name="input_auto_repair"></a> [auto\_repair](#input\_auto\_repair) | Whether the nodes will be automatically repaired. | `bool` | `true` | no |
@@ -576,6 +577,7 @@ limitations under the License.
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_accelerator_network_profile"></a> [accelerator\_network\_profile](#output\_accelerator\_network\_profile) | The Accelerator Network Profile configured on this node pool (e.g., 'auto' or 'auto-share'), or null if DRANET is disabled. |
 | <a name="output_accelerator_topology_mode"></a> [accelerator\_topology\_mode](#output\_accelerator\_topology\_mode) | The accelerator topology mode for the resource policy. |
 | <a name="output_allocatable_cpu_per_node"></a> [allocatable\_cpu\_per\_node](#output\_allocatable\_cpu\_per\_node) | Number of CPUs available for scheduling pods on each node. |
 | <a name="output_allocatable_gpu_per_node"></a> [allocatable\_gpu\_per\_node](#output\_allocatable\_gpu\_per\_node) | Number of GPUs available for scheduling pods on each node. |

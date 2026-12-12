@@ -631,6 +631,48 @@ variable "enable_dranet" {
   description = "Enable GKE managed Dynamic Resource Allocation (DRA) driver for networking (DRANET) and Accelerator Network Profile (ANP). When set to true, this enables the driver for supported GPU/TPU nodes on GKE 1.34.1-gke.1829001 or later when Dataplane V2 is enabled on the cluster."
 }
 
+variable "accelerator_network_profile" {
+  type        = string
+  default     = null
+  description = <<-EOT
+    Accelerator Network Profile (ANP) to configure when `enable_dranet` is true.
+    Supported values are `"auto"` and `"auto-share"`. If null, defaults to `"auto"` when `enable_dranet` is true.
+    `"auto-share"` attaches secondary host/DCN gVNICs to the cluster's default VPC (for example, to enable Multi-NIC Managed Lustre)
+    and is supported on `a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`, `a4-highgpu-8g-lowmem`,
+    `a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`, `ct6e-standard-8t`,
+    `tpu7-standard-4t`, and `tpu7x-standard-4t`.
+    Newer platforms (`a4x-maxgpu-4g-metal`, `a5x-highgpu-4g-metal`) already share the default VPC under `"auto"`,
+    and `a3-highgpu-8g` / `a3-megagpu-8g` must remain on `"auto"`.
+  EOT
+
+  validation {
+    condition     = var.accelerator_network_profile == null || contains(["auto", "auto-share"], var.accelerator_network_profile)
+    error_message = "accelerator_network_profile must be 'auto', 'auto-share', or null."
+  }
+
+  validation {
+    condition     = var.accelerator_network_profile == null || var.enable_dranet != false
+    error_message = "accelerator_network_profile can only be set when enable_dranet is true."
+  }
+
+  validation {
+    condition = var.accelerator_network_profile != "auto-share" || contains([
+      "a3-ultragpu-8g",
+      "a3-ultragpu-8g-nolssd",
+      "a4-highgpu-8g",
+      "a4-highgpu-8g-lowmem",
+      "a4x-highgpu-4g",
+      "a4x-highgpu-4g-nolssd",
+      "ct6e-standard-1t",
+      "ct6e-standard-4t",
+      "ct6e-standard-8t",
+      "tpu7-standard-4t",
+      "tpu7x-standard-4t",
+    ], var.machine_type)
+    error_message = "accelerator_network_profile 'auto-share' is only supported on a3-ultragpu-8g, a3-ultragpu-8g-nolssd, a4-highgpu-8g, a4-highgpu-8g-lowmem, a4x-highgpu-4g, a4x-highgpu-4g-nolssd, ct6e-standard-1t/4t/8t, tpu7-standard-4t, and tpu7x-standard-4t. Use 'auto' for newer platforms that share the default VPC by default (e.g., a4x-maxgpu-4g-metal, a5x-highgpu-4g-metal) and for a3-highgpu-8g / a3-megagpu-8g."
+  }
+}
+
 variable "autoscaling_min_node_count" {
   # NOTE: This variable is currently only required for deploying TPU DWS Flex clusters
   description = "Minimum number of nodes per zone in the NodePool. Cannot be used with autoscaling_total_min_nodes."

@@ -55,10 +55,12 @@ locals {
     startswith(var.machine_type, "a4x-") ||
     startswith(var.machine_type, "a5x-") ||
     startswith(var.machine_type, "ct6e-") ||
+    startswith(var.machine_type, "tpu7-") ||
     startswith(var.machine_type, "tpu7x-")
   )
-  is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
-  enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
+  is_dataplane_v2_enabled            = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
+  enable_dranet_actual               = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
+  accelerator_network_profile_actual = local.enable_dranet_actual ? coalesce(var.accelerator_network_profile, "auto") : null
 
   # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
@@ -110,9 +112,9 @@ locals {
     local.enable_dranet_actual ? {
       "cloud.google.com/gke-networking-dra-driver" = "true"
       # GKE adds this label to the node pool when accelerator_network_profile is
-      # "auto". Declare it so Terraform doesn't try to remove it when labels are
-      # not ignored (reconfigure_ignores "-node_config[0].labels").
-      "gke.networks.io/accelerator-network-profile" = "auto"
+      # set (e.g., "auto" or "auto-share"). Declare it so Terraform doesn't try to
+      # remove it when labels are not ignored (reconfigure_ignores "-node_config[0].labels").
+      "gke.networks.io/accelerator-network-profile" = local.accelerator_network_profile_actual
     } : {}
   )
 }
@@ -373,7 +375,7 @@ resource "google_container_node_pool" "node_pool" {
   }
 
   network_config {
-    accelerator_network_profile = local.enable_dranet_actual ? "auto" : null
+    accelerator_network_profile = local.accelerator_network_profile_actual
     dynamic "additional_node_network_configs" {
       for_each = var.additional_networks
 
@@ -581,6 +583,10 @@ resource "google_container_node_pool" "node_pool" {
     precondition {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
+    }
+    precondition {
+      condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
+      error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
     }
   }
 }
@@ -821,7 +827,7 @@ resource "google_container_node_pool" "subblock_node_pool" {
   }
 
   network_config {
-    accelerator_network_profile = local.enable_dranet_actual ? "auto" : null
+    accelerator_network_profile = local.accelerator_network_profile_actual
     dynamic "additional_node_network_configs" {
       for_each = var.additional_networks
 
@@ -1030,6 +1036,10 @@ resource "google_container_node_pool" "subblock_node_pool" {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
     }
+    precondition {
+      condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
+      error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
+    }
     # BEGIN sub-block checks (only in subblock_node_pool)
     # The reservation checks (SPECIFIC_RESERVATION, bare name, paths in that reservation) are
     # validations on var.reservation_affinity.
@@ -1168,7 +1178,7 @@ module "dranet_template_apply" {
 check "dranet_requirements" {
   assert {
     condition     = var.enable_dranet == true ? (local.is_dranet_compatible && local.is_dranet_supported_machine && local.is_dataplane_v2_enabled) : true
-    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/A4X/A5X/CT6E/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
+    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/A4X/A5X/CT6E/TPU7/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
   }
 }
 
