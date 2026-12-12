@@ -1016,6 +1016,54 @@ func TestValidateNAPReservation(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "Sovereign zonal cluster validates as a zonal reservation",
+			job: &orchestrator.JobDefinition{
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  "sov-res",
+				MachineType:        "ct5p-hightpu-4t",
+				ClusterLocation:    "u-france-east1-a",
+				ProjectID:          "my-project",
+			},
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute reservations describe sov-res --zone=u-france-east1-a --project=my-project --format=json": {
+					{ExitCode: 0, Stdout: `{"name":"sov-res","specificReservation":{"instanceProperties":{"machineType":"ct5p-hightpu-4t"}}}`},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "Sovereign regional cluster validates as a regional reservation",
+			job: &orchestrator.JobDefinition{
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  "sov-reg-res",
+				MachineType:        "ct5p-hightpu-4t",
+				ClusterLocation:    "u-france-east1",
+				ProjectID:          "my-project",
+			},
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute reservations list": {
+					{ExitCode: 0, Stdout: `[{"zone":"projects/my-project/zones/u-france-east1-a","specificReservation":{"instanceProperties":{"machineType":"ct5p-hightpu-4t"}}}]`},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "AI zone reservation URI matches cluster region",
+			job: &orchestrator.JobDefinition{
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  "projects/my-project/zones/us-central1-ai1a/reservations/ai-res",
+				MachineType:        "ct5p-hightpu-4t",
+				ClusterLocation:    "us-central1",
+				ProjectID:          "my-project",
+			},
+			mockResponses: map[string][]shell.CommandResult{
+				"gcloud compute reservations describe ai-res --zone=us-central1-ai1a --project=my-project --format=json": {
+					{ExitCode: 0, Stdout: `{"name":"ai-res","specificReservation":{"instanceProperties":{"machineType":"ct5p-hightpu-4t"}}}`},
+				},
+			},
+			wantErr: false,
+		},
+		{
 			name: "Regional cluster reservation found in different region returns error",
 			job: &orchestrator.JobDefinition{
 				GKENAPProvisioning: "reservation",

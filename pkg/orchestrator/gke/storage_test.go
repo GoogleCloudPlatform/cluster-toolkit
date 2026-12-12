@@ -3978,6 +3978,10 @@ func TestNormalizeToRegion(t *testing.T) {
 		"northamerica-northeast1-b":   "northamerica-northeast1",
 		"northamerica-northeast1":     "northamerica-northeast1",
 		"europe-west4-a":              "europe-west4",
+		"u-france-east1":              "u-france-east1",
+		"u-france-east1-a":            "u-france-east1",
+		"us-central1-ai1a":            "us-central1",
+		" EUROPE-WEST4-AI1A ":         "europe-west4",
 		"":                            "",
 		"not-a-zone-or-region-at-all": "not-a-zone-or-region-at-all",
 	}
@@ -4045,6 +4049,11 @@ func TestRegionWithinBucketLocation(t *testing.T) {
 		{name: "unknown location is not evaluated", region: "us-central1", loc: bucketLocation{Location: "SOMETHING-NEW"}, want: true},
 		{name: "empty bucket location is not evaluated", region: "us-central1", want: true},
 		{name: "empty region is not evaluated", loc: bucketLocation{Location: "US-CENTRAL1"}, want: true},
+		{name: "regional mismatch without location type", region: "us-east1", loc: bucketLocation{Location: "US-CENTRAL1"}},
+		{name: "sovereign regional match without location type", region: "u-france-east1", loc: bucketLocation{Location: "U-FRANCE-EAST1"}, want: true},
+		{name: "sovereign regional mismatch without location type", region: "europe-west4", loc: bucketLocation{Location: "U-FRANCE-EAST1"}},
+		{name: "predefined dual-region without location type is not evaluated", region: "europe-west4", loc: bucketLocation{Location: "NAM4"}, want: true},
+		{name: "ASIA1 dual-region without location type is not evaluated", region: "us-central1", loc: bucketLocation{Location: "ASIA1"}, want: true},
 	}
 
 	for _, tt := range tests {

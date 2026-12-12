@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -324,14 +325,28 @@ func readLine(r io.Reader) (string, error) {
 	return string(line), io.ErrNoProgress
 }
 
-// ExtractRegion extracts the region from a location (region or zone).
+// zonePattern matches a GCP zone and captures its region.
+//
+// A region is one or more dash-separated letter segments, the last of which ends in
+// digits: us-central1, northamerica-northeast1, or sovereign regions such as
+// u-france-east1. A zone is a region plus a dash and a suffix that starts and ends
+// with a letter: "a" in us-central1-a, or "ai1a" in AI zones such as us-central1-ai1a.
+// Because a region always ends in a digit and a zone suffix always ends in a letter,
+// regions never match this pattern.
+var zonePattern = regexp.MustCompile(`(?i)^([a-z]+(?:-[a-z]+)*[0-9]+)-[a-z](?:[a-z0-9]*[a-z])?$`)
+
+// ExtractRegion extracts the region from a location (region or zone). Zones are
+// mapped to their region; any other input (including regions) is returned unchanged.
 func ExtractRegion(location string) string {
-	parts := strings.Split(location, "-")
-	if len(parts) == 3 {
-		// likely a zone, return region (first two parts)
-		return parts[0] + "-" + parts[1]
+	if m := zonePattern.FindStringSubmatch(location); m != nil {
+		return m[1]
 	}
 	return location
+}
+
+// IsZone reports whether location is a GCP zone rather than a region.
+func IsZone(location string) bool {
+	return zonePattern.MatchString(location)
 }
 
 // ExecuteCommandWithTimeout executes a shell command but forcibly kills the
