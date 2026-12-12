@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	compute "google.golang.org/api/compute/v1"
@@ -162,7 +163,7 @@ func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, pro
 
 func (g *GKEOrchestrator) describeResourcePolicyViaGCloud(shortPolicyName, region, projectID string, inProcessErr error) (*GCEWorkloadPolicy, error) {
 	inProcessForbidden := isGKEAPIStatus(inProcessErr, http.StatusForbidden)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "describe", shortPolicyName, "--region="+region, "--project="+projectID, "--format=json")
+	res := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "describe", shortPolicyName, "--region="+region, "--project="+projectID, "--format=json")
 	timeoutMsg := fmt.Sprintf("timed out after %v while describing compute resource policy %q in region %s", shell.DefaultCloudAPITimeout, shortPolicyName, region)
 	if err := shell.HandleExecError(res, "gcloud", timeoutMsg); err != nil {
 		// In ADC-only environments without gcloud installed, preserve the real in-process auth/IAM error.
@@ -177,7 +178,7 @@ func (g *GKEOrchestrator) describeResourcePolicyViaGCloud(shortPolicyName, regio
 		return nil, err
 	}
 	if res.ExitCode != 0 || res.Err != nil {
-		return g.classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, cmdErrorText(res), inProcessErr)
+		return g.classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, k8s.CmdErrorText(res), inProcessErr)
 	}
 	return g.parseAndCacheResourcePolicy(shortPolicyName, []byte(res.Stdout))
 }

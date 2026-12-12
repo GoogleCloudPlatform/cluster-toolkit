@@ -1,0 +1,1052 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package k8s
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/shell"
+
+	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+const (
+	volumeAttributeKeyCharset = `[A-Za-z0-9][A-Za-z0-9._-]*`
+	// A gateway PV is named <pvc>-<namespace> and must fit the 253 character DNS
+	// subdomain limit, so the PVC budget reserves 63 for the namespace label plus
+	// the joining '-'.
+	MaxGeneratedPVCNameLength = 189
+
+	nfsGatewayPrefix   = "gcluster-nfs"
+	nfsGatewayCapacity = "1Ti" // Nominal capacity required by Kubernetes PV/PVC schema for static NFS bindings.
+
+	gatewayNameDigestLength = 10
+
+	// Gateway cleanup selects on these labels; templates receive them as params.
+	ManagedByLabel   = "gcluster.google.com/managed-by"
+	ManagedByValue   = "cluster-toolkit"
+	storageTypeLabel = "gcluster.google.com/storage-type"
+	storageTypeNFS   = "nfs"
+
+	// Submit stamps these on gateway PVCs so cleanup can tell a gateway was just reused.
+	LastClaimedAtAnnotation = "gcluster.google.com/last-claimed-at"
+	LastClaimedByAnnotation = "gcluster.google.com/last-claimed-by"
+	// gatewayReleaseTimeout bounds how long submit waits for a gateway that is still being deleted.
+	gatewayReleaseTimeout = 2 * time.Minute
+
+	// MinGCSFuseProfileGKEVersion is the first GKE version with storage profile StorageClasses.
+	MinGCSFuseProfileGKEVersion = "1.35.1-gke.1616000"
+
+	AnywhereCacheZonesAttribute = "anywhereCacheZones"
+	// AnywhereCacheOffValue disables Rapid Cache.
+	AnywhereCacheOffValue = "none"
+
+	// cloudMountGKEOnlyReason explains why a platform without cloud mounts rejects filestore:// and gs:// mounts.
+	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
+)
+
+// IsNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
+func IsNFSGatewayClaimName(claim string) bool {
+	return strings.HasPrefix(claim, nfsGatewayPrefix+"-")
+}
+
+func isPVCMountSource(src string) bool {
+	first, _, _ := strings.Cut(src, "/")
+	return !strings.HasPrefix(src, "/") && !strings.Contains(first, ":")
+}
+
+// GatewayMetadata returns the cleanup labels and claim annotations stamped on a storage gateway of storageType
+// claimed by workloadName.
+func (sm *StorageManager) GatewayMetadata(storageType, workloadName string) GatewayMetadataParams {
+	return GatewayMetadataParams{
+		ManagedByLabel:          ManagedByLabel,
+		ManagedByValue:          ManagedByValue,
+		StorageTypeLabel:        storageTypeLabel,
+		StorageType:             storageType,
+		LastClaimedAtAnnotation: LastClaimedAtAnnotation,
+		LastClaimedAt:           sm.claimedAt(),
+		LastClaimedByAnnotation: LastClaimedByAnnotation,
+		LastClaimedBy:           workloadName,
+	}
+}
+
+func newMountBuildState() *MountBuildState {
+	return &MountBuildState{
+		gatewayVolumeNames: map[string]string{},
+		pvcNeedsSidecar:    map[string]bool{},
+	}
+}
+
+// VolumeNameFor returns the Pod volume name for the gateway PV pvName, reusing the name of an earlier mount of
+// the same PV in the job.
+func (s *MountBuildState) VolumeNameFor(pvName string, idx int) (name string, reused bool) {
+	if s == nil {
+		return fmt.Sprintf("vol-%d", idx), false
+	}
+	if existing, ok := s.gatewayVolumeNames[pvName]; ok {
+		return existing, true
+	}
+	name = fmt.Sprintf("vol-%d", idx)
+	s.gatewayVolumeNames[pvName] = name
+	return name, false
+}
+
+// NewStorageManager returns a StorageManager for c with optional cloud storage mounts.
+func (c *Client) NewStorageManager(cloud CloudMounts) *StorageManager {
+	return &StorageManager{c: c, cloud: cloud}
+}
+
+// ProcessMounts parses mount strings and generates necessary K8s resources.
+func (sm *StorageManager) ProcessMounts(mounts []string, job orchestrator.JobDefinition) ([]MountInfo, []string, error) {
+	var mountInfos []MountInfo
+	var additionalManifests []string
+	state := newMountBuildState()
+
+	for i, vStr := range mounts {
+		pm, err := sm.ParseSingleVolume(vStr)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		info, manifest, err := sm.dispatchMount(pm, i, job, state)
+		if err != nil {
+			return nil, nil, err
+		}
+		mountInfos = append(mountInfos, info)
+		if manifest != "" {
+			additionalManifests = append(additionalManifests, manifest)
+		}
+	}
+
+	return mountInfos, additionalManifests, nil
+}
+
+func (sm *StorageManager) dispatchMount(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error) {
+	switch {
+	case strings.HasPrefix(pm.Src, "nfs://"):
+		return sm.generateNFSResources(pm, idx, job, state)
+	case strings.HasPrefix(pm.Src, "filestore://"), strings.HasPrefix(pm.Src, "gs://") && pm.Profile != "":
+		if sm.cloud == nil {
+			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountGKEOnlyReason)
+		}
+		return sm.cloud.CloudMountResources(sm, pm, idx, job, state)
+	default:
+		info := buildPodLevelMount(pm, idx, state)
+		if info.Type == "pvc" && sm.pvcNeedsGCSFuseSidecar(info.Source, job, state) {
+			info.NeedsGCSFuseSidecar = true
+		}
+		return info, "", nil
+	}
+}
+
+func (sm *StorageManager) pvcNeedsGCSFuseSidecar(pvcName string, job orchestrator.JobDefinition, state *MountBuildState) bool {
+	if sm.cloud == nil {
+		return false
+	}
+	if state != nil && state.pvcNeedsSidecar != nil {
+		if needsSidecar, checked := state.pvcNeedsSidecar[pvcName]; checked {
+			return needsSidecar
+		}
+	}
+	ns, err := sm.ResolveNamespace(job)
+	if err != nil {
+		logging.Warn("Could not resolve namespace to inspect PVC %q for GCSFuse CSI driver (%v); defaulting to \"default\".", pvcName, err)
+		ns = "default"
+	}
+	needsSidecar := sm.cloud.PVCNeedsGCSFuseSidecar(sm, pvcName, ns)
+	if state != nil && state.pvcNeedsSidecar != nil {
+		state.pvcNeedsSidecar[pvcName] = needsSidecar
+	}
+	return needsSidecar
+}
+
+// InspectedPVC returns the PVC metadata cached by ValidateClusterMounts for ns/pvcName.
+func (sm *StorageManager) InspectedPVC(ns, pvcName string) (PVCInspectResult, bool) {
+	if sm.c.inspectedPVCs == nil {
+		return PVCInspectResult{}, false
+	}
+	res, ok := sm.c.inspectedPVCs[ns+"/"+pvcName]
+	return res, ok
+}
+
+func (sm *StorageManager) setInspectedPVC(ns, pvcName string, res PVCInspectResult) {
+	if sm.c.inspectedPVCs == nil {
+		sm.c.inspectedPVCs = make(map[string]PVCInspectResult)
+	}
+	sm.c.inspectedPVCs[ns+"/"+pvcName] = res
+}
+
+// ExtractPVCInspectResult reads the bound volume, StorageClass, and provisioner annotations of a PVC.
+func ExtractPVCInspectResult(pvc *corev1.PersistentVolumeClaim) PVCInspectResult {
+	var storageClassName string
+	if pvc.Spec.StorageClassName != nil {
+		storageClassName = strings.TrimSpace(*pvc.Spec.StorageClassName)
+	}
+	var provisioners []string
+	for _, key := range []string{"volume.kubernetes.io/storage-provisioner", "volume.beta.kubernetes.io/storage-provisioner"} {
+		if ann := strings.TrimSpace(pvc.Annotations[key]); ann != "" {
+			provisioners = append(provisioners, ann)
+		}
+	}
+	return PVCInspectResult{
+		VolumeName:       strings.TrimSpace(pvc.Spec.VolumeName),
+		StorageClassName: storageClassName,
+		Provisioners:     provisioners,
+	}
+}
+
+func buildPodLevelMount(pm ParsedMount, idx int, state *MountBuildState) MountInfo {
+	volType := "pvc"
+	if strings.HasPrefix(pm.Src, "gs://") {
+		volType = "gcsfuse"
+	} else if strings.HasPrefix(pm.Src, "/") {
+		volType = "hostPath"
+	}
+
+	volName := fmt.Sprintf("vol-%d", idx)
+	if volType == "pvc" {
+		volName, _ = state.VolumeNameFor("pvc:"+pm.Src, idx)
+	}
+
+	info := MountInfo{
+		Name:      volName,
+		Source:    pm.Src,
+		MountPath: pm.Dest,
+		Type:      volType,
+		ReadOnly:  pm.ReadOnly,
+		Options:   pm.Options,
+		SubPath:   pm.SubPath,
+	}
+
+	if volType == "gcsfuse" {
+		if pm.SubPath != "" {
+			info.Options = normalizeGCSMountOptions(info.Options + ",only-dir=" + pm.SubPath)
+			info.SubPath = ""
+		}
+		key := fmt.Sprintf("gcs:%s\x00%s\x00%s", pm.Src, info.Options, canonicalAttributesKey(pm.Attributes))
+		var reused bool
+		info.Name, reused = state.VolumeNameFor(key, idx)
+		// Warn once per shared inline volume rather than in parseSingleVolume so ValidateMounts + ProcessMounts does not warn twice.
+		if len(pm.Attributes) > 0 {
+			info.Attributes = pm.Attributes
+			if !reused {
+				warnProfileOnlyAttributes(pm.Attributes, pm.Src)
+			}
+		}
+	}
+
+	return info
+}
+
+func normalizeMountPath(p string) string {
+	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
+}
+
+var reservedDirs = map[string]bool{
+	"/dev":   true,
+	"/proc":  true,
+	"/sys":   true,
+	"/etc":   true,
+	"/bin":   true,
+	"/sbin":  true,
+	"/usr":   true,
+	"/lib":   true,
+	"/lib64": true,
+}
+
+func checkReservedSystemPath(cleanPath string, targetName string) error {
+	if cleanPath == "/" {
+		return fmt.Errorf("%s cannot be the root directory '/'", targetName)
+	}
+	if reservedDirs[cleanPath] {
+		return fmt.Errorf("%s cannot be a reserved system directory (%s)", targetName, cleanPath)
+	}
+	for reserved := range reservedDirs {
+		if strings.HasPrefix(cleanPath, reserved+"/") {
+			return fmt.Errorf("%s cannot be within a reserved system directory (%s)", targetName, reserved)
+		}
+	}
+	return nil
+}
+
+// ValidateMounts checks mounts for duplicate sources/destinations, reserved system paths, and valid formats.
+func (sm *StorageManager) ValidateMounts(mounts []string) error {
+	return sm.ValidateJobMounts(mounts, false, false)
+}
+
+func canonicalAttributesKey(attrs map[string]string) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(attrs)
+	return string(b)
+}
+
+// ValidateJobMounts validates --mount values and, for Pathways jobs, rejects
+// destinations that collide with the built-in Pathways mounts.
+func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, hasColocatedSidecar bool) error {
+	seenSources := make(map[string]bool)
+	seenDestinations := make(map[string]bool)
+
+	for _, vStr := range mounts {
+		pm, err := sm.ParseSingleVolume(vStr)
+		if err != nil {
+			return err
+		}
+
+		cleanDest := normalizeMountPath(pm.Dest)
+		if err := checkReservedSystemPath(cleanDest, fmt.Sprintf("mount destination %q", pm.Dest)); err != nil {
+			return err
+		}
+		if isPathways {
+			if builtin := pathwaysMountConflict(cleanDest, hasColocatedSidecar); builtin != "" {
+				return fmt.Errorf("mount destination %q conflicts with built-in Pathways mount %q; choose a different path", pm.Dest, builtin)
+			}
+		}
+
+		dupSrc, optsForKey := canonicalMountSourceKey(pm.Src, pm.SubPath, pm.Options, pm.Profile != "")
+		sourceKey := dupSrc
+		if pm.Profile != "" {
+			sourceKey += ";profile=" + pm.Profile
+		}
+		sourceKey += fmt.Sprintf(";ro=%t;options=%s;attributes=%s", pm.ReadOnly, optsForKey, canonicalAttributesKey(pm.Attributes))
+
+		if seenSources[sourceKey] {
+			return fmt.Errorf("duplicate volume source: %s", dupSrc)
+		}
+		if seenDestinations[cleanDest] {
+			return fmt.Errorf("duplicate volume destination: %s", pm.Dest)
+		}
+		seenSources[sourceKey] = true
+		seenDestinations[cleanDest] = true
+	}
+	return nil
+}
+
+// pathwaysMountConflict returns the built-in Pathways mount that cleanPath
+// collides with, or "" if there is none. /tmp/sidecar is only mounted when a
+// colocated Python sidecar is configured.
+func pathwaysMountConflict(cleanPath string, hasColocatedSidecar bool) string {
+	if cleanPath == "/tmp" {
+		return "/tmp"
+	}
+	if hasColocatedSidecar && (cleanPath == "/tmp/sidecar" || strings.HasPrefix(cleanPath, "/tmp/sidecar/")) {
+		return "/tmp/sidecar"
+	}
+	return ""
+}
+
+// ValidateRamdiskDir checks that --gke-mtc-ramdisk-dir is an absolute,
+// non-reserved path that collides with no --mount destination and, for
+// Pathways jobs, no built-in Pathways mount.
+func (sm *StorageManager) ValidateRamdiskDir(ramdiskDir string, rawMounts []string, isPathways bool, hasColocatedSidecar bool) error {
+	if ramdiskDir == "" {
+		return nil
+	}
+	if !strings.HasPrefix(ramdiskDir, "/") {
+		return fmt.Errorf("--gke-mtc-ramdisk-dir must be an absolute path (e.g. /tmp/ramdisk), got: %q", ramdiskDir)
+	}
+	cleanRamdisk := normalizeMountPath(ramdiskDir)
+	if err := checkReservedSystemPath(cleanRamdisk, "--gke-mtc-ramdisk-dir"); err != nil {
+		return err
+	}
+	if isPathways {
+		if builtin := pathwaysMountConflict(cleanRamdisk, hasColocatedSidecar); builtin != "" {
+			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with built-in Pathways mount %q; choose a different path", ramdiskDir, builtin)
+		}
+	}
+	for _, m := range rawMounts {
+		pm, err := sm.ParseSingleVolume(m)
+		if err != nil {
+			return err
+		}
+		if normalizeMountPath(pm.Dest) == cleanRamdisk {
+			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with duplicate mount destination in --mount flag", ramdiskDir)
+		}
+	}
+	return nil
+}
+
+// TruncatePVCName enforces maxLen without leaving a trailing '-'.
+func TruncatePVCName(name string, maxLen int) string {
+	if len(name) > maxLen {
+		name = strings.TrimRight(name[:maxLen], "-")
+	}
+	return name
+}
+
+// ResolveNamespace returns the namespace that storage gateways of job are created in.
+func (sm *StorageManager) ResolveNamespace(job orchestrator.JobDefinition) (string, error) {
+	if ns := strings.TrimSpace(job.GKENamespace); ns != "" {
+		return ns, nil
+	}
+	ns, err := sm.c.CurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve namespace for storage gateway: %w", err)
+	}
+	if ns == "" {
+		return "", fmt.Errorf("resolved an empty namespace for storage gateway. Specify one explicitly with --gke-namespace")
+	}
+	return ns, nil
+}
+
+func (sm *StorageManager) generateNFSResources(pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error) {
+	server, share, err := parseNFSSource(pm.Src)
+	if err != nil {
+		return MountInfo{}, "", err
+	}
+
+	if err := sm.checkNFSPVCreatePermission(pm.Src, job.DryRunManifest != ""); err != nil {
+		return MountInfo{}, "", err
+	}
+
+	pvcName := NFSGatewayPVCName(server, share)
+	params := NFSGatewayTemplateParams{
+		PVCName:               pvcName,
+		IP:                    server,
+		Share:                 share,
+		Capacity:              nfsGatewayCapacity,
+		GatewayMetadataParams: sm.GatewayMetadata(storageTypeNFS, job.WorkloadName),
+	}
+	info, pvYAML, pvName, ns, err := sm.RenderNFSGateway(params, pm, idx, job, state)
+	if err != nil || pvYAML == "" {
+		return info, pvYAML, err
+	}
+
+	if err := sm.CheckExistingGatewayPV(pvName, pvcName, ns, pvYAML, job.DryRunManifest != ""); err != nil {
+		return MountInfo{}, "", err
+	}
+
+	return info, pvYAML, nil
+}
+
+// NFSGatewayPVCName returns the gateway PVC name for an NFS export.
+func NFSGatewayPVCName(server, share string) string {
+	prefix := nfsGatewayPrefix + "-"
+	budget := MaxGeneratedPVCNameLength - len(prefix)
+	name := ShortenWithDigest(SanitizePVCName(server+"-"+share), server+"/"+share, budget)
+	return SanitizePVCName(prefix + name)
+}
+
+// RenderNFSGateway renders the filestore.tmpl gateway PV/PVC shared by NFS and Filestore mounts and returns
+// the Pod volume for it; the manifest is empty when an earlier mount of the job already declared the gateway.
+func (sm *StorageManager) RenderNFSGateway(
+	params NFSGatewayTemplateParams, pm ParsedMount, idx int,
+	job orchestrator.JobDefinition, state *MountBuildState,
+) (info MountInfo, pvYAML, pvName, ns string, err error) {
+	ns, err = sm.ResolveNamespace(job)
+	if err != nil {
+		return MountInfo{}, "", "", "", err
+	}
+	pvName = SanitizePVCName(params.PVCName + "-" + ns)
+
+	info = MountInfo{
+		Source:    params.PVCName,
+		MountPath: pm.Dest,
+		Type:      "pvc",
+		ReadOnly:  pm.ReadOnly,
+	}
+
+	name, reused := state.VolumeNameFor(pvName, idx)
+	info.Name = name
+	if reused {
+		return info, "", pvName, ns, nil
+	}
+
+	filestoreTmpl, err := ParseTextTemplate(sm.c.CustomTemplatesPath, "filestore.tmpl")
+	if err != nil {
+		return MountInfo{}, "", "", "", fmt.Errorf("failed to parse filestore template: %w", err)
+	}
+
+	params.PVName = pvName
+	params.Namespace = ns
+
+	var buf bytes.Buffer
+	if err := filestoreTmpl.Execute(&buf, params); err != nil {
+		return MountInfo{}, "", "", "", fmt.Errorf("failed to execute filestore template: %w", err)
+	}
+	pvYAML = buf.String()
+	warn, err := validateRenderedNFSGateway(pvName, ns, pvYAML)
+	if err != nil {
+		return MountInfo{}, "", "", "", err
+	}
+	if warn != "" {
+		logging.Warn("%s", warn)
+	}
+	if msg := UnmanagedGatewayWarning(pvName, pvYAML); msg != "" {
+		logging.Warn("%s", msg)
+	}
+
+	return info, pvYAML, pvName, ns, nil
+}
+
+func validateRenderedNFSGateway(pvName, expectedNS, manifest string) (string, error) {
+	dec := yaml.NewDecoder(strings.NewReader(manifest))
+	var warn string
+	for {
+		var doc struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Namespace string `yaml:"namespace"`
+			} `yaml:"metadata"`
+		}
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return warn, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf(
+				"failed to parse rendered gateway manifest for PV %q (if using --gke-custom-templates-path, refresh filestore.tmpl with 'gcluster job gke-template-extract'): %w",
+				pvName, err)
+		}
+		if doc.Kind == "PersistentVolumeClaim" && expectedNS != "" && strings.TrimSpace(doc.Metadata.Namespace) == "" && warn == "" {
+			warn = fmt.Sprintf(
+				"gateway PVC for PV %q is missing metadata.namespace (expected %q). If you override filestore.tmpl with --gke-custom-templates-path, refresh it with 'gcluster job gke-template-extract' or add 'namespace: {{ printf \"%%q\" .Namespace }}'.",
+				pvName, expectedNS)
+		}
+	}
+}
+
+func (sm *StorageManager) checkNFSPVCreatePermission(src string, dryRun bool) error {
+	if src == "" || dryRun || sm.c.Executor == nil || sm.c.nfsAuthChecked {
+		return nil
+	}
+	res := sm.c.Kubectl("auth", "can-i", "create", "persistentvolumes", "--all-namespaces", KubectlReadTimeout)
+	stdout := strings.TrimSpace(res.Stdout)
+	if res.ExitCode == 0 && strings.EqualFold(stdout, "yes") {
+		sm.c.nfsAuthChecked = true
+		return nil
+	}
+	return nfsPVPermissionError(sm.c.KubeContext, src, res)
+}
+
+func nfsPVPermissionError(kubeContext, src string, res shell.CommandResult) error {
+	stdout, stderr := strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr)
+	lowerOut := strings.ToLower(stdout)
+	canICmd := KubectlCommandLine(kubeContext, "auth", "can-i", "create", "persistentvolumes", "--all-namespaces")
+	isDenial := lowerOut == "no" || strings.HasPrefix(lowerOut, "no - ")
+	if !isDenial {
+		return fmt.Errorf("failed to verify cluster-scoped PersistentVolume create permission for mount %q (`%s`): %s",
+			src, canICmd, KubectlFailureDetail(res))
+	}
+	var detail string
+	if strings.HasPrefix(lowerOut, "no - ") {
+		detail = strings.TrimSpace(stdout[len("no - "):])
+	}
+	if detail == "" {
+		detail = stderr
+	}
+	if detail != "" {
+		detail = fmt.Sprintf(" (%s)", detail)
+	}
+	return fmt.Errorf(
+		"mount %q requires cluster-scoped permission to create PersistentVolumes (`%s` returned no%s). "+
+			"gcluster does not fall back to inline PodSpec NFS volumes on restricted clusters. "+
+			"Ask a cluster administrator to provision a PersistentVolumeClaim for this NFS export (or use an existing StorageClass) "+
+			"and mount it with --mount \"<pvc-name>;<dest>\" (or --mount \"<pvc-name>/<sub-path>;<dest>\")",
+		src, canICmd, detail)
+}
+
+var gcsBucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+func splitGCSSource(src string) (bucket string, subPath string, err error) {
+	trimmed := strings.TrimPrefix(src, "gs://")
+	trimmed = strings.Trim(trimmed, "/")
+	if trimmed == "" {
+		return "", "", fmt.Errorf("invalid GCS mount %q: bucket name is missing. Expected format: gs://<bucket>[/<path>]", src)
+	}
+	parts := strings.SplitN(trimmed, "/", 2)
+	bucket = parts[0]
+	if !gcsBucketNamePattern.MatchString(bucket) {
+		return "", "", fmt.Errorf("invalid GCS bucket name %q in mount %q", bucket, src)
+	}
+	if len(parts) > 1 {
+		subPath = strings.Trim(parts[1], "/")
+	}
+	return bucket, subPath, nil
+}
+
+// GatewaySpecHash digests the PV spec fields checkExistingGatewayPV compares. Naming gateways by it means any spec
+// change (options, attributes, template, capacity, new defaults) yields a new gateway instead of clashing with the
+// immutable spec of an existing one.
+func GatewaySpecHash(renderedYAML string) (string, error) {
+	var pv existingGatewayPV
+	if err := yaml.Unmarshal([]byte(renderedYAML), &pv); err != nil {
+		return "", err
+	}
+	spec, err := json.Marshal(pv.Spec)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(spec)
+	return hex.EncodeToString(sum[:])[:6], nil
+}
+
+// ShortenWithDigest returns name, trimmed to fit maxLen, followed by a short digest of identity.
+func ShortenWithDigest(name, identity string, maxLen int) string {
+	sum := sha256.Sum256([]byte(identity))
+	digest := hex.EncodeToString(sum[:])[:gatewayNameDigestLength]
+	keep := maxLen - len(digest) - 1
+	if keep < 1 {
+		return digest[:min(len(digest), maxLen)]
+	}
+	if keep > len(name) {
+		keep = len(name)
+	}
+	return strings.TrimRight(name[:keep], "-") + "-" + digest
+}
+
+// SplitMountOptions splits a comma-separated mount options string.
+func SplitMountOptions(options string) []string {
+	var out []string
+	for _, opt := range strings.Split(options, ",") {
+		if opt = strings.TrimSpace(opt); opt != "" {
+			out = append(out, opt)
+		}
+	}
+	return out
+}
+
+// OptionalFailClosedKubeClient returns the Kubernetes API client for fail-closed
+// preflights that skip silently only when no kubeconfig context is wired
+// (e.g. isolated unit tests), while propagating real client-init failures.
+func (sm *StorageManager) OptionalFailClosedKubeClient() (KubeClient, error) {
+	kc, err := sm.c.RequireKubeClient()
+	if errors.Is(err, errKubeClientUninitialized) {
+		return nil, nil
+	}
+	return kc, err
+}
+
+// CheckExistingGatewayPV reconciles an existing gateway PV with the rendered one: it waits out a PV being deleted,
+// recreates a Released or Failed one, and rejects one whose spec differs.
+func (sm *StorageManager) CheckExistingGatewayPV(pvName, pvcName, ns, renderedYAML string, dryRun bool) error {
+	if dryRun {
+		return nil
+	}
+	kc, err := sm.OptionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize Kubernetes client to inspect existing gateway PV %q: %w", pvName, err)
+	}
+	if kc == nil {
+		return nil
+	}
+
+	obj, err := kc.GetResource(PVGVR, "", pvName)
+	if err != nil {
+		if IsNotFoundOrNoMatchError(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect existing gateway PV %q (needs cluster-scoped `get pv`): %w", pvName, err)
+	}
+	existing, rendered, err := parseExistingAndRenderedGatewayPV(obj, pvName, renderedYAML)
+	if err != nil {
+		return err
+	}
+	if existing.Metadata.DeletionTimestamp != "" {
+		return sm.waitForGatewayRelease(pvName, pvcName, ns)
+	}
+	if existing.Status.Phase == "Released" || existing.Status.Phase == "Failed" {
+		return sm.recreateStaleGatewayPV(pvName, existing)
+	}
+	if !gatewayPVSpecsEqual(existing, rendered) {
+		return gatewayPVSpecMismatchError(sm.c.KubeContext, pvName, pvcName, ns, rendered.Spec.NFS != nil)
+	}
+	return nil
+}
+
+func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, renderedYAML string) (existing, rendered existingGatewayPV, err error) {
+	if obj == nil {
+		return existing, rendered, fmt.Errorf("existing gateway PV %q returned empty object", pvName)
+	}
+	raw, err := obj.MarshalJSON()
+	if err != nil {
+		return existing, rendered, fmt.Errorf("failed to serialize existing gateway PV %q: %w", pvName, err)
+	}
+	if err := yaml.Unmarshal(raw, &existing); err != nil {
+		return existing, rendered, fmt.Errorf("failed to parse existing gateway PV %q: %w", pvName, err)
+	}
+	if err := yaml.Unmarshal([]byte(renderedYAML), &rendered); err != nil {
+		return existing, rendered, fmt.Errorf("failed to parse rendered gateway PV %q (if using --gke-custom-templates-path, refresh templates with 'gcluster job gke-template-extract'): %w", pvName, err)
+	}
+	return existing, rendered, nil
+}
+
+func gatewayPVSpecMismatchError(kubeCtx, pvName, pvcName, ns string, isNFS bool) error {
+	targetDesc, dataDesc := "this bucket/profile", "Bucket data"
+	if isNFS {
+		targetDesc, dataDesc = "this NFS export", "NFS export data"
+	}
+	return fmt.Errorf(
+		"gateway PV %q already exists with different settings (created by an older gcluster version or a custom template). "+
+			"It is shared by every job in namespace %q that mounts %s. To replace it: cancel those jobs "+
+			"(`%s` lists them under Used By), then run "+
+			"`%s && %s`, and resubmit. "+
+			"%s is not affected (reclaimPolicy: Retain)",
+		pvName, ns, targetDesc,
+		KubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
+		KubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns),
+		KubectlCommandLine(kubeCtx, "delete", "pv", pvName),
+		dataDesc)
+}
+
+func gatewayPVSpecsEqual(existing, rendered existingGatewayPV) bool {
+	return existing.Spec.StorageClassName == rendered.Spec.StorageClassName &&
+		storageQuantitiesEqual(existing.Spec.Capacity.Storage, rendered.Spec.Capacity.Storage) &&
+		reflect.DeepEqual(existing.Spec.MountOptions, rendered.Spec.MountOptions) &&
+		reflect.DeepEqual(existing.Spec.CSI, rendered.Spec.CSI) &&
+		reflect.DeepEqual(existing.Spec.NFS, rendered.Spec.NFS)
+}
+
+func storageQuantitiesEqual(a, b string) bool {
+	qa, errA := resource.ParseQuantity(strings.TrimSpace(a))
+	qb, errB := resource.ParseQuantity(strings.TrimSpace(b))
+	if errA == nil && errB == nil {
+		return qa.Cmp(qb) == 0
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existingGatewayPV) error {
+	phase := existing.Status.Phase
+	if existing.Metadata.Labels[ManagedByLabel] != ManagedByValue {
+		return fmt.Errorf(
+			"gateway PV %q already exists in %s state (left behind after its PVC was deleted) and cannot rebind. "+
+				"It is not labelled %s=%s, so gcluster will not delete it. Delete it with `%s` and resubmit",
+			pvName, phase, ManagedByLabel, ManagedByValue,
+			KubectlCommandLine(sm.c.KubeContext, "delete", "pv", pvName))
+	}
+
+	logging.Info("Recreating stale gateway PV %q (%s)", pvName, phase)
+	res := sm.c.Kubectl("delete", "pv", pvName,
+		"--ignore-not-found", "--wait=true", "--timeout=60s")
+	if res.ExitCode != 0 {
+		return fmt.Errorf("failed to delete stale gateway PV %q: %s", pvName, KubectlFailureDetail(res))
+	}
+	return nil
+}
+
+func (sm *StorageManager) claimedAt() string {
+	now := time.Now
+	if sm.Now != nil {
+		now = sm.Now
+	}
+	return now().UTC().Format(time.RFC3339Nano)
+}
+
+// waitForGatewayRelease waits out a gateway deleted by a recent cleanup, so an immediate resubmit recreates it.
+func (sm *StorageManager) waitForGatewayRelease(pvName, pvcName, ns string) error {
+	logging.Info("Waiting up to %s for storage gateway PV %q from a previous job to finish deleting...", gatewayReleaseTimeout, pvName)
+	res := sm.c.Kubectl("wait", "--for=delete", "pv/"+pvName,
+		"--timeout="+gatewayReleaseTimeout.String())
+	if res.ExitCode == 0 {
+		return nil
+	}
+	gone := sm.c.Kubectl("get", "pv", pvName, "--ignore-not-found", KubectlReadTimeout, "-o", "name")
+	if gone.ExitCode != 0 {
+		return fmt.Errorf("failed to verify deletion of gateway PV %q after wait failed (%s): %s",
+			pvName, KubectlFailureDetail(res), KubectlFailureDetail(gone))
+	}
+	if strings.TrimSpace(gone.Stdout) == "" {
+		return nil
+	}
+	waitDetail := KubectlFailureDetail(res)
+	lowerWait := strings.ToLower(waitDetail)
+	isTimeout := strings.Contains(lowerWait, "timed out") || strings.Contains(lowerWait, "deadline exceeded")
+	if !isTimeout || IsForbiddenError(errors.New(waitDetail)) || strings.Contains(lowerWait, "an error occurred while waiting") {
+		return fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %s", pvName, waitDetail)
+	}
+	kubeCtx := sm.c.KubeContext
+	return fmt.Errorf(
+		"gateway PV %q is being deleted and is waiting for PVC %s/%s to be released. "+
+			"Cancel the jobs that mount it (`%s` lists them under Used By), "+
+			"then run `%s` and resubmit",
+		pvName, ns, pvcName,
+		KubectlCommandLine(kubeCtx, "describe", "pvc", pvcName, "-n", ns),
+		KubectlCommandLine(kubeCtx, "delete", "pvc", pvcName, "-n", ns, "--ignore-not-found"))
+}
+
+// UnmanagedGatewayWarning warns when a rendered gateway PV lacks the labels gateway cleanup selects on.
+func UnmanagedGatewayWarning(pvName, manifest string) string {
+	var pv existingGatewayPV
+	if yaml.Unmarshal([]byte(manifest), &pv) != nil || pv.Metadata.Labels[ManagedByLabel] == ManagedByValue {
+		return ""
+	}
+	return fmt.Sprintf(
+		"gateway PV %q is missing label %s=%s, so gcluster cannot identify it for storage cleanup. "+
+			"If you override gateway templates with --gke-custom-templates-path, add the labels to the PV and PVC via "+
+			"{{ .ManagedByLabel }}: {{ .ManagedByValue }}",
+		pvName, ManagedByLabel, ManagedByValue)
+}
+
+// SanitizePVCName makes name a valid DNS-1123 PVC name.
+func SanitizePVCName(name string) string {
+	name = strings.ToLower(name)
+	name = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '-'
+	}, name)
+	for strings.Contains(name, "--") {
+		name = strings.ReplaceAll(name, "--", "-")
+	}
+	if len(name) > 253 {
+		name = name[:253]
+	}
+	name = strings.Trim(name, "-")
+	return name
+}
+
+// ValidateClusterMounts runs pre-submit cluster checks for --mount entries (cloud URI/CSI guards, NFS PV RBAC, PVC existence and access modes).
+func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) error {
+	sm.c.resetStorageCaches()
+	if len(job.RawMounts) == 0 || job.DryRunManifest != "" {
+		return nil
+	}
+
+	pvcReqs, firstGCSMount, firstFilestoreMount, firstNFSMount, err := sm.collectClusterMountTargets(job.RawMounts)
+	if err != nil {
+		return err
+	}
+
+	if err := sm.validateCloudMountSchemes(job.ProjectID, firstGCSMount, firstFilestoreMount); err != nil {
+		return err
+	}
+
+	if err := sm.checkNFSPVCreatePermission(firstNFSMount, false); err != nil {
+		return err
+	}
+
+	if len(pvcReqs) == 0 {
+		return nil
+	}
+	kc, err := sm.OptionalFailClosedKubeClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize Kubernetes client for PVC mount validation: %w", err)
+	}
+	if kc == nil {
+		return nil
+	}
+
+	ns, err := sm.ResolveNamespace(job)
+	if err != nil {
+		return err
+	}
+
+	totalNodes, breakdown := effectiveWorkloadNodes(job)
+	for _, req := range pvcReqs {
+		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string) {
+	if job.Pathways.RunSPSWorkload != "" {
+		return 1, ""
+	}
+	numSlices, nodesPerSlice := max(1, job.NumSlices), max(1, job.NodesPerSlice)
+	totalNodes = numSlices * nodesPerSlice
+	breakdown = fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
+	if job.IsPathwaysJob {
+		totalNodes++
+		breakdown += ", plus 1 Pathways head node"
+	}
+	return totalNodes, breakdown
+}
+
+func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReqs []userPVCRequest, firstGCS, firstFilestore, firstNFS string, err error) {
+	idxByClaim := make(map[string]int)
+	for _, raw := range rawMounts {
+		pm, parseErr := sm.ParseSingleVolume(raw)
+		if parseErr != nil {
+			return nil, "", "", "", parseErr
+		}
+		switch {
+		case strings.HasPrefix(pm.Src, "gs://") && firstGCS == "":
+			firstGCS = pm.Src
+		case strings.HasPrefix(pm.Src, "filestore://") && firstFilestore == "":
+			firstFilestore = pm.Src
+		case strings.HasPrefix(pm.Src, "nfs://") && firstNFS == "":
+			firstNFS = pm.Src
+		case isPVCMountSource(pm.Src):
+			recordUserPVCRequest(&pvcReqs, idxByClaim, pm)
+		}
+	}
+	return pvcReqs, firstGCS, firstFilestore, firstNFS, nil
+}
+
+func recordUserPVCRequest(pvcReqs *[]userPVCRequest, idxByClaim map[string]int, pm ParsedMount) {
+	idx, exists := idxByClaim[pm.Src]
+	if !exists {
+		idx = len(*pvcReqs)
+		idxByClaim[pm.Src] = idx
+		*pvcReqs = append(*pvcReqs, userPVCRequest{claim: pm.Src, firstDest: pm.Dest})
+	}
+	if !pm.ReadOnly && !(*pvcReqs)[idx].needsRW {
+		rwSrc := pm.Src
+		if pm.SubPath != "" {
+			rwSrc = pm.Src + "/" + pm.SubPath
+		}
+		(*pvcReqs)[idx].needsRW = true
+		(*pvcReqs)[idx].firstRWSrc = rwSrc
+		(*pvcReqs)[idx].firstRWDest = pm.Dest
+	}
+}
+
+func (sm *StorageManager) validateCloudMountSchemes(projectID, firstGCSMount, firstFilestoreMount string) error {
+	if firstGCSMount == "" && firstFilestoreMount == "" {
+		return nil
+	}
+	if sm.cloud == nil {
+		return CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), cloudMountGKEOnlyReason)
+	}
+	return sm.cloud.ValidateCloudMounts(sm, projectID, firstGCSMount, firstFilestoreMount)
+}
+
+// CloudMountUnsupportedError rejects a filestore:// or gs:// mount the target cluster cannot serve, for the given
+// reason.
+func CloudMountUnsupportedError(mount, reason string) error {
+	return fmt.Errorf(
+		"mount %q uses a Cloud URI (filestore:// or gs://), which %s. "+
+			"On generic Kubernetes or off-cloud clusters, mount an NFS export directly with --mount \"nfs://<server>/<export>;<dest>\", "+
+			"mount an existing PVC with --mount \"<pvc-name>;<dest>\", or use --mount \"/host/path;<dest>\"",
+		mount, reason,
+	)
+}
+
+func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string) error {
+	obj, err := kc.GetResource(PVCGVR, ns, req.claim)
+	if err != nil {
+		if IsNotFoundOrNoMatchError(err) {
+			return fmt.Errorf(
+				"PersistentVolumeClaim %q (mounted at %q) was not found in namespace %q. "+
+					"Verify the claim name with '%s' or specify the target namespace with --gke-namespace",
+				req.claim, req.firstDest, ns, KubectlCommandLine(sm.c.KubeContext, "get", "pvc", "-n", ns))
+		}
+		if IsForbiddenError(err) {
+			logging.Warn("Permission denied inspecting PersistentVolumeClaim %q in namespace %q (%v); skipping pre-submit PVC existence and accessMode check.",
+				req.claim, ns, err)
+			return nil
+		}
+		return fmt.Errorf("failed to inspect PersistentVolumeClaim %q in namespace %q: %w", req.claim, ns, err)
+	}
+
+	pvcObj, err := DecodeUnstructured[corev1.PersistentVolumeClaim](obj)
+	if err != nil {
+		return fmt.Errorf("failed to parse PersistentVolumeClaim %q in namespace %q: %w", req.claim, ns, err)
+	}
+	if err := validatePVCState(req, pvcObj, ns); err != nil {
+		return err
+	}
+
+	sm.setInspectedPVC(ns, req.claim, ExtractPVCInspectResult(pvcObj))
+
+	modes := pvcObj.Status.AccessModes
+	if len(modes) == 0 {
+		modes = pvcObj.Spec.AccessModes
+	}
+	return validatePVCAccessModes(req, modes, totalNodes, breakdown)
+}
+
+func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, ns string) error {
+	if pvcObj.DeletionTimestamp != nil && !pvcObj.DeletionTimestamp.IsZero() {
+		return fmt.Errorf(
+			"PersistentVolumeClaim %q (mounted at %q) in namespace %q is Terminating (marked for deletion) and cannot be mounted by new pods",
+			req.claim, req.firstDest, ns)
+	}
+	if strings.EqualFold(strings.TrimSpace(string(pvcObj.Status.Phase)), string(corev1.ClaimLost)) {
+		return fmt.Errorf(
+			"PersistentVolumeClaim %q (mounted at %q) in namespace %q is in Lost phase (its underlying PersistentVolume is no longer available)",
+			req.claim, req.firstDest, ns)
+	}
+	if pvcObj.Spec.VolumeMode != nil && strings.EqualFold(strings.TrimSpace(string(*pvcObj.Spec.VolumeMode)), string(corev1.PersistentVolumeBlock)) {
+		return fmt.Errorf(
+			"PersistentVolumeClaim %q (mounted at %q) in namespace %q has volumeMode \"Block\", which is not supported by --mount (requires Filesystem volumeMode)",
+			req.claim, req.firstDest, ns)
+	}
+	return nil
+}
+
+func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown string) error {
+	if len(modes) == 0 {
+		return nil
+	}
+	hasRWX := slices.Contains(modes, corev1.ReadWriteMany)
+	hasROX := slices.Contains(modes, corev1.ReadOnlyMany)
+	hasWritable := hasRWX || slices.Contains(modes, corev1.ReadWriteOnce) || slices.Contains(modes, corev1.ReadWriteOncePod)
+
+	if totalNodes > 1 {
+		if !hasRWX && !hasROX {
+			return fmt.Errorf(
+				"PersistentVolumeClaim %q (mounted at %q) has accessModes %v, which does not allow mounting across multiple nodes, "+
+					"but this job requests %d nodes (%s). "+
+					"Single-node (ReadWriteOnce) and single-Pod (ReadWriteOncePod) volumes cannot be attached to multiple hosts simultaneously and will fail with Multi-Attach errors. "+
+					"Use a ReadWriteMany (or ReadOnlyMany for read-only mounts) PVC, mount an NFS share with --mount \"nfs://<server>/<export>;%s\", or use a node-local path with --mount \"/host/path;%s\"",
+				req.claim, req.firstDest, modes, totalNodes, breakdown, req.firstDest, req.firstDest)
+		}
+		if req.needsRW && !hasRWX {
+			return fmt.Errorf(
+				"PersistentVolumeClaim %q (mounted read-write at %q) has accessModes %v and does not support ReadWriteMany across %d nodes (%s). "+
+					"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a ReadWriteMany PVC or --mount \"nfs://<server>/<export>;%s;rw\"",
+				req.claim, req.firstRWDest, modes, totalNodes, breakdown, req.firstRWSrc, req.firstRWDest, req.firstRWDest)
+		}
+		return nil
+	}
+
+	if req.needsRW && !hasWritable {
+		return fmt.Errorf(
+			"PersistentVolumeClaim %q (mounted read-write at %q) has read-only accessModes %v. "+
+				"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a writable PVC",
+			req.claim, req.firstRWDest, modes, req.firstRWSrc, req.firstRWDest)
+	}
+	return nil
+}
+
+// RunStorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket on platforms
+// with cloud mounts.
+func (sm *StorageManager) RunStorageProfilePreflight(rawMounts []string, projectID, clusterLocation string, dryRun bool) error {
+	if sm.cloud == nil {
+		return nil
+	}
+	return sm.cloud.StorageProfilePreflight(sm, rawMounts, projectID, clusterLocation, dryRun)
+}
+
+// resetStorageCaches clears the per-submit PVC inspection results and the NFS PersistentVolume permission check.
+func (c *Client) resetStorageCaches() {
+	c.inspectedPVCs = make(map[string]PVCInspectResult)
+	c.nfsAuthChecked = false
+}

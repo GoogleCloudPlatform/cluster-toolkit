@@ -18,30 +18,21 @@
 package gke
 
 import (
-	"cmp"
-	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -49,11 +40,6 @@ import (
 const (
 	// refreshCredentialsEnv forces get-credentials even when a reusable context exists.
 	refreshCredentialsEnv = "GCLUSTER_REFRESH_CREDENTIALS"
-	// gkeAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
-	gkeAuthPluginBinary = "gke-gcloud-auth-plugin"
-	// probeRequestTimeoutDuration keeps an unreachable endpoint from blocking for the full dial timeout.
-	probeRequestTimeoutDuration = 5 * time.Second
-	maxProbeErrorBodyBytes      = 4096
 	// gkeVersionProbeTimeout bounds the kubectl version tie-breaker during orchestrator detection on static-token endpoints.
 	gkeVersionProbeTimeout        = "2s"
 	gkeVersionProbeProcessTimeout = 3 * time.Second
@@ -301,7 +287,7 @@ func hasLegacyGCPAuthProvider(auth *clientcmdapi.AuthInfo) bool {
 
 func hasNonGCloudExecPlugin(auth *clientcmdapi.AuthInfo) bool {
 	switch orchestrator.ExecPluginBaseName(auth) {
-	case "", gkeAuthPluginBinary, "gcloud", "gcloud.cmd", "gcloud.bat", "gcloud.ps1":
+	case "", k8s.GKEAuthPluginBinary, "gcloud", "gcloud.cmd", "gcloud.bat", "gcloud.ps1":
 		return false
 	default:
 		return true
@@ -370,8 +356,8 @@ func detectGKE(in orchestrator.ProbeInput) (orchestrator.Detection, bool) {
 func detectGKEOfflineReason(ctxName string, kubeCtx *clientcmdapi.Context, auth *clientcmdapi.AuthInfo, cluster *clientcmdapi.Cluster, gkeFlags bool) string {
 	host := orchestrator.ClusterServerHostname(cluster)
 	switch {
-	case orchestrator.ExecPluginBaseName(auth) == gkeAuthPluginBinary:
-		return fmt.Sprintf("kubeconfig context %q authenticates via %s", ctxName, gkeAuthPluginBinary)
+	case orchestrator.ExecPluginBaseName(auth) == k8s.GKEAuthPluginBinary:
+		return fmt.Sprintf("kubeconfig context %q authenticates via %s", ctxName, k8s.GKEAuthPluginBinary)
 	case strings.HasSuffix(host, ".gke.goog"):
 		return fmt.Sprintf("kubeconfig context %q targets GKE endpoint %s", ctxName, host)
 	case hasLegacyGCPAuthProvider(auth):
@@ -418,7 +404,7 @@ func (k kubeContextCheck) reusable() bool {
 
 // evaluateExistingContext checks, offline, that the kubeconfig entry belongs to
 // this cluster (server is a known endpoint; CA matches for IP endpoints) and
-// authenticates via the GKE auth plugin. Liveness is checked by probeContext.
+// authenticates via the GKE auth plugin. Liveness is checked by ProbeContext.
 func evaluateExistingContext(cfg *clientcmdapi.Config, clusterName, location, projectID string, desc gkeCluster) kubeContextCheck {
 	name, kubeCtx, ok := findKubeContext(cfg, clusterName, location, projectID)
 	if !ok {
@@ -450,7 +436,7 @@ func evaluateExistingContext(cfg *clientcmdapi.Config, clusterName, location, pr
 		check.reason = reason
 		return check
 	}
-	// Namespace is a targeting concern (validateTargetNamespaceExists reports a bad one) and kubectl
+	// Namespace is a targeting concern (ValidateTargetNamespaceExists reports a bad one) and kubectl
 	// does not enforce DNS-1123 on it, so keep it out of the reuse decision.
 	usable, ctxCopy := *cfg, *kubeCtx
 	ctxCopy.Namespace = ""
@@ -488,8 +474,8 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 }
 
 func validateGKEExecAuth(auth *clientcmdapi.AuthInfo, userName string) string {
-	if orchestrator.ExecPluginBaseName(auth) != gkeAuthPluginBinary {
-		return fmt.Sprintf("user %q does not authenticate via %s", userName, gkeAuthPluginBinary)
+	if orchestrator.ExecPluginBaseName(auth) != k8s.GKEAuthPluginBinary {
+		return fmt.Sprintf("user %q does not authenticate via %s", userName, k8s.GKEAuthPluginBinary)
 	}
 	if auth.Exec.Command != strings.TrimSpace(auth.Exec.Command) {
 		return fmt.Sprintf("user %q exec command %q contains leading or trailing whitespace", userName, auth.Exec.Command)
@@ -522,326 +508,9 @@ func isSupportedExecAPIVersion(apiVersion string) bool {
 	return apiVersion == "client.authentication.k8s.io/v1beta1" || apiVersion == "client.authentication.k8s.io/v1"
 }
 
-var (
-	probeAuthMarkers = []string{
-		"unauthorized",
-		"you must be logged in to the server",
-		"asked for the client to provide credentials",
-		"getting credentials",
-		gkeAuthPluginBinary,
-		"fetch token",
-		"oauth2:",
-		"no valid id-token",
-		"token response did not contain an id_token",
-		"could not persist new tokens",
-		"auth plugin has been removed",
-		"no auth provider found",
-		"exec plugin: invalid apiversion",
-		"could not get token",
-		"application default credentials",
-		"reauthentication",
-	}
-	probeInvalidMarkers = []string{
-		"unable to read certificate-authority",
-		"unable to read client-",
-		"unable to read token file",
-		"error loading config file",
-	}
-	// Only the apiserver's status error counts as RBAC-forbidden; a forward proxy's "403 Forbidden" on CONNECT is a connectivity failure.
-	probeForbiddenMarkers    = []string{"error from server (forbidden)"}
-	probeConnectivityMarkers = []string{
-		"i/o timeout",
-		"handshake timeout",
-		"client.timeout",
-		"timed out",
-		"deadline exceeded",
-		"connection refused",
-		"was refused - did you specify",
-		"connection reset",
-		"no route to host",
-		"network is unreachable",
-		"no such host",
-		"tls:",
-		"tls handshake",
-		"x509:",
-		"status code 431",
-		"request header fields too large",
-		// Forward proxies and gateways report unreachable upstreams as HTTP 502/503/504.
-		"bad gateway",
-		"error from server (serviceunavailable):",
-		"service unavailable",
-		"error from server (timeout):",
-		"gateway timeout",
-		"dial tcp",
-		"unexpected eof",
-		"unable to connect to the server",
-	}
-)
-
-func containsAnyMarker(lower string, markers []string) bool {
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
-}
-
-// classifyProbeFailure maps error text to a probeOutcome. Auth and invalid-config
-// markers win because client/plugin failures are often wrapped in transport prefixes.
-func classifyProbeFailure(stderr string) probeOutcome {
-	s := strings.ToLower(stderr)
-	switch {
-	case containsAnyMarker(s, probeInvalidMarkers):
-		return probeInvalid
-	case containsAnyMarker(s, probeAuthMarkers):
-		return probeAuth
-	case k8s.IsDNSGatewayRejectedText(s):
-		return probeConnectivity
-	case containsAnyMarker(s, probeForbiddenMarkers):
-		return probeForbidden
-	case containsAnyMarker(s, probeConnectivityMarkers):
-		return probeConnectivity
-	default:
-		return probeUnknown
-	}
-}
-
-// classifyProbeSetupError maps pre-request kubeconfig/TLS setup errors to probeAuth or probeInvalid.
-func classifyProbeSetupError(err error) (probeOutcome, string) {
-	msg := strings.TrimSpace(err.Error())
-	lower := strings.ToLower(msg)
-	if containsAnyMarker(lower, probeInvalidMarkers) {
-		return probeInvalid, msg
-	}
-	if containsAnyMarker(lower, probeAuthMarkers) {
-		return probeAuth, msg
-	}
-	return probeInvalid, msg
-}
-
-func formatProbeBodyDiagnostic(code int32, rawBody []byte) string {
-	bodyText := strings.TrimSpace(string(rawBody))
-	if bodyText == "" {
-		return ""
-	}
-	if msg := extractGoogleAPIEnvelopeMessage(rawBody); msg != "" {
-		if code != 0 {
-			return fmt.Sprintf("HTTP %d: %s", code, msg)
-		}
-		return msg
-	}
-	lower := strings.ToLower(bodyText)
-	if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		if code != 0 {
-			return fmt.Sprintf("HTTP %d %s (HTML response from proxy/gateway)", code, http.StatusText(int(code)))
-		}
-		return "HTML response from proxy/gateway"
-	}
-	line := firstLine(bodyText)
-	if code != 0 && !strings.Contains(line, fmt.Sprintf("%d", code)) {
-		return fmt.Sprintf("HTTP %d: %s", code, line)
-	}
-	return line
-}
-
-func probeErrorDetail(err error, rawBody []byte) string {
-	msg := strings.TrimSpace(err.Error())
-	var code int32
-	var statusErr apierrors.APIStatus
-	if errors.As(err, &statusErr) {
-		code = statusErr.Status().Code
-	}
-	formattedBody := formatProbeBodyDiagnostic(code, rawBody)
-	if formattedBody != "" && (msg == "" || strings.Contains(strings.ToLower(msg), "unknown") || apierrors.IsUnexpectedServerError(err)) {
-		return formattedBody
-	}
-	return cmp.Or(msg, formattedBody)
-}
-
-func classifyProbeAPIStatus(err error, detail string, rawBody []byte) (probeOutcome, string, bool) {
-	var statusErr apierrors.APIStatus
-	if !errors.As(err, &statusErr) {
-		return probeUnknown, "", false
-	}
-	code := statusErr.Status().Code
-	switch {
-	case apierrors.IsUnauthorized(err) || code == http.StatusUnauthorized:
-		return probeAuth, detail, true
-	case apierrors.IsForbidden(err) || code == http.StatusForbidden:
-		bodyText := strings.TrimSpace(string(rawBody))
-		if k8s.IsDNSGatewayRejectedText(err.Error()) || k8s.IsDNSGatewayRejectedText(bodyText) {
-			return probeConnectivity, cmp.Or(formatProbeBodyDiagnostic(code, rawBody), detail), true
-		}
-		if k8s.IsForbiddenError(err) {
-			return probeForbidden, detail, true
-		}
-		return probeConnectivity, detail, true
-	case isProbeConnectivityHTTPStatus(err, code):
-		return probeConnectivity, detail, true
-	default:
-		return probeUnknown, detail, false
-	}
-}
-
-func isProbeConnectivityHTTPStatus(err error, code int32) bool {
-	if code >= http.StatusMultipleChoices && code < http.StatusBadRequest {
-		return true
-	}
-	switch code {
-	case http.StatusRequestHeaderFieldsTooLarge, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
-	}
-	return apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
-}
-
-// classifyProbeRequestError classifies in-process /version request errors.
-// Unlike setup errors, os.ErrNotExist is never mapped to probeInvalid here so missing
-// explicit-path exec credential binaries remain probeAuth and trigger credential refresh.
-func classifyProbeRequestError(err error, rawBody []byte) (probeOutcome, string) {
-	detail := probeErrorDetail(err, rawBody)
-	if errors.Is(err, context.DeadlineExceeded) {
-		timedOut := fmt.Sprintf("timed out after %v", probeRequestTimeoutDuration)
-		if detail != "" {
-			timedOut = fmt.Sprintf("%s: %s", timedOut, detail)
-		}
-		if containsAnyMarker(strings.ToLower(detail), probeAuthMarkers) {
-			return probeAuth, timedOut
-		}
-		return probeConnectivity, timedOut
-	}
-	if outcome, msg, matched := classifyProbeAPIStatus(err, detail, rawBody); matched {
-		return outcome, msg
-	}
-	if outcome := classifyProbeFailure(detail); outcome != probeUnknown {
-		return outcome, detail
-	}
-	if isProbeTransportError(err) {
-		return probeConnectivity, detail
-	}
-	return probeUnknown, detail
-}
-
-func isX509CertError(err error) bool {
-	var unknownAuthErr x509.UnknownAuthorityError
-	var hostErr x509.HostnameError
-	var certInvalidErr x509.CertificateInvalidError
-	return errors.As(err, &unknownAuthErr) ||
-		errors.As(err, &hostErr) ||
-		errors.As(err, &certInvalidErr)
-}
-
-func isProbeTransportError(err error) bool {
-	var urlErr *url.Error
-	var netErr net.Error
-	return errors.As(err, &urlErr) ||
-		errors.As(err, &netErr) ||
-		isX509CertError(err)
-}
-
-func probeAuthPluginName(cfg *rest.Config) string {
-	if cfg != nil {
-		if name := orchestrator.ExecPluginBaseName(&clientcmdapi.AuthInfo{Exec: cfg.ExecProvider}); name != "" {
-			return name
-		}
-		if cfg.AuthProvider != nil && strings.TrimSpace(cfg.AuthProvider.Name) != "" {
-			return cfg.AuthProvider.Name
-		}
-	}
-	return gkeAuthPluginBinary
-}
-
-// probeContext runs a bounded in-process read of /version against contextName.
-// Success proves network, TLS and credentials and caches the verified HTTP transport
-// for reuse by getDynamicClient.
-func (g *GKEOrchestrator) probeContext(contextName string) (probeOutcome, string) {
-	if strings.TrimSpace(contextName) == "" {
-		return probeInvalid, "internal error: refusing to probe Kubernetes cluster without an explicit --context"
-	}
-	if g.contextProber != nil {
-		return g.contextProber(contextName)
-	}
-	return g.probeContextInProcess(contextName)
-}
-
-func (g *GKEOrchestrator) probeContextInProcess(contextName string) (probeOutcome, string) {
-	g.clearProbedClient()
-	cfg, err := g.restConfigForContext(contextName)
-	if err != nil {
-		return classifyProbeSetupError(err)
-	}
-	httpClient, err := rest.HTTPClientFor(cfg)
-	if err != nil {
-		return classifyProbeSetupError(err)
-	}
-	defer func() {
-		if g.probedHTTPClient != httpClient {
-			httpClient.CloseIdleConnections()
-		}
-	}()
-	// Shallow-copy with redirect disabled so exec/bearer auth does not replay tokens onto captive-portal redirects.
-	restClient, err := newUnversionedRESTClient(cfg, httpClientWithoutRedirects(httpClient))
-	if err != nil {
-		return classifyProbeSetupError(err)
-	}
-
-	reqCtx, cancel := context.WithTimeout(context.Background(), probeRequestTimeoutDuration)
-	defer cancel()
-	ch := make(chan probeCallResult, 1)
-	go func() {
-		res := restClient.Get().AbsPath("/version").MaxRetries(0).Do(reqCtx)
-		rawBody, _ := res.Raw()
-		err := res.Error()
-		if err != nil && len(rawBody) > maxProbeErrorBodyBytes {
-			rawBody = rawBody[:maxProbeErrorBodyBytes]
-		}
-		ch <- probeCallResult{err: err, rawBody: rawBody}
-	}()
-
-	hardTimeout := cmp.Or(g.probeHardTimeout, shell.DefaultLocalCommandTimeout)
-	timer := time.NewTimer(hardTimeout)
-	defer timer.Stop()
-
-	select {
-	case callRes := <-ch:
-		return g.handleProbeCallResult(contextName, cfg, httpClient, callRes)
-	case <-timer.C:
-		cancel()
-		if cfg.ExecProvider != nil || cfg.AuthProvider != nil {
-			return probeAuth, fmt.Sprintf("timed out after %v waiting for credential plugin %q", hardTimeout, probeAuthPluginName(cfg))
-		}
-		return probeConnectivity, fmt.Sprintf("timed out after %v waiting for server response", hardTimeout)
-	}
-}
-
-func (g *GKEOrchestrator) handleProbeCallResult(contextName string, cfg *rest.Config, httpClient *http.Client, callRes probeCallResult) (probeOutcome, string) {
-	if callRes.err == nil {
-		if !isJSONObject(string(callRes.rawBody)) {
-			body := callRes.rawBody
-			if len(body) > maxProbeErrorBodyBytes {
-				body = body[:maxProbeErrorBodyBytes]
-			}
-			snippet := cmp.Or(formatProbeBodyDiagnostic(0, body), "empty body")
-			return probeConnectivity, fmt.Sprintf("unexpected non-JSON response from /version: %s", snippet)
-		}
-		g.cacheProbedClient(contextName, cfg, httpClient)
-		return probeOK, ""
-	}
-	outcome, detail := classifyProbeRequestError(callRes.err, callRes.rawBody)
-	if outcome == probeForbidden {
-		g.cacheProbedClient(contextName, cfg, httpClient)
-	}
-	return outcome, detail
-}
-
 func authFailureError(clusterName, stderr string) error {
 	return fmt.Errorf("authentication to GKE cluster %q failed: %s. Re-fetching cluster credentials will not help; run 'gcloud auth application-default login' (or 'gcloud auth login') and ensure %s is installed",
-		clusterName, firstLine(stderr), gkeAuthPluginBinary)
-}
-
-func firstLine(s string) string {
-	line, _, _ := strings.Cut(s, "\n")
-	return strings.TrimSpace(line)
+		clusterName, k8s.FirstLine(stderr), k8s.GKEAuthPluginBinary)
 }
 
 func forceCredentialRefreshEnv(getenv func(string) string) bool {
@@ -851,174 +520,9 @@ func forceCredentialRefreshEnv(getenv func(string) string) bool {
 	return isTruthySetting(getenv(refreshCredentialsEnv))
 }
 
-func (g *GKEOrchestrator) loadKubeconfig() (*clientcmdapi.Config, error) {
-	if g.kubeconfigLoader != nil {
-		return g.kubeconfigLoader()
-	}
-	return orchestrator.DefaultKubeconfigLoader()
-}
-
-// kubectlCommandLine renders a kubectl command, pinned like the ones gcluster runs, for users to copy.
-// Arguments that contain whitespace or commas (which PowerShell splits as arrays) are double-quoted.
-func kubectlCommandLine(kubeContext string, args ...string) string {
-	parts := append([]string{"kubectl"}, orchestrator.WithContext(kubeContext, args)...)
-	for i, p := range parts {
-		if strings.ContainsAny(p, " \t,") {
-			parts[i] = `"` + p + `"`
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-// kubectlOutputError returns an error wrapping kubectl's combined stderr/stdout for non-spawn failures,
-// or nil when ExitCode == -1 (process spawn failure or timeout) so callers never misclassify spawn errors as HTTP/RBAC statuses.
-func kubectlOutputError(res shell.CommandResult) error {
-	if res.ExitCode == -1 {
-		return nil
-	}
-	return errors.New(strings.TrimSpace(res.Stderr + "\n" + res.Stdout))
-}
-
-func kubectlCommandError(prefix string, res shell.CommandResult) error {
-	detail := strings.TrimSpace(res.Stderr + "\n" + res.Stdout)
-	if detail == "" {
-		if res.Err != nil {
-			return fmt.Errorf("%s: %w", prefix, res.Err)
-		}
-		return fmt.Errorf("%s: exit status %d", prefix, res.ExitCode)
-	}
-	if res.Err != nil {
-		return fmt.Errorf("%s: %s (%w)", prefix, detail, res.Err)
-	}
-	return fmt.Errorf("%s: %s", prefix, detail)
-}
-
-func isKubectlConflictError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if apierrors.IsConflict(err) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "(conflict)") || strings.Contains(msg, "the object has been modified")
-}
-
-// cmdErrorText returns the most informative failure text from a subprocess result,
-// preferring stderr over execution error and falling back to the exit code.
-func cmdErrorText(res shell.CommandResult) string {
-	if strings.TrimSpace(res.Stderr) != "" {
-		return res.Stderr
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
-// kubectlFailureDetail returns a trimmed failure summary for kubectl commands,
-// falling back to stdout before res.Err and exit code.
-func kubectlFailureDetail(res shell.CommandResult) string {
-	if s := strings.TrimSpace(res.Stderr); s != "" {
-		return s
-	}
-	if s := strings.TrimSpace(res.Stdout); s != "" {
-		return s
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
-// kubectl runs kubectl against the context chosen by configureKubectl.
-func (g *GKEOrchestrator) kubectl(args ...string) shell.CommandResult {
-	return g.executor.ExecuteCommand("kubectl", orchestrator.WithContext(g.kubeContext, args)...)
-}
-
-// kubectlWithTimeout runs kubectl with a process timeout against the context chosen by configureKubectl.
-func (g *GKEOrchestrator) kubectlWithTimeout(timeout time.Duration, args ...string) shell.CommandResult {
-	return g.executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(g.kubeContext, args)...)
-}
-
-// kubectlStream streams kubectl output against the context chosen by configureKubectl.
-func (g *GKEOrchestrator) kubectlStream(args ...string) error {
-	return g.executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(g.kubeContext, args)...)
-}
-
-const apiGroupProbeTimeout = 15 * time.Second
-
-// HasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
-// via the non-privileged API discovery endpoint (implements k8s.APIGroupChecker).
-func (g *GKEOrchestrator) HasAPIGroupVersion(groupVersion string) (bool, error) {
-	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
-		return r == '/' || unicode.IsSpace(r)
-	})
-	if gv == "" {
-		return false, nil
-	}
-	if strings.TrimSpace(g.kubeContext) == "" {
-		return false, fmt.Errorf("internal error: refusing to query Kubernetes API group %q without an explicit --context", gv)
-	}
-	res := g.kubectlWithTimeout(apiGroupProbeTimeout, "get", "--raw", "/apis/"+gv, kubectlReadTimeout)
-	if errors.Is(res.Err, context.DeadlineExceeded) {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: timed out after %v: %w", gv, apiGroupProbeTimeout, res.Err)
-	}
-	if res.ExitCode == 0 && res.Err == nil {
-		if isJSONObject(res.Stdout) {
-			return true, nil
-		}
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response %q", gv, cmp.Or(firstLine(strings.TrimSpace(res.Stdout)), firstLine(strings.TrimSpace(res.Stderr))))
-	}
-	combined := res.Stderr + "\n" + res.Stdout
-	if isAPIGroupNotFoundText(combined) {
-		return false, nil
-	}
-	if errLine := firstNonWarningLine(combined); errLine != "" {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %s", gv, errLine)
-	}
-	if res.Err != nil {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, res.Err)
-	}
-	if fallback := firstLine(strings.TrimSpace(combined)); fallback != "" {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %s", gv, fallback)
-	}
-	return false, fmt.Errorf("failed to query Kubernetes API group %q: exit status %d", gv, res.ExitCode)
-}
-
-func isJSONObject(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
-}
-
-func firstNonWarningLine(s string) string {
-	for _, raw := range strings.Split(s, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || isKubectlWarningLine(line) {
-			continue
-		}
-		return line
-	}
-	return ""
-}
-
-func isKubectlWarningLine(line string) bool {
-	if strings.HasPrefix(strings.ToUpper(line), "WARNING:") {
-		return true
-	}
-	return len(line) >= 6 && line[0] == 'W' && line[5] == ' ' && isAllDigits(line[1:5])
-}
-
-func isAPIGroupNotFoundText(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "error from server (notfound)") ||
-		strings.Contains(lower, "the server could not find the requested resource") ||
-		strings.Contains(lower, "404 page not found")
-}
-
 // inspectExistingContext loads the kubeconfig and statically validates the cluster's entry.
 func (g *GKEOrchestrator) inspectExistingContext(clusterName, location, projectID string) kubeContextCheck {
-	cfg, err := g.loadKubeconfig()
+	cfg, err := g.client.LoadKubeconfig()
 	if err != nil {
 		return kubeContextCheck{reason: fmt.Sprintf("failed to load kubeconfig: %v", err)}
 	}
@@ -1064,7 +568,7 @@ func (g *GKEOrchestrator) refreshGKEAuth(clusterName, clusterLocation, projectID
 	if useDNSEndpoint {
 		args = append(args, "--dns-endpoint")
 	}
-	credsRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", args...)
+	credsRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", args...)
 	timeoutMsg := fmt.Sprintf("timed out after %v while fetching GKE cluster credentials for '%s' in '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, clusterLocation)
 	if err := shell.HandleExecError(credsRes, "gcloud", timeoutMsg); err != nil {
 		return err
@@ -1085,7 +589,7 @@ func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string)
 		return nil
 	}
 	logging.Info("Restoring namespace context to '%s'...", namespace)
-	restoreRes := g.executor.ExecuteCommand("kubectl", "config", "set-context", contextName, "--namespace="+namespace)
+	restoreRes := g.client.Executor.ExecuteCommand("kubectl", "config", "set-context", contextName, "--namespace="+namespace)
 	if restoreRes.ExitCode != 0 {
 		return fmt.Errorf("failed to restore namespace context to %s: %s", namespace, restoreRes.Stderr)
 	}
@@ -1096,7 +600,7 @@ func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string)
 // already stored in the kubeconfig context (not the --gke-namespace flag value).
 func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID string, mode endpointMode) error {
 	originalNamespace := "default"
-	if cfg, err := g.loadKubeconfig(); err == nil {
+	if cfg, err := g.client.LoadKubeconfig(); err == nil {
 		if _, kubeCtx, ok := gkeNamedContext(cfg, clusterName, clusterLocation, projectID); ok {
 			originalNamespace = orchestrator.ContextNamespace(kubeCtx)
 		}
@@ -1112,10 +616,10 @@ func (g *GKEOrchestrator) hasMissingPathExecBinary(contextName, stderr string) b
 	if strings.Contains(lower, "failed with exit code") || !strings.Contains(lower, "getting credentials") {
 		return false
 	}
-	if !containsAnyMarker(lower, []string{"no such file or directory", "not found", "cannot find the "}) {
+	if !k8s.ContainsAnyMarker(lower, []string{"no such file or directory", "not found", "cannot find the "}) {
 		return false
 	}
-	cfg, err := g.loadKubeconfig()
+	cfg, err := g.client.LoadKubeconfig()
 	if err != nil || cfg == nil {
 		return false
 	}
@@ -1130,7 +634,7 @@ func (g *GKEOrchestrator) hasMissingPathExecBinary(contextName, stderr string) b
 // regenerateKubeContext fetches credentials per endpoint mode in order, moving
 // to the next mode on a connectivity failure.
 func (g *GKEOrchestrator) regenerateKubeContext(clusterName, clusterLocation, projectID string, avoid endpointMode) error {
-	g.resetManagedDynamicClient()
+	g.client.ResetManagedDynamicClient()
 	contextName := gkeContextName(projectID, clusterLocation, clusterName)
 	modes := g.endpointModeOrder(avoid)
 	if len(modes) == 0 {
@@ -1139,34 +643,34 @@ func (g *GKEOrchestrator) regenerateKubeContext(clusterName, clusterLocation, pr
 	var attempts []string
 
 	for i, mode := range modes {
-		g.clearProbedClient()
+		g.client.ClearProbedClient()
 		if err := g.refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID, mode); err != nil {
 			return err
 		}
-		outcome, stderr := g.probeContext(contextName)
+		outcome, stderr := g.client.ProbeContext(contextName)
 		switch outcome {
-		case probeOK, probeForbidden:
+		case k8s.ProbeOK, k8s.ProbeForbidden:
 			if i > 0 {
 				logging.Warn("Connected to cluster '%s' via its %s endpoint after the %s endpoint was unreachable. kubeconfig context '%s' now points at the %s endpoint.",
 					clusterName, mode, modes[i-1], contextName, mode)
 			} else {
 				logging.Info("Cluster connectivity verified via %s endpoint (kubeconfig context '%s').", mode, contextName)
 			}
-			g.kubeContext = contextName
+			g.client.SetContext(contextName)
 			return nil
-		case probeAuth:
+		case k8s.ProbeAuth:
 			return authFailureError(clusterName, stderr)
-		case probeConnectivity:
-			attempts = append(attempts, fmt.Sprintf("%s endpoint: %s", mode, firstLine(stderr)))
+		case k8s.ProbeConnectivity:
+			attempts = append(attempts, fmt.Sprintf("%s endpoint: %s", mode, k8s.FirstLine(stderr)))
 			if i+1 < len(modes) {
-				logging.Warn("Cluster '%s' is unreachable via its %s endpoint (%s). Retrying with the %s endpoint...", clusterName, mode, firstLine(stderr), modes[i+1])
+				logging.Warn("Cluster '%s' is unreachable via its %s endpoint (%s). Retrying with the %s endpoint...", clusterName, mode, k8s.FirstLine(stderr), modes[i+1])
 			}
-		case probeUnknown:
-			logging.Warn("Could not verify connectivity to cluster '%s' via its %s endpoint (%s). Proceeding; subsequent Kubernetes API calls will report the underlying error.", clusterName, mode, firstLine(stderr))
-			g.kubeContext = contextName
+		case k8s.ProbeUnknown:
+			logging.Warn("Could not verify connectivity to cluster '%s' via its %s endpoint (%s). Proceeding; subsequent Kubernetes API calls will report the underlying error.", clusterName, mode, k8s.FirstLine(stderr))
+			g.client.SetContext(contextName)
 			return nil
 		default:
-			return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", contextName, clusterName, firstLine(stderr))
+			return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", contextName, clusterName, k8s.FirstLine(stderr))
 		}
 	}
 
@@ -1186,20 +690,15 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 		clusterName, strings.Join(attempts, "; "))
 }
 
-// configureKubectl picks the context for this run and pins later kubectl and
-// dynamic-client calls to it: reuse a verified context, else fetch credentials.
+// configureGKEKubectl reuses a verified GKE context, else fetches credentials.
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
-func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
+func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, projectID string) error {
 	g.resetClusterContextCaches()
-	if g.mode == orchestrator.TypeK8s {
-		return g.configureK8sKubectl(clusterName)
-	}
-	g.kubeContext = ""
-	g.resetManagedDynamicClient()
+	g.client.SetContext("")
 	defer func() {
-		if g.kubeContext == "" {
-			g.resetManagedDynamicClient()
+		if g.client.KubeContext == "" {
+			g.client.ResetManagedDynamicClient()
 		}
 	}()
 	avoid := endpointModeUnknown
@@ -1218,27 +717,27 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 		return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 	}
 
-	outcome, stderr := g.probeContext(check.contextName)
+	outcome, stderr := g.client.ProbeContext(check.contextName)
 	switch outcome {
-	case probeOK, probeForbidden:
-		g.kubeContext = check.contextName
+	case k8s.ProbeOK, k8s.ProbeForbidden:
+		g.client.SetContext(check.contextName)
 		logging.Info("Reusing existing kubeconfig context '%s' (%s endpoint); use 'kubectl --context %s' for manual commands. Set %s=1 to force a credential refresh.", check.contextName, check.mode, check.contextName, refreshCredentialsEnv)
 		return nil
-	case probeAuth:
+	case k8s.ProbeAuth:
 		if g.hasMissingPathExecBinary(check.contextName, stderr) {
-			logging.Warn("Existing kubeconfig context '%s' references a missing %s path (%s). Refreshing credentials...", check.contextName, gkeAuthPluginBinary, firstLine(stderr))
+			logging.Warn("Existing kubeconfig context '%s' references a missing %s path (%s). Refreshing credentials...", check.contextName, k8s.GKEAuthPluginBinary, k8s.FirstLine(stderr))
 			break
 		}
 		return authFailureError(clusterName, stderr)
-	case probeConnectivity:
-		logging.Warn("Existing kubeconfig context '%s' (%s endpoint) is unreachable from here (%s). Refreshing credentials...", check.contextName, check.mode, firstLine(stderr))
+	case k8s.ProbeConnectivity:
+		logging.Warn("Existing kubeconfig context '%s' (%s endpoint) is unreachable from here (%s). Refreshing credentials...", check.contextName, check.mode, k8s.FirstLine(stderr))
 		avoid = check.mode
-	case probeUnknown:
-		g.kubeContext = check.contextName
-		logging.Warn("Could not verify existing kubeconfig context '%s' (%s). Reusing it; use 'kubectl --context %s' for manual commands, or set %s=1 to force a credential refresh.", check.contextName, firstLine(stderr), check.contextName, refreshCredentialsEnv)
+	case k8s.ProbeUnknown:
+		g.client.SetContext(check.contextName)
+		logging.Warn("Could not verify existing kubeconfig context '%s' (%s). Reusing it; use 'kubectl --context %s' for manual commands, or set %s=1 to force a credential refresh.", check.contextName, k8s.FirstLine(stderr), check.contextName, refreshCredentialsEnv)
 		return nil
 	default:
-		return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", check.contextName, clusterName, firstLine(stderr))
+		return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", check.contextName, clusterName, k8s.FirstLine(stderr))
 	}
 	return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 }
@@ -1251,11 +750,11 @@ func (g *GKEOrchestrator) resolveImagePullSecrets(job orchestrator.JobDefinition
 	if job.ImagePullSecrets != "" || job.ImagePullSecretsSpecified {
 		return job.ImagePullSecrets, nil
 	}
-	kc := g.usableKubeClient()
+	kc := g.client.UsableKubeClient()
 	if kc == nil {
 		return "", nil
 	}
-	ns, err := g.getCurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
+	ns, err := g.client.CurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve the target namespace for imagePullSecrets discovery: %w", err)
 	}

@@ -158,9 +158,9 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 }
 
 func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expectedMachineType string) error {
-	resCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
+	resCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
 	if resCmd.ExitCode != 0 || resCmd.Err != nil {
-		stderr := cmdErrorText(resCmd)
+		stderr := k8s.CmdErrorText(resCmd)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
 			return fmt.Errorf("reservation %q does not exist in zone %s (project %s)", name, zone, projectID)
@@ -192,9 +192,9 @@ func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expect
 
 func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, projectID, expectedMachineType string) error {
 	filter := fmt.Sprintf("name=( '%s' )", name)
-	listCmd := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
+	listCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
 	if listCmd.ExitCode != 0 || listCmd.Err != nil {
-		stderr := cmdErrorText(listCmd)
+		stderr := k8s.CmdErrorText(listCmd)
 		if isPermissionDenied(strings.ToLower(stderr)) {
 			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, stderr)
 			return nil
@@ -669,9 +669,9 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 	}
 
 	filter := fmt.Sprintf("region:( %s ) AND workloadPolicy.acceleratorTopology=%s AND workloadPolicy.type=HIGH_THROUGHPUT", region, topology)
-	listRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
+	listRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
 	if listRes.ExitCode != 0 || listRes.Err != nil {
-		stderr := cmdErrorText(listRes)
+		stderr := k8s.CmdErrorText(listRes)
 		if isPermissionDenied(stderr) {
 			return "", fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
 		}
@@ -713,9 +713,9 @@ func firstStaticWorkloadPolicy(stdout string) (name, mode string, ok bool) {
 // Handles concurrent creation (HTTP 409 / already exists) gracefully.
 func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, projectID, topology string) error {
 	logging.Info("Workload policy for topology %s not found. Creating workload policy %q...", topology, canonicalPolicyName)
-	createRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
+	createRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
 	if createRes.ExitCode != 0 || createRes.Err != nil {
-		stderr := cmdErrorText(createRes)
+		stderr := k8s.CmdErrorText(createRes)
 		stderrLower := strings.ToLower(stderr)
 		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
 			if cached := g.resourcePolicyCache[canonicalPolicyName].policy; cached != nil && !isMatchingStaticWorkloadPolicy(cached, topology) {

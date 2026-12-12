@@ -15,7 +15,6 @@
 package gke
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"fmt"
@@ -23,7 +22,6 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
-	"io"
 	"maps"
 	"math"
 	"path"
@@ -34,8 +32,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8syamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	k8syaml "sigs.k8s.io/yaml"
 )
 
@@ -86,7 +82,7 @@ func workloadContainerCommand(userCommand string) []string {
 }
 
 // GenerateGKEManifest generates the Kubernetes JobSet manifest for a standard workload.
-func (g *GKEOrchestrator) GenerateGKEManifest(opts ManifestOptions, profile JobProfile) (string, error) {
+func (g *GKEOrchestrator) GenerateGKEManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
 	var coordHost string
 	if opts.WorkloadName != "" {
 		coordHost = fmt.Sprintf("%s-main-job-0-0.%s", opts.WorkloadName, opts.WorkloadName)
@@ -95,7 +91,7 @@ func (g *GKEOrchestrator) GenerateGKEManifest(opts ManifestOptions, profile JobP
 }
 
 // GenerateJobManifest generates a headless Service and batch/v1 Indexed Job manifest for single-slice workloads.
-func (g *GKEOrchestrator) GenerateJobManifest(opts ManifestOptions, profile JobProfile) (string, error) {
+func (g *GKEOrchestrator) GenerateJobManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
 	if opts.NumSlices > 1 {
 		return "", fmt.Errorf("multi-slice workloads (numSlices=%d) require JobSet and cannot be rendered with job.tmpl", opts.NumSlices)
 	}
@@ -106,7 +102,7 @@ func (g *GKEOrchestrator) GenerateJobManifest(opts ManifestOptions, profile JobP
 	return g.generateWorkloadManifest(opts, profile, k8s.JobTemplate, coordHost, opts.WorkloadName)
 }
 
-func (g *GKEOrchestrator) generateWorkloadManifest(opts ManifestOptions, profile JobProfile, tmplName, coordinatorHost, subdomain string) (string, error) {
+func (g *GKEOrchestrator) generateWorkloadManifest(opts k8s.ManifestOptions, profile k8s.JobProfile, tmplName, coordinatorHost, subdomain string) (string, error) {
 	opts.IsCPUMachine = opts.IsCPUMachine || profile.IsCPUMachine
 	profile.IsCPUMachine = opts.IsCPUMachine
 	opts.CPURequest = strings.TrimSpace(opts.CPURequest)
@@ -117,7 +113,7 @@ func (g *GKEOrchestrator) generateWorkloadManifest(opts ManifestOptions, profile
 		return "", err
 	}
 
-	tmpl, baseBlocks, err := k8s.LoadWorkloadTemplate(g.gkeCustomTemplatesPath, tmplName)
+	tmpl, baseBlocks, err := k8s.LoadWorkloadTemplate(g.client.CustomTemplatesPath, tmplName)
 	if err != nil {
 		return "", err
 	}
@@ -137,26 +133,26 @@ func (g *GKEOrchestrator) generateWorkloadManifest(opts ManifestOptions, profile
 		return "", err
 	}
 	customHint := ""
-	if g.gkeCustomTemplatesPath != "" {
+	if g.client.CustomTemplatesPath != "" {
 		customHint = fmt.Sprintf(workloadTemplateExtractHintFmt, tmplName)
 	}
 	if err := validateWorkloadTelemetryManifest(manifest, opts.TelemetryCollectorImage, opts.WorkloadName, customHint); err != nil {
 		return "", err
 	}
-	if err := validateTPUSliceManifest(manifest, tpuSliceManifestContract{
-		workloadLabelsYAML: opts.WorkloadLabels,
-		podLabelsYAML:      opts.PodLabels,
-		topologyAnnotYAML:  opts.TopologyAnnotation,
-		schedulerName:      opts.SchedulerName,
-		dynamicTPUSlice:    opts.DynamicTPUSlice,
-		commPortEnabled:    data.TPUCommPortEnabled,
+	if err := k8s.ValidateTPUSliceManifest(manifest, k8s.TPUSliceManifestContract{
+		WorkloadLabelsYAML: opts.WorkloadLabels,
+		PodLabelsYAML:      opts.PodLabels,
+		TopologyAnnotYAML:  opts.TopologyAnnotation,
+		SchedulerName:      opts.SchedulerName,
+		DynamicTPUSlice:    opts.DynamicTPUSlice,
+		CommPortEnabled:    data.TPUCommPortEnabled,
 	}, customHint); err != nil {
 		return "", err
 	}
 	return manifest, nil
 }
 
-func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts *ManifestOptions, profile JobProfile, indent int) (string, bool, bool, error) {
+func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts *k8s.ManifestOptions, profile k8s.JobProfile, indent int) (string, bool, bool, error) {
 	if opts.CPURequest != "" || opts.MemoryRequest != "" {
 		if !opts.IsCPUMachine {
 			return "", false, false, fmt.Errorf("--cpu and --memory are only supported for CPU workloads, not accelerator machine type %q", cmp.Or(opts.MachineType, opts.ComputeType))
@@ -240,34 +236,24 @@ func buildResourceRequirements(requests, limits corev1.ResourceList, indent int)
 	return indentYaml(resourcesStr, indent), nil
 }
 
-func (g *GKEOrchestrator) resolveK8sGKECPUPinMachine(job orchestrator.JobDefinition, profile JobProfile) string {
-	if g.labelScheme() != k8s.SchemeGKE || !profile.IsCPUMachine || (job.CPURequest == "" && job.MemoryRequest == "") {
-		return ""
-	}
-	if profile.K8sPool != nil {
-		return strings.TrimSpace(profile.K8sPool.InstanceTypeLabel)
-	}
-	return strings.TrimSpace(job.MachineType)
-}
-
-func (g *GKEOrchestrator) isManifestTPU(computeType, machineType string, profile JobProfile) bool {
+func (g *GKEOrchestrator) isManifestTPU(computeType, machineType string, profile k8s.JobProfile) bool {
 	if g.mode == orchestrator.TypeK8s {
-		return isK8sTPUTarget(computeType, machineType, profile)
+		return k8s.IsK8sTPUTarget(computeType, machineType, profile)
 	}
 	return profile.IsTPU || config.IsTPU(machineType) || config.IsTPU(computeType)
 }
 
-func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, profile JobProfile, originalAccelType string, isDynamicSlicing, isStaticSlicing bool) SchedulingOptions {
-	isK8s := g.mode == orchestrator.TypeK8s
+func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, profile k8s.JobProfile, originalAccelType string, isDynamicSlicing, isStaticSlicing bool) k8s.SchedulingOptions {
+	usesInventory := g.mode == orchestrator.TypeK8s
 	machineType := job.MachineType
-	pinCPU := !isK8s && g.shouldPinCPUMachine(profile.IsCPUMachine, job.CPURequest, job.MemoryRequest, job.GKENAPProvisioning, job.GKENAPReservation, job.MachineType)
-	if isK8s {
-		if pinTarget := g.resolveK8sGKECPUPinMachine(job, profile); pinTarget != "" {
+	pinCPU := !usesInventory && g.shouldPinCPUMachine(profile.IsCPUMachine, job.CPURequest, job.MemoryRequest, job.GKENAPProvisioning, job.GKENAPReservation, job.MachineType)
+	if usesInventory {
+		if pinTarget := g.client.ResolveK8sGKECPUPinMachine(job, profile); pinTarget != "" {
 			pinCPU = true
 			machineType = pinTarget
 		}
 	}
-	schedOpts := SchedulingOptions{
+	schedOpts := k8s.SchedulingOptions{
 		PlacementPolicy:     job.PlacementPolicy,
 		NodeAffinityLabels:  job.NodeConstraint,
 		Topology:            job.Topology,
@@ -277,19 +263,19 @@ func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition,
 		MachineType:         machineType,
 		IsTPU:               g.isManifestTPU(originalAccelType, job.MachineType, profile),
 		IsNAP:               job.GKENAPProvisioning != "",
-		ClusterNAPEnabled:   !isK8s && g.napEnabled,
+		ClusterNAPEnabled:   !usesInventory && g.napEnabled,
 		PinCPUMachine:       pinCPU,
-		ExcludeAccelerators: !isK8s && profile.IsCPUMachine && !job.IsPathwaysJob,
+		ExcludeAccelerators: !usesInventory && profile.IsCPUMachine && !job.IsPathwaysJob,
 		OmitGKENodePool:     !g.hasGKENodePoolLabel(job.MachineType, profile.K8sPool),
 	}
-	if !isK8s {
+	if !usesInventory {
 		g.applyCPUHeadPoolAvoidance(&schedOpts, job.GKENAPProvisioning, job.GKENAPReservation, job.DryRunManifest != "")
 	}
 	return schedOpts
 }
 
 // PrepareManifestOptions resolves scheduling, storage, pull-secret, and telemetry options for manifest rendering; on non-GKE programmatic targets (empty ProjectID), MLDiagnosticsEnabled auto-discovers the collector image from TPU nodes when unset.
-func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (ManifestOptions, error) {
+func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (k8s.ManifestOptions, error) {
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	job.Topology = strings.ToLower(strings.TrimSpace(job.Topology))
@@ -301,17 +287,17 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 
 	telemetryImg, telemetryPort, err := g.resolveTelemetryCollector(job, schedOpts.IsTPU)
 	if err != nil {
-		return ManifestOptions{}, err
+		return k8s.ManifestOptions{}, err
 	}
 
 	if job.ImagePullSecrets, err = g.resolveImagePullSecrets(job, fullImageName, telemetryImg); err != nil {
-		return ManifestOptions{}, err
+		return k8s.ManifestOptions{}, err
 	}
 
 	dynamicTPUSlice := g.isDynamicTPUSliceWorkload(job, schedOpts.IsTPU)
-	schedulerName := resolveWorkloadSchedulerName(job.GKEScheduler, dynamicTPUSlice)
+	schedulerName := k8s.ResolveWorkloadSchedulerName(job.GKEScheduler, dynamicTPUSlice)
 
-	opts := ManifestOptions{
+	opts := k8s.ManifestOptions{
 		IsDynamicSlicing:              isDynamicSlicing,
 		IsStaticSlicing:               isStaticSlicing,
 		DynamicTPUSlice:               dynamicTPUSlice,
@@ -360,18 +346,18 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 	}
 
 	if err := g.fillManifestStrings(&opts, schedOpts, job, profile); err != nil {
-		return ManifestOptions{}, err
+		return k8s.ManifestOptions{}, err
 	}
 
-	sm := &StorageManager{orchestrator: g}
+	sm := g.newStorageManager()
 	mountInfos, manifests, err := sm.ProcessMounts(job.RawMounts, job)
 	if err != nil {
-		return ManifestOptions{}, err
+		return k8s.ManifestOptions{}, err
 	}
 	opts.AdditionalManifests = manifests
 
-	sm.AddVolumeOptions(&opts, mountInfos)
-	if opts.isFractionalCPU() {
+	addVolumeOptions(&opts, mountInfos)
+	if opts.IsFractionalCPU() {
 		warnFractionalCPUOptions(cmp.Or(opts.MachineType, opts.ComputeType), opts.CPURequest, opts.MemoryRequest, opts.GCSFuseEnabled, profile.CapacityCount, profile.MemoryMb)
 	}
 
@@ -379,14 +365,14 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 
 	podFailurePolicyStr, err := g.generatePodFailurePolicy(job.RestartOnExitCodes, podFailurePolicyContainers(opts)...)
 	if err != nil {
-		return ManifestOptions{}, err
+		return k8s.ManifestOptions{}, err
 	}
 	opts.PodFailurePolicy = indentYaml(podFailurePolicyStr, 12)
 
 	return opts, nil
 }
 
-func (g *GKEOrchestrator) applySchedulingGatesAndParallelism(opts *ManifestOptions, profile JobProfile, job orchestrator.JobDefinition) {
+func (g *GKEOrchestrator) applySchedulingGatesAndParallelism(opts *k8s.ManifestOptions, profile k8s.JobProfile, job orchestrator.JobDefinition) {
 	isTPU := g.isManifestTPU(job.ComputeType, job.MachineType, profile)
 	isGPU := !opts.IsCPUMachine && !isTPU
 	if isGPU && opts.SchedulerName == "gke.io/topology-aware-auto" {
@@ -412,7 +398,7 @@ func workloadContainerNames(parallelContainers int) []string {
 // exit codes of native sidecars (ML Diagnostics, GCS FUSE, MTC, custom base.tmpl sidecars, or cluster webhook
 // injections such as a service mesh) and turn a retriable workload exit into FailJobSet. Standard workloads are
 // always scoped; a headless or SPS Pathways head has no workload container, so its rule stays pod-wide.
-func podFailurePolicyContainers(opts ManifestOptions) []string {
+func podFailurePolicyContainers(opts k8s.ManifestOptions) []string {
 	if opts.IsPathwaysJob {
 		if !opts.Pathways.Headless && !opts.Pathways.DeploySPS {
 			return []string{"workload-container"}
@@ -444,7 +430,7 @@ func derivePathwaysInstanceType(gkeLabel, machineType, accelType, topology strin
 	return fmt.Sprintf("%s:%s", pathwaysPlatform, topology)
 }
 
-func (g *GKEOrchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts SchedulingOptions, job orchestrator.JobDefinition, profile JobProfile) error {
+func (g *GKEOrchestrator) fillManifestStrings(opts *k8s.ManifestOptions, schedOpts k8s.SchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) error {
 	nodeSelectorStr, err := g.buildNodeSelectorWithProfile(schedOpts, job, profile)
 	if err != nil {
 		return err
@@ -462,16 +448,19 @@ func (g *GKEOrchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts S
 		opts.ImagePullSecrets = indentYaml(imagePullSecretsStr, 16)
 	}
 
-	workloadLabelsStr, err := g.buildTPUSliceWorkloadLabels(job, schedOpts.IsTPU)
-	if err != nil {
-		return err
+	var workloadLabelsStr, podLabelsStr string
+	if g.mode == orchestrator.TypeK8s {
+		var err error
+		workloadLabelsStr, err = g.client.BuildTPUSliceWorkloadLabels(job, schedOpts.IsTPU)
+		if err != nil {
+			return err
+		}
+		podLabelsStr, err = g.client.BuildTPUSlicePodLabels(job, schedOpts, profile)
+		if err != nil {
+			return err
+		}
 	}
 	opts.WorkloadLabels = workloadLabelsStr
-
-	podLabelsStr, err := g.buildTPUSlicePodLabels(job, schedOpts, profile)
-	if err != nil {
-		return err
-	}
 	opts.PodLabels = podLabelsStr
 
 	opts.TopologyAnnotation = g.buildTopologyAnnotation(*opts)
@@ -487,29 +476,8 @@ func (g *GKEOrchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts S
 	return nil
 }
 
-func (g *GKEOrchestrator) hasK8sGPUTarget(computeType, machineType string, profile JobProfile) bool {
-	if profile.K8sPool != nil {
-		return profile.K8sPool.IsGPU
-	}
-	if strings.TrimSpace(profile.GPUResourceName) != "" {
-		return true
-	}
-	if pool, ok := g.findK8sPoolForRequest(computeType, machineType); ok {
-		return pool.IsGPU
-	}
-	if profile.CapacityCount > 0 {
-		return true
-	}
-	target := cmp.Or(strings.TrimSpace(machineType), strings.TrimSpace(computeType))
-	if target == "" {
-		return false
-	}
-	_, isGPU, _ := inferFallbackGPUCount(target)
-	return isGPU
-}
-
-func (g *GKEOrchestrator) resolveK8sGPUWorkloadTolerationResource(computeType, machineType, cpuReq, memReq string, profile JobProfile, isTPU bool) string {
-	if g.mode != orchestrator.TypeK8s || profile.IsCPUMachine || isTPU || strings.TrimSpace(cpuReq) != "" || strings.TrimSpace(memReq) != "" || !g.hasK8sGPUTarget(computeType, machineType, profile) {
+func (g *GKEOrchestrator) resolveK8sGPUWorkloadTolerationResource(computeType, machineType, cpuReq, memReq string, profile k8s.JobProfile, isTPU bool) string {
+	if g.mode != orchestrator.TypeK8s || profile.IsCPUMachine || isTPU || strings.TrimSpace(cpuReq) != "" || strings.TrimSpace(memReq) != "" || !g.client.HasK8sGPUTarget(computeType, machineType, profile) {
 		return ""
 	}
 	return g.resolveGPUResourceName(computeType, machineType, profile)
@@ -545,30 +513,6 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 	return tolerations
 }
 
-func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
-	res := normalizeGPUResourceOrKeep(gpuResourceName)
-	if res == "" {
-		return nil
-	}
-	tolerations := []corev1.Toleration{
-		{
-			Key:      res,
-			Operator: corev1.TolerationOpExists,
-			Effect:   corev1.TaintEffectNoSchedule,
-		},
-	}
-	// NVIDIA GPU Operator and cluster admins commonly taint MIG and time-sliced GPU nodes
-	// with nvidia.com/gpu:NoSchedule rather than the per-profile resource key.
-	if strings.HasPrefix(res, "nvidia.com/") && res != "nvidia.com/gpu" {
-		tolerations = append(tolerations, corev1.Toleration{
-			Key:      "nvidia.com/gpu",
-			Operator: corev1.TolerationOpExists,
-			Effect:   corev1.TaintEffectNoSchedule,
-		})
-	}
-	return tolerations
-}
-
 func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, isTPU bool, gpuResourceName string, consumptionModel string, reservationName string, indent int) (string, error) {
 	var tolerations []corev1.Toleration
 	if g.mode == orchestrator.TypeK8s {
@@ -579,7 +523,7 @@ func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, 
 				Effect:   corev1.TaintEffectNoSchedule,
 			})
 		} else if gpuResourceName != "" {
-			tolerations = append(tolerations, k8sGPUTolerations(gpuResourceName)...)
+			tolerations = append(tolerations, k8s.K8sGPUTolerations(gpuResourceName)...)
 		}
 	} else {
 		// Copy the slice to avoid mutating any shared underlying array returned by GetTolerations
@@ -653,24 +597,6 @@ func (d jobSetTemplateData) RenderBlock(name string, indent int) (string, error)
 		return "", fmt.Errorf("failed to execute base template block %q: %w", name, err)
 	}
 	return k8s.ReindentYAML(indent, buf.String()), nil
-}
-
-func splitYAMLDocuments(content string) ([]string, error) {
-	var docs []string
-	reader := k8syamlutil.NewYAMLReader(bufio.NewReader(strings.NewReader(content)))
-	for {
-		doc, err := reader.Read()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to read YAML document stream: %w", err)
-		}
-		if len(bytes.TrimSpace(doc)) > 0 {
-			docs = append(docs, string(doc))
-		}
-	}
-	return docs, nil
 }
 
 func validatePodSpecVolumes(contextPrefix string, podSpec *corev1.PodSpec) error {
@@ -751,66 +677,9 @@ func validatePodFailureExitCodesRule(contextPrefix string, idx int, req *batchv1
 }
 
 func forEachWorkloadJobSpec(manifestContent string, visit func(kind, jobName string, pfp *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error) error {
-	return forEachWorkloadObject(manifestContent, func(obj workloadManifestObject) error {
-		return visit(obj.kind, obj.jobName, obj.pfp, obj.tmpl)
+	return k8s.ForEachWorkloadObject(manifestContent, func(obj k8s.WorkloadManifestObject) error {
+		return visit(obj.Kind, obj.JobName, obj.Pfp, obj.Tmpl)
 	})
-}
-
-// forEachWorkloadObject is forEachWorkloadJobSpec plus the JobSet/Job object's own ObjectMeta and
-// (for JobSet) each replicatedJob's template annotations, for checks that concern the workload object
-// rather than its pod template.
-func forEachWorkloadObject(manifestContent string, visit func(workloadManifestObject) error) error {
-	docs, err := splitYAMLDocuments(manifestContent)
-	if err != nil {
-		return err
-	}
-	for _, doc := range docs {
-		var meta metav1.TypeMeta
-		if err := k8syaml.Unmarshal([]byte(doc), &meta); err != nil {
-			// splitYAMLDocuments does not validate syntax, so this is where a malformed custom template surfaces.
-			return fmt.Errorf("failed to parse manifest document: %w", err)
-		}
-		switch meta.Kind {
-		case "JobSet":
-			var jsDoc jobSetValidationSpec
-			if err := k8syaml.Unmarshal([]byte(doc), &jsDoc); err != nil {
-				return fmt.Errorf("failed to parse JobSet manifest spec: %w", err)
-			}
-			for i := range jsDoc.Spec.ReplicatedJobs {
-				rj := &jsDoc.Spec.ReplicatedJobs[i]
-				if err := visit(workloadManifestObject{
-					kind:           "JobSet",
-					jobName:        rj.Name,
-					objectMeta:     jsDoc.ObjectMeta,
-					jobLabels:      rj.Template.Labels,
-					jobAnnotations: rj.Template.Annotations,
-					pfp:            rj.Template.Spec.PodFailurePolicy,
-					tmpl:           &rj.Template.Spec.Template,
-				}); err != nil {
-					return err
-				}
-			}
-		case "Job":
-			var jDoc batchv1.Job
-			if err := k8syaml.Unmarshal([]byte(doc), &jDoc); err != nil {
-				return fmt.Errorf("failed to parse Job manifest spec: %w", err)
-			}
-			if err := visit(workloadManifestObject{
-				kind:       "Job",
-				objectMeta: jDoc.ObjectMeta,
-				pfp:        jDoc.Spec.PodFailurePolicy,
-				tmpl:       &jDoc.Spec.Template,
-			}); err != nil {
-				return err
-			}
-		case "Service":
-			var svc corev1.Service
-			if err := k8syaml.Unmarshal([]byte(doc), &svc); err != nil {
-				return fmt.Errorf("failed to parse Service manifest spec: %w", err)
-			}
-		}
-	}
-	return nil
 }
 
 // ValidateJobSetManifest validates JobSet and Job resources in the manifest.
@@ -857,7 +726,7 @@ func pathwaysWorkerBackoffLimit(maxSliceRestarts, nodesPerSlice int) int {
 	return int(min(limit, math.MaxInt32))
 }
 
-func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts ManifestOptions, profile JobProfile) (string, bool, bool, error) {
+func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, bool, bool, error) {
 	cpuLimit, memoryLimit, gpuLimit, tpuLimit, err := g.calculateResourceLimits(opts, profile)
 	if err != nil {
 		logging.Warn("failed to calculate resource limits for Pathways job: %v", err)
@@ -868,7 +737,7 @@ func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts ManifestOptions, pr
 }
 
 // GeneratePathwaysManifest generates the Kubernetes JobSet manifest for a Pathways job.
-func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinition, fullImageName string, profile JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (string, error) {
+func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (string, error) {
 	job.IsPathwaysJob = true
 	var imageNotice string
 	var imageNoticeIsWarning bool
@@ -885,7 +754,7 @@ func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinitio
 		logging.Info("%s", imageNotice)
 	}
 
-	tmpl, baseBlocks, err := k8s.LoadWorkloadTemplate(g.gkeCustomTemplatesPath, k8s.PathwaysJobSetTemplate)
+	tmpl, baseBlocks, err := k8s.LoadWorkloadTemplate(g.client.CustomTemplatesPath, k8s.PathwaysJobSetTemplate)
 	if err != nil {
 		return "", err
 	}
@@ -909,7 +778,7 @@ func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinitio
 		return "", fmt.Errorf("failed to execute pathways jobset template: %w", err)
 	}
 	customHint := ""
-	if g.gkeCustomTemplatesPath != "" {
+	if g.client.CustomTemplatesPath != "" {
 		customHint = pathwaysTemplateExtractHint
 	}
 	if err := validateRenderedPathwaysManifest(buf.String(), opts, customHint); err != nil {
@@ -925,7 +794,7 @@ func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinitio
 	return manifest, nil
 }
 
-func validateRenderedPathwaysManifest(jobSet string, opts ManifestOptions, customHint string) error {
+func validateRenderedPathwaysManifest(jobSet string, opts k8s.ManifestOptions, customHint string) error {
 	if err := validatePathwaysMTCManifest(jobSet, opts); err != nil {
 		return err
 	}
@@ -975,7 +844,7 @@ func extractPathwaysPodTemplates(jobSet string) (workerTmpl, headTmpl *corev1.Po
 }
 
 // validatePathwaysMTCManifest checks that Pathways MTC jobs mount the CSI volume only on worker pods.
-func validatePathwaysMTCManifest(jobSet string, opts ManifestOptions) error {
+func validatePathwaysMTCManifest(jobSet string, opts k8s.ManifestOptions) error {
 	if !opts.GKEMTCEnabled {
 		return nil
 	}
@@ -1004,7 +873,7 @@ func validatePathwaysMTCManifest(jobSet string, opts ManifestOptions) error {
 
 // validatePathwaysSPSManifest checks that an SPS server's pathways-head runs only pathways-rm,
 // which a pathways_jobset.tmpl extracted from an older gcluster version does not do.
-func validatePathwaysSPSManifest(jobSet string, opts ManifestOptions) error {
+func validatePathwaysSPSManifest(jobSet string, opts k8s.ManifestOptions) error {
 	if !opts.Pathways.DeploySPS {
 		return nil
 	}
@@ -1025,7 +894,7 @@ func validatePathwaysSPSManifest(jobSet string, opts ManifestOptions) error {
 
 // warnPathwaysHostNetworkManifest logs a warning when hostNetwork was disabled for
 // --service-account, but a custom or stale pathways_jobset.tmpl still renders hostNetwork: true.
-func warnPathwaysHostNetworkManifest(jobSet string, opts ManifestOptions, hostNetworkEnabled bool) bool {
+func warnPathwaysHostNetworkManifest(jobSet string, opts k8s.ManifestOptions, hostNetworkEnabled bool) bool {
 	if hostNetworkEnabled {
 		return false
 	}
@@ -1054,14 +923,14 @@ func warnPathwaysWorkerRestartPolicy(jobSet string) bool {
 	return false
 }
 
-func (g *GKEOrchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOptions, isTPU bool) string {
-	if opts.IsDynamicSlicing || opts.IsStaticSlicing || opts.isFractionalCPU() || opts.DynamicTPUSlice {
+func (g *GKEOrchestrator) resolveExclusiveTopologyAnnotation(opts k8s.ManifestOptions, isTPU bool) string {
+	if opts.IsDynamicSlicing || opts.IsStaticSlicing || opts.IsFractionalCPU() || opts.DynamicTPUSlice {
 		return ""
 	}
 	if opts.NodesPerSlice <= 1 {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname"
 	}
-	if g.mode == orchestrator.TypeK8s && g.labelScheme() == k8s.SchemeTPUSlice && isTPU {
+	if g.mode == orchestrator.TypeK8s && g.client.LabelScheme() == k8s.SchemeTPUSlice && isTPU {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + k8s.TPUSliceNameLabel
 	}
 	if !opts.OmitGKENodePool && g.hasGKENodePoolLabel(opts.MachineType, opts.K8sPool) {
@@ -1070,7 +939,7 @@ func (g *GKEOrchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOption
 	return ""
 }
 
-func (g *GKEOrchestrator) prepareJobSetTemplateData(opts ManifestOptions, command []string, resourcesYAML string, isTPU, isGPU bool) jobSetTemplateData {
+func (g *GKEOrchestrator) prepareJobSetTemplateData(opts k8s.ManifestOptions, command []string, resourcesYAML string, isTPU, isGPU bool) jobSetTemplateData {
 	exclusiveTopology := g.resolveExclusiveTopologyAnnotation(opts, isTPU)
 
 	workerBackoffLimit := pathwaysWorkerBackoffLimit(opts.Pathways.MaxSliceRestarts, opts.NodesPerSlice)
@@ -1105,7 +974,7 @@ func (g *GKEOrchestrator) prepareJobSetTemplateData(opts ManifestOptions, comman
 
 	return jobSetTemplateData{
 		WorkloadName:                  opts.WorkloadName,
-		Namespace:                     g.namespace,
+		Namespace:                     g.client.Namespace,
 		ClusterName:                   opts.ClusterName,
 		Containers:                    containers,
 		ProjectID:                     opts.ProjectID,
@@ -1169,15 +1038,15 @@ func validateWorkloadTelemetryManifest(manifestContent, collectorImage, workload
 	if collectorImage == "" {
 		return nil
 	}
-	return forEachWorkloadObject(manifestContent, func(obj workloadManifestObject) error {
+	return k8s.ForEachWorkloadObject(manifestContent, func(obj k8s.WorkloadManifestObject) error {
 		prefix := "Job pod template"
-		if obj.kind == "JobSet" {
-			prefix = fmt.Sprintf("replicatedJob %q", obj.jobName)
+		if obj.Kind == "JobSet" {
+			prefix = fmt.Sprintf("replicatedJob %q", obj.JobName)
 		}
-		if err := k8s.ValidateNoManagedWebhookLabel(obj.kind, hint, obj.objectMeta.Labels); err != nil {
+		if err := k8s.ValidateNoManagedWebhookLabel(obj.Kind, hint, obj.ObjectMeta.Labels); err != nil {
 			return err
 		}
-		return k8s.ValidatePodTelemetry(prefix, hint, workloadName, obj.tmpl.Spec, obj.tmpl.Labels)
+		return k8s.ValidatePodTelemetry(prefix, hint, workloadName, obj.Tmpl.Spec, obj.Tmpl.Labels)
 	})
 }
 
@@ -1189,8 +1058,8 @@ func validatePathwaysTelemetryManifest(jobSet, collectorImage, workloadName, hin
 	if err != nil {
 		return err
 	}
-	if err := forEachWorkloadObject(jobSet, func(obj workloadManifestObject) error {
-		return k8s.ValidateNoManagedWebhookLabel(obj.kind, hint, obj.objectMeta.Labels)
+	if err := k8s.ForEachWorkloadObject(jobSet, func(obj k8s.WorkloadManifestObject) error {
+		return k8s.ValidateNoManagedWebhookLabel(obj.Kind, hint, obj.ObjectMeta.Labels)
 	}); err != nil {
 		return err
 	}
@@ -1239,7 +1108,7 @@ func withSidecarNameArg(proxyArgs []string) []string {
 	return append(proxyArgs, "--sidecar_name=external")
 }
 
-func resolveHostNetwork(opts ManifestOptions, isTPU, isGPU, isGKE bool) bool {
+func resolveHostNetwork(opts k8s.ManifestOptions, isTPU, isGPU, isGKE bool) bool {
 	if opts.IsPathwaysJob || isTPU {
 		if isGKE && opts.ServiceAccountName != "" {
 			if opts.NumSlices > 1 {
@@ -1257,7 +1126,7 @@ func resolveHostNetwork(opts ManifestOptions, isTPU, isGPU, isGKE bool) bool {
 	return isGPU
 }
 
-func resolvePathwaysEnv(opts ManifestOptions) (map[string]string, map[string]string) {
+func resolvePathwaysEnv(opts k8s.ManifestOptions) (map[string]string, map[string]string) {
 	proxyEnv := opts.Pathways.ProxyEnv
 	workloadEnv := opts.Env
 	if !opts.IsPathwaysJob || opts.Pathways.DeploySPS {

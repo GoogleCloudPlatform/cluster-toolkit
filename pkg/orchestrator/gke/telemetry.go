@@ -23,19 +23,6 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 )
 
-// isGKE reports whether the orchestrator targets GKE rather than a generic Kubernetes endpoint.
-func (g *GKEOrchestrator) isGKE(projectID string) bool {
-	switch g.mode {
-	case orchestrator.TypeGKE:
-		return true
-	case orchestrator.TypeK8s:
-		return false
-	default:
-		// Programmatic callers constructing GKEOrchestrator directly leave mode unset.
-		return strings.TrimSpace(g.projectID) != "" || strings.TrimSpace(projectID) != ""
-	}
-}
-
 // telemetrySidecarRequested reports whether ML Diagnostics runs as the native collector sidecar: always off GKE,
 // and on GKE only when the user names a collector image (otherwise GKE's managed webhook handles it).
 func (g *GKEOrchestrator) telemetrySidecarRequested(job orchestrator.JobDefinition) bool {
@@ -109,7 +96,7 @@ func (g *GKEOrchestrator) resolveTelemetryCollector(job orchestrator.JobDefiniti
 	}
 	if img == "" {
 		var err error
-		if img, err = k8s.DiscoverTelemetryImage(g.usableKubeClient(), job.MachineType); err != nil {
+		if img, err = k8s.DiscoverTelemetryImage(g.client.UsableKubeClient(), job.MachineType); err != nil {
 			return "", 0, err
 		}
 	}
