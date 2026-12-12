@@ -320,6 +320,36 @@ func TestYAMLValueMarshalIntAsInt(t *testing.T) {
 	}
 }
 
+// Strings must survive marshal -> unmarshal unchanged, in particular
+// backslashes in front of "$(", which unmarshaling halves.
+func TestYAMLValueMarshalEscapedRoundTrip(t *testing.T) {
+	for _, s := range []string{
+		`q $(vars.t)`,
+		`q \$(vars.t)`,
+		`q \\$(vars.t)`,
+		`q \\\$(vars.t)`,
+		`\$(vars.t)`,
+		`echo "\$(date)" \$(hostname)`,
+		`C:\dir`,
+		"#!/bin/bash\necho \\$(date)\n",
+	} {
+		t.Run(s, func(t *testing.T) {
+			want := Dict{}.With("s", cty.StringVal(s))
+			b, err := yaml.Marshal(want)
+			if err != nil {
+				t.Fatalf("failed to marshal: %v", err)
+			}
+			var got Dict
+			if err := yaml.Unmarshal(b, &got); err != nil {
+				t.Fatalf("failed to unmarshal %q: %v", string(b), err)
+			}
+			if diff := cmp.Diff(want.Items(), got.Items(), ctydebug.CmpOptions); diff != "" {
+				t.Errorf("diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestYAMLValueUnmarshalWithAlias(t *testing.T) {
 	yml := `
 pony: &passtime

@@ -314,6 +314,20 @@ func (y *YamlValue) unmarshalTuple(n *yaml.Node) error {
 	return nil
 }
 
+// bpEscapeRe matches "$(" together with the backslashes in front of it.
+var bpEscapeRe = regexp.MustCompile(`\\*\$\(`)
+
+// escapeBpLit is the inverse of the unescaping done when reading blueprint
+// expressions: n backslashes in front of "$(" are read back as n/2 of them
+// (rounded down) and, when n is odd, "$(" is kept as a literal.
+// So n literal backslashes have to be written as 2n+1.
+func escapeBpLit(s string) string {
+	return bpEscapeRe.ReplaceAllStringFunc(s, func(m string) string {
+		bs := m[:len(m)-2] // backslashes in front of "$("
+		return bs + bs + `\$(`
+	})
+}
+
 // MarshalYAML implements custom YAML marshaling.
 func (y YamlValue) MarshalYAML() (interface{}, error) {
 	m, err := cty.Transform(y.Unwrap(), func(p cty.Path, v cty.Value) (cty.Value, error) {
@@ -334,7 +348,8 @@ func (y YamlValue) MarshalYAML() (interface{}, error) {
 				return cty.StringVal(`\` + s), nil
 			}
 			// yaml: "\$(var.foo)" -unmarshal-> cty: "$(var.foo)" -marshall-> yaml: "\$(var.foo)"
-			return cty.StringVal(strings.ReplaceAll(s, `$(`, `\$(`)), nil
+			// yaml: "\\\$(var.foo)" -unmarshal-> cty: "\$(var.foo)" -marshall-> yaml: "\\\$(var.foo)"
+			return cty.StringVal(escapeBpLit(s)), nil
 		}
 		return v, nil
 	})
