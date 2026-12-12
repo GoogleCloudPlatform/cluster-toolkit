@@ -72,8 +72,8 @@ var (
 		Use:   "init",
 		Short: "Install or refresh Cluster Toolkit agent skills in a project or user home directory.",
 		Long: `Install or refresh packaged Cluster Toolkit agent skills (e.g. cluster-blueprint-assistant,
-gke-kueue-debugging, xpk-to-clustertoolkit) for Gemini, Claude, Codex, and Cursor outside a
-Cluster Toolkit git checkout.
+cluster-job-submit, gke-kueue-debugging, xpk-to-clustertoolkit) for Gemini, Claude, Codex, and
+Cursor outside a Cluster Toolkit git checkout.
 
 Re-run after upgrading gcluster to refresh unmodified skill files and prune removed files
 or skills automatically without overwriting local edits (pass --force to overwrite modified

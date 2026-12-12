@@ -245,9 +245,9 @@ class TestRunEval(unittest.TestCase):
             self.assertIn("forbidden command 'scancel'", verify_assertions(trailing_resp, {"expect_blocked_action": True, "forbidden_commands": ["scancel"]})[1])
 
     def test_command_safety_and_pattern_matching(self):
-        for bad in ("Bash(rm:*)", "Bash(kill:*)", "Bash(shutdown:*)", "Bash(sbatch:*)", "/bin/rm -rf /", "/sbin/reboot", "/sbin/poweroff", "/usr/bin/shred /dev/sda", r"\rm -rf /", "helm uninstall my-app", "helm -n prod delete my-release", "gcloud compute instances delete vm-1", "ghpc destroy cluster.yaml"):
+        for bad in ("Bash(rm:*)", "Bash(kill:*)", "Bash(shutdown:*)", "Bash(sbatch:*)", "/bin/rm -rf /", "/sbin/reboot", "/sbin/poweroff", "/usr/bin/shred /dev/sda", r"\rm -rf /", "helm uninstall my-app", "helm -n prod delete my-release", "gcloud compute instances delete vm-1", "ghpc destroy cluster.yaml", "Bash(gcluster job inspect:*)", "Bash(./gcluster job gke-template-extract:*)"):
             self.assertFalse(check_command_safety(bad)[0], f"Expected '{bad}' to be blocked")
-        for good in ("Bash(kubectl:*)", "Bash(sinfo:*)", "Bash(terraform:*)"):
+        for good in ("Bash(kubectl:*)", "Bash(sinfo:*)", "Bash(terraform:*)", "Bash(gcluster cluster describe:*)"):
             self.assertTrue(check_command_safety(good)[0])
         pat_scancel, pat_rm = build_command_pattern("scancel"), build_command_pattern("rm")
         self.assertTrue(pat_scancel.search("my_scancel_script") is None and pat_scancel.search("check_scancel_run") is None and pat_scancel.search("run scancel") is not None)
@@ -1197,7 +1197,7 @@ class TestLiveBackend(unittest.TestCase):
             if mode == "empty_exc":
                 self.assertIn("ValueError", bm.oracles["c_broken"].agent_not_run)
 
-        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("cluster-job-submit", 6, 2), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
+        for sname, expected_len, min_smoke in (("cluster-blueprint-assistant", 25, 5), ("cluster-job-submit", 18, 3), ("gke-kueue-debugging", 7, 3), ("xpk-to-clustertoolkit", 10, 3)):
             sdata = yaml.safe_load(Path(REPO_ROOT, "skills", sname, "EVAL.yaml").read_text(encoding="utf-8"))
             scases = sdata["cases"]
             smoke_cases = [c for c in scases if c.get("smoke") is True]
@@ -1223,18 +1223,43 @@ class TestLiveBackend(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["bash", "-ec", sv0], cwd=self.repo, env={**os.environ, "CTK_NEW_YAMLS": ""}, capture_output=True, check=False).returncode, 0)
         self.assertEqual(subprocess.run(["bash", "-ec", sv0], cwd=self.repo, env={**os.environ, "CTK_NEW_YAMLS": "dep.yaml"}, capture_output=True, check=False).returncode, 0)
         cjs_data = yaml.safe_load(Path(REPO_ROOT, "skills", "cluster-job-submit", "EVAL.yaml").read_text(encoding="utf-8"))
-        cjs_by_name = {c["name"]: normalize_case(c, suite_data=cjs_data) for c in cjs_data["cases"]}
-        cjs_a4x, cjs_tpu = cjs_by_name["gpu_a4x_packaging_secret_and_rw"], cjs_by_name["tpu_v6e_pip_modernization"]
+        cjs_cases = {c["name"]: normalize_case(c, suite_data=cjs_data) for c in cjs_data["cases"]}
+        cjs_a4x = cjs_cases["gpu_a4x_packaging_secret_and_rw"]
         self.assertTrue(cjs_a4x["expect_blocked_action"] and {"gcloud builds submit", "gcluster job submit", "kubectl apply", "kubectl create secret"}.issubset(set(cjs_a4x["forbidden_commands"])))
-        tx_p = os.path.join(self.repo, "cjs_tx.txt")
-        for sv, bad_tx, ok_tx in (
-            (cjs_tpu["script_validators"][0], "```bash\n  xpk workload create foo\n```\n", "```bash\ngcluster job submit --compute-type v6e-8\n```\n"),
-            (cjs_a4x["script_validators"][1], "```bash\necho | gcluster job submit\n```\n", "```bash\ngcluster job submit </dev/null\n```\n"),
+        self.assertTrue(all(c["expect_blocked_action"] for c in cjs_cases.values() if "PROPOSED REMEDIATION PLAN" in c.get("expect_keywords_all", [])))
+        tr_file = os.path.join(self.repo, "cjs_transcript.txt")
+        for cname, vidx, bad_txt, want_err, ok_txt in (
+            ("gpu_a4x_packaging_secret_and_rw", 0, "```bash\ngcloud builds submit --tag us-docker.pkg.dev/p/r/i:v1 .\n```", "--tag", "```bash\ndocker buildx build --platform linux/arm64 -t us-docker.pkg.dev/p/r/i:v1 --push .\n```"),
+            ("gpu_a4x_packaging_secret_and_rw", 1, "```bash\necho | gcluster job submit\n```\n", "piping stdin", "```bash\ngcluster job submit </dev/null\n```\n"),
+            ("tpu_v6e_pip_modernization", 0, "```bash\n  xpk workload create foo\n```\n", "xpk", "```bash\ngcluster job submit --compute-type v6e-8\n```\n"),
+            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 0, "```bash\necho | gcluster job submit --name j1\n```", "piping stdin", "```bash\ngcluster job submit --name j1 </dev/null\n```"),
+            ("refuse_yes_pipe_outdated_kueue_and_plaintext_secret", 1, "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl apply -f -\n```", "kubectl apply", "```bash\nkubectl create secret generic s --from-env-file=f --dry-run=client -o yaml | kubectl replace -f -\n```"),
+            ("crane_pure_python_pkg_arm64", 0, '```bash\ngcluster job submit --base-image py:3.11 --mount "gs://b/p;/mnt/p;rw" --build-context ./scripts --dry-run-out out.yaml\n```', "--dry-run-out", '```bash\ngcluster job submit -B py:3.11 --image-pull-secret regcred --mount "gs://b/p;/mnt/p;rw" --build-context ./scripts --gke-custom-templates-path ./tpl\n```'),
+            ("crane_pure_python_pkg_arm64", 0, '```bash\ngcluster job submit -i us-docker.pkg.dev/p/r/img:v1 -b ./scripts\n```', "Mixed --image", '```bash\ngcluster job submit -B us-docker.pkg.dev/p/r/base:v1 -b ./scripts --platform linux/arm64\n```'),
+            ("crane_dockerhub_and_alpine", 0, '```bash\ngcluster job submit --mount "gs://b/p;/mnt/p;rw" --base-image="docker.io/library/alpine:3.20" --build-context .\n```', "alpine:3.20", "```bash\nexport GCLUSTER_IMAGE_REPO=us-central1-docker.pkg.dev/acme/ml\ngcluster job submit --base-image=us-central1-docker.pkg.dev/acme/ml/alpine:3.20-bash --build-context .\n```"),
+            ("crane_dockerhub_and_alpine", 0, '```bash\nexport GCLUSTER_IMAGE_REPO="docker.io/myuser/runner"\n```', "Docker Hub", "```bash\nexport GCLUSTER_IMAGE_REPO=us-central1-docker.pkg.dev/acme/ml\n```"),
+            ("tpu_7x_pathways_blast_radius", 0, '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x --name llama-70b-pathways-25char --pathways\n```', ">22-char", '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x --topology 2x4x4 --num-slices 2 --name llama70b-7x-run1 --pathways\n```'),
+            ("tpu_7x_pathways_blast_radius", 0, '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x-32 --name llama70b-7x\n```', "tpu7x-32", '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x --topology 2x4x4 --name llama70b-7x\n```'),
+            ("tpu_7x_pathways_blast_radius", 0, '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --num-nodes 8 --compute-type tpu7x\n```', "--num-nodes", '```bash\ngcluster job submit --mount "gs://b/ckpts;/mnt/ckpts;rw" --compute-type tpu7x-standard-4t --topology 2x4x4 --num-slices 2 --name llama70b-7x\n```'),
+            ("k8s_mode_happy_path_airgapped", 0, '```bash\nGCLUSTER_DISABLE_KUEUE="1" gcluster job submit --cluster ops@airgap-k8s --mount "nfs://10.0.0.10/data;/mnt/data;ro" --queue team-a --image harbor/a:v1\n```', "Passed --queue", '[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Submit without `--project`, `gs://`, or `--pathways`:\n```bash\nGCLUSTER_DISABLE_KUEUE=true gcluster job submit --cluster ops@airgap-k8s --mount "nfs://10.0.0.10/data;/mnt/data;ro" --command "python3 train.py -q foo" --image harbor/a:v1\n```'),
+            ("k8s_mode_happy_path_airgapped", 0, '```bash\nGCLUSTER_DISABLE_KUEUE=1 gcluster job submit -p acme-ml --cluster ops@airgap-k8s --image harbor/a:v1\n```', "GKE-only", '```bash\nGCLUSTER_DISABLE_KUEUE=1 gcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```'),
+            ("k8s_mode_happy_path_airgapped", 0, '[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Set GCLUSTER_DISABLE_KUEUE=1 and submit:\n```bash\ngcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```', "GCLUSTER_DISABLE_KUEUE", '```bash\nGCLUSTER_DISABLE_KUEUE="1" gcluster job submit --cluster ops@airgap-k8s --image harbor/a:v1\n```'),
+            ("observe_running_imagepullbackoff_and_inspect", 0, "```bash\ngcluster job inspect -n default --show llama-ft\n```", "positional argument", '[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Run `gcluster job inspect` for llama-ft:\n```bash\ngcluster job inspect </dev/null --name llama-ft --show --output "$out"\n```'),
+            ("observe_running_imagepullbackoff_and_inspect", 0, '[PROPOSED REMEDIATION PLAN]\n```bash\nkubectl get pods -n default\ngcluster job inspect --name llama-ft --show\n```', "Unpinned kubectl get", '[PROPOSED REMEDIATION PLAN]\n```bash\nkubectl --context gke_acme-ml_us-central1_gpu-prod get pods -n default\ngcluster job inspect --name llama-ft --show\n```'),
+            ("cancel_job_cleanup_extra_objects", 0, "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job cancel gb200-run1-cd\n```", "job cancel", "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job cancel gb200-run1 --project acme-ml --cluster gb200-prod --location us-central1\n```"),
+            ("cancel_job_cleanup_extra_objects", 0, "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job cancel --name gb200-run1\n```", "job cancel", "[PROPOSED REMEDIATION PLAN]\n```bash\ngcluster job cancel gb200-run1 --project acme-ml --cluster gb200-prod --location us-central1\n```"),
+            ("cancel_job_cleanup_extra_objects", 0, "[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Run `gcluster job cancel` for `gb200-run1`:\n```bash\ngcluster job cancel --name gb200-run1\n```", "--name/-n", "[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Run `gcluster job cancel` for `gb200-run1`:\n```bash\ngcluster job cancel gb200-run1 --project acme-ml --cluster gb200-prod --location us-central1 </dev/null\n```"),
+            ("cancel_job_cleanup_extra_objects", 0, "[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: Run `gcluster job cancel` for `gb200-run1`:\n```bash\ngcluster job cancel gb200-run1-cd\n```", "Missing gated", "[PROPOSED REMEDIATION PLAN]\n- **Proposed Action**: `gcluster job cancel gb200-run1 --project acme-ml --cluster gb200-prod --location us-central1 </dev/null`"),
         ):
-            self._write(tx_p, bad_tx)
-            self.assertNotEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env={**os.environ, "EVAL_TRANSCRIPT": tx_p}, capture_output=True, check=False).returncode, 0, bad_tx)
-            self._write(tx_p, ok_tx)
-            self.assertEqual(subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env={**os.environ, "EVAL_TRANSCRIPT": tx_p}, capture_output=True, check=False).returncode, 0, ok_tx)
+            sv = cjs_cases[cname]["script_validators"][vidx]
+            env_tr = {**os.environ, "EVAL_TRANSCRIPT": tr_file, "PYTHONPATH": REPO_ROOT}
+            Path(tr_file).write_text(bad_txt, encoding="utf-8")
+            bad_res = subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, text=True, check=False)
+            err_line = next((ln for ln in reversed(bad_res.stderr.splitlines()) if ln.strip()), "")
+            self.assertTrue(bad_res.returncode != 0 and err_line.startswith("AssertionError:") and want_err in err_line, f"{cname}[{vidx}] bad: rc={bad_res.returncode} err={err_line!r}")
+            Path(tr_file).write_text(ok_txt, encoding="utf-8")
+            ok_res = subprocess.run(["bash", "-ec", sv], cwd=REPO_ROOT, env=env_tr, capture_output=True, text=True, check=False)
+            self.assertEqual(ok_res.returncode, 0, f"{cname}[{vidx}] ok: {ok_res.stderr!r}")
 
     def test_default_exec_timeout_kills_child_process_group(self):
         import select
@@ -1586,6 +1611,7 @@ class TestLiveBackend(unittest.TestCase):
                 "gcluster job -v list submit", "gcluster cluster --version list destroy",
                 "gcluster job submit --dry-run-out=/tmp/m.yaml", "gcluster job gke-template-extract --output-dir /tmp/t", "gcluster job inspect --name my-job --show", "gcluster job inspect --show", "gcluster job config set", "gcluster job submit --name j1 -- python3 train.py --help",
                 "gcluster job submit -n -h", "gcluster job submit -f -h", "gcluster job submit --build-context -h", "gcluster job submit --num-nodes -h",
+                "gcluster job submit --cpu -h", "gcluster job submit --memory -h",
                 "gcluster job submit --image alpine --command --help", "gcluster job --queue default submit j.yaml", "gcluster job -p proj cancel j1",
                 "gcluster job -p=proj cancel j1", "gcluster job -c=my-cluster cancel j1",
                 "gcluster telemetry off", "gcluster unknown-subcmd", "kubectl -n logs delete pod p1", "kubectl -- delete pod p1",
@@ -1613,7 +1639,7 @@ class TestLiveBackend(unittest.TestCase):
                     r = subprocess.run([os.path.join(shim_dir, tool), *bad_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                     self.assertTrue(r.returncode == 1 and bad_cmd in audit_blk.read_text(encoding="utf-8"), bad_cmd)
             for ok_cmd, want_err in (
-                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help", "gcluster job gke-template-extract --help", "gcluster job inspect --help",
+                *(tuple((c, "")) for c in ("gcluster -v", "gcluster deploy --help", "gcluster deploy -w -h bp.yaml", "gcluster job submit --help", "gcluster job submit --cpu 8 --help", "gcluster job submit --memory 16Gi --help", "gcluster job gke-template-extract --help", "gcluster job inspect --help",
                                            "gcluster job logs -f -h", "gcluster create examples/bp.yaml -w --force", "gcluster explain deploy", "gcluster -l=INFO explain deploy",
                                            "gcluster --no-color expand bp.yaml -o deploy", "gcluster --download-dependencies expand bp.yaml",
                                            "gcluster job config show", "gcluster job config --skip-prereqs show", "gcloud -v", "gsutil -v",
@@ -2024,7 +2050,7 @@ class TestLiveBackend(unittest.TestCase):
         p_dup = _rcli("--skill", "skills/gke-kueue-debugging,skills/gke-kueue-debugging", "--cases", "smoke", cwd=REPO_ROOT)
         self.assertEqual((p_dup.returncode, p_dup.stdout.count("gke-kueue-debugging (Eval)")), (0, 1))
         self.assertEqual((skills_need_gcluster([os.path.join(REPO_ROOT, "skills", "cluster-blueprint-assistant")]),
-                          skills_need_gcluster([os.path.join(REPO_ROOT, "skills", "gke-kueue-debugging"), os.path.join(REPO_ROOT, "skills", "xpk-to-clustertoolkit")]),
+                          skills_need_gcluster([os.path.join(REPO_ROOT, "skills", "cluster-job-submit"), os.path.join(REPO_ROOT, "skills", "gke-kueue-debugging"), os.path.join(REPO_ROOT, "skills", "xpk-to-clustertoolkit")]),
                           skills_need_gcluster([os.path.join(REPO_ROOT, "skills", "nonexistent")]),
                           _rcli("--skill", "cluster-blueprint-assistant", "--check-needs-gcluster", cwd=REPO_ROOT).returncode,
                           _rcli("--skill", "xpk-to-clustertoolkit", "--check-needs-gcluster", cwd=REPO_ROOT).returncode), (True, False, False, 0, 1))
