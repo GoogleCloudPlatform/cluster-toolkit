@@ -164,7 +164,11 @@ func (c *Client) cancelFallbackOrReportNotFound(namespace, name, actionVerb stri
 // JobSet API is absent (NoMatch) or the JobSet object is NotFound. It reads each object first and requires
 // label gcluster.google.com/workload=<name> so unrelated same-named objects are never deleted.
 func (c *Client) CancelFallbackBatchJob(namespace, name string) (bool, string, []string, error) {
-	jobObj, err := c.KubeClient.GetResource(JobGVR, namespace, name)
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		return false, "", nil, err
+	}
+	jobObj, err := kc.GetResource(JobGVR, namespace, name)
 	if err != nil {
 		if !IsNotFoundOrNoMatchError(err) {
 			return false, "", nil, fmt.Errorf("failed to inspect batch/v1 Job %q in namespace %q before fallback cancel: %w", name, namespace, err)
@@ -191,7 +195,7 @@ func (c *Client) CancelFallbackBatchJob(namespace, name string) (bool, string, [
 		verb = "Cleanup"
 	}
 	ownClaims := collectClaimNames(jobObj.Object)
-	if err := c.KubeClient.DeleteResource(JobGVR, namespace, name, preconditionsFor(jobObj, false)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kc.DeleteResource(JobGVR, namespace, name, preconditionsFor(jobObj, false)); err != nil && !apierrors.IsNotFound(err) {
 		return false, "", nil, fmt.Errorf("failed to delete batch/v1 Job %q in namespace %q: %w", name, namespace, err)
 	}
 	if _, svcErr := c.deleteOwnedFallbackService(namespace, name); svcErr != nil {

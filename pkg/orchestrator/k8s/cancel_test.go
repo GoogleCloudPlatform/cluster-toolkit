@@ -678,3 +678,12 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 		}
 	})
 }
+
+func TestCancelFallbackBatchJob_UninitializedClient(t *testing.T) {
+	t.Parallel()
+	c := newTestClient()
+	deleted, verb, claims, err := c.CancelFallbackBatchJob("default", "my-job")
+	if err == nil || deleted || verb != "" || len(claims) != 0 {
+		t.Fatalf("CancelFallbackBatchJob(uninitialized) = (%v, %q, %v, %v), want error without panic", deleted, verb, claims, err)
+	}
+}
