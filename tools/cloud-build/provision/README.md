@@ -26,9 +26,9 @@ Cloud Build logs bucket:
   `PR-Go-1-26-build-test`, `PR-ofe-venv`, `PR-skills-smoke-eval`, and
   `PR-test-skills-full-eval`.
 - **Keep on the default/privileged Cloud Build logs buckets:** `DAILY-*`,
-  `WEEKLY-*`, `PR-test-*`, and `PR-OFE-test` (builds that access Secret
-  Manager or provision/clean up GCP infrastructure, so unprivileged PR check
-  service accounts cannot read or modify their logs).
+  `WEEKLY-*`, `PR-test-*`, `PR-OFE-test`, and `PR-k8s-kind-e2e` (builds that
+  access Secret Manager or provision/clean up GCP infrastructure, so
+  unprivileged PR check service accounts cannot read or modify their logs).
 
 Create the dedicated bucket before enabling `logsBucket` on PR check builds
 (Cloud Build requires the bucket to exist without a retention policy):
@@ -185,6 +185,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 | Name | Source | Version |
 | ---- | ------ | ------- |
 | <a name="module_daily_image_test_runner_schedule"></a> [daily\_image\_test\_runner\_schedule](#module\_daily\_image\_test\_runner\_schedule) | ./trigger-schedule | n/a |
+| <a name="module_daily_k8s_kind_e2e_schedule"></a> [daily\_k8s\_kind\_e2e\_schedule](#module\_daily\_k8s\_kind\_e2e\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_filestore_schedule"></a> [daily\_project\_cleanup\_filestore\_schedule](#module\_daily\_project\_cleanup\_filestore\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_schedule"></a> [daily\_project\_cleanup\_schedule](#module\_daily\_project\_cleanup\_schedule) | ./trigger-schedule | n/a |
 | <a name="module_daily_project_cleanup_slurm_schedule"></a> [daily\_project\_cleanup\_slurm\_schedule](#module\_daily\_project\_cleanup\_slurm\_schedule) | ./trigger-schedule | n/a |
@@ -196,6 +197,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 
 | Name | Type |
 | ---- | ---- |
+| [google_cloudbuild_trigger.daily_k8s_kind_e2e](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup_filestore](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_project_cleanup_slurm](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
@@ -204,6 +206,7 @@ the gated build YAMLs are merged onto `main` (and picked up by any active
 | [google_cloudbuild_trigger.hotfix_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.image_build_test_runner](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_go_build_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
+| [google_cloudbuild_trigger.pr_k8s_kind_e2e](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_venv](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_skills_smoke_eval](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
