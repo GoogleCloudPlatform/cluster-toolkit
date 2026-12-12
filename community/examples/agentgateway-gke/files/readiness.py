@@ -75,10 +75,10 @@ def ready(get, namespace, stage):
             version = crd["metadata"].get("annotations", {}).get(
                 "gateway.networking.k8s.io/bundle-version", ""
             )
-            if not re.fullmatch(r"v?1\.[456]\.\d+", version):
+            if not re.fullmatch(r"v?1\.[567]\.\d+", version):
                 raise ValueError(
                     f"Unsupported or unknown Gateway API bundle: {version!r}; "
-                    "this blueprint requires 1.4–1.6. Check agentgateway compatibility: "
+                    "this blueprint requires 1.5–1.7. Check agentgateway compatibility: "
                     "https://agentgateway.dev/docs/kubernetes/latest/release-notes/versions/"
                 )
         return condition(get("/apis/gateway.networking.k8s.io/v1/gatewayclasses/gke-l7-rilb"), "Accepted")

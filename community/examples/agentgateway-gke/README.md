@@ -59,7 +59,7 @@ Certificate Manager, Cloud Armor, or Secret Manager CSI.
 | Component | Configuration |
 | --- | --- |
 | GKE | `1.35.` version prefix, Regular release channel |
-| Gateway API | GKE-managed Standard CRDs. A v1.4–1.6 CRD bundle is required. |
+| Gateway API | GKE-managed Standard CRDs. A v1.5–1.7 CRD bundle is required. |
 | agentgateway CRDs and controller | Both Helm charts use the blueprint’s `agentgateway_version` |
 | Readiness and smoke client | `python:3.12.12-slim` |
 | Gemini model | Configurable model and location; defaults `gemini-2.5-flash`, `global` |
