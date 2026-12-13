@@ -20,7 +20,7 @@ terraform {
     }
   }
   provider_meta "google" {
-    module_name = "blueprints/terraform/hpc-toolkit:ocs-qmaster/v1.109.0"
+    module_name = "blueprints/terraform/hpc-toolkit:ocs-qmaster/v1.110.0"
   }
 
   required_version = ">= 1.12.2"

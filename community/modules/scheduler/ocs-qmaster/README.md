@@ -322,7 +322,7 @@ are in another one than the qmaster host, add its range there with an
 
 ## Support
 
-The Cluster Toolkit team maintains the wrapper around Open Cluster Scheduler.
+This is a community-maintained module.
 For questions about the scheduler itself, see its [repository][ocs].
 
 ## License

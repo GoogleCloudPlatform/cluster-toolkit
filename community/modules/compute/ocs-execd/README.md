@@ -125,7 +125,7 @@ installation first calls `/usr/local/sbin/ocs-wait-ready`.
 
 ## Support
 
-The Cluster Toolkit team maintains the wrapper around Open Cluster Scheduler.
+This is a community-maintained module.
 For questions about the scheduler itself, see its [repository][ocs].
 
 ## License
