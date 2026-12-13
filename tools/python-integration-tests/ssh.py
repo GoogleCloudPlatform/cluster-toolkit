@@ -39,7 +39,7 @@ class SSHManager:
 
     def get_available_port(self):
         sock = socket.socket()
-        sock.bind(('', 0))
+        sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
         sock.close()
         return port

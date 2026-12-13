@@ -791,12 +791,12 @@ func validateSlurmClusterName(bp Blueprint) error {
 
 // ExportToClusterDirectorEnabled returns whether Cluster Director export is enabled
 // at the top level of the blueprint (`export_to_cluster_director` field).
-// Export is opt-in, so it defaults to false when not set.
+// Export is opt-out, so it defaults to true when not set.
 func (bp *Blueprint) ExportToClusterDirectorEnabled() bool {
 	if bp.ExportToClusterDirector != nil {
 		return *bp.ExportToClusterDirector
 	}
-	return false
+	return true
 }
 
 // SetExportToClusterDirector overrides the top-level `export_to_cluster_director`

@@ -1,0 +1,60 @@
+{
+  "schema_version": "v1",
+  "timestamp": "2026-12-04T17:59:04Z",
+  "journey_id": "36dac5c5-c23e-4655-9597-80a61ec0dbdd",
+  "report_type": "RECOVERY_REPORT",
+  "journey_status": "OPEN",
+  "latest_detection_result": {
+    "status": "UNHEALTHY",
+    "pass_count": 67,
+    "no_result_count": 0,
+    "fail_count": 1,
+    "failed_checks": [
+      {
+        "test_id": "dsx-hv-passive-check",
+        "checks": [
+          {
+            "entity": {
+              "node": {}
+            },
+            "check_id": "gpu_xid_119",
+            "result": "FAIL",
+            "values": {
+              "xid_counts": {
+                "119": 1
+              }
+            },
+            "messages": [
+              "GPU Xid 119 detected: GSP RPC timeout."
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "latest_diagnostic_result": {
+    "verdicts": [
+      {
+        "target": {
+          "node": {}
+        },
+        "failures": [
+          "gpu_xid_119"
+        ]
+      }
+    ]
+  },
+  "recovery_guide": {
+    "action_id": "reboot-os",
+    "targets": [
+      {
+        "node": {}
+      }
+    ],
+    "recovery_command": "sudo systemctl reboot",
+    "next_validation_suite_on_return": [
+      "passive-suite"
+    ],
+    "customer_message": "Detected gpu_xid_119 on the node. Follow these steps: (1) Drain the node and stop running GPU workloads. (2) Run the command listed in 'recovery_command' field. (3) After the command completes and the instance is back up, run 'sudo gpu-health-recovery run' again with the same flags as this run, adding or updating --resume-after-recovery=reboot-os, to re-validate GPU health."
+  }
+}

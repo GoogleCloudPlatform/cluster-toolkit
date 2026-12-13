@@ -28,6 +28,8 @@ substitutions:
 timeout: 86400s
 queueTtl: 86400s  # 24hr
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
+options:
+  substitutionOption: ALLOW_LOOSE
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -44,6 +46,9 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'CHS_REPO', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
@@ -51,7 +56,7 @@ steps:
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
     OPTIONS_BUCKET="hpc-ctk1357"
 
-    if [ "$_TEST_PREFIX" = "hotfix-" ]; then
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""

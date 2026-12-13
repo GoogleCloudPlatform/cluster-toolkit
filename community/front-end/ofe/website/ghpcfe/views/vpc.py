@@ -615,11 +615,11 @@ class BackendDestroyVPC(BackendAsyncView):
                     f"Cannot destroy VPC - unexpected error ({err})",
                 )
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(reverse("vpc-destroy", kwargs={"pk": pk}))
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)

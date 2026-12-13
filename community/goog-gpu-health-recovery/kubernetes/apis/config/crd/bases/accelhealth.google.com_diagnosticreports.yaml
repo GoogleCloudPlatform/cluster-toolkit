@@ -1,0 +1,142 @@
+# Copyright 2026 "Google LLC"
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: diagnosticreports.accelhealth.google.com
+spec:
+  group: accelhealth.google.com
+  names:
+    kind: DiagnosticReport
+    listKind: DiagnosticReportList
+    plural: diagnosticreports
+    shortNames:
+    - drep
+    singular: diagnosticreport
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              target:
+                properties:
+                  nodeName:
+                    type: string
+                  partitionID:
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of nodeName or partitionID must be specified
+                  rule: (has(self.nodeName) && size(self.nodeName) > 0) != (has(self.partitionID)
+                    && size(self.partitionID) > 0)
+            required:
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: DiagnosticReportSpec is immutable once created
+              rule: self == oldSelf
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              results:
+                items:
+                  properties:
+                    diagnosticName:
+                      type: string
+                    errorCode:
+                      type: string
+                    lastRunTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    metrics:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    outcome:
+                      enum:
+                      - Passed
+                      - Failed
+                      - Unknown
+                      - Preempted
+                      type: string
+                  required:
+                  - diagnosticName
+                  - lastRunTime
+                  - outcome
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - diagnosticName
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,22 @@
+{
+  "schema_version": "v1",
+  "response": {
+    "plugin_version": "<PLUGIN_VERSION>",
+    "measurements": [
+      {
+        "check_id": "emergent_maintenance_pending",
+        "entity": {
+          "node": {}
+        },
+        "values": {
+          "maintenance_status": "PENDING",
+          "maintenance_type": "UNSCHEDULED",
+          "can_reschedule": true,
+          "emergent_maintenance_pending": true
+        },
+        "messages": []
+      }
+    ],
+    "raw_output": "{\"source\":\"mds\",\"upcoming_maintenance\":\"{\\\"can_reschedule\\\":\\\"true\\\",\\\"latest_window_start_time\\\":\\\"2026-11-05T02:00:00Z\\\",\\\"maintenance_status\\\":\\\"PENDING\\\",\\\"type\\\":\\\"UNSCHEDULED\\\",\\\"window_end_time\\\":\\\"2026-11-05T04:00:00Z\\\",\\\"window_start_time\\\":\\\"2026-11-05T02:00:00Z\\\"}\"}"
+  }
+}
