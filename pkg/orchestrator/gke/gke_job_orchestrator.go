@@ -295,18 +295,11 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *StorageManager, job o
 }
 
 func validatePathwaysPreflight(p orchestrator.PathwaysJobDefinition) error {
-	if err := validatePathwaysSidecarEnv(p); err != nil {
+	if err := orchestrator.ValidatePathwaysSidecarEnv(len(p.SidecarEnv) > 0, p.ColocatedPythonSidecarImage); err != nil {
 		return err
 	}
 	_, _, _, err := resolvePathwaysImages(p)
 	return err
-}
-
-func validatePathwaysSidecarEnv(p orchestrator.PathwaysJobDefinition) error {
-	if len(p.SidecarEnv) > 0 && strings.TrimSpace(p.ColocatedPythonSidecarImage) == "" {
-		return fmt.Errorf("--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image")
-	}
-	return nil
 }
 
 func (g *GKEOrchestrator) finishJobSubmission(job orchestrator.JobDefinition) error {

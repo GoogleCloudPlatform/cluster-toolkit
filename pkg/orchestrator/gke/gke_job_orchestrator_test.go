@@ -6358,18 +6358,6 @@ func TestValidateSubmitLocalPreflight_CPURequests(t *testing.T) {
 			job:     orchestrator.JobDefinition{ComputeType: "v5lite-8", CPURequest: "4"},
 			wantErr: "not accelerator compute type \"v5lite-8\"",
 		},
-		{
-			name: "Pathways sidecar env without sidecar image fails locally",
-			job: orchestrator.JobDefinition{
-				ComputeType:   "v6e-8",
-				IsPathwaysJob: true,
-				Pathways: orchestrator.PathwaysJobDefinition{
-					GCSLocation: "gs://pw-bkt",
-					SidecarEnv:  map[string]string{"FOO": "bar"},
-				},
-			},
-			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockExec := NewMockExecutor(nil)
@@ -6377,6 +6365,54 @@ func TestValidateSubmitLocalPreflight_CPURequests(t *testing.T) {
 			sm := &StorageManager{orchestrator: orc}
 			err := orc.validateSubmitLocalPreflight(sm, tc.job)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateSubmitLocalPreflight() err = %v, want substring %q", err, tc.wantErr)
+			}
+			if len(mockExec.calls) != 0 {
+				t.Errorf("expected 0 shell calls during local preflight, got %v", mockExec.calls)
+			}
+		})
+	}
+}
+
+func TestValidateSubmitLocalPreflight_PathwaysSidecarEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sidecarImage string
+		wantErr      string
+	}{
+		{
+			name:         "sidecar env with sidecar image passes",
+			sidecarImage: "sidecar:v1",
+		},
+		{
+			name:    "sidecar env without sidecar image fails before cluster calls",
+			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+		{
+			name:         "sidecar env with whitespace-only sidecar image fails before cluster calls",
+			sidecarImage: "   ",
+			wantErr:      "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			sm := &StorageManager{orchestrator: orc}
+			job := orchestrator.JobDefinition{
+				ComputeType:   "v6e-8",
+				IsPathwaysJob: true,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					GCSLocation:                 "gs://pw-bkt",
+					ColocatedPythonSidecarImage: tc.sidecarImage,
+					SidecarEnv:                  map[string]string{"FOO": "bar"},
+				},
+			}
+			err := orc.validateSubmitLocalPreflight(sm, job)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateSubmitLocalPreflight() err = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("validateSubmitLocalPreflight() err = %v, want substring %q", err, tc.wantErr)
 			}
 			if len(mockExec.calls) != 0 {

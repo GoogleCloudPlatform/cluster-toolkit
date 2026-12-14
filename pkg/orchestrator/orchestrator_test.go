@@ -259,6 +259,35 @@ func assertDetectorOverrideErrors(t *testing.T, cfg *clientcmdapi.Config, mockPr
 	}
 }
 
+func TestValidatePathwaysSidecarEnv(t *testing.T) {
+	const wantErr = "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image"
+	for _, tc := range []struct {
+		name          string
+		hasSidecarEnv bool
+		sidecarImage  string
+		wantErr       bool
+	}{
+		{name: "no env, no image"},
+		{name: "no env, image", sidecarImage: "sc:1"},
+		{name: "env, image", hasSidecarEnv: true, sidecarImage: "sc:1"},
+		{name: "env, no image", hasSidecarEnv: true, wantErr: true},
+		{name: "env, whitespace-only image", hasSidecarEnv: true, sidecarImage: "  ", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidatePathwaysSidecarEnv(tc.hasSidecarEnv, tc.sidecarImage)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ValidatePathwaysSidecarEnv() err = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Fatalf("ValidatePathwaysSidecarEnv() err = %v, want substring %q", err, wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateK8sSubmitJob(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

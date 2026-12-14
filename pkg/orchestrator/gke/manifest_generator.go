@@ -869,7 +869,7 @@ func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts ManifestOptions, pr
 // GeneratePathwaysManifest generates the Kubernetes JobSet manifest for a Pathways job.
 func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinition, fullImageName string, profile JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (string, error) {
 	job.IsPathwaysJob = true
-	if err := validatePathwaysSidecarEnv(job.Pathways); err != nil {
+	if err := orchestrator.ValidatePathwaysSidecarEnv(len(job.Pathways.SidecarEnv) > 0, job.Pathways.ColocatedPythonSidecarImage); err != nil {
 		return "", err
 	}
 	var imageNotice string

@@ -461,17 +461,10 @@ func validatePathwaysFlags(cmd *cobra.Command) error {
 		if err := validateNonNegativeInt32("--pathways-max-slice-restarts", pathways.MaxSliceRestarts); err != nil {
 			return err
 		}
-		return validatePathwaysSidecarEnvFlags()
+		return orchestrator.ValidatePathwaysSidecarEnv(len(pathwaysSidecarEnv) > 0, pathways.ColocatedPythonSidecarImage)
 	}
 	if !reflect.DeepEqual(pathways, orchestrator.PathwaysJobDefinition{}) || hasPathwaysEnvFlags() || hasChangedPathwaysFlags(cmd) {
 		return fmt.Errorf("pathways flags specified but --pathways flag is missing")
-	}
-	return nil
-}
-
-func validatePathwaysSidecarEnvFlags() error {
-	if len(pathwaysSidecarEnv) > 0 && strings.TrimSpace(pathways.ColocatedPythonSidecarImage) == "" {
-		return fmt.Errorf("--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image")
 	}
 	return nil
 }
