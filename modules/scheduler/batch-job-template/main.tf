@@ -40,7 +40,7 @@ locals {
       permissive_ssh        = var.mpi_mode
       log_policy            = var.log_policy
       instance_template     = local.instance_template
-      service_account_email = try(var.service_account.email, null)
+      service_account_email = local.startup_script_service_account
       nfs_volumes           = local.native_batch_network_storage
       labels                = local.labels
       max_retry_count       = var.max_retry_count
@@ -68,6 +68,12 @@ locals {
 
   # Filter network_storage for native Batch support
   native_fstype = var.native_batch_mounting ? ["nfs"] : []
+  # Normalized VM service account email (also used by startup_from_network_storage.tf)
+  startup_script_service_account = (
+    try(var.service_account.email, null) == null ? null : (
+      trimspace(var.service_account.email) == "" ? null : trimspace(var.service_account.email)
+    )
+  )
   native_batch_network_storage = [
     for ns in var.network_storage :
     ns if contains(local.native_fstype, ns.fs_type)

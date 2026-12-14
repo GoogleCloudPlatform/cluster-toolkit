@@ -18,16 +18,71 @@ Frontend views will talk with functions here to perform real actions.
 '''
 
 import logging
-from . import utils
-from . import image_startup
 import json
-import subprocess
 import os
+import re
+import subprocess
 from django.conf import settings
 from google.api_core.exceptions import NotFound
 from google.cloud import compute_v1
+import yaml
+from . import image_startup
+from . import utils
 
 logger = logging.getLogger(__name__)
+
+_BP_EXPR_RE = re.compile(r"(\\*)(\$\()")
+
+_IMAGE_FIELD_PATTERNS = {
+    "name": (
+        re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"),
+        "lowercase letters, digits, and hyphens",
+    ),
+    "family": (
+        re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"),
+        "lowercase letters, digits, and hyphens",
+    ),
+    "source_image_family": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "RFC 1035 format (lowercase letters, digits, and hyphens, starting with a letter)",
+    ),
+    "source_image_project": (
+        re.compile(
+            r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?:)?[a-z][a-z0-9-]*[a-z0-9]"
+        ),
+        "a valid GCP project ID",
+    ),
+    "cloud_region": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "a valid GCP region",
+    ),
+    "cloud_zone": (
+        re.compile(r"[a-z](?:[-a-z0-9]*[a-z0-9])?"),
+        "a valid GCP zone",
+    ),
+}
+
+IMAGE_IDENTIFIER_FIELDS = tuple(_IMAGE_FIELD_PATTERNS)
+
+
+def _escape_bp_expr(value):
+    """Escape Cluster Toolkit HCL/blueprint expression syntax in a scalar."""
+    text = "" if value is None else str(value)
+    if text.startswith("((") and text.endswith("))"):
+        return "\\" + text
+    return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
+
+
+def validate_image_identifier(field_name, value):
+    """Return an error string if a GCP image identifier field is invalid, else None."""
+    if field_name == "cloud_zone" and (value is None or value == ""):
+        return None
+    if field_name not in _IMAGE_FIELD_PATTERNS:
+        raise ValueError(f"Unknown image identifier field: {field_name}")
+    pattern, desc = _IMAGE_FIELD_PATTERNS[field_name]
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        return f"Invalid {field_name}: must be {desc}."
+    return None
 
 class ImageBackend:
     """Image configuration and management class"""
@@ -110,73 +165,103 @@ class ImageBackend:
             blueprint_file = self.image_dir / "image.yaml"
             project_id = json.loads(self.image.cloud_credential.detail)["project_id"]
             scripts = self.image.startup_script.all()
-            runners = ""
-            for script in scripts:
-                script_path = os.path.join(settings.MEDIA_ROOT, script.content.name)
-                runners+=f"""
-      - type: {script.type}
-        destination: {script.name}
-        source: {script_path}"""
-            if not runners:
-                # The startup-script module rejects null runners, so render
-                # an explicit empty list for a no-op builder script.
-                runners = " []"
+            # An empty list renders as `runners: []`; startup-script rejects null.
+            runners = [
+                {
+                    "type": _escape_bp_expr(script.type),
+                    "destination": _escape_bp_expr(script.name),
+                    "source": _escape_bp_expr(
+                        os.path.join(settings.MEDIA_ROOT, script.content.name)
+                    ),
+                }
+                for script in scripts
+            ]
 
-            with blueprint_file.open("w") as f:
-                f.write(
-                    f"""blueprint_name: {self.blueprint_name}
+            blueprint = {
+                "blueprint_name": self.blueprint_name,
+                "terraform_backend_defaults": {
+                    "type": "gcs",
+                    "configuration": {
+                        "bucket": _escape_bp_expr(
+                            utils.get_terraform_state_bucket()
+                        ),
+                        "prefix": _escape_bp_expr(
+                            utils.terraform_state_prefix("image", self.image.id)
+                        ),
+                    },
+                },
+                "vars": {
+                    "project_id": _escape_bp_expr(project_id),
+                    "deployment_name": self.blueprint_name,
+                    "region": _escape_bp_expr(self.image.cloud_region),
+                    "zone": _escape_bp_expr(self.image.cloud_zone),
+                    "network_name": f"image-{self.image.id}-network",
+                    "subnetwork_name": f"image{self.image.id}-subnetwork",
+                    "image_name": _escape_bp_expr(f"image-{self.image.name}"),
+                    "image_family": _escape_bp_expr(f"image-{self.image.family}"),
+                },
+                "deployment_groups": [
+                    {
+                        "group": "builder-env",
+                        "modules": [
+                            {
+                                "id": "network1",
+                                "source": "modules/network/vpc",
+                                "settings": {
+                                    "network_name": "$(vars.network_name)",
+                                },
+                            },
+                            {
+                                "id": "scripts_for_image",
+                                "source": "modules/scripts/startup-script",
+                                "settings": {
+                                    "runners": runners,
+                                },
+                                "outputs": ["startup_script"],
+                            },
+                        ],
+                    },
+                    {
+                        "group": "packer-image",
+                        "modules": [
+                            {
+                                "id": "custom-image",
+                                "source": "modules/packer/custom-image",
+                                "kind": "packer",
+                                "use": ["network1", "scripts_for_image"],
+                                "settings": {
+                                    "source_image_project_id": [
+                                        _escape_bp_expr(
+                                            self.image.source_image_project
+                                        )
+                                    ],
+                                    "source_image_family": _escape_bp_expr(
+                                        self.image.source_image_family
+                                    ),
+                                    "disk_size": 50,
+                                    "image_family": "$(vars.image_family)",
+                                    "state_timeout": "30m",
+                                    "zone": "$(vars.zone)",
+                                    "image_storage_locations": [
+                                        _escape_bp_expr(self.image.cloud_region)
+                                    ],
+                                    "metadata": {
+                                        "enable-oslogin": _escape_bp_expr(
+                                            self.image.enable_os_login
+                                        ),
+                                        "block-project-ssh-keys": _escape_bp_expr(
+                                            self.image.block_project_ssh_keys
+                                        ),
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }
 
-terraform_backend_defaults:
-  type: gcs
-  configuration:
-    bucket: {utils.get_terraform_state_bucket()}
-    prefix: {utils.terraform_state_prefix("image", self.image.id)}
-
-vars:
-  project_id: {project_id}
-  deployment_name: {self.blueprint_name}
-  region: {self.image.cloud_region}
-  zone: {self.image.cloud_zone}
-  network_name: {"image-"+ str(self.image.id) + "-network"}
-  subnetwork_name: {"image" + str(self.image.id) + "-subnetwork"}
-  image_name: {"image-" + self.image.name}
-  image_family: {"image-" + self.image.family}
-
-deployment_groups:
-- group: builder-env
-  modules:
-  - id: network1
-    source: modules/network/vpc
-    settings:
-      network_name: $(vars.network_name)
-
-  - id: scripts_for_image
-    source: modules/scripts/startup-script
-    settings:
-      runners:{runners}
-    outputs: [startup_script]
-
-- group: packer-image
-  modules:
-  - id: custom-image
-    source: modules/packer/custom-image
-    kind: packer
-    use:
-    - network1
-    - scripts_for_image
-    settings:
-      source_image_project_id: [{self.image.source_image_project}]
-      source_image_family: {self.image.source_image_family}
-      disk_size: 50
-      image_family: $(vars.image_family)
-      state_timeout: 30m
-      zone: $(vars.zone)
-      image_storage_locations: ["{self.image.cloud_region}"]
-      metadata:
-        enable-oslogin: {self.image.enable_os_login}
-        block-project-ssh-keys: {self.image.block_project_ssh_keys}
-"""
-            )
+            with blueprint_file.open("w", encoding="utf-8") as f:
+                yaml.safe_dump(blueprint, f, sort_keys=False)
         except Exception as e:
             self.update_image_status("e")
             logger.error(f"Error occurred while creating blueprint: {e}")

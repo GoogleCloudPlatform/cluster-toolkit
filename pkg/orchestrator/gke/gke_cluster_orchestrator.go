@@ -18,11 +18,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // ListEnvironments discovers all available target environments.
 func (g *GKEOrchestrator) ListEnvironments(opts orchestrator.ListOptions) ([]orchestrator.ClusterStatus, error) {
-	result := g.executor.ExecuteCommand("gcloud", "container", "clusters", "list", "--project", opts.ProjectID, "--format=json")
+	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "list", "--project", opts.ProjectID, "--format=json")
 	if result.ExitCode != 0 {
 		return nil, fmt.Errorf("gcloud container clusters list failed: %s", result.Stderr)
 	}
@@ -37,7 +39,7 @@ func (g *GKEOrchestrator) ListEnvironments(opts orchestrator.ListOptions) ([]orc
 
 // GetClusterInfo shows summarized status of the current target cluster's resources.
 func (g *GKEOrchestrator) GetClusterInfo(name string, opts orchestrator.ListOptions) (string, error) {
-	result := g.executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=json")
+	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=json")
 	if result.ExitCode != 0 {
 		return "", fmt.Errorf("gcloud container clusters describe failed: %s", result.Stderr)
 	}
@@ -52,7 +54,7 @@ func (g *GKEOrchestrator) GetClusterInfo(name string, opts orchestrator.ListOpti
 
 // DescribeEnvironment details the specific environment exhaustively.
 func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.ListOptions) (string, error) {
-	result := g.executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=yaml")
+	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=yaml")
 	if result.ExitCode != 0 {
 		return "", fmt.Errorf("gcloud container clusters describe failed: %s", result.Stderr)
 	}
@@ -72,12 +74,12 @@ func (g *GKEOrchestrator) ListVolumes(opts orchestrator.ListOptions) ([]orchestr
 		return nil, err
 	}
 	// Query PVCs with the managed role label
-	result := g.kubectl("get", "pvc", "--all-namespaces", "-l", "ghpc_role=file-system", "-o", "json")
+	result := g.client.Kubectl("get", "pvc", "--all-namespaces", "-l", "ghpc_role=file-system", "-o", "json")
 	if result.ExitCode != 0 {
 		return nil, fmt.Errorf("kubectl get pvc failed: %s", result.Stderr)
 	}
 
-	var pvcList gkePVCList
+	var pvcList corev1.PersistentVolumeClaimList
 	if err := json.Unmarshal([]byte(result.Stdout), &pvcList); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal PVC list: %w", err)
 	}
@@ -85,14 +87,14 @@ func (g *GKEOrchestrator) ListVolumes(opts orchestrator.ListOptions) ([]orchestr
 	var volumes []orchestrator.VolumeStatus
 	for _, pvc := range pvcList.Items {
 		volType := "Standard"
-		if module, ok := pvc.Metadata.Labels["ghpc_module"]; ok {
+		if module, ok := pvc.Labels["ghpc_module"]; ok {
 			volType = module
 		} else if sc := pvc.Spec.StorageClassName; sc != nil {
 			volType = *sc
 		}
 
 		volumes = append(volumes, orchestrator.VolumeStatus{
-			Name:    pvc.Metadata.Name,
+			Name:    pvc.Name,
 			Type:    volType,
 			Cluster: opts.ClusterName,
 		})

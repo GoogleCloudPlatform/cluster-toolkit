@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"hpc-toolkit/pkg/config"
+	"strings"
 
 	"github.com/zclconf/go-cty/cty"
 	. "gopkg.in/check.v1"
@@ -89,7 +90,7 @@ func (s *MySuite) TestSetBackendConfig(c *C) {
 	}
 
 	ds := config.DeploymentSettings{}
-	c.Assert(setBackendConfig(&ds, vars), IsNil)
+	c.Assert(setBackendConfig(&ds, "", vars), IsNil)
 
 	be := ds.TerraformBackendDefaults
 	c.Check(be.Type, Equals, "green")
@@ -105,7 +106,7 @@ func (s *MySuite) TestSetBackendConfig_Invalid(c *C) {
 		"typegreen",
 	}
 	ds := config.DeploymentSettings{}
-	c.Assert(setBackendConfig(&ds, vars), ErrorMatches, "invalid format: .*")
+	c.Assert(setBackendConfig(&ds, "", vars), ErrorMatches, "invalid format: .*")
 }
 
 func (s *MySuite) TestSetBackendConfig_NoOp(c *C) {
@@ -113,9 +114,83 @@ func (s *MySuite) TestSetBackendConfig_NoOp(c *C) {
 		TerraformBackendDefaults: config.TerraformBackend{
 			Type: "green"}}
 
-	c.Assert(setBackendConfig(&ds, []string{}), IsNil)
+	c.Assert(setBackendConfig(&ds, "green", []string{}), IsNil)
 	c.Check(ds.TerraformBackendDefaults, DeepEquals, config.TerraformBackend{
 		Type: "green"})
+}
+
+// --backend-config defaults to "gcs"; it must not silently replace a backend
+// of another type, and an empty type must not make gcluster drop the flag.
+func (s *MySuite) TestSetBackendConfig_Type(c *C) {
+	const noType = ".*has no 'type='.*type=s3.*type=gcs.*"
+	tests := []struct {
+		currentType string
+		flags       []string
+		wantErr     string // "" for success
+		wantType    string
+	}{
+		{"", []string{"bucket=b"}, "", "gcs"},
+		{"gcs", []string{"bucket=b"}, "", "gcs"},
+		{"s3", []string{"bucket=b"}, noType, ""},
+		{"s3", []string{"bucket=b", "type=s3"}, "", "s3"},
+		{"s3", []string{"type=gcs", "bucket=b"}, "", "gcs"},
+		{"s3", []string{"bucket=type"}, noType, ""},
+		{"s3", []string{"typed=x"}, noType, ""},
+		// The parser does not trim, so "type " is not the type.
+		{"s3", []string{"type = s3", "bucket=b"}, noType, ""},
+		// A malformed entry is reported as such, whatever the current type.
+		{"s3", []string{"notakv"}, "invalid format: 'notakv'.*", ""},
+		{"", []string{"notakv"}, "invalid format: 'notakv'.*", ""},
+		// An empty type is rejected, whatever the current type.
+		{"s3", []string{"type=", "bucket=b"}, "invalid format: 'type=' needs a value.*", ""},
+		{"s3", []string{"type=s3", "type="}, "invalid format: 'type=' needs a value.*", ""},
+		{"", []string{"type= ", "bucket=b"}, "invalid format: 'type=' needs a value.*", ""},
+		{"gcs", []string{"type="}, "invalid format: 'type=' needs a value.*", ""},
+		// A type with spaces around it is rejected rather than written as is.
+		{"", []string{"type= gcs ", "bucket=b"}, "invalid format: the type in 'type= gcs ' has leading or trailing spaces", ""},
+		{"s3", []string{"type=s3 "}, "invalid format: the type in 'type=s3 ' has leading or trailing spaces", ""},
+		// An entry with an empty name is rejected.
+		{"", []string{"bucket=b", "=foo"}, "invalid format: '=foo' has an empty name", ""},
+	}
+	for _, tc := range tests {
+		// The backend set in the deployment file, with a setting that the
+		// flag does not repeat.
+		before := config.TerraformBackend{Type: "from-file",
+			Configuration: config.NewDict(map[string]cty.Value{"region": cty.StringVal("r")})}
+		ds := config.DeploymentSettings{TerraformBackendDefaults: before}
+		err := setBackendConfig(&ds, tc.currentType, tc.flags)
+		comment := Commentf("currentType=%q flags=%q", tc.currentType, tc.flags)
+		if tc.wantErr == "" {
+			c.Check(err, IsNil, comment)
+			c.Check(ds.TerraformBackendDefaults.Type, Equals, tc.wantType, comment)
+			// The flag replaces the whole block: settings it does not
+			// repeat are dropped.
+			c.Check(ds.TerraformBackendDefaults.Configuration.Has("region"), Equals, false, comment)
+			c.Check(ds.TerraformBackendDefaults.Configuration.Get("bucket"), DeepEquals, cty.StringVal("b"), comment)
+		} else {
+			c.Check(err, ErrorMatches, tc.wantErr, comment)
+			// On error the deployment file's backend is left untouched.
+			c.Check(ds.TerraformBackendDefaults, DeepEquals, before, comment)
+		}
+	}
+}
+
+func (s *MySuite) TestSetBackendConfig_NoTypeMentionsFullReplacement(c *C) {
+	ds := config.DeploymentSettings{}
+	err := setBackendConfig(&ds, "s3", []string{"bucket=b"})
+	c.Assert(err, NotNil)
+	c.Check(strings.Contains(err.Error(), "replaces the whole terraform_backend_defaults block"), Equals, true)
+}
+
+// --backend-config replaces the deployment file's backend if it sets one,
+// otherwise the blueprint's.
+func (s *MySuite) TestBackendTypeToReplace(c *C) {
+	withType := func(t string) config.TerraformBackend { return config.TerraformBackend{Type: t} }
+	c.Check(backendTypeToReplace(config.DeploymentSettings{TerraformBackendDefaults: withType("s3")},
+		config.Blueprint{TerraformBackendDefaults: withType("gcs")}), Equals, "s3")
+	c.Check(backendTypeToReplace(config.DeploymentSettings{},
+		config.Blueprint{TerraformBackendDefaults: withType("s3")}), Equals, "s3")
+	c.Check(backendTypeToReplace(config.DeploymentSettings{}, config.Blueprint{}), Equals, "")
 }
 
 func (s *MySuite) TestValidationLevels(c *C) {

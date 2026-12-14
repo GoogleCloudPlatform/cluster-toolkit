@@ -13,10 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# shellcheck disable=SC1083
-BUCKET={{ server_bucket }}
-CLUSTER_ID={{ cluster.id }}
-USE_CONTAINERS={{ use_containers }}
+BUCKET='{{ server_bucket }}'
+CLUSTER_ID='{{ cluster.id }}'
+USE_CONTAINERS='{{ use_containers }}'
+SPACK_DIR='{{ spack_dir }}'
+FEC2_SUBSCRIPTION='{{ fec2_subscription }}'
+FEC2_TOPIC='{{ fec2_topic }}'
 
 echo "This is the startup script for the controller on cluster ${CLUSTER_ID}"
 
@@ -59,9 +61,9 @@ cat >/etc/ansible/facts.d/ghpcfe.fact <<EOF
 [config]
 cluster_id=${CLUSTER_ID}
 cluster_bucket=${BUCKET}
-spack_dir={{ spack_dir }}
-fec2_subscription={{ fec2_subscription }}
-fec2_topic={{ fec2_topic }}
+spack_dir=${SPACK_DIR}
+fec2_subscription=${FEC2_SUBSCRIPTION}
+fec2_topic=${FEC2_TOPIC}
 use_containers=${USE_CONTAINERS}
 EOF
 

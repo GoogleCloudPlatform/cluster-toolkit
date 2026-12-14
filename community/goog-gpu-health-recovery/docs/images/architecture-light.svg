@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="488" viewBox="0 0 920 488" role="img" aria-labelledby="title desc">
+<title id="title">Decoupled architecture: Engine and Health Recovery Knowledge (HealthRecoverySpec and Plugins)</title>
+<desc id="desc">Declarative Health Recovery Knowledge in HealthRecoverySpec YAML feeds the generic Engine (gpu-health-recovery CLI), which orchestrates Detection, Diagnostic, Recovery, and Validation stages and communicates with the Executable Health Recovery Knowledge (standalone Test Plugins and Recovery Plugins) over a versioned JSON schema contract on stdin and stdout.</desc>
+<!-- Top card: Declarative Health Recovery Knowledge -->
+<rect x="20" y="16" width="880" height="96" rx="10" fill="#f8fbff" stroke="#c2d7fa" stroke-width="1.5"/>
+<path d="M20,26 A10,10 0 0,1 26,16.84 L26,111.16 A10,10 0 0,1 20,102 Z" fill="#1a73e8"/>
+<text x="42" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#202124">Declarative Health Recovery Knowledge (HealthRecoverySpec YAML)</text>
+<rect x="574" y="29" width="308" height="28" rx="14" fill="#e8f0fe"/>
+<text x="728" y="47.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1967d2">WHAT to check &amp; recover · Zero code changes</text>
+<text x="42" y="83" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">Defines test suites, per-platform thresholds (e.g. gb200 vs. gb300), attribution rules, and ordered recovery ladders.</text>
+<!-- Arrow: Spec -> Engine -->
+<path d="M460 112 V140" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<polygon points="460,147 455,138 465,138" fill="#80868b"/>
+<!-- Middle card: Engine -->
+<rect x="20" y="148" width="880" height="96" rx="10" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+<path d="M20,158 A10,10 0 0,1 26,148.84 L26,243.16 A10,10 0 0,1 20,234 Z" fill="#202124"/>
+<text x="42" y="181" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202124">Engine (gpu-health-recovery CLI)</text>
+<rect x="548" y="161" width="334" height="28" rx="14" fill="#f1f3f4"/>
+<text x="715" y="179.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#3c4043">HOW the loop executes · Supports various platforms</text>
+<text x="42" y="215" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">Orchestrates Detection, Diagnostic, Recovery, and Validation stages, arbitrates faults, and persists journey state.</text>
+<!-- Connector: Engine -> Schema Contract -> Plugins -->
+<path d="M460 244 V258" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<rect x="230" y="258" width="460" height="28" rx="14" fill="#f8f9fa" stroke="#dadce0" stroke-width="1.5"/>
+<text x="460" y="276.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#3c4043">Versioned JSON Schema Contract (spec/schema/, stdin / stdout)</text>
+<path d="M460 286 V298" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M235 298 H685" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M235 298 V309" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M685 298 V309" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<polygon points="235,315 230,306 240,306" fill="#80868b"/>
+<polygon points="685,315 680,306 690,306" fill="#80868b"/>
+<!-- Bottom-left card: Test Plugins -->
+<rect x="20" y="316" width="430" height="154" rx="10" fill="#f6fbf7" stroke="#c8e6cf" stroke-width="1.5"/>
+<path d="M30,316 L440,316 Q450,316 450,326 L450,329 L20,329 L20,326 Q20,316 30,316 Z" fill="#34a853"/>
+<text x="38" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202124">Test Plugins</text>
+<text x="432" y="351" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#137333">Return measurements</text>
+<text x="38" y="371" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#137333">Executable Health Recovery Knowledge</text>
+<rect x="38" y="386" width="290" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="183" y="406.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">Compute Engine Emergent Maintenance</text>
+<rect x="38" y="426" width="194" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="135" y="446.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">NVIDIA Health Validation</text>
+<rect x="242" y="426" width="190" height="32" rx="7" fill="none" stroke="#80868b" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text x="337" y="446.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#5f6368">+ Custom Check Plugins</text>
+<!-- Bottom-right card: Recovery Plugins -->
+<rect x="470" y="316" width="430" height="154" rx="10" fill="#fffbf2" stroke="#f5d89a" stroke-width="1.5"/>
+<path d="M480,316 L890,316 Q900,316 900,326 L900,329 L470,329 L470,326 Q470,316 480,316 Z" fill="#e37400"/>
+<text x="488" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#202124">Recovery Plugins</text>
+<text x="882" y="351" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#b06000">Return recovery command</text>
+<text x="488" y="371" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#b06000">Executable Health Recovery Knowledge</text>
+<rect x="488" y="386" width="170" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="573" y="406.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">Approve Maintenance</text>
+<rect x="668" y="386" width="102" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="719" y="406.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">Reboot OS</text>
+<rect x="780" y="386" width="102" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="831" y="406.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">Hold Node</text>
+<rect x="488" y="426" width="166" height="32" rx="7" fill="#ffffff" stroke="#dadce0" stroke-width="1.2"/>
+<text x="571" y="446.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#202124">Report Faulty Host</text>
+<rect x="664" y="426" width="218" height="32" rx="7" fill="none" stroke="#80868b" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text x="773" y="446.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#5f6368">+ Custom / Future Actions</text>
+</svg>

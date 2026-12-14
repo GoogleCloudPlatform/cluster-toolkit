@@ -100,7 +100,7 @@ deployment_groups:
         constituent_count: 48
       local_mount: /home
       protocols: [NFSV3]
-      unix_permissions: "0777"
+      unix_permissions: "0755"
       tiering_policy:
         tier_action: ENABLED
         cooling_threshold_days: 31

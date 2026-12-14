@@ -275,12 +275,16 @@ class BlueprintBackendTests(unittest.TestCase):
         )
 
     def test_generators_declare_backend(self):
-        # filesystem.py and image.py build their blueprints as inline f-strings
-        # and cannot be imported without Django, so assert on their source.
-        for name in ("filesystem.py", "image.py"):
+        # filesystem.py builds its blueprint as an inline f-string; image.py
+        # builds a dict serialized via yaml.safe_dump (also checked via parsed
+        # YAML in test_image_blueprint.py).
+        for name, key in (
+            ("filesystem.py", "terraform_backend_defaults:"),
+            ("image.py", '"terraform_backend_defaults"'),
+        ):
             with self.subTest(module=name):
                 text = (CLUSTER_MANAGER / name).read_text()
-                self.assertIn("terraform_backend_defaults:", text)
+                self.assertIn(key, text)
                 self.assertIn("get_terraform_state_bucket()", text)
                 self.assertIn("terraform_state_prefix(", text)
 
@@ -295,10 +299,10 @@ class BlueprintBackendTests(unittest.TestCase):
         # and the Toolkit writes a backend only for Terraform groups. Modules
         # with no explicit kind default to terraform (pkg/config/config.go
         # addKindToModules), so the Terraform group is the one WITHOUT
-        # "kind: packer".
+        # "kind": "packer".
         image_text = (CLUSTER_MANAGER / "image.py").read_text()
-        self.assertEqual(image_text.count("- group:"), 2)
-        self.assertEqual(image_text.count("kind: packer"), 1)
+        self.assertEqual(image_text.count('"group":'), 2)
+        self.assertEqual(image_text.count('"kind": "packer"'), 1)
 
 
 class RawTemplateBackendTests(unittest.TestCase):

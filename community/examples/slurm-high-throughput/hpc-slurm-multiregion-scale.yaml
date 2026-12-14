@@ -28,7 +28,11 @@ vars:
   node_count_dynamic_max_per_region: 500
   login_machine_type: n2-standard-4
   controller_machine_type: n2-standard-16 # Sized for 1,500-node multi-region RPC traffic & accounting
-  staged_configs: $(ghpc_stage("../../modules/scheduler/schedmd-slurm-gcp-v6-controller/etc"))
+  # Folder with htc-slurm.conf.tpl. Defaults to the controller
+  # module's copies in the deployment folder, so this works outside a repo
+  # checkout. To use your own templates, set staged_configs (with -d or --vars)
+  # to the full path of a folder with the same file names.
+  staged_configs: ../_modules/embedded/community/modules/scheduler/schedmd-slurm-gcp-v6-controller/etc
 
   # Multi-Zonal Lists per Region
   central_zones:
