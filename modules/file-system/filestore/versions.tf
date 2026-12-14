@@ -18,7 +18,7 @@ terraform {
   required_providers {
     google = {
       source  = "hashicorp/google"
-      version = ">= 6.4"
+      version = ">= 6.12.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -26,10 +26,10 @@ terraform {
     }
   }
   provider_meta "google" {
-    module_name = "blueprints/terraform/hpc-toolkit:filestore/v1.109.0"
+    module_name = "blueprints/terraform/hpc-toolkit:filestore/v1.110.0"
   }
   provider_meta "google-beta" {
-    module_name = "blueprints/terraform/hpc-toolkit:filestore/v1.109.0"
+    module_name = "blueprints/terraform/hpc-toolkit:filestore/v1.110.0"
   }
 
   required_version = ">= 1.12.2"

@@ -44,3 +44,7 @@ custom_vars:
   - /lustre
   partitions:
   - lustre
+cluster_director_export_mode: explicit
+cluster_director_min_networks: 1
+cluster_director_expected_storage_types:
+- lustre

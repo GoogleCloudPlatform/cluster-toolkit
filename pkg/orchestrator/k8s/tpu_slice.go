@@ -277,8 +277,8 @@ func parseTPUSlice(obj unstructured.Unstructured, hw TPUHardwareResolver) SliceI
 		nestedString(obj.Object, "spec", "topology"),
 		labels[TPUSliceTopologyLabel],
 	)))
-	ready, reason, readyMsg, _ := findCondition(obj.Object, "Ready")
-	nodesLabeled, nodesLabeledReason, _, nodesLabeledKnown := findCondition(obj.Object, "SliceNodesLabeled")
+	ready, reason, readyMsg, _ := FindCondition(obj.Object, "Ready")
+	nodesLabeled, nodesLabeledReason, _, nodesLabeledKnown := FindCondition(obj.Object, "SliceNodesLabeled")
 	terminating := obj.GetDeletionTimestamp() != nil
 	if terminating {
 		ready = false

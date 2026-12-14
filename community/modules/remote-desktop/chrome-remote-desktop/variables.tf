@@ -60,7 +60,9 @@ variable "instance_image" {
     Image used to build chrome remote desktop node. The default image is
     family="ubuntu-2404-lts-amd64" and project="ubuntu-os-cloud".
 
-    An alternative image is family="debian-12" and project="debian-cloud".
+    An alternative image is family="debian-12" and project="debian-cloud"
+    (Debian 12 ships Python 3.11 and requires pinning Cluster Toolkit v1.110.0,
+    as newer releases require Python 3.12+).
 
     Expected Fields:
     name: The name of the image. Mutually exclusive with family.
@@ -216,7 +218,7 @@ variable "startup_script" {
 }
 
 variable "guest_accelerator" {
-  description = "List of the type and count of accelerator cards attached to the instance. Requires virtual workstation accelerator if Nvidia Grid Drivers are required. On the default Ubuntu 24.04 image (GRID R595), only nvidia-tesla-t4-vws on N1 is supported; R595 dropped Pascal/Volta GPU support. For Pascal vWS GPUs (P4/P100), set instance_image to a Debian 12 image."
+  description = "List of the type and count of accelerator cards attached to the instance. Requires virtual workstation accelerator if Nvidia Grid Drivers are required. On the default Ubuntu 24.04 image (GRID R595), only nvidia-tesla-t4-vws on N1 is supported; R595 dropped Pascal/Volta GPU support. For Pascal vWS GPUs (P4/P100), set instance_image to a Debian 12 image and pin Cluster Toolkit to v1.110.0 (newer releases require Python 3.12+)."
   type = list(object({
     type  = string,
     count = number

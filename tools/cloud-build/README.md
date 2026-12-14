@@ -98,12 +98,12 @@ python3 -m unittest tools/tests/test_wait_for_available_reservation.py -v
 
 The in-cluster `kueue-reaper` deployment on `test-kueue-cluster` (`kueue-reaper-pod.yaml`) runs `reap_stale_pr_builds.py` every 5 minutes:
 
-1. Lists ongoing (`QUEUED` and `WORKING`) Cloud Builds that carry a `_PR_NUMBER` substitution.
-2. Fetches the head SHA of every open PR with one paginated GitHub REST call (`GET /pulls?state=open`). Unauthenticated calls, `304 Not Modified` included, count against GitHub's 60 requests/hour per-IP limit; set `GITHUB_TOKEN` to raise it.
-3. Cancels builds whose commit is no longer the PR head, and builds of PRs that GitHub confirms are closed or merged. If GitHub or `gcloud` is unavailable, nothing is cancelled on that run.
+1. Lists ongoing (`QUEUED` and `WORKING`) Cloud Builds that carry a `_PR_NUMBER` substitution (including `createTime`).
+2. Checks open PR membership via GitHub's REST API (`GET /pulls?state=open`, or a single `GET /pulls/<PR>` lookup with `--pr`) and resolves live PR head SHAs directly via `git ls-remote` (`refs/pull/<n>/head`) for active open PRs so cached REST `head.sha` responses cannot cancel builds for current commits. Unauthenticated REST calls count against GitHub's 60 requests/hour per-IP limit; set `GITHUB_TOKEN` (or `GH_TOKEN`) to raise it.
+3. For open PRs, leaves builds younger than the 2-minute grace period untouched and cancels older mismatched builds only when a newer active HEAD build exists or GitHub's compare API confirms the live HEAD is newer (`ahead`, or `diverged` with a newer committer timestamp; capped at 10 compare/commit API calls per run). Immutable compare decisions are cached under `/tmp` across runs (with a 30-minute TTL on `/compare` `404` responses and no caching of transient failures), and GitHub REST calls stop immediately for the remainder of a run upon HTTP `403`/`429`. Also cancels builds of PRs confirmed closed or merged; if GitHub or `git ls-remote` is unavailable, open-PR superseded checks fail safe and skip cancellation.
 4. Once those Cloud Builds transition to `CANCELLED`, the same pod deletes the matching Kubernetes `Job`s so queued jobs leave Kueue and running pods receive `SIGTERM` to tear down their test infrastructure (`kueue_cleanup_pod.sh`).
 
-> **Note:** A build that a maintainer re-runs on an older commit of an open PR is cancelled on the next run, because it no longer matches the PR head.
+> **Note:** A build that a maintainer re-runs on an older commit of an open PR is cancelled on the next run once it passes the 2-minute grace period and GitHub's compare API confirms the live PR HEAD is newer. If a PR is force-pushed backward (for example, `git reset --hard HEAD~1`) or force-pushed with a preserved older committer timestamp and no newer active Cloud Build for the live HEAD is running, the reaper intentionally skips cancelling the older build rather than risking false-positive cancellation on stale state.
 
 You can also invoke it manually as a CLI quick action (for a specific PR or across all open/closed PRs):
 

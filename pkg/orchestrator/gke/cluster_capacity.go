@@ -315,7 +315,7 @@ func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location st
 
 	flavor = "flavor-default"
 	if np.Name == g.resolvedHeadNodePool {
-		flavor = "pathways-flavor"
+		flavor = pathwaysFlavorName
 	}
 
 	accGpus, accTpus, accFlavor, accLabels, err := resolveAccelerators(np, cap, nodeCount, accelMap)
@@ -330,7 +330,7 @@ func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location st
 		flavor = accFlavor
 	}
 
-	if flavor == "pathways-flavor" {
+	if flavor == pathwaysFlavorName {
 		nodeLabels[k8s.GKENodePoolLabel] = np.Name
 	}
 

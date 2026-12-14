@@ -1,0 +1,1 @@
+{"schema_version":"v1","response":{"command":"gcloud compute instances perform-maintenance node-from-ctx --zone=us-central1-a"}}

@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,8 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	"github.com/google/go-cmp/cmp"
@@ -32,11 +35,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8syaml "sigs.k8s.io/yaml"
 )
 
 func testSPSJobSetObject(t *testing.T, ns, name, rawJSON string) unstructured.Unstructured {
 	t.Helper()
-	obj := testUnstructuredFromJSON(t, rawJSON)
+	obj := k8stest.UnstructuredFromJSON(t, rawJSON)
 	obj.SetName(name)
 	obj.SetNamespace(ns)
 	return obj
@@ -269,7 +273,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 				"cloud.google.com/gke-nodepool: cpu-np",
 				"name: pathways-proxy",
 				`"--resource_manager_address=sps-j6080103-pathways-head-0-0.sps-j6080103:29001"`,
-				"--virtual_slices=tpu7x:2x2x1,tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1,tpu7x:2x2x1",
 				"--sidecar_name=external",
 				"name: workload-container",
 				"value: grpc://localhost:29000",
@@ -306,7 +310,7 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 			[]string{
 				"kueue.x-k8s.io/queue-name: cluster-queue",
 				"name: pathways-proxy",
-				"--virtual_slices=tpu7x:2x2x1",
+				"--virtual_instances=tpu7x:2x2x1",
 				"--sidecar_name=external",
 			},
 			[]string{"workload-container"},
@@ -401,8 +405,8 @@ func TestGenerateSPSClientManifest(t *testing.T) {
 // without touching a cluster or a kubeconfig.
 func renderSPSClientEnvManifest(t *testing.T, templatesPath, image string, mutate func(*orchestrator.JobDefinition)) string {
 	t.Helper()
-	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-	orc.gkeCustomTemplatesPath = templatesPath
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.client.CustomTemplatesPath = templatesPath
 	inst := testSPSInstance()
 	job := orchestrator.JobDefinition{
 		WorkloadName:              "sps-env-client",
@@ -540,8 +544,8 @@ func TestLocalCommandEnv(t *testing.T) {
 }
 
 func TestReadSPSInstance_RejectsNonRunningHeadPod(t *testing.T) {
-	mockExec := NewMockExecutor(nil)
-	kc := &MockKubeClient{
+	mockExec := k8stest.NewMockExecutor(nil)
+	kc := &k8stest.MockKubeClient{
 		Namespace:          "custom-ns",
 		GetCounts:          map[string]int{},
 		ListCounts:         map[string]int{},
@@ -554,13 +558,13 @@ func TestReadSPSInstance_RejectsNonRunningHeadPod(t *testing.T) {
 		},
 	}
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.kubeClient = kc
+	orc.client.KubeClient = kc
 	_, err := orc.readSPSInstance("sps-j6080103", "custom-ns")
 	if err == nil || !strings.Contains(err.Error(), `SPS instance "sps-j6080103" has no running pathways-head pod`) {
 		t.Errorf("got err = %v, want no running pathways-head pod error", err)
 	}
-	if kc.GetCounts["jobsets"] != 1 || kc.ListCounts["pods"] != 1 || len(mockExec.calls) != 0 {
-		t.Errorf("API calls = (gets=%v lists=%v exec=%v), want 1 jobset get, 1 pods list, 0 kubectl calls", kc.GetCounts, kc.ListCounts, mockExec.calls)
+	if kc.GetCounts["jobsets"] != 1 || kc.ListCounts["pods"] != 1 || len(mockExec.Calls) != 0 {
+		t.Errorf("API calls = (gets=%v lists=%v exec=%v), want 1 jobset get, 1 pods list, 0 kubectl calls", kc.GetCounts, kc.ListCounts, mockExec.Calls)
 	}
 	if kc.ListNamespaces["pods"] != "custom-ns" {
 		t.Errorf("pods list namespace = %q, want custom-ns", kc.ListNamespaces["pods"])
@@ -577,7 +581,7 @@ func TestReadSPSInstance_ErrorAndTerminatingHeadPodCases(t *testing.T) {
 		metaMap := termPod.Object["metadata"].(map[string]any)
 		metaMap["deletionTimestamp"] = "2026-11-29T12:00:00Z"
 
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace:    "custom-ns",
 			FilterLabels: true,
 			Objects: map[string][]unstructured.Unstructured{
@@ -585,8 +589,8 @@ func TestReadSPSInstance_ErrorAndTerminatingHeadPodCases(t *testing.T) {
 				"pods":    {termPod},
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
 		_, err := orc.readSPSInstance("sps-term", "custom-ns")
 		if err == nil || !strings.Contains(err.Error(), "has no running pathways-head pod") {
 			t.Fatalf("readSPSInstance(terminating head pod) err = %v, want no running pathways-head pod", err)
@@ -602,12 +606,12 @@ func TestReadSPSInstance_ErrorAndTerminatingHeadPodCases(t *testing.T) {
 	}{
 		{
 			name:    "JobSet 404 NotFound",
-			getErr:  apierrors.NewNotFound(jobSetGVR.GroupResource(), "missing-sps"),
+			getErr:  apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "missing-sps"),
 			wantSub: "not found",
 		},
 		{
 			name:    "JobSet 403 Forbidden",
-			getErr:  apierrors.NewForbidden(jobSetGVR.GroupResource(), "forb-sps", os.ErrPermission),
+			getErr:  apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "forb-sps", os.ErrPermission),
 			wantSub: "forbidden",
 		},
 		{
@@ -627,8 +631,8 @@ func TestReadSPSInstance_ErrorAndTerminatingHeadPodCases(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-			orc.kubeClient = &MockKubeClient{
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+			orc.client.KubeClient = &k8stest.MockKubeClient{
 				Namespace: "default",
 				GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
 					if tc.nilReturn {
@@ -651,10 +655,10 @@ func TestReadSPSInstance_ErrorAndTerminatingHeadPodCases(t *testing.T) {
 func TestRunSPSWorkload_Validation(t *testing.T) {
 	newSPSValidationOrc := func(t *testing.T) *GKEOrchestrator {
 		t.Helper()
-		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
 		}))
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			Namespace: "default",
 			Objects: map[string][]unstructured.Unstructured{
 				"jobsets": {testSPSJobSetObject(t, "default", "sps-j6080103", testSPSJobSetJSON)},
@@ -665,7 +669,7 @@ func TestRunSPSWorkload_Validation(t *testing.T) {
 	}
 
 	t.Run("rejects --mount without --image or --base-image before cluster calls", func(t *testing.T) {
-		mockExec := NewMockExecutor(nil)
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
 		job := orchestrator.JobDefinition{
 			WorkloadName:    "sps-local-mount",
@@ -680,8 +684,8 @@ func TestRunSPSWorkload_Validation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--mount") {
 			t.Fatalf("runSPSWorkload(--mount without image) err = %v, want --mount validation error", err)
 		}
-		if len(mockExec.calls) != 0 {
-			t.Errorf("expected 0 cluster calls before rejecting --mount without image, got %v", mockExec.calls)
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("expected 0 cluster calls before rejecting --mount without image, got %v", mockExec.Calls)
 		}
 	})
 
@@ -731,9 +735,9 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 	}
 
 	t.Run("missing PVC fails fast before manifest generation", func(t *testing.T) {
-		kc := &MockKubeClient{Namespace: "default", GetCounts: map[string]int{}}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		kc := &k8stest.MockKubeClient{Namespace: "default", GetCounts: map[string]int{}}
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
 		err := orc.submitSPSClusterWorkload(baseJob, inst)
 		if err == nil || !strings.Contains(err.Error(), `PersistentVolumeClaim "train-pvc"`) {
 			t.Fatalf("submitSPSClusterWorkload() = %v, want missing PVC error", err)
@@ -744,7 +748,7 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 	})
 
 	t.Run("single-pod SPS client allows ReadWriteOnce PVC past ValidateClusterMounts and caches PVC metadata", func(t *testing.T) {
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace: "default",
 			GetCounts: map[string]int{},
 			Objects: map[string][]unstructured.Unstructured{
@@ -756,15 +760,15 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 				}}},
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
 		job := baseJob
 		job.ImageName = ""
 		err := orc.submitSPSClusterWorkload(job, inst)
 		if err == nil || !strings.Contains(err.Error(), "either --image or --base-image must be provided") {
 			t.Fatalf("expected RWO PVC to pass ValidateClusterMounts and reach BuildContainerImage, got: %v", err)
 		}
-		if got := orc.inspectedPVCs["default/train-pvc"].volumeName; got != "pv-sps-rwo" {
+		if got, _ := orc.newStorageManager().InspectedPVC("default", "train-pvc"); got.VolumeName != "pv-sps-rwo" {
 			t.Errorf("expected inspectedPVCs[default/train-pvc].volumeName = pv-sps-rwo, got %q", got)
 		}
 		if kc.GetCounts["persistentvolumeclaims"] != 1 {
@@ -773,7 +777,7 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 	})
 
 	t.Run("single-pod SPS client rejects ReadOnlyMany PVC mounted rw", func(t *testing.T) {
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace: "default",
 			Objects: map[string][]unstructured.Unstructured{
 				"persistentvolumeclaims": {{Object: map[string]any{
@@ -784,8 +788,8 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 				}}},
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
 		job := baseJob
 		job.RawMounts = []string{"train-pvc;/data;rw"}
 		err := orc.submitSPSClusterWorkload(job, inst)
@@ -795,17 +799,17 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 	})
 
 	t.Run("off-cloud profile mount hits ValidateClusterMounts before RunStorageProfilePreflight", func(t *testing.T) {
-		kc := &MockKubeClient{Namespace: "default", GetCounts: map[string]int{}}
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{})
+		kc := &k8stest.MockKubeClient{Namespace: "default", GetCounts: map[string]int{}}
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = kc
+		orc.client.KubeClient = kc
 		job := baseJob
 		job.RawMounts = []string{"gs://my-bkt;/data;profile=training"}
 		if err := orc.submitSPSClusterWorkload(job, inst); err == nil || !strings.Contains(err.Error(), "Cloud URI") {
 			t.Fatalf("expected Cloud URI error from ValidateClusterMounts before storage-profile preflight, got: %v", err)
 		}
-		if len(mockExec.calls)+len(kc.GetCounts) != 0 {
-			t.Errorf("expected 0 cluster calls when off-cloud Cloud URI fails fast, got exec=%v kc=%v", mockExec.calls, kc.GetCounts)
+		if len(mockExec.Calls)+len(kc.GetCounts) != 0 {
+			t.Errorf("expected 0 cluster calls when off-cloud Cloud URI fails fast, got exec=%v kc=%v", mockExec.Calls, kc.GetCounts)
 		}
 	})
 }
@@ -816,11 +820,11 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 func TestRunSPSWorkload_ResolvesPathwaysBeforeMountsAndBuild(t *testing.T) {
 	t.Setenv("GCLUSTER_IMAGE_REPO", "")
 	digestJobSetJSON := strings.Replace(testSPSJobSetJSON, ":20261004", "@sha256:abcdef", 1)
-	newOrchestrator := func() (*GKEOrchestrator, *MockKubeClient) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+	newOrchestrator := func() (*GKEOrchestrator, *k8stest.MockKubeClient) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
 		})
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace: "default",
 			GetCounts: map[string]int{},
 			Objects: map[string][]unstructured.Unstructured{
@@ -829,8 +833,8 @@ func TestRunSPSWorkload_ResolvesPathwaysBeforeMountsAndBuild(t *testing.T) {
 			},
 		}
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = kc
-		orc.dynClient = &mockDynamicClient{}
+		orc.client.KubeClient = kc
+		orc.client.DynClient = &k8stest.MockDynamicClient{}
 		return orc, kc
 	}
 	baseJob := func() orchestrator.JobDefinition {
@@ -894,7 +898,7 @@ func TestReadySPSProxyPod(t *testing.T) {
 	const listCmd = `kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=sps-client -o jsonpath={range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end} --request-timeout=10s`
 
 	t.Run("returns empty until Running pod logs IFRT proxy server started", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			listCmd: {
 				{ExitCode: 0, Stdout: "proxy-pod-0 Running\n"},
 				{ExitCode: 0, Stdout: "proxy-pod-0 Running\n"},
@@ -915,7 +919,7 @@ func TestReadySPSProxyPod(t *testing.T) {
 	})
 
 	t.Run("fails fast when proxy pod enters Failed", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			listCmd: {{ExitCode: 0, Stdout: "proxy-pod-0 Failed\n"}},
 			"kubectl logs -n default proxy-pod-0 -c pathways-proxy --tail=50 --request-timeout=10s": {
 				{ExitCode: 0, Stderr: "F1105 invalid flag --bad_arg\n"},
@@ -936,7 +940,7 @@ func TestReadySPSProxyPod_AuthAndTransientErrors(t *testing.T) {
 			"Error from server (Forbidden): pods is forbidden",
 			"error: You must be logged in to the server (Unauthorized)",
 		} {
-			orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 				listCmd: {{ExitCode: 1, Stderr: stderr}},
 			}))
 			if _, _, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client"); err == nil || !strings.Contains(err.Error(), "failed to list SPS proxy pods") {
@@ -947,7 +951,7 @@ func TestReadySPSProxyPod_AuthAndTransientErrors(t *testing.T) {
 
 	t.Run("transient non-zero exit from kubectl get pods returns detail without failing", func(t *testing.T) {
 		const timeoutDetail = "Unable to connect to the server: net/http: TLS handshake timeout"
-		orc := newTestGKEOrchestrator(NewMockExecutor(map[string][]shell.CommandResult{
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			listCmd: {{ExitCode: 1, Stderr: timeoutDetail}},
 		}))
 		pod, transientErr, err := orc.readySPSProxyPod("default", "jobset.sigs.k8s.io/jobset-name=sps-client")
@@ -1049,13 +1053,13 @@ spec:
 }
 
 func TestDeleteSPSClient_PassesTimeout(t *testing.T) {
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl delete jobset sps-client -n custom-ns --ignore-not-found --wait=false --request-timeout=10s": {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.deleteSPSClient("sps-client", "custom-ns")
-	if len(mockExec.calls) != 1 {
-		t.Fatalf("deleteSPSClient calls = %d, want 1", len(mockExec.calls))
+	if len(mockExec.Calls) != 1 {
+		t.Fatalf("deleteSPSClient calls = %d, want 1", len(mockExec.Calls))
 	}
 }
 
@@ -1154,7 +1158,7 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 		{
 			name:             "crd_403_falls_back_to_apis_discovery",
 			jobQueue:         "   ",
-			kueueCRDErr:      apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+			kueueCRDErr:      apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			kueueAPIRes:      shell.CommandResult{ExitCode: 1, Stderr: "Error from server (NotFound): not found"},
 			wantOmitQueue:    true,
 			wantKueueEnabled: false,
@@ -1170,8 +1174,8 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 			if tc.wantRawDiscovery {
 				responses["kubectl get --raw /apis/kueue.x-k8s.io"] = []shell.CommandResult{tc.kueueAPIRes}
 			}
-			mockExec := NewMockExecutor(responses)
-			kc := &MockKubeClient{
+			mockExec := k8stest.NewMockExecutor(responses)
+			kc := &k8stest.MockKubeClient{
 				Namespace: "default",
 				GetCounts: map[string]int{},
 				Objects: map[string][]unstructured.Unstructured{
@@ -1186,8 +1190,8 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 				kc.GetErrs = map[string]error{"customresourcedefinitions": tc.kueueCRDErr}
 			}
 			orc := newTestGKEOrchestrator(mockExec)
-			orc.kubeClient = kc
-			orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://10.0.0.1:6443", nil, gkeExec(), "gke_test-project_us-central1-a_test-cluster"))
+			orc.client.KubeClient = kc
+			orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, gkeExec(), "gke_test-project_us-central1-a_test-cluster"))
 			job := orchestrator.JobDefinition{
 				WorkloadName:    "sps-client-unqueued",
 				ClusterName:     "test-cluster",
@@ -1204,12 +1208,12 @@ func TestRunSPSWorkload_StripsQueueWhenKueueNotInstalled(t *testing.T) {
 			if err := orc.runSPSWorkload(job); err != nil {
 				t.Fatalf("runSPSWorkload() err = %v", err)
 			}
-			assertSPSKueueManifestOutcome(t, dryOut, orc, kc, mockExec.calls, tc.wantOmitQueue, tc.wantQueueSubstr, tc.wantKueueEnabled, tc.wantRawDiscovery)
+			assertSPSKueueManifestOutcome(t, dryOut, orc, kc, mockExec.Calls, tc.wantOmitQueue, tc.wantQueueSubstr, tc.wantKueueEnabled, tc.wantRawDiscovery)
 		})
 	}
 }
 
-func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestrator, kc *MockKubeClient, execCalls []string, wantOmit bool, wantSubstr string, wantKueue, wantRaw bool) {
+func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestrator, kc *k8stest.MockKubeClient, execCalls []string, wantOmit bool, wantSubstr string, wantKueue, wantRaw bool) {
 	t.Helper()
 	raw, err := os.ReadFile(dryOut)
 	if err != nil {
@@ -1221,8 +1225,8 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 	if wantSubstr != "" && !strings.Contains(string(raw), wantSubstr) {
 		t.Errorf("SPS client manifest missing %q:\n%s", wantSubstr, string(raw))
 	}
-	if orc.kueueEnabled() != wantKueue {
-		t.Errorf("orc.kueueEnabled() = %v, want %v", orc.kueueEnabled(), wantKueue)
+	if orc.client.KueueEnabled() != wantKueue {
+		t.Errorf("orc.kueueEnabled() = %v, want %v", orc.client.KueueEnabled(), wantKueue)
 	}
 	if kc.GetCounts["customresourcedefinitions"] != 1 {
 		t.Errorf("expected 1 in-process CRD GetResource call, got %v", kc.GetCounts)
@@ -1240,9 +1244,9 @@ func assertSPSKueueManifestOutcome(t *testing.T, dryOut string, orc *GKEOrchestr
 
 func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	t.Run("503 on CRD Get fails fast without raw discovery or poisoning kueueEnabled", func(t *testing.T) {
-		mockExec := NewMockExecutor(nil)
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"customresourcedefinitions": apierrors.NewServiceUnavailable("apiserver busy"),
 			},
@@ -1251,40 +1255,40 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 		if installed || !apierrors.IsServiceUnavailable(err) {
 			t.Fatalf("hasKueueInstalledForSPS(503) = (%v, %v), want (false, ServiceUnavailable)", installed, err)
 		}
-		if len(mockExec.calls) != 0 {
-			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.calls)
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("503 must not fall back to kubectl raw discovery, got calls: %v", mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 200 returns true", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeContext = "ctx-a"
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeContext = "ctx-a"
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
 		if err != nil || !installed {
 			t.Fatalf("hasKueueInstalledForSPS(403 + /apis 200) = (%v, %v), want (true, nil)", installed, err)
 		}
-		if len(mockExec.calls) != 1 {
-			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.calls)
+		if len(mockExec.Calls) != 1 {
+			t.Errorf("expected 1 raw /apis discovery call, got %v", mockExec.Calls)
 		}
 	})
 
 	t.Run("403 on CRD Get with /apis 404 returns false", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeContext = "ctx-a"
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeContext = "ctx-a"
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1294,14 +1298,14 @@ func TestHasKueueInstalledForSPS_ErrorSemantics(t *testing.T) {
 	})
 
 	t.Run("403 on CRD Get with inconclusive /apis probe falls back to conservative true", func(t *testing.T) {
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl get --raw /apis/kueue.x-k8s.io": {{ExitCode: 1, Stderr: "Unable to connect to the server: EOF"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeContext = "ctx-a"
-		orc.kubeClient = &MockKubeClient{
+		orc.client.KubeContext = "ctx-a"
+		orc.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
-				"customresourcedefinitions": apierrors.NewForbidden(crdGVR.GroupResource(), kueueCRDName, os.ErrPermission),
+				"customresourcedefinitions": apierrors.NewForbidden(k8s.CRDGVR.GroupResource(), kueueCRDName, os.ErrPermission),
 			},
 		}
 		installed, err := orc.hasKueueInstalledForSPS()
@@ -1347,7 +1351,7 @@ func kubectlApplyFileArg(args []string) string {
 
 type spsKueueHarness struct {
 	orc          *GKEOrchestrator
-	kc           *MockKubeClient
+	kc           *k8stest.MockKubeClient
 	appliedKinds []string
 	appliedRF    string
 	appliedCQ    string
@@ -1355,6 +1359,23 @@ type spsKueueHarness struct {
 
 func (h *spsKueueHarness) sawKueueLookup() bool {
 	return h.kc.GetCounts["localqueues"] > 0 || h.kc.GetCounts["clusterqueues"] > 0 || h.kc.ListCounts["resourceflavors"] > 0
+}
+
+func (h *spsKueueHarness) recordContent(content string, stopOnJobSetApply bool) error {
+	switch {
+	case strings.Contains(content, "kind: ResourceFlavor"):
+		h.appliedKinds = append(h.appliedKinds, "ResourceFlavor")
+		h.appliedRF = content
+	case strings.Contains(content, "kind: ClusterQueue"):
+		h.appliedKinds = append(h.appliedKinds, "ClusterQueue")
+		h.appliedCQ = content
+	case strings.Contains(content, "kind: JobSet"):
+		h.appliedKinds = append(h.appliedKinds, "JobSet")
+		if stopOnJobSetApply {
+			return errors.New("stop after proxy apply")
+		}
+	}
+	return nil
 }
 
 func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) shell.CommandResult {
@@ -1366,19 +1387,8 @@ func (h *spsKueueHarness) recordApply(args []string, stopOnJobSetApply bool) she
 	if err != nil {
 		return shell.CommandResult{ExitCode: 0}
 	}
-	content := string(data)
-	switch {
-	case strings.Contains(content, "kind: ResourceFlavor"):
-		h.appliedKinds = append(h.appliedKinds, "ResourceFlavor")
-		h.appliedRF = content
-	case strings.Contains(content, "kind: ClusterQueue"):
-		h.appliedKinds = append(h.appliedKinds, "ClusterQueue")
-		h.appliedCQ = content
-	case strings.Contains(content, "kind: JobSet"):
-		h.appliedKinds = append(h.appliedKinds, "JobSet")
-		if stopOnJobSetApply {
-			return shell.CommandResult{ExitCode: 1, Stderr: "stop after proxy apply"}
-		}
+	if err := h.recordContent(string(data), stopOnJobSetApply); err != nil {
+		return shell.CommandResult{ExitCode: 1, Stderr: err.Error()}
 	}
 	return shell.CommandResult{ExitCode: 0}
 }
@@ -1393,7 +1403,7 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 		rfJSON = `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
 	)
 	h := &spsKueueHarness{
-		kc: &MockKubeClient{
+		kc: &k8stest.MockKubeClient{
 			Namespace:  "default",
 			GetCounts:  make(map[string]int),
 			ListCounts: make(map[string]int),
@@ -1402,10 +1412,27 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 				"pods":                      {testSPSHeadPodObject("default", "sps-j6080103", "Running")},
 				"customresourcedefinitions": {testCRDObject(kueueCRDName)},
 				"localqueues":               {testLocalQueueObject("default", "cluster-queue", "cluster-queue")},
-				"clusterqueues":             {testUnstructuredFromJSON(t, cqJSON)},
+				"clusterqueues":             {k8stest.UnstructuredFromJSON(t, cqJSON)},
 				"resourceflavors":           testUnstructuredListFromJSON(t, rfJSON),
 			},
 		},
+	}
+	h.kc.ApplyFunc = func(gvr schema.GroupVersionResource, ns string, obj *unstructured.Unstructured) error {
+		switch obj.GetKind() {
+		case "ResourceFlavor":
+			if ns != "" || gvr.Resource != "resourceflavors" {
+				t.Errorf("ResourceFlavor ApplyFunc got (gvr=%v, ns=%q), want cluster-scoped resourceflavors", gvr, ns)
+			}
+		case "JobSet":
+			if gvr != k8s.JobSetGVR || ns == "" {
+				t.Errorf("JobSet ApplyFunc got (gvr=%v, ns=%q), want jobSetGVR with non-empty namespace", gvr, ns)
+			}
+		}
+		b, err := k8syaml.Marshal(obj.Object)
+		if err != nil {
+			return err
+		}
+		return h.recordContent(string(b), stopOnJobSetApply)
 	}
 	mock := &mockExecutor{
 		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
@@ -1414,7 +1441,7 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 			case strings.Contains(fullCmd, " get localqueue"), strings.Contains(fullCmd, " get clusterqueue"), strings.Contains(fullCmd, " get resourceflavor"):
 				t.Errorf("unexpected kubectl read subprocess (expected in-process KubeClient): %s", fullCmd)
 				return shell.CommandResult{ExitCode: 1}
-			case (strings.Contains(fullCmd, " apply ") || strings.Contains(fullCmd, " replace ")) && kubectlApplyFileArg(args) != "":
+			case strings.Contains(fullCmd, " replace ") && kubectlApplyFileArg(args) != "":
 				return h.recordApply(args, stopOnJobSetApply)
 			default:
 				return shell.CommandResult{ExitCode: 0}
@@ -1422,9 +1449,9 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 		},
 	}
 	h.orc = newTestGKEOrchestrator(mock)
-	h.orc.kubeClient = h.kc
-	h.orc.dynClient = &mockDynamicClient{}
-	h.orc.kubeconfigLoader = staticLoader(kubeconfigWith("https://10.0.0.1:6443", nil, gkeExec(), "gke_test-project_us-central1-a_test-cluster"))
+	h.orc.client.KubeClient = h.kc
+	h.orc.client.DynClient = &k8stest.MockDynamicClient{}
+	h.orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, gkeExec(), "gke_test-project_us-central1-a_test-cluster"))
 	return h
 }
 
@@ -1551,7 +1578,7 @@ func TestEnsureSPSPathwaysFlavorAlignment_ValidationAndTypeK8sGuard(t *testing.T
 
 	t.Run("TypeK8s never queries or mutates Kueue", func(t *testing.T) {
 		h := newSPSKueueHarness(t, false)
-		h.orc.mode = orchestrator.TypeK8s
+		setTestMode(h.orc, orchestrator.TypeK8s)
 		job := orchestrator.JobDefinition{
 			WorkloadName:   "sps-k8s",
 			ClusterName:    "k8s-cluster",
@@ -1571,8 +1598,10 @@ func TestSubmitSPSClusterWorkload_PropagatesAlignmentError(t *testing.T) {
 	splitCQJSON := `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"cluster-queue"},"spec":{"resourceGroups":[{"coveredResources":["cpu"],"flavors":[{"name":"pathways-flavor","resources":[{"name":"cpu","nominalQuota":"480"}]}]},{"coveredResources":["memory"],"flavors":[{"name":"pathways-flavor-mem","resources":[{"name":"memory","nominalQuota":"2000G"}]}]}]}}`
 	rfJSON := `{"items":[{"metadata":{"name":"pathways-flavor"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}},{"metadata":{"name":"pathways-flavor-mem"},"spec":{"nodeLabels":{"cloud.google.com/gke-nodepool":"cpu-np"}}}]}`
 	h := newSPSKueueHarness(t, false)
-	h.orc.namespace = "default"
-	h.kc.Objects["clusterqueues"] = []unstructured.Unstructured{testUnstructuredFromJSON(t, splitCQJSON)}
+	h.orc.client.Namespace = "default"
+	h.orc.resolvedHeadNodePool = "highmem-np"
+	h.orc.capacityLocation = "us-central1-a"
+	h.kc.Objects["clusterqueues"] = []unstructured.Unstructured{k8stest.UnstructuredFromJSON(t, splitCQJSON)}
 	h.kc.Objects["resourceflavors"] = testUnstructuredListFromJSON(t, rfJSON)
 
 	job := orchestrator.JobDefinition{
@@ -1595,5 +1624,44 @@ func TestSubmitSPSClusterWorkload_PropagatesAlignmentError(t *testing.T) {
 	}
 	if slices.Contains(h.appliedKinds, "JobSet") {
 		t.Errorf("submitSPSClusterWorkload must not apply JobSet after Kueue alignment fails")
+	}
+}
+
+func TestRunSPSWorkloadLocally_TemplateErrorDoesNotMutateKueue(t *testing.T) {
+	h := newSPSKueueHarness(t, false)
+	h.orc.resolvedHeadNodePool = "highmem-np"
+	h.orc.capacityLocation = "us-central1-a"
+	badDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badDir, k8s.PathwaysJobSetTemplate), []byte("{{ .InvalidSyntax "), 0644); err != nil {
+		t.Fatalf("write bad template: %v", err)
+	}
+	h.orc.client.CustomTemplatesPath = badDir
+
+	job := orchestrator.JobDefinition{
+		WorkloadName:    "sps-local-bad-tmpl",
+		ClusterName:     "test-cluster",
+		ClusterLocation: "us-central1-a",
+		CommandToRun:    "python3 train.py",
+		KueueQueueName:  "cluster-queue",
+		NumSlices:       1,
+		IsPathwaysJob:   true,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			RunSPSWorkload:   "sps-j6080103",
+			HeadNodePool:     "highmem-np",
+			ProxyServerImage: "us-docker.pkg.dev/cloud-tpu-v2-images/pathways/proxy_server:latest",
+			GCSLocation:      "gs://bucket/tmp",
+		},
+	}
+	inst := spsInstance{
+		Name:         "sps-j6080103",
+		Endpoint:     "sps-j6080103-pathways-head-0-0.sps-j6080103:29001",
+		InstanceType: "tpu7x:2x2x1",
+	}
+	err := h.orc.runSPSWorkloadLocally(job, inst, "default")
+	if err == nil || !strings.Contains(err.Error(), "unclosed action") {
+		t.Fatalf("runSPSWorkloadLocally() with broken template err = %v, want template parse error containing %q", err, "unclosed action")
+	}
+	if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
+		t.Errorf("template failure on local SPS path must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 	}
 }

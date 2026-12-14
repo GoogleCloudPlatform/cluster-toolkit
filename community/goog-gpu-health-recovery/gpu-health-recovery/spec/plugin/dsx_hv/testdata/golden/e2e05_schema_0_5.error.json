@@ -1,0 +1,14 @@
+{
+  "exitCode": 1,
+  "schema_version": "v1",
+  "error": {
+    "reason": "unsupported schema_version \"0.5\" (plugin supports \"0.3\")",
+    "raw_output": {
+      "tool_info": {
+        "catalog_version": "dev+70d8418343e6",
+        "binary_version": "health-validation v0.3.2-fake (commit 70d8418)"
+      },
+      "node_verdict": "<embedded: last attempt's health-validation stdout>"
+    }
+  }
+}
