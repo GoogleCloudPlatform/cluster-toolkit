@@ -52,7 +52,8 @@ def _load_c2(cluster_model):
         "google": _package("google"),
         "google.api_core": _package("google.api_core"),
         "google.api_core.exceptions": _module(
-            "google.api_core.exceptions", AlreadyExists=Exception
+            "google.api_core.exceptions", AlreadyExists=Exception,
+            NotFound=type("NotFound", (Exception,), {}),
         ),
         "google.cloud": _module("google.cloud", pubsub=mock.MagicMock()),
     }

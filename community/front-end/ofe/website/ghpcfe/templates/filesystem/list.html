@@ -79,7 +79,7 @@
               {% if fs.cloud_state == "xm" or fs.cloud_state == "i" or fs.cloud_state == "nm" %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'fs-delete' fs.id  %}">Delete</a>
               {% endif %}
-              {% if fs.cloud_state == "m" %}
+              {% if fs.cloud_state == "m" or fs.cloud_state == "um" %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'fs-destroy' fs.id  %}">Destroy</a>
               {% endif %}
             </div>

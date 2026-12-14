@@ -17,7 +17,7 @@ import logging
 import re
 import uuid
 
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, NotFound
 from google.cloud import pubsub
 
 from . import utils
@@ -343,7 +343,13 @@ class _C2State:
 
     def delete_subscription(self, sub_id, service_account):
         sub_path = self.get_subscription_path(sub_id)
-        self.sub_client.delete_subscription(request={"subscription": sub_path})
+        try:
+            self.sub_client.delete_subscription(
+                request={"subscription": sub_path}
+            )
+        except NotFound:
+            # Never created, or deleted already: nothing to do.
+            logger.info("Subscription %s does not exist", sub_path)
         if service_account:
             # TODO:  Remove IAM permission from topic
             # policy = self.pub_client.get_iam_policy(request={"resource":

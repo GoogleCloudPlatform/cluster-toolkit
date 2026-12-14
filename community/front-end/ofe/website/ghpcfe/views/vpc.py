@@ -574,6 +574,13 @@ class BackendStartVPC(BackendAsyncView):
     @sync_to_async
     def get_orm(self, vpc_id):
         vpc = VirtualNetwork.objects.get(pk=vpc_id)
+        if not vpc.is_managed:
+            # An imported network is not OFE's to deploy.
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot deploy - this VPC is not managed by OFE",
+            )
+            return None
         vpc.cloud_state = "cm"
         vpc.save()
         return (vpc,)
@@ -591,7 +598,8 @@ class BackendStartVPC(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Start VPC", *args)
+        if args is not None:
+            await self.create_task("Start VPC", *args)
         return HttpResponseRedirect(reverse("vpc-detail", kwargs={"pk": pk}))
 
 
@@ -601,6 +609,13 @@ class BackendDestroyVPC(BackendAsyncView):
     @sync_to_async
     def get_orm(self, vpc_id):
         vpc = VirtualNetwork.objects.get(pk=vpc_id)
+        if not vpc.is_managed:
+            # An imported network is not OFE's to destroy.
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot destroy - this VPC is not managed by OFE",
+            )
+            return None
         if vpc.in_use():
             messages.add_message(
                 self.request,
@@ -635,7 +650,8 @@ class BackendDestroyVPC(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Destroy VPC", *args)
+        if args is not None:
+            await self.create_task("Destroy VPC", *args)
         return HttpResponseRedirect(reverse("vpc-detail", kwargs={"pk": pk}))
 
 

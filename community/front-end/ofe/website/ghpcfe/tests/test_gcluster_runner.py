@@ -47,16 +47,18 @@ class RunGclusterTests(unittest.TestCase):
 
     def _run(self, returncode, output="out\n", args=("deploy", "dep",
                                                      "--auto-approve")):
-        def fake_run(cmdline, cwd=None, env=None, stdout=None, stderr=None,
-                     check=False):
+        def fake_run(cmdline, cwd=None, env=None, stdin=None, stdout=None,
+                     stderr=None, check=False):
             if cmdline[0] == "gcloud":
                 self.gcloud_calls.append((cmdline, env))
                 return subprocess.CompletedProcess(cmdline, 0)
             stdout.write(output.encode("utf-8"))
             self.calls.append((cmdline, cwd, env))
+            self.stdins.append(stdin)
             return subprocess.CompletedProcess(cmdline, returncode)
 
         self.calls = []
+        self.stdins = []
         self.gcloud_calls = []
         with mock.patch.object(utils.subprocess, "run", side_effect=fake_run):
             return utils.run_gcluster(
@@ -82,6 +84,25 @@ class RunGclusterTests(unittest.TestCase):
                          str(self.dir / "cloud_credentials"))
         self.assertNotIn("SSH_AUTH_SOCK", env)
         self.assertEqual(log, self.dir / "gcluster.log")
+        # Never waits on a prompt.
+        self.assertEqual(self.stdins, [subprocess.DEVNULL])
+
+    def test_deploy_never_creates_a_state_bucket(self):
+        for command, skips in (("deploy", True), ("destroy", False),
+                               ("create", False)):
+            with self.subTest(command=command):
+                self._run(0, args=(command, "dep"))
+                self.assertEqual(
+                    self.calls[0][2].get("GHPC_SKIP_BUCKET_CREATION"),
+                    "true" if skips else None)
+
+    def test_deployment_folder_must_be_a_plain_name(self):
+        for folder in (None, "", "-w", "--force", ".", "..", "../other",
+                       "/abs", "a/b", 7):
+            with self.subTest(folder=folder):
+                with self.assertRaises(ValueError):
+                    self._run(0, args=("destroy", folder, "--auto-approve"))
+        self.assertEqual(self.calls, [])
 
     def test_credential_is_required(self):
         param = inspect.signature(utils.run_gcluster).parameters[
@@ -94,6 +115,9 @@ class RunGclusterTests(unittest.TestCase):
                 "/usr/local/bin:/usr/bin:/usr/sbin:/usr/bin",
             "/venv/bin:/usr/bin:/usr/sbin": "/venv/bin:/usr/bin:/usr/sbin",
             "/usr/sbin": "/usr/bin:/usr/sbin",
+            "/usr/sbin/:/usr/bin": "/usr/bin:/usr/sbin/:/usr/bin",
+            "/sbin:/bin:/usr/sbin:/usr/bin":
+                "/usr/bin:/sbin:/bin:/usr/sbin:/usr/bin",
             "/usr/local/bin": "/usr/local/bin",
             "": "",
         }
@@ -101,18 +125,17 @@ class RunGclusterTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(utils._hashicorp_packer_first(path), expected)
 
-    def test_deploy_and_destroy_wait_for_the_state_lock(self):
+    def test_deploy_and_destroy_applies_wait_for_the_state_lock(self):
+        # gcluster's plan always passes -lock-timeout=0s, which overrides
+        # TF_CLI_ARGS_plan, so only the apply can be made to wait.
         for command, waits in (("deploy", True), ("destroy", True),
                                ("create", False)):
             with self.subTest(command=command):
                 self._run(0, args=(command, "dep"))
                 env = self.calls[0][2]
-                for tf_command in ("plan", "apply"):
-                    value = env.get(f"TF_CLI_ARGS_{tf_command}")
-                    if waits:
-                        self.assertEqual(value, "-lock-timeout=45m")
-                    else:
-                        self.assertIsNone(value)
+                self.assertEqual(env.get("TF_CLI_ARGS_apply"),
+                                 "-lock-timeout=45m" if waits else None)
+                self.assertIsNone(env.get("TF_CLI_ARGS_plan"))
 
     def test_deploy_uses_its_own_gcloud_config_as_the_credential(self):
         (self.dir / "cloud_credentials").write_text(
@@ -120,6 +143,9 @@ class RunGclusterTests(unittest.TestCase):
         self._run(0)
         env = self.calls[0][2]
         self.assertEqual(env["CLOUDSDK_CONFIG"], str(self.dir / ".gcloud_config"))
+        # gcloud keeps the service account's key there.
+        self.assertEqual((self.dir / ".gcloud_config").stat().st_mode & 0o777,
+                         0o700)
         (gcloud, gcloud_env), = self.gcloud_calls
         self.assertIn("activate-service-account", gcloud)
         self.assertIn("--project=p1", gcloud)
@@ -134,6 +160,22 @@ class RunGclusterTests(unittest.TestCase):
             self._run(0)
         check.assert_called_once()
         self.assertEqual(check.call_args.args[0], group)
+
+    def test_stale_lock_is_checked_after_create_moved_the_groups(self):
+        # `gcluster create -w` moves the initialised groups aside and writes
+        # uninitialised ones; their backend is read from the moved copy.
+        dep = self.dir / "dep"
+        earlier = dep / ".ghpc" / "previous_deployment_groups"
+        for group in ("primary", "removed"):
+            (earlier / group / ".terraform").mkdir(parents=True)
+            (earlier / group / ".terraform" / "terraform.tfstate").write_text(
+                "{}")
+        (dep / "primary").mkdir()
+        with mock.patch.object(utils, "_check_stale_state_lock") as check:
+            self._run(0)
+        check.assert_called_once()
+        self.assertEqual(check.call_args.args[0], earlier / "primary")
+        self.assertEqual(tuple(check.call_args.args[3]), (dep / "primary",))
 
     def test_failure_reports_only_this_commands_output(self):
         self._run(0, "Error: an older failure\n")
@@ -153,12 +195,51 @@ class RunGclusterTests(unittest.TestCase):
         with mock.patch.object(utils, "_check_stale_state_lock"):
             with self.assertRaises(utils.TerraformStateLockError) as ctx:
                 self._run(1, lock_output)
-            self.assertIn("waited 45m", str(ctx.exception))
+            # gcluster's plan does not wait, so the message must not say so.
+            self.assertNotIn("waited", str(ctx.exception))
+            self.assertIn("does not wait", str(ctx.exception))
+            self.assertIn("1700000000000000", str(ctx.exception))
             # A later, unrelated failure is not reported as the old lock.
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 self._run(1, "Error: quota\n")
             self.assertNotIsInstance(ctx.exception,
                                      utils.TerraformStateLockError)
+
+    def test_lock_error_found_once_deploy_initialised_the_groups(self):
+        # Before the deploy, `gcluster create -w` left no initialised group;
+        # the deploy's own `terraform init` set one up before failing.
+        group = self.dir / "dep" / "primary"
+
+        def fail_after_init(cmdline, cwd=None, env=None, stdin=None,
+                            stdout=None, stderr=None, check=False):
+            if cmdline[0] == "gcloud":
+                return subprocess.CompletedProcess(cmdline, 0)
+            (group / ".terraform").mkdir(parents=True)
+            (group / ".terraform" / "terraform.tfstate").write_text("{}")
+            stdout.write(b"Error: Error acquiring the state lock\n"
+                         b"  ID:        1700000000000000\n")
+            return subprocess.CompletedProcess(cmdline, 1)
+
+        with mock.patch.object(utils.subprocess, "run",
+                               side_effect=fail_after_init):
+            with self.assertRaises(utils.TerraformStateLockError) as ctx:
+                utils.run_gcluster(self.dir, "deploy", "dep", "--auto-approve",
+                                   credentials_file=None)
+        self.assertIn(f"cd {group}", str(ctx.exception))
+
+    def test_locked_group_is_matched_on_whole_prefix(self):
+        groups = []
+        for name, prefix in (("a", "ns/vpcs/vpc_1"), ("b", "ns/vpcs/vpc_10")):
+            group = self.dir / name
+            (group / ".terraform").mkdir(parents=True)
+            (group / ".terraform" / "terraform.tfstate").write_text(json.dumps(
+                {"backend": {"type": "gcs",
+                             "config": {"bucket": "b", "prefix": prefix}}}))
+            groups.append(group)
+        output = ("Path: gs://b/somewhere/else\n"  # earlier output
+                  "Error: Error acquiring the state lock\n"
+                  "  Path:      gs://b/ns/vpcs/vpc_10/default.tflock\n")
+        self.assertEqual(utils._locked_group_dir(groups, output), groups[1])
 
     def test_appends_every_command_to_one_log(self):
         self._run(0, "first\n")
@@ -168,7 +249,7 @@ class RunGclusterTests(unittest.TestCase):
         self.assertLess(text.index("first"), text.index("second"))
 
     def test_logged_command_is_shell_quoted(self):
-        def fake_run(cmdline, cwd, env, stdout, stderr, check):
+        def fake_run(cmdline, cwd, env, stdin, stdout, stderr, check):
             return subprocess.CompletedProcess(cmdline, 0)
 
         with mock.patch.object(utils.subprocess, "run", side_effect=fake_run):

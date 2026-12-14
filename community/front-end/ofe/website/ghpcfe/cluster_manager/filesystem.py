@@ -97,12 +97,14 @@ def create_filesystem(fs: Filesystem) -> None:
 
 def start_filesystem(fs: Filesystem) -> None:
     """`gcluster create` and `gcluster deploy` the filesystem's blueprint."""
+    # A re-apply's Filestore exists already, whatever fails this time.
+    had_resources = fs.cloud_state in ("m", "um")
     fs.cloud_state = "cm"
     fs.save()
-    base_dir = _base_dir_for_fs(fs)
-    creds = _get_credentials_file(fs)
     deploying = False
     try:
+        base_dir = _base_dir_for_fs(fs)
+        creds = _get_credentials_file(fs)
         logger.info("Invoking gcluster create/deploy for fs %s:%s",
                     fs.id, fs.name)
         utils.run_gcluster(base_dir, "create", "filesystem.yaml", "-w",
@@ -129,7 +131,7 @@ def start_filesystem(fs: Filesystem) -> None:
         if fs.cloud_state != "m":
             # Nothing exists if `gcluster create` failed; a failed deploy
             # may have created some resources, so "Unknown" offers Destroy.
-            fs.cloud_state = "um" if deploying else "nm"
+            fs.cloud_state = "um" if deploying or had_resources else "nm"
             fs.save()
         logger.error("Deploying filesystem %s failed", fs.id, exc_info=err)
         if isinstance(err, subprocess.CalledProcessError):
@@ -137,9 +139,10 @@ def start_filesystem(fs: Filesystem) -> None:
             # error in stderr.
             if err.stdout:
                 logger.info("gcluster output:\n%s\n",
-                            err.stdout.decode("utf-8"))
+                            err.stdout.decode("utf-8", errors="replace"))
             if err.stderr:
-                logger.info("stderr:\n%s\n", err.stderr.decode("utf-8"))
+                logger.info("stderr:\n%s\n",
+                            err.stderr.decode("utf-8", errors="replace"))
         raise
 
 

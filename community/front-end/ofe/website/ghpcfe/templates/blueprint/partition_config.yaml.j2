@@ -27,10 +27,10 @@ limitations under the License.
 - source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
   id: {{ part_id }}-nodeset
   use:
+  - hpc_network
 {{ uses_str }}
   settings:
     bandwidth_tier: {% if part.enable_tier1_networking %}tier_1_enabled{% else %}platform_default{% endif %}
-    subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
     {% if not part.enable_hyperthreads %}
     advanced_machine_features:
       threads_per_core: 1

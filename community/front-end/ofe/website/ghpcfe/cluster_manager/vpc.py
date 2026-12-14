@@ -99,35 +99,58 @@ def _start_vpc(vpc: VirtualNetwork) -> None:
     _refuse_legacy_deployment(vpc, base_dir)
     if not _credentials_file(vpc).exists():
         create_vpc(vpc)
-    if not vpc.cloud_id:
+    subnets = [s for s in vpc.subnets.all() if s.is_managed]
+    if not subnets:
+        # The vpc module would otherwise add a default subnet OFE does not
+        # know about.
+        raise _note_error(vpc, f"VPC {vpc.id} has no subnets to deploy.")
+
+    # A first apply's names are only saved once `gcluster create` has
+    # succeeded, just before `gcluster deploy`: a network with no cloud_id
+    # has never been deployed, so has nothing to destroy.
+    first_apply = not vpc.cloud_id
+    if first_apply:
         # Stable across re-applies; random so a network never collides with
         # one from another OFE in the same project.
         vpc.cloud_id = (
             f"{vpc.name[:_NAME_PREFIX_LEN]}-{secrets.token_hex(3)}"
         )
-        vpc.save()
-    subnets = [s for s in vpc.subnets.all() if s.is_managed]
-    for subnet in subnets:
-        if not subnet.cloud_id:
-            subnet.cloud_id = _subnet_name(vpc, subnet)
-            subnet.save()
+    new_subnets = [s for s in subnets if not s.cloud_id]
+    for subnet in new_subnets:
+        subnet.cloud_id = _subnet_name(vpc, subnet)
 
-    description = _network_description(base_dir / _BLUEPRINT, vpc)
-    (base_dir / _BLUEPRINT).write_text(
-        yaml.safe_dump(blueprint(vpc, subnets, description), sort_keys=False),
-        encoding="utf-8",
-    )
-    creds = _credentials_file(vpc)
-    utils.run_gcluster(base_dir, "create", _BLUEPRINT, "-w",
-                       credentials_file=creds)
+    try:
+        description = (
+            f"OFE network {vpc.name}" if first_apply
+            else _network_description(base_dir / _BLUEPRINT)
+        )
+        (base_dir / _BLUEPRINT).write_text(
+            yaml.safe_dump(blueprint(vpc, subnets, description),
+                           sort_keys=False),
+            encoding="utf-8",
+        )
+        creds = _credentials_file(vpc)
+        utils.run_gcluster(base_dir, "create", _BLUEPRINT, "-w",
+                           credentials_file=creds)
+    except Exception:
+        if first_apply:
+            vpc.cloud_id = ""
+        for subnet in new_subnets:
+            subnet.cloud_id = ""
+        raise
+    if first_apply:
+        vpc.save()
+    for subnet in new_subnets:
+        subnet.save()
+
     utils.run_gcluster(base_dir, "deploy", vpc.cloud_id, "--auto-approve",
                        credentials_file=creds)
 
-    vpc.cloud_state = "m"
-    vpc.save()
     for subnet in subnets:
         subnet.cloud_state = "m"
         subnet.save()
+    vpc.cloud_state = "m"
+    vpc.save()
 
 
 def destroy_vpc(vpc: VirtualNetwork) -> None:
@@ -147,16 +170,13 @@ def _destroy_vpc(vpc: VirtualNetwork) -> None:
     base_dir = _base_dir(vpc)
     _refuse_legacy_deployment(vpc, base_dir)
     if not vpc.cloud_id:
-        # Never applied: start_vpc names the network before anything else.
+        # Never deployed: start_vpc saves the name only once `gcluster
+        # create` has succeeded, just before `gcluster deploy`.
         logger.info("VPC %s was never deployed; nothing to destroy", vpc.id)
         return
     if not (base_dir / vpc.cloud_id).is_dir():
-        if not _deploy_ever_run(vpc):
-            # `gcluster create` failed before writing the deployment folder,
-            # so `gcluster deploy` never ran.
-            logger.info("VPC %s was never deployed; nothing to destroy",
-                        vpc.id)
-            return
+        # cloud_id is saved only after `gcluster create` wrote this folder,
+        # so the network may exist (for example the OFE server was rebuilt).
         raise _note_error(vpc, (
             f"VPC {vpc.id} ({vpc.cloud_id}) has no gcluster deployment "
             f"folder at {base_dir / vpc.cloud_id} (for example after the OFE "
@@ -171,15 +191,29 @@ def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
     """Networks created by OFE before gcluster were a Terraform template in
     base_dir with the same GCS state prefix as vpc.yaml uses now. Deploying
     vpc.yaml over that state would replace the live network and subnets, so
-    OFE leaves such networks alone."""
-    if (base_dir / "main.tf").exists() and not (base_dir / _BLUEPRINT).exists():
+    OFE leaves such networks alone. The same goes for a deployed network
+    whose vpc.yaml is gone (a rebuilt server): a blueprint written afresh
+    could differ from the deployed one and recreate the network."""
+    blueprint_file = base_dir / _BLUEPRINT
+    if blueprint_file.exists():
+        return
+    if (base_dir / "main.tf").exists():
         raise _note_error(vpc, (
             f"VPC {vpc.id} was created by an earlier OFE release from a "
             f"Terraform template ({base_dir / 'main.tf'}). This release "
             f"deploys networks with gcluster and cannot take that network "
             f"over without recreating it. Manage it outside OFE, for example "
-            f"`terraform destroy` in {base_dir} with "
-            f"GOOGLE_APPLICATION_CREDENTIALS={_credentials_file(vpc)}."
+            f"`GOOGLE_APPLICATION_CREDENTIALS=\"$PWD/cloud_credentials\" "
+            f"terraform destroy` in {base_dir} (see \"Networks created by an "
+            f"earlier release\" in docs/admin_guide.md)."
+        ))
+    if vpc.cloud_id:
+        raise _note_error(vpc, (
+            f"VPC {vpc.id} ({vpc.cloud_id}) was deployed, but its blueprint "
+            f"{blueprint_file} is missing (for example after the OFE server "
+            f"was rebuilt), so OFE cannot manage it without risking "
+            f"recreating it. Delete network {vpc.cloud_id} and its resources "
+            f"in the Google Cloud console."
         ))
 
 
@@ -188,36 +222,27 @@ def _note_error(vpc: VirtualNetwork, message: str) -> VPCDeploymentError:
     page) and return the error to raise."""
     logger.error(message)
     try:
-        with get_log_file(vpc).open("a", encoding="utf-8") as log:
+        log_file = get_log_file(vpc)
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("a", encoding="utf-8") as log:
             log.write(f"\nOFE: {message}\n")
     except OSError:
         pass
     return VPCDeploymentError(message)
 
 
-def _deploy_ever_run(vpc: VirtualNetwork) -> bool:
-    """Whether gcluster.log records a `gcluster deploy`. Without a log there
-    is no telling, so a deploy is assumed."""
-    try:
-        log = get_log_file(vpc).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return True
-    return "\n$ gcluster deploy " in log
-
-
-def _network_description(blueprint_file: Path, vpc: VirtualNetwork):
-    """The GCP description for the network: OFE's full VPC name, which the
-    network name may shorten (_NAME_PREFIX_LEN).
+def _network_description(blueprint_file: Path):
+    """The GCP description of a deployed network, from its blueprint: OFE's
+    full VPC name when first applied, which the network name may shorten
+    (_NAME_PREFIX_LEN). It never changes, as a new description would make
+    the vpc module recreate the network.
     """
-    if blueprint_file.exists():
-        # Errors are not caught on purpose: guessing a description for an
-        # existing network would make the vpc module recreate it.
-        bp = yaml.safe_load(blueprint_file.read_text(encoding="utf-8"))
-        group = next(g for g in bp["deployment_groups"]
-                     if g["group"] == _GROUP)
-        network = next(m for m in group["modules"] if m["id"] == "network")
-        return network["settings"].get("network_description")
-    return f"OFE network {vpc.name}"
+    # Errors are not caught on purpose: guessing a description for an
+    # existing network would make the vpc module recreate it.
+    bp = yaml.safe_load(blueprint_file.read_text(encoding="utf-8"))
+    group = next(g for g in bp["deployment_groups"] if g["group"] == _GROUP)
+    network = next(m for m in group["modules"] if m["id"] == "network")
+    return network["settings"].get("network_description")
 
 
 def blueprint(vpc: VirtualNetwork, subnets: list, description=None) -> dict:

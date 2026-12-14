@@ -63,14 +63,22 @@ class ImageBackend:
             subprocess.CalledProcessError: If a gcluster command fails.
         """
         self.update_image_status("c")
-        self._create_image_dir()
-        self._create_blueprint()
-        self._run_ghpc()
         try:
-            self._create_image()
-        finally:
-            # A failed Packer build can leave builder-env (network, NAT) up.
-            self._destroy_builder_env()
+            self._create_image_dir()
+            self._create_blueprint()
+            self._run_ghpc()
+            try:
+                self._create_image()
+            finally:
+                # A failed Packer build can leave builder-env (network, NAT)
+                # up.
+                self._destroy_builder_env()
+        except Exception:
+            # e.g. gcluster missing. A built image stays ready: only its
+            # builder's cleanup failed.
+            if self.image.status not in ("r", "e"):
+                self.update_image_status("e")
+            raise
 
     # Image.status -> CloudResource.cloud_state, so images report their
     # cloud state like every other resource.
@@ -97,9 +105,6 @@ class ImageBackend:
             self.update_image_status("e")
             logger.error(f"Error occurred while writing to the credentials file: {e}")
 
-    def _get_credentials_file(self):
-        return self.image_dir / "cloud_credentials"
-  
     def _create_blueprint(self):
         """
         Create Cluster Toolkit blueprint that will build the image.
@@ -206,7 +211,8 @@ deployment_groups:
             self.update_image_status("e")
             logger.error(f"gcluster deploy failed for image {self.image.id}", exc_info=cpe)
             if cpe.stdout:
-                logger.info("gcluster output:\n%s\n", cpe.stdout.decode("utf-8"))
+                logger.info("gcluster output:\n%s\n",
+                            cpe.stdout.decode("utf-8", errors="replace"))
             raise
 
     def _destroy_builder_env(self):
@@ -225,7 +231,8 @@ deployment_groups:
                 self.update_image_status("e")
             logger.error(f"gcluster destroy failed for image {self.image.id}", exc_info=cpe)
             if cpe.stdout:
-                logger.info("gcluster output:\n%s\n", cpe.stdout.decode("utf-8"))
+                logger.info("gcluster output:\n%s\n",
+                            cpe.stdout.decode("utf-8", errors="replace"))
             raise
 
     def delete_image(self):

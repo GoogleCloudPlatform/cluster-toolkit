@@ -123,12 +123,13 @@ deployment_groups:
   - source: community/modules/scheduler/schedmd-slurm-gcp-v6-login
     kind: terraform
     id: slurm_login
+    use:
+    - hpc_network
     settings:
       instance_image:
         family: aci-cpu-rocky-linux-9-slurm-2605-amd64
         project: advanced-compute-images
       num_instances: {{ cluster.num_login_nodes }}
-      subnetwork_self_link: "projects/{{ cluster.project_id }}/regions/{{ cluster.cloud_region }}/subnetworks/{{ cluster.subnet.cloud_id }}"
       machine_type: {{ cluster.login_node_instance_type }}
       disk_type: {{ cluster.login_node_disk_type }}
       disk_size_gb: {{ cluster.login_node_disk_size }}
