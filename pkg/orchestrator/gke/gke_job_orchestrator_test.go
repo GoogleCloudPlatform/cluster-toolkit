@@ -6191,9 +6191,9 @@ func TestValidateSubmitLocalPreflight_PathwaysSidecarEnv(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockExec := NewMockExecutor(nil)
+			mockExec := k8stest.NewMockExecutor(nil)
 			orc := newTestGKEOrchestrator(mockExec)
-			sm := &StorageManager{orchestrator: orc}
+			sm := orc.newStorageManager()
 			job := orchestrator.JobDefinition{
 				ComputeType:   "v6e-8",
 				IsPathwaysJob: true,
@@ -6211,8 +6211,8 @@ func TestValidateSubmitLocalPreflight_PathwaysSidecarEnv(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("validateSubmitLocalPreflight() err = %v, want substring %q", err, tc.wantErr)
 			}
-			if len(mockExec.calls) != 0 {
-				t.Errorf("expected 0 shell calls during local preflight, got %v", mockExec.calls)
+			if len(mockExec.Calls) != 0 {
+				t.Errorf("expected 0 shell calls during local preflight, got %v", mockExec.Calls)
 			}
 		})
 	}

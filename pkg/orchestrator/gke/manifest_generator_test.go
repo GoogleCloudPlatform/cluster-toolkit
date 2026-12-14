@@ -3038,7 +3038,7 @@ func TestGeneratePathwaysManifest_SidecarEnv(t *testing.T) {
 
 	t.Run("rejects SidecarEnv without ColocatedPythonSidecarImage", func(t *testing.T) {
 		setupMockMachineConfig(t)
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterZones = []string{"us-central1-a"}
 		job := orchestrator.JobDefinition{
 			WorkloadName:    "pw-no-sidecar",
@@ -3056,7 +3056,7 @@ func TestGeneratePathwaysManifest_SidecarEnv(t *testing.T) {
 				SidecarEnv:   map[string]string{"FOO": "bar"},
 			},
 		}
-		_, err := orc.GeneratePathwaysManifest(job, "registry.local/jax:v1", JobProfile{CapacityCount: 4}, false, false)
+		_, err := orc.GeneratePathwaysManifest(job, "registry.local/jax:v1", k8s.JobProfile{CapacityCount: 4}, false, false)
 		wantErr := "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image"
 		if err == nil || !strings.Contains(err.Error(), wantErr) {
 			t.Fatalf("GeneratePathwaysManifest() err = %v, want substring %q", err, wantErr)
