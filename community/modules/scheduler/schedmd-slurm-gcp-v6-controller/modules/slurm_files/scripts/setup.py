@@ -478,15 +478,18 @@ def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
         f"password={_mysql_cnf_value(password)}\n"
         # Do not verify the server certificate. CloudSQL signs it with a per-instance CA that
         # the controller does not have, so newer MariaDB clients refuse to connect (ERROR 2026).
-        # slurmdbd does not verify it either.
+        # slurmdbd does not verify it either. The `loose-` prefix keeps Oracle MySQL clients
+        # from failing on this MariaDB-only option.
         "loose-ssl-verify-server-cert=0\n"
     )
     # Created with mode 0600; kept after close so the mysql client can read it.
-    f = tempfile.NamedTemporaryFile("w", prefix="slurm-cloudsql-", suffix=".cnf", delete=False)
+    f = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", prefix="slurm-cloudsql-", suffix=".cnf", delete=False
+    )
     try:
         with f:
             f.write(content)
-    except Exception:
+    except BaseException:
         Path(f.name).unlink(missing_ok=True)
         raise
     return db_name, Path(f.name)
@@ -506,7 +509,7 @@ def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
                 log.warning(f"Not checking {table}.cluster_nodes")
                 return
             db_name, cnf = client
-            mysql = f"mysql --defaults-extra-file={shlex.quote(str(cnf))}"
+            mysql = f"mysql --defaults-file={shlex.quote(str(cnf))}"
             # MySQL rejects a default on a text column (ERROR 1101), so none is set here.
             column = "mediumtext not null"
             # If another session holds a lock on the table, give up after 120 s. Otherwise the
@@ -527,7 +530,7 @@ def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
         if data_type != "text":
             # A missing column points at the wrong database or missing privileges: make it stand out.
             level = log.info if data_type else log.warning
-            level(f"{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
+            level(f"{db_name}.{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
             return
         log.info(f"Widening {table}.cluster_nodes to mediumtext")
         run(f"{mysql} {shlex.quote(db_name)} -e {shlex.quote(alter)}", timeout=600)
@@ -742,7 +745,7 @@ def setup_controller(is_primary: bool):
     elif result.returncode > 1:
         result.check_returncode()  # will raise error
 
-    # TODO: needed only for Slurm < 26.11. Remove once 26.11 is the minimum supported version.
+    # TODO(SchedMD/slurm#239): needed only for Slurm < 26.11. Remove once 26.11 is the minimum supported version.
     if is_primary:
         widen_event_cluster_nodes(lkp)
 

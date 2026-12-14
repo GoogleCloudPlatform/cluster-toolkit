@@ -67,9 +67,9 @@ CLOUDSQL_SECRET = {"db_name": "slurm_accounting", "user": "slurm", "password": '
 
 
 def _cnf_path(cmd: str) -> Path:
-    """Option file of a mysql command. mysql only accepts --defaults-extra-file as the first argument."""
+    """Option file of a mysql command. mysql only accepts --defaults-file as the first argument."""
     tokens = shlex.split(cmd)
-    assert tokens[0] == "mysql" and tokens[1].startswith("--defaults-extra-file=")
+    assert tokens[0] == "mysql" and tokens[1].startswith("--defaults-file=")
     return Path(tokens[1].split("=", 1)[1])
 
 
@@ -204,7 +204,8 @@ _CONTROLLER_STEPS = (
 def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, is_primary, cloudsql_secret):
     cfg = util.NSDict(slurm_cluster_name="m22", cloudsql_secret=cloudsql_secret, enable_slurm_auth=True)
     lkp = util.Lookup(cfg)
-    (tmp_path / "db_initialized").touch()  # the backup controller waits for this file
+    if not is_primary:
+        (tmp_path / "db_initialized").touch()  # the backup controller waits for this file
     steps = {name: Mock() for name in _CONTROLLER_STEPS}
     order = []  # the commands and the widen call, in the order setup_controller() makes them
 
@@ -212,8 +213,12 @@ def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, 
         order.append(cmd)
         return Mock(stdout="", returncode=0)
 
+    def fake_widen(lkp):
+        assert not (tmp_path / "db_initialized").exists()
+        order.append("widen")
+
     with patch.multiple(setup, **steps), \
-            patch.object(setup, "widen_event_cluster_nodes", side_effect=lambda lkp: order.append("widen")) as widen, \
+            patch.object(setup, "widen_event_cluster_nodes", side_effect=fake_widen) as widen, \
             patch.object(setup, "configure_mysql") as configure_mysql, \
             patch.object(setup, "run", side_effect=fake_run), \
             patch.object(setup, "slurmdirs", util.NSDict(state=tmp_path, prefix=tmp_path)), \
@@ -226,8 +231,14 @@ def test_setup_controller_widens_on_primary_for_local_db_and_cloudsql(tmp_path, 
 
     assert widen.called == is_primary                        # primary only, for both databases
     if is_primary:
-        # slurmdbd must be up, and slurmctld must not have registered its node list yet
-        assert order.index("systemctl restart slurmdbd") < order.index("widen") < order.index("systemctl restart slurmctld")
+        # slurmdbd must be up, cluster registered, and slurmctld not started yet
+        assert (
+            order.index("systemctl restart slurmdbd")
+            < order.index(f"{tmp_path}/bin/sacctmgr -i add cluster m22")
+            < order.index("widen")
+            < order.index("systemctl restart slurmctld")
+        )
+        assert (tmp_path / "db_initialized").exists()
     assert configure_mysql.called == (cloudsql_secret is None)  # local MariaDB is not set up with CloudSQL
 
 
