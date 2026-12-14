@@ -71,7 +71,7 @@ ARCH="amd64"
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${TAG}/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ```
 
-To use the `xpk-to-clustertoolkit` skill with an AI coding agent, run `<path to cluster-toolkit>/gcluster init --append-instructions` from your project directory (not inside the bundle folder). Release bundles from v1.111.0 onward include the agent skills.
+To use the `xpk-to-clustertoolkit` skill with an AI coding agent in another project, go back to your project directory and run the bundled `gcluster` by its full path, for example `~/cluster-toolkit/gcluster init --append-instructions` (use the path where you extracted the bundle). Release bundles from v1.111.0 onward include the agent skills.
 
 ### 🔐 Google Cloud Authentication & Environment Configuration
 

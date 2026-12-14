@@ -15,18 +15,19 @@ Option A — Install from PyPI (installs `gcluster` on `PATH` plus blueprints, a
 # Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
-gcluster init --append-instructions            # optional, inside your project directory: install agent skills into .agents/skills/ and .claude/skills/ and add the guardrail block
+gcluster init --append-instructions            # for AI coding agents, inside your project directory: install agent skills into .agents/skills/ and .claude/skills/ and add the guardrail block
 ```
 
-Option B — Download pre-built release bundle (includes `./gcluster`, `examples/`, `community/examples/`, agent `skills/`, `AGENTS.md`, and `llms.txt`; no `git clone` or `make` required). Extract it outside your project directory (for example `~/cluster-toolkit`):
+Option B — Download pre-built release bundle (includes `./gcluster`, `examples/`, `community/examples/`, agent `skills/`, `AGENTS.md`, and `llms.txt`; no `git clone` or `make` required). Run it from the folder where you keep tools (for example your home directory), not from inside your project:
 
 ```bash
 # OS: linux or mac, ARCH: amd64 or arm64
 OS="linux" && ARCH="amd64"
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ./gcluster --version
-# Then, from your project directory (not inside the bundle folder), install the agent skills and guardrail block:
-# <path to cluster-toolkit>/gcluster init --append-instructions
+# Then go back to your project directory and install the agent skills and guardrail block by running the bundled gcluster by its full path, for example:
+# ~/cluster-toolkit/gcluster init --append-instructions
+# (skip this only if you will run your coding agent inside the bundle folder itself)
 ```
 
 Option C — Clone and build from source (requires Go 1.26+ and Terraform 1.12.2+):

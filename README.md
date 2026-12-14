@@ -93,7 +93,7 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
 | **macOS (amd64 / arm64)** | ✅ | Native support via the Mac binary. |
 | **Windows** | ⚠️ | Pre-built bundle and native Windows PyPI wheels are not yet provided; install via WSL2 ([PyPI](#using-uv-pipx-or-pip-pypi) or Linux bundle) or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints that run local shell commands during deployment (Terraform `local-exec`). |
 
-1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases). Extract it outside your project directory (for example, in `~/cluster-toolkit`):
+1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases). Run this from the folder where you keep tools (for example, your home directory), not from inside your project:
 
     ```shell
     # Set your OS (linux or mac) and architecture (amd64 or arm64)
@@ -110,11 +110,13 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
     ./gcluster --help
     ```
 
-3. Set up agent skills (optional, for AI coding agents). From your project directory, not inside the bundle folder, run:
+3. Set up agent skills for your AI coding agent: go back to your project directory and run the bundled `gcluster` by its full path (adjust the path if you extracted the bundle somewhere else):
 
     ```shell
-    <path to cluster-toolkit>/gcluster init --append-instructions
+    ~/cluster-toolkit/gcluster init --append-instructions
     ```
+
+    Skip this step only if you will run your coding agent inside the bundle folder itself.
 
 ### Building from source
 

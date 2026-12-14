@@ -41,7 +41,7 @@ What `gcluster init` does:
 ### Option B: Use a cloned repository or release bundle
 
 - **Cloned repository:** Clone this repo and run `make` once at the repository root. Coding agents opened inside the repo automatically load [`AGENTS.md`](../AGENTS.md) and [`skills/`](../skills/README.md).
-- **Pre-built release bundle:** Download and extract `gcluster_bundle_<os>_<arch>.tgz` from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) (see [Install Cluster Toolkit](../README.md#install-cluster-toolkit)), extract it outside your project directory (for example, in `~/cluster-toolkit`), add the extracted folder to `PATH` (or invoke `gcluster` by its full path from your project directory), and run `gcluster init --append-instructions` inside your project directory. Release bundles from v1.111.0 onward include the agent skills, so `gcluster init` works from an extracted bundle.
+- **Pre-built release bundle:** Download `gcluster_bundle_<os>_<arch>.tgz` from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) (see [Install Cluster Toolkit](../README.md#install-cluster-toolkit)), extract it outside your project directory (for example, in your home directory), add the extracted folder to `PATH` (or invoke `gcluster` by its full path from your project directory), and run `gcluster init --append-instructions` inside your project directory. Release bundles from v1.111.0 onward include the agent skills, so `gcluster init` works from an extracted bundle.
 
 ## 2. Included agent skills
 
