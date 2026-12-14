@@ -325,15 +325,22 @@ func readLine(r io.Reader) (string, error) {
 	return string(line), io.ErrNoProgress
 }
 
+// regionSubpattern matches a GCP region: two or more dash-separated letter segments,
+// the last of which ends in digits: us-central1, northamerica-northeast1, or sovereign
+// regions such as u-france-east1. At least one hyphen is required so single-segment
+// tokens such as predefined dual-regions (nam4) or machine families (n2, e2) never match.
+const regionSubpattern = `[a-z]+(?:-[a-z]+)+[0-9]+`
+
+// regionPattern matches a GCP region.
+var regionPattern = regexp.MustCompile(`(?i)^` + regionSubpattern + `$`)
+
 // zonePattern matches a GCP zone and captures its region.
 //
-// A region is one or more dash-separated letter segments, the last of which ends in
-// digits: us-central1, northamerica-northeast1, or sovereign regions such as
-// u-france-east1. A zone is a region plus a dash and a suffix that starts and ends
-// with a letter: "a" in us-central1-a, or "ai1a" in AI zones such as us-central1-ai1a.
+// A zone is a region plus a dash and a suffix that starts and ends with a letter:
+// "a" in us-central1-a, or "ai1a" in AI zones such as us-central1-ai1a.
 // Because a region always ends in a digit and a zone suffix always ends in a letter,
 // regions never match this pattern.
-var zonePattern = regexp.MustCompile(`(?i)^([a-z]+(?:-[a-z]+)*[0-9]+)-[a-z](?:[a-z0-9]*[a-z])?$`)
+var zonePattern = regexp.MustCompile(`(?i)^(` + regionSubpattern + `)-[a-z](?:[a-z0-9]*[a-z])?$`)
 
 // ExtractRegion extracts the region from a location (region or zone). Zones are
 // mapped to their region; any other input (including regions) is returned unchanged.
@@ -347,6 +354,12 @@ func ExtractRegion(location string) string {
 // IsZone reports whether location is a GCP zone rather than a region.
 func IsZone(location string) bool {
 	return zonePattern.MatchString(location)
+}
+
+// IsRegion reports whether location is a GCP region (not a zone, multi-region, or
+// predefined dual-region).
+func IsRegion(location string) bool {
+	return regionPattern.MatchString(location)
 }
 
 // ExecuteCommandWithTimeout executes a shell command but forcibly kills the
