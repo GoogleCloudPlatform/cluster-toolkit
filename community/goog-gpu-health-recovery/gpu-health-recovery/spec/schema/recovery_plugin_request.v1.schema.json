@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://healthrecovery.cloud.google.com/schemas/recovery-plugin-request/v1",
+  "title": "RecoveryPluginRequest envelope",
+  "description": "The envelope the Recovery engine writes to a recovery plugin's stdin. Adding fields does not bump schema_version, so plugins must ignore unknown fields at every level.",
+  "type": "object",
+  "required": ["schema_version", "request"],
+  "properties": {
+    "schema_version": {
+      "description": "Schema version of this envelope. Absent or any other value is a version mismatch.",
+      "const": "v1"
+    },
+    "request": { "$ref": "#/$defs/request" }
+  },
+  "$defs": {
+    "request": {
+      "description": "Same shape for every action: context is always set, journey only when the action's spec entry has requireJourneyContext: true, parameters verbatim from the spec.",
+      "type": "object",
+      "required": ["context", "parameters"],
+      "properties": {
+        "context": { "$ref": "#/$defs/context" },
+        "journey": { "$ref": "#/$defs/journey" },
+        "parameters": {
+          "description": "Static key/values the spec defines for this action. Always present ({} when the action has none).",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["action", "node"],
+      "properties": {
+        "action": {
+          "description": "The recoveryActionRegistry id being executed.",
+          "type": "string",
+          "minLength": 1
+        },
+        "node": { "$ref": "#/$defs/node_identity" },
+        "targets": {
+          "description": "The entities the action applies to, as planned (currently the node).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/target" }
+        }
+      }
+    },
+    "node_identity": {
+      "description": "The node the engine runs on. The engine passes instance_name, zone and project_number as given, so plugins never look them up themselves.",
+      "type": "object",
+      "required": ["instance_name", "zone"],
+      "properties": {
+        "instance_name": { "description": "Instance name of this node.", "type": "string", "minLength": 1 },
+        "zone": { "description": "Zone of this node, e.g. us-central1-a.", "type": "string", "minLength": 1 },
+        "project_number": { "description": "Project number of this node. Omitted when the caller gives none.", "type": "string", "minLength": 1 },
+        "boot_id": { "description": "The boot the command is recommended on.", "type": "string" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["NODE", "GPU"] },
+        "uuid": { "description": "GPU UUID; unused for NODE.", "type": "string", "minLength": 1 }
+      }
+    },
+    "journey": {
+      "description": "Journey information for actions with requireJourneyContext: true.",
+      "type": "object",
+      "required": ["journey_id", "attempt", "failures", "diagnosis", "actions_taken", "journey_log_dir"],
+      "properties": {
+        "journey_id": { "type": "string", "minLength": 1 },
+        "attempt": { "description": "Attempt number of the latest Detection run.", "type": "integer", "minimum": 0 },
+        "failures": {
+          "description": "The checks that failed in the latest detection run, in the order detection reported them; at least one. Evidence only; see diagnosis for what was concluded from them.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/failed_check" }
+        },
+        "diagnosis": {
+          "description": "What Diagnosis concluded: one entry per entity, in diagnosis order (node first, then GPUs), each listing the verdicts attributed to that entity with the category the spec assigns to the verdict, when it has one. Not grouped or sorted by the engine. A verdict's evidence is the failures entry with the same entity and check_id.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagnosis_verdict" }
+        },
+        "actions_taken": {
+          "description": "Recovery steps already recommended in this journey, in chronological order.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/action_taken" }
+        },
+        "journey_log_dir": {
+          "description": "Per-journey log directory, or \"\" if the engine could not write it.",
+          "type": "string"
+        }
+      }
+    },
+    "failed_check": {
+      "type": "object",
+      "required": ["check_id", "entity"],
+      "properties": {
+        "check_id": { "description": "The check ID.", "type": "string", "minLength": 1 },
+        "entity": { "$ref": "#/$defs/entity" },
+        "values": { "description": "From the detection check; omitted when it has none.", "type": "object" },
+        "messages": { "description": "From the detection check; omitted when it has none.", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "diagnosis_verdict": {
+      "description": "One entity and the verdicts attributed to it (one DiagnosisVerdict of the diagnostic history).",
+      "type": "object",
+      "required": ["entity", "verdicts"],
+      "properties": {
+        "entity": { "$ref": "#/$defs/entity" },
+        "verdicts": {
+          "description": "The verdicts for this entity, in diagnosis order; at least one.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/verdict" }
+        }
+      }
+    },
+    "verdict": {
+      "description": "One verdict with its category.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "description": "The verdict ID (currently equal to the check_id of the failed check it was derived from).", "type": "string", "minLength": 1 },
+        "category": { "description": "The category the spec assigns to this verdict; omitted when it has none.", "type": "string" }
+      }
+    },
+    "action_taken": {
+      "type": "object",
+      "required": ["attempt", "action", "timestamp"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 0 },
+        "action": { "type": "string", "minLength": 1 },
+        "timestamp": { "description": "RFC 3339.", "type": "string" },
+        "boot_id": { "type": "string" }
+      }
+    },
+    "entity": {
+      "description": "Exactly one of node or gpu.",
+      "type": "object",
+      "oneOf": [
+        { "required": ["node"], "not": { "required": ["gpu"] } },
+        { "required": ["gpu"], "not": { "required": ["node"] } }
+      ],
+      "properties": {
+        "node": { "type": "object", "maxProperties": 0 },
+        "gpu": {
+          "description": "A GPU, identified by its UUID.",
+          "type": "object",
+          "required": ["uuid"],
+          "properties": {
+            "uuid": { "description": "GPU UUID, e.g. \"GPU-00000000-0000-4000-8000-000000000001\".", "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

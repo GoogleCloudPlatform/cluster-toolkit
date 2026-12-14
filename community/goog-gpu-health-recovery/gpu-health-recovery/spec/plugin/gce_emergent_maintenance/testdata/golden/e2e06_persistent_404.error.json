@@ -1,0 +1,7 @@
+{
+  "schema_version": "v1",
+  "error": {
+    "reason": "<REASON>",
+    "raw_output": "{\"source\":\"mds\",\"upcoming_maintenance\":\"\"}"
+  }
+}

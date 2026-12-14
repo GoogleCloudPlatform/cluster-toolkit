@@ -40,6 +40,8 @@ Toolkit (`gcluster`). Your goal is to automate the translation of `xpk` commands
 found in Markdown files and Bash scripts into their equivalent Cluster Toolkit
 representations.
 
+> **Post-translation execution handoff:** Translate `xpk` commands and scripts with this skill first. Before executing translated `gcluster job submit` commands—or handling container packaging, pinned preflight, secrets, or job startup observation—use the `cluster-job-submit` skill (`skills/cluster-job-submit/SKILL.md`).
+
 ## Canonical Documentation & Reference Tier
 
 For deep technical details and comprehensive translation matrices, consult the
@@ -63,7 +65,7 @@ For simple `xpk` commands, perform inline replacements:
 * `xpk workload delete <name>` -> `gcluster job cancel <name>` (positional workload name; batch deletion via `--filter-by-job` is not supported).
 * `xpk cluster delete` -> `gcluster destroy <deployment_directory>` (takes the path to the deployment directory, e.g. `./<deployment_name>`).
 * `xpk config set` -> `gcluster job config set` (Cluster Toolkit accepts only `project`, `cluster`, `location`). Setting this preamble in workflow scripts allows subsequent `job submit`, `job list`, and `job logs` commands to omit connection flags.
-* `xpk inspector` -> `gcluster job logs <workload_name>` (or `gcluster job inspect <workload_name>`).
+* `xpk inspector` -> `gcluster job logs <workload_name>` (or `gcluster job inspect --name <workload_name>`).
 * `xpk info` -> `gcluster cluster info`
 * `xpk cluster list` -> `gcluster cluster list`
 * `xpk cluster describe` -> `gcluster cluster describe`
@@ -153,7 +155,7 @@ For `xpk cluster create` and `create-pathways`, generate a declarative Cluster T
    * Do NOT add global variables that the example does not declare; explicit module settings block global propagation and trigger `test_deployment_variable_not_used`.
 
 4. **Pathways Configuration**:
-   * **When migrating with Pathways (`--enable-pathways`)**: Set `enable_pathways_for_tpus: true` in `vars:`. This automatically provisions the dedicated `cpu-np` node pool (`n4-standard-64`).
+   * **When migrating with Pathways (`--enable-pathways`)**: Set `enable_pathways_for_tpus: true` in `vars:`. This automatically provisions the dedicated `cpu-np` node pool (`n4-standard-64` by default, or `n2d-standard-64` with `enable_confidential_nodes`; customizable via `pathways_cpu_node_pool_machine_type`).
    * **When migrating WITHOUT Pathways**: You MUST explicitly set `enable_pathways_for_tpus: false` (emitted automatically by the parser for TPU clusters). Canonical blueprints (e.g. `gke-tpu-v6e.yaml:53 (enable_pathways_for_tpus)`) default it to `true` and will otherwise provision an unrequested CPU node pool. Do not set this variable on GPU blueprints.
 
 5. **Reservation Affinity Targeting**:

@@ -151,6 +151,18 @@ shared `gs://${PROJECT_NUMBER}-global-cloudbuild-logs` bucket, revoke
 `skills-eval-runner`'s IAM bindings on that shared bucket once open PRs rebase
 onto the updated `pr-skills-live-eval.yaml`.
 
+## Hotfix Triggers
+
+**Rollout order:** `HOTFIX-test-*` triggers in `hotfix-tests.tf` match
+`pull_request { branch = "^main$" }` and load
+`tools/cloud-build/daily-tests/builds/${each.key}.yaml` from each PR's head
+commit. Merging the same-repo gating updates only to `develop` will not protect
+PRs branched from an older `main` (or an active `release-candidate-*` branch)
+that still carries the ungated `_TEST_PREFIX == "hotfix-"` check. Wait until
+the gated build YAMLs are merged onto `main` (and picked up by any active
+`release-candidate-*` branches) before running `terraform apply` on
+`hotfix-tests.tf`.
+
 <!-- BEGINNING OF PRE-COMMIT-TERRAFORM DOCS HOOK -->
 ## Requirements
 
@@ -189,6 +201,7 @@ onto the updated `pr-skills-live-eval.yaml`.
 | [google_cloudbuild_trigger.daily_project_cleanup_slurm](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.daily_test_exceptions](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
+| [google_cloudbuild_trigger.hotfix_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.image_build_test_runner](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_go_build_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |
 | [google_cloudbuild_trigger.pr_ofe_test](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloudbuild_trigger) | resource |

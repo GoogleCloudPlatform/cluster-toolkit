@@ -28,6 +28,7 @@ locals {
   kueue_config_template_vars = merge(
     {
       namespace               = "default"
+      pathways_node_pool      = "cpu-np"
       pathways_cpu_quota      = 480
       pathways_memory_quota   = "2000G"
       tpu_flavor_cpu_quota    = "999999" # High default to avoid limiting TPU pods by CPU
@@ -35,7 +36,7 @@ locals {
       tpu_quota               = "999999" # Default high value if not set
       tpu_topology            = ""
     },
-    var.kueue.config_template_vars != null ? var.kueue.config_template_vars : {}
+    { for k, v in coalesce(var.kueue.config_template_vars, {}) : k => v if v != null }
   )
 
   kueue_default_config_content = (local.install_kueue && local.kueue_user_config_content == "" && local.kueue_default_config_template != "") ? (

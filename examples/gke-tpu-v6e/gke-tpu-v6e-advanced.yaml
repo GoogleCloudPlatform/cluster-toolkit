@@ -56,13 +56,23 @@ vars:
 
   system_node_pool_disk_size_gb: 200
   v6e_node_pool_disk_size_gb: 100
-  version_prefix: "1.35."
+  version_prefix: "1.36."
 
   # Enable Pathways for TPUs (provisions CPU node pool and configures Kueue quotas)
   enable_pathways_for_tpus: true
 
   # Accelerator type for Kueue configuration
   accelerator_type: tpu-v6e-slice
+
+  # Deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Defaults to true in supported regions (asia-south1, europe-west1, us-central1, us-east1,
+  # us-east4, us-east5, us-west1) and false elsewhere; override to true or false in your deployment file.
+  # Requires enable_ml_diagnostics = true on gke-cluster; Workload Monitoring and Auto-Capture require GKE 1.36.4-gke.1247000+.
+  enable_ml_diagnostics_daemon: >-
+    $(vars.region == "asia-south1" || vars.region == "europe-west1" ||
+    vars.region == "us-central1" || vars.region == "us-east1" ||
+    vars.region == "us-east4" || vars.region == "us-east5" ||
+    vars.region == "us-west1")
 
   # The namespace to be configured for running workloads
   user_namespace: default
@@ -127,6 +137,17 @@ deployment_groups:
       - stackdriver.resourceMetadata.writer
       - storage.objectViewer
       - artifactregistry.reader
+      conditional_project_roles:
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.objectUser
+        title: ml-diagnostics-default-bucket
+        description: Read, write, and delete objects in default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
+      - enable: $(vars.enable_ml_diagnostics_daemon)
+        role: storage.bucketViewer
+        title: ml-diagnostics-default-bucket
+        description: Inspect default regional ML Diagnostics buckets.
+        expression: resource.name.startsWith("projects/_/buckets/diagon-{project_number}-$(vars.region)-")
 
   - id: workload_service_account
     source: modules/project/service-account
@@ -176,6 +197,7 @@ deployment_groups:
       enable_private_ipv6_google_access: false
       configure_workload_identity_sa: true
       enable_ml_diagnostics: true
+      enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
       namespace: $(vars.user_namespace)
       enable_filestore_csi: true
       enable_gcsfuse_csi: true

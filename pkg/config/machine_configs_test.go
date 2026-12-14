@@ -452,7 +452,11 @@ func TestGetMachineType_DoesNotSynthesizeGPUOrUnknownCustomTypes(t *testing.T) {
 		return nil, sentinelErr
 	}
 
-	for _, mt := range []string{"g2-custom-48-196608", "g4-custom-48-196608", "foo-custom-4-16384"} {
+	for _, mt := range []string{
+		"g2-custom-48-196608", "g4-custom-48-196608", "foo-custom-4-16384",
+		// Above int32: no longer synthesized locally.
+		"n2-custom-2147483648-16384", "n2-custom-4-2147483648",
+	} {
 		before := apiCalls.Load()
 		_, err := GetMachineType("proj", "us-central1-a", mt)
 		if !errors.Is(err, sentinelErr) {
@@ -462,6 +466,29 @@ func TestGetMachineType_DoesNotSynthesizeGPUOrUnknownCustomTypes(t *testing.T) {
 			t.Errorf("GetMachineType(%q) Compute API calls delta = %d, want 1", mt, apiCalls.Load()-before)
 		}
 	}
+}
+
+func TestParseCustomMachineType_Int32Bounds(t *testing.T) {
+	for _, mt := range []string{
+		"n2-custom-2147483648-16384",
+		"n2-custom-4-2147483648",
+		"n2-custom-9223372036854775807-9223372036854775807",
+		"n2-custom-0-16384",
+		"n2-custom-4-0",
+	} {
+		t.Run(mt, func(t *testing.T) {
+			if got, ok := parseCustomMachineType(mt); ok || got != nil {
+				t.Errorf("parseCustomMachineType(%q) = (%+v, %v), want (nil, false)", mt, got, ok)
+			}
+		})
+	}
+
+	t.Run("max-int32", func(t *testing.T) {
+		got, ok := parseCustomMachineType("n2-custom-2147483647-2147483647")
+		if !ok || got == nil || got.GuestCpus != 2147483647 || got.MemoryMb != 2147483647 {
+			t.Errorf("parseCustomMachineType(max int32) = (%+v, %v), want (2147483647, 2147483647, true)", got, ok)
+		}
+	})
 }
 
 func TestParseTPUCount_CaseInsensitive(t *testing.T) {

@@ -20,6 +20,69 @@ variable "billing_account_id" {
   default     = ""
 }
 
+variable "conditional_project_roles" {
+  description = "Optional project IAM roles constrained by a CEL condition. Accepts predefined role names (with or without the \"roles/\" prefix) and custom roles (\"projects/.../roles/...\" or \"organizations/.../roles/...\"). Supports `{project_number}` placeholder replacement in `expression`."
+  type = list(object({
+    enable      = optional(bool, true)
+    role        = string
+    title       = string
+    description = optional(string, "")
+    expression  = string
+  }))
+  default  = []
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for r in var.conditional_project_roles : r != null
+    ])
+    error_message = "Each conditional_project_roles entry must be non-null."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in var.conditional_project_roles :
+      r != null ? (
+        r.role != null ? (
+          can(regex("^(roles/[A-Za-z0-9._-]+|projects/[a-z0-9:.-]+/roles/[A-Za-z0-9._-]+|organizations/[0-9]+/roles/[A-Za-z0-9._-]+|[A-Za-z0-9._-]+)$", r.role)) &&
+          !contains(["owner", "editor", "viewer", "roles/owner", "roles/editor", "roles/viewer"], lower(r.role))
+        ) : false
+      ) : false
+    ])
+    error_message = "Each conditional_project_roles entry must specify a valid predefined role (with or without \"roles/\") or custom role (\"projects/.../roles/...\" or \"organizations/.../roles/...\") with no surrounding whitespace; basic roles (owner, editor, viewer) do not support IAM conditions."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in var.conditional_project_roles :
+      r != null ? (
+        r.title != null ? (trimspace(r.title) != "" && trimspace(r.title) == r.title) : false
+      ) : false
+    ])
+    error_message = "Each conditional_project_roles entry must have a non-empty title with no leading or trailing whitespace."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in var.conditional_project_roles :
+      r != null ? (
+        r.expression != null ? (trimspace(r.expression) != "") : false
+      ) : false
+    ])
+    error_message = "Each conditional_project_roles entry must have a non-empty CEL expression."
+  }
+
+  validation {
+    condition = length(distinct([
+      for idx, r in var.conditional_project_roles :
+      r == null ? "::invalid::null::${idx}" : (
+        r.role == null || r.title == null ? "::invalid::field::${idx}" : "${(startswith(r.role, "roles/") || startswith(r.role, "projects/") || startswith(r.role, "organizations/")) ? r.role : "roles/${r.role}"}::${r.title}"
+      )
+    ])) == length(var.conditional_project_roles)
+    error_message = "Each conditional_project_roles entry must have a unique (normalized role, title) combination."
+  }
+}
+
 variable "deployment_name" {
   description = "Name of the deployment (will be prepended to service account name)"
   type        = string

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -61,13 +62,7 @@ const (
 	jobSetWebhookPollAttempts = 100
 	// jobSetWaitLogInterval is how often the endpoint wait reports that it is still waiting.
 	jobSetWaitLogInterval = 30 * time.Second
-	// kubectlReadTimeout bounds one kubectl read made while diagnosing a webhook or inspecting cluster resources.
-	kubectlReadTimeout = "--request-timeout=10s"
 
-	// disableKueueEnvVar pins Kueue off for the current submission.
-	disableKueueEnvVar = "GCLUSTER_DISABLE_KUEUE"
-	// disableJobSetEnvVar pins JobSet off for the current submission (forces Tier-3 batch/v1 Job).
-	disableJobSetEnvVar = "GCLUSTER_DISABLE_JOBSET"
 	// githubConnectivityProbeURL is probed lazily via HTTP HEAD when considering an add-on install.
 	githubConnectivityProbeURL = "https://github.com"
 	connectivityProbeTimeout   = 1500 * time.Millisecond
@@ -101,17 +96,17 @@ var jobSetObjectsWithSelectors = []struct {
 	gvr  schema.GroupVersionResource
 	name string
 }{
-	{"Deployment", deploymentGVR, jobSetControllerManagerName},
-	{"Deployment", deploymentGVR, jobSetHelmControllerName},
-	{"Service", serviceGVR, jobSetWebhookServiceName},
-	{"Service", serviceGVR, jobSetMetricsServiceName},
+	{"Deployment", k8s.DeploymentGVR, jobSetControllerManagerName},
+	{"Deployment", k8s.DeploymentGVR, jobSetHelmControllerName},
+	{"Service", k8s.ServiceGVR, jobSetWebhookServiceName},
+	{"Service", k8s.ServiceGVR, jobSetMetricsServiceName},
 }
 
 func (g *GKEOrchestrator) checkJobSetInstallPermissions() error {
 	if missing := g.missingPermissions(addonInstallPermissionChecks); len(missing) > 0 {
 		return fmt.Errorf("JobSet is not installed, and your account cannot install it: missing RBAC permissions [%s]. gcluster made no changes. "+
 			"Ask your cluster administrator to install JobSet (for example with jobset.install: true in the kubectl-apply module) or to run this command once, "+
-			"or set %s=1 to submit single-slice, non-Pathways workloads using a standalone batch/v1 Indexed Job", strings.Join(missing, ", "), disableJobSetEnvVar)
+			"or set %s=1 to submit single-slice, non-Pathways workloads using a standalone batch/v1 Indexed Job", strings.Join(missing, ", "), k8s.DisableJobSetEnvVar)
 	}
 	return nil
 }
@@ -132,13 +127,13 @@ func (g *GKEOrchestrator) installJobSetOnFreshCluster() error {
 // Service. Its fixes never re-apply a JobSet release older than the installed one, or over a
 // controller Deployment of another release: either can leave the webhook without endpoints.
 func (g *GKEOrchestrator) partialJobSetInstallError(crdExists bool) error {
-	kubectl := func(args ...string) string { return kubectlCommandLine(g.kubeContext, args...) }
+	kubectl := func(args ...string) string { return k8s.KubectlCommandLine(g.client.KubeContext, args...) }
 	if !crdExists {
 		return fmt.Errorf("JobSet is only partly installed: Service %s/%s exists (or could not be read; see the warning above), but CRD %s was not found. gcluster made no changes.\n"+
 			"No JobSet can exist without its CRD, so reinstalling JobSet loses nothing: remove what is left with '%s' (or uninstall its Helm release), "+
 			"then re-run this command, or re-run gcluster deploy if JobSet is installed with jobset.install: true in the kubectl-apply module.\n"+
 			"If the warning above says your account cannot read the Service, ask your cluster administrator to check the JobSet installation, or set %s=1 to submit using a standalone batch/v1 Indexed Job",
-			jobSetNamespace, jobSetWebhookServiceName, jobSetCRDName, kubectl("delete", "namespace", jobSetNamespace), disableJobSetEnvVar)
+			jobSetNamespace, jobSetWebhookServiceName, jobSetCRDName, kubectl("delete", "namespace", jobSetNamespace), k8s.DisableJobSetEnvVar)
 	}
 	return fmt.Errorf("JobSet is only partly installed: CRD %[1]s exists (or could not be read; see the warning above), but Service %[2]s/%[3]s was not found. gcluster made no changes.\n"+
 		"While that Service is missing, any remaining JobSet webhook configurations reject every JobSet create in the cluster. Find the case that applies:\n"+
@@ -159,7 +154,7 @@ func (g *GKEOrchestrator) partialJobSetInstallError(crdExists bool) error {
 		kubectl("get", "jobsets", "-A"),
 		kubectl("delete", "crd", jobSetCRDName),
 		kubectl("delete", "namespace", jobSetNamespace),
-		disableJobSetEnvVar)
+		k8s.DisableJobSetEnvVar)
 }
 
 func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
@@ -177,13 +172,13 @@ func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
 		return err
 	}
 
-	manifestPath, err := writeGeneratedManifest(cleanedManifests, jobSetManifestFile(g.kubeContext))
+	manifestPath, err := writeGeneratedManifest(cleanedManifests, jobSetManifestFile(g.client.KubeContext))
 	if err != nil {
 		return err
 	}
-	if err := g.applyManifestFile(manifestPath, ""); err != nil {
+	if err := g.client.ApplyManifestFile(manifestPath); err != nil {
 		return fmt.Errorf("%w\nJobSet may now be partly installed, and later runs of gcluster will not modify it. To finish the installation, run:\n  %s",
-			err, kubectlCommandLine(g.kubeContext, "apply", "-f", manifestPath))
+			err, k8s.KubectlCommandLine(g.client.KubeContext, "apply", "-f", manifestPath))
 	}
 
 	logging.Info("JobSet components applied successfully.")
@@ -199,7 +194,7 @@ func (g *GKEOrchestrator) installJobSetCRD(jobSetManifestsURL string) error {
 // NotFound, so gcluster never applies manifests over leftover or concurrently created objects whose
 // selectors could differ.
 func (g *GKEOrchestrator) checkNoLiveJobSetObjects() error {
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return err
 	}
@@ -210,7 +205,7 @@ func (g *GKEOrchestrator) checkNoLiveJobSetObjects() error {
 		case err == nil:
 			return fmt.Errorf("JobSet is only partly installed: %s %s/%s already exists, so applying the JobSet manifest could change existing selectors or controller pods. gcluster made no changes. "+
 				"Remove the remaining objects in namespace %s (for example with '%s', or by uninstalling its Helm release) before re-running, or ask your cluster administrator",
-				o.kind, jobSetNamespace, o.name, jobSetNamespace, kubectlCommandLine(g.kubeContext, "delete", "namespace", jobSetNamespace))
+				o.kind, jobSetNamespace, o.name, jobSetNamespace, k8s.KubectlCommandLine(g.client.KubeContext, "delete", "namespace", jobSetNamespace))
 		default:
 			return fmt.Errorf("failed to check whether JobSet %s %s/%s already exists (gcluster made no changes): %w", o.kind, jobSetNamespace, o.name, err)
 		}
@@ -239,7 +234,7 @@ func jobSetManifestFile(kubeContext string) string {
 // waitForJobSetWebhook waits for the controller that installJobSetCRD applied, then for a ready webhook endpoint.
 func (g *GKEOrchestrator) waitForJobSetWebhook() error {
 	logging.Info("Waiting up to 10 minutes for the JobSet controller to roll out...")
-	res := g.kubectl("rollout", "status", "deployment/"+jobSetControllerManagerName, "-n", jobSetNamespace, "--timeout=600s")
+	res := g.client.Kubectl("rollout", "status", "deployment/"+jobSetControllerManagerName, "-n", jobSetNamespace, "--timeout=600s")
 	if res.ExitCode != 0 {
 		return fmt.Errorf("the JobSet controller did not become ready: %s\n%s", strings.TrimSpace(res.Stderr+"\n"+res.Stdout), g.diagnoseJobSetWebhook())
 	}
@@ -309,7 +304,7 @@ func lastReadFailure(err error) string {
 // ready, like the other RBAC-tolerant checks; client-init and 401 auth errors fail fast unwrapped, while
 // transient API read errors wrap errEndpointsUnreadable so webhook polling retries them.
 func (g *GKEOrchestrator) checkServiceEndpointsReady(namespace, service string) (ready, forbidden bool, err error) {
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return false, false, err
 	}
@@ -320,8 +315,8 @@ func (g *GKEOrchestrator) checkServiceEndpointsReady(namespace, service string) 
 	return ready, forbidden, err
 }
 
-func probeServiceEndpointsReadyWithClient(kc KubeClient, namespace, service string) (ready, forbidden bool, err error) {
-	items, err := kc.ListResources(endpointSliceGVR, namespace, "kubernetes.io/service-name="+service, "")
+func probeServiceEndpointsReadyWithClient(kc k8s.KubeClient, namespace, service string) (ready, forbidden bool, err error) {
+	items, err := kc.ListResources(k8s.EndpointSliceGVR, namespace, "kubernetes.io/service-name="+service, "")
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
 			return true, true, nil
@@ -332,7 +327,7 @@ func probeServiceEndpointsReadyWithClient(kc KubeClient, namespace, service stri
 		return false, false, fmt.Errorf("%w: failed to list EndpointSlices of Service %s/%s: %w", errEndpointsUnreadable, namespace, service, err)
 	}
 	for i := range items {
-		es, decErr := decodeUnstructured[discoveryv1.EndpointSlice](&items[i])
+		es, decErr := k8s.DecodeUnstructured[discoveryv1.EndpointSlice](&items[i])
 		if decErr != nil {
 			return false, false, fmt.Errorf("failed to parse EndpointSlices of Service %s/%s: %w", namespace, service, decErr)
 		}
@@ -355,7 +350,7 @@ func endpointSliceHasReadyEndpoint(es *discoveryv1.EndpointSlice) bool {
 
 // diagnoseJobSetWebhook explains, on a best-effort basis, why the JobSet webhook Service has no ready endpoint.
 func (g *GKEOrchestrator) diagnoseJobSetWebhook() string {
-	res := g.kubectl("get", "service", jobSetWebhookServiceName, "-n", jobSetNamespace, "-o", "jsonpath={.spec.selector}", kubectlReadTimeout)
+	res := g.client.Kubectl("get", "service", jobSetWebhookServiceName, "-n", jobSetNamespace, "-o", "jsonpath={.spec.selector}", k8s.KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return fmt.Sprintf("(diagnostics unavailable: %s)", strings.TrimSpace(res.Stderr))
 	}
@@ -368,7 +363,7 @@ func (g *GKEOrchestrator) diagnoseJobSetWebhook() string {
 	if len(selector) == 0 {
 		return fmt.Sprintf("Diagnostics: Service %s/%s has no selector.", jobSetNamespace, jobSetWebhookServiceName)
 	}
-	res = g.kubectl("get", "pods", "-n", jobSetNamespace, "-o", "json", kubectlReadTimeout)
+	res = g.client.Kubectl("get", "pods", "-n", jobSetNamespace, "-o", "json", k8s.KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return fmt.Sprintf("(diagnostics unavailable: %s)", strings.TrimSpace(res.Stderr))
 	}
@@ -377,8 +372,8 @@ func (g *GKEOrchestrator) diagnoseJobSetWebhook() string {
 		return fmt.Sprintf("(diagnostics unavailable: %v)", err)
 	}
 	return fmt.Sprintf("%s\nTo investigate, run:\n  %s\n  %s", describeJobSetPods(selector, pods.Items),
-		kubectlCommandLine(g.kubeContext, "-n", jobSetNamespace, "get", "deployments,services,pods", "-o", "wide", "--show-labels"),
-		kubectlCommandLine(g.kubeContext, "-n", jobSetNamespace, "describe", "pods"))
+		k8s.KubectlCommandLine(g.client.KubeContext, "-n", jobSetNamespace, "get", "deployments,services,pods", "-o", "wide", "--show-labels"),
+		k8s.KubectlCommandLine(g.client.KubeContext, "-n", jobSetNamespace, "describe", "pods"))
 }
 
 // describeJobSetPods reports which pods in the JobSet namespace match the webhook Service selector.
@@ -454,7 +449,7 @@ func waitingContainerProblem(kind string, statuses []corev1.ContainerStatus) str
 func (g *GKEOrchestrator) missingPermissions(checks []permissionCheck) []string {
 	var missing []string
 	for _, c := range checks {
-		res := g.kubectl("auth", "can-i", c.verb, c.resource, "--all-namespaces", kubectlReadTimeout)
+		res := g.client.Kubectl("auth", "can-i", c.verb, c.resource, "--all-namespaces", k8s.KubectlReadTimeout)
 		if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "yes" {
 			missing = append(missing, fmt.Sprintf("'%s %s'", c.verb, c.resource))
 		}
@@ -551,7 +546,7 @@ func (g *GKEOrchestrator) injectTolerationsAndLabels(data map[interface{}]interf
 	if !ok {
 		return
 	}
-	appendControllerTolerations(podSpec)
+	g.appendControllerTolerations(podSpec)
 
 	if podMeta, ok := template["metadata"].(map[interface{}]interface{}); ok {
 		labels, ok := podMeta["labels"].(map[interface{}]interface{})
@@ -591,51 +586,98 @@ func matchDeploymentPodSpec(data map[interface{}]interface{}, deployNames ...str
 	return podSpec, template, ok
 }
 
-func appendControllerTolerations(podSpec map[interface{}]interface{}) {
-	tolerations := []interface{}{
-		map[interface{}]interface{}{
-			"key":      "nvidia.com/gpu",
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
-		map[interface{}]interface{}{
-			"key":      k8s.GKESystemTaintKey,
-			"operator": "Exists",
-			"effect":   "NoSchedule",
-		},
+func (g *GKEOrchestrator) discoveredControllerGPUResources() []string {
+	if g == nil || g.client.Inventory == nil {
+		return nil
 	}
-
-	if existingTolerations, ok := podSpec["tolerations"].([]interface{}); ok {
-		podSpec["tolerations"] = append(existingTolerations, tolerations...)
-	} else {
-		podSpec["tolerations"] = tolerations
+	seen := make(map[string]struct{})
+	for _, name := range g.client.Inventory.PoolNames {
+		pool := g.client.Inventory.Pools[name]
+		if !pool.IsGPU {
+			continue
+		}
+		res := k8s.NormalizeGPUResourceOrKeep(pool.GPUResourceName)
+		if res == "" || res == "nvidia.com/gpu" || strings.EqualFold(res, k8s.GKESystemTaintKey) {
+			continue
+		}
+		seen[res] = struct{}{}
 	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
-// applyManifests saves manifests under ~/.gcluster/generated and applies them. A non-empty namespace is passed
-// as `kubectl apply -n`, so objects that declare no metadata.namespace land in the target namespace; add-on
-// manifests that are cluster-scoped or declare their own namespace pass "".
+func hasNoScheduleExistsToleration(existing []interface{}, key string) bool {
+	for _, raw := range existing {
+		m, ok := raw.(map[interface{}]interface{})
+		if !ok {
+			continue
+		}
+		k, _ := m["key"].(string)
+		op, _ := m["operator"].(string)
+		eff, _ := m["effect"].(string)
+		val, _ := m["value"].(string)
+		if k == key && op == "Exists" && (eff == "" || eff == "NoSchedule") && val == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GKEOrchestrator) appendControllerTolerations(podSpec map[interface{}]interface{}) {
+	if podSpec == nil {
+		return
+	}
+	keys := []string{"nvidia.com/gpu", k8s.GKESystemTaintKey}
+	keys = append(keys, g.discoveredControllerGPUResources()...)
+
+	existing, _ := podSpec["tolerations"].([]interface{})
+	result := append([]interface{}(nil), existing...)
+	for _, key := range keys {
+		if key == "" || hasNoScheduleExistsToleration(result, key) {
+			continue
+		}
+		result = append(result, map[interface{}]interface{}{
+			"key":      key,
+			"operator": "Exists",
+			"effect":   "NoSchedule",
+		})
+	}
+	podSpec["tolerations"] = result
+}
+
+// applyManifests saves manifests under ~/.gcluster/generated and applies them in-process via
+// Server-Side Apply. A non-empty namespace places objects without metadata.namespace into that
+// namespace (matching `kubectl apply -n`); cluster-scoped or self-namespaced manifests pass "".
 func (g *GKEOrchestrator) applyManifests(manifests []byte, filename, namespace string) error {
 	logging.Info("Applying manifests for %s...", filename)
-	filePath, err := writeGeneratedManifest(manifests, filename)
-	if err != nil {
+	if _, err := writeGeneratedManifest(manifests, filename); err != nil {
 		return err
 	}
-	return g.applyManifestFile(filePath, namespace)
+	_, err := g.client.ApplyManifestYAML(manifests, namespace)
+	return err
 }
 
-// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
-func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+// ensureGeneratedManifestDir creates and returns ~/.gcluster/generated.
+func ensureGeneratedManifestDir() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get user home directory: %w", err)
 	}
-
 	stateDir := filepath.Join(homeDir, ".gcluster", "generated")
 	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory for generated manifests at %q. Please check your file system permissions for this path: %w", stateDir, err)
 	}
+	return stateDir, nil
+}
 
+// writeGeneratedManifest saves manifests as ~/.gcluster/generated/<filename> and returns the file's path.
+func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
+	stateDir, err := ensureGeneratedManifestDir()
+	if err != nil {
+		return "", err
+	}
 	filePath := filepath.Join(stateDir, filename)
 	if err := os.WriteFile(filePath, manifests, 0644); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
@@ -644,20 +686,32 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 	return filePath, nil
 }
 
-func (g *GKEOrchestrator) applyManifestFile(filePath, namespace string) error {
-	args := []string{"apply"}
-	if namespace != "" {
-		args = append(args, "-n", namespace)
+// replaceManifests writes manifests to a unique temporary file under ~/.gcluster/generated
+// and executes `kubectl replace -f` so concurrent submissions do not overwrite each other's payload.
+func (g *GKEOrchestrator) replaceManifests(manifests []byte, filename string) error {
+	logging.Info("Replacing manifests for %s...", filename)
+	stateDir, err := ensureGeneratedManifestDir()
+	if err != nil {
+		return err
 	}
-	res := g.kubectl(append(args, "-f", filePath)...)
+	tmp, err := os.CreateTemp(stateDir, "replace-*-"+filename)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary manifest file for %s: %w", filename, err)
+	}
+	filePath := tmp.Name()
+	defer func() { _ = os.Remove(filePath) }()
+	if _, err := tmp.Write(manifests); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary manifest file %s: %w", filePath, err)
+	}
+	res := g.client.Kubectl("replace", "-f", filePath, k8s.KubectlWriteTimeout)
 	if res.ExitCode != 0 {
-		out := strings.TrimSpace(strings.TrimSpace(res.Stderr) + "\n" + strings.TrimSpace(res.Stdout))
-		if namespace != "" {
-			return fmt.Errorf("kubectl apply in namespace %q failed with exit code %d: %s", namespace, res.ExitCode, out)
-		}
-		return fmt.Errorf("kubectl apply failed with exit code %d: %s", res.ExitCode, out)
+		return k8s.KubectlCommandError("kubectl replace failed", res)
 	}
-	logging.Info("Manifests applied successfully.")
+	logging.Info("Manifests replaced successfully.")
 	return nil
 }
 
@@ -704,61 +758,28 @@ func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) 
 	return nil
 }
 
-func (g *GKEOrchestrator) getenv() func(string) string {
-	if g.connectivity != nil && g.connectivity.getenv != nil {
-		return g.connectivity.getenv
-	}
-	return os.Getenv
-}
-
-func (g *GKEOrchestrator) isEnvTruthy(key string) bool {
-	v, _ := shell.ParseBoolEnv(g.getenv()(key))
-	return v
-}
-
-func (g *GKEOrchestrator) labelScheme() k8s.LabelScheme {
-	if g.inventory != nil {
-		return g.inventory.LabelScheme
-	}
-	return k8s.SchemeAuto
-}
-
 func (g *GKEOrchestrator) hasGKENodePoolLabel(machineType string, pool *k8s.PoolCapacity) bool {
 	if g.mode != orchestrator.TypeK8s {
 		return true
 	}
-	if g.labelScheme() != k8s.SchemeGKE {
+	if g.client.LabelScheme() != k8s.SchemeGKE {
 		return false
 	}
-	if g.inventory == nil || g.inventory.ExplicitMode || len(g.inventory.Pools) == 0 {
+	if g.client.Inventory == nil || g.client.Inventory.ExplicitMode || len(g.client.Inventory.Pools) == 0 {
 		return true
 	}
 	if pool != nil {
 		return pool.NodePoolName != ""
 	}
-	if matched, ok := g.findK8sPoolForRequest("", machineType); ok {
+	if matched, ok := g.client.FindK8sPoolForRequest("", machineType); ok {
 		return matched.NodePoolName != ""
 	}
-	for _, p := range g.inventory.Pools {
+	for _, p := range g.client.Inventory.Pools {
 		if p.NodePoolName != "" {
 			return true
 		}
 	}
 	return false
-}
-
-func (g *GKEOrchestrator) jobSetEnabled() bool {
-	if !g.addons.resolved {
-		return !g.isEnvTruthy(disableJobSetEnvVar)
-	}
-	return g.addons.jobSetEnabled
-}
-
-func (g *GKEOrchestrator) kueueEnabled() bool {
-	if !g.addons.resolved {
-		return !g.isEnvTruthy(disableKueueEnvVar)
-	}
-	return g.addons.kueueEnabled
 }
 
 func (g *GKEOrchestrator) isInteractive() bool {
@@ -776,11 +797,11 @@ func (g *GKEOrchestrator) readPromptLine(prompt string) (string, bool) {
 }
 
 func (g *GKEOrchestrator) isAirGapped() bool {
-	return shell.IsAirGappedEnv(g.getenv())
+	return shell.IsAirGappedEnv(g.client.Getenv())
 }
 
 func (g *GKEOrchestrator) airGapReason() string {
-	if g.isEnvTruthy(shell.AirGappedEnvVar) {
+	if g.client.IsEnvTruthy(shell.AirGappedEnvVar) {
 		return fmt.Sprintf("when %s is enabled", shell.AirGappedEnvVar)
 	}
 	return "in an air-gapped or offline environment"
@@ -799,8 +820,8 @@ func (g *GKEOrchestrator) isConnected() bool {
 	}
 	logging.Info("Checking outbound connectivity to %s...", githubConnectivityProbeURL)
 	probe := defaultGitHubConnectivityProbe
-	if g.connectivity != nil && g.connectivity.probe != nil {
-		probe = g.connectivity.probe
+	if g.client.Connectivity != nil && g.client.Connectivity.Probe != nil {
+		probe = g.client.Connectivity.Probe
 	}
 	g.githubOnline = probe(context.Background())
 	g.githubProbed = true
@@ -895,7 +916,7 @@ func checkConnectivityProbeRedirect(req *http.Request, via []*http.Request, init
 // Returns (present, checked). When kubeContext is unset or discovery fails, checked is false so callers
 // retain their conservative 403 assumption.
 func (g *GKEOrchestrator) probeAPIGroupOnForbidden(group string) (present, checked bool) {
-	if strings.TrimSpace(g.kubeContext) == "" {
+	if strings.TrimSpace(g.client.KubeContext) == "" {
 		return false, false
 	}
 	ok, err := g.HasAPIGroupVersion(group)
@@ -914,7 +935,7 @@ func (g *GKEOrchestrator) isJobSetAPIAbsent(err error) bool {
 	if !k8s.IsForbiddenError(err) {
 		return false
 	}
-	if g.jobSetAPIProbed && g.jobSetAPIContext == g.kubeContext {
+	if g.jobSetAPIProbed && g.jobSetAPIContext == g.client.KubeContext {
 		return !g.jobSetAPIPresent
 	}
 	present, checked := g.probeAPIGroupOnForbidden("jobset.x-k8s.io")
@@ -923,7 +944,7 @@ func (g *GKEOrchestrator) isJobSetAPIAbsent(err error) bool {
 	}
 	g.jobSetAPIProbed = true
 	g.jobSetAPIPresent = present
-	g.jobSetAPIContext = g.kubeContext
+	g.jobSetAPIContext = g.client.KubeContext
 	return !present
 }
 
@@ -934,15 +955,15 @@ func resolveForbiddenAddonPresence(present, crdPresent, crdForbidden, compPresen
 	return crdPresent || crdForbidden, compPresent || compForbidden
 }
 
-func (g *GKEOrchestrator) classifyJobSetRaw(kc KubeClient) (jobSetRawProbe, error) {
-	crdExists, crdForbidden, err := probeGVRResourceExists(kc, crdGVR, "crd", jobSetCRDName, "")
+func (g *GKEOrchestrator) classifyJobSetRaw(kc k8s.KubeClient) (jobSetRawProbe, error) {
+	crdExists, crdForbidden, err := k8s.ProbeGVRResourceExists(kc, k8s.CRDGVR, "crd", jobSetCRDName, "")
 	if err != nil {
 		return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet CRD: %w", err)
 	}
 	if crdExists && !crdForbidden {
 		return g.classifyJobSetWithCRD(kc)
 	}
-	serviceExists, svcForbidden, err := probeGVRResourceExists(kc, serviceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
+	serviceExists, svcForbidden, err := k8s.ProbeGVRResourceExists(kc, k8s.ServiceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
 	if err != nil {
 		return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet webhook Service: %w", err)
 	}
@@ -981,7 +1002,7 @@ func (g *GKEOrchestrator) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonPro
 	return classifyJobSetPresence(crdExists, serviceExists)
 }
 
-func (g *GKEOrchestrator) classifyJobSetWithCRD(kc KubeClient) (jobSetRawProbe, error) {
+func (g *GKEOrchestrator) classifyJobSetWithCRD(kc k8s.KubeClient) (jobSetRawProbe, error) {
 	ready, epForbidden, epErr := probeServiceEndpointsReadyWithClient(kc, jobSetNamespace, jobSetWebhookServiceName)
 	if epErr != nil && !errors.Is(epErr, errEndpointsUnreadable) {
 		return jobSetRawProbe{}, epErr
@@ -997,7 +1018,7 @@ func (g *GKEOrchestrator) classifyJobSetWithCRD(kc KubeClient) (jobSetRawProbe, 
 			},
 		}, nil
 	}
-	serviceExists, svcForbidden, err := probeGVRResourceExists(kc, serviceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
+	serviceExists, svcForbidden, err := k8s.ProbeGVRResourceExists(kc, k8s.ServiceGVR, "service", jobSetWebhookServiceName, jobSetNamespace)
 	if err != nil {
 		return jobSetRawProbe{}, fmt.Errorf("failed to check for the JobSet webhook Service: %w", err)
 	}
@@ -1055,7 +1076,7 @@ func (g *GKEOrchestrator) ensureJobSetProbeReady(probe jobSetAddonProbe) error {
 // fails fast on Partial installations without mutating cluster state, verifies read-only health of installed add-ons
 // before prompting/installing missing ones, and applies the interactive/non-interactive add-on policy.
 func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bool) error {
-	if g.addons.resolved {
+	if g.client.Addons.Resolved {
 		return nil
 	}
 	jsProbe, kueueProbe, err := g.classifyBothAddons()
@@ -1070,19 +1091,19 @@ func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, 
 	if err != nil {
 		return err
 	}
-	plan := addonPlan{
-		resolved:      true,
-		jobSetEnabled: jsProbe.state == addonStateInstalled,
-		kueueEnabled:  kueueProbe.state == addonStateInstalled,
+	plan := k8s.AddonPlan{
+		Resolved:      true,
+		JobSetEnabled: jsProbe.state == addonStateInstalled,
+		KueueEnabled:  kueueProbe.state == addonStateInstalled,
 	}
 	if err := g.executeAddonActions(job.ClusterName, kueueProbe, actions, dryRun, &plan); err != nil {
 		return err
 	}
-	g.addons = plan
+	g.client.Addons = plan
 	return nil
 }
 
-func (g *GKEOrchestrator) probeAddonsConcurrently(kc KubeClient, probeJS, probeKueue bool) (jobSetRawProbe, kueueRawProbe, error) {
+func (g *GKEOrchestrator) probeAddonsConcurrently(kc k8s.KubeClient, probeJS, probeKueue bool) (jobSetRawProbe, kueueRawProbe, error) {
 	var (
 		jsRaw    jobSetRawProbe
 		kueueRaw kueueRawProbe
@@ -1111,18 +1132,18 @@ func (g *GKEOrchestrator) probeAddonsConcurrently(kc KubeClient, probeJS, probeK
 }
 
 func (g *GKEOrchestrator) classifyBothAddons() (jobSetAddonProbe, kueueAddonProbe, error) {
-	jsDisabled := g.isEnvTruthy(disableJobSetEnvVar)
-	kueueDisabled := g.isEnvTruthy(disableKueueEnvVar)
+	jsDisabled := g.client.IsEnvTruthy(k8s.DisableJobSetEnvVar)
+	kueueDisabled := g.client.IsEnvTruthy(k8s.DisableKueueEnvVar)
 	if jsDisabled {
-		logging.Info("%s is set; disabling JobSet and using standalone batch/v1 Indexed Job.", disableJobSetEnvVar)
+		logging.Info("%s is set; disabling JobSet and using standalone batch/v1 Indexed Job.", k8s.DisableJobSetEnvVar)
 	}
 	if kueueDisabled {
-		logging.Info("%s is set; skipping Kueue queueing.", disableKueueEnvVar)
+		logging.Info("%s is set; skipping Kueue queueing.", k8s.DisableKueueEnvVar)
 	}
 	if jsDisabled && kueueDisabled {
 		return jobSetAddonProbe{state: addonStateDisabled}, kueueAddonProbe{state: addonStateDisabled}, nil
 	}
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		if !jsDisabled {
 			return jobSetAddonProbe{}, kueueAddonProbe{}, fmt.Errorf("failed to check for the JobSet CRD: %w", err)
@@ -1178,7 +1199,7 @@ func (g *GKEOrchestrator) isTPUSliceManagedWorkload(job *orchestrator.JobDefinit
 	ct := strings.TrimSpace(job.ComputeType)
 	mt := strings.TrimSpace(job.MachineType)
 	if ct == "" && mt == "" {
-		return g.inventory != nil && g.inventory.TPU != nil
+		return g.client.Inventory != nil && g.client.Inventory.TPU != nil
 	}
 	if g.isK8sTPURequest(ct, mt) {
 		return true
@@ -1190,7 +1211,7 @@ func (g *GKEOrchestrator) shouldBypassMissingKueue(job *orchestrator.JobDefiniti
 	if kueueProbe.state != addonStateMissing {
 		return false
 	}
-	return g.labelScheme() == k8s.SchemeTPUSlice && g.isTPUSliceManagedWorkload(job)
+	return g.client.LabelScheme() == k8s.SchemeTPUSlice && g.isTPUSliceManagedWorkload(job)
 }
 
 func (g *GKEOrchestrator) decideAddonActions(job *orchestrator.JobDefinition, jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, dryRun bool) (addonActions, error) {
@@ -1287,7 +1308,7 @@ func (a addonActions) any() bool {
 	return a.installJobSet || a.installKueue || a.upgradeKueue
 }
 
-func (g *GKEOrchestrator) executeAddonActions(clusterName string, kueueProbe kueueAddonProbe, actions addonActions, dryRun bool, plan *addonPlan) error {
+func (g *GKEOrchestrator) executeAddonActions(clusterName string, kueueProbe kueueAddonProbe, actions addonActions, dryRun bool, plan *k8s.AddonPlan) error {
 	if !actions.any() {
 		if !dryRun && kueueProbe.state == addonStateInstalled && g.needsKueueUpgrade(kueueProbe) {
 			return g.verifyKueueWebhookReady(kueueProbe.dep, kueueProbe.depForbidden)
@@ -1307,13 +1328,13 @@ func (g *GKEOrchestrator) executeAddonActions(clusterName string, kueueProbe kue
 		if err := g.installKueueOnFreshCluster(defaultKueueVersion, clusterName); err != nil {
 			return err
 		}
-		plan.kueueEnabled = true
+		plan.KueueEnabled = true
 	}
 	if actions.installJobSet {
 		if err := g.installJobSetOnFreshCluster(); err != nil {
 			return err
 		}
-		plan.jobSetEnabled = true
+		plan.JobSetEnabled = true
 	}
 	return nil
 }
@@ -1374,87 +1395,17 @@ func (g *GKEOrchestrator) promptMissingAddons(missingJobSet, missingKueue, outda
 	}
 }
 
-// getCurrentNamespace is the single source of truth for the target namespace.
-// It returns the cached namespace (seeded from --gke-namespace at every
-// orchestrator entry point) or, if unset, resolves and caches the namespace of
-// the pinned kubeconfig context, falling back to a lookup by cluster name.
-func (g *GKEOrchestrator) getCurrentNamespace(clusterName, location, projectID string) (string, error) {
-	if g.namespace != "" {
-		return g.namespace, nil
-	}
-
-	if ns, ok := g.pinnedContextNamespace(); ok {
-		g.namespace = ns
-		return ns, nil
-	}
-	ns, err := g.getKubeClient().GetCurrentNamespace(clusterName, location, projectID)
-	if err != nil {
-		return "", err
-	}
-	g.namespace = ns
-	return ns, nil
-}
-
-// pinnedContextNamespace reads the namespace of g.kubeContext from kubeconfig.
-func (g *GKEOrchestrator) pinnedContextNamespace() (string, bool) {
-	if g.kubeContext == "" {
-		return "", false
-	}
-	cfg, err := g.loadKubeconfig()
-	if err != nil || cfg == nil {
-		return "", false
-	}
-	kubeCtx := cfg.Contexts[g.kubeContext]
-	if kubeCtx == nil {
-		return "", false
-	}
-	return k8s.ContextNamespace(kubeCtx), true
-}
-
-func (g *GKEOrchestrator) validateTargetNamespaceExists(clusterName, location, projectID string) error {
-	ns, err := g.getCurrentNamespace(clusterName, location, projectID)
-	if err != nil {
-		return err
-	}
-
-	clusterKind := "GKE cluster"
-	if g.mode == orchestrator.TypeK8s {
-		clusterKind = "Kubernetes cluster"
-	}
-	if ns == "" {
-		return fmt.Errorf("target namespace cannot be empty for %s %q. Please pass --gke-namespace, or set a default namespace in your kubeconfig context (e.g., 'kubectl config set-context --current --namespace=<namespace>')", clusterKind, clusterName)
-	}
-
-	kc, err := g.requireKubeClient()
-	if err != nil {
-		return fmt.Errorf("failed to initialize Kubernetes client for namespace validation: %w", err)
-	}
-
-	_, err = kc.GetResource(namespaceGVR, "", ns)
-	switch {
-	case err == nil:
-		return nil
-	case apierrors.IsNotFound(err):
-		return fmt.Errorf("target namespace %q does not exist on %s %q. Please create the namespace first (e.g., '%s')", ns, clusterKind, clusterName, kubectlCommandLine(g.kubeContext, "create", "namespace", ns))
-	case k8s.IsForbiddenError(err):
-		logging.Warn("Insufficient RBAC permissions to verify existence of namespace %q on cluster %q (403 Forbidden). Proceeding with job submission...", ns, clusterName)
-		return nil
-	default:
-		return fmt.Errorf("failed to verify existence of namespace %q on cluster %q: %w", ns, clusterName, err)
-	}
-}
-
 // validateTier3Flags rejects workload shapes that cannot run as a standalone batch/v1 Indexed Job when JobSet is absent/disabled.
 func (g *GKEOrchestrator) validateTier3Flags(job *orchestrator.JobDefinition) error {
 	return g.validateTier3FlagsWithWarn(job, true)
 }
 
 func (g *GKEOrchestrator) validateTier3FlagsWithWarn(job *orchestrator.JobDefinition, warnRestarts bool) error {
-	if g.jobSetEnabled() {
+	if g.client.JobSetEnabled() {
 		return nil
 	}
 	if job.IsPathwaysJob || strings.TrimSpace(job.Pathways.RunSPSWorkload) != "" {
-		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", disableJobSetEnvVar)
+		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", k8s.DisableJobSetEnvVar) //nolint:staticcheck // Pathways is a proper noun
 	}
 	if job.NumSlices > 1 {
 		return fmt.Errorf("multi-slice workloads (--num-slices=%d) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or reduce --num-slices to 1 for standalone batch/v1 Job execution)", job.NumSlices)
@@ -1472,73 +1423,39 @@ func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition,
 	if err := g.validateTier3FlagsWithWarn(job, false); err != nil {
 		return err
 	}
-	if g.jobSetEnabled() || !isTPU {
+	if g.client.JobSetEnabled() || !isTPU {
 		return nil
 	}
-	if g.mode != orchestrator.TypeK8s || g.labelScheme() == k8s.SchemeGKE {
+	if g.mode != orchestrator.TypeK8s || g.client.LabelScheme() == k8s.SchemeGKE {
 		pinnedPool := strings.TrimSpace(job.NodeConstraint[k8s.GKENodePoolLabel])
 		if job.NodesPerSlice > 1 && (pinnedPool == "" || strings.Contains(pinnedPool, "|")) {
 			return fmt.Errorf("multi-host TPU workloads (nodes_per_slice=%d) without JobSet on GKE cannot guarantee intra-node-pool pod co-scheduling and may split pods across TPU node pools; install/enable JobSet (or unset %s if set), or pin a single TPU node pool via --node-constraint %s=<node-pool>",
-				job.NodesPerSlice, disableJobSetEnvVar, k8s.GKENodePoolLabel)
+				job.NodesPerSlice, k8s.DisableJobSetEnvVar, k8s.GKENodePoolLabel)
 		}
 	}
 	return nil
 }
 
-// Initialize fetches GKE cluster metadata and resolves the cluster location,
-// handling regional fallback if necessary.
+// Initialize records the project and loads platform cluster metadata, returning the resolved cluster location.
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
 	g.projectID = projectID
 	if g.mode == orchestrator.TypeK8s {
 		return location, nil
 	}
+	return g.initializeGKECluster(clusterName, location)
+}
 
+// initializeGKECluster fetches GKE cluster metadata and resolves the cluster location,
+// handling regional fallback if necessary.
+func (g *GKEOrchestrator) initializeGKECluster(clusterName, location string) (string, error) {
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	res := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-		"--location", location,
-		"--project", g.projectID,
-		"--format=json")
-
-	timeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, location)
-	if err := shell.HandleExecError(res, "gcloud", timeoutMsg); err != nil {
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
+	if err != nil {
 		return "", err
 	}
 
-	if res.ExitCode != 0 {
-		if strings.Contains(res.Stderr, "403") || strings.Contains(strings.ToLower(res.Stderr), "permission denied") {
-			return "", fmt.Errorf("your account lacks the required permission to access cluster '%s' in project '%s'. Please ask your project administrator to grant you the Kubernetes Engine Viewer role (roles/container.viewer)", clusterName, g.projectID)
-		}
-		// If the user specified a zone (location with 3 components, e.g. us-central1-a), try to fallback to the region
-		if len(strings.Split(location, "-")) == 3 {
-			region := shell.ExtractRegion(location)
-			logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", location, region)
-			fallbackRes := g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
-				"--location", region,
-				"--project", g.projectID,
-				"--format=json")
-
-			fallbackTimeoutMsg := fmt.Sprintf("timed out after %v while trying to reach GKE cluster '%s' in fallback region '%s'. Please check your network connection", shell.DefaultCloudAPITimeout, clusterName, region)
-			if err := shell.HandleExecError(fallbackRes, "gcloud", fallbackTimeoutMsg); err != nil {
-				return "", err
-			}
-
-			if fallbackRes.ExitCode == 0 {
-				logging.Warn("Cluster '%s' is a regional cluster in '%s'. Found it by falling back from zone '%s'. "+
-					"Note: This does NOT restrict your job to '%s'. To run specifically in '%s', "+
-					"please use the '--node-constraint topology.kubernetes.io/zone=%s' flag.",
-					clusterName, region, location, location, location, location)
-				location = region
-				res = fallbackRes
-			} else {
-				return "", fmt.Errorf("failed to describe GKE cluster %s in zone %s and fallback region %s: %s", clusterName, location, region, res.Stderr)
-			}
-		} else {
-			return "", fmt.Errorf("failed to describe GKE cluster %s: %s", clusterName, res.Stderr)
-		}
-	}
-
 	var clusterDesc gkeCluster
-	if err := json.Unmarshal([]byte(res.Stdout), &clusterDesc); err != nil {
+	if err := json.Unmarshal(rawDesc, &clusterDesc); err != nil {
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
@@ -1548,11 +1465,11 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
 	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
 
-	return location, nil
+	return resolvedLocation, nil
 }
 
 func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(job *orchestrator.JobDefinition, docRemediationMsg string) error {
-	client, err := g.getDynamicClient()
+	client, err := g.client.GetDynamicClient()
 	if err != nil {
 		return fmt.Errorf("failed to initialize dynamic client to verify CheckpointConfiguration: %w", err)
 	}
@@ -1560,7 +1477,7 @@ func (g *GKEOrchestrator) verifyCheckpointConfigurationCR(job *orchestrator.JobD
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	checkpointConfigList, err := client.Resource(checkpointConfigurationGVR).List(ctx, metav1.ListOptions{Limit: 1})
+	checkpointConfigList, err := client.Resource(k8s.CheckpointConfigurationGVR).List(ctx, metav1.ListOptions{Limit: 1})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Errorf("the CheckpointConfiguration CustomResourceDefinition (CRD) is not registered on the cluster. %s: %w", docRemediationMsg, err)
@@ -1733,7 +1650,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	canScaleFromZero := g.napEnabled || slices.ContainsFunc(coveredPools, func(np *gkeJobNodePool) bool {
 		return np.Autoscaling.Enabled && np.Autoscaling.MinNodeCount == 0
 	})
-	return waitForMTCDaemonSetReady(client, g.kubeContext, crName, uid, canScaleFromZero)
+	return waitForMTCDaemonSetReady(client, g.client.KubeContext, crName, uid, canScaleFromZero)
 }
 
 var (
@@ -1748,7 +1665,7 @@ func mtcDaemonSetNotReady(ds *unstructured.Unstructured, kubeContext, crName str
 	desired, _, _ := unstructured.NestedInt64(ds.Object, "status", "desiredNumberScheduled")
 	ready, _, _ := unstructured.NestedInt64(ds.Object, "status", "numberReady")
 	updated, _, _ := unstructured.NestedInt64(ds.Object, "status", "updatedNumberScheduled")
-	describeCmd := kubectlCommandLine(kubeContext, "describe", "pods", "-n", mtcDriverNamespace)
+	describeCmd := k8s.KubectlCommandLine(kubeContext, "describe", "pods", "-n", mtcDriverNamespace)
 	switch {
 	case obsGen < gen: // Also true while the status is not populated yet.
 		return fmt.Errorf("the MTC CSI driver DaemonSet %s/%s is still reconciling generation %d (observedGeneration=%d)", mtcDriverNamespace, ds.GetName(), gen, obsGen)
@@ -1768,7 +1685,7 @@ func mtcDaemonSetNotReady(ds *unstructured.Unstructured, kubeContext, crName str
 // gcluster wait loops, a 403 skips the check and any other error is retried until the deadline.
 func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid string, canScaleFromZero bool) error {
 	dsName := "multitier-driver-" + uid
-	dsClient := client.Resource(daemonsetGVR).Namespace(mtcDriverNamespace)
+	dsClient := client.Resource(k8s.DaemonsetGVR).Namespace(mtcDriverNamespace)
 	deadline := time.Now().Add(mtcDaemonSetPollTimeout)
 	loggedWait := false
 	for {
@@ -1782,7 +1699,7 @@ func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid
 			logging.Warn("Insufficient RBAC permissions to verify MTC driver DaemonSet %s/%s (403 Forbidden). Proceeding with job submission.", mtcDriverNamespace, dsName)
 			return nil
 		case apierrors.IsNotFound(err):
-			lastErr = fmt.Errorf("the MTC CSI driver DaemonSet %q was not found in namespace %q for CheckpointConfiguration %q (uid %s); verify that the HighScaleCheckpointing controller is healthy (`%s`)", dsName, mtcDriverNamespace, crName, uid, kubectlCommandLine(kubeContext, "get", "daemonset", "-n", mtcDriverNamespace))
+			lastErr = fmt.Errorf("the MTC CSI driver DaemonSet %q was not found in namespace %q for CheckpointConfiguration %q (uid %s); verify that the HighScaleCheckpointing controller is healthy (`%s`)", dsName, mtcDriverNamespace, crName, uid, k8s.KubectlCommandLine(kubeContext, "get", "daemonset", "-n", mtcDriverNamespace))
 		case err != nil:
 			lastErr = fmt.Errorf("failed to verify MTC driver DaemonSet %s/%s: %w", mtcDriverNamespace, dsName, err)
 		default:
@@ -1815,7 +1732,7 @@ const (
 // versions annotated on the MTC driver's Kubernetes service account, or "" if
 // the annotation is absent or cannot be read.
 func (g *GKEOrchestrator) legacyMTCDriverGSA() string {
-	client, err := g.getDynamicClient()
+	client, err := g.client.GetDynamicClient()
 	if err != nil {
 		return ""
 	}
@@ -1840,7 +1757,7 @@ func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) e
 	if strings.TrimSpace(job.GKEMTCRamdiskDirectory) == "" {
 		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
 	}
-	sm := &StorageManager{orchestrator: g}
+	sm := g.newStorageManager()
 	return sm.ValidateRamdiskDir(job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
