@@ -14,6 +14,23 @@
 
 ---
 
+# Runs against the play target (remote_node, e.g. <deployment_name>-beowulf-0),
+# matching the other VM validation playbooks (test-mounts.yml, test-nvidia-smi.yml).
+# base-integration-test.yml only inventories remote_node in remote_host, so
+# additional VMs in multi-VM deployments (such as beowulf-1) are not targeted here.
+
+- name: Notice when Google Cloud ML Diagnostics daemon verification is skipped for unsupported region
+  ansible.builtin.debug:
+    msg: >-
+      SKIPPING Google Cloud ML Diagnostics daemon verification: region '{{ region | default('unset', true) }}'
+      is not in ml_diagnostics_daemon_supported_regions ({{ ml_diagnostics_daemon_supported_regions | join(', ') }}).
+  when:
+  - not ((enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool)
+  - ml_diagnostics_daemon_supported_regions is defined
+  - ml_diagnostics_daemon_supported_regions is sequence
+  - ml_diagnostics_daemon_supported_regions is not string
+  - (region | default('', true)) not in ml_diagnostics_daemon_supported_regions
+
 - name: Verify Google Cloud ML Diagnostics daemon on VM
   when: (enable_ml_diagnostics_daemon | default((custom_vars | default({}, true)).enable_ml_diagnostics_daemon | default(false))) | bool
   block:
@@ -22,7 +39,11 @@
     ansible.builtin.command:
       argv:
       - systemctl
-      - is-active
+      - show
+      - -p
+      - ActiveState
+      - -p
+      - InvocationID
       - diagon-daemon.service
     register: ml_diagnostics_daemon_active
     changed_when: false
@@ -30,19 +51,32 @@
     delay: 15
     until:
     - (ml_diagnostics_daemon_active.rc | default(-1)) == 0
-    - (ml_diagnostics_daemon_active.stdout | default('') | trim) == 'active'
+    - "'ActiveState=active' in (ml_diagnostics_daemon_active.stdout_lines | default([]))"
+    - "(ml_diagnostics_daemon_active.stdout_lines | default([]) | select('match', '^InvocationID=[0-9a-fA-F]+$') | list | length) > 0"
 
   - name: Assert diagon-daemon.service is active
     ansible.builtin.assert:
       that:
       - ml_diagnostics_daemon_active is not unreachable
       - (ml_diagnostics_daemon_active.rc | default(-1)) == 0
-      - (ml_diagnostics_daemon_active.stdout | default('') | trim) == 'active'
+      - "'ActiveState=active' in (ml_diagnostics_daemon_active.stdout_lines | default([]))"
+      - "(ml_diagnostics_daemon_active.stdout_lines | default([]) | select('match', '^InvocationID=[0-9a-fA-F]+$') | list | length) > 0"
       fail_msg: >-
         diagon-daemon.service did not become active
         (unreachable={{ ml_diagnostics_daemon_active is unreachable }},
         rc={{ ml_diagnostics_daemon_active.rc | default('n/a') }},
-        stdout={{ ml_diagnostics_daemon_active.stdout | default('') | trim }}).
+        stdout={{ ml_diagnostics_daemon_active.stdout_lines | default([]) | join(', ') }}).
+
+  - name: Extract diagon-daemon.service invocation ID
+    ansible.builtin.set_fact:
+      ml_diagnostics_daemon_invocation_id: >-
+        {{
+          (
+            ml_diagnostics_daemon_active.stdout_lines
+            | select('match', '^InvocationID=[0-9a-fA-F]+$')
+            | first
+          ).split('=', 1)[1] | trim
+        }}
 
   - name: Wait for diagon-daemon.service backend registration
     become: true
@@ -53,6 +87,7 @@
       - -u
       - diagon-daemon.service
       - --no-pager
+      - "_SYSTEMD_INVOCATION_ID={{ ml_diagnostics_daemon_invocation_id }}"
     register: ml_diagnostics_daemon_journal
     changed_when: false
     retries: 12
@@ -68,34 +103,42 @@
       - (ml_diagnostics_daemon_journal.rc | default(-1)) == 0
       - "'Received successful DaemonRegistrationResponse from backend' in (ml_diagnostics_daemon_journal.stdout | default(''))"
       fail_msg: >-
-        diagon-daemon.service did not log backend registration in the current boot journal
+        diagon-daemon.service did not log backend registration for invocation
+        {{ ml_diagnostics_daemon_invocation_id }}
         (unreachable={{ ml_diagnostics_daemon_journal is unreachable }},
         rc={{ ml_diagnostics_daemon_journal.rc | default('n/a') }}).
 
-  - name: Confirm diagon-daemon.service remains active after registration
+  - name: Confirm diagon-daemon.service remains active with the same invocation after registration
     become: true
     ansible.builtin.command:
       argv:
       - systemctl
-      - is-active
+      - show
+      - -p
+      - ActiveState
+      - -p
+      - InvocationID
       - diagon-daemon.service
     register: ml_diagnostics_daemon_still_active
     changed_when: false
 
-  - name: Assert diagon-daemon.service remains active after registration
+  - name: Assert diagon-daemon.service remains active with the same invocation after registration
     ansible.builtin.assert:
       that:
       - ml_diagnostics_daemon_still_active is not unreachable
       - (ml_diagnostics_daemon_still_active.rc | default(-1)) == 0
-      - (ml_diagnostics_daemon_still_active.stdout | default('') | trim) == 'active'
+      - "'ActiveState=active' in (ml_diagnostics_daemon_still_active.stdout_lines | default([]))"
+      - "('InvocationID=' ~ ml_diagnostics_daemon_invocation_id) in (ml_diagnostics_daemon_still_active.stdout_lines | default([]))"
       fail_msg: >-
-        diagon-daemon.service is no longer active after registration
+        diagon-daemon.service did not remain active with expected InvocationID
+        {{ ml_diagnostics_daemon_invocation_id }} after registration
         (unreachable={{ ml_diagnostics_daemon_still_active is unreachable }},
         rc={{ ml_diagnostics_daemon_still_active.rc | default('n/a') }},
-        stdout={{ ml_diagnostics_daemon_still_active.stdout | default('') | trim }}).
+        stdout={{ ml_diagnostics_daemon_still_active.stdout_lines | default([]) | join(', ') }}).
 
   rescue:
   - name: Capture ML Diagnostics daemon diagnostics on reachable VM
+    ignore_unreachable: true
     when: >-
       (ml_diagnostics_daemon_active | default({})) is not unreachable and
       (ml_diagnostics_daemon_journal | default({})) is not unreachable and
@@ -168,12 +211,12 @@
     ansible.builtin.fail:
       msg: >-
         {{
-          'ML Diagnostics daemon verification failed: target VM became unreachable during verification.'
+          'ML Diagnostics daemon verification failed: target VM became unreachable during verification'
           if (
             (ml_diagnostics_daemon_active | default({})) is unreachable or
             (ml_diagnostics_daemon_journal | default({})) is unreachable or
             (ml_diagnostics_daemon_still_active | default({})) is unreachable
           )
           else
-          'ML Diagnostics daemon verification failed: diagon-daemon.service did not remain active and complete backend registration within the timeout.'
-        }}
+          'ML Diagnostics daemon verification failed: diagon-daemon.service did not remain active with the same invocation and complete backend registration within the timeout'
+        }} (failed_task={{ (ansible_failed_task | default({})).name | default('unknown') }}).

@@ -688,24 +688,22 @@ blueprints:
   vars:
     a5x_node_pool_disk_size_gb: 400
     accelerator_type: nvidia-vr200
+    asapd_lite_path: "$(ghpc_stage(\"./asapd-lite.yaml\"))"
     authorized_cidr: null
-    custom_image: null
-    custom_image_project: $(vars.project_id)
-    custom_image_source: image-builder
     deployment_name: null
-    enable_dranet: false
+    enable_dranet: true
     gpu_driver_version: LATEST
     ignore_node_count_changes: true
     k8s_service_account_name: workload-identity-k8s-sa
     kueue_configuration_path: "$(ghpc_stage(\"./kueue-configuration.yaml.tftpl\"))"
+    l3d_lite_path: "$(ghpc_stage(\"./l3d-lite.yaml\"))"
     num_node_pools: null
     nvidia_dra_driver_path: "$(ghpc_stage(\"./nvidia-dra-driver.yaml.tftpl\"))"
-    nvidia_driver_installer_path: "$(ghpc_stage(\"./nvidia-preloaded-driver-installer.yaml.tftpl\"))"
-    nvidia_driver_version: null
-    nvidia_prebuilt_driver_installer_path: "$(ghpc_stage(\"./nvidia-prebuilt-driver-installer.yaml\"))"
     pin_to_subblocks: true
     project_id: null
+    rdma_claim_template_path: "$(ghpc_stage(\"./all-mrdma-claim-template.yaml\"))"
     region: null
+    release_channel: RAPID
     reservation: null
     reservation_project_id: null
     reservation_subblocks: {}
@@ -727,14 +725,14 @@ blueprints:
   - id: a5x-cluster
     source: modules/scheduler/gke-cluster
     use: [gke-a5x-net-0, workload_service_account]
-    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, master_authorized_networks, monitoring_components, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
+    settings: [configure_workload_identity_sa, enable_dataplane_v2, enable_gcsfuse_csi, enable_private_endpoint, enable_shielded_nodes, k8s_service_account_name, maintenance_exclusions, master_authorized_networks, monitoring_components, release_channel, system_node_pool_disk_size_gb, system_node_pool_machine_type, system_node_pool_taints, version_prefix]
   - id: workload_policy
     source: modules/compute/resource-policy
     settings: [name, project_id, region, workload_policy]
   - id: a5x-pool
     source: modules/compute/gke-node-pool
     use: [a5x-cluster, node_pool_service_account, workload_policy]
-    settings: [auto_repair, auto_upgrade, disk_size_gb, disk_type, enable_dranet, enable_secure_boot, guest_accelerator, ignore_node_count_changes, image_type, kubernetes_labels, linux_node_config, local_ssd_count_ephemeral_storage, machine_type, name, node_image_config, num_node_pools, reservation_affinity, static_node_count, zones]
+    settings: [auto_upgrade, disk_size_gb, disk_type, enable_dranet, enable_secure_boot, guest_accelerator, ignore_node_count_changes, image_type, install_dranet_template, kubernetes_labels, linux_node_config, local_ssd_count_ephemeral_storage, machine_type, name, num_node_pools, reservation_affinity, static_node_count, zones]
   - id: workload-manager-install
     source: modules/management/kubectl-apply
     use: [a5x-cluster]
@@ -1672,7 +1670,7 @@ blueprints:
     deployment_name: gke-tpu-7x
     enable_dynamic_slicing_for_tpus: false
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1751,7 +1749,7 @@ blueprints:
     deployment_name: gke-tpu-7x
     enable_dynamic_slicing_for_tpus: false
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1854,7 +1852,7 @@ blueprints:
     authorized_cidr: null
     compute_machine_type: null
     deployment_name: gke-tpu-v5e
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     num_slices: null
     project_id: null
@@ -1907,7 +1905,7 @@ blueprints:
     compute_machine_type: null
     deployment_name: null
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1966,7 +1964,7 @@ blueprints:
     compute_machine_type: ct6e-standard-4t
     deployment_name: gke-tpu-v6e
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -1983,7 +1981,7 @@ blueprints:
     tpu_topology: 4x4
     user_namespace: default
     v6e_node_pool_disk_size_gb: 100
-    version_prefix: "1.35."
+    version_prefix: "1.36."
     zone: null
   modules:
   - id: gke-tpu-v6e-net-0
@@ -2044,7 +2042,7 @@ blueprints:
     compute_machine_type: ct6e-standard-4t
     deployment_name: gke-tpu-v6e
     enable_flex_start: false
-    enable_ml_diagnostics_daemon: false
+    enable_ml_diagnostics_daemon: "$(vars.region==\"asia-south1\"||vars.region==\"europe-west1\"||vars.region==\"us-central1\"||vars.region==\"us-east1\"||vars.region==\"us-east4\"||vars.region==\"us-east5\"||vars.region==\"us-west1\")"
     enable_pathways_for_tpus: true
     enable_queued_provisioning: false
     kueue_configuration_path: null
@@ -2614,8 +2612,8 @@ blueprints:
     project_id: null
     region: null
     slurm_cluster_name: null
-    source_image_family: aci-gpu-u2204-cuda-130-nvidia-580-amd64
-    source_image_project_id: advanced-compute-images
+    source_image_family: ubuntu-2204-lts
+    source_image_project_id: ubuntu-os-cloud
     sys_net_range: 172.16.0.0/16
     tcpx_kernel_login: null
     tcpx_kernel_password: null

@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"path/filepath"
@@ -666,7 +668,7 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			kc := &MockKubeClient{
+			kc := &k8stest.MockKubeClient{
 				Namespace:      "default",
 				Objects:        map[string][]unstructured.Unstructured{},
 				ListErrs:       map[string]error{},
@@ -690,12 +692,12 @@ func TestCheckNamespaceResourcePolicies(t *testing.T) {
 					kc.Objects[resource] = testUnstructuredListFromJSON(t, res.Stdout)
 				}
 			}
-			applyPolicyResult("limitranges", limitRangeGVR, tc.lrRes)
-			applyPolicyResult("resourcequotas", resourceQuotaGVR, tc.rqRes)
+			applyPolicyResult("limitranges", k8s.LimitRangeGVR, tc.lrRes)
+			applyPolicyResult("resourcequotas", k8s.ResourceQuotaGVR, tc.rqRes)
 
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-			orc.kubeClient = kc
-			orc.namespace = tc.namespace
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+			orc.client.KubeClient = kc
+			orc.client.Namespace = tc.namespace
 			snapshot, restore := logging.CaptureForTesting(t)
 			defer restore()
 
@@ -742,21 +744,21 @@ func assertPolicyCheckOutcome(t *testing.T, gotLogs string, gotCalls int, wantWa
 func TestCheckNamespaceResourcePolicies_UnresolvedNamespaceSkipsWithoutClusterWideList(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		kc   *MockKubeClient
+		kc   *k8stest.MockKubeClient
 	}{
 		{
 			name: "GetCurrentNamespace returns error",
-			kc:   &MockKubeClient{ExplicitEmpty: true, Err: errors.New("kubeconfig unreadable"), ListCounts: map[string]int{}},
+			kc:   &k8stest.MockKubeClient{ExplicitEmpty: true, Err: errors.New("kubeconfig unreadable"), ListCounts: map[string]int{}},
 		},
 		{
 			name: "GetCurrentNamespace returns empty string",
-			kc:   &MockKubeClient{ExplicitEmpty: true, ListCounts: map[string]int{}},
+			kc:   &k8stest.MockKubeClient{ExplicitEmpty: true, ListCounts: map[string]int{}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-			orc.kubeClient = tc.kc
-			orc.namespace = ""
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+			orc.client.KubeClient = tc.kc
+			orc.client.Namespace = ""
 			snap, restore := logging.CaptureForTesting(t)
 			defer restore()
 
@@ -773,13 +775,13 @@ func TestCheckNamespaceResourcePolicies_UnresolvedNamespaceSkipsWithoutClusterWi
 	}
 }
 
-func assertAppliedJobSets(t *testing.T, applied []appliedObject, wantCount int, wantNS, wantName string) {
+func assertAppliedJobSets(t *testing.T, applied []k8stest.AppliedObject, wantCount int, wantNS, wantName string) {
 	t.Helper()
 	if len(applied) != wantCount {
 		t.Fatalf("expected %d in-process apply calls after warning-only preflight, got %d", wantCount, len(applied))
 	}
 	for i, a := range applied {
-		if a.Namespace != wantNS || a.GVR != jobSetGVR || a.Object.GetName() != wantName {
+		if a.Namespace != wantNS || a.GVR != k8s.JobSetGVR || a.Object.GetName() != wantName {
 			t.Errorf("applied[%d] = (ns=%q, gvr=%v, name=%q), want (%q, jobSetGVR, %q)", i, a.Namespace, a.GVR, a.Object.GetName(), wantNS, wantName)
 		}
 	}
@@ -807,18 +809,18 @@ func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
 			HeadNodePool: "cpu-np",
 		},
 	}
-	mockExec := NewMockExecutor(nil)
-	kc := &MockKubeClient{
+	mockExec := k8stest.NewMockExecutor(nil)
+	kc := &k8stest.MockKubeClient{
 		Namespace: "ml-ns",
 		Objects: map[string][]unstructured.Unstructured{
 			"resourcequotas": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"unscoped-q"},"spec":{"hard":{"limits.memory":"100Gi"}}}]}`),
 		},
 	}
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.kubeClient = kc
-	orc.namespace = "ml-ns"
+	orc.client.KubeClient = kc
+	orc.client.Namespace = "ml-ns"
 	orc.machineCapCache["ct6e-standard-4t:us-central1-a"] = MachineTypeCap{GuestCpus: 180, MemoryMb: 737280}
-	manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", JobProfile{CapacityCount: 4}, false, false)
+	manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", k8s.JobProfile{CapacityCount: 4}, false, false)
 	if err != nil {
 		t.Fatalf("GeneratePathwaysManifest: %v", err)
 	}
@@ -858,7 +860,7 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	t.Run("rendered fractional CPU manifest warns on tight and burst-capping LimitRanges and proceeds to in-process apply", func(t *testing.T) {
-		opts := ManifestOptions{
+		opts := k8s.ManifestOptions{
 			WorkloadName:    "cpu-policy",
 			FullImageName:   "test-image:latest",
 			CommandToRun:    "python3 app.py",
@@ -870,17 +872,17 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 			CPURequest:      "4",
 			MemoryRequest:   "16Gi",
 		}
-		mockExec := NewMockExecutor(nil)
-		kc := &MockKubeClient{
+		mockExec := k8stest.NewMockExecutor(nil)
+		kc := &k8stest.MockKubeClient{
 			Namespace: "ml-ns",
 			Objects: map[string][]unstructured.Unstructured{
 				"limitranges": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"tight-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"8Gi"}}]}}]}`),
 			},
 		}
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = kc
-		orc.namespace = "ml-ns"
-		manifest, err := orc.GenerateGKEManifest(opts, JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144})
+		orc.client.KubeClient = kc
+		orc.client.Namespace = "ml-ns"
+		manifest, err := orc.GenerateGKEManifest(opts, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144})
 		if err != nil {
 			t.Fatalf("GenerateGKEManifest: %v", err)
 		}
@@ -914,17 +916,17 @@ func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
 	})
 
 	t.Run("dry-run skips cluster policy queries", func(t *testing.T) {
-		kc := &MockKubeClient{Namespace: "ml-ns", ListCounts: map[string]int{}}
-		mockExec := NewMockExecutor(nil)
+		kc := &k8stest.MockKubeClient{Namespace: "ml-ns", ListCounts: map[string]int{}}
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = kc
-		orc.namespace = "ml-ns"
+		orc.client.KubeClient = kc
+		orc.client.Namespace = "ml-ns"
 		outPath := filepath.Join(t.TempDir(), "out.yaml")
 		if err := orc.ApplyManifest(burstableJobSetManifest, outPath, "policy-test"); err != nil {
 			t.Fatalf("ApplyManifest(dry-run) unexpected err: %v", err)
 		}
-		if len(mockExec.calls) != 0 || len(kc.ListCounts) != 0 {
-			t.Errorf("expected 0 cluster calls on dry-run, got exec=%v kc=%v", mockExec.calls, kc.ListCounts)
+		if len(mockExec.Calls) != 0 || len(kc.ListCounts) != 0 {
+			t.Errorf("expected 0 cluster calls on dry-run, got exec=%v kc=%v", mockExec.Calls, kc.ListCounts)
 		}
 	})
 }
@@ -934,11 +936,11 @@ func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
 		cfg := clientcmdapi.NewConfig()
 		cfg.CurrentContext = "ctx-b"
 		cfg.Contexts["ctx-b"] = &clientcmdapi.Context{Cluster: "cluster-b", Namespace: "other-cluster-ns"}
-		kc := &MockKubeClient{Namespace: "other-cluster-ns", ListCounts: map[string]int{}}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
-		orc.kubeContext = "ctx-a"
-		orc.kubeconfigLoader = staticLoader(cfg)
+		kc := &k8stest.MockKubeClient{Namespace: "other-cluster-ns", ListCounts: map[string]int{}}
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
+		orc.client.KubeContext = "ctx-a"
+		orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
@@ -964,8 +966,8 @@ func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
 		listCalls := 0
 		// Use NewGKEOrchestrator (nil kubeconfigLoader) so the d.kubeconfigLoader == nil guard actually executes.
 		orc := NewGKEOrchestrator()
-		orc.SetDynamicClient(&mockDynamicClient{
-			listFunc: func(_ context.Context, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+		orc.SetDynamicClient(&k8stest.MockDynamicClient{
+			ListFunc: func(_ context.Context, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 				listCalls++
 				return &unstructured.UnstructuredList{}, nil
 			},
@@ -986,15 +988,15 @@ func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
 	t.Run("pinned context namespace takes precedence over MockKubeClient.Namespace", func(t *testing.T) {
 		cfg := clientcmdapi.NewConfig()
 		cfg.Contexts["ctx-a"] = &clientcmdapi.Context{Cluster: "cluster-a", Namespace: "pinned-ns"}
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace:      "fallback-ns",
 			ListCounts:     map[string]int{},
 			ListNamespaces: map[string]string{},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
-		orc.kubeContext = "ctx-a"
-		orc.kubeconfigLoader = staticLoader(cfg)
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
+		orc.client.KubeContext = "ctx-a"
+		orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
 		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)
 		if kc.ListNamespaces["limitranges"] != "pinned-ns" || kc.ListNamespaces["resourcequotas"] != "pinned-ns" {
 			t.Errorf("namespaces = %v, want pinned-ns", kc.ListNamespaces)
@@ -1003,21 +1005,21 @@ func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
 
 	t.Run("concurrent LimitRange and ResourceQuota errors log in deterministic order", func(t *testing.T) {
 		rqDone := make(chan struct{})
-		kc := &MockKubeClient{
+		kc := &k8stest.MockKubeClient{
 			Namespace: "ml-ns",
 			ListFunc: func(gvr schema.GroupVersionResource, _, _, _ string) ([]unstructured.Unstructured, error) {
 				if gvr.Resource == "resourcequotas" {
 					defer close(rqDone)
-					return nil, apierrors.NewForbidden(resourceQuotaGVR.GroupResource(), "", errors.New("denied"))
+					return nil, apierrors.NewForbidden(k8s.ResourceQuotaGVR.GroupResource(), "", errors.New("denied"))
 				}
 				// Force LimitRange to complete strictly AFTER ResourceQuota to prove post-wait ordering.
 				<-rqDone
-				return nil, apierrors.NewForbidden(limitRangeGVR.GroupResource(), "", errors.New("denied"))
+				return nil, apierrors.NewForbidden(k8s.LimitRangeGVR.GroupResource(), "", errors.New("denied"))
 			},
 		}
-		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
-		orc.kubeClient = kc
-		orc.namespace = "ml-ns"
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		orc.client.KubeClient = kc
+		orc.client.Namespace = "ml-ns"
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
 		orc.checkNamespaceResourcePolicies(burstableJobSetManifest)

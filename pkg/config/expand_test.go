@@ -946,6 +946,67 @@ func (s *zeroSuite) TestDeduplicateDranetTemplates(c *C) {
 		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
 	}
 
+	// Case 7: Explicit install_dranet_template: false is kept, and the module
+	// doesn't become the installer for its device class
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "a5x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet":           cty.BoolVal(true),
+				"machine_type":            cty.StringVal("a5x-highgpu-4g-metal"),
+				"install_dranet_template": cty.BoolVal(false),
+			}),
+		}
+		m2 := Module{
+			ID:     "a4x-pool",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4x-highgpu-4g"),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		bp.deduplicateDranetTemplates()
+
+		// a5x-pool opted out, stays false
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+
+		// a4x-pool is the first module that installs mrdma.google.com
+		c.Assert(bp.Groups[0].Modules[1].Settings.Has("install_dranet_template"), Equals, true)
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+	}
+
+	// Case 8: Explicit install_dranet_template: true is treated like unset
+	{
+		bp := &Blueprint{}
+		m1 := Module{
+			ID:     "pool-a",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet": cty.BoolVal(true),
+				"machine_type":  cty.StringVal("a4-highgpu-8g"),
+			}),
+		}
+		m2 := Module{
+			ID:     "pool-b",
+			Source: "modules/compute/gke-node-pool",
+			Settings: NewDict(map[string]cty.Value{
+				"enable_dranet":           cty.BoolVal(true),
+				"machine_type":            cty.StringVal("a4-highgpu-8g"),
+				"install_dranet_template": cty.BoolVal(true),
+			}),
+		}
+		bp.Groups = []Group{{Modules: []Module{m1, m2}}}
+
+		bp.deduplicateDranetTemplates()
+
+		c.Check(bp.Groups[0].Modules[0].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(true))
+		c.Check(bp.Groups[0].Modules[1].Settings.Get("install_dranet_template"), DeepEquals, cty.BoolVal(false))
+	}
+
 }
 
 func (s *zeroSuite) TestExpandWorkloadPolicy(c *C) {

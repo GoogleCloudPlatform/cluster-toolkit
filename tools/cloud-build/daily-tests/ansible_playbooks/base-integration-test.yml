@@ -52,6 +52,14 @@
       dig TXT +short o-o.myaddr.l.google.com @ns1.google.com | \
           awk -F'"' '{print $2}'
 
+  - name: Validate cluster_director_export_mode
+    ansible.builtin.assert:
+      that:
+      - (cluster_director_export_mode | default('disabled')) in ['disabled', 'explicit', 'implicit']
+      fail_msg: >-
+        Invalid cluster_director_export_mode '{{ cluster_director_export_mode | default('') }}';
+        expected 'disabled', 'explicit', or 'implicit'.
+
   ## Create cluster
   - name: Create Deployment Directory
     ansible.builtin.include_tasks:
@@ -72,11 +80,25 @@
     - name: Create Cluster with gcluster
       register: deployment
       changed_when: deployment.changed
-      ansible.builtin.command: ./gcluster deploy {{ deployment_name }} --auto-approve --export-to-cluster-director=false
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['./gcluster', 'deploy', deployment_name, '--auto-approve']
+            + (
+                [] if (cluster_director_export_mode | default('disabled')) == 'implicit'
+                else ['--export-to-cluster-director=true'] if (cluster_director_export_mode | default('disabled')) == 'explicit'
+                else ['--export-to-cluster-director=false']
+              )
+          }}
       args:
         chdir: "{{ workspace }}"
       environment:
         TF_IN_AUTOMATION: "TRUE"
+
+    - name: Verify Cluster Director export
+      ansible.builtin.include_tasks:
+        file: tasks/verify_cluster_director_export.yml
+      when: (cluster_director_export_mode | default('disabled')) != 'disabled'
 
     - name: Print instance IDs of VMs
       ansible.builtin.include_tasks:

@@ -22,7 +22,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	"golang.org/x/oauth2"
@@ -325,18 +325,10 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	if endpoint == "" {
 		return nil, "", fmt.Errorf("%w: empty %s endpoint", errGKEAPIFallbackToGCloud, spec.apiLabel)
 	}
-	httpClient = httpClientWithoutRedirects(httpClient)
+	httpClient = k8s.HTTPClientWithoutRedirects(httpClient)
 	c.httpClient = httpClient
 	c.endpoint = endpoint
 	return httpClient, endpoint, nil
-}
-
-func httpClientWithoutRedirects(c *http.Client) *http.Client {
-	cp := *c
-	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return &cp
 }
 
 func isGKEAPIAuthFallbackError(err error) bool {
@@ -347,28 +339,14 @@ func isGKEAPIAuthFallbackError(err error) bool {
 	if errors.As(err, &retrieveErr) {
 		return true
 	}
-	return containsAnyMarker(strings.ToLower(err.Error()), gkeAPIAuthFallbackMarkers)
-}
-
-func extractGoogleAPIEnvelopeMessage(body []byte) string {
-	var envelope struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &envelope); err == nil {
-		if msg := strings.Join(strings.Fields(envelope.Error.Message), " "); msg != "" {
-			return msg
-		}
-	}
-	return ""
+	return k8s.ContainsAnyMarker(strings.ToLower(err.Error()), gkeAPIAuthFallbackMarkers)
 }
 
 func extractGoogleAPIErrorMessage(body []byte, status string) string {
-	if msg := extractGoogleAPIEnvelopeMessage(body); msg != "" {
+	if msg := k8s.ExtractGoogleAPIEnvelopeMessage(body); msg != "" {
 		return msg
 	}
-	if line := firstLine(string(body)); line != "" {
+	if line := k8s.FirstLine(string(body)); line != "" {
 		return line
 	}
 	return strings.TrimSpace(status)
@@ -393,7 +371,7 @@ func isPermanentTransportErr(err error) bool {
 	var alertErr tls.AlertError
 	var addrErr *net.AddrError
 	var unknownNetErr net.UnknownNetworkError
-	return isX509CertError(err) ||
+	return k8s.IsX509CertError(err) ||
 		errors.As(err, &certVerifyErr) ||
 		errors.As(err, &recordHeaderErr) ||
 		errors.As(err, &alertErr) ||
@@ -526,12 +504,12 @@ func isGKEAPIStatus(err error, statusCode int) bool {
 // default service-account scopes or token access) so callers do not misclassify them as missing or forbidden target resources.
 func isGCloudMetadataAuthError(lower string) bool {
 	return strings.Contains(lower, "/computemetadata/") &&
-		(gcloudMetadataAuthStatusPattern.MatchString(lower) || containsAnyMarker(lower, gcloudMetadataAuthMarkers))
+		(gcloudMetadataAuthStatusPattern.MatchString(lower) || k8s.ContainsAnyMarker(lower, gcloudMetadataAuthMarkers))
 }
 
 func isGCloudUnauthenticated(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	return containsAnyMarker(lower, gcloudUnauthMarkers) || isGCloudMetadataAuthError(lower)
+	return k8s.ContainsAnyMarker(lower, gcloudUnauthMarkers) || isGCloudMetadataAuthError(lower)
 }
 
 func isGCloudNotFound(stderr string) bool {

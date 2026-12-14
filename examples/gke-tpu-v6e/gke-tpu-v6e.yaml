@@ -63,9 +63,15 @@ vars:
   # Accelerator type for Kueue configuration
   accelerator_type: tpu-v6e-slice
 
-  # Enable the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Deploy the self-managed Google Cloud ML Diagnostics daemon (`mldiagnostics-daemon`) on TPU nodes.
+  # Defaults to true in supported regions (asia-south1, europe-west1, us-central1, us-east1,
+  # us-east4, us-east5, us-west1) and false elsewhere; override to true or false in your deployment file.
   # Requires enable_ml_diagnostics = true on gke-cluster; Workload Monitoring and Auto-Capture require GKE 1.36.4-gke.1247000+.
-  enable_ml_diagnostics_daemon: false
+  enable_ml_diagnostics_daemon: >-
+    $(vars.region == "asia-south1" || vars.region == "europe-west1" ||
+    vars.region == "us-central1" || vars.region == "us-east1" ||
+    vars.region == "us-east4" || vars.region == "us-east5" ||
+    vars.region == "us-west1")
 
   # The namespace to be configured for running workloads
   user_namespace: default
@@ -160,7 +166,7 @@ deployment_groups:
         display_name: "kubectl-access-network"
       # Cluster versions cannot be updated through the toolkit after creation
       # Please manage cluster version from the Google Cloud Console directly
-      version_prefix: "1.35."
+      version_prefix: "1.36."
       release_channel: REGULAR
       maintenance_exclusions:
       - name: no-minor-or-node-upgrades-indefinite

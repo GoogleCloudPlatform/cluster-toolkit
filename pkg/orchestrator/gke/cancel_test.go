@@ -17,7 +17,10 @@ package gke
 import (
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"reflect"
 	"strings"
@@ -123,7 +126,7 @@ func gatewayPVC(name, volumeName string, age time.Duration) unstructured.Unstruc
 }
 
 // gatewayMock returns a client holding one old, bound, fully labelled gateway plus extra objects.
-func gatewayMock(extra map[string][]unstructured.Unstructured) *MockKubeClient {
+func gatewayMock(extra map[string][]unstructured.Unstructured) *k8stest.MockKubeClient {
 	objects := map[string][]unstructured.Unstructured{
 		"persistentvolumeclaims": {gatewayPVC(testClaim, testPV, time.Hour)},
 		"persistentvolumes":      {*managedStorageObject("PersistentVolume", testPV)},
@@ -131,10 +134,10 @@ func gatewayMock(extra map[string][]unstructured.Unstructured) *MockKubeClient {
 	for k, v := range extra {
 		objects[k] = v
 	}
-	return &MockKubeClient{Namespace: "default", Objects: objects}
+	return &k8stest.MockKubeClient{Namespace: "default", Objects: objects}
 }
 
-func assertDeleted(t *testing.T, mock *MockKubeClient, wantPVCs, wantPVs []string) {
+func assertDeleted(t *testing.T, mock *k8stest.MockKubeClient, wantPVCs, wantPVs []string) {
 	t.Helper()
 	if got := mock.Deleted["persistentvolumeclaims"]; !reflect.DeepEqual(got, wantPVCs) {
 		t.Errorf("deleted PVCs = %v, want %v", got, wantPVCs)
@@ -164,15 +167,20 @@ type nopDynamicClient struct{ dynamic.Interface }
 
 // cancelTestOrchestrator returns an orchestrator whose CancelJob runs with no
 // cluster contact: gcloud/kubectl calls succeed and the namespace is preset.
-func cancelTestOrchestrator(kc KubeClient) *GKEOrchestrator {
-	ex := NewMockExecutor(map[string][]shell.CommandResult{
+func cancelTestOrchestrator(kc k8s.KubeClient) *GKEOrchestrator {
+	ex := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"gcloud":  {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 		"kubectl": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 	})
-	return &GKEOrchestrator{executor: ex, kubeClient: kc, namespace: "default", dynClient: nopDynamicClient{},
-		kubeconfigLoader: staticLoader(clientcmdapi.NewConfig()),
-		clusterDescriber: gcloudFallbackClusterDescriber{},
-		contextProber:    func(string) (probeOutcome, string) { return probeOK, "" }}
+	return newTestOrchestrator("", func(o *GKEOrchestrator) {
+		o.client.Executor = ex
+		o.client.KubeClient = kc
+		o.client.Namespace = "default"
+		o.client.DynClient = nopDynamicClient{}
+		o.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
+		o.clusterDescriber = gcloudFallbackClusterDescriber{}
+		o.client.ContextProber = func(string) (k8s.ProbeOutcome, string) { return k8s.ProbeOK, "" }
+	})
 }
 
 var cancelOpts = orchestrator.CancelOptions{ClusterName: "c", ClusterLocation: "us-central1", ProjectID: "p"}
@@ -187,11 +195,11 @@ func TestCancelJob_SweepsGatewaysLeftByTTLExpiredJobs(t *testing.T) {
 		t.Fatalf("CancelJob() unexpected error: %v", err)
 	}
 	assertDeleted(t, mock, []string{testClaim}, []string{testPV})
-	if orc.kubeContext != "gke_p_us-central1_c" {
-		t.Errorf("kubeContext = %q, want %q", orc.kubeContext, "gke_p_us-central1_c")
+	if orc.client.KubeContext != "gke_p_us-central1_c" {
+		t.Errorf("kubeContext = %q, want %q", orc.client.KubeContext, "gke_p_us-central1_c")
 	}
-	if len(orc.executor.(*MockExecutor).contexts) != 0 {
-		t.Errorf("expected 0 kubectl subprocess calls during CancelJob, got %v", orc.executor.(*MockExecutor).calls)
+	if len(orc.client.Executor.(*k8stest.MockExecutor).Contexts) != 0 {
+		t.Errorf("expected 0 kubectl subprocess calls during CancelJob, got %v", orc.client.Executor.(*k8stest.MockExecutor).Calls)
 	}
 }
 
@@ -200,7 +208,7 @@ func TestCancelJob_SweepsGatewaysLeftByTTLExpiredJobs(t *testing.T) {
 // job was not found so a mistyped name is not silently accepted.
 func TestCancelJob_NotFoundStillReclaimsAndReportsError(t *testing.T) {
 	mock := gatewayMock(nil)
-	mock.DeleteJobSetErr = apierrors.NewNotFound(jobSetGVR.GroupResource(), "job-a")
+	mock.DeleteJobSetErr = apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "job-a")
 
 	err := cancelTestOrchestrator(mock).CancelJob("job-a", cancelOpts)
 	if err == nil || !apierrors.IsNotFound(errors.Unwrap(err)) {
@@ -244,7 +252,7 @@ func TestCancelJob_FinishedJobUsesCleanupVerb(t *testing.T) {
 // gateway is reclaimed, while a fresh gateway of another job that may still be mid-submit is kept.
 func TestCancelJob_GracePeriodExemptsOwnGateways(t *testing.T) {
 	const own, other = "gcluster-gcsfuse-own-serving-111111", "gcluster-gcsfuse-other-serving-222222"
-	mock := &MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{
+	mock := &k8stest.MockKubeClient{Namespace: "default", Objects: map[string][]unstructured.Unstructured{
 		"persistentvolumeclaims": {gatewayPVC(own, own+"-default", time.Second), gatewayPVC(other, other+"-default", time.Second)},
 		"persistentvolumes":      {*managedStorageObject("PersistentVolume", own+"-default"), *managedStorageObject("PersistentVolume", other+"-default")},
 		"jobsets":                {*jobSetWithClaims("job-a", false, own)},
@@ -296,7 +304,9 @@ func TestReclaimStorageGateways_Consumers(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := gatewayMock(tc.objects)
-			(&GKEOrchestrator{kubeClient: mock}).reclaimStorageGateways("default", "job-a", nil)
+			(newTestOrchestrator("", func(o *GKEOrchestrator) {
+				o.client.KubeClient = mock
+			})).reclaimStorageGateways("default", "job-a", nil)
 			if tc.keep {
 				assertDeleted(t, mock, nil, nil)
 			} else {
@@ -321,9 +331,9 @@ func TestReclaimStorageGateways_Ownership(t *testing.T) {
 			pvs:      []unstructured.Unstructured{*managedStorageObject("PersistentVolume", "custom-pv-name")},
 			wantPVCs: []string{testClaim}, wantPVs: []string{"custom-pv-name"}},
 		{name: "unused NFS gateway PVC and bound PV pair is reclaimed",
-			pvcs:     []unstructured.Unstructured{gatewayPVC(nfsGatewayPVCName("10.0.0.1", "exports/train"), nfsGatewayPVCName("10.0.0.1", "exports/train")+"-default", time.Hour)},
-			pvs:      []unstructured.Unstructured{*managedStorageObject("PersistentVolume", nfsGatewayPVCName("10.0.0.1", "exports/train")+"-default")},
-			wantPVCs: []string{nfsGatewayPVCName("10.0.0.1", "exports/train")}, wantPVs: []string{nfsGatewayPVCName("10.0.0.1", "exports/train") + "-default"}},
+			pvcs:     []unstructured.Unstructured{gatewayPVC(k8s.NFSGatewayPVCName("10.0.0.1", "exports/train"), k8s.NFSGatewayPVCName("10.0.0.1", "exports/train")+"-default", time.Hour)},
+			pvs:      []unstructured.Unstructured{*managedStorageObject("PersistentVolume", k8s.NFSGatewayPVCName("10.0.0.1", "exports/train")+"-default")},
+			wantPVCs: []string{k8s.NFSGatewayPVCName("10.0.0.1", "exports/train")}, wantPVs: []string{k8s.NFSGatewayPVCName("10.0.0.1", "exports/train") + "-default"}},
 		{name: "unlabelled bound PV blocks the whole gateway",
 			pvcs: []unstructured.Unstructured{gatewayPVC(testClaim, testPV, time.Hour)},
 			pvs:  []unstructured.Unstructured{*unmanagedStorageObject("PersistentVolume", testPV)}},
@@ -346,53 +356,65 @@ func TestReclaimStorageGateways_Ownership(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mock := &MockKubeClient{Namespace: "default", GetErr: tc.getErr, Objects: map[string][]unstructured.Unstructured{
+			mock := &k8stest.MockKubeClient{Namespace: "default", GetErr: tc.getErr, Objects: map[string][]unstructured.Unstructured{
 				"persistentvolumeclaims": tc.pvcs,
 				"persistentvolumes":      tc.pvs,
 			}}
-			(&GKEOrchestrator{kubeClient: mock}).reclaimStorageGateways("default", "job-a", nil)
+			(newTestOrchestrator("", func(o *GKEOrchestrator) {
+				o.client.KubeClient = mock
+			})).reclaimStorageGateways("default", "job-a", nil)
 			assertDeleted(t, mock, tc.wantPVCs, tc.wantPVs)
 		})
 	}
 }
 
 func TestReclaimStorageGateways_ListErrors(t *testing.T) {
-	for _, gvr := range append([]schema.GroupVersionResource{pvcGVR}, storageConsumerGVRs...) {
+	for _, gvr := range append([]schema.GroupVersionResource{k8s.PVCGVR}, storageConsumerGVRs...) {
 		t.Run(gvr.Resource+" failure deletes nothing", func(t *testing.T) {
 			mock := gatewayMock(nil)
 			mock.ListErrs = map[string]error{gvr.Resource: fmt.Errorf("api down")}
-			(&GKEOrchestrator{kubeClient: mock}).reclaimStorageGateways("default", "job-a", nil)
+			(newTestOrchestrator("", func(o *GKEOrchestrator) {
+				o.client.KubeClient = mock
+			})).reclaimStorageGateways("default", "job-a", nil)
 			assertDeleted(t, mock, nil, nil)
 		})
 	}
 
 	t.Run("a kind the cluster does not serve is skipped", func(t *testing.T) {
 		mock := gatewayMock(nil)
-		mock.ListErrs = map[string]error{"jobsets": apierrors.NewNotFound(jobSetGVR.GroupResource(), "")}
-		(&GKEOrchestrator{kubeClient: mock}).reclaimStorageGateways("default", "job-a", nil)
+		mock.ListErrs = map[string]error{"jobsets": apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "")}
+		(newTestOrchestrator("", func(o *GKEOrchestrator) {
+			o.client.KubeClient = mock
+		})).reclaimStorageGateways("default", "job-a", nil)
 		assertDeleted(t, mock, []string{testClaim}, []string{testPV})
 	})
 }
 
 func TestReclaimStorageGateways_DeleteErrors(t *testing.T) {
-	notFound := apierrors.NewNotFound(pvcGVR.GroupResource(), testClaim)
+	notFound := apierrors.NewNotFound(k8s.PVCGVR.GroupResource(), testClaim)
 
 	gone := gatewayMock(nil)
 	gone.DeleteErrs = map[string]error{"persistentvolumeclaims": notFound}
-	(&GKEOrchestrator{kubeClient: gone}).reclaimStorageGateways("default", "job-a", nil)
+	(newTestOrchestrator("", func(o *GKEOrchestrator) {
+		o.client.KubeClient = gone
+	})).reclaimStorageGateways("default", "job-a", nil)
 	assertDeleted(t, gone, nil, []string{testPV})
 
 	failed := gatewayMock(nil)
 	failed.DeleteErrs = map[string]error{"persistentvolumeclaims": fmt.Errorf("forbidden")}
-	(&GKEOrchestrator{kubeClient: failed}).reclaimStorageGateways("default", "job-a", nil)
+	(newTestOrchestrator("", func(o *GKEOrchestrator) {
+		o.client.KubeClient = failed
+	})).reclaimStorageGateways("default", "job-a", nil)
 	assertDeleted(t, failed, nil, nil)
 }
 
 // A submit that claimed the gateway after the scan bumps its resourceVersion, so the conditional delete conflicts.
 func TestReclaimStorageGateways_ConflictPreservesGateway(t *testing.T) {
 	mock := gatewayMock(nil)
-	mock.DeleteErrs = map[string]error{"persistentvolumeclaims": apierrors.NewConflict(pvcGVR.GroupResource(), testClaim, fmt.Errorf("rv changed"))}
-	(&GKEOrchestrator{kubeClient: mock}).reclaimStorageGateways("default", "job-a", nil)
+	mock.DeleteErrs = map[string]error{"persistentvolumeclaims": apierrors.NewConflict(k8s.PVCGVR.GroupResource(), testClaim, fmt.Errorf("rv changed"))}
+	(newTestOrchestrator("", func(o *GKEOrchestrator) {
+		o.client.KubeClient = mock
+	})).reclaimStorageGateways("default", "job-a", nil)
 	assertDeleted(t, mock, nil, nil)
 }
 
@@ -408,8 +430,10 @@ func TestDeleteStorageGateway_Preconditions(t *testing.T) {
 	}
 
 	t.Run("PVC delete pins uid and resourceVersion, PV delete pins uid", func(t *testing.T) {
-		mock := &MockKubeClient{Objects: map[string][]unstructured.Unstructured{"persistentvolumes": {boundPV("pvc-uid")}}}
-		(&GKEOrchestrator{kubeClient: mock}).deleteStorageGateway("default", pvc.DeepCopy())
+		mock := &k8stest.MockKubeClient{Objects: map[string][]unstructured.Unstructured{"persistentvolumes": {boundPV("pvc-uid")}}}
+		(newTestOrchestrator("", func(o *GKEOrchestrator) {
+			o.client.KubeClient = mock
+		})).deleteStorageGateway("default", pvc.DeepCopy())
 		assertDeleted(t, mock, []string{testClaim}, []string{testPV})
 		if pre := mock.DeletePre[testClaim]; pre == nil || *pre.UID != "pvc-uid" || *pre.ResourceVersion != "42" {
 			t.Errorf("PVC preconditions = %+v, want uid pvc-uid and resourceVersion 42", pre)
@@ -420,8 +444,10 @@ func TestDeleteStorageGateway_Preconditions(t *testing.T) {
 	})
 
 	t.Run("PV bound to a newer claim is kept", func(t *testing.T) {
-		mock := &MockKubeClient{Objects: map[string][]unstructured.Unstructured{"persistentvolumes": {boundPV("newer-uid")}}}
-		(&GKEOrchestrator{kubeClient: mock}).deleteStorageGateway("default", pvc.DeepCopy())
+		mock := &k8stest.MockKubeClient{Objects: map[string][]unstructured.Unstructured{"persistentvolumes": {boundPV("newer-uid")}}}
+		(newTestOrchestrator("", func(o *GKEOrchestrator) {
+			o.client.KubeClient = mock
+		})).deleteStorageGateway("default", pvc.DeepCopy())
 		assertDeleted(t, mock, []string{testClaim}, nil)
 	})
 }
@@ -429,8 +455,8 @@ func TestDeleteStorageGateway_Preconditions(t *testing.T) {
 func stampedPVC(age time.Duration, claimedAgo time.Duration, claimedBy string) unstructured.Unstructured {
 	pvc := gatewayPVC(testClaim, testPV, age)
 	pvc.SetAnnotations(map[string]string{
-		lastClaimedAtAnnotation: time.Now().Add(-claimedAgo).UTC().Format(time.RFC3339Nano),
-		lastClaimedByAnnotation: claimedBy,
+		k8s.LastClaimedAtAnnotation: time.Now().Add(-claimedAgo).UTC().Format(time.RFC3339Nano),
+		k8s.LastClaimedByAnnotation: claimedBy,
 	})
 	return pvc
 }
@@ -451,7 +477,7 @@ func TestWithinGracePeriod(t *testing.T) {
 		{name: "unstamped fresh own gateway is exempt", pvc: gatewayPVC(testClaim, testPV, time.Second), cancelled: "job-a", ownClaims: []string{testClaim}},
 		{name: "unparsable stamp falls back to creation time", pvc: func() unstructured.Unstructured {
 			p := gatewayPVC(testClaim, testPV, time.Hour)
-			p.SetAnnotations(map[string]string{lastClaimedAtAnnotation: "yesterday", lastClaimedByAnnotation: "job-b"})
+			p.SetAnnotations(map[string]string{k8s.LastClaimedAtAnnotation: "yesterday", k8s.LastClaimedByAnnotation: "job-b"})
 			return p
 		}(), cancelled: "job-a"},
 	}
@@ -468,8 +494,8 @@ func TestToolkitGatewayClaimPrefixMatchesGenerator(t *testing.T) {
 	cases := []string{
 		gcsFuseGatewayPVCName("bucket", "training", "abc123"),
 		filestoreGatewayPrefix + "-my-fs-share",
-		nfsGatewayPVCName("10.0.0.1", "export"),
-		nfsGatewayPVCName("nfs-server.example.internal", strings.Repeat("segment/", 30)+"leaf"),
+		k8s.NFSGatewayPVCName("10.0.0.1", "export"),
+		k8s.NFSGatewayPVCName("nfs-server.example.internal", strings.Repeat("segment/", 30)+"leaf"),
 	}
 	for _, claim := range cases {
 		if !isToolkitGatewayClaimName(claim) {
@@ -512,12 +538,12 @@ func TestCreatedByJobSet(t *testing.T) {
 		js   string
 		want bool
 	}{
-		{"pod of the jobset", pod, podGVR, "job-a", true},
-		{"pod of another jobset", pod, podGVR, "job-b", false},
-		{"job of the jobset", job, jobGVR, "job-a", true},
-		{"the jobset itself", *jobSetWithClaims("job-a", false), jobSetGVR, "job-a", true},
-		{"another jobset", *jobSetWithClaims("job-b", false), jobSetGVR, "job-a", false},
-		{"empty jobset name never matches", pod, podGVR, "", false},
+		{"pod of the jobset", pod, k8s.PodGVR, "job-a", true},
+		{"pod of another jobset", pod, k8s.PodGVR, "job-b", false},
+		{"job of the jobset", job, k8s.JobGVR, "job-a", true},
+		{"the jobset itself", *jobSetWithClaims("job-a", false), k8s.JobSetGVR, "job-a", true},
+		{"another jobset", *jobSetWithClaims("job-b", false), k8s.JobSetGVR, "job-a", false},
+		{"empty jobset name never matches", pod, k8s.PodGVR, "", false},
 	}
 	for _, tc := range tests {
 		if got := createdByWorkload(&tc.obj, tc.gvr, tc.js, false); got != tc.want {
@@ -527,7 +553,7 @@ func TestCreatedByJobSet(t *testing.T) {
 }
 
 func makeTestOwnedBatchJob(name, uid string) unstructured.Unstructured {
-	obj := workloadWithClaims("Job", name, map[string]interface{}{workloadLabel: name}, nil)
+	obj := workloadWithClaims("Job", name, map[string]interface{}{k8s.WorkloadLabel: name}, nil)
 	obj.Object["metadata"].(map[string]interface{})["uid"] = "job-" + uid
 	return obj
 }
@@ -540,7 +566,7 @@ func makeTestOwnedService(name, uid string) unstructured.Unstructured {
 			"name":      name,
 			"namespace": "default",
 			"uid":       "svc-" + uid,
-			"labels":    map[string]interface{}{workloadLabel: name},
+			"labels":    map[string]interface{}{k8s.WorkloadLabel: name},
 		},
 	}}
 }
@@ -558,10 +584,10 @@ func makeTestUnownedObject(kind, name string) unstructured.Unstructured {
 
 func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 	noMatchErr := errors.New(`the server could not find the requested resource (delete jobsets.jobset.x-k8s.io)`)
-	notFoundErr := apierrors.NewNotFound(jobSetGVR.GroupResource(), "tier3-job")
+	notFoundErr := apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "tier3-job")
 
 	t.Run("NoMatch deletes owned batch/v1 Job and headless Service", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: noMatchErr,
 			ListErrs:        map[string]error{"jobsets": noMatchErr},
@@ -579,7 +605,7 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 	})
 
 	t.Run("NotFound deletes owned batch/v1 Job and skips unowned same-named Service", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: notFoundErr,
 			Objects: map[string][]unstructured.Unstructured{
@@ -596,7 +622,7 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 	})
 
 	t.Run("NotFound refuses to delete unowned same-named batch/v1 Job", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: notFoundErr,
 			Objects: map[string][]unstructured.Unstructured{
@@ -605,7 +631,7 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 			},
 		}
 		err := cancelTestOrchestrator(mock).CancelJob("tier3-job", cancelOpts)
-		if err == nil || !strings.Contains(err.Error(), "missing required label "+workloadLabel+"=tier3-job") {
+		if err == nil || !strings.Contains(err.Error(), "missing required label "+k8s.WorkloadLabel+"=tier3-job") {
 			t.Fatalf("CancelJob(unowned Job) err = %v, want ownership refusal", err)
 		}
 		if len(mock.Deleted) != 0 {
@@ -614,7 +640,7 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 	})
 
 	t.Run("TTL-expired batch/v1 Job still deletes owned headless Service while sparing unowned", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: notFoundErr,
 			Objects: map[string][]unstructured.Unstructured{
@@ -631,7 +657,7 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 }
 
 func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
-	forbiddenErr := apierrors.NewForbidden(jobSetGVR.GroupResource(), "tier3-job", errors.New("denied"))
+	forbiddenErr := apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "tier3-job", errors.New("denied"))
 	timeoutErr := errors.New("context deadline exceeded")
 	for _, tc := range []struct {
 		name string
@@ -641,7 +667,7 @@ func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
 		{"timeout propagates without fallback", timeoutErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mock := &MockKubeClient{
+			mock := &k8stest.MockKubeClient{
 				Namespace:       "default",
 				DeleteJobSetErr: tc.err,
 				Objects: map[string][]unstructured.Unstructured{
@@ -660,9 +686,9 @@ func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
 	}
 
 	t.Run("403 reading fallback Job propagates without deleting", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
-			DeleteJobSetErr: apierrors.NewNotFound(jobSetGVR.GroupResource(), "tier3-job"),
+			DeleteJobSetErr: apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "tier3-job"),
 			GetErr:          forbiddenErr,
 		}
 		err := cancelTestOrchestrator(mock).CancelJob("tier3-job", cancelOpts)
@@ -679,7 +705,7 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 	noMatchErr := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "jobset.x-k8s.io", Kind: "JobSet"}}
 
 	t.Run("nomatch_missing_job_returns_batch_job_notfound_not_nomatch", func(t *testing.T) {
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: noMatchErr,
 		}
@@ -690,8 +716,8 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 	})
 
 	t.Run("disable_jobset_env_skips_jobset_delete_and_avoids_403", func(t *testing.T) {
-		forbiddenErr := apierrors.NewForbidden(jobSetGVR.GroupResource(), "t3-job", errors.New("denied"))
-		mock := &MockKubeClient{
+		forbiddenErr := apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "t3-job", errors.New("denied"))
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
 			DeleteJobSetErr: forbiddenErr,
 			Objects: map[string][]unstructured.Unstructured{
@@ -700,9 +726,9 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 			},
 		}
 		orc := cancelTestOrchestrator(mock)
-		orc.connectivity = &connectivityChecker{
-			getenv: func(k string) string {
-				if k == disableJobSetEnvVar {
+		orc.client.Connectivity = &k8s.ConnectivityChecker{
+			Getenv: func(k string) string {
+				if k == k8s.DisableJobSetEnvVar {
 					return "1"
 				}
 				return ""
@@ -717,10 +743,10 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 	})
 
 	t.Run("service_delete_error_propagates_instead_of_being_swallowed", func(t *testing.T) {
-		svcDelErr := apierrors.NewForbidden(serviceGVR.GroupResource(), "t3-job", errors.New("svc delete denied"))
-		mock := &MockKubeClient{
+		svcDelErr := apierrors.NewForbidden(k8s.ServiceGVR.GroupResource(), "t3-job", errors.New("svc delete denied"))
+		mock := &k8stest.MockKubeClient{
 			Namespace:       "default",
-			DeleteJobSetErr: apierrors.NewNotFound(jobSetGVR.GroupResource(), "t3-job"),
+			DeleteJobSetErr: apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "t3-job"),
 			DeleteErrs:      map[string]error{"services": svcDelErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestOwnedBatchJob("t3-job", "1")},
@@ -761,9 +787,9 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 			}}},
 		})
 		orc := cancelTestOrchestrator(mock)
-		orc.connectivity = &connectivityChecker{
-			getenv: func(k string) string {
-				if k == disableJobSetEnvVar {
+		orc.client.Connectivity = &k8s.ConnectivityChecker{
+			Getenv: func(k string) string {
+				if k == k8s.DisableJobSetEnvVar {
 					return "1"
 				}
 				return ""
@@ -773,28 +799,28 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 			t.Fatalf("CancelJob() err = %v", err)
 		}
 		if len(mock.Deleted["persistentvolumeclaims"]) != 0 {
-			t.Errorf("PVC used by queued JobSet must not be reclaimed under %s=1, deleted=%v", disableJobSetEnvVar, mock.Deleted)
+			t.Errorf("PVC used by queued JobSet must not be reclaimed under %s=1, deleted=%v", k8s.DisableJobSetEnvVar, mock.Deleted)
 		}
 	})
 
 	t.Run("forbidden_jobset_confirmed_absent_falls_back_to_batch_job_with_cached_probe", func(t *testing.T) {
-		forbErr := apierrors.NewForbidden(jobSetGVR.GroupResource(), "t3-job", errors.New("forbidden"))
+		forbErr := apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "t3-job", errors.New("forbidden"))
 		mock := gatewayMock(map[string][]unstructured.Unstructured{
 			"jobs":     {makeTestOwnedBatchJob("t3-job", "1")},
 			"services": {makeTestOwnedService("t3-job", "1")},
 		})
 		mock.DeleteJobSetErr = forbErr
 		mock.ListErrs = map[string]error{"jobsets": forbErr}
-		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
 			"kubectl get --raw=/readyz":                 {{ExitCode: 0, Stdout: "ok"}},
 			"kubectl get --raw /apis/jobset.x-k8s.io":   {{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
-		orc.kubeClient = mock
-		orc.dynClient = nopDynamicClient{}
-		orc.namespace = "default"
-		orc.kubeContext = "gke_p_us-central1_c"
+		orc.client.KubeClient = mock
+		orc.client.DynClient = nopDynamicClient{}
+		orc.client.Namespace = "default"
+		orc.client.KubeContext = "gke_p_us-central1_c"
 		if err := orc.CancelJob("t3-job", cancelOpts); err != nil {
 			t.Fatalf("CancelJob(403 JobSet confirmed absent) err = %v", err)
 		}
@@ -805,13 +831,13 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 			t.Errorf("expected unused gateway PVC %q to be reclaimed via cached 403 skip, deleted=%v", testClaim, mock.Deleted)
 		}
 		probes := 0
-		for _, c := range mockExec.calls {
+		for _, c := range mockExec.Calls {
 			if strings.Contains(c, "/apis/jobset.x-k8s.io") {
 				probes++
 			}
 		}
 		if probes != 1 {
-			t.Errorf("expected 1 cached /apis/jobset.x-k8s.io probe across cancel + PVC scan, got %d (%v)", probes, mockExec.calls)
+			t.Errorf("expected 1 cached /apis/jobset.x-k8s.io probe across cancel + PVC scan, got %d (%v)", probes, mockExec.Calls)
 		}
 	})
 }
@@ -820,10 +846,10 @@ func TestCancelJob_DisableJobSetProtectsLiveJobSetPVC(t *testing.T) {
 	t.Run("cancelling_live_jobset_name_preserves_its_pvc_and_grace_period", func(t *testing.T) {
 		pvc := gatewayPVC(testClaim, testPV, 10*time.Second)
 		pvc.SetAnnotations(map[string]string{
-			lastClaimedByAnnotation: "train-1",
-			lastClaimedAtAnnotation: time.Now().Format(time.RFC3339Nano),
+			k8s.LastClaimedByAnnotation: "train-1",
+			k8s.LastClaimedAtAnnotation: time.Now().Format(time.RFC3339Nano),
 		})
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace: "default",
 			Objects: map[string][]unstructured.Unstructured{
 				"persistentvolumeclaims": {pvc},
@@ -832,19 +858,19 @@ func TestCancelJob_DisableJobSetProtectsLiveJobSetPVC(t *testing.T) {
 			},
 		}
 		orc := cancelTestOrchestrator(mock)
-		orc.connectivity = &connectivityChecker{
-			getenv: func(k string) string {
-				if k == disableJobSetEnvVar {
+		orc.client.Connectivity = &k8s.ConnectivityChecker{
+			Getenv: func(k string) string {
+				if k == k8s.DisableJobSetEnvVar {
 					return "1"
 				}
 				return ""
 			},
 		}
-		if err := orc.CancelJob("train-1", cancelOpts); err == nil || !apierrors.IsNotFound(err) || !strings.Contains(err.Error(), disableJobSetEnvVar) {
-			t.Fatalf("CancelJob(live JobSet under DISABLE_JOBSET) err = %v, want NotFound noting %s", err, disableJobSetEnvVar)
+		if err := orc.CancelJob("train-1", cancelOpts); err == nil || !apierrors.IsNotFound(err) || !strings.Contains(err.Error(), k8s.DisableJobSetEnvVar) {
+			t.Fatalf("CancelJob(live JobSet under DISABLE_JOBSET) err = %v, want NotFound noting %s", err, k8s.DisableJobSetEnvVar)
 		}
 		if len(mock.Deleted["persistentvolumeclaims"]) != 0 || len(mock.Deleted["persistentvolumes"]) != 0 {
-			t.Fatalf("live JobSet PVC/PV must never be reclaimed under %s=1, deleted=%v", disableJobSetEnvVar, mock.Deleted)
+			t.Fatalf("live JobSet PVC/PV must never be reclaimed under %s=1, deleted=%v", k8s.DisableJobSetEnvVar, mock.Deleted)
 		}
 	})
 }
@@ -853,10 +879,10 @@ func TestCancelJob_BatchJobDeletePreservesSameNamedLiveJobSetPVC(t *testing.T) {
 	t.Run("deleting_same_named_batch_job_preserves_expired_pvc_used_by_live_jobset", func(t *testing.T) {
 		pvc := gatewayPVC(testClaim, testPV, 2*time.Hour)
 		pvc.SetAnnotations(map[string]string{
-			lastClaimedByAnnotation: "shared",
-			lastClaimedAtAnnotation: time.Now().Add(-2 * time.Hour).Format(time.RFC3339Nano),
+			k8s.LastClaimedByAnnotation: "shared",
+			k8s.LastClaimedAtAnnotation: time.Now().Add(-2 * time.Hour).Format(time.RFC3339Nano),
 		})
-		mock := &MockKubeClient{
+		mock := &k8stest.MockKubeClient{
 			Namespace: "default",
 			Objects: map[string][]unstructured.Unstructured{
 				"persistentvolumeclaims": {pvc},
@@ -867,9 +893,9 @@ func TestCancelJob_BatchJobDeletePreservesSameNamedLiveJobSetPVC(t *testing.T) {
 			},
 		}
 		orc := cancelTestOrchestrator(mock)
-		orc.connectivity = &connectivityChecker{
-			getenv: func(k string) string {
-				if k == disableJobSetEnvVar {
+		orc.client.Connectivity = &k8s.ConnectivityChecker{
+			Getenv: func(k string) string {
+				if k == k8s.DisableJobSetEnvVar {
 					return "1"
 				}
 				return ""
@@ -905,23 +931,23 @@ func TestCancelJob_BatchJobDeletePreservesSameNamedLiveJobSetPVC(t *testing.T) {
 				"labels":    map[string]interface{}{"batch.kubernetes.io/job-name": "shared-name"},
 			},
 		}}
-		if createdByWorkload(&js, jobSetGVR, "shared-name", true) {
+		if createdByWorkload(&js, k8s.JobSetGVR, "shared-name", true) {
 			t.Errorf("batchJobOnly must not exempt JobSet object")
 		}
-		if createdByWorkload(&jsPod, podGVR, "shared-name", true) {
+		if createdByWorkload(&jsPod, k8s.PodGVR, "shared-name", true) {
 			t.Errorf("batchJobOnly must not exempt JobSet-owned pod")
 		}
-		if !createdByWorkload(&standalonePod, podGVR, "shared-name", true) {
+		if !createdByWorkload(&standalonePod, k8s.PodGVR, "shared-name", true) {
 			t.Errorf("batchJobOnly should exempt standalone batch/v1 Job pod")
 		}
 	})
 }
 
 func TestCancelJob_SkipsJobSetOwnerRefService(t *testing.T) {
-	notFoundErr := apierrors.NewNotFound(jobSetGVR.GroupResource(), "tier3-job")
+	notFoundErr := apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "tier3-job")
 	jsOwnedSvc := makeTestOwnedService("tier3-job", "js-ref")
 	jsOwnedSvc.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "jobset.x-k8s.io/v1alpha2", Kind: "JobSet", Name: "tier3-job", UID: "js-uid"}})
-	mock := &MockKubeClient{
+	mock := &k8stest.MockKubeClient{
 		Namespace:       "default",
 		DeleteJobSetErr: notFoundErr,
 		Objects: map[string][]unstructured.Unstructured{
@@ -937,5 +963,452 @@ func TestCancelJob_SkipsJobSetOwnerRefService(t *testing.T) {
 	}
 	if len(mock.Deleted["services"]) != 0 {
 		t.Errorf("JobSet-owned Service (via ownerReferences) must not be deleted, deleted=%v", mock.Deleted)
+	}
+}
+
+type pollingSliceKubeClient struct {
+	k8stest.MockKubeClient
+	t          *testing.T
+	listSlices func(gvr schema.GroupVersionResource, labelSelector string) ([]unstructured.Unstructured, error)
+}
+
+func (p *pollingSliceKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
+	if gvr == k8s.TPUSliceGVR || gvr == k8s.TPUSliceV1Beta1GVR {
+		if p.t != nil && namespace != "" {
+			p.t.Errorf("cluster-scoped Slice ListResources called with non-empty namespace %q", namespace)
+		}
+		return p.listSlices(gvr, labelSelector)
+	}
+	return p.MockKubeClient.ListResources(gvr, namespace, labelSelector, fieldSelector)
+}
+
+func makeOwnedSliceUnstructured(name, ns, owner string) unstructured.Unstructured {
+	labels := map[string]interface{}{k8s.TPUSliceOwnerNameLabel: owner}
+	if ns != "" {
+		labels[k8s.TPUSliceOwnerNamespaceLabel] = ns
+	}
+	return unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"name":   name,
+			"labels": labels,
+		},
+		"spec": map[string]interface{}{"type": "tpu7x", "topology": "2x2x2"},
+	}}
+}
+
+func TestCancelJob_TPUSliceTeardownWait(t *testing.T) {
+	t.Run("end_to_end_cancel_waits_for_owned_slices_and_isolates_namespaces", func(t *testing.T) {
+		polls := 0
+		var sleeps []time.Duration
+		otherNsSlice := makeOwnedSliceUnstructured("other-ns-dyn-job-0", "other-ns", "dyn-job")
+		dynJS := unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "jobset.x-k8s.io/v1alpha2",
+			"kind":       "JobSet",
+			"metadata": map[string]interface{}{
+				"name":      "dyn-job",
+				"namespace": "ml",
+				"labels":    map[string]interface{}{k8s.TPUSlicePrefixLabel: "dyn-job"},
+			},
+		}}
+		client := &pollingSliceKubeClient{
+			MockKubeClient: k8stest.MockKubeClient{
+				Namespace: "ml",
+				Objects:   map[string][]unstructured.Unstructured{"jobsets": {dynJS}},
+			},
+			t: t,
+			listSlices: func(_ schema.GroupVersionResource, labelSelector string) ([]unstructured.Unstructured, error) {
+				if labelSelector != "" {
+					t.Errorf("labelSelector = %q, want empty", labelSelector)
+				}
+				polls++
+				if polls == 1 {
+					return []unstructured.Unstructured{
+						makeOwnedSliceUnstructured("dyn-job-main-job-0", "ml", "dyn-job-main-job-0"),
+						makeOwnedSliceUnstructured("dyn-job-main-job-1", "ml", "dyn-job-main-job-1"),
+						otherNsSlice,
+					}, nil
+				}
+				if polls == 2 {
+					return []unstructured.Unstructured{
+						makeOwnedSliceUnstructured("dyn-job-main-job-1", "ml", "dyn-job-main-job-1"),
+						otherNsSlice,
+					}, nil
+				}
+				return []unstructured.Unstructured{otherNsSlice}, nil
+			},
+		}
+		readLogs, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeContext = k8stest.TestContext
+		orc.client.KubeCluster = k8stest.TestContext
+		orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
+		orc.client.KubeClient = client
+		orc.client.SliceTeardownTimeout = 120 * time.Second
+		orc.client.SliceTeardownInterval = 5 * time.Second
+		orc.client.SleepFunc = func(d time.Duration) { sleeps = append(sleeps, d) }
+
+		if err := orc.CancelJob("dyn-job", orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
+			t.Fatalf("CancelJob() err = %v", err)
+		}
+		infoLogs, errLogs := readLogs()
+		restore()
+
+		if polls != 3 || len(sleeps) != 2 {
+			t.Fatalf("polls=%d sleeps=%v, want 3 polls and 2 sleeps", polls, sleeps)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("CancelJob must run zero subprocesses during slice teardown wait, got %v", mockExec.Calls)
+		}
+		if len(client.Deleted["slices"]) != 0 {
+			t.Errorf("gcluster must never delete Slice CRs directly: %v", client.Deleted)
+		}
+		if strings.Count(infoLogs, "Waiting for TPU slice controller to release optical links...") != 2 {
+			t.Errorf("expected 2 wait logs (initial 2 slices + shrunken 1 slice), got:\n%s", infoLogs)
+		}
+		if !strings.Contains(infoLogs+errLogs, "released successfully") {
+			t.Errorf("expected release confirmation log, got:\n%s\n%s", infoLogs, errLogs)
+		}
+	})
+
+	t.Run("static_reuse_zero_owned_slices_returns_immediately", func(t *testing.T) {
+		sleeps := 0
+		client := &pollingSliceKubeClient{
+			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+			t:              t,
+			listSlices:     func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) { return nil, nil },
+		}
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeClient = client
+		orc.client.SleepFunc = func(time.Duration) { sleeps++ }
+
+		orc.waitForOwnedSlicesTeardown("ml", "static-job")
+		if sleeps != 0 {
+			t.Errorf("sleeps = %d, want 0 when no owned slices exist", sleeps)
+		}
+	})
+}
+
+func TestCancelJob_SkipsSlicePollForNonDynamicJobSets(t *testing.T) {
+	makeJS := func(name string, labels map[string]interface{}, finalizers []interface{}, podSpec map[string]interface{}, podLabels map[string]interface{}) unstructured.Unstructured {
+		meta := map[string]interface{}{"name": name, "namespace": "ml"}
+		if labels != nil {
+			meta["labels"] = labels
+		}
+		if finalizers != nil {
+			meta["finalizers"] = finalizers
+		}
+		tmpl := map[string]interface{}{"spec": podSpec}
+		if podLabels != nil {
+			tmpl["metadata"] = map[string]interface{}{"labels": podLabels}
+		}
+		return unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "jobset.x-k8s.io/v1alpha2",
+			"kind":       "JobSet",
+			"metadata":   meta,
+			"spec": map[string]interface{}{
+				"replicatedJobs": []interface{}{
+					map[string]interface{}{
+						"name":     "main-job",
+						"template": map[string]interface{}{"spec": map[string]interface{}{"template": tmpl}},
+					},
+				},
+			},
+		}}
+	}
+
+	cases := []struct {
+		name      string
+		js        unstructured.Unstructured
+		wantPolls int
+	}{
+		{
+			name:      "cpu_jobset_skips_slice_poll_and_403_warning",
+			js:        makeJS("cpu-job", map[string]interface{}{"gcluster.google.com/workload": "cpu-job"}, nil, map[string]interface{}{}, nil),
+			wantPolls: 0,
+		},
+		{
+			name: "static_reuse_jobset_skips_slice_poll",
+			js: makeJS("static-job", map[string]interface{}{"gcluster.google.com/workload": "static-job"}, nil,
+				map[string]interface{}{"nodeSelector": map[string]interface{}{k8s.TPUSliceNameLabel: "ready-slice"}},
+				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
+			wantPolls: 0,
+		},
+		{
+			name: "static_reuse_with_slice_scheduler_skips_slice_poll",
+			js: makeJS("static-sched-job", map[string]interface{}{"gcluster.google.com/workload": "static-sched-job"}, nil,
+				map[string]interface{}{
+					"schedulerName": k8s.TPUSliceSchedulerName,
+					"nodeSelector":  map[string]interface{}{k8s.TPUSliceNameLabel: "ready-slice"},
+				},
+				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
+			wantPolls: 0,
+		},
+		{
+			name:      "dynamic_slice_prefix_jobset_polls",
+			js:        makeJS("dyn-prefix", map[string]interface{}{k8s.TPUSlicePrefixLabel: "dyn-prefix"}, nil, map[string]interface{}{}, nil),
+			wantPolls: 1,
+		},
+		{
+			name:      "finalizer_claimed_jobset_polls",
+			js:        makeJS("dyn-fin", nil, []interface{}{k8s.TPUSliceSchedulerFinalizer}, map[string]interface{}{}, nil),
+			wantPolls: 1,
+		},
+		{
+			name: "legacy_dynamic_jobset_without_static_selector_polls",
+			js: makeJS("dyn-legacy", nil, nil,
+				map[string]interface{}{"schedulerName": k8s.TPUSliceSchedulerName},
+				map[string]interface{}{k8s.TPUSliceTypeLabel: "tpu7x"}),
+			wantPolls: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			polls := 0
+			client := &pollingSliceKubeClient{
+				MockKubeClient: k8stest.MockKubeClient{
+					Namespace: "ml",
+					Objects:   map[string][]unstructured.Unstructured{"jobsets": {tc.js}},
+				},
+				t: t,
+				listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+					polls++
+					if tc.wantPolls == 0 {
+						return nil, apierrors.NewForbidden(k8s.TPUSliceGVR.GroupResource(), "", errors.New("denied"))
+					}
+					return nil, nil
+				},
+			}
+			readLogs, restore := logging.CaptureForTesting(t)
+			defer restore()
+
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+			setTestMode(orc, orchestrator.TypeK8s)
+			orc.client.KubeContext = k8stest.TestContext
+			orc.client.KubeCluster = k8stest.TestContext
+			orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
+			orc.client.KubeClient = client
+
+			if err := orc.CancelJob(tc.js.GetName(), orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
+				t.Fatalf("CancelJob(%s) err = %v", tc.name, err)
+			}
+			infoLogs, errLogs := readLogs()
+			restore()
+
+			if polls != tc.wantPolls {
+				t.Errorf("%s: slice polls = %d, want %d", tc.name, polls, tc.wantPolls)
+			}
+			if tc.wantPolls == 0 && strings.Contains(infoLogs+errLogs, "Insufficient RBAC permissions") {
+				t.Errorf("%s: unexpected 403 RBAC warning:\n%s\n%s", tc.name, infoLogs, errLogs)
+			}
+		})
+	}
+}
+
+func TestWaitForOwnedSlicesTeardown_ErrorsAndTimeout(t *testing.T) {
+	t.Run("transient_error_on_zero_slice_job_does_not_log_false_release", func(t *testing.T) {
+		polls, sleeps := 0, 0
+		client := &pollingSliceKubeClient{
+			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+			t:              t,
+			listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+				polls++
+				if polls == 1 {
+					return nil, errors.New("503 service unavailable")
+				}
+				return nil, nil
+			},
+		}
+		readLogs, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeClient = client
+		orc.client.SliceTeardownTimeout = 30 * time.Second
+		orc.client.SliceTeardownInterval = 5 * time.Second
+		orc.client.SleepFunc = func(time.Duration) { sleeps++ }
+
+		orc.waitForOwnedSlicesTeardown("ml", "flaky-job")
+		infoLogs, errLogs := readLogs()
+		restore()
+
+		if polls != 2 || sleeps != 1 {
+			t.Fatalf("polls=%d sleeps=%d, want 2 polls and 1 sleep", polls, sleeps)
+		}
+		if !strings.Contains(infoLogs+errLogs, "Transient error polling TPU Slice teardown") {
+			t.Errorf("missing transient warning:\n%s\n%s", infoLogs, errLogs)
+		}
+		if strings.Contains(infoLogs+errLogs, "released successfully") {
+			t.Errorf("must not log 'released successfully' when 0 slices were ever observed:\n%s\n%s", infoLogs, errLogs)
+		}
+	})
+
+	t.Run("persistent_transient_error_times_out_cleanly", func(t *testing.T) {
+		var totalSlept time.Duration
+		client := &pollingSliceKubeClient{
+			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+			t:              t,
+			listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+				return nil, errors.New("503 down")
+			},
+		}
+		readLogs, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeClient = client
+		orc.client.SliceTeardownTimeout = 15 * time.Second
+		orc.client.SliceTeardownInterval = 5 * time.Second
+		orc.client.SleepFunc = func(d time.Duration) { totalSlept += d }
+
+		orc.waitForOwnedSlicesTeardown("ml", "down-job")
+		infoLogs, errLogs := readLogs()
+		restore()
+
+		if totalSlept != 15*time.Second || !strings.Contains(infoLogs+errLogs, "Timed out after 15s polling TPU Slice teardown") {
+			t.Errorf("slept=%v logs=%q/%q, want 15s timeout warning", totalSlept, infoLogs, errLogs)
+		}
+	})
+
+	t.Run("times_out_after_120s_throttles_logs_and_omits_final_waiting_line", func(t *testing.T) {
+		var totalSlept time.Duration
+		client := &pollingSliceKubeClient{
+			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+			t:              t,
+			listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+				return []unstructured.Unstructured{makeOwnedSliceUnstructured("stuck-slice", "ml", "stuck-job")}, nil
+			},
+		}
+		readLogs, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeClient = client
+		orc.client.SliceTeardownTimeout = 120 * time.Second
+		orc.client.SliceTeardownInterval = 5 * time.Second
+		orc.client.SleepFunc = func(d time.Duration) { totalSlept += d }
+
+		orc.waitForOwnedSlicesTeardown("ml", "stuck-job")
+		infoLogs, errLogs := readLogs()
+		restore()
+
+		if totalSlept != 120*time.Second {
+			t.Errorf("totalSlept = %v, want 120s", totalSlept)
+		}
+		waitLines := strings.Count(infoLogs, "Waiting for TPU slice controller to release optical links...")
+		if waitLines != 4 {
+			t.Errorf("expected exactly 4 throttled wait logs (0s, 30s, 60s, 90s; omitting 120s), got %d:\n%s", waitLines, infoLogs)
+		}
+		if !strings.Contains(infoLogs+errLogs, "Timed out after 2m0s waiting for TPU Slice(s) (stuck-slice)") {
+			t.Errorf("expected timeout warning, got:\n%s\n%s", infoLogs, errLogs)
+		}
+	})
+}
+
+func TestWaitForOwnedSlicesTeardown_FatalAndSchemeOverride(t *testing.T) {
+	t.Run("forbidden_warns_and_nomatch_or_notfound_is_silent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			err      error
+			wantWarn bool
+		}{
+			{name: "forbidden", err: apierrors.NewForbidden(k8s.TPUSliceGVR.GroupResource(), "", errors.New("denied")), wantWarn: true},
+			{name: "nomatch", err: &meta.NoResourceMatchError{PartialResource: k8s.TPUSliceGVR}, wantWarn: false},
+			{name: "notfound", err: apierrors.NewNotFound(k8s.TPUSliceGVR.GroupResource(), ""), wantWarn: false},
+		} {
+			sleeps := 0
+			client := &pollingSliceKubeClient{
+				MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+				t:              t,
+				listSlices:     func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) { return nil, tc.err },
+			}
+			readLogs, restore := logging.CaptureForTesting(t)
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+			setTestMode(orc, orchestrator.TypeK8s)
+			orc.client.KubeClient = client
+			orc.client.SleepFunc = func(time.Duration) { sleeps++ }
+			orc.waitForOwnedSlicesTeardown("ml", "err-job")
+			infoLogs, errLogs := readLogs()
+			restore()
+
+			if sleeps != 0 {
+				t.Errorf("%s: sleeps = %d, want 0", tc.name, sleeps)
+			}
+			if tc.wantWarn {
+				if !strings.Contains(infoLogs+errLogs, "Insufficient RBAC permissions") {
+					t.Errorf("%s: expected RBAC warning, got (%q / %q)", tc.name, infoLogs, errLogs)
+				}
+			} else if infoLogs != "" || errLogs != "" {
+				t.Errorf("%s: expected silent return, got (%q / %q)", tc.name, infoLogs, errLogs)
+			}
+		}
+	})
+
+	t.Run("generic_scheme_override_skips_teardown_polling", func(t *testing.T) {
+		t.Setenv(k8s.LabelSchemeEnvVar, "generic")
+		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+		setTestMode(orc, orchestrator.TypeK8s)
+		orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml"}
+		if orc.canPollTPUSliceTeardown("any-job") {
+			t.Errorf("canPollTPUSliceTeardown() = true under GCLUSTER_LABEL_SCHEME=generic, want false")
+		}
+	})
+}
+
+func TestCancelJob_GetForbiddenStillPollsOwnedSlices(t *testing.T) {
+	polls := 0
+	client := &pollingSliceKubeClient{
+		MockKubeClient: k8stest.MockKubeClient{
+			Namespace: "ml",
+			GetErr:    apierrors.NewForbidden(schema.GroupResource{Group: "jobset.x-k8s.io", Resource: "jobsets"}, "dyn-job", errors.New("denied")),
+		},
+		t: t,
+		listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+			polls++
+			return nil, nil
+		},
+	}
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	setTestMode(orc, orchestrator.TypeK8s)
+	orc.client.KubeContext = k8stest.TestContext
+	orc.client.KubeCluster = k8stest.TestContext
+	orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
+	orc.client.KubeClient = client
+	if err := orc.CancelJob("dyn-job", orchestrator.CancelOptions{ClusterName: k8stest.TestContext, GKENamespace: "ml"}); err != nil {
+		t.Fatalf("CancelJob(get 403) err = %v", err)
+	}
+	if polls != 1 {
+		t.Errorf("CancelJob(get 403) slice polls = %d, want 1", polls)
+	}
+}
+
+func TestCancelJob_TypeGKE403NeverPollsTPUSlices(t *testing.T) {
+	polls := 0
+	client := &pollingSliceKubeClient{
+		MockKubeClient: k8stest.MockKubeClient{
+			Namespace: "default",
+			GetErr:    apierrors.NewForbidden(schema.GroupResource{Group: "jobset.x-k8s.io", Resource: "jobsets"}, "gke-job", errors.New("denied")),
+		},
+		t: t,
+		listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+			polls++
+			return nil, nil
+		},
+	}
+	orc := cancelTestOrchestrator(client)
+	setTestMode(orc, orchestrator.TypeGKE)
+	if err := orc.CancelJob("gke-job", cancelOpts); err != nil {
+		t.Fatalf("CancelJob(TypeGKE 403) err = %v", err)
+	}
+	if polls != 0 {
+		t.Errorf("CancelJob(TypeGKE 403) slice polls = %d, want 0", polls)
 	}
 }

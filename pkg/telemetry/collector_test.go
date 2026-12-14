@@ -73,6 +73,7 @@ func TestCollectMetrics_Extensible(t *testing.T) {
 		INSTALLATION_MODE,
 		IS_AI_ASSISTED,
 		EXPORT_TO_CLUSTER_DIRECTOR,
+		CLUSTER_DIRECTOR_STATUS,
 		EXPLAIN_TARGET,
 		IS_TEST_DATA,
 		EXIT_CODE,
@@ -3151,6 +3152,19 @@ func TestSetMetadata_ExplainTargetPreserved(t *testing.T) {
 
 	if got, _ := c.GetMetadata(EXPLAIN_TARGET); got != "specs" {
 		t.Errorf("EXPLAIN_TARGET = %q, want %q", got, "specs")
+	}
+}
+
+func TestSetMetadata_ClusterDirectorStatusPreserved(t *testing.T) {
+	t.Setenv("GHPC_AI_ASSISTED", "false")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cmd := &cobra.Command{Use: "deploy"}
+	c := NewCollector(cmd, nil, SOURCE)
+	c.SetMetadata(CLUSTER_DIRECTOR_STATUS, "exported")
+	c.CollectMetrics(0, nil)
+
+	if got, _ := c.GetMetadata(CLUSTER_DIRECTOR_STATUS); got != "exported" {
+		t.Errorf("CLUSTER_DIRECTOR_STATUS = %q, want %q", got, "exported")
 	}
 }
 

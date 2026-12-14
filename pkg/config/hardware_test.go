@@ -820,3 +820,289 @@ func TestIsKnownAccelerator(t *testing.T) {
 		}
 	}
 }
+
+func TestTwistedTopologySupport_Valid(t *testing.T) {
+	validTwisted := []struct {
+		topology  string
+		wantBase  string
+		wantNodes int
+	}{
+		{"4x4x8_twisted", "4x4x8", 32},
+		{"4x8x8_twisted", "4x8x8", 64},
+		{"8x8x16_twisted", "8x8x16", 256},
+		{"8x16x16_twisted", "8x16x16", 512},
+		{"12x12x24_twisted", "12x12x24", 864},
+		{"12x24x24_twisted", "12x24x24", 1728},
+		{"16x16x32_twisted", "16x16x32", 2048},
+		{"4X4X8_TWISTED", "4x4x8", 32},
+		{" 4X8X8_Twisted ", "4x8x8", 64},
+	}
+
+	for _, tc := range validTwisted {
+		t.Run("valid_"+strings.TrimSpace(tc.topology), func(t *testing.T) {
+			base, isTwisted := StripTwistedTopology(tc.topology)
+			if !isTwisted || base != tc.wantBase {
+				t.Fatalf("StripTwistedTopology(%q) = (%q, %v), want (%q, true)", tc.topology, base, isTwisted, tc.wantBase)
+			}
+			if err := ValidateHardwareRequest("tpu7x-standard-4t", tc.topology); err != nil {
+				t.Fatalf("ValidateHardwareRequest(%q) unexpected error: %v", tc.topology, err)
+			}
+			if err := Validate3DTopology(tc.topology, "tpu7x-standard-4t", true); err != nil {
+				t.Fatalf("Validate3DTopology(%q, dynamic=true) unexpected error: %v", tc.topology, err)
+			}
+			nodes, err := CalculateAcceleratorNodes("tpu7x-standard-4t", tc.topology, 0)
+			if err != nil {
+				t.Fatalf("CalculateAcceleratorNodes(%q) unexpected error: %v", tc.topology, err)
+			}
+			if nodes != tc.wantNodes {
+				t.Errorf("CalculateAcceleratorNodes(%q) = %d, want %d", tc.topology, nodes, tc.wantNodes)
+			}
+		})
+	}
+}
+
+func TestTwistedTopologySupport_MixedCaseUntwisted(t *testing.T) {
+	if base, isTwisted := StripTwistedTopology(" 4X4X8 "); isTwisted || base != "4x4x8" {
+		t.Fatalf("StripTwistedTopology(\" 4X4X8 \") = (%q, %v), want (\"4x4x8\", false)", base, isTwisted)
+	}
+	if err := ValidateHardwareRequest("tpu7x-standard-4t", "4X4X8"); err != nil {
+		t.Fatalf("ValidateHardwareRequest(tpu7x, 4X4X8) unexpected error: %v", err)
+	}
+	if err := Validate3DTopology("4X4X8", "tpu7x-standard-4t", true); err != nil {
+		t.Fatalf("Validate3DTopology(4X4X8, dynamic=true) unexpected error: %v", err)
+	}
+	if err := ValidateHardwareRequest("ct6e-standard-4t", "2X4"); err != nil {
+		t.Fatalf("ValidateHardwareRequest(ct6e, 2X4) unexpected error: %v", err)
+	}
+}
+
+func TestTwistedTopologySupport_Invalid(t *testing.T) {
+	invalidCases := []struct {
+		name        string
+		machineType string
+		topology    string
+	}{
+		{"symmetric_cube_4x4x4", "tpu7x-standard-4t", "4x4x4_twisted"},
+		{"symmetric_8x8x8", "tpu7x-standard-4t", "8x8x8_twisted"},
+		{"subslice_2x2x4", "tpu7x-standard-4t", "2x2x4_twisted"},
+		{"subslice_2x4x4", "tpu7x-standard-4t", "2x4x4_twisted"},
+		{"non_twistable_4x4x16", "tpu7x-standard-4t", "4x4x16_twisted"},
+		{"exceeds_144_cubes", "tpu7x-standard-4t", "20x20x40_twisted"},
+		{"wrong_3d_family_v5p", "ct5p-hightpu-4t", "4x4x8_twisted"},
+		{"wrong_2d_family_v6e", "ct6e-standard-4t", "4x8_twisted"},
+		{"single_chip_tpu7x_1t", "tpu7x-standard-1t", "4x4x8_twisted"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid_"+tc.name, func(t *testing.T) {
+			if err := ValidateHardwareRequest(tc.machineType, tc.topology); err == nil {
+				t.Errorf("ValidateHardwareRequest(%q, %q) expected error, got nil", tc.machineType, tc.topology)
+			}
+			if err := Validate3DTopology(tc.topology, tc.machineType, true); err == nil {
+				t.Errorf("Validate3DTopology(%q, %q, dynamic=true) expected error, got nil", tc.topology, tc.machineType)
+			}
+			if err := Validate3DTopology(tc.topology, tc.machineType, false); err == nil {
+				t.Errorf("Validate3DTopology(%q, %q, dynamic=false) expected error, got nil", tc.topology, tc.machineType)
+			}
+			if _, err := CalculateAcceleratorNodes(tc.machineType, tc.topology, 0); err == nil {
+				t.Errorf("CalculateAcceleratorNodes(%q, %q) expected error, got nil", tc.machineType, tc.topology)
+			}
+		})
+	}
+	if _, err := CalculateAcceleratorNodes("tpu7x-standard-4t", "4x4x8_twisted", 1); err == nil {
+		t.Errorf("CalculateAcceleratorNodes with explicit non-4 acceleratorsPerVM expected error, got nil")
+	}
+}
+
+func TestExpandHardwareSettings_RejectsTwistedOnDeploy(t *testing.T) {
+	wpMod := Module{
+		ID: "tpu-workload-policy",
+		Settings: Dict{}.With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+			"accelerator_topology": cty.StringVal("4x4x8_twisted"),
+		})),
+	}
+
+	tests := []struct {
+		name         string
+		bp           Blueprint
+		mod          *Module
+		wantContains string
+		wantAbsent   string
+	}{
+		{
+			name: "direct_tpu_topology",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x8_twisted")).
+					With("static_node_count", cty.NumberIntVal(32)),
+			},
+			wantContains: "gcluster job submit --topology=4x4x8_twisted",
+		},
+		{
+			name: "placement_policy_tpu_topology",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
+		},
+		{
+			name: "workload_policy_via_use",
+			bp:   Blueprint{Groups: []Group{{Modules: []Module{wpMod}}}},
+			mod: &Module{
+				ID:       "tpu-pool",
+				Use:      []ModuleID{"tpu-workload-policy"},
+				Settings: Dict{}.With("machine_type", cty.StringVal("tpu7x-standard-4t")),
+			},
+			wantContains: "cannot be configured on cluster module",
+		},
+		{
+			name: "workload_policy_direct_on_module",
+			mod: &Module{
+				ID: "tpu-resource-policy",
+				Settings: Dict{}.With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+					"accelerator_topology": cty.StringVal("4x4x8_twisted"),
+				})),
+			},
+			wantContains: "cannot be configured on module",
+			wantAbsent:   "gcluster job submit",
+		},
+		{
+			name: "placement_policy_with_sibling_module_ref",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"name":         ModuleRef("rp", "name").AsValue(),
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
+		},
+		{
+			name: "workload_policy_with_global_ref",
+			bp: Blueprint{
+				Vars: Dict{}.With("twisted_topo", cty.StringVal("4x4x8_twisted")),
+			},
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("workload_policy", cty.ObjectVal(map[string]cty.Value{
+						"name":                 ModuleRef("rp", "name").AsValue(),
+						"accelerator_topology": GlobalRef("twisted_topo").AsValue(),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
+		},
+		{
+			name: "untwisted_tpu_topology_does_not_mask_twisted_placement_policy",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x4")).
+					With("placement_policy", cty.ObjectVal(map[string]cty.Value{
+						"tpu_topology": cty.StringVal("4x4x8_twisted"),
+					})),
+			},
+			wantContains: "cannot be configured on cluster module",
+		},
+		{
+			name: "slurm_accelerator_topology_direct",
+			mod: &Module{
+				ID: "tpu-nodeset",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("accelerator_topology", cty.StringVal("4x4x8_twisted")),
+			},
+			wantContains: "require GKE TPU 7x dynamic slicing",
+			wantAbsent:   "gcluster job submit",
+		},
+		{
+			name: "single_chip_tpu7x_1t_returns_4chip_error",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-1t")).
+					With("tpu_topology", cty.StringVal("4x4x8_twisted")),
+			},
+			wantContains: "TPU 7x 4-chip machine types",
+			wantAbsent:   "gcluster job submit",
+		},
+		{
+			name: "invalid_shape_returns_validation_error_not_broken_cli_hint",
+			mod: &Module{
+				ID: "tpu-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x4x4_twisted")),
+			},
+			wantContains: "not a supported twisted torus shape",
+			wantAbsent:   "gcluster job submit",
+		},
+		{
+			name: "wrong_machine_type_returns_tpu7x_only_error",
+			mod: &Module{
+				ID: "v6e-pool",
+				Settings: Dict{}.
+					With("machine_type", cty.StringVal("ct6e-standard-4t")).
+					With("tpu_topology", cty.StringVal("4x8_twisted")),
+			},
+			wantContains: "only supported on TPU 7x",
+			wantAbsent:   "gcluster job submit",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := expandHardwareSettings(tc.bp, tc.mod)
+			if err == nil || !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("expandHardwareSettings() err = %v, want substring %q", err, tc.wantContains)
+			}
+			if tc.wantAbsent != "" && strings.Contains(err.Error(), tc.wantAbsent) {
+				t.Errorf("expandHardwareSettings() err unexpectedly contains %q: %v", tc.wantAbsent, err)
+			}
+		})
+	}
+}
+
+func TestExpandHardwareSettings_UntwistedSlurmAcceleratorTopologyNoStaticNodeCount(t *testing.T) {
+	untwistedMod := &Module{
+		ID: "tpu-nodeset",
+		Settings: Dict{}.
+			With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+			With("accelerator_topology", cty.StringVal("2x4x4")),
+	}
+	if err := expandHardwareSettings(Blueprint{}, untwistedMod); err != nil {
+		t.Fatalf("unexpected error for untwisted Slurm accelerator_topology: %v", err)
+	}
+	if untwistedMod.Settings.Has("static_node_count") {
+		t.Errorf("expandHardwareSettings should not inject static_node_count for accelerator_topology-only modules")
+	}
+}
+
+func TestExpandHardwareSettings_TypedNullPoliciesDoNotPanic(t *testing.T) {
+	nullPP := cty.NullVal(cty.Object(map[string]cty.Type{"tpu_topology": cty.String}))
+	nullWP := cty.NullVal(cty.Object(map[string]cty.Type{"accelerator_topology": cty.String}))
+	mod := &Module{
+		ID: "tpu-pool",
+		Settings: Dict{}.
+			With("machine_type", cty.StringVal("tpu7x-standard-4t")).
+			With("placement_policy", nullPP).
+			With("workload_policy", nullWP),
+	}
+	if err := expandHardwareSettings(Blueprint{}, mod); err != nil {
+		t.Fatalf("expandHardwareSettings() with typed-null policies returned error: %v", err)
+	}
+	if topo, ok := ExtractTopology(Blueprint{}, mod); ok || topo != "" {
+		t.Errorf("ExtractTopology() with typed-null policies = (%q, %v), want (\"\", false)", topo, ok)
+	}
+}

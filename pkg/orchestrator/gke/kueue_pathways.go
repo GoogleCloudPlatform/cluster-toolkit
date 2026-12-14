@@ -69,7 +69,7 @@ func (g *GKEOrchestrator) ensurePathwaysFlavorAlignmentForCQ(cqName string, cqOb
 			return nil
 		}
 		lastErr = err
-		if !isKubectlConflictError(err) {
+		if !k8s.IsKubectlConflictError(err) {
 			return err
 		}
 		logging.Info("ClusterQueue %q changed concurrently (attempt %d/%d); retrying Pathways flavor alignment...", cqName, attempt+1, pathwaysCQReplaceMaxAttempts)
@@ -83,7 +83,7 @@ func (g *GKEOrchestrator) alignPathwaysFlavorOnce(cqName string, cqObj *unstruct
 		return err
 	}
 
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return fmt.Errorf("failed to list resourceflavors: %w", err)
 	}
@@ -109,7 +109,7 @@ func (g *GKEOrchestrator) alignPathwaysFlavorOnce(cqName string, cqObj *unstruct
 	}
 	// Kueue rejects a flavor name that appears in more than one resourceGroup.
 	if len(cpuGroups) > 1 {
-		inspectCmd := kubectlCommandLine(g.kubeContext, "get", "clusterqueue", cqName, "-o", "yaml")
+		inspectCmd := k8s.KubectlCommandLine(g.client.KubeContext, "get", "clusterqueue", cqName, "-o", "yaml")
 		return fmt.Errorf("ClusterQueue %q splits cpu and memory across separate resourceGroups, so gcluster cannot add a single flavor for Pathways head node pool %q; inspect it with '%s' and either combine cpu and memory into one resourceGroup with a ResourceFlavor matching %s=%s or add distinct ResourceFlavors to each resourceGroup before any accelerator flavor", cqName, g.resolvedHeadNodePool, inspectCmd, nodePoolLabel, g.resolvedHeadNodePool)
 	}
 
@@ -124,7 +124,7 @@ func (g *GKEOrchestrator) loadKueueClusterQueue(cqName string, cqObj *unstructur
 	if cqObj != nil && cqObj.Object != nil {
 		return cqObj.DeepCopy().Object, true, nil
 	}
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
 	}
@@ -147,7 +147,7 @@ func (g *GKEOrchestrator) loadKueueClusterQueue(cqName string, cqObj *unstructur
 
 // fetchResourceFlavorLabels returns each ResourceFlavor's spec.nodeLabels map via the session-cached
 // ResourceFlavor list. Callers own warning behavior on RBAC 403 (forbidden == true).
-func (g *GKEOrchestrator) fetchResourceFlavorLabels(kc KubeClient) (map[string]map[string]string, bool, error) {
+func (g *GKEOrchestrator) fetchResourceFlavorLabels(kc k8s.KubeClient) (map[string]map[string]string, bool, error) {
 	items, err := g.listResourceFlavorsCached(kc)
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
@@ -175,7 +175,7 @@ func (g *GKEOrchestrator) fetchResourceFlavorLabels(kc KubeClient) (map[string]m
 // Best-effort and backed by the session ResourceFlavor cache so non-Pathways CPU jobs avoid
 // incompatible or deleted custom head pools without adding redundant API calls.
 func (g *GKEOrchestrator) pathwaysFlavorNodePools() map[string]bool {
-	kc := g.usableKubeClient()
+	kc := g.client.UsableKubeClient()
 	if kc == nil {
 		return nil
 	}
@@ -413,10 +413,10 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 	}
 	g.invalidateResourceFlavorsCache()
 	if err != nil {
-		if isAPIVersionMissing(err) {
+		if k8s.IsAPIVersionMissing(err) {
 			apiVer := g.resolvedKueueAPIVersion()
 			return fmt.Errorf("failed to apply ResourceFlavor %s for node pool %q (kueue.x-k8s.io/%s): the installed Kueue version does not serve API %s; upgrade Kueue to %s+, pre-create the matching ResourceFlavor and ClusterQueue entry, or set %s=1: %w",
-				flavorName, targetPool, apiVer, apiVer, defaultKueueVersion, disableKueueEnvVar, err)
+				flavorName, targetPool, apiVer, apiVer, defaultKueueVersion, k8s.DisableKueueEnvVar, err)
 		}
 		if existingPool != "" {
 			return fmt.Errorf("failed to update ResourceFlavor %s from node pool %q to %q (pathways-head will stay Pending if Kueue falls through to a TPU flavor): %w", flavorName, existingPool, targetPool, err)
@@ -441,7 +441,7 @@ func (g *GKEOrchestrator) applyPathwaysFlavorToClusterQueue(cqName string, cq ma
 	// rejects concurrent ClusterQueue edits with 409 Conflict instead of silently dropping flavors via
 	// last-writer-wins patching.
 	if err := g.replaceManifests(cqBytes, clusterQueueManifestFile); err != nil {
-		if isKubectlConflictError(err) {
+		if k8s.IsKubectlConflictError(err) {
 			return fmt.Errorf("ClusterQueue %q was modified concurrently while adding Pathways flavor %q for node pool %q; re-run the command: %w", cqName, targetFlavor, g.resolvedHeadNodePool, err)
 		}
 		return fmt.Errorf("failed to update ClusterQueue %s with Pathways flavor %q for node pool %q: %w", cqName, targetFlavor, g.resolvedHeadNodePool, err)

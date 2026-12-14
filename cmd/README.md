@@ -82,7 +82,7 @@ Limits are only listed when they can be read exactly. Other rules, such as ones 
 
 ## gcluster init
 
-`gcluster init` installs or refreshes packaged Cluster Toolkit agent skills (such as `cluster-blueprint-assistant`, `gke-kueue-debugging`, and `xpk-to-clustertoolkit`) into the standard project or user skill directories used by Gemini CLI, Claude Code, Codex, and Cursor. Re-running after upgrading `gcluster` refreshes unmodified skill files and prunes files or skills removed from newer releases while skipping locally modified files unless `--force` is passed.
+`gcluster init` installs or refreshes packaged Cluster Toolkit agent skills (such as `cluster-blueprint-assistant`, `cluster-job-submit`, `gke-kueue-debugging`, and `xpk-to-clustertoolkit`) into the standard project or user skill directories used by Gemini CLI, Claude Code, Codex, and Cursor. Re-running after upgrading `gcluster` refreshes unmodified skill files and prunes files or skills removed from newer releases while skipping locally modified files unless `--force` is passed.
 
 ### Usage - init
 
