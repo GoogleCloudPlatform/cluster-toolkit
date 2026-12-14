@@ -386,6 +386,7 @@ class ParseXpkToGclusterTest(unittest.TestCase):
           f"xpk workload create --workload j16 --device-type {shorthand}"
       )
       self.assertIn(f"--compute-type {shorthand}", out_rtx)
+      self.assertNotIn("not a known accelerator shorthand", out_rtx)
 
   def test_pathways_gcs_location_warning(self):
     cmd = "xpk workload create-pathways --workload pw-job --tpu-type v6e-16"

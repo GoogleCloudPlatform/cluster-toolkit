@@ -26,7 +26,7 @@ var DefaultTPUHardwareResolver = gceTPUHardwareResolver{}
 
 // gceTPUFamilies centralizes GCE/GKE/TPU-slice family tokens and observed cluster-label shorthands
 // (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to gceTPUHardwareResolver
-// without expanding user-facing config.AcceleratorShorthandMap.
+// without expanding user-facing config.GetMachineMappings().AcceleratorShorthandMap.
 var gceTPUFamilies = []gceTPUFamilySpec{
 	{
 		canonical:      "tpu7x",
@@ -303,7 +303,7 @@ func inferG2OrG4GPUCount(lower string) (count int, ok, defaulted bool) {
 			return 4, true, false
 		case 96:
 			return 2, true, false
-		case 48:
+		case 6, 12, 24, 48:
 			return 1, true, false
 		default:
 			return 1, true, true

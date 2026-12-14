@@ -621,7 +621,7 @@ func getCanonicalWorkloadPolicyName(machineType, topology string) string {
 	// canonical policy and makes NAP create a new one.
 	shorthand := strings.ToLower(machineType)
 	var matches []string
-	for short, full := range config.AcceleratorShorthandMap {
+	for short, full := range config.GetMachineMappings().AcceleratorShorthandMap {
 		if strings.EqualFold(full, machineType) {
 			matches = append(matches, short)
 		}

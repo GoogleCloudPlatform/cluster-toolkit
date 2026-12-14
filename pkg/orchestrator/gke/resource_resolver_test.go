@@ -110,7 +110,7 @@ func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
 
 	g := newTestGKEOrchestrator(nil)
 	k8sOrc := newTestGKEOrchestrator(nil)
-	k8sOrc.mode = orchestrator.TypeK8s
+	setTestMode(k8sOrc, orchestrator.TypeK8s)
 
 	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
 		t.Run(shorthand, func(t *testing.T) {
@@ -128,10 +128,36 @@ func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
 			if gotJob != wantMachineType {
 				t.Errorf("resolveJobMachineType(%q) = %q, want %q", shorthand, gotJob, wantMachineType)
 			}
-			if gotK8s := k8sOrc.resolveK8sMachineType(shorthand, nil); gotK8s != wantMachineType {
-				t.Errorf("resolveK8sMachineType(%q) = %q, want %q", shorthand, gotK8s, wantMachineType)
+			if gotK8s := k8sOrc.client.ResolveK8sMachineType(shorthand, nil); gotK8s != wantMachineType {
+				t.Errorf("ResolveK8sMachineType(%q) = %q, want %q", shorthand, gotK8s, wantMachineType)
 			}
 		})
+	}
+}
+
+func assertFractionalRTX6000K8sExplicit(t *testing.T, computeType, wantMachine string) {
+	t.Helper()
+	readLogs, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	k8sOrc := newTestGKEOrchestrator(nil)
+	setTestMode(k8sOrc, orchestrator.TypeK8s)
+	k8sOrc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
+	job := orchestrator.JobDefinition{ComputeType: computeType}
+
+	profile, isDyn, isStatic, err := k8sOrc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements(%q) in TypeK8s explicit mode unexpected error: %v", computeType, err)
+	}
+	if job.MachineType != wantMachine {
+		t.Errorf("job.MachineType = %q, want %q", job.MachineType, wantMachine)
+	}
+	if profile.IsCPUMachine || profile.IsTPU || profile.CapacityCount != 1 || isDyn || isStatic {
+		t.Errorf("unexpected profile/slicing for %q: profile=%+v isDyn=%v isStatic=%v", computeType, profile, isDyn, isStatic)
+	}
+	infoLogs, errLogs := readLogs()
+	if strings.Contains(infoLogs+errLogs, "Unable to infer GPU count") {
+		t.Errorf("unexpected GPU count fallback warning for %q in logs:\n%s\n%s", computeType, infoLogs, errLogs)
 	}
 }
 
@@ -164,6 +190,9 @@ func TestResolveHardwareRequirements_FractionalRTX6000Shorthands(t *testing.T) {
 			if gotLabel := g.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
 				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want nvidia-rtx-pro-6000", job.MachineType, gotLabel)
 			}
+		})
+		t.Run("TypeK8s_explicit/"+tc.computeType, func(t *testing.T) {
+			assertFractionalRTX6000K8sExplicit(t, tc.computeType, tc.wantMachine)
 		})
 	}
 }

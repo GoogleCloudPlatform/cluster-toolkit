@@ -49,13 +49,6 @@ var tpu3DConstraintsMap = map[string]tpu3DConstraints{
 var valid2DTPUFamilies = []string{"ct6e", "ct5lp", "ct5l", "v5litepod", "v5-lite", "v5e", "v6e"}
 var valid3DTPUFamilies = []string{"v4", "v5p", "ct4p", "ct5p", "tpu7"}
 
-// AcceleratorShorthandMap maps shorthand names to full machine types, loaded from
-// pkg/config/machine_mappings.json (the single source of truth; add new shorthands there).
-// The shorthand notation generally follows the pattern <accelerator>-<suffix>.
-// For TPU v4, the suffix represents the total number of CORES (e.g., "v4-8" has 8 cores = 4 chips).
-// For TPU v5 and v6, the suffix represents the total number of CHIPS (e.g., "v5litepod-8" has 8 chips).
-var AcceleratorShorthandMap = GetMachineMappings().AcceleratorShorthandMap
-
 // ValidGPUAccelerators lists valid GPU accelerator types.
 var ValidGPUAccelerators = map[string]bool{
 	"nvidia-l4":             true,
@@ -352,10 +345,15 @@ func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM i
 	return totalAccelerators / acceleratorsPerVM, nil
 }
 
-// ResolveMachineType returns the full machine type for a given accelerator shorthand.
-// If not found in map, it returns the input string.
+// ResolveMachineType returns the full machine type for a given accelerator shorthand
+// from pkg/config/machine_mappings.json (the single source of truth; add new shorthands
+// there, accessed via GetMachineMappings().AcceleratorShorthandMap).
+// The shorthand notation generally follows the pattern <accelerator>-<suffix>.
+// For TPU v4, the suffix represents the total number of CORES (e.g., "v4-8" has 8 cores = 4 chips).
+// For TPU v5 and v6, the suffix represents the total number of CHIPS (e.g., "v5litepod-8" has 8 chips).
+// If not found in the map, it returns the input string.
 func ResolveMachineType(acceleratorType string) string {
-	if machineType, exists := AcceleratorShorthandMap[strings.ToLower(strings.TrimSpace(acceleratorType))]; exists {
+	if machineType, exists := GetMachineMappings().AcceleratorShorthandMap[strings.ToLower(strings.TrimSpace(acceleratorType))]; exists {
 		return machineType
 	}
 	return acceleratorType
@@ -396,7 +394,7 @@ func IsTPU(acceleratorType string) bool {
 func GetCandidatesForShorthand(shorthand string) []string {
 	var candidates []string
 	shorthandLower := strings.ToLower(shorthand)
-	for k, v := range AcceleratorShorthandMap {
+	for k, v := range GetMachineMappings().AcceleratorShorthandMap {
 		if strings.HasPrefix(strings.ToLower(k), shorthandLower) {
 			candidates = append(candidates, v)
 		}

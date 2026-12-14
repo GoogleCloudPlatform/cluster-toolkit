@@ -328,12 +328,13 @@ func (g *GKEOrchestrator) calculateGCPMachineResourceLimits(opts k8s.ManifestOpt
 }
 
 func (g *GKEOrchestrator) resolveMachineName(acceleratorType string) (string, error) {
-	// Check if shorthand (key) existis in the static mao
-	if fullType, exists := config.AcceleratorShorthandMap[strings.ToLower(acceleratorType)]; exists {
+	shorthands := config.GetMachineMappings().AcceleratorShorthandMap
+	// Check if shorthand (key) exists in the static map
+	if fullType, exists := shorthands[strings.ToLower(acceleratorType)]; exists {
 		return fullType, nil
 	}
 	// Check if the passed value is a full machine type (value) in the static map
-	for _, v := range config.AcceleratorShorthandMap {
+	for _, v := range shorthands {
 		if strings.EqualFold(v, acceleratorType) {
 			return v, nil
 		}
@@ -369,7 +370,7 @@ func napUnsupportedMachineTypeError(computeType string) error {
 
 // resolveJobMachineType maps --compute-type to a machine type, preferring the host shape used by the cluster's node pools for TPU shorthands.
 func (g *GKEOrchestrator) resolveJobMachineType(computeType, napProvisioning, napReservation string, hasComputeClass bool) (string, error) {
-	if mapped, isShorthand := config.AcceleratorShorthandMap[strings.ToLower(computeType)]; isShorthand {
+	if mapped, isShorthand := config.GetMachineMappings().AcceleratorShorthandMap[strings.ToLower(computeType)]; isShorthand {
 		if config.IsTPU(mapped) {
 			return g.resolveShorthandFromCluster(computeType, mapped)
 		}
