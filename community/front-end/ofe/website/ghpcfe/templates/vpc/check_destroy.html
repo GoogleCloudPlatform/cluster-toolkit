@@ -19,7 +19,8 @@
 {% block content %}
   <h2>Destroy cluster</h2>
 
-  <form method="get" action="{% url 'backend-destroy-vpc' virtualnetwork.id %}">
+  <form method="post" action="{% url 'backend-destroy-vpc' virtualnetwork.id %}">
+    {% csrf_token %}
 
     <br/>
 

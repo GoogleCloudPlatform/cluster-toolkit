@@ -1136,19 +1136,21 @@ func WriteGcsDestroyInstructions(w io.Writer, buckets []string) {
 }
 
 // GetUniqueGcsBuckets returns a list of unique GCS buckets used for Terraform state.
+// Packer groups are skipped: they inherit terraform_backend_defaults but do not
+// use a Terraform backend.
 func GetUniqueGcsBuckets(bp config.Blueprint) ([]string, error) {
 	seenBuckets := make(map[string]bool)
 	var buckets []string
 
 	for _, g := range bp.Groups {
-		if g.TerraformBackend.Type != "gcs" || !g.TerraformBackend.Configuration.Has("bucket") {
+		if g.Kind() == config.PackerKind || g.TerraformBackend.Type != "gcs" || !g.TerraformBackend.Configuration.Has("bucket") {
 			continue
 		}
 		evaluatedConfig, err := bp.EvalDict(g.TerraformBackend.Configuration)
 		if err != nil {
 			return nil, fmt.Errorf("failed to evaluate terraform backend configuration for group %q: %w", g.Name, err)
 		}
-		bucketVal := evaluatedConfig.Get("bucket")
+		bucketVal, _ := evaluatedConfig.Get("bucket").Unmark()
 		if bucketVal.IsNull() || !bucketVal.IsKnown() || bucketVal.Type() != cty.String {
 			return nil, fmt.Errorf("GCS backend bucket name for group %q cannot be empty or unknown", g.Name)
 		}

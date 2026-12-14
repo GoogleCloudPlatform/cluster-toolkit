@@ -26,6 +26,9 @@ timeout: 86400s
 queueTtl: 86400s  # 24hr
 logsBucket: "gs://$PROJECT_NUMBER.cloudbuild-logs.googleusercontent.com"
 
+options:
+  substitutionOption: ALLOW_LOOSE
+
 steps:
 # 1. Build and push workspace container containing the current code layer
 - id: build-workspace-image
@@ -42,14 +45,17 @@ steps:
   name: gcr.io/cloud-builders/gcloud
   entrypoint: /bin/bash
   secretEnv: ['SA_EMAIL', 'GCLUSTER_GCS_PATH', 'TRIAGE_GCS_BUCKET', 'TRIAGE_PROJECT_NUMBER', 'TRIAGE_INVOKER_SA', 'TRIAGE_CLOUD_RUN_URL']
+  env:
+  - '_HEAD_BRANCH=$_HEAD_BRANCH'
+  - '_HEAD_REPO_URL=$_HEAD_REPO_URL'
   args:
   - -c
   - |
     set -eo pipefail
     BUILD_ID_SHORT=$$(echo "$BUILD_ID" | cut -c1-6)
 
-    # Determine the priority class based on the test prefix.
-    if [ "${_TEST_PREFIX}" == "hotfix-" ]; then
+    # Apply emergency priority only for HOTFIX triggers on same-repo hotfix-* PRs.
+    if [[ "${_TEST_PREFIX}" == "hotfix-" && "$$_HEAD_REPO_URL" == "https://github.com/GoogleCloudPlatform/cluster-toolkit" && "$$_HEAD_BRANCH" == hotfix-* ]]; then
       PRIORITY_LINE="priorityClassName: emergency-hotfix-priority"
     else
       PRIORITY_LINE=""
@@ -110,9 +116,19 @@ steps:
 
               DEPLOYMENT_NAME="novnc-default-$$BUILD_ID_SHORT"
 
-              RUN_CLEANUP=true
+              # Register the SIGTERM handler FIRST. bash is PID 1 here and ignores
+              # SIGTERM until a trap is installed. RUN_CLEANUP=false => just exit.
+              RUN_CLEANUP=false
               source /workspace/tools/cloud-build/kueue_cleanup_pod.sh
-              trap cleanup_pod EXIT SIGTERM SIGINT
+              trap cleanup_pod EXIT
+              trap 'cleanup_pod 143' SIGTERM
+              trap 'cleanup_pod 130' SIGINT
+
+              # Force clear any leaked Terraform state locks from previously preempted attempts of this test run.
+              echo "Checking for and clearing leaked Terraform state locks..."
+              bash tools/cloud-build/clear_tf_state_locks.sh tools/cloud-build/daily-tests/tests/novnc-desktop.yml "\$$DEPLOYMENT_NAME" || true
+
+              RUN_CLEANUP=true
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
               BLUEPRINT=tools/cloud-build/daily-tests/blueprints/novnc-desktop.yaml

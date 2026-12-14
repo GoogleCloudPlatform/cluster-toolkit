@@ -53,6 +53,9 @@ type SubblockIO struct {
 	Save func(varName string, m map[string]string) (string, error)
 	// File is the file Save writes to, for messages.
 	File string
+	// CheckSave, if set, returns an error when Save can't write File. It is
+	// called before Confirm, so the user isn't asked a question first.
+	CheckSave func() error
 }
 
 // SetSubblockIO enables saving sub-block maps chosen by gcluster.
@@ -363,6 +366,11 @@ func (bp *Blueprint) saveProposal(pm *pinnedModule, m map[string]string) error {
 	if bp.subblockIO == nil {
 		logging.Info("WARNING: module %q: the proposed sub-block map is NOT saved; gcluster expand only shows it. Run gcluster create or deploy to review and save it.", pm.mod.ID)
 		return nil
+	}
+	if check := bp.subblockIO.CheckSave; check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	ok, err := bp.subblockIO.Confirm(fmt.Sprintf("Save these sub-blocks for module %q to %s?", pm.mod.ID, bp.subblockIO.File))
 	if err != nil {

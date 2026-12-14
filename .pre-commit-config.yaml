@@ -92,7 +92,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml']
-    files: 'tools/cloud-build/daily-tests/builds/.*\.yaml'
+    files: 'tools/cloud-build/daily-tests/(builds/.*\.yaml|validate_tests_metadata\.py)'
     pass_filenames: false
     require_serial: true
   - id: skills-lint
@@ -101,7 +101,14 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^(AGENTS\.md|skills/.*|tools/run_eval\.py|tools/tests/test_run_eval\.py)$'
+    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/test_run_eval\.py)$'
+    pass_filenames: false
+    require_serial: true
+  - id: hotfix-version-update-tests
+    name: hotfix-version-update-tests
+    entry: python3 tools/tests/test_hotfix_version_update.py
+    language: system
+    files: '^(tools/hotfix-version-update\.sh|tools/create-release-candidate\.sh|tools/cloud-build/babysit/runner\.py|\.github/workflows/(draft|publish)-release-notes\.yml|tools/cloud-build/provision/hotfix-tests\.tf|tools/tests/test_hotfix_version_update\.py)$'
     pass_filenames: false
     require_serial: true
   - id: catalog-gen
@@ -117,7 +124,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^((README|AGENTS|CONTRIBUTING)\.md|llms(-full)?\.txt|(docs|examples|modules|community|pkg|cmd|tools|skills)/.*\.(md|tf|pkr\.hcl)|tools/validate_configs/os_compatibility_tests/.*\.yaml|tools/validate_readme_snippets\.py)$'
+    files: '^((README|AGENTS|CLAUDE|GEMINI|CONTRIBUTING)\.md|llms(-full)?\.txt|(docs|examples|modules|community|pkg|cmd|tools|skills)/.*\.(md|tf|pkr\.hcl)|tools/validate_configs/os_compatibility_tests/.*\.yaml|tools/validate_readme_snippets\.py)$'
     pass_filenames: false
     require_serial: true
   - id: pytest-check
@@ -167,6 +174,34 @@ repos:
     files: ^community/cluster-health-check/.*\.go$
     pass_filenames: false
 
+  - id: go-vet-community-gpu-health-recovery
+    name: go-vet-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/.*\.go$
+    pass_filenames: false
+
+  - id: go-vet-community-gpu-health-recovery-kubernetes
+    name: go-vet-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go vet ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/.*\.go$
+    pass_filenames: false
+
+  - id: go-unit-tests-community-gpu-health-recovery
+    name: go-unit-tests-community-gpu-health-recovery
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/gpu-health-recovery && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
+  - id: go-unit-tests-community-gpu-health-recovery-kubernetes
+    name: go-unit-tests-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/goog-gpu-health-recovery/kubernetes && go test -timeout 30s -short ./...'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.(go|json|yaml|yml|txt|sh))$
+    pass_filenames: false
+
   - id: go-unit-tests-community-health-check
     name: go-unit-tests-community-health-check
     entry: bash -c 'unset $(git rev-parse --local-env-vars) && cd community/cluster-health-check && go test -timeout 30s -short -v ./...'
@@ -179,7 +214,7 @@ repos:
     entry: bash -c 'unset $(git rev-parse --local-env-vars) && go test -tags=unit -timeout 30s -short -v $(go list ./... | grep -v /vendor/)'
     language: system
     files: \.go$
-    exclude: ^community/cluster-health-check/
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
     pass_filenames: false
 
   - id: go-mod-tidy-community-health-check
@@ -187,6 +222,20 @@ repos:
     entry: bash -c 'cd community/cluster-health-check && go mod tidy && git diff --exit-code go.mod go.sum'
     language: system
     files: ^community/cluster-health-check/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-mod-tidy-community-gpu-health-recovery
+    name: go-mod-tidy-community-gpu-health-recovery
+    entry: bash -c 'cd community/goog-gpu-health-recovery/gpu-health-recovery && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/gpu-health-recovery/(go\.mod|go\.sum|.*\.go)$
+    pass_filenames: false
+
+  - id: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    name: go-mod-tidy-community-gpu-health-recovery-kubernetes
+    entry: bash -c 'cd community/goog-gpu-health-recovery/kubernetes && go mod tidy && git diff --exit-code go.mod go.sum'
+    language: system
+    files: ^community/goog-gpu-health-recovery/kubernetes/(go\.mod|go\.sum|.*\.go)$
     pass_filenames: false
 
   - id: go-imports
@@ -217,7 +266,7 @@ repos:
   hooks:
   - id: go-fmt
   - id: go-vet
-    exclude: ^community/cluster-health-check/
+    exclude: ^community/(cluster-health-check|goog-gpu-health-recovery)/
   - id: go-mod-tidy
 # Disabled temporarily due to https://github.com/go-critic/go-critic/issues/1388
 # - repo: https://github.com/tekwizely/pre-commit-golang

@@ -38,6 +38,44 @@
     templated_command: "{{ custom_vars.workload_command | replace('GCS_BUCKET', custom_vars.gcs_bucket) }}"
     enable_mtc: "{{ custom_vars.enable_mtc | default(false) | bool }}"
     mtc_ramdisk_dir: "{{ custom_vars.mtc_ramdisk_dir | default('/gke-mtc') }}"
+    pathways_head_node_pool: "{{ custom_vars.pathways_head_node_pool | default('') }}"
+
+- name: Verify configured Pathways cpu-np node pool overrides
+  when: >-
+    cli_deployment_vars is defined and (
+      cli_deployment_vars.pathways_cpu_node_pool_machine_type is defined or
+      cli_deployment_vars.pathways_cpu_node_pool_total_min_nodes is defined or
+      cli_deployment_vars.pathways_cpu_node_pool_total_max_nodes is defined
+    )
+  block:
+  - name: Describe cpu-np node pool via gcloud
+    delegate_to: localhost
+    ansible.builtin.command: >
+      gcloud container node-pools describe cpu-np
+      --cluster {{ deployment_name }}
+      --region {{ region }}
+      --project {{ custom_vars.project }}
+      --format=json
+    register: cpu_np_describe
+    changed_when: false
+
+  - name: Parse cpu-np node pool JSON
+    ansible.builtin.set_fact:
+      cpu_np_json: "{{ cpu_np_describe.stdout | from_json }}"
+
+  - name: Assert cpu-np machine type and autoscaling bounds match overrides
+    ansible.builtin.assert:
+      that:
+      - >-
+        cli_deployment_vars.pathways_cpu_node_pool_machine_type is not defined or
+        cpu_np_json.config.machineType == cli_deployment_vars.pathways_cpu_node_pool_machine_type
+      - >-
+        cli_deployment_vars.pathways_cpu_node_pool_total_min_nodes is not defined or
+        (cpu_np_json.autoscaling.totalMinNodeCount | default(0) | int) == (cli_deployment_vars.pathways_cpu_node_pool_total_min_nodes | int)
+      - >-
+        cli_deployment_vars.pathways_cpu_node_pool_total_max_nodes is not defined or
+        (cpu_np_json.autoscaling.totalMaxNodeCount | int) == (cli_deployment_vars.pathways_cpu_node_pool_total_max_nodes | int)
+      fail_msg: "cpu-np configuration did not match overrides: machineType={{ cpu_np_json.config.machineType }}, autoscaling={{ cpu_np_json.autoscaling }}"
 
 - name: Verify MTC CheckpointConfiguration and CSI Driver DaemonSet Readiness
   when: enable_mtc | bool
@@ -114,7 +152,9 @@
           '--pathways-worker-env', 'TEST_WORKER_VAR=worker_val',
           '--pathways-max-slice-restarts', '5',
           '--dry-run-out', dry_run_file
-        ] + (['--gke-mtc-enabled', '--gke-mtc-ramdisk-dir', mtc_ramdisk_dir] if (enable_mtc | bool) else [])
+        ]
+        + (['--pathways-head-np', pathways_head_node_pool] if (pathways_head_node_pool | length > 0) else [])
+        + (['--gke-mtc-enabled', '--gke-mtc-ramdisk-dir', mtc_ramdisk_dir] if (enable_mtc | bool) else [])
       }}
 
 - name: Execute GCluster Job Submit Dry-Run
@@ -184,6 +224,15 @@
       | selectattr('name', 'equalto', 'worker') | map(attribute='template.spec.template.spec') | first).serviceAccountName == custom_vars.k8s_service_account
     fail_msg: "Environment variables or slice restart limits failed to inject properly in dry-run output"
 
+- name: Validate custom Pathways head nodeSelector in dry-run manifest
+  when: pathways_head_node_pool | length > 0
+  ansible.builtin.assert:
+    that:
+    - >
+      (dry_run_yaml.spec.replicatedJobs
+      | selectattr('name', 'equalto', 'pathways-head') | map(attribute='template.spec.template.spec.nodeSelector') | first)['cloud.google.com/gke-nodepool'] == pathways_head_node_pool
+    fail_msg: "pathways-head nodeSelector did not target expected pool {{ pathways_head_node_pool }}"
+
 - name: Validate MTC CSI volume injection in dry-run manifest
   when: enable_mtc | bool
   ansible.builtin.assert:
@@ -223,7 +272,9 @@
           '--image', custom_vars.workload_image,
           '--pathways-gcs-location', 'gs://' ~ custom_vars.gcs_bucket ~ '/pathways-tests-' ~ deployment_name,
           '--command', templated_command
-        ] + (['--gke-mtc-enabled', '--gke-mtc-ramdisk-dir', mtc_ramdisk_dir] if (enable_mtc | bool) else [])
+        ]
+        + (['--pathways-head-np', pathways_head_node_pool] if (pathways_head_node_pool | length > 0) else [])
+        + (['--gke-mtc-enabled', '--gke-mtc-ramdisk-dir', mtc_ramdisk_dir] if (enable_mtc | bool) else [])
       }}
 
 - name: Submit the actual Pathways job to GKE
@@ -235,6 +286,26 @@
 
 - name: Block to wait for job completion, assert logs and clean up on failure
   block:
+  - name: Verify dual-pool Kueue ResourceFlavor and ClusterQueue alignment
+    when: pathways_head_node_pool | length > 0 and pathways_head_node_pool != 'cpu-np'
+    block:
+    - name: Verify existing pathways-flavor is preserved for cpu-np and pool-specific flavor is created
+      delegate_to: localhost
+      ansible.builtin.shell: |
+        set -euo pipefail
+        ORIG_POOL=$(kubectl get resourceflavor pathways-flavor -o jsonpath='{.spec.nodeLabels.cloud\.google\.com/gke-nodepool}')
+        NEW_POOL=$(kubectl get resourceflavor "pathways-flavor-{{ pathways_head_node_pool }}" -o jsonpath='{.spec.nodeLabels.cloud\.google\.com/gke-nodepool}')
+        FLAVORS=$(kubectl get clusterqueue cluster-queue -o jsonpath='{.spec.resourceGroups[0].flavors[*].name}')
+        echo "orig=${ORIG_POOL} new=${NEW_POOL} flavors=${FLAVORS}"
+        test "${ORIG_POOL}" = "cpu-np"
+        test "${NEW_POOL}" = "{{ pathways_head_node_pool }}"
+        FIRST_FLAVOR=$(echo "${FLAVORS}" | awk '{print $1}')
+        test "${FIRST_FLAVOR}" = "pathways-flavor-{{ pathways_head_node_pool }}"
+      args:
+        executable: /bin/bash
+      register: kueue_align_check
+      changed_when: false
+
   - name: Wait for Pathways JobSet resource creation
     delegate_to: localhost
     ansible.builtin.command: kubectl get jobset "{{ job_name }}"
@@ -251,6 +322,19 @@
     until: wait_result.rc == 0
     retries: 20
     delay: 5
+    changed_when: false
+
+  - name: Verify pathways-head pod scheduled onto the requested head node pool
+    when: pathways_head_node_pool | length > 0
+    delegate_to: localhost
+    ansible.builtin.shell: |
+      set -euo pipefail
+      HEAD_NODE=$(kubectl get pod -l jobset.sigs.k8s.io/jobset-name={{ job_name }},jobset.sigs.k8s.io/replicatedjob-name=pathways-head -o jsonpath='{.items[0].spec.nodeName}')
+      NODE_POOL=$(kubectl get node "${HEAD_NODE}" -o jsonpath='{.metadata.labels.cloud\.google\.com/gke-nodepool}')
+      echo "head_node=${HEAD_NODE} node_pool=${NODE_POOL}"
+      test "${NODE_POOL}" = "{{ pathways_head_node_pool }}"
+    args:
+      executable: /bin/bash
     changed_when: false
 
   - name: Wait for Pathways Worker pod to reach Ready state with MTC CSI volume mounted

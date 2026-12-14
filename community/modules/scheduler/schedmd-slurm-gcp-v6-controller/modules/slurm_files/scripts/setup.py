@@ -583,6 +583,20 @@ WantedBy=multi-user.target
     run("systemctl enable slurm-health-check.service", timeout=30)
     run("systemctl restart slurm-health-check.service", timeout=30)
 
+NFS_MOUNTD_CONF = Path("/etc/nfs.conf.d/slurm-mountd.conf")
+NFS_MOUNTD_PORT = 20048
+
+
+def configure_nfs_mountd_port() -> None:
+    """Pin rpc.mountd to port 20048 so VPC NFS firewall rules match on all OS images.
+
+    Debian and Ubuntu images omit `mountd` from /etc/services, causing rpc.mountd
+    to bind a random ephemeral port unless pinned in /etc/nfs.conf.d/.
+    """
+    util.mkdirp(NFS_MOUNTD_CONF.parent)
+    NFS_MOUNTD_CONF.write_text(f"[mountd]\nport = {NFS_MOUNTD_PORT}\n")
+
+
 def setup_controller(is_primary: bool):
     """Shared controller setup logic for both primary and backup."""
     role_name = "Primary" if is_primary else "Backup"
@@ -669,9 +683,11 @@ def setup_controller(is_primary: bool):
 
     setup_slurm_health_check_service(lkp)
 
-    # Export at the end to signal that everything is up
+    # Pin rpc.mountd to 20048 (needed on Debian/Ubuntu) and restart nfs-server
+    # so pre-enabled images pick up the drop-in before exports are published.
+    configure_nfs_mountd_port()
     run("systemctl enable nfs-server", timeout=30)
-    run("systemctl start nfs-server", timeout=30)
+    run("systemctl restart nfs-server", timeout=30)
 
     setup_nfs_exports()
     run("systemctl enable --now slurmcmd.timer", timeout=30)

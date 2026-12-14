@@ -83,5 +83,9 @@ vars:
 ## --- Option 5: On-Demand ---
   ## No variables needed; comment out Option 1 and leave the rest commented.
 
+## --- Google Cloud ML Diagnostics daemon ---
+  # Enabled by default in supported regions; uncomment to opt out (see README).
+  # enable_ml_diagnostics_daemon: false
+
 ## --- Optional overrides (defaults shown) ---
   # system_node_pool_machine_type: n2-standard-8

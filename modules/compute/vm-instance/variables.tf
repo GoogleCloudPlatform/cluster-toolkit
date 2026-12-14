@@ -165,7 +165,7 @@ variable "labels" {
 }
 
 variable "service_account_email" {
-  description = "Service account e-mail address to use with the VM instance."
+  description = "Service account e-mail address to use with the VM instance. It is given read access to the startup-script bucket this module creates (unless startup_script_path is set)."
   type        = string
   default     = null
 }
@@ -287,7 +287,7 @@ variable "startup_script" {
 }
 
 variable "startup_script_path" {
-  description = "The GCS bucket or bucket path (e.g. 'gs://bucket-name', 'gs://bucket-name/path', or 'bucket-name') to use for startup scripts. If provided, the module will not create a new GCS bucket for startup scripts."
+  description = "The GCS bucket or bucket path (e.g. 'gs://bucket-name', 'gs://bucket-name/path', or 'bucket-name') to use for startup scripts. If provided, the module will not create a new GCS bucket for startup scripts and will not add the VM service account to bucket_viewers; note that the underlying startup-script module still manages an authoritative roles/storage.objectViewer IAM binding on the target bucket."
   type        = string
   default     = null
 }
