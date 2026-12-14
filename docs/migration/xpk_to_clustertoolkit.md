@@ -58,20 +58,23 @@ Google Cloud is standardizing AI/ML infrastructure orchestration on **Cluster To
 > [!WARNING]
 > **Security Notice**: To protect against known vulnerabilities, we recommend installing the latest stable release (**v1.103.0 or later**). For details, see the [Cluster Toolkit Security Bulletins](https://docs.cloud.google.com/cluster-toolkit/docs/security-bulletins).
 
-Download the latest `gcluster` binary release for your operating system:
+Download the latest `gcluster` binary release for your operating system. Run this from your home or tools folder, not inside your XPK project:
 
 ```bash
 # Find all available releases at: https://github.com/GoogleCloudPlatform/cluster-toolkit/releases
-# Set the desired version TAG (e.g., v1.104.0)
+# Set the desired version TAG (e.g., v1.111.0)
 TAG=vX.Y.Z
 # Set your OS (linux or mac) and architecture (amd64 or arm64)
 OS="linux"
 ARCH="amd64"
 # Download and extract the platform-specific bundle in a single step
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${TAG}/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
+# Add the bundle folder to PATH so the gcluster commands below work from any directory
+# (add this line to your shell profile, such as ~/.bashrc, to keep it; adjust the path if you extracted elsewhere)
+export PATH="$HOME/cluster-toolkit:$PATH"
 ```
 
-To use the `xpk-to-clustertoolkit` skill with an AI coding agent in another project, go back to your project directory and run the bundled `gcluster` by its full path, for example `~/cluster-toolkit/gcluster init --append-instructions` (use the path where you extracted the bundle). Release bundles from v1.111.0 onward include the agent skills.
+To use the `xpk-to-clustertoolkit` skill with an AI coding agent, go back to your project directory and run `gcluster init --append-instructions`. Release bundles from v1.111.0 onward include the agent skills.
 
 ### 🔐 Google Cloud Authentication & Environment Configuration
 

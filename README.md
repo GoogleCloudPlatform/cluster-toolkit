@@ -110,13 +110,15 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
     ./gcluster --help
     ```
 
-3. Set up agent skills for your AI coding agent: go back to your project directory and run the bundled `gcluster` by its full path (adjust the path if you extracted the bundle somewhere else):
+3. Set up agent skills for your AI coding agent: add the bundle folder to your `PATH` so you and your agent can run `gcluster` from any directory (add the `export` line to your shell profile, such as `~/.bashrc` or `~/.zshrc`, to keep it, and adjust the path if you extracted the bundle somewhere else). Then go back to your project directory and run `gcluster init`:
 
     ```shell
-    ~/cluster-toolkit/gcluster init --append-instructions
+    export PATH="$HOME/cluster-toolkit:$PATH"
+    # Then, from your project directory:
+    gcluster init --append-instructions
     ```
 
-    Skip this step only if you will run your coding agent inside the bundle folder itself.
+    Skip this step if you are not using an AI coding agent, or if you will run your coding agent inside the bundle folder itself.
 
 ### Building from source
 

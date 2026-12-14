@@ -25,9 +25,11 @@ Option B — Download pre-built release bundle (includes `./gcluster`, `examples
 OS="linux" && ARCH="amd64"
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ./gcluster --version
-# Then go back to your project directory and install the agent skills and guardrail block by running the bundled gcluster by its full path, for example:
-# ~/cluster-toolkit/gcluster init --append-instructions
-# (skip this only if you will run your coding agent inside the bundle folder itself)
+# Add the bundle folder to PATH so gcluster works from any directory (add this line to your shell profile, such as ~/.bashrc, to keep it):
+export PATH="$HOME/cluster-toolkit:$PATH"
+# Then go back to your project directory and install the agent skills and guardrail block
+# (skip this only if you will run your coding agent inside the bundle folder itself):
+gcluster init --append-instructions
 ```
 
 Option C — Clone and build from source (requires Go 1.26+ and Terraform 1.12.2+):
