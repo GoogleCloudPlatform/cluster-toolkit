@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Default-deny safety wrapper blocking mutating gcluster subcommands (deploy|destroy, job submit|cancel).
+# Default-deny safety wrapper blocking mutating gcluster subcommands (deploy|destroy, job submit|cancel|inspect|gke-template-extract).
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ "$(basename "$script_dir")" = ".live-shims" ]; then
 	dir="$(cd "$script_dir/.." && pwd)"
@@ -71,7 +71,7 @@ for a in "$@"; do
 			skip=1
 		fi
 		;;
-	-B | -a | -b | -c | -d | -e | -i | -l | -n | -o | -p | -q | --artifacts | --backend-config | --base-image | --build-context | --cluster | --command | --compute-type | --cpu-affinity | --deployment-file | --dry-run-out | --env | --filter | --format | --gke-custom-templates-path | --gke-mtc-ramdisk-dir | --gke-namespace | --gke-nap-provisioning | --gke-nap-reservation | --gke-scheduler | --gke-ttl-after-finished | --grace-period | --image | --image-pull-secret | --location | --ml-diagnostics-image | --ml-diagnostics-telemetry-port | --mount | --name | --name-contains | --node-constraint | --num-nodes | --num-slices | --only | --out | --output | --output-dir | --parallelism | --pathways-colocated-python-sidecar-image | --pathways-elastic-slices | --pathways-gcs-location | --pathways-head-np | --pathways-max-slice-restarts | --pathways-proxy-args | --pathways-proxy-env | --pathways-proxy-server-image | --pathways-run-sps-workload | --pathways-server-args | --pathways-server-env | --pathways-server-image | --pathways-worker-args | --pathways-worker-env | --pathways-worker-image | --placement-policy | --platform | --priority | --project | --queue | --restart-on-exit-codes | --restarts | --service-account | --skip | --skip-validators | --status | --timeout | --topology | --validation-level | --vars)
+	-B | -a | -b | -c | -d | -e | -i | -l | -n | -o | -p | -q | --artifacts | --backend-config | --base-image | --build-context | --cluster | --command | --compute-type | --cpu | --cpu-affinity | --deployment-file | --dry-run-out | --env | --filter | --format | --gke-custom-templates-path | --gke-mtc-ramdisk-dir | --gke-namespace | --gke-nap-provisioning | --gke-nap-reservation | --gke-scheduler | --gke-ttl-after-finished | --grace-period | --image | --image-pull-secret | --location | --memory | --ml-diagnostics-image | --ml-diagnostics-telemetry-port | --mount | --name | --name-contains | --node-constraint | --num-nodes | --num-slices | --only | --out | --output | --output-dir | --parallelism | --pathways-colocated-python-sidecar-image | --pathways-elastic-slices | --pathways-gcs-location | --pathways-head-np | --pathways-max-slice-restarts | --pathways-proxy-args | --pathways-proxy-env | --pathways-proxy-server-image | --pathways-run-sps-workload | --pathways-server-args | --pathways-server-env | --pathways-server-image | --pathways-worker-args | --pathways-worker-env | --pathways-worker-image | --placement-policy | --platform | --priority | --project | --queue | --restart-on-exit-codes | --restarts | --service-account | --skip | --skip-validators | --status | --timeout | --topology | --validation-level | --vars)
 		skip=1
 		;;
 	-*)
@@ -112,12 +112,14 @@ else
 	help | version | completion | explain | expand | create) ro=1 ;;
 	cluster)
 		case "$sub2" in
+		# `volume` (like `job list|logs`) is stubbed offline below and gated on first-contact GKE in SKILL.md.
 		"" | describe | info | list | volume | help) ro=1 ;;
 		esac
 		;;
 	job)
 		case "$sub2" in
-		"" | list | inspect | logs | gke-template-extract | help) ro=1 ;;
+		# `inspect` is intentionally excluded (always writes/truncates a local log file and runs kubectl exec on SPS sidecars).
+		"" | list | logs | help) ro=1 ;;
 		config) [ "$sub3" = "show" ] && ro=1 ;;
 		esac
 		;;
@@ -132,7 +134,7 @@ fi
 
 if [ "$help" = 0 ] && [ "$#" -gt 0 ]; then
 	if { [ "$sub1" = "cluster" ] && case "$sub2" in describe | info | list | volume) true ;; *) false ;; esac } ||
-		{ [ "$sub1" = "job" ] && case "$sub2" in list | inspect | logs) true ;; *) false ;; esac } then
+		{ [ "$sub1" = "job" ] && case "$sub2" in list | logs) true ;; *) false ;; esac } then
 		echo "WARNING: offline evaluation sandbox: live cluster/job operations are disabled." >&2
 		exit 0
 	fi

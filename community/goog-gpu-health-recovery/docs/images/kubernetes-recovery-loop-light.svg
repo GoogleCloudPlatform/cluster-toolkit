@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="328" viewBox="0 0 920 328" role="img" aria-labelledby="title desc">
+<title id="title">The Kubernetes gpu-health-recovery loop</title>
+<desc id="desc">DiagnosticJob runs gpu-health-recovery Diagnostic on selected nodes. On a pass (Passed), a healthy node stays unquarantined or its quarantine is lifted after recovery. On a failure (Failed), the operator quarantines the node and recommends a recovery action such as RebootOS, ReportAndRepair, TriggerMaintenance, or Hold. After GKE-managed recovery triggers and a reboot, the operator re-checks automatically; otherwise annotate recovery-performed so the node is checked again.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#80868b"/></marker></defs>
+<rect x="245" y="28" width="430" height="44" rx="22" fill="#f8f9fa" stroke="#dadce0" stroke-width="1.5"/>
+<text x="460" y="55" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" font-weight="600" fill="#202124">DiagnosticJob runs gpu-health-recovery Diagnostic</text>
+<path d="M460 72 V112" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M240 112 H680" stroke="#80868b" stroke-width="1.5" fill="none"/>
+<path d="M240 112 V148" stroke="#80868b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+<path d="M680 112 V148" stroke="#80868b" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+<path d="M860 232 H890 Q898 232 898 224 V58 Q898 50 890 50 H683" stroke="#80868b" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow)"/>
+<text x="790" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#5f6368">Auto re-check on GKE recovery,</text>
+<text x="790" y="39" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#5f6368">or annotate <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11">recovery-performed</tspan></text>
+<rect x="60" y="152" width="360" height="160" rx="10" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+<path d="M70 152 H410 Q420 152 420 162 V166 H60 V162 Q60 152 70 152 Z" fill="#34a853"/>
+<rect x="78" y="176" width="54" height="24" rx="12" fill="#e6f4ea"/>
+<text x="105" y="192.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#137333">Pass</text>
+<text x="78" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#202124">Clear for workloads</text>
+<text x="78" y="251" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#137333">DiagnosticReport: Passed</text>
+<text x="78" y="273" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">Healthy node stays unquarantined;</text>
+<text x="78" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">after recovery, quarantine is lifted.</text>
+<rect x="500" y="152" width="360" height="160" rx="10" fill="#ffffff" stroke="#dadce0" stroke-width="1.5"/>
+<path d="M510 152 H850 Q860 152 860 162 V166 H500 V162 Q500 152 510 152 Z" fill="#ea4335"/>
+<rect x="518" y="176" width="54" height="24" rx="12" fill="#fce8e6"/>
+<text x="545" y="192.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#c5221f">Fail</text>
+<text x="518" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#202124">Quarantine and recover</text>
+<text x="518" y="251" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" fill="#5f6368">e.g. <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" fill="#c5221f">RebootOS</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" fill="#c5221f">ReportAndRepair</tspan>, <tspan font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11.5" fill="#c5221f">Hold</tspan></text>
+<text x="518" y="273" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">Operator adds unhealthy label or taint;</text>
+<text x="518" y="294" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" fill="#5f6368">drain workloads, then run recovery step.</text>
+</svg>

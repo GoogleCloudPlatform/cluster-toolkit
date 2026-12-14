@@ -395,6 +395,24 @@ To customize what is ignored on Day-2, use `reconfigure_ignores` in your bluepri
 
 > **Note:** When `enable_dranet: true`, the module declares both the DRANET enablement label (`cloud.google.com/gke-networking-dra-driver: "true"`) and the server-added accelerator network profile label (`gke.networks.io/accelerator-network-profile: "auto"`). Un-ignoring `node_config[0].labels` then will not cause Terraform to remove either label on Day-2.
 
+### Preserving External Node Count Resizes (`ignore_node_count_changes`)
+
+On dense reservations with zero spare capacity (for example, A4X or A5X clusters), external automation or operators may shrink a node pool out-of-band using `gcloud container clusters resize` to match healthy host counts or drain a rack to `0` nodes. By default (`ignore_node_count_changes: false`), subsequent `gcluster deploy` runs detect drift against `static_node_count` and attempt to scale the node pool back up, which fails with `ZONE_RESOURCE_POOL_EXHAUSTED`.
+
+Set `ignore_node_count_changes: true` on the `gke-node-pool` module to instruct the Google Terraform provider to skip reconciling Compute Engine managed instance group (MIG) size drift during state refresh while continuing to apply declarative configuration updates:
+
+```yaml
+  - id: compute_pool
+    source: modules/compute/gke-node-pool
+    use: [gke_cluster]
+    settings:
+      machine_type: a4x-highgpu-4g
+      static_node_count: 18
+      ignore_node_count_changes: true
+```
+
+> **Note:** Enable `ignore_node_count_changes: true` **before** performing out-of-band resizes. Because the Google Terraform provider checks prior state during refresh (`Read`), toggling `ignore_node_count_changes` from `false` to `true` *after* an out-of-band resize still attempts to reconcile MIG size drift on that first apply unless `static_node_count` already matches the live node count or you apply the flag change first with `terraform apply -refresh=false`. When enabled, `managed_instance_group_urls` becomes empty in Terraform state.
+
 ## Best-effort provisioning
 
 By default, GKE node pool creation fails if some nodes can't be created, for example because of a stockout. With best-effort provisioning, creation succeeds once a minimum number of nodes is running, and GKE keeps creating the remaining nodes as capacity becomes available. This is the same as `gcloud container node-pools create --enable-best-effort-provision --min-provision-nodes`.

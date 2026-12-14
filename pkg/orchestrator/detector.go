@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -32,7 +31,7 @@ const EnvVar = "GCLUSTER_ORCHESTRATOR"
 // Detector resolves the target job orchestrator without mutating kubeconfig or invoking cloud CLIs.
 type Detector struct {
 	Getenv           func(string) string
-	KubeconfigLoader k8s.KubeconfigLoader
+	KubeconfigLoader KubeconfigLoader
 	Runner           CommandRunner
 	Providers        []ProviderSpec
 }
@@ -78,7 +77,7 @@ func (d *Detector) Detect(clusterName, location, projectID string) (Detection, e
 		return Detection{}, fmt.Errorf("failed to load kubeconfig: %w", loadErr)
 	}
 
-	ctxName, _, resolvedCluster, ok := k8s.ResolveContext(cfg, clusterName)
+	ctxName, _, resolvedCluster, ok := ResolveContext(cfg, clusterName)
 	if !ok {
 		return unresolvedDetection(TypeK8s, false, clusterName, cfg, "no matching kubeconfig context found"), nil
 	}
@@ -123,14 +122,14 @@ func resolveOverrideContext(cfg *clientcmdapi.Config, target Type, clusterName, 
 			return ctxName, resolvedCluster, ok
 		}
 	}
-	ctxName, _, resolvedCluster, ok := k8s.ResolveContext(cfg, clusterName)
+	ctxName, _, resolvedCluster, ok := ResolveContext(cfg, clusterName)
 	return ctxName, resolvedCluster, ok
 }
 
 func unresolvedDetection(target Type, forced bool, clusterName string, cfg *clientcmdapi.Config, reason string) Detection {
 	var dangling string
 	if strings.TrimSpace(clusterName) == "" {
-		dangling = k8s.DanglingCurrentContext(cfg)
+		dangling = DanglingCurrentContext(cfg)
 	}
 	return Detection{
 		Type:            target,
@@ -165,7 +164,7 @@ func (d *Detector) loadKubeconfig() (*clientcmdapi.Config, error) {
 	if d.KubeconfigLoader != nil {
 		return d.KubeconfigLoader()
 	}
-	return k8s.DefaultKubeconfigLoader()
+	return DefaultKubeconfigLoader()
 }
 
 func (d *Detector) runner() CommandRunner {

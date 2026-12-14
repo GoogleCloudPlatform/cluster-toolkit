@@ -205,7 +205,7 @@ variable "startup_script" {
 }
 
 variable "startup_script_path" {
-  description = "The GCS bucket or bucket path (e.g. 'gs://bucket-name', 'gs://bucket-name/path', or 'bucket-name') to use for startup scripts. If provided, the module will not create a new GCS bucket for startup scripts and will not add the VM service account to bucket_viewers; note that the underlying startup-script module still manages an authoritative roles/storage.objectViewer IAM binding on the target bucket."
+  description = "The GCS bucket or bucket path (e.g. 'gs://bucket-name', 'gs://bucket-name/path', or 'bucket-name') to use for startup scripts. If provided, the module will not create a new GCS bucket for startup scripts and will not add the Batch service account to bucket_viewers; note that the underlying startup-script module still manages an authoritative roles/storage.objectViewer IAM binding on the target bucket."
   type        = string
   default     = null
 }

@@ -47,8 +47,9 @@ func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, t
 		g.dynamicSlicingCache = make(map[string]bool)
 	}
 
-	ns := cmp.Or(strings.TrimSpace(g.namespace), "default")
+	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
 	queue := strings.TrimSpace(queueName)
+	topology = strings.ToLower(strings.TrimSpace(topology))
 	cacheKey := dynamicSlicingCacheKey(computeType, topology, ns, queue)
 	if val, ok := g.dynamicSlicingCache[cacheKey]; ok {
 		return val, nil
@@ -100,7 +101,7 @@ func confirmDynamicSlicingTopology(topology, machineType, source string) (bool, 
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName string) (bool, error) {
-	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") {
+	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") || config.AcceleratorsPerVM(requestedMachineName) != 4 {
 		return false, nil
 	}
 	hasTopos, err := g.hasSlicingTopologies()
@@ -180,7 +181,7 @@ func (g *GKEOrchestrator) checkQueueDynamicSlicing(queueName, ns, requestedMachi
 	if err != nil {
 		return false, false, classifyQueueSlicingReadErr(err, fmt.Sprintf("LocalQueue %q in namespace %q", queueName, ns))
 	}
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return false, false, fmt.Errorf("failed to query ClusterQueue %q for dynamic slicing check: %w", cqName, err)
 	}
@@ -205,7 +206,7 @@ func classifyQueueSlicingReadErr(err error, target string) error {
 	return fmt.Errorf("failed to query %s for dynamic slicing check: %w", target, err)
 }
 
-func (g *GKEOrchestrator) evaluateClusterQueueDynamicSlicing(kc KubeClient, cqObj *unstructured.Unstructured, requestedMachineName string) (active, decided bool, err error) {
+func (g *GKEOrchestrator) evaluateClusterQueueDynamicSlicing(kc k8s.KubeClient, cqObj *unstructured.Unstructured, requestedMachineName string) (active, decided bool, err error) {
 	entries := clusterQueueACEntries(cqObj)
 	tpuFlavors, hasRGs := clusterQueueTPUFlavors(cqObj)
 	accelLabel := g.GenerateGKENodeSelectorLabel(requestedMachineName)
@@ -340,7 +341,7 @@ func flavorEntryCoversTPU(fname string, fMap map[string]any, hasCohort bool) boo
 	return false
 }
 
-func (g *GKEOrchestrator) sliceACEntryCoversTPU(kc KubeClient, onFlavors []string, tpuFlavors map[string]bool, hasRGs bool, accelLabel string) (covers, decided bool, err error) {
+func (g *GKEOrchestrator) sliceACEntryCoversTPU(kc k8s.KubeClient, onFlavors []string, tpuFlavors map[string]bool, hasRGs bool, accelLabel string) (covers, decided bool, err error) {
 	if hasRGs && len(tpuFlavors) == 0 {
 		return false, true, nil
 	}
@@ -469,24 +470,29 @@ func (g *GKEOrchestrator) checkDynamicSlicingViaGKE() (bool, string) {
 }
 
 func validateTPU7xTopology(topology string, machineType string) error {
-	if topology == "" {
+	trimmed := strings.TrimSpace(topology)
+	if trimmed == "" {
 		return fmt.Errorf("topology must be specified explicitly via --topology flag for TPU 7x dynamic slicing")
 	}
-	if !config.TopologyRegex.MatchString(topology) {
-		return fmt.Errorf("invalid topology format %s", topology)
+	baseTopology, err := config.ValidateTPU7xTwistedTopology(trimmed, machineType)
+	if err != nil {
+		return err
 	}
-	return config.Validate3DTopology(topology, machineType, true)
+	if !config.TopologyRegex.MatchString(baseTopology) {
+		return fmt.Errorf("invalid topology format %s", trimmed)
+	}
+	return config.Validate3DTopology(trimmed, machineType, true)
 }
 
 func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noMatchMsg string, checked, detected *bool, match func(unstructured.Unstructured) bool) (bool, error) {
-	if !g.kueueEnabled() {
+	if !g.client.KueueEnabled() {
 		return false, nil
 	}
 	if *checked {
 		return *detected, nil
 	}
 
-	kc, err := g.requireKubeClient()
+	kc, err := g.client.RequireKubeClient()
 	if err != nil {
 		return false, fmt.Errorf("failed to query %s: %w", label, err)
 	}

@@ -33,7 +33,7 @@ from django.dispatch import receiver
 from rest_framework.authtoken.models import Token
 from django import template
 
-from .cluster_manager.utils import new_state_namespace
+from .cluster_manager.utils import new_state_namespace, validate_spack_dir
 
 register = template.Library()
 
@@ -94,6 +94,12 @@ def CIDRValidator(value):
         )
 
     return value
+
+
+def SpackDirValidator(value):  # pylint: disable=invalid-name
+    error = validate_spack_dir(value)
+    if error:
+        raise ValidationError(error)
 
 
 class Role(models.Model):
@@ -725,6 +731,7 @@ class Cluster(CloudResource):
         verbose_name="Spack directory",
         default="/opt/cluster/spack",
         help_text="Specify where Spack install applications on the cluster",
+        validators=[SpackDirValidator],
     )
     shared_fs = models.ForeignKey(
         Filesystem,

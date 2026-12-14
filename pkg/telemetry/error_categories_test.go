@@ -15,7 +15,11 @@
 package telemetry
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
 	"strings"
 	"testing"
 )
@@ -121,6 +125,211 @@ func TestUpdatedRegexAndLocalExecOrdering(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := getErrorType(errors.New(tc.msg)); got != tc.want {
 				t.Errorf("getErrorType(%q) = %s, want %s", tc.msg, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClusterDirectorErrorCategories(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  string
+		want string
+	}{
+		{
+			name: "API disabled with AccessHint",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 403 PERMISSION_DENIED: SERVICE_DISABLED\n\nThe Cluster Director API is not enabled in project \"p\".",
+			want: ErrTypeClusterDirectorApiDisabled,
+		},
+		{
+			name: "API disabled raw SERVICE_DISABLED",
+			msg:  "POST https://hypercomputecluster.googleapis.com/v1beta/projects/p/locations/us-central1/clusters: 403: SERVICE_DISABLED",
+			want: ErrTypeClusterDirectorApiDisabled,
+		},
+		{
+			name: "PERMISSION_DENIED on export",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 403 PERMISSION_DENIED: denied",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "USER_PROJECT_DENIED on inspect",
+			msg:  "could not inspect existing Cluster Director cluster \"demo\": 403: USER_PROJECT_DENIED\n\nYour account lacks `serviceusage.services.use` on quota project \"p\".",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "non-JSON 403 with Permission denied AccessHint",
+			msg:  "could not export \"demo\" to Cluster Director: 403: forbidden\n\nPermission denied in project \"p\". Check that your account can create and manage Cluster Director clusters.",
+			want: ErrTypeClusterDirectorPermissionDenied,
+		},
+		{
+			name: "UNAUTHENTICATED on update",
+			msg:  "could not update the Cluster Director export for \"demo\": 401 UNAUTHENTICATED: token expired",
+			want: ErrTypeClusterDirectorAuthFailed,
+		},
+		{
+			name: "missing ADC initializing client",
+			msg:  "could not initialize Cluster Director client: could not find Application Default Credentials, run `gcloud auth application-default login`",
+			want: ErrTypeClusterDirectorAuthFailed,
+		},
+		{
+			name: "ownership conflict",
+			msg:  "cluster \"demo\" in Cluster Director belongs to deployment \"other\", not \"demo\"; refusing to modify or delete it",
+			want: ErrTypeClusterDirectorConflict,
+		},
+		{
+			name: "LRO timeout",
+			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: timed out waiting for operation op-1: context deadline exceeded",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "HTTP client timeout",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/... failed: context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "HTTP client timeout with Client.Timeout only",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: net/http: request canceled (Client.Timeout exceeded while awaiting headers)",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "dial i/o timeout",
+			msg:  "could not export \"demo\" to Cluster Director: Post \"https://hypercomputecluster.googleapis.com/v1beta/...\": dial tcp 192.0.2.10:443: i/o timeout",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "TLS handshake timeout",
+			msg:  "could not export \"demo\" to Cluster Director: Post \"https://hypercomputecluster.googleapis.com/v1beta/...\": net/http: TLS handshake timeout",
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "LRO canceled",
+			msg:  "could not export \"demo\" to Cluster Director: export of \"demo\" did not complete: canceled waiting for operation op-1: context canceled",
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "HTTP request canceled",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: context canceled",
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "generic API validation failure",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: 400 INVALID_ARGUMENT: bad network resource",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "CD connection refused is not shadowed by Kubernetes rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: dial tcp 127.0.0.1:443: connect: connection refused",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "CD 502 Bad Gateway is not shadowed by generic HTTP rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: received unexpected HTTP status: 502 Bad Gateway",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "CD HTTP2 internal error is not shadowed by generic rule",
+			msg:  "could not export \"demo\" to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/... failed: stream error: INTERNAL_ERROR; received from peer",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "malformed export marker",
+			msg:  "could not read Cluster Director marker /tmp/demo/.ghpc/artifacts/cluster-director-export.json: invalid character 'n'",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "local marker EACCES is not misclassified as IAM permission denied",
+			msg:  "could not read Cluster Director marker /tmp/demo/.ghpc/artifacts/cluster-director-export.json: open /tmp/demo/.ghpc/artifacts/cluster-director-export.json: permission denied",
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "non-CD permission denied stays generic",
+			msg:  "permission denied error",
+			want: ErrTypePermissionDenied,
+		},
+		{
+			name: "flag conflict does not misclassify as CD failure",
+			msg:  "cannot combine --export-to-cluster-director with --only or --skip",
+			want: ErrTypeUnknown,
+		},
+		{
+			name: "unrelated error mentioning bare Cluster Director does not misclassify",
+			msg:  "invalid CLI flag documentation for Cluster Director",
+			want: ErrTypeUnknown,
+		},
+		{
+			name: "unrelated artifact error mentioning marker filename does not misclassify",
+			msg:  "failed to copy artifact cluster-director-export.json during backup",
+			want: ErrTypeUnknown,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := getErrorType(errors.New(tc.msg)); got != tc.want {
+				t.Errorf("getErrorType(%q) = %s, want %s", tc.msg, got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeTimeoutNetErr struct{ msg string }
+
+func (e fakeTimeoutNetErr) Error() string   { return e.msg }
+func (e fakeTimeoutNetErr) Timeout() bool   { return true }
+func (e fakeTimeoutNetErr) Temporary() bool { return true }
+
+func TestClusterDirectorWrappedErrorCategories(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "wrapped context.DeadlineExceeded stays CD timeout",
+			err:  fmt.Errorf("could not export %q to Cluster Director: %w", "demo", context.DeadlineExceeded),
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "wrapped context.Canceled stays CD canceled",
+			err:  fmt.Errorf("could not export %q to Cluster Director: %w", "demo", context.Canceled),
+			want: ErrTypeClusterDirectorCanceled,
+		},
+		{
+			name: "wrapped os.ErrPermission on local marker stays CD failed",
+			err:  fmt.Errorf("could not read Cluster Director marker /tmp/demo/cluster-director-export.json: %w", os.ErrPermission),
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "wrapped net.OpError connection refused stays CD failed",
+			err: fmt.Errorf("could not export %q to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: %w",
+				"demo", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}),
+			want: ErrTypeClusterDirectorFailed,
+		},
+		{
+			name: "wrapped net.Error timeout stays CD timeout",
+			err: fmt.Errorf("could not export %q to Cluster Director: POST https://hypercomputecluster.googleapis.com/v1beta/...: %w",
+				"demo", fakeTimeoutNetErr{msg: "i/o timeout"}),
+			want: ErrTypeClusterDirectorTimeout,
+		},
+		{
+			name: "non-CD wrapped context.DeadlineExceeded stays generic timeout",
+			err:  fmt.Errorf("terraform apply failed: %w", context.DeadlineExceeded),
+			want: ErrTypeTimeout,
+		},
+		{
+			name: "non-CD wrapped os.ErrPermission stays generic permission denied",
+			err:  fmt.Errorf("cannot read blueprint: %w", os.ErrPermission),
+			want: ErrTypePermissionDenied,
+		},
+		{
+			name: "non-CD wrapped net.OpError stays generic network error",
+			err:  fmt.Errorf("download failed: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}),
+			want: ErrTypeNetwork,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := getErrorType(tc.err); got != tc.want {
+				t.Errorf("getErrorType(%v) = %s, want %s", tc.err, got, tc.want)
 			}
 		})
 	}

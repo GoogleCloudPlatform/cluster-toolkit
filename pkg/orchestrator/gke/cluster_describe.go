@@ -127,7 +127,7 @@ func logRegionalFallbackWarning(clusterName, zone, region string) {
 }
 
 func (g *GKEOrchestrator) runGCloudDescribeCluster(clusterName, location, projectID string) shell.CommandResult {
-	return g.executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
+	return g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
 		"--location", location,
 		"--project", projectID,
 		"--format=json")
