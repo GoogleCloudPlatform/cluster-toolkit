@@ -55,16 +55,18 @@ Option A — Install from PyPI (installs ` + "`gcluster`" + ` on ` + "`PATH`" + 
 # Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
-gcluster init                                  # optional, inside your project directory: install packaged skills into .agents/skills/ and .claude/skills/
+gcluster init --append-instructions            # optional, inside your project directory: install agent skills into .agents/skills/ and .claude/skills/ and add the guardrail block
 ` + "```" + `
 
-Option B — Download pre-built release bundle (includes ` + "`./gcluster`" + `, ` + "`examples/`" + `, and ` + "`community/examples/`" + `; no ` + "`git clone`" + ` or ` + "`make`" + ` required):
+Option B — Download pre-built release bundle (includes ` + "`./gcluster`" + `, ` + "`examples/`" + `, ` + "`community/examples/`" + `, agent ` + "`skills/`" + `, ` + "`AGENTS.md`" + `, and ` + "`llms.txt`" + `; no ` + "`git clone`" + ` or ` + "`make`" + ` required). Extract it outside your project directory (for example ` + "`~/cluster-toolkit`" + `):
 
 ` + "```bash" + `
 # OS: linux or mac, ARCH: amd64 or arm64
 OS="linux" && ARCH="amd64"
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ./gcluster --version
+# Then, from your project directory (not inside the bundle folder), install the agent skills and guardrail block:
+# <path to cluster-toolkit>/gcluster init --append-instructions
 ` + "```" + `
 
 Option C — Clone and build from source (requires Go 1.26+ and Terraform 1.12.2+):
@@ -257,7 +259,7 @@ const llmsFullTxtHeader = `# Google Cloud Cluster Toolkit (gcluster) — Full Bl
 
 1. **Install or build ` + "`./gcluster`" + `:**
    - PyPI (Linux/macOS, or WSL2 on Windows; installs ` + "`gcluster`" + ` on ` + "`PATH`" + ` + blueprints + agent skills): ` + "`uv tool install google-cloud-cluster-toolkit`" + ` or ` + "`pipx install google-cloud-cluster-toolkit`" + ` (then optionally run ` + "`gcluster init --append-instructions`" + ` inside your project directory; on native Windows build from source with ` + "`go build -o gcluster.exe .`" + `)
-   - Pre-built bundle (includes ` + "`./gcluster`" + ` and ` + "`examples/`" + `): ` + "`mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_linux_amd64.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit`" + `
+   - Pre-built bundle (includes ` + "`./gcluster`" + `, ` + "`examples/`" + `, and agent skills): ` + "`mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_linux_amd64.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit`" + ` (then optionally run ` + "`<path to cluster-toolkit>/gcluster init --append-instructions`" + ` from your project directory, not inside the bundle folder)
    - Source checkout: ` + "`git clone https://github.com/GoogleCloudPlatform/cluster-toolkit.git && cd cluster-toolkit && make`" + `
 2. **CLI Inspection (` + "`./gcluster explain`" + `):** ` + "`./gcluster explain`" + `, ` + "`./gcluster explain <specs...>`" + ` (e.g. ` + "`./gcluster explain \"fine-tune llama 70B\"`" + ` or ` + "`./gcluster explain slurm a3u lustre`" + `), or ` + "`./gcluster explain <blueprint_or_module_path>`" + `.
 3. **Customize via ` + "`deployment.yaml`" + ` (` + "`-d`" + `):** Pass overrides (` + "`project_id`" + `, ` + "`deployment_name`" + `, ` + "`region`" + `, ` + "`zone`" + `, node counts, reservations) via ` + "`./gcluster deploy -d <deployment.yaml> <blueprint.yaml>`" + ` (include top-level ` + "`ai_assisted: true`" + ` in agent-authored deployment files). Validate/expand without deploying via ` + "`./gcluster expand <blueprint.yaml> -d <deployment.yaml> -o expanded.yaml`" + `. Never edit generated ` + "`.tf`" + ` files.

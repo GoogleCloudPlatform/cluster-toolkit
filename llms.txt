@@ -15,16 +15,18 @@ Option A — Install from PyPI (installs `gcluster` on `PATH` plus blueprints, a
 # Linux / macOS (on Windows, use WSL2 or Option C to build gcluster.exe from source)
 uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit
 gcluster --version
-gcluster init                                  # optional, inside your project directory: install packaged skills into .agents/skills/ and .claude/skills/
+gcluster init --append-instructions            # optional, inside your project directory: install agent skills into .agents/skills/ and .claude/skills/ and add the guardrail block
 ```
 
-Option B — Download pre-built release bundle (includes `./gcluster`, `examples/`, and `community/examples/`; no `git clone` or `make` required):
+Option B — Download pre-built release bundle (includes `./gcluster`, `examples/`, `community/examples/`, agent `skills/`, `AGENTS.md`, and `llms.txt`; no `git clone` or `make` required). Extract it outside your project directory (for example `~/cluster-toolkit`):
 
 ```bash
 # OS: linux or mac, ARCH: amd64 or arm64
 OS="linux" && ARCH="amd64"
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/latest/download/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ./gcluster --version
+# Then, from your project directory (not inside the bundle folder), install the agent skills and guardrail block:
+# <path to cluster-toolkit>/gcluster init --append-instructions
 ```
 
 Option C — Clone and build from source (requires Go 1.26+ and Terraform 1.12.2+):

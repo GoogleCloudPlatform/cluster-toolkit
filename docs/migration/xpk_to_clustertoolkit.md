@@ -3,7 +3,7 @@
 **Target Audience**: External Google Cloud customers currently using the `xpk` CLI tool for GKE TPU/GPU cluster deployment and AI/ML workload orchestration.
 
 > [!TIP]
-> **Automated Migration Assistance**: For users utilizing AI coding assistants (e.g., Gemini Code Assist), an automated `xpk-to-clustertoolkit` skill is available in the `skills/` directory to help translate scripts and documentation.
+> **Automated Migration Assistance**: For users utilizing AI coding assistants (e.g., Gemini Code Assist), an automated `xpk-to-clustertoolkit` skill is available to help translate scripts and documentation. To install it into your project, run `gcluster init --append-instructions` from your project directory after installing `gcluster` (see **Installing `gcluster`** below).
 >
 > [!WARNING]
 > **Experimental Tooling**: The automated migration skill is experimental. All generated blueprints and command translations should be thoroughly reviewed for correctness before execution.
@@ -70,6 +70,8 @@ ARCH="amd64"
 # Download and extract the platform-specific bundle in a single step
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${TAG}/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
 ```
+
+To use the `xpk-to-clustertoolkit` skill with an AI coding agent, run `<path to cluster-toolkit>/gcluster init --append-instructions` from your project directory (not inside the bundle folder). Release bundles from v1.111.0 onward include the agent skills.
 
 ### 🔐 Google Cloud Authentication & Environment Configuration
 
