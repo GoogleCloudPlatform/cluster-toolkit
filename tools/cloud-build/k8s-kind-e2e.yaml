@@ -14,7 +14,7 @@
 
 # Cloud Build config for the daily scheduled trigger (DAILY-k8s-kind-e2e) and
 # manual runs on unpushed local changes via:
-#   gcloud builds submit --project=hpc-toolkit-dev --config=tools/cloud-build/k8s-kind-e2e.yaml .
+#   gcloud builds submit --project=<PROJECT_ID> --config=tools/cloud-build/k8s-kind-e2e.yaml .
 #
 # Automated PR runs use PR-k8s-kind-e2e in tools/cloud-build/provision/k8s-kind-e2e.tf
 # (which embeds gce-run.sh via file() so PR branches cannot alter the Cloud Build step).
@@ -29,3 +29,5 @@ steps:
   - 'PROJECT_ID=$PROJECT_ID'
   - 'BUILD_ID=$BUILD_ID'
 timeout: 1800s
+options:
+  defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET

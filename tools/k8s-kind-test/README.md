@@ -110,26 +110,28 @@ via two triggers:
   `tools/k8s-kind-test/`, or the Cloud Build config changes. Embeds
   `tools/k8s-kind-test/gce-run.sh` via `file()` so PR branches cannot alter
   what runs on the Cloud Build worker.
-- **`DAILY-k8s-kind-e2e`:** Runs daily against `develop` (via
-  `tools/cloud-build/k8s-kind-e2e.yaml` and `./trigger-schedule`, with
-  `notify_chat_on_failure`).
+- **`DAILY-k8s-kind-e2e`:** Runs daily against `develop` in
+  `var.daily_tests_project_id` (via `tools/cloud-build/k8s-kind-e2e.yaml` and
+  `./trigger-schedule`, with `notify_chat_on_failure`).
 
 `gce-run.sh` registers a short-lived ephemeral OS Login SSH key (`--ttl=1h`),
 provisions an ephemeral Ubuntu 24.04 `e2-standard-4` GCE VM on the `default`
 VPC with `--no-service-account --no-scopes` (verified via a 404 check on the
 metadata token endpoint) and a `time-to-live` label for `tools/cleanup.sh`,
-copies the workspace over SSH, builds `./gcluster`, runs `setup-cluster.sh` and
-`run-e2e.sh` as a non-root user, and deletes the VM and SSH key on exit.
+copies the workspace over IAP SSH (`--tunnel-through-iap`), builds `./gcluster`,
+runs `setup-cluster.sh` and `run-e2e.sh` as a non-root user, and deletes the VM
+and SSH key on exit.
 
 > **Maintainer note:** Because `PR-k8s-kind-e2e` in `k8s-kind-e2e.tf` embeds
 > `gce-run.sh` via `file()`, edits to `gce-run.sh` must be tested via
 > `gcloud builds submit` below and take effect in the PR trigger after running
 > `terraform apply` in `tools/cloud-build/provision/`. Target projects must
-> allow SSH to the `default` VPC (and grant `roles/compute.osAdminLogin` if
-> switching from the legacy Cloud Build service account).
+> allow IAP SSH (`35.235.240.0/20` TCP port 22) to the `default` VPC, and the
+> Cloud Build service account needs `roles/compute.instanceAdmin.v1`,
+> `roles/compute.osAdminLogin`, and `roles/iap.tunnelResourceAccessor`.
 
 To test unpushed local changes remotely in Cloud Build:
 
 ```bash
-gcloud builds submit --project=hpc-toolkit-dev --config=tools/cloud-build/k8s-kind-e2e.yaml .
+gcloud builds submit --project=<PROJECT_ID> --config=tools/cloud-build/k8s-kind-e2e.yaml .
 ```

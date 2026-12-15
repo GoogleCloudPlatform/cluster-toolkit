@@ -64,8 +64,12 @@ resource "google_cloudbuild_trigger" "pr_k8s_kind_e2e" {
 
 resource "google_cloudbuild_trigger" "daily_k8s_kind_e2e" {
   name        = "DAILY-k8s-kind-e2e"
+  project     = var.daily_tests_project_id
   description = "Runs the hermetic kind Kubernetes integration test for gcluster job against develop daily"
   tags        = [local.notify_chat_tag]
+  # For projects with BYOSA enforced, export TF_VAR_daily_tests_service_account
+  # using a service account with compute.instanceAdmin.v1, compute.osAdminLogin, and iap.tunnelResourceAccessor.
+  service_account = var.daily_tests_service_account
 
   git_file_source {
     path      = "tools/cloud-build/k8s-kind-e2e.yaml"

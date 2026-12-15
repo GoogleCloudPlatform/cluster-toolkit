@@ -131,6 +131,7 @@ fi
 SSH_OPTS=(
 	"--project=${PROJECT_ID}"
 	"--zone=${CREATED_ZONE}"
+	"--tunnel-through-iap"
 	"--quiet"
 	"--ssh-key-file=${SSH_KEY_DIR}/id_ed25519"
 	"--ssh-flag=-o ConnectTimeout=10"
