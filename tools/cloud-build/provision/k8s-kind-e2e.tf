@@ -62,14 +62,36 @@ resource "google_cloudbuild_trigger" "pr_k8s_kind_e2e" {
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
 }
 
+variable "daily_k8s_kind_service_account" {
+  description = "Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for `DAILY-k8s-kind-e2e` in `var.daily_tests_project_id` (defaults to `projects/<daily_tests_project_id>/serviceAccounts/k8s-kind-e2e-runner@<daily_tests_project_id>.iam.gserviceaccount.com` when null; requires project-level `roles/compute.instanceAdmin.v1`, `roles/compute.osAdminLogin`, `roles/iap.tunnelResourceAccessor`, and `roles/logging.logWriter`, plus write access to the regional logs bucket or `roles/cloudbuild.builds.builder`; see `provision/README.md`)."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.daily_k8s_kind_service_account == null || (
+      can(regex("^projects/([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)/serviceAccounts/[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", var.daily_k8s_kind_service_account)) &&
+      !can(regex("(/serviceAccounts/service-[0-9]+@|@gcp-sa-)", var.daily_k8s_kind_service_account))
+    )
+    error_message = "daily_k8s_kind_service_account must be null or a custom IAM service account resource name (projects/<project>/serviceAccounts/<name>@<project>.iam.gserviceaccount.com); default and Google-managed service accounts are rejected."
+  }
+}
+
+locals {
+  daily_k8s_kind_service_account = coalesce(
+    var.daily_k8s_kind_service_account,
+    "projects/${var.daily_tests_project_id}/serviceAccounts/k8s-kind-e2e-runner@${var.daily_tests_project_id}.iam.gserviceaccount.com",
+  )
+}
+
 resource "google_cloudbuild_trigger" "daily_k8s_kind_e2e" {
   name        = "DAILY-k8s-kind-e2e"
   project     = var.daily_tests_project_id
   description = "Runs the hermetic kind Kubernetes integration test for gcluster job against develop daily"
   tags        = [local.notify_chat_tag]
-  # For projects with BYOSA enforced, export TF_VAR_daily_tests_service_account
-  # using a service account with compute.instanceAdmin.v1, compute.osAdminLogin, and iap.tunnelResourceAccessor.
-  service_account = var.daily_tests_service_account
+  # Dedicated SA decoupled from var.daily_tests_service_account. Requires
+  # compute.instanceAdmin.v1, compute.osAdminLogin, iap.tunnelResourceAccessor,
+  # and logging.logWriter plus regional logs bucket write access (or cloudbuild.builds.builder).
+  service_account = local.daily_k8s_kind_service_account
 
   git_file_source {
     path      = "tools/cloud-build/k8s-kind-e2e.yaml"

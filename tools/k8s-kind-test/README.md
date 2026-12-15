@@ -112,7 +112,10 @@ via two triggers:
   what runs on the Cloud Build worker.
 - **`DAILY-k8s-kind-e2e`:** Runs daily against `develop` in
   `var.daily_tests_project_id` (via `tools/cloud-build/k8s-kind-e2e.yaml` and
-  `./trigger-schedule`, with `notify_chat_on_failure`).
+  `./trigger-schedule`, with `notify_chat_on_failure`) using the dedicated
+  `k8s-kind-e2e-runner` service account (override with
+  `TF_VAR_daily_k8s_kind_service_account`; see
+  `tools/cloud-build/provision/README.md`).
 
 `gce-run.sh` registers a short-lived ephemeral OS Login SSH key (`--ttl=1h`),
 provisions an ephemeral Ubuntu 24.04 `e2-standard-4` GCE VM on the `default`
@@ -128,10 +131,16 @@ and SSH key on exit.
 > `terraform apply` in `tools/cloud-build/provision/`. Target projects must
 > allow IAP SSH (`35.235.240.0/20` TCP port 22) to the `default` VPC, and the
 > Cloud Build service account needs `roles/compute.instanceAdmin.v1`,
-> `roles/compute.osAdminLogin`, and `roles/iap.tunnelResourceAccessor`.
+> `roles/compute.osAdminLogin`, and `roles/iap.tunnelResourceAccessor`. When
+> using a custom service account with `REGIONAL_USER_OWNED_BUCKET`, it also
+> needs `roles/logging.logWriter` plus write access to the regional logs bucket
+> (or `roles/cloudbuild.builds.builder`).
 
 To test unpushed local changes remotely in Cloud Build:
 
 ```bash
 gcloud builds submit --project=<PROJECT_ID> --config=tools/cloud-build/k8s-kind-e2e.yaml .
 ```
+
+In projects that require a custom service account (BYOSA), also pass
+`--service-account=projects/<PROJECT_ID>/serviceAccounts/<SA_EMAIL>`.
