@@ -2452,3 +2452,27 @@ func TestClearQueueIfKueueDisabledAndRenderLocalQueue(t *testing.T) {
 		t.Errorf("RequiredResourceLabel mismatch")
 	}
 }
+
+func TestWaitForKueueWebhookFast_NilRolloutForbiddenFailsOpen(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"kubectl rollout status": {{ExitCode: 1, Stderr: "Error from server (Forbidden): forbidden"}},
+	})
+	c := newMockedTestClient(mockExec)
+	c.KubeClient = &k8stest.MockKubeClient{
+		ListErrs: map[string]error{
+			"endpointslices": apierrors.NewForbidden(EndpointSliceGVR.GroupResource(), "kueue-webhook-service", errors.New("forbidden")),
+		},
+	}
+	if err := c.waitForKueueWebhookFast(nil); err != nil {
+		t.Fatalf("waitForKueueWebhookFast(nil) on rollout 403 err = %v, want nil", err)
+	}
+	rolloutCalls := 0
+	for _, call := range mockExec.Calls {
+		if strings.Contains(call, "kubectl rollout status") {
+			rolloutCalls++
+		}
+	}
+	if rolloutCalls != 1 {
+		t.Errorf("direct waitForKueueWebhookFast(nil) rollout calls = %d, want 1 (calls=%v)", rolloutCalls, mockExec.Calls)
+	}
+}

@@ -157,7 +157,7 @@ variable "kueue" {
   description = "Install and configure [Kueue](https://kueue.sigs.k8s.io/docs/overview/) workload scheduler. Custom Helm chart values (such as managerConfig.controllerManagerConfigYaml and controllerManager.featureGates) can be provided with helm_values_path (and helm_values_template_vars for template files). A post-install configuration yaml/template file (for example ClusterQueue, LocalQueue, and ResourceFlavor manifests) can be provided with config_path (and config_template_vars)."
   type = object({
     # ATTENTION: If you update the KUEUE's default version below, please also update the corresponding
-    # defaultKueueVersion constant in pkg/orchestrator/gke/infra_manager.go (note the 'v' prefix there)
+    # DefaultKueueVersion constant in pkg/orchestrator/k8s/kueue.go (note the 'v' prefix there)
     # and keep kueue/kueue-manager-config.yaml in sync with the chart's default managerConfig.controllerManagerConfigYaml.
     version                         = optional(string, "0.19.6")
     install                         = optional(bool, false)

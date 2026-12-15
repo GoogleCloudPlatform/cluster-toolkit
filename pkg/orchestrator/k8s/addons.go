@@ -688,6 +688,9 @@ func WriteGeneratedManifest(manifests []byte, filename string) (string, error) {
 	if err := os.WriteFile(filePath, manifests, 0600); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
 	}
+	if err := os.Chmod(filePath, 0600); err != nil {
+		return "", fmt.Errorf("failed to set permissions on %s: %w", filePath, err)
+	}
 	logging.Info("Manifests saved to %s", filePath)
 	return filePath, nil
 }

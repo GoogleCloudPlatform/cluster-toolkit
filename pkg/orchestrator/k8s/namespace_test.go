@@ -193,7 +193,7 @@ func TestValidateNamespaceExists(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Mirrors SubmitJob, which seeds g.namespace from job.GKENamespace.
+			// Mirrors SubmitJob, which seeds c.Namespace from job.GKENamespace.
 			orch := newTestClient(func(o *Client) {
 				o.KubeClient = tt.kubeClient
 				o.Namespace = tt.namespace
@@ -212,6 +212,22 @@ func TestValidateNamespaceExists(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("validateTargetNamespaceExists pins --context in remediation hint", func(t *testing.T) {
+		orch := newTestClient(func(o *Client) {
+			o.Namespace = "missing-ns"
+			o.KubeContext = "gke_proj_us-central1_clus"
+			o.KubeClient = &k8stest.MockKubeClient{
+				GetFunc: func(gvr schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+					return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+				},
+			}
+		})
+		err := orch.ValidateTargetNamespaceExists("clus", "us-central1", "proj")
+		if err == nil || !strings.Contains(err.Error(), "kubectl --context gke_proj_us-central1_clus create namespace missing-ns") {
+			t.Fatalf("ValidateTargetNamespaceExists() err = %v, want pinned kubectl create namespace hint", err)
+		}
+	})
 }
 
 // With a pinned context the namespace comes from that context, not from a cluster-name lookup.

@@ -672,7 +672,7 @@ func (c *Client) teardownElapsed(start time.Time, simulatedElapsed time.Duration
 
 // waitForOwnedSlicesTeardown waits (bounded, default 120s) after deleting a JobSet for any
 // dynamically provisioned slice.tpu.google.com Slice CRs owned by the workload to be reclaimed
-// by slice-provisioner's finalizer. Uses g.kubeClient directly (zero subprocesses) and never
+// by slice-provisioner's finalizer. Uses c.KubeClient directly (zero subprocesses) and never
 // deletes Slice CRs directly.
 func (c *Client) waitForOwnedSlicesTeardown(ns, workloadName string) {
 	if !c.canPollTPUSliceTeardown(workloadName) {

@@ -2066,6 +2066,25 @@ func TestWriteGeneratedManifest_SecurityAndPerms(t *testing.T) {
 		t.Errorf("WriteGeneratedManifest file mode = %04o, want 0600", perm)
 	}
 
+	// Overwriting a pre-existing 0644 file (e.g., from an older gcluster version) must tighten it to 0600.
+	legacyPath := filepath.Join(filepath.Dir(path), "legacy.yaml")
+	if err := os.WriteFile(legacyPath, []byte("old: true\n"), 0644); err != nil {
+		t.Fatalf("pre-create legacy.yaml err = %v", err)
+	}
+	if err := os.Chmod(legacyPath, 0644); err != nil {
+		t.Fatalf("chmod legacy.yaml to 0644 err = %v", err)
+	}
+	if _, err := WriteGeneratedManifest([]byte("kind: ConfigMap\n"), "legacy.yaml"); err != nil {
+		t.Fatalf("WriteGeneratedManifest(legacy.yaml) err = %v", err)
+	}
+	legacyInfo, err := os.Stat(legacyPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) err = %v", legacyPath, err)
+	}
+	if perm := legacyInfo.Mode().Perm(); perm != 0600 {
+		t.Errorf("WriteGeneratedManifest overwrite mode = %04o, want 0600", perm)
+	}
+
 	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	if err := c.ReplaceManifests([]byte("kind: ConfigMap\n"), "../escape.yaml"); err == nil {
 		t.Errorf("ReplaceManifests(traversal) succeeded, want error")
@@ -2204,6 +2223,35 @@ func TestProbeURLConnectivity_RetryAndCaptivePortal(t *testing.T) {
 	t.Cleanup(portal.Close)
 	if probeURLConnectivity(context.Background(), portal.URL, time.Second, time.Millisecond) || portalAttempts != 1 {
 		t.Fatalf("captive portal redirect must return offline without retry (attempts=%d)", portalAttempts)
+	}
+}
+
+func TestResolveForbiddenAddonPresence_PreservesConfirmed200CRD(t *testing.T) {
+	t.Parallel()
+	crd, comp := resolveForbiddenAddonPresence(false, true, false, true, true)
+	if !crd || comp {
+		t.Errorf("resolveForbiddenAddonPresence(present=false, crd200, dep403) = (%v, %v), want (true, false) for Partial", crd, comp)
+	}
+}
+
+func TestDiscoveredControllerGPUResources_CustomVendorCaseConsistency(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(func(o *Client) {
+		o.Inventory = &Inventory{
+			LabelScheme: SchemeGeneric,
+			PoolNames:   []string{"amd-upper", "custom", "gke-sys", "nv-upper"},
+			Pools: map[string]PoolCapacity{
+				"amd-upper": {IsGPU: true, GPUResourceName: "AMD.COM/GPU", GPUsPerNode: 8},
+				"custom":    {IsGPU: true, GPUResourceName: "vendor.example.com/CustomGPU", GPUsPerNode: 4},
+				"gke-sys":   {IsGPU: true, GPUResourceName: strings.ToUpper(GKESystemTaintKey), GPUsPerNode: 1},
+				"nv-upper":  {IsGPU: true, GPUResourceName: "NVIDIA.COM/GPU", GPUsPerNode: 8},
+			},
+		}
+	})
+	got := c.discoveredControllerGPUResources()
+	want := []string{"amd.com/gpu", "vendor.example.com/CustomGPU"}
+	if !slices.Equal(got, want) {
+		t.Errorf("discoveredControllerGPUResources() = %v, want %v", got, want)
 	}
 }
 

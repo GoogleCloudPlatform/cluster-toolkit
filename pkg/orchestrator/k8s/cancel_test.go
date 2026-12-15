@@ -603,6 +603,29 @@ func TestWaitForOwnedSlicesTeardownIfNeeded(t *testing.T) {
 		}
 	})
 
+	t.Run("persistent_transient_error_times_out_cleanly", func(t *testing.T) {
+		var totalSlept time.Duration
+		kc := &cancelPollingSliceClient{
+			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
+			listSlices: func(schema.GroupVersionResource, string) ([]unstructured.Unstructured, error) {
+				return nil, errors.New("503 down")
+			},
+		}
+		readLogs, restore := logging.CaptureForTesting(t)
+		defer restore()
+		c := newTestClient(func(o *Client) {
+			o.KubeClient = kc
+			o.SliceTeardownTimeout = 15 * time.Second
+			o.SliceTeardownInterval = 5 * time.Second
+			o.SleepFunc = func(d time.Duration) { totalSlept += d }
+		})
+		c.waitForOwnedSlicesTeardownIfNeeded("ml", "down-job", true)
+		infoLogs, errLogs := readLogs()
+		if totalSlept != 15*time.Second || !strings.Contains(infoLogs+errLogs, "Timed out after 15s polling TPU Slice teardown") {
+			t.Errorf("slept=%v logs=%q/%q, want 15s timeout warning", totalSlept, infoLogs, errLogs)
+		}
+	})
+
 	t.Run("times out after 120s with throttled wait logs", func(t *testing.T) {
 		var totalSlept time.Duration
 		kc := &cancelPollingSliceClient{
@@ -675,6 +698,16 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 		c.waitForOwnedSlicesTeardownIfNeeded("ml", "gke-job", false)
 		if polls != 1 {
 			t.Fatalf("allowProbe=false with TPUSliceAPIPresent=true polled %d times, want 1", polls)
+		}
+	})
+
+	t.Run("generic_scheme_override_skips_teardown_polling", func(t *testing.T) {
+		t.Setenv(LabelSchemeEnvVar, "generic")
+		c := newTestClient(func(o *Client) {
+			o.KubeClient = &k8stest.MockKubeClient{Namespace: "ml"}
+		})
+		if c.canPollTPUSliceTeardown("any-job") {
+			t.Errorf("canPollTPUSliceTeardown() = true under GCLUSTER_LABEL_SCHEME=generic, want false")
 		}
 	})
 }

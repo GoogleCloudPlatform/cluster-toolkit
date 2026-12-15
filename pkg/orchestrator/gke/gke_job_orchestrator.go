@@ -61,10 +61,6 @@ func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
 	g.resetOwnedClusterAPICaches()
 }
 
-func (g *GKEOrchestrator) HasAPIGroupVersion(groupVersion string) (bool, error) {
-	return g.client.HasAPIGroupVersion(groupVersion)
-}
-
 func (g *GKEOrchestrator) DiscoverK8sInventory() (*k8s.Inventory, error) {
 	return g.client.DiscoverK8sInventory()
 }

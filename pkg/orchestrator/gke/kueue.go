@@ -215,12 +215,6 @@ func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) err
 	return nil
 }
 
-// DeleteAllKueueResources deletes all Kueue custom resources, CRDs, and deployment, clearing GKE and K8s caches.
-func (g *GKEOrchestrator) DeleteAllKueueResources() error {
-	defer g.resetOwnedClusterAPICaches()
-	return g.client.DeleteAllKueueResources()
-}
-
 func (g *GKEOrchestrator) validatePriorityClassForMode(requested string) error {
 	if requested == "" {
 		return nil
