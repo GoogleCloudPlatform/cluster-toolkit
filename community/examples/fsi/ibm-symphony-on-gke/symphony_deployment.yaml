@@ -28,6 +28,7 @@ vars:
   zone: us-central1-c
 
   # Authorized CIDR for kubectl/API server access (use 0.0.0.0/0 or specific CIDR)
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr: 0.0.0.0/0
 
   sym_installer: sym-7.3.2.0_x86_64.bin

@@ -73,7 +73,7 @@ This section guides you through the cluster creation process, ensuring that your
    * `num_slices`: the number of TPU slices to create.
    * `compute_machine_type`: the machine type of the TPU.
    * `tpu_topology`: the TPU placement topology for pod slice node pool.
-   * `authorized_cidr`: The IP address range that you want to allow to connect with the cluster. This CIDR block must include the IP address of the machine to call Terraform.
+   * `authorized_cidr`: The IP address range(s) that you want to allow to connect with the cluster (accepts a single CIDR, comma-separated CIDRs, or a YAML list). This must include the IP address of the machine to call Terraform.
    * `reservation_affinity`: the reservation settings (by default, specify the reservation name under Option 1, or uncomment an alternative consumption model such as DWS Flex Start, DWS Flex Start + Queued Provisioning, Spot, or On-Demand).
 
     > **Note:** The `static_node_count` is now automatically calculated from `compute_machine_type`, `num_slices` and `tpu_topology`. It is derived using the formula: `(total_chips_in_topology / chips_per_machine)`.

@@ -16,6 +16,8 @@
 vars:
   project_id: YOUR_PROJECT
   deployment_name: agw-demo
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr: YOUR_IP/32
 
   # Optional: select a model available to your project.

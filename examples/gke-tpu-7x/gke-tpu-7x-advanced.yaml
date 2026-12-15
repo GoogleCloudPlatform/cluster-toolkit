@@ -41,6 +41,7 @@ vars:
   # Cidr block containing the IP of the machine calling terraform.
   # To allow all (IAM restrictions still enforced), use 0.0.0.0/0
   # To allow only your IP address, use <YOUR-IP-ADDRESS>/32
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # Consumption model variables
@@ -197,9 +198,7 @@ deployment_groups:
       enable_ml_diagnostics: true
       enable_ml_diagnostics_daemon: $(vars.enable_ml_diagnostics_daemon)
       namespace: $(vars.user_namespace)
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr) # Allows your machine to run the kubectl command. Required for multi network setup.
       # Cluster versions cannot be updated through the toolkit after creation
       # Please manage cluster version from the Google Cloud Console directly
       version_prefix: "1.36."

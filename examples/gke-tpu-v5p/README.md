@@ -70,7 +70,7 @@ This section guides you through the cluster creation process, ensuring that your
    * `num_slices`: the number of TPU slices to create.
    * `compute_machine_type`: the machine type of the TPU (e.g., `ct5p-hightpu-4t`).
    * `tpu_topology`: the TPU placement topology for the pod slice node pool (e.g., `2x2x2`).
-   * `authorized_cidr`: The IP address range that you want to allow to connect with the cluster. This CIDR block must include the IP address of the machine running Terraform.
+   * `authorized_cidr`: The IP address range(s) that you want to allow to connect with the cluster (accepts a single CIDR, comma-separated CIDRs, or a YAML list). This must include the IP address of the machine running Terraform.
    * `reservation_affinity`: the reservation settings (by default, specify the reservation name under Option 1, or uncomment an alternative consumption model such as DWS Flex Start, DWS Flex Start + Queued Provisioning, Spot, or On-Demand).
    * `user_namespace`: The Kubernetes service account namespace where your TPU workloads will run (defaults to `default`).
 

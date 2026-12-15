@@ -21,6 +21,8 @@ vars:
   region: us-central1
   zones:
   - us-central1-a
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:  # <your-ip-address>/32
   gcp_public_cidrs_access_enabled: false
   exporter_pod_monitoring_path: $(ghpc_stage("./exporter-pod-monitoring.yaml"))
@@ -78,9 +80,7 @@ deployment_groups:
     settings:
       enable_private_endpoint: false
       gcp_public_cidrs_access_enabled: $(vars.gcp_public_cidrs_access_enabled)
-      master_authorized_networks:
-      - display_name: deployment-machine
-        cidr_block: $(vars.authorized_cidr)
+      authorized_cidrs: $(vars.authorized_cidr)
       system_node_pool_enabled: false
       configure_workload_identity_sa: true
     outputs: [instructions]

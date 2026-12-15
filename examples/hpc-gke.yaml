@@ -21,6 +21,8 @@ vars:
   deployment_name: cluster-01
   region: us-central1
   gcp_public_cidrs_access_enabled: false
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:  # <your-ip-address>/32
   # Optional overrides (defaults shown)
   # Machine type for the compute node pool.
@@ -78,9 +80,7 @@ deployment_groups:
       enable_private_endpoint: false  # Allows for access from authorized public IPs
       gcp_public_cidrs_access_enabled: $(vars.gcp_public_cidrs_access_enabled)
       configure_workload_identity_sa: true
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: "external-network"
+      authorized_cidrs: $(vars.authorized_cidr)
     outputs: [instructions]
 
   - id: compute_pool

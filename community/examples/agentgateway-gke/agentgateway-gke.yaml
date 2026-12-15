@@ -27,6 +27,7 @@ vars:
   region: us-central1
 
   # Deployment runner public IP, for example 203.0.113.1/32.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # Select a GKE version matching this prefix in the REGULAR release channel.
@@ -121,9 +122,7 @@ deployment_groups:
       enable_private_nodes: true
       enable_private_endpoint: false
       gcp_public_cidrs_access_enabled: false
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: deployment-runner
+      authorized_cidrs: $(vars.authorized_cidr)
       system_node_pool_machine_type: e2-standard-4
       system_node_pool_disk_type: pd-balanced
       system_node_pool_disk_size_gb: 50
