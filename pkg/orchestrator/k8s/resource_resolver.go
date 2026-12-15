@@ -863,7 +863,7 @@ func (c *Client) ResolveK8sMachineType(computeType string, nodeConstraint map[st
 	if norm, ok := NormalizeGPUResourceName(trimmed); ok {
 		return c.preferK8sPoolMachineType(norm, norm)
 	}
-	if mapped, ok := config.AcceleratorShorthandMap[lower]; ok {
+	if mapped, ok := config.GetMachineMappings().AcceleratorShorthandMap[lower]; ok {
 		if DefaultTPUHardwareResolver.IsTPUMachine(mapped) {
 			if fromSlice := c.resolveShorthandFromNamedSlices(lower, nodeConstraint); fromSlice != "" {
 				return fromSlice

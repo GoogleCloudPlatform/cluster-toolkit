@@ -49,53 +49,6 @@ var tpu3DConstraintsMap = map[string]tpu3DConstraints{
 var valid2DTPUFamilies = []string{"ct6e", "ct5lp", "ct5l", "v5litepod", "v5-lite", "v5e", "v6e"}
 var valid3DTPUFamilies = []string{"v4", "v5p", "ct4p", "ct5p", "tpu7"}
 
-// AcceleratorShorthandMap maps shorthand names to full machine types.
-// The shorthand notation generally follows the pattern <accelerator>-<suffix>.
-// For TPU v4, the suffix represents the total number of CORES (e.g., "v4-8" has 8 cores = 4 chips).
-// For TPU v5 and v6, the suffix represents the total number of CHIPS (e.g., "v5litepod-8" has 8 chips).
-var AcceleratorShorthandMap = map[string]string{
-	// GPU mappings
-	"l4-1":             "g2-standard-12",
-	"l4-2":             "g2-standard-24",
-	"l4-4":             "g2-standard-48",
-	"l4-8":             "g2-standard-96",
-	"rtx-6000-1":       "g4-standard-48",
-	"rtx-6000-2":       "g4-standard-96",
-	"rtx-6000-4":       "g4-standard-192",
-	"rtx-6000-8":       "g4-standard-384",
-	"a100-40gb-1":      "a2-highgpu-1g",
-	"a100-40gb-2":      "a2-highgpu-2g",
-	"a100-40gb-4":      "a2-highgpu-4g",
-	"a100-40gb-8":      "a2-highgpu-8g",
-	"a2-megagpu-16g":   "a2-megagpu-16g",
-	"a100-80gb-1":      "a2-ultragpu-1g",
-	"a100-80gb-2":      "a2-ultragpu-2g",
-	"a100-80gb-4":      "a2-ultragpu-4g",
-	"a100-80gb-8":      "a2-ultragpu-8g",
-	"h100-80gb-1":      "a3-highgpu-1g",
-	"h100-80gb-2":      "a3-highgpu-2g",
-	"h100-80gb-4":      "a3-highgpu-4g",
-	"h100-80gb-8":      "a3-highgpu-8g",
-	"h100-mega-80gb-8": "a3-megagpu-8g",
-	"h200-141gb-8":     "a3-ultragpu-8g",
-	"b200-8":           "a4-highgpu-8g",
-	"gb200-4":          "a4x-highgpu-4g",
-
-	// TPU mappings (slice shorthands to default host machine types)
-	"v4-8":        "ct4p-hightpu-4t",
-	"v5p-8":       "ct5p-hightpu-4t",
-	"v5litepod-1": "ct5lp-hightpu-1t",
-	"v5litepod-4": "ct5lp-hightpu-4t",
-	"v5litepod-8": "ct5lp-hightpu-8t",
-	"v5e-1":       "ct5lp-hightpu-1t",
-	"v5e-4":       "ct5lp-hightpu-4t",
-	"v5e-8":       "ct5lp-hightpu-8t",
-	"v6e-1":       "ct6e-standard-1t",
-	"v6e-4":       "ct6e-standard-4t",
-	"v6e-8":       "ct6e-standard-8t",
-	"tpu7x":       "tpu7x-standard-4t",
-}
-
 // ValidGPUAccelerators lists valid GPU accelerator types.
 var ValidGPUAccelerators = map[string]bool{
 	"nvidia-l4":             true,
@@ -392,10 +345,15 @@ func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM i
 	return totalAccelerators / acceleratorsPerVM, nil
 }
 
-// ResolveMachineType returns the full machine type for a given accelerator shorthand.
-// If not found in map, it returns the input string.
+// ResolveMachineType returns the full machine type for a given accelerator shorthand
+// from pkg/config/machine_mappings.json (the single source of truth; add new shorthands
+// there, accessed via GetMachineMappings().AcceleratorShorthandMap).
+// The shorthand notation generally follows the pattern <accelerator>-<suffix>.
+// For TPU v4, the suffix represents the total number of CORES (e.g., "v4-8" has 8 cores = 4 chips).
+// For TPU v5 and v6, the suffix represents the total number of CHIPS (e.g., "v5litepod-8" has 8 chips).
+// If not found in the map, it returns the input string.
 func ResolveMachineType(acceleratorType string) string {
-	if machineType, exists := AcceleratorShorthandMap[strings.ToLower(strings.TrimSpace(acceleratorType))]; exists {
+	if machineType, exists := GetMachineMappings().AcceleratorShorthandMap[strings.ToLower(strings.TrimSpace(acceleratorType))]; exists {
 		return machineType
 	}
 	return acceleratorType
@@ -436,7 +394,7 @@ func IsTPU(acceleratorType string) bool {
 func GetCandidatesForShorthand(shorthand string) []string {
 	var candidates []string
 	shorthandLower := strings.ToLower(shorthand)
-	for k, v := range AcceleratorShorthandMap {
+	for k, v := range GetMachineMappings().AcceleratorShorthandMap {
 		if strings.HasPrefix(strings.ToLower(k), shorthandLower) {
 			candidates = append(candidates, v)
 		}

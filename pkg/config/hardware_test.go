@@ -15,6 +15,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -512,6 +513,10 @@ func TestResolveMachineType(t *testing.T) {
 		{"v5e-8", "ct5lp-hightpu-8t"},
 		{"v5e-4", "ct5lp-hightpu-4t"},
 		{"l4-1", "g2-standard-12"},
+		{"rtx-6000-1/8", "g4-standard-6"},
+		{"rtx-6000-1/4", "g4-standard-12"},
+		{"rtx-6000-1/2", "g4-standard-24"},
+		{"rtx-6000-1", "g4-standard-48"},
 		{"unknown", "unknown"},
 		{"ct4p-hightpu-4t", "ct4p-hightpu-4t"},
 	}
@@ -533,6 +538,7 @@ func TestGetCandidatesForShorthand(t *testing.T) {
 		{"v4", []string{"ct4p-hightpu-4t"}},
 		{"v5p", []string{"ct5p-hightpu-4t"}},
 		{"l4", []string{"g2-standard-12", "g2-standard-24", "g2-standard-48", "g2-standard-96"}},
+		{"rtx", []string{"g4-standard-12", "g4-standard-192", "g4-standard-24", "g4-standard-384", "g4-standard-48", "g4-standard-6", "g4-standard-96"}},
 		{"unknown", nil},
 	}
 	for _, tt := range tests {
@@ -1104,5 +1110,46 @@ func TestExpandHardwareSettings_TypedNullPoliciesDoNotPanic(t *testing.T) {
 	}
 	if topo, ok := ExtractTopology(Blueprint{}, mod); ok || topo != "" {
 		t.Errorf("ExtractTopology() with typed-null policies = (%q, %v), want (\"\", false)", topo, ok)
+	}
+}
+
+func TestAllJSONShorthandsResolve(t *testing.T) {
+	t.Parallel()
+	var raw struct {
+		AcceleratorShorthandMap map[string]string `json:"accelerator_shorthand_map"`
+	}
+	if err := json.Unmarshal(machineMappingsJSON, &raw); err != nil {
+		t.Fatalf("failed to unmarshal embedded machine_mappings.json: %v", err)
+	}
+	if len(raw.AcceleratorShorthandMap) == 0 {
+		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
+	}
+	shorthands := GetMachineMappings().AcceleratorShorthandMap
+	if len(shorthands) != len(raw.AcceleratorShorthandMap) {
+		t.Fatalf("len(GetMachineMappings().AcceleratorShorthandMap) = %d, want %d (matching machine_mappings.json)",
+			len(shorthands), len(raw.AcceleratorShorthandMap))
+	}
+
+	for shorthand, wantMachineType := range raw.AcceleratorShorthandMap {
+		t.Run(shorthand, func(t *testing.T) {
+			if shorthand == "" || shorthand != strings.ToLower(strings.TrimSpace(shorthand)) {
+				t.Errorf("JSON shorthand key %q must be non-empty, trimmed, and lowercase", shorthand)
+			}
+			if wantMachineType == "" || wantMachineType != strings.ToLower(strings.TrimSpace(wantMachineType)) {
+				t.Errorf("JSON machine type %q for shorthand %q must be non-empty, trimmed, and lowercase", wantMachineType, shorthand)
+			}
+			if got := ResolveMachineType(shorthand); got != wantMachineType {
+				t.Errorf("ResolveMachineType(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+			if got := ResolveMachineType(strings.ToUpper(shorthand)); got != wantMachineType {
+				t.Errorf("ResolveMachineType(%q) = %q, want %q", strings.ToUpper(shorthand), got, wantMachineType)
+			}
+			if got := shorthands[shorthand]; got != wantMachineType {
+				t.Errorf("GetMachineMappings().AcceleratorShorthandMap[%q] = %q, want %q", shorthand, got, wantMachineType)
+			}
+			if !IsKnownAccelerator(shorthand) {
+				t.Errorf("IsKnownAccelerator(%q) = false, want true", shorthand)
+			}
+		})
 	}
 }

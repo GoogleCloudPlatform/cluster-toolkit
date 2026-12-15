@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -68,6 +69,21 @@ func TestResolveMachineName(t *testing.T) {
 			acceleratorType: "tpu7x",
 			wantMachineName: "tpu7x-standard-4t",
 		},
+		{
+			name:            "RTX 6000 1/8 shorthand mapping",
+			acceleratorType: "rtx-6000-1/8",
+			wantMachineName: "g4-standard-6",
+		},
+		{
+			name:            "RTX 6000 1/4 shorthand mapping",
+			acceleratorType: "rtx-6000-1/4",
+			wantMachineName: "g4-standard-12",
+		},
+		{
+			name:            "RTX 6000 1/2 shorthand mapping",
+			acceleratorType: "rtx-6000-1/2",
+			wantMachineName: "g4-standard-24",
+		},
 	}
 
 	g := newTestGKEOrchestrator(nil)
@@ -82,6 +98,101 @@ func TestResolveMachineName(t *testing.T) {
 			if !tt.wantErr && got != tt.wantMachineName {
 				t.Errorf("resolveMachineName() = %v, want %v", got, tt.wantMachineName)
 			}
+		})
+	}
+}
+
+func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
+	mappings := config.GetMachineMappings()
+	if len(mappings.AcceleratorShorthandMap) == 0 {
+		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
+	}
+
+	g := newTestGKEOrchestrator(nil)
+	k8sOrc := newTestGKEOrchestrator(nil)
+	setTestMode(k8sOrc, orchestrator.TypeK8s)
+
+	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
+		t.Run(shorthand, func(t *testing.T) {
+			got, err := g.resolveMachineName(shorthand)
+			if err != nil {
+				t.Fatalf("resolveMachineName(%q) unexpected error: %v", shorthand, err)
+			}
+			if got != wantMachineType {
+				t.Errorf("resolveMachineName(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+			gotJob, err := g.resolveJobMachineType(shorthand, "", "", false)
+			if err != nil {
+				t.Fatalf("resolveJobMachineType(%q) unexpected error: %v", shorthand, err)
+			}
+			if gotJob != wantMachineType {
+				t.Errorf("resolveJobMachineType(%q) = %q, want %q", shorthand, gotJob, wantMachineType)
+			}
+			if gotK8s := k8sOrc.client.ResolveK8sMachineType(shorthand, nil); gotK8s != wantMachineType {
+				t.Errorf("ResolveK8sMachineType(%q) = %q, want %q", shorthand, gotK8s, wantMachineType)
+			}
+		})
+	}
+}
+
+func assertFractionalRTX6000K8sExplicit(t *testing.T, computeType, wantMachine string) {
+	t.Helper()
+	readLogs, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	k8sOrc := newTestGKEOrchestrator(nil)
+	setTestMode(k8sOrc, orchestrator.TypeK8s)
+	k8sOrc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
+	job := orchestrator.JobDefinition{ComputeType: computeType}
+
+	profile, isDyn, isStatic, err := k8sOrc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements(%q) in TypeK8s explicit mode unexpected error: %v", computeType, err)
+	}
+	if job.MachineType != wantMachine {
+		t.Errorf("job.MachineType = %q, want %q", job.MachineType, wantMachine)
+	}
+	if profile.IsCPUMachine || profile.IsTPU || profile.CapacityCount != 1 || isDyn || isStatic {
+		t.Errorf("unexpected profile/slicing for %q: profile=%+v isDyn=%v isStatic=%v", computeType, profile, isDyn, isStatic)
+	}
+	infoLogs, errLogs := readLogs()
+	if strings.Contains(infoLogs+errLogs, "Unable to infer GPU count") {
+		t.Errorf("unexpected GPU count fallback warning for %q in logs:\n%s\n%s", computeType, infoLogs, errLogs)
+	}
+}
+
+func TestResolveHardwareRequirements_FractionalRTX6000Shorthands(t *testing.T) {
+	for _, tc := range []struct {
+		computeType string
+		wantMachine string
+	}{
+		{"rtx-6000-1/8", "g4-standard-6"},
+		{"rtx-6000-1/4", "g4-standard-12"},
+		{"rtx-6000-1/2", "g4-standard-24"},
+	} {
+		t.Run(tc.computeType, func(t *testing.T) {
+			g := newTestGKEOrchestrator(nil)
+			job := orchestrator.JobDefinition{
+				ComputeType:     tc.computeType,
+				ClusterLocation: "us-central1-a",
+				ProjectID:       "test-project",
+			}
+			profile, isDyn, isStatic, err := g.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements(%q) unexpected error: %v", tc.computeType, err)
+			}
+			if job.MachineType != tc.wantMachine {
+				t.Errorf("job.MachineType = %q, want %q", job.MachineType, tc.wantMachine)
+			}
+			if profile.IsCPUMachine || profile.IsTPU || isDyn || isStatic {
+				t.Errorf("unexpected profile/slicing flags for GPU shorthand %q: profile=%+v isDyn=%v isStatic=%v", tc.computeType, profile, isDyn, isStatic)
+			}
+			if gotLabel := g.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
+				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want nvidia-rtx-pro-6000", job.MachineType, gotLabel)
+			}
+		})
+		t.Run("TypeK8s_explicit/"+tc.computeType, func(t *testing.T) {
+			assertFractionalRTX6000K8sExplicit(t, tc.computeType, tc.wantMachine)
 		})
 	}
 }

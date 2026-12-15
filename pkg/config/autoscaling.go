@@ -23,9 +23,14 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// Note: This function relies on machine_mappings.json in the same directory to map
-// machine families to GKE accelerator labels and shorthands to machine types.
-// Update that file when adding support for new machine families.
+// Note: machine_mappings.json in this directory is the single source of truth for
+// mapping machine families to GKE accelerator labels (machine_family_to_label_map)
+// and accelerator shorthands to machine types (accelerator_shorthand_map, accessed
+// via GetMachineMappings().AcceleratorShorthandMap and used by ResolveMachineType,
+// GetCandidatesForShorthand, and IsKnownAccelerator).
+// Update machine_mappings.json when adding support for new shorthands or machine
+// families (and keep skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py
+// in sync for standalone skill usage).
 
 //go:embed machine_mappings.json
 var machineMappingsJSON []byte
