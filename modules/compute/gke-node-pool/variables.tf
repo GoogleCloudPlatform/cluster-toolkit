@@ -636,13 +636,16 @@ variable "accelerator_network_profile" {
   default     = null
   description = <<-EOT
     Accelerator Network Profile (ANP) to configure when `enable_dranet` is true.
-    Supported values are `"auto"` and `"auto-share"`. If null, defaults to `"auto"` when `enable_dranet` is true.
-    `"auto-share"` attaches secondary host/DCN gVNICs to the cluster's default VPC (for example, to enable Multi-NIC Managed Lustre)
-    and is supported on `a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`, `a4-highgpu-8g-lowmem`,
-    `a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`, `ct6e-standard-8t`,
-    `tpu7-standard-4t`, and `tpu7x-standard-4t`.
-    Newer platforms (`a4x-maxgpu-4g-metal`, `a5x-highgpu-4g-metal`) already share the default VPC under `"auto"`,
-    and `a3-highgpu-8g` / `a3-megagpu-8g` must remain on `"auto"`.
+    Supported values are `"auto"` and `"auto-share"`. If null and `enable_dranet` is true, defaults to `"auto-share"`
+    on supported existing RDMA GPU and TPU platforms (`a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`,
+    `a4-highgpu-8g-lowmem`, `a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`,
+    `ct6e-standard-8t`, `tpu7-standard-4t`, and `tpu7x-standard-4t`), and `"auto"` on all other DRANET-supported
+    platforms (including newer shapes such as `a4x-maxgpu-4g-metal` and `a5x-highgpu-4g-metal` that already share the
+    default VPC under `"auto"`, and `a3-highgpu-8g` / `a3-megagpu-8g` which must remain on `"auto"`).
+    `"auto-share"` attaches secondary host/DCN gVNICs to GKE-managed subnetworks in the cluster's default VPC
+    (enabling Multi-NIC storage access such as Managed Lustre and avoiding extra VPC quota consumption).
+    Set explicitly to `"auto"` on a new pool if you need isolated secondary VPCs (for example, under restrictive Shared VPC subnet policies).
+    Only applies at creation; later changes are ignored via `lifecycle.ignore_changes` to prevent Day-2 node pool recreation.
   EOT
 
   validation {

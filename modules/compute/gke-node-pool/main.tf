@@ -58,9 +58,23 @@ locals {
     startswith(var.machine_type, "tpu7-") ||
     startswith(var.machine_type, "tpu7x-")
   )
-  is_dataplane_v2_enabled            = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
-  enable_dranet_actual               = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
-  accelerator_network_profile_actual = local.enable_dranet_actual ? coalesce(var.accelerator_network_profile, "auto") : null
+  is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
+  enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
+  is_auto_share_supported_machine = contains([
+    "a3-ultragpu-8g",
+    "a3-ultragpu-8g-nolssd",
+    "a4-highgpu-8g",
+    "a4-highgpu-8g-lowmem",
+    "a4x-highgpu-4g",
+    "a4x-highgpu-4g-nolssd",
+    "ct6e-standard-1t",
+    "ct6e-standard-4t",
+    "ct6e-standard-8t",
+    "tpu7-standard-4t",
+    "tpu7x-standard-4t",
+  ], var.machine_type)
+  accelerator_network_profile_default = local.is_auto_share_supported_machine ? "auto-share" : "auto"
+  accelerator_network_profile_actual  = local.enable_dranet_actual ? coalesce(var.accelerator_network_profile, local.accelerator_network_profile_default) : null
 
   # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
@@ -408,6 +422,9 @@ resource "google_container_node_pool" "node_pool" {
       # Best-effort provisioning only applies at creation and forces replacement,
       # so changing it must never recreate an existing node pool.
       best_effort_provisioning,
+      # Accelerator network profile only applies at creation and forces replacement,
+      # so changing the default or overriding it must never recreate an existing node pool.
+      network_config[0].accelerator_network_profile,
     ]
     precondition {
       condition     = !(length(compact(local.input_reservation_suffixes)) > 0 && length((var.zones != null ? var.zones : [])) == 0)
@@ -860,6 +877,9 @@ resource "google_container_node_pool" "subblock_node_pool" {
       # Best-effort provisioning only applies at creation and forces replacement,
       # so changing it must never recreate an existing node pool.
       best_effort_provisioning,
+      # Accelerator network profile only applies at creation and forces replacement,
+      # so changing the default or overriding it must never recreate an existing node pool.
+      network_config[0].accelerator_network_profile,
     ]
     precondition {
       condition     = !(length(compact(local.input_reservation_suffixes)) > 0 && length((var.zones != null ? var.zones : [])) == 0)
