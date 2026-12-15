@@ -19,6 +19,7 @@ import (
 	"context"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1091,6 +1092,151 @@ func TestSubmitCmd_PathwaysEnv_InvalidFormat_Fails(t *testing.T) {
 	expectedErr := "invalid environment variable format"
 	if !strings.Contains(err.Error(), expectedErr) {
 		t.Errorf("expected error containing %q, got: %v", expectedErr, err)
+	}
+}
+
+func TestSubmitCmd_PathwaysSidecarEnv(t *testing.T) {
+	baseArgs := []string{
+		"submit",
+		"--pathways",
+		"--pathways-gcs-location", "gs://foo",
+		"--name", "pw-sidecar-env",
+		"--image", "busybox",
+		"--command", "echo hello",
+		"--compute-type", "v6e-4",
+		"--cluster", "test-cluster",
+		"--location", "us-central1-a",
+		"--project", "test-project",
+	}
+
+	t.Run("parses repeatable flags with sidecar image", func(t *testing.T) {
+		setupSubmitTestEnv(t)
+		mockOrc := &mockOrchestrator{}
+		gkeOrchestratorFactory = func() orchestrator.JobOrchestrator { return mockOrc }
+
+		args := append(slices.Clone(baseArgs),
+			"--pathways-colocated-python-sidecar-image", "sidecar:v1",
+			"--pathways-sidecar-env", "FOO=bar",
+			"--pathways-sidecar-env", "TCMALLOC_RELEASE_RATE=5",
+			"--pathways-sidecar-env", "EXTRA=a=b",
+		)
+		if _, err := executeCommand(JobCmd, args...); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := map[string]string{
+			"FOO":                   "bar",
+			"TCMALLOC_RELEASE_RATE": "5",
+			"EXTRA":                 "a=b",
+		}
+		if !maps.Equal(mockOrc.SubmittedJob.Pathways.SidecarEnv, want) {
+			t.Errorf("SubmittedJob.Pathways.SidecarEnv = %v, want %v", mockOrc.SubmittedJob.Pathways.SidecarEnv, want)
+		}
+	})
+
+	t.Run("allowed with --pathways-deploy-sps when sidecar image is set", func(t *testing.T) {
+		setupSubmitTestEnv(t)
+		mockOrc := &mockOrchestrator{}
+		gkeOrchestratorFactory = func() orchestrator.JobOrchestrator { return mockOrc }
+
+		if _, err := executeCommand(JobCmd,
+			"submit",
+			"--pathways",
+			"--pathways-deploy-sps",
+			"--pathways-gcs-location", "gs://foo",
+			"--name", "pw-sps-sidecar",
+			"--compute-type", "v6e-4",
+			"--cluster", "test-cluster",
+			"--location", "us-central1-a",
+			"--project", "test-project",
+			"--pathways-colocated-python-sidecar-image", "sidecar:v1",
+			"--pathways-sidecar-env", "FOO=bar",
+		); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := map[string]string{"FOO": "bar"}
+		if !maps.Equal(mockOrc.SubmittedJob.Pathways.SidecarEnv, want) {
+			t.Errorf("SubmittedJob.Pathways.SidecarEnv = %v, want %v", mockOrc.SubmittedJob.Pathways.SidecarEnv, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "rejects without sidecar image",
+			args:    append(slices.Clone(baseArgs), "--pathways-sidecar-env", "FOO=bar"),
+			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+		{
+			name: "rejects with whitespace-only sidecar image",
+			args: append(slices.Clone(baseArgs),
+				"--pathways-colocated-python-sidecar-image", "   ",
+				"--pathways-sidecar-env", "FOO=bar",
+			),
+			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+		{
+			name: "rejects without --pathways",
+			args: []string{
+				"submit",
+				"--name", "no-pw-sidecar",
+				"--image", "busybox",
+				"--command", "echo hello",
+				"--compute-type", "n2-standard-4",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--pathways-sidecar-env", "FOO=bar",
+			},
+			wantErr: "pathways flags specified but --pathways flag is missing",
+		},
+		{
+			name: "rejects with --pathways-run-sps-workload",
+			args: []string{
+				"submit",
+				"--pathways",
+				"--pathways-run-sps-workload", "sps-v5p",
+				"--name", "sps-client",
+				"--command", "python3 train.py",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--pathways-sidecar-env", "FOO=bar",
+			},
+			wantErr: "--pathways-run-sps-workload connects to an existing SPS instance and cannot be used with --pathways-sidecar-env",
+		},
+		{
+			name: "rejects invalid env format",
+			args: append(slices.Clone(baseArgs),
+				"--pathways-colocated-python-sidecar-image", "sidecar:v1",
+				"--pathways-sidecar-env", "INVALID_ENV",
+			),
+			wantErr: "invalid environment variable format",
+		},
+		{
+			name: "rejects invalid env key",
+			args: append(slices.Clone(baseArgs),
+				"--pathways-colocated-python-sidecar-image", "sidecar:v1",
+				"--pathways-sidecar-env", "1BAD=val",
+			),
+			wantErr: "invalid environment variable name",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSubmitTestEnv(t)
+			mockOrc := &mockOrchestrator{}
+			gkeOrchestratorFactory = func() orchestrator.JobOrchestrator { return mockOrc }
+
+			_, err := executeCommand(JobCmd, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("executeCommand() err = %v, want substring %q", err, tc.wantErr)
+			}
+			if mockOrc.SubmittedJob.WorkloadName != "" {
+				t.Errorf("SubmitJob must not be invoked when validation rejects %s", tc.name)
+			}
+		})
 	}
 }
 

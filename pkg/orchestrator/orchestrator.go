@@ -158,9 +158,10 @@ type PathwaysJobDefinition struct {
 	WorkerArgs string // Default: ""
 
 	// Custom Environment Variables for Pathways components
-	ProxyEnv  map[string]string
-	ServerEnv map[string]string
-	WorkerEnv map[string]string
+	ProxyEnv   map[string]string
+	ServerEnv  map[string]string
+	WorkerEnv  map[string]string
+	SidecarEnv map[string]string
 
 	// Pathways-specific sidecars
 	ColocatedPythonSidecarImage string // Default: ""
@@ -331,7 +332,7 @@ func hasPathwaysFields(job JobDefinition) bool {
 	if job.IsPathwaysJob || p.DeploySPS || p.Headless || p.ElasticSlices != 0 || p.MaxSliceRestarts != 0 {
 		return true
 	}
-	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 {
+	if len(p.ProxyEnv) > 0 || len(p.ServerEnv) > 0 || len(p.WorkerEnv) > 0 || len(p.SidecarEnv) > 0 {
 		return true
 	}
 	return cmp.Or(
@@ -346,6 +347,15 @@ func hasPathwaysFields(job JobDefinition) bool {
 		strings.TrimSpace(p.ServerArgs),
 		strings.TrimSpace(p.WorkerArgs),
 	) != ""
+}
+
+// ValidatePathwaysSidecarEnv rejects --pathways-sidecar-env when no colocated Python sidecar image is set,
+// because the sidecar container is only rendered with --pathways-colocated-python-sidecar-image.
+func ValidatePathwaysSidecarEnv(hasSidecarEnv bool, sidecarImage string) error {
+	if hasSidecarEnv && strings.TrimSpace(sidecarImage) == "" {
+		return fmt.Errorf("--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image")
+	}
+	return nil
 }
 
 // ValidateK8sSubmitJob rejects GKE-only submission options before cluster/image operations in TypeK8s mode.

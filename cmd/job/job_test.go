@@ -1485,6 +1485,7 @@ func TestSubmitCmd_TypeK8sPreRunRejections(t *testing.T) {
 		{"pathways_proxy_env", "k8s-reject", []string{"--pathways-proxy-env", "A=1"}, "Pathways"},
 		{"pathways_server_env", "k8s-reject", []string{"--pathways-server-env", "A=1"}, "Pathways"},
 		{"pathways_worker_env", "k8s-reject", []string{"--pathways-worker-env", "A=1"}, "Pathways"},
+		{"pathways_sidecar_env", "k8s-reject", []string{"--pathways-sidecar-env", "A=1"}, "Pathways"},
 		{"placement_policy", "k8s-reject", []string{"--placement-policy", "compact"}, "--placement-policy"},
 		{"mtc_enabled", "k8s-reject", []string{"--gke-mtc-enabled"}, "--gke-mtc-enabled"},
 		{"nap_provisioning", "k8s-reject", []string{"--gke-nap-provisioning", "spot"}, "--gke-nap-provisioning"},

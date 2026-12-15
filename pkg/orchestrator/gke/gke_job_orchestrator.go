@@ -381,11 +381,19 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 		return err
 	}
 	if job.IsPathwaysJob && job.Pathways.RunSPSWorkload == "" {
-		if _, _, _, err := resolvePathwaysImages(job.Pathways); err != nil {
+		if err := validatePathwaysPreflight(job.Pathways); err != nil {
 			return err
 		}
 	}
 	return k8s.ValidateCustomWorkloadTemplates(g.client.CustomTemplatesPath, g.resolveWorkloadTemplateName(job))
+}
+
+func validatePathwaysPreflight(p orchestrator.PathwaysJobDefinition) error {
+	if err := orchestrator.ValidatePathwaysSidecarEnv(len(p.SidecarEnv) > 0, p.ColocatedPythonSidecarImage); err != nil {
+		return err
+	}
+	_, _, _, err := resolvePathwaysImages(p)
+	return err
 }
 
 func (g *GKEOrchestrator) finishJobSubmission(job orchestrator.JobDefinition) error {
