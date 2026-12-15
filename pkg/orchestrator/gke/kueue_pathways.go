@@ -44,7 +44,7 @@ func (g *GKEOrchestrator) ensurePathwaysFlavorAlignment(localQueueName, ns strin
 	if g.resolvedHeadNodePool == "" {
 		return nil
 	}
-	cqName, err := g.getClusterQueueName(localQueueName, ns)
+	cqName, err := g.client.GetClusterQueueName(localQueueName, ns)
 	if err != nil || cqName == "" {
 		return err
 	}
@@ -62,7 +62,7 @@ func (g *GKEOrchestrator) ensurePathwaysFlavorAlignmentForCQ(cqName string, cqOb
 			obj = cqObj
 		} else {
 			// Refresh cached ResourceFlavors and fetch the latest ClusterQueue resourceVersion on 409 retry.
-			g.invalidateResourceFlavorsCache()
+			g.client.InvalidateResourceFlavorsCache()
 		}
 		err := g.alignPathwaysFlavorOnce(cqName, obj)
 		if err == nil {
@@ -128,7 +128,7 @@ func (g *GKEOrchestrator) loadKueueClusterQueue(cqName string, cqObj *unstructur
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to get clusterqueue %s: %w", cqName, err)
 	}
-	obj, err := g.getKueueResource(kc, "clusterqueues", "", cqName)
+	obj, err := g.client.GetKueueResource(kc, "clusterqueues", "", cqName)
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
 			logging.Warn("Insufficient RBAC permissions to read ClusterQueue %q (403 Forbidden). Skipping Pathways flavor alignment.", cqName)
@@ -148,7 +148,7 @@ func (g *GKEOrchestrator) loadKueueClusterQueue(cqName string, cqObj *unstructur
 // fetchResourceFlavorLabels returns each ResourceFlavor's spec.nodeLabels map via the session-cached
 // ResourceFlavor list. Callers own warning behavior on RBAC 403 (forbidden == true).
 func (g *GKEOrchestrator) fetchResourceFlavorLabels(kc k8s.KubeClient) (map[string]map[string]string, bool, error) {
-	items, err := g.listResourceFlavorsCached(kc)
+	items, err := g.client.ListResourceFlavorsCached(kc)
 	if err != nil {
 		if k8s.IsForbiddenError(err) {
 			return nil, true, nil
@@ -362,20 +362,9 @@ func hasExtraResourceFlavorLabels(labels map[string]string) bool {
 	return false
 }
 
-func (g *GKEOrchestrator) cachedResourceFlavorObject(flavorName string) map[string]any {
-	g.kueueVersionMu.Lock()
-	defer g.kueueVersionMu.Unlock()
-	for i := range g.resourceFlavors {
-		if g.resourceFlavors[i].GetName() == flavorName && g.resourceFlavors[i].Object != nil {
-			return g.resourceFlavors[i].DeepCopy().Object
-		}
-	}
-	return nil
-}
-
 func (g *GKEOrchestrator) replaceNodePoolResourceFlavor(rf map[string]any, flavorName, targetPool, filename string) error {
 	if v, _ := rf["apiVersion"].(string); strings.TrimSpace(v) == "" {
-		rf["apiVersion"] = "kueue.x-k8s.io/" + g.resolvedKueueAPIVersion()
+		rf["apiVersion"] = "kueue.x-k8s.io/" + g.client.ResolvedKueueAPIVersion()
 	}
 	if k, _ := rf["kind"].(string); strings.TrimSpace(k) == "" {
 		rf["kind"] = "ResourceFlavor"
@@ -388,7 +377,7 @@ func (g *GKEOrchestrator) replaceNodePoolResourceFlavor(rf map[string]any, flavo
 	if err != nil {
 		return fmt.Errorf("failed to marshal ResourceFlavor %s: %w", flavorName, err)
 	}
-	return g.replaceManifests(rfBytes, filename)
+	return g.client.ReplaceManifests(rfBytes, filename)
 }
 
 func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool, targetPool string, pruneForeignLabels bool) error {
@@ -396,7 +385,7 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 	var err error
 	if pruneForeignLabels {
 		// SSA only removes map keys owned by "gcluster"; replace the fetched object to prune foreign-owned labels.
-		if rf := g.cachedResourceFlavorObject(flavorName); rf != nil {
+		if rf := g.client.CachedResourceFlavorObject(flavorName); rf != nil {
 			err = g.replaceNodePoolResourceFlavor(rf, flavorName, targetPool, filename)
 		} else {
 			pruneForeignLabels = false
@@ -409,14 +398,14 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 		if renderErr != nil {
 			return fmt.Errorf("failed to render ResourceFlavor %s: %w", flavorName, renderErr)
 		}
-		err = g.applyManifests(rfBytes, filename, "")
+		err = g.client.ApplyManifests(rfBytes, filename, "")
 	}
-	g.invalidateResourceFlavorsCache()
+	g.client.InvalidateResourceFlavorsCache()
 	if err != nil {
 		if k8s.IsAPIVersionMissing(err) {
-			apiVer := g.resolvedKueueAPIVersion()
+			apiVer := g.client.ResolvedKueueAPIVersion()
 			return fmt.Errorf("failed to apply ResourceFlavor %s for node pool %q (kueue.x-k8s.io/%s): the installed Kueue version does not serve API %s; upgrade Kueue to %s+, pre-create the matching ResourceFlavor and ClusterQueue entry, or set %s=1: %w",
-				flavorName, targetPool, apiVer, apiVer, defaultKueueVersion, k8s.DisableKueueEnvVar, err)
+				flavorName, targetPool, apiVer, apiVer, k8s.DefaultKueueVersion, k8s.DisableKueueEnvVar, err)
 		}
 		if existingPool != "" {
 			return fmt.Errorf("failed to update ResourceFlavor %s from node pool %q to %q (pathways-head will stay Pending if Kueue falls through to a TPU flavor): %w", flavorName, existingPool, targetPool, err)
@@ -440,7 +429,7 @@ func (g *GKEOrchestrator) applyPathwaysFlavorToClusterQueue(cqName string, cq ma
 	// Use kubectl replace with the fetched resourceVersion instead of kubectl apply so the API server
 	// rejects concurrent ClusterQueue edits with 409 Conflict instead of silently dropping flavors via
 	// last-writer-wins patching.
-	if err := g.replaceManifests(cqBytes, clusterQueueManifestFile); err != nil {
+	if err := g.client.ReplaceManifests(cqBytes, clusterQueueManifestFile); err != nil {
 		if k8s.IsKubectlConflictError(err) {
 			return fmt.Errorf("ClusterQueue %q was modified concurrently while adding Pathways flavor %q for node pool %q; re-run the command: %w", cqName, targetFlavor, g.resolvedHeadNodePool, err)
 		}

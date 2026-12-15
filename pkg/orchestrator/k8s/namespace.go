@@ -43,7 +43,7 @@ func (c *Client) CurrentNamespace(clusterName, location, projectID string) (stri
 	return ns, nil
 }
 
-// PinnedContextNamespace reads the namespace of g.kubeContext from kubeconfig.
+// PinnedContextNamespace reads the namespace of c.KubeContext from kubeconfig.
 func (c *Client) PinnedContextNamespace() (string, bool) {
 	if c.KubeContext == "" {
 		return "", false
@@ -59,7 +59,8 @@ func (c *Client) PinnedContextNamespace() (string, bool) {
 	return orchestrator.ContextNamespace(kubeCtx), true
 }
 
-func (c *Client) ValidateTargetNamespaceExists(clusterName, location, projectID, clusterKind string) error {
+func (c *Client) ValidateTargetNamespaceExists(clusterName, location, projectID string) error {
+	clusterKind := c.ClusterKind()
 	ns, err := c.CurrentNamespace(clusterName, location, projectID)
 	if err != nil {
 		return err

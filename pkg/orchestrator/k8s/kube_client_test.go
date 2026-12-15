@@ -210,7 +210,7 @@ func TestCheckGVRResourceExists(t *testing.T) {
 				},
 			}
 
-			exists, forbidden, err := CheckGVRResourceExists(kc, tc.gvr, tc.kind, tc.rname, tc.ns)
+			exists, forbidden, err := checkGVRResourceExists(kc, tc.gvr, tc.kind, tc.rname, tc.ns)
 			if gotGVR != tc.gvr || gotNS != tc.ns || gotName != tc.rname {
 				t.Errorf("GetResource(%v, %q, %q), want (%v, %q, %q)", gotGVR, gotNS, gotName, tc.gvr, tc.ns, tc.rname)
 			}
@@ -1067,7 +1067,7 @@ func TestDefaultKubeClient_ResolveGVR_CacheLifecycleAndNilGuard(t *testing.T) {
 	if discoveryHits.Load() != 1 {
 		t.Errorf("syncKubeClient lost gvrCache; hits = %d, want 1", discoveryHits.Load())
 	}
-	orc.ResetAPICaches()
+	orc.resetAPICaches()
 	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR after resetClusterAPICaches err = %v", err)
 	}
@@ -1102,7 +1102,7 @@ func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.
 
 	// resetManagedDynamicClient must NOT resurrect cluster A's discClient.
 	orc.ResetManagedDynamicClient()
-	orc.ResetAPICaches()
+	orc.resetAPICaches()
 	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
 		t.Fatalf("ResolveGVR after resetManagedDynamicClient err = %v, want errDiscClientUninitialized", err)
 	}

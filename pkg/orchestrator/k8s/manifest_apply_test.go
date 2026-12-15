@@ -39,7 +39,6 @@ func TestKnownApplyResourceMappings_Scopes(t *testing.T) {
 		{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "WorkloadPriorityClass"},
 		{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Topology"},
 		{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"},
-		{Group: "checkpointing.gke.io", Version: "v1", Kind: "CheckpointConfiguration"},
 		{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"},
 		{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"},
 		{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"},
@@ -370,7 +369,7 @@ func TestApplyManifestFile_ResetsGVRCache(t *testing.T) {
 		t.Fatalf("ResolveGVR(Widget) err = %v", err)
 	}
 	orc.Executor = k8stest.NewMockExecutor(map[string][]shell.CommandResult{"kubectl apply -f": {{ExitCode: 0}}})
-	if err := orc.ApplyManifestFile("/tmp/addon.yaml"); err != nil {
+	if err := orc.applyManifestFile("/tmp/addon.yaml"); err != nil {
 		t.Fatalf("applyManifestFile() err = %v", err)
 	}
 	if _, found, fetched := orc.gvrCache.lookup(widgetGVK); found || fetched {

@@ -241,8 +241,9 @@ func TestVerifyDynamicSlicingActive_MixedClusterNamespaceIsolation(t *testing.T)
 	if got, err := orc.verifyDynamicSlicingActive("tpu7x-standard-4t", "tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", "shared-lq"); err != nil || !got {
 		t.Fatalf("ns-dyn = (%v, %v), want (true, nil)", got, err)
 	}
-	if orc.localQueueClusterQueues["ns-dyn/shared-lq"] != "dyn-cq" {
-		t.Errorf("expected cached ClusterQueue dyn-cq, got %q", orc.localQueueClusterQueues["ns-dyn/shared-lq"])
+	orc.client.KubeClient = nil
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("shared-lq", "ns-dyn"); err != nil || cq != "dyn-cq" {
+		t.Errorf("expected cached ClusterQueue dyn-cq, got (%q, %v)", cq, err)
 	}
 }
 

@@ -43,11 +43,14 @@ func TestDetectedOrchestratorConfiguresModeAndClient(t *testing.T) {
 		t.Errorf("Kubernetes (KubeContext, KubeCluster) = (%q, %q), want (kind-dev, dev)", k8sOrc.client.KubeContext, k8sOrc.client.KubeCluster)
 	}
 	for name, g := range map[string]*GKEOrchestrator{"GKE": gkeOrc, "Kubernetes": k8sOrc} {
-		g.kueueAPIVer = "v1beta1"
+		g.client.SetLocalQueueClusterQueue("default", "lq-1", "cq-1")
 		g.resourcePolicyCache = map[string]resourcePolicyCacheEntry{"policy-a": {}}
 		g.resetClusterContextCaches()
-		if g.kueueAPIVer != "" || len(g.resourcePolicyCache) != 0 {
-			t.Errorf("%s orchestrator did not clear owned caches on resetClusterContextCaches (kueueAPIVer=%q, resourcePolicyCache=%v)", name, g.kueueAPIVer, g.resourcePolicyCache)
+		if len(g.resourcePolicyCache) != 0 {
+			t.Errorf("%s orchestrator did not clear owned caches on resetClusterContextCaches (resourcePolicyCache=%v)", name, g.resourcePolicyCache)
+		}
+		if _, err := g.client.LookupLocalQueueClusterQueue("lq-1", "default"); err == nil {
+			t.Errorf("%s orchestrator did not clear client Kueue caches on resetClusterContextCaches", name)
 		}
 	}
 }
@@ -67,8 +70,8 @@ func TestK8sJobCLIFlagsAndSubmissionLinks(t *testing.T) {
 		g := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
 			o.client.KubeCluster, o.client.KubeContext, o.client.Namespace = tc.kubeCluster, tc.kubeContext, tc.ns
 		})
-		if got := g.k8sJobCLIFlags(tc.clusterArg, tc.nsArg); got != tc.want {
-			t.Errorf("%s: k8sJobCLIFlags() = %q, want %q", tc.name, got, tc.want)
+		if got := g.client.JobCLIFlags(tc.clusterArg, tc.nsArg); got != tc.want {
+			t.Errorf("%s: JobCLIFlags() = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
@@ -81,8 +84,8 @@ func TestK8sJobCLIFlagsAndSubmissionLinks(t *testing.T) {
 	if !strings.Contains(infoLogs, want) {
 		t.Errorf("printK8sSubmissionLinks() logged:\n%s\nwant a line containing:\n%s", infoLogs, want)
 	}
-	cmd := g.allPodsLogsCommand("ml", "t3-job", 10, true, true)
+	cmd := g.client.AllPodsLogsCommand("ml", "t3-job", 10, true, true)
 	if !strings.Contains(cmd, `"gcluster.google.com/workload=t3-job,batch.kubernetes.io/job-name=t3-job"`) || !strings.Contains(cmd, " -f ") {
-		t.Errorf("allPodsLogsCommand(follow, batch) = %q", cmd)
+		t.Errorf("AllPodsLogsCommand(follow, batch) = %q", cmd)
 	}
 }
