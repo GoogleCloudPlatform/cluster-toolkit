@@ -546,7 +546,8 @@ instead of replacing the whole `slurm.conf` template:
   template, also raise `max_job_count`.
 * `max_job_count`: sets `MaxJobCount`, the number of jobs `slurmctld` keeps in
   memory, including recently finished ones. Higher values use more controller
-  memory.
+  memory. Do not lower it on a cluster that has jobs queued: after the
+  redeploy, `slurmctld` restarts and can drop jobs above the new limit.
 * `min_job_age`: sets `MinJobAge`, the seconds a finished job stays in
   `slurmctld` memory. Lowering it frees job records sooner when running many
   short jobs.
@@ -555,7 +556,7 @@ Unset fields are omitted from `cloud.conf`, preserving Slurm's defaults or
 values from a custom `slurm_conf_tpl` (such as `htc-slurm.conf.tpl`). Set
 fields are written to `cloud.conf` and override values earlier in `slurm.conf`
 (if the same key is also set in a custom `slurm_conf_tpl`, `slurmctld` uses the
-`cloud.conf` value and logs a non-fatal duplicate-key notice).
+`cloud.conf` value and logs a non-fatal `specified more than once` error).
 
 ```yaml
   - id: slurm_controller
