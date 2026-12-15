@@ -26,6 +26,8 @@ import logging
 import subprocess
 import re
 
+import yaml
+
 from django.template import engines as template_engines
 from django.utils import timezone
 from google.api_core.exceptions import PermissionDenied as GCPPermissionDenied
@@ -35,10 +37,10 @@ from . import c2
 from . import cloud_info
 from . import utils
 
-from .. import grafana
 from ..models import Cluster, ApplicationInstallationLocation, ComputeInstance, ContainerRegistry
 
 logger = logging.getLogger(__name__)
+
 
 
 class ClusterInfo:
@@ -88,8 +90,8 @@ class ClusterInfo:
         #self.update()
 
     def update(self):
+        self.cluster.ensure_buckets(self.cluster.cloud_id)
         self._prepare_ghpc_yaml()
-        self._prepare_bootstrap_gcs()
 
     def start_cluster(self, credentials):
         # A Retry of a cluster whose earlier apply succeeded, or whose
@@ -106,10 +108,6 @@ class ClusterInfo:
             self.update()
             self._run_ghpc()
             self._deploy_cluster()
-
-            dash = grafana.create_cluster_dashboard(self.cluster)
-            self.cluster.grafana_dashboard_url = dash.get("url", "")
-            self.cluster.save()
 
             # The cluster is now "initialising" until its controller reports
             # ready, which it does once, when its C2 daemon starts. If the
@@ -292,7 +290,6 @@ class ClusterInfo:
                 'disk_range': disk_range,
                 'exclusive': exclusive,
                 'use_migrate_maintenance': use_migrate_maintenance,
-                "startup_bucket": self.config["server"]["gcs_bucket"],
             }
             rendered_yaml = template.render(context)
             indented_yaml = self.indent_text(rendered_yaml, 1)   # Same here
@@ -325,6 +322,9 @@ class ClusterInfo:
             filesystems_yaml, filesystems_refs = self._prepare_ghpc_filesystems()
             partitions_yaml, partitions_refs = self._prepare_ghpc_partitions(filesystems_refs)
             artifact_registry_yaml, use_containers = self._prepare_ghpc_artifact_registry()
+            # Before rendering: the registry bindings and container setup
+            # below depend on it.
+            self.use_containers = use_containers
             cloudsql_yaml, cloudsql_refs = self._prepare_cloudsql_yaml()
 
             # Use a template to generate the final YAML configuration
@@ -340,12 +340,19 @@ class ClusterInfo:
                 "cluster": self.cluster,
                 "controller_uses": self._yaml_refs_to_uses(controller_uses_refs, indent_level=2),
                 "login_uses": self._yaml_refs_to_uses(filesystems_refs, indent_level=2),
-                "controller_sa": "sa",
-                "startup_bucket": self.config["server"]["gcs_bucket"],
-                "state_bucket": utils.get_terraform_state_bucket(),
-                "state_prefix": utils.terraform_state_prefix(
-                    "cluster", self.cluster.id
+                "buckets_group_yaml": yaml.safe_dump(
+                    [utils.resource_buckets_group(self.cluster.state_bucket)],
+                    sort_keys=False,
                 ),
+                "uses_placement": self._uses_placement(),
+                "uses_mig": self._uses_mig(),
+                "registry_bindings_yaml": self._registry_bindings_yaml(),
+                "controller_access_yaml": self._controller_access_yaml(),
+                "startup_modules_yaml": self.indent_text(yaml.safe_dump(
+                    [self._startup_module(role)
+                     for role in ("controller", "login", "compute")],
+                    sort_keys=False,
+                ), 1),
             }
             rendered_yaml = template.render(context)
 
@@ -365,49 +372,81 @@ class ClusterInfo:
 
             with yaml_file.open("w") as f:
                 f.write(rendered_yaml)
-            
-            self.use_containers = use_containers
 
         except Exception as e:
             logger.exception(f"Exception happened creating blueprint for cluster {self.cluster.name} - {e}")
             raise
 
-    def _prepare_bootstrap_gcs(self):
+    # Each node role's setup, in order: scripts in
+    # infrastructure_files/cluster_startup/scripts, run by the role's
+    # startup-script module on every boot (so each is idempotent).
+    _ROLE_SCRIPTS = {
+        "controller": ["node_setup", "spack_install", "spack_setup"],
+        "login": ["node_setup", "dev_env", "spack_setup"],
+        "compute": ["node_setup", "dev_env", "spack_setup"],
+    }
+
+    def _startup_module(self, role):
+        """The startup-script module a node role boots from (its slurm
+        module's startup script): the role's setup scripts, the container
+        setup where jobs run containers, and on the controller the front
+        end's C2 daemon, started last as it reports the cluster ready.
+        startup-script uploads them to a bucket only the role's service
+        account can read."""
         # Forms and the API validate spackdir, but Model.save() does not and
         # older rows are never revalidated, so check it again here.
         error = utils.validate_spack_dir(self.cluster.spackdir)
         if error:
             raise ValueError(f"Cluster {self.cluster.id}: {error}")
-        template_dir = (
-            self.config["baseDir"]
-            / "infrastructure_files"
-            / "cluster_startup"
-            / "templates"
-        )
-        engine = template_engines["django"]
-        for templ in ["controller", "login", "compute"]:
-            template_fn = template_dir / f"bootstrap_{templ}.sh"
-            with open(template_fn, "r", encoding="utf-8") as fp:
-                tstr = fp.read()
-                template = engine.from_string(tstr)
-                # TODO: Add to context any other information we may need in the
-                # startup script
-                rendered_file = template.render(
-                    context={
-                        "server_bucket": self.config["server"]["gcs_bucket"],
-                        "cluster": self.cluster,
-                        "spack_dir": self.cluster.spackdir,
-                        "fec2_topic": c2.get_topic_path(),
-                        "use_containers": self.use_containers,
-                        "fec2_subscription": c2.get_cluster_subscription_path(
-                            self.cluster.id
-                        ),
-                    }
-                )
-                blobpath = f"clusters/{self.cluster.id}/{template_fn.name}"
-                cloud_info.gcs_upload_file(
-                    self.config["server"]["gcs_bucket"], blobpath, rendered_file
-                )
+        startup_dir = (self.config["baseDir"] / "infrastructure_files"
+                       / "cluster_startup")
+        scripts = list(self._ROLE_SCRIPTS[role])
+        if role in ("controller", "compute") and self.use_containers:
+            scripts.append("containers")
+        runners = []
+        for script in scripts:
+            runner = {"type": "shell", "destination": f"{script}.sh",
+                      "source": str(startup_dir / "scripts" / f"{script}.sh")}
+            if script.startswith("spack_"):
+                runner["args"] = self.cluster.spackdir
+            runners.append(runner)
+        if role == "controller":
+            runners += self._c2_daemon_runners(startup_dir / "c2_daemon")
+        return {
+            "id": f"{role}_startup",
+            "source": "modules/scripts/startup-script",
+            "settings": {
+                "bucket_viewers": [
+                    f"serviceAccount:$({self._SA_PROFILES[role]}"
+                    ".service_account_email)"
+                ],
+                "runners": runners,
+            },
+        }
+
+    def _c2_daemon_runners(self, c2_dir):
+        """The C2 daemon, its configuration and its unit, then the runner
+        that installs and starts it."""
+        config = {
+            "topic_path": c2.get_topic_path(),
+            "subscription_path": c2.get_cluster_subscription_path(
+                self.cluster.id),
+            "cluster_id": self.cluster.id,
+            # Job and install logs go to the front end's bucket, under
+            # clusters/<id>/.
+            "cluster_bucket": self.config["server"]["gcs_bucket"],
+            "spack_path": self.cluster.spackdir,
+        }
+        return [
+            {"type": "data", "destination": "/usr/local/sbin/ghpcfe_c2daemon.py",
+             "source": str(c2_dir / "ghpcfe_c2daemon.py")},
+            {"type": "data", "destination": "/usr/local/etc/ghpcfe_c2.yaml",
+             "content": yaml.safe_dump(config, sort_keys=False)},
+            {"type": "data", "destination": "/etc/systemd/system/ghpcfe_c2.service",
+             "source": str(c2_dir / "ghpcfe_c2.service")},
+            {"type": "shell", "destination": "c2_daemon_install.sh",
+             "source": str(c2_dir / "install.sh")},
+        ]
 
     def _run_ghpc(self):
         try:
@@ -502,60 +541,117 @@ class ClusterInfo:
 
         return [model_from_tf(instance) for instance in tf_nodes]
 
+    # Each node role's service-account-profiles module in cluster_config.yaml.j2.
+    _SA_PROFILES = {"controller": "ctl_profile", "login": "lgn_profile",
+                    "compute": "cmp_profile"}
+
     def _get_service_accounts(self, tf_state):
-        # TODO:  Once we're creating service accounts, can pull them from those
-        # resources At the moment, pull from controller & login instances. This
-        # misses "compute" nodes, but they're going to just be the same as
-        # controller & login until we start setting them.
-        service_accounts = {}
-
-        controller_filters = {
-            "module": "module.slurm_controller",
-            "type": "google_compute_instance_from_template",
-            "name": "controller",
+        """Each node role's service account, from its profile module's
+        service_account_email output."""
+        outputs = tf_state.get("outputs", {})
+        return {
+            role: outputs[f"service_account_email_{module}"]["value"]
+            for role, module in self._SA_PROFILES.items()
         }
 
-        controller_resources = self._get_tf_state_resource(tf_state, controller_filters)
-        if controller_resources:
-            controller_instance = controller_resources[0]["instances"][0]
-            service_accounts["controller"] = controller_instance["attributes"]["service_account"][0]["email"]
-        else:
-            logger.error(f"No resources found for controller filters: {controller_filters}")
+    def _uses_mig(self):
+        """Whether the controller needs to manage instance groups: a nodeset
+        with static nodes may be one (the nodeset's AUTO provisioning engine
+        puts eligible pure-static nodesets in a managed instance group)."""
+        return any(p.static_node_count > 0
+                   for p in self.cluster.partitions.all())
 
+    def _uses_placement(self):
+        """Whether the controller needs placement-policy permissions: any
+        partition with placement, or on a reservation (which can carry its
+        own resource policies)."""
+        return any(p.enable_placement or p.reservation_name
+                   for p in self.cluster.partitions.all())
 
-        login_filters = {
-            "module": 'module.slurm_controller.module.login["slurm-login"].module.instance',
-            "type": "google_compute_instance_from_template",
-            "name": "slurm_instance",
+    def _registry_bindings_yaml(self):
+        """artifact_registry_bindings for the controller and compute
+        profiles: read access to each repository the cluster creates, which
+        both pull containers from (scripts/containers.sh)."""
+        if not getattr(self, "use_containers", False):
+            return ""
+        ids = [f"registry_{r.id}" for r in
+               self.cluster.container_registry_relations.exclude(status="d")]
+        if not ids:
+            return ""
+        lines = ["      artifact_registry_bindings:"]
+        for rid in ids:
+            lines += [f"        {rid}:",
+                      "          location: $(vars.region)",
+                      f"          repository_id: $({rid}.repository_id)",
+                      "          role: roles/artifactregistry.reader"]
+        return "\n".join(lines) + "\n"
+
+    def _ofe_access_in_blueprint(self):
+        """Whether the blueprint grants the controller what it needs from the
+        front end (_controller_access_yaml). Only in the front end's own
+        project: the cluster's credential cannot grant on another project's
+        bucket or topic, so there the front end grants it after deploy
+        instead (_apply_service_account_permissions)."""
+        return self.cluster.project_id == self.config["server"]["gcp_project"]
+
+    def _controller_access_yaml(self):
+        """The controller profile's settings for what its C2 daemon needs
+        from the front end: writing job and install logs to its bucket,
+        under clusters/<id>/ only, and its command-and-control topic and
+        subscription. Granted in the blueprint, the controller boots only
+        once the grants have propagated (the profile's service_account_email
+        output waits for them), and Terraform removes them with the cluster.
+        Login and compute nodes need nothing from the front end."""
+        if not self._ofe_access_in_blueprint():
+            return ""
+        server = self.config["server"]
+        bucket = server["gcs_bucket"]
+        settings = {
+            "bucket_bindings": {"ofe_logs": {
+                "bucket": bucket,
+                "role": "roles/storage.objectUser",
+                "condition": {
+                    "title": f"ofe-cluster-{self.cluster.id}-logs",
+                    "description": "Only this cluster's job and install logs",
+                    "expression": (
+                        f'resource.name.startsWith("projects/_/buckets/'
+                        f'{bucket}/objects/clusters/{self.cluster.id}/")'
+                    ),
+                },
+            }},
+            "pubsub_topic_bindings": {"ofe_c2": {
+                "project": server["gcp_project"],
+                "topic": c2.get_topic_path(),
+                "role": "roles/pubsub.publisher",
+            }},
+            "pubsub_subscription_bindings": {"ofe_c2": {
+                "project": server["gcp_project"],
+                "subscription": c2.get_cluster_subscription_path(
+                    self.cluster.id),
+                "role": "roles/pubsub.subscriber",
+            }},
         }
-
-        login_resources = self._get_tf_state_resource(tf_state, login_filters)
-        if login_resources:
-            login_instance = login_resources[0]["instances"][0]
-            service_accounts["login"] = login_instance["attributes"]["service_account"][0]["email"]
-            service_accounts["compute"] = login_instance["attributes"]["service_account"][0]["email"]
-        else:
-            logger.error(f"No resources found for login filters: {login_filters}")
-
-        return service_accounts
+        text = yaml.safe_dump(settings, sort_keys=False)
+        return "".join(f"      {line}\n" for line in text.splitlines())
 
     def _apply_service_account_permissions(self, service_accounts):
-        # Need to give permission for all instances to download startup scripts
-        # Need to give ability to upload job log files to bucket
-        # TODO:  Figure out who exactly will do this.  For now, grant to all.
-        all_sas = set(service_accounts.values())
-        bucket = self.config["server"]["gcs_bucket"]
-        for sa in all_sas:
-            cloud_info.gcs_apply_bucket_acl(
-                bucket,
-                f"serviceAccount:{sa}",
-                permission="roles/storage.objectAdmin",
-            )
+        """For a cluster in another project (see _ofe_access_in_blueprint),
+        what the controller needs from the front end: its bucket, for logs,
+        and command and control. Login and compute nodes need nothing from
+        it."""
+        if self._ofe_access_in_blueprint():
+            return
+        controller = service_accounts["controller"]
+        cloud_info.gcs_apply_bucket_acl(
+            self.config["server"]["gcs_bucket"],
+            f"serviceAccount:{controller}",
+            permission="roles/storage.objectAdmin",
+        )
 
         # Give Command & Control access
         try:
             c2.add_cluster_subscription_service_account(
-                self.cluster.id, service_accounts["controller"]
+                self.cluster.id, controller
             )
         except GCPPermissionDenied:
             logger.warning(
@@ -564,11 +660,10 @@ class ClusterInfo:
                 "Control may not work.  Please grant the role of pubsub.admin "
                 "to FrontEnd service account."
             )
-            if self.cluster.project_id != self.config["server"]["gcp_project"]:
-                logger.error(
-                    "Cluster project differs from FrontEnd project.  C&C will "
-                    "not work."
-                )
+            logger.error(
+                "Cluster project differs from FrontEnd project.  C&C will "
+                "not work."
+            )
 
     def extract_and_update_registry_info(self, tf_state):
         """Extract repository_id and secret_id from terraform state and update existing ContainerRegistry models."""
@@ -765,10 +860,9 @@ class ClusterInfo:
                             " gcluster to destroy", self.cluster.id)
             else:
                 logger.info("Invoking gcluster destroy")
-                utils.run_gcluster(
-                    self.cluster_dir, "destroy", self._gcluster_deploy_dir(),
-                    "--auto-approve",
-                    credentials_file=self._get_credentials_file(),
+                utils.destroy_deployment(
+                    self.cluster_dir, self._gcluster_deploy_dir(),
+                    self.cluster.state_bucket, self._get_credentials_file(),
                 )
 
             # Dynamic compute nodes are created directly via the GCP API by

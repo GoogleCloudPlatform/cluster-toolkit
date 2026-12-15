@@ -229,12 +229,31 @@ variable "act_as_service_accounts" {
 }
 
 variable "bucket_bindings" {
-  description = "Roles to grant on individual Cloud Storage buckets: a map, keyed arbitrarily, of { bucket, role }."
+  description = "Roles to grant on individual Cloud Storage buckets: a map, keyed arbitrarily, of { bucket, role, condition }. condition, optional, is an IAM condition { title, expression, description } that limits the grant, for example to the objects under a prefix with resource.name.startsWith(\"projects/_/buckets/<bucket>/objects/<prefix>/\"). A condition needs uniform bucket-level access on the bucket and cannot be used with the legacy roles (roles/storage.legacy*)."
   type = map(object({
     bucket = string
     role   = string
+    condition = optional(object({
+      title       = string
+      expression  = string
+      description = optional(string)
+    }))
   }))
   default = {}
+  validation {
+    condition = alltrue([
+      for binding in var.bucket_bindings : binding.condition == null ? true : (
+        trimspace(binding.condition.title) != "" && trimspace(binding.condition.expression) != ""
+      )
+    ])
+    error_message = "Every bucket_bindings condition needs a non-empty title and expression."
+  }
+  validation {
+    condition = alltrue([
+      for binding in var.bucket_bindings : binding.condition == null || !startswith(binding.role, "roles/storage.legacy")
+    ])
+    error_message = "Cloud Storage does not accept a condition on a legacy role (roles/storage.legacy*): grant a predefined role such as roles/storage.objectViewer or roles/storage.objectUser instead."
+  }
 }
 
 variable "secret_bindings" {

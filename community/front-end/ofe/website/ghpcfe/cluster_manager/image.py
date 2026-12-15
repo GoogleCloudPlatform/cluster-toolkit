@@ -180,19 +180,12 @@ class ImageBackend:
                 for script in scripts
             ]
 
+            # The build's state bucket lives as long as the build: the
+            # builder is destroyed, bucket and all, once the image is made.
+            self.image.ensure_buckets(f"image-{self.image.name}")
+            state_bucket = self.image.state_bucket
             blueprint = {
                 "blueprint_name": self.blueprint_name,
-                "terraform_backend_defaults": {
-                    "type": "gcs",
-                    "configuration": {
-                        "bucket": _escape_bp_expr(
-                            utils.get_terraform_state_bucket()
-                        ),
-                        "prefix": _escape_bp_expr(
-                            utils.terraform_state_prefix("image", self.image.id)
-                        ),
-                    },
-                },
                 "vars": {
                     "project_id": _escape_bp_expr(project_id),
                     "deployment_name": self.blueprint_name,
@@ -204,8 +197,11 @@ class ImageBackend:
                     "image_family": _escape_bp_expr(f"image-{self.image.family}"),
                 },
                 "deployment_groups": [
+                    utils.resource_buckets_group(state_bucket),
                     {
                         "group": "builder-env",
+                        "terraform_backend": utils.state_backend(
+                            state_bucket, "builder-env"),
                         "modules": [
                             {
                                 "id": "network1",
@@ -306,9 +302,9 @@ class ImageBackend:
             return
         try:
             logger.info(f"Invoking gcluster destroy for the image {self.image.id}")
-            utils.run_gcluster(
-                self.image_dir, "destroy", self.blueprint_name, "--auto-approve",
-                credentials_file=self.credentials_file,
+            utils.destroy_deployment(
+                self.image_dir, self.blueprint_name, self.image.state_bucket,
+                self.credentials_file,
             )
         except subprocess.CalledProcessError as cpe:
             # A built image stays usable: only its cleanup failed.

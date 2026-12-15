@@ -118,15 +118,12 @@ def _make_script(script_type="shell", name="setup.sh", rel_path="startup-scripts
     return script
 
 
-def _render_blueprint(img, bucket="state-bucket", prefix="ns/images/image_7"):
+def _render_blueprint(img, bucket="ofe-image-7-0a1b2c3d-tfstate"):
+    img.state_bucket = bucket
     with tempfile.TemporaryDirectory() as tmp:
         base_dir = Path(tmp)
         with mock.patch.object(
             utils_mod, "load_config", return_value={"baseDir": base_dir}
-        ), mock.patch.object(
-            utils_mod, "get_terraform_state_bucket", return_value=bucket
-        ), mock.patch.object(
-            utils_mod, "terraform_state_prefix", return_value=prefix
         ):
             backend = image_mod.ImageBackend(img)
             backend.image_dir.mkdir(parents=True, exist_ok=True)
@@ -162,23 +159,19 @@ class ImageBlueprintGenerationTests(unittest.TestCase):
     def test_valid_blueprint_without_scripts(self):
         _, doc = _render_blueprint(_make_image())
         self.assertEqual(doc["blueprint_name"], "image_7")
-        self.assertEqual(
-            doc["terraform_backend_defaults"],
-            {
-                "type": "gcs",
-                "configuration": {
-                    "bucket": "state-bucket",
-                    "prefix": "ns/images/image_7",
-                },
-            },
-        )
+        self.assertNotIn("terraform_backend_defaults", doc)
         self.assertEqual(set(doc["vars"].keys()), self.EXPECTED_VAR_KEYS)
         self.assertEqual(doc["vars"]["image_name"], "image-rocky9-custom")
         self.assertEqual(doc["vars"]["image_family"], "image-rocky9-family")
 
-        self.assertEqual(len(doc["deployment_groups"]), 2)
-        builder, packer = doc["deployment_groups"]
+        self.assertEqual(len(doc["deployment_groups"]), 3)
+        buckets, builder, packer = doc["deployment_groups"]
+        # The build's own state bucket, created first and destroyed last.
+        self.assertEqual(buckets, utils_mod.resource_buckets_group(
+            "ofe-image-7-0a1b2c3d-tfstate"))
         self.assertEqual(builder["group"], "builder-env")
+        self.assertEqual(builder["terraform_backend"], utils_mod.state_backend(
+            "ofe-image-7-0a1b2c3d-tfstate", "builder-env"))
         self.assertEqual(
             builder["modules"][0]["settings"]["network_name"],
             "$(vars.network_name)",
@@ -223,7 +216,7 @@ class ImageBlueprintGenerationTests(unittest.TestCase):
             ),
         ]
         _, doc = _render_blueprint(_make_image(scripts=scripts))
-        runners = doc["deployment_groups"][0]["modules"][1]["settings"]["runners"]
+        runners = doc["deployment_groups"][1]["modules"][1]["settings"]["runners"]
         self.assertEqual(
             runners,
             [
@@ -263,8 +256,8 @@ class ImageBlueprintEscapingTests(unittest.TestCase):
                     set(doc["vars"].keys()),
                     ImageBlueprintGenerationTests.EXPECTED_VAR_KEYS,
                 )
-                self.assertEqual(len(doc["deployment_groups"]), 2)
-                custom_settings = doc["deployment_groups"][1]["modules"][0]["settings"]
+                self.assertEqual(len(doc["deployment_groups"]), 3)
+                custom_settings = doc["deployment_groups"][2]["modules"][0]["settings"]
                 self.assertEqual(
                     set(custom_settings.keys()),
                     ImageBlueprintGenerationTests.EXPECTED_CUSTOM_IMAGE_SETTINGS,
@@ -286,7 +279,7 @@ class ImageBlueprintEscapingTests(unittest.TestCase):
         )
         script = _make_script("shell", multiline_name, multiline_path)
         _, doc = _render_blueprint(_make_image(scripts=[script]))
-        runners = doc["deployment_groups"][0]["modules"][1]["settings"]["runners"]
+        runners = doc["deployment_groups"][1]["modules"][1]["settings"]["runners"]
         self.assertEqual(len(runners), 1)
         self.assertEqual(set(runners[0].keys()), {"type", "destination", "source"})
         self.assertEqual(runners[0]["destination"], multiline_name)
@@ -325,17 +318,10 @@ class ImageBlueprintEscapingTests(unittest.TestCase):
                 )
             ],
         )
-        _, doc = _render_blueprint(
-            img,
-            bucket="$(vars.project_id)",
-            prefix="((vars.project_id))",
-        )
-        cfg = doc["terraform_backend_defaults"]["configuration"]
-        self.assertEqual(cfg["bucket"], r"\$(vars.project_id)")
-        self.assertEqual(cfg["prefix"], r"\((vars.project_id))")
+        _, doc = _render_blueprint(img)
         self.assertEqual(doc["vars"]["zone"], "")
 
-        custom_settings = doc["deployment_groups"][1]["modules"][0]["settings"]
+        custom_settings = doc["deployment_groups"][2]["modules"][0]["settings"]
         self.assertEqual(
             custom_settings["source_image_project_id"],
             [r"\$(vars.project_id)"],
@@ -350,7 +336,7 @@ class ImageBlueprintEscapingTests(unittest.TestCase):
         )
         self.assertEqual(custom_settings["zone"], "$(vars.zone)")
 
-        runner = doc["deployment_groups"][0]["modules"][1]["settings"]["runners"][0]
+        runner = doc["deployment_groups"][1]["modules"][1]["settings"]["runners"][0]
         self.assertEqual(runner["destination"], r"\$(vars.region)")
         self.assertEqual(
             runner["source"], r"/var/ofe/media/startup-scripts/\$(vars.project_id).sh"

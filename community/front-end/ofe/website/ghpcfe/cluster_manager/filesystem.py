@@ -20,6 +20,8 @@ import logging
 import subprocess
 from pathlib import Path
 
+import yaml
+
 from ..models import GCPFilestoreFilesystem, Filesystem, FilesystemImpl
 
 from . import utils
@@ -28,48 +30,44 @@ from website.settings import SITE_NAME
 
 logger = logging.getLogger(__name__)
 
+_GROUP = "primary"
+
 
 def write_filestore_yaml(fs: GCPFilestoreFilesystem, target_dir: Path) -> None:
-    yaml_file = target_dir / "filesystem.yaml"
     project_id = json.loads(fs.cloud_credential.detail)["project_id"]
     # Get first (only) export
     export_name = fs.exports.first().export_name
-
-    with yaml_file.open("w") as f:
-        f.write(
-            f"""
-blueprint_name: {fs.name}
-
-terraform_backend_defaults:
-  type: gcs
-  configuration:
-    bucket: {utils.get_terraform_state_bucket()}
-    prefix: {utils.terraform_state_prefix("filesystem", fs.id)}
-
-vars:
-  project_id: {project_id}
-  deployment_name: {fs.name}
-  region: {fs.cloud_region}
-  zone: {fs.cloud_zone}
-  labels:
-    created_by: {SITE_NAME}
-
-deployment_groups:
-- group: primary
-  modules:
-  - source: modules/file-system/filestore
-    kind: terraform
-    id: {fs.name}
-    settings:
-      filestore_share_name: {export_name[1:]}
-      network_id: projects/{project_id}/global/networks/{fs.vpc.cloud_id}
-      zone: {fs.cloud_zone}
-      size_gb: {fs.capacity}
-      filestore_tier: {fs.get_performance_tier_display()}
-    outputs:
-    - network_storage
-"""
-        )
+    blueprint = {
+        "blueprint_name": fs.name,
+        "vars": {
+            "project_id": project_id,
+            "deployment_name": fs.name,
+            "region": fs.cloud_region,
+            "zone": fs.cloud_zone,
+            "labels": {"created_by": SITE_NAME},
+        },
+        "deployment_groups": [utils.resource_buckets_group(fs.state_bucket), {
+            "group": _GROUP,
+            "terraform_backend": utils.state_backend(fs.state_bucket, _GROUP),
+            "modules": [{
+                "source": "modules/file-system/filestore",
+                "kind": "terraform",
+                "id": fs.name,
+                "settings": {
+                    "filestore_share_name": export_name[1:],
+                    "network_id": (
+                        f"projects/{project_id}/global/networks/{fs.vpc.cloud_id}"
+                    ),
+                    "zone": fs.cloud_zone,
+                    "size_gb": fs.capacity,
+                    "filestore_tier": fs.get_performance_tier_display(),
+                },
+                "outputs": ["network_storage"],
+            }],
+        }],
+    }
+    (target_dir / "filesystem.yaml").write_text(
+        yaml.safe_dump(blueprint, sort_keys=False), encoding="utf-8")
 
 
 def update_filesystem(fs: Filesystem) -> None:
@@ -85,6 +83,9 @@ def create_filesystem(fs: Filesystem) -> None:
     with _get_credentials_file(fs).open("w") as fp:
         fp.write(fs.cloud_credential.detail)
         fp.write("\n")
+
+    # Named on the caller's record, so a later save of it keeps the name.
+    fs.ensure_buckets(fs.name)
 
     # Convert to our native type
     fs_impl = FilesystemImpl(fs.impl_type)
@@ -148,9 +149,8 @@ def start_filesystem(fs: Filesystem) -> None:
 
 def destroy_filesystem(fs: Filesystem) -> None:
     try:
-        utils.run_gcluster(_base_dir_for_fs(fs), "destroy", fs.name,
-                           "--auto-approve",
-                           credentials_file=_get_credentials_file(fs))
+        utils.destroy_deployment(_base_dir_for_fs(fs), fs.name,
+                                 fs.state_bucket, _get_credentials_file(fs))
     except Exception:
         # Some resources may remain. "Unknown" offers Destroy again rather
         # than leaving the Filestore stuck in "Destroying".
@@ -170,7 +170,7 @@ def _base_dir_for_fs(fs: Filesystem) -> Path:
 
 
 def _tf_dir_for_fs(fs: Filesystem) -> Path:
-    return _base_dir_for_fs(fs) / f"{fs.name}" / "primary"
+    return _base_dir_for_fs(fs) / f"{fs.name}" / _GROUP
 
 
 def _get_credentials_file(fs: Filesystem) -> Path:

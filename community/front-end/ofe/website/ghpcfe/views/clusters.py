@@ -486,7 +486,7 @@ class ClusterUpdateView(LoginRequiredMixin, UpdateView):
             return self.form_invalid(form)
 
         # Reject controller/login machine types too small to run node setup.
-        # The OFE bootstrap (yum + ansible + spack) OOMs on ~2 GB nodes and dies
+        # The node setup (dnf + spack) OOMs on ~2 GB nodes and dies
         # silently, leaving the cluster stuck initializing. Require at least 4 GB.
         min_ram_mb = 4096
         for field_name, instance_type in [
@@ -824,11 +824,6 @@ class ClusterLogFileView(LoginRequiredMixin, StreamingFileView):
             "title": "Startup Log",
             "type": GCSFile,
             "args": (bucket, "tmp/setup.log"),
-        },
-        {
-            "title": "Ansible Sync Log",
-            "type": GCSFile,
-            "args": (bucket, "tmp/ansible.log"),
         },
         {
             "title": "System Log",

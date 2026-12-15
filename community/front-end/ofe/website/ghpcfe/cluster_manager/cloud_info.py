@@ -777,25 +777,6 @@ def gcs_apply_bucket_acl(
         logger.error("Failed to apply GCS Policy", exc_info=err)
 
 
-def gcs_upload_file(bucket, path, contents, extra_acl=None):
-    extra_acl = extra_acl if extra_acl else []
-    logger.info(
-        "Attempting to upload to gs://%s/%s", bucket, path if path else ""
-    )
-    client = gcs.Client()
-    gcs_bucket = client.bucket(bucket)
-    blob = gcs_bucket.blob(path)
-    blob.upload_from_string(contents)
-    for acl in extra_acl:
-        user = acl.get("user", None)
-        permission = acl.get("permission", None)
-        if user and permission:
-            if permission in ["OWNER", "READER", "WRITER"]:
-                blob.acl.user(user).grant(permission)
-        blob.acl.save()
-    client.close()
-
-
 def gcs_fetch_file(bucket, paths):
     client = gcs.Client()
     gcs_bucket = client.bucket(bucket)
@@ -822,17 +803,6 @@ def gcs_get_blob(bucket, path):
     client = gcs.Client()
     gcs_bucket = client.bucket(bucket)
     return gcs_bucket.blob(path)
-
-
-def get_gcp_workbench_region_zone_info(
-    credentials, service="notebooks", api_version="v1"
-):
-
-    (project, nb) = _get_gcp_client(credentials, service, api_version)
-    request = nb.projects().locations().list(name=f"projects/{project}")
-    result = request.execute()
-    locations = [x["locationId"] for x in result["locations"]]
-    return locations
 
 
 def get_gcp_filestores(credentials):

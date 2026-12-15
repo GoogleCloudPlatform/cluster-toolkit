@@ -51,13 +51,12 @@ sa_expand() {
 # Roles needed by service account to deploy resources from TKFE
 #
 declare -a SA_ROLES
-SA_ROLES=('aiplatform.admin'
-	'compute.admin'
+SA_ROLES=('compute.admin'
 	'storage.admin'
 	'file.editor'
+	'iam.roleAdmin'
 	'iam.serviceAccountAdmin'
 	'iam.serviceAccountUser'
-	'notebooks.admin'
 	'resourcemanager.projectIamAdmin'
 	'monitoring.viewer'
 	'pubsub.admin'

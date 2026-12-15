@@ -28,12 +28,10 @@ from .views.jobs import *
 from .views.benchmarks import *
 from .views.registries import *
 from .views.containers import *
-from .views.workbench import *
 from .views.users import *
 from .views.vpc import *
 from .views.filesystems import *
 from .views.gcpfilestore import *
-from .views.grafana import GrafanaProxyView, GrafanaView
 from .views.asyncview import RunningTasksViewSet
 
 handler403 = "ghpcfe.views.error_pages.custom_error_403"
@@ -78,18 +76,6 @@ urlpatterns = [
         name="benchmark-detail",
     ),
     path("account/", AccountUpdateView.as_view(), name="account"),
-    path("workbench/", WorkbenchListView.as_view(), name="workbench"),
-    path(
-        "workbench/<int:pk>",
-        WorkbenchDetailView.as_view(),
-        name="workbench-detail",
-    ),
-    re_path(
-        "^grafana/(?P<path>.*)$",
-        GrafanaProxyView.as_view(),
-        name="grafana-proxy"
-    ),
-    path("graphs", GrafanaView.as_view(), name="grafana"),
 ]
 
 urlpatterns += [
@@ -189,26 +175,6 @@ urlpatterns += [
         name="application-delete",
     ),
     path("job/delete/<int:pk>", JobDeleteView.as_view(), name="job-delete"),
-    path(
-        "workbench/create/",
-        WorkbenchCreateView1.as_view(),
-        name="workbench-create",
-    ),
-    path(
-        "workbench/create2/?credential=<int:credential>",
-        WorkbenchCreateView2.as_view(),
-        name="workbench-create2",
-    ),
-    path(
-        "workbench/update/<int:pk>",
-        WorkbenchUpdate.as_view(),
-        name="workbench-update",
-    ),
-    path(
-        "workbench/delete/<int:pk>",
-        WorkbenchDeleteView.as_view(),
-        name="workbench-delete",
-    ),
 ]
 
 urlpatterns += [
@@ -244,11 +210,6 @@ urlpatterns += [
         "cluster/destroy/<int:pk>",
         ClusterDestroyView.as_view(),
         name="cluster-destroy",
-    ),
-    path(
-        "workbench/destroy/<int:pk>",
-        WorkbenchDestroyView.as_view(),
-        name="workbench-destroy",
     ),
     path(
         "cluster/cost/<int:pk>", ClusterCostView.as_view(), name="cluster-cost"
@@ -497,26 +458,6 @@ urlpatterns += [
         "clusters/gcp-auth/<int:pk>",
         AuthUserGCP.as_view(),
         name="user-gcp-auth",
-    ),
-    path(
-        "backend/workbench-create/<int:pk>",
-        BackendCreateWorkbench.as_view(),
-        name="backend-create-workbench",
-    ),
-    path(
-        "backend/workbench-start/<int:pk>",
-        BackendStartWorkbench.as_view(),
-        name="backend-start-workbench",
-    ),
-    path(
-        "backend/workbench-destroy/<int:pk>",
-        BackendDestroyWorkbench.as_view(),
-        name="backend-destroy-workbench",
-    ),
-    path(
-        "backend/workbench-update/<int:pk>",
-        BackendUpdateWorkbench.as_view(),
-        name="backend-update-workbench",
     ),
     path(
         "backend/image-create/<int:pk>",

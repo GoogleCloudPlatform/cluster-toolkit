@@ -89,103 +89,117 @@ def validate_spack_dir(path):
     return None
 
 
-# Terraform state prefixes by resource kind, placed under this database's
-# state namespace (see get_state_namespace). They mirror the on-disk working
-# directory names (clusters/cluster_<id>, fs/fs_<id>, ...), so an operator can
-# map a prefix to its working directory by inspection.
-TERRAFORM_STATE_PREFIXES = {
-    "cluster": "clusters/cluster_{id}",
-    "filesystem": "fs/fs_{id}",
-    "vpc": "vpcs/vpc_{id}",
-    "workbench": "workbenches/workbench_{id}",
-    "image": "images/image_{id}",
-}
+# Every blueprint OFE writes starts with a "buckets" group that creates the
+# resource's own Cloud Storage bucket, holding the Terraform state of its
+# other groups (each under the group's name). The buckets group's own state is
+# local, in the deployment folder (gcluster keeps it across `create -w`):
+# state cannot live in a bucket its own group creates. Terraform creates the
+# bucket before any group that uses it and, as `gcluster destroy` goes through
+# the groups in reverse, deletes it last, with what is left in it
+# (force_destroy).
+# gcluster must not create the state bucket itself, or the buckets group
+# would find it already there: run_gcluster sets GHPC_SKIP_BUCKET_CREATION.
+BUCKETS_GROUP = "buckets"
+_BUCKET_MODULE = "modules/file-system/cloud-storage-bucket"
 
 
-def new_state_namespace():
-    """Return a fresh state namespace: UTC creation date plus 8 random hex digits."""
-    return (
-        f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%d}-"
-        f"{secrets.token_hex(4)}"
-    )
+def new_bucket_base(name):
+    """The start of a resource's bucket name: "ofe-", its name, cleaned and
+    cut to 40 characters, and 8 random hex digits, so its bucket is told
+    apart from those of every other resource and front end. Bucket names may
+    not contain "google"; with a suffix of up to 9 characters the name stays
+    within the 63 allowed."""
+    clean = re.sub(r"[^a-z0-9]+", "-", name.lower())
+    clean = re.sub(r"g[o0]{2}g[l1]e", "", clean).strip("-")[:40].strip("-")
+    return f"ofe-{clean}-{secrets.token_hex(4)}" if clean else (
+        f"ofe-{secrets.token_hex(4)}")
 
 
-def get_state_namespace():
-    """Return this database's state namespace, creating it on first use.
-
-    Primary keys are unique only within one database, but the state bucket
-    outlives it; the namespace stops a fresh database reusing an earlier
-    database's prefixes.
-    """
-    # Imported here so this module stays importable without Django.
-    from ..models import StateNamespace  # pylint: disable=import-outside-toplevel
-
-    return StateNamespace.current()
+def state_bucket_name(base):
+    return f"{base}-tfstate"
 
 
-def terraform_state_prefix(kind, resource_id, namespace=None):
-    """Return the state-bucket prefix for one provisioned resource.
+def resource_buckets_group(state_bucket):
+    """The buckets deployment group (see BUCKETS_GROUP) for a resource's
+    blueprint: its versioned state bucket."""
+    return {"group": BUCKETS_GROUP, "modules": [{
+        "id": "state_bucket",
+        "source": _BUCKET_MODULE,
+        "settings": {
+            # Exactly this name: the state backends name it in the blueprint.
+            "name_prefix": state_bucket,
+            "use_deployment_name_in_bucket_name": False,
+            "random_suffix": False,
+            "force_destroy": True,
+            "enable_versioning": True,
+        },
+    }]}
 
-    `kind` is a key of TERRAFORM_STATE_PREFIXES; `resource_id` is the model's
-    primary key. `namespace` defaults to this database's state namespace.
-    """
+
+def state_backend(state_bucket, group):
+    """The terraform_backend of a resource's Terraform group: its state
+    bucket, under the group's name."""
+    return {"type": "gcs",
+            "configuration": {"bucket": state_bucket, "prefix": group}}
+
+
+def state_bucket_exists(bucket, credentials_file):
+    """Whether a resource's state bucket exists. If it does not, the
+    buckets group never created it, so no other group can have run and
+    there is nothing to destroy."""
+    # Imported here so this module stays importable without the Cloud
+    # client libraries, which the Django-free tests rely on.
+    from google.api_core.exceptions import NotFound  # pylint: disable=import-outside-toplevel
+
     try:
-        template = TERRAFORM_STATE_PREFIXES[kind]
-    except KeyError as err:
-        raise ValueError(
-            f"No Terraform state prefix defined for resource kind {kind!r}. "
-            f"Known kinds: {sorted(TERRAFORM_STATE_PREFIXES)}"
-        ) from err
-    if namespace is None:
-        namespace = get_state_namespace()
-    return f"{namespace}/{template.format(id=resource_id)}"
+        _gcs_client(str(credentials_file)).get_bucket(bucket)
+    except NotFound:
+        return False
+    return True
 
 
-def get_terraform_state_bucket():
-    """Return the GCS bucket holding Terraform state for provisioned resources.
+def destroy_deployment(base_dir, deployment, state_bucket, credentials_file):
+    """`gcluster destroy` a resource's deployment, its buckets last.
 
-    Set from the `terraform-state-bucket` instance metadata key by
-    infrastructure_files/gcs_bucket/webserver/startup.sh. Missing configuration
-    is fatal, not a fallback to local state: local state is lost with the
-    instance, and Terraform cannot destroy a resource whose state is lost.
+    If the state bucket was never created, no group that keeps its state
+    there can have run, so only the buckets group (local state) is
+    destroyed, in case a failed attempt left anything. A state bucket the buckets group
+    created that no longer exists has taken the resource's state with it:
+    that is an error, not "nothing to destroy", as the resources it recorded
+    may still exist.
     """
-    bucket = load_config()["server"].get("terraform_state_bucket")
-    if not bucket:
-        raise RuntimeError(
-            "No 'terraform_state_bucket' in the server configuration. "
-            "Terraform state must be stored in GCS; refusing to provision with "
-            "local state. Check that the deployment set the "
-            "'terraform-state-bucket' instance metadata key and that "
-            "configuration.yaml was regenerated."
+    deployment_dir = Path(base_dir) / deployment
+    if state_bucket and state_bucket_exists(state_bucket, credentials_file):
+        run_gcluster(base_dir, "destroy", deployment, "--auto-approve",
+                     credentials_file=credentials_file)
+        return
+    if _bucket_in_local_state(deployment_dir, state_bucket):
+        message = (
+            f"The state bucket {state_bucket} was created with this "
+            f"deployment but no longer exists, so OFE has lost the "
+            f"Terraform state of {deployment} and cannot destroy it. Delete "
+            f"its resources in the Google Cloud console."
         )
-    return bucket
+        note_in_log(base_dir, message)
+        raise RuntimeError(message)
+    if deployment_dir.is_dir():
+        run_gcluster(base_dir, "destroy", deployment, "--only", BUCKETS_GROUP,
+                     "--auto-approve", credentials_file=credentials_file)
 
 
-def write_backend_tf(target_dir, prefix):
-    """Write a GCS backend configuration into a Terraform working directory.
-
-    For the resources copied from infrastructure_files/ (workbenches);
-    Cluster Toolkit deployments get their backend from
-    `terraform_backend_defaults` in the blueprint.
-
-    A file, unlike `-backend-config` at init, is found by every later
-    terraform invocation in the directory, including ones that re-enter a
-    directory created earlier. Idempotent: an existing file is overwritten
-    with the same content.
-    """
-    target_dir = Path(target_dir)
-    backend_file = target_dir / "backend.tf"
-    backend_file.write_text(
-        "terraform {\n"
-        '  backend "gcs" {\n'
-        f'    bucket = "{get_terraform_state_bucket()}"\n'
-        f'    prefix = "{prefix}"\n'
-        "  }\n"
-        "}\n",
-        encoding="utf-8",
+def _bucket_in_local_state(deployment_dir, bucket):
+    """Whether the buckets group's local state records the bucket."""
+    state_file = Path(deployment_dir) / BUCKETS_GROUP / "terraform.tfstate"
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return any(
+        instance.get("attributes", {}).get("name") == bucket
+        for resource in state.get("resources", [])
+        if resource.get("type") == "google_storage_bucket"
+        for instance in resource.get("instances", [])
     )
-    logger.info("Wrote GCS backend for prefix %s to %s", prefix, backend_file)
-    return backend_file
 
 
 def _parse_tfvars(filename):
@@ -333,9 +347,6 @@ def get_terraform_state(target_dir, extra_env=None):
 
     This contacts the backend, so `extra_env` must carry
     GOOGLE_APPLICATION_CREDENTIALS for the resource's provisioning credential.
-
-    Not run through run_terraform(): it inserts -no-color directly after the
-    command word, which `terraform state pull` rejects.
     """
     result = subprocess.run(
         ["terraform", "state", "pull"],
@@ -353,11 +364,9 @@ def get_terraform_state(target_dir, extra_env=None):
         ) from err
 
 
-# Terraform commands that take the state lock. With the GCS backend a second
-# operation on one resource finds the lock held, and Terraform's default
-# -lock-timeout of 0 makes it fail at once instead of waiting for the first.
-TERRAFORM_LOCKING_COMMANDS = ("plan", "apply", "destroy", "import", "refresh")
-# A cluster create or destroy can hold the lock for 20-40 minutes, so a
+# With the GCS backend a second operation on one resource finds the state lock
+# held, and Terraform's default -lock-timeout of 0 makes it fail at once
+# instead of waiting for the first. A cluster create or destroy can hold the lock for 20-40 minutes, so a
 # shorter wait would still fail behind one.
 TERRAFORM_LOCK_TIMEOUT = "45m"
 
@@ -541,15 +550,6 @@ _LOCK_INFO_LINE = re.compile(
 )
 
 
-def _raise_if_lock_timeout(err, target_dir, log_err_fn, credentials_file):
-    """Turn a run that timed out waiting for the state lock into a clear error."""
-    try:
-        stderr = Path(log_err_fn).read_text(errors="replace")
-    except OSError:
-        return
-    _raise_if_lock_timeout_in(err, target_dir, stderr, credentials_file)
-
-
 _LOCK_ERROR = "Error acquiring the state lock"
 
 
@@ -564,7 +564,8 @@ def _lock_info(output):
 
 def _raise_if_lock_timeout_in(err, target_dir, output, credentials_file,
                               reason=None):
-    """_raise_if_lock_timeout for output already read."""
+    """Turn a run that timed out waiting for the state lock into a clear
+    error, from the run's output."""
     if _LOCK_ERROR not in output:
         return
     message = _state_lock_message(
@@ -622,61 +623,9 @@ def _use_isolated_gcloud_config(target_dir, env):
         )
 
 
-def run_terraform(target_dir, command, arguments=None, extra_env=None):
-
-    arguments = arguments if arguments else []
-    extra_env = extra_env if extra_env else {}
-
-    cmdline = ["terraform", command, "-no-color"]
-    # Never prompt: these run unattended, and a prompt (e.g. init asking to
-    # migrate state after a backend change) would block forever. With
-    # -input=false, Terraform fails with its message instead.
-    if command in ("init", "plan", "apply", "destroy", "import", "refresh"):
-        cmdline.append("-input=false")
-    if command in TERRAFORM_LOCKING_COMMANDS:
-        cmdline.append(f"-lock-timeout={TERRAFORM_LOCK_TIMEOUT}")
-    cmdline.extend(arguments)
-    if command in ["apply", "destroy"]:
-        cmdline.append("-auto-approve")
-
-    log_out_fn = Path(target_dir) / f"terraform_{command}_log.stdout"
-    log_err_fn = Path(target_dir) / f"terraform_{command}_log.stderr"
-
-    new_env = _terraform_env(extra_env)
-
-    if command in TERRAFORM_LOCKING_COMMANDS:
-        _check_stale_state_lock(
-            target_dir, cmdline, new_env.get("GOOGLE_APPLICATION_CREDENTIALS")
-        )
-
-    if command in ("apply", "destroy"):
-        _use_isolated_gcloud_config(target_dir, new_env)
-
-    with log_out_fn.open("wb") as log_out:
-        with log_err_fn.open("wb") as log_err:
-            try:
-                subprocess.run(
-                    cmdline,
-                    cwd=target_dir,
-                    env=new_env,
-                    stdout=log_out,
-                    stderr=log_err,
-                    check=True,
-                )
-            except subprocess.CalledProcessError as err:
-                if command in TERRAFORM_LOCKING_COMMANDS:
-                    log_err.flush()
-                    _raise_if_lock_timeout(
-                        err, target_dir, log_err_fn,
-                        new_env.get("GOOGLE_APPLICATION_CREDENTIALS"),
-                    )
-                raise
-
-    return (log_out_fn, log_err_fn)
-
-# Every OFE blueprint (clusters, filesystems, images, networks) is created,
-# deployed and destroyed through gcluster; OFE no longer drives Terraform or
-# Packer for them. Only workbenches still use run_terraform() directly.
+# Every OFE blueprint (clusters, filesystems, images and networks) is
+# created, deployed and destroyed through gcluster; OFE does not
+# drive Terraform or Packer itself.
 # The gcluster binary `make` builds at the root of the Toolkit checkout OFE
 # runs from (g_baseDir is <root>/community/front-end/ofe). `ghpc` is only a
 # backward-compatible symlink to it.
@@ -684,11 +633,24 @@ GCLUSTER_PATH = str(g_baseDir.parents[2] / "gcluster")
 GCLUSTER_LOG = "gcluster.log"
 
 
+def note_in_log(base_dir, message):
+    """Add an OFE message to the resource's gcluster.log in base_dir, which
+    its page shows, for a failure that happens outside gcluster."""
+    try:
+        log_file = Path(base_dir) / GCLUSTER_LOG
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("a", encoding="utf-8") as log:
+            log.write(f"\nOFE: {message}\n")
+    except OSError:
+        logger.warning("Could not write to the gcluster.log in %s", base_dir,
+                       exc_info=True)
+
+
 # gcluster deploys and destroys with `terraform plan` then `apply`. Its
 # plan always passes -lock-timeout=0s (terraform-exec's default), which wins
 # over anything in TF_CLI_ARGS_plan, so a held lock fails the plan at once.
-# Its apply passes none, so TF_CLI_ARGS_apply gives the apply the same wait
-# as run_terraform, for a lock taken between the two.
+# Its apply passes none, so TF_CLI_ARGS_apply gives the apply a wait of
+# TERRAFORM_LOCK_TIMEOUT, for a lock taken between the two.
 _GCLUSTER_LOCK_ENV = {
     "TF_CLI_ARGS_apply": f"-lock-timeout={TERRAFORM_LOCK_TIMEOUT}",
 }
@@ -725,8 +687,9 @@ def run_gcluster(base_dir, *args, credentials_file):
         deployment_dir = base_dir / _deployment_folder(args)
         env.update(_GCLUSTER_LOCK_ENV)
         if args[0] == "deploy":
-            # OFE's state bucket is created with OFE. Never create one in a
-            # workload project because a configured name is wrong.
+            # Each resource's state bucket is created by its blueprint's
+            # buckets group (BUCKETS_GROUP), which would fail on one gcluster
+            # had created first.
             env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
         _use_isolated_gcloud_config(base_dir, env)
         group_dirs = _lock_check_dirs(deployment_dir)

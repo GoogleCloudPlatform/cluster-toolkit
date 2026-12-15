@@ -106,7 +106,7 @@ window.onload = function (event) {
         <th>Resource ID</th>
         <th>Resource Name</th>
       </tr>
-      {% if used_in_clusters or used_in_filesystems or used_in_workbenches %}
+      {% if used_in_clusters or used_in_filesystems %}
         {% for cluster in used_in_clusters %}
       <tr>
         <td style="width:20%">Cluster</td>
@@ -122,13 +122,6 @@ window.onload = function (event) {
           <td><a href="{% url 'filestore-detail' fs.id %}">{{ fs.name }}</a></td>
         </tr>
         {% endif %}
-        {% endfor %}
-        {% for wb in used_in_workbenches %}
-        <tr>
-          <td style="width:20%">Workbench</td>
-          <td style="width:15%"><a href="{% url 'workbench-detail' wb.id %}">{{ wb.id }}</a></td>
-          <td><a href="{% url 'workbench-detail' wb.id %}">{{ wb.name }}</a></td>
-        </tr>
         {% endfor %}
       {% else %}
       <tr>

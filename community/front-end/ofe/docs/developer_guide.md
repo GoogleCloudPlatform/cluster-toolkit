@@ -63,8 +63,7 @@ for applications and a home directory for users' job data. Additional
 filesystems can be created or imported, to be mounted to the clusters.
 
 For each deployment, a GCS bucket is created to hold supporting files,
-including configurations to build the service machine, and Ansible
-configurations to set up various Slurm nodes. The same GCS bucket is also
+including configurations to build the service machine. The same GCS bucket is also
 served as a long-term backup to application and job data, including log files
 for most cloud operations and selected files created by jobs.
 
@@ -98,17 +97,6 @@ Here are some notes from a developer's perspective:
 - Terraform creates a supporting GCS bucket. This bucket is not only used
   during deployment, but also provides a long-term storage for clusters
   operating within this deployment.
-- Before any of the above, `deploy.sh` applies a second, separate Terraform
-  root, `tf/state_bucket/`, which creates a versioned bucket holding the
-  Terraform state of every resource the FrontEnd goes on to provision. It is a
-  separate root so that tearing the FrontEnd down cannot destroy it
-  (`teardown.sh` removes it only with `--delete-state-bucket`): state for a
-  running cluster must outlive the FrontEnd that created it. `deploy.sh` runs
-  it in `tf/state_bucket/deployments/<deployment_name>/`, which links to the
-  root's `.tf` files and holds that deployment's own local state and
-  variables. The bucket name is passed to the service machine in the
-  `terraform-state-bucket` instance metadata key and ends up as
-  `server.terraform_state_bucket` in `configuration.yaml`.
 - Terraform sets up a Pub/Sub topic for communication between the service
   machine and clusters.
 - Terraform provisions a compute engine virtual machine to be the service
@@ -180,12 +168,9 @@ The directory contains the following:
 - `vpcs/vpc_\<id>` - similar to above but holding run-time data for a virtual
   network: `vpc.yaml`, a blueprint of `modules/network/vpc`,
   `modules/network/private-service-access` (shared by every Cloud SQL
-  cluster on the network) and `modules/network/firewall-rules`. A folder
-  with a `main.tf` and no `vpc.yaml` holds a network created from the
-  earlier Terraform template; OFE refuses to deploy or destroy it, since
-  `vpc.yaml` would take over its state and recreate the network. See
-  "Networks created by an earlier release" in `admin_guide.md` to remove
-  one.
+  cluster on the network) and `modules/network/firewall-rules`. OFE
+  refuses to deploy or destroy a folder holding a `main.tf` and no
+  `vpc.yaml`, which gcluster did not deploy.
 - `fs/fs_\<id>` - similar to above but holding run-time data for a filesystem.
   Currently only GCP Filestore is supported.
 
@@ -193,19 +178,17 @@ Note that life cycles of VPCs and Filestores are managed independently to those
 of clusters.
 
 These run-time directories hold the generated Terraform configuration and the
-log files, but **not** the Terraform state: each directory is configured with a
-GCS backend, so state lives in the state bucket under a prefix made of the
-database's namespace and the directory name
-(`\<namespace>/clusters/cluster_\<id>`, `\<namespace>/vpcs/vpc_\<id>`, and so
-on for `fs`, `images` and `workbenches`), built by
-`cluster_manager.utils.terraform_state_prefix`. The namespace is created with
-the TKFE database (model `StateNamespace`; `python manage.py tfstate_namespace`
-prints it), so a rebuilt server never writes over an earlier database's state.
-Blueprint-generated resources get the backend from `terraform_backend_defaults`
-in the generated blueprint; the raw-template resources (workbenches) get a `backend.tf`, written into the directory by
-`cluster_manager.utils.write_backend_tf` when the template is copied. Code that
-needs to inspect state uses `cluster_manager.utils.get_terraform_state`, which
-runs `terraform state pull`, rather than opening a local `terraform.tfstate`.
+log files, but **not** the Terraform state. Every blueprint OFE writes starts
+with a `buckets` group (`cluster_manager.utils.resource_buckets_group`) that
+creates the resource's own state bucket, in its project; its name is
+generated once (`CloudResource.ensure_buckets`) and kept with the resource.
+Each of the blueprint's other Terraform groups keeps its state there under
+the group's name (`utils.state_backend`). The `buckets` group's own state is
+local, in its folder, which gcluster carries across `gcluster create -w`.
+Destroying the deployment (`utils.destroy_deployment`) deletes the bucket
+last. Code that needs to inspect state uses
+`cluster_manager.utils.get_terraform_state`, which runs `terraform state
+pull`, rather than opening a local `terraform.tfstate`.
 
 #### For applications
 
@@ -275,7 +258,7 @@ comma-separated class names after the -X flag. The result is shown below:
 
 Note that the *CloudResource* model is at the base of all cloud resources
 including network components, storage components, compute instance
-(representing a single VM), clusters, and Workbenches.
+(representing a single VM), clusters, and images.
 
 #### Code Layout
 
@@ -289,7 +272,6 @@ define the major components:
 | `.../docs/`                 | documentation |
 | `.../infrastructure_files/` | Support files for deploying cloud infrastructure |
 | `.../tf/`                   | Terraform files for deploying the HPC FrontEnd |
-| `.../tf/state_bucket/`      | Separate Terraform root for the Terraform state bucket |
 | `.../website/`              | Source code for the HPC Frontend website |
 
 ##### Infrastructure Files
@@ -297,30 +279,30 @@ define the major components:
 | dir                         | description |
 |-----------------------------|-------------|
 | `.../frontend/infrastructure_files/` | Top level   |
-| `.../cluster_startup/`               | Bootstrap startup scripts |
-| `.../gcs_bucket/`                    | Common configuration files (scripts, Ansible) to store in GCS |
-| `.../workbench_tf/`                  | Terraform templates for creating Workbenches |
+| `.../cluster_startup/`               | What cluster nodes boot from: setup scripts and the C2 daemon |
+| `.../gcs_bucket/`                    | The FrontEnd webserver's startup files, copied to its GCS bucket |
 
 These directories hold all the support infrastructure files which are used to
 create, provision, and initialize the cloud resources which may be created via
-the Cluster Toolkit FrontEnd.  The Workbench Terraform files may eventually
-migrate into Cluster Toolkit YAML files.
+the Cluster Toolkit FrontEnd.
 
-The files under `gcs_bucket` contain the more in-depth startup scripts and
-configuration information for the FrontEnd webserver as well as for new
-clusters.  During the initial deployment of the Cluster Toolkit FrontEnd, this
-directory is copied to a new Google Cloud Storage bucket which is then used for
-storing these startup codes as well as additional cluster information, such as
-log files.  When clusters are created in Google Cloud, the initial bootstrap
-template startup script (from the `cluster_startup` directory) are set to be
-the instance startup script.  These scripts are responsible for downloading
-from Google Cloud Storage the Ansible repository which is stored in the
-`gcs_bucket/clusters/ansible_setup/`, and running Ansible to initialize the
-instance.
+The files under `gcs_bucket` are the FrontEnd webserver's startup scripts and
+configuration. During the initial deployment of the Cluster Toolkit FrontEnd,
+this directory is copied to a new Google Cloud Storage bucket, which also
+holds cluster job and install logs.
 
-The source-code for the cluster client-side Command & Control daemon is stored
-here as well, under
-`.../ansible_setup/roles/c2_daemon/files/ghpcfe_c2daemon.py`
+Cluster nodes boot from `cluster_startup`. Each cluster's blueprint has a
+Cluster Toolkit `startup-script` module per node role
+(`ClusterInfo._startup_module`), which uploads the role's runners and grants
+that role's service account read access. They run on every boot, in order:
+the role's scripts from `cluster_startup/scripts` (`node_setup.sh`,
+`dev_env.sh` on login and compute nodes, `spack_install.sh` on the
+controller, `spack_setup.sh`, and `containers.sh` where the cluster runs
+containers) and, on the controller, the client-side Command & Control daemon
+from `cluster_startup/c2_daemon`: the daemon, its configuration (written by
+the FrontEnd), its systemd unit, and `install.sh`, which installs it into a
+virtualenv and starts it. The daemon reporting in is what marks the cluster
+ready.
 
 ##### Website
 
@@ -371,95 +353,3 @@ introduced in Django v3.1.
 Finally, `templates` directory contains the web view templates. Django ships
 with its own template engine to process these template files and insert dynamic
 contents to them.
-
-## Workbenches Architecture
-
-The workbench process is fairly straight-forward. Gather configuration values
-from the FrontEnd and pass them to Terraform to control the creation of the
-workbench instance. This is done directly via Terraform as the Cluster Toolkit does
-not currently support Vertex AI Workbenches.
-
-### Infrastructure files
-
-Workbenches are created using a template configuration in
-`cluster-toolkit/frontend/infrastructure_files/workbench_tf`. The Terraform
-template was originally based on the Terraform template provided by the
-[Google Cloud Platform Rad-Lab git repo](https://github.com/GoogleCloudPlatform/rad-lab)
-however the configuration has since diverged. It now creates a Vertex AI
-Workbench Instance (`google_workbench_instance`) whose post-startup script is
-generated by the FrontEnd, and waits for the instance to become ready.
-
-The process of creating the workbench files is mostly contained within the file
-`cluster-toolkit/frontend/website/ghpcfe/cluster_manager/workbenchinfo.py`. The
-`copy_terraform()` routine copies files from the `infrastructure_files`
-directory while the `prepare_terraform_vars()` routine creates a
-`terraform.tfvars` file within the
-`cluster-toolkit/frontend/workbenches/workbench_##` directory to provide the
-following info gathered by the FrontEnd during the workbench creation process:
-
-- region
-- zone
-- project_name
-- subnet_name
-- machine_type
-- boot_disk_type
-- boot_disk_size_gb
-- trusted_users
-- owner_id
-- wb_startup_script_name
-- wb_startup_script_bucket
-
-### Storage mount points
-
-Storage mount points are configured on the second part of the creation process.
-This is done via a Django UpdateView form at
-`https://$FRONTEND.URL/workbench/update/##` with the main configuration fields
-disabled as Terraform does not support modification of an existing Vertex AI
-workbench, the workbench would be destroyed and recreated.
-
-Additionally the mount points are added to the startup script and there is no
-method in the frontend to re-run this startup script to mount any additional
-mount points therefore the UpdateView form is only presented during the
-creation process. Once information on the mount points is collected the startup
-script can be generated.
-
-### Startup script
-
-The startup script is generated by the `copy_startup_script()` process in
-`cluster_manager/workbenchinfo.py`. This process has two parts. The first part
-is generated using information gathered by the frontend and passes the user's
-social ID number set by the owner_id field. It also passes any configured mount
-points into the startup script before the second part of the startup script is
-copied from `infrastructure_files/gcs_bucket/workbench/startup_script_template.sh`.
-
-The script is uploaded to the deployment's GCS bucket and passed to the
-instance in the `post-startup-script` metadata key. On Vertex AI Workbench
-Instances the managed image owns JupyterLab and its systemd unit, so the script
-does not change the Jupyter configuration, its notebook directory or
-`jupyter.service`; doing so stops the instance from becoming ready. JupyterLab
-runs as the image's `jupyter` user, with `/home/jupyter` as the directory shown
-in the web interface.
-
-The startup script runs the following processes when the workbench instance
-boots:
-
-- Query instance metadata for the list of users and filter on the user's
-  social ID number to find their OSLogin username, which is logged to
-  `/tmp/startup.log`.
-- Install the nfs-common package via `apt-get`.
-- If the workbench is attached to a Slurm cluster, install the Slurm client
-  (built from source only if `scontrol` is not already present), copy the
-  cluster's authentication key (`slurm.key`, or `munge.key` for clusters using
-  MUNGE) from the controller, and mount the controller's Slurm configuration
-  at `/mnt/slurm_configs`, linking `slurm.conf` into `/etc/slurm`.
-- Create `/home/jupyter/DATA_LOSS_WARNING.txt` with a warning message.
-- For each mount point, in the order specified on the FrontEnd:
-  - mount the export at its mount path and make it writable by all users
-    (`chmod 777`), since JupyterLab runs as the `jupyter` user;
-  - symlink it into `/home/jupyter`, named after the mount path with `/`
-    replaced by `_` (for example `/data/shared` appears as `data_shared`), so
-    it appears both in the JupyterLab file browser and at its expected
-    location in the root filesystem;
-  - append it to `DATA_LOSS_WARNING.txt`.
-- Log completion to `/tmp/startup.log`. No completion marker is written: the
-  `wait-for-startup` module detects readiness by polling the instance state.

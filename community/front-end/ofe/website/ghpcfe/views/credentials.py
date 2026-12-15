@@ -31,21 +31,20 @@ from ..forms import CredentialForm
 from ..serializers import CredentialSerializer
 from ..permissions import CredentialPermission, SuperUserRequiredMixin
 from ..cluster_manager import validate_credential
-from .. import grafana
-from grafana_api.grafana_api import GrafanaClientError
 
 logger = logging.getLogger(__name__)
 
 
-def _warn_on_state_bucket_access(request, detail):
-    """Warn, without blocking, if a credential cannot use the state bucket."""
+def _warn_on_deploy_permissions(request, detail):
+    """Warn, without blocking, if a credential cannot manage the custom IAM
+    roles and buckets a deploy creates."""
     try:
-        warning = validate_credential.check_state_bucket_access(detail)
+        warning = validate_credential.check_deploy_permissions(detail)
     except Exception:  # pylint: disable=broad-except
-        logger.exception("Could not check the credential's state bucket access")
+        logger.exception("Could not check the credential's deploy permissions")
         warning = (
-            "Could not check whether this credential can use the Terraform "
-            "state bucket; see the server log."
+            "Could not check whether this credential can manage custom IAM "
+            "roles and Cloud Storage buckets; see the server log."
         )
     if warning:
         messages.warning(request, warning)
@@ -91,21 +90,9 @@ class CredentialCreateView(SuperUserRequiredMixin, CreateView):
         self.object = form.save(commit=False)
         self.object.owner = self.request.user
 
-        try:
-            grafana.add_gcp_datasource(self.object.name, self.object.detail)
-        except GrafanaClientError as e:
-            if "Client Error 409: data source with the same name already exists" in str(e):
-                # Add an error message to the form
-                form.add_error(None, "Credential with the same name already exists or this name can't be used. Please change the name.")
-                return self.form_invalid(form)
-            else:
-                # Handle other GrafanaClientError cases
-                messages.error(self.request, f"Grafana Error: {e}")
-                raise e  # Raise the error to handle it at a higher level
-            
         self.object.save()
         messages.success(self.request, f"Credential {self.object.name} validated and saved.")
-        _warn_on_state_bucket_access(self.request, self.object.detail)
+        _warn_on_deploy_permissions(self.request, self.object.detail)
         return HttpResponseRedirect(self.get_success_url())
 
 class CredentialUpdateView(SuperUserRequiredMixin, UpdateView):
@@ -129,7 +116,7 @@ class CredentialUpdateView(SuperUserRequiredMixin, UpdateView):
 
     def form_valid(self, form):
         response = super().form_valid(form)
-        _warn_on_state_bucket_access(self.request, self.object.detail)
+        _warn_on_deploy_permissions(self.request, self.object.detail)
         return response
 
 class CredentialDeleteView(SuperUserRequiredMixin, DeleteView):

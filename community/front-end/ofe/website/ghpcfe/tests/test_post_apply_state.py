@@ -35,6 +35,7 @@ from unittest import mock
 import yaml
 
 OFE_DIR = Path(__file__).resolve().parents[3]
+GHPCFE = Path(__file__).resolve().parents[1]
 CLUSTER_MANAGER = OFE_DIR / "website" / "ghpcfe" / "cluster_manager"
 
 
@@ -73,6 +74,9 @@ def _load_utils():
 
 
 utils = _load_utils()
+# A destroy looks the resource's state bucket up (destroy_deployment); here
+# it always exists, so every destroy runs `gcluster destroy`.
+utils.state_bucket_exists = lambda bucket, credentials_file: True
 
 
 def _common_stubs(**models):
@@ -139,7 +143,6 @@ def _load_clusterinfo():
     )
     for name in ("c2", "cloud_info"):
         stubs[f"ofe_stub.cluster_manager.{name}"] = mock.MagicMock()
-    stubs["ofe_stub.grafana"] = mock.MagicMock()
     stubs.update(
         {
             "django": _package("django"),
@@ -182,6 +185,7 @@ def _fake_vpc(cloud_state="cm"):
     vpc.cloud_id = ""
     vpc.cloud_region = "europe-west4"
     vpc.cloud_state = cloud_state
+    vpc.state_bucket = "ofe-net-0a1b2c3d-tfstate"
     vpc.cloud_credential.detail = '{"project_id": "p1"}'
     subnet = mock.MagicMock()
     subnet.id = 3
@@ -201,13 +205,6 @@ class StartVpcTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        for name, value in (
-            ("get_terraform_state_bucket", "bucket"),
-            ("terraform_state_prefix", "ns/vpcs/vpc_7"),
-        ):
-            patcher = mock.patch.object(utils, name, return_value=value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
         patcher = mock.patch.object(
             vpc_module, "_base_dir", return_value=self.dir
         )
@@ -221,9 +218,8 @@ class StartVpcTests(unittest.TestCase):
 
         with mock.patch.object(
             utils, "run_gcluster", side_effect=run
-        ) as run_gcluster, mock.patch.object(utils, "run_terraform") as tf:
+        ) as run_gcluster:
             vpc_module.start_vpc(vpc)
-        tf.assert_not_called()
         return run_gcluster
 
     def test_deploy_failure_marks_vpc_unknown_not_creating(self):
@@ -284,7 +280,7 @@ class StartVpcTests(unittest.TestCase):
         self.assertEqual(subnet.cloud_id, "old-subnet-3")
         self.assertFalse((self.dir / "vpc.yaml").exists())
         self.assertEqual(vpc.cloud_state, "um")
-        self.assertIn("earlier OFE release",
+        self.assertIn("not deployed with gcluster",
                       (self.dir / "gcluster.log").read_text())
 
     def test_network_from_earlier_terraform_template_is_not_destroyed(self):
@@ -311,14 +307,15 @@ class StartVpcTests(unittest.TestCase):
         vpc, _ = _fake_vpc()
         self._start(vpc)
         bp = yaml.safe_load((self.dir / "vpc.yaml").read_text())
-        self.assertEqual(
-            bp["terraform_backend_defaults"],
-            {"type": "gcs",
-             "configuration": {"bucket": "bucket", "prefix": "ns/vpcs/vpc_7"}},
-        )
-        # The prefix applies to every group: two would share one state.
-        self.assertEqual(len(bp["deployment_groups"]), 1)
-        modules = bp["deployment_groups"][0]["modules"]
+        # The network's own state bucket first; its group keeps its state
+        # there.
+        vpc.ensure_buckets.assert_called_once_with("net")
+        self.assertNotIn("terraform_backend_defaults", bp)
+        buckets, primary = bp["deployment_groups"]
+        self.assertEqual(buckets, utils.resource_buckets_group(vpc.state_bucket))
+        self.assertEqual(primary["terraform_backend"],
+                         utils.state_backend(vpc.state_bucket, "primary"))
+        modules = primary["modules"]
         # One private service access per network, shared by its Cloud SQL
         # clusters; the firewall rule uses its range, which gcluster needs.
         self.assertEqual(
@@ -364,7 +361,7 @@ class StartVpcTests(unittest.TestCase):
             f"{network}-nat-ips-{'r' * 25}-1",
         ]
         bp = yaml.safe_load((self.dir / "vpc.yaml").read_text())
-        rules = bp["deployment_groups"][0]["modules"][2]["settings"]
+        rules = bp["deployment_groups"][1]["modules"][2]["settings"]
         derived += [r["name"] for r in rules["ingress_rules"]]
         for name in derived:
             with self.subTest(name=name):
@@ -372,7 +369,7 @@ class StartVpcTests(unittest.TestCase):
 
     def _network_settings(self):
         bp = yaml.safe_load((self.dir / "vpc.yaml").read_text())
-        return bp["deployment_groups"][0]["modules"][0]["settings"]
+        return bp["deployment_groups"][1]["modules"][0]["settings"]
 
     def test_new_network_is_described_with_the_full_vpc_name(self):
         vpc, _ = _fake_vpc()
@@ -409,12 +406,10 @@ class StartVpcTests(unittest.TestCase):
         vpc.cloud_id = "net-abc123"
         self._write_deployed_blueprint()
         (self.dir / "net-abc123").mkdir()
-        with mock.patch.object(utils, "run_gcluster") as run_gcluster, \
-                mock.patch.object(utils, "run_terraform") as tf:
+        with mock.patch.object(utils, "run_gcluster") as run_gcluster:
             vpc_module.destroy_vpc(vpc)
         self.assertEqual(run_gcluster.call_args.args[1:3],
                          ("destroy", "net-abc123"))
-        tf.assert_not_called()
         self.assertEqual(vpc.cloud_state, "xm")
 
     def test_psa_blocked_destroy_is_recognised_from_the_log(self):
@@ -731,6 +726,121 @@ class ClusterPostApplyTests(unittest.TestCase):
         self.assertEqual(info.cluster.cloud_state, "um")
         info.cluster.save.assert_called()
 
+
+class ClusterNodeAccessTests(unittest.TestCase):
+    """A cluster deploys in one gcluster deploy; each node role boots from
+    its own startup-script module, and only the controller is granted
+    anything by the front end."""
+
+    SERVER = {"gcp_project": "ofe-proj", "gcs_bucket": "ofe-bucket",
+              "c2_topic": "ofe"}
+
+    def _info(self, project="ofe-proj"):
+        info = object.__new__(clusterinfo.ClusterInfo)
+        info.cluster = mock.MagicMock(project_id=project, id=4)
+        info.config = {"server": dict(self.SERVER)}
+        return info
+
+    def _settings(self, info):
+        with mock.patch.object(clusterinfo, "c2") as c2:
+            c2.get_topic_path.return_value = "projects/ofe-proj/topics/ofe"
+            c2.get_cluster_subscription_path.return_value = (
+                "projects/ofe-proj/subscriptions/ofe-cluster_4")
+            text = info._controller_access_yaml()
+        self.assertTrue(all(line.startswith("      ")
+                            for line in text.splitlines()))
+        return yaml.safe_load(text)
+
+    def test_one_deploy_of_every_group(self):
+        info = _cluster_info("nm")
+        with mock.patch.object(utils, "run_gcluster") as run_gcluster, \
+                mock.patch.object(utils, "get_terraform_state",
+                                  side_effect=STATE_PULL_FAILED), \
+                mock.patch.object(clusterinfo, "c2"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                info.start_cluster(None)
+        [deploy] = run_gcluster.call_args_list
+        self.assertEqual(deploy.args[1], "deploy")
+        self.assertNotIn("--only", deploy.args)
+
+    def test_controller_writes_only_its_own_logs_and_uses_c2(self):
+        settings = self._settings(self._info())
+        logs = settings["bucket_bindings"]["ofe_logs"]
+        self.assertEqual(list(settings["bucket_bindings"]), ["ofe_logs"])
+        self.assertEqual(logs["bucket"], "ofe-bucket")
+        self.assertEqual(logs["role"], "roles/storage.objectUser")
+        self.assertEqual(
+            logs["condition"]["expression"],
+            'resource.name.startsWith("projects/_/buckets/ofe-bucket/'
+            'objects/clusters/4/")')
+        self.assertEqual(settings["pubsub_topic_bindings"]["ofe_c2"]["role"],
+                         "roles/pubsub.publisher")
+        self.assertEqual(
+            settings["pubsub_subscription_bindings"]["ofe_c2"]["subscription"],
+            "projects/ofe-proj/subscriptions/ofe-cluster_4")
+
+    def test_in_the_front_ends_project_nothing_is_granted_after_deploy(self):
+        with mock.patch.object(clusterinfo, "cloud_info") as cloud_info, \
+                mock.patch.object(clusterinfo, "c2") as c2:
+            self._info()._apply_service_account_permissions(
+                {"controller": "c@x", "login": "l@x", "compute": "m@x"})
+        cloud_info.gcs_apply_bucket_acl.assert_not_called()
+        c2.add_cluster_subscription_service_account.assert_not_called()
+
+    def test_in_another_project_the_controller_is_granted_after_deploy(self):
+        info = self._info("other-proj")
+        self.assertEqual(info._controller_access_yaml(), "")
+        with mock.patch.object(clusterinfo, "cloud_info") as cloud_info, \
+                mock.patch.object(clusterinfo, "c2") as c2:
+            info._apply_service_account_permissions(
+                {"controller": "c@x", "login": "l@x", "compute": "m@x"})
+        cloud_info.gcs_apply_bucket_acl.assert_called_once_with(
+            "ofe-bucket", "serviceAccount:c@x",
+            permission="roles/storage.objectAdmin")
+        c2.add_cluster_subscription_service_account.assert_called_once_with(
+            4, "c@x")
+
+    def test_service_accounts_come_from_the_profile_outputs(self):
+        state = {"outputs": {
+            f"service_account_email_{module}": {"value": f"{module}@x"}
+            for module in ("ctl_profile", "lgn_profile", "cmp_profile")}}
+        self.assertEqual(self._info()._get_service_accounts(state), {
+            "controller": "ctl_profile@x", "login": "lgn_profile@x",
+            "compute": "cmp_profile@x"})
+
+    def test_template_boots_each_role_from_its_startup_script(self):
+        blueprint = GHPCFE / "templates" / "blueprint"
+        text = (blueprint / "cluster_config.yaml.j2").read_text()
+        self.assertNotIn("hpc_service_account", text)
+        self.assertNotIn("gcloud storage", text)
+        self.assertIn("{{ controller_access_yaml | safe }}",
+                      text.split("  - id: ctl_profile\n")[1].split("  - id: ")[0])
+        # One startup-script per role (ClusterInfo._startup_module).
+        self.assertIn("{{ startup_modules_yaml | safe }}", text)
+        self.assertIn("enable_mig: {{ uses_mig }}",
+                      text.split("  - id: ctl_profile\n")[1].split("  - id: ")[0])
+        self.assertIn(
+            "controller_startup_script: $(controller_startup.startup_script)",
+            text)
+        self.assertIn("login_startup_script: $(login_startup.startup_script)",
+                      text)
+        self.assertIn("service_account_email: $(ctl_profile.service_account_email)",
+                      text)
+        self.assertIn("service_account_email: $(lgn_profile.service_account_email)",
+                      text)
+        partition = (blueprint / "partition_config.yaml.j2").read_text()
+        self.assertIn("startup_script: $(compute_startup.startup_script)",
+                      partition)
+        self.assertIn("$(cmp_profile.service_account_email)", partition)
+
+    def test_controller_manages_instance_groups_only_with_static_nodes(self):
+        info = self._info()
+        partitions = info.cluster.partitions.all
+        for counts, expected in (((0, 0), False), ((0, 1), True), ((2, 0), True)):
+            with self.subTest(static=counts):
+                partitions.return_value = [mock.MagicMock(static_node_count=n)
+                                           for n in counts]
+                self.assertEqual(info._uses_mig(), expected)
 
 class ImageCloudStateTests(unittest.TestCase):
     """Images report cloud_state/cloud_id like the other resources."""

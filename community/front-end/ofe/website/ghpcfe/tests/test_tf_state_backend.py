@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for storing Terraform state in a GCS bucket.
+"""Tests for storing Terraform state in each resource's own bucket.
 
-Every resource the front end provisions must write its Terraform state to the
-shared state bucket rather than to a terraform.tfstate on the server's local
-disk. State on local disk is lost when the server is rebuilt, and a resource
-whose state is lost cannot be destroyed by Terraform.
+Every resource the front end provisions keeps its Terraform state in a Cloud
+Storage bucket of its own, created by the first ("buckets") group of its
+blueprint and deleted with it, rather than in a terraform.tfstate on the
+server's local disk, which is lost when the server is rebuilt.
 
 These tests are deliberately importable WITHOUT Django. The repository's
 pre-commit configuration runs a bare `pytest` from the repository root on any
@@ -31,7 +31,6 @@ stubbed.
 
 import importlib.util
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -57,127 +56,6 @@ def _load_utils():
 
 
 utils = _load_utils()
-
-
-class TerraformStatePrefixTests(unittest.TestCase):
-    """The prefix scheme partitions state per database and per resource.
-
-    Every prefix is scoped under the database's state namespace, so a fresh
-    database (whose primary keys restart at 1) cannot reuse an earlier
-    database's prefixes. Below the namespace, prefixes mirror the
-    per-resource working-directory names the application creates on disk.
-    """
-
-    NS = "20261015-0a1b2c3d"
-
-    def test_prefix_per_resource_kind(self):
-        expected = {
-            "cluster": "clusters/cluster_7",
-            "filesystem": "fs/fs_7",
-            "vpc": "vpcs/vpc_7",
-            "workbench": "workbenches/workbench_7",
-            "image": "images/image_7",
-        }
-        for kind, prefix in expected.items():
-            with self.subTest(kind=kind):
-                self.assertEqual(
-                    utils.terraform_state_prefix(kind, 7, namespace=self.NS),
-                    f"{self.NS}/{prefix}",
-                )
-
-    def test_default_namespace_comes_from_the_database(self):
-        with mock.patch.object(
-            utils, "get_state_namespace", return_value=self.NS
-        ) as get_ns:
-            self.assertEqual(
-                utils.terraform_state_prefix("cluster", 1),
-                f"{self.NS}/clusters/cluster_1",
-            )
-        get_ns.assert_called_once_with()
-
-    def test_same_id_in_different_databases_does_not_collide(self):
-        self.assertNotEqual(
-            utils.terraform_state_prefix("cluster", 1, namespace=self.NS),
-            utils.terraform_state_prefix("cluster", 1, namespace="20261016-ffffffff"),
-        )
-
-    def test_new_namespace_format_and_uniqueness(self):
-        first, second = utils.new_state_namespace(), utils.new_state_namespace()
-        for ns in (first, second):
-            self.assertRegex(ns, r"^\d{8}-[0-9a-f]{8}$")
-        self.assertNotEqual(first, second)
-
-    def test_every_provisioned_kind_has_a_prefix(self):
-        # All five resource types the front end provisions with Terraform.
-        self.assertEqual(
-            set(utils.TERRAFORM_STATE_PREFIXES),
-            {"cluster", "filesystem", "vpc", "workbench", "image"},
-        )
-
-    def test_prefixes_are_distinct(self):
-        prefixes = [
-            utils.terraform_state_prefix(kind, 1, namespace=self.NS)
-            for kind in utils.TERRAFORM_STATE_PREFIXES
-        ]
-        self.assertEqual(len(prefixes), len(set(prefixes)))
-
-    def test_unknown_kind_is_rejected_before_any_database_lookup(self):
-        with mock.patch.object(utils, "get_state_namespace") as get_ns:
-            with self.assertRaises(ValueError):
-                utils.terraform_state_prefix("not-a-resource", 1)
-        get_ns.assert_not_called()
-
-
-class StateBucketConfigTests(unittest.TestCase):
-    """The bucket name reaches the application through configuration.yaml."""
-
-    def test_returns_configured_bucket(self):
-        config = {"server": {"terraform_state_bucket": "my-deploy-tfstate-ab12"}}
-        with mock.patch.object(utils, "load_config", return_value=config):
-            self.assertEqual(
-                utils.get_terraform_state_bucket(), "my-deploy-tfstate-ab12"
-            )
-
-    def test_missing_bucket_is_fatal(self):
-        # Falling back to local state would reinstate exactly the risk the
-        # bucket exists to remove, so this must raise rather than default.
-        for server in ({}, {"terraform_state_bucket": ""}):
-            with self.subTest(server=server):
-                with mock.patch.object(
-                    utils, "load_config", return_value={"server": server}
-                ):
-                    with self.assertRaises(RuntimeError):
-                        utils.get_terraform_state_bucket()
-
-
-class WriteBackendTfTests(unittest.TestCase):
-    """Raw-template resources get a backend.tf at template-copy time."""
-
-    BUCKET = "my-deploy-tfstate-ab12"
-
-    def _write(self, target_dir, prefix):
-        with mock.patch.object(
-            utils, "get_terraform_state_bucket", return_value=self.BUCKET
-        ):
-            return utils.write_backend_tf(target_dir, prefix)
-
-    def test_writes_gcs_backend_with_bucket_and_prefix(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self._write(tmp, "vpcs/vpc_3")
-            self.assertEqual(path, Path(tmp) / "backend.tf")
-            content = path.read_text()
-            self.assertIn('backend "gcs"', content)
-            self.assertIn(f'bucket = "{self.BUCKET}"', content)
-            self.assertIn('prefix = "vpcs/vpc_3"', content)
-
-    def test_is_idempotent(self):
-        # A later run re-enters a directory created earlier, so writing the
-        # backend again must leave it unchanged rather than duplicating it.
-        with tempfile.TemporaryDirectory() as tmp:
-            first = self._write(tmp, "vpcs/vpc_3").read_text()
-            second = self._write(tmp, "vpcs/vpc_3").read_text()
-            self.assertEqual(first, second)
-            self.assertEqual(first.count("backend"), 1)
 
 
 class GetTerraformStateTests(unittest.TestCase):
@@ -216,108 +94,116 @@ class GetTerraformStateTests(unittest.TestCase):
                 utils.get_terraform_state("/some/dir")
 
 
-class RunTerraformInputTests(unittest.TestCase):
-    """Unattended terraform runs must never wait for input.
+class ResourceBucketsTests(unittest.TestCase):
+    """The buckets group every blueprint starts with, and its names."""
 
-    A backend change (e.g. the first init of a resource created before state
-    moved to GCS) makes `terraform init` ask whether to migrate state. Without
-    -input=false that prompt blocks the provisioning task forever; with it,
-    Terraform fails and says why. validate and output reject the flag.
-    """
+    def test_bucket_base_is_ofe_name_and_random_hex(self):
+        base = utils.new_bucket_base("My_Cluster.1")
+        self.assertRegex(base, r"^ofe-my-cluster-1-[0-9a-f]{8}$")
+        self.assertNotEqual(base, utils.new_bucket_base("My_Cluster.1"))
 
-    def _cmdline(self, command):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(subprocess, "run") as run:
-                utils.run_terraform(tmp, command)
-        return run.call_args.args[0]
+    def test_bucket_names_are_valid_whatever_the_name(self):
+        for name in ("x" * 200, "google-net", "G00GLE", "---", ""):
+            with self.subTest(name=name):
+                bucket = utils.state_bucket_name(utils.new_bucket_base(name))
+                self.assertLessEqual(len(bucket), 63)
+                self.assertRegex(bucket, r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+                self.assertNotRegex(bucket, r"g[o0]{2}g[l1]e")
 
-    def test_prompting_commands_get_input_false(self):
-        for command in ("init", "plan", "apply", "destroy"):
-            with self.subTest(command=command):
-                self.assertIn("-input=false", self._cmdline(command))
+    def test_buckets_group_creates_exactly_the_named_bucket(self):
+        group = utils.resource_buckets_group("s-tfstate")
+        self.assertEqual(group["group"], utils.BUCKETS_GROUP)
+        self.assertNotIn("terraform_backend", group)  # local state
+        [module] = group["modules"]
+        self.assertEqual(module["source"],
+                         "modules/file-system/cloud-storage-bucket")
+        self.assertEqual(module["settings"], {
+            "name_prefix": "s-tfstate",
+            "use_deployment_name_in_bucket_name": False,
+            "random_suffix": False,
+            "force_destroy": True,
+            "enable_versioning": True,
+        })
 
-    def test_commands_without_the_flag_do_not_get_it(self):
-        for command in ("validate", "output"):
-            with self.subTest(command=command):
-                self.assertNotIn("-input=false", self._cmdline(command))
+    def test_each_group_has_its_own_prefix(self):
+        self.assertEqual(utils.state_backend("s-tfstate", "primary"), {
+            "type": "gcs",
+            "configuration": {"bucket": "s-tfstate", "prefix": "primary"},
+        })
 
 
-class BlueprintBackendTests(unittest.TestCase):
-    """Cluster Toolkit blueprints carry terraform_backend_defaults.
+class DestroyDeploymentTests(unittest.TestCase):
+    """destroy_deployment: a full destroy while the state bucket exists, the
+    buckets group alone if it was never created, and an error if it was
+    created but is gone (the state went with it)."""
 
-    The Toolkit writes the backend into every Terraform deployment group it
-    generates (pkg/config/expand.go, pkg/modulewriter/tfwriter.go), so setting
-    it at the top of the blueprint is all the generated clusters, filesystems
-    and image-builder environments need.
-    """
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.deployment = self.base / "dep"
 
-    TEMPLATE = (
-        OFE_DIR
-        / "website"
-        / "ghpcfe"
-        / "templates"
-        / "blueprint"
-        / "cluster_config.yaml.j2"
-    )
+    def _destroy(self, exists):
+        with mock.patch.object(utils, "state_bucket_exists",
+                               return_value=exists), \
+                mock.patch.object(utils, "run_gcluster") as run_gcluster:
+            utils.destroy_deployment(self.base, "dep", "s-tfstate", "creds")
+        return [c.args[1:] for c in run_gcluster.call_args_list]
 
-    def test_cluster_template_declares_backend(self):
+    def _record_bucket(self, name):
+        group = self.deployment / utils.BUCKETS_GROUP
+        group.mkdir(parents=True)
+        (group / "terraform.tfstate").write_text(json.dumps({"resources": [{
+            "type": "google_storage_bucket",
+            "instances": [{"attributes": {"name": name}}],
+        }]}))
+
+    def test_existing_state_bucket_destroys_every_group(self):
+        self.assertEqual(self._destroy(True),
+                         [("destroy", "dep", "--auto-approve")])
+
+    def test_never_created_state_bucket_destroys_only_the_buckets(self):
+        self.deployment.mkdir()  # a failed first deploy left its folder
+        self.assertEqual(self._destroy(False), [
+            ("destroy", "dep", "--only", utils.BUCKETS_GROUP, "--auto-approve"),
+        ])
+
+    def test_never_deployed_runs_nothing(self):
+        self.assertEqual(self._destroy(False), [])
+
+    def test_state_bucket_gone_after_creation_is_an_error(self):
+        self._record_bucket("s-tfstate")
+        with self.assertRaises(RuntimeError) as raised:
+            self._destroy(False)
+        self.assertIn("lost the Terraform state", str(raised.exception))
+        self.assertIn("lost the Terraform state",
+                      (self.base / utils.GCLUSTER_LOG).read_text())
+
+
+class BlueprintBucketsTests(unittest.TestCase):
+    """Every blueprint generator starts with the buckets group and gives its
+    Terraform groups their own backends; none uses a shared bucket."""
+
+    TEMPLATE = (OFE_DIR / "website" / "ghpcfe" / "templates" / "blueprint"
+                / "cluster_config.yaml.j2")
+
+    def test_cluster_template(self):
         text = self.TEMPLATE.read_text()
-        self.assertIn("terraform_backend_defaults:", text)
-        self.assertIn("type: gcs", text)
-        self.assertIn("bucket: {{ state_bucket }}", text)
-        self.assertIn("prefix: {{ state_prefix }}", text)
+        self.assertNotIn("terraform_backend_defaults", text)
+        self.assertLess(text.index("{{ buckets_group_yaml | safe }}"),
+                        text.index("- group: primary"))
+        primary = text[text.index("- group: primary"):]
+        self.assertIn("bucket: {{ cluster.state_bucket }}", primary)
+        self.assertIn("prefix: primary", primary)
 
-    def test_cluster_backend_precedes_deployment_groups(self):
-        text = self.TEMPLATE.read_text()
-        self.assertLess(
-            text.index("terraform_backend_defaults:"),
-            text.index("deployment_groups:"),
-        )
-
-    def test_generators_declare_backend(self):
-        # filesystem.py builds its blueprint as an inline f-string; image.py
-        # builds a dict serialized via yaml.safe_dump (also checked via parsed
-        # YAML in test_image_blueprint.py).
-        for name, key in (
-            ("filesystem.py", "terraform_backend_defaults:"),
-            ("image.py", '"terraform_backend_defaults"'),
-        ):
+    def test_generators_use_the_shared_helpers(self):
+        for name in ("vpc.py", "filesystem.py", "image.py"):
             with self.subTest(module=name):
                 text = (CLUSTER_MANAGER / name).read_text()
-                self.assertIn(key, text)
-                self.assertIn("get_terraform_state_bucket()", text)
-                self.assertIn("terraform_state_prefix(", text)
-
-    def test_single_terraform_group_per_blueprint(self):
-        # An explicit prefix is applied by the Toolkit to EVERY deployment
-        # group, so two Terraform groups in one blueprint would collide on a
-        # single state object. Each blueprint must keep exactly one.
-        self.assertEqual(self.TEMPLATE.read_text().count("- group:"), 1)
-        fs_text = (CLUSTER_MANAGER / "filesystem.py").read_text()
-        self.assertEqual(fs_text.count("- group:"), 1)
-        # The image blueprint has two groups, but the second is a Packer group
-        # and the Toolkit writes a backend only for Terraform groups. Modules
-        # with no explicit kind default to terraform (pkg/config/config.go
-        # addKindToModules), so the Terraform group is the one WITHOUT
-        # "kind": "packer".
-        image_text = (CLUSTER_MANAGER / "image.py").read_text()
-        self.assertEqual(image_text.count('"group":'), 2)
-        self.assertEqual(image_text.count('"kind": "packer"'), 1)
-
-
-class RawTemplateBackendTests(unittest.TestCase):
-    """Workbenches get their backend written at copy time."""
-
-    def test_backend_written_after_template_copy(self):
-        for name in ("workbenchinfo.py",):
-            with self.subTest(module=name):
-                text = (CLUSTER_MANAGER / name).read_text()
-                self.assertIn("write_backend_tf(", text)
-                self.assertLess(
-                    text.index("shutil.copytree"),
-                    text.index("write_backend_tf("),
-                    "backend must be written before any terraform init",
-                )
+                self.assertNotIn("terraform_backend_defaults", text)
+                self.assertIn("utils.resource_buckets_group(", text)
+                self.assertIn("utils.state_backend(", text)
+                self.assertIn("utils.destroy_deployment(", text)
 
     def test_no_module_reads_a_local_state_file(self):
         for path in CLUSTER_MANAGER.glob("*.py"):
@@ -326,46 +212,13 @@ class RawTemplateBackendTests(unittest.TestCase):
                     if line.lstrip().startswith("#") or '"""' in line:
                         continue
                     # .terraform/terraform.tfstate is the backend record
-                    # `terraform init` writes, not the resource's state.
-                    if '".terraform"' in line:
+                    # `terraform init` writes, and the buckets group's local
+                    # state is only read to tell whether it created a bucket.
+                    if '".terraform"' in line or "BUCKETS_GROUP" in line:
                         continue
                     self.assertNotIn(
                         'terraform.tfstate"', line,
                         f"{path.name} still references a local state file",
-                    )
-
-
-class TerraformInitCredentialsTests(unittest.TestCase):
-    """`terraform init` must authenticate as the provisioning credential.
-
-    A GCS backend is contacted during init, so without
-    GOOGLE_APPLICATION_CREDENTIALS Terraform falls back to application default
-    credentials -- on the server, the front end's own service account, a
-    different identity from the one that provisions the resource and possibly
-    in a different project.
-    """
-
-    # Only workbenches still run Terraform directly; every blueprint goes
-    # through gcluster (utils.run_gcluster), which passes the credential.
-    PROVISIONING_MODULES = ("workbenchinfo.py",)
-
-    def test_every_init_passes_credentials(self):
-        # Matches a run_terraform(..., "init" ...) call and the rest of its
-        # argument list, across line breaks.
-        call = re.compile(
-            r"run_terraform\((?P<args>[^()]*?\"init\"[^()]*?)\)", re.S
-        )
-        for name in self.PROVISIONING_MODULES:
-            text = (CLUSTER_MANAGER / name).read_text()
-            calls = list(call.finditer(text))
-            self.assertTrue(calls, f"no terraform init call found in {name}")
-            for match in calls:
-                with self.subTest(module=name):
-                    self.assertIn(
-                        "extra_env",
-                        match.group("args"),
-                        f"{name}: terraform init must pass extra_env, or it "
-                        "will contact the state bucket as the wrong identity",
                     )
 
 
@@ -413,18 +266,14 @@ filesystem = _load_filesystem()
 
 
 class FilesystemBlueprintYamlTests(unittest.TestCase):
-    """The real Filestore blueprint writer emits the GCS state backend.
+    """The real Filestore blueprint writer: its buckets group, then the
+    Filestore in a group whose state is in the filesystem's state bucket."""
 
-    Runs the real write_filestore_yaml against a stand-in filesystem object,
-    so no database or Django settings are needed.
-    """
-
-    NS = "20261015-0a1b2c3d"
-
-    def test_generated_filesystem_yaml_has_backend(self):
+    def test_generated_filesystem_yaml(self):
         fs = mock.MagicMock()
         fs.id = 12
         fs.name = "testfs"
+        fs.state_bucket = "ofe-testfs-0a1b2c3d-tfstate"
         fs.cloud_credential.detail = json.dumps({"project_id": "proj"})
         fs.cloud_region = "europe-west4"
         fs.cloud_zone = "europe-west4-a"
@@ -434,54 +283,22 @@ class FilesystemBlueprintYamlTests(unittest.TestCase):
         fs.get_performance_tier_display.return_value = "BASIC_HDD"
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(
-                utils, "get_terraform_state_bucket", return_value="bucket-x"
-            ), mock.patch.object(
-                utils, "get_state_namespace", return_value=self.NS
-            ):
-                filesystem.write_filestore_yaml(fs, Path(tmp))
+            filesystem.write_filestore_yaml(fs, Path(tmp))
             doc = yaml.safe_load((Path(tmp) / "filesystem.yaml").read_text())
 
-        backend = doc["terraform_backend_defaults"]
-        self.assertEqual(backend["type"], "gcs")
-        self.assertEqual(backend["configuration"]["bucket"], "bucket-x")
-        self.assertEqual(
-            backend["configuration"]["prefix"], f"{self.NS}/fs/fs_12"
-        )
-        terraform_groups = [
-            g for g in doc["deployment_groups"]
-            if any(m.get("kind") == "terraform" for m in g["modules"])
-        ]
-        self.assertEqual(len(terraform_groups), 1)
-        self.assertEqual(len(doc["deployment_groups"]), 1)
-
-
-class RunTerraformLockTimeoutTests(unittest.TestCase):
-    """A second operation on one resource waits for the state lock.
-
-    Terraform's default -lock-timeout is 0, so without the flag a second
-    operation fails at once with "Error acquiring the state lock". Only the
-    commands that take the lock get it.
-    """
-
-    def _cmdline(self, command):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(subprocess, "run") as run:
-                utils.run_terraform(tmp, command)
-        return run.call_args.args[0]
-
-    def test_locking_commands_get_lock_timeout(self):
-        for command in ("plan", "apply", "destroy", "import", "refresh"):
-            with self.subTest(command=command):
-                self.assertIn("-lock-timeout=45m", self._cmdline(command))
-
-    def test_other_commands_do_not_get_it(self):
-        for command in ("init", "validate", "output"):
-            with self.subTest(command=command):
-                self.assertFalse(
-                    any(a.startswith("-lock-timeout") for a in
-                        self._cmdline(command))
-                )
+        self.assertNotIn("terraform_backend_defaults", doc)
+        buckets, primary = doc["deployment_groups"]
+        self.assertEqual(buckets, utils.resource_buckets_group(fs.state_bucket))
+        self.assertEqual(primary["terraform_backend"],
+                         utils.state_backend(fs.state_bucket, "primary"))
+        [module] = primary["modules"]
+        self.assertEqual(module["settings"], {
+            "filestore_share_name": "share",
+            "network_id": "projects/proj/global/networks/testnet",
+            "zone": "europe-west4-a",
+            "size_gb": 1024,
+            "filestore_tier": "BASIC_HDD",
+        })
 
 
 class StaleStateLockTests(unittest.TestCase):
@@ -544,10 +361,15 @@ class StaleStateLockTests(unittest.TestCase):
         client.bucket.return_value.get_blob.return_value = blob
         return client
 
-    def _run(self, client, command="plan"):
-        with mock.patch.object(utils, "_gcs_client", return_value=client):
-            with mock.patch.object(subprocess, "run") as run:
-                utils.run_terraform(self.dir, command, extra_env=self.env)
+    def _run(self, client=None):
+        """The check, then a stand-in for the Terraform run it guards
+        (called once if the check lets it run)."""
+        run = mock.MagicMock()
+        patch = mock.patch.object(utils, "_gcs_client", return_value=client) if client is not None \
+            else mock.patch.object(utils, "_gcs_client", side_effect=AssertionError("not checked"))
+        with patch:
+            utils._check_stale_state_lock(self.dir, ["terraform", "plan"], self.creds)
+        run()
         return run
 
     def test_no_lock_object_runs_terraform(self):
@@ -562,7 +384,6 @@ class StaleStateLockTests(unittest.TestCase):
     def test_lock_held_by_another_host_runs_and_waits(self):
         run = self._run(self._client("gcluster@other-server"))
         run.assert_called_once()
-        self.assertIn("-lock-timeout=45m", run.call_args.args[0])
 
     def test_lock_held_by_live_process_here_runs(self):
         self.terraform_running_in.return_value = True
@@ -603,35 +424,20 @@ class StaleStateLockTests(unittest.TestCase):
         with mock.patch.object(
             utils, "_gcs_client", side_effect=RuntimeError("storage down")
         ):
-            with mock.patch.object(subprocess, "run") as run:
-                with self.assertLogs(utils.logger, "WARNING") as logs:
-                    utils.run_terraform(self.dir, "plan", extra_env=self.env)
-        run.assert_called_once()
+            with self.assertLogs(utils.logger, "WARNING") as logs:
+                utils._check_stale_state_lock(self.dir, ["terraform", "plan"], self.creds)
         self.assertIn("storage down", "\n".join(logs.output))
 
     def test_non_gcs_backend_skips_check(self):
         self._write_backend("local")
-        with mock.patch.object(utils, "_gcs_client") as gcs_client:
-            with mock.patch.object(subprocess, "run") as run:
-                utils.run_terraform(self.dir, "plan", extra_env=self.env)
-        gcs_client.assert_not_called()
-        run.assert_called_once()
+        self._run().assert_called_once()
 
     def test_missing_backend_record_skips_check(self):
         (self.dir / ".terraform" / "terraform.tfstate").unlink()
-        with mock.patch.object(utils, "_gcs_client") as gcs_client:
-            with mock.patch.object(subprocess, "run") as run:
-                utils.run_terraform(self.dir, "plan", extra_env=self.env)
-        gcs_client.assert_not_called()
-        run.assert_called_once()
+        self._run().assert_called_once()
 
-    def test_non_locking_command_skips_check(self):
-        with mock.patch.object(utils, "_gcs_client") as gcs_client:
-            self._run(gcs_client, "init")
-        gcs_client.assert_not_called()
-
-    def test_lock_timeout_is_reported_from_stderr(self):
-        stderr = (
+    def test_lock_timeout_is_reported_from_output(self):
+        output = (
             "\nError: Error acquiring the state lock\n\n"
             "Error message: writing \"gs://state-bkt/ns/vpcs/vpc_1/"
             "default.tflock\" failed: googleapi: Error 412\n"
@@ -644,44 +450,20 @@ class StaleStateLockTests(unittest.TestCase):
             "  Created:   2026-10-15 22:16:03.123456789 +0000 UTC\n"
             "  Info:\n"
         )
-
-        def fail(cmdline, **kwargs):
-            kwargs["stderr"].write(stderr.encode())
-            raise subprocess.CalledProcessError(1, cmdline)
-
-        with mock.patch.object(
-            utils, "_gcs_client", return_value=self._client(None)
-        ):
-            with mock.patch.object(subprocess, "run", side_effect=fail):
-                with self.assertLogs(utils.logger, "ERROR"):
-                    with self.assertRaises(
-                        utils.TerraformStateLockError
-                    ) as ctx:
-                        utils.run_terraform(
-                            self.dir, "plan", extra_env=self.env
-                        )
+        err = subprocess.CalledProcessError(1, ["terraform", "plan"])
+        with mock.patch.object(utils, "_gcs_client", return_value=self._client(None)):
+            with self.assertLogs(utils.logger, "ERROR"):
+                with self.assertRaises(utils.TerraformStateLockError) as ctx:
+                    utils._raise_if_lock_timeout_in(err, self.dir, output, self.creds)
         message = str(ctx.exception)
         self.assertIn("waited 45m", message)
         self.assertIn("gcluster@other-server", message)
         self.assertIn("terraform force-unlock -force 1760566999000001", message)
-        self.assertIsInstance(
-            ctx.exception.__cause__, subprocess.CalledProcessError
-        )
+        self.assertIs(ctx.exception.__cause__, err)
 
-    def test_other_failures_are_reraised_unchanged(self):
-        original = subprocess.CalledProcessError(1, ["terraform", "plan"])
-
-        def fail(cmdline, **kwargs):
-            kwargs["stderr"].write(b"Error: Invalid reference\n")
-            raise original
-
-        with mock.patch.object(
-            utils, "_gcs_client", return_value=self._client(None)
-        ):
-            with mock.patch.object(subprocess, "run", side_effect=fail):
-                with self.assertRaises(subprocess.CalledProcessError) as ctx:
-                    utils.run_terraform(self.dir, "plan", extra_env=self.env)
-        self.assertIs(ctx.exception, original)
+    def test_other_failures_are_left_alone(self):
+        err = subprocess.CalledProcessError(1, ["terraform", "plan"])
+        utils._raise_if_lock_timeout_in(err, self.dir, "Error: Invalid reference\n", self.creds)
 
     def test_error_is_a_called_process_error(self):
         err = utils.TerraformStateLockError(["terraform", "plan"], "locked")

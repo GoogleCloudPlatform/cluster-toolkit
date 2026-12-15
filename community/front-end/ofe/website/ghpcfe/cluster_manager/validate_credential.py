@@ -19,23 +19,27 @@ import logging
 import json
 import warnings
 
-from google.api_core import exceptions as google_exceptions
 from google.auth import exceptions as auth_exceptions
-from google.cloud import storage
 from google.oauth2 import service_account
-
-from . import utils
 
 logger = logging.getLogger(__name__)
 
-# What Terraform's GCS backend needs to read, write and lock a resource's
-# state in the state bucket.
-STATE_BUCKET_PERMISSIONS = (
-    "storage.objects.create",
-    "storage.objects.delete",
-    "storage.objects.get",
-    "storage.objects.list",
-)
+# What deploying needs from a credential beyond the other roles it holds
+# (script/service_account.sh), checked in its project when it is registered:
+# - each cluster node role's least-privilege custom role
+#   (community/modules/iam/service-account-profiles), from roles/iam.roleAdmin;
+# - each resource's own buckets, created, granted on and deleted with it
+#   (cluster_manager.utils.BUCKETS_GROUP), from roles/storage.admin.
+DEPLOY_PERMISSIONS = {
+    "iam.roles.create": "roles/iam.roleAdmin",
+    "iam.roles.delete": "roles/iam.roleAdmin",
+    "iam.roles.get": "roles/iam.roleAdmin",
+    "iam.roles.undelete": "roles/iam.roleAdmin",
+    "iam.roles.update": "roles/iam.roleAdmin",
+    "storage.buckets.create": "roles/storage.admin",
+    "storage.buckets.delete": "roles/storage.admin",
+    "storage.buckets.setIamPolicy": "roles/storage.admin",
+}
 
 
 def validate_credential(cloud_provider, credential_detail):
@@ -72,58 +76,42 @@ def _validate_credential_gcp(credential_detail):
     return True
 
 
-def check_state_bucket_access(credential_detail):
-    """Return a warning if a GCP credential cannot use the state bucket.
+def check_deploy_permissions(credential_detail):
+    """Return a warning if a GCP credential lacks any of DEPLOY_PERMISSIONS
+    in its project. Asks the project (testIamPermissions), which writes
+    nothing. Returns None if every permission is held."""
+    import googleapiclient.discovery  # pylint: disable=import-outside-toplevel
+    import googleapiclient.errors  # pylint: disable=import-outside-toplevel
 
-    Asks the bucket (testIamPermissions) which of STATE_BUCKET_PERMISSIONS
-    the credential's service account holds: this writes nothing, needs no
-    permission and includes project-level roles. The front end never grants
-    access itself; the warning tells an administrator how. Returns None if
-    every permission is held.
-    """
     info = json.loads(credential_detail)
-    email = info.get("client_email")
-    server = utils.load_config()["server"]
-    bucket = server.get("terraform_state_bucket")
-    if not bucket:
-        return (
-            f"Could not check whether service account {email} can use the "
-            "Terraform state bucket: the server configuration names no "
-            "terraform_state_bucket. Provisioning will fail until it does."
-        )
-
+    email, project = info.get("client_email"), info.get("project_id")
     creds = service_account.Credentials.from_service_account_info(info)
-    client = storage.Client(project=info.get("project_id"), credentials=creds)
-    # One try with a short timeout: this runs inside the registration request.
+    client = googleapiclient.discovery.build(
+        "cloudresourcemanager", "v1", credentials=creds, cache_discovery=False
+    )
     try:
-        granted = client.bucket(bucket).test_iam_permissions(
-            list(STATE_BUCKET_PERMISSIONS), timeout=30, retry=None
-        )
-    except google_exceptions.NotFound:
+        granted = client.projects().testIamPermissions(
+            resource=project,
+            body={"permissions": list(DEPLOY_PERMISSIONS)},
+        ).execute(num_retries=0).get("permissions", [])
+    except (googleapiclient.errors.Error, auth_exceptions.GoogleAuthError) as err:
+        logger.warning("Deploy permission check for %s failed: %s", email, err)
         return (
-            f"Could not check whether service account {email} can use the "
-            f"Terraform state bucket gs://{bucket}: the bucket was not found. "
-            "Provisioning will fail until it exists and this account can use it."
+            f"Could not check whether service account {email} can manage "
+            f"custom IAM roles and Cloud Storage buckets in project "
+            f"{project}: {err}"
         )
-    except (google_exceptions.GoogleAPICallError,
-            auth_exceptions.GoogleAuthError) as err:
-        logger.warning("State bucket access check for %s failed: %s", email, err)
-        return (
-            f"Could not check whether service account {email} can use the "
-            f"Terraform state bucket gs://{bucket}: {err}"
-        )
-
-    missing = sorted(set(STATE_BUCKET_PERMISSIONS) - set(granted))
+    missing = sorted(set(DEPLOY_PERMISSIONS) - set(granted))
     if not missing:
         return None
-    deployment = server.get("deployment_name") or "<deployment_name>"
-    sb_dir = f"tf/state_bucket/deployments/{deployment}"
+    roles = sorted({DEPLOY_PERMISSIONS[permission] for permission in missing})
+    grants = "; ".join(
+        f"gcloud projects add-iam-policy-binding {project} "
+        f'--member="serviceAccount:{email}" --role="{role}"'
+        for role in roles
+    )
     return (
-        f"Service account {email} cannot read and write the Terraform state "
-        f"bucket gs://{bucket} (missing {', '.join(missing)}), so provisioning "
-        "with this credential will fail until it can. On the machine TKFE was "
-        "deployed from, add this line to state_bucket_writers in "
-        f"{sb_dir}/admin.auto.tfvars: "
-        f'"serviceAccount:{email}", '
-        f"then run: terraform -chdir={sb_dir} apply"
+        f"Service account {email} is missing {', '.join(missing)} in project "
+        f"{project}, so deploying with this credential will fail. Grant it "
+        f"{' and '.join(roles)}: {grants}"
     )

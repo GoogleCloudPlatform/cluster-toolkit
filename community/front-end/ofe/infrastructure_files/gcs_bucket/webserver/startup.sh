@@ -30,7 +30,6 @@ if [ -z "${SERVER_IP_ADDRESS}" ]; then
 fi
 SERVER_HOSTNAME=$(curl --silent --fail http://metadata/computeMetadata/v1/instance/attributes/hostname -H "Metadata-Flavor: Google")
 config_bucket=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/webserver-config-bucket -H "Metadata-Flavor: Google")
-state_bucket=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/terraform-state-bucket -H "Metadata-Flavor: Google")
 c2_topic=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/ghpcfe-c2-topic -H "Metadata-Flavor: Google")
 deploy_mode=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/deploy_mode -H "Metadata-Flavor: Google")
 deployment_name=$(curl --silent --show-error http://metadata/computeMetadata/v1/instance/attributes/deployment_name -H "Metadata-Flavor: Google")
@@ -60,25 +59,6 @@ curl --silent --show-error --location https://github.com/mikefarah/yq/releases/d
 chmod +x /usr/local/bin/yq
 curl --silent --show-error --location https://github.com/koalaman/shellcheck/releases/download/stable/shellcheck-stable.linux.x86_64.tar.xz --output /tmp/shellcheck.tar.xz
 tar xfa /tmp/shellcheck.tar.xz --strip=1 --directory /usr/local/bin
-
-# Install Grafana
-curl -sSL -o gpg.key https://rpm.grafana.com/gpg.key
-rpm --import gpg.key
-
-tee /etc/yum.repos.d/grafana.repo <<EOL
-[grafana]
-name=grafana
-baseurl=https://rpm.grafana.com
-repo_gpgcheck=1
-enabled=1
-gpgcheck=1
-gpgkey=https://rpm.grafana.com/gpg.key
-sslverify=1
-sslcacert=/etc/pki/tls/certs/ca-bundle.crt
-exclude=*beta*
-EOL
-
-dnf install -y grafana
 
 # Build and install a newer SQLite for Django. Django 6.1 needs SQLite 3.37 or
 # later; the OS packages are older (3.34.1 on Rocky Linux 9) and fail with:
@@ -267,7 +247,6 @@ sudo su - gcluster -c /bin/bash <<EOF
   echo "    host_type: \"GCP\"" >> configuration.yaml
   echo "    gcp_project: \"$GCP_PROJECT\"" >> configuration.yaml
   echo "    gcs_bucket: \"${config_bucket}\"" >> configuration.yaml
-  echo "    terraform_state_bucket: \"${state_bucket}\"" >> configuration.yaml
   echo "    c2_topic: \"${c2_topic}\"" >> configuration.yaml
   echo "    deployment_name: \"${deployment_name}\"" >> configuration.yaml
 
@@ -282,7 +261,6 @@ sudo su - gcluster -c /bin/bash <<EOF
   python manage.py custom_setup_command $GOOGLE_CLIENT_ID $GOOGLE_CLIENT_SECRET ${SERVER_HOSTNAME:-${SERVER_IP_ADDRESS}}
   printf "\nSet up static contents..."
   python manage.py collectstatic
-  python manage.py seed_workbench_presets
   popd
 
   printf "\nUpdating nginx config...\n"
@@ -294,18 +272,6 @@ sudo su - gcluster -c /bin/bash <<EOF
   fi
 
 EOF
-
-# Tweak Grafana settings
-#
-cat <<EOL >/etc/grafana/grafana.ini
-[server]
-serve_from_sub_path = true
-root_url = %(protocol)s://%(domain)s:%(http_port)s/grafana/
-[auth.proxy]
-enabled = true
-whitelist = 127.0.0.1
-header_property = email
-EOL
 
 printf "Creating supervisord service..."
 echo "[program:gcluster-uvicorn-background]
@@ -322,8 +288,8 @@ stdout_logfile=/opt/gcluster/run/supvisor.log" >/etc/supervisord.d/gcluster.ini
 printf "Creating systemd service..."
 echo "[Unit]
 Description=GCluster: The GCP HPC Cluster deployment tool
-Requires=supervisord.service grafana-server.service
-After=supervisord.service grafana-server.service
+Requires=supervisord.service
+After=supervisord.service
 
 
 [Service]
@@ -342,14 +308,6 @@ systemctl daemon-reload
 systemctl enable gcluster.service
 systemctl start gcluster.service
 systemctl status gcluster.service
-
-# Now that Grafana and Django are running, initialize integration
-#
-sudo su - gcluster -c /bin/bash <<EOF
-  source /opt/gcluster/django-env/bin/activate
-  cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/website
-  python manage.py setup_grafana "${DJANGO_EMAIL}"
-EOF
 
 # If we have a hostname, configure for TLS
 #

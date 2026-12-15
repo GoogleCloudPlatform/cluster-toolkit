@@ -43,6 +43,7 @@ limitations under the License.
     {% if part.reservation_name %}
     reservation_name: "projects/{{ cluster.project_id }}/reservations/{{ part.reservation_name }}"
     {% endif %}
+    service_account_email: $(cmp_profile.service_account_email)
     node_count_dynamic_max: {{ part.dynamic_node_count }}
     node_count_static: {{ part.static_node_count }}
     disk_size_gb: {{ part.boot_disk_size }}
@@ -72,7 +73,4 @@ limitations under the License.
       - type: {{ part.GPU_type }}
         count: {{ part.GPU_per_node }}
     {% endif %}
-    startup_script: |
-      #!/bin/bash
-      echo "******************************************** CALLING COMPUTE STARTUP"
-      gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_compute.sh | bash
+    startup_script: $(compute_startup.startup_script)

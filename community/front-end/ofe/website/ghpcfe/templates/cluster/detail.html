@@ -122,9 +122,6 @@
   <img src="/static/img/status-ready.png" style="width:32px;height:32px;" alt="">
   {% endif %}
   {{ object.get_status_display }}
-  {% if object.grafana_dashboard_url %}
-  &nbsp;&nbsp;&nbsp;<a href="{{object.grafana_dashboard_url}}" target="_blank">Grafana Dashboard</a>
-  {% endif %}
   {% if object.status == "e" and object.cloud_state == "um" %}
 <div class="alert alert-warning">
   <p><strong>Cluster Deletion Status Update:</strong> Destroying the cluster's cloud resources failed, so some of them

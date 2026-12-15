@@ -152,11 +152,3 @@ This JSON file should be in the following format:
   "result_value": "some value"
 }
 ```
-
-## Vertex AI workbenches
-
-Vertex AI Workbenches give the user a dedicated interactive environment to
-perform pre- or post-processing of data directly from the cluster, as
-Jupyter Notebooks.
-
-Please refer to the [Workbench User Guide](WorkbenchUser.md).

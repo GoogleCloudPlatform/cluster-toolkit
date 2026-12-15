@@ -28,22 +28,12 @@ matter of registering different service account credentials, for the different
 projects, to the TKFE portal. The process to create additional service accounts
 is outlined in the following section.
 
-A multi-project setup needs one extra step. Terraform state for every resource
-TKFE provisions is held in a Cloud Storage bucket in the deployment project
-(see [Terraform State](admin_guide.md#terraform-state)), and a service account
-can write the state of the resources it provisions only if it has access to
-that bucket. After creating an additional service account, add it to
-`state_bucket_writers` in
-`tf/state_bucket/deployments/<deployment_name>/admin.auto.tfvars` on the client
-machine and re-apply that directory:
-
-```shell
-terraform -chdir=tf/state_bucket/deployments/<deployment_name> apply
-```
-
-`deploy.sh` never overwrites `admin.auto.tfvars`, so the entry survives
-redeploys. Without this step, provisioning with that credential fails when
-Terraform tries to write state.
+Each resource keeps its Terraform state in a bucket of its own in the
+resource's project, created with its credential (see
+[Terraform State](admin_guide.md#terraform-state)), so a credential for
+another project needs no access to the deployment project for that. A cluster
+in another project is granted access to TKFE's bucket and command-and-control
+topic by TKFE itself after it is deployed.
 
 ---
 
@@ -105,11 +95,11 @@ Console.
    roles the helper script would apply - for finer control see later section):
    - Cloud Filestore Editor
    - Compute Admin
+   - Role Administrator (each cluster node role's custom role)
+   - Storage Admin (each resource's own buckets)
    - Create Service Accounts
    - Delete Service Accounts
    - Project IAM Admin
-   - Notebooks Admin
-   - Vertex AI administrator
 
 1. Click *Done* button.
 
@@ -131,13 +121,12 @@ To create a service account with the basic required roles:
 
 ```bash
 gcloud iam service-accounts create <SERVICE_ACCOUNT_NAME>
-for roleid in aiplatform.admin \
-              compute.admin \
+for roleid in compute.admin \
               storage.admin \
               file.editor \
+              iam.roleAdmin \
               iam.serviceAccountAdmin \
               iam.serviceAccountUser \
-              notebooks.admin \
               resourcemanager.projectIamAdmin \
               monitoring.viewer \
               pubsub.admin \
@@ -280,5 +269,4 @@ service account created within it, as covered above), needs the following APIs:
  Cloud OS Login API
  Cloud Filestore API
  Cloud Billing API
- Vertex AI API
 ```

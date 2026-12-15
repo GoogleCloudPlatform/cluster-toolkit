@@ -29,7 +29,6 @@ from ..models import (
     VirtualNetwork,
     VirtualSubnet,
     Cluster,
-    Workbench,
     Filesystem,
 )
 from ..forms import VPCForm, VPCImportForm, VirtualSubnetForm
@@ -130,7 +129,6 @@ class VPCDetailView(SuperUserRequiredMixin, generic.DetailView):
 
         used_in_clusters = []
         used_in_filesystems = []
-        used_in_workbenches = []
 
         for c in Cluster.objects.exclude(status="d"):
             if vpc == c.subnet.vpc:
@@ -140,13 +138,8 @@ class VPCDetailView(SuperUserRequiredMixin, generic.DetailView):
             if vpc == fs.vpc:
                 used_in_filesystems.append(fs)
 
-        for wb in Workbench.objects.exclude(status="d"):
-            if vpc == wb.subnet.vpc:
-                used_in_workbenches.append(wb)
-
         context["used_in_clusters"] = used_in_clusters
         context["used_in_filesystems"] = used_in_filesystems
-        context["used_in_workbenches"] = used_in_workbenches
         if vpc.cloud_state == "um" and destroy_blocked_by_psa(vpc):
             context["psa_blocked_project"] = json.loads(
                 vpc.cloud_credential.detail

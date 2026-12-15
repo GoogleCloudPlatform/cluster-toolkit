@@ -119,6 +119,7 @@ def _start_vpc(vpc: VirtualNetwork) -> None:
     for subnet in new_subnets:
         subnet.cloud_id = _subnet_name(vpc, subnet)
 
+    vpc.ensure_buckets(vpc.name)
     try:
         description = (
             f"OFE network {vpc.name}" if first_apply
@@ -183,29 +184,27 @@ def _destroy_vpc(vpc: VirtualNetwork) -> None:
             f"server was rebuilt), so OFE cannot destroy it. Delete network "
             f"{vpc.cloud_id} and its resources in the Google Cloud console."
         ))
-    utils.run_gcluster(base_dir, "destroy", vpc.cloud_id, "--auto-approve",
-                       credentials_file=_credentials_file(vpc))
+    utils.destroy_deployment(base_dir, vpc.cloud_id, vpc.state_bucket,
+                             _credentials_file(vpc))
 
 
 def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
-    """Networks created by OFE before gcluster were a Terraform template in
-    base_dir with the same GCS state prefix as vpc.yaml uses now. Deploying
-    vpc.yaml over that state would replace the live network and subnets, so
-    OFE leaves such networks alone. The same goes for a deployed network
-    whose vpc.yaml is gone (a rebuilt server): a blueprint written afresh
-    could differ from the deployed one and recreate the network."""
+    """A network folder holding a Terraform template (main.tf) rather than
+    vpc.yaml was not deployed by gcluster: deploying vpc.yaml over it could
+    recreate the network, so OFE leaves it alone. The same goes for a
+    deployed network whose vpc.yaml is gone (a rebuilt server): a blueprint
+    written afresh could differ from the deployed one and recreate the
+    network."""
     blueprint_file = base_dir / _BLUEPRINT
     if blueprint_file.exists():
         return
     if (base_dir / "main.tf").exists():
         raise _note_error(vpc, (
-            f"VPC {vpc.id} was created by an earlier OFE release from a "
-            f"Terraform template ({base_dir / 'main.tf'}). This release "
-            f"deploys networks with gcluster and cannot take that network "
-            f"over without recreating it. Manage it outside OFE, for example "
-            f"`GOOGLE_APPLICATION_CREDENTIALS=\"$PWD/cloud_credentials\" "
-            f"terraform destroy` in {base_dir} (see \"Networks created by an "
-            f"earlier release\" in docs/admin_guide.md)."
+            f"VPC {vpc.id} has a Terraform template "
+            f"({base_dir / 'main.tf'}) that was not deployed with gcluster, "
+            f"so OFE cannot manage it without risking recreating the "
+            f"network. Delete the network and its resources in the Google "
+            f"Cloud console."
         ))
     if vpc.cloud_id:
         raise _note_error(vpc, (
@@ -268,21 +267,15 @@ def blueprint(vpc: VirtualNetwork, subnets: list, description=None) -> dict:
         network_settings["network_description"] = description
     return {
         "blueprint_name": f"vpc-{vpc.id}",
-        "terraform_backend_defaults": {
-            "type": "gcs",
-            "configuration": {
-                "bucket": utils.get_terraform_state_bucket(),
-                "prefix": utils.terraform_state_prefix("vpc", vpc.id),
-            },
-        },
         "vars": {
             "project_id": project_id,
             "deployment_name": network,
             "region": vpc.cloud_region,
             "labels": {"created_by": SITE_NAME},
         },
-        "deployment_groups": [{
+        "deployment_groups": [utils.resource_buckets_group(vpc.state_bucket), {
             "group": _GROUP,
+            "terraform_backend": utils.state_backend(vpc.state_bucket, _GROUP),
             "modules": [{
                 "id": "network",
                 "source": "modules/network/vpc",

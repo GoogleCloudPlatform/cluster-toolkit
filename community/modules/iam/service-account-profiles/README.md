@@ -100,6 +100,24 @@ for this bucket: `startup-script` grants that role with an authoritative binding
 removes any other grant of the same role on the bucket at its next apply. Grant data buckets
 (for example a GCS mount) through `bucket_bindings`.
 
+A `bucket_bindings` entry can carry an IAM `condition`, for example to limit an
+account to the objects under one prefix of a shared bucket:
+
+```yaml
+    bucket_bindings:
+      own_logs:
+        bucket: shared-results
+        role: roles/storage.objectUser
+        condition:
+          title: own-logs
+          expression: resource.name.startsWith("projects/_/buckets/shared-results/objects/clusters/1/")
+```
+
+The condition is checked against each object's name, so it covers reading,
+writing and deleting those objects, but not listing the bucket (which is checked
+against the bucket). Conditions need uniform bucket-level access on the bucket,
+and Cloud Storage does not accept them on the legacy roles.
+
 ### MIG capabilities
 
 **`enable_mig`, `enable_mig_flex` and `enable_tpu_gce` grant `compute.instances.setMetadata` on
@@ -533,7 +551,7 @@ No modules.
 | <a name="input_act_as_service_accounts"></a> [act\_as\_service\_accounts](#input\_act\_as\_service\_accounts) | For the Slurm controller profile: e-mail addresses of compute service accounts in<br/>project\_id (name@<project\_id>.iam.gserviceaccount.com) that the controller attaches to<br/>the nodes it creates. Grants "roles/iam.serviceAccountUser" on each target account<br/>individually, never project-wide. The default Compute Engine, App Engine and Google APIs<br/>accounts, accounts in another project, and Google-managed service agents are all refused:<br/>a designated compute account this controller creates and attaches, and nothing else. | `list(string)` | `[]` | no |
 | <a name="input_artifact_registry_bindings"></a> [artifact\_registry\_bindings](#input\_artifact\_registry\_bindings) | Roles to grant on individual Artifact Registry repositories: a map of { project (default project\_id), location, repository\_id, role }. | <pre>map(object({<br/>    project       = optional(string)<br/>    location      = string<br/>    repository_id = string<br/>    role          = string<br/>  }))</pre> | `{}` | no |
 | <a name="input_bigquery_dataset_bindings"></a> [bigquery\_dataset\_bindings](#input\_bigquery\_dataset\_bindings) | Roles to grant on individual BigQuery datasets: a map of { project (default project\_id), dataset\_id, role }. | <pre>map(object({<br/>    project    = optional(string)<br/>    dataset_id = string<br/>    role       = string<br/>  }))</pre> | `{}` | no |
-| <a name="input_bucket_bindings"></a> [bucket\_bindings](#input\_bucket\_bindings) | Roles to grant on individual Cloud Storage buckets: a map, keyed arbitrarily, of { bucket, role }. | <pre>map(object({<br/>    bucket = string<br/>    role   = string<br/>  }))</pre> | `{}` | no |
+| <a name="input_bucket_bindings"></a> [bucket\_bindings](#input\_bucket\_bindings) | Roles to grant on individual Cloud Storage buckets: a map, keyed arbitrarily, of { bucket, role, condition }. condition, optional, is an IAM condition { title, expression, description } that limits the grant, for example to the objects under a prefix with resource.name.startsWith("projects/\_/buckets/<bucket>/objects/<prefix>/"). A condition needs uniform bucket-level access on the bucket and cannot be used with the legacy roles (roles/storage.legacy*). | <pre>map(object({<br/>    bucket = string<br/>    role   = string<br/>    condition = optional(object({<br/>      title       = string<br/>      expression  = string<br/>      description = optional(string)<br/>    }))<br/>  }))</pre> | `{}` | no |
 | <a name="input_custom_permissions"></a> [custom\_permissions](#input\_custom\_permissions) | For the custom profile: IAM permissions (e.g. "compute.instances.get") for this account's<br/>generated custom role. | `list(string)` | `[]` | no |
 | <a name="input_custom_profile_name"></a> [custom\_profile\_name](#input\_custom\_profile\_name) | For the custom profile: a short name for what this identity is for, used as the custom role's title. | `string` | `null` | no |
 | <a name="input_custom_role_deletion_policy"></a> [custom\_role\_deletion\_policy](#input\_custom\_role\_deletion\_policy) | Deletion policy for the generated custom role. Unset means the provider default,<br/>"DELETE": destroy soft-deletes the role, a later apply within 7 days undeletes it, and its<br/>id cannot be reused until Google's 44-day deletion process ends. "ABANDON" leaves the role<br/>active, so a later apply fails until the role is imported or removed. "PREVENT" blocks<br/>deletion. | `string` | `null` | no |
