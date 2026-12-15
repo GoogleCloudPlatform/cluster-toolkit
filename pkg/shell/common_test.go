@@ -199,6 +199,50 @@ func (s *MySuite) TestRandomString(c *C) {
 	c.Assert(res, Not(Equals), res2)
 }
 
+func (s *MySuite) TestExtractRegionIsZoneIsRegion(c *C) {
+	tests := []struct {
+		location string
+		region   string
+		isZone   bool
+		isRegion bool
+	}{
+		// Standard regions and zones.
+		{"us-central1", "us-central1", false, true},
+		{"us-central1-a", "us-central1", true, false},
+		{"europe-west4-b", "europe-west4", true, false},
+		{"northamerica-northeast1", "northamerica-northeast1", false, true},
+		{"northamerica-northeast1-b", "northamerica-northeast1", true, false},
+		// Sovereign regions and zones have an extra leading segment.
+		{"u-france-east1", "u-france-east1", false, true},
+		{"u-france-east1-a", "u-france-east1", true, false},
+		{"u-france-east1-ai1a", "u-france-east1", true, false},
+		// AI zones have a multi-character suffix.
+		{"us-central1-ai1a", "us-central1", true, false},
+		{"europe-west4-ai1a", "europe-west4", true, false},
+		{"us-south1-ai1b", "us-south1", true, false},
+		// Case is preserved.
+		{"US-CENTRAL1-A", "US-CENTRAL1", true, false},
+		{"US-CENTRAL1", "US-CENTRAL1", false, true},
+		// Single-segment tokens are neither regions nor zones (dual-regions, machine families).
+		{"nam4", "nam4", false, false},
+		{"nam4-a", "nam4-a", false, false},
+		{"n2-standard", "n2-standard", false, false},
+		{"e2-micro", "e2-micro", false, false},
+		// Anything else is returned unchanged.
+		{"", "", false, false},
+		{"us", "us", false, false},
+		{"not-a-zone", "not-a-zone", false, false},
+		{"us-central1-", "us-central1-", false, false},
+		{"us-central1-1", "us-central1-1", false, false},
+		{"projects/p/zones/us-central1-a", "projects/p/zones/us-central1-a", false, false},
+	}
+	for _, tc := range tests {
+		c.Check(ExtractRegion(tc.location), Equals, tc.region, Commentf("ExtractRegion(%q)", tc.location))
+		c.Check(IsZone(tc.location), Equals, tc.isZone, Commentf("IsZone(%q)", tc.location))
+		c.Check(IsRegion(tc.location), Equals, tc.isRegion, Commentf("IsRegion(%q)", tc.location))
+	}
+}
+
 func (s *MySuite) TestAskForConfirmation_Yes(c *C) {
 	pipeRead, pipeWrite, err := os.Pipe()
 	c.Assert(err, IsNil)

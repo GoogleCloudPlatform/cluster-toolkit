@@ -146,7 +146,7 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 	}
 
 	zone := res.Zone
-	if zone == "" && len(strings.Split(job.ClusterLocation, "-")) == 3 {
+	if zone == "" && shell.IsZone(job.ClusterLocation) {
 		zone = job.ClusterLocation
 	}
 

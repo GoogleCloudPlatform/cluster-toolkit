@@ -85,7 +85,7 @@ func (g *GKEOrchestrator) napCandidateZones() []string {
 }
 
 func (g *GKEOrchestrator) resolveCandidateZonesForMachineType(machineType, zone string) ([]string, bool, error) {
-	isRegion := strings.Count(zone, "-") < 2
+	isRegion := !shell.IsZone(zone)
 	if !isRegion {
 		zones := []string{zone}
 		for _, npZone := range g.getZonesForMachineType(machineType) {

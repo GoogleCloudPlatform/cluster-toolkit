@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -662,11 +661,6 @@ var multiRegionRegionPrefixes = map[string][]string{
 	"ASIA": {"asia-"},
 }
 
-var (
-	gcpZonePattern   = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+-[a-z]$`)
-	gcpRegionPattern = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
-)
-
 func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error {
 	if !c.g.isGKE(projectID) {
 		return k8s.CloudMountUnsupportedError(cmp.Or(firstGCSMount, firstFilestoreMount), "requires a GCP project (--project)")
@@ -1136,11 +1130,7 @@ func cacheRegions(clusterLocation string, zones []string) []string {
 }
 
 func normalizeToRegion(location string) string {
-	loc := strings.ToLower(strings.TrimSpace(location))
-	if gcpZonePattern.MatchString(loc) {
-		return loc[:strings.LastIndex(loc, "-")]
-	}
-	return loc
+	return shell.ExtractRegion(strings.ToLower(strings.TrimSpace(location)))
 }
 
 // regionWithinBucketLocation returns true when the relationship cannot be determined.
@@ -1158,7 +1148,7 @@ func regionWithinBucketLocation(region string, loc bucketLocation) bool {
 		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(region, p) })
 	}
 
-	isRegional := gcpRegionPattern.MatchString(strings.ToLower(bucketLoc))
+	isRegional := shell.IsRegion(bucketLoc)
 	if loc.LocationType != "" {
 		isRegional = strings.EqualFold(loc.LocationType, bucketRegionLocationType)
 	}
