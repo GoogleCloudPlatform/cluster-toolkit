@@ -36,6 +36,14 @@ ghpc:
 
   - validator: conditional
     inputs:
+      trigger: enable_ml_diagnostics_daemon
+      trigger_value: true
+      dependent: enable_ml_diagnostics
+      dependent_value: true
+    error_message: "The variable 'enable_ml_diagnostics' must be set to true when 'enable_ml_diagnostics_daemon' is enabled."
+
+  - validator: conditional
+    inputs:
       trigger: enable_multi_tier_checkpointing
       trigger_value: true
       dependent: enable_gcsfuse_csi

@@ -30,6 +30,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 const spacer = "========================================================"
@@ -46,12 +48,12 @@ func (w *inspectWriter) runAndLog(description string, command string, args ...st
 
 func (w *inspectWriter) runAndLogResult(description string, command string, args ...string) (int, string) {
 	if command == "kubectl" {
-		args = k8s.WithContext(w.orc.kubeContext, args)
+		args = orchestrator.WithContext(w.orc.client.KubeContext, args)
 	}
 	outputStr := fmt.Sprintf("Description: %s\nCommand: %s %v\n", description, command, args)
 	_, _ = fmt.Fprint(w.writer, outputStr)
 
-	res := w.orc.executor.ExecuteCommand(command, args...)
+	res := w.orc.client.Executor.ExecuteCommand(command, args...)
 	if res.ExitCode != 0 {
 		errStr := fmt.Sprintf("Error (%d):\n%s\n", res.ExitCode, res.Stderr)
 		_, _ = fmt.Fprint(w.writer, errStr)
@@ -67,7 +69,7 @@ func (w *inspectWriter) runAndLogResult(description string, command string, args
 // InspectCluster runs diagnostic checks on the cluster and writes them to a log file.
 // With opts.Filter == "pathways-sps" it writes only the SPS instance summary for opts.WorkloadName.
 func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error {
-	g.namespace = opts.GKENamespace
+	g.client.Namespace = opts.GKENamespace
 	if strings.TrimSpace(opts.ProjectID) == "" {
 		opts.ProjectID = strings.TrimSpace(g.projectID)
 	}
@@ -79,7 +81,7 @@ func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error
 	}
 
 	// Resolve namespace context
-	targetNamespace, err := g.getCurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
+	targetNamespace, err := g.client.CurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -156,7 +158,6 @@ func (g *GKEOrchestrator) prepareInspectKubectl(opts orchestrator.InspectOptions
 		}
 		return nil
 	}
-	g.resetStorageCaches()
 	if err := g.configureK8sKubectl(opts.ClusterName); err != nil {
 		return fmt.Errorf("failed to configure kubectl: %w", err)
 	}
@@ -166,7 +167,7 @@ func (g *GKEOrchestrator) prepareInspectKubectl(opts orchestrator.InspectOptions
 // hasKueueInstalled checks the non-privileged /apis/kueue.x-k8s.io discovery endpoint.
 // Unexpected errors fail open so Kueue diagnostics are not silently hidden from RBAC-restricted users.
 func (g *GKEOrchestrator) hasKueueInstalled() bool {
-	if !g.kueueEnabled() {
+	if !g.client.KueueEnabled() {
 		return false
 	}
 	present, err := g.HasAPIGroupVersion("kueue.x-k8s.io")
@@ -179,7 +180,7 @@ func (g *GKEOrchestrator) hasKueueInstalled() bool {
 // hasJobSetInstalled checks the non-privileged /apis/jobset.x-k8s.io discovery endpoint when JobSet is not disabled.
 // Unexpected errors fail open so JobSet diagnostics are not silently hidden from RBAC-restricted users.
 func (g *GKEOrchestrator) hasJobSetInstalled() bool {
-	if !g.jobSetEnabled() {
+	if !g.client.JobSetEnabled() {
 		return false
 	}
 	present, err := g.HasAPIGroupVersion("jobset.x-k8s.io")
@@ -209,12 +210,12 @@ func (g *GKEOrchestrator) logKueueResources(writer *inspectWriter) {
 	writer.runAndLog("Kueue: ClusterQueue Details", "kubectl", "describe", "ClusterQueue")
 	writer.runAndLog("Kueue: LocalQueue Details", "kubectl", "describe", "LocalQueue", "-A")
 	writer.runAndLog("Kueue: ResourceFlavor Details", "kubectl", "describe", "ResourceFlavor")
-	writer.runAndLog("Kueue: Kueue Deployment Details", "kubectl", "describe", "Deployment", "kueue-controller-manager", "-n", "kueue-system")
-	writer.runAndLog("Kueue: Kueue Controller Manager Logs (tail 100)", "kubectl", "logs", "deployment/kueue-controller-manager", "-n", "kueue-system", "-c", "manager", "--tail=100")
+	writer.runAndLog("Kueue: Kueue Deployment Details", "kubectl", "describe", "Deployment", kueueControllerDeployment, "-n", kueueNamespace)
+	writer.runAndLog("Kueue: Kueue Controller Manager Logs (tail 100)", "kubectl", "logs", "deployment/"+kueueControllerDeployment, "-n", kueueNamespace, "-c", "manager", "--tail=100")
 }
 
 func (g *GKEOrchestrator) logSliceControllerResources(writer *inspectWriter) {
-	cResult := g.kubectl("get", "crd", "topologies.kueue.x-k8s.io")
+	cResult := g.client.Kubectl("get", "crd", "topologies.kueue.x-k8s.io", k8s.KubectlReadTimeout)
 	if cResult.ExitCode == 0 {
 		writer.runAndLog("Slice Controller: Deployment Details", "kubectl", "describe", "deployment", "slice-controller-controller-manager", "-n", "slice-controller-system")
 		writer.runAndLog("Slice Controller: Logs (tail 100)", "kubectl", "logs", "deployment/slice-controller-controller-manager", "-n", "slice-controller-system", "-c", "manager", "--tail=100")
@@ -234,7 +235,7 @@ func (g *GKEOrchestrator) logClusterWorkloads(writer *inspectWriter, hasKueue, h
 	if hasJobSet {
 		writer.runAndLog("JobSet: All JobSets", "kubectl", append(append([]string{"get", "jobsets"}, nsArgs...), "-o", "wide")...)
 	}
-	writer.runAndLog("Batch Jobs: gcluster Workloads", "kubectl", append(append([]string{"get", "jobs", "-l", workloadLabel + ",!jobset.sigs.k8s.io/jobset-name"}, nsArgs...), "-o", "wide")...)
+	writer.runAndLog("Batch Jobs: gcluster Workloads", "kubectl", append(append([]string{"get", "jobs", "-l", k8s.WorkloadLabel + ",!jobset.sigs.k8s.io/jobset-name"}, nsArgs...), "-o", "wide")...)
 }
 
 func (g *GKEOrchestrator) inspectWorkload(writer *inspectWriter, workloadName, workloadNamespace string, hasKueue, hasJobSet bool) {
@@ -251,7 +252,7 @@ func (g *GKEOrchestrator) inspectWorkload(writer *inspectWriter, workloadName, w
 	}
 	g.inspectWorkloadSlices(writer, workloadName, workloadNamespace, isBatchJob)
 
-	podSelector := workloadPodSelector(workloadName, isBatchJob)
+	podSelector := k8s.WorkloadPodSelector(workloadName, isBatchJob)
 	writer.runAndLog(fmt.Sprintf("Pods: Status for %s", workloadName), "kubectl", "get", "pods", "-l", podSelector, "-n", workloadNamespace, "-o", "wide")
 	writer.runAndLog(fmt.Sprintf("Pods: Config and Events for %s", workloadName), "kubectl", "describe", "pods", "-l", podSelector, "-n", workloadNamespace)
 }
@@ -261,11 +262,11 @@ func (g *GKEOrchestrator) inspectWorkloadSlices(writer *inspectWriter, workloadN
 	if !g.hasTPUSliceAPI() || strings.TrimSpace(workloadName) == "" {
 		return
 	}
-	sliceList, staticNames := g.fetchWorkloadSlices(workloadNamespace, workloadName, isBatchJob)
+	sliceList, staticNames := g.client.FetchWorkloadSlices(workloadNamespace, workloadName, isBatchJob)
 	if len(staticNames) > 0 {
 		args := append([]string{"describe", k8s.TPUSliceResource, "--"}, staticNames...)
 		writer.runAndLog(fmt.Sprintf("TPU Slice: Static slice(s) %s for %s", strings.Join(staticNames, ", "), workloadName), "kubectl", args...)
-	} else if names := validSliceNames(sliceList); len(names) > 0 {
+	} else if names := k8s.ValidSliceNames(sliceList); len(names) > 0 {
 		getArgs := append([]string{"get", k8s.TPUSliceResource, "-o", "wide", "--"}, names...)
 		writer.runAndLog(fmt.Sprintf("TPU Slices: Provisioned slices for %s", workloadName), "kubectl", getArgs...)
 		descArgs := append([]string{"describe", k8s.TPUSliceResource, "--"}, names...)
@@ -275,7 +276,7 @@ func (g *GKEOrchestrator) inspectWorkloadSlices(writer *inspectWriter, workloadN
 		return
 	}
 	summary := k8s.FormatSliceReadiness(sliceList)
-	events := g.fetchSliceEvents(sliceList)
+	events := g.client.FetchSliceEvents(sliceList)
 	_, _ = fmt.Fprintf(writer.writer, "Description: TPU Slice Readiness Summary for %s\nOutput:\n%s\n", workloadName, summary)
 	if events != "" {
 		_, _ = fmt.Fprintf(writer.writer, "\nSlice Events:\n%s\n", events)
@@ -310,10 +311,7 @@ func (g *GKEOrchestrator) inspectKueueWorkload(writer *inspectWriter, workloadNa
 	if isBatchJob {
 		targetWorkload = fmt.Sprintf("job-%s", workloadName)
 	}
-	if g.needsDynamicClientInit() {
-		_, _ = g.getDynamicClient()
-	}
-	if g.kubeClient != nil {
+	if g.client.UsableKubeClient() != nil {
 		if tw, err := g.findTargetWorkloadForKind(workloadNamespace, workloadName, 2*time.Second, isBatchJob); err == nil {
 			targetWorkload = tw
 		}
@@ -356,13 +354,13 @@ func (g *GKEOrchestrator) logNodeCounts(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "\n%s\n\n", spacer)
 }
 
-func (g *GKEOrchestrator) fetchNodeList() (*kubernetesNodeList, error) {
-	res := g.kubectl("get", "nodes", "-o", "json")
+func (g *GKEOrchestrator) fetchNodeList() (*corev1.NodeList, error) {
+	res := g.client.Kubectl("get", "nodes", "-o", "json", k8s.KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("kubectl get nodes failed (%d): %s", res.ExitCode, res.Stderr)
 	}
 
-	var nodeList kubernetesNodeList
+	var nodeList corev1.NodeList
 	if err := json.Unmarshal([]byte(res.Stdout), &nodeList); err != nil {
 		return nil, fmt.Errorf("failed to parse node JSON: %w", err)
 	}
@@ -382,17 +380,17 @@ func inspectNodeGroup(labels map[string]string) string {
 	return "unknown"
 }
 
-func countNodes(nodeList *kubernetesNodeList) (map[string]int, map[string]int) {
+func countNodes(nodeList *corev1.NodeList) (map[string]int, map[string]int) {
 	totalNodesPerPool := make(map[string]int)
 	healthyNodesPerPool := make(map[string]int)
 
 	for _, node := range nodeList.Items {
-		nodepool := inspectNodeGroup(node.Metadata.Labels)
+		nodepool := inspectNodeGroup(node.Labels)
 		totalNodesPerPool[nodepool]++
 
 		isReady := false
 		for _, cond := range node.Status.Conditions {
-			if cond.Type == "Ready" && cond.Status == "True" {
+			if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
 				isReady = true
 				break
 			}
@@ -464,8 +462,8 @@ func (g *GKEOrchestrator) logWorkloadList(w io.Writer, filterStatus string, filt
 	} else {
 		args = append(args, "-A")
 	}
-	args = append(args, "-o", "json")
-	res := g.kubectl(args...)
+	args = append(args, "-o", "json", k8s.KubectlReadTimeout)
+	res := g.client.Kubectl(args...)
 	if res.ExitCode != 0 {
 		errStr := fmt.Sprintf("Error listing workloads (%d):\n%s\n", res.ExitCode, res.Stderr)
 		_, _ = fmt.Fprint(w, errStr)
@@ -687,7 +685,7 @@ func (g *GKEOrchestrator) inspectSPSInstanceToLog(opts orchestrator.InspectOptio
 // inspectSPSInstance reads the JobSet name in namespace ns and summarizes it as an SPS instance.
 // It works for instances deployed with --pathways-deploy-sps and with the SPS deploy script.
 func (g *GKEOrchestrator) inspectSPSInstance(name, ns string) (spsInstanceSummary, error) {
-	res := g.kubectl("get", "jobset", name, "-n", ns, "-o", "json", kubectlReadTimeout)
+	res := g.client.Kubectl("get", "jobset", name, "-n", ns, "-o", "json", k8s.KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		return spsInstanceSummary{}, fmt.Errorf("failed to read JobSet %q in namespace %q: %s", name, ns, strings.TrimSpace(res.Stderr))
 	}
@@ -696,8 +694,8 @@ func (g *GKEOrchestrator) inspectSPSInstance(name, ns string) (spsInstanceSummar
 		return spsInstanceSummary{}, err
 	}
 	if summary.Status == "Running" {
-		logs := g.kubectl("logs", "-n", ns, "-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name=pathways-head",
-			"-c", "pathways-rm", "--tail=-1", kubectlReadTimeout)
+		logs := g.client.Kubectl("logs", "-n", ns, "-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name=pathways-head",
+			"-c", "pathways-rm", "--tail=-1", k8s.KubectlReadTimeout)
 		if logs.ExitCode == 0 {
 			if ready := lastReadySlices(logs.Stdout); ready != "" {
 				summary.ReadySlices = ready
@@ -715,17 +713,17 @@ func (g *GKEOrchestrator) probeSPSSidecarVersions(name, ns string, s *spsInstanc
 	if s.SidecarImage == "" {
 		return
 	}
-	pods := g.kubectl("get", "pods", "-n", ns,
+	pods := g.client.Kubectl("get", "pods", "-n", ns,
 		"-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name!=pathways-head",
 		"--field-selector=status.phase=Running",
 		"-o", "jsonpath={.items[*].metadata.name}",
-		kubectlReadTimeout)
+		k8s.KubectlReadTimeout)
 	if pods.ExitCode != 0 {
 		return
 	}
 	workerPods := strings.Fields(pods.Stdout)
 	for _, pod := range workerPods[:min(len(workerPods), 3)] {
-		res := g.kubectlWithTimeout(10*time.Second, "exec", "-n", ns, "pod/"+pod, "-c", s.SidecarName, "--", "python3", "-c", spsSidecarVersionScript)
+		res := g.client.KubectlWithTimeout(10*time.Second, "exec", "-n", ns, "pod/"+pod, "-c", s.SidecarName, "--", "python3", "-c", spsSidecarVersionScript)
 		if res.ExitCode == 0 && applyProbedVersions(res.Stdout, s) {
 			return
 		}
@@ -945,4 +943,26 @@ func formatSPSSummary(s spsInstanceSummary) string {
 	}
 	_ = tw.Flush()
 	return b.String()
+}
+
+func (g *GKEOrchestrator) verifyK8sClusterReachable() error {
+	outcome, stderr := g.client.ProbeContext(g.client.KubeContext)
+	detail := k8s.FirstLine(stderr)
+	switch outcome {
+	case k8s.ProbeOK, k8s.ProbeForbidden:
+		return nil
+	case k8s.ProbeAuth:
+		return fmt.Errorf("authentication to Kubernetes context %q failed: %s; refresh or update your kubeconfig credentials", g.client.KubeContext, detail)
+	case k8s.ProbeConnectivity:
+		return fmt.Errorf("kubeconfig context %q is unreachable: %s; verify cluster connectivity and kubeconfig server and CA settings", g.client.KubeContext, detail)
+	case k8s.ProbeUnknown:
+		if detail != "" {
+			logging.Warn("Could not verify Kubernetes context %q (%s). Proceeding with inspection.", g.client.KubeContext, detail)
+		} else {
+			logging.Warn("Could not verify Kubernetes context %q. Proceeding with inspection.", g.client.KubeContext)
+		}
+		return nil
+	default:
+		return fmt.Errorf("cannot verify Kubernetes context %q: %s", g.client.KubeContext, detail)
+	}
 }

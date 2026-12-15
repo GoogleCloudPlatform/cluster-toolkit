@@ -3,7 +3,7 @@
 **Target Audience**: External Google Cloud customers currently using the `xpk` CLI tool for GKE TPU/GPU cluster deployment and AI/ML workload orchestration.
 
 > [!TIP]
-> **Automated Migration Assistance**: For users utilizing AI coding assistants (e.g., Gemini Code Assist), an automated `xpk-to-clustertoolkit` skill is available in the `skills/` directory to help translate scripts and documentation.
+> **Automated Migration Assistance**: For users utilizing AI coding assistants (e.g., Gemini Code Assist), an automated `xpk-to-clustertoolkit` skill is available to help translate scripts and documentation. To install it into your project, run `gcluster init --append-instructions` from your project directory after installing `gcluster` (see **Installing `gcluster`** below).
 >
 > [!WARNING]
 > **Experimental Tooling**: The automated migration skill is experimental. All generated blueprints and command translations should be thoroughly reviewed for correctness before execution.
@@ -32,7 +32,7 @@ Google Cloud is standardizing AI/ML infrastructure orchestration on **Cluster To
 - **Shorthand Compute Resolution**: Pass TPU shorthand directly to `--compute-type` (e.g., `--compute-type v6e-16`), automatically deducing machine types, VMs per slice, and TPU topology.
 - **Streamlined Workload Submission**: Submit multi-node TPU and GPU workloads directly using `gcluster job submit` integrated with JobSet and Kueue.
 - **On-the-Fly Image Building**: Build container images directly during submission using `--base-image` and `--build-context` via Crane when `GCLUSTER_IMAGE_REPO` is set.
-- **Inline Storage Mounting & Mount Options**: Mount Cloud Storage buckets (`gs://`), Kubernetes PVCs (by claim name), or Filestore (`filestore://`) inline during job submission using the `--mount` flag with custom GCS Fuse options (`options=<options>`), replacing separate `xpk storage attach` workflows.
+- **Inline Storage Mounting & Mount Options**: Mount Cloud Storage buckets (`gs://`), Filestore (`filestore://`), NFS exports (`nfs://`), or Kubernetes PVCs (`<pvc-name>` or `<pvc-name>/<sub-path>`) inline during job submission using the `--mount` flag with custom GCS Fuse options (`options=<options>`), replacing separate `xpk storage attach` workflows.
 - **Advanced Features**: Support for Multi-Tier Checkpointing (MTC), Pathways multi-host workloads, parallel containers, and AI Accelerators (NVIDIA A3 High/Mega/Ultra, A4/GB200, Google TPU v4, v5e, v5p, v6e, and TPU v7x).
 
 ---
@@ -44,7 +44,7 @@ Google Cloud is standardizing AI/ML infrastructure orchestration on **Cluster To
 | **Infrastructure Provisioning** | Imperative (`xpk cluster create` with CLI flags) | Declarative Blueprint (`gcluster deploy <blueprint_file.yaml>`) |
 | **State Management** | Implicit / GCS bucket state | Terraform state backed by GCS |
 | **Workload Submission** | `xpk workload create` | `gcluster job submit` |
-| **Storage Attaching** | `xpk storage attach` (separate step) | Inline `--mount` flag with `gcluster job submit` (`gs://`, `filestore://`, or PVC claim name) |
+| **Storage Attaching** | `xpk storage attach` (separate step) | Inline `--mount` flag with `gcluster job submit` (`gs://`, `filestore://`, `nfs://`, `<pvc-name>`, or `<pvc-name>/<sub-path>`) |
 | **Mount Options** | `--mount-options` | Inline `options=<options>` within `--mount` (GCS `gs://` volumes exclusively) |
 | **Parallel Containers** | Enabled by default for TPU v7/v7x | Enabled by default; disable via `--gke-disable-parallel-containers` |
 | **Pathways Support** | `xpk workload create-pathways` | `gcluster job submit --pathways` |
@@ -58,18 +58,23 @@ Google Cloud is standardizing AI/ML infrastructure orchestration on **Cluster To
 > [!WARNING]
 > **Security Notice**: To protect against known vulnerabilities, we recommend installing the latest stable release (**v1.103.0 or later**). For details, see the [Cluster Toolkit Security Bulletins](https://docs.cloud.google.com/cluster-toolkit/docs/security-bulletins).
 
-Download the latest `gcluster` binary release for your operating system:
+Download the latest `gcluster` binary release for your operating system. Run this from your home or tools folder, not inside your XPK project:
 
 ```bash
 # Find all available releases at: https://github.com/GoogleCloudPlatform/cluster-toolkit/releases
-# Set the desired version TAG (e.g., v1.104.0)
+# Set the desired version TAG (e.g., v1.111.0)
 TAG=vX.Y.Z
 # Set your OS (linux or mac) and architecture (amd64 or arm64)
 OS="linux"
 ARCH="amd64"
 # Download and extract the platform-specific bundle in a single step
 mkdir -p cluster-toolkit && curl -L https://github.com/GoogleCloudPlatform/cluster-toolkit/releases/download/${TAG}/gcluster_bundle_${OS}_${ARCH}.tgz | tar -xz -C cluster-toolkit && cd cluster-toolkit
+# Add the bundle folder to PATH so the gcluster commands below work from any directory
+# (add this line to your shell profile, such as ~/.bashrc, to keep it; adjust the path if you extracted elsewhere)
+export PATH="$HOME/cluster-toolkit:$PATH"
 ```
+
+To use the `xpk-to-clustertoolkit` skill with an AI coding agent, go back to your project directory and run `gcluster init --append-instructions`. Release bundles from v1.111.0 onward include the agent skills.
 
 ### 🔐 Google Cloud Authentication & Environment Configuration
 
@@ -227,7 +232,7 @@ Supported hardware shorthands (such as `v6e-4`, `v5e-8` / `v5litepod-8`, `v4-8`,
 | `--priority <PRIORITY>` | `--priority <PRIORITY>` | Kueue queue priority (`low`, `medium`, `high`) |
 | `--wait-for-job-completion` | `--await-job-completion` | Blocks CLI until job finishes |
 | `--env KEY=VAL` | `--env KEY=VAL` | Environment variables |
-| `--storage <NAME>` | `--mount <SRC>;<DEST>[;<MODE>][;options=<OPTS>]` | Inline storage mount (`gs://`, `filestore://`, or PVC claim name). Mode defaults to `ro`. **Note**: `options=` is supported exclusively for GCS volumes (`gs://`) |
+| `--storage <NAME>` | `--mount "<SRC>;<DEST>[;<MODE>][;options=<OPTS>]"` | Inline storage mount (`gs://`, `filestore://`, `nfs://`, `<pvc-name>`, or `<pvc-name>/<sub-path>`). Mode defaults to `ro`. **Note**: `options=` is supported exclusively for GCS volumes (`gs://`) |
 | `--use-parallel-containers false` | `--gke-disable-parallel-containers` | Explicitly disables parallel containers on TPU v7/v7x hardware |
 | `--service-account <SA>` | `--service-account <SA>` | Kubernetes service account name |
 | `--max-restarts <N>` | `--restarts <N>` | Maximum JobSet restarts |
@@ -273,7 +278,7 @@ The shorthand `v6e-16` resolves to machine type `ct6e-standard-4t` and topology 
 Replace separate `xpk storage attach` commands and storage options with inline `--mount` flags:
 
 ```bash
-# Mount Cloud Storage with read-write mode and custom GCS Fuse options:
+# Mount Cloud Storage (with custom GCS Fuse options), NFS, and PVC volumes:
 gcluster job submit \
   --name data-job \
   --cluster my-tpu-cluster \
@@ -283,11 +288,13 @@ gcluster job submit \
   --image us-docker.pkg.dev/my-project/my-repo/train:v1 \
   --command 'python3 train.py --data_dir=/mnt/gcs_data' \
   --mount 'gs://my-gcs-bucket/dataset;/mnt/gcs_data;rw;options=implicit-dirs' \
-  --mount 'my-pvc-claim;/mnt/pvc_data;ro'
+  --mount 'nfs://10.0.0.10/exports/datasets;/mnt/nfs_data;ro' \
+  --mount 'my-pvc-claim;/mnt/pvc_data;ro' \
+  --mount 'my-pvc-claim/checkpoints;/mnt/checkpoints;rw'
 ```
 
 > [!WARNING]
-> **Important Constraint on `options=`**: The `options=` parameter is strictly validated by `gcluster` and is supported exclusively for Cloud Storage volumes (`gs://`). Appending options to non-GCS volumes (such as `filestore://` or PVCs) will result in a CLI validation error.
+> **Important Constraint on `options=`**: The `options=` parameter is strictly validated by `gcluster` and is supported exclusively for Cloud Storage volumes (`gs://`). Appending options to non-GCS volumes (such as `filestore://`, `nfs://`, or PVCs) will result in a CLI validation error.
 
 ---
 
@@ -356,7 +363,7 @@ gcluster job submit \
 | `xpk cluster describe` | `gcluster cluster describe` | Describe cluster status |
 | `xpk workload create` | `gcluster job submit` | Submits JobSet workload |
 | `xpk workload create-pathways` | `gcluster job submit --pathways` | Submits Pathways workload |
-| `xpk storage attach` | Inline `--mount` flag with `gcluster job submit` | Supports `gs://`, `filestore://`, and PVC claim names. `options=` is GCS `gs://` exclusive |
+| `xpk storage attach` | Inline `--mount` flag with `gcluster job submit` | Supports `gs://`, `filestore://`, `nfs://`, `<pvc-name>`, and `<pvc-name>/<sub-path>`. `options=` is GCS `gs://` exclusive |
 | `xpk workload list` | `gcluster job list` | List active workloads |
 | `xpk workload delete` | `gcluster job cancel <workload_name>` | Cancel running workload |
 | `xpk inspector` | `gcluster job logs <workload_name>` | View workload logs |

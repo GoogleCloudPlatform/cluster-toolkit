@@ -165,6 +165,22 @@ func TestFirstDeployProposesConfirmsAndSaves(t *testing.T) {
 	}
 }
 
+func TestCheckSaveRefusesBeforeAsking(t *testing.T) {
+	fakeLister(t, nil, sub(blk1, 1, false), sub(blk1, 2, false))
+	bp := pinBlueprint(nil, nil)
+	f := &fakeIO{answer: true}
+	io := f.io()
+	io.CheckSave = func() error { return errors.New("can't save there") }
+	bp.SetSubblockIO(io)
+	err := bp.resolvePinnedModules([]*Module{pinModule("gpu-sb", 2, varRef("reservation_subblocks"))})
+	if err == nil || !strings.Contains(err.Error(), "can't save there") {
+		t.Errorf("got err %v, want the CheckSave error", err)
+	}
+	if len(f.questions) != 0 || f.saved != nil {
+		t.Errorf("asked or saved after CheckSave failed: questions=%v saved=%v", f.questions, f.saved)
+	}
+}
+
 func TestMatchingMapIsUsedWithoutPromptAndChecked(t *testing.T) {
 	calls := fakeLister(t, nil, sub(blk1, 1, true), sub(blk1, 2, true))
 	saved := map[string]string{"01-0001": subPath(blk1, 1), "01-0002": subPath(blk1, 2)}

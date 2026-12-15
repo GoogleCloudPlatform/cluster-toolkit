@@ -20,6 +20,7 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
 
 	"github.com/google/go-cmp/cmp"
@@ -309,7 +310,7 @@ func assertResolvePathwaysImagesErr(t *testing.T, err error, want, unwanted []st
 // TestSubmitJob_DigestOnlyPublicSidecarFailsPreflight pins that a digest-only public sidecar without matching
 // server/proxy image flags fails fast locally before any cluster or image-build commands run.
 func TestSubmitJob_DigestOnlyPublicSidecarFailsPreflight(t *testing.T) {
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{})
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{})
 	orc := newTestGKEOrchestrator(mockExec)
 	job := orchestrator.JobDefinition{
 		WorkloadName:    "pw-digest",
@@ -329,8 +330,8 @@ func TestSubmitJob_DigestOnlyPublicSidecarFailsPreflight(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "pinned by digest without a release tag") {
 		t.Fatalf("SubmitJob() = %v, want digest-only sidecar error", err)
 	}
-	if len(mockExec.calls) != 0 {
-		t.Errorf("expected 0 shell calls before local preflight failure, got %v", mockExec.calls)
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("expected 0 shell calls before local preflight failure, got %v", mockExec.Calls)
 	}
 }
 
@@ -397,7 +398,7 @@ func TestGeneratePathwaysManifest_PublicSidecarImages(t *testing.T) {
 // resolveImagePullSecrets so repo-scoped secrets match the auto-selected cloud-pathways server and proxy images.
 func TestGeneratePathwaysManifest_PublicSidecarPullSecretDiscovery(t *testing.T) {
 	setupMockMachineConfig(t)
-	mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"gcloud compute machine-types describe n2-standard-2 --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 2}`}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
@@ -406,7 +407,7 @@ func TestGeneratePathwaysManifest_PublicSidecarPullSecretDiscovery(t *testing.T)
 	orc.clusterDesc.NodePools = []gkeJobNodePool{
 		{Name: "default-pool", Config: gkeNodePoolConfig{MachineType: "n2-standard-2"}},
 	}
-	orc.kubeClient = &MockKubeClient{
+	orc.client.KubeClient = &k8stest.MockKubeClient{
 		Objects: map[string][]unstructured.Unstructured{
 			"secrets": {
 				makeDockerConfigSecret("cloud-pw-server-sec", testPublicRepo+"/server"),

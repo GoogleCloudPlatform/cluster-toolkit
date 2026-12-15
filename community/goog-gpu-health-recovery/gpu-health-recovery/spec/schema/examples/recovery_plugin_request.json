@@ -1,0 +1,46 @@
+{
+  "schema_version": "v1",
+  "request": {
+    "context": {
+      "action": "report-faulty-host",
+      "node": {"instance_name": "a4x-node-01", "zone": "us-central1-a", "project_number": "123456789", "boot_id": "0f8e7d6c-0000-0000-0000-000000000000"},
+      "targets": [{"kind": "NODE"}]
+    },
+    "journey": {
+      "journey_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "attempt": 2,
+      "failures": [
+        {
+          "check_id": "gpu_xid_79",
+          "entity": {"node": {}},
+          "values": {"xid_counts": {"79": 1}},
+          "messages": ["XID 79 observed"]
+        },
+        {
+          "check_id": "gpu_sensor_throttle",
+          "entity": {"gpu": {"uuid": "GPU-1111"}},
+          "messages": ["Thermal slowdown active"]
+        }
+      ],
+      "diagnosis": [
+        {
+          "entity": {"node": {}},
+          "verdicts": [
+            {"id": "gpu_xid_79", "category": "UNRECOVERABLE_GPU_ERROR"}
+          ]
+        },
+        {
+          "entity": {"gpu": {"uuid": "GPU-1111"}},
+          "verdicts": [
+            {"id": "gpu_sensor_throttle", "category": "PERFORMANCE"}
+          ]
+        }
+      ],
+      "actions_taken": [
+        {"attempt": 1, "action": "reboot-os", "timestamp": "2026-11-16T20:00:00Z", "boot_id": "aaaa0000-0000-0000-0000-000000000000"}
+      ],
+      "journey_log_dir": "/var/log/gpu-health-recovery/journey_logs/7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    },
+    "parameters": {"source": "mds"}
+  }
+}

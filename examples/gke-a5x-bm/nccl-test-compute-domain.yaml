@@ -15,6 +15,15 @@
 # Two-node NCCL test over multi-node NVLink: a ComputeDomain and 2 test pods.
 # Both nodes must be in the same rack. NCCL and nccl-tests are built into the
 # test image. Run the test with mpirun from nccl-test-host-1 (see README.md).
+# mpirun uses SSH between the pods, and the test image has no SSH keys. Before
+# applying this file, create the nccl-ssh-key Secret (mounted at /root/.ssh):
+#   ssh-keygen -t ed25519 -N "" -f /tmp/nccl_id_ed25519
+#   kubectl create secret generic nccl-ssh-key \
+#     --from-file=id_ed25519=/tmp/nccl_id_ed25519 \
+#     --from-file=id_ed25519.pub=/tmp/nccl_id_ed25519.pub \
+#     --from-file=authorized_keys=/tmp/nccl_id_ed25519.pub
+#   rm -f /tmp/nccl_id_ed25519 /tmp/nccl_id_ed25519.pub
+# Delete it after the tests: kubectl delete secret nccl-ssh-key
 apiVersion: v1
 kind: Service
 metadata:
@@ -85,11 +94,14 @@ spec:
     emptyDir:
       medium: "Memory"
       sizeLimit: 250Gi
+  - name: ssh-key
+    secret:
+      secretName: nccl-ssh-key
+      defaultMode: 0600
   containers:
   - name: test
-    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
     securityContext:
-      privileged: true
       capabilities:
         add: ["IPC_LOCK"]
     resources:
@@ -105,13 +117,16 @@ spec:
       mountPath: /usr/local/nvidia
     - name: shared-memory
       mountPath: /dev/shm
+    - name: ssh-key
+      mountPath: /root/.ssh
+      readOnly: true
     env:
     - name: OMPI_ALLOW_RUN_AS_ROOT
       value: "1"
     - name: OMPI_ALLOW_RUN_AS_ROOT_CONFIRM
       value: "1"
     - name: LD_LIBRARY_PATH
-      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64
+      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64:/usr/local/gib/lib64
     - name: UCX_NET_DEVICES
       value: eth0
     - name: NCCL_DEBUG
@@ -134,7 +149,7 @@ spec:
       set -ex
       mkdir -p /run/sshd
       ssh-keygen -A
-      /usr/sbin/sshd -p 222 -o PermitRootLogin=yes -o PubkeyAuthentication=yes -o StrictModes=no
+      /usr/sbin/sshd -p 222 -o PermitRootLogin=prohibit-password -o PubkeyAuthentication=yes -o StrictModes=no
       seq -f "nccl-host-%.0f port=222 slots=4" 1 2 > /tmp/hostfile
       echo "ComputeDomain Template Booted!"
       sleep infinity
@@ -184,11 +199,14 @@ spec:
     emptyDir:
       medium: "Memory"
       sizeLimit: 250Gi
+  - name: ssh-key
+    secret:
+      secretName: nccl-ssh-key
+      defaultMode: 0600
   containers:
   - name: test
-    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v08-2.32.6
+    image: us-docker.pkg.dev/gce-ai-infra/gpudirect-gib/nccl-vr200-container:v1.0-2.32.6
     securityContext:
-      privileged: true
       capabilities:
         add: ["IPC_LOCK"]
     resources:
@@ -204,13 +222,16 @@ spec:
       mountPath: /usr/local/nvidia
     - name: shared-memory
       mountPath: /dev/shm
+    - name: ssh-key
+      mountPath: /root/.ssh
+      readOnly: true
     env:
     - name: OMPI_ALLOW_RUN_AS_ROOT
       value: "1"
     - name: OMPI_ALLOW_RUN_AS_ROOT_CONFIRM
       value: "1"
     - name: LD_LIBRARY_PATH
-      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64
+      value: /var/nccl/current/lib:/usr/local/cuda-13.5/lib64:/opt/rdma-core/build/lib:/usr/lib/aarch64-linux-gnu:/usr/local/nvidia/lib64:/usr/local/gib/lib64
     - name: UCX_NET_DEVICES
       value: eth0
     - name: NCCL_DEBUG
@@ -233,7 +254,7 @@ spec:
       set -ex
       mkdir -p /run/sshd
       ssh-keygen -A
-      /usr/sbin/sshd -p 222 -o PermitRootLogin=yes -o PubkeyAuthentication=yes -o StrictModes=no
+      /usr/sbin/sshd -p 222 -o PermitRootLogin=prohibit-password -o PubkeyAuthentication=yes -o StrictModes=no
       seq -f "nccl-host-%.0f port=222 slots=4" 1 2 > /tmp/hostfile
       echo "ComputeDomain Template Booted!"
       sleep infinity

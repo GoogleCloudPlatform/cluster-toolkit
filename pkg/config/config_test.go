@@ -133,7 +133,7 @@ func (s *zeroSuite) TestExpand(c *C) {
 	}
 
 	c.Check(bp.Expand(), IsNil)
-	c.Check(bp.ExportToClusterDirectorEnabled(), Equals, false)
+	c.Check(bp.ExportToClusterDirectorEnabled(), Equals, true)
 	c.Check(bp.ListUnusedVariables(), DeepEquals, []string{})
 }
 
@@ -994,7 +994,7 @@ func (s *zeroSuite) TestValidateSlurmClusterName(c *C) {
 }
 
 func (s *zeroSuite) TestValidateExportToClusterDirector(c *C) {
-	c.Check((&Blueprint{}).ExportToClusterDirectorEnabled(), Equals, false)
+	c.Check((&Blueprint{}).ExportToClusterDirectorEnabled(), Equals, true)
 
 	tr := true
 	bpTrue := Blueprint{ExportToClusterDirector: &tr}

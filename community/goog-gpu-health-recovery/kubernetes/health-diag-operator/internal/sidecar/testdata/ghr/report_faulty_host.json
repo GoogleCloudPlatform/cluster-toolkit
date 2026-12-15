@@ -1,0 +1,106 @@
+{
+  "schema_version": "v1",
+  "timestamp": "2026-12-04T17:59:04Z",
+  "journey_id": "3b37ba9f-cef5-41ba-b72a-bd99fea80eb5",
+  "report_type": "RECOVERY_REPORT",
+  "journey_status": "OPEN",
+  "latest_detection_result": {
+    "status": "UNHEALTHY",
+    "pass_count": 65,
+    "no_result_count": 0,
+    "fail_count": 3,
+    "failed_checks": [
+      {
+        "test_id": "dsx-hv-passive-check",
+        "checks": [
+          {
+            "entity": {
+              "gpu": {
+                "uuid": "GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91"
+              }
+            },
+            "check_id": "gpu_power_limit",
+            "result": "FAIL",
+            "values": {
+              "enforced_power_limit_w": 1200,
+              "power_limit_w": 1200
+            },
+            "messages": [
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: current power limit 1200 W, expected 1400 W.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: enforced power limit 1200 W, expected 1400 W."
+            ]
+          },
+          {
+            "entity": {
+              "node": {}
+            },
+            "check_id": "gpu_xid_119",
+            "result": "FAIL",
+            "values": {
+              "xid_counts": {
+                "119": 1
+              }
+            },
+            "messages": [
+              "GPU Xid 119 detected: GSP RPC timeout."
+            ]
+          },
+          {
+            "entity": {
+              "gpu": {
+                "uuid": "GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91"
+              }
+            },
+            "check_id": "nvlink_fabric_health",
+            "result": "FAIL",
+            "values": {
+              "fabric_access_timeout_recovery": true,
+              "fabric_bandwidth_degraded": true,
+              "fabric_route_recovery_in_progress": true,
+              "fabric_route_unhealthy": true
+            },
+            "messages": [
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric bandwidth is not Full.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric route recovery is in progress.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric has an unhealthy route.",
+              "GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric access timeout recovery is active."
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "latest_diagnostic_result": {
+    "verdicts": [
+      {
+        "target": {
+          "node": {}
+        },
+        "failures": [
+          "gpu_xid_119"
+        ]
+      },
+      {
+        "target": {
+          "gpu": {
+            "uuid": "GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91"
+          }
+        },
+        "failures": [
+          "gpu_power_limit",
+          "nvlink_fabric_health"
+        ]
+      }
+    ]
+  },
+  "recovery_guide": {
+    "action_id": "report-faulty-host",
+    "targets": [
+      {
+        "node": {}
+      }
+    ],
+    "recovery_command": "gcloud compute instances report-host-as-faulty gke-a4x-pool-node-1 --zone=us-central1-b --disruption-schedule=IMMEDIATE --fault-reasons='^|^behavior=UNRECOVERABLE_GPU_ERROR|description={\"version\":\"1.1\",\"plugin_version\":\"0.1.0\",\"health_checks\":[{\"name\":\"gpu_power_limit\",\"target\":{\"gpu\":{\"uuid\":\"GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91\"}},\"error_message\":\"GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: current power limit 1200 W, expected 1400 W.; GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: enforced power limit 1200 W, expected 1400 W.\"},{\"name\":\"gpu_xid_119\",\"target\":{\"node\":{}},\"error_message\":\"GPU Xid 119 detected: GSP RPC timeout.\"},{\"name\":\"nvlink_fabric_health\",\"target\":{\"gpu\":{\"uuid\":\"GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91\"}},\"error_message\":\"GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric bandwidth is not Full.; GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric route recovery is in progress.; GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric has an unhealthy route.; GPU GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91: NVLink fabric access timeout recovery is active.\"}],\"recovery_actions_taken\":[{\"action\":\"reboot-os\",\"timestamp\":\"2026-12-04T17:59:04Z\"}],\"log_path\":\"/var/log/gpu-health-recovery/journey_logs/3b37ba9f-cef5-41ba-b72a-bd99fea80eb5.tar.gz\"}' --fault-reasons=behavior=PERFORMANCE --fault-reasons=behavior=BEHAVIOR_UNSPECIFIED",
+    "customer_message": "Unrecoverable fault detected (gpu_xid_119 on the node; gpu_power_limit and nvlink_fabric_health on GPU (GPU-dc4673cd-733a-653c-d8d3-c0b406b93e91)). Follow these steps: (1) The diagnostic log archive is saved on this node's local disk (path: /var/log/gpu-health-recovery/journey_logs/3b37ba9f-cef5-41ba-b72a-bd99fea80eb5.tar.gz). Copy it to persistent storage before the host is repaired or replaced, and share it with Google Support for Root Cause Analysis (RCA). (2) Drain the node and move workloads off this instance. (3) Run the command listed in 'recovery_command' field. (4) After the issue is resolved, run 'sudo gpu-health-recovery run' again with the same flags as this run, without --resume-after-recovery."
+  }
+}

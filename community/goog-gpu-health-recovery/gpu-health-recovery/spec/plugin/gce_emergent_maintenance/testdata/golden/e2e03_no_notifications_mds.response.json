@@ -1,0 +1,22 @@
+{
+  "schema_version": "v1",
+  "response": {
+    "plugin_version": "<PLUGIN_VERSION>",
+    "measurements": [
+      {
+        "check_id": "emergent_maintenance_pending",
+        "entity": {
+          "node": {}
+        },
+        "values": {
+          "maintenance_status": "NONE",
+          "maintenance_type": "",
+          "can_reschedule": false,
+          "emergent_maintenance_pending": false
+        },
+        "messages": []
+      }
+    ],
+    "raw_output": "{\"source\":\"mds\",\"upcoming_maintenance\":\"{\\\"error\\\":\\\"no notifications have been received yet, try again later\\\"}\"}"
+  }
+}

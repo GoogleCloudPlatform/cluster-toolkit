@@ -27,6 +27,7 @@ while (<>){
     pkg/validators 10
     pkg/inspect 60
     pkg/modulewriter 79
+    pkg/orchestrator/internal/k8stest 0
     pkg/orchestrator/gke 50
     pkg 80
   );

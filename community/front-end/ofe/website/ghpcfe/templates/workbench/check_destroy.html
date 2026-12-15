@@ -19,7 +19,8 @@
 {% block content %}
   <h2>Destroy workbench</h2>
 
-  <form method="get" action="{% url 'backend-destroy-workbench' workbench.id %}">
+  <form method="post" action="{% url 'backend-destroy-workbench' workbench.id %}">
+    {% csrf_token %}
 
     <br/>
 

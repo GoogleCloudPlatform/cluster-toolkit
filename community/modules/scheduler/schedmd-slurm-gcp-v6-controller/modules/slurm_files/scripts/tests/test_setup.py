@@ -41,3 +41,10 @@ def test_widen_event_cluster_nodes_failure_is_logged():
             patch.object(setup.log, "exception") as log_exc:
         setup.widen_event_cluster_nodes(lkp)
     log_exc.assert_called_once()
+
+
+def test_configure_nfs_mountd_port(tmp_path):
+    conf_file = tmp_path / "nfs.conf.d" / "slurm-mountd.conf"
+    with patch.object(setup, "NFS_MOUNTD_CONF", conf_file):
+        setup.configure_nfs_mountd_port()
+    assert conf_file.read_text() == "[mountd]\nport = 20048\n"

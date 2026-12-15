@@ -15,12 +15,17 @@
 package job
 
 import (
-	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/orchestrator/gke"
-	"hpc-toolkit/pkg/shell"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/shell"
+
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type mockLogsExecutor struct{}
@@ -51,6 +56,20 @@ func (m *mockLogsExecutor) ExecuteCommandStream(name string, args ...string) err
 
 func TestLogsCmd_Success(t *testing.T) {
 	setupSubmitTestEnv(t) // Reset shared flags
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"major":"1","minor":"32"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	const ctxName = "gke_test-project_us-central1-a_test-cluster"
+	cfg := clientcmdapi.NewConfig()
+	cfg.CurrentContext = ctxName
+	cfg.Clusters[ctxName] = &clientcmdapi.Cluster{Server: srv.URL}
+	cfg.AuthInfos[ctxName] = &clientcmdapi.AuthInfo{}
+	cfg.Contexts[ctxName] = &clientcmdapi.Context{Cluster: ctxName, AuthInfo: ctxName}
+	t.Setenv("KUBECONFIG", writeKubeconfig(t, cfg))
 
 	// Mock the orchestrator factory
 	oldFactory := gkeOrchestratorFactory

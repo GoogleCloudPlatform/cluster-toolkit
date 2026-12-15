@@ -58,3 +58,17 @@ variable "daily_tests_service_account" {
   type        = string
   default     = null
 }
+
+variable "pr_validation_service_account" {
+  description = "Dedicated least-privilege service account resource name (`projects/<project>/serviceAccounts/<email>`) for the PR validation triggers (`PR-validation`, `PR-Go-1-26-build-test`, and `PR-ofe-venv`; excludes `PR-OFE-test` and `PR-test-*`). Defaults to `projects/<project_id>/serviceAccounts/pr-validation-runner@<project_id>.iam.gserviceaccount.com` when null. Requires project-level `roles/logging.logWriter`, repo-scoped `roles/artifactregistry.reader` on `us-central1/hpc-toolkit-repo` (needed by `PR-validation`), and bucket-scoped `roles/storage.objectUser` plus `roles/storage.legacyBucketReader` on `gs://<project_id>-pr-checks-logs`; see `provision/README.md`."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.pr_validation_service_account == null || (
+      can(regex("^projects/([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)/serviceAccounts/[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", var.pr_validation_service_account)) &&
+      !can(regex("(/serviceAccounts/service-[0-9]+@|@gcp-sa-)", var.pr_validation_service_account))
+    )
+    error_message = "pr_validation_service_account must be null or a custom IAM service account resource name (projects/<project>/serviceAccounts/<name>@<project>.iam.gserviceaccount.com); default and Google-managed service accounts are rejected."
+  }
+}
