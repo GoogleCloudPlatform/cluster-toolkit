@@ -33,7 +33,7 @@ vars:
   zone:
 
   # Cidr block containing the IP of the machine calling terraform.
-  # The following line must be updated for this example to work.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # g4-standard-48 = 1x NVIDIA RTX PRO 6000 (96 GB).
@@ -143,9 +143,7 @@ deployment_groups:
       enable_dataplane_v2: true
       enable_private_endpoint: false # Allows access from authorized public IPs
       configure_workload_identity_sa: true
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr) # Allows your machine to run the kubectl command.
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr) # Allows your machine to run the kubectl command.
       # Cluster versions cannot be updated through the toolkit after creation
       # Please manage cluster version from the Google Cloud Console directly
       version_prefix: $(vars.version_prefix)

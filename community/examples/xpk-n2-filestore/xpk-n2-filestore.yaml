@@ -22,6 +22,8 @@ vars:
   zones:
   - us-central1-a
   filestore_zone: us-central1-a
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr: <your-ip-address>/32
   gcp_public_cidrs_access_enabled: false
   kueue_config_path: $(ghpc_stage("./kueue-xpk-configuration.yaml.tftpl"))
@@ -63,9 +65,7 @@ deployment_groups:
         total_max_nodes: 1000
       enable_private_endpoint: false
       gcp_public_cidrs_access_enabled: $(vars.gcp_public_cidrs_access_enabled)
-      master_authorized_networks:
-      - display_name: deployment-machine
-        cidr_block: $(vars.authorized_cidr)
+      authorized_cidrs: $(vars.authorized_cidr)
       version_prefix: "1.35."
       release_channel: REGULAR
       maintenance_exclusions:

@@ -25,6 +25,8 @@ vars:
   deployment_name: symphony-gke
   region: us-central1
   zone: us-central1-c
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr: 0.0.0.0/0
   base_image:
     family: rocky-linux-9-optimized-gcp
@@ -182,9 +184,7 @@ deployment_groups:
     settings:
       system_node_pool_machine_type: c2-standard-4
       enable_private_endpoint: false
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: "management-network"
+      authorized_cidrs: $(vars.authorized_cidr)
     outputs: [instructions]
 
   - id: gke_compute_pool

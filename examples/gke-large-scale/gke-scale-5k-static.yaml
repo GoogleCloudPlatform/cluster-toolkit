@@ -25,6 +25,8 @@ vars:
   deployment_name: gke-scale-5k  # Keep <= 16-20 chars so ${deployment_name}-gke-np-sa stays <= 30 chars
   region: us-central1
   zone: us-central1-a
+  # CIDR block(s) containing the IP(s) of machines allowed to access the cluster.
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:  # <your-ip-address>/32
   version_prefix: "1.36."
 
@@ -117,9 +119,7 @@ deployment_groups:
       configure_workload_identity_sa: true
       enable_private_endpoint: false
       gcp_public_cidrs_access_enabled: true
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr)
       default_max_pods_per_node: $(vars.max_pods_per_node)
       system_node_pool_machine_type: $(vars.system_node_pool_machine_type)
       system_node_pool_disk_type: $(vars.node_disk_type)

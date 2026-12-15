@@ -40,6 +40,7 @@ vars:
   # Cidr block containing the IP of the machine calling terraform.
   # To allow all (IAM restrictions still enforced), use 0.0.0.0/0
   # To allow only your IP address, use <YOUR-IP-ADDRESS>/32
+  # Accepts a single CIDR (<YOUR-IP-ADDRESS>/32), comma-separated CIDRs, or a YAML list.
   authorized_cidr:
 
   # The name of the compute engine reservation of G4 confidential nodes
@@ -161,9 +162,7 @@ deployment_groups:
       enable_dcgm_monitoring: true
       enable_private_endpoint: false
       configure_workload_identity_sa: true
-      master_authorized_networks:
-      - cidr_block: $(vars.authorized_cidr)
-        display_name: "kubectl-access-network"
+      authorized_cidrs: $(vars.authorized_cidr)
       additional_networks: $(gke-g4-net-1.instance_additional_networks)
       version_prefix: "1.36."
       release_channel: REGULAR
