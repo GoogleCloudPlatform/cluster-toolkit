@@ -18,15 +18,20 @@ Each wheel installs the gcluster binary onto PATH and the example blueprints,
 agent skills, and top-level agent docs to <prefix>/share/cluster-toolkit/. Run
 it from a clean checkout of the commit the binaries were built from; each
 binary's embedded Go build info (release tag, commit, OS/architecture) must
-match.
+match. Each wheel also carries THIRD_PARTY_NOTICES.txt, written for the same
+binaries by tools/third_party_notices.py.
 
 Usage:
+  python3 tools/third_party_notices.py --out THIRD_PARTY_NOTICES.txt \\
+      gcluster_linux_amd64 gcluster_darwin_arm64
   python3 tools/build_wheels.py --name <package-name> --version 1.108.0 \\
+      --notices THIRD_PARTY_NOTICES.txt \\
       --binary linux_amd64=gcluster_linux_amd64 --binary darwin_arm64=gcluster_darwin_arm64
 """
 
 import argparse
 import base64
+import collections
 import csv
 import hashlib
 import io
@@ -144,7 +149,13 @@ def _read_uvarint_string(data, pos):
     return data[pos:pos + length], pos + length
 
 
+class Dep(collections.namedtuple(
+        "Dep", ["path", "version", "replace_path", "replace_version"], defaults=[None, None])):
+    """A Go module compiled into a binary, and the module that replaced it, if any."""
+
+
 def _parse_build_info(data, i):
+    """Returns (build settings, module dependencies), or None if this isn't build info."""
     go, pos = _read_uvarint_string(data, i + 32)
     if not go.startswith(b"go"):
         return None
@@ -152,11 +163,34 @@ def _parse_build_info(data, i):
     if len(mod) >= 33 and mod[-17:-16] == b"\n":
         mod = mod[16:-16]  # strip the 16-byte sentinels
     info = {"go": go.decode()}
+    deps = []
     for line in mod.decode("utf-8", "replace").splitlines():
         if line.startswith("build\t"):
             key, _, value = line[len("build\t"):].partition("=")
             info[key] = value
-    return info
+        fields = line.split("\t")
+        if fields[0] == "dep" and len(fields) >= 3:
+            deps.append(Dep(fields[1], fields[2]))
+        elif fields[0] == "=>" and len(fields) >= 3 and deps:
+            # A replace directive: the code came from this module instead.
+            deps[-1] = deps[-1]._replace(replace_path=fields[1], replace_version=fields[2])
+    return info, deps
+
+
+def _read_build_info(binary):
+    with open(binary, "rb") as f:
+        data = f.read()
+    i = data.find(_BUILDINFO_MAGIC)
+    while i >= 0:
+        if len(data) >= i + 32 and data[i + 15] & 0x2:  # strings stored inline
+            try:
+                parsed = _parse_build_info(data, i)
+            except ValueError:  # also UnicodeDecodeError; the magic can appear in other data
+                parsed = None
+            if parsed:
+                return parsed
+        i = data.find(_BUILDINFO_MAGIC, i + 1)
+    raise ValueError(f"{binary}: no Go build info found (not a gcluster binary?)")
 
 
 def read_build_info(binary):
@@ -165,19 +199,16 @@ def read_build_info(binary):
     For example {"go": "go1.26.10", "GOOS": "linux", "GOARCH": "amd64",
     "CGO_ENABLED": "0", "-ldflags": "..."}. Supports the Go 1.18+ format.
     """
-    with open(binary, "rb") as f:
-        data = f.read()
-    i = data.find(_BUILDINFO_MAGIC)
-    while i >= 0:
-        if len(data) >= i + 32 and data[i + 15] & 0x2:  # strings stored inline
-            try:
-                info = _parse_build_info(data, i)
-            except ValueError:  # also UnicodeDecodeError; the magic can appear in other data
-                info = None
-            if info:
-                return info
-        i = data.find(_BUILDINFO_MAGIC, i + 1)
-    raise ValueError(f"{binary}: no Go build info found (not a gcluster binary?)")
+    return _read_build_info(binary)[0]
+
+
+def read_build_deps(binary):
+    """Returns the third-party Go modules compiled into a binary, as Deps.
+
+    Skips the main module's own packages, which Go lists with version (devel)
+    when the binary is built from a file (go build gcluster.go).
+    """
+    return [d for d in _read_build_info(binary)[1] if d.version != "(devel)"]
 
 
 def _ldflag_var(ldflags, var):
@@ -484,11 +515,41 @@ def _read(path):
         return f.read()
 
 
-def build_wheel(name, version, platform, binary, out_dir, repo_root, macos_min=None):
+# tools/third_party_notices.py starts each module's section with a line of "=",
+# a "Module:" line and, for a replaced module, a "Replaced by:" line. Anchoring
+# on the "=" line keeps license text from matching.
+NOTICES_MODULE_RE = re.compile(
+    r"^={80}\nModule: (\S+) (\S+)(?:\nReplaced by: (\S+) (\S+))?$", re.M)
+
+
+def check_notices(notices, binaries):
+    """Checks that the notices list every Go module compiled into the binaries.
+
+    notices is the text written by tools/third_party_notices.py. This catches a
+    notices file generated for different binaries, e.g. after a dependency update.
+    """
+    listed = set(NOTICES_MODULE_RE.findall(notices))
+    if not listed:
+        raise ValueError("the notices file lists no Go modules; generate it with "
+                         "tools/third_party_notices.py")
+    for binary in binaries:
+        missing = sorted(
+            f"{d.path} {d.version}" + (f" => {d.replace_path} {d.replace_version}"
+                                       if d.replace_path else "")
+            for d in read_build_deps(binary)
+            if (d.path, d.version, d.replace_path or "", d.replace_version or "") not in listed)
+        if missing:
+            raise ValueError(f"the notices file doesn't list these modules in {binary} "
+                             f"(regenerate it for these binaries): {', '.join(missing)}")
+
+
+def build_wheel(name, version, platform, binary, out_dir, repo_root, macos_min=None,
+                notices=None):
     """Builds one platform wheel and returns its path.
 
     For macOS, macos_min (major, minor) defaults to the version in the binary and
-    can't be lower than it.
+    can't be lower than it. notices (bytes), if given, is added to the wheel as
+    THIRD_PARTY_NOTICES.txt next to LICENSE.
     """
     if not os.path.isfile(binary):
         raise ValueError(f"binary for {platform} not found: {binary}")
@@ -506,6 +567,8 @@ def build_wheel(name, version, platform, binary, out_dir, repo_root, macos_min=N
     for full, rel, mode in _share_files(repo_root):
         entries.append((f"{data_dir}/data/{SHARE_DIR}/{rel}", _read(full), mode))
     entries.append((f"{dist_info}/LICENSE", _read(os.path.join(repo_root, "LICENSE")), 0o644))
+    if notices is not None:
+        entries.append((f"{dist_info}/THIRD_PARTY_NOTICES.txt", notices, 0o644))
     entries.append((f"{dist_info}/METADATA", _metadata(name, version), 0o644))
     wheel_txt = ("Wheel-Version: 1.0\n"
                  "Generator: cluster-toolkit tools/build_wheels.py\n"
@@ -561,6 +624,9 @@ def main(argv=None):
     ap.add_argument("--allow-unsigned-windows", action="store_true",
                     help="build a Windows wheel from an unsigned gcluster.exe "
                     "(for test builds only)")
+    ap.add_argument("--notices", required=True, metavar="PATH",
+                    help="THIRD_PARTY_NOTICES.txt for these binaries, written by "
+                    "tools/third_party_notices.py; added to every wheel")
     args = ap.parse_args(argv)
 
     try:
@@ -603,9 +669,11 @@ def main(argv=None):
             specs.append((platform, binary, plat_min))
         if len({p for p, _, _ in specs}) != len(specs):
             raise ValueError("each platform may be given only once")
+        notices = _read(args.notices)
+        check_notices(notices.decode("utf-8", "replace"), [b for _, b, _ in specs])
         for platform, binary, plat_min in specs:
             path = build_wheel(args.name, version, platform, binary, args.out,
-                               args.repo_root, plat_min)
+                               args.repo_root, plat_min, notices)
             print(f"{path}  ({os.path.getsize(path) / 1e6:.1f} MB)")
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)

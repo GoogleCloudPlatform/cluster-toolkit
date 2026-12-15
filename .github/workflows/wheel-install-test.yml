@@ -36,7 +36,10 @@ on:
     paths:
     - '.github/workflows/wheel-install-test.yml'
     - 'tools/build_wheels.py'
+    - 'tools/third_party_notices.py'
     - 'tools/tests/check_wheel_install.sh'
+    - 'tools/tests/test_build_wheels.py'
+    - 'tools/tests/test_third_party_notices.py'
     - 'cmd/**'
     - 'pkg/**'
     - 'gcluster.go'
@@ -74,6 +77,8 @@ jobs:
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 #v6.3.0
       with:
         python-version: '3.12'
+    - name: Unit tests
+      run: python3 -m unittest tools/tests/test_build_wheels.py tools/tests/test_third_party_notices.py
     - name: Build binaries
       run: |
         set -euo pipefail
@@ -82,11 +87,15 @@ jobs:
             GIT_TAG_VERSION="v${WHEEL_VERSION}" GIT_IS_OFFICIAL=false INSTALLATION_MODE=BINARY
           mv gcluster "gcluster_${target}"
         done
+    - name: Third-party notices
+      run: |
+        python3 tools/third_party_notices.py --out THIRD_PARTY_NOTICES.txt \
+          gcluster_linux_amd64 gcluster_linux_arm64 gcluster_darwin_amd64 gcluster_darwin_arm64
     - name: Build wheels
       run: |
         set -euo pipefail
         python3 tools/build_wheels.py --name google-cloud-cluster-toolkit \
-          --version "${WHEEL_VERSION}" --out dist \
+          --version "${WHEEL_VERSION}" --out dist --notices THIRD_PARTY_NOTICES.txt \
           --binary linux_amd64=gcluster_linux_amd64 \
           --binary linux_arm64=gcluster_linux_arm64 \
           --binary darwin_amd64=gcluster_darwin_amd64 \
@@ -143,6 +152,11 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/venv"
         "$RUNNER_TEMP/venv/bin/pip" install -q "$WHEEL"
         "$CHECK" "$RUNNER_TEMP/venv/bin/gcluster" -- "$WHEEL_VERSION"
+        # The third-party notices are installed with the package.
+        "$RUNNER_TEMP/venv/bin/python" -c 'import importlib.metadata as m, sys
+        files = m.files("google-cloud-cluster-toolkit") or []
+        notices = [f for f in files if f.name == "THIRD_PARTY_NOTICES.txt"]
+        sys.exit(0 if notices and "Module: " in notices[0].read_text() else "THIRD_PARTY_NOTICES.txt missing")'
     - name: pip install --user
       env:
         PYTHONUSERBASE: ${{ runner.temp }}/userbase

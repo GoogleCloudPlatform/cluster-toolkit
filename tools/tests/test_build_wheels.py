@@ -36,6 +36,18 @@ import build_wheels as bw
 NAME = "google-cloud-cluster-toolkit"
 WHEEL_NAME = "google_cloud_cluster_toolkit"
 COMMIT = "810c1ba62619ac6b21f37491a7ea42793e97ee69"
+DEPS = (("example.com/a", "v1.0.0"), ("example.com/b", "v0.2.0"))
+
+
+def notices_for(deps=DEPS):
+    """Returns notices text listing deps, in the format of tools/third_party_notices.py."""
+    text = ""
+    for d in deps:
+        text += f"{'=' * 80}\nModule: {d[0]} {d[1]}\n"
+        if len(d) > 2:
+            text += f"Replaced by: {d[2]} {d[3]}\n"
+        text += "File: LICENSE\n\nlicense\n"
+    return text
 
 
 def _write(path, data):
@@ -55,9 +67,17 @@ def _uvarint(n):
             return bytes(out)
 
 
-def _build_info(goos, goarch, cgo="0", tag="v1.107.0", commit=COMMIT, extra_ldflags=""):
-    """Returns a Go 1.18+ build info block, as embedded by the Go linker."""
+def _build_info(goos, goarch, cgo="0", tag="v1.107.0", commit=COMMIT, extra_ldflags="",
+                deps=DEPS):
+    """Returns a Go 1.18+ build info block, as embedded by the Go linker.
+
+    deps are (path, version) or (path, version, replace_path, replace_version).
+    """
     lines = ["path\thpc-toolkit", "mod\thpc-toolkit\t(devel)\t"]
+    for dep in deps:
+        lines.append(f"dep\t{dep[0]}\t{dep[1]}\th1:fake=")
+        if len(dep) > 2:
+            lines.append(f"=>\t{dep[2]}\t{dep[3]}\th1:fake=")
     if tag:
         lines.append(f"build\t-ldflags=\"-X 'main.gitTagVersion={tag}' "
                      f"-X 'main.gitCommitHash={commit}'{extra_ldflags}\"")
@@ -146,13 +166,16 @@ class _FakeRepo(unittest.TestCase):
         _write(self.skill_script, "#!/bin/bash\n")
         os.chmod(self.skill_script, 0o755)
         self.binary = fake_binary(os.path.join(self._tmp.name, "gcluster"), "linux_amd64")
+        self.notices = os.path.join(self._tmp.name, "THIRD_PARTY_NOTICES.txt")
+        _write(self.notices, notices_for())
 
     def binary_for(self, plat, name=None, **kw):
         return fake_binary(os.path.join(self._tmp.name, "bin", name or plat), plat, **kw)
 
-    def build(self, plat="linux_amd64", version="1.107.0", macos_min=None):
+    def build(self, plat="linux_amd64", version="1.107.0", macos_min=None, notices=None):
         binary = self.binary if plat == "linux_amd64" else self.binary_for(plat)
-        return bw.build_wheel(NAME, version, plat, binary, self.out, self.root, macos_min)
+        return bw.build_wheel(NAME, version, plat, binary, self.out, self.root, macos_min,
+                              notices)
 
     def init_git(self):
         if not _git_available():
@@ -218,6 +241,40 @@ class TestBinaryChecks(unittest.TestCase):
         self.assertEqual((info["go"], info["GOOS"], info["GOARCH"], info["CGO_ENABLED"]),
                          ("go1.26.10", "linux", "arm64", "0"))
         self.assertIn("main.gitTagVersion=v1.107.0", info["-ldflags"])
+
+    def test_reads_module_dependencies(self):
+        binary = self.fake("linux_amd64", deps=[
+            ("example.com/a", "v1.0.0"),
+            ("hpc-toolkit", "(devel)"),  # the main module, when built with go build gcluster.go
+            ("example.com/old", "v0.1.0", "example.com/fork", "v0.1.1"),
+        ])
+        self.assertEqual(bw.read_build_deps(binary), [
+            bw.Dep("example.com/a", "v1.0.0"),
+            bw.Dep("example.com/old", "v0.1.0", "example.com/fork", "v0.1.1"),
+        ])
+
+    def test_notices_must_list_every_module(self):
+        binary = self.fake("linux_amd64")
+        bw.check_notices(notices_for(), [binary])
+        with self.assertRaisesRegex(ValueError, r"doesn't list .*example\.com/b v0\.2\.0"):
+            bw.check_notices(notices_for(DEPS[:1]), [binary])
+        with self.assertRaisesRegex(ValueError, "v0.2.0"):  # same module, other version
+            bw.check_notices(notices_for([DEPS[0], ("example.com/b", "v0.3.0")]), [binary])
+        with self.assertRaisesRegex(ValueError, "lists no Go modules"):
+            bw.check_notices("not a notices file\n", [binary])
+        # A replace directive that was added, removed or changed since.
+        replaced = (("example.com/a", "v1.0.0", "example.com/fork", "v1.0.1"),)
+        fork = self.fake("darwin_arm64", deps=replaced)
+        bw.check_notices(notices_for(replaced), [fork])
+        for stale in [DEPS[:1], (("example.com/a", "v1.0.0", "example.com/fork", "v1.0.2"),)]:
+            with self.subTest(stale=stale), self.assertRaisesRegex(
+                    ValueError, r"example\.com/a v1\.0\.0 => example\.com/fork v1\.0\.1"):
+                bw.check_notices(notices_for(stale), [fork])
+        with self.assertRaisesRegex(ValueError, r"example\.com/a v1\.0\.0"):
+            bw.check_notices(notices_for(replaced), [binary])  # replacement removed
+        # A license text that happens to contain such a line doesn't count.
+        with self.assertRaisesRegex(ValueError, r"example\.com/b v0\.2\.0"):
+            bw.check_notices(notices_for(DEPS[:1]) + "Module: example.com/b v0.2.0\n", [binary])
 
     def test_skips_a_magic_header_that_does_not_parse(self):
         real = _build_info("linux", "amd64")
@@ -373,6 +430,14 @@ class TestBuildWheel(_FakeRepo):
         self.assertNotIn(f"{share}/skills/not-a-skill/notes.md", names)
         for f in ["LICENSE", "METADATA", "WHEEL", "RECORD"]:
             self.assertIn(f"{WHEEL_NAME}-1.107.0.dist-info/{f}", names)
+        self.assertNotIn(f"{WHEEL_NAME}-1.107.0.dist-info/THIRD_PARTY_NOTICES.txt", names)
+
+    def test_notices_go_next_to_license(self):
+        with zipfile.ZipFile(self.build(notices=b"notices text\n")) as z:
+            name = f"{WHEEL_NAME}-1.107.0.dist-info/THIRD_PARTY_NOTICES.txt"
+            self.assertEqual(z.read(name), b"notices text\n")
+            self.assertEqual((z.getinfo(name).external_attr >> 16) & 0o777, 0o644)
+            self.assertIn(name, z.read(f"{WHEEL_NAME}-1.107.0.dist-info/RECORD").decode())
 
     def test_entries_are_marked_unix(self):
         # zipfile marks entries as made on Windows when it runs there.
@@ -580,9 +645,9 @@ class TestMain(_FakeRepo):
         super().setUp()
         self.head = self.init_git()
 
-    def run_main(self, *binaries, extra=()):
+    def run_main(self, *binaries, extra=(), notices=None):
         args = ["--name", NAME, "--version", "v1.107.0", "--out", self.out,
-                "--repo-root", self.root, *extra]
+                "--repo-root", self.root, "--notices", notices or self.notices, *extra]
         for b in binaries:
             args += ["--binary", b]
         return bw.main(args)
@@ -596,6 +661,25 @@ class TestMain(_FakeRepo):
         self.assertEqual(rc, 0)
         self.assertEqual(len(os.listdir(self.out)), 3)
         self.assertTrue(any("macosx_12_0_x86_64" in f for f in os.listdir(self.out)))
+        for wheel in os.listdir(self.out):
+            with zipfile.ZipFile(os.path.join(self.out, wheel)) as z:
+                self.assertEqual(
+                    z.read(f"{WHEEL_NAME}-1.107.0.dist-info/THIRD_PARTY_NOTICES.txt").decode(),
+                    notices_for())
+
+    def test_notices_are_required_and_checked(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            bw.main(["--name", NAME, "--version", "1.107.0", "--out", self.out,
+                     "--repo-root", self.root, "--binary", self.bin("linux_amd64")])
+        # A Windows-only module that the notices don't list.
+        windows = self.bin("windows_amd64", deps=DEPS + (("example.com/win", "v1.0.0"),))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_main(self.bin("linux_amd64"), windows), 1)
+        self.assertIn("example.com/win v1.0.0", err.getvalue())
+        self.assertFalse(os.path.exists(self.out) and os.listdir(self.out))
+        missing = os.path.join(self._tmp.name, "missing.txt")
+        self.assertEqual(self.run_main(self.bin("linux_amd64"), notices=missing), 1)
 
     def test_version_must_match_the_binary(self):
         self.assertEqual(self.run_main(self.bin("linux_amd64", tag="v1.106.0")), 1)
@@ -663,7 +747,8 @@ class TestMain(_FakeRepo):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "nested")
         args = ["--name", NAME, "--version", "1.107.0", "--out", self.out,
-                "--repo-root", nested, "--binary", self.bin("linux_amd64")]
+                "--repo-root", nested, "--notices", self.notices,
+                "--binary", self.bin("linux_amd64")]
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(bw.main(args), 1)
