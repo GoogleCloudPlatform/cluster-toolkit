@@ -336,7 +336,7 @@ func (o *Orchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition
 	case JobSetTemplate:
 		return o.generateAndApplyJobSetManifest(manifestOpts, profile, job.DryRunManifest)
 	case JobTemplate:
-		return o.generateAndApplyJobManifest(manifestOpts, profile, job.DryRunManifest, job.ClusterName, job.ProjectID)
+		return o.generateAndApplyJobManifest(manifestOpts, profile, job.DryRunManifest)
 	default:
 		return fmt.Errorf("internal error: no manifest generator is wired for workload template %q", tmplName)
 	}
@@ -351,7 +351,7 @@ func (o *Orchestrator) generateAndApplyJobSetManifest(opts ManifestOptions, prof
 	return o.ApplyManifest(manifestContent, outputManifestPath, opts.WorkloadName)
 }
 
-func (o *Orchestrator) generateAndApplyJobManifest(opts ManifestOptions, profile JobProfile, outputManifestPath, clusterName, projectID string) error {
+func (o *Orchestrator) generateAndApplyJobManifest(opts ManifestOptions, profile JobProfile, outputManifestPath string) error {
 	logging.Info("Generating standalone batch/v1 Indexed Job manifest...")
 	jobManifestContent, err := o.GenerateJobManifest(opts, profile)
 	if err != nil {
@@ -360,12 +360,12 @@ func (o *Orchestrator) generateAndApplyJobManifest(opts ManifestOptions, profile
 	applyAttempted, err := o.client.ApplyWorkloadManifestWithTracking(jobManifestContent, outputManifestPath, opts.WorkloadName, "Kubernetes", nil)
 	if err != nil {
 		if applyAttempted && outputManifestPath == "" {
-			o.client.RollbackPartialBatchJobService(opts.WorkloadName, clusterName, opts.ClusterLocation, strings.TrimSpace(projectID))
+			o.client.RollbackPartialBatchJobService(opts.WorkloadName, opts.ClusterName, opts.ClusterLocation, strings.TrimSpace(opts.ProjectID))
 		}
 		return err
 	}
 	if outputManifestPath == "" {
-		o.client.AttachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, clusterName, opts.ClusterLocation, strings.TrimSpace(projectID))
+		o.client.AttachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, opts.ClusterName, opts.ClusterLocation, strings.TrimSpace(opts.ProjectID))
 	}
 	return nil
 }
