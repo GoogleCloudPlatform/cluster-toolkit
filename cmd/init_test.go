@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -305,7 +306,10 @@ func (s *MySuite) TestInitWarnsOnTemporaryUvxOrMissingPath(c *C) {
 	initLookPath = func(file string) (string, error) { return "", os.ErrNotExist }
 	out, err := runInitForTest(c)
 	c.Assert(err, IsNil)
-	c.Check(out, Matches, "(?s).*WARNING:.*uv tool install.*")
+	// A persistent (non-cache) binary that isn't on PATH gets a PATH hint;
+	// TestInitWarnsOnDefaultEphemeralCachePaths covers the uvx/pipx cache hint.
+	c.Check(out, Matches, "(?s).*WARNING:.*export PATH=.*")
+	c.Check(strings.Contains(out, "uv tool install"), Equals, false)
 }
 
 func (s *MySuite) TestInitRejectsInvalidSkillsScope(c *C) {
@@ -607,6 +611,56 @@ func (s *MySuite) TestInitWarnsOnDefaultEphemeralCachePaths(c *C) {
 	var mismatchBuf bytes.Buffer
 	warnIfEphemeralInstall(&mismatchBuf, venvBin)
 	c.Check(strings.Contains(mismatchBuf.String(), "WARNING:"), Equals, true)
+}
+
+func (s *MySuite) TestInitWarnSuggestsPathForPersistentBinaryOffPath(c *C) {
+	_, _, _, restore := setupInitEnv(c)
+	defer restore()
+	origGOOS := initGOOS
+	defer func() { initGOOS = origGOOS }()
+
+	bundleDir := c.MkDir()
+	bundleBin := filepath.Join(bundleDir, "gcluster")
+	c.Assert(os.WriteFile(bundleBin, []byte("bundle"), 0o755), IsNil)
+	gclusterExecutable = func() string { return bundleBin }
+
+	// Release bundle run by full path with no gcluster on PATH.
+	initGOOS = "linux"
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	var notOnPath bytes.Buffer
+	warnIfEphemeralInstall(&notOnPath, bundleBin)
+	c.Check(strings.Contains(notOnPath.String(), "WARNING:"), Equals, true)
+	c.Check(strings.Contains(notOnPath.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(notOnPath.String(), "uv tool install"), Equals, false)
+	c.Check(strings.Contains(notOnPath.String(), "pip install"), Equals, false)
+
+	// A different gcluster on PATH also gets the PATH hint for the running binary's folder.
+	otherBin := filepath.Join(c.MkDir(), "gcluster")
+	c.Assert(os.WriteFile(otherBin, []byte("other"), 0o755), IsNil)
+	initLookPath = func(string) (string, error) { return otherBin, nil }
+	var mismatch bytes.Buffer
+	warnIfEphemeralInstall(&mismatch, bundleBin)
+	c.Check(strings.Contains(mismatch.String(), fmt.Sprintf("export PATH=\"%s:$PATH\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(mismatch.String(), "uv tool install"), Equals, false)
+
+	// Windows gets a PowerShell Path hint instead of export.
+	initGOOS = "windows"
+	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	var win bytes.Buffer
+	warnIfEphemeralInstall(&win, "gcluster.exe")
+	c.Check(strings.Contains(win.String(), fmt.Sprintf("$env:Path = \"%s;$env:Path\"", bundleDir)), Equals, true)
+	c.Check(strings.Contains(win.String(), "export PATH"), Equals, false)
+	c.Check(strings.Contains(win.String(), "pip install"), Equals, false)
+
+	// Ephemeral uv cache paths keep the persistent-install hint even when PATH matches.
+	initGOOS = "linux"
+	uvBin := "/home/alice/.cache/uv/archive-v0/deadbeef/bin/gcluster"
+	gclusterExecutable = func() string { return uvBin }
+	initLookPath = func(string) (string, error) { return uvBin, nil }
+	var uv bytes.Buffer
+	warnIfEphemeralInstall(&uv, "gcluster")
+	c.Check(strings.Contains(uv.String(), "uv tool install google-cloud-cluster-toolkit"), Equals, true)
+	c.Check(strings.Contains(uv.String(), "export PATH"), Equals, false)
 }
 
 func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {

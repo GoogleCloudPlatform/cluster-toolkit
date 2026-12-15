@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -830,6 +831,39 @@ func TestInferSchedulerOpenClusterScheduler(t *testing.T) {
 		}
 		if got := inferScheduler(modules); got != tc.want {
 			t.Errorf("inferScheduler(%v) = %q, want %q", tc.sources, got, tc.want)
+		}
+	}
+}
+
+// TestLLMsTxtDocLinksResolveInsideReleaseBundle checks that llms.txt, which
+// ships in the release bundle and the PyPI package without README.md, cmd/,
+// modules/ or docs/, links to those repo-only files by absolute GitHub URL,
+// that each absolute link points at a file that exists in the repo, and that
+// files shipped with llms.txt stay relative.
+func TestLLMsTxtDocLinksResolveInsideReleaseBundle(t *testing.T) {
+	root := testRepoRoot(t)
+	llms := RenderLLMsTxt(Catalog{})
+	shippedPrefixes := []string{"AGENTS.md", "skills/", "examples/", "community/examples/", "llms-full.txt"}
+	repoOnlyPrefixes := []string{"README.md", "cmd/", "modules/", "docs/"}
+	for _, m := range regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(llms, -1) {
+		target := m[1]
+		if rel, ok := strings.CutPrefix(target, githubBlobMainURL); ok {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+				t.Errorf("llms.txt links to %s, but %s does not exist in the repo", target, rel)
+			}
+			if slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(rel, p) }) {
+				t.Errorf("llms.txt links to bundled file %s by absolute URL; keep it relative", rel)
+			}
+			continue
+		}
+		if strings.Contains(target, "://") {
+			continue
+		}
+		if slices.ContainsFunc(repoOnlyPrefixes, func(p string) bool { return strings.HasPrefix(target, p) }) {
+			t.Errorf("llms.txt links to %s relatively, but the release bundle doesn't ship it; use githubBlobMainURL", target)
+		}
+		if !slices.ContainsFunc(shippedPrefixes, func(p string) bool { return strings.HasPrefix(target, p) }) {
+			t.Errorf("llms.txt relative link %s is not in a known bundled path", target)
 		}
 	}
 }

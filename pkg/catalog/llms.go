@@ -38,6 +38,13 @@ func writeLLMsFiles(cat Catalog, llmsTxtPath, llmsFullTxtPath string) error {
 	return nil
 }
 
+// githubBlobMainURL prefixes links in llms.txt to repo files that the release
+// bundle doesn't ship (README.md, cmd/, modules/, docs/), so they still resolve
+// when llms.txt is read from an extracted bundle. Files that ship in the bundle
+// (AGENTS.md, skills/, examples/, community/examples/, llms-full.txt) stay
+// relative.
+const githubBlobMainURL = "https://github.com/GoogleCloudPlatform/cluster-toolkit/blob/main/"
+
 const llmsTxtHeader = `# Google Cloud Cluster Toolkit (gcluster)
 
 > Google Cloud Cluster Toolkit (` + "`gcluster`" + `) is the official open-source infrastructure-as-code orchestrator for deploying AI Hypercomputer (GPU and TPU) and HPC clusters—including LLM training, fine-tuning, serving, and scientific computing—on Google Cloud using GKE, Slurm, and Cloud Batch.
@@ -141,8 +148,8 @@ const llmsTxtMatrixAndDocsSection = `
 
 ## Key Documentation & Agent References
 
-- [Root README & Quickstart](README.md): Installation, prerequisites, CLI overview, and GKE job submission.
-- [AI Coding Agent Quickstart](docs/ai-agent-quickstart.md): End-to-end agent workflow from PyPI/` + "`gcluster init`" + ` through blueprint sizing, deployment, and post-deploy workloads.
+- [Root README & Quickstart](` + githubBlobMainURL + `README.md): Installation, prerequisites, CLI overview, and GKE job submission.
+- [AI Coding Agent Quickstart](` + githubBlobMainURL + `docs/ai-agent-quickstart.md): End-to-end agent workflow from PyPI/` + "`gcluster init`" + ` through blueprint sizing, deployment, and post-deploy workloads.
 - [Agent Guardrails & Instructions](AGENTS.md): Rules for coding agents creating, customizing, and validating blueprints.
 - [Cluster Blueprint Assistant Skill](skills/cluster-blueprint-assistant/SKILL.md): Step-by-step workflow for blueprint selection, GPU/TPU High Bandwidth Memory (HBM) sizing, customization (` + "`vars:`" + ` vs. module blocks), validation, and gated deployment.
 - [Cluster Job Submit Skill](skills/cluster-job-submit/SKILL.md): Packaging container images, preflight checks, Secrets, writable checkpoints, and submitting GKE/Kubernetes workloads.
@@ -150,16 +157,16 @@ const llmsTxtMatrixAndDocsSection = `
 - [XPK to Cluster Toolkit Migration Skill](skills/xpk-to-clustertoolkit/SKILL.md): Migrating XPK (Accelerated Processing Kit) clusters and workloads to ` + "`gcluster`" + ` blueprints and ` + "`gcluster job submit`" + `.
 - [Machine-Readable Blueprint & Module Catalog](skills/cluster-blueprint-assistant/references/catalog.yaml): YAML catalog of all blueprints and module ` + "`use:`" + ` wiring.
 - [Full LLM Reference (` + "`llms-full.txt`" + `)](llms-full.txt): Single-file reference of all blueprint variables, required GCP APIs, and module inputs/wiring.
-- [CLI Command & Flag Reference](cmd/README.md): Complete flag reference for ` + "`explain`" + `, ` + "`init`" + `, ` + "`deploy`" + `, ` + "`create`" + `, ` + "`expand`" + `, ` + "`destroy`" + `, ` + "`cluster`" + `, and ` + "`job`" + `.
+- [CLI Command & Flag Reference](` + githubBlobMainURL + `cmd/README.md): Complete flag reference for ` + "`explain`" + `, ` + "`init`" + `, ` + "`deploy`" + `, ` + "`create`" + `, ` + "`expand`" + `, ` + "`destroy`" + `, ` + "`cluster`" + `, and ` + "`job`" + `.
 - [Core Example Blueprints](examples/README.md): Index and descriptions of core blueprints.
 - [Community Example Blueprints](community/examples/README.md): Index of community-contributed blueprints.
-- [Embedded Modules Catalog](modules/README.md): Index of all core and community Terraform and Packer modules.
-- [Gcluster Job Submission Guide](docs/gcluster_job_guide.md): Submitting and managing GPU and TPU JobSets on GKE.
-- [Cluster Director Export Guide](docs/cluster-director.md): Exporting Compute Engine and Slurm deployments to Cluster Director (enabled by default; opt out via ` + "`export_to_cluster_director: false`" + ` or ` + "`--export-to-cluster-director=false`" + `).
-- [Advanced GKE Infrastructure Features](docs/gke-advanced-features.md): Dynamic TPU slicing, Pathways, Multi-Tier Checkpointing (MTC), and NAP.
-- [Google Cloud ML Diagnostics Guide](docs/ml-diagnostics.md): Prerequisites, daemon setup (` + "`enable_ml_diagnostics_daemon`" + `), IAM, and profiling across GKE, Slurm, and standalone VMs.
-- [GPU Support Guide](docs/gpu-support.md): GPU machine types, drivers, and RDMA networking.
-- [Network Storage Guide](docs/network_storage.md): Managed Lustre, Filestore, Cloud Storage FUSE, and NetApp Volumes.
+- [Embedded Modules Catalog](` + githubBlobMainURL + `modules/README.md): Index of all core and community Terraform and Packer modules.
+- [Gcluster Job Submission Guide](` + githubBlobMainURL + `docs/gcluster_job_guide.md): Submitting and managing GPU and TPU JobSets on GKE.
+- [Cluster Director Export Guide](` + githubBlobMainURL + `docs/cluster-director.md): Exporting Compute Engine and Slurm deployments to Cluster Director (enabled by default; opt out via ` + "`export_to_cluster_director: false`" + ` or ` + "`--export-to-cluster-director=false`" + `).
+- [Advanced GKE Infrastructure Features](` + githubBlobMainURL + `docs/gke-advanced-features.md): Dynamic TPU slicing, Pathways, Multi-Tier Checkpointing (MTC), and NAP.
+- [Google Cloud ML Diagnostics Guide](` + githubBlobMainURL + `docs/ml-diagnostics.md): Prerequisites, daemon setup (` + "`enable_ml_diagnostics_daemon`" + `), IAM, and profiling across GKE, Slurm, and standalone VMs.
+- [GPU Support Guide](` + githubBlobMainURL + `docs/gpu-support.md): GPU machine types, drivers, and RDMA networking.
+- [Network Storage Guide](` + githubBlobMainURL + `docs/network_storage.md): Managed Lustre, Filestore, Cloud Storage FUSE, and NetApp Volumes.
 `
 
 var reservationVarKeyRe = regexp.MustCompile(`^(.*_)?reservation(_name|_affinity)?$`)

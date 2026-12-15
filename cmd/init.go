@@ -56,6 +56,7 @@ var (
 	initUserHomeDir = os.UserHomeDir
 	initLookPath    = exec.LookPath
 	initExecPath    = execPath
+	initGOOS        = runtime.GOOS
 
 	ephemeralInstallPathMarkers = []string{
 		"/.cache/uv/",
@@ -1348,11 +1349,29 @@ func warnIfEphemeralInstall(w io.Writer, binCmd string) {
 	if !isEphemeral && isSameBinaryOnPath(exeRaw) {
 		return
 	}
+	if !isEphemeral && exeRaw != "" {
+		// A persistent binary (e.g. an extracted release bundle or a source
+		// build) run by full path: putting its folder on PATH is enough.
+		writef(w,
+			"\nWARNING: '%s' isn't on PATH (or another gcluster comes first on PATH), so coding agents may not be able to run it across turns.\n"+
+				"Add its folder to PATH (and to your shell profile to keep it):\n%s\n",
+			binCmd, addToPathHint(filepath.Dir(exeRaw)))
+		return
+	}
 	installHint := "  uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit"
 	fmt.Fprintf(w,
-		"\nWARNING: '%s' does not appear to be persistently installed on PATH (e.g. run via temporary uvx or an unactivated venv).\n"+
+		"\nWARNING: '%s' does not appear to be persistently installed on PATH (e.g. run via temporary uvx or pipx run).\n"+
 			"Install persistently so coding agents can run gcluster across turns:\n%s\n",
 		binCmd, installHint)
+}
+
+// addToPathHint returns a shell command that prepends dir to PATH for the
+// current OS.
+func addToPathHint(dir string) string {
+	if initGOOS == "windows" {
+		return fmt.Sprintf("  $env:Path = \"%s;$env:Path\"   # PowerShell; or add the folder to your user Path environment variable", dir)
+	}
+	return fmt.Sprintf("  export PATH=\"%s:$PATH\"", dir)
 }
 
 func isSameBinaryOnPath(exePath string) bool {

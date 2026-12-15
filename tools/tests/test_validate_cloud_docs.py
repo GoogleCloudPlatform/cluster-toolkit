@@ -207,6 +207,14 @@ class TestValidateCloudDocs(unittest.TestCase):
             impacts[0][1],
         )
 
+    def test_extract_cli_subcommands_excludes_job_config_leaves(self):
+        # gcluster job config set|show|unset live on the gcluster-job-config
+        # page, so they must not be required on the gcluster-job page.
+        job_cmds = vcd.extract_cli_subcommands("cmd/job")
+        self.assertIn("config", job_cmds)
+        for leaf in ("set", "show", "unset"):
+            self.assertNotIn(leaf, job_cmds)
+
     def test_check_github_blob_links_detects_deleted_files(self):
         slug = "/cluster-toolkit/docs/setup/cluster-blueprint-catalog"
         html = (
