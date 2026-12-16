@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Base Kueue Configuration merged with waitForPodsReady when
-# managerConfig.controllerManagerConfigYaml is overridden (Pathways on Kueue >= 0.19.0
-# or explicit var.kueue.wait_for_pods_ready).
-# Matches the default controllerManagerConfigYaml in the Kueue 0.19.6 Helm chart.
+# Base Kueue Configuration merged with waitForPodsReady, resources.excludeDeviceClassNames,
+# or custom helm_values_path overrides when managerConfig.controllerManagerConfigYaml is rendered.
+# Matches the default manager configuration in the Kueue 0.21.0 Helm chart
+# (charts/kueue/templates/manager/_config.tpl).
 apiVersion: config.kueue.x-k8s.io/v1beta2
 kind: Configuration
 health:

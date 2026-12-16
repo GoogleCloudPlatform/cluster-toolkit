@@ -44,6 +44,8 @@ type kueueEvalInput struct {
 	installCertManager       bool
 	enablePathways           bool
 	enableDynamicSlicing     bool
+	omitAcceleratorType      bool
+	configPath               *string
 	helmValuesPath           *string
 	helmValuesTemplateVar    map[string]cty.Value
 	rawHelmValuesTemplateVar *cty.Value
@@ -235,6 +237,7 @@ func kueuePureEvalFunctions() map[string]function.Function {
 		"merge":      stdlib.MergeFunc,
 		"regex":      stdlib.RegexFunc,
 		"regexall":   stdlib.RegexAllFunc,
+		"split":      stdlib.SplitFunc,
 		"tostring":   stdlib.MakeToFunc(cty.String),
 		"tobool":     stdlib.MakeToFunc(cty.Bool),
 		"trimspace":  stdlib.TrimSpaceFunc,
@@ -340,14 +343,14 @@ func buildKueueTemplateVarsValue(in kueueEvalInput) cty.Value {
 func buildKueueVarValue(in kueueEvalInput) cty.Value {
 	ver := in.version
 	if ver == "" {
-		ver = "0.19.6"
+		ver = "0.21.0"
 	}
 	wfpr := cty.NullVal(cty.DynamicPseudoType)
 	if in.waitForPodsReady != nil {
 		wfpr = cty.ObjectVal(in.waitForPodsReady)
 	}
 	cfgTmplVars := cty.NullVal(cty.DynamicPseudoType)
-	if in.enablePathways || in.enableDynamicSlicing {
+	if (in.enablePathways || in.enableDynamicSlicing) && !in.omitAcceleratorType {
 		cfgTmplVars = cty.ObjectVal(map[string]cty.Value{"accelerator_type": cty.StringVal("tpu-v5p-slice")})
 	}
 	topoMode := cty.NullVal(cty.String)
@@ -359,7 +362,7 @@ func buildKueueVarValue(in kueueEvalInput) cty.Value {
 	return cty.ObjectVal(map[string]cty.Value{
 		"version":                         cty.StringVal(ver),
 		"install":                         cty.BoolVal(in.install),
-		"config_path":                     cty.NullVal(cty.String),
+		"config_path":                     optStringVal(in.configPath),
 		"config_template_vars":            cfgTmplVars,
 		"helm_values_path":                optStringVal(in.helmValuesPath),
 		"helm_values_template_vars":       buildKueueTemplateVarsValue(in),
@@ -378,7 +381,7 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 	t.Helper()
 	ver := in.version
 	if ver == "" {
-		ver = "0.19.6"
+		ver = "0.21.0"
 	}
 	localMap := map[string]cty.Value{}
 	ctx := &hcl.EvalContext{
@@ -397,6 +400,9 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 				}),
 				"kueue_dra_version_check": cty.ObjectVal(map[string]cty.Value{
 					"is_greater_than_or_equal": cty.BoolVal(semverAtLeast(ver, 18)),
+				}),
+				"kueue_dra_exclude_device_classes_check": cty.ObjectVal(map[string]cty.Value{
+					"is_greater_than_or_equal": cty.BoolVal(semverAtLeast(ver, 21)),
 				}),
 			}),
 			"local": cty.ObjectVal(localMap),
@@ -566,13 +572,15 @@ func TestKueueHelmValuesDefaultBackwardCompat(t *testing.T) {
 	}
 
 	cases := []struct {
-		name           string
-		in             kueueEvalInput
-		wantLayerKeys  [][]string
-		wantReplicas   float64
-		wantCPU        string
-		wantMemory     string
-		wantHasManager bool
+		name             string
+		in               kueueEvalInput
+		wantLayerKeys    [][]string
+		wantReplicas     float64
+		wantCPU          string
+		wantMemory       string
+		wantHasManager   bool
+		wantWFPRTimeout  string
+		wantWFPRRecovery string
 	}{
 		{
 			name:          "0.17.1_default",
@@ -606,16 +614,20 @@ func TestKueueHelmValuesDefaultBackwardCompat(t *testing.T) {
 			wantLayerKeys: [][]string{{"controllerManager"}, {"controllerManager"}},
 		},
 		{
-			name:           "0.19.6_pathways",
-			in:             kueueEvalInput{install: true, version: "0.19.6", enablePathways: true},
-			wantLayerKeys:  [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
-			wantHasManager: true,
+			name:             "0.19.6_pathways",
+			in:               kueueEvalInput{install: true, version: "0.19.6", enablePathways: true},
+			wantLayerKeys:    [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantHasManager:   true,
+			wantWFPRTimeout:  "30m",
+			wantWFPRRecovery: "0s",
 		},
 		{
-			name:           "0.19.6_wait_for_pods_ready",
-			in:             kueueEvalInput{install: true, version: "0.19.6", waitForPodsReady: wfpr},
-			wantLayerKeys:  [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
-			wantHasManager: true,
+			name:             "0.19.6_wait_for_pods_ready",
+			in:               kueueEvalInput{install: true, version: "0.19.6", waitForPodsReady: wfpr},
+			wantLayerKeys:    [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantHasManager:   true,
+			wantWFPRTimeout:  "45m",
+			wantWFPRRecovery: "5m",
 		},
 		{
 			name:          "0.19.6_dynamic_slicing",
@@ -642,11 +654,55 @@ func TestKueueHelmValuesDefaultBackwardCompat(t *testing.T) {
 			wantCPU:       "4",
 			wantMemory:    "8Gi",
 		},
+		{
+			name:           "0.21.0_default",
+			in:             kueueEvalInput{install: true, version: "0.21.0"},
+			wantLayerKeys:  [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantHasManager: true,
+		},
+		{
+			name:             "0.21.0_pathways",
+			in:               kueueEvalInput{install: true, version: "0.21.0", enablePathways: true},
+			wantLayerKeys:    [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantHasManager:   true,
+			wantWFPRTimeout:  "30m",
+			wantWFPRRecovery: "0s",
+		},
+		{
+			name:             "0.21.0_wait_for_pods_ready",
+			in:               kueueEvalInput{install: true, version: "0.21.0", waitForPodsReady: wfpr},
+			wantLayerKeys:    [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantHasManager:   true,
+			wantWFPRTimeout:  "45m",
+			wantWFPRRecovery: "5m",
+		},
+		{
+			name:           "0.21.0_dynamic_slicing",
+			in:             kueueEvalInput{install: true, version: "0.21.0", enableDynamicSlicing: true},
+			wantLayerKeys:  [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantReplicas:   3,
+			wantCPU:        "16",
+			wantMemory:     "64Gi",
+			wantHasManager: true,
+		},
+		{
+			name:           "0.21.0_controller_sizing",
+			in:             kueueEvalInput{install: true, version: "0.21.0", controllerCPU: &cpu, controllerMemory: &mem, controllerReplicas: &replicas},
+			wantLayerKeys:  [][]string{{"controllerManager"}, {"managerConfig"}, {"controllerManager"}},
+			wantReplicas:   2,
+			wantCPU:        "4",
+			wantMemory:     "8Gi",
+			wantHasManager: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertDefaultBackwardCompatCase(t, parsed, tc.in, tc.wantLayerKeys, tc.wantReplicas, tc.wantCPU, tc.wantMemory, tc.wantHasManager)
+			assertDefaultBackwardCompatCase(
+				t, parsed, tc.in, tc.wantLayerKeys,
+				tc.wantReplicas, tc.wantCPU, tc.wantMemory, tc.wantHasManager,
+				tc.wantWFPRTimeout, tc.wantWFPRRecovery,
+			)
 		})
 	}
 }
@@ -660,6 +716,8 @@ func assertDefaultBackwardCompatCase(
 	wantCPU string,
 	wantMemory string,
 	wantHasManager bool,
+	wantWFPRTimeout string,
+	wantWFPRRecovery string,
 ) {
 	t.Helper()
 	layers, errs := evalKueueHCL(t, parsed, in)
@@ -678,16 +736,93 @@ func assertDefaultBackwardCompatCase(
 	if _, hasMC := merged["managerConfig"]; hasMC != wantHasManager {
 		t.Fatalf("has managerConfig = %t, want %t: %#v", hasMC, wantHasManager, merged["managerConfig"])
 	}
+	assertDefaultDRAGates(t, in.version, merged)
+	if wantWFPRTimeout != "" || wantWFPRRecovery != "" {
+		assertDefaultWaitForPodsReady(t, decodeControllerManagerConfig(t, merged), wantWFPRTimeout, wantWFPRRecovery)
+	}
+	if wantReplicas > 0 {
+		assertControllerSizing(t, merged, wantReplicas, wantCPU, wantMemory)
+	}
+}
+
+func assertDefaultWaitForPodsReady(t *testing.T, cfg map[string]any, wantTimeout, wantRecovery string) {
+	t.Helper()
+	wfpr, ok := cfg["waitForPodsReady"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected waitForPodsReady mapping in controllerManagerConfigYaml, got %#v", cfg["waitForPodsReady"])
+	}
+	if wantTimeout != "" && wfpr["timeout"] != wantTimeout {
+		t.Fatalf("waitForPodsReady.timeout = %v, want %q", wfpr["timeout"], wantTimeout)
+	}
+	if wantRecovery != "" && wfpr["recoveryTimeout"] != wantRecovery {
+		t.Fatalf("waitForPodsReady.recoveryTimeout = %v, want %q", wfpr["recoveryTimeout"], wantRecovery)
+	}
+}
+
+func assertDefaultDRAGates(t *testing.T, version string, merged map[string]any) {
+	t.Helper()
 	gates := extractFeatureGateMap(t, merged)
 	if !gates["TopologyAwareScheduling"] {
 		t.Fatalf("expected TopologyAwareScheduling=true, got %#v", gates)
 	}
 	draEnabled, hasDRA := gates["KueueDRAIntegration"]
-	if wantDRA := semverAtLeast(in.version, 18); hasDRA != wantDRA || draEnabled {
-		t.Fatalf("KueueDRAIntegration on %s: present=%t enabled=%t, want present=%t enabled=false", in.version, hasDRA, draEnabled, wantDRA)
+	wantDRADisable := semverAtLeast(version, 18) && !semverAtLeast(version, 21)
+	if hasDRA != wantDRADisable || draEnabled {
+		t.Fatalf("KueueDRAIntegration on %s: present=%t enabled=%t, want present=%t enabled=false", version, hasDRA, draEnabled, wantDRADisable)
 	}
-	if wantReplicas > 0 {
-		assertControllerSizing(t, merged, wantReplicas, wantCPU, wantMemory)
+	wantDRAExclude := semverAtLeast(version, 21)
+	draExcludeEnabled, hasDRAExclude := gates["KueueDRAExcludeDeviceClasses"]
+	if hasDRAExclude != wantDRAExclude || draExcludeEnabled != wantDRAExclude {
+		t.Fatalf("KueueDRAExcludeDeviceClasses on %s: present=%t enabled=%t, want present=%t enabled=%t", version, hasDRAExclude, draExcludeEnabled, wantDRAExclude, wantDRAExclude)
+	}
+	if wantDRAExclude {
+		assertDefaultExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, merged))
+	}
+}
+
+func extractExcludeDeviceClassNames(t *testing.T, cfg map[string]any) ([]string, bool, bool) {
+	t.Helper()
+	resVal, hasRes := cfg["resources"]
+	if !hasRes || resVal == nil {
+		return nil, false, false
+	}
+	res, ok := resVal.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected resources type %T: %#v", resVal, resVal)
+	}
+	rawVal, hasKey := res["excludeDeviceClassNames"]
+	if !hasKey {
+		return nil, false, false
+	}
+	if rawVal == nil {
+		return nil, true, false
+	}
+	raw, ok := rawVal.([]any)
+	if !ok {
+		t.Fatalf("unexpected excludeDeviceClassNames type %T: %#v", rawVal, rawVal)
+	}
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		s, ok := v.(string)
+		if !ok {
+			t.Fatalf("unexpected excludeDeviceClassNames element type %T: %#v", v, v)
+		}
+		out = append(out, s)
+	}
+	return out, true, true
+}
+
+func assertDefaultExcludeDeviceClassNames(t *testing.T, cfg map[string]any) {
+	t.Helper()
+	got, hasKey, nonNull := extractExcludeDeviceClassNames(t, cfg)
+	want := []string{
+		"mrdma.google.com",
+		"irdma.google.com",
+		"netdev.google.com",
+		"compute-domain-default-channel.nvidia.com",
+	}
+	if !hasKey || !nonNull || !slices.Equal(got, want) {
+		t.Fatalf("resources.excludeDeviceClassNames = %v (hasKey=%t nonNull=%t), want %v", got, hasKey, nonNull, want)
 	}
 }
 
@@ -1023,11 +1158,12 @@ managerConfig:
     manageJobsWithoutQueueName: true
 `)
 	versionCases := []versionBoundaryExpectation{
-		{ver: "0.15.2", wantDRA: false, wantCohort: false, wantPod: false, wantRayService: false, wantKubeflowV1: true},
-		{ver: "0.16.0", wantDRA: false, wantCohort: false, wantPod: true, wantRayService: false, wantKubeflowV1: true},
-		{ver: "0.17.1", wantDRA: false, wantCohort: false, wantPod: true, wantRayService: true, wantKubeflowV1: true},
-		{ver: "0.18.2", wantDRA: true, wantCohort: false, wantPod: true, wantRayService: true, wantKubeflowV1: true},
-		{ver: "0.19.6", wantDRA: true, wantCohort: true, wantPod: true, wantRayService: true, wantKubeflowV1: false},
+		{ver: "0.15.2", wantDRADisable: false, wantDRAExclude: false, wantCohort: false, wantPod: false, wantRayService: false, wantKubeflowV1: true},
+		{ver: "0.16.0", wantDRADisable: false, wantDRAExclude: false, wantCohort: false, wantPod: true, wantRayService: false, wantKubeflowV1: true},
+		{ver: "0.17.1", wantDRADisable: false, wantDRAExclude: false, wantCohort: false, wantPod: true, wantRayService: true, wantKubeflowV1: true},
+		{ver: "0.18.2", wantDRADisable: true, wantDRAExclude: false, wantCohort: false, wantPod: true, wantRayService: true, wantKubeflowV1: true},
+		{ver: "0.19.6", wantDRADisable: true, wantDRAExclude: false, wantCohort: true, wantPod: true, wantRayService: true, wantKubeflowV1: false},
+		{ver: "0.21.0", wantDRADisable: false, wantDRAExclude: true, wantCohort: true, wantPod: true, wantRayService: true, wantKubeflowV1: false},
 	}
 	for _, tc := range versionCases {
 		t.Run(tc.ver, func(t *testing.T) {
@@ -1051,9 +1187,308 @@ managerConfig:
 	})
 }
 
+func TestKueueHelmValuesDRAExcludeV021(t *testing.T) {
+	parsed := readKubectlApplyKueueHCL(t)
+
+	t.Run("merges_resources_excludeResourcePrefixes_with_default_excludes", func(t *testing.T) {
+		assertDRAExcludeMergesResourcePrefixes(t, parsed)
+	})
+	t.Run("user_overrides_or_clears_excludeDeviceClassNames", func(t *testing.T) {
+		assertDRAExcludeUserOverridesOrClears(t, parsed)
+	})
+	t.Run("resources_null_and_empty_map_and_empty_list", func(t *testing.T) {
+		assertDRAExcludeResourcesEdgeCases(t, parsed)
+	})
+	t.Run("disabling_exclude_gate_omits_default_excludes", func(t *testing.T) {
+		assertDRAExcludeDisabledGateOmitsDefaults(t, parsed)
+	})
+	t.Run("disabling_dra_integration_with_manager_config", func(t *testing.T) {
+		assertDRAExcludeDisabledIntegrationWithManagerConfig(t, parsed)
+	})
+	t.Run("disabling_dra_integration_without_manager_config", func(t *testing.T) {
+		assertDRAExcludeDisabledIntegrationWithoutManagerConfig(t, parsed)
+	})
+	t.Run("disabling_dra_integration_allows_reject_override", func(t *testing.T) {
+		assertDRAExcludeDisabledIntegrationRejectOverride(t, parsed)
+	})
+	t.Run("strips_nulls_in_user_only_map_sections", func(t *testing.T) {
+		assertNullSubkeysStrippedWithoutBaseSection(t, parsed)
+	})
+}
+
+func assertNullSubkeysStrippedWithoutBaseSection(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	assertNullResourcesStrippedOnVersion(t, parsed, "0.19.6", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeResourcePrefixes:
+        - networking.gke.io.networks/
+      excludeDeviceClassNames: null
+    objectRetentionPolicies:
+      workloads:
+        afterFinished: null
+        afterDeactivatedByKueue: "1h"
+`)
+	assertNullResourcesStrippedOnVersion(t, parsed, "0.21.0", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAExcludeDeviceClasses
+      enabled: false
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeResourcePrefixes:
+        - networking.gke.io.networks/
+      excludeDeviceClassNames: null
+`)
+}
+
+func assertNullResourcesStrippedOnVersion(t *testing.T, parsed kueueParsedHCL, version, content string) {
+	t.Helper()
+	p := writeTempValuesFile(t, "null-subkeys-"+version+".yaml", content)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: version, helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors on %s: %v", version, errs)
+	}
+	cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
+	if got, hasKey, nonNull := extractExcludeDeviceClassNames(t, cfg); hasKey || nonNull {
+		t.Fatalf("%s: expected excludeDeviceClassNames omitted (not emitted as null), got %v (hasKey=%t nonNull=%t)", version, got, hasKey, nonNull)
+	}
+	prefixes := cfg["resources"].(map[string]any)["excludeResourcePrefixes"].([]any)
+	if len(prefixes) != 1 || prefixes[0] != "networking.gke.io.networks/" {
+		t.Fatalf("%s: expected excludeResourcePrefixes preserved, got %#v", version, prefixes)
+	}
+	if orp, ok := cfg["objectRetentionPolicies"].(map[string]any); ok {
+		wls := orp["workloads"].(map[string]any)
+		if _, hasAfterFinished := wls["afterFinished"]; hasAfterFinished {
+			t.Fatalf("%s: expected nested null key afterFinished omitted, got %#v", version, wls)
+		}
+		if wls["afterDeactivatedByKueue"] != "1h" {
+			t.Fatalf("%s: expected afterDeactivatedByKueue=1h, got %#v", version, wls)
+		}
+	}
+}
+
+func assertDRAExcludeMergesResourcePrefixes(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "merge-resources.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeResourcePrefixes:
+        - networking.gke.io.networks/
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	gates := extractFeatureGateMap(t, merged)
+	wantGates := map[string]bool{
+		"TopologyAwareScheduling":      true,
+		"KueueDRAExcludeDeviceClasses": true,
+	}
+	if !maps.Equal(gates, wantGates) {
+		t.Fatalf("featureGates = %#v, want %#v", gates, wantGates)
+	}
+	cfg := decodeControllerManagerConfig(t, merged)
+	assertDefaultExcludeDeviceClassNames(t, cfg)
+	prefixes := cfg["resources"].(map[string]any)["excludeResourcePrefixes"].([]any)
+	if len(prefixes) != 1 || prefixes[0] != "networking.gke.io.networks/" {
+		t.Fatalf("expected excludeResourcePrefixes preserved, got %#v", prefixes)
+	}
+}
+
+func assertDRAExcludeUserOverridesOrClears(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	customPath := writeTempValuesFile(t, "custom-excludes.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeDeviceClassNames:
+        - custom.example.com
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: customPath})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	got, hasKey, nonNull := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers)))
+	if !hasKey || !nonNull || !slices.Equal(got, []string{"custom.example.com"}) {
+		t.Fatalf("expected user excludeDeviceClassNames override, got %v (hasKey=%t nonNull=%t)", got, hasKey, nonNull)
+	}
+
+	nullPath := writeTempValuesFile(t, "null-excludes.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeDeviceClassNames: null
+`)
+	nullLayers, nullErrs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: nullPath})
+	if len(nullErrs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", nullErrs)
+	}
+	if gotNull, hasNull, nonNullVal := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, nullLayers))); hasNull || nonNullVal {
+		t.Fatalf("expected excludeDeviceClassNames omitted when set to null, got %v (hasKey=%t nonNull=%t)", gotNull, hasNull, nonNullVal)
+	}
+}
+
+func assertDRAExcludeResourcesEdgeCases(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	assertDRAExcludeResourcesNull(t, parsed)
+	assertDRAExcludeResourcesEmptyMap(t, parsed)
+	assertDRAExcludeEmptyListPreserved(t, parsed)
+}
+
+func assertDRAExcludeResourcesNull(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "resources-null.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources: null
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	cfg := decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers))
+	if res, hasRes := cfg["resources"]; hasRes {
+		t.Fatalf("expected resources omitted when set to null, got %#v", res)
+	}
+}
+
+func assertDRAExcludeResourcesEmptyMap(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "resources-empty.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources: {}
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	assertDefaultExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers)))
+}
+
+func assertDRAExcludeEmptyListPreserved(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "excludes-empty-list.yaml", `
+managerConfig:
+  controllerManagerConfigYaml: |
+    resources:
+      excludeDeviceClassNames: []
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	got, hasKey, nonNull := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, simulateHelmValuesMerge(t, layers)))
+	if !hasKey || !nonNull || len(got) != 0 {
+		t.Fatalf("expected empty excludeDeviceClassNames list preserved, got %v (hasKey=%t nonNull=%t)", got, hasKey, nonNull)
+	}
+}
+
+func assertDRAExcludeDisabledGateOmitsDefaults(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-exclude-gate.yaml", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAExcludeDeviceClasses
+      enabled: false
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	gates := extractFeatureGateMap(t, merged)
+	if val, ok := gates["KueueDRAExcludeDeviceClasses"]; !ok || val {
+		t.Fatalf("expected KueueDRAExcludeDeviceClasses=false, got %#v", gates)
+	}
+	if _, hasMC := merged["managerConfig"]; hasMC {
+		t.Fatalf("expected managerConfig omitted when KueueDRAExcludeDeviceClasses is disabled and no user config set, got %#v", merged["managerConfig"])
+	}
+}
+
+func assertV021DisabledDRAIntegrationGates(t *testing.T, gates map[string]bool, wantReject bool) {
+	t.Helper()
+	wantGates := map[string]bool{
+		"TopologyAwareScheduling":                 true,
+		"KueueDRAIntegration":                     false,
+		"KueueDRARejectWorkloadsWhenDRADisabled":  wantReject,
+		"KueueDRAIntegrationExtendedResource":     false,
+		"KueueDRAIntegrationPartitionableDevices": false,
+		"KueueDRAIntegrationConsumableCapacity":   false,
+		"KueueDRAIntegrationPrioritizedList":      false,
+	}
+	if !maps.Equal(gates, wantGates) {
+		t.Fatalf("featureGates = %#v, want %#v", gates, wantGates)
+	}
+}
+
+func assertDRAExcludeDisabledIntegrationWithManagerConfig(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-dra-integration-with-mc.yaml", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAIntegration
+      enabled: false
+managerConfig:
+  controllerManagerConfigYaml: |
+    manageJobsWithoutQueueName: true
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	assertV021DisabledDRAIntegrationGates(t, extractFeatureGateMap(t, merged), false)
+	if got, hasKey, nonNull := extractExcludeDeviceClassNames(t, decodeControllerManagerConfig(t, merged)); hasKey || nonNull {
+		t.Fatalf("expected default excludeDeviceClassNames omitted when KueueDRAIntegration=false, got %v (hasKey=%t nonNull=%t)", got, hasKey, nonNull)
+	}
+}
+
+func assertDRAExcludeDisabledIntegrationWithoutManagerConfig(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-dra-integration-no-mc.yaml", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAIntegration
+      enabled: false
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	merged := simulateHelmValuesMerge(t, layers)
+	assertV021DisabledDRAIntegrationGates(t, extractFeatureGateMap(t, merged), false)
+	if _, hasMC := merged["managerConfig"]; hasMC {
+		t.Fatalf("expected managerConfig omitted when KueueDRAIntegration=false and no user config set, got %#v", merged["managerConfig"])
+	}
+}
+
+func assertDRAExcludeDisabledIntegrationRejectOverride(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	p := writeTempValuesFile(t, "disable-dra-integration-reject-true.yaml", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAIntegration
+      enabled: false
+    - name: KueueDRARejectWorkloadsWhenDRADisabled
+      enabled: true
+`)
+	layers, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected validation errors: %v", errs)
+	}
+	assertV021DisabledDRAIntegrationGates(t, extractFeatureGateMap(t, simulateHelmValuesMerge(t, layers)), true)
+}
+
 type versionBoundaryExpectation struct {
 	ver            string
-	wantDRA        bool
+	wantDRADisable bool
+	wantDRAExclude bool
 	wantCohort     bool
 	wantPod        bool
 	wantRayService bool
@@ -1071,7 +1506,7 @@ func assertVersionBoundaryDefaults(t *testing.T, parsed kueueParsedHCL, path *st
 		t.Fatalf("unexpected validation errors on %s: %v", want.ver, errs)
 	}
 	merged := simulateHelmValuesMerge(t, layers)
-	assertVersionBoundaryGates(t, want.ver, extractFeatureGateMap(t, merged), want.wantDRA)
+	assertVersionBoundaryGates(t, want.ver, extractFeatureGateMap(t, merged), want.wantDRADisable, want.wantDRAExclude)
 
 	cfg := decodeControllerManagerConfig(t, merged)
 	gkc := cfg["controller"].(map[string]any)["groupKindConcurrency"].(map[string]any)
@@ -1079,21 +1514,27 @@ func assertVersionBoundaryDefaults(t *testing.T, parsed kueueParsedHCL, path *st
 	if hasCohort != want.wantCohort || (want.wantCohort && cohortVal != float64(1)) {
 		t.Fatalf("%s Cohort.kueue.x-k8s.io: present=%t val=%v, want present=%t val=1", want.ver, hasCohort, cohortVal, want.wantCohort)
 	}
+	if _, hasExcludes, nonNullExcludes := extractExcludeDeviceClassNames(t, cfg); hasExcludes != want.wantDRAExclude || nonNullExcludes != want.wantDRAExclude {
+		t.Fatalf("%s resources.excludeDeviceClassNames hasKey=%t nonNull=%t, want %t", want.ver, hasExcludes, nonNullExcludes, want.wantDRAExclude)
+	}
 	assertVersionBoundaryFrameworks(t, cfg, want)
 }
 
-func assertVersionBoundaryGates(t *testing.T, ver string, gates map[string]bool, wantDRA bool) {
+func assertVersionBoundaryGates(t *testing.T, ver string, gates map[string]bool, wantDRADisable, wantDRAExclude bool) {
 	t.Helper()
 	if !gates["TopologyAwareScheduling"] || !gates["VisibilityOnDemand"] {
 		t.Fatalf("expected TopologyAwareScheduling=true and VisibilityOnDemand=true on %s, got %#v", ver, gates)
 	}
 	draEnabled, hasDRA := gates["KueueDRAIntegration"]
+	draExcludeEnabled, hasDRAExclude := gates["KueueDRAExcludeDeviceClasses"]
 	wantLen := 2
-	if wantDRA {
+	if wantDRADisable {
 		wantLen = 6
+	} else if wantDRAExclude {
+		wantLen = 3
 	}
-	if len(gates) != wantLen || hasDRA != wantDRA || draEnabled {
-		t.Fatalf("unexpected feature gates on %s (want len=%d hasDRA=%t): %#v", ver, wantLen, wantDRA, gates)
+	if len(gates) != wantLen || hasDRA != wantDRADisable || draEnabled || hasDRAExclude != wantDRAExclude || draExcludeEnabled != wantDRAExclude {
+		t.Fatalf("unexpected feature gates on %s (want len=%d wantDRADisable=%t wantDRAExclude=%t): %#v", ver, wantLen, wantDRADisable, wantDRAExclude, gates)
 	}
 }
 
@@ -1149,6 +1590,9 @@ func TestKueueHelmValuesValidationGuardrails(t *testing.T) {
 		{name: "tolerations_string", content: "controllerManager:\n  tolerations: \"invalid\"\n", wantSubstr: "controllerManager.tolerations"},
 		{name: "tolerations_map", content: "controllerManager:\n  tolerations:\n    key: foo\n", wantSubstr: "controllerManager.tolerations"},
 		{name: "manager_config_null", content: "managerConfig: null\n", wantSubstr: "managerConfig in kueue.helm_values_path must be a YAML mapping"},
+		{name: "manager_config_mode_structured", content: "managerConfig:\n  mode: structured\n", wantSubstr: "managerConfig.structuredOverrides and managerConfig.mode"},
+		{name: "manager_config_structured_overrides", content: "managerConfig:\n  structuredOverrides:\n    clientConnection:\n      qps: 600\n", wantSubstr: "managerConfig.structuredOverrides and managerConfig.mode"},
+		{name: "manager_config_structured_overrides_empty_map", content: "managerConfig:\n  structuredOverrides: {}\n", wantSubstr: "managerConfig.structuredOverrides and managerConfig.mode"},
 		{name: "manager_config_yaml_null", content: "managerConfig:\n  controllerManagerConfigYaml: null\n", wantSubstr: "must be a YAML string"},
 		{name: "manager_config_as_nested_map_not_string", content: "managerConfig:\n  controllerManagerConfigYaml:\n    manageJobsWithoutQueueName: true\n", wantSubstr: "must be a YAML string"},
 		{name: "manager_config_wrong_kind", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    apiVersion: config.kueue.x-k8s.io/v1beta2\n    kind: ConfigMap\n", wantSubstr: "kind 'Configuration'"},
@@ -1157,6 +1601,7 @@ func TestKueueHelmValuesValidationGuardrails(t *testing.T) {
 		{name: "manager_config_feature_gates_conflict", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    featureGates:\n      VisibilityOnDemand: true\n", wantSubstr: "featureGates cannot be set inside managerConfig.controllerManagerConfigYaml"},
 		{name: "manager_config_invalid_section_type", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    integrations:\n      - batch/job\n", wantSubstr: "Nested configuration sections"},
 		{name: "manager_config_invalid_wfpr_type", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    waitForPodsReady: \"30m\"\n", wantSubstr: "Nested configuration sections"},
+		{name: "manager_config_invalid_resources_type", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    resources:\n      - mrdma.google.com\n", wantSubstr: "Nested configuration sections"},
 		{name: "manager_config_invalid_gkc_type", content: "managerConfig:\n  controllerManagerConfigYaml: |\n    controller:\n      groupKindConcurrency:\n        - Pod\n", wantSubstr: "Nested configuration sections"},
 	}
 
@@ -1169,7 +1614,7 @@ func TestKueueHelmValuesValidationGuardrails(t *testing.T) {
 			_, errs := evalKueueHCL(t, parsed, kueueEvalInput{
 				install:                  true,
 				installCertManager:       tc.installCertManager,
-				version:                  "0.19.6",
+				version:                  "0.21.0",
 				helmValuesPath:           p,
 				rawHelmValuesTemplateVar: tc.rawTmplVars,
 			})
@@ -1181,6 +1626,69 @@ func TestKueueHelmValuesValidationGuardrails(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("manager_config_mode_yaml_and_null_structured_overrides_allowed", func(t *testing.T) {
+		p := writeTempValuesFile(t, "mode-yaml-allowed.yaml", "managerConfig:\n  mode: yaml\n  structuredOverrides: null\n")
+		_, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", helmValuesPath: p})
+		if len(errs) > 0 {
+			t.Fatalf("expected mode: yaml and structuredOverrides: null to be allowed, got: %v", errs)
+		}
+	})
+}
+
+func TestKueueConfigPathV1Beta1AndPreconditionGuardrails(t *testing.T) {
+	parsed := readKubectlApplyKueueHCL(t)
+
+	v1beta1Path := writeTempValuesFile(t, "kueue-v1beta1.yaml", `
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: rf
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: cq
+`)
+	v1alpha1Path := writeTempValuesFile(t, "kueue-v1alpha1.yaml", `
+apiVersion: kueue.x-k8s.io/v1alpha1
+kind: CapacityProvider
+metadata:
+  name: cp
+`)
+
+	t.Run("v1beta1_rejected_on_0.21.0", func(t *testing.T) {
+		_, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta1Path})
+		if len(errs) != 1 || !strings.Contains(errs[0], "kueue.x-k8s.io/v1beta1") {
+			t.Fatalf("expected v1beta1 rejection error on 0.21.0, got: %v", errs)
+		}
+	})
+
+	t.Run("v1beta1_allowed_on_0.19.6", func(t *testing.T) {
+		_, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.19.6", configPath: v1beta1Path})
+		if len(errs) > 0 {
+			t.Fatalf("expected v1beta1 allowed on 0.19.6, got: %v", errs)
+		}
+	})
+
+	t.Run("v1alpha1_allowed_on_0.21.0", func(t *testing.T) {
+		_, errs := evalKueueHCL(t, parsed, kueueEvalInput{install: true, version: "0.21.0", configPath: v1alpha1Path})
+		if len(errs) > 0 {
+			t.Fatalf("expected v1alpha1 CapacityProvider allowed on 0.21.0, got: %v", errs)
+		}
+	})
+
+	t.Run("pathways_without_accelerator_type_returns_precondition_cleanly", func(t *testing.T) {
+		_, errs := evalKueueHCL(t, parsed, kueueEvalInput{
+			install:             true,
+			version:             "0.21.0",
+			enablePathways:      true,
+			omitAcceleratorType: true,
+		})
+		if len(errs) != 1 || !strings.Contains(errs[0], "accelerator_type must be set") {
+			t.Fatalf("expected accelerator_type precondition error, got: %v", errs)
+		}
+	})
 }
 
 type rbacClusterRoleDoc struct {

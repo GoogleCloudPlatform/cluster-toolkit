@@ -140,7 +140,7 @@ def update_kueue_setup(new_locks):
             if not flavor_exists:
                 cq_index = docs.index(cq_doc)
                 docs.insert(cq_index, {
-                    "apiVersion": "kueue.x-k8s.io/v1beta1",
+                    "apiVersion": "kueue.x-k8s.io/v1beta2",
                     "kind": "ResourceFlavor",
                     "metadata": {"name": new_flavor_name}
                 })
