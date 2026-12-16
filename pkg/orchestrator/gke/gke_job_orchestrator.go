@@ -23,6 +23,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"net/url"
 	"strings"
+	"sync"
 
 	"k8s.io/client-go/dynamic"
 )
@@ -463,4 +464,69 @@ func (g *GKEOrchestrator) printSubmissionLinks(job orchestrator.JobDefinition) {
 	if job.Pathways.DeploySPS {
 		logging.Info("SPS instance %s submitted. Endpoint: %s", job.WorkloadName, fmt.Sprintf(spsEndpointFormat, job.WorkloadName))
 	}
+}
+
+var registerProvidersOnce sync.Once
+
+func init() {
+	RegisterProviders()
+}
+
+// RegisterProviders registers the GKE orchestrator provider once.
+func RegisterProviders() {
+	registerProvidersOnce.Do(func() {
+		orchestrator.RegisterProvider(orchestrator.ProviderSpec{
+			Type:           orchestrator.TypeGKE,
+			Prerequisites:  []orchestrator.PrereqKind{orchestrator.PrereqGKE},
+			ResolveContext: resolveGKEContext,
+			Probe:          detectGKE,
+			Factory:        newDetectedOrchestrator,
+		})
+	})
+}
+
+func newDetectedOrchestrator(_ orchestrator.Detection) orchestrator.JobOrchestrator {
+	return NewGKEOrchestrator()
+}
+
+func gkeGuidance() k8s.Guidance {
+	return k8s.Guidance{
+		ClusterKind:            "GKE cluster",
+		CancelCommand:          formatGKECancelCommand,
+		WorkloadConsoleURL:     gkeWorkloadConsoleURL,
+		MainOnlyLogsNotice:     gkeMainOnlyLogsNotice,
+		TooManyLogStreamsError: gkeTooManyLogStreamsError,
+	}
+}
+
+func formatGKECancelCommand(name, clusterName, location, projectID, ns string) string {
+	parts := []string{"gcluster", "job", "cancel", name}
+	if c := strings.TrimSpace(clusterName); c != "" {
+		parts = append(parts, "--cluster", c)
+	}
+	if l := strings.TrimSpace(location); l != "" {
+		parts = append(parts, "--location", l)
+	}
+	if p := strings.TrimSpace(projectID); p != "" {
+		parts = append(parts, "--project", p)
+	}
+	if trimmedNS := strings.TrimSpace(ns); trimmedNS != "" {
+		parts = append(parts, "--gke-namespace", trimmedNS)
+	}
+	return strings.Join(parts, " ")
+}
+
+func gkeWorkloadConsoleURL(clusterName, location, projectID, _, workloadName string) string {
+	return fmt.Sprintf("https://console.cloud.google.com/kubernetes/workload/gke/%s/%s/details/%s?project=%s",
+		location, clusterName, workloadName, projectID)
+}
+
+func gkeMainOnlyLogsNotice(name, namespace string, opts orchestrator.LogsOptions, podCount, _ int, _ bool) string {
+	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
+	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, use the Google Cloud Console:\n%s", podCount, k8s.MaxLogRequests, consoleURL)
+}
+
+func gkeTooManyLogStreamsError(name, namespace string, opts orchestrator.LogsOptions, podCount, _ int, _ bool) error {
+	consoleURL := getCloudConsoleLogsURL(opts.ProjectID, opts.ClusterLocation, opts.ClusterName, namespace, name)
+	return fmt.Errorf("job '%s' has %d pods matching logs query, which exceeds the max fetch limit (%d). Please view logs directly in the Google Cloud Console:\n%s", name, podCount, k8s.MaxLogRequests, consoleURL)
 }
