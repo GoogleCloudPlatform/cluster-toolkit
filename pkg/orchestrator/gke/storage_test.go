@@ -4905,18 +4905,6 @@ func TestProcessMounts_GKEDryRunInspectsGCSFuseBackedPVC(t *testing.T) {
 	}
 }
 
-func assertErrContains(t *testing.T, err error, wantSubstrings ...string) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected error containing %q, got nil", wantSubstrings)
-	}
-	for _, want := range wantSubstrings {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error %q missing substring %q", err.Error(), want)
-		}
-	}
-}
-
 func testFilestoreIPResolver(ctx context.Context, projectID, location, nameOrIP string, isIP bool) (string, string, int64, error) {
 	return "10.0.0.2", "myinst", 1024, nil
 }
@@ -4968,10 +4956,10 @@ func TestFilestoreGateway_RBACParity(t *testing.T) {
 		ProjectID: "my-proj",
 		RawMounts: []string{"filestore://myinst/share;/data"},
 	})
-	assertErrContains(t, err, "returned no")
+	k8stest.AssertErrContains(t, err, "returned no")
 
 	_, _, err = sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{ProjectID: "my-proj"})
-	assertErrContains(t, err, "returned no")
+	k8stest.AssertErrContains(t, err, "returned no")
 	if wantCalls := []string{k8stest.NFSCanICmd, k8stest.NFSCanICmd}; !slices.Equal(mockDeny.Calls, wantCalls) {
 		t.Fatalf("mockDeny.Calls = %v, want %v", mockDeny.Calls, wantCalls)
 	}
@@ -5034,7 +5022,7 @@ func TestFilestoreGateway_ReleasedAndBoundPVLifecycle(t *testing.T) {
 			},
 		})
 		_, _, err := sm.ProcessMounts([]string{"filestore://myinst/share;/data"}, orchestrator.JobDefinition{})
-		assertErrContains(t, err,
+		k8stest.AssertErrContains(t, err,
 			`(for namespace "default")`,
 			`"1024Gi"`,
 			`"2048Gi"`,
@@ -5055,7 +5043,7 @@ func TestFilestoreGateway_SameJobCollision(t *testing.T) {
 		"filestore://myinst/my_share;/d1",
 		"filestore://myinst/my-share;/d2",
 	}, orchestrator.JobDefinition{})
-	assertErrContains(t, err,
+	k8stest.AssertErrContains(t, err,
 		"collides between distinct exports",
 		`"10.0.0.2:/my_share"`,
 		`"10.0.0.2:/my-share"`,
@@ -5111,7 +5099,7 @@ func TestFilestoreGateway_CrossJobExportCollision(t *testing.T) {
 				},
 			})
 			_, _, err := sm.ProcessMounts([]string{tc.mountSrc}, orchestrator.JobDefinition{})
-			assertErrContains(t, err,
+			k8stest.AssertErrContains(t, err,
 				`(for namespace "default")`,
 				tc.wantExisting,
 				tc.wantRequested,

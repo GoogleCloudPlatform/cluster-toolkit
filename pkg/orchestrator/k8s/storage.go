@@ -38,6 +38,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -134,9 +135,6 @@ func (s *MountBuildState) recordGatewayTarget(pvName, target string) error {
 				pvName, prevTarget, target)
 		}
 		return nil
-	}
-	if s.gatewayTargets == nil {
-		s.gatewayTargets = map[string]string{}
 	}
 	s.gatewayTargets[pvName] = target
 	return nil
@@ -490,7 +488,8 @@ func (sm *StorageManager) RenderNFSGateway(
 		ReadOnly:  pm.ReadOnly,
 	}
 
-	target := formatNFSExport(params.IP, "/"+strings.TrimLeft(params.Share, "/"))
+	params.Share = strings.TrimLeft(params.Share, "/")
+	target := formatNFSExport(params.IP, "/"+params.Share)
 	name, reused := state.VolumeNameFor(pvName, idx)
 	info.Name = name
 	if err := state.recordGatewayTarget(pvName, target); err != nil {
@@ -731,7 +730,7 @@ func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstru
 		return nil
 	}
 	deletePV := KubectlCommandLine(kubeContext, "delete", "pv", pvName)
-	if claimName != "" && claimNamespace != "" {
+	if len(validation.IsDNS1123Subdomain(claimName)) == 0 && len(validation.IsDNS1123Label(claimNamespace)) == 0 {
 		boundClaim := claimNamespace + "/" + claimName
 		deletePVC := KubectlCommandLine(kubeContext, "delete", "pvc", claimName, "-n", claimNamespace)
 		return fmt.Errorf(
@@ -740,15 +739,22 @@ func checkGatewayPVClaimRef(pvName, pvcName, ns string, obj *unstructured.Unstru
 				"or pre-provision a PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\"",
 			pvName, boundClaim, ns, pvcName, boundClaim, deletePVC, deletePV)
 	}
-	refDesc := fmt.Sprintf("namespace %q (empty claimRef.name)", claimNamespace)
-	if claimName != "" {
-		refDesc = fmt.Sprintf("PersistentVolumeClaim %q (missing claimRef.namespace)", claimName)
-	}
 	return fmt.Errorf(
-		"gateway PV %q already exists with a partial spec.claimRef for %s, so it cannot be claimed by %s/%s. "+
+		"gateway PV %q already exists with %s, so it cannot be claimed by %s/%s. "+
 			"Once it is no longer needed, delete the PV (`%s`), "+
 			"or pre-provision a PersistentVolumeClaim and mount it with --mount \"<pvc-name>;<dest>\"",
-		pvName, refDesc, ns, pvcName, deletePV)
+		pvName, describeInvalidClaimRef(claimNamespace, claimName), ns, pvcName, deletePV)
+}
+
+func describeInvalidClaimRef(claimNamespace, claimName string) string {
+	switch {
+	case claimName != "" && claimNamespace != "":
+		return fmt.Sprintf("an invalid spec.claimRef target %q/%q", claimNamespace, claimName)
+	case claimName != "":
+		return fmt.Sprintf("a partial spec.claimRef for PersistentVolumeClaim %q (missing claimRef.namespace)", claimName)
+	default:
+		return fmt.Sprintf("a partial spec.claimRef for namespace %q (empty claimRef.name)", claimNamespace)
+	}
 }
 
 func parseExistingAndRenderedGatewayPV(obj *unstructured.Unstructured, pvName, renderedYAML string) (existing, rendered existingGatewayPV, err error) {

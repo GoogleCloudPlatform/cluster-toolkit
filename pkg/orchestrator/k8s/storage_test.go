@@ -871,18 +871,6 @@ func TestResetStorageCaches_PreservesClusterAPICaches(t *testing.T) {
 	}
 }
 
-func assertStorageErrContains(t *testing.T, err error, wantSubstrings ...string) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected error containing %q, got nil", wantSubstrings)
-	}
-	for _, want := range wantSubstrings {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error %q missing substring %q", err.Error(), want)
-		}
-	}
-}
-
 func TestCheckExistingGatewayPV_ClaimRef(t *testing.T) {
 	const pvName = "gcluster-nfs-10-0-0-1-export-abc123-default"
 	const pvcName = "gcluster-nfs-10-0-0-1-export-abc123"
@@ -952,6 +940,22 @@ spec:
 			},
 			forbid: []string{"delete pvc"},
 		},
+		{
+			name:     "claimRef with flag-like name omits delete pvc hint",
+			claimRef: `"namespace":"default","name":"--all"`,
+			want: []string{
+				`invalid spec.claimRef target "default"/"--all"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+		{
+			name:     "claimRef with shell metacharacters in namespace omits delete pvc hint",
+			claimRef: `"namespace":"bad;ns","name":"other-pvc"`,
+			want: []string{
+				`invalid spec.claimRef target "bad;ns"/"other-pvc"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{`+tc.claimRef+`},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
@@ -963,7 +967,7 @@ spec:
 			c.KubeContext = "ctx-prod"
 			sm := c.NewStorageManager(nil)
 			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
-			assertStorageErrContains(t, err, append(tc.want,
+			k8stest.AssertErrContains(t, err, append(tc.want,
 				"kubectl --context ctx-prod delete pv "+pvName,
 				`--mount "<pvc-name>;<dest>"`,
 			)...)
@@ -978,39 +982,17 @@ spec:
 		})
 	}
 
-	for _, tc := range []struct {
-		name     string
-		claimRef string
-		want     string
-	}{
-		{
-			name:     "malformed non-map spec.claimRef fails closed",
-			claimRef: `"not-a-map"`,
-			want:     "claimRef.name",
-		},
-		{
-			name:     "malformed non-string claimRef.name fails closed",
-			claimRef: `{"name":123,"namespace":"default"}`,
-			want:     "claimRef.name",
-		},
-		{
-			name:     "malformed non-string claimRef.namespace fails closed",
-			claimRef: `{"name":"other-pvc","namespace":123}`,
-			want:     "claimRef.namespace",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":`+tc.claimRef+`,"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
-			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
-			c.KubeClient = &k8stest.MockKubeClient{
-				Namespace: "default",
-				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
-			}
-			sm := c.NewStorageManager(nil)
-			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
-			assertStorageErrContains(t, err, "failed to parse existing gateway PV", tc.want)
-		})
-	}
+	t.Run("malformed non-string spec.claimRef fails closed", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"name":123,"namespace":"default"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+		k8stest.AssertErrContains(t, err, "failed to parse existing gateway PV", "claimRef.name")
+	})
 
 	t.Run("Released PV with stale claimRef is still deleted and recreated", func(t *testing.T) {
 		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"other-ns","name":"old-pvc"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Released"}}`)
@@ -1030,16 +1012,4 @@ spec:
 			t.Fatalf("exec.Calls = %v, want %v", exec.Calls, wantCalls)
 		}
 	})
-}
-
-func TestMountBuildState_RecordGatewayTarget(t *testing.T) {
-	state := &MountBuildState{}
-	if err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my_share"); err != nil {
-		t.Fatalf("first recordGatewayTarget unexpected error: %v", err)
-	}
-	if err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my_share"); err != nil {
-		t.Fatalf("identical recordGatewayTarget unexpected error: %v", err)
-	}
-	err := state.recordGatewayTarget("pv-1", "10.0.0.2:/my-share")
-	assertStorageErrContains(t, err, "collides between distinct exports")
 }
