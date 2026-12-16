@@ -457,7 +457,7 @@ class ApplicationViewSet(viewsets.ModelViewSet):
     serializer_class = ApplicationSerializer
 
 
-class SpackPackageViewSet(LoginRequiredMixin, viewsets.ViewSet):
+class SpackPackageViewSet(viewsets.ViewSet):
     """Download a list of Spack packages available"""
 
     permission_classes = (IsAuthenticated,)

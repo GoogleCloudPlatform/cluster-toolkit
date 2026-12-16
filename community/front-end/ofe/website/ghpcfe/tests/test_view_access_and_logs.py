@@ -680,6 +680,9 @@ class ApplicationViewsTests(unittest.TestCase):
 
     def test_spack_package_viewset_supports_session_and_token_auth(self):
         mod = self._load_applications()
+        self.assertFalse(
+            issubclass(mod.SpackPackageViewSet, _StubLoginRequiredMixin)
+        )
         self.assertEqual(
             list(mod.SpackPackageViewSet.authentication_classes),
             [_StubSessionAuthentication, _StubTokenAuthentication],
