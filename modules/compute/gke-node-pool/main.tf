@@ -55,7 +55,6 @@ locals {
     startswith(var.machine_type, "a4x-") ||
     startswith(var.machine_type, "a5x-") ||
     startswith(var.machine_type, "ct6e-") ||
-    startswith(var.machine_type, "tpu7-") ||
     startswith(var.machine_type, "tpu7x-")
   )
   is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
@@ -70,7 +69,6 @@ locals {
     "ct6e-standard-1t",
     "ct6e-standard-4t",
     "ct6e-standard-8t",
-    "tpu7-standard-4t",
     "tpu7x-standard-4t",
   ], var.machine_type)
   accelerator_network_profile_default = local.is_auto_share_supported_machine ? "auto-share" : "auto"
@@ -1198,7 +1196,7 @@ module "dranet_template_apply" {
 check "dranet_requirements" {
   assert {
     condition     = var.enable_dranet == true ? (local.is_dranet_compatible && local.is_dranet_supported_machine && local.is_dataplane_v2_enabled) : true
-    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/A4X/A5X/CT6E/TPU7/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
+    error_message = "DRANET is only supported on GKE version >= 1.34.1-gke.1829001, specific machine types (e.g. A3/A4/A4X/A5X/CT6E/TPU7X), and requires Dataplane V2 to be enabled on the cluster. Please disable enable_dranet or use a supported version, machine type, and Dataplane V2."
   }
 }
 

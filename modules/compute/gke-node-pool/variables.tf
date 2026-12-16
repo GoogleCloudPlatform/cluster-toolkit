@@ -639,7 +639,7 @@ variable "accelerator_network_profile" {
     Supported values are `"auto"` and `"auto-share"`. If null and `enable_dranet` is true, defaults to `"auto-share"`
     on supported existing RDMA GPU and TPU platforms (`a3-ultragpu-8g`, `a3-ultragpu-8g-nolssd`, `a4-highgpu-8g`,
     `a4-highgpu-8g-lowmem`, `a4x-highgpu-4g`, `a4x-highgpu-4g-nolssd`, `ct6e-standard-1t`, `ct6e-standard-4t`,
-    `ct6e-standard-8t`, `tpu7-standard-4t`, and `tpu7x-standard-4t`), and `"auto"` on all other DRANET-supported
+    `ct6e-standard-8t`, and `tpu7x-standard-4t`), and `"auto"` on all other DRANET-supported
     platforms (including newer shapes such as `a4x-maxgpu-4g-metal` and `a5x-highgpu-4g-metal` that already share the
     default VPC under `"auto"`, and `a3-highgpu-8g` / `a3-megagpu-8g` which must remain on `"auto"`).
     `"auto-share"` attaches secondary host/DCN gVNICs to GKE-managed subnetworks in the cluster's default VPC
@@ -669,10 +669,9 @@ variable "accelerator_network_profile" {
       "ct6e-standard-1t",
       "ct6e-standard-4t",
       "ct6e-standard-8t",
-      "tpu7-standard-4t",
       "tpu7x-standard-4t",
     ], var.machine_type)
-    error_message = "accelerator_network_profile 'auto-share' is only supported on a3-ultragpu-8g, a3-ultragpu-8g-nolssd, a4-highgpu-8g, a4-highgpu-8g-lowmem, a4x-highgpu-4g, a4x-highgpu-4g-nolssd, ct6e-standard-1t/4t/8t, tpu7-standard-4t, and tpu7x-standard-4t. Use 'auto' for newer platforms that share the default VPC by default (e.g., a4x-maxgpu-4g-metal, a5x-highgpu-4g-metal) and for a3-highgpu-8g / a3-megagpu-8g."
+    error_message = "accelerator_network_profile 'auto-share' is only supported on a3-ultragpu-8g, a3-ultragpu-8g-nolssd, a4-highgpu-8g, a4-highgpu-8g-lowmem, a4x-highgpu-4g, a4x-highgpu-4g-nolssd, ct6e-standard-1t/4t/8t, and tpu7x-standard-4t. Use 'auto' for newer platforms that share the default VPC by default (e.g., a4x-maxgpu-4g-metal, a5x-highgpu-4g-metal) and for a3-highgpu-8g / a3-megagpu-8g."
   }
 }
 
