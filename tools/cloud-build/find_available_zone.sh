@@ -496,6 +496,11 @@ if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
 		rm -f "${netapp_err_file}"
 		exit 1
 	fi
+	if [[ -z "${NETAPP_ZONES}" ]]; then
+		echo "ERROR: No NetApp locations returned." >&2
+		rm -f "${netapp_err_file}"
+		exit 1
+	fi
 
 	if NETAPP_QUOTA_INFO_JSON=$(gcloud beta quotas info list --service=netapp.googleapis.com --project="${PROJECT_ID}" \
 		--filter="quotaId=${NETAPP_QUOTA_ID}" --format="json" 2>"${netapp_err_file}"); then

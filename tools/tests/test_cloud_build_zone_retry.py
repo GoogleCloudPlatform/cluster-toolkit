@@ -1447,6 +1447,23 @@ esac
         )
         self.assertNotIn("Couldn't find a zone to deploy", res_loc_err.stdout + res_loc_err.stderr)
 
+        # Fail-fast when netapp locations list exits 0 with empty output.
+        res_loc_empty, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=[],
+        )
+        self.assertEqual(res_loc_empty.returncode, 1)
+        self.assertIn("ERROR: No NetApp locations returned.", res_loc_empty.stderr)
+        self.assertNotIn(
+            "Couldn't find a zone to deploy",
+            res_loc_empty.stdout + res_loc_empty.stderr,
+        )
+
         # Fail-open with WARN when quota or storage-pools API fails.
         res_quota_err, _ = self._run_find_available_zone(
             zones=["us-central1-b"],
