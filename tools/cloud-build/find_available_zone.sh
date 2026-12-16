@@ -452,9 +452,15 @@ fi
 SELECTED_ZONE=""
 SUCCESS=false
 
-declare -a PROVISIONING_MODELS=("SPOT")
-if [[ "${ENABLE_SPOT_FALLBACK:-false}" == "true" ]]; then
-	PROVISIONING_MODELS+=("STANDARD")
+# Probe STANDARD directly when a blueprint deploys on-demand nodes so Spot
+# availability does not mask On-Demand GCE_STOCKOUT.
+if [[ "${PROBE_STANDARD_ONLY:-false}" == "true" ]]; then
+	declare -a PROVISIONING_MODELS=("STANDARD")
+else
+	declare -a PROVISIONING_MODELS=("SPOT")
+	if [[ "${ENABLE_SPOT_FALLBACK:-false}" == "true" ]]; then
+		PROVISIONING_MODELS+=("STANDARD")
+	fi
 fi
 
 FILESTORE_ZONES=""
@@ -482,21 +488,11 @@ NETAPP_STORAGE_POOLS_JSON=""
 NETAPP_STORAGE_POOLS_FETCHED=""
 if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
 	echo "INFO: Fetching available NetApp Volumes locations and quota data..."
+	# gcloud netapp locations list returns location IDs without .metadata or
+	# SCALE_TYPE_SCALEOUT flags; OPTIONS_GCS_PATH must stay curated to verified zones.
 	netapp_err_file=$(mktemp)
-	if ! netapp_loc_json=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="json" 2>"${netapp_err_file}"); then
+	if ! NETAPP_ZONES=$(gcloud netapp locations list --project="${PROJECT_ID}" --format="value(locationId)" 2>"${netapp_err_file}"); then
 		echo "ERROR: Failed to fetch available NetApp locations: $(<"${netapp_err_file}")" >&2
-		rm -f "${netapp_err_file}"
-		exit 1
-	fi
-	if ! NETAPP_ZONES=$(jq -r '
-		.[]? |
-		select(
-			((.metadata?.supportedServiceLevels? // []) | index("FLEX") != null) and
-			((.metadata?.flexPerformanceTier? // "") != "LIMITED") and
-			(((.metadata?.supportedFlexPerformance? // []) | length == 0) or any((.metadata?.supportedFlexPerformance? // [])[]; . == "FLEX_PERFORMANCE_DEFAULT" or . == "FLEX_PERFORMANCE_CUSTOM"))
-		) | (.locationId // ((.name? // "") | split("/")[3]? // empty))
-	' <<<"${netapp_loc_json}" 2>"${netapp_err_file}"); then
-		echo "ERROR: Failed to parse NetApp locations JSON: $(<"${netapp_err_file}")" >&2
 		rm -f "${netapp_err_file}"
 		exit 1
 	fi
@@ -564,8 +560,8 @@ for PROVISIONING_MODEL in "${PROVISIONING_MODELS[@]}"; do
 		fi
 
 		if [[ "${CHECK_NETAPP:-false}" == "true" ]]; then
-			if ! echo "${NETAPP_ZONES}" | grep -Fx -q -e "${ZONE}" -e "${REGION}"; then
-				echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone or region."
+			if ! echo "${NETAPP_ZONES}" | grep -Fx -q -e "${ZONE}"; then
+				echo "INFO: Skipping ${ZONE} - NetApp Volumes not available in this zone."
 				continue
 			fi
 			if ! check_netapp_quota "${REGION}"; then

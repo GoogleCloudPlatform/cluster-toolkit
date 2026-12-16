@@ -100,7 +100,9 @@ steps:
               value: "mlgke"
             - name: OPTIONS_GCS_PATH
               value: "gs://hpc-ctk1357/mlgkeoptions.txt"
-            - name: ENABLE_SPOT_FALLBACK
+            # Blueprint provisions on-demand g2-standard-4 nodes; probe STANDARD directly
+            # so Spot availability does not mask On-Demand GCE_STOCKOUT.
+            - name: PROBE_STANDARD_ONLY
               value: "true"
             - name: REQUIRED_CPU_QUOTA
               value: "10"

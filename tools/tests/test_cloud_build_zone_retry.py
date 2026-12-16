@@ -1149,6 +1149,12 @@ spec:
         locations=None,
         quotas=None,
         pools=None,
+        locations_stderr="",
+        locations_rc=0,
+        quotas_stderr="",
+        quotas_rc=0,
+        pools_stderr="",
+        pools_rc=0,
     ):
         """Run find_available_zone.sh with a stubbed gcloud binary."""
         case_dir = tempfile.mkdtemp(dir=self.test_dir)
@@ -1156,19 +1162,29 @@ spec:
         os.makedirs(bin_dir)
 
         zones_file = os.path.join(case_dir, "zones.txt")
-        loc_file = os.path.join(case_dir, "locations.json")
+        loc_file = os.path.join(case_dir, "locations.txt")
+        loc_err = os.path.join(case_dir, "locations.err")
         quota_file = os.path.join(case_dir, "quotas.json")
+        quota_err = os.path.join(case_dir, "quotas.err")
         pools_file = os.path.join(case_dir, "pools.json")
+        pools_err = os.path.join(case_dir, "pools.err")
         log_file = os.path.join(case_dir, "gcloud.log")
 
         with open(zones_file, "w", encoding="utf-8") as f:
             f.write("\n".join(zones) + "\n")
         with open(loc_file, "w", encoding="utf-8") as f:
-            json.dump(locations or [], f)
+            if locations:
+                f.write("\n".join(locations) + "\n")
+        with open(loc_err, "w", encoding="utf-8") as f:
+            f.write(locations_stderr)
         with open(quota_file, "w", encoding="utf-8") as f:
             json.dump(quotas or [], f)
+        with open(quota_err, "w", encoding="utf-8") as f:
+            f.write(quotas_stderr)
         with open(pools_file, "w", encoding="utf-8") as f:
             json.dump(pools or [], f)
+        with open(pools_err, "w", encoding="utf-8") as f:
+            f.write(pools_stderr)
 
         gcloud_stub = os.path.join(bin_dir, "gcloud")
         with open(gcloud_stub, "w", encoding="utf-8") as f:
@@ -1180,13 +1196,19 @@ case "$*" in
     cat "{zones_file}"
     ;;
   "netapp locations list "*)
+    [[ -s "{loc_err}" ]] && cat "{loc_err}" >&2
     cat "{loc_file}"
+    exit {locations_rc}
     ;;
   "beta quotas info list "*)
+    [[ -s "{quota_err}" ]] && cat "{quota_err}" >&2
     cat "{quota_file}"
+    exit {quotas_rc}
     ;;
   "netapp storage-pools list "*)
+    [[ -s "{pools_err}" ]] && cat "{pools_err}" >&2
     cat "{pools_file}"
+    exit {pools_rc}
     ;;
   "compute instances bulk create "*)
     exit 0
@@ -1220,6 +1242,19 @@ esac
             NUM_NODES="1",
             MIN_NODES="1",
         )
+        for var in (
+            "EXCLUDE_ZONES",
+            "LUSTRE_EXCLUDE_ZONES",
+            "CHECK_FILESTORE",
+            "CHECK_LUSTRE",
+            "CHECK_NETAPP",
+            "REQUIRED_NETAPP_GB",
+            "REQUIRED_CPU_QUOTA",
+            "CPU_QUOTA_METRIC",
+            "ENABLE_SPOT_FALLBACK",
+            "PROBE_STANDARD_ONLY",
+        ):
+            env.pop(var, None)
         env.update(extra_env)
         res = subprocess.run(
             ["bash", script_path],
@@ -1258,47 +1293,14 @@ esac
         self.assertNotIn("--image-project=", log_x86)
 
     def test_find_available_zone_netapp_filtering_and_quota(self):
-        """NetApp FLEX location filtering and regional/zonal quota accounting."""
+        """NetApp exact-zone filtering, quota math, stderr isolation, and errors."""
+        # gcloud netapp locations list emits line-delimited IDs (no .metadata).
         locations = [
-            {
-                "locationId": "us-noflex",
-                "metadata": {"supportedServiceLevels": ["STANDARD"]},
-            },
-            {
-                "locationId": "us-limited",
-                "metadata": {
-                    "supportedServiceLevels": ["FLEX"],
-                    "flexPerformanceTier": "LIMITED",
-                },
-            },
-            {
-                "locationId": "us-badperf",
-                "metadata": {
-                    "supportedServiceLevels": ["FLEX"],
-                    "supportedFlexPerformance": ["FLEX_PERFORMANCE_UNSPECIFIED"],
-                },
-            },
-            {
-                "locationId": "us-zero",
-                "metadata": {
-                    "supportedServiceLevels": ["FLEX"],
-                    "supportedFlexPerformance": ["FLEX_PERFORMANCE_DEFAULT"],
-                },
-            },
-            {
-                "locationId": "us-full",
-                "metadata": {
-                    "supportedServiceLevels": ["FLEX"],
-                    "supportedFlexPerformance": ["FLEX_PERFORMANCE_DEFAULT"],
-                },
-            },
-            {
-                "locationId": "us-ok",
-                "metadata": {
-                    "supportedServiceLevels": ["FLEX"],
-                    "supportedFlexPerformance": ["FLEX_PERFORMANCE_CUSTOM"],
-                },
-            },
+            "us-regonly",
+            "us-zero-a",
+            "us-full-a",
+            "us-ok-a",
+            "us-ok-b",
         ]
         quotas = [
             {
@@ -1348,12 +1350,10 @@ esac
                 "capacityGib": "50000",
             },
         ]
-        res, _ = self._run_find_available_zone(
+        res, gcloud_log = self._run_find_available_zone(
             zones=[
                 "us-ok-a",
-                "us-noflex-a",
-                "us-limited-a",
-                "us-badperf-a",
+                "us-regonly-a",
                 "us-zero-a",
                 "us-full-a",
                 "us-ok-b",
@@ -1367,11 +1367,44 @@ esac
             locations=locations,
             quotas=quotas,
             pools=pools,
+            # Stderr warnings on exit 0 must not corrupt stdout IDs or JSON.
+            locations_stderr="WARNING: transient location warning\n",
+            quotas_stderr="WARNING: beta quota API notice\n",
+            pools_stderr="WARNING: The following locations were unreachable: asia-east9\n",
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("Deploying in ZONE: us-ok-b, MODEL: SPOT", res.stdout)
+        self.assertIn(
+            "Skipping us-regonly-a - NetApp Volumes not available in this zone.",
+            res.stdout,
+        )
         self.assertIn("for us-zero is explicitly 0", res.stdout)
-        self.assertIn("Insufficient NetApp quota (FLEX/FlexStoragePoolCapacityGiBPerRegion) in us-full", res.stdout)
+        self.assertIn(
+            "Insufficient NetApp quota (FLEX/FlexStoragePoolCapacityGiBPerRegion) in us-full",
+            res.stdout,
+        )
+        log_lines = gcloud_log.splitlines()
+        self.assertEqual(
+            log_lines.count(
+                "netapp locations list --project=test-project --format=value(locationId)"
+            ),
+            1,
+            gcloud_log,
+        )
+        self.assertEqual(
+            sum(
+                1
+                for line in log_lines
+                if "quotaId=FlexStoragePoolCapacityGiBPerRegion" in line
+            ),
+            1,
+            gcloud_log,
+        )
+        self.assertEqual(
+            sum(1 for line in log_lines if "--location=-" in line),
+            1,
+            gcloud_log,
+        )
 
         # All-negative quota (-1) represents unlimited capacity.
         res_unlim, _ = self._run_find_available_zone(
@@ -1381,12 +1414,7 @@ esac
                 "CHECK_NETAPP": "true",
                 "REQUIRED_NETAPP_GB": "6144",
             },
-            locations=[
-                {
-                    "locationId": "us-unlim",
-                    "metadata": {"supportedServiceLevels": ["FLEX"]},
-                }
-            ],
+            locations=["us-unlim-a"],
             quotas=[
                 {
                     "dimensionsInfos": [
@@ -1400,6 +1428,92 @@ esac
         )
         self.assertEqual(res_unlim.returncode, 0, res_unlim.stderr)
         self.assertIn("Deploying in ZONE: us-unlim-a, MODEL: SPOT", res_unlim.stdout)
+
+        # Fail-closed when netapp locations list exits non-zero.
+        res_loc_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations_stderr="ERROR: permission denied\n",
+            locations_rc=1,
+        )
+        self.assertEqual(res_loc_err.returncode, 1)
+        self.assertIn(
+            "ERROR: Failed to fetch available NetApp locations: ERROR: permission denied",
+            res_loc_err.stderr,
+        )
+        self.assertNotIn("Couldn't find a zone to deploy", res_loc_err.stdout + res_loc_err.stderr)
+
+        # Fail-open with WARN when quota or storage-pools API fails.
+        res_quota_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=["us-central1-b"],
+            quotas_stderr="ERROR: quota backend down\n",
+            quotas_rc=1,
+        )
+        self.assertEqual(res_quota_err.returncode, 0, res_quota_err.stderr)
+        self.assertIn("WARN: Failed to fetch NetApp quota info", res_quota_err.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-b, MODEL: SPOT", res_quota_err.stdout)
+
+        res_pools_err, _ = self._run_find_available_zone(
+            zones=["us-central1-b"],
+            extra_env={
+                "MACHINE_TYPE": "n2-standard-2",
+                "CHECK_NETAPP": "true",
+                "REQUIRED_NETAPP_GB": "6144",
+            },
+            locations=["us-central1-b"],
+            quotas=[
+                {
+                    "dimensionsInfos": [
+                        {
+                            "applicableLocations": ["us-central1"],
+                            "details": {"value": "25600"},
+                        }
+                    ]
+                }
+            ],
+            pools_stderr="ERROR: pools backend down\n",
+            pools_rc=1,
+        )
+        self.assertEqual(res_pools_err.returncode, 0, res_pools_err.stderr)
+        self.assertIn("WARN: Failed to list NetApp storage pools", res_pools_err.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-b, MODEL: SPOT", res_pools_err.stdout)
+
+    def test_find_available_zone_probe_standard_only(self):
+        """PROBE_STANDARD_ONLY=true skips SPOT and probes STANDARD directly."""
+        res, gcloud_log = self._run_find_available_zone(
+            zones=["us-central1-a"],
+            extra_env={
+                "MACHINE_TYPE": "g2-standard-4",
+                "PROBE_STANDARD_ONLY": "true",
+                "ENABLE_SPOT_FALLBACK": "true",
+            },
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Deploying in ZONE: us-central1-a, MODEL: STANDARD", res.stdout)
+        self.assertIn("--provisioning-model=STANDARD", gcloud_log)
+        self.assertIn("--on-host-maintenance=TERMINATE", gcloud_log)
+        self.assertNotIn("--provisioning-model=SPOT", gcloud_log)
+
+        for build_name in ("ml-gke.yaml", "ml-gke-e2e.yaml"):
+            _, job_cfg = self._render_build_job_yaml(build_name)
+            runner = next(
+                c
+                for c in job_cfg["spec"]["template"]["spec"]["containers"]
+                if c["name"] == "runner"
+            )
+            runner_env = {e["name"]: e["value"] for e in runner["env"]}
+            self.assertEqual(runner_env.get("PROBE_STANDARD_ONLY"), "true", build_name)
+            self.assertNotIn("ENABLE_SPOT_FALLBACK", runner_env, build_name)
 
     def test_gke_storage_build_pinned_to_us_central1_b(self):
         """gke-storage.yaml stays pinned to pre-existing pools in us-central1-b."""

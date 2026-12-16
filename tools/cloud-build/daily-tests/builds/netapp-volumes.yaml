@@ -114,6 +114,8 @@ steps:
               value: "1"
             - name: INSTANCE_PREFIX
               value: "netapp"
+            # Keep netappoptions.txt scoped to verified FLEX Unified SCALE_TYPE_SCALEOUT
+            # zones; find_available_zone.sh only validates zone presence and regional FLEX quota.
             - name: OPTIONS_GCS_PATH
               value: "gs://hpc-ctk1357/netappoptions.txt"
             - name: ENABLE_SPOT_FALLBACK
