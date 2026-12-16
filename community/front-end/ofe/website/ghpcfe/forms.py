@@ -1117,6 +1117,15 @@ class FilestoreForm(forms.ModelForm):
 
         super().__init__(*args, **kwargs)
 
+        # The name is the gcluster deployment name and folder, so must be a
+        # valid GCP label value and resource name.
+        self.fields["name"].validators.append(RFC1035Validator(
+            63,
+            "Name must start with a lowercase letter, contain only lowercase "
+            "letters, digits and hyphens, not end with a hyphen, and be at "
+            "most 63 characters long",
+        ))
+
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(
             cloud_credential=creds

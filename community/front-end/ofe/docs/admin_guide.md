@@ -299,7 +299,10 @@ absolute):
 sudo -u gcluster bash -c 'cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/vpcs/vpc_<id> && GOOGLE_APPLICATION_CREDENTIALS="$PWD/cloud_credentials" terraform destroy'
 ```
 
-Then delete the network in the portal.
+The portal offers *Delete* only for destroyed networks, and this one is still
+shown as *Managed* (or *Unknown*). Remove its record by opening
+`/vpc/delete/<id>` on the portal, or under *Virtual networks* in the Django
+Admin site.
 
 ### Import an existing VPC
 

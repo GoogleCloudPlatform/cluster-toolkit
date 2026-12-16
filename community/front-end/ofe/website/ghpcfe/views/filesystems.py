@@ -265,7 +265,8 @@ class FilesystemTFLogView(StreamingFileView):
     def get_file_info(self):
         fs_id = self.kwargs.get("pk")
         fs = get_object_or_404(Filesystem, pk=fs_id)
-        return TerraformLogFile(prefix=cm_fs.get_terraform_dir(fs))
+        return TerraformLogFile(prefix=cm_fs.get_terraform_dir(fs),
+                                base_dir=cm_fs.get_base_dir(fs))
 
 
 class BackendDestroyFilesystem(BackendAsyncView):

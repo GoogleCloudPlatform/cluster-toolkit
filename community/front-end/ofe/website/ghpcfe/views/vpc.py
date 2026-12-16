@@ -410,7 +410,9 @@ class VPCDeleteView(SuperUserRequiredMixin, DeleteView):
         context["navtab"] = "vpc"
         return context
 
-    def delete(self, *args, **kwargs):
+    def form_valid(self, form):
+        # Django 4+ DeleteView deletes in form_valid; an overridden delete()
+        # is not called on POST.
         vpc = VirtualNetwork.objects.get(pk=self.kwargs["pk"])
         if vpc.in_use():
             messages.add_message(
@@ -545,6 +547,23 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
 # Other supporting views
 
 
+# States a managed VPC can be deployed or destroyed from: not while another
+# deploy or destroy runs ("cm", "dm"), nor once destroyed ("xm").
+_IDLE_VPC_STATES = ("nm", "m", "um")
+
+
+def _claim_vpc(vpc, new_state):
+    """Atomically move vpc from an idle state to new_state, so two requests
+    (a double click, or Destroy while a deploy runs) cannot both start. On
+    success vpc is reloaded; False if another operation holds it."""
+    claimed = VirtualNetwork.objects.filter(
+        pk=vpc.pk, cloud_state__in=_IDLE_VPC_STATES,
+    ).update(cloud_state=new_state)
+    if claimed:
+        vpc.refresh_from_db()
+    return bool(claimed)
+
+
 class BackendCreateVPC(BackendAsyncView):
     """A view to make async call to create a new VirtualNetwork"""
 
@@ -581,8 +600,12 @@ class BackendStartVPC(BackendAsyncView):
                 "Cannot deploy - this VPC is not managed by OFE",
             )
             return None
-        vpc.cloud_state = "cm"
-        vpc.save()
+        if not _claim_vpc(vpc, "cm"):
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot deploy - another operation on this VPC is running",
+            )
+            return None
         return (vpc,)
 
     def cmd(self, unused_task_id, unused_token, vpc):
@@ -623,24 +646,34 @@ class BackendDestroyVPC(BackendAsyncView):
                 "Cannot destroy - VPC is still referenced by other resources "
                 "(see below)",
             )
-        else:
-            vpc.cloud_state = "dm"
+            return None
+        previous_state = vpc.cloud_state
+        if not _claim_vpc(vpc, "dm"):
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot destroy - another operation on this VPC is running",
+            )
+            return None
+        return (vpc, previous_state)
+
+    def cmd(self, unused_task_id, unused_token, vpc, previous_state):
+
+        if vpc.in_use():
+            # Something started using the network since Destroy was
+            # requested: leave it as it was rather than "Destroying".
+            vpc.cloud_state = previous_state
             vpc.save()
-        return (vpc,)
-
-    def cmd(self, unused_task_id, unused_token, vpc):
-
-        if not vpc.in_use():
-            try:
-                destroy_vpc(vpc)
-                vpc.cloud_state = "xm"
-                vpc.save()
-            except Exception as err: # pylint: disable=broad-except
-                messages.add_message(
-                    self.request,
-                    messages.ERROR,
-                    f"Cannot destroy VPC - unexpected error ({err})",
-                )
+            return
+        try:
+            destroy_vpc(vpc)
+            vpc.cloud_state = "xm"
+            vpc.save()
+        except Exception as err: # pylint: disable=broad-except
+            messages.add_message(
+                self.request,
+                messages.ERROR,
+                f"Cannot destroy VPC - unexpected error ({err})",
+            )
 
     async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""

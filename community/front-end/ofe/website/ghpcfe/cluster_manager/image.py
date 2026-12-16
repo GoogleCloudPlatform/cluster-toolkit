@@ -21,7 +21,6 @@ import logging
 import json
 import os
 import re
-import subprocess
 from django.conf import settings
 from google.api_core.exceptions import NotFound
 from google.cloud import compute_v1
@@ -128,11 +127,13 @@ class ImageBackend:
                 # A failed Packer build can leave builder-env (network, NAT)
                 # up.
                 self._destroy_builder_env()
-        except Exception:
-            # e.g. gcluster missing. A built image stays ready: only its
-            # builder's cleanup failed.
+        except Exception as err:
+            # A built image stays ready: only its builder's cleanup failed.
+            # run_gcluster has logged a failed command's output.
             if self.image.status not in ("r", "e"):
                 self.update_image_status("e")
+            logger.error("Building image %s failed", self.image.id,
+                         exc_info=err)
             raise
 
     # Image.status -> CloudResource.cloud_state, so images report their
@@ -271,54 +272,31 @@ class ImageBackend:
             raise
 
     def _run_ghpc(self):
-        try:
-            logger.info(f"Invoking gcluster create for the image {self.image.id}")
-            utils.run_gcluster(
-                self.image_dir, "create", "image.yaml", "-w",
-                "--validation-level", "WARNING",
-                credentials_file=self.credentials_file,
-            )
-        except subprocess.CalledProcessError as cpe:
-            self.update_image_status("e")
-            logger.error(f"gcluster create failed for image {self.image.id}", exc_info=cpe)
-            raise
+        logger.info(f"Invoking gcluster create for the image {self.image.id}")
+        utils.run_gcluster(
+            self.image_dir, "create", "image.yaml", "-w",
+            "--validation-level", "WARNING",
+            credentials_file=self.credentials_file,
+        )
 
     def _create_image(self):
         """Deploy both groups: the builder network, then the Packer build."""
-        try:
-            logger.info(f"Invoking gcluster deploy for the image {self.image.id}")
-            utils.run_gcluster(
-                self.image_dir, "deploy", self.blueprint_name, "--auto-approve",
-                credentials_file=self.credentials_file,
-            )
-            self.update_image_status("r")
-        except subprocess.CalledProcessError as cpe:
-            self.update_image_status("e")
-            logger.error(f"gcluster deploy failed for image {self.image.id}", exc_info=cpe)
-            if cpe.stdout:
-                logger.info("gcluster output:\n%s\n",
-                            cpe.stdout.decode("utf-8", errors="replace"))
-            raise
+        logger.info(f"Invoking gcluster deploy for the image {self.image.id}")
+        utils.run_gcluster(
+            self.image_dir, "deploy", self.blueprint_name, "--auto-approve",
+            credentials_file=self.credentials_file,
+        )
+        self.update_image_status("r")
 
     def _destroy_builder_env(self):
         """Destroy the builder network (gcluster keeps Packer images)."""
         if not (self.image_dir / self.blueprint_name).is_dir():
             return
-        try:
-            logger.info(f"Invoking gcluster destroy for the image {self.image.id}")
-            utils.run_gcluster(
-                self.image_dir, "destroy", self.blueprint_name, "--auto-approve",
-                credentials_file=self.credentials_file,
-            )
-        except subprocess.CalledProcessError as cpe:
-            # A built image stays usable: only its cleanup failed.
-            if self.image.status != "r":
-                self.update_image_status("e")
-            logger.error(f"gcluster destroy failed for image {self.image.id}", exc_info=cpe)
-            if cpe.stdout:
-                logger.info("gcluster output:\n%s\n",
-                            cpe.stdout.decode("utf-8", errors="replace"))
-            raise
+        logger.info(f"Invoking gcluster destroy for the image {self.image.id}")
+        utils.run_gcluster(
+            self.image_dir, "destroy", self.blueprint_name, "--auto-approve",
+            credentials_file=self.credentials_file,
+        )
 
     def delete_image(self):
         project_id = json.loads(self.image.cloud_credential.detail)["project_id"]

@@ -740,13 +740,11 @@ class ClusterInfo:
 
         except subprocess.CalledProcessError as err:
             # We can error during provisioning, in which case Terraform
-            # doesn't tear things down. Either gcluster deploy failed (its
-            # output is in stdout) or reading the state back did (stderr).
+            # doesn't tear things down. Either gcluster deploy failed
+            # (run_gcluster logged its output) or reading the state back did
+            # (stderr).
             logger.error("Deploying cluster %s failed", self.cluster.id,
                          exc_info=err)
-            if err.stdout:
-                logger.info("gcluster output:\n%s\n",
-                            err.stdout.decode("utf-8", errors="replace"))
             if err.stderr:
                 logger.info("stderr:\n%s\n",
                             err.stderr.decode("utf-8", errors="replace"))
@@ -805,9 +803,6 @@ class ClusterInfo:
             self.cluster.save(update_fields=["status", "cloud_state"])
             logger.error("Destroying cluster %s failed", self.cluster.id,
                          exc_info=err)
-            if isinstance(err, subprocess.CalledProcessError) and err.stdout:
-                logger.info("gcluster output:\n%s\n",
-                            err.stdout.decode("utf-8", errors="replace"))
             raise
 
         # The cluster is gone; its C2 subscription is only bookkeeping, so a
@@ -828,7 +823,11 @@ class ClusterInfo:
         if self.cluster.cloud_state != "nm":
             return False
         deploy_dir = self._gcluster_deploy_dir()
-        if deploy_dir and (self.cluster_dir / deploy_dir).exists():
+        if not deploy_dir:
+            # No deployment name, so gcluster never deployed it (the
+            # cluster's form was never saved).
+            return True
+        if (self.cluster_dir / deploy_dir).exists():
             return False
         try:
             log = (self.cluster_dir / utils.GCLUSTER_LOG).read_text(
