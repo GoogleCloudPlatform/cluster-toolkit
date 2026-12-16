@@ -45,27 +45,35 @@ locals {
     file(local.kueue_default_config_template)
   ) : ""
 
+  kueue_user_config_is_template = (
+    try(var.kueue.config_path, null) != null && var.kueue.config_path != "" && (
+      can(regex("\\.tftpl(_[0-9a-f]{10})?$", var.kueue.config_path)) ||
+      (var.kueue.config_template_vars != null && length(var.kueue.config_template_vars) > 0)
+    )
+  )
+
   kueue_user_config_content = (local.install_kueue && var.kueue.config_path != "" && var.kueue.config_path != null) ? (
-    endswith(var.kueue.config_path, ".tftpl") || (var.kueue.config_template_vars != null && length(var.kueue.config_template_vars) > 0) ?
+    local.kueue_user_config_is_template ?
     templatefile(var.kueue.config_path, local.kueue_config_template_vars) :
     file(var.kueue.config_path)
   ) : ""
 
-  kueue_user_config_file_exists = (
+  kueue_config_uses_removed_v1beta1 = (
     local.install_kueue &&
     try(var.kueue.config_path, null) != null &&
     var.kueue.config_path != "" &&
+    module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal &&
     fileexists(var.kueue.config_path)
+    ? anytrue([
+      for doc in split("\n---", (
+        local.kueue_user_config_is_template
+        ? try(templatefile(var.kueue.config_path, local.kueue_config_template_vars), file(var.kueue.config_path))
+        : file(var.kueue.config_path)
+      )) : try(yamldecode(trimspace(doc)).apiVersion, "") == "kueue.x-k8s.io/v1beta1"
+      if trimspace(doc) != ""
+    ])
+    : false
   )
-  kueue_user_config_raw_docs = (
-    local.kueue_user_config_file_exists && module.kueue_dra_exclude_device_classes_check.is_greater_than_or_equal
-    ? [for doc in split("\n---", local.kueue_user_config_content) : try(yamldecode(trimspace(doc)), null) if trimspace(doc) != ""]
-    : []
-  )
-  kueue_config_uses_removed_v1beta1 = anytrue([
-    for doc in local.kueue_user_config_raw_docs :
-    try(doc.apiVersion, "") == "kueue.x-k8s.io/v1beta1"
-  ])
 
   kueue_config_content = local.kueue_user_config_content != "" ? local.kueue_user_config_content : local.kueue_default_config_content
 
@@ -259,11 +267,6 @@ locals {
     "netdev.google.com",
     "compute-domain-default-channel.nvidia.com",
   ]
-  kueue_has_extra_base_feature_gates = (
-    local.kueue_disable_dra_gates ||
-    local.kueue_disable_v021_dra_dependents ||
-    local.kueue_enable_dra_exclude_gate
-  )
   kueue_base_feature_gates = concat(
     local.kueue_base_helm_values.controllerManager.featureGates,
     [
@@ -288,6 +291,9 @@ locals {
     local.kueue_enable_dra_exclude_gate ? [
       { name = "KueueDRAExcludeDeviceClasses", enabled = true },
     ] : []
+  )
+  kueue_has_extra_base_feature_gates = (
+    length(local.kueue_base_feature_gates) > length(local.kueue_base_helm_values.controllerManager.featureGates)
   )
   kueue_merged_feature_gates = concat(
     [
@@ -489,7 +495,7 @@ resource "terraform_data" "kueue_validations" {
     }
     precondition {
       condition     = !local.kueue_config_uses_removed_v1beta1
-      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. Migrate those manifests to 'kueue.x-k8s.io/v1beta2' before upgrading to Kueue >= 0.21.0."
+      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. For existing < 0.21.0 clusters, migrate these manifests to 'kueue.x-k8s.io/v1beta2', pin kueue.version = \"0.19.6\", and deploy first so the stored kueue-config Helm release is upgraded before upgrading to Kueue >= 0.21.0."
     }
     precondition {
       condition     = !local.install_kueue || local.kueue_helm_values_path == "" || local.kueue_helm_values_file_exists
