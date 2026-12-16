@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import json
-import shutil
 import os
+import shutil
+import signal
 import subprocess
 import sys
-import yaml
+import threading
 import uuid
 import verify_cluster_director_export
+import yaml
 
 class Deployment:
     def __init__(self, blueprint: str):
@@ -68,6 +71,65 @@ class Deployment:
         self.deployment_name = self.generate_uniq_deployment_name()
         self.project_id, self.username = self.get_posixAccount_info()
 
+    def _run_gcluster(self, cmd):
+        """Run gcluster in a new session and forward SIGTERM/SIGINT to it.
+
+        A new session prevents interactive Ctrl-C from delivering a duplicate SIGINT.
+        Wait for gcluster to flush Terraform state locks, then re-raise the signal
+        using the restored handler.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            subprocess.run(cmd, check=True, cwd=self.workspace)
+            return
+
+        proc = None
+        received_signal = None
+        forwarded = False
+
+        def _send(signum):
+            nonlocal forwarded
+            if proc is not None and proc.poll() is None:
+                forwarded = True
+                with contextlib.suppress(ProcessLookupError):
+                    if signum == signal.SIGINT and hasattr(os, "killpg"):
+                        os.killpg(proc.pid, signum)
+                    else:
+                        proc.send_signal(signum)
+
+        def _forward_signal(signum, _frame):
+            nonlocal received_signal
+            if received_signal is None:
+                received_signal = signum
+            _send(signum)
+
+        prev = {
+            sig: signal.signal(sig, _forward_signal)
+            for sig in (signal.SIGTERM, signal.SIGINT)
+            if signal.getsignal(sig) != signal.SIG_IGN
+        }
+        returncode = None
+        try:
+            if received_signal is None:
+                proc = subprocess.Popen(cmd, cwd=self.workspace, start_new_session=True)
+                if received_signal is not None and not forwarded:
+                    _send(received_signal)
+                returncode = proc.wait()
+        finally:
+            try:
+                if proc is not None and proc.poll() is None:
+                    _send(signal.SIGTERM)
+                    proc.wait()
+            finally:
+                for sig, handler in prev.items():
+                    signal.signal(sig, handler)
+
+        if received_signal is not None:
+            signal.raise_signal(received_signal)
+
+        if returncode != 0:
+            code = returncode if returncode is not None else -int(received_signal)
+            raise subprocess.CalledProcessError(code, cmd)
+
     def create_blueprint(self):
         cmd = [
               "./gcluster",
@@ -84,7 +146,7 @@ class Deployment:
               "-w"
           ]
 
-        subprocess.run(cmd, check=True, cwd=self.workspace)
+        self._run_gcluster(cmd)
 
     def compress_blueprint(self):        
         cmd = [
@@ -130,7 +192,7 @@ class Deployment:
         if self.export_to_cluster_director is not True:
             cmd.append("--export-to-cluster-director=false")
 
-        subprocess.run(cmd, check=True, cwd=self.workspace)
+        self._run_gcluster(cmd)
         if self.export_to_cluster_director is True:
             self._cd_export_state = verify_cluster_director_export.verify_exported(
                 os.path.join(self.workspace, self.deployment_name),
@@ -164,7 +226,7 @@ class Deployment:
               "--auto-approve"
           ]
 
-        subprocess.run(cmd, check=True, cwd=self.workspace)
+        self._run_gcluster(cmd)
         if self.export_to_cluster_director is True and self._cd_export_state:
             verify_cluster_director_export.verify_deleted(
                 depl_path,
