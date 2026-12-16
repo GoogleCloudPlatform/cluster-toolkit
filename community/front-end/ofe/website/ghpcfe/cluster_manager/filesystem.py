@@ -96,10 +96,13 @@ def create_filesystem(fs: Filesystem) -> None:
         raise NotImplementedError("No support yet for this filesystem")
 
 
-def start_filesystem(fs: Filesystem) -> None:
-    """`gcluster create` and `gcluster deploy` the filesystem's blueprint."""
+def start_filesystem(fs: Filesystem, previous_state=None) -> None:
+    """`gcluster create` and `gcluster deploy` the filesystem's blueprint.
+
+    previous_state is the cloud_state before the caller claimed the
+    filesystem for this deploy (CloudResource.claim), if it did."""
     # A re-apply's Filestore exists already, whatever fails this time.
-    had_resources = fs.cloud_state in ("m", "um")
+    had_resources = (previous_state or fs.cloud_state) in ("m", "um")
     fs.cloud_state = "cm"
     fs.save()
     deploying = False
@@ -111,8 +114,7 @@ def start_filesystem(fs: Filesystem) -> None:
         utils.run_gcluster(base_dir, "create", "filesystem.yaml", "-w",
                            credentials_file=creds)
         deploying = True
-        utils.run_gcluster(base_dir, "deploy", fs.name, "--auto-approve",
-                           credentials_file=creds)
+        utils.deploy_deployment(base_dir, fs.name, fs.state_bucket, creds)
         # The Filestore exists now: keep it managed (Destroy offered) even
         # if reading its address back below fails.
         fs.cloud_id = f"network_storage_{fs.name}"

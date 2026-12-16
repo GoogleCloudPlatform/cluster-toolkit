@@ -952,33 +952,6 @@ class ClusterViewSet(viewsets.ModelViewSet):
             ]
         )
 
-    @action(
-        methods=["get"],
-        detail=True,
-        permission_classes=[IsAuthenticated],
-        url_path="filesystem.fact",
-        suffix=".fact",
-    )
-    def ansible_filesystem(self, request, unused_pk):
-        fs_type_translator = {
-            " ": "none",
-            "n": "nfs",
-            "e": "efs",
-            "l": "lustre",
-            "b": "beegfs",
-        }
-        cluster = self.get_object()
-        mounts = [
-            {
-                "path": mp.mount_path,
-                "src": mp.mount_source,
-                "fstype": fs_type_translator[mp.fstype],
-                "opts": mp.mount_options,
-            }
-            for mp in cluster.mount_points.all()
-        ]
-        return JsonResponse({"mounts": mounts})
-
 
 class InstancePricingViewSet(viewsets.ViewSet):
     """ModelviewSet providing GCP instance pricing"""
@@ -1137,13 +1110,31 @@ class BackendCreateCluster(BackendAsyncView):
         )
 
 
+def _claim_cluster(request, cluster_id, from_statuses, new_status, action):
+    """Atomically move a cluster from one of from_statuses to new_status, so
+    two requests (a double click, or Destroy while a deploy runs) cannot both
+    start an operation. The reloaded cluster, or None (with a message) if
+    another operation holds it."""
+    if Cluster.objects.filter(
+        pk=cluster_id, status__in=from_statuses,
+    ).update(status=new_status):
+        return Cluster.objects.get(pk=cluster_id)
+    messages.add_message(
+        request, messages.ERROR,
+        f"Cannot {action} - another operation on this cluster is running, "
+        f"or the cluster is not in a state that allows it",
+    )
+    return None
+
+
 class BackendReconfigureCluster(BackendAsyncView):
     """View to reconfigure the cluster."""
 
     @sync_to_async
     def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        return (cluster,)
+        cluster = _claim_cluster(self.request, cluster_id, ("r", "i"), "re",
+                                 "reconfigure")
+        return None if cluster is None else (cluster,)
 
     def cmd(self, unused_task_id, unused_token, cluster):
         ci = ClusterInfo(cluster)
@@ -1157,7 +1148,8 @@ class BackendReconfigureCluster(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Live Reconfigure the Cluster", *args)
+        if args is not None:
+            await self.create_task("Live Reconfigure the Cluster", *args)
         return HttpResponseRedirect(
             reverse("cluster-detail", kwargs={"pk": pk})
         )
@@ -1168,7 +1160,10 @@ class BackendStartCluster(BackendAsyncView):
 
     @sync_to_async
     def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
+        cluster = _claim_cluster(self.request, cluster_id, ("n", "e"), "c",
+                                 "deploy")
+        if cluster is None:
+            return None
         creds = cluster.cloud_credential.detail
         return (cluster, creds)
 
@@ -1184,7 +1179,8 @@ class BackendStartCluster(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Start Cluster", *args)
+        if args is not None:
+            await self.create_task("Start Cluster", *args)
         return HttpResponseRedirect(
             reverse("cluster-detail", kwargs={"pk": pk})
         )
@@ -1195,8 +1191,9 @@ class BackendDestroyCluster(BackendAsyncView):
 
     @sync_to_async
     def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        return (cluster,)
+        cluster = _claim_cluster(self.request, cluster_id,
+                                 ("r", "i", "s", "e"), "t", "destroy")
+        return None if cluster is None else (cluster,)
 
     def cmd(self, unused_task_id, unused_token, cluster):
         ci = ClusterInfo(cluster)
@@ -1210,7 +1207,8 @@ class BackendDestroyCluster(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Destroy Cluster", *args)
+        if args is not None:
+            await self.create_task("Destroy Cluster", *args)
         return HttpResponseRedirect(
             reverse("cluster-detail", kwargs={"pk": pk})
         )
@@ -1273,35 +1271,10 @@ class BackendClusterStatus(LoginRequiredMixin, generic.View):
         return JsonResponse(payload)
 
 
-class BackendAuthUserGCP(BackendAsyncView):
-    """Backend handler to authorise GCP users on the cluster"""
-
-    @sync_to_async
-    def get_orm(self, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        return cluster
-
-    def cmd(self, task_id, token, cluster, username):
-        # from ..cluster_manager.update_cluster import auth_user_gcloud
-        # auth_user_gcloud(cluster, token, username, task_id)
-        raise NotImplementedError()
-
-    async def get(self, request, pk):
-        """this will invoke the background tasks and return immediately"""
-        # Mixins don't yet work with Async views
-        if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
-        await self.test_user_access_to_cluster(request.user, pk)
-
-        cluster = await self.get_orm(pk)
-        record = await self.create_task(
-            "Auth User GCP", cluster, request.user.username
-        )
-        return JsonResponse({"taskid": record.id})
-
-
-class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
-    """Handler for stage 2 of the GCP user auth process"""
+class BackendAuthUserGCP(LoginRequiredMixin, generic.View):
+    """Backend for a user's "Authenticate to Google Cloud Storage" on a
+    cluster (cluster/user_auth_gcp.html): their jobs' gs:// copies run as
+    them, as the cluster's nodes have no Cloud Storage access of their own"""
 
     # Process - A "GET" to get started from user's browser
     #     This will send a C2 command to cluster to start the process
@@ -1309,24 +1282,25 @@ class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
     #     We use the 'Task' DB entry to inform client browser of new URL
     #     Client POSTs back to this class the verify key
     #     We use C2 to UPDATE to send to cluster
-    #     We get an ACK back from cluster, and delete the Task
-    #     Google side should update browser message to show completion
+    #     We get an ACK back from cluster, with its final status in the Task
+    #     The page shows that status, then deletes the Task
 
     def get(self, request, pk):
         cluster = get_object_or_404(Cluster, pk=pk)
         user = request.user
 
+        # JSON errors: the page's script shows them.
+        if not cluster.authorised_users.filter(pk=user.pk).exists():
+            return JsonResponse(
+                {"error": f"You are not an authorised user of cluster "
+                          f"{cluster.name}"}, status=403)
         try:
             user_uid = user.socialaccount_set.first().uid
         except AttributeError:
             # User doesn't have a Google SocialAccount.
-            messages.error(
-                request,
-                "You are not signed in with a Google Account. This is required",
-            )
-            return HttpResponseRedirect(
-                reverse("user-gcp-auth", kwargs={"pk": pk})
-            )
+            return JsonResponse(
+                {"error": "You are not signed in with a Google Account. "
+                          "This is required"}, status=400)
 
         logger.info(
             "Beginning User GCS authorization process for %s on %s",
@@ -1360,7 +1334,6 @@ class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
                     cluster_name,
                     message["exit_status"],
                 )
-                task.delete()
 
         message_data = {
             "login_uid": user_uid,
@@ -1382,7 +1355,8 @@ class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
         try:
             logger.debug("Received POST from browser for GCS Auth.")
             task_id = request.POST["task_id"]
-            task = get_object_or_404(Task, pk=task_id)
+            # Only the user who started it may finish it.
+            task = get_object_or_404(Task, pk=task_id, owner=request.user)
             comm_id = request.POST["comm_id"]
 
             verify_key = request.POST["verify_key"]

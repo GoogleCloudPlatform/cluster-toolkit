@@ -29,6 +29,14 @@ function startAuth() {
         var taskURL = "{% url 'api-tasks-list' %}"+taskId+"/";
         var commId = "";
         var count = 0;
+        // The cluster's final status (exit_status) is kept in the task
+        // until shown here; then the task is deleted.
+        function finish(data) {
+            status_text.innerText = data["status"];
+            start_button.disabled = data["exit_status"] == 0;
+            $.ajax({type: "DELETE", url: taskURL,
+                    headers: {'X-CSRFToken': $.cookie("csrftoken")}});
+        }
         function pollForURL() {
             $.getJSON(taskURL,
                 function(data) {
@@ -38,6 +46,10 @@ function startAuth() {
                     data = data["data"];
                     status_text.innerText=data["status"];
                     commId = data["comm_id"];
+                    if (data.hasOwnProperty("exit_status")) {
+                        finish(data);
+                        return;
+                    }
                     if (data.hasOwnProperty("verify_url")) {
                         var link = document.createElement('a');
                         status_text.insertAdjacentHTML('afterend', "<a href=\""+data["verify_url"]+"\" target=\"_blank\" class=\"card-link\" id=\"verify-link\">Click Here to Verify</a>");
@@ -94,15 +106,24 @@ function startAuth() {
                     console.log(data["data"]);
                     data = data["data"]
                     status_text.innerText=data["status"];
+                    if (data.hasOwnProperty("exit_status")) {
+                        document.getElementById('sendVerify').remove();
+                        document.getElementById('verify_key').remove();
+                        finish(data);
+                        return;
+                    }
                     setTimeout(pollForComplete, 1000);
                 })
                 .fail(function() {
-                    status_text.innerText="Complete.";
-                    document.getElementById('sendVerify').remove();
-                    document.getElementById('verify_key').remove();
+                    status_text.innerText="Lost contact with the authorization task. Please try again.";
+                    start_button.disabled = false;
                 });
         }
         pollForURL();
+    }).fail(function(xhr) {
+        var error = xhr.responseJSON && xhr.responseJSON["error"];
+        status_text.innerText = error || "Could not contact the cluster. Please try again.";
+        start_button.disabled = false;
     });
 }
 

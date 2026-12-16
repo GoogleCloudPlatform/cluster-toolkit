@@ -278,9 +278,9 @@ class ImageBackend:
     def _create_image(self):
         """Deploy both groups: the builder network, then the Packer build."""
         logger.info(f"Invoking gcluster deploy for the image {self.image.id}")
-        utils.run_gcluster(
-            self.image_dir, "deploy", self.blueprint_name, "--auto-approve",
-            credentials_file=self.credentials_file,
+        utils.deploy_deployment(
+            self.image_dir, self.blueprint_name, self.image.state_bucket,
+            self.credentials_file,
         )
         self.update_image_status("r")
 

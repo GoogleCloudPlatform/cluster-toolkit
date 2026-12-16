@@ -62,14 +62,8 @@ locals {
       description   = "Least-privilege permissions for the Slurm controller."
       project_roles = local.baseline_project_roles
       permissions = [
-        "compute.instances.create",
-        "compute.instances.delete",
         "compute.instances.get",
         "compute.instances.list",
-        "compute.instances.setLabels",
-        "compute.instances.setServiceAccount",
-        "compute.instances.setTags",
-        "compute.instances.start",
         "compute.instances.use",
         "compute.instanceTemplates.get",
         "compute.instanceTemplates.useReadOnly",
@@ -111,10 +105,20 @@ locals {
         "compute.resourcePolicies.list",
         "compute.resourcePolicies.delete",
       ]
-      # Lets the holder add SSH keys to a VM, so it is granted only through the
-      # name-scoped role. bulkInsert requires it even though the controller
-      # sets no metadata itself.
-      scoped_permissions             = ["compute.instances.setMetadata"]
+      # Granted only through the name-scoped role, on the cluster's own
+      # instances: everything that creates, deletes, starts or changes an
+      # instance, so the controller cannot touch any other VM in the project.
+      # setMetadata can add SSH keys to a VM; bulkInsert requires it even
+      # though the controller sets no metadata itself.
+      scoped_permissions = [
+        "compute.instances.create",
+        "compute.instances.delete",
+        "compute.instances.setLabels",
+        "compute.instances.setMetadata",
+        "compute.instances.setServiceAccount",
+        "compute.instances.setTags",
+        "compute.instances.start",
+      ]
       default_instance_name_prefixes = ["${local.slurm_cluster_name_default}-"]
       accepted_capabilities          = ["placement_policies", "public_ips", "mig", "mig_flex", "bigquery_load", "tpu_gce"]
       default_capabilities           = ["placement_policies"]

@@ -479,7 +479,9 @@ Each resource therefore keeps its state in a Cloud Storage bucket of its own,
 `ofe-<name>-<8 hex digits>-tfstate`, in the resource's project, rather than on
 the service machine's disk. The first deployment group of every blueprint TKFE
 writes, `buckets`, creates it, and destroying the resource deletes it last,
-with its contents. Each of the resource's other Terraform groups keeps its
+with its contents, and only once everything else has been destroyed: if any
+other group fails to destroy, the bucket, and the state of what is left, is
+kept for the next attempt. Each of the resource's other Terraform groups keeps its
 state there under the group's name (for example `primary/default.tfstate`).
 The bucket is versioned, so an earlier copy of a state file damaged by a crash
 part-way through an operation can be restored, and no cluster node can read
@@ -491,9 +493,12 @@ an earlier database's after the service machine is rebuilt.
 
 The `buckets` group's own state (which records only the bucket) is kept on
 the service machine, in the group's folder in the resource's run-time
-directory: state cannot be kept in a bucket the same group creates. If the
-service machine is lost, delete the bucket by hand once the resource is
-destroyed (see below).
+directory: state cannot be kept in a bucket the same group creates. TKFE
+also copies it into the bucket, as `buckets/terraform.tfstate`, after every
+deployment, and restores the local copy from there if it is lost (for
+example after a failed operation), so the bucket is never created twice or
+left behind. If the service machine itself is lost, delete the bucket by
+hand once the resource is destroyed (see below).
 
 A cluster's nodes boot from files delivered by Cluster Toolkit's
 `startup-script` module, one per node role: the role's setup scripts and, on
@@ -576,6 +581,35 @@ Do this before destroying the cluster's network: a network still used by
 running instances cannot be deleted. In general, destroy clusters,
 filesystems and image builders before the networks they use.
 
+### A resource's state bucket was deleted
+
+If a resource's state bucket is deleted outside TKFE, its *Destroy* fails
+with "The state bucket ... no longer exists", and the resources its state
+recorded may still exist. Buckets have Cloud Storage soft delete, so for 7
+days the bucket and the state files in it can be restored, after which
+*Destroy* works again. With the bucket's name from that message
+(`<bucket>`), and a `gcloud` login with `roles/storage.admin` in the
+resource's project:
+
+```shell
+TOKEN=$(gcloud auth print-access-token)
+API=https://storage.googleapis.com/storage/v1
+# The deleted bucket's generation
+curl -s -H "Authorization: Bearer ${TOKEN}" \
+  "${API}/b?project=<project>&softDeleted=true&prefix=<bucket>"
+curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
+  "${API}/b/<bucket>/restore?generation=<bucket generation>"
+# The state files: restore the newest generation of each name listed,
+# including buckets/terraform.tfstate
+curl -s -H "Authorization: Bearer ${TOKEN}" "${API}/b/<bucket>/o?softDeleted=true"
+curl -s -X POST -H "Authorization: Bearer ${TOKEN}" \
+  "${API}/b/<bucket>/o/<URL-encoded object name>/restore?generation=<generation>"
+```
+
+Recent `gcloud` releases can do the same with `gcloud storage buckets
+restore` and `gcloud storage restore`. After 7 days, or if soft delete is
+disabled, delete the resource's remaining resources by hand.
+
 ### A resource reports a stale state lock
 
 While Terraform works on a resource it holds a lock on that resource's state
@@ -637,6 +671,13 @@ and accrue costs.**
 To tear down the web interface and its hosting infrastructure, run
 directory `./teardown.sh` on the original client machine
 in the same directory that was used to deploy TKFE.
+
+Before destroying anything, the script lists the VMs, Filestore instances and
+Cloud Storage buckets in the FrontEnd's project that TKFE created and that
+still exist (those labelled `created_by=<deployment_name>-server`; a network
+is shown by its state bucket), and asks for confirmation if there are any.
+Resources in other projects, deployed with other credentials, are not
+listed.
 
 Note: If the -y flag is passed to the script, all user questions will be answered with "yes". This is intended for automated deployments where user input is not possible.
 

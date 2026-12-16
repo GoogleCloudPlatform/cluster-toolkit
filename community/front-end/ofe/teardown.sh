@@ -100,6 +100,37 @@ tfdestroy() {
 }
 
 ################################################################################
+# list_leftover_resources <project> <label value>
+#  - Prints the resources in <project> the FrontEnd created that still exist:
+#    VMs, Filestore instances and Cloud Storage buckets labelled
+#    created_by=<label value>. A network has no labels, but its state bucket
+#    has. Resources in other projects (other credentials) are not listed.
+#  - Returns 0 if any were found.
+#
+list_leftover_resources() {
+	local project=$1 label=$2 kind found=1 names name
+	local -a kinds=(
+		"VMs|gcloud compute instances list"
+		"Filestore instances|gcloud filestore instances list"
+		"Cloud Storage buckets|gcloud storage buckets list"
+	)
+	for kind in "${kinds[@]}"; do
+		# shellcheck disable=SC2086 # the command is split on purpose
+		names=$(${kind#*|} --project="${project}" \
+			--filter="labels.created_by=${label}" \
+			--format="value(name)" 2>/dev/null) || names="(could not list)"
+		if [[ -n ${names} ]]; then
+			echo "    ${kind%%|*}:"
+			while read -r name; do
+				echo "      ${name}"
+			done <<<"${names}"
+			found=0
+		fi
+	done
+	return "${found}"
+}
+
+################################################################################
 #
 
 # -- Exit on any errors
@@ -214,7 +245,34 @@ if [[ ! ${tname} ]]; then
 fi
 
 echo "  This will destroy the running FrontEnd: ${dname}"
-echo "  Please ensure all resources deployed by the FrontEnd have been deleted."
+echo ""
+
+# -- Resources the FrontEnd created that still exist. Their Terraform state
+#    is in each one's own state bucket, but the portal's records, and each
+#    state bucket's own Terraform state, are on the server: once it is gone
+#    they can only be removed by hand (docs/admin_guide.md, "Recovering
+#    resources after losing the service machine").
+#
+echo "  Looking for resources the FrontEnd created in ${project}..."
+if list_leftover_resources "${project}" "${dname}-server"; then
+	echo ""
+	echo "  Warning: the resources above still exist. Destroy them from the"
+	echo "           FrontEnd first (clusters, then filesystems and images,"
+	echo "           then networks), or remove them by hand afterwards."
+	echo "           Resources in other projects are not listed."
+	if [[ ${assume_yes} -ne 1 ]]; then
+		read -r -p "           Tear down the FrontEnd anyway? [y/N]: " ready
+		case "$ready" in
+		[Yy]*) ;;
+		*)
+			echo "Exiting."
+			exit 0
+			;;
+		esac
+	fi
+else
+	echo "  None found (resources in other projects are not listed)."
+fi
 echo ""
 if [[ ${assume_yes} -eq 1 ]]; then
 	echo "           -y flag passed. Proceeding anyway."

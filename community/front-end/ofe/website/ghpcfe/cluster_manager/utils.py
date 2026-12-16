@@ -93,13 +93,15 @@ def validate_spack_dir(path):
 # resource's own Cloud Storage bucket, holding the Terraform state of its
 # other groups (each under the group's name). The buckets group's own state is
 # local, in the deployment folder (gcluster keeps it across `create -w`):
-# state cannot live in a bucket its own group creates. Terraform creates the
-# bucket before any group that uses it and, as `gcluster destroy` goes through
-# the groups in reverse, deletes it last, with what is left in it
-# (force_destroy).
+# state cannot live in a bucket its own group creates. deploy_deployment
+# keeps a copy of it in the bucket (BUCKETS_STATE_COPY) and restores a lost
+# local copy from there. Terraform creates the bucket before any group that
+# uses it; destroy_deployment destroys the other groups first and the bucket
+# only once they all succeeded, with what is left in it (force_destroy).
 # gcluster must not create the state bucket itself, or the buckets group
 # would find it already there: run_gcluster sets GHPC_SKIP_BUCKET_CREATION.
 BUCKETS_GROUP = "buckets"
+BUCKETS_STATE_COPY = f"{BUCKETS_GROUP}/terraform.tfstate"
 _BUCKET_MODULE = "modules/file-system/cloud-storage-bucket"
 
 
@@ -110,7 +112,11 @@ def new_bucket_base(name):
     not contain "google"; with a suffix of up to 9 characters the name stays
     within the 63 allowed."""
     clean = re.sub(r"[^a-z0-9]+", "-", name.lower())
-    clean = re.sub(r"g[o0]{2}g[l1]e", "", clean).strip("-")[:40].strip("-")
+    # Until none is left: removing one can join its neighbours into another
+    # ("googooglegle").
+    while re.search(r"g[o0]{2}g[l1]e", clean):
+        clean = re.sub(r"g[o0]{2}g[l1]e", "-", clean)
+    clean = re.sub(r"-+", "-", clean).strip("-")[:40].strip("-")
     return f"ofe-{clean}-{secrets.token_hex(4)}" if clean else (
         f"ofe-{secrets.token_hex(4)}")
 
@@ -158,33 +164,109 @@ def state_bucket_exists(bucket, credentials_file):
     return True
 
 
+def deploy_deployment(base_dir, deployment, state_bucket, credentials_file):
+    """`gcluster deploy` a resource's deployment (after `gcluster create`).
+
+    The buckets group's local state is restored from its copy in the state
+    bucket if it was lost (otherwise the group would try to create the
+    bucket again, and fail), and copied there again afterwards, even if a
+    later group failed.
+    """
+    deployment_dir = Path(base_dir) / deployment
+    restore_buckets_state(base_dir, deployment_dir, state_bucket,
+                          credentials_file)
+    try:
+        run_gcluster(base_dir, "deploy", deployment, "--auto-approve",
+                     credentials_file=credentials_file)
+    finally:
+        save_buckets_state(base_dir, deployment_dir, state_bucket,
+                           credentials_file)
+
+
 def destroy_deployment(base_dir, deployment, state_bucket, credentials_file):
     """`gcluster destroy` a resource's deployment, its buckets last.
 
+    The buckets group is destroyed only once every other group has been:
+    gcluster goes on to the remaining groups after one fails, and deleting
+    the state bucket then would lose the state of what is left.
+
     If the state bucket was never created, no group that keeps its state
     there can have run, so only the buckets group (local state) is
-    destroyed, in case a failed attempt left anything. A state bucket the buckets group
-    created that no longer exists has taken the resource's state with it:
-    that is an error, not "nothing to destroy", as the resources it recorded
-    may still exist.
+    destroyed, in case a failed attempt left anything. A state bucket the
+    buckets group created that no longer exists has taken the resource's
+    state with it: that is an error, not "nothing to destroy", as the
+    resources it recorded may still exist.
     """
     deployment_dir = Path(base_dir) / deployment
     if state_bucket and state_bucket_exists(state_bucket, credentials_file):
-        run_gcluster(base_dir, "destroy", deployment, "--auto-approve",
-                     credentials_file=credentials_file)
+        restore_buckets_state(base_dir, deployment_dir, state_bucket,
+                              credentials_file)
+        run_gcluster(base_dir, "destroy", deployment, "--skip", BUCKETS_GROUP,
+                     "--auto-approve", credentials_file=credentials_file)
+        run_gcluster(base_dir, "destroy", deployment, "--only", BUCKETS_GROUP,
+                     "--auto-approve", credentials_file=credentials_file)
         return
     if _bucket_in_local_state(deployment_dir, state_bucket):
         message = (
             f"The state bucket {state_bucket} was created with this "
             f"deployment but no longer exists, so OFE has lost the "
-            f"Terraform state of {deployment} and cannot destroy it. Delete "
-            f"its resources in the Google Cloud console."
+            f"Terraform state of {deployment} and cannot destroy it. A "
+            f"bucket deleted in the last 7 days can be restored from soft "
+            f"delete, with its objects (see \"A resource's state bucket was "
+            f"deleted\" in docs/admin_guide.md); then Destroy again. "
+            f"Otherwise delete its resources in the Google Cloud console."
         )
         note_in_log(base_dir, message)
         raise RuntimeError(message)
     if deployment_dir.is_dir():
         run_gcluster(base_dir, "destroy", deployment, "--only", BUCKETS_GROUP,
                      "--auto-approve", credentials_file=credentials_file)
+
+
+def save_buckets_state(base_dir, deployment_dir, bucket, credentials_file):
+    """Copy the buckets group's local state into the state bucket it
+    created (BUCKETS_STATE_COPY). Best effort: a failure is logged and
+    noted, never raised, as the local copy is still there."""
+    state_file = Path(deployment_dir) / BUCKETS_GROUP / "terraform.tfstate"
+    if not bucket or not _bucket_in_local_state(deployment_dir, bucket):
+        return
+    try:
+        _gcs_client(str(credentials_file)).bucket(bucket).blob(
+            BUCKETS_STATE_COPY).upload_from_filename(str(state_file))
+    except Exception as err:  # pylint: disable=broad-except
+        logger.warning("Could not copy %s to gs://%s/%s: %s", state_file,
+                       bucket, BUCKETS_STATE_COPY, err)
+        note_in_log(base_dir, (
+            f"Could not copy the buckets group's state to "
+            f"gs://{bucket}/{BUCKETS_STATE_COPY} ({err}); it is only in "
+            f"{state_file}."))
+
+
+def restore_buckets_state(base_dir, deployment_dir, bucket, credentials_file):
+    """Restore the buckets group's local state from its copy in the state
+    bucket, if the local state does not record the bucket (it was lost:
+    a rebuilt server, or a failed `gcluster create -w`)."""
+    if not bucket or _bucket_in_local_state(deployment_dir, bucket):
+        return
+    state_file = Path(deployment_dir) / BUCKETS_GROUP / "terraform.tfstate"
+    # Imported here so this module stays importable without the Cloud
+    # client libraries, which the Django-free tests rely on.
+    from google.api_core.exceptions import NotFound  # pylint: disable=import-outside-toplevel
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    download = state_file.with_name(state_file.name + ".restoring")
+    try:
+        _gcs_client(str(credentials_file)).bucket(bucket).blob(
+            BUCKETS_STATE_COPY).download_to_filename(str(download))
+    except NotFound:
+        # No copy (or no bucket): leave the local state as it is.
+        download.unlink(missing_ok=True)
+        return
+    download.replace(state_file)
+    if _bucket_in_local_state(deployment_dir, bucket):
+        note_in_log(base_dir, (
+            f"Restored the buckets group's lost local state from "
+            f"gs://{bucket}/{BUCKETS_STATE_COPY}."))
 
 
 def _bucket_in_local_state(deployment_dir, bucket):
@@ -677,6 +759,11 @@ def run_gcluster(base_dir, *args, credentials_file):
     )
     env["PATH"] = _hashicorp_packer_first(env.get("PATH", ""))
     cmdline = [GCLUSTER_PATH, "--no-color", *args]
+    # Each resource's state bucket is created by its blueprint's buckets
+    # group (BUCKETS_GROUP), which would fail on one gcluster had created
+    # first; and `gcluster create` would wrongly log that deploy will create
+    # it.
+    env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
 
     # deploy and destroy run Terraform on the deployment's groups.
     deployment_dir = None
@@ -689,11 +776,6 @@ def run_gcluster(base_dir, *args, credentials_file):
             env.get("TF_CLI_ARGS_apply", "").strip(),
             _GCLUSTER_APPLY_LOCK_ARG,
         )))
-        if args[0] == "deploy":
-            # Each resource's state bucket is created by its blueprint's
-            # buckets group (BUCKETS_GROUP), which would fail on one gcluster
-            # had created first.
-            env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
         _use_isolated_gcloud_config(base_dir, env)
         group_dirs = _lock_check_dirs(deployment_dir)
         for group_dir, running_dirs in group_dirs:

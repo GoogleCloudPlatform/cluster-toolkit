@@ -141,8 +141,7 @@ def _start_vpc(vpc: VirtualNetwork) -> None:
     for subnet in new_subnets:
         subnet.save()
 
-    utils.run_gcluster(base_dir, "deploy", vpc.cloud_id, "--auto-approve",
-                       credentials_file=creds)
+    utils.deploy_deployment(base_dir, vpc.cloud_id, vpc.state_bucket, creds)
 
     for subnet in subnets:
         subnet.cloud_state = "m"

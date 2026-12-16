@@ -333,6 +333,7 @@ class ClusterInfo:
             context = {
                 "project_id": project_id,
                 "site_name": SITE_NAME,
+                "slurm_cluster_name": self._slurm_cluster_name(),
                 "filesystems_yaml": filesystems_yaml,
                 "partitions_yaml": partitions_yaml,
                 "artifact_registry_yaml": artifact_registry_yaml,
@@ -377,9 +378,22 @@ class ClusterInfo:
             logger.exception(f"Exception happened creating blueprint for cluster {self.cluster.name} - {e}")
             raise
 
+    def _slurm_cluster_name(self):
+        """Slurm's name for the cluster, which slurm-gcp starts every
+        instance name with and the controller's name-scoped IAM role matches
+        (service-account-profiles' instance_name_prefixes): up to 5 letters
+        and digits of the cluster's name, then the last 5 hex digits of
+        cloud_id's random suffix. Left to derive it from deployment_name,
+        slurm-gcp takes its first 10 letters and digits, the same for
+        "production-a" and "production-b"."""
+        name = re.sub(r"^[^a-z]+|[^a-z0-9]", "",
+                      self.cluster.name.lower())[:5] or "ofe"
+        return name + self.cluster.cloud_id[-5:]
+
     # Each node role's setup, in order: scripts in
     # infrastructure_files/cluster_startup/scripts, run by the role's
-    # startup-script module on every boot (so each is idempotent).
+    # startup-script module on the node's first boot (slurm-gcp skips
+    # setup on later boots), so each must also be safe to run again.
     _ROLE_SCRIPTS = {
         "controller": ["node_setup", "spack_install", "spack_setup"],
         "login": ["node_setup", "dev_env", "spack_setup"],
@@ -594,6 +608,21 @@ class ClusterInfo:
         instead (_apply_service_account_permissions)."""
         return self.cluster.project_id == self.config["server"]["gcp_project"]
 
+    # The controller's access to the front end's bucket: objects under
+    # clusters/<id>/ only (_logs_condition).
+    _LOGS_ROLE = "roles/storage.objectUser"
+
+    def _logs_condition(self):
+        bucket = self.config["server"]["gcs_bucket"]
+        return {
+            "title": f"ofe-cluster-{self.cluster.id}-logs",
+            "description": "Only this cluster's job and install logs",
+            "expression": (
+                f'resource.name.startsWith("projects/_/buckets/'
+                f'{bucket}/objects/clusters/{self.cluster.id}/")'
+            ),
+        }
+
     def _controller_access_yaml(self):
         """The controller profile's settings for what its C2 daemon needs
         from the front end: writing job and install logs to its bucket,
@@ -605,19 +634,11 @@ class ClusterInfo:
         if not self._ofe_access_in_blueprint():
             return ""
         server = self.config["server"]
-        bucket = server["gcs_bucket"]
         settings = {
             "bucket_bindings": {"ofe_logs": {
-                "bucket": bucket,
-                "role": "roles/storage.objectUser",
-                "condition": {
-                    "title": f"ofe-cluster-{self.cluster.id}-logs",
-                    "description": "Only this cluster's job and install logs",
-                    "expression": (
-                        f'resource.name.startsWith("projects/_/buckets/'
-                        f'{bucket}/objects/clusters/{self.cluster.id}/")'
-                    ),
-                },
+                "bucket": server["gcs_bucket"],
+                "role": self._LOGS_ROLE,
+                "condition": self._logs_condition(),
             }},
             "pubsub_topic_bindings": {"ofe_c2": {
                 "project": server["gcp_project"],
@@ -642,11 +663,22 @@ class ClusterInfo:
         if self._ofe_access_in_blueprint():
             return
         controller = service_accounts["controller"]
-        cloud_info.gcs_apply_bucket_acl(
-            self.config["server"]["gcs_bucket"],
-            f"serviceAccount:{controller}",
-            permission="roles/storage.objectAdmin",
-        )
+        # The same grant as in the front end's project, never bucket-wide:
+        # the bucket also holds the front end's own configuration and
+        # startup script.
+        try:
+            cloud_info.gcs_apply_bucket_acl(
+                self.config["server"]["gcs_bucket"],
+                f"serviceAccount:{controller}",
+                permission=self._LOGS_ROLE,
+                condition=self._logs_condition(),
+            )
+        except Exception as err:  # pylint: disable=broad-except
+            message = (
+                f"Could not grant the controller ({controller}) access to "
+                f"the front end's bucket for its logs: {err}")
+            logger.error(message)
+            utils.note_in_log(self.cluster_dir, message)
 
         # Give Command & Control access
         try:
@@ -742,10 +774,9 @@ class ClusterInfo:
         }
         try:
             logger.info("Invoking gcluster deploy")
-            utils.run_gcluster(
-                self.cluster_dir, "deploy", self._gcluster_deploy_dir(),
-                "--auto-approve",
-                credentials_file=self._get_credentials_file(),
+            utils.deploy_deployment(
+                self.cluster_dir, self._gcluster_deploy_dir(),
+                self.cluster.state_bucket, self._get_credentials_file(),
             )
 
             # The deploy succeeded, so the cluster's resources exist. Record
@@ -899,13 +930,26 @@ class ClusterInfo:
                          exc_info=err)
             raise
 
-        # The cluster is gone; its C2 subscription is only bookkeeping, so a
-        # failure to remove it must not mark the cluster failed again.
+        # The cluster is gone; its C2 subscription and the front end's
+        # grants to its controller are only bookkeeping, so a failure to
+        # remove them must not mark the cluster failed again. In the front
+        # end's project Terraform removed the grants with the cluster.
+        cross_project = not self._ofe_access_in_blueprint()
         try:
-            c2.delete_cluster_subscription(self.cluster.id, controller_sa)
+            c2.delete_cluster_subscription(
+                self.cluster.id, controller_sa if cross_project else None)
         except Exception as err:  # pylint: disable=broad-except
             logger.warning("Could not delete the C2 subscription of cluster"
                            " %s: %s", self.cluster.id, err)
+        if cross_project and controller_sa:
+            try:
+                cloud_info.gcs_remove_bucket_member(
+                    self.config["server"]["gcs_bucket"],
+                    f"serviceAccount:{controller_sa}")
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning("Could not remove cluster %s's controller from"
+                               " the front end's bucket: %s",
+                               self.cluster.id, err)
         logger.info("gcluster destroy completed")
 
     def _never_deployed(self):

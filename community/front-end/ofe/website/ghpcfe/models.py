@@ -323,13 +323,32 @@ class CloudResource(models.Model):
         ),
     )
 
+    # States a managed resource can be deployed or destroyed from: not while
+    # another deploy or destroy runs ("cm", "dm"), nor once destroyed ("xm").
+    IDLE_STATES = ("nm", "m", "um")
+
+    def claim(self, new_state, from_states=IDLE_STATES):
+        """Atomically move cloud_state from one of from_states to new_state,
+        so two requests (a double click, or Destroy while a deploy runs)
+        cannot both start an operation. On success the record is reloaded;
+        False if another operation holds it."""
+        claimed = CloudResource.objects.filter(
+            pk=self.pk, cloud_state__in=from_states,
+        ).update(cloud_state=new_state)
+        if claimed:
+            self.refresh_from_db()
+        return bool(claimed)
+
     def ensure_buckets(self, name):
         """Name the resource's state bucket on its first deploy, from name,
         and save it at once: every later deploy and destroy must use the
-        same bucket."""
+        same bucket. The name is set only if none is saved yet, in one
+        update, so two overlapping first deploys agree on one bucket."""
         if not self.state_bucket:
-            self.state_bucket = state_bucket_name(new_bucket_base(name))
-            self.save(update_fields=["state_bucket"])
+            CloudResource.objects.filter(pk=self.pk, state_bucket="").update(
+                state_bucket=state_bucket_name(new_bucket_base(name)))
+            self.state_bucket = CloudResource.objects.values_list(
+                "state_bucket", flat=True).get(pk=self.pk)
 
     @property
     def project_id(self):

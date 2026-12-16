@@ -146,6 +146,7 @@ class DestroyDeploymentTests(unittest.TestCase):
     def _destroy(self, exists):
         with mock.patch.object(utils, "state_bucket_exists",
                                return_value=exists), \
+                mock.patch.object(utils, "restore_buckets_state"), \
                 mock.patch.object(utils, "run_gcluster") as run_gcluster:
             utils.destroy_deployment(self.base, "dep", "s-tfstate", "creds")
         return [c.args[1:] for c in run_gcluster.call_args_list]
@@ -159,8 +160,12 @@ class DestroyDeploymentTests(unittest.TestCase):
         }]}))
 
     def test_existing_state_bucket_destroys_every_group(self):
-        self.assertEqual(self._destroy(True),
-                         [("destroy", "dep", "--auto-approve")])
+        # The buckets group last, in a separate run: test_gcluster_runner's
+        # StateBucketTests covers a failure in between.
+        self.assertEqual(self._destroy(True), [
+            ("destroy", "dep", "--skip", utils.BUCKETS_GROUP, "--auto-approve"),
+            ("destroy", "dep", "--only", utils.BUCKETS_GROUP, "--auto-approve"),
+        ])
 
     def test_never_created_state_bucket_destroys_only_the_buckets(self):
         self.deployment.mkdir()  # a failed first deploy left its folder

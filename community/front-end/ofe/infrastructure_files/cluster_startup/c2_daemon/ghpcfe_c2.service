@@ -1,6 +1,7 @@
 [Unit]
 Description=GHPCFE Command and Control Daemon
-After=network.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
@@ -13,6 +14,11 @@ PIDFile=/run/ghpcefe.pid
 ExecStart=/opt/ofe/c2-venv/bin/python /usr/local/sbin/ghpcfe_c2daemon.py
 ExecStop=/bin/kill -s INT $MAINPID
 RestartForceExitStatus=123
+# A daemon that cannot reach its subscription yet (for example a cluster in
+# another project, whose grants the front end makes after deploy and IAM has
+# not yet propagated) exits; try again rather than staying down.
+Restart=on-failure
+RestartSec=30
 
 [Install]
 WantedBy=multi-user.target

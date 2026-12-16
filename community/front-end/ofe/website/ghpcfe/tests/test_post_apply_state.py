@@ -77,6 +77,10 @@ utils = _load_utils()
 # A destroy looks the resource's state bucket up (destroy_deployment); here
 # it always exists, so every destroy runs `gcluster destroy`.
 utils.state_bucket_exists = lambda bucket, credentials_file: True
+# The copy of the buckets group's state in the state bucket (deploy_ and
+# destroy_deployment) needs Cloud Storage; test_gcluster_runner.py tests it.
+utils.restore_buckets_state = lambda *args: None
+utils.save_buckets_state = lambda *args: None
 
 
 def _common_stubs(**models):
@@ -533,7 +537,10 @@ def _cluster_info(cloud_state):
     info.cluster = mock.MagicMock()
     info.cluster.cloud_state = cloud_state
     info.cluster.name = "c1"
+    info.cluster.project_id = "ofe-proj"
     info.cluster_dir = Path("/x")
+    info.config = {"server": {"gcp_project": "ofe-proj",
+                              "gcs_bucket": "ofe-bucket"}}
     for step in (
         "_create_cluster_dir",
         "_set_credentials",
@@ -702,7 +709,10 @@ class ClusterPostApplyTests(unittest.TestCase):
                     tempfile.TemporaryDirectory() as tmp:
                 info = self._new_cluster_info(tmp, **kwargs)
                 run_gcluster = self._stop(info)
-                run_gcluster.assert_called_once()
+                # Its groups, then its state bucket (destroy_deployment).
+                self.assertEqual(
+                    [c.args[1] for c in run_gcluster.call_args_list],
+                    ["destroy", "destroy"])
 
     def test_any_destroy_error_marks_cluster_error(self):
         # e.g. gcluster missing: never left in "Terminating".
@@ -794,9 +804,14 @@ class ClusterNodeAccessTests(unittest.TestCase):
                 mock.patch.object(clusterinfo, "c2") as c2:
             info._apply_service_account_permissions(
                 {"controller": "c@x", "login": "l@x", "compute": "m@x"})
+        # Never bucket-wide: the same clusters/<id>/ condition as in the
+        # front end's project.
         cloud_info.gcs_apply_bucket_acl.assert_called_once_with(
             "ofe-bucket", "serviceAccount:c@x",
-            permission="roles/storage.objectAdmin")
+            permission="roles/storage.objectUser",
+            condition=info._logs_condition())
+        self.assertIn('objects/clusters/4/")',
+                      info._logs_condition()["expression"])
         c2.add_cluster_subscription_service_account.assert_called_once_with(
             4, "c@x")
 
@@ -906,8 +921,12 @@ class ImageBuilderCleanupTests(unittest.TestCase):
                                    side_effect=run) as run_gcluster:
                 with self.assertRaises(subprocess.CalledProcessError):
                     backend.prepare()
-        self.assertEqual([c.args[1] for c in run_gcluster.call_args_list],
-                         ["deploy", "destroy"])
+        # The builder's groups, then (only once they are gone) its state
+        # bucket: destroy_deployment.
+        self.assertEqual([c.args[1:4] for c in run_gcluster.call_args_list][1:],
+                         [("destroy", backend.blueprint_name, "--skip"),
+                          ("destroy", backend.blueprint_name, "--only")])
+        self.assertEqual(run_gcluster.call_args_list[0].args[1], "deploy")
         self.assertEqual(image.status, "e")
 
     def test_cleanup_failure_keeps_built_image_ready(self):

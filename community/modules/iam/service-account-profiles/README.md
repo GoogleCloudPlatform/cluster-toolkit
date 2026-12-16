@@ -12,8 +12,9 @@ directly instead. The module grants:
   holding only the permissions the profile, its capability flags and any custom permissions
   need;
 - for `slurm-controller` and `image-builder`, a second custom role holding
-  `compute.instances.setMetadata`, bound only to instances named by `instance_name_prefixes`
-  (see [Name-scoped setMetadata](#name-scoped-setmetadata));
+  `compute.instances.setMetadata` (and, for `slurm-controller`, every permission that creates,
+  deletes, starts or changes an instance), bound only to instances named by
+  `instance_name_prefixes` (see [Name-scoped instance permissions](#name-scoped-instance-permissions));
 - `roles/iam.serviceAccountUser` on individual accounts, never on the project: from the Slurm
   controller to the compute accounts it attaches to nodes, and from the image builder to
   itself;
@@ -28,7 +29,7 @@ propagated, for `use:` by the Slurm v6 controller, login and nodeset modules and
 
 | Profile | Project roles | Custom role | Name-scoped role | Also accepts |
 | --- | --- | --- | --- | --- |
-| `slurm-controller` | `logging.logWriter`, `monitoring.metricWriter` | Compute Engine permissions Slurm needs to create, poll, suspend and delete nodes | `compute.instances.setMetadata` | capability flags, `act_as_service_accounts` |
+| `slurm-controller` | `logging.logWriter`, `monitoring.metricWriter` | Compute Engine permissions Slurm needs to poll nodes and use templates, disks, networks and reservations | `compute.instances.create`, `delete`, `setLabels`, `setMetadata`, `setServiceAccount`, `setTags`, `start` | capability flags, `act_as_service_accounts` |
 | `slurm-login` | `logging.logWriter`, `monitoring.metricWriter` | none | none | resource-scoped bindings; capability flags are ignored |
 | `slurm-compute` | `logging.logWriter`, `monitoring.metricWriter` | none | none | resource-scoped bindings; capability flags are ignored |
 | `image-builder` | `logging.logWriter`, `monitoring.metricWriter` | `compute.instances.get`, plus actAs on itself | `compute.instances.setMetadata` | resource-scoped bindings; capability flags are ignored |
@@ -139,11 +140,14 @@ the MIG and submits its resize request. End-to-end validation is blocked on avai
 Compute Engine TPU nodes needs a slurm-gcp image with Slurm 26.05 or later (current images ship
 25.11), and TPU capacity.
 
-### Name-scoped setMetadata
+### Name-scoped instance permissions
 
 `compute.instances.setMetadata` can add an SSH key to an instance, so `custom_permissions`
 refuses it, and the controller and image builder get it only through a second custom role
-(`<deployment_name>.<name>.scoped`) bound with this condition:
+(`<deployment_name>.<name>.scoped`) bound with this condition. The controller gets every
+other permission that creates, deletes, starts or changes an instance (`create`, `delete`,
+`setLabels`, `setServiceAccount`, `setTags`, `start`) the same way, so it can manage only its
+own cluster's nodes, not any other VM in the project:
 
     resource.type == "compute.googleapis.com/Instance" &&
       (resource.name.extract("/instances/<prefix>{name}") != "" || ...)
@@ -169,6 +173,13 @@ Verified live (2026-10-05), as a `slurm-controller` account:
   name it succeeds. A Slurm cluster whose condition names the wrong prefix cannot create
   nodes, and creates them again once the prefix is corrected.
 - The image builder's completion signal on its `packer-*` VM succeeds.
+
+Verified live (2026-12-16), as a `slurm-controller` account with `create`, `delete`,
+`setLabels`, `setServiceAccount`, `setTags` and `start` also name-scoped:
+
+- Slurm creates (`bulkInsert`) and, once idle, deletes the cluster's compute nodes.
+- `compute.instances.start` and `compute.instances.setLabels` on another VM in the project are
+  denied with a 403; `compute.instances.get` on it still succeeds.
 
 The scope is a naming convention, not ownership: another VM in the project whose name matches
 (for example another user's `packer-*` build) is covered too.

@@ -21,6 +21,7 @@ import json
 import logging.handlers
 import os
 import pwd
+import shlex
 import shutil
 import socket
 import subprocess
@@ -710,9 +711,29 @@ def _verify_params(message, keys):
     return True
 
 
+# Shown when a job's gs:// copy fails: compute nodes have no Cloud Storage
+# access of their own (least privilege), so a copy uses the job's user's
+# credentials, from "Authenticate to Google Cloud Storage" in the front end.
+_GCS_HINT = (
+    "Could not copy {url}. This cluster's nodes have no Cloud Storage "
+    "access of their own: from the cluster's Actions menu in the front end, "
+    "use \"Authenticate to Google Cloud Storage\", with an account that can "
+    "read and write this bucket, then submit the job again."
+)
+
+
+def _gcs_copy(source, destination, url, recursive=True):
+    """A gcloud storage cp command line that explains a failure."""
+    hint = shlex.quote(_GCS_HINT.format(url=url))
+    return (
+        f"gcloud storage cp {'--recursive ' if recursive else ''}"
+        f"'{source}' '{destination}' || {{ echo {hint} >&2; exit 1; }}"
+    )
+
+
 def _get_upload_command(target_dir, url):
     if url.startswith("gs://"):
-        return f"gcloud storage cp --recursive '{target_dir.as_posix()}' '{url}'"
+        return _gcs_copy(target_dir.as_posix(), url, url)
     if url.startswith("s3://"):
         return f"aws s3 cp --recursive '{target_dir.as_posix()}' '{url}'"
 
@@ -721,7 +742,7 @@ def _get_upload_command(target_dir, url):
 
 def _get_download_command(target_dir, url):
     if url.startswith("gs://"):
-        return f"gcloud storage cp --recursive '{url}' '{target_dir.as_posix()}'"
+        return _gcs_copy(url, target_dir.as_posix(), url)
     if url.startswith("s3://"):
         ret = f"""
 output=$(aws s3 cp --recursive --dryrun '{url}' '{target_dir.as_posix()}')
@@ -755,12 +776,8 @@ def _make_run_script(job_dir, uid, gid, orig_run_script):
         fname = script_url.path.split("/")[-1] if not recursive_fetch else ""
         if script_url.scheme == "gs":
             # 'cp' must be unconditional; only recursion is optional.
-            fetch = (
-                "gcloud storage cp "
-                f"{'--recursive ' if recursive_fetch else ''}"
-                f"'{text}' "
-                f"'{job_dir.as_posix()}'"
-            )
+            fetch = _gcs_copy(text, job_dir.as_posix(), text,
+                              recursive=recursive_fetch)
         elif script_url.scheme == "s3":
             fetch = (
                 "aws s3 cp "
@@ -922,15 +939,16 @@ def _submit_job(
     with script.open("w") as fileh:
         # Convert numbers into strings for sbatch
         u_name = pwd.getpwuid(uid).pw_name
+        u_home = pwd.getpwuid(uid).pw_dir
         u_grname = grp.getgrgid(gid).gr_name
         spack_setup_line = ""
         if not is_container_job:
             spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
 
         fileh.write(
-            f"""#!/bin/bash
+            f"""#!/usr/bin/env -S HOME={u_home} bash -l
 #SBATCH --partition={partition}
-#SBATCH --get-user-env
+#SBATCH --export=NIL
 #SBATCH --uid={u_name}
 #SBATCH --gid={u_grname}
 #SBATCH --nodes={num_nodes}
@@ -939,6 +957,13 @@ def _submit_job(
 #SBATCH --output={outfile.as_posix()}
 #SBATCH --error={errfile.as_posix()}
 {extra_sbatch}
+
+# The user's environment comes from this login shell (bash -l, started with
+# the HOME it needs) on the node. --export=NIL keeps the submitting daemon's
+# (root's) environment out of the job without having slurmd load the user's
+# (as --get-user-env, --export=NONE or any variable given to --export do).
+# Job steps (srun) take this environment, not none.
+export SLURM_EXPORT_ENV=ALL
 
 # Terminate on any script errors
 set -e
@@ -1160,10 +1185,14 @@ def cb_register_user_gcs(message, **kwargs):
                 "--no-launch-browser",
             ],
         ) as child:
-            # The consent URL is emitted on its own line; match it directly
-            # rather than relying on the surrounding prose or blank-line
-            # layout, which varies between gcloud releases.
-            child.expect(r"https://\S+")
+            # On a Compute Engine VM gcloud first asks whether to log in with
+            # a personal account rather than the VM's service account: yes,
+            # that is the point. The consent URL is emitted on its own line;
+            # match it directly rather than relying on the surrounding prose
+            # or blank-line layout, which varies between gcloud releases.
+            if child.expect([r"continue \(Y/n\)\?", r"https://\S+"]) == 0:
+                child.sendline("Y")
+                child.expect(r"https://\S+")
             url = child.after.decode("utf-8").strip()
             response["status"] = "Waiting For User Auth"
             response["verify_url"] = url
@@ -1188,6 +1217,7 @@ def cb_register_user_gcs(message, **kwargs):
                 if attempts > 150:  # 300 seconds
                     logger.error("Wait timed out - 5 minutes passed!")
                     response["status"] = "Wait timed out - 5 minutes passed!"
+                    response["exit_status"] = 1
                     send_message("ACK", response)
                     child.terminate(force=True)
                     _c2_ackMap.pop(ackid)
@@ -1196,7 +1226,7 @@ def cb_register_user_gcs(message, **kwargs):
             # Remove our callback, now that we have our verify key
             _c2_ackMap.pop(ackid)
 
-            child.expect("enter the verification code provided in your browser")
+            child.expect(r"(?i)enter (the )?(verification|authorization) code")
             child.sendline(my_verify_key)
             child.expect(pexpect.EOF)
             child.wait()
@@ -1209,6 +1239,10 @@ def cb_register_user_gcs(message, **kwargs):
 
     except Exception as err:
         logger.error("Failed to configure User's GCS creds.", exc_info=err)
+        # exit_status ends the front end's wait (its page shows the status).
+        response["status"] = "Failure: could not configure gcloud; see the " \
+            "ghpcfe_c2 log on the controller"
+        response["exit_status"] = 1
         send_message("ACK", response)
 
 

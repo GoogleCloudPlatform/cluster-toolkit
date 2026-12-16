@@ -19,6 +19,9 @@ blueprint_name: {{ cluster.cloud_id }}
 vars:
   project_id: {{ project_id }}
   deployment_name: {{ cluster.cloud_id }}
+  # ClusterInfo._slurm_cluster_name; also the controller's name-scoped role's
+  # instance name prefix.
+  slurm_cluster_name: {{ slurm_cluster_name }}
   region: {{ cluster.cloud_region }}
   zone: {{ cluster.cloud_zone }}
   enable_cleanup_compute: True

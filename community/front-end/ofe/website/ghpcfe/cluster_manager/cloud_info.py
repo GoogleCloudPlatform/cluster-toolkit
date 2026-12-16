@@ -748,33 +748,52 @@ def get_instance_pricing(
 
 
 def gcs_apply_bucket_acl(
-    bucket, account, permission="roles/storage.objectViewer"
+    bucket, account, permission="roles/storage.objectViewer", condition=None
 ):
-
+    """Grant account permission on bucket, with an optional IAM condition
+    ({"title", "description", "expression"}). Policy version 3 throughout:
+    a version 1 read of a policy with conditional bindings (the front end's
+    bucket has one per in-project cluster) returns them under mangled role
+    names, which a write then rejects. Errors are raised."""
     logger.info(
-        "Attempting to grant %s to gs://%s/ for user %s",
+        "Granting %s on gs://%s/ to %s%s",
         permission,
         bucket,
         account,
+        f" ({condition['title']})" if condition else "",
     )
-    client = gcs.Client()
-    try:
-        gcs_bucket = client.get_bucket(bucket)
-        policy = gcs_bucket.get_iam_policy()
-        for binding in policy.bindings:
-            if binding["role"] == permission:
-                binding["members"].add(account)
-                break
-        else:
-            policy.bindings.append(
-                {"role": permission, "members": set(account)}
-            )
+    gcs_bucket = gcs.Client().bucket(bucket)
+    policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
+    policy.version = 3
+    for binding in policy.bindings:
+        if (binding["role"] == permission
+                and binding.get("condition") == condition):
+            binding["members"].add(account)
+            break
+    else:
+        binding = {"role": permission, "members": {account}}
+        if condition:
+            binding["condition"] = condition
+        policy.bindings.append(binding)
+    gcs_bucket.set_iam_policy(policy)
 
+
+def gcs_remove_bucket_member(bucket, account):
+    """Remove account from every binding of bucket's IAM policy (policy
+    version 3, see gcs_apply_bucket_acl). Errors are raised."""
+    gcs_bucket = gcs.Client().bucket(bucket)
+    policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
+    policy.version = 3
+    changed = False
+    for binding in list(policy.bindings):
+        if account in binding["members"]:
+            binding["members"].discard(account)
+            changed = True
+            if not binding["members"]:
+                policy.bindings.remove(binding)
+    if changed:
+        logger.info("Removing %s from gs://%s/", account, bucket)
         gcs_bucket.set_iam_policy(policy)
-
-    # Myriad errors could occur, none of them handleable so just log and move on
-    except Exception as err:  # pylint: disable=broad-except
-        logger.error("Failed to apply GCS Policy", exc_info=err)
 
 
 def gcs_fetch_file(bucket, paths):

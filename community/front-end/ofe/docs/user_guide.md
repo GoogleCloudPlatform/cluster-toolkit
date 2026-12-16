@@ -101,7 +101,10 @@ admin users this is not to be confused with the GCS bucket that supports the
 deployment of this system). A one-time set-up for the GCS bucket is required
 per cluster: from the *Actions* menu of a cluster, click
 *Authenticate to Google Cloud Storage* and then follow Google's instructions
-to complete the authentication.
+to complete the authentication. This is required: each cluster's nodes run as
+a service account with no Cloud Storage access of its own, so a job's
+`gs://` downloads and uploads use your credentials. Without them the job
+fails with a message saying so.
 
 #### Building logic directly in run script
 

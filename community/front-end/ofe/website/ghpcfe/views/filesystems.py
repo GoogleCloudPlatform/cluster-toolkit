@@ -275,8 +275,13 @@ class BackendDestroyFilesystem(BackendAsyncView):
     @sync_to_async
     def get_orm(self, fs_id):
         fs = Filesystem.objects.get(pk=fs_id)
-        fs.cloud_state = "dm"
-        fs.save()
+        if not fs.claim("dm"):
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot destroy - another operation on this filesystem is "
+                "running",
+            )
+            return None
         return (fs,)
 
     def cmd(self, unused_task_id, unused_token, fs):
@@ -292,7 +297,8 @@ class BackendDestroyFilesystem(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Destroy Filesystem", *args)
+        if args is not None:
+            await self.create_task("Destroy Filesystem", *args)
         return HttpResponseRedirect(reverse("fs-detail", kwargs={"pk": pk}))
 
 
@@ -350,12 +356,18 @@ class BackendStartFilesystem(BackendAsyncView):
     @sync_to_async
     def get_orm(self, fs_id):
         fs = Filesystem.objects.get(pk=fs_id)
-        fs.status = "cm"
-        fs.save()
-        return (fs,)
+        previous_state = fs.cloud_state
+        if not fs.claim("cm"):
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot deploy - another operation on this filesystem is "
+                "running",
+            )
+            return None
+        return (fs, previous_state)
 
-    def cmd(self, unused_task_id, unused_token, fs):
-        cm_fs.start_filesystem(fs)
+    def cmd(self, unused_task_id, unused_token, fs, previous_state):
+        cm_fs.start_filesystem(fs, previous_state)
         fs.cloud_state = "m"
         fs.save()
 
@@ -367,5 +379,6 @@ class BackendStartFilesystem(BackendAsyncView):
         await self.test_user_is_cluster_admin(request.user)
 
         args = await self.get_orm(pk)
-        await self.create_task("Start Filestore", *args)
+        if args is not None:
+            await self.create_task("Start Filestore", *args)
         return HttpResponseRedirect(reverse("fs-detail", kwargs={"pk": pk}))

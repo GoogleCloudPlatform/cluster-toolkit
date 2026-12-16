@@ -351,13 +351,24 @@ class _C2State:
             # Never created, or deleted already: nothing to do.
             logger.info("Subscription %s does not exist", sub_path)
         if service_account:
-            # TODO:  Remove IAM permission from topic
-            # policy = self.pub_client.get_iam_policy(request={"resource":
-            # sub_path}) policy.bindings.remove(role='roles/pubsub.publisher',
-            # members=[f"serviceAccount:{service_account}"]) policy =
-            # self.pub_client.set_iam_policy(request={"resource": sub_path,
-            # "policy": policy})
-            pass
+            # The subscription's own policy went with it; the topic is
+            # shared, so remove the account from its policy
+            # (setup_service_account).
+            member = f"serviceAccount:{service_account}"
+            policy = self.pub_client.get_iam_policy(
+                request={"resource": self._topic_path}
+            )
+            changed = False
+            for binding in list(policy.bindings):
+                if member in binding.members:
+                    binding.members.remove(member)
+                    changed = True
+                    if not binding.members:
+                        policy.bindings.remove(binding)
+            if changed:
+                self.pub_client.set_iam_policy(
+                    request={"resource": self._topic_path, "policy": policy}
+                )
 
     def send_message(self, command, message, target, extra_attrs=None):
 

@@ -22,7 +22,9 @@ import inspect
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,15 +91,6 @@ class RunGclusterTests(unittest.TestCase):
         self.assertEqual(log, self.dir / "gcluster.log")
         # Never waits on a prompt.
         self.assertEqual(self.stdins, [subprocess.DEVNULL])
-
-    def test_deploy_never_creates_a_state_bucket(self):
-        for command, skips in (("deploy", True), ("destroy", False),
-                               ("create", False)):
-            with self.subTest(command=command):
-                self._run(0, args=(command, "dep"))
-                self.assertEqual(
-                    self.calls[0][2].get("GHPC_SKIP_BUCKET_CREATION"),
-                    "true" if skips else None)
 
     def test_deployment_folder_must_be_a_plain_name(self):
         for folder in (None, "", "-w", "--force", ".", "..", "../other",
@@ -300,6 +293,136 @@ class RunGclusterTests(unittest.TestCase):
             self._run(3, "Error: quota exceeded\n")
         self.assertEqual(ctx.exception.returncode, 3)
         self.assertIn(b"quota exceeded", ctx.exception.output)
+
+
+    def test_every_command_skips_gclusters_own_state_bucket(self):
+        # create included: it would otherwise check, and wrongly log, that
+        # deploy will create the bucket.
+        for command in ("create", "deploy", "destroy"):
+            with self.subTest(command=command):
+                self._run(0, args=(command, "dep"))
+                self.assertEqual(
+                    self.calls[0][2].get("GHPC_SKIP_BUCKET_CREATION"), "true")
+
+
+class _NotFound(Exception):
+    pass
+
+
+def _google_stubs():
+    """google.api_core.exceptions.NotFound, as utils imports it, without the
+    Cloud client libraries."""
+    modules = {name: types.ModuleType(name) for name in (
+        "google", "google.api_core", "google.api_core.exceptions")}
+    modules["google.api_core.exceptions"].NotFound = _NotFound
+    return mock.patch.dict(sys.modules, modules)
+
+
+class StateBucketTests(unittest.TestCase):
+    """A resource's state bucket: destroyed last, and the buckets group's
+    local state kept as a copy in it."""
+
+    BUCKET = "ofe-x-0a1b2c3d-tfstate"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.state = self.base / "dep" / "buckets" / "terraform.tfstate"
+        self.blobs = {}
+        client = mock.MagicMock()
+
+        def blob(name):
+            b = mock.MagicMock()
+            b.upload_from_filename.side_effect = (
+                lambda f: self.blobs.__setitem__(name, Path(f).read_text()))
+
+            def download(f):
+                if name not in self.blobs:
+                    raise _NotFound(name)
+                Path(f).write_text(self.blobs[name])
+            b.download_to_filename.side_effect = download
+            return b
+        client.bucket.return_value.blob.side_effect = blob
+        patches = [
+            mock.patch.object(utils, "_gcs_client", return_value=client),
+            mock.patch.object(utils, "state_bucket_exists",
+                              side_effect=lambda b, c: self.exists),
+            _google_stubs(),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.exists = True
+
+    def _write_state(self, bucket=BUCKET):
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        self.state.write_text(json.dumps({"resources": [{
+            "type": "google_storage_bucket",
+            "instances": [{"attributes": {"name": bucket}}]}]}))
+
+    def test_bucket_is_destroyed_only_after_the_other_groups(self):
+        with mock.patch.object(utils, "run_gcluster") as run:
+            utils.destroy_deployment(self.base, "dep", self.BUCKET, "c")
+        self.assertEqual([c.args[1:4] for c in run.call_args_list], [
+            ("destroy", "dep", "--skip"), ("destroy", "dep", "--only")])
+        self.assertEqual({c.args[4] for c in run.call_args_list},
+                         {utils.BUCKETS_GROUP})
+
+    def test_a_failed_group_keeps_the_bucket_and_its_state(self):
+        failed = subprocess.CalledProcessError(1, ["gcluster", "destroy"])
+        with mock.patch.object(utils, "run_gcluster",
+                               side_effect=failed) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                utils.destroy_deployment(self.base, "dep", self.BUCKET, "c")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[3:5],
+                         ("--skip", utils.BUCKETS_GROUP))
+
+    def test_deploy_copies_the_buckets_state_into_the_bucket(self):
+        self._write_state()
+        failed = subprocess.CalledProcessError(1, ["gcluster", "deploy"])
+        # Even when a later group fails: the bucket exists by then.
+        with mock.patch.object(utils, "run_gcluster", side_effect=failed):
+            with self.assertRaises(subprocess.CalledProcessError):
+                utils.deploy_deployment(self.base, "dep", self.BUCKET, "c")
+        self.assertEqual(self.blobs[utils.BUCKETS_STATE_COPY],
+                         self.state.read_text())
+
+    def test_lost_local_state_is_restored_before_deploy_and_destroy(self):
+        self._write_state()
+        self.blobs[utils.BUCKETS_STATE_COPY] = self.state.read_text()
+        for action in (utils.deploy_deployment, utils.destroy_deployment):
+            with self.subTest(action=action.__name__):
+                self.state.unlink()
+                seen = []
+                with mock.patch.object(
+                        utils, "run_gcluster",
+                        side_effect=lambda *a, **k: seen.append(
+                            self.state.exists())):
+                    action(self.base, "dep", self.BUCKET, "c")
+                self.assertTrue(seen and all(seen))
+                self.assertIn(self.BUCKET, self.state.read_text())
+
+    def test_no_copy_leaves_the_local_state_alone(self):
+        self._write_state("another-bucket")
+        before = self.state.read_text()
+        utils.restore_buckets_state(self.base, self.base / "dep",
+                                    self.BUCKET, "c")
+        self.assertEqual(self.state.read_text(), before)
+        self.assertFalse(self.state.with_name(
+            "terraform.tfstate.restoring").exists())
+
+
+class BucketNameTests(unittest.TestCase):
+
+    def test_no_name_contains_google(self):
+        for name in ("google", "googooglegle", "my-g00gle-x", "GoOgLe1"):
+            with self.subTest(name=name):
+                base = utils.new_bucket_base(name)
+                self.assertNotRegex(base, r"g[o0]{2}g[l1]e")
+                self.assertNotIn("--", base)
+                self.assertRegex(base, r"^ofe-([a-z0-9-]+-)?[0-9a-f]{8}$")
 
 
 if __name__ == "__main__":
