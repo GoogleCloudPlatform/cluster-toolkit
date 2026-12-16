@@ -1,0 +1,1082 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for OFE view access mixins, querysets, and log viewer templates.
+
+Importable without Django so root pytest/unittest runs these tests directly.
+"""
+
+import ast
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+WEBSITE_DIR = Path(__file__).resolve().parents[2]
+GHPCFE_DIR = WEBSITE_DIR / "ghpcfe"
+VIEWS_DIR = GHPCFE_DIR / "views"
+TEMPLATES_DIR = GHPCFE_DIR / "templates"
+
+
+def _module(name, **attrs):
+    mod = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    return mod
+
+
+def _package(name, **attrs):
+    pkg = _module(name, **attrs)
+    pkg.__path__ = []
+    return pkg
+
+
+class _StubLoginRequiredMixin:
+    pass
+
+
+class _StubUserPassesTestMixin:
+    pass
+
+
+class _StubSuperUserRequiredMixin(_StubLoginRequiredMixin, _StubUserPassesTestMixin):
+    pass
+
+
+class _StubClusterAdminRequiredMixin(_StubLoginRequiredMixin, _StubUserPassesTestMixin):
+    pass
+
+
+class _StubBasePermission:
+    pass
+
+
+class _StubIsAuthenticated:
+    pass
+
+
+class _StubCredentialPermission:
+    pass
+
+
+class _StubSessionAuthentication:
+    pass
+
+
+class _StubTokenAuthentication:
+    pass
+
+
+class _StubView:
+    pass
+
+
+class _StubQuerySet:
+    def __init__(self, items=None):
+        self.items = list(items or [])
+        self.filters = []
+        self.distinct_called = False
+
+    def filter(self, **kwargs):
+        child = _StubQuerySet(self.items)
+        child.filters = self.filters + [kwargs]
+        child.distinct_called = self.distinct_called
+        return child
+
+    def distinct(self):
+        child = _StubQuerySet(self.items)
+        child.filters = list(self.filters)
+        child.distinct_called = True
+        return child
+
+
+class _StubDetailView(_StubView):
+    base_qs = None
+
+    def get_queryset(self):
+        return self.base_qs if self.base_qs is not None else _StubQuerySet()
+
+    def get_context_data(self, **kwargs):
+        return dict(kwargs)
+
+
+class _StubListView(_StubView):
+    def get_queryset(self):
+        return _StubQuerySet()
+
+    def get_context_data(self, *args, **kwargs):
+        return dict(kwargs)
+
+
+class _StubFormView(_StubView):
+    def form_valid(self, form):
+        return "ok"
+
+
+class _StubUser:
+    def __init__(self, is_authenticated=True, is_superuser=False, admin_role=False):
+        self.is_authenticated = is_authenticated
+        self.is_superuser = is_superuser
+        self._admin_role = admin_role
+
+    def has_admin_role(self):
+        return self._admin_role
+
+
+def _load_file(module_name, file_path, stubs):
+    with mock.patch.dict(sys.modules, stubs):
+        spec = importlib.util.spec_from_file_location(module_name, file_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+
+class RestFrameworkSettingsTests(unittest.TestCase):
+    """Verify REST_FRAMEWORK default permission configuration."""
+
+    def test_default_permission_classes_require_authentication(self):
+        src = (WEBSITE_DIR / "website" / "settings.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        rf_node = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "REST_FRAMEWORK":
+                        rf_node = node.value
+        self.assertIsNotNone(rf_node, "REST_FRAMEWORK assignment not found")
+        rf_config = ast.literal_eval(rf_node)
+        self.assertIn(
+            "rest_framework.permissions.IsAuthenticated",
+            rf_config.get("DEFAULT_PERMISSION_CLASSES", []),
+        )
+
+
+class PermissionsModuleTests(unittest.TestCase):
+    """Verify is_cluster_admin and ClusterAdminRequiredMixin behavior."""
+
+    def setUp(self):
+        pkg = "ofe_perm_test"
+        stubs = {
+            "rest_framework": _package("rest_framework"),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", BasePermission=_StubBasePermission
+            ),
+            "django": _package("django"),
+            "django.contrib": _package("django.contrib"),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+                UserPassesTestMixin=_StubUserPassesTestMixin,
+            ),
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Role=types.SimpleNamespace(CLUSTERADMIN=1, NORMALUSER=2, VIEWER=3),
+            ),
+        }
+        self.perms = _load_file(
+            f"{pkg}.permissions", GHPCFE_DIR / "permissions.py", stubs
+        )
+
+    def test_is_cluster_admin_handles_roles_and_superusers(self):
+        fn = self.perms.is_cluster_admin
+        self.assertFalse(fn(_StubUser(is_authenticated=False, is_superuser=True)))
+        self.assertFalse(fn(_StubUser(is_authenticated=True, is_superuser=False, admin_role=False)))
+        self.assertTrue(fn(_StubUser(is_authenticated=True, is_superuser=True, admin_role=False)))
+        self.assertTrue(fn(_StubUser(is_authenticated=True, is_superuser=False, admin_role=True)))
+
+        non_callable = types.SimpleNamespace(
+            is_authenticated=True, is_superuser=False, has_admin_role=True
+        )
+        self.assertFalse(fn(non_callable))
+
+    def test_cluster_admin_mixin_bases_and_test_func(self):
+        mixin_cls = self.perms.ClusterAdminRequiredMixin
+        self.assertTrue(issubclass(mixin_cls, _StubLoginRequiredMixin))
+        self.assertTrue(issubclass(mixin_cls, _StubUserPassesTestMixin))
+
+        inst = mixin_cls()
+        inst.request = types.SimpleNamespace(
+            user=_StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
+        )
+        self.assertTrue(inst.test_func())
+
+        inst.request = types.SimpleNamespace(
+            user=_StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
+        )
+        self.assertFalse(inst.test_func())
+
+
+class ErrorPagesTests(unittest.TestCase):
+    """Verify custom_error_403 returns HTTP status 403."""
+
+    def test_custom_error_403_sets_status_403(self):
+        recorded = {}
+
+        def _fake_render(request, template, context=None, status=200):
+            recorded["template"] = template
+            recorded["status"] = status
+            return types.SimpleNamespace(status_code=status)
+
+        stubs = {
+            "django": _package("django"),
+            "django.shortcuts": _module("django.shortcuts", render=_fake_render),
+        }
+        mod = _load_file("ofe_err_pages", VIEWS_DIR / "error_pages.py", stubs)
+        resp = mod.custom_error_403(object(), Exception("denied"))
+        self.assertEqual(recorded["template"], "403.html")
+        self.assertEqual(recorded["status"], 403)
+        self.assertEqual(resp.status_code, 403)
+
+
+class FilestoreAndFilesystemViewsTests(unittest.TestCase):
+    """Verify access mixins and cleaned_data usage in filesystem views."""
+
+    def _load_views(self):
+        pkg = "ofe_fs_views_test"
+
+        class _FakeExport:
+            def __init__(self, filesystem=None, export_name=None):
+                self.filesystem = filesystem
+                self.export_name = export_name
+                self.saved = False
+
+            def save(self):
+                self.saved = True
+
+        self.created_exports = []
+
+        def _make_export(*args, **kwargs):
+            exp = _FakeExport(*args, **kwargs)
+            self.created_exports.append(exp)
+            return exp
+
+        generic_mod = _module(
+            "django.views.generic",
+            ListView=_StubListView,
+            DetailView=_StubDetailView,
+            TemplateView=_StubView,
+            RedirectView=_StubView,
+            CreateView=_StubFormView,
+            View=_StubView,
+        )
+        generic_edit_mod = _module(
+            "django.views.generic.edit",
+            CreateView=_StubFormView,
+            UpdateView=_StubFormView,
+            DeleteView=_StubFormView,
+        )
+        stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=lambda fn: fn),
+            "django": _package("django"),
+            "django.shortcuts": _module(
+                "django.shortcuts",
+                get_object_or_404=lambda *a, **kw: None,
+                render=lambda *a, **kw: None,
+            ),
+            "django.contrib": _package("django.contrib"),
+            "django.contrib.messages": _module("django.contrib.messages"),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda *a, **kw: None,
+            ),
+            "django.http": _module(
+                "django.http",
+                Http404=type("Http404", (Exception,), {}),
+                HttpResponseRedirect=lambda url: types.SimpleNamespace(url=url),
+            ),
+            "django.urls": _module(
+                "django.urls",
+                reverse=lambda name, **kw: f"/{name}",
+                reverse_lazy=lambda name: f"/{name}",
+            ),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Credential=type("Credential", (), {}),
+                Filesystem=type("Filesystem", (), {}),
+                GCPFilestoreFilesystem=type("GCPFilestoreFilesystem", (), {}),
+                FilesystemImpl=types.SimpleNamespace(IMPORTED=2, GCPFILESTORE=1),
+                FILESYSTEM_IMPL_INFO={},
+                MountPoint=type("MountPoint", (), {}),
+                FilesystemExport=_make_export,
+                VirtualNetwork=type("VirtualNetwork", (), {}),
+            ),
+            f"{pkg}.forms": _module(
+                f"{pkg}.forms",
+                FilesystemImportForm=type("FilesystemImportForm", (), {}),
+                FilestoreForm=type("FilestoreForm", (), {}),
+            ),
+            f"{pkg}.permissions": _module(
+                f"{pkg}.permissions",
+                SuperUserRequiredMixin=_StubSuperUserRequiredMixin,
+            ),
+            f"{pkg}.cluster_manager": _package(
+                f"{pkg}.cluster_manager",
+                filesystem=_module(f"{pkg}.cluster_manager.filesystem"),
+            ),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+            f"{pkg}.views.asyncview": _module(
+                f"{pkg}.views.asyncview",
+                BackendAsyncView=type("BackendAsyncView", (_StubView,), {}),
+            ),
+            f"{pkg}.views.view_utils": _module(
+                f"{pkg}.views.view_utils",
+                TerraformLogFile=type("TerraformLogFile", (), {}),
+                StreamingFileView=type("StreamingFileView", (_StubView,), {}),
+            ),
+        }
+        fs_mod = _load_file(
+            f"{pkg}.views.filesystems", VIEWS_DIR / "filesystems.py", stubs
+        )
+        filestore_mod = _load_file(
+            f"{pkg}.views.gcpfilestore", VIEWS_DIR / "gcpfilestore.py", stubs
+        )
+        return fs_mod, filestore_mod
+
+    def test_filestore_and_tf_log_views_require_superuser(self):
+        fs_mod, filestore_mod = self._load_views()
+        self.assertTrue(
+            issubclass(fs_mod.FilesystemTFLogView, _StubSuperUserRequiredMixin)
+        )
+        self.assertTrue(
+            issubclass(
+                filestore_mod.GCPFilestoreFilesystemDetailView,
+                _StubSuperUserRequiredMixin,
+            )
+        )
+        self.assertTrue(
+            issubclass(
+                filestore_mod.GCPFilestoreFilesystemUpdateView,
+                _StubSuperUserRequiredMixin,
+            )
+        )
+        self.assertTrue(
+            issubclass(
+                filestore_mod.GCPFilestoreFilesystemCreateView,
+                _StubSuperUserRequiredMixin,
+            )
+        )
+
+    def test_form_valid_uses_cleaned_data_share_name(self):
+        fs_mod, filestore_mod = self._load_views()
+
+        class _FakeExportObj:
+            def __init__(self):
+                self.export_name = "/old"
+                self.saved = False
+
+            def save(self):
+                self.saved = True
+
+        def _make_model_obj():
+            exp = _FakeExportObj()
+            return types.SimpleNamespace(
+                pk=7,
+                cloud_zone="us-central1-a",
+                exports=types.SimpleNamespace(first=lambda: exp),
+                save=lambda: None,
+            ), exp
+
+        # Simulate a disabled share_name field missing from raw form.data
+        # while still populated in form.cleaned_data.
+        obj, exp = _make_model_obj()
+        form = types.SimpleNamespace(
+            data={},
+            cleaned_data={"share_name": "/cleaned_share"},
+            save=lambda commit=True: obj,
+        )
+        upd = filestore_mod.GCPFilestoreFilesystemUpdateView()
+        upd.form_valid(form)
+        self.assertEqual(exp.export_name, "/cleaned_share")
+        self.assertTrue(exp.saved)
+
+        obj2, _ = _make_model_obj()
+        form2 = types.SimpleNamespace(
+            data={"share_name": "/raw_ignored"},
+            cleaned_data={"share_name": "/created_share"},
+            save=lambda commit=True: obj2,
+        )
+        create = filestore_mod.GCPFilestoreFilesystemCreateView()
+        create.form_valid(form2)
+        self.assertEqual(self.created_exports[-1].export_name, "/created_share")
+
+        obj3, exp3 = _make_model_obj()
+        form3 = types.SimpleNamespace(
+            data={},
+            cleaned_data={"share_name": "/imported_upd"},
+            save=lambda commit=True: obj3,
+        )
+        imp_upd = fs_mod.FilesystemImportUpdateView()
+        imp_upd.form_valid(form3)
+        self.assertEqual(exp3.export_name, "/imported_upd")
+
+        obj4, _ = _make_model_obj()
+        form4 = types.SimpleNamespace(
+            data={},
+            cleaned_data={"share_name": "/imported_new"},
+            save=lambda commit=True: obj4,
+        )
+        imp_new = fs_mod.FilesystemImportView()
+        imp_new.cloud_credential = object()
+        imp_new.form_valid(form4)
+        self.assertEqual(self.created_exports[-1].export_name, "/imported_new")
+
+
+class CredentialValidateAPIViewTests(unittest.TestCase):
+    """Verify CredentialValidateAPIView enforces DRF permissions."""
+
+    def test_permission_classes_match_credential_viewset(self):
+        pkg = "ofe_cred_views_test"
+        generic_mod = _module(
+            "django.views.generic",
+            ListView=_StubListView,
+            DetailView=_StubDetailView,
+        )
+        generic_edit_mod = _module(
+            "django.views.generic.edit",
+            CreateView=_StubFormView,
+            UpdateView=_StubFormView,
+            DeleteView=_StubFormView,
+        )
+        stubs = {
+            "django": _package("django"),
+            "django.http": _module(
+                "django.http",
+                HttpResponseRedirect=type("HttpResponseRedirect", (), {}),
+                JsonResponse=type("JsonResponse", (), {}),
+            ),
+            "django.urls": _module(
+                "django.urls", reverse=lambda *a, **kw: "/", reverse_lazy=lambda *a: "/"
+            ),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            "django.contrib": _package(
+                "django.contrib", messages=_module("django.contrib.messages")
+            ),
+            "django.db": _package("django.db"),
+            "django.db.models": _module(
+                "django.db.models", RestrictedError=type("RestrictedError", (Exception,), {})
+            ),
+            "rest_framework": _package(
+                "rest_framework",
+                viewsets=_module(
+                    "rest_framework.viewsets",
+                    ModelViewSet=type("ModelViewSet", (), {}),
+                ),
+                status=types.SimpleNamespace(HTTP_400_BAD_REQUEST=400),
+            ),
+            "rest_framework.views": _module(
+                "rest_framework.views", APIView=type("APIView", (), {})
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=_StubIsAuthenticated
+            ),
+            "rest_framework.response": _module(
+                "rest_framework.response", Response=type("Response", (), {})
+            ),
+            "grafana_api": _package("grafana_api"),
+            "grafana_api.grafana_api": _module(
+                "grafana_api.grafana_api",
+                GrafanaClientError=type("GrafanaClientError", (Exception,), {}),
+            ),
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Credential=types.SimpleNamespace(objects=mock.MagicMock()),
+            ),
+            f"{pkg}.forms": _module(f"{pkg}.forms", CredentialForm=type("CredentialForm", (), {})),
+            f"{pkg}.serializers": _module(
+                f"{pkg}.serializers", CredentialSerializer=type("CredentialSerializer", (), {})
+            ),
+            f"{pkg}.permissions": _module(
+                f"{pkg}.permissions",
+                CredentialPermission=_StubCredentialPermission,
+                SuperUserRequiredMixin=_StubSuperUserRequiredMixin,
+            ),
+            f"{pkg}.cluster_manager": _package(
+                f"{pkg}.cluster_manager",
+                validate_credential=_module(f"{pkg}.cluster_manager.validate_credential"),
+            ),
+            f"{pkg}.grafana": _module(f"{pkg}.grafana"),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+        }
+        mod = _load_file(
+            f"{pkg}.views.credentials", VIEWS_DIR / "credentials.py", stubs
+        )
+        self.assertEqual(
+            tuple(mod.CredentialValidateAPIView.permission_classes),
+            (_StubIsAuthenticated, _StubCredentialPermission),
+        )
+
+
+class ApplicationViewsTests(unittest.TestCase):
+    """Verify ApplicationDetailView access scoping and SpackPackageViewSet auth."""
+
+    def _load_applications(self):
+        pkg = "ofe_app_views_test"
+
+        def _is_cluster_admin(user):
+            return bool(getattr(user, "is_authenticated", False)) and (
+                bool(getattr(user, "is_superuser", False))
+                or (
+                    callable(getattr(user, "has_admin_role", None))
+                    and bool(user.has_admin_role())
+                )
+            )
+
+        generic_mod = _module(
+            "django.views.generic",
+            ListView=_StubListView,
+            DetailView=_StubDetailView,
+            CreateView=_StubFormView,
+            UpdateView=_StubFormView,
+            DeleteView=_StubFormView,
+            View=_StubView,
+        )
+        stubs = {
+            "django": _package("django"),
+            "django.contrib": _package(
+                "django.contrib", messages=_module("django.contrib.messages")
+            ),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.http": _module(
+                "django.http", HttpResponseRedirect=type("HttpResponseRedirect", (), {})
+            ),
+            "django.shortcuts": _module(
+                "django.shortcuts", get_object_or_404=lambda *a, **kw: None
+            ),
+            "django.urls": _module(
+                "django.urls", reverse=lambda *a, **kw: "/", reverse_lazy=lambda *a: "/"
+            ),
+            "django.views": _package("django.views", generic=generic_mod),
+            "django.views.generic": generic_mod,
+            "rest_framework": _package(
+                "rest_framework",
+                viewsets=_module(
+                    "rest_framework.viewsets",
+                    ModelViewSet=type("ModelViewSet", (), {}),
+                    ViewSet=type("ViewSet", (), {}),
+                ),
+            ),
+            "rest_framework.authentication": _module(
+                "rest_framework.authentication",
+                SessionAuthentication=_StubSessionAuthentication,
+                TokenAuthentication=_StubTokenAuthentication,
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=_StubIsAuthenticated
+            ),
+            "rest_framework.response": _module(
+                "rest_framework.response", Response=type("Response", (), {})
+            ),
+            pkg: _package(pkg),
+            f"{pkg}.cluster_manager": _package(
+                f"{pkg}.cluster_manager",
+                c2=_module(f"{pkg}.cluster_manager.c2"),
+                spack=_module(f"{pkg}.cluster_manager.spack"),
+                utils=_module(
+                    f"{pkg}.cluster_manager.utils",
+                    load_config=lambda: {"server": {"gcs_bucket": "bkt"}},
+                ),
+            ),
+            f"{pkg}.cluster_manager.clusterinfo": _module(
+                f"{pkg}.cluster_manager.clusterinfo",
+                ClusterInfo=type("ClusterInfo", (), {}),
+            ),
+            f"{pkg}.forms": _module(
+                f"{pkg}.forms",
+                ApplicationEditForm=type("ApplicationEditForm", (), {}),
+                ApplicationForm=type("ApplicationForm", (), {}),
+                CustomInstallationApplicationForm=type(
+                    "CustomInstallationApplicationForm", (), {}
+                ),
+                SpackApplicationForm=type("SpackApplicationForm", (), {}),
+                ContainerApplicationForm=type("ContainerApplicationForm", (), {}),
+            ),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Application=types.SimpleNamespace(objects=mock.MagicMock()),
+                Cluster=type("Cluster", (), {}),
+                CustomInstallationApplication=type("CustomInstallationApplication", (), {}),
+                SpackApplication=type("SpackApplication", (), {}),
+                ContainerApplication=type("ContainerApplication", (), {}),
+            ),
+            f"{pkg}.permissions": _module(
+                f"{pkg}.permissions",
+                is_cluster_admin=_is_cluster_admin,
+            ),
+            f"{pkg}.serializers": _module(
+                f"{pkg}.serializers",
+                ApplicationSerializer=type("ApplicationSerializer", (), {}),
+            ),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+            f"{pkg}.views.view_utils": _module(
+                f"{pkg}.views.view_utils",
+                GCSFile=type("GCSFile", (), {}),
+                StreamingFileView=type("StreamingFileView", (_StubView,), {}),
+                RegistryDataHelper=type("RegistryDataHelper", (), {}),
+            ),
+        }
+        return _load_file(
+            f"{pkg}.views.applications", VIEWS_DIR / "applications.py", stubs
+        )
+
+    def test_application_detail_view_requires_login_and_scopes_queryset(self):
+        mod = self._load_applications()
+        self.assertTrue(
+            issubclass(mod.ApplicationDetailView, _StubLoginRequiredMixin)
+        )
+
+        view = mod.ApplicationDetailView()
+        base_qs = _StubQuerySet(["app1"])
+        view.base_qs = base_qs
+
+        # Superuser without Role.CLUSTERADMIN gets full queryset & admin_view=1.
+        superuser = _StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
+        view.request = types.SimpleNamespace(user=superuser)
+        self.assertIs(view.get_queryset(), base_qs)
+        view.get_object = lambda: types.SimpleNamespace(id=1)
+        ctx = view.get_context_data(application=types.SimpleNamespace(id=1))
+        self.assertEqual(ctx["admin_view"], 1)
+
+        # Non-admin gets distinct queryset filtered by cluster__authorised_users.
+        normal_user = _StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
+        view.request = types.SimpleNamespace(user=normal_user)
+        qs = view.get_queryset()
+        self.assertEqual(qs.filters, [{"cluster__authorised_users": normal_user}])
+        self.assertTrue(qs.distinct_called)
+        ctx = view.get_context_data(application=types.SimpleNamespace(id=1))
+        self.assertEqual(ctx["admin_view"], 0)
+
+    def test_spack_package_viewset_supports_session_and_token_auth(self):
+        mod = self._load_applications()
+        self.assertEqual(
+            list(mod.SpackPackageViewSet.authentication_classes),
+            [_StubSessionAuthentication, _StubTokenAuthentication],
+        )
+        self.assertEqual(
+            tuple(mod.SpackPackageViewSet.permission_classes),
+            (_StubIsAuthenticated,),
+        )
+
+
+class ClusterViewsAccessTests(unittest.TestCase):
+    """Verify cluster view access mixins and queryset scoping."""
+
+    def _load_clusters(self):
+        pkg = "ofe_cluster_views_test"
+
+        def _is_cluster_admin(user):
+            return bool(getattr(user, "is_authenticated", False)) and (
+                bool(getattr(user, "is_superuser", False))
+                or (
+                    callable(getattr(user, "has_admin_role", None))
+                    and bool(user.has_admin_role())
+                )
+            )
+
+        self.get_object_or_404_calls = []
+
+        def _fake_get_object_or_404(klass, **kwargs):
+            self.get_object_or_404_calls.append((klass, kwargs))
+            return types.SimpleNamespace(
+                pk=kwargs.get("pk"), status="r", initialization_started=None
+            )
+
+        class _FakeHttpResponse:
+            def __init__(self, content_type=None):
+                self.content_type = content_type
+                self.headers = {}
+                self.chunks = []
+
+            def write(self, data):
+                self.chunks.append(data)
+
+            def __setitem__(self, k, v):
+                self.headers[k] = v
+
+        self.job_filter_calls = []
+
+        class _FakeJobObjects:
+            def filter(self, **kwargs):
+                self_outer.job_filter_calls.append(kwargs)
+                return types.SimpleNamespace(values_list=lambda *a: [])
+
+        self_outer = self
+        cluster_base_qs = _StubQuerySet(["c1"])
+        cluster_cls = types.SimpleNamespace(
+            objects=types.SimpleNamespace(all=lambda: cluster_base_qs)
+        )
+
+        generic_mod = _module(
+            "django.views.generic",
+            ListView=_StubListView,
+            DetailView=_StubDetailView,
+            View=_StubView,
+        )
+        generic_edit_mod = _module(
+            "django.views.generic.edit",
+            CreateView=_StubFormView,
+            UpdateView=_StubFormView,
+            DeleteView=_StubFormView,
+        )
+        stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=lambda fn: fn),
+            "rest_framework": _package(
+                "rest_framework",
+                viewsets=_module(
+                    "rest_framework.viewsets",
+                    ModelViewSet=type("ModelViewSet", (), {}),
+                    ViewSet=type("ViewSet", (), {}),
+                ),
+            ),
+            "rest_framework.authentication": _module(
+                "rest_framework.authentication",
+                SessionAuthentication=_StubSessionAuthentication,
+                TokenAuthentication=_StubTokenAuthentication,
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=_StubIsAuthenticated
+            ),
+            "rest_framework.decorators": _module(
+                "rest_framework.decorators", action=lambda *a, **kw: (lambda fn: fn)
+            ),
+            "rest_framework.response": _module(
+                "rest_framework.response", Response=type("Response", (), {})
+            ),
+            "django": _package("django"),
+            "django.shortcuts": _module(
+                "django.shortcuts",
+                render=lambda *a, **kw: None,
+                get_object_or_404=_fake_get_object_or_404,
+                redirect=lambda *a, **kw: None,
+            ),
+            "django.db": _package(
+                "django.db", transaction=_module("django.db.transaction")
+            ),
+            "django.db.models": _module("django.db.models", Q=type("Q", (), {})),
+            "django.utils": _package(
+                "django.utils", timezone=_module("django.utils.timezone")
+            ),
+            "django.contrib": _package(
+                "django.contrib", messages=_module("django.contrib.messages")
+            ),
+            "django.contrib.auth": _package("django.contrib.auth"),
+            "django.contrib.auth.mixins": _module(
+                "django.contrib.auth.mixins",
+                LoginRequiredMixin=_StubLoginRequiredMixin,
+            ),
+            "django.contrib.auth.views": _module(
+                "django.contrib.auth.views",
+                redirect_to_login=lambda *a, **kw: None,
+            ),
+            "django.core": _package("django.core"),
+            "django.core.exceptions": _module(
+                "django.core.exceptions",
+                ValidationError=type("ValidationError", (Exception,), {}),
+            ),
+            "django.http": _module(
+                "django.http",
+                HttpResponse=_FakeHttpResponse,
+                HttpResponseRedirect=type("HttpResponseRedirect", (), {}),
+                JsonResponse=lambda payload, **kw: types.SimpleNamespace(data=payload),
+                HttpResponseNotFound=type("HttpResponseNotFound", (), {}),
+            ),
+            "django.urls": _module("django.urls", reverse=lambda *a, **kw: "/"),
+            "django.forms": _module(
+                "django.forms", inlineformset_factory=lambda *a, **kw: None
+            ),
+            "django.views": _package(
+                "django.views", generic=generic_mod, View=_StubView
+            ),
+            "django.views.generic": generic_mod,
+            "django.views.generic.edit": generic_edit_mod,
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Application=type("Application", (), {}),
+                Cluster=cluster_cls,
+                Credential=type("Credential", (), {}),
+                Job=types.SimpleNamespace(objects=_FakeJobObjects()),
+                Filesystem=type("Filesystem", (), {}),
+                FilesystemExport=type("FilesystemExport", (), {}),
+                MountPoint=type("MountPoint", (), {}),
+                FilesystemImpl=type("FilesystemImpl", (), {}),
+                Role=types.SimpleNamespace(CLUSTERADMIN=1, NORMALUSER=2, VIEWER=3),
+                ClusterPartition=type("ClusterPartition", (), {}),
+                VirtualSubnet=type("VirtualSubnet", (), {}),
+                Task=type("Task", (), {}),
+                User=type("User", (), {}),
+                ContainerRegistry=type("ContainerRegistry", (), {}),
+            ),
+            f"{pkg}.permissions": _module(
+                f"{pkg}.permissions",
+                ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin,
+                is_cluster_admin=_is_cluster_admin,
+            ),
+            f"{pkg}.serializers": _module(
+                f"{pkg}.serializers",
+                ClusterSerializer=type("ClusterSerializer", (), {}),
+            ),
+            f"{pkg}.forms": _module(
+                f"{pkg}.forms",
+                ClusterForm=type("ClusterForm", (), {}),
+                ClusterMountPointForm=type("ClusterMountPointForm", (), {}),
+                ClusterPartitionForm=type("ClusterPartitionForm", (), {}),
+                ContainerRegistryForm=type("ContainerRegistryForm", (), {}),
+            ),
+            f"{pkg}.cluster_manager": _package(
+                f"{pkg}.cluster_manager",
+                cloud_info=_module(f"{pkg}.cluster_manager.cloud_info"),
+                c2=_module(f"{pkg}.cluster_manager.c2"),
+                utils=_module(
+                    f"{pkg}.cluster_manager.utils",
+                    load_config=lambda: {"server": {"gcs_bucket": "bkt"}},
+                ),
+            ),
+            f"{pkg}.cluster_manager.clusterinfo": _module(
+                f"{pkg}.cluster_manager.clusterinfo",
+                ClusterInfo=type("ClusterInfo", (), {}),
+            ),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+            f"{pkg}.views.asyncview": _module(
+                f"{pkg}.views.asyncview",
+                BackendAsyncView=type("BackendAsyncView", (_StubView,), {}),
+            ),
+            f"{pkg}.views.view_utils": _module(
+                f"{pkg}.views.view_utils",
+                TerraformLogFile=type("TerraformLogFile", (), {}),
+                GCSFile=type("GCSFile", (), {}),
+                StreamingFileView=type("StreamingFileView", (_StubView,), {}),
+            ),
+        }
+        return _load_file(
+            f"{pkg}.views.clusters", VIEWS_DIR / "clusters.py", stubs
+        ), cluster_base_qs
+
+    def test_admin_only_cluster_views_use_cluster_admin_mixin(self):
+        mod, _ = self._load_clusters()
+        for cls in (
+            mod.ClusterCreateView,
+            mod.ClusterUpdateView,
+            mod.ClusterDeleteView,
+            mod.ClusterDestroyView,
+            mod.ClusterLogView,
+            mod.ClusterLogFileView,
+            mod.BackendSyncCluster,
+        ):
+            self.assertTrue(
+                issubclass(cls, _StubClusterAdminRequiredMixin),
+                f"{cls.__name__} must inherit ClusterAdminRequiredMixin",
+            )
+
+    def test_cluster_detail_cost_and_export_scope_queryset(self):
+        mod, _ = self._load_clusters()
+        superuser = _StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
+        normal = _StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
+
+        for cls in (mod.ClusterDetailView, mod.ClusterCostView, mod.ClusterCostExportView):
+            view = cls()
+            base_qs = _StubQuerySet(["c1"])
+            view.base_qs = base_qs
+
+            view.request = types.SimpleNamespace(user=superuser)
+            self.assertIs(view.get_queryset(), base_qs)
+
+            view.request = types.SimpleNamespace(user=normal)
+            qs = view.get_queryset()
+            self.assertEqual(qs.filters, [{"authorised_users": normal}])
+            self.assertTrue(qs.distinct_called)
+
+        detail = mod.ClusterDetailView()
+        detail.request = types.SimpleNamespace(user=superuser)
+        self.assertEqual(detail.get_context_data()["admin_view"], 1)
+
+        export = mod.ClusterCostExportView()
+        export.request = types.SimpleNamespace(user=normal)
+        cluster_obj = types.SimpleNamespace(pk=42)
+        export.get_object = mock.Mock(return_value=cluster_obj)
+        export.kwargs = {"pk": 999}
+        export.get(export.request)
+        export.get_object.assert_called_once()
+        self.assertEqual(self.job_filter_calls[-1], {"cluster": cluster_obj})
+
+    def test_backend_cluster_status_uses_user_scoped_queryset(self):
+        mod, base_qs = self._load_clusters()
+        normal = _StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
+        status_view = mod.BackendClusterStatus()
+        status_view.get(types.SimpleNamespace(user=normal), pk=5)
+        passed_qs, kwargs = self.get_object_or_404_calls[-1]
+        self.assertIsInstance(passed_qs, _StubQuerySet)
+        self.assertEqual(passed_qs.filters, [{"authorised_users": normal}])
+        self.assertTrue(passed_qs.distinct_called)
+        self.assertEqual(kwargs, {"pk": 5})
+
+        superuser = _StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
+        status_view.get(types.SimpleNamespace(user=superuser), pk=5)
+        passed_qs_admin, _ = self.get_object_or_404_calls[-1]
+        self.assertIs(passed_qs_admin, base_qs)
+
+
+class StreamingFileAndLogTemplatesTests(unittest.TestCase):
+    """Verify StreamingFileView response headers and log viewer templates."""
+
+    def test_streaming_file_view_sets_utf8_and_nosniff(self):
+        pkg = "ofe_view_utils_test"
+
+        class _FakeFileResponse:
+            def __init__(self, streaming_content, **kwargs):
+                self.kwargs = kwargs
+                self.headers = {}
+
+            def __setitem__(self, k, v):
+                self.headers[k] = v
+
+        stubs = {
+            "cachetools": _module(
+                "cachetools",
+                TTLCache=lambda **kw: {},
+                cached=lambda cache: (lambda fn: fn),
+            ),
+            "django": _package("django"),
+            "django.contrib": _package(
+                "django.contrib", messages=_module("django.contrib.messages")
+            ),
+            "django.shortcuts": _module(
+                "django.shortcuts", reverse=lambda *a, **kw: "/"
+            ),
+            "django.http": _module(
+                "django.http",
+                FileResponse=_FakeFileResponse,
+                HttpResponseRedirect=type("HttpResponseRedirect", (), {}),
+                HttpResponseNotFound=lambda msg: types.SimpleNamespace(
+                    status_code=404, content=msg
+                ),
+            ),
+            "django.views": _package(
+                "django.views",
+                generic=_package(
+                    "django.views.generic",
+                    base=_module("django.views.generic.base", View=_StubView),
+                ),
+            ),
+            "django.views.generic": _package(
+                "django.views.generic",
+                base=_module("django.views.generic.base", View=_StubView),
+            ),
+            "django.views.generic.base": _module(
+                "django.views.generic.base", View=_StubView
+            ),
+            "google": _package("google"),
+            "google.auth": _package("google.auth"),
+            "google.auth.transport": _package("google.auth.transport"),
+            "google.auth.transport.requests": _module(
+                "google.auth.transport.requests",
+                Request=type("Request", (), {}),
+            ),
+            "google.api_core": _package(
+                "google.api_core",
+                exceptions=_module("google.api_core.exceptions"),
+            ),
+            "google.api_core.exceptions": _module("google.api_core.exceptions"),
+            "google.cloud": _package(
+                "google.cloud",
+                artifactregistry_v1=_module("google.cloud.artifactregistry_v1"),
+            ),
+            "google.oauth2": _package(
+                "google.oauth2",
+                service_account=_module("google.oauth2.service_account"),
+            ),
+            pkg: _package(pkg),
+            f"{pkg}.cluster_manager": _package(
+                f"{pkg}.cluster_manager",
+                cloud_info=_module(f"{pkg}.cluster_manager.cloud_info"),
+            ),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+        }
+        mod = _load_file(
+            f"{pkg}.views.view_utils", VIEWS_DIR / "view_utils.py", stubs
+        )
+
+        class _TestStreamView(mod.StreamingFileView):
+            def get_file_info(self):
+                return types.SimpleNamespace(
+                    exists=lambda: True,
+                    open=lambda: b"line1\n",
+                    get_filename=lambda: "log.txt",
+                )
+
+        resp = _TestStreamView().get(object())
+        self.assertEqual(resp.kwargs["content_type"], "text/plain; charset=utf-8")
+        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_log_viewer_templates_use_val_and_status_200_check(self):
+        templates = [
+            TEMPLATES_DIR / "job" / "log.html",
+            TEMPLATES_DIR / "application" / "log.html",
+            TEMPLATES_DIR / "cluster" / "detail.html",
+            TEMPLATES_DIR / "cluster" / "log.html",
+            TEMPLATES_DIR / "filesystem" / "filestore_detail.html",
+        ]
+        for tmpl in templates:
+            text = tmpl.read_text(encoding="utf-8")
+            self.assertNotIn(
+                ".append(",
+                text,
+                f"{tmpl.name} should use .val() rather than .append() for log text",
+            )
+            self.assertIn(".onprogress", text, f"{tmpl.name} missing onprogress")
+            self.assertIn(".onload", text, f"{tmpl.name} missing onload")
+            self.assertIn(".val(", text, f"{tmpl.name} should use .val()")
+            self.assertGreaterEqual(
+                text.count(".status === 200"),
+                2,
+                f"{tmpl.name} should check xhr.status === 200 in onprogress and onload",
+            )
+
+        cluster_detail = (TEMPLATES_DIR / "cluster" / "detail.html").read_text(
+            encoding="utf-8"
+        )
+        script_pos = cluster_detail.index("cluster-log-file")
+        meta_block = cluster_detail[:script_pos]
+        self.assertIn("{% if admin_view == 1 %}", meta_block)
+        self.assertEqual(
+            cluster_detail.count("{% if "),
+            cluster_detail.count("{% endif %}"),
+            "cluster/detail.html has unbalanced Django if/endif tags",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

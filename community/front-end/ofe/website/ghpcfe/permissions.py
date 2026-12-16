@@ -30,6 +30,21 @@ class CredentialPermission(permissions.BasePermission):
         return permission
 
 
+def is_cluster_admin(user):
+    """Return True if user is authenticated as a superuser or cluster admin."""
+    if not getattr(user, "is_authenticated", False):
+        return False
+    if bool(getattr(user, "is_superuser", False)):
+        return True
+    has_admin_role = getattr(user, "has_admin_role", None)
+    return callable(has_admin_role) and bool(has_admin_role())
+
+
 class SuperUserRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
     def test_func(self):
         return self.request.user.is_superuser
+
+
+class ClusterAdminRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
+    def test_func(self):
+        return is_cluster_admin(self.request.user)

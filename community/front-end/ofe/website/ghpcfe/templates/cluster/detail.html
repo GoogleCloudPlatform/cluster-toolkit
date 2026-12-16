@@ -20,6 +20,7 @@
 {% if cluster.status == "c" or cluster.status == "i" or cluster.status == "t" %}
 <meta http-equiv="refresh" content="15" />
 {% endif %}
+{% if admin_view == 1 %}
 {% if object.status == "c" or object.status == "t" %}
 {# aka, if Terraform running, let's show the TF log #}
 <script>
@@ -27,12 +28,16 @@
     var xhr_ = new XMLHttpRequest();
     xhr_.open("GET", "{% url 'cluster-log-file' cluster.id 0 %}", true);
     xhr_.onprogress = function () {
-      $('#id_log_1').append(xhr_.responseText);
-      $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+      if (xhr_.status === 200) {
+        $('#id_log_1').val(xhr_.responseText);
+        $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+      }
     }
     xhr_.onload = function () {
-      $('#id_log_1').val(xhr_.responseText);
-      $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+      if (xhr_.status === 200) {
+        $('#id_log_1').val(xhr_.responseText);
+        $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+      }
     }
     xhr_.send()
   }
@@ -43,6 +48,7 @@
     font-family: monospace;
   }
 </style>
+{% endif %}
 {% endif %}
 {% endblock %}
 
