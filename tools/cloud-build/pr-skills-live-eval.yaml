@@ -13,8 +13,9 @@
 # limitations under the License.
 
 # Shared Cloud Build workflow for PR-skills-smoke-eval (automatic live smoke
-# gate on skill/eval PRs) and PR-test-skills-full-eval (approval-gated full
-# evaluation suite on matching skill, runner, Cloud Build, and Go CLI PRs).
+# gate on core skill/eval PRs), PR-test-skills-full-eval (approval-gated full
+# evaluation suite on core skills), and PR-community-skills-live-eval
+# (approval-gated live evaluation on directly modified community skills).
 
 ---
 
