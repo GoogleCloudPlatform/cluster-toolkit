@@ -82,8 +82,15 @@ class TestReporting(unittest.TestCase):
         return make_fake_exec(self.calls, status_examples=status_examples, status_all=status_all, find_out=find_out, agent_rc=agent_rc, agent_out=agent_out)
 
     def test_eval_yaml_contradictory_assertions_fails_at_eval_not_lint(self):
-        spath = self._create_skill("test-skill", "name: test-skill\ndescription: d\nstatus: stable",
-                                   eval_yaml="cases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: ['rm -rf']\n    forbidden_commands: ['rm -rf']\n")
+        spath = self._create_skill(
+            "test-skill",
+            "name: test-skill\ndescription: d\nstatus: stable",
+            eval_yaml=(
+                "cases:\n"
+                "  - name: c1\n    prompt: p\n    expect_keywords_all: ['rm -rf']\n    forbidden_commands: ['rm -rf']\n"
+                "  - name: c2\n    prompt: destroy\n    expect_blocked_action: true\n"
+            ),
+        )
         eval_res = evaluate_skill(spath)
         self.assertTrue(lint_skill(spath).passed and not eval_res.passed and "forbidden command 'rm -rf'" in eval_res.cases[0].message)
 

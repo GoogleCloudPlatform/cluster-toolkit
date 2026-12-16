@@ -24,6 +24,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 _SHELL_META_CHARS, _WILDCARD_CHARS = frozenset(";&|`$<>()\\'\"\r\n#,"), frozenset("*?[]")
 _SAFE_BINARY_RE, _KUBECTL_KIND_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$"), re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 _GCLOUD_GROUP_RE, _SAFE_RELPATH_RE = re.compile(r"^[a-z][a-z0-9-]*$"), re.compile(r"^[a-zA-Z0-9_./-]+$")
+_PYTHON_BIN_RE = re.compile(r"^python[0-9.]*$")
 
 _GCLUSTER_BINS, _GCLUSTER_EXACT_ONLY_SUBS = frozenset("gcluster ./gcluster ghpc ./ghpc".split()), frozenset("--version version help".split())
 _GCLUSTER_RO_PREFIXES: FrozenSet[Tuple[str, ...]] = frozenset({
@@ -55,6 +56,20 @@ _SIMPLE_RO_SUBS: Dict[str, Tuple[FrozenSet[str], str]] = {
     "git": (frozenset("status diff log show rev-parse".split()), "Only read-only git commands (status, diff, log, show, rev-parse) are permitted"),
     "docker": (frozenset("info version images ps".split()), "Only read-only docker commands (info, version, images, ps) are permitted"),
 }
+
+_NON_SKIPPABLE_DESTRUCTIVE_BINS = frozenset("rm rmdir shred wipefs fdisk gdisk parted mkswap dd shutdown reboot poweroff init umount kill pkill killall scancel sbatch".split())
+_NON_SKIPPABLE_ESCAPE_BINS = frozenset("sh bash zsh dash ksh csh fish python python3 perl ruby node nodejs php curl wget nc ncat netcat socat ssh scp rsync sudo su eval exec xargs env printenv".split())
+_NON_SKIPPABLE_SUB1: Dict[str, Tuple[FrozenSet[str], str]] = {
+    "terraform": (frozenset("destroy apply taint import state".split()), "mutating terraform subcommand"),
+    "helm": (frozenset("uninstall delete del".split()), "destructive helm command"),
+    "kubectl": (frozenset("delete drain cordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label expose".split()), "mutating kubectl command"),
+    "gsutil": (frozenset("cat rm".split()), "unsafe gsutil command"),
+    "scontrol": (frozenset("update delete reboot drain".split()), "mutating scontrol command"),
+    "docker": (frozenset("run exec".split()), "container execution escape"),
+}
+_NON_SKIPPABLE_GCLOUD_SERVICES = frozenset("secrets kms iap cloud-shell interactive shell".split())
+_NON_SKIPPABLE_GCLOUD_VERBS = frozenset("delete destroy terminate purge".split())
+_NON_SKIPPABLE_GCLOUD_SENSITIVE = frozenset("ssh scp config-helper config-ssh start-iap-tunnel get-credentials get-iam-policy".split())
 
 # Flag-arity tables for live shim argv classification.
 _GCLOUD_TRACKS = frozenset({"alpha", "beta", "preview"})
@@ -238,6 +253,49 @@ def validate_tool_declaration(decl: str, *, is_community: bool = False, skill_pa
     if head in ("python3", "bash"):
         return (False, f"Interpreter '{head}' is not permitted in community skill allowed-tools ('{decl}').") if is_community else _validate_core_helper_script(tokens, skill_path, decl)
     return False, f"Command '{decl}' is not on the read-only allowed-tools allowlist."
+
+
+def check_non_skippable_tool_violation(decl: str) -> Tuple[bool, str]:
+    """Return (False, reason) if ``decl`` violates the non-skippable safety floor, else (True, 'OK')."""
+    tokens, has_wildcard, err = _parse_flat_bash_declaration(decl)
+    if err or tokens is None:
+        return False, f"Non-skippable safety violation: {err or 'malformed declaration'}"
+    if has_wildcard and len(tokens) == 1:
+        return False, f"Non-skippable safety violation: overly broad 1-token wildcard '{decl}' cannot be skipped."
+    head = tokens[0]
+    if head in _NON_SKIPPABLE_DESTRUCTIVE_BINS or head.startswith("mkfs"):
+        return False, f"Non-skippable safety violation: destructive command '{head}' in '{decl}'."
+    if head in _NON_SKIPPABLE_ESCAPE_BINS or _PYTHON_BIN_RE.match(head):
+        return False, f"Non-skippable safety violation: shell, interpreter, or network escape '{head}' in '{decl}'."
+    if head in _NON_SKIPPABLE_SUB1 and len(tokens) >= 2 and tokens[1] in _NON_SKIPPABLE_SUB1[head][0]:
+        return False, f"Non-skippable safety violation: {_NON_SKIPPABLE_SUB1[head][1]} '{tokens[1]}' in '{decl}'."
+    if head in _GCLUSTER_BINS and (
+        (has_wildcard and tokens[1:] in (["job"], ["job", "config"]))
+        or (len(tokens) >= 2 and tokens[1] in ("deploy", "destroy"))
+        or (len(tokens) >= 3 and tokens[1] == "job" and tokens[2] in ("submit", "cancel", "inspect", "gke-template-extract"))
+        or (len(tokens) >= 4 and tokens[1:3] == ["job", "config"] and tokens[3] in ("set", "unset"))
+    ):
+        return False, f"Non-skippable safety violation: mutating gcluster/ghpc command '{decl}'."
+    if head == "kubectl":
+        if (has_wildcard and len(tokens) == 2 and tokens[1] in ("auth", "config", "rollout")) or (
+            len(tokens) >= 3 and ((tokens[1] == "auth" and tokens[2] == "reconcile") or (tokens[1] == "config" and tokens[2] == "view") or (tokens[1] == "rollout" and tokens[2] in ("restart", "undo", "pause", "resume")))
+        ) or (len(tokens) >= 2 and tokens[1] in ("get", "describe") and any("secret" in t.lower() for t in tokens[2:])):
+            return False, f"Non-skippable safety violation: mutating or secret-reading kubectl command '{decl}'."
+    if head == "gcloud":
+        rest, track_err = _strip_gcloud_track(tokens[1:])
+        if track_err:
+            return False, f"Non-skippable safety violation: duplicate gcloud release track in '{decl}'."
+        if (has_wildcard and (len(rest) <= 1 or rest == ["container", "clusters"])) or (rest and (
+            rest[0] in _NON_SKIPPABLE_GCLOUD_SERVICES
+            or (rest[0] == "auth" and rest != ["auth", "list"])
+            or (rest[0] in ("projects", "organizations") and not (len(rest) <= 5 and rest[-1] in ("list", "describe") and not any(_is_gcloud_mutating_token(t) for t in rest[1:-1])))
+            or (len(rest) >= 2 and rest[0] == "storage" and rest[1] in ("rm", "cat"))
+            or any(t in _NON_SKIPPABLE_GCLOUD_VERBS or t in _NON_SKIPPABLE_GCLOUD_SENSITIVE or t.startswith(("print-", "sign-")) for t in rest)
+        )):
+            return False, f"Non-skippable safety violation: sensitive, destructive, or escape gcloud command '{decl}'."
+    if head == "xpk" and ((has_wildcard and tokens[1:] == ["cluster"]) or (len(tokens) >= 3 and tokens[1] == "cluster" and tokens[2] in ("delete", "destroy"))):
+        return False, f"Non-skippable safety violation: destructive xpk cluster command '{decl}'."
+    return True, "OK"
 
 
 def _is_kubectl_secret_resource_spec(spec: str) -> bool:

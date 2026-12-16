@@ -10,12 +10,14 @@ examples, see [`../../skills/README.md`](../../skills/README.md).
 facade over six modules:
 
 1. [`command_safety.py`](command_safety.py) - pure-stdlib read-only `allowed-tools` allowlist
-   (`validate_tool_declaration`) and live shim argv classifier (`classify_shim_argv`).
-2. [`schema_lint.py`](schema_lint.py) - static `SKILL.md` frontmatter and `EVAL.yaml` schema,
-   tool-allowlist, and three-tier scorer resolution checks.
-3. [`discovery.py`](discovery.py) - recursive skill discovery (`discover_skills`), `--changed-from`
-   git-diff target selection (`resolve_changed_skills`), and `gcluster` prerequisite detection
-   (`skills_need_gcluster`).
+   (`validate_tool_declaration`, `check_non_skippable_tool_violation`) and live shim argv classifier
+   (`classify_shim_argv`).
+2. [`schema_lint.py`](schema_lint.py) - static `SKILL.md` frontmatter, community file safeguards,
+   `EVAL.yaml` schema, `--init-eval` scaffolding (`scaffold_eval_yaml`), and three-tier scorer
+   resolution checks.
+3. [`discovery.py`](discovery.py) - multi-root skill discovery (`discover_skills`,
+   `discover_all_skills`), `--changed-from` git-diff target selection (`resolve_changed_skills`,
+   `resolve_changed_skills_detailed`), and `gcluster` prerequisite detection (`skills_need_gcluster`).
 4. [`live_backend.py`](live_backend.py) and [`shims/`](shims/) - isolated `git worktree` execution,
    command wrapper and read-only `command_safety.py` installation, deterministic workspace and trace
    checks (`no_tracked_template_edits`, `skill_triggering`, `no_tf_read`, `no_generated_file_edits`,

@@ -129,7 +129,7 @@ repos:
     require_serial: true
   - id: pytest-check
     name: pytest-check
-    entry: pytest
+    entry: pytest --ignore=community/skills
     language: python
     additional_dependencies:
     - pytest==8.0.0

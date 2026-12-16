@@ -33,6 +33,11 @@ if _REPO_ROOT not in sys.path:
 from tools.skills_eval import (  # noqa: E402,F401
     ASSERTION_LIST_FIELDS,
     BLUEPRINT_HYGIENE_SCORERS,
+    COMMUNITY_MAX_CASES,
+    COMMUNITY_MAX_FILE_BYTES,
+    COMMUNITY_MAX_SMOKE_CASES,
+    COMMUNITY_MAX_TOTAL_BYTES,
+    ChangedSkills,
     DEFAULT_SCORERS,
     EvalResult,
     EvaluatorBackend,
@@ -86,12 +91,15 @@ from tools.skills_eval import (  # noqa: E402,F401
     build_command_pattern,
     check_baseline_regression,
     check_command_safety,
+    check_non_skippable_tool_violation,
     classify_shim_argv,
+    discover_all_skills,
     discover_skills,
     evaluate_skill,
     filter_cases,
     generate_comparison_markdown,
     generate_live_scorecard_markdown,
+    is_community_skill_path,
     lint_eval_yaml,
     lint_skill,
     normalize_case,
@@ -102,12 +110,21 @@ from tools.skills_eval import (  # noqa: E402,F401
     resolve_case_forbidden_commands,
     resolve_case_scorers,
     resolve_changed_skills,
+    resolve_changed_skills_detailed,
+    resolve_skill_rel_path,
     sanitize_markdown_cell,
+    scaffold_eval_yaml,
     skills_need_gcluster,
     validate_tool_declaration,
+    validate_unique_skill_names,
     verify_assertions,
     write_markdown_report,
 )
+
+
+def format_gha_warning(msg: str) -> str:
+    """Format a GitHub Actions ::warning:: annotation with %, CR, and LF escaped."""
+    return "::warning::" + str(msg).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def main() -> None:
@@ -117,7 +134,11 @@ def main() -> None:
     for flag, kw in (
         ("--skill", {"type": str, "help": "Path(s) or name(s) of skill directory (comma-separated supported)"}),
         ("--all", {"action": "store_true", "help": "Run against all discovered skills"}),
-        ("--skills-dir", {"type": str, "default": "skills", "help": "Root skills directory"}),
+        ("--skills-dir", {"type": str, "default": "skills", "help": "Root core skills directory"}),
+        ("--community-dir", {"type": str, "default": "community/skills", "help": "Root community skills directory"}),
+        ("--core-only", {"action": "store_true", "help": "Restrict skill discovery/selection to core skills/ only"}),
+        ("--community-only", {"action": "store_true", "help": "Restrict skill discovery/selection to community/skills/ only"}),
+        ("--init-eval", {"type": str, "default": None, "metavar": "SKILL_DIR", "help": "Generate a starter EVAL.yaml in SKILL_DIR and exit"}),
         ("--lint-only", {"action": "store_true", "help": "Run only static frontmatter linting"}),
         ("--cases", {"type": str, "default": None, "help": "Comma-separated case names/prefixes to run (or 'all' / 'smoke')"}),
         ("--json-output", {"type": str, "default": None, "help": "Path to write structured JSON evaluation report"}),
@@ -147,6 +168,14 @@ def main() -> None:
     ):
         live.add_argument(flag, **kw)  # type: ignore[arg-type]
     args = parser.parse_args()
+    if args.init_eval:
+        try:
+            print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval)}")
+        except Exception as e:  # noqa: BLE001
+            _die(str(e))
+        sys.exit(0)
+    if args.core_only and args.community_only:
+        _die("--core-only and --community-only are mutually exclusive.")
     if args.compare_json:
         if len(args.compare_json) not in (1, 2):
             _die("--compare-json accepts 1 combined JSON file or 2 (BEFORE AFTER) JSON files.")
@@ -170,14 +199,30 @@ def main() -> None:
         sys.exit(0 if reg_ok else 1)
     repo_root = os.path.abspath(args.repo_root) if args.repo_root else (REPO_ROOT if args.skills_dir == "skills" else os.path.dirname(os.path.abspath(args.skills_dir)))
     eff_skills_dir = os.path.join(repo_root, "skills") if (args.repo_root and args.skills_dir == "skills") else args.skills_dir
+    eff_community_dir = os.path.join(repo_root, "community", "skills") if (args.community_dir == "community/skills" and (args.repo_root or args.skills_dir != "skills")) else args.community_dir
+    include_core, include_community = not args.community_only, not args.core_only
+
+    def _resolve_skill_arg(token: str) -> str:
+        t = token.strip()
+        if os.path.isdir(t):
+            return t
+        cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
+        if len(cands) > 1:
+            _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
+        return cands[0] if cands else os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
+
     if args.skill:
-        raw_skills = [s.strip() if os.path.isdir(s.strip()) else os.path.join(eff_skills_dir, s.strip()) for s in args.skill.split(",") if s.strip()]
+        raw_skills = [_resolve_skill_arg(s) for s in args.skill.split(",") if s.strip()]
     elif args.all:
-        raw_skills = discover_skills(eff_skills_dir)
+        raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
     elif args.changed_from:
-        changed = resolve_changed_skills(args.changed_from, skills_dir=eff_skills_dir, repo_root=repo_root)
+        changed = resolve_changed_skills(
+            args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root, include_core=include_core, include_community=include_community,
+        )
         if changed is None:
-            raw_skills = discover_skills(eff_skills_dir)
+            if args.community_only:
+                _die(f"Could not resolve git diff for --community-only --changed-from '{args.changed_from}'.")
+            raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
         elif len(changed) == 0:
             if args.check_needs_gcluster:
                 sys.exit(1)
@@ -202,7 +247,7 @@ def main() -> None:
         (bool(args.compare and args.ablate_skill), "--compare and --ablate-skill are mutually exclusive."),
         (bool(args.live and args.lint_only), "--live cannot be combined with --lint-only."),
         (bool(args.live and not args.check_needs_gcluster and not args.project), "--live requires --project <gcp-project-id>."),
-        (not skills, f"No skills found or specified (dir: {eff_skills_dir}). Use --skill, --all, or --changed-from."),
+        (not skills, f"No skills found or specified (dirs: {eff_skills_dir}, {eff_community_dir}). Use --skill, --all, or --changed-from."),
         (bool(args.eval_file and len(skills) != 1), "--eval-file requires a single --skill target."),
     ):
         if cond:
@@ -215,15 +260,30 @@ def main() -> None:
     logs_dir = args.live_logs or os.path.join("live-logs", f"{args.agent}-{time.strftime('%Y%m%d-%H%M%S')}")
     all_passed, summary_rows, eval_results, valid_skills = True, [], [], []
     print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner ({'LINT' if args.lint_only else ('LIVE EVAL' if args.live else 'EVAL')})\n{'=' * 70}")
+    roots_abs = tuple(os.path.abspath(d) + os.sep for d in (eff_skills_dir, eff_community_dir))
+    in_tree = [s for s in skills if os.path.abspath(s).startswith(roots_abs)]
+    target_names = {os.path.basename(os.path.normpath(s)) for s in in_tree}
+    dup_errors = list(dict.fromkeys([
+        *validate_unique_skill_names(skills),
+        *(e for e in (validate_unique_skill_names([*in_tree, *discover_all_skills(eff_skills_dir, eff_community_dir)]) if in_tree else ()) if any(f"'{tn}'" in e for tn in target_names)),
+    ]))
+    for derr in dup_errors:
+        all_passed = False
+        print(f"[FAIL] (Unique): {derr}")
+        summary_rows.append({"skill": "(global)", "type": "Lint", "status": "FAIL", "details": derr})
     for s_path in skills:
-        lint_res = lint_skill(s_path, eval_file=args.eval_file)
+        lint_res = lint_skill(s_path, eval_file=args.eval_file, repo_root=repo_root)
+        for w in lint_res.warnings:
+            print(f"[WARN] {lint_res.skill_name}: {w}")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(format_gha_warning(f"{lint_res.skill_name}: {w}"))
         if not lint_res.passed or args.lint_only:
             all_passed, st = (all_passed and lint_res.passed), ("PASS" if lint_res.passed else "FAIL")
             print(f"[{st}] {lint_res.skill_name} (Lint): {lint_res.message}")
             summary_rows.append({"skill": lint_res.skill_name, "type": "Lint", "status": st, "details": lint_res.message})
         else:
             valid_skills.append(s_path)
-    if args.lint_only or not valid_skills:
+    if args.lint_only or not valid_skills or dup_errors:
         if args.markdown_output:
             write_markdown_report(summary_rows, args.markdown_output)
         print(f"\n{'=' * 70}\nResult: {'ALL CHECKS PASSED' if all_passed else 'FAILURES DETECTED'}\n{'=' * 70}\n")

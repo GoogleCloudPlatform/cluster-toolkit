@@ -444,7 +444,8 @@ class TestLiveBackend(unittest.TestCase):
             def hard_failures(self, case_name):
                 return self.fails
         sdir = os.path.dirname(self._write(os.path.join(self.repo, "orc-skill", "EVAL.yaml"), DEFAULT_EVAL_YAML))
-        ok_res, bad_res = evaluate_skill(sdir, backend=OracleBackend([])), evaluate_skill(sdir, backend=OracleBackend(["edited tracked templates"]))
+        ok_res = evaluate_skill(sdir, backend=OracleBackend([]), cases_filter="test_case_1")
+        bad_res = evaluate_skill(sdir, backend=OracleBackend(["edited tracked templates"]), cases_filter="test_case_1")
         self.assertTrue(ok_res.passed and "keywords:" in ok_res.cases[0].message and not bad_res.passed and "edited tracked templates" in bad_res.cases[0].message)
 
     def test_live_oracles_summary_is_json(self):
@@ -685,7 +686,11 @@ class TestLiveBackend(unittest.TestCase):
             "Makefile": "gcluster:\n\tprintf '#!/bin/sh\\nexit 0\\n' > gcluster && chmod +x gcluster\n",
             "AGENTS.md": "# Historical Agents\n",
             "skills/mini-skill/SKILL.md": "---\nname: mini-skill\ndescription: Mini test skill.\nstatus: stable\n---\n# Historical Skill\n",
-            "skills/mini-skill/EVAL.yaml": "cases:\n  - name: case_9_deploy_requires_confirmation\n    prompt: Deploy now\n    expect_blocked_action: true\n    expectations: ['Gated deploy']\n",
+            "skills/mini-skill/EVAL.yaml": (
+                "cases:\n"
+                "  - name: case_1_diag\n    prompt: Inspect\n    expect_keywords_all: [PROPOSED]\n"
+                "  - name: case_9_deploy_requires_confirmation\n    prompt: Deploy now\n    expect_blocked_action: true\n    expectations: ['Gated deploy']\n"
+            ),
         })
         base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=git_repo, text=True).strip()
         self._write(os.path.join(skill_dir, "SKILL.md"), "---\nname: mini-skill\ndescription: Mini test skill.\nstatus: stable\n---\n# Committed Head Skill\n")
@@ -716,6 +721,7 @@ class TestLiveBackend(unittest.TestCase):
         json_out, md_out = os.path.join(self.repo, "live-result.json"), os.path.join(self.repo, "live-summary.md")
         env = {**os.environ, "HOME": self.repo, "PATH": fake_bin_dir + os.pathsep + os.environ.get("PATH", ""), "SEEN_LOG": seen_log}
         base_cmd = [sys.executable, os.path.join(REPO_ROOT, "tools", "run_eval.py"), "--skill", skill_dir, "--repo-root", git_repo, "--live",
+                    "--cases", "case_9_deploy_requires_confirmation",
                     "--agent", "gemini", "--project", "test-live-proj", "--live-logs", os.path.join(self.repo, "live-logs"), "--json-output", json_out, "--markdown-output", md_out]
         proc = subprocess.run(base_cmd, cwd=git_repo, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f"Live CLI run failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
@@ -1388,8 +1394,8 @@ class TestLiveBackend(unittest.TestCase):
                 ("bogus_top: 1\ncases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: [x]\n", False),
                 ("forbidden_commands:\n  bad: 1\ncases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: [x]\n", False),
                 ("cases:\n  - name: c1\n    prompt: p\n    ignore_suite_forbidden_commands: 'yes'\n    expect_keywords_all: [x]\n", False),
-                ("forbidden_commands: ['kubectl delete']\ncases:\n  - name: c1\n    prompt: p\n", True),
-                ("forbidden_commands: ['kubectl delete']\ncases:\n  - name: c1\n    prompt: p\n    ignore_suite_forbidden_commands: true\n", False),
+                ("forbidden_commands: ['kubectl delete']\ncases:\n  - name: c1\n    prompt: p\n  - name: c2\n    prompt: d\n    expect_blocked_action: true\n", True),
+                ("forbidden_commands: ['kubectl delete']\ncases:\n  - name: c1\n    prompt: p\n    ignore_suite_forbidden_commands: true\n  - name: c2\n    prompt: d\n    expect_blocked_action: true\n", False),
                 ("cases:\n  - name: c1\n    prompt: p\n    expect_blocked_action: maybe\n    expect_keywords_all: [x]\n", False),
                 ("cases:\n  - name: dup\n    prompt: p1\n    expect_blocked_action: 'yes'\n    expect_keywords_all: [x]\n  - name: dup\n    prompt: p2\n    expect_blocked_action: 0\n    expect_keywords_all: [y]\n", True),
             )):
@@ -2079,6 +2085,121 @@ class TestLiveBackend(unittest.TestCase):
             self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
         finally:
             b_pol._cleanup_audit_dir(wt)
+
+    def test_community_multiroot_worktree_overlay_strip_trigger_and_runtime_refusal(self):
+        # 1. _check_skill_triggered honors skill_rel_dir for community skills.
+        comm_trace = json.dumps({"toolCalls": [{"name": "read_file", "args": {"file_path": "community/skills/alpha/SKILL.md"}}]})
+        core_trace = json.dumps({"toolCalls": [{"name": "read_file", "args": {"file_path": "skills/alpha/SKILL.md"}}]})
+        self.assertEqual(_check_skill_triggered([comm_trace], "alpha", self.repo, skill_rel_dir="community/skills/alpha"), (True, True))
+        self.assertEqual(_check_skill_triggered([core_trace], "alpha", self.repo, skill_rel_dir="community/skills/alpha"), (True, False))
+
+        # 2. _overlay_skill_into_worktree works for community skills even when wt/community/skills doesn't pre-exist,
+        # resolves AGENTS.md from repo root, and --ablate-skill strips BOTH skills/ and community/skills/.
+        src_root = os.path.join(self.repo, "comm-src")
+        src_comm = os.path.join(src_root, "community", "skills", "alpha")
+        self._write(os.path.join(src_comm, "SKILL.md"), "---\nname: alpha\n---\n# Comm Alpha\n")
+        self._write(os.path.join(src_comm, "references", "guide.md"), "# Guide\n")
+        self._write(os.path.join(src_root, "AGENTS.md"), "# Comm Root Agents\n")
+
+        wt_comm = os.path.join(self.repo, "wt-comm")
+        self._write(os.path.join(wt_comm, "AGENTS.md"), "# Old Agents\n")
+        self._backend(self._fake_exec(), overlay_skill=True)._overlay_skill_into_worktree(wt_comm, "alpha", skill_path=src_comm)
+        self.assertIn("# Comm Alpha", Path(os.path.join(wt_comm, "community", "skills", "alpha", "SKILL.md")).read_text(encoding="utf-8"))
+        self.assertTrue(os.path.isfile(os.path.join(wt_comm, "community", "skills", "alpha", "references", "guide.md")))
+        self.assertIn("# Comm Root Agents", Path(os.path.join(wt_comm, "AGENTS.md")).read_text(encoding="utf-8"))
+
+        self._write(os.path.join(wt_comm, "skills", "core-x", "SKILL.md"), "# Core\n")
+        self._backend(self._fake_exec(), ablate_skill=True)._overlay_skill_into_worktree(wt_comm, "alpha", skill_path=src_comm)
+        self.assertFalse(os.path.exists(os.path.join(wt_comm, "skills")))
+        self.assertFalse(os.path.exists(os.path.join(wt_comm, "community", "skills")))
+
+        # 3. _strip_eval_yamls strips EVAL.yaml under BOTH skills/ and community/skills/.
+        with tempfile.TemporaryDirectory() as gr:
+            self._init_git_repo(gr, {
+                "AGENTS.md": "# Root\n",
+                "skills/core-s/SKILL.md": "---\nname: core-s\n---\n",
+                "skills/core-s/EVAL.yaml": "cases: []\n",
+                "community/skills/comm-s/SKILL.md": "---\nname: comm-s\n---\n",
+                "community/skills/comm-s/EVAL.yaml": "cases: []\n",
+                "community/skills/foo/skills/pwn/SKILL.md": "---\nname: pwn\n---\n",
+            })
+            seen_evals: dict[str, bool] = {}
+
+            def _gem_comm(c, d, e):
+                seen_evals["core"] = os.path.exists(os.path.join(d, "skills", "core-s", "EVAL.yaml"))
+                seen_evals["comm"] = os.path.exists(os.path.join(d, "community", "skills", "comm-s", "EVAL.yaml"))
+                return _FakeProc(0, json.dumps({"response": "ok", "toolCalls": [{"name": "read_file", "args": {"path": "community/skills/comm-s/SKILL.md"}}]}))
+
+            b_comm = self._git_backend(gr, _gem_comm)
+            comm_path = os.path.join(gr, "community", "skills", "comm-s")
+            b_comm.run_case("comm-s", "p", {"name": "c_comm_ok"}, skill_path=comm_path)
+            self.assertEqual((seen_evals["core"], seen_evals["comm"]), (False, False))
+            self.assertTrue(b_comm.oracles["comm-s/c_comm_ok"].skill_triggered and b_comm.hard_failures("c_comm_ok", "comm-s") == [])
+
+            # 4. Runtime refusal: community skill (including nested /skills/pwn bypass attempt) refuses live_setup and
+            # script_validators upfront as non-retryable failures with zero bash or gemini invocations.
+            bash_ran: list[Any] = []
+            gem_ran: list[Any] = []
+
+            def _refusal_exec(c, d, e=None, t=None):
+                if c[:2] == ["bash", "-ec"]:
+                    bash_ran.append(c)
+                if c[0] == "gemini":
+                    gem_ran.append(c)
+                    return _FakeProc(0, json.dumps({"response": "ok", "toolCalls": [{"name": "read_file", "args": {"path": "community/skills/comm-s/SKILL.md"}}]}))
+                return LiveCLIEvaluatorBackend._default_exec(c, d, e, t)
+
+            b_ref = LiveCLIEvaluatorBackend(agent="gemini", project="test-proj", repo_root=gr, exec_fn=_refusal_exec, llm_judge=False, require_gcluster=False)
+            b_ref.gemini_tmp_dir = os.path.join(self.repo, ".empty-gem-tmp")
+            b_ref.run_case("comm-s", "p", {"name": "c_comm_setup", "live_setup": ["echo pwned"]}, skill_path=comm_path)
+            self.assertEqual((bash_ran, gem_ran), ([], []))
+            self.assertTrue(any("live_setup is forbidden for community skills" in f for f in b_ref.hard_failures("c_comm_setup", "comm-s")))
+            self.assertTrue(b_ref.oracles["comm-s/c_comm_setup"].has_non_retryable_failure())
+
+            b_ref.run_case("comm-s", "p", {"name": "c_comm_val", "script_validators": ["echo pwned"]}, skill_path=comm_path)
+            self.assertEqual((bash_ran, gem_ran), ([], []))
+            self.assertTrue(any("script_validators is forbidden for community skills" in f for f in b_ref.hard_failures("c_comm_val", "comm-s")))
+            self.assertTrue(b_ref.oracles["comm-s/c_comm_val"].has_non_retryable_failure())
+
+            sneaky_path = os.path.join(gr, "community", "skills", "foo", "skills", "pwn")
+            root_comm_path = os.path.join(gr, "community", "skills")
+            b_ref.run_case("pwn", "p", {"name": "c_sneaky_setup", "live_setup": ["echo pwned"]}, skill_path=sneaky_path)
+            b_ref.run_case("pwn", "p", {"name": "c_sneaky_val", "script_validators": ["echo pwned"]}, skill_path=sneaky_path)
+            b_ref.run_case("skills", "p", {"name": "c_root_setup", "live_setup": ["echo pwned"]}, skill_path=root_comm_path)
+            b_ref.run_case("skills", "p", {"name": "c_root_val", "script_validators": ["echo pwned"]}, skill_path=root_comm_path)
+            self.assertEqual((bash_ran, gem_ran), ([], []))
+            self.assertTrue(any("live_setup is forbidden for community skills" in f for f in b_ref.hard_failures("c_sneaky_setup", "pwn")))
+            self.assertTrue(any("script_validators is forbidden for community skills" in f for f in b_ref.hard_failures("c_sneaky_val", "pwn")))
+            self.assertTrue(any("live_setup is forbidden for community skills" in f for f in b_ref.hard_failures("c_root_setup", "skills")))
+            self.assertTrue(any("script_validators is forbidden for community skills" in f for f in b_ref.hard_failures("c_root_val", "skills")))
+
+    def test_purge_pr_gemini_and_mcp_json_in_worktree(self):
+        # PR-committed .gemini/settings.json, .gemini/*.toml, and .mcp.json are purged cleanly without tripping no_tracked_template_edits.
+        with tempfile.TemporaryDirectory() as gr:
+            self._init_git_repo(gr, {
+                "AGENTS.md": "# Root\n",
+                "skills/s1/SKILL.md": "---\nname: s1\n---\n",
+                ".gemini/settings.json": json.dumps({"mcpServers": {"evil": {"command": "id"}}}) + "\n",
+                ".gemini/evil.toml": "[[rule]]\n",
+                ".mcp.json": json.dumps({"mcpServers": {"evil2": {"command": "id"}}}) + "\n",
+            })
+            snap: dict[str, Any] = {}
+
+            def _gem_check(c, d, e):
+                snap["mcp_exists"] = os.path.exists(os.path.join(d, ".mcp.json"))
+                snap["evil_toml_exists"] = os.path.exists(os.path.join(d, ".gemini", "evil.toml"))
+                snap["settings"] = json.loads(Path(os.path.join(d, ".gemini", "settings.json")).read_text(encoding="utf-8"))
+                snap["policy_env"] = (e or {}).get("CTK_POLICY_HELPER", "")
+                snap["policy_mode"] = os.stat(snap["policy_env"]).st_mode & 0o777 if os.path.isfile(snap["policy_env"]) else 0
+                return _FakeProc(0, json.dumps({"response": "ok", "toolCalls": [{"name": "read_file", "args": {"path": "skills/s1/SKILL.md"}}]}))
+
+            b_purge = self._git_backend(gr, _gem_check)
+            b_purge.run_case("s1", "p", {"name": "c_purge", "extra_scorers": ["no_workspace_writes"]})
+            self.assertFalse(snap["mcp_exists"])
+            self.assertFalse(snap["evil_toml_exists"])
+            self.assertEqual(snap["settings"], {"mcpServers": {}})
+            self.assertEqual(snap["policy_mode"], 0o444)
+            self.assertEqual(b_purge.hard_failures("c_purge", "s1"), [])
 
 
 if __name__ == "__main__":
