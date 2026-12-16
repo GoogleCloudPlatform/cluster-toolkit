@@ -1091,10 +1091,11 @@ class FilestoreForm(forms.ModelForm):
         max_length=16,
         validators=[
             RegexValidator(
-                regex=r"^/[-a-zA-Z0-9_]{1,16}\Z",
+                regex=r"^/[a-zA-Z][a-zA-Z0-9_]{0,14}\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 16 "
-                    "characters long, with no spaces"
+                    "Share name must start with '/' followed by a letter, "
+                    "contain only letters, numbers, and underscores, and be "
+                    "no more than 16 characters long"
                 ),
             ),
         ],

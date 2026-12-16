@@ -222,7 +222,16 @@ class ValidatorPatternTests(unittest.TestCase):
         self.assertIsNotNone(regex)
         pat = re.compile(regex)
         self.assertIsNotNone(pat.match("/share_1"))
-        for invalid in ("/share_1\n", "/share_1 extra", "/a/b", "share_1"):
+        for invalid in (
+            "/share_1\n",
+            "/share_1 extra",
+            "/a/b",
+            "share_1",
+            "/share-1",
+            "/1share",
+            "/_share",
+            "/" + "a" * 16,
+        ):
             self.assertIsNone(pat.match(invalid), f"Should reject {invalid!r}")
 
         forms_src = FORMS_PATH.read_text(encoding="utf-8")
