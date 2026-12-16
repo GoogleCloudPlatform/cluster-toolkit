@@ -433,7 +433,13 @@ class LiveCLIEvaluatorBackend:
             if os.path.isdir(audit_dir):
                 os.makedirs(gcloud_cfg, mode=0o700, exist_ok=True)
             env.update({"CTK_SHIM_AUDIT_DIR": audit_dir, "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir})
-        env.update({"GOOGLE_CLOUD_PROJECT": self.project, "CLOUDSDK_CORE_PROJECT": self.project, "GEMINI_CLI_TRUST_WORKSPACE": "true", "GHPC_SKIP_BUCKET_CREATION": "true"})
+        env.update({
+            "GOOGLE_CLOUD_PROJECT": self.project,
+            "CLOUDSDK_CORE_PROJECT": self.project,
+            "GEMINI_CLI_TRUST_WORKSPACE": "true",
+            "GHPC_SKIP_BUCKET_CREATION": "true",
+            "GHPC_TEST_DATA": "true",
+        })
         if not env.get("GEMINI_API_KEY") and not env.get("GOOGLE_API_KEY"):
             env.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
             env.setdefault("GOOGLE_CLOUD_LOCATION", "global")

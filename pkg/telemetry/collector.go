@@ -575,9 +575,10 @@ func getErrorType(err error) string {
 	return ErrTypeUnknown
 }
 
-// This method returns "true" for test projects, and "false" otherwise.
+// getIsTestData returns "true" when GHPC_TEST_DATA is truthy or projectID is
+// a known test project, and "false" otherwise.
 func getIsTestData(projectID string) string {
-	if slices.Contains(testProjects, projectID) {
+	if isTestDataEnv() || slices.Contains(testProjects, projectID) {
 		return "true"
 	}
 	return "false"

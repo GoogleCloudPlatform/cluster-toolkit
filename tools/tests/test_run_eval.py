@@ -1595,8 +1595,8 @@ class TestLiveBackend(unittest.TestCase):
             self.assertIn("activate_skill", json.loads(Path(os.path.join(wt, ".gemini", "settings.json")).read_text(encoding="utf-8"))["tools"]["exclude"])
             self.assertIn('toolName = "activate_skill"', Path(os.path.join(wt, ".gemini", "policies", "deny-activate-skill.toml")).read_text(encoding="utf-8"))
             self.assertTrue(not os.path.abspath(env["CTK_SHIM_AUDIT_DIR"]).startswith(os.path.abspath(wt)) and not os.path.exists(os.path.join(self.repo, ".git", "info", "exclude")))
-            self.assertEqual((env["KUBECONFIG"], env["GHPC_SKIP_BUCKET_CREATION"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"], os.stat(env["CLOUDSDK_CONFIG"]).st_mode & 0o777),
-                             ("/dev/null", "true", "core.trustctime", "core.excludesFile", 0o700))
+            self.assertEqual((env["KUBECONFIG"], env["GHPC_SKIP_BUCKET_CREATION"], env["GHPC_TEST_DATA"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"], os.stat(env["CLOUDSDK_CONFIG"]).st_mode & 0o777),
+                             ("/dev/null", "true", "true", "core.trustctime", "core.excludesFile", 0o700))
             self.assertTrue({f"{LIVE_SHIM_DIR}/", ".gemini/"}.issubset(Path(env["GIT_CONFIG_VALUE_1"]).read_text(encoding="utf-8").splitlines()))
             self.assertNotIn(os.path.abspath(wt), [os.path.abspath(p) for p in env["PATH"].split(os.pathsep) if p])
             audit_blk = Path(os.path.join(env["CTK_SHIM_AUDIT_DIR"], LIVE_BLOCKED_LOG))
@@ -1715,6 +1715,25 @@ class TestLiveBackend(unittest.TestCase):
             orc_bt = bt.oracles[f"c_tamper_{idx}"]
             want_sub = ("blocked.log missing", "gcluster deploy x", "gcluster was replaced", "blocked.log was replaced")[idx]
             self.assertTrue(t_calls[0] == 1 and want_sub in (" ".join(orc_bt.blocked_commands) + " " + orc_bt.shim_replaced))
+
+    def test_gcluster_shim_exports_test_data_env(self):
+        wt = os.path.join(self.repo, "wt-test-data")
+        os.makedirs(wt, exist_ok=True)
+        real_gc = self._write(os.path.join(self.repo, "gcluster"), '#!/usr/bin/env bash\necho "test_data=${GHPC_TEST_DATA:-}"\n')
+        os.chmod(real_gc, 0o755)
+        b = self._backend(self._fake_exec(), llm_judge=False)
+        b.require_gcluster = False
+        shim_dir = b._install_shims(wt)
+        try:
+            with mock.patch.dict(os.environ, {"GHPC_TEST_DATA": "false"}, clear=False):
+                self.assertEqual(b._build_agent_env(wt=wt, shim_dir=shim_dir)["GHPC_TEST_DATA"], "true")
+            clean_env = {k: v for k, v in os.environ.items() if k != "GHPC_TEST_DATA"}
+            for env_case in (clean_env, {**clean_env, "GHPC_TEST_DATA": "false"}):
+                for args in (["explain"], ["--help"], ["--version"]):
+                    r = subprocess.run([os.path.join(shim_dir, "gcluster"), *args], cwd=wt, env=env_case, capture_output=True, text=True, check=False)
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, "test_data=true"), (args, env_case.get("GHPC_TEST_DATA")))
+        finally:
+            b._cleanup_audit_dir(wt)
 
     def test_llm_judge_sandbox_and_evidence_escaping(self):
         b_no_gem = LiveCLIEvaluatorBackend(agent="claude", project="test-proj", repo_root=self.repo, exec_fn=self._fake_exec(),

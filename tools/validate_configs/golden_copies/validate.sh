@@ -18,6 +18,7 @@ set -e
 export GHPC_MOCK_MACHINE_CONFIG='{"gpus": {}, "tpus": {}, "cpus": {}}'
 export GHPC_SKIP_BUCKET_CREATION="true"
 export GHPC_AI_ASSISTED="false"
+export GHPC_TEST_DATA="true"
 
 run_test() {
 	bp=$1

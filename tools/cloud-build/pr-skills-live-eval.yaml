@@ -68,6 +68,7 @@ steps:
   - 'GOOGLE_CLOUD_PROJECT=$PROJECT_ID'
   - 'GOOGLE_CLOUD_LOCATION=global'
   - 'GEMINI_CLI_TRUST_WORKSPACE=true'
+  - 'GHPC_TEST_DATA=true'
   script: |
     #!/usr/bin/env bash
     set -euo pipefail

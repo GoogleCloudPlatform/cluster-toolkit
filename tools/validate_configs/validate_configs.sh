@@ -17,6 +17,7 @@ set -e -o pipefail
 
 export GHPC_MOCK_MACHINE_CONFIG='{"gpus": {}, "tpus": {}, "cpus": {}}'
 export GHPC_SKIP_BUCKET_CREATION="true"
+export GHPC_TEST_DATA="true"
 
 run_test() {
 	example=$1

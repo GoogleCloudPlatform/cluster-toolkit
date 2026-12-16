@@ -164,6 +164,7 @@ if [ ! -x "$real" ]; then
 	echo "Error: gcluster binary not built" >&2
 	exit 1
 fi
+export GHPC_TEST_DATA="true"
 if [ "$help" = 1 ]; then
 	exec "$real" ${sub1:+"$sub1"} ${sub2:+"$sub2"} ${sub3:+"$sub3"} --help
 fi
