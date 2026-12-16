@@ -148,6 +148,15 @@ func IsAgentEnv() bool {
 	return false
 }
 
+// isTestDataEnv reports whether GHPC_TEST_DATA is set to a truthy value
+// (any non-empty value other than "0", "false", "off", "no", or "disable"),
+// allowing automated evaluation and validation harnesses to tag events as test
+// data even when no GCP project ID is resolved.
+func isTestDataEnv() bool {
+	val := strings.TrimSpace(os.Getenv(testDataEnvVar))
+	return val != "" && !isDisabledEnvVal(val)
+}
+
 func isDisabledEnvVal(val string) bool {
 	switch strings.ToLower(val) {
 	case "0", "false", "off", "no", "disable":

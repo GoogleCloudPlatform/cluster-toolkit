@@ -91,6 +91,7 @@ func isolateTelemetryTestEnv(t *testing.T) (httpCalls, tfCalls *atomic.Int32) {
 	t.Setenv("CLOUDSDK_CONFIG", filepath.Join(tempDir, "gcloud"))
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv(telemetryEndpointEnvVar, "")
+	t.Setenv(testDataEnvVar, "")
 	t.Setenv(shell.AirGappedEnvVar, "")
 	shell.SetDefaultAirGapped(false)
 	if err := config.InitUserConfig(); err != nil {

@@ -26,6 +26,7 @@ import (
 const (
 	clearcutProdURL         = "https://play.googleapis.com/log"
 	telemetryEndpointEnvVar = "GHPC_TELEMETRY_ENDPOINT"
+	testDataEnvVar          = "GHPC_TEST_DATA"
 	configDirName           = "cluster-toolkit"
 	projectLookupTimeout    = 3 * time.Second
 	projectCacheTTL         = 24 * time.Hour
