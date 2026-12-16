@@ -122,15 +122,22 @@ access GPU hardware performance counters with tools such as Nsight Systems
 (`nsys`) and Nsight Compute (`ncu`).
 
 * **Security tradeoff ([CVE-2018-6260](https://github.com/advisories/GHSA-ppf8-x3x5-v226)):**
-  This relaxes NVIDIA's default admin-only restriction. Because the Slurm GPU
-  blueprints default to `exclusive: false`, multiple users may share a GPU
-  node unless configured otherwise. For strict multi-tenant isolation, either
-  remove `/etc/modprobe.d/zz-nvidia-profiling.conf` (or set
-  `NVreg_RestrictProfilingToAdminUsers=1`) in your image build, or set
-  `exclusive: true` on the Slurm partition.
+  This relaxes NVIDIA's default admin-only restriction. While `a3high` and
+  `a3mega` already set `partition_conf: { OverSubscribe: EXCLUSIVE }` (despite
+  `exclusive: false`), `a4xmax-bm`, `ml-slurm-g4`, and `af3-slurm` do not,
+  allowing multiple users to share a GPU node. To opt out directly, set
+  `NVreg_RestrictProfilingToAdminUsers=1` in
+  `/etc/modprobe.d/zz-nvidia-profiling.conf` (or remove the file) and rebuild
+  `initramfs` (`update-initramfs -u -k all`). For single-job-per-node
+  scheduling without tearing down dynamic nodes after every job, set
+  `partition_conf: { OverSubscribe: EXCLUSIVE }` (note that `exclusive: true`
+  also enables `PowerDownOnIdle=YES` and duplicates `Oversubscribe` when
+  `partition_conf.OverSubscribe` is set).
 * **Existing clusters:** Clusters that pass `--skip` on the Packer image
   group will not pick up this setting automatically; rebuild the Packer image
-  to apply it. On `a4x-vm.yaml`, updating the boot image replaces running VMs.
+  to apply it. On Slurm clusters, static GPU nodes stay on their old boot
+  image until recycled (see [slurm-image-upgrade.md](slurm-image-upgrade.md)).
+  On `a4x-vm.yaml`, updating the boot image replaces running VMs.
 * **Fractional vGPUs:** Guest-side configuration alone does not enable
   performance counter profiling on fractional vGPUs (such as
   `ml-slurm-g4-vgpu.yaml`), which require host-side enablement.
