@@ -262,7 +262,6 @@ EXCLUDED_CMD_NAMES: dict[str, set[str]] = {
     "cmd": {
         "gcluster",
         "show-id",  # gcluster telemetry show-id
-        "init",  # Temporary: remove once /cluster-toolkit/docs/reference/gcluster documents init
     },
     "cmd/job": {"set", "show"},  # gcluster job config set|show
 }
