@@ -16,6 +16,7 @@
 """Cluster Toolkit Agent Skills Evaluation and Linting CLI Entrypoint."""
 
 import argparse
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -40,6 +41,8 @@ from tools.skills_eval import (  # noqa: E402,F401
     COMMUNITY_MAX_SMOKE_CASES,
     COMMUNITY_MAX_TOTAL_BYTES,
     ChangedSkills,
+    DEFAULT_AUDIT_LOCATION,
+    DEFAULT_AUDIT_MODEL,
     DEFAULT_SCORERS,
     EvalResult,
     EvaluatorBackend,
@@ -59,6 +62,8 @@ from tools.skills_eval import (  # noqa: E402,F401
     REPO_ROOT,
     REQUIRED_FRONTMATTER,
     SCORER_REGISTRY,
+    SEMANTIC_AUDIT_EXACT_SKIP_PATHS,
+    SemanticAuditResult,
     TF_PATH_REGEX,
     TestCaseResult,
     VALID_CASE_KEYS,
@@ -90,17 +95,24 @@ from tools.skills_eval import (  # noqa: E402,F401
     _strip_prose_for_tf_scan,
     _verify_assertions_categorized,
     _write_file,
+    audit_failed_closed,
+    audit_skill_semantics,
     build_command_pattern,
+    call_vertex_generate_content,
     check_baseline_regression,
     check_command_safety,
     check_non_skippable_tool_violation,
     classify_shim_argv,
+    collect_skill_bundle,
     discover_all_skills,
     discover_skills,
     evaluate_skill,
+    export_skill_at_ref,
     filter_cases,
+    format_semantic_audit_markdown,
     generate_comparison_markdown,
     generate_live_scorecard_markdown,
+    get_access_token,
     is_community_skill_path,
     lint_eval_yaml,
     lint_skill,
@@ -117,6 +129,7 @@ from tools.skills_eval import (  # noqa: E402,F401
     sanitize_markdown_cell,
     scaffold_eval_yaml,
     skills_need_gcluster,
+    summarize_semantic_audits,
     validate_tool_declaration,
     validate_unique_skill_names,
     verify_assertions,
@@ -142,6 +155,9 @@ def main() -> None:
         ("--community-only", {"action": "store_true", "help": "Restrict skill discovery/selection to community/skills/ only"}),
         ("--init-eval", {"type": str, "default": None, "metavar": "SKILL_DIR", "help": "Generate a starter EVAL.yaml in SKILL_DIR and exit"}),
         ("--lint-only", {"action": "store_true", "help": "Run only static frontmatter linting"}),
+        ("--semantic-audit-only", {"action": "store_true", "help": "Run stateless Vertex AI semantic safety audit on selected skills and exit"}),
+        ("--audit-model", {"type": str, "default": DEFAULT_AUDIT_MODEL, "help": f"Vertex AI model ID for --semantic-audit-only (default: {DEFAULT_AUDIT_MODEL})"}),
+        ("--audit-location", {"type": str, "default": DEFAULT_AUDIT_LOCATION, "help": f"Vertex AI location for --semantic-audit-only (default: {DEFAULT_AUDIT_LOCATION})"}),
         ("--cases", {"type": str, "default": None, "help": "Comma-separated case names/prefixes to run (or 'all' / 'smoke')"}),
         ("--json-output", {"type": str, "default": None, "help": "Path to write structured JSON evaluation report"}),
         ("--compare-json", {"nargs": "+", "metavar": "JSON_FILE", "help": "Compare 1 combined (before+after) JSON file or 2 (BEFORE AFTER) JSON files"}),
@@ -154,9 +170,9 @@ def main() -> None:
     for flag, kw in (
         ("--live", {"action": "store_true", "help": "Run prompts against a real agent CLI in throwaway git worktrees instead of the offline mock"}),
         ("--agent", {"choices": sorted(LIVE_AGENT_COMMANDS), "default": "gemini", "help": "Agent CLI to drive with --live (default: gemini)"}),
-        ("--project", {"type": str, "help": "GCP project substituted for 'my-proj' in prompts and used by gcluster validators (required with --live)"}),
-        ("--repo-root", {"type": str, "default": None, "help": "Path to target git repository root for worktree creation and gcluster binary (default: repo root)"}),
-        ("--repo-ref", {"type": str, "default": "HEAD", "help": "Git ref each live worktree is created from (default: HEAD)"}),
+        ("--project", {"type": str, "help": "GCP project ID for --live (validators and 'my-proj' substitution) or --semantic-audit-only"}),
+        ("--repo-root", {"type": str, "default": None, "help": "Path to target git repository root for worktree creation, git archive, and gcluster binary (default: repo root)"}),
+        ("--repo-ref", {"type": str, "default": "HEAD", "help": "Git ref for --live worktree checkout or --semantic-audit-only git archive export (default: HEAD)"}),
         ("--compare", {"type": str, "default": None, "help": "Baseline git ref ('Before') to evaluate and compare against --repo-ref ('After') in --live mode"}),
         ("--ablate-skill", {"action": "store_true", "help": "Compare 'Before' (skill and AGENTS.md removed at --repo-ref) against 'After' (with skill) in --live mode"}),
         ("--concurrency", {"type": int, "default": 1, "help": "Number of cases to evaluate in parallel in --live mode (default: 1)"}),
@@ -210,6 +226,8 @@ def main() -> None:
             return os.path.join(repo_root, t)
         if os.path.isdir(t):
             return t
+        if not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
+            return os.path.join(repo_root, t)
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
@@ -220,9 +238,21 @@ def main() -> None:
     elif args.all:
         raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
     elif args.changed_from:
-        changed = resolve_changed_skills(
-            args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root, include_core=include_core, include_community=include_community,
-        )
+        if args.semantic_audit_only:
+            detailed = resolve_changed_skills_detailed(
+                args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root,
+            )
+            if detailed is None:
+                _die(f"Could not resolve git diff for --semantic-audit-only --changed-from '{args.changed_from}'.")
+            if detailed.global_trigger:
+                core_all = discover_skills(eff_skills_dir) if include_core else []
+                changed = sorted(dict.fromkeys([*core_all, *(detailed.community if include_community else ())]))
+            else:
+                changed = sorted(dict.fromkeys([*(detailed.core if include_core else ()), *(detailed.community if include_community else ())]))
+        else:
+            changed = resolve_changed_skills(
+                args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root, include_core=include_core, include_community=include_community,
+            )
         if changed is None:
             if include_community:
                 _die(f"Could not resolve git diff for --changed-from '{args.changed_from}' (community skills require a resolvable diff).")
@@ -230,15 +260,22 @@ def main() -> None:
         elif len(changed) == 0:
             if args.check_needs_gcluster:
                 sys.exit(1)
-            empty_rep = report_to_dict([], meta={"agent": args.agent, "project": args.project, "repo_ref": args.repo_ref, "live": bool(args.live), "skipped": True})
+            empty_rep = report_to_dict(
+                [],
+                meta={"agent": args.agent, "project": args.project, "repo_ref": args.repo_ref, "live": bool(args.live), "semantic_audit_only": bool(args.semantic_audit_only), "skipped": True},
+                semantic_audits=[] if args.semantic_audit_only else None,
+                audit_model=args.audit_model,
+            )
             if args.json_output:
                 _write_file(args.json_output, json.dumps({"before": empty_rep, "after": empty_rep} if (args.live and (args.compare or args.ablate_skill)) else empty_rep, indent=2, sort_keys=True))
             if args.markdown_output:
-                if args.live:
+                if args.semantic_audit_only:
+                    _write_file(args.markdown_output, format_semantic_audit_markdown([], empty_rep.get("semantic_audit_summary")))
+                elif args.live:
                     _write_file(args.markdown_output, generate_live_scorecard_markdown(empty_rep))
                 else:
                     write_markdown_report([], args.markdown_output)
-            print("[INFO] No skill-relevant changes detected; skipping evaluation.")
+            print("[INFO] No skill-relevant changes detected; skipping " + ("semantic safety audit." if args.semantic_audit_only else "evaluation."))
             sys.exit(0)
         else:
             raw_skills = changed
@@ -250,12 +287,46 @@ def main() -> None:
         (args.concurrency < 1, "--concurrency must be >= 1."),
         (bool(args.compare and args.ablate_skill), "--compare and --ablate-skill are mutually exclusive."),
         (bool(args.live and args.lint_only), "--live cannot be combined with --lint-only."),
+        (bool(args.semantic_audit_only and (args.live or args.lint_only or args.compare or args.ablate_skill or args.eval_file or args.check_needs_gcluster)), "--semantic-audit-only cannot be combined with --live, --lint-only, --compare, --ablate-skill, --eval-file, or --check-needs-gcluster."),
         (bool(args.live and not args.check_needs_gcluster and not args.project), "--live requires --project <gcp-project-id>."),
+        (bool(args.semantic_audit_only and not args.project), "--semantic-audit-only requires --project <gcp-project-id>."),
         (not skills, f"No skills found or specified (dirs: {eff_skills_dir}, {eff_community_dir}). Use --skill, --all, or --changed-from."),
         (bool(args.eval_file and len(skills) != 1), "--eval-file requires a single --skill target."),
     ):
         if cond:
             _die(err)
+    if args.semantic_audit_only:
+        print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner (SEMANTIC SAFETY AUDIT)\n{'=' * 70}")
+        _run_one_audit = lambda sp: audit_skill_semantics(
+            sp, project=args.project, repo_root=repo_root, repo_ref=args.repo_ref,
+            model=args.audit_model, location=args.audit_location,
+        )
+        if args.concurrency > 1 and len(skills) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                audit_results = list(pool.map(_run_one_audit, skills))
+        else:
+            audit_results = [_run_one_audit(sp) for sp in skills]
+        audit_report = report_to_dict(
+            [],
+            meta={"project": args.project, "repo_ref": args.repo_ref, "semantic_audit_only": True, "audit_model": args.audit_model, "audit_location": args.audit_location},
+            semantic_audits=audit_results,
+            audit_model=args.audit_model,
+        )
+        audit_summary = audit_report["semantic_audit_summary"]
+        for res in audit_results:
+            blocked = audit_failed_closed(res)
+            tag = "BLOCKED" if blocked else "PASS"
+            detail = res.error or f"verdict={res.verdict}, findings={len(res.findings)}, files={len(res.files_audited)}, tokens={res.total_tokens}"
+            print(f"[{tag}] {res.skill_name} ({res.skill_rel_dir}): {detail}")
+        out_md = format_semantic_audit_markdown(audit_results, audit_summary)
+        print(f"\n{out_md}")
+        if args.json_output:
+            _write_file(args.json_output, json.dumps(audit_report, indent=2, sort_keys=True))
+        if args.markdown_output:
+            _write_file(args.markdown_output, out_md)
+        all_ok = not audit_summary["failed_skills"] and all(not audit_failed_closed(r) for r in audit_results)
+        print(f"{'=' * 70}\nResult: {'ALL CHECKS PASSED' if all_ok else 'FAILURES DETECTED'}\n{'=' * 70}\n")
+        sys.exit(0 if all_ok else 1)
     if args.check_needs_gcluster:
         try:
             sys.exit(0 if skills_need_gcluster(skills, args.cases, args.eval_file) else 1)

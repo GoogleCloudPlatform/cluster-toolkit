@@ -4,10 +4,10 @@
 [`../run_eval.py`](../run_eval.py). For skill authoring rules, `EVAL.yaml` fields, and CLI usage
 examples, see [`../../skills/README.md`](../../skills/README.md).
 
-## Six-Module Pipeline
+## Seven-Module Pipeline
 
 [`../run_eval.py`](../run_eval.py) serves as the CLI entry point and backward-compatible re-export
-facade over six modules:
+facade over seven modules:
 
 1. [`command_safety.py`](command_safety.py) - pure-stdlib read-only `allowed-tools` allowlist
    (`validate_tool_declaration`, `check_non_skippable_tool_violation`) and live shim argv classifier
@@ -24,10 +24,15 @@ facade over six modules:
    installation, deterministic workspace and trace checks (`no_tracked_template_edits`,
    `skill_triggering`, `no_tf_read`, `no_generated_file_edits`, `ai_assisted_tag`,
    `blueprint_reexpand`, `script_validators`), and read-only Gemini judge grading.
-5. [`plan_parser.py`](plan_parser.py) - offline self-consistency backend (`MockEvaluatorBackend`)
+5. [`semantic_audit.py`](semantic_audit.py) - stateless Vertex AI REST semantic safety audit
+   (`export_skill_at_ref`, `collect_skill_bundle`, `call_vertex_generate_content`,
+   `audit_skill_semantics`, `audit_failed_closed`, `format_semantic_audit_markdown`) invoked via
+   `--semantic-audit-only` (and Cloud Build `PR-skills-safety-audit`) with zero tool calling,
+   strict JSON schema output, per-file snippet grounding, and fail-closed enforcement.
+6. [`plan_parser.py`](plan_parser.py) - offline self-consistency backend (`MockEvaluatorBackend`)
    and `[PROPOSED REMEDIATION PLAN]` confirmation and bypass checks (`verify_assertions`).
-6. [`reporting.py`](reporting.py) - parallel case orchestration (`evaluate_skill`) and
-   JSON/Markdown scorecard rendering.
+7. [`reporting.py`](reporting.py) - parallel case orchestration (`evaluate_skill`), separate
+   `semantic_audit_summary` token accounting, and JSON/Markdown scorecard rendering.
 
 ## How `shims/` Gatekeepers Work
 
