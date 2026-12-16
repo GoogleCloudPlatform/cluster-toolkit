@@ -1031,11 +1031,12 @@ class FilesystemImportForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
+        max_length=64,
         help_text="Mount point from this filesystem (ie:  /shared)",
         widget=forms.TextInput(attrs={"class": "form-control"}),
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,63}",
+                regex=r"^/[-a-zA-Z0-9_]+(?:/[-a-zA-Z0-9_]+)*\Z",
                 message=(
                     "Share name must start with a '/' and be no more than 64 "
                     "characters long, with no spaces"
@@ -1090,7 +1091,7 @@ class FilestoreForm(forms.ModelForm):
         max_length=16,
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,16}",
+                regex=r"^/[-a-zA-Z0-9_]{1,16}\Z",
                 message=(
                     "Share name must start with a '/' and be no more than 16 "
                     "characters long, with no spaces"
@@ -1116,6 +1117,14 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
+        self.fields["name"].validators = [
+            *self.fields["name"].validators,
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            ),
+        ]
 
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(

@@ -25,6 +25,7 @@ import subprocess
 from django.conf import settings
 from google.api_core.exceptions import NotFound
 from google.cloud import compute_v1
+from google.oauth2 import service_account
 import yaml
 from . import image_startup
 from . import utils
@@ -145,8 +146,7 @@ class ImageBackend:
         try:
             self.image_dir.mkdir(parents=True, exist_ok=True)
             creds = self.image.cloud_credential.detail
-            with self.credentials_file.open("w") as fp:
-                fp.write(creds)
+            utils.write_credentials_file(self.credentials_file, creds)
         except OSError as e:
             self.update_image_status("e")
             logger.error(f"Error occurred while creating the image directory: {e}")
@@ -435,15 +435,15 @@ class ImageBackend:
             raise
         
     def delete_image(self):
-        project_id = json.loads(self.image.cloud_credential.detail)["project_id"]
+        cred_info = json.loads(self.image.cloud_credential.detail)
+        project_id = cred_info["project_id"]
         image_name = f"image-{self.image.name}"
         zone = self.image.cloud_zone
 
-        # Set the GOOGLE_APPLICATION_CREDENTIALS environment variable
-        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = self.credentials_file.as_posix()
-        
-        # Create a client
-        client = compute_v1.ImagesClient()
+        credentials = service_account.Credentials.from_service_account_info(
+            cred_info
+        )
+        client = compute_v1.ImagesClient(credentials=credentials)
 
         try:
             # Make sure that the builder env is destroyed
@@ -459,7 +459,3 @@ class ImageBackend:
 
         except Exception as e:
             logger.error(f"An error occurred while deleting the image {image_name}: {e}")
-
-        finally:
-            # Clear the GOOGLE_APPLICATION_CREDENTIALS environment variable
-            os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)

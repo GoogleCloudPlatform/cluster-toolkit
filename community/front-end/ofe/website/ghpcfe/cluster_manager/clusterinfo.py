@@ -162,8 +162,7 @@ class ClusterInfo:
         if not creds:
             # pull from DB
             creds = self.cluster.cloud_credential.detail
-        with credfile.open("w") as fp:
-            fp.write(creds)
+        utils.write_credentials_file(credfile, creds)
 
         # Create SSH Keys
         self._create_ssh_key(self.cluster_dir)

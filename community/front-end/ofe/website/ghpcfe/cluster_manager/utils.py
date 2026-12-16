@@ -89,6 +89,20 @@ def validate_spack_dir(path):
     return None
 
 
+def write_credentials_file(path, content):
+    """Write credential data to path with owner-only (0600) permissions."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fp = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fp:
+        fp.write(content)
+
+
 # Terraform state prefixes by resource kind, placed under this database's
 # state namespace (see get_state_namespace). They mirror the on-disk working
 # directory names (clusters/cluster_<id>, fs/fs_<id>, ...), so an operator can
