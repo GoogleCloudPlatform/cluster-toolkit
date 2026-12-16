@@ -461,14 +461,22 @@ func waitingContainerProblem(kind string, statuses []corev1.ContainerStatus) str
 	return ""
 }
 
-// missingPermissions returns the checks that `kubectl auth can-i` denies, formatted as 'verb resource'.
-// The checked resources are cluster-scoped, so the checks ask about all namespaces: otherwise a
-// RoleBinding in the current namespace would wrongly count as permission to create them.
+// missingPermissions returns the cluster-scoped checks denied by SelfSubjectAccessReview,
+// formatted as 'verb resource'. Namespace is empty so namespaced RoleBindings do not count.
 func (c *Client) missingPermissions(checks []permissionCheck) []string {
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		missing := make([]string, 0, len(checks))
+		for _, chk := range checks {
+			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.resource))
+		}
+		return missing
+	}
 	var missing []string
 	for _, chk := range checks {
-		res := c.Kubectl("auth", "can-i", chk.verb, chk.resource, "--all-namespaces", KubectlReadTimeout)
-		if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "yes" {
+		resource, group, _ := strings.Cut(chk.resource, ".")
+		allowed, err := kc.CheckAccess(context.Background(), chk.verb, group, resource, "")
+		if err != nil || !allowed {
 			missing = append(missing, fmt.Sprintf("'%s %s'", chk.verb, chk.resource))
 		}
 	}
@@ -1172,7 +1180,7 @@ func (c *Client) VerifyDeferredKueueWebhook(decision AddonDecision, dryRun bool)
 // PreflightAddonMutations verifies cluster-scoped RBAC and JobSet safety preconditions before mutating add-ons.
 func (c *Client) PreflightAddonMutations(decision AddonDecision) error {
 	// JobSet and Kueue share addonInstallPermissionChecks, so checking once covers both add-ons
-	// without running duplicate kubectl auth can-i subprocesses.
+	// without running duplicate SelfSubjectAccessReview checks.
 	if decision.InstallKueue || decision.UpgradeKueue {
 		verb := "install"
 		if decision.UpgradeKueue {

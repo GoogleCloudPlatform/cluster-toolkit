@@ -16,6 +16,7 @@ package k8s
 
 import (
 	"encoding/json"
+	"errors"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
@@ -159,9 +160,10 @@ func TestOpenInspectOutput_UnwritableCWDFallback(t *testing.T) {
 }
 
 func TestHasKueueInstalledFailsOpen(t *testing.T) {
-	c := newMockedTestClient(k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/kueue.x-k8s.io --request-timeout=10s": {{ExitCode: 1, Stderr: "Unable to connect to the server: timeout"}},
-	}))
+	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	c.KubeClient = &k8stest.MockKubeClient{
+		APIGroupErrs: map[string]error{"kueue.x-k8s.io": errors.New("Unable to connect to the server: timeout")},
+	}
 	if !c.HasKueueInstalled() {
 		t.Errorf("expected HasKueueInstalled() to fail open (true) on transient error")
 	}
@@ -323,7 +325,6 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 			corev1.Event{InvolvedObject: corev1.ObjectReference{Name: "my-job-main-job-0"}, Reason: "Provisioning", Message: "Waiting for gang capacity"},
 		)
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl describe jobsets my-job -n ml":                                                                  {{ExitCode: 0, Stdout: "jobset-details"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: sliceListJSON}},
 			"kubectl get " + TPUSliceResource + " -o wide -- my-job-main-job-0 my-job-main-job-1":                    {{ExitCode: 0, Stdout: "NAME\nmy-job-main-job-0\nmy-job-main-job-1\n"}},
@@ -333,6 +334,10 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 			"kubectl describe pods -l jobset.sigs.k8s.io/jobset-name=my-job -n ml":                                   {{ExitCode: 0, Stdout: "pods-desc"}},
 		})
 		c := newMockedTestClient(mockExec)
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		c.KubeContext = "tpu-slice-ctx"
 		c.EnableTPUSliceProbe = true
 
@@ -365,7 +370,6 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 		sliceListJSON := `{"items":[{"metadata":{"name":"static-r13"},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}]}`
 		jobSetJSON := `{"spec":{"replicatedJobs":[{"name":"main-job","template":{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"tpu.google.com/slice-name","operator":"In","values":["static-r13","static-r14","--bad-flag"]}]}]}}}}}}}}]}}`
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl describe jobsets static-job -n ml":                                                              {{ExitCode: 0, Stdout: "jobset-details"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: sliceListJSON}},
 			"kubectl get jobsets.jobset.x-k8s.io -n ml -o json " + KubectlReadTimeout + " -- static-job":             {{ExitCode: 0, Stdout: jobSetJSON}},
@@ -375,6 +379,10 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 			"kubectl describe pods -l jobset.sigs.k8s.io/jobset-name=static-job -n ml":                               {{ExitCode: 0, Stdout: "pods-desc"}},
 		})
 		c := newMockedTestClient(mockExec)
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		c.KubeContext = "tpu-slice-ctx"
 		c.EnableTPUSliceProbe = true
 
@@ -517,7 +525,6 @@ func TestOrchestratorInspectCluster_KueueLessK8s(t *testing.T) {
 		{"metadata":{"name":"ctrl-0","labels":{"node.kubernetes.io/instance-type":"n2-standard-8"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
 	]}`
 	responses := map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/kueue.x-k8s.io":                {{ExitCode: 1, Stderr: `Error from server (NotFound): the server could not find the requested resource`}},
 		"kubectl get nodes -o wide":                             {{ExitCode: 0, Stdout: "tpu-0 Ready\ntpu-1 Ready\nctrl-0 Ready"}},
 		"kubectl get nodes -o json":                             {{ExitCode: 0, Stdout: k8sNodesJSON}},
 		"kubectl describe Deployment jobset-controller-manager": {{ExitCode: 0, Stdout: "jobset-dep"}},
@@ -540,7 +547,10 @@ func TestOrchestratorInspectCluster_KueueLessK8s(t *testing.T) {
 				},
 			}, nil
 		}
-		o.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml-team"}
+		o.client.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "ml-team",
+			APIGroups: map[string]bool{"jobset.x-k8s.io": true},
+		}
 	})
 
 	logFilePath := filepath.Join(t.TempDir(), "k8s-inspect.log")
@@ -594,19 +604,17 @@ func TestOrchestratorInspectCluster_KueueLessK8s(t *testing.T) {
 func TestOrchestratorInspectCluster_JobSetNotFoundSkipsJobSetProbes(t *testing.T) {
 	outFile := filepath.Join(t.TempDir(), "inspect.log")
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl version --client":                {{ExitCode: 0, Stdout: "v1.32"}},
-		"kubectl config current-context":          {{ExitCode: 0, Stdout: k8stest.TestContext}},
-		"kubectl get --raw=/readyz":               {{ExitCode: 0, Stdout: "ok"}},
-		"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 1, Stderr: "Error from server (NotFound): not found"}},
-		"kubectl get --raw /apis/kueue.x-k8s.io":  {{ExitCode: 1, Stderr: "Error from server (NotFound): not found"}},
-		"kubectl get nodes -o wide":               {{ExitCode: 0, Stdout: "node-1"}},
-		"kubectl describe nodes":                  {{ExitCode: 0, Stdout: "node-desc"}},
-		"kubectl get jobs":                        {{ExitCode: 0, Stdout: "jobs-list"}},
-		"kubectl get job my-job -n default":       {{ExitCode: 0, Stdout: `{"metadata":{"name":"my-job","labels":{"gcluster.google.com/workload":"my-job"}},"status":{"active":1}}`}},
-		"kubectl describe job my-job -n default":  {{ExitCode: 0, Stdout: "job-desc"}},
-		"kubectl describe service my-job":         {{ExitCode: 0, Stdout: "svc-desc"}},
-		"kubectl get pods":                        {{ExitCode: 0, Stdout: "pods-list"}},
-		"kubectl describe pods":                   {{ExitCode: 0, Stdout: "pods-desc"}},
+		"kubectl version --client":               {{ExitCode: 0, Stdout: "v1.32"}},
+		"kubectl config current-context":         {{ExitCode: 0, Stdout: k8stest.TestContext}},
+		"kubectl get --raw=/readyz":              {{ExitCode: 0, Stdout: "ok"}},
+		"kubectl get nodes -o wide":              {{ExitCode: 0, Stdout: "node-1"}},
+		"kubectl describe nodes":                 {{ExitCode: 0, Stdout: "node-desc"}},
+		"kubectl get jobs":                       {{ExitCode: 0, Stdout: "jobs-list"}},
+		"kubectl get job my-job -n default":      {{ExitCode: 0, Stdout: `{"metadata":{"name":"my-job","labels":{"gcluster.google.com/workload":"my-job"}},"status":{"active":1}}`}},
+		"kubectl describe job my-job -n default": {{ExitCode: 0, Stdout: "job-desc"}},
+		"kubectl describe service my-job":        {{ExitCode: 0, Stdout: "svc-desc"}},
+		"kubectl get pods":                       {{ExitCode: 0, Stdout: "pods-list"}},
+		"kubectl describe pods":                  {{ExitCode: 0, Stdout: "pods-desc"}},
 	})
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 		o.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
@@ -626,10 +634,7 @@ func TestOrchestratorInspectCluster_TPUSliceSectionAndNegativeCache(t *testing.T
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl version --client":                                               {{ExitCode: 0, Stdout: "v1.32"}},
 		"kubectl config current-context":                                         {{ExitCode: 0, Stdout: k8stest.TestContext}},
-		"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                     {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get " + TPUSliceResource + " -o wide":                           {{ExitCode: 0, Stdout: "NAME\nslice-1\n"}},
-		"kubectl get --raw /apis/kueue.x-k8s.io":                                 {{ExitCode: 1, Stderr: "NotFound"}},
-		"kubectl get --raw /apis/jobset.x-k8s.io":                                {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get nodes -o wide":                                              {{ExitCode: 0, Stdout: "node-1"}},
 		"kubectl describe nodes":                                                 {{ExitCode: 0, Stdout: "node-desc"}},
 		"kubectl describe Deployment jobset-controller-manager -n jobset-system": {{ExitCode: 0, Stdout: "js-dep"}},
@@ -639,6 +644,13 @@ func TestOrchestratorInspectCluster_TPUSliceSectionAndNegativeCache(t *testing.T
 	})
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 		o.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, k8stest.TestContext))
+		o.client.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{
+				TPUSliceAPIGroupVersion: true,
+				"jobset.x-k8s.io":       true,
+			},
+		}
 	})
 	if err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: k8stest.TestContext, OutputPath: outFile}); err != nil {
 		t.Fatalf("InspectCluster() err = %v", err)
@@ -652,12 +664,14 @@ func TestOrchestratorInspectCluster_TPUSliceSectionAndNegativeCache(t *testing.T
 	}
 
 	k8sNegExec := k8stest.NewMockExecutor(nil)
+	k8sNegMK := &k8stest.MockKubeClient{Namespace: "default"}
 	k8sNeg := newTestK8sOrchestrator(k8sNegExec, func(o *Orchestrator) {
 		o.client.KubeContext = "generic-ctx"
+		o.client.KubeClient = k8sNegMK
 		o.client.Inventory = &Inventory{LabelScheme: SchemeGeneric, TPUSliceAPIPresent: false}
 	})
-	if k8sNeg.client.hasTPUSliceAPI() || len(k8sNegExec.Calls) != 0 {
-		t.Errorf("negative inventory hasTPUSliceAPI() must return false with 0 calls, got %v", k8sNegExec.Calls)
+	if k8sNeg.client.hasTPUSliceAPI() || len(k8sNegExec.Calls) != 0 || len(k8sNegMK.APIGroupCalls) != 0 {
+		t.Errorf("negative inventory hasTPUSliceAPI() must return false with 0 calls, got exec=%v api=%v", k8sNegExec.Calls, k8sNegMK.APIGroupCalls)
 	}
 }
 

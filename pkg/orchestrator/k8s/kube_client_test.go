@@ -16,6 +16,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"hpc-toolkit/pkg/orchestrator"
@@ -29,7 +30,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -1349,4 +1352,202 @@ func TestParseJobStatus_CompletionTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newAPIGroupTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/kueue.x-k8s.io":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"APIGroup","apiVersion":"v1","name":"kueue.x-k8s.io"}`))
+		case "/apis/slice.tpu.google.com/v1alpha1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"APIResourceList","groupVersion":"slice.tpu.google.com/v1alpha1","resources":[]}`))
+		case "/apis/html.example.com":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html>login</html>`))
+		case "/apis/missing-status.example.com":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		case "/apis/missing-plain.example.com":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("404 page not found\n"))
+		case "/apis/forbidden.example.com":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+		case "/apis/slow.example.com":
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newAPIGroupTestClient(t *testing.T) (KubeClient, *atomic.Int32) {
+	t.Helper()
+	var kubeconfigLoads atomic.Int32
+	srv := newAPIGroupTestServer(t)
+	orc := newTestClient()
+	orc.KubeContext = k8stest.TestContext
+	cfg := k8stest.KubeconfigWith(srv.URL, nil, nil, k8stest.TestContext)
+	orc.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
+		kubeconfigLoads.Add(1)
+		return cfg, nil
+	}
+	kc, err := orc.RequireKubeClient()
+	if err != nil {
+		t.Fatalf("RequireKubeClient() err = %v", err)
+	}
+	return kc, &kubeconfigLoads
+}
+
+func TestDefaultKubeClient_HasAPIGroupVersion(t *testing.T) {
+	t.Parallel()
+	kc, kubeconfigLoads := newAPIGroupTestClient(t)
+	loadsAfterInit := kubeconfigLoads.Load()
+
+	for _, gv := range []string{"kueue.x-k8s.io", "/kueue.x-k8s.io/", "slice.tpu.google.com/v1alpha1"} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), gv)
+		if err != nil || !ok {
+			t.Errorf("HasAPIGroupVersion(%q) = (%v, %v), want (true, nil)", gv, ok, err)
+		}
+	}
+	for _, gv := range []string{"missing-status.example.com", "missing-plain.example.com", "  ", "///"} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), gv)
+		if err != nil || ok {
+			t.Errorf("HasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", gv, ok, err)
+		}
+	}
+	if got := kubeconfigLoads.Load(); got != loadsAfterInit {
+		t.Errorf("HasAPIGroupVersion reloaded kubeconfig: loads = %d, want %d", got, loadsAfterInit)
+	}
+}
+
+func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
+	t.Parallel()
+	kc, _ := newAPIGroupTestClient(t)
+
+	for _, tc := range []struct {
+		name  string
+		gv    string
+		check func(error) bool
+	}{
+		{name: "non-JSON 200", gv: "html.example.com", check: func(err error) bool { return strings.Contains(err.Error(), "non-JSON") }},
+		{name: "403", gv: "forbidden.example.com", check: apierrors.IsForbidden},
+		{name: "503", gv: "unavailable.example.com", check: func(err error) bool { return err != nil }},
+	} {
+		ok, err := kc.HasAPIGroupVersion(context.Background(), tc.gv)
+		if err == nil || ok || !tc.check(err) {
+			t.Errorf("HasAPIGroupVersion(%s) = (%v, %v), want matching error", tc.name, ok, err)
+		}
+	}
+
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if ok, err := kc.HasAPIGroupVersion(timeoutCtx, "slow.example.com"); !errors.Is(err, context.DeadlineExceeded) || ok {
+		t.Errorf("HasAPIGroupVersion(timeout) = (%v, %v), want DeadlineExceeded", ok, err)
+	}
+	if ok, err := (&DefaultKubeClient{}).HasAPIGroupVersion(context.Background(), "kueue.x-k8s.io"); !errors.Is(err, errDiscClientUninitialized) || ok {
+		t.Errorf("HasAPIGroupVersion(nil discClient) = (%v, %v), want errDiscClientUninitialized", ok, err)
+	}
+}
+
+func newSSARTestClient(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, req authorizationv1.SelfSubjectAccessReview)) KubeClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			t.Errorf("unexpected SSAR request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req authorizationv1.SelfSubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode SSAR request err = %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		handler(w, r, req)
+	}))
+	t.Cleanup(srv.Close)
+	_, kc := newTestKubeServerClient(t, srv.URL)
+	return kc
+}
+
+func TestDefaultKubeClient_CheckAccess(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cluster-wide allowed", func(t *testing.T) {
+		var gotAttrs authorizationv1.ResourceAttributes
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			if req.Spec.ResourceAttributes != nil {
+				gotAttrs = *req.Spec.ResourceAttributes
+			}
+			req.Status.Allowed = true
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		allowed, err := kc.CheckAccess(context.Background(), "create", "apiextensions.k8s.io", "customresourcedefinitions", "")
+		if err != nil || !allowed {
+			t.Fatalf("CheckAccess() = (%v, %v), want (true, nil)", allowed, err)
+		}
+		wantAttrs := authorizationv1.ResourceAttributes{
+			Verb:     "create",
+			Group:    "apiextensions.k8s.io",
+			Resource: "customresourcedefinitions",
+		}
+		if gotAttrs != wantAttrs {
+			t.Errorf("SSAR attrs = %+v, want %+v", gotAttrs, wantAttrs)
+		}
+	})
+
+	t.Run("namespaced denied", func(t *testing.T) {
+		var gotNS string
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			if req.Spec.ResourceAttributes != nil {
+				gotNS = req.Spec.ResourceAttributes.Namespace
+			}
+			req.Status.Allowed = false
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		allowed, err := kc.CheckAccess(context.Background(), "create", "", "pods", "ml-team")
+		if err != nil || allowed {
+			t.Fatalf("CheckAccess() = (%v, %v), want (false, nil)", allowed, err)
+		}
+		if gotNS != "ml-team" {
+			t.Errorf("SSAR namespace = %q, want %q", gotNS, "ml-team")
+		}
+	})
+}
+
+func TestDefaultKubeClient_CheckAccess_Errors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("evaluation error returns error", func(t *testing.T) {
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, req authorizationv1.SelfSubjectAccessReview) {
+			req.Status.Allowed = false
+			req.Status.EvaluationError = "webhook unavailable"
+			_ = json.NewEncoder(w).Encode(req)
+		})
+		if allowed, err := kc.CheckAccess(context.Background(), "create", "", "persistentvolumes", ""); err == nil || allowed || !strings.Contains(err.Error(), "webhook unavailable") {
+			t.Errorf("CheckAccess(evalErr) = (%v, %v), want evaluation error", allowed, err)
+		}
+	})
+
+	t.Run("API error and nil dynClient propagate error", func(t *testing.T) {
+		kc := newSSARTestClient(t, func(w http.ResponseWriter, _ *http.Request, _ authorizationv1.SelfSubjectAccessReview) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","code":503}`))
+		})
+		if allowed, err := kc.CheckAccess(context.Background(), "create", "", "namespaces", ""); !apierrors.IsServiceUnavailable(err) || allowed {
+			t.Errorf("CheckAccess(apiErr) = (%v, %v), want ServiceUnavailable", allowed, err)
+		}
+		if allowed, err := (&DefaultKubeClient{}).CheckAccess(context.Background(), "create", "", "namespaces", ""); !errors.Is(err, errDynClientUninitialized) || allowed {
+			t.Errorf("CheckAccess(nil dynClient) = (%v, %v), want errDynClientUninitialized", allowed, err)
+		}
+	})
 }

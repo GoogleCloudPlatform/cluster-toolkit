@@ -1430,7 +1430,6 @@ func stubK8sDryRunSubprocess(t *testing.T) *[]string {
 			return shell.CommandResult{ExitCode: 1, Stderr: `Error from server (NotFound): resource not found`}
 		}
 		for prefix, out := range map[string]string{
-			"get --raw /apis/slice.tpu.google.com":                           "{}",
 			"get crd jobsets.jobset.x-k8s.io":                                "customresourcedefinition.apiextensions.k8s.io/jobsets.jobset.x-k8s.io",
 			"get deployment jobset-controller-manager":                       `{"status":{"availableReplicas":1}}`,
 			"get service jobset-webhook-service":                             `{"metadata":{"name":"jobset-webhook-service"}}`,

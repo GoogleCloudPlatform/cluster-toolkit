@@ -474,43 +474,51 @@ func other() { exec.CommandContext(ctx, "kubectl", "port-forward") }`,
 
 func TestHasAPIGroupVersion(t *testing.T) {
 	const testGroupVersion = "kueue.x-k8s.io"
-	const rawCmd = "kubectl get --raw /apis/kueue.x-k8s.io --request-timeout=10s"
 
-	t.Run("present API group returns true, pins context, and bounds timeout", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			rawCmd: {{ExitCode: 0, Stdout: `{"kind":"APIGroup"}`}},
-		})
+	t.Run("present API group returns true with 15s deadline and zero kubectl calls", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(nil)
+		var gotGV string
+		var gotDeadline time.Time
+		var hasDeadline bool
+		kc := &k8stest.MockKubeClient{
+			HasAPIGroupVersionFunc: func(ctx context.Context, gv string) (bool, error) {
+				gotGV = gv
+				gotDeadline, hasDeadline = ctx.Deadline()
+				return true, nil
+			},
+		}
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "k8s-ctx"
+		orc.SetKubeClient(kc)
 
-		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
+		ok, err := orc.hasAPIGroupVersion("/" + testGroupVersion + "/")
 		if err != nil || !ok {
 			t.Fatalf("hasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
 		}
-		mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
-		if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != apiGroupProbeTimeout {
-			t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
+		if gotGV != testGroupVersion {
+			t.Errorf("probed GV = %q, want %q", gotGV, testGroupVersion)
+		}
+		if !hasDeadline || time.Until(gotDeadline) <= 0 || time.Until(gotDeadline) > apiGroupProbeTimeout+time.Second {
+			t.Errorf("deadline = (%v, ok=%v), want ~%v from now", gotDeadline, hasDeadline, apiGroupProbeTimeout)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
 		}
 	})
 
-	t.Run("404 NotFound markers in stderr or stdout return false without error", func(t *testing.T) {
-		for _, res := range []shell.CommandResult{
-			{ExitCode: 1, Stderr: "Error from server (NotFound): group missing"},
-			{ExitCode: 1, Stderr: "the server could not find the requested resource"},
-			{ExitCode: 1, Stdout: "404 page not found"},
-		} {
-			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {res}})
-			orc := newMockedTestClient(mockExec)
-			orc.KubeContext = "generic-ctx"
+	t.Run("404 NotFound returns false without error", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(nil)
+		kc := &k8stest.MockKubeClient{APIGroups: map[string]bool{}}
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "generic-ctx"
+		orc.SetKubeClient(kc)
 
-			ok, err := orc.hasAPIGroupVersion(testGroupVersion)
-			if err != nil || ok {
-				t.Errorf("res %+v: hasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
-			}
-			if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
-				t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
-			}
-			mockExec.AssertAllKubectlPinned(t, "generic-ctx")
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
+		if err != nil || ok {
+			t.Errorf("hasAPIGroupVersion = (%v, %v), want (false, nil)", ok, err)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("expected 0 kubectl calls, got %v", mockExec.Calls)
 		}
 	})
 }
@@ -518,31 +526,24 @@ func TestHasAPIGroupVersion(t *testing.T) {
 func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
 	t.Parallel()
 	const testGroupVersion = "kueue.x-k8s.io"
-	const rawCmd = "kubectl get --raw /apis/kueue.x-k8s.io --request-timeout=10s"
-	errExecNotFound := errors.New(`exec: "kubectl": executable file not found in $PATH`)
-	errWarnOnly := errors.New("exit status 1")
+	errForbidden := apierrors.NewForbidden(schema.GroupResource{Group: testGroupVersion}, "", errors.New("denied"))
 
 	for _, tc := range []struct {
 		name          string
-		res           shell.CommandResult
+		probeErr      error
 		wantErrSubstr string
 		wantWrapped   error
 	}{
-		{name: "deadline exceeded wrapped before stderr", res: shell.CommandResult{ExitCode: 0, Stderr: "404 page not found", Err: context.DeadlineExceeded}, wantErrSubstr: "timed out", wantWrapped: context.DeadlineExceeded},
-		{name: "skips WARNING and klog WMMDD lines", res: shell.CommandResult{ExitCode: 1, Stderr: "WARNING: kubeconfig perm\nW1120 12:00:00.000000 1 loader.go:1] warn\nError from server (Forbidden): denied"}, wantErrSubstr: "Forbidden"},
-		{name: "stderr warnings only fall through to stdout", res: shell.CommandResult{ExitCode: 1, Stderr: "\nWARNING: deprecated\nW1120 12:00:00.000000 1 loader.go:1] warn", Stdout: "proxy 503 unavailable"}, wantErrSubstr: "503 unavailable"},
-		{name: "stderr warnings only with empty stdout wraps res.Err", res: shell.CommandResult{ExitCode: 1, Stderr: "WARNING: deprecated\nW1120 12:00:00.000000 1 loader.go:1] warn", Err: errWarnOnly}, wantErrSubstr: "exit status 1", wantWrapped: errWarnOnly},
-		{name: "non-klog W1234x line is preserved", res: shell.CommandResult{ExitCode: 1, Stderr: "W1234x real error"}, wantErrSubstr: "W1234x real error"},
-		{name: "port 4040 connection refused", res: shell.CommandResult{ExitCode: 1, Stderr: "dial tcp 127.0.0.1:4040: connect: connection refused"}, wantErrSubstr: "connection refused"},
-		{name: "kubectl not in PATH wraps res.Err", res: shell.CommandResult{ExitCode: 1, Err: errExecNotFound}, wantErrSubstr: "executable file not found", wantWrapped: errExecNotFound},
-		{name: "stdout error fallback", res: shell.CommandResult{ExitCode: 1, Stdout: "gateway 502 bad gateway"}, wantErrSubstr: "502 bad gateway"},
-		{name: "empty output falls back to exit status", res: shell.CommandResult{ExitCode: 2}, wantErrSubstr: "exit status 2"},
-		{name: "exit 0 non-JSON HTML proxy response", res: shell.CommandResult{ExitCode: 0, Stdout: "<html>login</html>"}, wantErrSubstr: "non-JSON"},
-		{name: "exit 0 empty stdout", res: shell.CommandResult{ExitCode: 0, Stdout: "   "}, wantErrSubstr: "non-JSON"},
+		{name: "deadline exceeded", probeErr: fmt.Errorf("failed to query Kubernetes API group %q: timed out: %w", testGroupVersion, context.DeadlineExceeded), wantErrSubstr: "timed out", wantWrapped: context.DeadlineExceeded},
+		{name: "forbidden error", probeErr: errForbidden, wantErrSubstr: "denied", wantWrapped: errForbidden},
+		{name: "connection refused", probeErr: errors.New("dial tcp 127.0.0.1:4040: connect: connection refused"), wantErrSubstr: "connection refused"},
 	} {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {tc.res}})
+		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "err-ctx"
+		orc.SetKubeClient(&k8stest.MockKubeClient{
+			APIGroupErrs: map[string]error{testGroupVersion: tc.probeErr},
+		})
 		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 		if err == nil || ok {
 			t.Errorf("%s: expected error from hasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
@@ -551,13 +552,12 @@ func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
 		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
 			t.Errorf("%s: expected wrapped %v, got %v", tc.name, tc.wantWrapped, err)
 		}
-		if !strings.Contains(err.Error(), tc.wantErrSubstr) || strings.HasSuffix(err.Error(), ": ") {
+		if !strings.Contains(err.Error(), tc.wantErrSubstr) {
 			t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErrSubstr)
 		}
-		if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
-			t.Errorf("%s: timeouts = %v, want [%v]", tc.name, mockExec.Timeouts, apiGroupProbeTimeout)
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("%s: expected 0 kubectl calls, got %v", tc.name, mockExec.Calls)
 		}
-		mockExec.AssertAllKubectlPinned(t, "err-ctx")
 	}
 	assertHasAPIGroupVersionBlankGuards(t, testGroupVersion)
 }
@@ -566,6 +566,7 @@ func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
 	t.Helper()
 	blankExec := k8stest.NewMockExecutor(nil)
 	orcBlank := newMockedTestClient(blankExec)
+	orcBlank.KubeClient = nil
 	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
 		if ok, err := orcBlank.hasAPIGroupVersion(blank); err != nil || ok {
 			t.Fatalf("hasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)

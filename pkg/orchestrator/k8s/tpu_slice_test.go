@@ -577,18 +577,22 @@ func TestFormatPendingSliceDiagnostics_AllReadyReturnsEmpty(t *testing.T) {
 		`{"metadata":{"name":"ready-job-main-job-1","labels":{"tpu.google.com/owner-name":"ready-job","tpu.google.com/owner-namespace":"ml"}},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"SliceReady"}]}}` +
 		`]}`
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                 {{ExitCode: 0, Stdout: "{}"}},
 		"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: readySlicesJSON}},
 	})
 	orc := newMockedTestClient(mockExec)
+	kc := &k8stest.MockKubeClient{
+		Namespace: "default",
+		APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+	}
+	orc.KubeClient = kc
 	orc.KubeContext = "tpu-slice-ctx"
 	orc.EnableTPUSliceProbe = true
 
 	if msg := orc.formatSliceDiagnostics("ml", "ready-job", false, true); msg != "" {
 		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) = %q, want empty", msg)
 	}
-	if len(mockExec.Calls) != 2 {
-		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) calls = %v, want only API probe + slice list (no events query)", mockExec.Calls)
+	if len(kc.APIGroupCalls) != 1 || len(mockExec.Calls) != 1 {
+		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) apiProbes=%v calls=%v, want 1 API probe + 1 slice list (no events query)", kc.APIGroupCalls, mockExec.Calls)
 	}
 }
 

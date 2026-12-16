@@ -2454,7 +2454,6 @@ func TestSubmitJob_ClusterMountsResetCacheAndFailFastBeforePinTelemetry(t *testi
 		"gcloud container clusters get-credentials": {{ExitCode: 0}},
 		"gcloud compute machine-types list":         {{ExitCode: 0, Stdout: `[{"name":"ct6e-standard-4t"}]`}},
 		"gcloud compute machine-types describe":     {{ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}},
-		k8stest.NFSCanICmd:                          {{ExitCode: 0, Stdout: "yes\n"}, {ExitCode: 0, Stdout: "yes\n"}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
 	kc := testHealthyAddonsKubeClient("default")
@@ -2475,8 +2474,8 @@ func TestSubmitJob_ClusterMountsResetCacheAndFailFastBeforePinTelemetry(t *testi
 	if _, ok := orc.newStorageManager().InspectedPVC("default", "stale"); !ok {
 		t.Fatalf("seed ValidateClusterMounts() did not populate inspectedPVCs[default/stale]")
 	}
-	if mockExec.CallCount[k8stest.NFSCanICmd] != 1 {
-		t.Fatalf("seed ValidateClusterMounts() NFS can-i calls = %d, want 1", mockExec.CallCount[k8stest.NFSCanICmd])
+	if len(kc.AccessChecks) != 1 {
+		t.Fatalf("seed ValidateClusterMounts() NFS SSAR checks = %d, want 1", len(kc.AccessChecks))
 	}
 	var dynListCalls int
 	orc.client.DynClient = &k8stest.MockDynamicClient{
@@ -2518,12 +2517,12 @@ func TestSubmitJob_ClusterMountsResetCacheAndFailFastBeforePinTelemetry(t *testi
 	if got, _ := orc.newStorageManager().InspectedPVC("default", "train-pvc"); got.VolumeName != "pv-rwo" {
 		t.Errorf("inspectedPVCs[default/train-pvc].volumeName = %q, want pv-rwo", got)
 	}
-	// ProcessMounts skips auth can-i only when nfsAuthChecked is still true; a fresh check proves SubmitJob reset it.
+	// ProcessMounts skips SSAR only when nfsAuthChecked is still true; a fresh check proves SubmitJob reset it.
 	if _, _, nfsErr := orc.newStorageManager().ProcessMounts([]string{"nfs://10.0.0.1/export;/nfs"}, orchestrator.JobDefinition{GKENamespace: "default"}); nfsErr != nil {
 		t.Fatalf("post-SubmitJob ProcessMounts(nfs://) error = %v", nfsErr)
 	}
-	if mockExec.CallCount[k8stest.NFSCanICmd] != 2 {
-		t.Errorf("SubmitJob() did not reset nfsAuthChecked (can-i calls = %d, want 2)", mockExec.CallCount[k8stest.NFSCanICmd])
+	if len(kc.AccessChecks) != 2 {
+		t.Errorf("SubmitJob() did not reset nfsAuthChecked (SSAR checks = %d, want 2)", len(kc.AccessChecks))
 	}
 }
 

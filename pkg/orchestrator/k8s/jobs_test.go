@@ -1973,13 +1973,16 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			Message:        "Waiting for slice partition",
 		})
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=wait-job -o jsonpath=":                         {{ExitCode: 0, Stdout: "wait-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
 			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":                                      {{ExitCode: 0, Stdout: ""}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: sliceJSON}},
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: eventsJSON}},
 		})
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 
@@ -1994,12 +1997,15 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 	t.Run("trailing_tabs_pending_pod_and_terminal_failed_pod", func(t *testing.T) {
 		pendingSliceJSON := `{"items":[{"metadata":{"name":"mix-job-main-job-0","labels":{"tpu.google.com/owner-name":"mix-job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=mix-job -o jsonpath=":                          {{ExitCode: 0, Stdout: "mix-job-0\tRunning\tTrue\t\t\nmix-job-1\tPending\t\t\t\n"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                                     {{ExitCode: 0, Stdout: pendingSliceJSON}},
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: `{"items":[]}`}},
 		})
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 
@@ -2047,7 +2053,6 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=pending-job": emptyPods,
 			"kubectl get jobsets.jobset.x-k8s.io pending-job -n ml":                jobSetPolls,
-			"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                   {{ExitCode: 0, Stdout: "{}"}},
 			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout: {
 				{ExitCode: 0, Stdout: sliceJSON},
 				{ExitCode: 0, Stdout: sliceJSON},
@@ -2061,6 +2066,10 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		defer restore()
 
 		orc := newMockedTestClient(mockExec)
+		orc.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			APIGroups: map[string]bool{TPUSliceAPIGroupVersion: true},
+		}
 		orc.KubeContext = "tpu-slice-ctx"
 		orc.EnableTPUSliceProbe = true
 		orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}

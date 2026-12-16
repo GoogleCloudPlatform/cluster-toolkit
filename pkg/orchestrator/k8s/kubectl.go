@@ -15,7 +15,6 @@
 package k8s
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -122,72 +121,34 @@ func (c *Client) kubectlStream(args ...string) error {
 
 const apiGroupProbeTimeout = 15 * time.Second
 
+func trimAPIGroupVersion(groupVersion string) string {
+	return strings.TrimFunc(groupVersion, func(r rune) bool {
+		return r == '/' || unicode.IsSpace(r)
+	})
+}
+
 // hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
 // via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
 func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
-	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
-		return r == '/' || unicode.IsSpace(r)
-	})
+	gv := trimAPIGroupVersion(groupVersion)
 	if gv == "" {
 		return false, nil
 	}
-	if strings.TrimSpace(c.KubeContext) == "" {
+	if c.needsDynamicClientInit() && strings.TrimSpace(c.KubeContext) == "" {
 		return false, fmt.Errorf("internal error: refusing to query Kubernetes API group %q without an explicit --context", gv)
 	}
-	res := c.KubectlWithTimeout(apiGroupProbeTimeout, "get", "--raw", "/apis/"+gv, KubectlReadTimeout)
-	if errors.Is(res.Err, context.DeadlineExceeded) {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: timed out after %v: %w", gv, apiGroupProbeTimeout, res.Err)
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, err)
 	}
-	if res.ExitCode == 0 && res.Err == nil {
-		if isJSONObject(res.Stdout) {
-			return true, nil
-		}
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: unexpected non-JSON response %q", gv, cmp.Or(FirstLine(strings.TrimSpace(res.Stdout)), FirstLine(strings.TrimSpace(res.Stderr))))
-	}
-	combined := res.Stderr + "\n" + res.Stdout
-	if isAPIGroupNotFoundText(combined) {
-		return false, nil
-	}
-	if errLine := firstNonWarningLine(combined); errLine != "" {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %s", gv, errLine)
-	}
-	if res.Err != nil {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %w", gv, res.Err)
-	}
-	if fallback := FirstLine(strings.TrimSpace(combined)); fallback != "" {
-		return false, fmt.Errorf("failed to query Kubernetes API group %q: %s", gv, fallback)
-	}
-	return false, fmt.Errorf("failed to query Kubernetes API group %q: exit status %d", gv, res.ExitCode)
+	ctx, cancel := context.WithTimeout(context.Background(), apiGroupProbeTimeout)
+	defer cancel()
+	return kc.HasAPIGroupVersion(ctx, gv)
 }
 
 func isJSONObject(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
-}
-
-func firstNonWarningLine(s string) string {
-	for raw := range strings.SplitSeq(s, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || isKubectlWarningLine(line) {
-			continue
-		}
-		return line
-	}
-	return ""
-}
-
-func isKubectlWarningLine(line string) bool {
-	if strings.HasPrefix(strings.ToUpper(line), "WARNING:") {
-		return true
-	}
-	return len(line) >= 6 && line[0] == 'W' && line[5] == ' ' && isAllDigits(line[1:5])
-}
-
-func isAPIGroupNotFoundText(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "error from server (notfound)") ||
-		strings.Contains(lower, "the server could not find the requested resource") ||
-		strings.Contains(lower, "404 page not found")
 }
 
 func (d *defaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {

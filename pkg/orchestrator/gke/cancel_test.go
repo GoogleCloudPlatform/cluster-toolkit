@@ -366,6 +366,7 @@ func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
 			mock := &k8stest.MockKubeClient{
 				Namespace:  "default",
 				DeleteErrs: map[string]error{"jobsets": tc.err},
+				APIGroups:  map[string]bool{"jobset.x-k8s.io": true},
 				Objects: map[string][]unstructured.Unstructured{
 					"jobs":     {makeTestOwnedBatchJob("tier3-job", "4")},
 					"services": {makeTestOwnedService("tier3-job", "4")},
@@ -512,7 +513,6 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
 			"kubectl get --raw=/readyz":                 {{ExitCode: 0, Stdout: "ok"}},
-			"kubectl get --raw /apis/jobset.x-k8s.io":   {{ExitCode: 1, Stderr: "Error from server (NotFound): the server could not find the requested resource"}},
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeClient = mock
@@ -528,14 +528,8 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 		if !reflect.DeepEqual(mock.Deleted["persistentvolumeclaims"], []string{testClaim}) {
 			t.Errorf("expected unused gateway PVC %q to be reclaimed via cached 403 skip, deleted=%v", testClaim, mock.Deleted)
 		}
-		probes := 0
-		for _, c := range mockExec.Calls {
-			if strings.Contains(c, "/apis/jobset.x-k8s.io") {
-				probes++
-			}
-		}
-		if probes != 1 {
-			t.Errorf("expected 1 cached /apis/jobset.x-k8s.io probe across cancel + PVC scan, got %d (%v)", probes, mockExec.Calls)
+		if len(mock.APIGroupCalls) != 1 || mock.APIGroupCalls[0] != "jobset.x-k8s.io" {
+			t.Errorf("expected 1 cached /apis/jobset.x-k8s.io probe across cancel + PVC scan, got %v (exec=%v)", mock.APIGroupCalls, mockExec.Calls)
 		}
 	})
 }

@@ -1374,6 +1374,45 @@ func TestGetTerraformVersion(t *testing.T) {
 	}
 }
 
+func TestCollectMetrics_SkipsTerraformVersionForJobCommands(t *testing.T) {
+	origTfVersion := tfVersionFunc
+	t.Cleanup(func() { tfVersionFunc = origTfVersion })
+
+	root := &cobra.Command{Use: "gcluster"}
+	jobCmd := &cobra.Command{Use: "job"}
+	submitCmd := &cobra.Command{Use: "submit"}
+	deployCmd := &cobra.Command{Use: "deploy"}
+	jobCmd.AddCommand(submitCmd)
+	root.AddCommand(jobCmd, deployCmd)
+
+	for _, tc := range []struct {
+		name      string
+		cmd       *cobra.Command
+		wantCalls int
+		wantVer   string
+	}{
+		{name: "gcluster job skips TfVersion", cmd: jobCmd, wantCalls: 0, wantVer: ""},
+		{name: "gcluster job submit skips TfVersion", cmd: submitCmd, wantCalls: 0, wantVer: ""},
+		{name: "gcluster deploy collects TfVersion", cmd: deployCmd, wantCalls: 1, wantVer: "1.12.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			tfVersionFunc = func() (string, error) {
+				calls++
+				return "1.12.2", nil
+			}
+			c := NewCollector(tc.cmd, nil, SOURCE)
+			c.CollectMetrics(0, nil)
+			if calls != tc.wantCalls {
+				t.Errorf("tfVersionFunc calls = %d, want %d", calls, tc.wantCalls)
+			}
+			if got, _ := c.GetMetadata(TERRAFORM_VERSION); got != tc.wantVer {
+				t.Errorf("TERRAFORM_VERSION = %q, want %q", got, tc.wantVer)
+			}
+		})
+	}
+}
+
 func TestGetIsGke(t *testing.T) {
 	tests := []struct {
 		name        string

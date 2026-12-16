@@ -754,6 +754,12 @@ var CSIDriverGVR = schema.GroupVersionResource{
 	Resource: "csidrivers",
 }
 
+var ssarGVR = schema.GroupVersionResource{
+	Group:    "authorization.k8s.io",
+	Version:  "v1",
+	Resource: "selfsubjectaccessreviews",
+}
+
 func KueueGVR(version, resource string) schema.GroupVersionResource {
 	return schema.GroupVersionResource{
 		Group:    KueueAPIGroup,
@@ -783,6 +789,10 @@ type KubeClient interface {
 	ApplyResource(gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) error
 	// ResolveGVR resolves an unknown GroupVersionKind to its GroupVersionResource and scope via single-GV discovery.
 	ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error)
+	// HasAPIGroupVersion probes /apis/<groupVersion> to report whether the API server serves that group/version.
+	HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error)
+	// CheckAccess runs a SelfSubjectAccessReview for (verb, group, resource) in namespace ("" = cluster-wide).
+	CheckAccess(ctx context.Context, verb, group, resource, namespace string) (bool, error)
 }
 
 // DefaultKubeClient implements KubeClient using the actual dynamic client.
@@ -1027,7 +1037,7 @@ type existingGatewayPV struct {
 	} `yaml:"status"`
 }
 
-// permissionCheck is one `kubectl auth can-i <verb> <resource>` query.
+// permissionCheck is one cluster-scoped RBAC SelfSubjectAccessReview query.
 type permissionCheck struct {
 	verb     string
 	resource string

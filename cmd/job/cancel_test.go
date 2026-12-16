@@ -15,6 +15,7 @@
 package job
 
 import (
+	"context"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
@@ -105,6 +106,14 @@ func (m *mockKubeClient) ApplyResource(gvr schema.GroupVersionResource, namespac
 
 func (m *mockKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
 	return schema.GroupVersionResource{}, false, m.err
+}
+
+func (m *mockKubeClient) HasAPIGroupVersion(ctx context.Context, groupVersion string) (bool, error) {
+	return m.err == nil, m.err
+}
+
+func (m *mockKubeClient) CheckAccess(ctx context.Context, verb, group, resource, namespace string) (bool, error) {
+	return m.err == nil, m.err
 }
 
 func (m *mockKubeClient) ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error) {

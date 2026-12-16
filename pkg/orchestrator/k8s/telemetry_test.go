@@ -23,7 +23,6 @@ import (
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
-	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -465,9 +464,7 @@ func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
 		kc.Objects["services"] = []unstructured.Unstructured{testServiceObject("jobset-system", "jobset-webhook-service")}
 		kc.Objects["endpointslices"] = []unstructured.Unstructured{testEndpointSliceObject("jobset-system", "jobset-webhook-service", true, "10.0.0.1")}
 		kc.FilterLabels = true
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/slice.tpu.google.com": {{ExitCode: 1, Stderr: "NotFound"}},
-		})
+		mockExec := k8stest.NewMockExecutor(nil)
 		return newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 			o.client.KubeContext = "k8s-tpu"
 			o.client.KubeCluster = "test-cluster"
