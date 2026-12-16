@@ -1578,7 +1578,7 @@ def _is_rate_limit_exception(exc: Any) -> bool:
 
 def retry_exception(exc) -> bool:
     """return true for exceptions that should always be retried"""
-    if not isinstance(exc, googleapiclient.errors.HttpError) and _is_ephemeral_port_exhaustion(exc):
+    if not isinstance(exc, HttpError) and _is_ephemeral_port_exhaustion(exc):
         return True
     status = _http_status(exc)
     if status in (400, 404, 409):
@@ -1612,7 +1612,7 @@ def ensure_execute(request):
     for retry, wait in enumerate(backoff_delay(0.5, timeout=10 * 60, count=20)):
         try:
             return request.execute()
-        except googleapiclient.errors.HttpError as e:
+        except HttpError as e:
             if not retry_exception(e):
                 raise
             last_exc = e
