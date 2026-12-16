@@ -36,14 +36,19 @@ _FS_NAME_RE = re.compile(r"[a-z]([-a-z0-9]{0,38}[a-z0-9])?")
 
 
 def write_filestore_yaml(fs: GCPFilestoreFilesystem, target_dir: Path) -> None:
+    if not isinstance(fs.name, str) or not _FS_NAME_RE.fullmatch(fs.name):
+        raise ValueError(f"Invalid filesystem name: {fs.name!r}")
     yaml_file = target_dir / "filesystem.yaml"
     project_id = json.loads(fs.cloud_credential.detail)["project_id"]
     # Get first (only) export
-    export_name = fs.exports.first().export_name
-    share_name = export_name.removeprefix("/")
+    export = fs.exports.first()
+    if export is None:
+        raise ValueError("Filestore export_name must not be empty")
+    share_name = export.export_name.removeprefix("/")
     if not share_name:
         raise ValueError("Filestore export_name must not be empty")
 
+    esc = utils.escape_bp_expr
     blueprint = {
         "blueprint_name": fs.name,
         "terraform_backend_defaults": {
@@ -54,12 +59,12 @@ def write_filestore_yaml(fs: GCPFilestoreFilesystem, target_dir: Path) -> None:
             },
         },
         "vars": {
-            "project_id": project_id,
+            "project_id": esc(project_id),
             "deployment_name": fs.name,
-            "region": fs.cloud_region,
-            "zone": fs.cloud_zone,
+            "region": esc(fs.cloud_region),
+            "zone": esc(fs.cloud_zone),
             "labels": {
-                "created_by": SITE_NAME,
+                "created_by": esc(SITE_NAME),
             },
         },
         "deployment_groups": [
@@ -71,14 +76,16 @@ def write_filestore_yaml(fs: GCPFilestoreFilesystem, target_dir: Path) -> None:
                         "kind": "terraform",
                         "id": fs.name,
                         "settings": {
-                            "filestore_share_name": share_name,
-                            "network_id": (
+                            "filestore_share_name": esc(share_name),
+                            "network_id": esc(
                                 f"projects/{project_id}/global/networks/"
                                 f"{fs.vpc.cloud_id}"
                             ),
-                            "zone": fs.cloud_zone,
+                            "zone": esc(fs.cloud_zone),
                             "size_gb": int(fs.capacity),
-                            "filestore_tier": fs.get_performance_tier_display(),
+                            "filestore_tier": esc(
+                                fs.get_performance_tier_display()
+                            ),
                         },
                         "outputs": ["network_storage"],
                     }
@@ -144,6 +151,7 @@ def _run_ghpc(target_dir: Path, cred_env: dict) -> None:
 
 def start_filesystem(fs: Filesystem) -> None:
     """Effectively, just 'terraform apply'"""
+    target_dir = _tf_dir_for_fs(fs)
     fs.cloud_state = "cm"
     fs.save()
     try:
@@ -152,7 +160,6 @@ def start_filesystem(fs: Filesystem) -> None:
         }
         _run_ghpc(_base_dir_for_fs(fs), extra_env)
 
-        target_dir = _tf_dir_for_fs(fs)
         utils.run_terraform(target_dir, "init", extra_env=extra_env)
         utils.run_terraform(target_dir, "plan", extra_env=extra_env)
 

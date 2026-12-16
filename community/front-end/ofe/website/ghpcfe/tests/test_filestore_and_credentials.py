@@ -180,12 +180,8 @@ class ValidatorPatternTests(unittest.TestCase):
         )
         fn_src = ast.get_source_segment(src, fn_node)
 
-        captured = {}
-
         def _fake_regex_validator(regex, message=None):
-            pat = re.compile(regex) if isinstance(regex, str) else regex
-            captured["pattern"] = pat
-            return pat
+            return re.compile(regex) if isinstance(regex, str) else regex
 
         ns = {"re": re, "RegexValidator": _fake_regex_validator}
         with warnings.catch_warnings(record=True) as caught:
@@ -198,41 +194,53 @@ class ValidatorPatternTests(unittest.TestCase):
         self.assertEqual(syntax_warnings, [])
 
         for pat in (pat_unlimited, pat_40):
-            self.assertIsNotNone(pat.match("my-fs-1"))
-            self.assertIsNone(pat.match("my-fs-1\n"))
-            self.assertIsNone(pat.match("../escape"))
+            self.assertIsNotNone(pat.search("my-fs-1"))
+            self.assertIsNone(pat.search("my-fs-1\n"))
+            self.assertIsNone(pat.search("../escape"))
 
     def test_filesystem_import_share_name_regex(self):
         regex = _extract_regex_from_form_field("FilesystemImportForm", "share_name")
         self.assertIsNotNone(regex)
         pat = re.compile(regex)
-        for valid in ("/shared", "/exports/data", "/mnt/a_b/c-1"):
-            self.assertIsNotNone(pat.match(valid), f"Should accept {valid!r}")
+        for valid in (
+            "/shared",
+            "/shared/",
+            "/exports/data",
+            "/exports/v1.0",
+            "/mnt/a_b/c-1",
+        ):
+            self.assertIsNotNone(pat.search(valid), f"Should accept {valid!r}")
         for invalid in (
             "/exports/../etc",
+            "/exports/./etc",
+            "/.",
+            "/..",
             "/exports//data",
             "/a b",
             "/shared\n",
             "relative/path",
         ):
-            self.assertIsNone(pat.match(invalid), f"Should reject {invalid!r}")
+            self.assertIsNone(pat.search(invalid), f"Should reject {invalid!r}")
 
     def test_filestore_share_name_regex_and_name_validator(self):
         regex = _extract_regex_from_form_field("FilestoreForm", "share_name")
         self.assertIsNotNone(regex)
         pat = re.compile(regex)
-        self.assertIsNotNone(pat.match("/share_1"))
+        for valid in ("/a", "/share_1", "/" + "a" * 16):
+            self.assertIsNotNone(pat.search(valid), f"Should accept {valid!r}")
         for invalid in (
+            "/",
             "/share_1\n",
             "/share_1 extra",
             "/a/b",
             "share_1",
             "/share-1",
+            "/share_",
             "/1share",
             "/_share",
-            "/" + "a" * 16,
+            "/" + "a" * 17,
         ):
-            self.assertIsNone(pat.match(invalid), f"Should reject {invalid!r}")
+            self.assertIsNone(pat.search(invalid), f"Should reject {invalid!r}")
 
         forms_src = FORMS_PATH.read_text(encoding="utf-8")
         tree = ast.parse(forms_src)
@@ -244,6 +252,7 @@ class ValidatorPatternTests(unittest.TestCase):
         cls_src = ast.get_source_segment(forms_src, cls_node)
         self.assertIn("RFC1035Validator(", cls_src)
         self.assertIn('self.fields["name"].validators', cls_src)
+        self.assertIn("def clean_cloud_zone", cls_src)
 
 
 class FilestoreBlueprintAndPathTests(unittest.TestCase):
@@ -298,10 +307,16 @@ class FilestoreBlueprintAndPathTests(unittest.TestCase):
         self.assertIsInstance(mod["settings"]["size_gb"], int)
         self.assertEqual(mod["settings"]["size_gb"], 2048)
 
-    def test_write_filestore_yaml_keeps_special_chars_as_scalars(self):
-        tricky_name = "fs1\n- group: extra\n  modules: []"
-        tricky_export = "/share\n      extra_key: injected"
-        fs = self._make_fs(name=tricky_name, export_name=tricky_export, capacity=1024)
+    def test_write_filestore_yaml_rejects_invalid_name_and_escapes_scalars(self):
+        bad_fs = self._make_fs(name="fs1\n- group: extra\n  modules: []")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(ValueError):
+                self.fs_mod.write_filestore_yaml(bad_fs, Path(tmpdir))
+
+        tricky_export = "/share\n      extra_key: value"
+        fs = self._make_fs(name="fs-main", export_name=tricky_export, capacity=1024)
+        fs.cloud_zone = "((vars.other))"
+        fs.cloud_region = "$(vars.region)"
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir)
             with mock.patch.object(
@@ -315,9 +330,11 @@ class FilestoreBlueprintAndPathTests(unittest.TestCase):
 
         self.assertEqual(len(data["deployment_groups"]), 1)
         self.assertEqual(len(data["deployment_groups"][0]["modules"]), 1)
-        self.assertEqual(data["blueprint_name"], tricky_name)
+        self.assertEqual(data["vars"]["zone"], r"\((vars.other))")
+        self.assertEqual(data["vars"]["region"], r"\$(vars.region)")
         settings = data["deployment_groups"][0]["modules"][0]["settings"]
         self.assertNotIn("extra_key", settings)
+        self.assertEqual(settings["zone"], r"\((vars.other))")
 
     def test_tf_dir_for_fs_rejects_invalid_names(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -406,8 +423,22 @@ class CredentialsFileAndClientTests(unittest.TestCase):
                     os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"), sentinel
                 )
 
+            self.assertTrue(backend.credentials_file.exists())
+            self.assertEqual(
+                stat.S_IMODE(backend.credentials_file.stat().st_mode), 0o600
+            )
+            self.assertEqual(
+                json.loads(backend.credentials_file.read_text(encoding="utf-8")),
+                cred_dict,
+            )
+
+        backend._destroy_builder_env.assert_called_once_with()
         creds_cls_mock.from_service_account_info.assert_called_once_with(cred_dict)
         compute_v1_mock.ImagesClient.assert_called_once_with(credentials=fake_creds)
+        compute_v1_mock.ImagesClient.return_value.delete.assert_called_once_with(
+            project="my-proj", image="image-custom-img"
+        )
+        compute_v1_mock.ImagesClient.return_value.delete.return_value.result.assert_called_once_with()
 
 
 if __name__ == "__main__":

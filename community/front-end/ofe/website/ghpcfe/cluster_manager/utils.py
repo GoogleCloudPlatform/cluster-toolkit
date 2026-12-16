@@ -89,6 +89,17 @@ def validate_spack_dir(path):
     return None
 
 
+_BP_EXPR_RE = re.compile(r"(\\*)(\$\()")
+
+
+def escape_bp_expr(value):
+    """Escape Cluster Toolkit expression syntax in a blueprint scalar."""
+    text = "" if value is None else str(value)
+    if text.startswith("((") and text.endswith("))"):
+        return "\\" + text
+    return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
+
+
 def write_credentials_file(path, content):
     """Write credential data to path with owner-only (0600) permissions."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)

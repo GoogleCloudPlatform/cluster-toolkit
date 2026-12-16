@@ -32,8 +32,6 @@ from . import utils
 
 logger = logging.getLogger(__name__)
 
-_BP_EXPR_RE = re.compile(r"(\\*)(\$\()")
-
 _IMAGE_FIELD_PATTERNS = {
     "name": (
         re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"),
@@ -66,12 +64,7 @@ _IMAGE_FIELD_PATTERNS = {
 IMAGE_IDENTIFIER_FIELDS = tuple(_IMAGE_FIELD_PATTERNS)
 
 
-def _escape_bp_expr(value):
-    """Escape Cluster Toolkit HCL/blueprint expression syntax in a scalar."""
-    text = "" if value is None else str(value)
-    if text.startswith("((") and text.endswith("))"):
-        return "\\" + text
-    return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
+_escape_bp_expr = utils.escape_bp_expr
 
 
 def validate_image_identifier(field_name, value):
@@ -435,10 +428,14 @@ class ImageBackend:
             raise
         
     def delete_image(self):
-        cred_info = json.loads(self.image.cloud_credential.detail)
+        cred_detail = self.image.cloud_credential.detail
+        cred_info = json.loads(cred_detail)
         project_id = cred_info["project_id"]
         image_name = f"image-{self.image.name}"
         zone = self.image.cloud_zone
+
+        self.image_dir.mkdir(parents=True, exist_ok=True)
+        utils.write_credentials_file(self.credentials_file, cred_detail)
 
         credentials = service_account.Credentials.from_service_account_info(
             cred_info
