@@ -2531,6 +2531,103 @@ def test_batch_execute_caps_transient_retries(mocker):
     assert all(c.args[0] > 50 for c in mock_sleep.call_args_list)
 
 
+def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    answers = [err_429, err_503, None]  # the third try succeeds
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            exc = answers.pop(0)
+            for rid, _ in added:
+                callback(rid, None if exc else {"status": "DONE"}, exc)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mock_sleep = mocker.patch("util.sleep")
+    log_err = Mock()
+
+    done, failed = util.batch_execute({"node-0": Mock()}, log_err=log_err)
+    assert done == {"node-0": {"status": "DONE"}}
+    assert failed == {}
+    log_err.assert_not_called()
+    waits = [c.args[0] for c in mock_sleep.call_args_list]
+    assert len(waits) == 2
+    assert waits[0] > 50  # rate limit: rest of the 100 s window
+    assert waits[1] == 2.0  # transient error: short wait
+
+
+def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    json_hdr = {"content-type": "application/json"}
+    errors = [
+        HttpError(httplib2.Response({"status": "404", **json_hdr}), b'{"error":{"message":"not found"}}'),
+        HttpError(httplib2.Response({"status": "409", **json_hdr}), b'{"error":{"message":"already exists"}}'),
+        HttpError(
+            httplib2.Response({"status": "503", **json_hdr}),
+            b'{"error":{"code":503,"message":"Zone does not currently have sufficient capacity","errors":[{"reason":"insufficientCapacity"}]}}',
+        ),
+    ]
+    for err in errors:
+        req = Mock()
+        req.execute.side_effect = err
+        with pytest.raises(HttpError):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 1
+    mock_sleep.assert_not_called()
+
+
+def test_batch_execute_failed_batch_keeps_results_of_other_batches(mocker):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    err_403 = HttpError(httplib2.Response({"status": "403"}), b"Forbidden")
+
+    def fake_new_batch(callback):
+        added = []
+        batch = Mock()
+        batch.add.side_effect = lambda req, request_id: added.append((request_id, req))
+
+        def do_exec():
+            # 1,001 requests give a batch of 1,000 and a batch of 1; the small one fails as a whole
+            if len(added) == 1:
+                raise err_403
+            for rid, _ in added:
+                callback(rid, {"status": "DONE"}, None)
+
+        batch.execute.side_effect = do_exec
+        return batch
+
+    lkp = Mock()
+    lkp.compute.new_batch_http_request.side_effect = fake_new_batch
+    mocker.patch("util.universe_domain", return_value=util.DEFAULT_UNIVERSE_DOMAIN)
+    mocker.patch("util.lookup", return_value=lkp)
+    mocker.patch("util.sleep")
+    log_err = Mock()
+
+    requests = {f"node-{i}": Mock() for i in range(1001)}
+    done, failed = util.batch_execute(requests, log_err=log_err)  # must not raise
+    assert len(requests) == 1001  # the caller's dict is untouched
+    assert set(done) == {f"node-{i}" for i in range(1000)}
+    assert failed == {"node-1000": (requests["node-1000"], err_403)}
+    assert log_err.call_count == 1
+
+
 def test_reservation_lookups_retry_via_ensure_execute(mocker):
     import httplib2
     from googleapiclient.errors import HttpError

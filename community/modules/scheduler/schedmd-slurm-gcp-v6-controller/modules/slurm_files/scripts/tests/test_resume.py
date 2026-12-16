@@ -19,6 +19,7 @@ import pytest
 import unittest.mock
 import unittest
 import tempfile
+import uuid
 
 from common import SOME_TS, TstCfg, TstNodeset, TstPartition # needed to import util
 import util
@@ -287,6 +288,25 @@ def test_resume_mig_nodes(mock_compute_prop, mock_execute):
       {"name": "c-n-0", "preservedState": {"metadata": {"slurm_job_id": "101"}}},
       {"name": "c-n-1", "preservedState": {"metadata": {"slurm_job_id": "101"}}},
   ]
+  # a requestId lets GCE ignore the duplicate if ensure_execute sends the request again
+  assert str(uuid.UUID(call_args.kwargs["requestId"])) == call_args.kwargs["requestId"]
+
+
+@unittest.mock.patch("resume.log_api_request")
+@unittest.mock.patch("resume.instance_properties", return_value={})
+@unittest.mock.patch("resume.lookup")
+def test_create_instances_request_sets_request_id(mock_lookup, _props, _log_req):
+  lkp = mock_lookup.return_value
+  lkp.node_nodeset.return_value = TstNodeset(nodeset_name="n", zone_policy_allow=["us-central1-a"])
+  bulk_insert = lkp.compute.instances.return_value.bulkInsert
+
+  resume.create_instances_request(["c-n-0", "c-n-1"], None, None, False)
+  resume.create_instances_request(["c-n-2"], None, None, False)
+
+  ids = [c.kwargs["requestId"] for c in bulk_insert.call_args_list]
+  assert len(ids) == 2 and ids[0] != ids[1]  # one id per request, not shared
+  for rid in ids:
+    assert str(uuid.UUID(rid)) == rid
 
 
 @unittest.mock.patch("resume.ensure_execute")

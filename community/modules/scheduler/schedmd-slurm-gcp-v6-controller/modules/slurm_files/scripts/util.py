@@ -1772,19 +1772,22 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
                 transient_wave = 0
             # up to API_REQ_LIMIT (2000) requests
             # in chunks of up to BATCH_LIMIT (1000)
-            batches = [
-                batch_request(chunk)
-                for chunk in chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT)
-            ]
+            chunks = list(chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT))
             timestamps.append(time() + 100)
-            futures = []
-            for batch in batches:
-                future = exe.submit(ensure_execute, batch)
-                futures.append(future)
-            for future in futures:
-                result = future.exception()
-                if result is not None:
-                    raise result
+            futures = [exe.submit(ensure_execute, batch_request(chunk)) for chunk in chunks]
+            for chunk, future in zip(chunks, futures):
+                exc = future.exception()
+                if exc is None:
+                    continue
+                if not isinstance(exc, Exception):
+                    raise exc
+                # The whole batch call failed. Fail the requests of this batch that got
+                # no response and keep going, so the caller still gets the other results.
+                with cb_lock:
+                    lost = [(rid, requests.pop(rid)) for rid, _ in chunk if rid in requests]
+                    for rid, req in lost:
+                        failed[rid] = (req, exc)
+                log_err(f"compute batch request failed for {len(lost)} requests: {exc}")
 
     return done, failed
 
