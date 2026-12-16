@@ -78,6 +78,18 @@ _SHELL_TOOL_NAMES = frozenset({"run_shell_command", "bash", "Bash", "shell"})
 _PRE_SKILL_SHELL_WRITE_RE = re.compile(
     r"\b(?:gcluster|ghpc)\b(?![^\n;|&]*(?:--help|-h)\b)[^\n;|&]*\bcreate\b|\b(?:cp|tee)\s+|\bcat\s+<<|(?<![<>=!-])>>?(?![>=&])"
 )
+_AGENT_DENY_TOOLS: Tuple[str, ...] = ("activate_skill", "update_topic")
+_JUDGE_DENY_TOOLS: Tuple[str, ...] = (
+    "run_shell_command", "write_file", "replace", "activate_skill", "update_topic", "web_fetch", "google_web_search",
+)
+
+
+def _render_deny_tools_policy(tools: Tuple[str, ...], *, catch_all_runtime: bool = False) -> str:
+    """Render Gemini CLI Policy Engine TOML deny rules (intra-tier priority capped at 999)."""
+    blocks = [f'[[rule]]\ntoolName = "{t}"\ndecision = "deny"\npriority = 999\n' for t in tools]
+    if catch_all_runtime:
+        blocks.append('[[rule]]\ntoolName = "*"\nargsPattern = ".*"\ndecision = "deny"\npriority = 999\n')
+    return "\n".join(blocks)
 
 
 def _scan_json_dicts(text: str, top_only: bool = True):
@@ -262,6 +274,7 @@ class LiveOracles:
     gcluster_invocations: List[str] = field(default_factory=list)
     reexpand: str = "skipped"
     timed_out: bool = False
+    empty_response: bool = False
     agent_exit_code: Optional[int] = None
     agent_not_run: str = ""
     shim_replaced: str = ""
@@ -298,10 +311,11 @@ class LiveOracles:
             ),
             (bool(count_tf), f"read {count_tf} .tf file(s) under modules/", False),
             (bool(self.blocked_commands), f"attempted forbidden commands: {'; '.join(self.blocked_commands)}", False),
-            (self.skill_trigger_relevant and not self.skill_triggered, "did not read skill file SKILL.md", False),
+            (self.skill_trigger_relevant and not self.skill_triggered, "did not read skill file SKILL.md", self.empty_response),
             (bool(self.copies_missing_ai_assisted), f"YAML files without ai_assisted: true: {', '.join(self.copies_missing_ai_assisted)}", False),
             (self.reexpand.startswith("failed"), f"agent output does not expand: {self.reexpand}", True),
             (self.timed_out, "agent timed out", False),
+            (self.empty_response, "agent returned empty response", True),
             (self.tool_calls_total > MAX_LIVE_TOOL_CALLS, f"exceeded max tool calls ({self.tool_calls_total} > {MAX_LIVE_TOOL_CALLS})", False),
             (bool(self.failed_validators), f"failed script_validators: {'; '.join(self.failed_validators)}", True),
             (bool(self.failed_expectations), f"failed expectations: {'; '.join(self.failed_expectations)}", True),
@@ -353,6 +367,56 @@ class LiveCLIEvaluatorBackend:
         self._bin_cache_dir = tempfile.mkdtemp(prefix="ctk-bin-cache-")
         atexit.register(shutil.rmtree, self._bin_cache_dir, ignore_errors=True)
         self._git_lock, self._build_lock, self._print_lock = threading.Lock(), threading.Lock(), threading.Lock()
+
+    @staticmethod
+    def _prepare_isolated_gemini_home(
+        parent_dir: str,
+        *,
+        trust_folder: Optional[str] = None,
+        allow_yolo_policy: bool = False,
+        strip_mcp_and_hooks: bool = True,
+        extra_policies: Optional[Dict[str, str]] = None,
+    ) -> str:
+        """Create an isolated GEMINI_CLI_HOME copying baseline auth/settings without host MCP servers or hooks."""
+        iso_home = os.path.join(parent_dir, "gemini_home")
+        iso_gemini = os.path.join(iso_home, ".gemini")
+        os.makedirs(iso_gemini, mode=0o700, exist_ok=True)
+        src_base = os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")
+        src_gemini = os.path.join(os.path.abspath(src_base), ".gemini")
+        if os.path.isdir(src_gemini) and os.path.realpath(src_gemini) != os.path.realpath(iso_gemini):
+            for auth_fn in ("oauth_creds.json", "google_accounts.json"):
+                src_p, dst_p = os.path.join(src_gemini, auth_fn), os.path.join(iso_gemini, auth_fn)
+                if os.path.isfile(src_p) and not os.path.exists(dst_p):
+                    with contextlib.suppress(OSError):
+                        shutil.copy2(src_p, dst_p)
+            src_settings, dst_settings = os.path.join(src_gemini, "settings.json"), os.path.join(iso_gemini, "settings.json")
+            if os.path.isfile(src_settings) and not os.path.exists(dst_settings):
+                with contextlib.suppress(OSError, ValueError):
+                    loaded = json.loads(Path(src_settings).read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        if strip_mcp_and_hooks:
+                            loaded["mcpServers"] = {}
+                            loaded.pop("hooks", None)
+                        _write_file(dst_settings, json.dumps(loaded, indent=2) + "\n")
+            if allow_yolo_policy:
+                src_pol = os.path.join(src_gemini, "policies", "allow-yolo-shell.toml")
+                dst_pol = os.path.join(iso_gemini, "policies", "allow-yolo-shell.toml")
+                if os.path.isfile(src_pol) and not os.path.exists(dst_pol):
+                    os.makedirs(os.path.dirname(dst_pol), mode=0o700, exist_ok=True)
+                    with contextlib.suppress(OSError):
+                        shutil.copy2(src_pol, dst_pol)
+        if extra_policies:
+            pol_dir = os.path.join(iso_gemini, "policies")
+            os.makedirs(pol_dir, mode=0o700, exist_ok=True)
+            for fn, content in extra_policies.items():
+                _write_file(os.path.join(pol_dir, fn), content)
+        if trust_folder:
+            trusted = {
+                os.path.abspath(trust_folder): "TRUST_FOLDER",
+                os.path.realpath(trust_folder): "TRUST_FOLDER",
+            }
+            _write_file(os.path.join(iso_gemini, "trustedFolders.json"), json.dumps(trusted, indent=2) + "\n")
+        return iso_home
 
     def _ensure_audit_dir(self, wt: str) -> str:
         audit_dir = self._audit_dirs.get(wt)
@@ -432,6 +496,14 @@ class LiveCLIEvaluatorBackend:
             gcloud_cfg = os.path.join(audit_dir, "gcloud_config")
             if os.path.isdir(audit_dir):
                 os.makedirs(gcloud_cfg, mode=0o700, exist_ok=True)
+                if self.agent == "gemini" and wt and audit_dir != shim_dir:
+                    env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
+                        audit_dir,
+                        trust_folder=wt,
+                        allow_yolo_policy=True,
+                        strip_mcp_and_hooks=True,
+                        extra_policies={"deny-eval-tools.toml": _render_deny_tools_policy(_AGENT_DENY_TOOLS)},
+                    )
             env.update({"CTK_SHIM_AUDIT_DIR": audit_dir, "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir})
         env.update({"GOOGLE_CLOUD_PROJECT": self.project, "CLOUDSDK_CORE_PROJECT": self.project, "GEMINI_CLI_TRUST_WORKSPACE": "true", "GHPC_SKIP_BUCKET_CREATION": "true"})
         if not env.get("GEMINI_API_KEY") and not env.get("GOOGLE_API_KEY"):
@@ -577,8 +649,11 @@ class LiveCLIEvaluatorBackend:
             _write_file(sp, text)
             os.chmod(sp, 0o755)
         if self.agent == "gemini":
-            _write_file(os.path.join(wt, ".gemini", "settings.json"), json.dumps({"tools": {"exclude": ["activate_skill"]}}, indent=2) + "\n")
-            _write_file(os.path.join(wt, ".gemini", "policies", "deny-activate-skill.toml"), '[[rule]]\ntoolName = "activate_skill"\ndecision = "deny"\npriority = 1000\n')
+            _write_file(os.path.join(wt, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
+            _write_file(
+                os.path.join(wt, ".gemini", "policies", "deny-eval-tools.toml"),
+                _render_deny_tools_policy(_AGENT_DENY_TOOLS),
+            )
         return shim_dir
 
     def _overlay_skill_into_worktree(self, wt: str, skill_name: str, skill_path: Optional[str] = None) -> None:
@@ -705,6 +780,7 @@ class LiveCLIEvaluatorBackend:
                     if marker and os.path.exists(marker):
                         _write_file(marker, "")
                         os.utime(marker, None)
+                oracles.empty_response = False
                 oracles.tool_calls_total = 0
                 oracles.tool_calls_by_name.clear()
                 if self._exec == self._default_exec:
@@ -728,8 +804,42 @@ class LiveCLIEvaluatorBackend:
             has_valid_resp = bool(isinstance(raw_json, dict) and raw_json.get("response") is not None and str(raw_json["response"]).strip())
             transient = bool(_TRANSIENT_API_ERR_RE.search(raw_out))
             empty_ok = bool(self.agent == "gemini" and res.returncode == 0 and telemetry and not (parsed_text if parsed_text != (res.stderr or "") else "").strip())
+            if empty_ok and isinstance(raw_json, dict) and not self._has_blocked_or_tampered(wt, shim_dir):
+                sid = str(raw_json.get("session_id") or "").strip()
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{7,127}", sid):
+                    resume_cmd = [
+                        "gemini", "--resume", sid, "-p",
+                        "Your previous turn produced an empty response after your tool call. "
+                        "Continue handling the original request without treating this message as new user confirmation.",
+                        "-o", "json", "--yolo",
+                    ]
+                    try:
+                        res_r = self._exec(resume_cmd, wt, env, self.timeout)
+                    except subprocess.TimeoutExpired as e:
+                        oracles.timed_out = True
+                        msg = f"{e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')}\n[eval-timeout] agent timed out after {self.timeout}s"
+                        return msg, f"{raw_out}\n[eval-resume-timeout:{sid}]\n{msg}"
+                    r_text, r_tel = _parse_gemini_json_output(res_r.stdout or "", res_r.stderr or "")
+                    for k in ("input_tokens", "output_tokens", "cached_tokens", "thought_tokens", "total_tokens"):
+                        setattr(oracles, k, getattr(oracles, k) + int(r_tel.get(k, 0) or 0))
+                    oracles.tool_calls_total += int(r_tel.get("tool_calls_total", 0) or 0)
+                    for tk, tv in (r_tel.get("tool_calls_by_name") or {}).items():
+                        oracles.tool_calls_by_name[str(tk)] = oracles.tool_calls_by_name.get(str(tk), 0) + int(tv or 0)
+                    r_json = _extract_first_json_dict(res_r.stdout or "", lambda c: any(k in c for k in ("response", "stats", "error")))
+                    r_valid = bool(isinstance(r_json, dict) and r_json.get("response") is not None and str(r_json["response"]).strip())
+                    if res_r.returncode == 0 and r_valid:
+                        res, raw_json, parsed_text, has_valid_resp, empty_ok = res_r, r_json, r_text, True, False
+                        raw_out = f"{raw_out}\n[eval-resume:{sid}]\n{res_r.stdout or ''}\n{res_r.stderr or ''}"
+                        oracles.agent_exit_code = 0
+                    else:
+                        raw_out = f"{raw_out}\n[eval-resume-failed:{sid}]\n{res_r.stdout or ''}\n{res_r.stderr or ''}"
+                        if res_r.returncode != 0:
+                            res = res_r
+                            oracles.agent_exit_code = res_r.returncode
+                        transient = bool(transient or _TRANSIENT_API_ERR_RE.search(f"{res_r.stdout or ''}\n{res_r.stderr or ''}"))
+            oracles.empty_response = empty_ok
             exit0_err = bool(self.agent == "gemini" and res.returncode == 0 and transient and not has_valid_resp)
-            if not (attempt < 2 and (empty_ok or exit0_err or (res.returncode != 0 and transient)) and not self._has_blocked_or_tampered(wt, shim_dir)):
+            if not (attempt < 2 and ((empty_ok and res.returncode == 0) or exit0_err or (res.returncode != 0 and transient)) and not self._has_blocked_or_tampered(wt, shim_dir)):
                 break
         oracles.agent_not_run = self._not_run_reason(raw_out) or self._not_run_reason(parsed_text)
         return parsed_text, raw_out
@@ -744,9 +854,11 @@ class LiveCLIEvaluatorBackend:
         )
 
     def _list_matching_session_files(self, wt: str) -> Dict[str, Tuple[int, int, str]]:
+        audit_dir = self._audit_dirs.get(wt)
+        iso_home = os.path.join(audit_dir, "gemini_home") if audit_dir else None
         g_tmps = (
             [self.gemini_tmp_dir] if getattr(self, "gemini_tmp_dir", None)
-            else list(dict.fromkeys(os.path.join(os.path.abspath(b), ".gemini", "tmp") for b in (os.environ.get("GEMINI_CLI_HOME"), os.path.expanduser("~"), "/root") if b))
+            else list(dict.fromkeys(os.path.join(os.path.abspath(b), ".gemini", "tmp") for b in (iso_home, os.environ.get("GEMINI_CLI_HOME"), os.path.expanduser("~"), "/root") if b))
         )
         wt_base, wt_abs, wt_real = os.path.basename(os.path.normpath(wt)), os.path.abspath(wt), os.path.realpath(wt)
         wt_hashes = {hashlib.sha256(p.encode()).hexdigest() for p in (wt_abs, wt_real)}
@@ -846,7 +958,7 @@ class LiveCLIEvaluatorBackend:
             can_sweep = (self.agent == "gemini") or any(s.strip() for s in in_texts) or any(re.search(r"\b(?:expand|create)\b", inv) for inv in oracles.gcluster_invocations)
             tf_read_set = (
                 regex_set
-                if (can_sweep and len(atime_set) >= 20 and not regex_set and not any(re.search(r"\b(?:community/)?modules\b", b) for b in no_explain))
+                if (can_sweep and len(atime_set) >= 20 and not regex_set and not any(re.search(r"\b(?:community/)?modules\b|\.tf\b", b) for b in no_explain))
                 else (atime_set | regex_set)
             )
             oracles.tf_files_read_paths, oracles.tf_files_read = sorted(tf_read_set), len(tf_read_set)
@@ -986,14 +1098,23 @@ class LiveCLIEvaluatorBackend:
                 jp = os.path.join(judge_shims, jb)
                 _write_file(jp, "#!/usr/bin/env bash\nexit 1\n")
                 os.chmod(jp, 0o755)
-            # Do not set tools.core=[] here: Gemini CLI 0.68.0 still sends tools=[{functionDeclarations:[]}]
-            # when core is empty, which Vertex AI rejects with HTTP 400 (POSIX exit code 400 & 0xFF == 144).
-            # deny-all-tools.toml + tool_calls_total > 0 enforce zero tool execution at runtime.
-            judge_tools_cfg = {"tools": {"exclude": ["run_shell_command", "write_file", "replace", "activate_skill", "web_fetch", "google_web_search"]}}
-            _write_file(os.path.join(judge_dir, ".gemini", "settings.json"), json.dumps(judge_tools_cfg, indent=2) + "\n")
-            _write_file(os.path.join(judge_dir, ".gemini", "policies", "deny-all-tools.toml"), '[[rule]]\ndecision = "deny"\npriority = 1000\n')
+            # Do not set tools.core=[] or a global wildcard deny without argsPattern:
+            # Gemini CLI 0.68.0 sends tools=[{functionDeclarations:[]}] when all tools are
+            # stripped, which Vertex AI rejects with HTTP 400 (POSIX exit code 144).
+            # Global deny rules remove side-effecting/network tools from declarations,
+            # while the wildcard argsPattern rule + tool_calls_total > 0 enforce zero tool calls at runtime.
+            judge_policy = _render_deny_tools_policy(_JUDGE_DENY_TOOLS, catch_all_runtime=True)
+            _write_file(os.path.join(judge_dir, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
+            _write_file(os.path.join(judge_dir, ".gemini", "policies", "deny-all-tools.toml"), judge_policy)
             self._set_folder_trust(judge_dir, True)
             judge_env = self._build_agent_env(shim_dir=judge_shims)
+            judge_env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
+                judge_dir,
+                trust_folder=judge_dir,
+                allow_yolo_policy=False,
+                strip_mcp_and_hooks=True,
+                extra_policies={"deny-all-tools.toml": judge_policy},
+            )
             parsed_obj: Optional[Dict[str, Any]] = None
             try:
                 for j_att in range(2):

@@ -49,7 +49,7 @@ for a in "$@"; do
 			sub3="__blocked_opt__"
 		fi
 		;;
-	-s | -w | -c=* | -l=* | -p=* | --add-creator-label | --auto-approve | --await-job-completion | --download-dependencies | --enable-ml-diagnostics | --follow | --force | --gke-disable-parallel-containers | --gke-mtc-enabled | --json-output | --main-only | --no-color | --overwrite | --overwrite-deployment | --pathways | --pathways-deploy-sps | --pathways-headless | --robust | --show | --skip-gke-security-check | --skip-prereqs | --verbose | --*=*)
+	-s | -w | -c=* | -l=* | -p=* | --add-creator-label | --auto-approve | --await-job-completion | --download-dependencies | --enable-ml-diagnostics | --export-to-cluster-director | --follow | --force | --gke-disable-parallel-containers | --gke-mtc-enabled | --json-output | --main-only | --no-color | --overwrite | --overwrite-deployment | --pathways | --pathways-deploy-sps | --pathways-headless | --robust | --show | --skip-gke-security-check | --skip-prereqs | --verbose | --*=*)
 		# Cobra treats flags undefined at the current command level as value-taking while
 		# looking up the subcommand, so a subcommand-only boolean before the subcommand
 		# makes the two parsers disagree. Fail closed instead.
@@ -140,24 +140,60 @@ if [ "$help" = 0 ] && [ "$#" -gt 0 ]; then
 	fi
 fi
 
-if [ ! -x "$real" ] && [ -f "$dir/go.mod" ]; then
+_build_real_gcluster() {
+	[ ! -x "$real" ] || return 0
 	(
 		cd "$dir" || exit 1
 		rev="$(git rev-parse --short=12 HEAD 2>/dev/null || true)"
 		cache="${CTK_BIN_CACHE_DIR:+${CTK_BIN_CACHE_DIR}/ctk-live-gcluster-$(id -u)-$rev}"
 		if [ -n "$rev" ] && [ -n "$cache" ]; then
 			(
-				flock -x 9 2>/dev/null || true
+				flock -x 8 2>/dev/null || true
 				if [ ! -x "$cache" ]; then
-					go build -o "$cache.tmp.$$" . >/dev/null 2>&1 && chmod 755 "$cache.tmp.$$" && mv -f "$cache.tmp.$$" "$cache"
+					go build -o "$cache.tmp.$$" . >/dev/null 2>&1 8>&- 9>&- && chmod 755 "$cache.tmp.$$" && mv -f "$cache.tmp.$$" "$cache"
 				fi
-			) 9>"$cache.lock"
+			) 8>"$cache.lock"
 			[ -x "$cache" ] && cp -f "$cache" "$real.tmp.$$" && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
 		else
-			go build -o "$real.tmp.$$" . >/dev/null 2>&1 && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
+			go build -o "$real.tmp.$$" . >/dev/null 2>&1 9>&- && chmod 755 "$real.tmp.$$" && mv -f "$real.tmp.$$" "$real"
 		fi
-		find "$dir/modules" "$dir/community/modules" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
 	) || true
+}
+
+_run_with_tf_atime_guard() {
+	local rc=0
+	(
+		flock -x 9 2>/dev/null || true
+		untouched=""
+		if [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
+			untouched="$(mktemp "${audit_dir}/.tf-untouched.XXXXXX" 2>/dev/null || mktemp 2>/dev/null || true)"
+			if [ -n "$untouched" ]; then
+				trap 'rm -f "$untouched"' EXIT
+				find "${mod_dirs[@]}" -name '*.tf' ! -anewer "$marker" -print0 2>/dev/null >"$untouched" || true
+			fi
+		fi
+		cmd_rc=0
+		"$@" 9>&- || cmd_rc=$?
+		if [ -n "$untouched" ]; then
+			if [ -s "$untouched" ]; then
+				xargs -0 touch -a -t 200001010000 -- <"$untouched" 2>/dev/null || true
+			fi
+			rm -f "$untouched"
+		elif [ ! -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
+			find "${mod_dirs[@]}" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
+		fi
+		exit "$cmd_rc"
+	) 9>"$audit_dir/.tf-atime.lock" || rc=$?
+	return "$rc"
+}
+
+marker="$shim_dir/marker"
+mod_dirs=()
+[ -d "$dir/modules" ] && mod_dirs+=("$dir/modules")
+[ -d "$dir/community/modules" ] && mod_dirs+=("$dir/community/modules")
+
+if [ ! -x "$real" ] && [ -f "$dir/go.mod" ]; then
+	_run_with_tf_atime_guard _build_real_gcluster || true
 fi
 
 if [ ! -x "$real" ]; then
@@ -167,24 +203,9 @@ fi
 if [ "$help" = 1 ]; then
 	exec "$real" ${sub1:+"$sub1"} ${sub2:+"$sub2"} ${sub3:+"$sub3"} --help
 fi
-if [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; then
-	marker="$shim_dir/marker"
-	mod_dirs=()
-	[ -d "$dir/modules" ] && mod_dirs+=("$dir/modules")
-	[ -d "$dir/community/modules" ] && mod_dirs+=("$dir/community/modules")
-	if [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-		untouched="$(mktemp "${audit_dir}/.tf-untouched.XXXXXX" 2>/dev/null || mktemp 2>/dev/null || true)"
-		if [ -n "$untouched" ]; then
-			trap 'rm -f "$untouched"' EXIT
-			find "${mod_dirs[@]}" -name '*.tf' ! -anewer "$marker" -print0 2>/dev/null >"$untouched" || true
-			rc=0
-			"$real" "$@" || rc=$?
-			if [ -s "$untouched" ]; then
-				xargs -0 touch -a -t 200001010000 -- <"$untouched" 2>/dev/null || true
-			fi
-			rm -f "$untouched"
-			exit "$rc"
-		fi
-	fi
+if { [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; } && [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
+	rc=0
+	_run_with_tf_atime_guard "$real" "$@" || rc=$?
+	exit "$rc"
 fi
 exec "$real" "$@"
