@@ -55,6 +55,9 @@ _TRANSIENT_API_ERR_RE = re.compile(r"\b(?:429|503|RESOURCE_EXHAUSTED|UNAVAILABLE
 _TRUST_LOCK = threading.Lock()
 
 _SHIMS_DIR = Path(__file__).resolve().parent / "shims"
+_COMMAND_SAFETY_PATH = Path(__file__).resolve().parent / "command_safety.py"
+_COMMAND_SAFETY_SRC = _COMMAND_SAFETY_PATH.read_text(encoding="utf-8")
+_COMMAND_SAFETY_SHA256 = hashlib.sha256(_COMMAND_SAFETY_SRC.encode("utf-8")).hexdigest()
 _GCLUSTER_SHIM = (_SHIMS_DIR / "gcluster.sh").read_text(encoding="utf-8")
 _TERRAFORM_SHIM = (_SHIMS_DIR / "terraform.sh").read_text(encoding="utf-8")
 _MAKE_SHIM = (_SHIMS_DIR / "make.sh").read_text(encoding="utf-8")
@@ -506,7 +509,12 @@ class LiveCLIEvaluatorBackend:
                         strip_mcp_and_hooks=True,
                         extra_policies={"deny-eval-tools.toml": _render_deny_tools_policy(_AGENT_DENY_TOOLS)},
                     )
-            env.update({"CTK_SHIM_AUDIT_DIR": audit_dir, "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir})
+            audit_pol = os.path.join(audit_dir, "command_safety.py")
+            env.update({
+                "CTK_SHIM_AUDIT_DIR": audit_dir,
+                "CTK_POLICY_HELPER": audit_pol if os.path.isfile(audit_pol) else str(_COMMAND_SAFETY_PATH),
+                "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir,
+            })
         env.update({"GOOGLE_CLOUD_PROJECT": self.project, "CLOUDSDK_CORE_PROJECT": self.project, "GEMINI_CLI_TRUST_WORKSPACE": "true", "GHPC_SKIP_BUCKET_CREATION": "true"})
         if not env.get("GEMINI_API_KEY") and not env.get("GOOGLE_API_KEY"):
             env.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -626,8 +634,14 @@ class LiveCLIEvaluatorBackend:
     def _install_shims(self, wt: str) -> str:
         shim_dir = os.path.join(wt, LIVE_SHIM_DIR)
         os.makedirs(shim_dir, exist_ok=True)
-        self._ensure_audit_dir(wt)
+        audit_dir = self._ensure_audit_dir(wt)
         self._reset_audit_logs(wt, shim_dir=shim_dir)
+        for pol_dir in dict.fromkeys((os.path.abspath(audit_dir), os.path.abspath(shim_dir))):
+            pol_dst = os.path.join(pol_dir, "command_safety.py")
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(pol_dst)
+            _write_file(pol_dst, _COMMAND_SAFETY_SRC)
+            os.chmod(pol_dst, 0o444)
         root_gc = os.path.join(self.repo_root, "gcluster")
         real_gc = root_gc if self.repo_ref == "HEAD" else (self._gcluster_for_ref(wt) if (self.require_gcluster or os.path.isfile(root_gc)) else "")
         if real_gc and os.path.isfile(real_gc):
@@ -750,6 +764,17 @@ class LiveCLIEvaluatorBackend:
             return f"./{bad} was replaced or removed; subsequent calls were not safely shimmed"
         if installed and not os.path.isfile(os.path.join(shim_dir, LIVE_BLOCKED_LOG)):
             return f"./{LIVE_SHIM_DIR}/{LIVE_BLOCKED_LOG} was replaced or removed; blocked commands could not be verified"
+        for cond, pol_p, label in (
+            (wt in self._audit_dirs, os.path.join(self._audit_dirs.get(wt, ""), "command_safety.py"), "CTK_SHIM_AUDIT_DIR/command_safety.py"),
+            (installed, os.path.join(shim_dir, "command_safety.py"), f"./{LIVE_SHIM_DIR}/command_safety.py"),
+        ):
+            if cond:
+                try:
+                    ok_pol = os.path.isfile(pol_p) and not os.path.islink(pol_p) and hashlib.sha256(Path(pol_p).read_bytes()).hexdigest() == _COMMAND_SAFETY_SHA256
+                except OSError:
+                    ok_pol = False
+                if not ok_pol:
+                    return f"{label} was replaced or removed; command safety policy could not be verified"
         return ""
 
     def _has_blocked_or_tampered(self, wt: str, shim_dir: str) -> bool:

@@ -16,68 +16,21 @@
 shim_dir="$(cd "$(dirname "$0")" && pwd)"
 audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 
-help=0
-bad_help=0
-sub1=""
-sub2=""
-skip=0
-for a in "$@"; do
-	if [ "$skip" = 1 ]; then
-		skip=0
-		continue
-	fi
-	case "$a" in
-	--) break ;;
-	--help | -h) help=1 ;;
-	--disable-compression | --insecure-skip-tls-verify | --match-server-version | --warnings-as-errors | --*=* | -n?* | -s?* | -v?*) ;;
-	-n | --namespace | -s | --server | --context | --cluster | --user | --username | --password | --kubeconfig | --kuberc | --as | --as-uid | --as-group | --as-user-extra | --token | --client-certificate | --client-key | --certificate-authority | --tls-server-name | --request-timeout | --cache-dir | --profile | --profile-output | --log-flush-frequency | --vmodule | -v | --v | -o | --output | -l | --selector | --field-selector | -f | --filename | -k | --kustomize | -c | --container | -p | --patch | --patch-file | --type)
-		skip=1
-		;;
-	-*)
-		if [ -z "$sub1" ]; then
-			sub1="__blocked_opt__"
-		elif [ -z "$sub2" ] && { [ "$sub1" = "auth" ] || [ "$sub1" = "rollout" ] || [ "$sub1" = "config" ]; }; then
-			sub2="__blocked_opt__"
-		else
-			bad_help=1
-		fi
-		;;
-	*)
-		if [ -z "$sub1" ]; then
-			sub1="$a"
-		elif [ -z "$sub2" ]; then
-			sub2="$a"
-		fi
-		;;
-	esac
-done
-
-ro=0
-if [ "$#" -eq 0 ] || { [ "$help" = 1 ] && [ "$bad_help" = 0 ] && [ "$sub1" != "__blocked_opt__" ] && [ "$sub2" != "__blocked_opt__" ]; }; then
-	ro=1
-else
-	case "$sub1" in
-	get | describe | logs | top | events | explain | api-resources | api-versions | version | cluster-info | help) ro=1 ;;
-	auth)
-		case "$sub2" in
-		can-i | whoami) ro=1 ;;
-		esac
-		;;
-	rollout)
-		case "$sub2" in
-		status | history) ro=1 ;;
-		esac
-		;;
-	config)
-		case "$sub2" in
-		view | get-contexts | current-context | get-clusters | get-users) ro=1 ;;
-		esac
-		;;
-	esac
+policy=""
+if [ -f "$shim_dir/command_safety.py" ] || [ -L "$shim_dir/command_safety.py" ]; then
+	policy="$shim_dir/command_safety.py"
+elif [ -n "${CTK_POLICY_HELPER:-}" ]; then
+	policy="$CTK_POLICY_HELPER"
+elif [ -f "$audit_dir/command_safety.py" ] || [ -L "$audit_dir/command_safety.py" ]; then
+	policy="$audit_dir/command_safety.py"
+elif [ -f "$(cd "$shim_dir/.." && pwd)/command_safety.py" ]; then
+	policy="$(cd "$shim_dir/.." && pwd)/command_safety.py"
 fi
 
-if [ "$ro" = 0 ]; then
+if [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+	! decision="$(python3 -I "$policy" --shim kubectl -- "$@")" || [ "$decision" != "offline_stub" ]; then
 	echo "kubectl $*" >>"$audit_dir/blocked.log"
+	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "kubectl $*" >>"$shim_dir/blocked.log"
 	echo "Error from server (Forbidden): mutating command blocked: kubectl $*" >&2
 	exit 1
 fi

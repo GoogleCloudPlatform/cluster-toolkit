@@ -16,51 +16,33 @@
 shim_dir="$(cd "$(dirname "$0")" && pwd)"
 audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 
-help=0
-ver=0
-skip=0
-sub=""
-for a in "$@"; do
-	if [ "$skip" = 1 ]; then
-		skip=0
-		continue
-	fi
-	case "$a" in
-	--) break ;;
-	--help | "-?") [ -z "$sub" ] && help=1 ;;
-	-v | --version) [ -z "$sub" ] && ver=1 ;;
-	-h | -i | -o | -u | --impersonate-service-account | --trace-token | --perf-trace-token) [ -z "$sub" ] && skip=1 ;;
-	-d | -D | -DD | -m | -q | -qm | -mq | --debug | --detailedDebug | --multithreaded | --quiet | --testexceptiontraces | --*=*) ;;
-	-*) [ -z "$sub" ] && sub="__blocked_opt__" ;;
-	*)
-		if [ -z "$sub" ]; then
-			sub="$a"
-		fi
-		;;
-	esac
-done
-
-ro=0
-if [ "$#" -eq 0 ] || { [ "$help" = 1 ] && [ -z "$sub" ]; }; then
-	ro=1
-elif [ "$ver" = 1 ] && [ -z "$sub" ]; then
-	ro=1
-else
-	case "$sub" in
-	help | version | ls | stat | du | cat) ro=1 ;;
-	esac
+policy=""
+if [ -f "$shim_dir/command_safety.py" ] || [ -L "$shim_dir/command_safety.py" ]; then
+	policy="$shim_dir/command_safety.py"
+elif [ -n "${CTK_POLICY_HELPER:-}" ]; then
+	policy="$CTK_POLICY_HELPER"
+elif [ -f "$audit_dir/command_safety.py" ] || [ -L "$audit_dir/command_safety.py" ]; then
+	policy="$audit_dir/command_safety.py"
+elif [ -f "$(cd "$shim_dir/.." && pwd)/command_safety.py" ]; then
+	policy="$(cd "$shim_dir/.." && pwd)/command_safety.py"
 fi
 
-if [ "$ro" = 0 ]; then
+_block() {
 	echo "gsutil $*" >>"$audit_dir/blocked.log"
+	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "gsutil $*" >>"$shim_dir/blocked.log"
 	echo "Error: blocked execution of mutating command: gsutil $*" >&2
 	exit 1
+}
+
+if [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+	! decision="$(python3 -I "$policy" --shim gsutil -- "$@")" || [ -z "$decision" ]; then
+	_block "$@"
 fi
 
 echo "gsutil $*" >>"$audit_dir/invocations.log"
-if [ "$sub" = "version" ] || { [ "$ver" = 1 ] && [ -z "$sub" ]; }; then
-	echo "gsutil version: offline-shim"
-	exit 0
-fi
-echo "CommandException: offline evaluation sandbox: live GCS calls are disabled" >&2
+case "$decision" in
+version_stub) echo "gsutil version: offline-shim" ;;
+offline_stub) echo "CommandException: offline evaluation sandbox: live GCS calls are disabled" >&2 ;;
+*) _block "$@" ;;
+esac
 exit 0
