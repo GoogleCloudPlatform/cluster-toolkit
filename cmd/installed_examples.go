@@ -52,8 +52,8 @@ var gclusterExecutable = realExecutable
 //     <userbase>\Python3XX\Scripts\gcluster.exe: pip --user on Windows.
 //
 // uv and pipx on Windows copy gcluster.exe out of the environment they
-// installed it in, so its examples can't be found from the binary. That isn't
-// supported yet.
+// installed it in, so its examples can't be found from the binary. See
+// copiedToolShareDir for those.
 func shareDirFor(exe, goos string) string {
 	bin := filepath.Dir(exe)
 	ups := []string{".."}
@@ -70,14 +70,69 @@ func shareDirFor(exe, goos string) string {
 	return ""
 }
 
+// toolEnvName is the folder uv and pipx create for gcluster's environment:
+// the name of the PyPI package.
+const toolEnvName = "google-cloud-cluster-toolkit"
+
+// toolEnvDirs returns the folders where uv and pipx on Windows may have
+// created gcluster's environment, from the environment variables that getenv
+// reads: the uv tool folder (UV_TOOL_DIR, or the default under APPDATA) and
+// the pipx venvs folder (PIPX_HOME\venvs, or the default under LOCALAPPDATA,
+// or the folder older pipx versions used under USERPROFILE).
+func toolEnvDirs(getenv func(string) string) []string {
+	var dirs []string
+	add := func(base string, elem ...string) {
+		if base == "" {
+			return
+		}
+		dir := filepath.Join(append([]string{base}, append(elem, toolEnvName)...)...)
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	add(getenv("UV_TOOL_DIR"))
+	add(getenv("APPDATA"), "uv", "tools")
+	add(getenv("PIPX_HOME"), "venvs")
+	add(getenv("LOCALAPPDATA"), "pipx", "pipx", "venvs")
+	add(getenv("USERPROFILE"), "pipx", "venvs")
+	add(getenv("USERPROFILE"), ".local", "pipx", "venvs")
+	return dirs
+}
+
+// copiedToolShareDir returns the examples folder of the uv or pipx environment
+// that the gcluster binary at exe was copied from, or "". uv and pipx on
+// Windows copy <env>\Scripts\gcluster.exe to a folder on PATH (by default
+// %USERPROFILE%\.local\bin), so the environment can't be found from exe. An
+// environment from toolEnvDirs counts if its gcluster.exe has the same size as
+// exe (so it is the same build, not an older install) and it has the examples.
+func copiedToolShareDir(exe string, getenv func(string) string) string {
+	info, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	for _, env := range toolEnvDirs(getenv) {
+		copied, err := os.Stat(filepath.Join(env, "Scripts", "gcluster.exe"))
+		if err != nil || copied.IsDir() || copied.Size() != info.Size() {
+			continue
+		}
+		if dir := filepath.Join(env, "share", "cluster-toolkit"); looksLikeToolkitRoot(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
 // installedShareDir returns the folder where the running gcluster's examples
-// were installed (see shareDirFor), or "".
+// were installed (see shareDirFor and copiedToolShareDir), or "".
 func installedShareDir() string {
 	exe := gclusterExecutable()
 	if exe == "" {
 		return ""
 	}
-	return shareDirFor(exe, runtime.GOOS)
+	if dir := shareDirFor(exe, runtime.GOOS); dir != "" || runtime.GOOS != "windows" {
+		return dir
+	}
+	return copiedToolShareDir(exe, os.Getenv)
 }
 
 // exampleRoots returns the folders that example blueprints are read from, in
