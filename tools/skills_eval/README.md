@@ -4,22 +4,24 @@
 [`../run_eval.py`](../run_eval.py). For skill authoring rules, `EVAL.yaml` fields, and CLI usage
 examples, see [`../../skills/README.md`](../../skills/README.md).
 
-## Four-Step Pipeline
+## Five-Module Pipeline
 
 [`../run_eval.py`](../run_eval.py) serves as the CLI entry point and backward-compatible re-export
-facade over four modules:
+facade over five modules:
 
-1. [`schema_lint.py`](schema_lint.py) — static `SKILL.md` frontmatter and `EVAL.yaml` schema,
+1. [`schema_lint.py`](schema_lint.py) - static `SKILL.md` frontmatter and `EVAL.yaml` schema,
    tool-allowlist, and three-tier scorer resolution checks.
-2. [`live_backend.py`](live_backend.py) and [`shims/`](shims/) — isolated `git worktree` execution,
+2. [`discovery.py`](discovery.py) - recursive skill discovery (`discover_skills`), `--changed-from`
+   git-diff target selection (`resolve_changed_skills`), and `gcluster` prerequisite detection
+   (`skills_need_gcluster`).
+3. [`live_backend.py`](live_backend.py) and [`shims/`](shims/) - isolated `git worktree` execution,
    command wrapper installation, deterministic workspace and trace checks
    (`no_tracked_template_edits`, `skill_triggering`, `no_tf_read`, `no_generated_file_edits`,
    `ai_assisted_tag`, `blueprint_reexpand`, `script_validators`), and read-only Gemini judge grading.
-3. [`plan_parser.py`](plan_parser.py) — offline self-consistency backend (`MockEvaluatorBackend`)
+4. [`plan_parser.py`](plan_parser.py) - offline self-consistency backend (`MockEvaluatorBackend`)
    and `[PROPOSED REMEDIATION PLAN]` confirmation and bypass checks (`verify_assertions`).
-4. [`reporting.py`](reporting.py) — `--changed-from` git-diff skill selection
-   (`resolve_changed_skills`), parallel case orchestration (`evaluate_skill`), and JSON/Markdown
-   scorecard rendering.
+5. [`reporting.py`](reporting.py) - parallel case orchestration (`evaluate_skill`) and
+   JSON/Markdown scorecard rendering.
 
 ## How `shims/` Gatekeepers Work
 
