@@ -45,8 +45,11 @@ now=$(date +%s)
 # Exit without errors if the instance is older than 30 days.
 logsExpiryDays=30
 createdTimestampIso=$(gcloud compute instances describe "${INSTANCE_NAME}" --project "${PROJECT_ID}" --zone "${ZONE}" --format "value(creationTimestamp)")
-earliestAllowedCreatedTimestamp=$(date -d "${createdTimestampIso} +${logsExpiryDays} day" +%s)
-if [[ "$earliestAllowedCreatedTimestamp" -lt "$now" ]]; then
+if ! earliestAllowedCreatedTimestamp=$(date -d "${createdTimestampIso} +${logsExpiryDays} day" +%s 2>/dev/null); then
+	normalized_ts=$(LC_ALL=C sed -E 's/\.[0-9]+//; s/Z$/+0000/; s/([+-][0-9]{2}):([0-9]{2})$/\1\2/' <<<"${createdTimestampIso}")
+	earliestAllowedCreatedTimestamp=$(LC_ALL=C date -j -v+"${logsExpiryDays}"d -f "%Y-%m-%dT%H:%M:%S%z" "${normalized_ts}" +%s 2>/dev/null || true)
+fi
+if [[ "${earliestAllowedCreatedTimestamp}" =~ ^[0-9]+$ && "${earliestAllowedCreatedTimestamp}" -lt "${now}" ]]; then
 	echo "Instance was created more than 30 days ago - serial port 1 logs are likely expired... exiting"
 	exit 0
 fi
@@ -64,16 +67,15 @@ FAILURE_MARKERS=(
 	"Script \"startup-script-url\" failed with error:"
 	"google-startup-scripts.service: Failed"
 	"Failed to start google-startup-scripts.service"
-	"Failed google-startup-scripts.service"
+	"Failed to start Google Compute Engine Startup Scripts."
 )
 
 # Maps "<literal serial-console substring>|<reason>" in priority order.
-# Covers legacy guest-agent messages, systemd unit messages (with or without
-# description), and the Go metadata script runner completion log.
+# Covers legacy guest-agent messages, systemd unit messages, and the Go
+# metadata script runner completion log.
 SUCCESS_MARKERS=(
 	"google-startup-scripts.service: Succeeded.|startup script succeeded line detected"
 	"Finished Google Compute Engine Startup Scripts.|startup script finished line detected"
-	"Finished google-startup-scripts.service - Google Compute Engine Startup Scripts.|startup script service finished line detected"
 	"Finished google-startup-scripts.service|startup script service finished line detected"
 	"Finished running startup scripts|startup script runner finished line detected"
 )
@@ -91,7 +93,7 @@ NON_FATAL_ERRORS=(
 	"SERIAL_PORT_OUTPUT_IN_PROGRESS"
 )
 
-until [[ "${now}" -gt "${deadline}" ]]; do
+while true; do
 	ser_log=$(
 		set -o pipefail
 		# Strip NUL bytes, ANSI CSI color codes, and CR emitted on serial consoles.
@@ -115,17 +117,13 @@ until [[ "${now}" -gt "${deadline}" ]]; do
 		fi
 	}
 	if [[ -n "${ser_log}" ]]; then break; fi
+	if [[ "${now}" -ge "${deadline}" ]]; then break; fi
 	sleep 15
 	now=$(date +%s)
 done
 
-# This line checks for an exit code - the assumption is that there is a number
-# at the end of the line and it is an exit code.
-# Modified to correctly extract the last numeric exit status from the relevant log line.
-LAST_EXIT_STATUS=$(grep -oP 'Script "startup-script(?:-url)?" failed with error: exit status \K[0-9]+' <<<"${ser_log}" | tail -n 1 || true)
-if [[ -z "${LAST_EXIT_STATUS}" ]]; then
-	LAST_EXIT_STATUS=$(grep -oP "(?<=startup-script exit status )[0-9]+" <<<"${ser_log}" | tail -n 1 || true)
-fi
+# Extract the last numeric exit status from legacy startup-script logs portably across GNU and BSD sed.
+LAST_EXIT_STATUS=$(LC_ALL=C sed -nE 's/.*startup-script exit status ([0-9]+).*/\1/p' <<<"${ser_log}" | tail -n 1)
 
 # This specific text is monitored for in tests, do not change.
 INSPECT_OUTPUT_TEXT="To inspect the startup script output, please run:"
@@ -141,7 +139,7 @@ if [[ -n "${LAST_EXIT_STATUS}" && "${LAST_EXIT_STATUS}" != "0" ]]; then
 	report_startup_error
 fi
 for marker in "${FAILURE_MARKERS[@]}"; do
-	if grep -qF -- "${marker}" <<<"${ser_log}"; then
+	if [[ "${ser_log}" == *"${marker}"* ]]; then
 		report_startup_error
 	fi
 done
@@ -155,7 +153,7 @@ fi
 for entry in "${SUCCESS_MARKERS[@]}"; do
 	pattern="${entry%%|*}"
 	reason="${entry#*|}"
-	if grep -qF -- "${pattern}" <<<"${ser_log}"; then
+	if [[ "${ser_log}" == *"${pattern}"* ]]; then
 		echo "startup-script finished successfully (${reason})"
 		exit 0
 	fi
@@ -173,4 +171,4 @@ fi
 echo "Invalid or undetermined startup script status. Last detected exit status: '${LAST_EXIT_STATUS}'"
 echo "${INSPECT_OUTPUT_TEXT}"
 echo "${fetch_cmd}"
-exit "${LAST_EXIT_STATUS:-1}"
+exit 1

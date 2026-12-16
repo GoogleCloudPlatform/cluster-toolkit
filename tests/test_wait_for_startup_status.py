@@ -93,19 +93,57 @@ class WaitForStartupStatusTests(unittest.TestCase):
         self.assertIn("INSTANCE_NAME is unset", res.stdout)
 
     def test_old_instance_skips_wait(self) -> None:
-        res = self._run_script("", creation_ts="2020-01-01T00:00:00Z")
+        res = self._run_script("", creation_ts="2020-01-01T00:00:00.123-07:00")
         self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
         self.assertIn("likely expired", res.stdout)
+
+    def test_old_instance_skips_wait_with_bsd_date_fallback(self) -> None:
+        # Simulate macOS BSD date (reject -d, implement -j -v+<days>d -f).
+        bsd_date = self.mock_bin / "date"
+        bsd_date.write_text(
+            """#!/usr/bin/env python3
+import datetime
+import sys
+import time
+
+args = sys.argv[1:]
+if "-d" in args:
+    sys.stderr.write("date: illegal option -- d\\n")
+    sys.exit(1)
+if args == ["+%s"]:
+    print(int(time.time()))
+    sys.exit(0)
+if len(args) >= 6 and args[0] == "-j" and args[1].startswith("-v+") and args[2] == "-f":
+    days = int(args[1][3:-1])
+    dt = datetime.datetime.strptime(args[4], args[3]) + datetime.timedelta(days=days)
+    print(int(dt.timestamp()))
+    sys.exit(0)
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        bsd_date.chmod(0o755)
+        for ts in ("2020-01-01T00:00:00.123-07:00", "2020-01-01T00:00:00Z"):
+            with self.subTest(creation_ts=ts):
+                res = self._run_script("", creation_ts=ts)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertEqual(res.stderr, "")
+                self.assertIn("likely expired", res.stdout)
 
     def test_legacy_exit_status_zero(self) -> None:
         res = self._run_script("google_metadata_script_runner: startup-script exit status 0\n")
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout.splitlines()[-1], "startup-script finished successfully")
 
-    def test_legacy_exit_status_one(self) -> None:
-        res = self._run_script("google_metadata_script_runner: startup-script exit status 1\n")
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("startup-script finished with errors", res.stdout)
+    def test_legacy_exit_status_nonzero(self) -> None:
+        for code in (1, 2):
+            with self.subTest(code=code):
+                res = self._run_script(
+                    f"google_metadata_script_runner: startup-script exit status {code}\n"
+                )
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("startup-script finished with errors", res.stdout)
 
     def test_nonzero_exit_status_two_overrides_systemd_finished_line(self) -> None:
         serial = (
@@ -185,9 +223,14 @@ class WaitForStartupStatusTests(unittest.TestCase):
                 self.assertIn(expected, res.stdout)
 
     def test_systemd_unit_failure_line_fails(self) -> None:
-        res = self._run_script("Failed to start google-startup-scripts.service.\n")
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("startup-script finished with errors", res.stdout)
+        for line in (
+            "Failed to start google-startup-scripts.service.\n",
+            "Failed to start Google Compute Engine Startup Scripts.\n",
+        ):
+            with self.subTest(line=line):
+                res = self._run_script(line)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("startup-script finished with errors", res.stdout)
 
     def test_retries_non_fatal_serial_error_and_succeeds(self) -> None:
         gcloud_script = (
@@ -214,9 +257,24 @@ class WaitForStartupStatusTests(unittest.TestCase):
         self.assertIn("startup script runner finished line detected", res.stdout)
 
     def test_timeout_when_no_finish_marker_present(self) -> None:
-        res = self._run_script("Booting VM...\n", timeout=0)
+        gcloud_script = (
+            "#!/bin/bash\n"
+            'if [[ "$*" == *"instances describe"* ]]; then\n'
+            '  echo "2099-01-01T00:00:00Z"\n'
+            "  exit 0\n"
+            "fi\n"
+            'if [[ "$*" == *"get-serial-port-output"* ]]; then\n'
+            f'  count=$(cat "{self.attempt_file}" 2>/dev/null || echo 0)\n'
+            "  count=$((count + 1))\n"
+            f'  echo "${{count}}" > "{self.attempt_file}"\n'
+            '  echo "Booting VM..."\n'
+            "  exit 0\n"
+            "fi\n"
+        )
+        res = self._run_script("", gcloud_behavior=gcloud_script, timeout=0)
         self.assertEqual(res.returncode, 1)
         self.assertIn("startup-script timed out after 0 seconds", res.stdout)
+        self.assertEqual(self.attempt_file.read_text(encoding="utf-8").strip(), "1")
 
 
 if __name__ == "__main__":

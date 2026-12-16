@@ -58,7 +58,7 @@ install: install-user
 
 endif
 
-tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer test-hotfix
+tests: warn-terraform-version warn-packer-version test-engine validate_golden_copy validate_configs packer-check validate-docs test-agentgateway test-ml-diagnostics-installer test-hotfix test-startup-scripts
 
 format: warn-go-version warn-terraform-version warn-packer-version terraform-format packer-format
 	$(info **************** formatting go code *******************)
@@ -305,6 +305,9 @@ test-agentgateway:
 agentgateway-static:
 	python3 tools/validate_configs/agentgateway/validate_static.py
 
-.PHONY: test-ml-diagnostics-installer
+.PHONY: test-ml-diagnostics-installer test-startup-scripts
 test-ml-diagnostics-installer:
 	python3 -m unittest tests.test_install_ml_diagnostics_agent
+
+test-startup-scripts:
+	python3 -m unittest tests.test_needrestart_guard tests.test_wait_for_startup_status

@@ -25,12 +25,14 @@ stdlib::main() {
 
 	stdlib::load_config_values
 
+	stdlib::enable_needrestart_guard
 	stdlib::load_runners
 }
 
 # if script is being executed and not sourced.
 if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 	stdlib::finish() {
+		stdlib::disable_needrestart_guard
 		[[ -d ${DELETE_AT_EXIT:-} ]] && rm -rf "${DELETE_AT_EXIT}"
 	}
 	trap stdlib::finish EXIT

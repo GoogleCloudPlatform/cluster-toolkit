@@ -16,11 +16,8 @@
 - name: Ensure Desktop OS and Chrome Remote Desktop is installed
   hosts: localhost
   become: true
-  # Keep needrestart in list-only mode so apt package upgrades do not restart
-  # google-guest-agent or logging daemons while startup scripts are running.
   environment:
     DEBIAN_FRONTEND: noninteractive
-    NEEDRESTART_MODE: l
   module_defaults:
     ansible.builtin.apt:
       update_cache: true

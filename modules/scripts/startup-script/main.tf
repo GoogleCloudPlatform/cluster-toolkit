@@ -267,14 +267,16 @@ locals {
     }
   )
 
-  stdlib_head     = file("${path.module}/files/startup-script-stdlib-head.sh")
-  get_from_bucket = file("${path.module}/files/get_from_bucket.sh")
-  stdlib_body     = file("${path.module}/files/startup-script-stdlib-body.sh")
+  stdlib_head       = file("${path.module}/files/startup-script-stdlib-head.sh")
+  get_from_bucket   = file("${path.module}/files/get_from_bucket.sh")
+  needrestart_guard = file("${path.module}/files/needrestart_guard.sh")
+  stdlib_body       = file("${path.module}/files/startup-script-stdlib-body.sh")
 
   # List representing complete content, to be concatenated together.
   stdlib_list = [
     local.stdlib_head,
     local.get_from_bucket,
+    local.needrestart_guard,
     local.load_runners,
     local.stdlib_body,
   ]
