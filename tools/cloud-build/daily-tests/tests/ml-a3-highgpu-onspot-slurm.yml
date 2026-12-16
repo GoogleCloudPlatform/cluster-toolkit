@@ -50,9 +50,9 @@ cli_deployment_vars:
   test_name: "{{ test_name }}"
   region: "{{ region }}"
   zone: "{{ zone }}"
-  tcpx_kernel_login: "{{ lookup('env', 'TCPX_KERNEL_LOGIN', default=undef()) }}"
-  tcpx_kernel_password: "{{ lookup('env', 'TCPX_KERNEL_PASSWORD', default=undef()) }}"
-  keyserver_ubuntu_key: "{{ lookup('env', 'KEYSERVER_UBUNTU_KEY', default=undef()) }}"
+  tcpx_kernel_login: "{{ lookup('env', 'TCPX_KERNEL_LOGIN') | default(undef(), true) }}"
+  tcpx_kernel_password: "{{ lookup('env', 'TCPX_KERNEL_PASSWORD') | default(undef(), true) }}"
+  keyserver_ubuntu_key: "{{ lookup('env', 'KEYSERVER_UBUNTU_KEY') | default(undef(), true) }}"
   slurm_cluster_name: "{{ slurm_cluster_name }}"
   a3_static_cluster_size: 2
   a3_partition_name: "a3"
