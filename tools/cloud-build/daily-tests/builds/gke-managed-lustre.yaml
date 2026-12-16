@@ -170,7 +170,8 @@ steps:
               echo '      machine_type: n2d-standard-2'      >> \$$EXAMPLE_BP
               echo '      zone: \$(vars.zone)'               >> \$$EXAMPLE_BP
 
-              IP=\$(curl ifconfig.me)
+              IP=\$(curl -4 -fsS --proto '=https' --tlsv1.2 --max-time 15 --retry 3 --retry-delay 2 https://ifconfig.me)
+              python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "\$$IP"
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$EXAMPLE_BP
               bash tools/add_ttl_label.sh "\$$EXAMPLE_BP"
 
