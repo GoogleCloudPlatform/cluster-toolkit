@@ -49,7 +49,7 @@ locals {
   ]
   skills_eval_ignored_files = [
     "skills/README.md",
-    "skills/**/references/catalog.yaml",
+    "skills/cluster-blueprint-assistant/references/catalog.yaml",
     "tools/skills_eval/README.md",
     "tools/cloud-build/provision/README.md",
   ]
@@ -77,6 +77,7 @@ resource "google_cloudbuild_trigger" "pr_skills_smoke_eval" {
   substitutions = {
     _EVAL_CASES       = "smoke"
     _EVAL_CONCURRENCY = "4"
+    _SKILL_SCOPE      = "core"
   }
 
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"
@@ -107,6 +108,7 @@ resource "google_cloudbuild_trigger" "pr_test_skills_full_eval" {
   substitutions = {
     _EVAL_CASES       = "all"
     _EVAL_CONCURRENCY = "4"
+    _SKILL_SCOPE      = "core"
   }
 
   include_build_logs = "INCLUDE_BUILD_LOGS_WITH_STATUS"

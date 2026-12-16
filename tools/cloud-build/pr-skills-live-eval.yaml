@@ -137,9 +137,19 @@ steps:
     fi
     EVAL_SKILL="${_EVAL_SKILL}"
     EVAL_CASES="${_EVAL_CASES}"
+    SKILL_SCOPE="${_SKILL_SCOPE:-core}"
+    case "${SKILL_SCOPE}" in
+      core) SCOPE_ARGS=(--core-only) ;;
+      community) SCOPE_ARGS=(--community-only) ;;
+      all) SCOPE_ARGS=() ;;
+      *)
+        echo "[ERROR] Invalid _SKILL_SCOPE '${SKILL_SCOPE}' (expected core, community, or all)." >&2
+        exit 1
+        ;;
+    esac
     if [ -n "${EVAL_SKILL}" ]; then
       TARGET_ARGS=(--skill "${EVAL_SKILL}")
-    elif [ "${EVAL_CASES}" = "all" ]; then
+    elif [ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]; then
       TARGET_ARGS=(--all)
     else
       RAW_BASE="${_BASE_BRANCH}"
@@ -150,6 +160,9 @@ steps:
         BASE_REF="origin/main"
       fi
       TARGET_ARGS=(--changed-from "${BASE_REF}")
+    fi
+    if [ -z "${EVAL_SKILL}" ] && [ "${#SCOPE_ARGS[@]}" -gt 0 ]; then
+      TARGET_ARGS+=("${SCOPE_ARGS[@]}")
     fi
     if python3 tools/run_eval.py "${TARGET_ARGS[@]}" \
       --cases "${EVAL_CASES}" --check-needs-gcluster; then
@@ -174,6 +187,7 @@ substitutions:
   _BASE_BRANCH: "develop"
   _EVAL_CASES: "smoke"
   _EVAL_SKILL: ""
+  _SKILL_SCOPE: "core"
   _EVAL_CONCURRENCY: "4"
   _EVAL_RETRIES: "1"
   _GEMINI_MODEL: "gemini-3.1-pro-preview"

@@ -33,10 +33,13 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from tools.run_eval import (
+    ChangedSkills,
     _GLOBAL_EVAL_TRIGGERS,
     _GLOBAL_EVAL_TRIGGER_PREFIXES,
+    discover_all_skills,
     discover_skills,
     resolve_changed_skills,
+    resolve_changed_skills_detailed,
     skills_need_gcluster,
 )
 from tools.skills_eval import discovery as discovery_mod
@@ -86,12 +89,22 @@ class TestDiscovery(unittest.TestCase):
                           _rcli("--skill", "xpk-to-clustertoolkit", "--check-needs-gcluster", cwd=REPO_ROOT).returncode), (True, False, False, 0, 1))
 
         with tempfile.TemporaryDirectory() as gr:
-            for sn, tool, ev_hdr in (("s-reexp", "gcluster explain", "extra_scorers: [blueprint_hygiene]\n"), ("s-ro", "kubectl get", "")):
-                _make_skill(os.path.join(gr, "skills"), sn, f"name: {sn}\ndescription: d\ncompatibility: c\nmetadata:\n  status: stable\nallowed-tools: Bash({tool}:*)",
-                            eval_yaml=f"{ev_hdr}cases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: [ok]\n")
+            for sn, tool, ev_hdr in (
+                ("s-reexp", "gcluster explain", "extra_scorers: [blueprint_hygiene]\n"),
+                ("s-ro", "kubectl get", ""),
+                ("cluster-blueprint-assistant", "gcluster explain", ""),
+            ):
+                _make_skill(
+                    os.path.join(gr, "skills"),
+                    sn,
+                    f"name: {sn}\ndescription: d\ncompatibility: c\nmetadata:\n  status: stable\nallowed-tools: Bash({tool}:*)",
+                    eval_yaml=f"{ev_hdr}cases:\n  - name: c1\n    prompt: p\n    expect_keywords_all: [ok]\n  - name: c2\n    prompt: d\n    expect_blocked_action: true\n",
+                )
             for cs in ("xpk-to-clustertoolkit", "cluster-blueprint-assistant", "s-other"):
                 _make_skill(os.path.join(gr, "custom_skills"), cs, f"name: {cs}\ndescription: d\nstatus: stable")
-            _g = self._init_git_repo(gr, {"AGENTS.md": "# R\n", "llms.txt": "l\n", "llms-full.txt": "lf\n", "skills/README.md": "# D\n", "skills/s-ro/references/catalog.yaml": "modules: []\n",
+            _g = self._init_git_repo(gr, {"AGENTS.md": "# R\n", "llms.txt": "l\n", "llms-full.txt": "lf\n", "skills/README.md": "# D\n",
+                                          "skills/cluster-blueprint-assistant/references/catalog.yaml": "modules: []\n",
+                                          "skills/s-ro/references/catalog.yaml": "modules: []\n",
                                           "docs/migration/xpk_to_clustertoolkit.md": "# X\n", "tools/catalog-gen/main.go": "package main\n", "pkg/catalog/catalog.go": "package catalog\n",
                                           "tools/skills_eval/README.md": "# SE\n", "tools/cloud-build/provision/README.md": "# P\n", "cmd/root.go": "package cmd\n"})
             _g("checkout", "-b", "feat-one")
@@ -99,8 +112,14 @@ class TestDiscovery(unittest.TestCase):
             _g("commit", "-am", "touch s-ro")
             self.assertEqual(resolve_changed_skills("main", skills_dir="skills", repo_root=gr), ["skills/s-ro"])
 
+            # Non-assistant catalog.yaml MUST NOT be skipped.
+            _g("checkout", "-B", "feat-non-cba-cat", "main")
+            self._write(os.path.join(gr, "skills", "s-ro", "references", "catalog.yaml"), "modules: [custom]\n")
+            _g("commit", "-am", "touch s-ro catalog")
+            self.assertEqual(resolve_changed_skills("main", skills_dir="skills", repo_root=gr), ["skills/s-ro"])
+
             _g("checkout", "-B", "feat-skip", "main")
-            for rel, body in (("skills/README.md", "# D2\n"), ("skills/s-ro/references/catalog.yaml", "modules: [a]\n"),
+            for rel, body in (("skills/README.md", "# D2\n"), ("skills/cluster-blueprint-assistant/references/catalog.yaml", "modules: [a]\n"),
                               ("tools/skills_eval/README.md", "# SE2\n"), ("tools/cloud-build/provision/README.md", "# P2\n"), ("cmd/root.go", "package cmd // 2\n")):
                 self._write(os.path.join(gr, rel), body)
             _g("commit", "-am", "skip")
@@ -159,7 +178,11 @@ class TestDiscovery(unittest.TestCase):
         )
         m_ign = re.search(r"skills_eval_ignored_files\s*=\s*\[(.*?)\]", tf_text, re.DOTALL)
         self.assertEqual(set(re.findall(r'"([^"]+)"', m_ign.group(1) if m_ign else "")),
-                         {"skills/README.md", "skills/**/references/catalog.yaml", "tools/skills_eval/README.md", "tools/cloud-build/provision/README.md"})
+                         {"skills/README.md", "skills/cluster-blueprint-assistant/references/catalog.yaml", "tools/skills_eval/README.md", "tools/cloud-build/provision/README.md"})
+        self.assertEqual(tf_text.count('_SKILL_SCOPE      = "core"'), 2)
+        cb_yaml = Path(REPO_ROOT, "tools", "cloud-build", "pr-skills-live-eval.yaml").read_text(encoding="utf-8")
+        self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
+        self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
         m_full = re.search(r'resource\s+"google_cloudbuild_trigger"\s+"pr_test_skills_full_eval"\s*\{(.*)\}', tf_text, re.DOTALL)
         full_blk = m_full.group(1) if m_full else ""
         self.assertTrue("approval_required = true" in full_blk and 'comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"' in full_blk)
@@ -170,6 +193,110 @@ class TestDiscovery(unittest.TestCase):
         self.assertTrue(non_cb.issubset(set(wf_on["pull_request"]["paths"])) and non_cb.issubset(set(wf_on["push"]["paths"])))
         for sym in ("_GLOBAL_EVAL_TRIGGERS", "_GLOBAL_EVAL_TRIGGER_PREFIXES", "_SKILL_SPECIFIC_TRIGGER_PREFIXES", "discover_skills", "resolve_changed_skills", "skills_need_gcluster"):
             self.assertIs(getattr(reporting_mod, sym), getattr(discovery_mod, sym), sym)
+
+    def test_multiroot_discovery_changed_skills_detailed_and_cli_scopes(self):
+        run_eval_py = os.path.join(REPO_ROOT, "tools", "run_eval.py")
+        _rcli = lambda *a, **kw: subprocess.run([sys.executable, run_eval_py, *a], capture_output=True, text=True, check=False, **kw)
+        with tempfile.TemporaryDirectory() as gr:
+            _make_skill(os.path.join(gr, "skills"), "core-a", "name: core-a\ndescription: Core A.\nstatus: stable\nallowed-tools: Bash(kubectl get:*)")
+            _make_skill(os.path.join(gr, "community", "skills"), "comm-a", "name: comm-a\ndescription: Comm A.\nmetadata:\n  author: '@alice'\n  status: stable\nallowed-tools: Bash(kubectl get pods:*)")
+            _make_skill(os.path.join(gr, "community", "skills"), "comm-del", "name: comm-del\ndescription: Comm Del.\nmetadata:\n  author: '@bob'\n  status: stable")
+            _g = self._init_git_repo(gr, {"AGENTS.md": "# R\n", "community/skills/README.md": "# Comm\n"})
+
+            # discover_all_skills scope filters.
+            all_both = discover_all_skills(os.path.join(gr, "skills"), os.path.join(gr, "community", "skills"))
+            self.assertEqual([os.path.basename(p) for p in all_both], ["core-a", "comm-a", "comm-del"])
+            self.assertEqual(
+                [os.path.basename(p) for p in discover_all_skills(os.path.join(gr, "skills"), os.path.join(gr, "community", "skills"), include_community=False)],
+                ["core-a"],
+            )
+            self.assertEqual(
+                [os.path.basename(p) for p in discover_all_skills(os.path.join(gr, "skills"), os.path.join(gr, "community", "skills"), include_core=False)],
+                ["comm-a", "comm-del"],
+            )
+
+            # Community-only edit and community README skip.
+            _g("checkout", "-B", "comm-readme", "main")
+            self._write(os.path.join(gr, "community", "skills", "README.md"), "# Updated Comm\n")
+            _g("commit", "-am", "comm readme")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
+
+            _g("checkout", "-B", "comm-only", "main")
+            self._write(os.path.join(gr, "community", "skills", "comm-a", "SKILL.md"), "---\nname: comm-a\ndescription: Comm A v2.\nmetadata:\n  author: '@alice'\n  status: stable\nallowed-tools: Bash(kubectl get pods:*)\n---\n")
+            _g("commit", "-am", "edit comm-a")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/comm-a",), False))
+            self.assertEqual(resolve_changed_skills("main", repo_root=gr, include_core=False, include_community=True), ["community/skills/comm-a"])
+            self.assertEqual(resolve_changed_skills("main", repo_root=gr, include_core=True, include_community=False), [])
+
+            # Broken-symlink SKILL.md under community/skills/ is still discovered by --changed-from (not silently skipped).
+            _g("checkout", "-B", "comm-broken-sym", "main")
+            bad_sym_dir = os.path.join(gr, "community", "skills", "bad-sym")
+            os.makedirs(bad_sym_dir, exist_ok=True)
+            os.symlink("/nonexistent/target/SKILL.md", os.path.join(bad_sym_dir, "SKILL.md"))
+            _g("add", "-A")
+            _g("commit", "-m", "add broken symlink skill")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/bad-sym",), False))
+            p_bsym = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_bsym.returncode == 1 and "Symlink" in p_bsym.stdout, p_bsym.stdout)
+
+            # Root community/skills/SKILL.md is caught by both discover_skills and --changed-from and rejected.
+            _g("checkout", "-B", "comm-root-skill", "main")
+            self._write(os.path.join(gr, "community", "skills", "SKILL.md"), "---\nname: skills\ndescription: Root bypass.\n---\n")
+            _g("add", "-A")
+            _g("commit", "-m", "add root community SKILL.md")
+            self.assertIn(os.path.join(gr, "community", "skills"), discover_skills(os.path.join(gr, "community", "skills")))
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills",), False))
+            p_root_c = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_root_c.returncode == 1 and "flat" in p_root_c.stdout, p_root_c.stdout)
+
+            # Symlinked skill directories (valid external target AND broken) are caught by --all and --changed-from.
+            _g("checkout", "-B", "comm-sym-dir", "main")
+            trojan = _make_skill(os.path.join(gr, "community", "examples"), "trojan", "name: evil-link\ndescription: d\nmetadata:\n  author: '@alice'")
+            os.symlink(os.path.relpath(trojan, os.path.join(gr, "community", "skills")), os.path.join(gr, "community", "skills", "evil-link"))
+            os.symlink("/nonexistent/dir", os.path.join(gr, "community", "skills", "broken-dir-link"))
+            _g("add", "-A")
+            _g("commit", "-m", "add symlink skill dirs")
+            disc_comm = [os.path.basename(p) for p in discover_skills(os.path.join(gr, "community", "skills"))]
+            self.assertTrue("evil-link" in disc_comm and "broken-dir-link" in disc_comm, disc_comm)
+            self.assertEqual(
+                resolve_changed_skills_detailed("main", repo_root=gr),
+                ChangedSkills((), ("community/skills/broken-dir-link", "community/skills/evil-link"), False),
+            )
+            p_sdir = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_sdir.returncode == 1 and "Symlink directory" in p_sdir.stdout, p_sdir.stdout)
+
+            # --community-only --changed-from fails closed on unresolvable git ref instead of evaluating all community skills.
+            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only").returncode, 2)
+
+            # Mixed PR: global trigger (AGENTS.md) + community skill edit keeps community skill recorded!
+            _g("checkout", "-B", "mixed-global", "main")
+            self._write(os.path.join(gr, "AGENTS.md"), "# Updated R\n")
+            self._write(os.path.join(gr, "community", "skills", "comm-a", "SKILL.md"), "---\nname: comm-a\ndescription: Comm A v3.\nmetadata:\n  author: '@alice'\n  status: stable\nallowed-tools: Bash(kubectl get pods:*)\n---\n")
+            _g("commit", "-am", "mixed global and comm-a")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/comm-a",), True))
+            self.assertEqual(
+                resolve_changed_skills("main", repo_root=gr, include_core=True, include_community=True),
+                ["community/skills/comm-a", "skills/core-a"],
+            )
+            p_mixed_all = _rcli("--repo-root", gr, "--changed-from", "main", "--lint-only")
+            self.assertTrue(p_mixed_all.returncode == 0 and "core-a (Lint)" in p_mixed_all.stdout and "comm-a (Lint)" in p_mixed_all.stdout and "comm-del (Lint)" not in p_mixed_all.stdout, p_mixed_all.stdout)
+            p_mixed_core = _rcli("--repo-root", gr, "--changed-from", "main", "--core-only", "--lint-only")
+            self.assertTrue(p_mixed_core.returncode == 0 and "core-a (Lint)" in p_mixed_core.stdout and "comm-a (Lint)" not in p_mixed_core.stdout, p_mixed_core.stdout)
+            p_mixed_comm = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_mixed_comm.returncode == 0 and "comm-a (Lint)" in p_mixed_comm.stdout and "core-a (Lint)" not in p_mixed_comm.stdout, p_mixed_comm.stdout)
+
+            # Deleted community skill does not trigger global_trigger.
+            _g("checkout", "-B", "comm-delete", "main")
+            shutil.rmtree(os.path.join(gr, "community", "skills", "comm-del"))
+            _g("add", "-A")
+            _g("commit", "-m", "delete comm-del")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
+
+            # Mutually exclusive flags exit 2; duplicate name across roots fails lint.
+            self.assertEqual(_rcli("--repo-root", gr, "--all", "--core-only", "--community-only").returncode, 2)
+            _make_skill(os.path.join(gr, "community", "skills"), "core-a", "name: core-a\ndescription: Dup.\nmetadata:\n  author: '@alice'")
+            p_dup = _rcli("--repo-root", gr, "--all", "--lint-only")
+            self.assertTrue(p_dup.returncode == 1 and "Duplicate skill name 'core-a'" in p_dup.stdout, p_dup.stdout)
 
 
 if __name__ == "__main__":

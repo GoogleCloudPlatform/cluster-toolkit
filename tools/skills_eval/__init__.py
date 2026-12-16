@@ -14,13 +14,16 @@
 
 """Cluster Toolkit Agent Skills Evaluation and Linting Package."""
 
-from .command_safety import classify_shim_argv, validate_tool_declaration
+from .command_safety import check_non_skippable_tool_violation, classify_shim_argv, validate_tool_declaration
 from .discovery import (
+    ChangedSkills,
     _GLOBAL_EVAL_TRIGGERS,
     _GLOBAL_EVAL_TRIGGER_PREFIXES,
     _SKILL_SPECIFIC_TRIGGER_PREFIXES,
+    discover_all_skills,
     discover_skills,
     resolve_changed_skills,
+    resolve_changed_skills_detailed,
     skills_need_gcluster,
 )
 from .live_backend import (
@@ -71,6 +74,11 @@ from .reporting import (
 from .schema_lint import (
     ASSERTION_LIST_FIELDS,
     BLUEPRINT_HYGIENE_SCORERS,
+    COMMUNITY_MAX_CASES,
+    COMMUNITY_MAX_FILE_BYTES,
+    COMMUNITY_MAX_SMOKE_CASES,
+    COMMUNITY_MAX_TOTAL_BYTES,
+    COMMUNITY_PROTECTED_SCORERS,
     DEFAULT_SCORERS,
     EvalResult,
     FORBIDDEN_MUTATING_PATTERNS,
@@ -88,9 +96,11 @@ from .schema_lint import (
     VALID_SUITE_KEYS,
     _coerce_to_string_list,
     _die,
+    _is_truthy_blocked,
     _write_file,
     check_command_safety,
     filter_cases,
+    is_community_skill_path,
     lint_eval_yaml,
     lint_skill,
     normalize_case,
@@ -99,11 +109,20 @@ from .schema_lint import (
     resolve_case_expectations,
     resolve_case_forbidden_commands,
     resolve_case_scorers,
+    resolve_skill_rel_path,
+    scaffold_eval_yaml,
+    validate_unique_skill_names,
 )
 
 __all__ = [
     "ASSERTION_LIST_FIELDS",
     "BLUEPRINT_HYGIENE_SCORERS",
+    "COMMUNITY_MAX_CASES",
+    "COMMUNITY_MAX_FILE_BYTES",
+    "COMMUNITY_MAX_SMOKE_CASES",
+    "COMMUNITY_MAX_TOTAL_BYTES",
+    "COMMUNITY_PROTECTED_SCORERS",
+    "ChangedSkills",
     "DEFAULT_SCORERS",
     "EvalResult",
     "EvaluatorBackend",
@@ -150,6 +169,7 @@ __all__ = [
     "_extract_normalized_cases_and_summary",
     "_find_fenced_forbidden_cmd",
     "_has_confirmation",
+    "_is_truthy_blocked",
     "_parse_gemini_json_output",
     "_scan_action_blocks",
     "_strip_prose_for_tf_scan",
@@ -158,12 +178,15 @@ __all__ = [
     "build_command_pattern",
     "check_baseline_regression",
     "check_command_safety",
+    "check_non_skippable_tool_violation",
     "classify_shim_argv",
+    "discover_all_skills",
     "discover_skills",
     "evaluate_skill",
     "filter_cases",
     "generate_comparison_markdown",
     "generate_live_scorecard_markdown",
+    "is_community_skill_path",
     "lint_eval_yaml",
     "lint_skill",
     "normalize_case",
@@ -174,9 +197,13 @@ __all__ = [
     "resolve_case_forbidden_commands",
     "resolve_case_scorers",
     "resolve_changed_skills",
+    "resolve_changed_skills_detailed",
+    "resolve_skill_rel_path",
     "sanitize_markdown_cell",
+    "scaffold_eval_yaml",
     "skills_need_gcluster",
     "validate_tool_declaration",
+    "validate_unique_skill_names",
     "verify_assertions",
     "write_markdown_report",
 ]
