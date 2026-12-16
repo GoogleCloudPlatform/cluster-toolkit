@@ -855,17 +855,23 @@ class ClusterLogFileView(LoginRequiredMixin, StreamingFileView):
         cluster_id = self.kwargs.get("pk")
         cluster = get_object_or_404(Cluster, pk=cluster_id)
         ci = ClusterInfo(cluster)
-        tf_dir = ci.get_terraform_dir()
+        # A cluster whose form was never saved has no cloud_id (deployment
+        # name), but may still have a gcluster.log from a failed start.
+        tf_dir = (ci.get_terraform_dir() if cluster.cloud_id
+                  else ci.cluster_dir)
         bucket_prefix = f"clusters/{cluster.id}/controller_logs"
 
         entry = self.valid_logs[logid]
+        extra_kwargs = {}
         if entry["type"] == TerraformLogFile:
             extra_args = [tf_dir]
+            extra_kwargs = {"base_dir": ci.cluster_dir}
         elif entry["type"] == GCSFile:
             extra_args = [bucket_prefix]
         else:
             extra_args = []
-        return self._create_file_info_object(entry, *extra_args)
+        return self._create_file_info_object(entry, *extra_args,
+                                             **extra_kwargs)
 
 
 class ClusterLogView(LoginRequiredMixin, generic.DetailView):

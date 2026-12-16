@@ -651,9 +651,7 @@ def note_in_log(base_dir, message):
 # over anything in TF_CLI_ARGS_plan, so a held lock fails the plan at once.
 # Its apply passes none, so TF_CLI_ARGS_apply gives the apply a wait of
 # TERRAFORM_LOCK_TIMEOUT, for a lock taken between the two.
-_GCLUSTER_LOCK_ENV = {
-    "TF_CLI_ARGS_apply": f"-lock-timeout={TERRAFORM_LOCK_TIMEOUT}",
-}
+_GCLUSTER_APPLY_LOCK_ARG = f"-lock-timeout={TERRAFORM_LOCK_TIMEOUT}"
 _GCLUSTER_LOCK_REASON = (
     "gcluster's `terraform plan` does not wait for a held lock, so either"
     " another operation on this resource is still running (wait for it to"
@@ -685,7 +683,12 @@ def run_gcluster(base_dir, *args, credentials_file):
     group_dirs = []
     if args and args[0] in ("deploy", "destroy"):
         deployment_dir = base_dir / _deployment_folder(args)
-        env.update(_GCLUSTER_LOCK_ENV)
+        # Appended, so any inherited arguments are kept; the last
+        # -lock-timeout wins.
+        env["TF_CLI_ARGS_apply"] = " ".join(filter(None, (
+            env.get("TF_CLI_ARGS_apply", "").strip(),
+            _GCLUSTER_APPLY_LOCK_ARG,
+        )))
         if args[0] == "deploy":
             # Each resource's state bucket is created by its blueprint's
             # buckets group (BUCKETS_GROUP), which would fail on one gcluster
@@ -701,7 +704,9 @@ def run_gcluster(base_dir, *args, credentials_file):
 
     log_fn = base_dir / GCLUSTER_LOG
     with log_fn.open("ab") as log:
-        log.write(f"\n$ gcluster {shlex.join(args)}\n".encode("utf-8"))
+        log.write(
+            f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n".encode("utf-8")
+        )
         log.flush()
         start = log.tell()
         returncode = subprocess.run(
@@ -721,8 +726,11 @@ def run_gcluster(base_dir, *args, credentials_file):
         with log_fn.open("rb") as log:
             log.seek(start)
             output = log.read(end - start).decode("utf-8", errors="replace")
+        tail = output[-4000:]
+        logger.info("gcluster %s failed (exit %d); output:\n%s\n",
+                    args[0] if args else "", returncode, tail)
         err = subprocess.CalledProcessError(
-            returncode, cmdline, output=output[-4000:].encode("utf-8")
+            returncode, cmdline, output=tail.encode("utf-8")
         )
         if deployment_dir is not None and _LOCK_ERROR in output:
             # The deploy's own `terraform init` has set up its groups now.
@@ -742,17 +750,19 @@ def _deployment_folder(args):
     """The deployment folder argument of `gcluster deploy|destroy <folder>`:
     a single folder name in base_dir, never an option or another path."""
     folder = args[1] if len(args) > 1 else None
+    name = (os.fspath(folder)
+            if isinstance(folder, (str, os.PathLike)) else None)
     if (
-        not isinstance(folder, (str, os.PathLike))
-        or not str(folder)
-        or str(folder).startswith("-")
-        or Path(folder).name != str(folder)
-        or str(folder) in (".", "..")
+        not isinstance(name, str)  # a bytes path
+        or not name
+        or name.startswith("-")
+        or Path(name).name != name
+        or name in (".", "..")
     ):
         raise ValueError(
             f"gcluster {args[0]} needs a deployment folder name, not {folder!r}"
         )
-    return str(folder)
+    return name
 
 
 def _hashicorp_packer_first(path):

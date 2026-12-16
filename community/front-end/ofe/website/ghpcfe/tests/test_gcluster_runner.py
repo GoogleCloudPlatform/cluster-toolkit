@@ -20,6 +20,7 @@ Like test_tf_state_backend.py, these tests import no Django.
 import importlib.util
 import inspect
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -72,7 +73,9 @@ class RunGclusterTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
 
     def test_runs_gcluster_in_base_dir_as_the_credential(self):
-        log = self._run(0)
+        # Seeded so the SSH agent check holds without one in CI.
+        with mock.patch.dict(os.environ, {"SSH_AUTH_SOCK": "/tmp/agent"}):
+            log = self._run(0)
         cmdline, cwd, env = self.calls[0]
         self.assertEqual(
             cmdline,
@@ -102,7 +105,13 @@ class RunGclusterTests(unittest.TestCase):
             with self.subTest(folder=folder):
                 with self.assertRaises(ValueError):
                     self._run(0, args=("destroy", folder, "--auto-approve"))
-        self.assertEqual(self.calls, [])
+                self.assertEqual(self.calls, [])
+
+    def test_deployment_folder_may_be_a_path(self):
+        self._run(0, args=("destroy", Path("dep"), "--auto-approve"))
+        self.assertEqual(self.calls[0][0][2:4], ["destroy", Path("dep")])
+        self.assertIn("$ gcluster destroy dep --auto-approve",
+                      (self.dir / "gcluster.log").read_text())
 
     def test_credential_is_required(self):
         param = inspect.signature(utils.run_gcluster).parameters[
@@ -136,6 +145,12 @@ class RunGclusterTests(unittest.TestCase):
                 self.assertEqual(env.get("TF_CLI_ARGS_apply"),
                                  "-lock-timeout=45m" if waits else None)
                 self.assertIsNone(env.get("TF_CLI_ARGS_plan"))
+
+    def test_apply_lock_wait_keeps_inherited_apply_arguments(self):
+        with mock.patch.dict(os.environ, {"TF_CLI_ARGS_apply": "-parallelism=4"}):
+            self._run(0)
+        self.assertEqual(self.calls[0][2]["TF_CLI_ARGS_apply"],
+                         "-parallelism=4 -lock-timeout=45m")
 
     def test_deploy_uses_its_own_gcloud_config_as_the_credential(self):
         (self.dir / "cloud_credentials").write_text(
@@ -176,6 +191,28 @@ class RunGclusterTests(unittest.TestCase):
         check.assert_called_once()
         self.assertEqual(check.call_args.args[0], earlier / "primary")
         self.assertEqual(tuple(check.call_args.args[3]), (dep / "primary",))
+
+    def test_stale_lock_check_looks_for_terraform_in_running_dirs(self):
+        group, other = self.dir / "primary", self.dir / "moved"
+        lock = {"ID": "1", "Who": "gcluster@" + utils.socket.gethostname()}
+        with mock.patch.object(utils, "_gcs_backend_config",
+                               return_value=("b", "p")), \
+                mock.patch.object(utils, "_read_gcs_state_lock",
+                                  return_value=lock), \
+                mock.patch.object(utils, "_state_lock_message",
+                                  return_value="stale"):
+            for running_in, stale in ((other, False), (None, True)):
+                with self.subTest(running_in=running_in), \
+                        mock.patch.object(
+                            utils, "_terraform_running_in",
+                            side_effect=lambda d, r=running_in: d == r):
+                    check = lambda: utils._check_stale_state_lock(
+                        group, ["gcluster"], "creds", running_dirs=(other,))
+                    if stale:
+                        with self.assertRaises(utils.TerraformStateLockError):
+                            check()
+                    else:
+                        check()
 
     def test_failure_reports_only_this_commands_output(self):
         self._run(0, "Error: an older failure\n")

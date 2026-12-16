@@ -135,15 +135,11 @@ def start_filesystem(fs: Filesystem) -> None:
             fs.cloud_state = "um" if deploying or had_resources else "nm"
             fs.save()
         logger.error("Deploying filesystem %s failed", fs.id, exc_info=err)
-        if isinstance(err, subprocess.CalledProcessError):
-            # gcluster's output is in stdout, `terraform state pull`'s
-            # error in stderr.
-            if err.stdout:
-                logger.info("gcluster output:\n%s\n",
-                            err.stdout.decode("utf-8", errors="replace"))
-            if err.stderr:
-                logger.info("stderr:\n%s\n",
-                            err.stderr.decode("utf-8", errors="replace"))
+        # run_gcluster logs gcluster's output; `terraform state pull`'s
+        # error is in stderr.
+        if isinstance(err, subprocess.CalledProcessError) and err.stderr:
+            logger.info("stderr:\n%s\n",
+                        err.stderr.decode("utf-8", errors="replace"))
         raise
 
 
@@ -162,6 +158,11 @@ def destroy_filesystem(fs: Filesystem) -> None:
 def get_terraform_dir(fs: Filesystem) -> Path:
     # Just a wrapper to expose as "non-private"
     return _tf_dir_for_fs(fs)
+
+
+def get_base_dir(fs: Filesystem) -> Path:
+    """The filesystem's folder, holding its blueprint and gcluster.log."""
+    return _base_dir_for_fs(fs)
 
 
 def _base_dir_for_fs(fs: Filesystem) -> Path:

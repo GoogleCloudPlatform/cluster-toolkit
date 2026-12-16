@@ -82,7 +82,7 @@
               {% endif %}
               <a class="dropdown-item" href="{% url 'vpc-subnets' vpc.id %}" class="btn btn-sm btn-secondary">Edit Subnets</a>
 
-              {% if "m" in vpc.cloud_state and "n" not in vpc.cloud_state and "x" not in vpc.cloud_state %}
+              {% if "m" in vpc.cloud_state and "n" not in vpc.cloud_state and "x" not in vpc.cloud_state and "c" not in vpc.cloud_state %}
               <a class="dropdown-item" href="{% url 'vpc-destroy' vpc.id %}" class="btn btn-sm btn-secondary">Destroy</a>
               {% endif %}
               {% endif %}

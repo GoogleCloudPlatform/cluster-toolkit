@@ -83,9 +83,6 @@ def start_vpc(vpc: VirtualNetwork) -> None:
         _start_vpc(vpc)
     except Exception as err:
         logger.error("Deploying VPC %s failed", vpc.id, exc_info=err)
-        output = getattr(err, "stdout", None)  # CalledProcessError's
-        if output:
-            logger.info("gcluster output:\n%s\n", output.decode("utf-8"))
         # A failed deploy can leave some resources behind. "Unknown" keeps
         # Edit, Apply Cloud Changes and Destroy available instead of leaving
         # the network stuck in "Creating".
@@ -181,8 +178,8 @@ def _destroy_vpc(vpc: VirtualNetwork) -> None:
         raise _note_error(vpc, (
             f"VPC {vpc.id} ({vpc.cloud_id}) has no gcluster deployment "
             f"folder at {base_dir / vpc.cloud_id} (for example after the OFE "
-            f"server was rebuilt), so OFE cannot destroy it. Delete network "
-            f"{vpc.cloud_id} and its resources in the Google Cloud console."
+            f"server was rebuilt), so OFE cannot destroy it. "
+            f"{_recovery_hint(vpc)}"
         ))
     utils.destroy_deployment(base_dir, vpc.cloud_id, vpc.state_bucket,
                              _credentials_file(vpc))
@@ -211,9 +208,22 @@ def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
             f"VPC {vpc.id} ({vpc.cloud_id}) was deployed, but its blueprint "
             f"{blueprint_file} is missing (for example after the OFE server "
             f"was rebuilt), so OFE cannot manage it without risking "
-            f"recreating it. Delete network {vpc.cloud_id} and its resources "
-            f"in the Google Cloud console."
+            f"recreating it. {_recovery_hint(vpc)}"
         ))
+
+
+def _recovery_hint(vpc: VirtualNetwork) -> str:
+    """How to remove a deployed network OFE cannot destroy. Deleting it in
+    the console would miss its private service access, Cloud Router, NAT
+    and firewall rules, and leave its state bucket behind."""
+    where = (f" from state bucket gs://{vpc.state_bucket} (prefix "
+             f"{_GROUP})" if vpc.state_bucket else "")
+    return (
+        f"Destroy network {vpc.cloud_id} and its resources{where} as in "
+        f"\"Recovering resources after losing the service machine\" in "
+        f"docs/admin_guide.md, then remove its record at /vpc/delete/{vpc.id} "
+        f"(the portal offers Delete only for destroyed networks)."
+    )
 
 
 def _note_error(vpc: VirtualNetwork, message: str) -> VPCDeploymentError:
