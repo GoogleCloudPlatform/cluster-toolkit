@@ -89,6 +89,7 @@ class _StubQuerySet:
         self.items = list(items or [])
         self.filters = []
         self.distinct_called = False
+        self.none_called = False
 
     def filter(self, **kwargs):
         child = _StubQuerySet(self.items)
@@ -100,6 +101,11 @@ class _StubQuerySet:
         child = _StubQuerySet(self.items)
         child.filters = list(self.filters)
         child.distinct_called = True
+        return child
+
+    def none(self):
+        child = _StubQuerySet([])
+        child.none_called = True
         return child
 
 
@@ -221,6 +227,127 @@ class PermissionsModuleTests(unittest.TestCase):
         )
         self.assertFalse(inst.test_func())
 
+    def test_credential_permission_uses_is_cluster_admin(self):
+        perm = self.perms.CredentialPermission()
+        self.assertTrue(
+            perm.has_permission(
+                types.SimpleNamespace(
+                    user=_StubUser(
+                        is_authenticated=True, is_superuser=True, admin_role=False
+                    )
+                ),
+                None,
+            )
+        )
+        self.assertTrue(
+            perm.has_permission(
+                types.SimpleNamespace(
+                    user=_StubUser(
+                        is_authenticated=True, is_superuser=False, admin_role=True
+                    )
+                ),
+                None,
+            )
+        )
+        self.assertFalse(
+            perm.has_permission(
+                types.SimpleNamespace(
+                    user=_StubUser(
+                        is_authenticated=True, is_superuser=False, admin_role=False
+                    )
+                ),
+                None,
+            )
+        )
+
+
+class AsyncViewPermissionTests(unittest.TestCase):
+    """Verify BackendAsyncView.test_user_is_cluster_admin delegates to is_cluster_admin."""
+
+    def test_backend_async_admin_check_allows_superuser_and_rejects_normal_user(self):
+        import asyncio
+
+        pkg = "ofe_async_perm_test"
+
+        class _PermissionDenied(Exception):
+            pass
+
+        def _sync_to_async(fn):
+            async def _wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return _wrapper
+
+        def _is_cluster_admin(user):
+            if not getattr(user, "is_authenticated", False):
+                return False
+            if bool(getattr(user, "is_superuser", False)):
+                return True
+            fn = getattr(user, "has_admin_role", None)
+            return callable(fn) and bool(fn())
+
+        stubs = {
+            "asgiref": _package("asgiref"),
+            "asgiref.sync": _module("asgiref.sync", sync_to_async=_sync_to_async),
+            "django": _package("django"),
+            "django.core": _module(
+                "django.core",
+                exceptions=types.SimpleNamespace(PermissionDenied=_PermissionDenied),
+            ),
+            "django.utils": _package("django.utils"),
+            "django.utils.decorators": _module(
+                "django.utils.decorators", classonlymethod=classmethod
+            ),
+            "django.views": _module(
+                "django.views",
+                generic=types.SimpleNamespace(View=_StubView),
+            ),
+            "rest_framework": _module(
+                "rest_framework",
+                viewsets=types.SimpleNamespace(ModelViewSet=type("ModelViewSet", (), {})),
+            ),
+            "rest_framework.authentication": _module(
+                "rest_framework.authentication",
+                SessionAuthentication=_StubSessionAuthentication,
+                TokenAuthentication=_StubTokenAuthentication,
+            ),
+            "rest_framework.authtoken": _package("rest_framework.authtoken"),
+            "rest_framework.authtoken.models": _module(
+                "rest_framework.authtoken.models", Token=type("Token", (), {})
+            ),
+            "rest_framework.permissions": _module(
+                "rest_framework.permissions", IsAuthenticated=_StubIsAuthenticated
+            ),
+            pkg: _package(pkg),
+            f"{pkg}.models": _module(
+                f"{pkg}.models",
+                Cluster=type("Cluster", (), {}),
+                Task=type(
+                    "Task",
+                    (),
+                    {"objects": types.SimpleNamespace(all=lambda: _StubQuerySet())},
+                ),
+            ),
+            f"{pkg}.permissions": _module(
+                f"{pkg}.permissions",
+                is_cluster_admin=_is_cluster_admin,
+            ),
+            f"{pkg}.serializers": _module(
+                f"{pkg}.serializers",
+                TaskSerializer=type("TaskSerializer", (), {}),
+            ),
+            f"{pkg}.views": _package(f"{pkg}.views"),
+        }
+        mod = _load_file(f"{pkg}.views.asyncview", VIEWS_DIR / "asyncview.py", stubs)
+        view = mod.BackendAsyncView()
+
+        superuser = _StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
+        asyncio.run(view.test_user_is_cluster_admin(superuser))
+
+        normal = _StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(view.test_user_is_cluster_admin(normal))
+
 
 class ErrorPagesTests(unittest.TestCase):
     """Verify custom_error_403 returns HTTP status 403."""
@@ -238,10 +365,15 @@ class ErrorPagesTests(unittest.TestCase):
             "django.shortcuts": _module("django.shortcuts", render=_fake_render),
         }
         mod = _load_file("ofe_err_pages", VIEWS_DIR / "error_pages.py", stubs)
-        resp = mod.custom_error_403(object(), Exception("denied"))
+        resp = mod.custom_error_403(object(), exception=Exception("denied"))
         self.assertEqual(recorded["template"], "403.html")
         self.assertEqual(recorded["status"], 403)
         self.assertEqual(resp.status_code, 403)
+
+        root_urls = (WEBSITE_DIR / "website" / "urls.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'handler403 = "ghpcfe.views.error_pages.custom_error_403"', root_urls
+        )
 
 
 class FilestoreAndFilesystemViewsTests(unittest.TestCase):
@@ -633,6 +765,7 @@ class ApplicationViewsTests(unittest.TestCase):
             ),
             f"{pkg}.permissions": _module(
                 f"{pkg}.permissions",
+                ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin,
                 is_cluster_admin=_is_cluster_admin,
             ),
             f"{pkg}.serializers": _module(
@@ -690,6 +823,15 @@ class ApplicationViewsTests(unittest.TestCase):
         self.assertEqual(
             tuple(mod.SpackPackageViewSet.permission_classes),
             (_StubIsAuthenticated,),
+        )
+
+    def test_application_log_views_require_cluster_admin(self):
+        mod = self._load_applications()
+        self.assertTrue(
+            issubclass(mod.ApplicationLogView, _StubClusterAdminRequiredMixin)
+        )
+        self.assertTrue(
+            issubclass(mod.ApplicationLogFileView, _StubClusterAdminRequiredMixin)
         )
 
 
@@ -839,7 +981,11 @@ class ClusterViewsAccessTests(unittest.TestCase):
                 Role=types.SimpleNamespace(CLUSTERADMIN=1, NORMALUSER=2, VIEWER=3),
                 ClusterPartition=type("ClusterPartition", (), {}),
                 VirtualSubnet=type("VirtualSubnet", (), {}),
-                Task=type("Task", (), {}),
+                Task=type(
+                    "Task",
+                    (),
+                    {"objects": types.SimpleNamespace(all=lambda: _StubQuerySet())},
+                ),
                 User=type("User", (), {}),
                 ContainerRegistry=type("ContainerRegistry", (), {}),
             ),
@@ -950,6 +1096,17 @@ class ClusterViewsAccessTests(unittest.TestCase):
         status_view.get(types.SimpleNamespace(user=superuser), pk=5)
         passed_qs_admin, _ = self.get_object_or_404_calls[-1]
         self.assertIs(passed_qs_admin, base_qs)
+
+        anon = _StubUser(is_authenticated=False, is_superuser=False, admin_role=False)
+        empty_qs = mod._clusters_for_user(base_qs, anon)
+        self.assertTrue(empty_qs.none_called)
+
+        auth_view = mod.AuthUserGCP()
+        auth_view.get(types.SimpleNamespace(user=normal), pk=9)
+        passed_qs_auth, kwargs_auth = self.get_object_or_404_calls[-1]
+        self.assertEqual(passed_qs_auth.filters, [{"authorised_users": normal}])
+        self.assertTrue(passed_qs_auth.distinct_called)
+        self.assertEqual(kwargs_auth, {"pk": 9})
 
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):

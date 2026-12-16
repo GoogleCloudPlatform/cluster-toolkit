@@ -16,5 +16,5 @@
 
 from django.shortcuts import render
 
-def custom_error_403(request, unused_exception):
+def custom_error_403(request, exception=None):  # pylint: disable=unused-argument
     return render(request, '403.html', {}, status=403)

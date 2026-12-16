@@ -15,7 +15,6 @@
 """Permission handling view mixin classes"""
 
 from rest_framework import permissions
-from .models import Role
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 
 
@@ -24,10 +23,7 @@ class CredentialPermission(permissions.BasePermission):
     message = "Only users with 'cluster admin' role can access this function"
 
     def has_permission(self, request, view):   # pylint: disable=unused-argument
-        permission = False
-        if Role.CLUSTERADMIN in [x.id for x in request.user.roles.all()]:
-            permission = True
-        return permission
+        return is_cluster_admin(request.user)
 
 
 def is_cluster_admin(user):

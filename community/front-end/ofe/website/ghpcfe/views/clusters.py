@@ -77,6 +77,8 @@ logger = logging.getLogger(__name__)
 
 
 def _clusters_for_user(qs, user):
+    if not getattr(user, "is_authenticated", False):
+        return qs.none()
     if is_cluster_admin(user):
         return qs
     return qs.filter(authorised_users=user).distinct()
@@ -85,13 +87,7 @@ class ClusterPartitionDeleteView(LoginRequiredMixin, View):
     def post(self, request, *args, **kwargs):
         user = request.user
         try:
-            is_admin = bool(getattr(user, "is_authenticated", False)) and (
-                bool(getattr(user, "is_superuser", False))
-                or (
-                    callable(getattr(user, "has_admin_role", None))
-                    and bool(user.has_admin_role())
-                )
-            )
+            is_admin = is_cluster_admin(user)
         except Exception:
             logger.exception("Failed to verify permissions for partition deletion")
             return JsonResponse(
@@ -130,7 +126,7 @@ class ClusterListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             return qs
         wanted_items = set()
         for cluster in qs:
@@ -147,9 +143,7 @@ class ClusterListView(LoginRequiredMixin, generic.ListView):
             if cluster.status in ["c", "i", "t"]:
                 loading = 1
                 break
-        admin_view = 0
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
         context["admin_view"] = admin_view
@@ -1429,7 +1423,9 @@ class AuthUserGCP(LoginRequiredMixin, generic.View):
     """A view keep interactive watch on adding a user's GCS auth creds"""
 
     def get(self, request, pk):
-        cluster = Cluster.objects.get(pk=pk)
+        cluster = get_object_or_404(
+            _clusters_for_user(Cluster.objects.all(), request.user), pk=pk
+        )
         return render(
             request,
             "cluster/user_auth_gcp.html",

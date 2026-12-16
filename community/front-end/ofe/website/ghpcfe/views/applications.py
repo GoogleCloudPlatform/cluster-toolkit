@@ -43,7 +43,7 @@ from ..models import Cluster
 from ..models import CustomInstallationApplication
 from ..models import SpackApplication
 from ..models import ContainerApplication
-from ..permissions import is_cluster_admin
+from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
 from ..serializers import ApplicationSerializer
 from .view_utils import GCSFile
 from .view_utils import StreamingFileView
@@ -60,7 +60,7 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             pass
         else:
             wanted_items = set()
@@ -398,7 +398,7 @@ class ApplicationDeleteView(LoginRequiredMixin, generic.DeleteView):
         return context
 
 
-class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
+class ApplicationLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
     """View for application installation logs"""
 
     bucket = utils.load_config()["server"]["gcs_bucket"]
@@ -430,7 +430,7 @@ class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
         return self._create_file_info_object(entry, *[bucket_prefix])
 
 
-class ApplicationLogView(LoginRequiredMixin, generic.DetailView):
+class ApplicationLogView(ClusterAdminRequiredMixin, generic.DetailView):
     """View to display application log files"""
 
     model = Application
