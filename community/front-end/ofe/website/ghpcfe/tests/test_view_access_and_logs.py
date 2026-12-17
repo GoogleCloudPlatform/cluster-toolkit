@@ -1195,6 +1195,14 @@ class ClusterViewsAccessTests(unittest.TestCase):
         self.assertEqual(disk_qs.filters, [{"authorised_users": normal}])
         self.assertEqual(disk_kw, {"pk": 12})
 
+        # Non-numeric cluster query param falls back to -1 (404 via get_object_or_404)
+        bad_avail_req = types.SimpleNamespace(
+            user=normal, query_params={"cluster": "not-an-int"}
+        )
+        mod.InstanceAvailabilityViewSet().retrieve(bad_avail_req, pk="n2")
+        _, bad_avail_kw = self.get_object_or_404_calls[-1]
+        self.assertEqual(bad_avail_kw, {"pk": -1})
+
         # BackendAuthUserGCP2.post scopes Task lookup to owner=request.user
         task_qs = _StubQuerySet()
         mod.Task.objects.filter = lambda **kw: task_qs.filter(**kw)
@@ -1206,7 +1214,15 @@ class ClusterViewsAccessTests(unittest.TestCase):
         mod.BackendAuthUserGCP2().post(post_req, pk=9)
         task_call_qs, task_call_kw = self.get_object_or_404_calls[-1]
         self.assertEqual(task_call_qs.filters, [{"owner": normal}])
-        self.assertEqual(task_call_kw, {"pk": "44"})
+        self.assertEqual(task_call_kw, {"pk": 44})
+
+        # Non-numeric task_id returns HttpResponseNotFound cleanly
+        bad_post_req = types.SimpleNamespace(
+            user=normal,
+            POST={"task_id": "bad", "comm_id": "c1", "verify_key": "k1"},
+        )
+        resp = mod.BackendAuthUserGCP2().post(bad_post_req, pk=9)
+        self.assertIsInstance(resp, mod.HttpResponseNotFound)
 
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):

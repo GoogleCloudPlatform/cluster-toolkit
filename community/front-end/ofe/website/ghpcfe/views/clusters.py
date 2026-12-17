@@ -1008,6 +1008,17 @@ class InstancePricingViewSet(viewsets.ViewSet):
         return JsonResponse({})
 
 
+def _get_query_cluster_or_404(request):
+    try:
+        cluster_id = int(request.query_params.get("cluster", -1))
+    except (TypeError, ValueError):
+        cluster_id = -1
+    return get_object_or_404(
+        _clusters_for_user(Cluster.objects.all(), request.user),
+        pk=cluster_id,
+    )
+
+
 class InstanceAvailabilityViewSet(viewsets.ViewSet):
     """ModelviewSet providing GCP instance availability across locations"""
 
@@ -1015,10 +1026,7 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
     authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def retrieve(self, request, pk=None):
-        cluster = get_object_or_404(
-            _clusters_for_user(Cluster.objects.all(), request.user),
-            pk=request.query_params.get("cluster", -1),
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1041,10 +1049,7 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
         return JsonResponse({})
 
     def list(self, request):
-        cluster = get_object_or_404(
-            _clusters_for_user(Cluster.objects.all(), request.user),
-            pk=request.query_params.get("cluster", -1),
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1080,10 +1085,7 @@ class DiskAvailabilityViewSet(viewsets.ViewSet):
     authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def list(self, request):
-        cluster = get_object_or_404(
-            _clusters_for_user(Cluster.objects.all(), request.user),
-            pk=request.query_params.get("cluster", -1),
-        )
+        cluster = _get_query_cluster_or_404(request)
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
 
@@ -1393,7 +1395,10 @@ class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
 
         try:
             logger.debug("Received POST from browser for GCS Auth.")
-            task_id = request.POST["task_id"]
+            try:
+                task_id = int(request.POST["task_id"])
+            except (TypeError, ValueError):
+                return HttpResponseNotFound()
             task = get_object_or_404(
                 Task.objects.filter(owner=request.user), pk=task_id
             )

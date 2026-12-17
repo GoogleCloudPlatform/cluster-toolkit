@@ -150,7 +150,7 @@ class StartupScriptDeleteView(SuperUserRequiredMixin, generic.View):
     """Custom view for deleting StartupScript objects"""
 
     def post(self, request, *args, **kwargs):
-        startup_script = StartupScript.objects.get(pk=self.kwargs['pk'])
+        startup_script = get_object_or_404(StartupScript, pk=self.kwargs["pk"])
         file_path = Path(settings.MEDIA_ROOT) / startup_script.content.name
         try:
             os.remove(file_path)
@@ -219,7 +219,7 @@ class ImageDeleteView(SuperUserRequiredMixin, generic.View):
     """Custom view for deleting Image objects"""
 
     def post(self, request, *args, **kwargs):
-        image = Image.objects.get(pk=self.kwargs['pk'])
+        image = get_object_or_404(Image, pk=self.kwargs["pk"])
         if image.source_image_project == "Imported":
             image.delete()
             response = {'success': True, 'import': True}
