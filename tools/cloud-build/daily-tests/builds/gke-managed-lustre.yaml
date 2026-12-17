@@ -132,7 +132,7 @@ steps:
             command: ["/bin/bash", "-c"]
             args:
             - |
-              set -x -e
+              set -x -e -o pipefail
               echo "\"test_file_path\": tools/cloud-build/daily-tests/builds/gke-managed-lustre.yaml"
               cd /workspace
 
@@ -170,7 +170,7 @@ steps:
               echo '      machine_type: n2d-standard-2'      >> \$$EXAMPLE_BP
               echo '      zone: \$(vars.zone)'               >> \$$EXAMPLE_BP
 
-              IP=\$(dig -4 TXT +short +tries=3 +time=5 o-o.myaddr.l.google.com @ns1.google.com | awk -F'"' '{print \$$2}')
+              IP=\$(dig -4 TXT +short +tries=3 +time=5 o-o.myaddr.l.google.com @ns1.google.com | awk -F'"' 'NF>=3{print \$$2; exit}')
               python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "\$$IP"
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$EXAMPLE_BP
               bash tools/add_ttl_label.sh "\$$EXAMPLE_BP"
