@@ -33,10 +33,16 @@ logger = logging.getLogger(__name__)
 
 
 class RunningTasksViewSet(viewsets.ModelViewSet):
+    """A user's own background tasks: read to follow progress, deleted once
+    read. A task's data can carry, for example, a sign-in link the user is
+    sent to, so no one else may read or change it."""
     permission_classes = (IsAuthenticated,)
-    queryset = Task.objects.all()
     serializer_class = TaskSerializer
     authentication_classes = [SessionAuthentication, TokenAuthentication]
+    http_method_names = ["get", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return Task.objects.filter(owner=self.request.user)
 
 
 def _consume_task(record, task):

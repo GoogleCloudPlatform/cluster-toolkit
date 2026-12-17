@@ -569,10 +569,13 @@ class ClusterInfo:
         }
 
     def _uses_mig(self):
-        """Whether the controller needs to manage instance groups: a nodeset
-        with static nodes may be one (the nodeset's AUTO provisioning engine
-        puts eligible pure-static nodesets in a managed instance group)."""
-        return any(p.static_node_count > 0
+        """Whether the controller needs to manage instance groups, which
+        grants it setMetadata on every instance in the project. The nodeset's
+        AUTO provisioning engine puts only a pure-static nodeset, without
+        placement or a reservation, in a managed instance group; every other
+        nodeset uses bulkInsert."""
+        return any(p.static_node_count > 0 and p.dynamic_node_count == 0
+                   and not p.enable_placement and not p.reservation_name
                    for p in self.cluster.partitions.all())
 
     def _uses_placement(self):

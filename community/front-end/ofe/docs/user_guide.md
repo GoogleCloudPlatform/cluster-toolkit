@@ -106,6 +106,18 @@ a service account with no Cloud Storage access of its own, so a job's
 `gs://` downloads and uploads use your credentials. Without them the job
 fails with a message saying so.
 
+What this stores, and how to remove it:
+
+- Authenticating runs `gcloud auth login` as you on the cluster. Your
+  credentials are kept in your home directory on the cluster
+  (`~/.config/gcloud`, readable only by you), until the cluster is destroyed.
+- They carry your full Google Cloud access, not only Cloud Storage: anything
+  running as you on the cluster can use them, and so can the cluster's
+  administrators. Authenticate only on clusters you trust.
+- To remove them, run `gcloud auth revoke --all` on the cluster, or remove
+  *Google Cloud SDK* under *Third-party apps & services* in your Google
+  Account.
+
 #### Building logic directly in run script
 
 Users can prepare the input data directly within the run script by using

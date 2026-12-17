@@ -770,13 +770,21 @@ class ClusterNodeAccessTests(unittest.TestCase):
         c2.add_cluster_subscription_service_account.assert_called_once_with(
             4, "c@x")
 
-    def test_controller_manages_instance_groups_only_with_static_nodes(self):
+    def test_controller_manages_instance_groups_only_for_mig_nodesets(self):
+        # enable_mig grants setMetadata on every instance in the project, so
+        # only for a nodeset the AUTO provisioning engine puts in a MIG.
+        mig = dict(static_node_count=2, dynamic_node_count=0,
+                   enable_placement=False, reservation_name="")
         info = self._info()
-        partitions = info.cluster.partitions.all
-        for counts, expected in (((0, 0), False), ((0, 1), True), ((2, 0), True)):
-            with self.subTest(static=counts):
-                partitions.return_value = [mock.MagicMock(static_node_count=n)
-                                           for n in counts]
+        for change, expected in (
+                ({}, True),
+                ({"static_node_count": 0, "dynamic_node_count": 2}, False),
+                ({"dynamic_node_count": 2}, False),
+                ({"enable_placement": True}, False),
+                ({"reservation_name": "res"}, False)):
+            with self.subTest(change=change):
+                info.cluster.partitions.all.return_value = [
+                    mock.MagicMock(**{**mig, **change})]
                 self.assertEqual(info._uses_mig(), expected)
 
 class ImageCloudStateTests(unittest.TestCase):

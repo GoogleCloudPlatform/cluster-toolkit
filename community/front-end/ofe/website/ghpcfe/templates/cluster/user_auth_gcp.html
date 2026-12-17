@@ -51,9 +51,22 @@ function startAuth() {
                         return;
                     }
                     if (data.hasOwnProperty("verify_url")) {
+                        // Only Google's sign-in page, and built as an element
+                        // rather than HTML, whatever the task holds.
+                        if (!data["verify_url"].startsWith("https://accounts.google.com/")) {
+                            status_text.innerText = "Unexpected sign-in link from the cluster. Please try again.";
+                            start_button.disabled = false;
+                            return;
+                        }
                         var link = document.createElement('a');
-                        status_text.insertAdjacentHTML('afterend', "<a href=\""+data["verify_url"]+"\" target=\"_blank\" class=\"card-link\" id=\"verify-link\">Click Here to Verify</a>");
-                        document.getElementById('verify-link').onclick = pollForKey;
+                        link.href = data["verify_url"];
+                        link.target = "_blank";
+                        link.rel = "noopener noreferrer";
+                        link.className = "card-link";
+                        link.id = "verify-link";
+                        link.textContent = "Click Here to Verify";
+                        link.onclick = pollForKey;
+                        status_text.after(link);
                         return;
                     }
                     if (count < 120) {
@@ -97,6 +110,12 @@ function startAuth() {
                     status_text.innerText = "Sent Verification Code";
                     pollForComplete();
                 }
+            }).fail(function(xhr) {
+                var error = xhr.responseJSON && xhr.responseJSON["error"];
+                status_text.innerText = error || "Could not send the verification code. Please try again.";
+                document.getElementById('verify_key').disabled = false;
+                document.getElementById('sendVerify').disabled = false;
+                document.getElementById('sendVerify').value = "Submit";
             });
         }
         function pollForComplete() {

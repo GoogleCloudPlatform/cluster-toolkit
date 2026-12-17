@@ -70,6 +70,7 @@ from ..views.asyncview import BackendAsyncView
 from .view_utils import TerraformLogFile, GCSFile, StreamingFileView
 
 import logging
+import re
 import secrets
 
 logger = logging.getLogger(__name__)
@@ -1359,7 +1360,13 @@ class BackendAuthUserGCP(LoginRequiredMixin, generic.View):
             task = get_object_or_404(Task, pk=task_id, owner=request.user)
             comm_id = request.POST["comm_id"]
 
-            verify_key = request.POST["verify_key"]
+            verify_key = request.POST["verify_key"].strip()
+            # Sent to gcloud's prompt on the cluster: a single plain token,
+            # nothing that could answer another prompt.
+            if not re.fullmatch(r"[A-Za-z0-9/_.~-]{1,1024}", verify_key):
+                return JsonResponse(
+                    {"error": "That is not a valid verification code"},
+                    status=400)
 
             if task.data.get("ackid", None) != comm_id:
                 logger.error(

@@ -1166,8 +1166,9 @@ def cb_register_user_gcs(message, **kwargs):
         return
 
     try:
-        response["status"] = "Configuring gcloud"
-        send_message("UPDATE", response)
+        # No progress UPDATE before the sign-in link: the front end applies
+        # messages concurrently and in any order, so an earlier one can
+        # overwrite the link. Send one UPDATE (the link), then the final ACK.
 
         # Drive the interactive gcloud user-login OAuth flow. The credentials
         # are stored in the user's gcloud configuration and are shared with
@@ -1194,6 +1195,10 @@ def cb_register_user_gcs(message, **kwargs):
                 child.sendline("Y")
                 child.expect(r"https://\S+")
             url = child.after.decode("utf-8").strip()
+            # The front end sends the user to this link: only ever Google's
+            # sign-in page.
+            if not url.startswith("https://accounts.google.com/"):
+                raise ValueError(f"Unexpected sign-in URL from gcloud: {url}")
             response["status"] = "Waiting For User Auth"
             response["verify_url"] = url
 
@@ -1313,11 +1318,10 @@ def callback_handler(message):
     appropriate real callback function based on the message `command` value.
     """
 
-    # Avoid filling log with messages during normal operation
-    # Do it this way using isEnabledFor avoids the (possible expensive) repr
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug("Received message: %s", repr(message.data))
     cmd = message.attributes.get("command", None)
+    # The command only, never the body: an UPDATE can carry a user's
+    # one-time Google verification code (cb_register_user_gcs).
+    logger.debug("Received %s message", cmd)
     if cmd in callback_map:
         callback_map[cmd](json.loads(message.data))
     else:
