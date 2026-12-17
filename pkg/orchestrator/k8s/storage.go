@@ -758,6 +758,14 @@ func storageQuantitiesEqual(a, b string) bool {
 	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
+func isTransientPVPollError(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsServerTimeout(err) ||
+		apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsTooManyRequests(err)
+}
+
 func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout time.Duration) (timedOut bool, err error) {
 	nowFn := time.Now
 	if sm.Now != nil {
@@ -767,6 +775,7 @@ func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout
 	if sm.c != nil && sm.c.SleepFunc != nil {
 		sleepFn = sm.c.SleepFunc
 	}
+	var lastTransientErr error
 	deadline := nowFn().Add(timeout)
 	for {
 		_, err := kc.GetResource(PVGVR, "", pvName)
@@ -774,10 +783,18 @@ func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout
 			return false, nil
 		}
 		if err != nil {
-			return false, err
+			if !isTransientPVPollError(err) {
+				return false, err
+			}
+			lastTransientErr = err
+		} else {
+			lastTransientErr = nil
 		}
 		remaining := deadline.Sub(nowFn())
 		if remaining <= 0 {
+			if lastTransientErr != nil {
+				return false, lastTransientErr
+			}
 			return true, nil
 		}
 		sleepFn(min(gatewayPVPollInterval, remaining))

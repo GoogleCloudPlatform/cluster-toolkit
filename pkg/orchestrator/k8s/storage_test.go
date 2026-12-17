@@ -808,6 +808,52 @@ func TestStaleGatewayPVCleanup_ErrorsAndEdgeCases(t *testing.T) {
 	})
 }
 
+func TestWaitForGatewayRelease_TransientErrors(t *testing.T) {
+	const pvName = "gcluster-gcsfuse-bkt-pv"
+
+	t.Run("retries transient 503 until PV disappears", func(t *testing.T) {
+		var calls int
+		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.SetKubeClient(&k8stest.MockKubeClient{
+			GetFunc: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+				calls++
+				switch calls {
+				case 1:
+					return &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": pvName}}}, nil
+				case 2:
+					return nil, apierrors.NewServiceUnavailable("apiserver busy")
+				default:
+					return nil, apierrors.NewNotFound(PVGVR.GroupResource(), pvName)
+				}
+			},
+		})
+		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
+		sm := c.NewStorageManager(nil)
+		sm.Now = func() time.Time { return now }
+		if err := sm.waitForGatewayRelease(pvName, "pvc", "ns"); err != nil {
+			t.Fatalf("waitForGatewayRelease(transient 503) = %v, want nil", err)
+		}
+		if calls != 3 {
+			t.Errorf("poll calls = %d, want 3", calls)
+		}
+	})
+
+	t.Run("surfaces persistent transient error at deadline without PVC hint", func(t *testing.T) {
+		transientErr := apierrors.NewServiceUnavailable("apiserver busy")
+		now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.SetKubeClient(&k8stest.MockKubeClient{GetErr: transientErr})
+		c.SleepFunc = func(d time.Duration) { now = now.Add(d) }
+		sm := c.NewStorageManager(nil)
+		sm.Now = func() time.Time { return now }
+		err := sm.waitForGatewayRelease(pvName, "pvc", "ns")
+		if !errors.Is(err, transientErr) || strings.Contains(err.Error(), "waiting for PVC") {
+			t.Fatalf("waitForGatewayRelease(persistent 503) = %v, want wrapped ServiceUnavailable without PVC hint", err)
+		}
+	})
+}
+
 func TestStorageManager_KubernetesSkipsGCSFuseSidecar(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(nil)
 	k8sKC := &k8stest.MockKubeClient{
