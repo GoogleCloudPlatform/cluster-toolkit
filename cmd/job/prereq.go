@@ -33,8 +33,8 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
-// Load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
-func (f *filePrereqStore) Load() prereqState {
+// load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
+func (f *filePrereqStore) load() prereqState {
 	filePath, err := stateFilePath()
 	if err != nil {
 		logging.Error("Failed to get state file path for loading: %v", err)
@@ -57,8 +57,8 @@ func (f *filePrereqStore) Load() prereqState {
 	return state
 }
 
-// Save writes state as formatted JSON to the user's prerequisite state file.
-func (f *filePrereqStore) Save(state prereqState) {
+// save writes state as formatted JSON to the user's prerequisite state file.
+func (f *filePrereqStore) save(state prereqState) {
 	filePath, err := stateFilePath()
 	if err != nil {
 		logging.Error("Failed to get state file path for saving: %v", err)
@@ -316,7 +316,7 @@ func ensureBasicPrerequisitesFor(cmd *cobra.Command, orchType orchestrator.Type,
 }
 
 func ensureGKEBasicPrerequisites(cmd *cobra.Command, projectID string) error {
-	state := store.Load()
+	state := store.load()
 	if hasPassedBasicPrerequisites(state, projectID) {
 		logging.Info("Skipping basic checks; prerequisites are fresh (project: %s, checked: %v ago).", state.LastCheckedProjectID, time.Since(state.LastCheckedTimestamp).Round(time.Second))
 		return nil
@@ -346,12 +346,12 @@ func ensureGKEBasicPrerequisites(cmd *cobra.Command, projectID string) error {
 	if checkedAuth || state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 	return nil
 }
 
 func ensureK8sOnlyBasicPrerequisites(cmd *cobra.Command) error {
-	state := store.Load()
+	state := store.load()
 	if !isTimestampExpired(state) && state.KubectlInstalled {
 		logging.Info("Skipping basic checks; cached kubectl prerequisite is fresh.")
 		return nil
@@ -369,7 +369,7 @@ func ensureK8sOnlyBasicPrerequisites(cmd *cobra.Command) error {
 	if state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 	return nil
 }
 

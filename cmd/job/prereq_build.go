@@ -153,7 +153,7 @@ func resetProjectScopedPrereqState(state prereqState, effectiveProject string) p
 }
 
 func ensureGARBuildPrerequisites(cmd *cobra.Command, effectiveProject, registry string) error {
-	state := store.Load()
+	state := store.load()
 
 	// The Docker config is a local file and the registry depends on the target region,
 	// so it is read on every build; only the Artifact Registry API lookup is cached.
@@ -191,7 +191,7 @@ func ensureGARBuildPrerequisites(cmd *cobra.Command, effectiveProject, registry 
 	if checkedAuth || state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 
 	logging.Info("Prerequisites checked successfully.")
 	return nil

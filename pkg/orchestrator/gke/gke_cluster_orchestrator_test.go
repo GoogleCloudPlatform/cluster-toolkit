@@ -180,6 +180,78 @@ func TestDescribeEnvironment_RegionalFallbackAndTimeout(t *testing.T) {
 	})
 }
 
+func TestDescribeEnvironment_BothZoneAndFallbackFail(t *testing.T) {
+	tests := []struct {
+		name        string
+		location    string
+		zoneRes     shell.CommandResult
+		regionRes   shell.CommandResult
+		wantSubstrs []string
+	}{
+		{
+			name:        "both 404 preserves zone stderr",
+			location:    "us-central1-a",
+			zoneRes:     shell.CommandResult{ExitCode: 1, Stderr: "zone 404 not found"},
+			regionRes:   shell.CommandResult{ExitCode: 1, Stderr: "region 404 not found"},
+			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "zone 404 not found"},
+		},
+		{
+			name:        "fallback empty stderr with Err surfaces Err",
+			location:    "us-central1-a",
+			zoneRes:     shell.CommandResult{ExitCode: 1, Stderr: "zone 404 not found"},
+			regionRes:   shell.CommandResult{ExitCode: 2, Err: errors.New("fallback exit status 2")},
+			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "fallback exit status 2"},
+		},
+		{
+			name:        "zone empty stderr with Err and fallback 404 surfaces zone Err",
+			location:    "us-central1-a",
+			zoneRes:     shell.CommandResult{ExitCode: 1, Err: errors.New("zone exit status 1")},
+			regionRes:   shell.CommandResult{ExitCode: 1, Stderr: "region 404 not found"},
+			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "zone exit status 1"},
+		},
+		{
+			name:        "regional failure with empty stderr surfaces Err",
+			location:    "us-central1",
+			regionRes:   shell.CommandResult{ExitCode: 1, Err: errors.New("regional exit status 1")},
+			wantSubstrs: []string{"gcloud container clusters describe failed:", "regional exit status 1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			responses := map[string][]shell.CommandResult{
+				"gcloud container clusters describe cluster-1 --location=us-central1 --project test-project --format=yaml": {tc.regionRes},
+			}
+			if tc.location != "us-central1" {
+				responses["gcloud container clusters describe cluster-1 --location="+tc.location+" --project test-project --format=yaml"] = []shell.CommandResult{tc.zoneRes}
+			}
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
+			_, err := orc.DescribeEnvironment("cluster-1", orchestrator.ListOptions{ClusterLocation: tc.location, ProjectID: "test-project"})
+			if err == nil {
+				t.Fatalf("DescribeEnvironment() err = nil, want error containing %v", tc.wantSubstrs)
+			}
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(err.Error(), sub) {
+					t.Errorf("DescribeEnvironment() err = %q, want substring %q", err.Error(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestListEnvironments_EmptyStderrUsesErr(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters list --project test-project": {
+			{ExitCode: 1, Err: errors.New("exit status 1")},
+		},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	_, err := orc.ListEnvironments(orchestrator.ListOptions{ProjectID: "test-project"})
+	if err == nil || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("ListEnvironments() err = %v, want error containing %q", err, "exit status 1")
+	}
+}
+
 func TestListVolumes_PinsNamedCluster(t *testing.T) {
 	const pvcCmd = "kubectl --context " + k8stest.TestContext + " get pvc --all-namespaces -l ghpc_role=file-system -o json"
 	const describeCmd = "gcloud container clusters describe " + testCluster + " --location " + testLocation + " --project " + testProject + " --format=json"

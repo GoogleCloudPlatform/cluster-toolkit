@@ -146,7 +146,7 @@ func (c *Client) cancelFallbackOrReportNotFound(req cancelFallbackRequest) error
 		c.reclaimStorageGatewaysForWorkload(req.namespace, req.name, req.ownClaims, false, req.extraPrefixes)
 	} else {
 		logging.Info("Standalone batch/v1 Job '%s' was not found in namespace '%s' (%s is set; JobSets were not considered). Checking for unused storage gateways...", req.name, req.namespace, DisableJobSetEnvVar)
-		// DeleteJobSet was not attempted (e.g. GCLUSTER_DISABLE_JOBSET=1), so a live JobSet
+		// JobSet deletion was not attempted (e.g. GCLUSTER_DISABLE_JOBSET=1), so a live JobSet
 		// with the same name may still exist; do not exempt it from grace-period or consumer checks.
 		c.reclaimStorageGatewaysForWorkload(req.namespace, "", nil, true, req.extraPrefixes)
 	}

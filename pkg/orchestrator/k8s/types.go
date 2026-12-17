@@ -441,6 +441,7 @@ type ManifestOptions struct {
 	TtlSecondsAfterFinished       int
 	TerminationGracePeriodSeconds int
 	NodeSelector                  string
+	NodeConstraint                map[string]string
 	Affinity                      string
 	PodFailurePolicy              string
 	ImagePullSecrets              string

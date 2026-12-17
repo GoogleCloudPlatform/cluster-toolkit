@@ -724,7 +724,7 @@ func getMultiplier(key string, m config.Module, bp config.Blueprint) int {
 	return 1
 }
 
-// Logic taken from pkg/config/hardware.go.
+// Logic taken from pkg/hardware/hardware.go.
 func getTPUNodeCount(m config.Module, bp config.Blueprint, topMachineType string) (int, bool) {
 	if !hardware.IsTPU(topMachineType) {
 		return 0, false

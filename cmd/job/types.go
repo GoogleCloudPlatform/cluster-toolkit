@@ -51,8 +51,8 @@ type prereqState struct {
 
 // prereqStore loads and persists CLI prerequisite check state.
 type prereqStore interface {
-	Load() prereqState
-	Save(prereqState)
+	load() prereqState
+	save(prereqState)
 }
 
 // filePrereqStore persists prereqState as JSON under the user's home directory.

@@ -141,7 +141,7 @@ func TestLoadPrereqState_Success(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded := store.Load()
+	loaded := store.load()
 	if !loaded.GCloudSDKInstalled {
 		t.Errorf("expected loaded state to be true for GCloudSDKInstalled, got false")
 	}
@@ -168,7 +168,7 @@ func TestSavePrereqState_Success(t *testing.T) {
 		LastCheckedTimestamp: time.Now(),
 	}
 
-	store.Save(state)
+	store.save(state)
 
 	stateDir := filepath.Join(tempDir, stateDirName)
 	statePath := filepath.Join(stateDir, stateFileName)
@@ -214,7 +214,7 @@ func TestLoadPrereqState_CorruptedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	loaded := store.Load()
+	loaded := store.load()
 	if loaded.GCloudSDKInstalled {
 		t.Errorf("expected empty state for corrupted file, got GCloudSDKInstalled=true")
 	}
@@ -248,7 +248,7 @@ func TestSavePrereqState_WriteError(t *testing.T) {
 	}
 
 	// This should log an error but not panic
-	store.Save(state)
+	store.save(state)
 }
 
 func TestEnsureGCloudSDKInstalled_Success(t *testing.T) {
@@ -645,7 +645,7 @@ func TestEnsureBasicPrerequisites_SaveState(t *testing.T) {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
 
-	state := store.Load()
+	state := store.load()
 	if !state.GCloudSDKInstalled {
 		t.Error("expected GCloudSDKInstalled to be true")
 	}
@@ -722,7 +722,7 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 	}
 	cmd := &cobra.Command{}
 	tenHoursAgo := time.Now().Add(-10 * time.Hour).Round(time.Second)
-	store.Save(prereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -740,7 +740,7 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 	if len(*executed) != 1 || !strings.HasPrefix((*executed)[0], "kubectl version") || adcCalls != 0 {
 		t.Fatalf("TypeK8s executed = %v (adcCalls=%d), want only kubectl version", *executed, adcCalls)
 	}
-	saved := store.Load()
+	saved := store.load()
 	if !saved.LastCheckedTimestamp.Equal(tenHoursAgo) {
 		t.Fatalf("TypeK8s LastCheckedTimestamp = %v, want %v", saved.LastCheckedTimestamp, tenHoursAgo)
 	}
@@ -772,7 +772,7 @@ func assertUnexpiredCrossProjectGKEPrereqs(t *testing.T, cmd *cobra.Command, exe
 	if !slices.Equal(*executed, []string{"gcloud projects describe gke-proj-b"}) || *adcCalls != 0 {
 		t.Fatalf("cross-project GKE executed = %v (adcCalls=%d), want only [gcloud projects describe gke-proj-b] and 0 ADC calls", *executed, *adcCalls)
 	}
-	saved := store.Load()
+	saved := store.load()
 	if !saved.ArtifactRegistryAPIEnabled || saved.LastCheckedARProjectID != "ar-proj-1" || saved.LastCheckedProjectID != "gke-proj-b" || !saved.LastCheckedTimestamp.Equal(tenHoursAgo) {
 		t.Fatalf("cross-project GKE state = %+v, want LastCheckedARProjectID=\"ar-proj-1\" and timestamp=%v preserved", saved, tenHoursAgo)
 	}
@@ -786,7 +786,7 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 		return ""
 	}
 	cmd := &cobra.Command{}
-	store.Save(prereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -802,7 +802,7 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 	if err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeK8s, ""); err != nil {
 		t.Fatalf("ensureBasicPrerequisitesFor(TypeK8s) after expiry err = %v, want nil", err)
 	}
-	savedAfterK8s := store.Load()
+	savedAfterK8s := store.load()
 	cleared := savedAfterK8s
 	cleared.LastCheckedTimestamp = time.Time{}
 	if cleared != (prereqState{KubectlInstalled: true}) || isTimestampExpired(savedAfterK8s) {

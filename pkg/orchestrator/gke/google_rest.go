@@ -537,7 +537,8 @@ func formatInProcessFallbackCause(err error) string {
 	if errors.As(err, &statusErr) {
 		return statusErr.Error()
 	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
 		var parts []string
 		for _, sub := range joined.Unwrap() {
 			if sub == nil || errors.Is(sub, errGKEAPIFallbackToGCloud) {

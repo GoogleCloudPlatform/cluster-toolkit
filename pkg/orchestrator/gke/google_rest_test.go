@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"io"
 	"net"
@@ -744,5 +745,9 @@ func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
 	joined := errors.Join(errGKEAPIFallbackToGCloud, errors.New("oauth2: token expired"))
 	if got := formatInProcessFallbackCause(joined); got != "oauth2: token expired" {
 		t.Errorf("joined = %q, want %q", got, "oauth2: token expired")
+	}
+	wrapped := fmt.Errorf("outer: %w", joined)
+	if got := formatInProcessFallbackCause(wrapped); got != "oauth2: token expired" {
+		t.Errorf("wrapped joined = %q, want %q", got, "oauth2: token expired")
 	}
 }

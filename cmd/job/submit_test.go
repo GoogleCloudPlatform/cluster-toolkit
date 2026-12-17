@@ -468,7 +468,7 @@ type mockPrereqStore struct {
 	State prereqState
 }
 
-func (m *mockPrereqStore) Load() prereqState {
+func (m *mockPrereqStore) load() prereqState {
 	state := m.State
 	if state.LastCheckedProjectID == "" {
 		state.LastCheckedProjectID = "test-project"
@@ -487,7 +487,7 @@ func (m *mockPrereqStore) Load() prereqState {
 	return state
 }
 
-func (m *mockPrereqStore) Save(state prereqState) {
+func (m *mockPrereqStore) save(state prereqState) {
 	m.State = state
 }
 

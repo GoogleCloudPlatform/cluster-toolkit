@@ -51,12 +51,12 @@ const (
 )
 
 type machineTypeClient interface {
-	GetMachineType(project, zone, machineType string) (*compute.MachineType, error)
+	getMachineType(project, zone, machineType string) (*compute.MachineType, error)
 }
 
 type defaultMachineTypeClient struct{}
 
-func (c defaultMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (c defaultMachineTypeClient) getMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	return config.GetMachineType(project, zone, machineType)
 }
 
@@ -416,6 +416,9 @@ type gceResourcePolicyRaw struct {
 // isPermissionDenied returns true if the error text indicates a GCP IAM permission denial (403).
 func isPermissionDenied(errStr string) bool {
 	lower := strings.ToLower(errStr)
+	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(errStr) {
+		return false
+	}
 	return strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "permission_denied") ||
 		strings.Contains(lower, "required 'compute.") ||
@@ -615,4 +618,15 @@ type nodePoolCapacity struct {
 	gpus       int
 	tpus       int
 	nodeLabels map[string]string
+}
+
+type portForwardRestartConfig struct {
+	waitCurrent       func() error
+	startNext         func(context.Context) (func() error, error)
+	sleepFn           func(context.Context, time.Duration) error
+	nowFn             func() time.Time
+	initialBackoff    time.Duration
+	maxBackoff        time.Duration
+	healthyWindow     time.Duration
+	maxConsecFailures int
 }

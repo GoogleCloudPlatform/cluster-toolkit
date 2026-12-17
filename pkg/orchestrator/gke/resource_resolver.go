@@ -160,7 +160,7 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 
 	var lastErr error
 	for _, z := range zonesToTry {
-		mt, err := g.machineTypeClient.GetMachineType(g.projectID, z, machineType)
+		mt, err := g.machineTypeClient.getMachineType(g.projectID, z, machineType)
 		if err != nil {
 			lastErr = selectCandidateZoneErr(lastErr, err)
 			continue
@@ -371,13 +371,25 @@ func matchPoolAttachedAccelerator(np gkeJobNodePool, computeType, machineType st
 	return "", 0, false
 }
 
+func pinnedNodePool(constraints map[string]string) string {
+	pool := strings.TrimSpace(constraints[k8s.GKENodePoolLabel])
+	if pool == "" || strings.Contains(pool, "|") {
+		return ""
+	}
+	return pool
+}
+
 // attachedPoolAccelerator resolves the attached accelerator type and per-node count from
 // cluster node pool metadata when a job targets an attached-GPU pool (e.g. n1-standard-8 + nvidia-tesla-t4).
-// Active pools (node count > 0) are preferred over zero-node pools.
-func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string) (string, int, bool) {
+// When nodePool is non-empty, only that named pool is considered; otherwise active pools
+// (node count > 0) are preferred over zero-node pools.
+func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType, nodePool string) (string, int, bool) {
 	var fallbackType string
 	var fallbackCount int
 	for _, np := range g.clusterDesc.NodePools {
+		if nodePool != "" && !strings.EqualFold(np.Name, nodePool) {
+			continue
+		}
 		accType, count, ok := matchPoolAttachedAccelerator(np, computeType, machineType)
 		if !ok {
 			continue
@@ -403,7 +415,7 @@ func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions,
 	if len(cap.Accelerators) > 0 {
 		return cap.Accelerators[0].Count, mapped, nil
 	}
-	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType); ok {
+	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType, pinnedNodePool(opts.NodeConstraint)); ok {
 		lowerMapped := strings.ToLower(mapped)
 		if !strings.Contains(lowerMapped, "nvidia") && !strings.Contains(lowerMapped, "tpu") {
 			mapped = attachedType

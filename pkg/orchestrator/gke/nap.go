@@ -194,7 +194,7 @@ func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, pro
 	listCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
 	if listCmd.ExitCode != 0 || listCmd.Err != nil {
 		stderr := shell.CmdErrorText(listCmd)
-		if isPermissionDenied(strings.ToLower(stderr)) {
+		if isPermissionDenied(stderr) {
 			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, stderr)
 			return nil
 		}

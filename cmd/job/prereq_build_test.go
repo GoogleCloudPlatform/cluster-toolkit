@@ -181,7 +181,7 @@ func TestEnsureBuildPrerequisites_FreshState(t *testing.T) {
 				writeDockerConfig(t, tt.dockerRegistry)
 			}
 
-			store.Save(prereqState{
+			store.save(prereqState{
 				GCloudSDKInstalled:           true,
 				GCloudProjectConfigured:      true,
 				GCloudAuthenticated:          true,
@@ -224,7 +224,7 @@ func TestEnsureBuildPrerequisites_ExplicitGARSkipsGKEAuthPluginAndPreservesCache
 	}
 
 	// Pre-populate unexpired GKE tool states for cluster-proj; switching to gar-build-proj must preserve them.
-	store.Save(prereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudAuthenticated:          true,
 		ADCConfigured:                true,
@@ -244,7 +244,7 @@ func TestEnsureBuildPrerequisites_ExplicitGARSkipsGKEAuthPluginAndPreservesCache
 	if !ranArtifactRegistryCheck(*executed) {
 		t.Errorf("expected Artifact Registry API check against gar-build-proj, executed = %v", *executed)
 	}
-	saved := store.Load()
+	saved := store.load()
 	if !saved.KubectlInstalled || !saved.GKEGCloudAuthPluginInstalled {
 		t.Fatalf("expected project switch to preserve unexpired KubectlInstalled and GKEGCloudAuthPluginInstalled, got %+v", saved)
 	}
@@ -264,7 +264,7 @@ func TestEnsureBuildPrerequisites_ExplicitGARSkipsGKEAuthPluginAndPreservesCache
 	}
 
 	// Verify an expired (>24h) state re-runs 'gcloud version' and surfaces the SDK install hint when gcloud is missing.
-	store.Save(prereqState{
+	store.save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudAuthenticated:          true,
 		ADCConfigured:                true,
@@ -391,7 +391,7 @@ func TestCrossProjectGARAndBasicPrerequisites_NoCacheThrashing(t *testing.T) {
 		t.Fatalf("expected Artifact Registry check for gar-build-proj on first build, executed=%v", *executed)
 	}
 
-	saved := store.Load()
+	saved := store.load()
 	if saved.LastCheckedProjectID != "cluster-proj" || !saved.GCloudProjectConfigured || saved.LastCheckedARProjectID != "gar-build-proj" {
 		t.Fatalf("expected both cluster and AR projects cached independently, got %+v", saved)
 	}

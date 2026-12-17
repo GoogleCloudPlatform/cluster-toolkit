@@ -21,23 +21,17 @@ import (
 )
 
 // MockHTTPClient implements k8s.HTTPClient for tests. When GetFunc is nil, Get
-// returns a 200 OK response containing DefaultBody (or a minimal ConfigMap YAML
-// if DefaultBody is empty).
+// returns a 200 OK response containing a minimal ConfigMap YAML.
 type MockHTTPClient struct {
-	GetFunc     func(url string) (*http.Response, error)
-	DefaultBody string
+	GetFunc func(url string) (*http.Response, error)
 }
 
 func (m *MockHTTPClient) Get(url string) (*http.Response, error) {
 	if m.GetFunc != nil {
 		return m.GetFunc(url)
 	}
-	body := m.DefaultBody
-	if body == "" {
-		body = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n"
-	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(body)),
+		Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n")),
 	}, nil
 }

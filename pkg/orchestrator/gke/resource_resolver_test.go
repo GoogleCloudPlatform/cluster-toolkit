@@ -651,7 +651,7 @@ type MockMachineTypeClient struct {
 	Executor k8s.Executor
 }
 
-func (m *MockMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (m *MockMachineTypeClient) getMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	if m.FailAll {
 		return nil, fmt.Errorf("resource not found")
 	}
@@ -1106,7 +1106,7 @@ type ZoneSelectiveMockMachineTypeClient struct {
 	MT          *compute.MachineType
 }
 
-func (m *ZoneSelectiveMockMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (m *ZoneSelectiveMockMachineTypeClient) getMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	if zone != m.AllowedZone {
 		return nil, fmt.Errorf("machine type not found in zone %s", zone)
 	}
@@ -3584,4 +3584,96 @@ func TestAttachedGPU_PreservesBuiltInGPUShape(t *testing.T) {
 	if err != nil || gpu != "1" {
 		t.Fatalf("calculateResourceLimits() = (gpu=%q, err=%v), want 1", gpu, err)
 	}
+}
+
+func TestAttachedGPU_PinnedNodePoolAndFallbacks(t *testing.T) {
+	t.Parallel()
+	n1MT := &compute.MachineType{Name: "n1-standard-8", GuestCpus: 8, MemoryMb: 30720}
+
+	t.Run("pinned gke-nodepool disambiguates 1x vs 4x active attached-GPU pools", func(t *testing.T) {
+		t.Parallel()
+		orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+			{
+				Name:             "t4-1x",
+				InitialNodeCount: 2,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}},
+				},
+			},
+			{
+				Name:             "t4-4x",
+				InitialNodeCount: 2,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+				},
+			},
+		}, n1MT)
+		_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "nvidia-tesla-t4",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+			NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "t4-4x"},
+		}, k8s.JobProfile{})
+		if err != nil || gpu != "4" {
+			t.Fatalf("pinned calculateResourceLimits() = (gpu=%q, err=%v), want 4 from t4-4x", gpu, err)
+		}
+		// Pipe-delimited multi-pool affinity skips single-pool pinning and selects the active pool.
+		_, _, gpuPipe, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "nvidia-tesla-t4",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+			NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "t4-1x|t4-4x"},
+		}, k8s.JobProfile{})
+		if err != nil || gpuPipe != "1" {
+			t.Fatalf("pipe-delimited calculateResourceLimits() = (gpu=%q, err=%v), want 1", gpuPipe, err)
+		}
+	})
+
+	t.Run("falls back to zero-node pool when no active pool exists", func(t *testing.T) {
+		t.Parallel()
+		orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+			{
+				Name:             "scaled-zero-t4",
+				InitialNodeCount: 0,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+				},
+			},
+		}, n1MT)
+		_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "nvidia-tesla-t4",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+		}, k8s.JobProfile{})
+		if err != nil || gpu != "4" {
+			t.Fatalf("zero-node fallback calculateResourceLimits() = (gpu=%q, err=%v), want 4", gpu, err)
+		}
+	})
+
+	t.Run("falls back to attachedType when mapped label lacks nvidia or tpu", func(t *testing.T) {
+		t.Parallel()
+		orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+			{
+				Name:             "t4-2x",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}},
+				},
+			},
+		}, n1MT)
+		// ComputeType is the host machine type, so GenerateGKENodeSelectorLabel returns "n1-standard-8"
+		// (neither "nvidia" nor "tpu"); resolveAcceleratorLimitCount must adopt attachedType.
+		_, _, gpu, tpu, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "n1-standard-8",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+		}, k8s.JobProfile{})
+		if err != nil || gpu != "2" || tpu != "" {
+			t.Fatalf("machine-type ComputeType calculateResourceLimits() = (gpu=%q, tpu=%q, err=%v), want gpu=2", gpu, tpu, err)
+		}
+	})
 }

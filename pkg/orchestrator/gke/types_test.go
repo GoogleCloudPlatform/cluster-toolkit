@@ -127,6 +127,16 @@ func TestIsPermissionDenied(t *testing.T) {
 			expected: false,
 		},
 		{
+			name:     "Metadata server 403 returns false",
+			errStr:   "ERROR: (gcloud.compute.reservations.describe) GET http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+			expected: false,
+		},
+		{
+			name:     "Unauthenticated gcloud error with 403 returns false",
+			errStr:   "ERROR: (gcloud.compute.reservations.describe) You do not currently have an active account selected. 403 Forbidden",
+			expected: false,
+		},
+		{
 			name:     "Empty error returns false",
 			errStr:   "",
 			expected: false,

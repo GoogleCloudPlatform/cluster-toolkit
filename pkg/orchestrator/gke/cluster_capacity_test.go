@@ -647,7 +647,7 @@ type countingMachineTypeClient struct {
 	lookup func(project, zone, machineType string) (*compute.MachineType, error)
 }
 
-func (c *countingMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (c *countingMachineTypeClient) getMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	c.total.Add(1)
 	c.mu.Lock()
 	if c.calls == nil {

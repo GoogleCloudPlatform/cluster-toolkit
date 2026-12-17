@@ -32,7 +32,7 @@ func (g *GKEOrchestrator) ListEnvironments(opts orchestrator.ListOptions) ([]orc
 		return nil, err
 	}
 	if result.ExitCode != 0 {
-		return nil, fmt.Errorf("gcloud container clusters list failed: %s", result.Stderr)
+		return nil, fmt.Errorf("gcloud container clusters list failed: %s", shell.CmdErrorText(result))
 	}
 
 	var clusters []orchestrator.ClusterStatus
@@ -77,7 +77,7 @@ func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.Lis
 	}
 	region := shell.ExtractRegion(loc)
 	if region == loc {
-		return "", fmt.Errorf("gcloud container clusters describe failed: %s", result.Stderr)
+		return "", fmt.Errorf("gcloud container clusters describe failed: %s", shell.CmdErrorText(result))
 	}
 	logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", loc, region)
 	fallbackRes := g.runGCloudDescribeClusterYAML(name, region, opts.ProjectID)
@@ -85,9 +85,9 @@ func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.Lis
 		return "", err
 	}
 	if fallbackRes.ExitCode != 0 {
-		detail := result.Stderr
-		if !isGCloudNotFound(fallbackRes.Stderr) && strings.TrimSpace(fallbackRes.Stderr) != "" {
-			detail = fallbackRes.Stderr
+		detail := shell.CmdErrorText(result)
+		if fallbackDetail := shell.CmdErrorText(fallbackRes); !isGCloudNotFound(fallbackDetail) {
+			detail = fallbackDetail
 		}
 		return "", fmt.Errorf("gcloud container clusters describe failed in zone %s and fallback region %s: %s", loc, region, detail)
 	}

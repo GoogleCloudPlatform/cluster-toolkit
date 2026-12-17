@@ -2005,7 +2005,7 @@ func TestExtractProjectIDFromContext(t *testing.T) {
 }
 
 func TestHasMissingPathExecBinary_AfterProbeAuth(t *testing.T) {
-	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", gkeAuthPluginBinary)
+	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", k8s.GKEAuthPluginBinary)
 	cfg := k8stest.KubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
 		APIVersion:      "client.authentication.k8s.io/v1beta1",
 		Command:         missingBin,

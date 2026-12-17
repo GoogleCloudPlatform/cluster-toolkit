@@ -1659,21 +1659,23 @@ func TestKeepPortForwardAliveWith_BackoffAndCap(t *testing.T) {
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
 
-		keepPortForwardAliveWith(
-			context.Background(),
-			func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
-			func(context.Context) (func() error, error) {
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
 				restarts++
 				return func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") }, nil
 			},
-			func(_ context.Context, d time.Duration) error {
+			sleepFn: func(_ context.Context, d time.Duration) error {
 				sleeps = append(sleeps, d)
 				now = now.Add(d)
 				return nil
 			},
-			func() time.Time { return now },
-			500*time.Millisecond, 10*time.Second, 5*time.Second, 10,
-		)
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 10,
+		})
 		restore()
 		_, warnOut := snap()
 		wantSleeps := []time.Duration{
@@ -1706,21 +1708,54 @@ func TestKeepPortForwardAliveWith_BackoffAndCap(t *testing.T) {
 			idx++
 			return nil
 		}
-		keepPortForwardAliveWith(
-			ctx,
-			waitFn,
-			func(context.Context) (func() error, error) { return waitFn, nil },
-			func(_ context.Context, d time.Duration) error {
+		keepPortForwardAliveWith(ctx, portForwardRestartConfig{
+			waitCurrent: waitFn,
+			startNext:   func(context.Context) (func() error, error) { return waitFn, nil },
+			sleepFn: func(_ context.Context, d time.Duration) error {
 				sleeps = append(sleeps, d)
 				now = now.Add(d)
 				return nil
 			},
-			func() time.Time { return now },
-			500*time.Millisecond, 10*time.Second, 5*time.Second, 3,
-		)
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 3,
+		})
 		wantSleeps := []time.Duration{500 * time.Millisecond, 1 * time.Second, 500 * time.Millisecond, 1 * time.Second}
 		if !slices.Equal(sleeps, wantSleeps) {
 			t.Errorf("sleeps = %v, want %v (reset after 10s healthy run)", sleeps, wantSleeps)
 		}
 	})
+}
+
+func TestKeepPortForwardAliveWith_InitialHealthyRun(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var sleeps []time.Duration
+	restarts := 0
+	keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+		// Initial port-forward stays up past healthyWindow before exiting; must not count as a failure.
+		waitCurrent: func() error { now = now.Add(10 * time.Second); return nil },
+		startNext: func(context.Context) (func() error, error) {
+			restarts++
+			return func() error { now = now.Add(100 * time.Millisecond); return errors.New("exit 1") }, nil
+		},
+		sleepFn: func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			now = now.Add(d)
+			return nil
+		},
+		nowFn:             func() time.Time { return now },
+		initialBackoff:    500 * time.Millisecond,
+		maxBackoff:        10 * time.Second,
+		healthyWindow:     5 * time.Second,
+		maxConsecFailures: 2,
+	})
+	wantSleeps := []time.Duration{500 * time.Millisecond, 1 * time.Second}
+	if !slices.Equal(sleeps, wantSleeps) {
+		t.Errorf("sleeps = %v, want %v (initial healthy run should not count toward consecutive failures)", sleeps, wantSleeps)
+	}
+	if restarts != 2 {
+		t.Errorf("restarts = %d, want 2", restarts)
+	}
 }
