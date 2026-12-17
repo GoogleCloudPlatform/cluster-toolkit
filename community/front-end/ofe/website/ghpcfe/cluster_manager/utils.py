@@ -120,14 +120,9 @@ def write_credentials_file(path, content):
     write_private_file(path, content)
 
 
-# Keep resource directory patterns aligned with TERRAFORM_STATE_PREFIXES below.
-_PRIVATE_FILE_PATTERNS = (
-    ("clusters", "cluster_*", ("cloud_credentials", "cluster.yaml")),
-    ("fs", "fs_*", ("cloud_credentials",)),
-    ("vpcs", "vpc_*", ("cloud_credentials",)),
-    ("workbenches", "workbench_*", ("cloud_credentials",)),
-    ("images", "image_*", ("cloud_credentials",)),
-)
+_EXTRA_PRIVATE_FILES = {
+    "cluster": ("cluster.yaml",),
+}
 
 _WEBSITE_PRIVATE_FILES = (
     "db.sqlite3",
@@ -137,10 +132,10 @@ _WEBSITE_PRIVATE_FILES = (
 )
 
 
-def _tighten_private_file(target, flags):
+def _tighten_private_file(target, flags, dir_fd=None, display_path=None):
     fd = None
     try:
-        fd = os.open(target, flags)
+        fd = os.open(target, flags, dir_fd=dir_fd)
         st = os.fstat(fd)
         if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o077):
             os.fchmod(fd, 0o600)
@@ -148,7 +143,9 @@ def _tighten_private_file(target, flags):
         return
     except OSError as err:
         logger.warning(
-            "Failed to tighten permissions on %s: %s", target, err
+            "Failed to tighten permissions on %s: %s",
+            display_path if display_path is not None else target,
+            err,
         )
     finally:
         if fd is not None:
@@ -156,22 +153,48 @@ def _tighten_private_file(target, flags):
 
 
 def tighten_existing_private_files(base_dir):
-    """Tighten permissions on existing private config, DB, and credential files to 0600."""
+    """Tighten permissions on existing private dirs (0700) and config/DB/credential files (0600)."""
     root = Path(base_dir)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
-    for subdir, pattern, filenames in _PRIVATE_FILE_PATTERNS:
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for kind, template in TERRAFORM_STATE_PREFIXES.items():
+        subdir, pattern = template.format(id="*").split("/", 1)
+        filenames = ("cloud_credentials",) + _EXTRA_PRIVATE_FILES.get(kind, ())
         parent = root / subdir
         if parent.is_symlink() or not parent.is_dir():
             continue
         for entry in parent.glob(pattern):
             if entry.is_symlink() or not entry.is_dir():
                 continue
-            for filename in filenames:
-                _tighten_private_file(entry / filename, flags)
+            dir_fd = None
+            try:
+                dir_fd = os.open(entry, dir_flags)
+                if stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+                    os.fchmod(dir_fd, 0o700)
+                for filename in filenames:
+                    _tighten_private_file(
+                        filename,
+                        flags,
+                        dir_fd=dir_fd,
+                        display_path=entry / filename,
+                    )
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                logger.warning(
+                    "Failed to tighten permissions on %s: %s", entry, err
+                )
+            finally:
+                if dir_fd is not None:
+                    os.close(dir_fd)
 
     website_dir = root / "website"
     if not website_dir.is_symlink() and website_dir.is_dir():

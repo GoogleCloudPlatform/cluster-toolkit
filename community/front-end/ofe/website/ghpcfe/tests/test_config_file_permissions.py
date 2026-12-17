@@ -18,6 +18,7 @@ Importable without Django so root pytest/unittest runs these tests directly.
 """
 
 import ast
+import errno
 import importlib.util
 import os
 import shutil
@@ -135,13 +136,17 @@ class SecretKeyFilePermissionsTests(unittest.TestCase):
             target.write_text("outside-secret", encoding="utf-8")
             live_link = Path(tmpdir) / "live_link"
             live_link.symlink_to(target)
-            with self.assertRaises(OSError):
+            with self.assertRaises(OSError) as live_ctx:
                 mod._load_or_create_secret_key(live_link)
+            if hasattr(os, "O_NOFOLLOW"):
+                self.assertEqual(live_ctx.exception.errno, errno.ELOOP)
 
             dangling_link = Path(tmpdir) / "dangling_link"
             dangling_link.symlink_to(Path(tmpdir) / "missing_target")
-            with self.assertRaises(OSError):
+            with self.assertRaises(OSError) as dangling_ctx:
                 mod._load_or_create_secret_key(dangling_link)
+            if hasattr(os, "O_NOFOLLOW"):
+                self.assertEqual(dangling_ctx.exception.errno, errno.ELOOP)
             self.assertFalse((Path(tmpdir) / "missing_target").exists())
 
             dir_path = Path(tmpdir) / "secret_dir"
@@ -211,11 +216,22 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
                 base / "images" / "image_5" / "cloud_credentials",
                 base / "website" / "db.sqlite3",
                 base / "website" / "db.sqlite3-wal",
+                base / "website" / "db.sqlite3-shm",
+                base / "website" / "db.sqlite3-journal",
+            ]
+            resource_dirs = [
+                base / "clusters" / "cluster_1",
+                base / "fs" / "fs_2",
+                base / "vpcs" / "vpc_3",
+                base / "workbenches" / "workbench_4",
+                base / "images" / "image_5",
             ]
             for path in targets:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("secret", encoding="utf-8")
                 os.chmod(path, 0o644)
+            for rdir in resource_dirs:
+                os.chmod(rdir, 0o755)
 
             unrelated = base / "clusters" / "cluster_1" / "README.txt"
             unrelated.write_text("keep", encoding="utf-8")
@@ -245,6 +261,12 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
                     stat.S_IMODE(path.stat().st_mode),
                     0o600,
                     f"{path} should be tightened to 0600",
+                )
+            for rdir in resource_dirs:
+                self.assertEqual(
+                    stat.S_IMODE(rdir.stat().st_mode),
+                    0o700,
+                    f"{rdir} should be tightened to 0700",
                 )
             self.assertEqual(stat.S_IMODE(unrelated.stat().st_mode), 0o644)
             self.assertEqual(stat.S_IMODE(ext_file.stat().st_mode), 0o644)
@@ -334,13 +356,20 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
             self.assertEqual(events, ["c2.startup", "c2.logs"])
             self.assertIn("configuration.yaml", warn_logs.output[0])
 
-    def test_startup_sh_sets_umask_077_on_supervisord_program(self):
+    def test_startup_sh_and_asgi_set_umask_077(self):
         src = STARTUP_SH.read_text(encoding="utf-8")
+        self.assertIn("(umask 077 && python manage.py migrate)", src)
         self.assertIn("chmod 600 db.sqlite3", src)
         start = src.index("[program:gcluster-uvicorn-background]")
         end = src.index("/etc/supervisord.d/gcluster.ini", start)
         block = src[start:end]
         self.assertIn("umask=077", block)
+
+        asgi_src = (WEBSITE_DIR / "website" / "asgi.py").read_text(encoding="utf-8")
+        self.assertLess(
+            asgi_src.index("os.umask(0o077)"),
+            asgi_src.index("get_asgi_application()"),
+        )
 
 
 if __name__ == "__main__":
