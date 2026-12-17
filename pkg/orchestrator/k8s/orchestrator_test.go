@@ -2970,7 +2970,7 @@ func TestOrchestrator_ValidateClusterState_PriorityClassBeforeAddons(t *testing.
 	}
 }
 
-func newLiveSubmitTestOrc(withJobSet bool, dyn *k8stest.VersionTrackingDynamicClient, extraCmds map[string][]shell.CommandResult) (*Orchestrator, *k8stest.MockKubeClient) {
+func newLiveSubmitTestOrc(withJobSet bool, dyn *k8stest.VersionTrackingDynamicClient, extraCmds map[string][]shell.CommandResult) (*Orchestrator, *k8stest.MockKubeClient, *k8stest.MockExecutor) {
 	objs := map[string][]unstructured.Unstructured{
 		"namespaces": {k8stest.NamespaceObject("ml")},
 		"nodes": {makeNode("cpu-0", map[string]string{
@@ -2998,7 +2998,7 @@ func newLiveSubmitTestOrc(withJobSet bool, dyn *k8stest.VersionTrackingDynamicCl
 		o.client.DynClient = dyn
 		o.client.IsInteractiveFunc = func() bool { return false }
 	})
-	return orc, kc
+	return orc, kc, mockExec
 }
 
 func TestOrchestrator_SubmitJob_LiveTier2ConflictAndAwait(t *testing.T) {
@@ -3020,7 +3020,7 @@ func TestOrchestrator_SubmitJob_LiveTier2ConflictAndAwait(t *testing.T) {
 				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
 			},
 		}
-		orc, kc := newLiveSubmitTestOrc(true, dyn, nil)
+		orc, kc, _ := newLiveSubmitTestOrc(true, dyn, nil)
 		err := orc.SubmitJob(orchestrator.JobDefinition{
 			WorkloadName: "dup-job",
 			ClusterName:  "live-ctx",
@@ -3040,7 +3040,7 @@ func TestOrchestrator_SubmitJob_LiveTier2ConflictAndAwait(t *testing.T) {
 
 	t.Run("live_apply_and_await_completion", func(t *testing.T) {
 		dyn := &k8stest.VersionTrackingDynamicClient{}
-		orc, kc := newLiveSubmitTestOrc(true, dyn, map[string][]shell.CommandResult{
+		orc, kc, mockExec := newLiveSubmitTestOrc(true, dyn, map[string][]shell.CommandResult{
 			"kubectl get jobsets.jobset.x-k8s.io live-js -n ml": {{ExitCode: 0, Stdout: "Completed\tFalse\tmain\n1\t1\t1\n"}},
 		})
 		err := orc.SubmitJob(orchestrator.JobDefinition{
@@ -3059,6 +3059,9 @@ func TestOrchestrator_SubmitJob_LiveTier2ConflictAndAwait(t *testing.T) {
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].GVR != JobSetGVR || kc.Applied[0].Namespace != "ml" || kc.Applied[0].Object.GetName() != "live-js" {
 			t.Fatalf("Applied = %+v, want single JobSet live-js in ml", kc.Applied)
+		}
+		if !slices.ContainsFunc(mockExec.Calls, func(c string) bool { return strings.Contains(c, "get jobsets.jobset.x-k8s.io live-js -n ml") }) {
+			t.Errorf("AwaitCompletion did not poll JobSet status; calls=%v", mockExec.Calls)
 		}
 	})
 }
@@ -3104,7 +3107,7 @@ func TestOrchestrator_SubmitJob_LiveTier3OwnerRef(t *testing.T) {
 	var patchBody string
 	dyn := newTier3OwnerRefDynamicClient(&appliedJob, &appliedSvc, &patched, &patchBody)
 	batchJobJSON := `{"metadata":{"name":"live-t3","labels":{"` + WorkloadLabel + `":"live-t3"}},"spec":{"parallelism":1,"template":{"spec":{"containers":[{"name":"main"}]}}},"status":{"conditions":[{"type":"Complete","status":"True"}]}}`
-	orc, kc := newLiveSubmitTestOrc(false, dyn, map[string][]shell.CommandResult{
+	orc, kc, mockExec := newLiveSubmitTestOrc(false, dyn, map[string][]shell.CommandResult{
 		"kubectl get job live-t3 -n ml -o json": {{ExitCode: 0, Stdout: batchJobJSON}},
 	})
 	var appliedGVRs []schema.GroupVersionResource
@@ -3139,11 +3142,14 @@ func TestOrchestrator_SubmitJob_LiveTier3OwnerRef(t *testing.T) {
 	if !patched || !strings.Contains(patchBody, "job-uid-123") {
 		t.Errorf("AttachBatchJobServiceOwnerRefWithTarget patch = (%v, %q), want JSON patch referencing job-uid-123", patched, patchBody)
 	}
+	if !slices.ContainsFunc(mockExec.Calls, func(c string) bool { return strings.Contains(c, "get job live-t3 -n ml -o json") }) {
+		t.Errorf("AwaitCompletion did not poll batch/v1 Job status; calls=%v", mockExec.Calls)
+	}
 }
 
 func TestOrchestrator_SubmitJob_LiveTier3PartialRollback(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	orc, kc := newLiveSubmitTestOrc(false, &k8stest.VersionTrackingDynamicClient{}, nil)
+	orc, kc, _ := newLiveSubmitTestOrc(false, &k8stest.VersionTrackingDynamicClient{}, nil)
 	kc.ApplyFunc = func(gvr schema.GroupVersionResource, _ string, obj *unstructured.Unstructured) error {
 		if gvr == ServiceGVR {
 			kc.Objects["services"] = append(kc.Objects["services"], *obj.DeepCopy())

@@ -112,7 +112,7 @@ func (c *Client) ResetSubmissionState() {
 	c.gvrCache.reset()
 }
 
-// ClusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
+// clusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
 func (c *Client) clusterKind() string {
 	return cmp.Or(strings.TrimSpace(c.Guidance.ClusterKind), "Kubernetes cluster")
 }
@@ -152,7 +152,7 @@ func (c *Client) FormatCancelCommand(name, clusterName, location, projectID, ns 
 	return fmt.Sprintf("gcluster job cancel %s%s", name, c.jobCLIFlags(clusterName, ns))
 }
 
-// WorkloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
+// workloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
 func (c *Client) workloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
 	if c.Guidance.WorkloadConsoleURL != nil {
 		return c.Guidance.WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName)
@@ -160,7 +160,7 @@ func (c *Client) workloadConsoleURL(clusterName, location, projectID, ns, worklo
 	return ""
 }
 
-// MainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
+// mainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
 func (c *Client) mainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
 	if c.Guidance.MainOnlyLogsNotice != nil {
 		return c.Guidance.MainOnlyLogsNotice(name, ns, opts, podCount, streamCount, isBatchJob)
@@ -169,7 +169,7 @@ func (c *Client) mainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptio
 	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, run '%s'.", podCount, MaxLogRequests, cmdLine)
 }
 
-// TooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
+// tooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
 func (c *Client) tooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
 	if c.Guidance.TooManyLogStreamsError != nil {
 		return c.Guidance.TooManyLogStreamsError(name, ns, opts, podCount, streamCount, isBatchJob)
@@ -182,7 +182,7 @@ func (c *Client) tooManyLogStreamsError(name, ns string, opts orchestrator.LogsO
 	return fmt.Errorf("job %q has %d pods matching logs query, which exceeds the max fetch limit (%d). Omit --main-only=false to %s only the main pod's logs, or %s all logs directly via '%s'", name, podCount, MaxLogRequests, verb, verb, cmdLine)
 }
 
-// LabelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.
+// labelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.
 func (c *Client) labelScheme() LabelScheme {
 	if c.Inventory != nil {
 		return c.Inventory.LabelScheme
