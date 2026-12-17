@@ -154,3 +154,31 @@ func (e *ExactExecutor) execute(timeout time.Duration, name string, args ...stri
 func (e *ExactExecutor) ExecuteCommandStream(name string, args ...string) error { return nil }
 
 func (e *ExactExecutor) Count(key string) int { return e.CallCount[key] }
+
+// FuncExecutor adapts a callback to shell.CommandExecutor, serializing
+// invocations so test closures that mutate local state remain race-free.
+type FuncExecutor struct {
+	mu          sync.Mutex
+	ExecuteFunc func(name string, args ...string) shell.CommandResult
+}
+
+func (f *FuncExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ExecuteFunc != nil {
+		return f.ExecuteFunc(name, args...)
+	}
+	return shell.CommandResult{ExitCode: 0}
+}
+
+func (f *FuncExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
+	return f.ExecuteCommand(name, args...)
+}
+
+func (f *FuncExecutor) ExecuteCommandStream(name string, args ...string) error {
+	res := f.ExecuteCommand(name, args...)
+	if res.ExitCode != 0 {
+		return fmt.Errorf("command failed with exit code %d: %s", res.ExitCode, res.Stderr)
+	}
+	return nil
+}

@@ -101,8 +101,8 @@ func newPathwaysAlignmentHarness(t *testing.T, cqJSON, rfListJSON string, writeF
 		}
 		return nil
 	}
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if !strings.Contains(fullCmd, "kubectl replace -f") {
 				t.Errorf("unexpected kubectl subprocess during KubeClient-backed alignment: %q", fullCmd)

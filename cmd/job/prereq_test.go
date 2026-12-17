@@ -552,54 +552,72 @@ func stubPrereqCommands(t *testing.T) *[]string {
 	return executed
 }
 
-type mockPrereqStore struct{}
-
-func (m *mockPrereqStore) Load() prereqState {
-	return prereqState{
-		LastCheckedTimestamp: time.Now().Add(-48 * time.Hour), // Stale
-	}
-}
-
-func (m *mockPrereqStore) Save(state prereqState) {}
-
-func TestEnsureBasicPrerequisites_InvalidProject(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe invalid-project":
-			return shell.CommandResult{ExitCode: 1, Stderr: "Project not found"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
+func TestEnsureBasicPrerequisites_ProjectDescribe(t *testing.T) {
+	tests := []struct {
+		name           string
+		projectID      string
+		describeStderr string
+		wantErrSubstr  string
+	}{
+		{
+			name:           "invalid project fails",
+			projectID:      "invalid-project",
+			describeStderr: "Project not found",
+			wantErrSubstr:  "project \"invalid-project\" is invalid or inaccessible",
+		},
+		{
+			name:           "restricted permissions proceeds",
+			projectID:      "restricted-project",
+			describeStderr: "ERROR: (gcloud.projects.describe) PERMISSION_DENIED: The caller does not have permission",
+		},
+		{
+			name:           "project name containing permission with NOT_FOUND fails",
+			projectID:      "my-permission-test",
+			describeStderr: "ERROR: (gcloud.projects.describe) NOT_FOUND: Project 'my-permission-test' was not found",
+			wantErrSubstr:  "NOT_FOUND",
+		},
 	}
 
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
+			origExecuteCommand := shell.ExecuteCommandWithTimeout
+			defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
+			shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
+				cmdStr := name + " " + strings.Join(args, " ")
+				switch {
+				case strings.HasPrefix(cmdStr, "gcloud auth list"):
+					return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
+				case cmdStr == "gcloud projects describe "+tc.projectID:
+					return shell.CommandResult{ExitCode: 1, Stderr: tc.describeStderr}
+				default:
+					return shell.CommandResult{ExitCode: 0}
+				}
+			}
 
-	cmd := &cobra.Command{}
-	projectID := "invalid-project"
+			origStore := store
+			defer func() { store = origStore }()
+			store = &mockPrereqStore{}
 
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	if err == nil {
-		t.Fatal("expected error because project is invalid, got nil")
-	}
+			origGetADCSetupCommand := getADCSetupCommandFunc
+			defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
+			getADCSetupCommandFunc = func() string { return "" }
 
-	expectedErrorMsg := "project \"invalid-project\" is invalid or inaccessible"
-	if !strings.Contains(err.Error(), expectedErrorMsg) {
-		t.Errorf("expected error to contain %q, but got: %v", expectedErrorMsg, err)
+			err := ensureBasicPrerequisitesFor(&cobra.Command{}, orchestrator.TypeGKE, tc.projectID)
+			if tc.wantErrSubstr == "" {
+				if err != nil {
+					t.Fatalf("expected nil error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErrSubstr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+				t.Errorf("expected error to contain %q, got: %v", tc.wantErrSubstr, err)
+			}
+		})
 	}
 }
 
@@ -651,83 +669,6 @@ func TestEnsureBasicPrerequisites_SaveState(t *testing.T) {
 	}
 	if time.Since(state.LastCheckedTimestamp) > 5*time.Second {
 		t.Errorf("expected LastCheckedTimestamp to be recent, got: %v", state.LastCheckedTimestamp)
-	}
-}
-
-func TestEnsureBasicPrerequisites_RestrictedPermissions_Proceeds(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe restricted-project":
-			return shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.projects.describe) PERMISSION_DENIED: The caller does not have permission"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
-	}
-
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
-
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
-
-	cmd := &cobra.Command{}
-	projectID := "restricted-project"
-
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	if err != nil {
-		t.Fatalf("expected nil error when user lacks resourcemanager permission, got: %v", err)
-	}
-}
-
-func TestEnsureBasicPrerequisites_ProjectNameContainsPermission_Fails(t *testing.T) {
-	tempDir := t.TempDir()
-	t.Setenv("HOME", tempDir)
-
-	origExecuteCommand := shell.ExecuteCommandWithTimeout
-	defer func() { shell.ExecuteCommandWithTimeout = origExecuteCommand }()
-
-	shell.ExecuteCommandWithTimeout = func(timeout time.Duration, name string, args ...string) shell.CommandResult {
-		cmdStr := name + " " + strings.Join(args, " ")
-		switch {
-		case strings.HasPrefix(cmdStr, "gcloud auth list"):
-			return shell.CommandResult{ExitCode: 0, Stdout: "user@example.com"}
-		case cmdStr == "gcloud projects describe my-permission-test":
-			return shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.projects.describe) NOT_FOUND: Project 'my-permission-test' was not found"}
-		default:
-			return shell.CommandResult{ExitCode: 0}
-		}
-	}
-
-	origStore := store
-	defer func() { store = origStore }()
-	store = &mockPrereqStore{}
-
-	origGetADCSetupCommand := getADCSetupCommandFunc
-	defer func() { getADCSetupCommandFunc = origGetADCSetupCommand }()
-	getADCSetupCommandFunc = func() string { return "" }
-
-	cmd := &cobra.Command{}
-	projectID := "my-permission-test"
-
-	err := ensureBasicPrerequisitesFor(cmd, orchestrator.TypeGKE, projectID)
-	// It should hard fail because it is a NOT_FOUND error, NOT a true IAM permission error.
-	if err == nil {
-		t.Fatal("expected error because project does not exist, but got nil")
-	}
-
-	if !strings.Contains(err.Error(), "NOT_FOUND") {
-		t.Errorf("expected error to contain NOT_FOUND, got: %v", err)
 	}
 }
 

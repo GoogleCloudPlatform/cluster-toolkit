@@ -385,8 +385,8 @@ func TestGetClusterQueueName(t *testing.T) {
 
 func TestWaitForKueueWebhook_Success(t *testing.T) {
 	rolloutCalls, applyCalls, deleteCalls := 0, 0, 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			cmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(cmd, "kubectl rollout status") {
 				rolloutCalls++
@@ -589,7 +589,7 @@ func TestValidatePriorityClass_Empty(t *testing.T) {
 
 func TestValidatePriorityClass_Exists(t *testing.T) {
 	orc := newTestClient(func(o *Client) {
-		o.Executor = &mockExecutor{}
+		o.Executor = &k8stest.FuncExecutor{}
 		o.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"priorityclasses": {
@@ -608,7 +608,7 @@ func TestValidatePriorityClass_Exists(t *testing.T) {
 
 func TestValidatePriorityClass_NotExist(t *testing.T) {
 	orc := newTestClient(func(o *Client) {
-		o.Executor = &mockExecutor{}
+		o.Executor = &k8stest.FuncExecutor{}
 		o.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"priorityclasses": {
@@ -680,8 +680,8 @@ func TestCheckAndInstallKueue_VersionNormalization(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			if strings.Contains(name+" "+strings.Join(args, " "), "auth can-i") {
 				return shell.CommandResult{ExitCode: 0, Stdout: "yes"}
 			}
@@ -699,8 +699,8 @@ func TestCheckAndInstallKueue_VersionNormalization(t *testing.T) {
 			Getenv: func(string) string { return "" },
 			Probe:  func(context.Context) bool { return true },
 		}
-		o.HTTPClient = &mockHTTPClient{
-			getFunc: func(url string) (*http.Response, error) {
+		o.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(url string) (*http.Response, error) {
 				requestedURL = url
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -773,8 +773,8 @@ func TestCheckClusterQueueCoverage_Forbidden(t *testing.T) {
 }
 
 func TestCheckKueueInstallPermissions_MissingPermission(t *testing.T) {
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "auth can-i create namespaces") || strings.Contains(fullCmd, "auth can-i create clusterroles") {
 				return shell.CommandResult{ExitCode: 1, Stdout: "no"}
@@ -1105,8 +1105,8 @@ func TestWaitForKueueWebhook_RolloutBeforeDeploymentGet(t *testing.T) {
 		callOrder = append(callOrder, step)
 		mu.Unlock()
 	}
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
 				record("rollout")
 			}
@@ -1193,8 +1193,8 @@ func TestAirGapAndSafeReinstall_DownloadBeforeDelete(t *testing.T) {
 		t.Setenv(shell.AirGappedEnvVar, "true")
 		httpCalls := 0
 		orc := newTestClient(func(o *Client) {
-			o.HTTPClient = &mockHTTPClient{
-				getFunc: func(string) (*http.Response, error) {
+			o.HTTPClient = &k8stest.MockHTTPClient{
+				GetFunc: func(string) (*http.Response, error) {
 					httpCalls++
 					return nil, errors.New("unexpected network call")
 				},
@@ -1233,8 +1233,8 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 	shell.PromptYesNo = func(string) bool { return true }
 
 	deleteCalled := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			if strings.Contains(name+" "+strings.Join(args, " "), "delete") {
 				deleteCalled = true
 			}
@@ -1244,8 +1244,8 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 	orc := newTestClient(func(o *Client) {
 		o.KubeContext = "k8s-ctx"
 		o.Executor = mock
-		o.HTTPClient = &mockHTTPClient{
-			getFunc: func(string) (*http.Response, error) {
+		o.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(string) (*http.Response, error) {
 				return nil, errors.New("github unreachable")
 			},
 		}
@@ -1289,8 +1289,8 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			wantSubstr: "manifest stream is empty",
 		},
 	} {
-		orc.HTTPClient = &mockHTTPClient{
-			getFunc: func(string) (*http.Response, error) {
+		orc.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader(tc.body)),
@@ -1316,8 +1316,8 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 	}
 	t.Setenv("HOME", blockedHome)
 	t.Setenv("USERPROFILE", blockedHome)
-	orc.HTTPClient = &mockHTTPClient{
-		getFunc: func(string) (*http.Response, error) {
+	orc.HTTPClient = &k8stest.MockHTTPClient{
+		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n")),
@@ -1348,14 +1348,14 @@ func assertAirGapFastFailBeforeRBAC(t *testing.T) {
 	airGapOrc := newTestClient(func(o *Client) {
 		o.KubeContext = "gke-ctx"
 		o.KubeClient = &k8stest.MockKubeClient{}
-		o.HTTPClient = &mockHTTPClient{
-			getFunc: func(string) (*http.Response, error) {
+		o.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(string) (*http.Response, error) {
 				t.Errorf("unexpected outbound HTTP call while %s=true", shell.AirGappedEnvVar)
 				return nil, errors.New("forbidden outbound HTTP")
 			},
 		}
-		o.Executor = &mockExecutor{
-			executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+		o.Executor = &k8stest.FuncExecutor{
+			ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 				full := name + " " + strings.Join(args, " ")
 				if strings.Contains(full, "auth can-i") {
 					canICalled = true
@@ -1388,8 +1388,8 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	manifestPath := filepath.Join(home, ".gcluster", "generated", scopedManifestFile("kueue", "gke-ctx"))
 	var events []string
 	applyMustFail := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			full := name + " " + strings.Join(args, " ")
 			if name == "kubectl" && !strings.HasPrefix(strings.Join(args, " "), "--context gke-ctx ") {
 				t.Errorf("unpinned kubectl call in handleKueueReinstallation: %q", full)
@@ -1415,8 +1415,8 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 				"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")},
 			},
 		}
-		o.HTTPClient = &mockHTTPClient{
-			getFunc: func(string) (*http.Response, error) {
+		o.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(string) (*http.Response, error) {
 				events = append(events, "download")
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -1788,7 +1788,7 @@ func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
 
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.KubeContext = "gke_p_us-central1_c"
-	orc.HTTPClient = &mockHTTPClient{getFunc: func(string) (*http.Response, error) {
+	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Body:       io.NopCloser(strings.NewReader(raw)),

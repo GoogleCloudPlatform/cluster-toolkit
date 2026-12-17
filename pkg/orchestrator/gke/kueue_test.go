@@ -15,17 +15,12 @@
 package gke
 
 import (
-	"bytes"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -36,42 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
-
-type mockExecutor struct {
-	mu                 sync.Mutex
-	executeCommandFunc func(name string, args ...string) shell.CommandResult
-}
-
-func (m *mockExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.executeCommandFunc != nil {
-		return m.executeCommandFunc(name, args...)
-	}
-	return shell.CommandResult{ExitCode: 0}
-}
-
-func (m *mockExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
-	return m.ExecuteCommand(name, args...)
-}
-
-func (m *mockExecutor) ExecuteCommandStream(name string, args ...string) error {
-	return nil
-}
-
-type mockHTTPClient struct {
-	getFunc func(url string) (*http.Response, error)
-}
-
-func (m *mockHTTPClient) Get(url string) (*http.Response, error) {
-	if m.getFunc != nil {
-		return m.getFunc(url)
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(bytes.NewReader([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n"))),
-	}, nil
-}
 
 func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 	home := t.TempDir()
@@ -292,8 +251,8 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 	shell.PromptYesNo = func(prompt string) bool { return true }
 
 	deleteCalled := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "kubectl delete crd") {
 				deleteCalled = true
@@ -307,7 +266,7 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mock
-		o.client.HTTPClient = &mockHTTPClient{}
+		o.client.HTTPClient = &k8stest.MockHTTPClient{}
 		o.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
@@ -368,8 +327,8 @@ func TestRenderClusterQueue_NAP(t *testing.T) {
 }
 
 func TestCheckAndInstallKueue_PermissionDenied(t *testing.T) {
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "auth can-i") {
 				if strings.Contains(fullCmd, "clusterroles") {
@@ -407,8 +366,8 @@ func TestCheckAndInstallKueue_PermissionGranted(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	deleteCalled := false
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "auth can-i") {
 				return shell.CommandResult{ExitCode: 0, Stdout: "yes"}
@@ -427,7 +386,7 @@ func TestCheckAndInstallKueue_PermissionGranted(t *testing.T) {
 
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mock
-		o.client.HTTPClient = &mockHTTPClient{}
+		o.client.HTTPClient = &k8stest.MockHTTPClient{}
 		o.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
@@ -609,7 +568,7 @@ func TestCompareKueueFlavors_StrictWeakOrdering(t *testing.T) {
 
 func TestCreateDefaultQueues_Forbidden(t *testing.T) {
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = &mockExecutor{}
+		o.client.Executor = &k8stest.FuncExecutor{}
 		o.client.KubeClient = &k8stest.MockKubeClient{
 			GetErrs: map[string]error{
 				"clusterqueues/default": apierrors.NewForbidden(k8s.KueueGVR("v1beta2", "clusterqueues").GroupResource(), "default", errors.New("forbidden")),
@@ -912,8 +871,8 @@ func TestCheckAndInstallKueue_DeploymentRolloutCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rolloutCalls := 0
-			mock := &mockExecutor{
-				executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+			mock := &k8stest.FuncExecutor{
+				ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 					if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
 						rolloutCalls++
 					}
@@ -956,7 +915,7 @@ func TestConfigureClusterEnvironment_AutoDiscoveredQueueSkipsGet(t *testing.T) {
 		},
 	}
 
-	orc := newTestGKEOrchestrator(&mockExecutor{})
+	orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
 	orc.client.KubeClient = kc
 	job := &orchestrator.JobDefinition{KueueQueueName: ""}
 	if err := orc.configureClusterEnvironment(job); err != nil {
@@ -989,7 +948,7 @@ func TestConfigureClusterEnvironment_ExplicitQueueDoesSingleGet(t *testing.T) {
 		},
 	}
 
-	orc := newTestGKEOrchestrator(&mockExecutor{})
+	orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
 	orc.client.KubeClient = kc
 	job := &orchestrator.JobDefinition{KueueQueueName: "custom-queue"}
 	if err := orc.configureClusterEnvironment(job); err != nil {
@@ -1017,7 +976,7 @@ func TestConfigureClusterEnvironment_NoQueuesFoundSkipsRedundantGetAndList(t *te
 		GetCounts:  map[string]int{},
 	}
 
-	orc := newTestGKEOrchestrator(&mockExecutor{})
+	orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
 	orc.client.KubeClient = kc
 	job := &orchestrator.JobDefinition{KueueQueueName: ""}
 	err := orc.configureClusterEnvironment(job)
@@ -1034,8 +993,8 @@ func TestConfigureClusterEnvironment_NoQueuesFoundSkipsRedundantGetAndList(t *te
 
 func TestCheckAndInstallKueue_SharedClusterForbidden(t *testing.T) {
 	rolloutCalls := 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
 				rolloutCalls++
 				return shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden): forbidden"}

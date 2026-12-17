@@ -1113,108 +1113,92 @@ func (m *ZoneSelectiveMockMachineTypeClient) GetMachineType(project, zone, machi
 	return m.MT, nil
 }
 
-func TestFetchMachineCapabilities_NodePoolSpecificZones(t *testing.T) {
-	g := newTestGKEOrchestrator(nil)
-	g.projectID = "test-project"
-	g.clusterZones = []string{"us-central1-a", "us-central1-b"}
-	g.clusterDesc.NodePools = []gkeJobNodePool{
+func TestFetchMachineCapabilities_ZoneSelection(t *testing.T) {
+	tests := []struct {
+		name          string
+		clusterZones  []string
+		nodePools     []gkeJobNodePool
+		napEnabled    bool
+		machineClient machineTypeClient
+		wantCPUs      int
+		wantErrSubstr string
+	}{
 		{
-			Name: "tpu-np-0",
-			Config: gkeNodePoolConfig{
-				MachineType: "tpu-v5-lite-podslice",
+			name:         "node pool specific zones",
+			clusterZones: []string{"us-central1-a", "us-central1-b"},
+			nodePools: []gkeJobNodePool{
+				{
+					Name:      "tpu-np-0",
+					Config:    gkeNodePoolConfig{MachineType: "tpu-v5-lite-podslice"},
+					Locations: []string{"us-central1-c"},
+				},
 			},
-			Locations: []string{"us-central1-c"},
+			machineClient: &ZoneSelectiveMockMachineTypeClient{
+				AllowedZone: "us-central1-c",
+				MT:          &compute.MachineType{GuestCpus: 4, MemoryMb: 16384},
+			},
+			wantCPUs: 4,
 		},
-	}
-
-	g.machineTypeClient = &ZoneSelectiveMockMachineTypeClient{
-		AllowedZone: "us-central1-c",
-		MT: &compute.MachineType{
-			GuestCpus: 4,
-			MemoryMb:  16384,
-		},
-	}
-
-	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
-	if err != nil {
-		t.Fatalf("fetchMachineCapabilities failed: %v", err)
-	}
-
-	if cap.GuestCpus != 4 {
-		t.Errorf("cap.GuestCpus = %d, want 4", cap.GuestCpus)
-	}
-}
-
-func TestFetchMachineCapabilities_NoPools_NAPDisabled_Fails(t *testing.T) {
-	g := newTestGKEOrchestrator(nil)
-	g.projectID = "test-project"
-	g.clusterZones = []string{"us-central1-a", "us-central1-b"}
-	g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = false
-
-	_, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
-	if err == nil {
-		t.Fatalf("Expected error, got nil")
-	}
-
-	expectedErr := "no node pool matching machine type found and GKE Node Auto-Provisioning is disabled"
-	if !strings.Contains(err.Error(), expectedErr) {
-		t.Errorf("expected error containing %q, got: %v", expectedErr, err)
-	}
-}
-
-func TestFetchMachineCapabilities_NoPools_NAPEnabled_Fallback(t *testing.T) {
-	g := newTestGKEOrchestrator(nil)
-	g.projectID = "test-project"
-	g.clusterZones = []string{"us-central1-a", "us-central1-b"}
-	g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = true
-
-	g.machineTypeClient = &ZoneSelectiveMockMachineTypeClient{
-		AllowedZone: "us-central1-b",
-		MT: &compute.MachineType{
-			GuestCpus: 8,
-			MemoryMb:  32768,
-		},
-	}
-
-	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
-	if err != nil {
-		t.Fatalf("fetchMachineCapabilities failed: %v", err)
-	}
-
-	if cap.GuestCpus != 8 {
-		t.Errorf("cap.GuestCpus = %d, want 8", cap.GuestCpus)
-	}
-}
-
-func TestFetchMachineCapabilities_NodePoolEmptyLocations_ClusterZonesFallback(t *testing.T) {
-	g := newTestGKEOrchestrator(nil)
-	g.projectID = "test-project"
-	g.clusterZones = []string{"us-central1-b"}
-	g.clusterDesc.NodePools = []gkeJobNodePool{
 		{
-			Name: "tpu-np-0",
-			Config: gkeNodePoolConfig{
-				MachineType: "tpu-v5-lite-podslice",
+			name:          "no pools with NAP disabled fails",
+			clusterZones:  []string{"us-central1-a", "us-central1-b"},
+			napEnabled:    false,
+			wantErrSubstr: "no node pool matching machine type found and GKE Node Auto-Provisioning is disabled",
+		},
+		{
+			name:         "no pools with NAP enabled falls back to cluster zones",
+			clusterZones: []string{"us-central1-a", "us-central1-b"},
+			napEnabled:   true,
+			machineClient: &ZoneSelectiveMockMachineTypeClient{
+				AllowedZone: "us-central1-b",
+				MT:          &compute.MachineType{GuestCpus: 8, MemoryMb: 32768},
 			},
-			Locations: []string{}, // Empty/inherited locations
+			wantCPUs: 8,
+		},
+		{
+			name:         "node pool empty locations falls back to cluster zones",
+			clusterZones: []string{"us-central1-b"},
+			nodePools: []gkeJobNodePool{
+				{
+					Name:      "tpu-np-0",
+					Config:    gkeNodePoolConfig{MachineType: "tpu-v5-lite-podslice"},
+					Locations: []string{}, // Empty/inherited locations
+				},
+			},
+			machineClient: &ZoneSelectiveMockMachineTypeClient{
+				AllowedZone: "us-central1-b",
+				MT:          &compute.MachineType{GuestCpus: 4, MemoryMb: 16384},
+			},
+			wantCPUs: 4,
 		},
 	}
 
-	g.machineTypeClient = &ZoneSelectiveMockMachineTypeClient{
-		AllowedZone: "us-central1-b",
-		MT: &compute.MachineType{
-			GuestCpus: 4,
-			MemoryMb:  16384,
-		},
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestGKEOrchestrator(nil)
+			g.projectID = "test-project"
+			g.clusterZones = tc.clusterZones
+			g.clusterDesc.NodePools = tc.nodePools
+			g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = tc.napEnabled
+			g.machineTypeClient = tc.machineClient
 
-	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
-	if err != nil {
-		t.Fatalf("fetchMachineCapabilities failed: %v", err)
-	}
-
-	if cap.GuestCpus != 4 {
-		t.Errorf("cap.GuestCpus = %d, want 4", cap.GuestCpus)
+			cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
+			if tc.wantErrSubstr != "" {
+				if err == nil {
+					t.Fatalf("Expected error containing %q, got nil", tc.wantErrSubstr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+					t.Errorf("expected error containing %q, got: %v", tc.wantErrSubstr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("fetchMachineCapabilities failed: %v", err)
+			}
+			if cap.GuestCpus != tc.wantCPUs {
+				t.Errorf("cap.GuestCpus = %d, want %d", cap.GuestCpus, tc.wantCPUs)
+			}
+		})
 	}
 }
 

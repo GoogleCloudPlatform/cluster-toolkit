@@ -1436,8 +1436,8 @@ func newSPSKueueHarness(t *testing.T, stopOnJobSetApply bool) *spsKueueHarness {
 		}
 		return h.recordContent(string(b), stopOnJobSetApply)
 	}
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			switch {
 			case strings.Contains(fullCmd, " get localqueue"), strings.Contains(fullCmd, " get clusterqueue"), strings.Contains(fullCmd, " get resourceflavor"):

@@ -886,67 +886,62 @@ func TestDetermineIfCPUMachine_Hyperthreading(t *testing.T) {
 	}
 }
 
-func TestGenerateGKEManifest_Verbose_GPU(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe nvidia-l4 --zone=us-central1-a --format=json": {
-			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 1}]}`},
+func TestGenerateGKEManifest_Verbose(t *testing.T) {
+	tests := []struct {
+		name         string
+		machineType  string
+		accelCount   int
+		wantEnvName  string
+		wantEnvValue string
+	}{
+		{
+			name:         "GPU",
+			machineType:  "nvidia-l4",
+			accelCount:   1,
+			wantEnvName:  "name: NCCL_DEBUG",
+			wantEnvValue: "value: \"INFO\"",
+		},
+		{
+			name:         "TPU",
+			machineType:  "tpu-v6e-slice",
+			accelCount:   4,
+			wantEnvName:  "name: TPU_STDERR_LOG_LEVEL",
+			wantEnvValue: "value: \"0\"",
 		},
 	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{Config: gkeNodePoolConfig{MachineType: "nvidia-l4"}},
-	}
-	opts := k8s.ManifestOptions{
-		WorkloadName:    "test-workload",
-		FullImageName:   "test-image:latest",
-		CommandToRun:    "python app.py",
-		ComputeType:     "nvidia-l4",
-		MachineType:     "nvidia-l4",
-		ClusterLocation: "us-central1-a",
-		Verbose:         true,
-	}
 
-	manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{})
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
 
-	if !strings.Contains(manifest, "name: NCCL_DEBUG") || !strings.Contains(manifest, "value: \"INFO\"") {
-		t.Errorf("manifest missing expected GPU verbose env var.\nManifest: %s", manifest)
-	}
-}
+			mockResponses := map[string][]shell.CommandResult{
+				fmt.Sprintf("gcloud compute machine-types describe %s --zone=us-central1-a --format=json", tc.machineType): {
+					{ExitCode: 0, Stdout: fmt.Sprintf(`{"accelerators": [{"guestAcceleratorCount": %d}]}`, tc.accelCount)},
+				},
+			}
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{Config: gkeNodePoolConfig{MachineType: tc.machineType}},
+			}
+			opts := k8s.ManifestOptions{
+				WorkloadName:    "test-workload",
+				FullImageName:   "test-image:latest",
+				CommandToRun:    "python app.py",
+				ComputeType:     tc.machineType,
+				MachineType:     tc.machineType,
+				ClusterLocation: "us-central1-a",
+				Verbose:         true,
+			}
 
-func TestGenerateGKEManifest_Verbose_TPU(t *testing.T) {
-	setupMockMachineConfig(t)
+			manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{})
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
 
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu-v6e-slice --zone=us-central1-a --format=json": {
-			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4}]}`},
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{Config: gkeNodePoolConfig{MachineType: "tpu-v6e-slice"}},
-	}
-	opts := k8s.ManifestOptions{
-		WorkloadName:    "test-workload",
-		FullImageName:   "test-image:latest",
-		CommandToRun:    "python app.py",
-		ComputeType:     "tpu-v6e-slice",
-		MachineType:     "tpu-v6e-slice",
-		ClusterLocation: "us-central1-a",
-		Verbose:         true,
-	}
-
-	manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{})
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
-
-	if !strings.Contains(manifest, "name: TPU_STDERR_LOG_LEVEL") || !strings.Contains(manifest, "value: \"0\"") {
-		t.Errorf("manifest missing expected TPU verbose env var.\nManifest: %s", manifest)
+			if !strings.Contains(manifest, tc.wantEnvName) || !strings.Contains(manifest, tc.wantEnvValue) {
+				t.Errorf("manifest missing expected %s verbose env var (%s / %s).\nManifest: %s", tc.name, tc.wantEnvName, tc.wantEnvValue, manifest)
+			}
+		})
 	}
 }
 
@@ -1228,172 +1223,129 @@ func TestGenerateGKEManifest_DynamicSlicingActive_TPU7x(t *testing.T) {
 	}
 }
 
-func TestGenerateGKEManifest_DynamicSlicingTwisted_tpu7x(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	job := orchestrator.JobDefinition{
-		WorkloadName:    "test-twisted-job",
-		CommandToRun:    "echo hello",
-		ComputeType:     "tpu7x",
-		Topology:        "4x4x8_twisted",
-		NumSlices:       1,
-		ClusterLocation: "us-central1-a",
-	}
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
-	}
-
-	mockExec := k8stest.NewMockExecutor(mockResponses)
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.projectID = "mock-project"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "default",
-		Objects: map[string][]unstructured.Unstructured{
-			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
-			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
-		},
-	}
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
+func TestGenerateGKEManifest_DynamicSlicingTwisted(t *testing.T) {
+	tests := []struct {
+		name         string
+		workloadName string
+		topology     string
+		numSlices    int
+		wantStrings  []string
+		forbidden    []string
+	}{
 		{
-			Name:   "tpu-pool",
-			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
-			PlacementPolicy: &gkePlacementPolicy{
-				AcceleratorTopologyMode: "PROVISION_ONLY",
+			name:         "single slice tpu7x",
+			workloadName: "test-twisted-job",
+			topology:     "4x4x8_twisted",
+			numSlices:    1,
+			wantStrings: []string{
+				"parallelism: 32",
+				"completions: 32",
+				"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+			},
+			forbidden: []string{
+				"cloud.google.com/gke-tpu-topology: 4x4x8_twisted",
+				"gke-tpu-partition-4x4x8_twisted-id",
+				"kueue.x-k8s.io/podset-required-topology",
+				"kueue.x-k8s.io/podset-slice-required-topology",
+				"kueue.x-k8s.io/podset-slice-size",
+			},
+		},
+		{
+			name:         "multi-slice normalized topology",
+			workloadName: "test-twisted-multislice",
+			topology:     " 4X4X8_TWISTED ",
+			numSlices:    2,
+			wantStrings: []string{
+				"replicas: 2",
+				"parallelism: 32",
+				"completions: 32",
+				"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+			},
+			forbidden: []string{
+				"4X4X8_TWISTED",
+				"cloud.google.com/gke-tpu-topology",
+				"gke-tpu-partition-4x4x8_twisted-id",
+				"kueue.x-k8s.io/podset-required-topology",
+				"kueue.x-k8s.io/podset-slice-required-topology",
+				"kueue.x-k8s.io/podset-slice-size",
+				"alpha.jobset.sigs.k8s.io/exclusive-topology",
 			},
 		},
 	}
 
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-	if !isDynamicSlicing {
-		t.Fatalf("Expected isDynamicSlicing to be true")
-	}
-	if job.NodesPerSlice != 32 {
-		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
 
-	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("prepareManifestOptions failed: %v", err)
-	}
-	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
-		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
-	}
+			job := orchestrator.JobDefinition{
+				WorkloadName:    tc.workloadName,
+				CommandToRun:    "echo hello",
+				ComputeType:     "tpu7x",
+				Topology:        tc.topology,
+				NumSlices:       tc.numSlices,
+				ClusterLocation: "us-central1-a",
+			}
 
-	manifest, err := orc.generateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
-	for _, want := range []string{
-		"parallelism: 32",
-		"completions: 32",
-		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
-	} {
-		if !strings.Contains(manifest, want) {
-			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
-		}
-	}
-	if strings.Contains(manifest, "cloud.google.com/gke-tpu-topology: 4x4x8_twisted") {
-		t.Errorf("Expected manifest to NOT contain strict nodeSelector topology, but it was found\nManifest:\n%s", manifest)
-	}
-	for _, forbidden := range []string{
-		"gke-tpu-partition-4x4x8_twisted-id",
-		"kueue.x-k8s.io/podset-required-topology",
-		"kueue.x-k8s.io/podset-slice-required-topology",
-		"kueue.x-k8s.io/podset-slice-size",
-	} {
-		if strings.Contains(manifest, forbidden) {
-			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
-		}
-	}
-}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+			}
 
-func TestGenerateGKEManifest_DynamicSlicingTwisted_MultiSlice(t *testing.T) {
-	setupMockMachineConfig(t)
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
+			orc.projectID = "mock-project"
+			orc.client.KubeClient = &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+					"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
+				},
+			}
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{
+					Name:   "tpu-pool",
+					Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+					PlacementPolicy: &gkePlacementPolicy{
+						AcceleratorTopologyMode: "PROVISION_ONLY",
+					},
+				},
+			}
 
-	job := orchestrator.JobDefinition{
-		WorkloadName:    "test-twisted-multislice",
-		CommandToRun:    "echo hello",
-		ComputeType:     "tpu7x",
-		Topology:        " 4X4X8_TWISTED ",
-		NumSlices:       2,
-		ClusterLocation: "us-central1-a",
-	}
+			profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
+			if !isDynamicSlicing {
+				t.Fatalf("Expected isDynamicSlicing to be true")
+			}
+			if job.Topology != "4x4x8_twisted" {
+				t.Fatalf("job.Topology = %q, want normalized %q", job.Topology, "4x4x8_twisted")
+			}
+			if job.NodesPerSlice != 32 {
+				t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
+			}
 
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
-	}
+			opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+			if err != nil {
+				t.Fatalf("prepareManifestOptions failed: %v", err)
+			}
+			if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
+				t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
+			}
 
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.projectID = "mock-project"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "default",
-		Objects: map[string][]unstructured.Unstructured{
-			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
-			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
-		},
-	}
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{
-			Name:   "tpu-pool",
-			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
-			PlacementPolicy: &gkePlacementPolicy{
-				AcceleratorTopologyMode: "PROVISION_ONLY",
-			},
-		},
-	}
-
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-	if !isDynamicSlicing {
-		t.Fatalf("Expected isDynamicSlicing to be true")
-	}
-	if job.Topology != "4x4x8_twisted" {
-		t.Fatalf("job.Topology = %q, want normalized %q", job.Topology, "4x4x8_twisted")
-	}
-	if job.NodesPerSlice != 32 {
-		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
-	}
-
-	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("prepareManifestOptions failed: %v", err)
-	}
-	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
-		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
-	}
-
-	manifest, err := orc.generateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
-	for _, want := range []string{
-		"replicas: 2",
-		"parallelism: 32",
-		"completions: 32",
-		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
-	} {
-		if !strings.Contains(manifest, want) {
-			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
-		}
-	}
-	for _, forbidden := range []string{
-		"4X4X8_TWISTED",
-		"cloud.google.com/gke-tpu-topology",
-		"gke-tpu-partition-4x4x8_twisted-id",
-		"kueue.x-k8s.io/podset-required-topology",
-		"kueue.x-k8s.io/podset-slice-required-topology",
-		"kueue.x-k8s.io/podset-slice-size",
-		"alpha.jobset.sigs.k8s.io/exclusive-topology",
-	} {
-		if strings.Contains(manifest, forbidden) {
-			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
-		}
+			manifest, err := orc.generateGKEManifest(opts, profile)
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
+			for _, want := range tc.wantStrings {
+				if !strings.Contains(manifest, want) {
+					t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
+				}
+			}
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(manifest, forbidden) {
+					t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
+				}
+			}
+		})
 	}
 }
 
@@ -1865,130 +1817,92 @@ func TestPrepareManifestOptions_PathwaysPlatform(t *testing.T) {
 }
 
 func TestSharedReservationManifestGeneration(t *testing.T) {
-	orc := NewGKEOrchestrator()
-	orc.projectID = "my-consumer-project"
-	orc.clusterDesc = gkeCluster{
-		Locations: []string{"us-central1-a"},
-	}
-	orc.napEnabled = true
-	orc.napLimits = map[string]int64{
-		"nvidia.com/gpu": 100,
-	}
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
-			{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
+	tests := []struct {
+		name           string
+		workloadName   string
+		reservation    string
+		expectedLabels []string
+	}{
+		{
+			name:         "shared reservation",
+			workloadName: "shared-res-job",
+			reservation:  "projects/my-owner-project/reservations/my-shared-res",
+			expectedLabels: []string{
+				"cloud.google.com/reservation-name: my-shared-res",
+				"cloud.google.com/reservation-project: my-owner-project",
+				"cloud.google.com/reservation-affinity: specific",
+			},
 		},
-	}
-	orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
-	// Mock machine capabilities fetcher to avoid actual API calls
-	orc.machineCapCache = map[string]machineTypeCap{
-		"a3-highgpu-8g:us-central1-a": {
-			GuestCpus:    208,
-			MemoryMb:     1884160,
-			Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
-		},
-	}
-
-	job := orchestrator.JobDefinition{
-		WorkloadName:       "shared-res-job",
-		MachineType:        "a3-highgpu-8g",
-		ComputeType:        "a3-highgpu-8g",
-		ClusterLocation:    "us-central1-a",
-		GKENAPProvisioning: "reservation",
-		GKENAPReservation:  "projects/my-owner-project/reservations/my-shared-res",
-	}
-
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-
-	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("prepareManifestOptions failed: %v", err)
-	}
-
-	manifest, err := orc.generateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
-
-	// Verify that the manifest contains the correct node selector labels
-	expectedLabels := []string{
-		"cloud.google.com/reservation-name: my-shared-res",
-		"cloud.google.com/reservation-project: my-owner-project",
-		"cloud.google.com/reservation-affinity: specific",
-	}
-
-	for _, label := range expectedLabels {
-		if !strings.Contains(manifest, label) {
-			t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
-		}
-	}
-}
-
-func TestSharedReservationSubblockManifestGeneration(t *testing.T) {
-	orc := NewGKEOrchestrator()
-	orc.projectID = "my-consumer-project"
-	orc.clusterDesc = gkeCluster{
-		Locations: []string{"us-central1-a"},
-	}
-	orc.napEnabled = true
-	orc.napLimits = map[string]int64{
-		"nvidia.com/gpu": 100,
-	}
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
-			{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
-		},
-	}
-	orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
-	// Mock machine capabilities fetcher to avoid actual API calls
-	orc.machineCapCache = map[string]machineTypeCap{
-		"a3-highgpu-8g:us-central1-a": {
-			GuestCpus:    208,
-			MemoryMb:     1884160,
-			Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
+		{
+			name:         "shared reservation subblock",
+			workloadName: "shared-res-subblock-job",
+			reservation:  "projects/my-owner-project/reservations/my-shared-res/reservationBlocks/block-1/reservationSubBlocks/subblock-2",
+			expectedLabels: []string{
+				"cloud.google.com/reservation-name: my-shared-res",
+				"cloud.google.com/reservation-project: my-owner-project",
+				"cloud.google.com/reservation-blocks: block-1",
+				"cloud.google.com/reservation-subblocks: subblock-2",
+				"cloud.google.com/reservation-affinity: specific",
+			},
 		},
 	}
 
-	job := orchestrator.JobDefinition{
-		WorkloadName:       "shared-res-subblock-job",
-		MachineType:        "a3-highgpu-8g",
-		ComputeType:        "a3-highgpu-8g",
-		ClusterLocation:    "us-central1-a",
-		GKENAPProvisioning: "reservation",
-		GKENAPReservation:  "projects/my-owner-project/reservations/my-shared-res/reservationBlocks/block-1/reservationSubBlocks/subblock-2",
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := NewGKEOrchestrator()
+			orc.projectID = "my-consumer-project"
+			orc.clusterDesc = gkeCluster{
+				Locations: []string{"us-central1-a"},
+			}
+			orc.napEnabled = true
+			orc.napLimits = map[string]int64{
+				"nvidia.com/gpu": 100,
+			}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
+					{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
+				},
+			}
+			orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
+			// Mock machine capabilities fetcher to avoid actual API calls
+			orc.machineCapCache = map[string]machineTypeCap{
+				"a3-highgpu-8g:us-central1-a": {
+					GuestCpus:    208,
+					MemoryMb:     1884160,
+					Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
+				},
+			}
 
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
+			job := orchestrator.JobDefinition{
+				WorkloadName:       tc.workloadName,
+				MachineType:        "a3-highgpu-8g",
+				ComputeType:        "a3-highgpu-8g",
+				ClusterLocation:    "us-central1-a",
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  tc.reservation,
+			}
 
-	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("prepareManifestOptions failed: %v", err)
-	}
+			profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
 
-	manifest, err := orc.generateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("generateGKEManifest failed: %v", err)
-	}
+			opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+			if err != nil {
+				t.Fatalf("prepareManifestOptions failed: %v", err)
+			}
 
-	// Verify that the manifest contains the correct node selector labels, including subblock
-	expectedLabels := []string{
-		"cloud.google.com/reservation-name: my-shared-res",
-		"cloud.google.com/reservation-project: my-owner-project",
-		"cloud.google.com/reservation-blocks: block-1",
-		"cloud.google.com/reservation-subblocks: subblock-2",
-		"cloud.google.com/reservation-affinity: specific",
-	}
+			manifest, err := orc.generateGKEManifest(opts, profile)
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
 
-	for _, label := range expectedLabels {
-		if !strings.Contains(manifest, label) {
-			t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
-		}
+			for _, label := range tc.expectedLabels {
+				if !strings.Contains(manifest, label) {
+					t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
+				}
+			}
+		})
 	}
 }
 func TestGetJobLogs(t *testing.T) {

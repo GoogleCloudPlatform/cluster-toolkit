@@ -355,8 +355,8 @@ func runK8sAddonMatrixCase(t *testing.T, tc k8sAddonMatrixCase) {
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 		o.client.KubeContext = "test-ctx"
 		o.client.KubeClient = makeK8sAddonMatrixKubeClient(tc.jsState, tc.kueueState)
-		o.client.HTTPClient = &mockHTTPClient{
-			getFunc: func(string) (*http.Response, error) {
+		o.client.HTTPClient = &k8stest.MockHTTPClient{
+			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),

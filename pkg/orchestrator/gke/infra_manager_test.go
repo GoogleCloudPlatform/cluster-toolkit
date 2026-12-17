@@ -41,8 +41,8 @@ import (
 )
 
 func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
-	mockExec := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mockExec := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			return shell.CommandResult{ExitCode: 0}
 		},
 	}
@@ -617,8 +617,8 @@ func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
 	versionProbeCalls := 0
 	rolloutCalls := 0
 
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "/version") {
 				versionProbeCalls++
@@ -1716,8 +1716,8 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAdd
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
-	orc.client.HTTPClient = &mockHTTPClient{
-		getFunc: func(string) (*http.Response, error) {
+	orc.client.HTTPClient = &k8stest.MockHTTPClient{
+		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),

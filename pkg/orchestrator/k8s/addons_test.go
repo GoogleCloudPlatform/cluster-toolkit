@@ -43,47 +43,6 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 )
 
-type mockExecutor struct {
-	mu                 sync.Mutex
-	executeCommandFunc func(name string, args ...string) shell.CommandResult
-}
-
-func (m *mockExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	m.mu.Lock()
-	fn := m.executeCommandFunc
-	m.mu.Unlock()
-	if fn != nil {
-		return fn(name, args...)
-	}
-	return shell.CommandResult{ExitCode: 0}
-}
-
-func (m *mockExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
-	return m.ExecuteCommand(name, args...)
-}
-
-func (m *mockExecutor) ExecuteCommandStream(name string, args ...string) error {
-	res := m.ExecuteCommand(name, args...)
-	if res.ExitCode != 0 {
-		return fmt.Errorf("command failed with exit code %d: %s", res.ExitCode, res.Stderr)
-	}
-	return nil
-}
-
-type mockHTTPClient struct {
-	getFunc func(url string) (*http.Response, error)
-}
-
-func (m *mockHTTPClient) Get(url string) (*http.Response, error) {
-	if m.getFunc != nil {
-		return m.getFunc(url)
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: test\n")),
-	}, nil
-}
-
 func testCRDObject(name string) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
@@ -357,7 +316,7 @@ func newJobSetTestOrchestrator(t *testing.T, state *jobSetKubeState, responses m
 	orc := newMockedTestClient(mockExec)
 	orc.KubeClient = kc
 	orc.KubeContext = jobSetTestKubeContext
-	orc.HTTPClient = &mockHTTPClient{getFunc: func(url string) (*http.Response, error) {
+	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(url string) (*http.Response, error) {
 		t.Fatalf("unexpected download of %s", url)
 		return nil, nil
 	}}
@@ -365,7 +324,7 @@ func newJobSetTestOrchestrator(t *testing.T, state *jobSetKubeState, responses m
 }
 
 func serveJobSetManifest(orc *Client, status int, body string) {
-	orc.HTTPClient = &mockHTTPClient{getFunc: func(url string) (*http.Response, error) {
+	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(url string) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
 }
@@ -1373,8 +1332,8 @@ func TestClassifyBothAddons_DisabledEnvAndClientErrors(t *testing.T) {
 
 func TestClassifyBothAddons_Dual403DeterministicOrder(t *testing.T) {
 	var rawGroups []string
-	mockExec := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mockExec := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			full := name + " " + strings.Join(args, " ")
 			if idx := strings.Index(full, "/apis/"); idx >= 0 {
 				rawGroups = append(rawGroups, strings.Fields(full[idx:])[0])
@@ -2144,7 +2103,7 @@ func TestResolveClusterAddons_InteractiveInstall(t *testing.T) {
 	c.IsInteractiveFunc = func() bool { return true }
 	c.PromptLineFunc = func(string) (string, bool) { return "1", true }
 	c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
-	c.HTTPClient = &mockHTTPClient{}
+	c.HTTPClient = &k8stest.MockHTTPClient{}
 
 	if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
 		t.Fatalf("resolveClusterAddons(interactive install) err = %v", err)

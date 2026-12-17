@@ -881,8 +881,8 @@ func TestApplyCPUHeadPoolAvoidance_CustomPathwaysFlavorPools(t *testing.T) {
 		{Name: "general-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}},
 	}
 
-	noShell := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	noShell := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			t.Errorf("unexpected subprocess during ResourceFlavor lookup: %s %s", name, strings.Join(args, " "))
 			return shell.CommandResult{ExitCode: 1}
 		},

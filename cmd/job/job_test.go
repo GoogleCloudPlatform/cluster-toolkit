@@ -624,7 +624,7 @@ func TestJobCmd_SavedGKEConfigDoesNotBreakTypeK8sOrEnvOverride(t *testing.T) {
 			if tc.wantProject != "" {
 				lastProj = tc.wantProject
 			}
-			store = &MockPrereqStore{
+			store = &mockPrereqStore{
 				State: prereqState{
 					GCloudSDKInstalled:           true,
 					GCloudProjectConfigured:      true,
