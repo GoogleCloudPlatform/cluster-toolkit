@@ -38,7 +38,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	k8syaml "sigs.k8s.io/yaml"
 )
@@ -626,10 +628,10 @@ func (sm *StorageManager) CheckExistingGatewayPV(pvName, pvcName, ns, renderedYA
 		return err
 	}
 	if existing.Metadata.DeletionTimestamp != "" {
-		return sm.waitForGatewayRelease(pvName, pvcName, ns)
+		return sm.waitForGatewayRelease(pvName, pvcName, ns, obj.GetUID())
 	}
 	if existing.Status.Phase == "Released" || existing.Status.Phase == "Failed" {
-		return sm.recreateStaleGatewayPV(pvName, existing)
+		return sm.recreateStaleGatewayPV(pvName, existing, obj.GetUID())
 	}
 	if err := checkGatewayPVClaimRef(pvName, pvcName, ns, obj, sm.c.KubeContext); err != nil {
 		return err
@@ -766,7 +768,11 @@ func isTransientPVPollError(err error) bool {
 		apierrors.IsTooManyRequests(err)
 }
 
-func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout time.Duration) (timedOut bool, err error) {
+func pvReplaced(obj *unstructured.Unstructured, expectedUID k8stypes.UID) bool {
+	return expectedUID != "" && obj != nil && obj.GetUID() != expectedUID
+}
+
+func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, expectedUID k8stypes.UID, timeout time.Duration) (timedOut bool, err error) {
 	nowFn := time.Now
 	if sm.Now != nil {
 		nowFn = sm.Now
@@ -778,7 +784,7 @@ func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout
 	var lastTransientErr error
 	deadline := nowFn().Add(timeout)
 	for {
-		_, err := kc.GetResource(PVGVR, "", pvName)
+		obj, err := kc.GetResource(PVGVR, "", pvName)
 		if IsNotFoundOrNoMatchError(err) {
 			return false, nil
 		}
@@ -788,6 +794,9 @@ func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout
 			}
 			lastTransientErr = err
 		} else {
+			if pvReplaced(obj, expectedUID) {
+				return false, nil
+			}
 			lastTransientErr = nil
 		}
 		remaining := deadline.Sub(nowFn())
@@ -801,7 +810,7 @@ func (sm *StorageManager) waitForPVDeleted(kc KubeClient, pvName string, timeout
 	}
 }
 
-func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existingGatewayPV) error {
+func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existingGatewayPV, expectedUID k8stypes.UID) error {
 	phase := existing.Status.Phase
 	if existing.Metadata.Labels[ManagedByLabel] != ManagedByValue {
 		return fmt.Errorf(
@@ -816,13 +825,17 @@ func (sm *StorageManager) recreateStaleGatewayPV(pvName string, existing existin
 	if err != nil {
 		return fmt.Errorf("failed to delete stale gateway PV %q: %w", pvName, err)
 	}
-	if err := kc.DeleteResource(PVGVR, "", pvName, nil); err != nil {
-		if IsNotFoundOrNoMatchError(err) {
+	var pre *metav1.Preconditions
+	if expectedUID != "" {
+		pre = &metav1.Preconditions{UID: &expectedUID}
+	}
+	if err := kc.DeleteResource(PVGVR, "", pvName, pre); err != nil {
+		if IsNotFoundOrNoMatchError(err) || (pre != nil && apierrors.IsConflict(err)) {
 			return nil
 		}
 		return fmt.Errorf("failed to delete stale gateway PV %q: %w", pvName, err)
 	}
-	timedOut, err := sm.waitForPVDeleted(kc, pvName, staleGatewayDeleteTimeout)
+	timedOut, err := sm.waitForPVDeleted(kc, pvName, expectedUID, staleGatewayDeleteTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to verify deletion of stale gateway PV %q: %w", pvName, err)
 	}
@@ -841,13 +854,13 @@ func (sm *StorageManager) claimedAt() string {
 }
 
 // waitForGatewayRelease waits out a gateway deleted by a recent cleanup, so an immediate resubmit recreates it.
-func (sm *StorageManager) waitForGatewayRelease(pvName, pvcName, ns string) error {
+func (sm *StorageManager) waitForGatewayRelease(pvName, pvcName, ns string, expectedUID k8stypes.UID) error {
 	logging.Info("Waiting up to %s for storage gateway PV %q from a previous job to finish deleting...", gatewayReleaseTimeout, pvName)
 	kc, err := sm.c.RequireKubeClient()
 	if err != nil {
 		return fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %w", pvName, err)
 	}
-	timedOut, err := sm.waitForPVDeleted(kc, pvName, gatewayReleaseTimeout)
+	timedOut, err := sm.waitForPVDeleted(kc, pvName, expectedUID, gatewayReleaseTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to wait for gateway PV %q to finish deleting: %w", pvName, err)
 	}
