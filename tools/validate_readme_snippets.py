@@ -756,7 +756,7 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         if re.search(r"(?:^|\s)\./ghpc\b", text):
             errors.append(f"{rel_path}: contains legacy './ghpc' CLI reference (use './gcluster')")
 
-        no_fences = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        no_fences = _strip_fenced_code_blocks(text)
         no_code = _strip_inline_code_keep_link_labels(no_fences)
 
         ref_defs: set[str] = set()
@@ -873,26 +873,39 @@ def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> li
         non_ignored = _get_non_ignored_repo_files()
 
     comm_dir = os.path.join(REPO_ROOT, "community", "skills")
+    if os.path.islink(comm_dir):
+        return ["community/skills: symlink directory is not permitted"]
     if not os.path.isdir(comm_dir):
         return errors
 
     readme_path = os.path.join(comm_dir, "README.md")
+    if os.path.islink(readme_path):
+        return ["community/skills/README.md: symlink is not permitted"]
     try:
         entries = sorted(os.listdir(comm_dir))
     except OSError as exc:
         return [f"community/skills: failed to list directory: {exc}"]
 
-    skill_names = [
-        entry
-        for entry in entries
-        if not entry.startswith(".")
-        and _is_checked_repo_file(os.path.join(comm_dir, entry, "SKILL.md"), non_ignored)
-    ]
+    skill_names: list[str] = []
+    for entry in entries:
+        if entry.startswith("."):
+            continue
+        entry_path = os.path.join(comm_dir, entry)
+        if os.path.islink(entry_path):
+            errors.append(f"community/skills/{entry}: symlink is not permitted")
+            continue
+        skill_md = os.path.join(entry_path, "SKILL.md")
+        if os.path.islink(skill_md):
+            errors.append(f"community/skills/{entry}/SKILL.md: symlink is not permitted")
+            continue
+        if _is_checked_repo_file(skill_md, non_ignored):
+            skill_names.append(entry)
 
     if not _is_checked_repo_file(readme_path, non_ignored):
-        return [
+        errors.append(
             "community/skills/README.md: missing catalog file required when community/skills/ exists"
-        ]
+        )
+        return errors
 
     if not skill_names:
         return errors
@@ -901,7 +914,8 @@ def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> li
         with open(readme_path, encoding="utf-8") as f:
             text = f.read()
     except (OSError, UnicodeDecodeError) as exc:
-        return [f"community/skills/README.md: failed to read file: {exc}"]
+        errors.append(f"community/skills/README.md: failed to read file: {exc}")
+        return errors
 
     stripped = _strip_fenced_code_blocks(text)
     stripped = re.sub(r"<!--.*?-->", "", stripped, flags=re.DOTALL)
