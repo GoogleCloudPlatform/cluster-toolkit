@@ -54,7 +54,6 @@ from ..models import (
     FilesystemExport,
     MountPoint,
     FilesystemImpl,
-    Role,
     ClusterPartition,
     VirtualSubnet,
     Task,
@@ -781,14 +780,11 @@ class ClusterDestroyView(ClusterAdminRequiredMixin, generic.DetailView):
         return context
 
 
-class ClusterCostView(LoginRequiredMixin, generic.DetailView):
+class ClusterCostView(ClusterAdminRequiredMixin, generic.DetailView):
     """Custom view for a cluster's cost analysis"""
 
     model = Cluster
     template_name = "cluster/cost.html"
-
-    def get_queryset(self):
-        return _clusters_for_user(super().get_queryset(), self.request.user)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -894,13 +890,10 @@ class ClusterLogView(ClusterAdminRequiredMixin, generic.DetailView):
         return context
 
 
-class ClusterCostExportView(LoginRequiredMixin, generic.DetailView):
+class ClusterCostExportView(ClusterAdminRequiredMixin, generic.DetailView):
     """Export raw cost data per cluster as CSV"""
 
     model = Cluster
-
-    def get_queryset(self):
-        return _clusters_for_user(super().get_queryset(), self.request.user)
 
     def get(self, request, *args, **kwargs):
         cluster = self.get_object()
@@ -931,15 +924,9 @@ class ClusterViewSet(viewsets.ModelViewSet):
     serializer_class = ClusterSerializer
 
     def get_queryset(self):
-        # cluster admins can see all the clusters
-        if Role.CLUSTERADMIN in [x.id for x in self.request.user.roles.all()]:
-            queryset = Cluster.objects.all().order_by("name")
-        # ordinary user can only see clusters authorised to use
-        else:
-            queryset = Cluster.objects.filter(
-                authorised_users__id=self.request.user.id
-            ).order_by("name")
-        return queryset
+        return _clusters_for_user(
+            Cluster.objects.all(), self.request.user
+        ).order_by("name")
 
     @action(methods=["get"], detail=True, permission_classes=[IsAuthenticated])
     def get_users(self, request, unused_pk):

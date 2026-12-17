@@ -108,6 +108,14 @@ class _StubQuerySet:
         child.none_called = True
         return child
 
+    def order_by(self, *args):
+        child = _StubQuerySet(self.items)
+        child.filters = list(self.filters)
+        child.distinct_called = self.distinct_called
+        child.none_called = self.none_called
+        child.order_by_args = args
+        return child
+
 
 class _StubDetailView(_StubView):
     base_qs = None
@@ -1041,6 +1049,8 @@ class ClusterViewsAccessTests(unittest.TestCase):
             mod.ClusterUpdateView,
             mod.ClusterDeleteView,
             mod.ClusterDestroyView,
+            mod.ClusterCostView,
+            mod.ClusterCostExportView,
             mod.ClusterLogView,
             mod.ClusterLogFileView,
             mod.BackendSyncCluster,
@@ -1050,30 +1060,48 @@ class ClusterViewsAccessTests(unittest.TestCase):
                 f"{cls.__name__} must inherit ClusterAdminRequiredMixin",
             )
 
-    def test_cluster_detail_cost_and_export_scope_queryset(self):
+        cluster_list_html = (
+            TEMPLATES_DIR / "cluster" / "list.html"
+        ).read_text(encoding="utf-8")
+        admin_pos = cluster_list_html.index("{% if admin_view == 1 %}")
+        cost_pos = cluster_list_html.index("{% url 'cluster-cost'")
+        self.assertGreater(cost_pos, admin_pos)
+
+    def test_cluster_detail_viewset_and_export_scope_queryset(self):
         mod, _ = self._load_clusters()
         superuser = _StubUser(is_authenticated=True, is_superuser=True, admin_role=False)
         normal = _StubUser(is_authenticated=True, is_superuser=False, admin_role=False)
 
-        for cls in (mod.ClusterDetailView, mod.ClusterCostView, mod.ClusterCostExportView):
-            view = cls()
-            base_qs = _StubQuerySet(["c1"])
-            view.base_qs = base_qs
+        view = mod.ClusterDetailView()
+        base_qs = _StubQuerySet(["c1"])
+        view.base_qs = base_qs
 
-            view.request = types.SimpleNamespace(user=superuser)
-            self.assertIs(view.get_queryset(), base_qs)
+        view.request = types.SimpleNamespace(user=superuser)
+        self.assertIs(view.get_queryset(), base_qs)
 
-            view.request = types.SimpleNamespace(user=normal)
-            qs = view.get_queryset()
-            self.assertEqual(qs.filters, [{"authorised_users": normal}])
-            self.assertTrue(qs.distinct_called)
+        view.request = types.SimpleNamespace(user=normal)
+        qs = view.get_queryset()
+        self.assertEqual(qs.filters, [{"authorised_users": normal}])
+        self.assertTrue(qs.distinct_called)
+
+        viewset = mod.ClusterViewSet()
+        viewset.request = types.SimpleNamespace(user=superuser)
+        vs_admin_qs = viewset.get_queryset()
+        self.assertEqual(vs_admin_qs.filters, [])
+        self.assertEqual(vs_admin_qs.order_by_args, ("name",))
+
+        viewset.request = types.SimpleNamespace(user=normal)
+        vs_normal_qs = viewset.get_queryset()
+        self.assertEqual(vs_normal_qs.filters, [{"authorised_users": normal}])
+        self.assertTrue(vs_normal_qs.distinct_called)
+        self.assertEqual(vs_normal_qs.order_by_args, ("name",))
 
         detail = mod.ClusterDetailView()
         detail.request = types.SimpleNamespace(user=superuser)
         self.assertEqual(detail.get_context_data()["admin_view"], 1)
 
         export = mod.ClusterCostExportView()
-        export.request = types.SimpleNamespace(user=normal)
+        export.request = types.SimpleNamespace(user=superuser)
         cluster_obj = types.SimpleNamespace(pk=42)
         export.get_object = mock.Mock(return_value=cluster_obj)
         export.kwargs = {"pk": 999}
