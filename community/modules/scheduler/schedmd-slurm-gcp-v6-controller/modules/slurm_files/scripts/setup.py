@@ -244,7 +244,6 @@ def _atomic_copy_key(src: Path, target: Path, mode: int) -> None:
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as dst_f, open(src, "rb") as src_f:
-            os.fchmod(dst_f.fileno(), 0o600)
             shutil.copyfileobj(src_f, dst_f)
             dst_f.flush()
             os.fsync(dst_f.fileno())
