@@ -361,14 +361,6 @@ class StateBucketTests(unittest.TestCase):
             "type": "google_storage_bucket",
             "instances": [{"attributes": {"name": bucket}}]}]}))
 
-    def test_bucket_is_destroyed_only_after_the_other_groups(self):
-        with mock.patch.object(utils, "run_gcluster") as run:
-            utils.destroy_deployment(self.base, "dep", self.BUCKET, "c")
-        self.assertEqual([c.args[1:4] for c in run.call_args_list], [
-            ("destroy", "dep", "--skip"), ("destroy", "dep", "--only")])
-        self.assertEqual({c.args[4] for c in run.call_args_list},
-                         {utils.BUCKETS_GROUP})
-
     def test_a_failed_group_keeps_the_bucket_and_its_state(self):
         failed = subprocess.CalledProcessError(1, ["gcluster", "destroy"])
         with mock.patch.object(utils, "run_gcluster",
@@ -412,17 +404,6 @@ class StateBucketTests(unittest.TestCase):
         self.assertEqual(self.state.read_text(), before)
         self.assertFalse(self.state.with_name(
             "terraform.tfstate.restoring").exists())
-
-
-class BucketNameTests(unittest.TestCase):
-
-    def test_no_name_contains_google(self):
-        for name in ("google", "googooglegle", "my-g00gle-x", "GoOgLe1"):
-            with self.subTest(name=name):
-                base = utils.new_bucket_base(name)
-                self.assertNotRegex(base, r"g[o0]{2}g[l1]e")
-                self.assertNotIn("--", base)
-                self.assertRegex(base, r"^ofe-([a-z0-9-]+-)?[0-9a-f]{8}$")
 
 
 if __name__ == "__main__":

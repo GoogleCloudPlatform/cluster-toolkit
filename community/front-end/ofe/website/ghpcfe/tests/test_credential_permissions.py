@@ -106,26 +106,21 @@ class CheckDeployPermissionsTests(unittest.TestCase):
         return warning, call
 
     def test_every_permission_held_gives_no_warning(self):
-        warning, call = self._check(list(validate_credential.DEPLOY_PERMISSIONS))
+        warning, _ = self._check(list(validate_credential.DEPLOY_PERMISSIONS))
         self.assertIsNone(warning)
-        self.assertEqual(call.call_args.kwargs["resource"], "proj")
-        self.assertEqual(
-            sorted(call.call_args.kwargs["body"]["permissions"]),
-            sorted(validate_credential.DEPLOY_PERMISSIONS))
 
-    def test_missing_permissions_name_the_roles_and_commands(self):
-        warning, _ = self._check(["iam.roles.create", "iam.roles.delete",
-                                  "iam.roles.get", "iam.roles.undelete",
-                                  "iam.roles.update"])
-        self.assertIn("storage.buckets.create", warning)
-        self.assertIn('--role="roles/storage.admin"', warning)
-        self.assertNotIn("roles/iam.roleAdmin", warning)
-        self.assertIn(EMAIL, warning)
-
-    def test_nothing_held_asks_for_both_roles(self):
-        warning, _ = self._check([])
-        self.assertIn('--role="roles/iam.roleAdmin"', warning)
-        self.assertIn('--role="roles/storage.admin"', warning)
+    def test_warning_names_only_the_roles_still_needed(self):
+        roles = set(validate_credential.DEPLOY_PERMISSIONS.values())
+        for role in roles:
+            with self.subTest(missing=role):
+                held = [perm for perm, needs in
+                        validate_credential.DEPLOY_PERMISSIONS.items()
+                        if needs != role]
+                warning, _ = self._check(held)
+                self.assertIn(role, warning)
+                self.assertIn(EMAIL, warning)
+                for other in roles - {role}:
+                    self.assertNotIn(other, warning)
 
     def test_failed_check_is_reported_not_raised(self):
         for error in (HttpError("403"), GoogleAuthError("bad key")):

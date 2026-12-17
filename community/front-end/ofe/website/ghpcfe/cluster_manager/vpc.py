@@ -93,7 +93,7 @@ def start_vpc(vpc: VirtualNetwork) -> None:
 
 def _start_vpc(vpc: VirtualNetwork) -> None:
     base_dir = _base_dir(vpc)
-    _refuse_legacy_deployment(vpc, base_dir)
+    _refuse_without_blueprint(vpc, base_dir)
     if not _credentials_file(vpc).exists():
         create_vpc(vpc)
     subnets = [s for s in vpc.subnets.all() if s.is_managed]
@@ -165,7 +165,7 @@ def destroy_vpc(vpc: VirtualNetwork) -> None:
 
 def _destroy_vpc(vpc: VirtualNetwork) -> None:
     base_dir = _base_dir(vpc)
-    _refuse_legacy_deployment(vpc, base_dir)
+    _refuse_without_blueprint(vpc, base_dir)
     if not vpc.cloud_id:
         # Never deployed: start_vpc saves the name only once `gcluster
         # create` has succeeded, just before `gcluster deploy`.
@@ -184,24 +184,13 @@ def _destroy_vpc(vpc: VirtualNetwork) -> None:
                              _credentials_file(vpc))
 
 
-def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
-    """A network folder holding a Terraform template (main.tf) rather than
-    vpc.yaml was not deployed by gcluster: deploying vpc.yaml over it could
-    recreate the network, so OFE leaves it alone. The same goes for a
-    deployed network whose vpc.yaml is gone (a rebuilt server): a blueprint
-    written afresh could differ from the deployed one and recreate the
-    network."""
+def _refuse_without_blueprint(vpc: VirtualNetwork, base_dir: Path) -> None:
+    """A deployed network whose vpc.yaml is gone (a rebuilt server) is left
+    alone: a blueprint written afresh could differ from the deployed one and
+    recreate the network."""
     blueprint_file = base_dir / _BLUEPRINT
     if blueprint_file.exists():
         return
-    if (base_dir / "main.tf").exists():
-        raise _note_error(vpc, (
-            f"VPC {vpc.id} has a Terraform template "
-            f"({base_dir / 'main.tf'}) that was not deployed with gcluster, "
-            f"so OFE cannot manage it without risking recreating the "
-            f"network. Delete the network and its resources in the Google "
-            f"Cloud console."
-        ))
     if vpc.cloud_id:
         raise _note_error(vpc, (
             f"VPC {vpc.id} ({vpc.cloud_id}) was deployed, but its blueprint "

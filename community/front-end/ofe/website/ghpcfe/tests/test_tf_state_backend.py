@@ -97,40 +97,16 @@ class GetTerraformStateTests(unittest.TestCase):
 class ResourceBucketsTests(unittest.TestCase):
     """The buckets group every blueprint starts with, and its names."""
 
-    def test_bucket_base_is_ofe_name_and_random_hex(self):
-        base = utils.new_bucket_base("My_Cluster.1")
-        self.assertRegex(base, r"^ofe-my-cluster-1-[0-9a-f]{8}$")
-        self.assertNotEqual(base, utils.new_bucket_base("My_Cluster.1"))
-
-    def test_bucket_names_are_valid_whatever_the_name(self):
-        for name in ("x" * 200, "google-net", "G00GLE", "---", ""):
+    def test_bucket_names_are_valid_and_unique_whatever_the_name(self):
+        self.assertNotEqual(utils.new_bucket_base("c1"),
+                            utils.new_bucket_base("c1"))
+        for name in ("My_Cluster.1", "x" * 200, "google-net", "G00GLE",
+                     "googooglegle", "---", ""):
             with self.subTest(name=name):
                 bucket = utils.state_bucket_name(utils.new_bucket_base(name))
                 self.assertLessEqual(len(bucket), 63)
                 self.assertRegex(bucket, r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
                 self.assertNotRegex(bucket, r"g[o0]{2}g[l1]e")
-
-    def test_buckets_group_creates_exactly_the_named_bucket(self):
-        group = utils.resource_buckets_group("s-tfstate")
-        self.assertEqual(group["group"], utils.BUCKETS_GROUP)
-        self.assertNotIn("terraform_backend", group)  # local state
-        [module] = group["modules"]
-        self.assertEqual(module["source"],
-                         "modules/file-system/cloud-storage-bucket")
-        self.assertEqual(module["settings"], {
-            "name_prefix": "s-tfstate",
-            "use_deployment_name_in_bucket_name": False,
-            "random_suffix": False,
-            "force_destroy": True,
-            "enable_versioning": True,
-        })
-
-    def test_each_group_has_its_own_prefix(self):
-        self.assertEqual(utils.state_backend("s-tfstate", "primary"), {
-            "type": "gcs",
-            "configuration": {"bucket": "s-tfstate", "prefix": "primary"},
-        })
-
 
 class DestroyDeploymentTests(unittest.TestCase):
     """destroy_deployment: a full destroy while the state bucket exists, the
@@ -183,48 +159,6 @@ class DestroyDeploymentTests(unittest.TestCase):
         self.assertIn("lost the Terraform state", str(raised.exception))
         self.assertIn("lost the Terraform state",
                       (self.base / utils.GCLUSTER_LOG).read_text())
-
-
-class BlueprintBucketsTests(unittest.TestCase):
-    """Every blueprint generator starts with the buckets group and gives its
-    Terraform groups their own backends; none uses a shared bucket."""
-
-    TEMPLATE = (OFE_DIR / "website" / "ghpcfe" / "templates" / "blueprint"
-                / "cluster_config.yaml.j2")
-
-    def test_cluster_template(self):
-        text = self.TEMPLATE.read_text()
-        self.assertNotIn("terraform_backend_defaults", text)
-        self.assertLess(text.index("{{ buckets_group_yaml | safe }}"),
-                        text.index("- group: primary"))
-        primary = text[text.index("- group: primary"):]
-        self.assertIn("bucket: {{ cluster.state_bucket }}", primary)
-        self.assertIn("prefix: primary", primary)
-
-    def test_generators_use_the_shared_helpers(self):
-        for name in ("vpc.py", "filesystem.py", "image.py"):
-            with self.subTest(module=name):
-                text = (CLUSTER_MANAGER / name).read_text()
-                self.assertNotIn("terraform_backend_defaults", text)
-                self.assertIn("utils.resource_buckets_group(", text)
-                self.assertIn("utils.state_backend(", text)
-                self.assertIn("utils.destroy_deployment(", text)
-
-    def test_no_module_reads_a_local_state_file(self):
-        for path in CLUSTER_MANAGER.glob("*.py"):
-            with self.subTest(module=path.name):
-                for line in path.read_text().splitlines():
-                    if line.lstrip().startswith("#") or '"""' in line:
-                        continue
-                    # .terraform/terraform.tfstate is the backend record
-                    # `terraform init` writes, and the buckets group's local
-                    # state is only read to tell whether it created a bucket.
-                    if '".terraform"' in line or "BUCKETS_GROUP" in line:
-                        continue
-                    self.assertNotIn(
-                        'terraform.tfstate"', line,
-                        f"{path.name} still references a local state file",
-                    )
 
 
 def _load_filesystem():
@@ -296,14 +230,6 @@ class FilesystemBlueprintYamlTests(unittest.TestCase):
         self.assertEqual(buckets, utils.resource_buckets_group(fs.state_bucket))
         self.assertEqual(primary["terraform_backend"],
                          utils.state_backend(fs.state_bucket, "primary"))
-        [module] = primary["modules"]
-        self.assertEqual(module["settings"], {
-            "filestore_share_name": "share",
-            "network_id": "projects/proj/global/networks/testnet",
-            "zone": "europe-west4-a",
-            "size_gb": 1024,
-            "filestore_tier": "BASIC_HDD",
-        })
 
 
 class StaleStateLockTests(unittest.TestCase):

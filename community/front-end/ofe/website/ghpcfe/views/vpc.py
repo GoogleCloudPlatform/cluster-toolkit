@@ -61,7 +61,7 @@ def _probe_private_google_access(credential_detail, region, subnet):
     raise, and it can return ``found`` False when the subnet could not be read
     without raising -- and neither means "no Private Google Access". A wrong
     False is surfaced in the VPC detail page and is written into the
-    managed-VPC Terraform template, so fall back to the model default whenever
+    network's blueprint, so fall back to the model default whenever
     the real state is unknown.
     """
     default = VirtualSubnet._meta.get_field(

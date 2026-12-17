@@ -168,9 +168,7 @@ The directory contains the following:
 - `vpcs/vpc_\<id>` - similar to above but holding run-time data for a virtual
   network: `vpc.yaml`, a blueprint of `modules/network/vpc`,
   `modules/network/private-service-access` (shared by every Cloud SQL
-  cluster on the network) and `modules/network/firewall-rules`. OFE
-  refuses to deploy or destroy a folder holding a `main.tf` and no
-  `vpc.yaml`, which gcluster did not deploy.
+  cluster on the network) and `modules/network/firewall-rules`.
 - `fs/fs_\<id>` - similar to above but holding run-time data for a filesystem.
   Currently only GCP Filestore is supported.
 
