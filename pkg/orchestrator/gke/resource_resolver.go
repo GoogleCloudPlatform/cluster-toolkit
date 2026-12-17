@@ -934,7 +934,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		// We ignore the error and fall back to resolving without size restriction.
 		requestedChips, _ = strconv.Atoi(parts[1])
 	}
-	res, err := g.selectTopology(normTopo, topologies, job.MachineType, requestedChips)
+	res, err := g.selectTopology(normTopo, topologies, requestedChips)
 	if err == nil {
 		g.topologyCache[cacheKey] = cachedTopology{topology: res, isDynamicSlicing: false}
 	}
@@ -957,7 +957,7 @@ func calculateChipsFromTopology(topology string) int {
 	return chips
 }
 
-func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string]bool, accelType string, requestedChips int) (string, error) {
+func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string]bool, requestedChips int) (string, error) {
 	if len(topologies) == 0 {
 		if requested != "" {
 			logging.Info("Warning: No active topologies discovered from Kueue or Nodes. Fast-tracking provided topology: %s", requested)
@@ -967,7 +967,7 @@ func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string
 	}
 
 	if requested != "" {
-		if err := g.validateRequestedTopology(requested, topologies, accelType); err != nil {
+		if err := g.validateRequestedTopology(requested, topologies); err != nil {
 			return "", err
 		}
 		return requested, nil
@@ -995,7 +995,7 @@ func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string
 	return uniqueTops[0], nil
 }
 
-func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies map[string]bool, accelType string) error {
+func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies map[string]bool) error {
 	if topologies[requested] {
 		logging.Info("Validated provided Topology: %s", requested)
 		return nil

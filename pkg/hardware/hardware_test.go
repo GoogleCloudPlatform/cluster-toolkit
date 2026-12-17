@@ -459,7 +459,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 		name      string
 		requested string
 		container string
-		accelType string
 		wantFit   bool
 		wantErr   bool
 	}{
@@ -467,7 +466,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Perfect fit",
 			requested: "2x2",
 			container: "2x2",
-			accelType: "v6e",
 			wantFit:   true,
 			wantErr:   false,
 		},
@@ -475,7 +473,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Fits inside",
 			requested: "2x2",
 			container: "4x4",
-			accelType: "v6e",
 			wantFit:   true,
 			wantErr:   false,
 		},
@@ -483,7 +480,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Doesn't fit (too large)",
 			requested: "4x4",
 			container: "2x2",
-			accelType: "v6e",
 			wantFit:   false,
 			wantErr:   false,
 		},
@@ -491,7 +487,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Different dimensions",
 			requested: "2x2x1",
 			container: "4x4",
-			accelType: "v6e",
 			wantFit:   false,
 			wantErr:   false,
 		},
@@ -499,7 +494,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Invalid requested topology (NaN)",
 			requested: "2xfoo",
 			container: "4x4",
-			accelType: "v6e",
 			wantFit:   false,
 			wantErr:   true,
 		},
@@ -507,7 +501,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "Invalid container topology (NaN)",
 			requested: "2x2",
 			container: "4xbar",
-			accelType: "v6e",
 			wantFit:   false,
 			wantErr:   true,
 		},
@@ -515,7 +508,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "V6e invalid subset shape (fits geometrically)",
 			requested: "3x3",
 			container: "4x4",
-			accelType: "v6e",
 			wantFit:   true,
 			wantErr:   false,
 		},
@@ -523,7 +515,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "V4 invalid subset shape (fits geometrically)",
 			requested: "3x3x3",
 			container: "4x4x4",
-			accelType: "v4",
 			wantFit:   true,
 			wantErr:   false,
 		},
@@ -531,7 +522,6 @@ func TestCheckTopologyContainment(t *testing.T) {
 			name:      "V4 valid non-standard subset shape",
 			requested: "4x4x12",
 			container: "4x4x16",
-			accelType: "v4",
 			wantFit:   true,
 			wantErr:   false,
 		},
