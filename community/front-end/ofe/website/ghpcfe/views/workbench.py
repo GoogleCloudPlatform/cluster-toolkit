@@ -56,7 +56,7 @@ def _workbenches_for_user(qs, user):
 
 
 class WorkbenchListView(LoginRequiredMixin, generic.ListView):
-    """Custom ListView for Cluster model"""
+    """Custom ListView for Workbench model"""
 
     model = Workbench
     template_name = "workbench/list.html"
@@ -69,8 +69,8 @@ class WorkbenchListView(LoginRequiredMixin, generic.ListView):
         workbenches = getattr(self, "object_list", None)
         if workbenches is None:
             workbenches = self.get_queryset()
-        for cluster in workbenches:
-            if cluster.status in ["c", "i", "t"]:
+        for workbench in workbenches:
+            if workbench.status in ["c", "i", "t"]:
                 loading = 1
                 break
         context = super().get_context_data(*args, **kwargs)
