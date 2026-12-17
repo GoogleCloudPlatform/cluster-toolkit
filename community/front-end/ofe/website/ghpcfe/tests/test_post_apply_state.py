@@ -309,10 +309,10 @@ class ClusterPostApplyTests(unittest.TestCase):
         self.assertIn("CONFIG_TMPDIR=$(mktemp -d) || exit 1", startup_sh)
         self.assertIn("trap 'rm -rf -- \"${CONFIG_TMPDIR}\"' EXIT", startup_sh)
         self.assertIn(
-            '(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}")',
+            '(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1',
             startup_sh,
         )
-        self.assertIn('rm -rf -- "${CONFIG_TMPDIR}"', startup_sh)
+        self.assertIn('rm -rf -- "${CONFIG_TMPDIR}"', startup_sh.splitlines())
 
 
 if __name__ == "__main__":

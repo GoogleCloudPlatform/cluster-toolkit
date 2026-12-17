@@ -153,7 +153,7 @@ echo '2' | update-alternatives --config python3
 CONFIG_TMPDIR=$(mktemp -d) || exit 1
 trap 'rm -rf -- "${CONFIG_TMPDIR}"' EXIT
 CONFIG_FILE="${CONFIG_TMPDIR}/config"
-(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}")
+(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1
 gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 # Load configurations
