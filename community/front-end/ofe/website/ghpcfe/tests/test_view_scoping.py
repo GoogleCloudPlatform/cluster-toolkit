@@ -467,7 +467,7 @@ class JobViewsScopingTests(unittest.TestCase):
         mod = self._load_jobs()
         normal = _StubUser(pk=2, is_authenticated=True)
 
-        app = types.SimpleNamespace(pk=10, id=10, install_loc=None, cluster=types.SimpleNamespace(id=20))
+        app = types.SimpleNamespace(pk=10, id=10, install_loc=None, cluster_id=20)
         cluster = types.SimpleNamespace(pk=20, id=20)
         self.get_404_handler = lambda klass, **kw: app if kw.get("pk") == 10 else cluster
 
@@ -532,10 +532,17 @@ class JobViewsScopingTests(unittest.TestCase):
         with mock.patch.object(
             mod, "filter_clusters_for_user", side_effect=_track_cluster_filter
         ):
+            rerun_get = mod.JobRerunView()
+            rerun_get.request = types.SimpleNamespace(user=normal)
+            rerun_get.kwargs = {"job": 77}
             with self.assertRaises(_PermissionDenied):
-                rerun.get_initial()
+                rerun_get.get_initial()
+
+            rerun_post = mod.JobRerunView()
+            rerun_post.request = types.SimpleNamespace(user=normal)
+            rerun_post.kwargs = {"job": 77}
             with self.assertRaises(_PermissionDenied):
-                rerun.form_valid(
+                rerun_post.form_valid(
                     types.SimpleNamespace(save=lambda commit=False: rerun_obj)
                 )
         rerun_obj.save.assert_not_called()
@@ -1342,9 +1349,19 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
         img_detail = img_mod.ImageDetailView()
         img_detail.request = types.SimpleNamespace(user=superuser)
         other_img = types.SimpleNamespace(
-            owner=normal, authorised_users=types.SimpleNamespace(all=lambda: [])
+            owner=normal,
+            authorised_users=_StubQuerySet([], exists_val=False),
         )
         self.assertTrue(img_detail.is_admin_or_authorized_user(other_img))
+
+        other_user = _StubUser(pk=99, is_authenticated=True)
+        img_detail.request = types.SimpleNamespace(user=other_user)
+        self.assertFalse(img_detail.is_admin_or_authorized_user(other_img))
+        authorized_img = types.SimpleNamespace(
+            owner=normal,
+            authorised_users=_StubQuerySet([other_user], exists_val=True),
+        )
+        self.assertTrue(img_detail.is_admin_or_authorized_user(authorized_img))
 
         # VPCViewSet / VirtualSubnetViewSet require ClusterAdminPermission
         self.assertEqual(

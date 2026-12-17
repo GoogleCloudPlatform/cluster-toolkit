@@ -53,7 +53,7 @@ def _can_access_image_resource(user, obj):
     return (
         is_cluster_admin(user)
         or user == obj.owner
-        or user in obj.authorised_users.all()
+        or obj.authorised_users.filter(pk=user.pk).exists()
     )
 
 

@@ -45,7 +45,7 @@ def _clusters_for_app_and_user(app, user):
     if app.install_loc:
         qs = app.install_loc.clusters_using.all()
     else:
-        qs = Cluster.objects.filter(id=app.cluster.id)
+        qs = Cluster.objects.filter(id=app.cluster_id)
     return filter_clusters_for_user(qs, user)
 
 
@@ -145,17 +145,19 @@ class JobCreateView2(LoginRequiredMixin, generic.CreateView):
     template_name = "job/create_form.html"
 
     def _get_authorized_app_and_cluster(self):
-        application = get_object_or_404(
-            filter_applications_for_user(
-                Application.objects.all(), self.request.user
-            ),
-            pk=self.kwargs["app"],
-        )
-        cluster = get_object_or_404(
-            _clusters_for_app_and_user(application, self.request.user),
-            pk=self.kwargs["cluster"],
-        )
-        return application, cluster
+        if not hasattr(self, "_authorized_app_and_cluster"):
+            application = get_object_or_404(
+                filter_applications_for_user(
+                    Application.objects.all(), self.request.user
+                ),
+                pk=self.kwargs["app"],
+            )
+            cluster = get_object_or_404(
+                _clusters_for_app_and_user(application, self.request.user),
+                pk=self.kwargs["cluster"],
+            )
+            self._authorized_app_and_cluster = (application, cluster)
+        return self._authorized_app_and_cluster
 
     def get_form_class(self):
         """Dynamically return the correct form based on application type"""
@@ -294,23 +296,25 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
     template_name = "job/rerun_form.html"
 
     def _get_authorized_job(self):
-        job = get_object_or_404(
-            filter_jobs_for_user(Job.objects.all(), self.request.user),
-            pk=self.kwargs["job"],
-        )
-        if (
-            job.cluster_id is None
-            or not filter_clusters_for_user(
-                Cluster.objects.filter(pk=job.cluster_id),
-                self.request.user,
-            ).exists()
-            or not filter_applications_for_user(
-                Application.objects.filter(pk=job.application_id),
-                self.request.user,
-            ).exists()
-        ):
-            raise PermissionDenied()
-        return job
+        if not hasattr(self, "_authorized_job"):
+            job = get_object_or_404(
+                filter_jobs_for_user(Job.objects.all(), self.request.user),
+                pk=self.kwargs["job"],
+            )
+            if (
+                job.cluster_id is None
+                or not filter_clusters_for_user(
+                    Cluster.objects.filter(pk=job.cluster_id),
+                    self.request.user,
+                ).exists()
+                or not filter_applications_for_user(
+                    Application.objects.filter(pk=job.application_id),
+                    self.request.user,
+                ).exists()
+            ):
+                raise PermissionDenied()
+            self._authorized_job = job
+        return self._authorized_job
 
     def get_form_class(self):
         """Dynamically return the correct form based on application type"""
