@@ -140,9 +140,29 @@ def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
     mp_spaces.mount_path = "/data/my shared dir"
     mp_spaces.export.filesystem.hostname_or_ip = "10.0.0.2"
     mp_spaces.export.export_name = "/export two"
-    script = _render_startup_script(tmp_path, None, mount_points=[mp, mp_spaces])
+    mp_meta = mock.Mock()
+    mp_meta.workbench.id = 1
+    mp_meta.mount_path = '/data/$(id)/`uname`/"quoted"'
+    mp_meta.export.filesystem.hostname_or_ip = "10.0.0.2"
+    mp_meta.export.export_name = "/export/$(whoami)"
+    script = _render_startup_script(
+        tmp_path, None, mount_points=[mp, mp_spaces, mp_meta]
+    )
     assert "chmod 1777 /data/shared" in script
     assert "chmod 1777 '/data/my shared dir'" in script
     assert "mkdir -p '/data/my shared dir'" in script
     assert "mount '10.0.0.2:/export two' '/data/my shared dir'" in script
+    assert (
+        "printf '%s\\n' '10.0.0.2:/export is mounted at /data/shared' "
+        ">> /home/jupyter/DATA_LOSS_WARNING.txt"
+    ) in script
+    assert (
+        "printf '%s\\n' '10.0.0.2:/export/$(whoami) is mounted at "
+        '/data/$(id)/`uname`/"quoted"\' '
+        ">> /home/jupyter/DATA_LOSS_WARNING.txt"
+    ) in script
+    warning_lines = [
+        line for line in script.splitlines() if "DATA_LOSS_WARNING.txt" in line
+    ]
+    assert not any(line.startswith("echo ") for line in warning_lines)
     assert "chmod 777 " not in script

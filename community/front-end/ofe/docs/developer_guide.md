@@ -446,7 +446,9 @@ boots:
 - For each mount point, in the order specified on the FrontEnd:
   - mount the export at its mount path and make it writable by all users
     with the sticky bit (`chmod 1777`), since JupyterLab runs as the `jupyter`
-    user;
+    user (note: with the sticky bit set, files created directly at the mount
+    root by a different UID—such as an OS Login Slurm user—cannot be deleted,
+    renamed, or atomically overwritten from JupyterLab, and vice versa);
   - symlink it into `/home/jupyter`, named after the mount path with `/`
     replaced by `_` (for example `/data/shared` appears as `data_shared`), so
     it appears both in the JupyterLab file browser and at its expected

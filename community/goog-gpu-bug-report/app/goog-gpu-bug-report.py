@@ -666,12 +666,8 @@ def GenerateBugReport(
             f" {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
         )
     )
-    # Ensure the duplicated script is executable.
-    RunCommand(
-        command=(
-            f"chmod 0755 {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
-        )
-    )
+    # Ensure the duplicated script is executable by root.
+    os.chmod(constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH, 0o700)
     # Generate the NVIDIA bug report.
     try:
       ret_code, _, stderr = RunCommand(

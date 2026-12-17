@@ -295,16 +295,13 @@ EOF
                     )
                     f.write(f"chmod 1777 {quoted_mount_path}\n")
                     f.write(f"ln -sfn {quoted_mount_path} {quoted_link_name}\n")
+                    warning_line = (
+                        f"{mp.export.filesystem.hostname_or_ip}:{mp.export.export_name}"
+                        f" is mounted at {mp.mount_path}"
+                    )
                     f.write(
-                        'echo "'
-                        + mp.export.filesystem.hostname_or_ip
-                        + ":"
-                        + mp.export.export_name
-                        + " is mounted at "
-                        + mp.mount_path
-                        + '" >> '
-                        + home_base
-                        + "/DATA_LOSS_WARNING.txt\n"
+                        f"printf '%s\\n' {shlex.quote(warning_line)} >> "
+                        f"{home_base}/DATA_LOSS_WARNING.txt\n"
                     )
 
             logger.debug("Writing workbench startup script")
