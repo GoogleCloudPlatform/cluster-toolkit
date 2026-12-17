@@ -539,7 +539,7 @@ func TestCheckTopologyContainment(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := CheckTopologyContainment(tt.requested, tt.container, tt.accelType)
+			got, err := CheckTopologyContainment(tt.requested, tt.container)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("CheckTopologyContainment() error = %v, wantErr %v", err, tt.wantErr)
 			}

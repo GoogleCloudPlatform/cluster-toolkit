@@ -77,8 +77,8 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-// IsNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
-func IsNFSGatewayClaimName(claim string) bool {
+// isNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
+func isNFSGatewayClaimName(claim string) bool {
 	return strings.HasPrefix(claim, nfsGatewayPrefix+"-")
 }
 
@@ -1003,7 +1003,10 @@ func (c *Client) resetStorageCaches() {
 // verifyStorageGateways runs after a successful apply and rolls the job back if a concurrent cleanup removed one of
 // its toolkit-managed storage gateways.
 func (c *Client) verifyStorageGateways(manifest, jobSetName string, extraPrefixes []string) error {
-	claims := manifestGatewayClaims(manifest, extraPrefixes)
+	claims, err := manifestGatewayClaims(manifest, extraPrefixes)
+	if err != nil {
+		logging.Warn("Could not inspect manifest for storage gateways: %v", err)
+	}
 	if len(claims) == 0 {
 		return nil
 	}
@@ -1082,13 +1085,14 @@ func (c *Client) rollBackBatchJob(ns, name string, cause error) error {
 	return fmt.Errorf("job %q was not started: %w", name, cause)
 }
 
-// manifestGatewayClaims returns the toolkit gateway PVCs declared in manifest.
-func manifestGatewayClaims(manifest string, extraPrefixes []string) []string {
+// manifestGatewayClaims returns the toolkit gateway PVCs declared in manifest along with any YAML parse error encountered.
+func manifestGatewayClaims(manifest string, extraPrefixes []string) ([]string, error) {
 	docs, err := SplitYAMLDocuments(manifest)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var claims []string
+	var firstErr error
 	for _, doc := range docs {
 		var obj struct {
 			Kind     string `json:"kind"`
@@ -1096,9 +1100,15 @@ func manifestGatewayClaims(manifest string, extraPrefixes []string) []string {
 				Name string `json:"name"`
 			} `json:"metadata"`
 		}
-		if k8syaml.Unmarshal([]byte(doc), &obj) == nil && obj.Kind == "PersistentVolumeClaim" && IsGatewayClaimName(obj.Metadata.Name, extraPrefixes) {
+		if err := k8syaml.Unmarshal([]byte(doc), &obj); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if obj.Kind == "PersistentVolumeClaim" && IsGatewayClaimName(obj.Metadata.Name, extraPrefixes) {
 			claims = append(claims, obj.Metadata.Name)
 		}
 	}
-	return claims
+	return claims, firstErr
 }

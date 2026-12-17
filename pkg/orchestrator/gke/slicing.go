@@ -146,7 +146,7 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 	}
 
 	for t := range discoveredTopologies {
-		fits, err := config.CheckTopologyContainment(topology, t, machineType)
+		fits, err := config.CheckTopologyContainment(topology, t)
 		if err != nil {
 			return false, err
 		}

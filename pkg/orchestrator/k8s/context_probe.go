@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,12 +97,7 @@ var (
 )
 
 func ContainsAnyMarker(lower string, markers []string) bool {
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(markers, func(m string) bool { return strings.Contains(lower, m) })
 }
 
 // classifyProbeFailure maps error text to a probeOutcome. Auth and invalid-config

@@ -65,8 +65,8 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 	return hardware.Validate3DTopology(topology, machineType, dynamicSlicingCheck)
 }
 
-func CheckTopologyContainment(requested, container string, accelType string) (bool, error) {
-	return hardware.CheckTopologyContainment(requested, container, accelType)
+func CheckTopologyContainment(requested, container string) (bool, error) {
+	return hardware.CheckTopologyContainment(requested, container)
 }
 
 func Is3DTorusTPU(machineType string) bool {

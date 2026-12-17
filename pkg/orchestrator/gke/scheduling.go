@@ -108,7 +108,7 @@ func getNodeSelector(opts gkeSchedulingOptions) (map[string]string, error) {
 
 	if opts.PinCPUMachine && (opts.IsNAP || opts.ClusterNAPEnabled) && !k8s.HasUserCPUPoolConstraint(opts.NodeAffinityLabels) {
 		if family := predefinedMachineFamily(opts.MachineType); family != "" {
-			nodeSelector[machineFamilyLabel] = family
+			nodeSelector[k8s.MachineFamilyLabel] = family
 		}
 	}
 
@@ -200,7 +200,7 @@ func headPoolMatchesUserMachine(headMachine, targetMachine string, constraints m
 	if inst := strings.TrimSpace(constraints[corev1.LabelInstanceTypeStable]); inst != "" {
 		return pipeConstraintContains(inst, headMachine)
 	}
-	if fam := strings.TrimSpace(constraints[machineFamilyLabel]); fam != "" {
+	if fam := strings.TrimSpace(constraints[k8s.MachineFamilyLabel]); fam != "" {
 		headFamily := predefinedMachineFamily(headMachine)
 		return headFamily != "" && pipeConstraintContains(fam, headFamily)
 	}
@@ -329,7 +329,7 @@ func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *k8s.Scheduli
 		!schedOpts.PinCPUMachine ||
 		len(g.clusterDesc.NodePools) == 0 ||
 		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[computeClassLabel]) != ""
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[k8s.ComputeClassLabel]) != ""
 }
 
 // applyCPUHeadPoolAvoidance excludes incompatible or deleted Pathways head pools via NotIn so
@@ -423,6 +423,9 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts gkeSchedulingOp
 }
 
 func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefinition, profile k8s.JobProfile) (accelLabel string, isTPU, isGPU bool, err error) {
+	if profile.IsCPUMachine {
+		return "", false, false, nil
+	}
 	cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation)
 	if err != nil {
 		return "", false, false, fmt.Errorf("failed to fetch machine capabilities: %w", err)
@@ -430,8 +433,8 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	if len(cap.Accelerators) > 0 {
 		accelLabel = cap.Accelerators[0].Type
 	}
-	isTPU = !profile.IsCPUMachine && config.IsTPU(job.MachineType)
-	isGPU = !profile.IsCPUMachine && !isTPU
+	isTPU = config.IsTPU(job.MachineType)
+	isGPU = !isTPU
 	return accelLabel, isTPU, isGPU, nil
 }
 

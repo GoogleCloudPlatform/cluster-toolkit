@@ -110,17 +110,6 @@ type apiGroupChecker interface {
 	hasAPIGroupVersion(groupVersion string) (bool, error)
 }
 
-// tpuHardwareResolver supplies optional provider-specific TPU machine-type normalization and chip-count
-// lookup so pkg/orchestrator/k8s remains decoupled from GCE machine-type tables.
-type tpuHardwareResolver interface {
-	IsTPUMachine(machineType string) bool
-	NormalizeTPUType(raw string) string
-	InferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string
-	ChipsPerNode(machineType string) int
-}
-
-type noopHardwareResolver struct{}
-
 // dockerConfigJSON is a .dockerconfigjson payload. authn.AuthConfig decodes "auth" with the kubelet's own rules
 // (base64 of "user:pass"), so a payload the kubelet would reject fails to unmarshal here as well.
 type dockerConfigJSON struct {
@@ -251,8 +240,14 @@ type Inventory struct {
 type discoverOptions struct {
 	// LabelSchemeOverride forces a specific LabelScheme when non-empty (from GCLUSTER_LABEL_SCHEME).
 	LabelSchemeOverride LabelScheme
-	// HardwareResolver provides optional provider-specific TPU machine normalization and chip-count math.
-	HardwareResolver tpuHardwareResolver
+}
+
+type crdDiscoveryInput struct {
+	lister     resourceLister
+	apiChecker apiGroupChecker
+	probeErr   error
+	signals    nodeSignals
+	override   LabelScheme
 }
 
 type nodeSignals struct {
@@ -794,7 +789,7 @@ type probeCallResult struct {
 
 // gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
 type gvrDiscoverer interface {
-	DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
+	discoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 }
 
 type restGVRDiscoverer struct {
@@ -820,9 +815,6 @@ type preparedApplyObject struct {
 
 // WorkloadLabel marks Kubernetes resources owned by a gcluster job submission.
 const WorkloadLabel = "gcluster.google.com/workload"
-
-// gceTPUHardwareResolver implements tpuHardwareResolver using GCE machine-type conventions.
-type gceTPUHardwareResolver struct{}
 
 type gceTPUFamilySpec struct {
 	canonical      string

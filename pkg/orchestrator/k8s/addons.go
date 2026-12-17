@@ -1390,17 +1390,3 @@ func (c *Client) promptMissingAddons(missingJobSet, missingKueue, outdatedKueue 
 		}
 	}
 }
-
-// ValidateTier3FlagsWithWarn rejects workload shapes that cannot run as a standalone batch/v1 Indexed Job when JobSet is absent/disabled.
-func (c *Client) ValidateTier3FlagsWithWarn(job *orchestrator.JobDefinition, warnRestarts bool) error {
-	if c.JobSetEnabled() {
-		return nil
-	}
-	if job.NumSlices > 1 {
-		return fmt.Errorf("multi-slice workloads (--num-slices=%d) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or reduce --num-slices to 1 for standalone batch/v1 Job execution)", job.NumSlices)
-	}
-	if warnRestarts && job.MaxRestarts > 1 {
-		logging.Warn("Standalone batch/v1 Indexed Job uses backoffLimit=0; --restarts=%d has no effect without JobSet.", job.MaxRestarts)
-	}
-	return nil
-}

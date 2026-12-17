@@ -597,7 +597,7 @@ func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefin
 		return k8s.JobProfile{}, false, false, nil
 	}
 
-	hasComputeClass := strings.TrimSpace(job.NodeConstraint[computeClassLabel]) != ""
+	hasComputeClass := strings.TrimSpace(job.NodeConstraint[k8s.ComputeClassLabel]) != ""
 	machineName, err := g.resolveJobMachineType(job.ComputeType, job.GKENAPProvisioning, job.GKENAPReservation, hasComputeClass)
 	if err != nil {
 		return k8s.JobProfile{}, false, false, err
@@ -1007,7 +1007,7 @@ func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies
 	}
 
 	for t := range topologies {
-		fit, err := config.CheckTopologyContainment(requested, t, accelType)
+		fit, err := config.CheckTopologyContainment(requested, t)
 		if err != nil {
 			return fmt.Errorf("failed to check topology containment: %w", err)
 		}

@@ -41,10 +41,6 @@ const (
 	tpuPartitionLabelPrefix = "cloud.google.com/gke-tpu-partition-"
 	// nodePoolLabel is the GKE label for the node pool name.
 	nodePoolLabel = k8s.GKENodePoolLabel
-	// machineFamilyLabel is the GKE label selecting a GCE machine family (used by NAP).
-	machineFamilyLabel = k8s.MachineFamilyLabel
-	// computeClassLabel is the GKE label selecting a custom ComputeClass.
-	computeClassLabel = k8s.ComputeClassLabel
 	// placementPolicyNameLabel selects nodes carrying a named GCE compact placement or workload policy.
 	placementPolicyNameLabel = "cloud.google.com/placement-policy-name"
 	// placementGroupLabel is the GKE-managed compact placement group identifier used by NAP.

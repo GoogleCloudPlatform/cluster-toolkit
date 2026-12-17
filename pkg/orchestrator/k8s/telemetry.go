@@ -76,11 +76,6 @@ func ValidateTelemetryPort(port int) error {
 	return nil
 }
 
-// telemetryImageFromEnv returns the collector image configured through GCLUSTER_TELEMETRY_IMAGE, or "".
-func telemetryImageFromEnv() string {
-	return strings.TrimSpace(os.Getenv(TelemetryImageEnvVar))
-}
-
 // discoverTelemetryImage returns the newest ai-telemetry-collector (or workload-observability-agent) image
 // cached on the cluster's TPU nodes, preferring nodes whose instance type matches machineType.
 func discoverTelemetryImage(lister resourceLister, machineType string) (string, error) {
@@ -310,11 +305,14 @@ func ValidateNoManagedWebhookLabel(contextPrefix, hint string, objectLabels map[
 
 // AmbientTelemetryImage returns GCLUSTER_TELEMETRY_IMAGE unless --ml-diagnostics-image was given explicitly
 // (an explicit empty value opts out of the environment default, mirroring --image-pull-secret="").
-func AmbientTelemetryImage(job orchestrator.JobDefinition) string {
+func AmbientTelemetryImage(job orchestrator.JobDefinition, getenv func(string) string) string {
 	if job.MLDiagnosticsImageSpecified {
 		return ""
 	}
-	return telemetryImageFromEnv()
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return strings.TrimSpace(getenv(TelemetryImageEnvVar))
 }
 
 // ValidateK8sTelemetryFlags is the pure (no cluster access) preflight for ML Diagnostics options on generic Kubernetes.
@@ -331,11 +329,11 @@ func ValidateK8sTelemetryFlags(job orchestrator.JobDefinition) error {
 	return ValidateTelemetryPort(job.MLDiagnosticsTelemetryPort)
 }
 
-func k8sTelemetrySidecarTrigger(job orchestrator.JobDefinition) string {
+func k8sTelemetrySidecarTrigger(job orchestrator.JobDefinition, getenv func(string) string) string {
 	switch {
 	case strings.TrimSpace(job.MLDiagnosticsImage) != "":
 		return "--ml-diagnostics-image"
-	case AmbientTelemetryImage(job) != "":
+	case AmbientTelemetryImage(job, getenv) != "":
 		return TelemetryImageEnvVar
 	default:
 		return "the non-GKE target"
@@ -351,12 +349,13 @@ func (c *Client) resolveK8sTelemetryCollector(job orchestrator.JobDefinition, is
 	if !job.MLDiagnosticsEnabled {
 		return "", 0, nil
 	}
+	getenv := c.Getenv()
 	if !isTPU {
-		return "", 0, fmt.Errorf("ML Diagnostics collector sidecar injection (selected by %s) is only supported for TPU workloads (got compute-type=%q, machine-type=%q); omit --enable-ml-diagnostics for non-TPU workloads", k8sTelemetrySidecarTrigger(job), job.ComputeType, job.MachineType)
+		return "", 0, fmt.Errorf("ML Diagnostics collector sidecar injection (selected by %s) is only supported for TPU workloads (got compute-type=%q, machine-type=%q); omit --enable-ml-diagnostics for non-TPU workloads", k8sTelemetrySidecarTrigger(job, getenv), job.ComputeType, job.MachineType)
 	}
 	img := strings.TrimSpace(job.MLDiagnosticsImage)
 	if img == "" {
-		if img = AmbientTelemetryImage(job); img != "" {
+		if img = AmbientTelemetryImage(job, getenv); img != "" {
 			logging.Info("Using ML Diagnostics collector image from %s: %s", TelemetryImageEnvVar, img)
 		}
 	}

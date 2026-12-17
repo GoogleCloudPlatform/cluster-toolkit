@@ -2013,7 +2013,7 @@ func TestGKEParallelContainers_OddChipGuardAndEnabled(t *testing.T) {
 			}
 			profile := k8s.JobProfile{IsTPU: true, CapacityCount: tc.chips}
 			orc.applySchedulingGatesAndParallelism(&opts, profile, job)
-			resStr, _, _, err := orc.resolveWorkloadResourcesYAML(&opts, profile, 16)
+			resStr, _, _, err := orc.resolveWorkloadResourcesYAML(opts, profile, 16)
 			if err != nil {
 				t.Fatalf("resolveWorkloadResourcesYAML() err = %v", err)
 			}

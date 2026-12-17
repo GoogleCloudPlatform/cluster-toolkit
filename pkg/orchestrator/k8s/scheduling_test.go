@@ -92,11 +92,17 @@ func TestGetAffinity_AndBuildAffinityYAML(t *testing.T) {
 		t.Errorf("excluded pools expr = %+v", exprs[0])
 	}
 
-	if _, err := GetAffinity(SchedulingOptions{
-		OmitGKENodePool:    true,
-		NodeAffinityLabels: map[string]string{"zone": "a||b"},
-	}); err == nil {
-		t.Errorf("GetAffinity(empty OR branch) = nil, want error")
+	for _, bad := range []map[string]string{
+		{"zone": "a||b"},
+		{GKETPUTopologyLabel: "2x2x2|2x2x1"},
+		{GKETPUTopologyLabel: " | "},
+	} {
+		if _, err := GetAffinity(SchedulingOptions{
+			OmitGKENodePool:    true,
+			NodeAffinityLabels: bad,
+		}); err == nil {
+			t.Errorf("GetAffinity(%v) = nil, want error", bad)
+		}
 	}
 
 	yamlOut, err := BuildAffinityYAML(SchedulingOptions{OmitGKENodePool: true, NodeAffinityLabels: map[string]string{"zone": "a|b"}})

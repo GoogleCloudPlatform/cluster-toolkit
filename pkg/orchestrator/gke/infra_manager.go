@@ -136,12 +136,8 @@ func (g *GKEOrchestrator) validateGKETier3Flags(job *orchestrator.JobDefinition,
 	return g.client.ValidateTier3FlagsWithWarn(job, warnRestarts)
 }
 
-// validateTier3Workload enforces Tier-3 flag compatibility and the GKE multi-host co-scheduling guard
-// when JobSet is absent/disabled.
+// validateTier3Workload enforces the GKE multi-host co-scheduling guard when JobSet is absent/disabled.
 func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition, isTPU bool) error {
-	if err := g.validateGKETier3Flags(job, false); err != nil {
-		return err
-	}
 	if g.client.JobSetEnabled() || !isTPU {
 		return nil
 	}

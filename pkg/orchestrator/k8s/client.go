@@ -17,10 +17,13 @@ package k8s
 import (
 	"cmp"
 	"fmt"
+	"hpc-toolkit/pkg/imagebuilder"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"strings"
+	"time"
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -97,19 +100,11 @@ func (c *Client) ResetContextCaches() {
 // ResetSubmissionState clears the per-submission state so a reused client starts every submission
 // without a stale add-on plan, node inventory, storage check, connectivity probe, Kueue cache, or TPU Slice API probe result.
 func (c *Client) ResetSubmissionState() {
-	c.kueueMu.Lock()
-	defer c.kueueMu.Unlock()
 	c.Addons = AddonPlan{}
-	c.Inventory = nil
 	c.githubProbed = false
 	c.githubOnline = false
-	c.jobSetAPIProbed = false
-	c.jobSetAPIPresent = false
-	c.jobSetAPIContext = ""
-	c.resetKueueCachesLocked()
 	c.resetStorageCaches()
-	c.resetTPUSliceAPICache()
-	c.gvrCache.reset()
+	c.resetAPICaches()
 }
 
 // clusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
@@ -197,6 +192,14 @@ func (c *Client) Getenv() func(string) string {
 	return os.Getenv
 }
 
+func (c *Client) sleep(d time.Duration) {
+	if c.SleepFunc != nil {
+		c.SleepFunc(d)
+		return
+	}
+	time.Sleep(d)
+}
+
 func (c *Client) IsEnvTruthy(key string) bool {
 	v, _ := shell.ParseBoolEnv(c.Getenv()(key))
 	return v
@@ -249,4 +252,74 @@ func (c *Client) configureK8sContext(clusterName string) error {
 		return fmt.Errorf("kubeconfig current-context %q was not found; run 'kubectl config get-contexts' or pass --cluster <context>", dangling)
 	}
 	return fmt.Errorf("no current-context configured in kubeconfig; run 'kubectl config use-context <context>' or pass --cluster <context>")
+}
+
+func (c *Client) resolveBuildTargetNamespace(explicitNS, clusterName, location, projectID string, dryRun bool) (string, error) {
+	if ns := strings.TrimSpace(explicitNS); ns != "" {
+		return ns, nil
+	}
+	ns, err := c.CurrentNamespace(clusterName, location, projectID)
+	if err != nil {
+		if dryRun {
+			return "default", nil
+		}
+		return "", fmt.Errorf("failed to resolve target namespace for image build: %w", err)
+	}
+	return ns, nil
+}
+
+// BuildContainerImage returns the pre-existing image or builds an image on top of job.BaseImage via Crane.
+func (c *Client) BuildContainerImage(job orchestrator.JobDefinition) (string, error) {
+	if job.DryRunManifest != "" {
+		if job.BaseImage != "" {
+			logging.Info("[Dry Run] Skipping Crane build, generating predicted URI...")
+			targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, true)
+			if err != nil {
+				return "", err
+			}
+			return imagebuilder.GenerateImageName(job.ProjectID, job.ClusterLocation, targetNS, job.WorkloadName, job.BaseImage, "")
+		}
+		if job.ImageName != "" {
+			logging.Info("[Dry Run] Using pre-existing container image: %s", job.ImageName)
+			return job.ImageName, nil
+		}
+	}
+
+	if job.BaseImage != "" {
+		logging.Info("Building container image using Crane (Go implementation) on top of %s...", job.BaseImage)
+
+		targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, false)
+		if err != nil {
+			return "", err
+		}
+
+		ignorePatterns := []string{
+			".git", ".terraform", ".ghpc", ".ansible", "vendor", "bin", "pkg", "node_modules", "*.log", "tmp/", ".DS_Store", "__pycache__",
+		}
+
+		ignoreMatcher, err := imagebuilder.ReadDockerignorePatterns(job.BuildContext, ignorePatterns)
+		if err != nil {
+			return "", fmt.Errorf("failed to read .dockerignore patterns: %w", err)
+		}
+
+		fullImageName, err := imagebuilder.BuildContainerImageFromBaseImage(
+			job.ProjectID,
+			job.ClusterLocation,
+			targetNS,
+			job.WorkloadName,
+			job.BaseImage,
+			job.BuildContext,
+			job.Platform,
+			ignoreMatcher,
+		)
+		if err != nil {
+			return "", fmt.Errorf("crane-based image build failed: %w", err)
+		}
+		logging.Info("Built image will be available at: %s", fullImageName)
+		return fullImageName, nil
+	} else if job.ImageName != "" {
+		logging.Info("Using pre-existing container image: %s", job.ImageName)
+		return job.ImageName, nil
+	}
+	return "", fmt.Errorf("either --image or --base-image must be provided")
 }

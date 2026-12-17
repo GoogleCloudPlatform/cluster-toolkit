@@ -6965,7 +6965,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			napProvisioning: "spot",
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable:      "n2d-standard-64",
-				machineFamilyLabel:                  "n2d",
+				k8s.MachineFamilyLabel:              "n2d",
 				"cloud.google.com/gke-provisioning": "spot",
 			},
 		},
@@ -6976,7 +6976,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			clusterNAP:  true,
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 		},
 		{
@@ -6985,7 +6985,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			clusterNAP:  true,
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 		},
 		{
@@ -7013,7 +7013,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			},
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 		},
 		{
@@ -7025,7 +7025,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			},
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 		},
 		{
@@ -7037,7 +7037,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			},
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 		},
 		{
@@ -7056,7 +7056,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			},
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "n1-standard-8",
-				machineFamilyLabel:             "n1",
+				k8s.MachineFamilyLabel:         "n1",
 			},
 		},
 		{
@@ -7066,7 +7066,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			clusterNAP:  true,
 			wantSelector: map[string]string{
 				corev1.LabelInstanceTypeStable: "f1-micro",
-				machineFamilyLabel:             "n1",
+				k8s.MachineFamilyLabel:         "n1",
 			},
 		},
 		{
@@ -7104,15 +7104,15 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			name:         "user machine-family constraint skips instance-type pinning",
 			machineType:  "n2d-standard-64",
 			cpuReq:       "8",
-			constraints:  map[string]string{machineFamilyLabel: "n2d"},
-			wantSelector: map[string]string{machineFamilyLabel: "n2d"},
+			constraints:  map[string]string{k8s.MachineFamilyLabel: "n2d"},
+			wantSelector: map[string]string{k8s.MachineFamilyLabel: "n2d"},
 		},
 		{
 			name:         "user compute-class constraint skips instance-type pinning",
 			machineType:  "n2d-standard-64",
 			cpuReq:       "8",
-			constraints:  map[string]string{computeClassLabel: "balanced-cpu"},
-			wantSelector: map[string]string{computeClassLabel: "balanced-cpu"},
+			constraints:  map[string]string{k8s.ComputeClassLabel: "balanced-cpu"},
+			wantSelector: map[string]string{k8s.ComputeClassLabel: "balanced-cpu"},
 		},
 		{
 			name:        "unrelated zone constraint keeps instance-type pinning",
@@ -7394,7 +7394,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			clusterNAP:  true,
 			wantSel: map[string]string{
 				corev1.LabelInstanceTypeStable: "c3-standard-44",
-				machineFamilyLabel:             "c3",
+				k8s.MachineFamilyLabel:         "c3",
 			},
 			wantNotIn: []string{"default-pool", "pathways-np"},
 		},
@@ -7407,7 +7407,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			clusterNAP:  true,
 			wantSel: map[string]string{
 				corev1.LabelInstanceTypeStable: "c3-standard-44",
-				machineFamilyLabel:             "c3",
+				k8s.MachineFamilyLabel:         "c3",
 			},
 			wantNotIn: []string{"default-pool", "cpu-np"},
 		},
@@ -7422,7 +7422,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			napProvisioning: "spot",
 			wantSel: map[string]string{
 				corev1.LabelInstanceTypeStable:      "n2d-standard-64",
-				machineFamilyLabel:                  "n2d",
+				k8s.MachineFamilyLabel:              "n2d",
 				"cloud.google.com/gke-provisioning": "spot",
 			},
 			wantNotIn: []string{"default-pool", "cpu-np"},
@@ -7438,7 +7438,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			napProvisioning: "reservation",
 			wantSel: map[string]string{
 				corev1.LabelInstanceTypeStable: "n2d-standard-64",
-				machineFamilyLabel:             "n2d",
+				k8s.MachineFamilyLabel:         "n2d",
 			},
 			wantNotIn: []string{"default-pool", "cpu-np"},
 		},
@@ -7453,7 +7453,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			napProvisioning: "on-demand",
 			wantSel: map[string]string{
 				corev1.LabelInstanceTypeStable:      "n2d-standard-64",
-				machineFamilyLabel:                  "n2d",
+				k8s.MachineFamilyLabel:              "n2d",
 				"cloud.google.com/gke-provisioning": "standard",
 			},
 			wantNotIn: []string{"default-pool"},
@@ -7479,8 +7479,8 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			},
 			machineType: "c3-standard-44",
 			cpuReq:      "8",
-			constraints: map[string]string{computeClassLabel: "balanced-cpu"},
-			wantSel:     map[string]string{computeClassLabel: "balanced-cpu"},
+			constraints: map[string]string{k8s.ComputeClassLabel: "balanced-cpu"},
+			wantSel:     map[string]string{k8s.ComputeClassLabel: "balanced-cpu"},
 			wantNotIn:   []string{"default-pool"},
 		},
 		{

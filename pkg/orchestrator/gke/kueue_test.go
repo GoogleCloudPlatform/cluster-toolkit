@@ -901,71 +901,48 @@ func TestGetNAPNominalQuota_SkipsPathwaysFlavor(t *testing.T) {
 	}
 }
 
-func TestCheckAndInstallKueue_HealthySingleDeploymentRead(t *testing.T) {
-	rolloutCalls := 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
-				rolloutCalls++
+func TestCheckAndInstallKueue_DeploymentRolloutCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		readyReplicas    int64
+		wantRolloutCalls int
+	}{
+		{name: "healthy deployment skips rollout status", readyReplicas: 1, wantRolloutCalls: 0},
+		{name: "unrolled deployment runs rollout status", readyReplicas: 0, wantRolloutCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rolloutCalls := 0
+			mock := &mockExecutor{
+				executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+					if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
+						rolloutCalls++
+					}
+					return shell.CommandResult{ExitCode: 0}
+				},
 			}
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
-	kc := &k8stest.MockKubeClient{
-		GetCounts: map[string]int{},
-		Objects: map[string][]unstructured.Unstructured{
-			"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
-			"deployments":               {testKueueDeploymentObject("v0.16.1", 1, 1)},
-			"endpointslices":            {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.4.1.3")},
-		},
-	}
-
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = mock
-		o.client.KubeClient = kc
-	})
-	if err := resolveKueueOnlyForTest(orc, "test-cluster"); err != nil {
-		t.Fatalf("resolveKueueOnlyForTest failed: %v", err)
-	}
-	if kc.GetCounts["deployments"] != 1 {
-		t.Errorf("deployment GetResource calls = %d, want 1", kc.GetCounts["deployments"])
-	}
-	if rolloutCalls != 0 {
-		t.Errorf("kubectl rollout status calls = %d, want 0 when deployment is already rolled out", rolloutCalls)
-	}
-}
-
-func TestCheckAndInstallKueue_UnrolledDeploymentRunsRolloutStatus(t *testing.T) {
-	rolloutCalls := 0
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
-			if strings.Contains(name+" "+strings.Join(args, " "), "kubectl rollout status") {
-				rolloutCalls++
+			kc := &k8stest.MockKubeClient{
+				GetCounts: map[string]int{},
+				Objects: map[string][]unstructured.Unstructured{
+					"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
+					"deployments":               {testKueueDeploymentObject("v0.16.1", 1, tc.readyReplicas)},
+					"endpointslices":            {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.4.1.3")},
+				},
 			}
-			return shell.CommandResult{ExitCode: 0}
-		},
-	}
-	kc := &k8stest.MockKubeClient{
-		GetCounts: map[string]int{},
-		Objects: map[string][]unstructured.Unstructured{
-			"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
-			"deployments":               {testKueueDeploymentObject("v0.16.1", 1, 0)},
-			"endpointslices":            {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.4.1.3")},
-		},
-	}
 
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = mock
-		o.client.KubeClient = kc
-	})
-	if err := resolveKueueOnlyForTest(orc, "test-cluster"); err != nil {
-		t.Fatalf("resolveKueueOnlyForTest failed: %v", err)
-	}
-	if kc.GetCounts["deployments"] != 1 {
-		t.Errorf("deployment GetResource calls = %d, want 1 (reused for version check)", kc.GetCounts["deployments"])
-	}
-	if rolloutCalls != 1 {
-		t.Errorf("kubectl rollout status calls = %d, want 1 when deployment is not yet rolled out", rolloutCalls)
+			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+				o.client.Executor = mock
+				o.client.KubeClient = kc
+			})
+			if err := resolveKueueOnlyForTest(orc, "test-cluster"); err != nil {
+				t.Fatalf("resolveKueueOnlyForTest failed: %v", err)
+			}
+			if kc.GetCounts["deployments"] != 1 {
+				t.Errorf("deployment GetResource calls = %d, want 1", kc.GetCounts["deployments"])
+			}
+			if rolloutCalls != tc.wantRolloutCalls {
+				t.Errorf("kubectl rollout status calls = %d, want %d", rolloutCalls, tc.wantRolloutCalls)
+			}
+		})
 	}
 }
 
@@ -1099,11 +1076,9 @@ func TestCheckAndInstallKueue_SharedClusterForbidden(t *testing.T) {
 func TestEnsureJobQueueCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		mode         orchestrator.Type
 		kueueEnabled bool
 		job          orchestrator.JobDefinition
 		profile      k8s.JobProfile
-		lqErr        error
 		cqCovered    []string
 		wantCalls    int
 		wantErr      string
@@ -1180,9 +1155,6 @@ func TestEnsureJobQueueCoverage(t *testing.T) {
 					"localqueues":   {testLocalQueueObject("ml", "my-lq", "my-cq")},
 					"clusterqueues": {testClusterQueueObject("my-cq", tc.cqCovered...)},
 				},
-			}
-			if tc.lqErr != nil {
-				kc.GetErrs = map[string]error{"localqueues/ml/my-lq": tc.lqErr}
 			}
 			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 			orc.client.KubeClient = kc

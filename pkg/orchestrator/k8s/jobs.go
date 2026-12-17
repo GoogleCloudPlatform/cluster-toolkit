@@ -15,6 +15,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -787,7 +788,7 @@ func (c *Client) lookupNamespacedJobSetConflict(ctx context.Context, client dyna
 	obj, err := client.Resource(JobSetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if IsNotFoundOrNoMatchError(err) {
-			return "", isNoMatchError(err), nil
+			return "", IsAPIVersionMissing(err), nil
 		}
 		if !strict && IsForbiddenError(err) {
 			return "", false, nil
@@ -877,7 +878,7 @@ func (c *Client) resolveWorkloadObjectStatus(client dynamic.Interface, name stri
 	if isBatchJob {
 		status, _ = parseBatchJobStatus(obj.Object)
 	} else {
-		status, _ = ParseJobStatus(obj.Object)
+		status, _ = parseJobStatus(obj.Object)
 	}
 
 	if status == "Running" {
@@ -1064,7 +1065,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	cmdArgs := buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(c.logsRetryInterval())
+			c.sleep(c.logsRetryInterval())
 		}
 		res = c.Kubectl(cmdArgs...)
 		if res.ExitCode == 0 {
@@ -1130,7 +1131,7 @@ func (c *Client) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) st
 	}
 	if len(unscheduled) == 0 {
 		if totalPods == 0 || hasPendingPod {
-			return c.formatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
+			return c.formatSliceDiagnostics(ns, jobsetName, isBatchJob, true)
 		}
 		return ""
 	}
@@ -1162,7 +1163,7 @@ func (c *Client) appendUnscheduledDiagnostics(ns, jobsetName string, isBatchJob 
 	if podEvents := c.checkPodWarningEvents(ns, jobPods); podEvents != "" {
 		unscheduled = append(unscheduled, podEvents)
 	}
-	if sliceDiag := c.formatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
+	if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, isBatchJob, false); sliceDiag != "" {
 		unscheduled = append(unscheduled, sliceDiag)
 	}
 	return strings.Join(unscheduled, "\n")
@@ -1175,21 +1176,21 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	selector := workloadPodSelector(jobsetName, info.isBatchJob)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(c.logsRetryInterval())
+			c.sleep(c.logsRetryInterval())
 		}
 		pods, streams, done, err := c.pollJobPodsOnce(ns, jobsetName, &selector, &info)
 		if err != nil || done {
 			return pods, streams, info, err
 		}
 		if i == 0 {
-			if sliceDiag := c.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+			if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, info.isBatchJob, true); sliceDiag != "" {
 				logging.Info("Waiting for job '%s' TPU slice(s) to become ready:\n%s", jobsetName, sliceDiag)
 			} else {
 				logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
 			}
 		}
 	}
-	if sliceDiag := c.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+	if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, info.isBatchJob, true); sliceDiag != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
 	}
 	if warnEvents := c.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
@@ -1280,13 +1281,22 @@ func scaleExpectedStreams(livePods, liveStreams, expectedPods, expectedStreams i
 	return max(expectedPods, streams)
 }
 
-// ValidateGKEMultiHostTier3 rejects multi-host TPU jobs without JobSet on GKE-labeled clusters unless a single
-// TPU node pool is pinned via cloud.google.com/gke-nodepool.
-func ValidateGKEMultiHostTier3(job *orchestrator.JobDefinition) error {
-	pinnedPool := strings.TrimSpace(job.NodeConstraint[GKENodePoolLabel])
-	if job.NodesPerSlice > 1 && (pinnedPool == "" || strings.Contains(pinnedPool, "|")) {
-		return fmt.Errorf("multi-host TPU workloads (nodes_per_slice=%d) without JobSet on GKE cannot guarantee intra-node-pool pod co-scheduling and may split pods across TPU node pools; install/enable JobSet (or unset %s if set), or pin a single TPU node pool via --node-constraint %s=<node-pool>",
-			job.NodesPerSlice, DisableJobSetEnvVar, GKENodePoolLabel)
+// ValidateJobConflicts rejects submission when a workload (or leftover Tier-3 headless Service) with the same name exists.
+func (c *Client) ValidateJobConflicts(job orchestrator.JobDefinition, namespaceScopedOnly bool) error {
+	if job.DryRunManifest != "" {
+		return nil
+	}
+	status, err := c.getJobStatus(job.WorkloadName, namespaceScopedOnly)
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		ns := cmp.Or(strings.TrimSpace(c.Namespace), strings.TrimSpace(job.GKENamespace))
+		hint := c.FormatCancelCommand(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, ns)
+		if status == orphanedTier3ServiceStatus {
+			return fmt.Errorf("a leftover headless Service named '%s' from a previous job already exists in namespace '%s'. You can remove it using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, ns, hint)
+		}
+		return fmt.Errorf("job with name '%s' already exists in state '%s'. You can cancel the existing job using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, status, hint)
 	}
 	return nil
 }

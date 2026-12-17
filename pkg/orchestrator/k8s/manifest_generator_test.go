@@ -406,7 +406,7 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 	}
 	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest: %v", err)
+		t.Fatalf("generateJobSetManifest: %v", err)
 	}
 	ann, podSpec := parseMainPodSpecForTest(t, manifest)
 	wantReqs := corev1.ResourceList{
@@ -456,7 +456,7 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 		}
 		m, err := gkeK8sOrc.generateJobSetManifest(o, p)
 		if err != nil {
-			t.Fatalf("GenerateGKEManifest: %v", err)
+			t.Fatalf("generateJobSetManifest: %v", err)
 		}
 		a, ps := parseMainPodSpecForTest(t, m)
 		assertFractionalCPUPodSpec(t, "TypeK8s SchemeGKE JobSet", a, ps, wantReqs, map[string]string{
@@ -471,7 +471,7 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 		}
 		m2, err := gkeK8sOrc.generateJobSetManifest(o2, p)
 		if err != nil {
-			t.Fatalf("GenerateGKEManifest(override): %v", err)
+			t.Fatalf("generateJobSetManifest(override): %v", err)
 		}
 		a2, ps2 := parseMainPodSpecForTest(t, m2)
 		assertFractionalCPUPodSpec(t, "TypeK8s SchemeGKE override", a2, ps2, wantReqs, map[string]string{
@@ -917,7 +917,7 @@ func TestK8sGPUWorkflow_EndToEndManifestGeneration(t *testing.T) {
 			}
 			manifest, err := orc.generateJobSetManifest(opts, prof)
 			if err != nil {
-				t.Fatalf("GenerateGKEManifest() err = %v", err)
+				t.Fatalf("generateJobSetManifest() err = %v", err)
 			}
 			assertJobSetGPUPodSpec(t, manifest, tc)
 		})
@@ -1113,7 +1113,7 @@ func renderTPUSliceJobSetForTest(t *testing.T, orc *Orchestrator, job *orchestra
 	}
 	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest() err = %v", err)
+		t.Fatalf("generateJobSetManifest() err = %v", err)
 	}
 	return parseRenderedJobSet(t, manifest)
 }
@@ -1218,7 +1218,7 @@ func TestTPUSlice_ParallelContainersDeclaresTPUCommPortOnce(t *testing.T) {
 	opts.ParallelContainers = 2
 	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest() err = %v", err)
+		t.Fatalf("generateJobSetManifest() err = %v", err)
 	}
 	js := parseRenderedJobSet(t, manifest)
 	containers := js.Spec.ReplicatedJobs[0].Template.Spec.Template.Spec.Containers
@@ -1861,7 +1861,7 @@ spec:
 			}
 			_, err = orc.generateJobSetManifest(opts, profile)
 			if err == nil || !strings.Contains(err.Error(), tc.wantSub) || !strings.Contains(err.Error(), "gke-template-extract") {
-				t.Fatalf("GenerateGKEManifest(%s) err = %v, want %q + gke-template-extract hint", tc.name, err, tc.wantSub)
+				t.Fatalf("generateJobSetManifest(%s) err = %v, want %q + gke-template-extract hint", tc.name, err, tc.wantSub)
 			}
 		})
 	}
@@ -2148,11 +2148,11 @@ func TestTPUSlice_MissingTopologyErrorGatingAndMultiSliceHint(t *testing.T) {
 }
 
 func TestTPUSlice_OmittedTopologyMultiHostSliceAccepts1tAnd8t(t *testing.T) {
-	s6e, err := parseTPUSliceJSON(`{"metadata":{"name":"s-6e-8t"},"spec":{"type":"v6e"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`, defaultTPUHardwareResolver)
+	s6e, err := parseTPUSliceJSON(`{"metadata":{"name":"s-6e-8t"},"spec":{"type":"v6e"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`)
 	if err != nil {
 		t.Fatalf("parseTPUSliceJSON(v6e) err = %v", err)
 	}
-	s7x, err := parseTPUSliceJSON(`{"metadata":{"name":"s-7x-1t"},"spec":{"type":"tpu7x"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`, defaultTPUHardwareResolver)
+	s7x, err := parseTPUSliceJSON(`{"metadata":{"name":"s-7x-1t"},"spec":{"type":"tpu7x"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`)
 	if err != nil {
 		t.Fatalf("parseTPUSliceJSON(tpu7x) err = %v", err)
 	}

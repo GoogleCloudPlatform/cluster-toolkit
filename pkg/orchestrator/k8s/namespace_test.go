@@ -1083,7 +1083,7 @@ func TestPolicyPreflightTarget_PinnedContextHermeticityAndOrder(t *testing.T) {
 		t.Setenv("KUBECONFIG", hostKube)
 
 		listCalls := 0
-		// Use NewGKEOrchestrator (nil kubeconfigLoader) so the d.kubeconfigLoader == nil guard actually executes.
+		// Use NewOrchestrator (nil KubeconfigLoader) so the d.KubeconfigLoader == nil guard actually executes.
 		orc := NewOrchestrator()
 		orc.client.SetDynamicClient(&k8stest.MockDynamicClient{
 			ListFunc: func(_ context.Context, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {

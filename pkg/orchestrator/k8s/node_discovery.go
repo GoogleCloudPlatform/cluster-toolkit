@@ -89,18 +89,6 @@ func resolveLabelSchemeOverride(getenv func(string) string) (LabelScheme, error)
 	return scheme, nil
 }
 
-func (noopHardwareResolver) IsTPUMachine(string) bool { return false }
-
-func (noopHardwareResolver) NormalizeTPUType(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
-}
-
-func (noopHardwareResolver) InferTPUMachine(_, rawMachine string, _ int) string {
-	return strings.TrimSpace(rawMachine)
-}
-
-func (noopHardwareResolver) ChipsPerNode(string) int { return 0 }
-
 // parseTopologyChipCount parses a 2D or 3D TPU topology string (e.g. "2x2", "2x2x2") into its chip count.
 func parseTopologyChipCount(topology string) (int, bool) {
 	s := strings.ToLower(strings.TrimSpace(topology))
@@ -205,23 +193,25 @@ func discoverInventory(lister resourceLister, apiChecker apiGroupChecker, opts d
 	}
 
 	inv := &Inventory{Pools: make(map[string]PoolCapacity)}
-	hw := opts.HardwareResolver
-	if hw == nil {
-		hw = noopHardwareResolver{}
-	}
 
-	signals, err := discoverNodes(lister, inv, hw, override)
+	signals, err := discoverNodes(lister, inv, override)
 	if err != nil {
 		return nil, err
 	}
 
 	probeErr := probeTPUSliceAPIGroup(apiChecker, inv, signals, override)
-	if err := discoverTPUSliceCRDs(lister, apiChecker, probeErr, inv, signals, hw, override); err != nil {
+	if err := discoverTPUSliceCRDs(inv, crdDiscoveryInput{
+		lister:     lister,
+		apiChecker: apiChecker,
+		probeErr:   probeErr,
+		signals:    signals,
+		override:   override,
+	}); err != nil {
 		return nil, err
 	}
 
 	inv.LabelScheme = resolveLabelScheme(override, signals.hasTPUSliceLabels || inv.TPUSliceAPIPresent, signals.hasGKELabels)
-	inv.TPU, inv.TPUPoolCap = buildTPUInventory(inv, signals, hw)
+	inv.TPU, inv.TPUPoolCap = buildTPUInventory(inv)
 	return inv, nil
 }
 
@@ -439,7 +429,7 @@ func pluralize(n int, singular, plural string) string {
 	return plural
 }
 
-func discoverNodes(lister resourceLister, inv *Inventory, hw tpuHardwareResolver, override LabelScheme) (nodeSignals, error) {
+func discoverNodes(lister resourceLister, inv *Inventory, override LabelScheme) (nodeSignals, error) {
 	nodes, err := lister.ListResources(NodeGVR, "", "", "")
 	if err != nil {
 		if IsForbiddenError(err) {
@@ -449,7 +439,7 @@ func discoverNodes(lister resourceLister, inv *Inventory, hw tpuHardwareResolver
 		}
 		return nodeSignals{}, fmt.Errorf("failed to list cluster nodes: %w", err)
 	}
-	return accumulateNodes(nodes, inv, hw, override), nil
+	return accumulateNodes(nodes, inv, override), nil
 }
 
 // shouldProbeTPUSliceAPI reports whether auto-detection should probe /apis/slice.tpu.google.com.
@@ -480,45 +470,45 @@ func probeTPUSliceAPIGroup(apiChecker apiGroupChecker, inv *Inventory, signals n
 	return nil
 }
 
-func discoverTPUSliceCRDs(lister resourceLister, apiChecker apiGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw tpuHardwareResolver, override LabelScheme) error {
-	if override == SchemeGKE || override == SchemeGeneric {
+func discoverTPUSliceCRDs(inv *Inventory, in crdDiscoveryInput) error {
+	if in.override == SchemeGKE || in.override == SchemeGeneric {
 		return nil
 	}
 
-	res, err := queryTPUSliceCRDs(lister, apiChecker, probeErr, inv, signals, hw, override)
+	res, err := queryTPUSliceCRDs(inv, in)
 	if err != nil {
 		return err
 	}
-	logDeferredDiscoveryWarnings(probeErr, res.sliceErr, res.treeErr, inv)
+	logDeferredDiscoveryWarnings(in.probeErr, res.sliceErr, res.treeErr, inv)
 
 	if res.sliceFound {
 		inv.TPUSliceAPIPresent = true
 		inv.Slices = res.slices
-	} else if inv.ExplicitMode && (override == SchemeTPUSlice || inv.TPUSliceAPIPresent) {
+	} else if inv.ExplicitMode && (in.override == SchemeTPUSlice || inv.TPUSliceAPIPresent) {
 		inv.SliceInventoryUnavailable = true
 	}
 	if len(res.trees) > 0 {
 		inv.PartitionTrees = res.trees
 	}
-	mergeNodeDerivedSlices(inv, signals.nodeSlices, hw)
+	mergeNodeDerivedSlices(inv, in.signals.nodeSlices)
 	return nil
 }
 
-func queryTPUSliceCRDs(lister resourceLister, apiChecker apiGroupChecker, probeErr error, inv *Inventory, signals nodeSignals, hw tpuHardwareResolver, override LabelScheme) (crdDiscoveryResult, error) {
-	shouldQuery := inv.TPUSliceAPIPresent || signals.hasTPUSliceLabels || override == SchemeTPUSlice
-	if !shouldQuery && (apiChecker == nil || probeErr != nil) && !signals.hasGKELabels {
+func queryTPUSliceCRDs(inv *Inventory, in crdDiscoveryInput) (crdDiscoveryResult, error) {
+	shouldQuery := inv.TPUSliceAPIPresent || in.signals.hasTPUSliceLabels || in.override == SchemeTPUSlice
+	if !shouldQuery && (in.apiChecker == nil || in.probeErr != nil) && !in.signals.hasGKELabels {
 		shouldQuery = true
 	}
 	if !shouldQuery {
 		return crdDiscoveryResult{}, nil
 	}
 	var out crdDiscoveryResult
-	out.slices, out.sliceFound, out.sliceErr = listTPUSlices(lister, hw)
-	if err := checkAutoSchemeFailClosed(override, inv, signals, apiChecker, probeErr, out.sliceErr); err != nil {
+	out.slices, out.sliceFound, out.sliceErr = listTPUSlices(in.lister)
+	if err := checkAutoSchemeFailClosed(in.override, inv, in.signals, in.apiChecker, in.probeErr, out.sliceErr); err != nil {
 		return crdDiscoveryResult{}, err
 	}
-	if inv.TPUSliceAPIPresent || signals.hasTPUSliceLabels || override == SchemeTPUSlice || out.sliceFound {
-		out.trees, out.treeErr = listTPUPartitionTrees(lister, hw)
+	if inv.TPUSliceAPIPresent || in.signals.hasTPUSliceLabels || in.override == SchemeTPUSlice || out.sliceFound {
+		out.trees, out.treeErr = listTPUPartitionTrees(in.lister)
 	}
 	return out, nil
 }
@@ -573,14 +563,14 @@ func resolveLabelScheme(override LabelScheme, tpuSliceDetected, gkeDetected bool
 	return SchemeGeneric
 }
 
-func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw tpuHardwareResolver, override LabelScheme) nodeSignals {
+func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, override LabelScheme) nodeSignals {
 	signals := nodeSignals{
 		nodeSlices: make(map[string]*nodeSliceAgg),
 	}
 	builders := make(map[poolGroupKey]*poolBuilder)
 
 	for i := range nodes {
-		snap := extractNodeSnapshot(nodes[i], hw, override)
+		snap := extractNodeSnapshot(nodes[i], override)
 		inv.TotalNodes++
 		if snap.ready {
 			inv.ReadyNodes++
@@ -596,7 +586,7 @@ func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw tpuHa
 	return signals
 }
 
-func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver, override LabelScheme) nodeSnapshot {
+func extractNodeSnapshot(node unstructured.Unstructured, override LabelScheme) nodeSnapshot {
 	labels := node.GetLabels()
 	cpuMilli, memMiB, tpus, gpus, inferredGPUType, gpuResourceName := parseNodeAllocatable(node)
 	hasTPUSlice := hasTPUSliceLabels(labels)
@@ -614,8 +604,8 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver,
 		sliceName = ""
 	}
 
-	isTPU := tpus > 0 || rawTPUType != "" || topology != "" || sliceName != "" || hw.IsTPUMachine(rawInstance)
-	tpuType, machineType := resolveNodeMachine(hw, isTPU, rawTPUType, rawInstance, tpus)
+	isTPU := tpus > 0 || rawTPUType != "" || topology != "" || sliceName != "" || isTPUMachine(rawInstance)
+	tpuType, machineType := resolveNodeMachine(isTPU, rawTPUType, rawInstance, tpus)
 
 	gpuType := firstNonEmpty(labels[GKEAcceleratorLabel], observedGPUProductLabel, inferredGPUType)
 	isGPU := !isTPU && (gpus > 0 || gpuType != "")
@@ -700,16 +690,16 @@ func pickNodeTPULabels(labels map[string]string, override LabelScheme) (rawType,
 	return rawType, topology
 }
 
-func resolveNodeMachine(hw tpuHardwareResolver, isTPU bool, rawTPUType, rawInstance string, tpus int) (tpuType, machineType string) {
+func resolveNodeMachine(isTPU bool, rawTPUType, rawInstance string, tpus int) (tpuType, machineType string) {
 	if !isTPU {
 		return "", rawInstance
 	}
-	tpuType = hw.NormalizeTPUType(rawTPUType)
-	if tpuType == "" && hw.IsTPUMachine(rawInstance) {
-		tpuType = hw.NormalizeTPUType(rawInstance)
+	tpuType = normalizeTPUType(rawTPUType)
+	if tpuType == "" && isTPUMachine(rawInstance) {
+		tpuType = normalizeTPUType(rawInstance)
 	}
 	if rawInstance != "" || tpus > 0 {
-		machineType = hw.InferTPUMachine(tpuType, rawInstance, tpus)
+		machineType = inferTPUMachine(tpuType, rawInstance, tpus)
 	}
 	return tpuType, machineType
 }
@@ -1234,7 +1224,7 @@ func isSystemPoolNode(node unstructured.Unstructured, nodePool string) bool {
 
 // listTPUPartitionTrees queries partition.tpu.google.com/v1alpha1 and falls back to v1beta1
 // strictly on NotFound/NoMatch.
-func listTPUPartitionTrees(lister resourceLister, hw tpuHardwareResolver) ([]PartitionTreeInfo, error) {
+func listTPUPartitionTrees(lister resourceLister) ([]PartitionTreeInfo, error) {
 	items, err := lister.ListResources(tpuPartitionTreeGVR, "", "", "")
 	if err != nil && IsNotFoundOrNoMatchError(err) {
 		items, err = lister.ListResources(tpuPartitionTreeV1Beta1GVR, "", "", "")
@@ -1247,7 +1237,7 @@ func listTPUPartitionTrees(lister resourceLister, hw tpuHardwareResolver) ([]Par
 		if items[i].GetDeletionTimestamp() != nil {
 			continue
 		}
-		result = append(result, parsePartitionTree(items[i], hw))
+		result = append(result, parsePartitionTree(items[i]))
 	}
 	slices.SortFunc(result, comparePartitionTrees)
 	return result, nil
@@ -1265,7 +1255,7 @@ func comparePartitionTrees(a, b PartitionTreeInfo) int {
 //   - v1alpha1: status itself is the root node (status.{partitionId,partitionTypeInfo,childPartitions})
 //     and TPU type is carried in metadata.labels["tpu.google.com/type"] or partitionTypeInfo prefix.
 //   - v1beta1: status.acceleratorType plus a nested status.root.{topology,partitionId,childPartitions}.
-func parsePartitionTree(obj unstructured.Unstructured, hw tpuHardwareResolver) PartitionTreeInfo {
+func parsePartitionTree(obj unstructured.Unstructured) PartitionTreeInfo {
 	labels := obj.GetLabels()
 	statusMap, _, _ := unstructured.NestedMap(obj.Object, "status")
 	rootNode := statusMap
@@ -1285,7 +1275,7 @@ func parsePartitionTree(obj unstructured.Unstructured, hw tpuHardwareResolver) P
 
 	return PartitionTreeInfo{
 		Name:                obj.GetName(),
-		TPUType:             hw.NormalizeTPUType(rawType),
+		TPUType:             normalizeTPUType(rawType),
 		RootTopology:        rootTopo,
 		SupportedTopologies: normalizeUniqueSorted(allTopos),
 	}
@@ -1357,7 +1347,7 @@ func extractTopologyFromPartitionID(id string) string {
 	return ""
 }
 
-func mergeNodeDerivedSlices(inv *Inventory, nodeSlices map[string]*nodeSliceAgg, hw tpuHardwareResolver) {
+func mergeNodeDerivedSlices(inv *Inventory, nodeSlices map[string]*nodeSliceAgg) {
 	if len(nodeSlices) == 0 {
 		return
 	}
@@ -1369,11 +1359,11 @@ func mergeNodeDerivedSlices(inv *Inventory, nodeSlices map[string]*nodeSliceAgg,
 		agg := nodeSlices[name]
 		if indices, exists := byName[name]; exists {
 			for _, idx := range indices {
-				enrichSliceFromNodes(&inv.Slices[idx], agg, hw)
+				enrichSliceFromNodes(&inv.Slices[idx], agg)
 			}
 			continue
 		}
-		inv.Slices = append(inv.Slices, buildNodeDerivedSlice(agg, hw))
+		inv.Slices = append(inv.Slices, buildNodeDerivedSlice(agg))
 	}
 	sortSlices(inv.Slices)
 }
@@ -1386,16 +1376,16 @@ func preferredSliceAggValues(agg *nodeSliceAgg) (tpuType, machineType, topology 
 	return tpuType, machineType, topology, chips
 }
 
-func buildNodeDerivedSlice(agg *nodeSliceAgg, hw tpuHardwareResolver) SliceInfo {
+func buildNodeDerivedSlice(agg *nodeSliceAgg) SliceInfo {
 	tpuType, machineType, topology, chips := preferredSliceAggValues(agg)
 	if chips == 0 && machineType != "" {
-		chips = hw.ChipsPerNode(machineType)
+		chips = tpuChipsPerNode(machineType)
 	}
 	if chips == 0 && isSingleChipTopology(topology) {
 		chips = 1
 	}
 	if machineType == "" && chips > 0 && tpuType != "" {
-		machineType = hw.InferTPUMachine(tpuType, "", chips)
+		machineType = inferTPUMachine(tpuType, "", chips)
 	}
 	nodesPerSlice := resolveSliceNodeCount(topology, chips, agg.totalNodes)
 	ready := sliceNodesReady(agg.readyNodes, agg.totalNodes, nodesPerSlice)
@@ -1415,7 +1405,7 @@ func buildNodeDerivedSlice(agg *nodeSliceAgg, hw tpuHardwareResolver) SliceInfo 
 	}
 }
 
-func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw tpuHardwareResolver) {
+func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg) {
 	tpuType, machineType, topology, nodeChips := preferredSliceAggValues(agg)
 	if s.TPUType == "" {
 		s.TPUType = tpuType
@@ -1426,7 +1416,7 @@ func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw tpuHardwareResolve
 	if machineType != "" {
 		s.MachineType = machineType
 	}
-	updateEnrichedSliceChipsAndMachine(s, machineType, nodeChips, hw)
+	updateEnrichedSliceChipsAndMachine(s, machineType, nodeChips)
 	s.NodesPerSlice = resolveSliceNodeCount(s.Topology, s.ChipsPerNode, agg.totalNodes)
 	if agg.totalNodes > 0 {
 		nodesReady := sliceNodesReady(agg.readyNodes, agg.totalNodes, s.NodesPerSlice)
@@ -1437,26 +1427,26 @@ func enrichSliceFromNodes(s *SliceInfo, agg *nodeSliceAgg, hw tpuHardwareResolve
 	}
 }
 
-func updateEnrichedSliceChipsAndMachine(s *SliceInfo, nodeMachineType string, nodeChips int, hw tpuHardwareResolver) {
-	s.ChipsPerNode = resolveEnrichedSliceChips(s, nodeMachineType, nodeChips, hw)
+func updateEnrichedSliceChipsAndMachine(s *SliceInfo, nodeMachineType string, nodeChips int) {
+	s.ChipsPerNode = resolveEnrichedSliceChips(s, nodeMachineType, nodeChips)
 	if nodeMachineType != "" || s.ChipsPerNode <= 0 || s.TPUType == "" {
 		return
 	}
-	curMachineChips := hw.ChipsPerNode(s.MachineType)
+	curMachineChips := tpuChipsPerNode(s.MachineType)
 	if s.MachineType != "" && (curMachineChips == 0 || curMachineChips == s.ChipsPerNode) {
 		return
 	}
-	if inferred := hw.InferTPUMachine(s.TPUType, "", s.ChipsPerNode); inferred != "" {
+	if inferred := inferTPUMachine(s.TPUType, "", s.ChipsPerNode); inferred != "" {
 		s.MachineType = inferred
 	}
 }
 
-func resolveEnrichedSliceChips(s *SliceInfo, nodeMachineType string, nodeChips int, hw tpuHardwareResolver) int {
+func resolveEnrichedSliceChips(s *SliceInfo, nodeMachineType string, nodeChips int) int {
 	if nodeChips > 0 {
 		return nodeChips
 	}
 	if nodeMachineType != "" {
-		if c := hw.ChipsPerNode(nodeMachineType); c > 0 {
+		if c := tpuChipsPerNode(nodeMachineType); c > 0 {
 			return c
 		}
 		if isSingleChipTopology(s.Topology) {
@@ -1468,7 +1458,7 @@ func resolveEnrichedSliceChips(s *SliceInfo, nodeMachineType string, nodeChips i
 		return 1
 	}
 	if s.ChipsPerNode == 0 && s.MachineType != "" {
-		return hw.ChipsPerNode(s.MachineType)
+		return tpuChipsPerNode(s.MachineType)
 	}
 	return s.ChipsPerNode
 }
@@ -1493,7 +1483,7 @@ func sliceNodesReady(readyNodes, totalNodes, nodesPerSlice int) bool {
 	return true
 }
 
-func buildTPUInventory(inv *Inventory, signals nodeSignals, hw tpuHardwareResolver) (*TPUInventory, *PoolCapacity) {
+func buildTPUInventory(inv *Inventory) (*TPUInventory, *PoolCapacity) {
 	primaryPool := selectPrimaryTPUPool(inv)
 	if primaryPool == nil && len(inv.Slices) == 0 && len(inv.PartitionTrees) == 0 {
 		return nil, nil
@@ -1507,13 +1497,13 @@ func buildTPUInventory(inv *Inventory, signals nodeSignals, hw tpuHardwareResolv
 		tpu.MachineType = primaryPool.MachineType
 		tpu.ChipsPerNode = primaryPool.TPUsPerNode
 		if tpu.ChipsPerNode == 0 && tpu.MachineType != "" {
-			tpu.ChipsPerNode = hw.ChipsPerNode(tpu.MachineType)
+			tpu.ChipsPerNode = tpuChipsPerNode(tpu.MachineType)
 		}
 	}
-	poolTopos := accumulatePrimaryTPUPools(inv, primaryCtrl, tpu, hw)
-	applySliceAndTreeMetadata(inv, primaryPool, poolTopos, tpu, hw)
+	poolTopos := accumulatePrimaryTPUPools(inv, primaryCtrl, tpu)
+	applySliceAndTreeMetadata(inv, primaryPool, poolTopos, tpu)
 	if tpu.ChipsPerNode == 0 && tpu.MachineType != "" {
-		tpu.ChipsPerNode = hw.ChipsPerNode(tpu.MachineType)
+		tpu.ChipsPerNode = tpuChipsPerNode(tpu.MachineType)
 	}
 	if tpu.NodesPerSlice == 0 {
 		tpu.NodesPerSlice = calculateNodesFromTopology(tpu.Topology, tpu.ChipsPerNode)
@@ -1521,7 +1511,7 @@ func buildTPUInventory(inv *Inventory, signals nodeSignals, hw tpuHardwareResolv
 	return tpu, primaryPool
 }
 
-func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInventory, hw tpuHardwareResolver) []string {
+func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInventory) []string {
 	var poolTopos []string
 	for _, name := range inv.PoolNames {
 		pool := inv.Pools[name]
@@ -1531,7 +1521,7 @@ func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInvento
 		if !primaryCtrl && pool.IsControlPlane {
 			continue
 		}
-		if !poolMatchesPrimaryTPU(pool, tpu, hw) {
+		if !poolMatchesPrimaryTPU(pool, tpu) {
 			continue
 		}
 		tpu.TotalTPUNodes += pool.TotalNodes
@@ -1541,7 +1531,7 @@ func accumulatePrimaryTPUPools(inv *Inventory, primaryCtrl bool, tpu *TPUInvento
 	return poolTopos
 }
 
-func poolMatchesPrimaryTPU(pool PoolCapacity, tpu *TPUInventory, hw tpuHardwareResolver) bool {
+func poolMatchesPrimaryTPU(pool PoolCapacity, tpu *TPUInventory) bool {
 	if !poolTPUTypeMatches(pool, tpu) {
 		return false
 	}
@@ -1550,7 +1540,7 @@ func poolMatchesPrimaryTPU(pool PoolCapacity, tpu *TPUInventory, hw tpuHardwareR
 	}
 	poolChips := pool.TPUsPerNode
 	if poolChips == 0 {
-		poolChips = hw.ChipsPerNode(pool.MachineType)
+		poolChips = tpuChipsPerNode(pool.MachineType)
 	}
 	return tpu.ChipsPerNode == 0 || poolChips == 0 || poolChips == tpu.ChipsPerNode
 }
@@ -1565,17 +1555,17 @@ func poolTPUTypeMatches(pool PoolCapacity, tpu *TPUInventory) bool {
 	return pool.TPUType == tpu.TPUType
 }
 
-func applySliceAndTreeMetadata(inv *Inventory, primaryPool *PoolCapacity, poolTopos []string, tpu *TPUInventory, hw tpuHardwareResolver) {
+func applySliceAndTreeMetadata(inv *Inventory, primaryPool *PoolCapacity, poolTopos []string, tpu *TPUInventory) {
 	applyDefaultSlice(inv, tpu)
 	backfillTPUFromPartitionTrees(inv, tpu)
 	tpu.Topologies = collectAllTopologies(inv, poolTopos, tpu)
 	if tpu.DefaultSliceName == "" && tpu.Topology == "" {
 		tpu.Topology = pickFallbackTopology(inv, primaryPool, tpu)
 	}
-	inferInventoryTPUMachine(tpu, hw)
+	inferInventoryTPUMachine(tpu)
 }
 
-func inferInventoryTPUMachine(tpu *TPUInventory, hw tpuHardwareResolver) {
+func inferInventoryTPUMachine(tpu *TPUInventory) {
 	if tpu.MachineType != "" || tpu.TPUType == "" {
 		return
 	}
@@ -1584,10 +1574,10 @@ func inferInventoryTPUMachine(tpu *TPUInventory, hw tpuHardwareResolver) {
 	if chipsHint == 0 && totalChips == 1 {
 		chipsHint = 1
 	}
-	if chipsHint == 0 && isAmbiguousSliceHostSize(hw, tpu.TPUType, totalChips) {
+	if chipsHint == 0 && isAmbiguousSliceHostSize(tpu.TPUType, totalChips) {
 		return
 	}
-	tpu.MachineType = hw.InferTPUMachine(tpu.TPUType, "", chipsHint)
+	tpu.MachineType = inferTPUMachine(tpu.TPUType, "", chipsHint)
 }
 
 func backfillTPUFromPartitionTrees(inv *Inventory, tpu *TPUInventory) {
@@ -1818,7 +1808,6 @@ func (c *Client) discoverK8sInventory() (*Inventory, error) {
 	}
 	inv, err := discoverInventory(kc, apiChecker, discoverOptions{
 		LabelSchemeOverride: schemeOverride,
-		HardwareResolver:    gceTPUHardwareResolver{},
 	})
 	if err != nil {
 		return nil, err

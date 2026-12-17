@@ -23,6 +23,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -65,7 +66,7 @@ func listKueueWorkloads(client dynamic.Interface, ns, uid string) (*unstructured
 	return list(kueueFallbackAPIVersion)
 }
 
-func ParseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
+func parseJobStatus(obj map[string]interface{}) (statusStr, completionTime string) {
 	statusStr = "Unknown"
 	completionTime = ""
 
@@ -213,7 +214,7 @@ func (c *gvrDiscoveryCache) storeGV(gv schema.GroupVersion, resources []metav1.A
 	c.fetchedGVs[gv.String()] = true
 }
 
-func (r *restGVRDiscoverer) DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
+func (r *restGVRDiscoverer) discoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
 	if r == nil || r.restClient == nil {
 		return nil, errDiscClientUninitialized
 	}
@@ -363,7 +364,7 @@ func (c *Client) ResetManagedDynamicClient() {
 	c.clearManagedDynamicClient()
 }
 
-// GetDynamicClient builds the client for the context set by ConfigureKubectl and caches it,
+// GetDynamicClient builds the client for the context set via SetContext or configureK8sContext and caches it,
 // rebuilding automatically if a managed client's pinned kubeContext changes.
 func (c *Client) GetDynamicClient() (dynamic.Interface, error) {
 	if c.DynClient != nil && (!c.dynClientManaged || c.dynClientContext == c.KubeContext) {
@@ -647,7 +648,7 @@ func (d *DefaultKubeClient) ResolveGVR(gvk schema.GroupVersionKind) (schema.Grou
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	gv := gvk.GroupVersion()
-	list, err := d.discClient.DiscoverGroupVersionResources(ctx, gv.String())
+	list, err := d.discClient.discoverGroupVersionResources(ctx, gv.String())
 	if err != nil {
 		return schema.GroupVersionResource{}, false, err
 	}
@@ -766,7 +767,7 @@ func (d *DefaultKubeClient) ListJobSets(namespace string, labelSelector string) 
 
 	var jobs []orchestrator.JobStatus
 	for _, item := range items {
-		statusStr, completionTime := ParseJobStatus(item.Object)
+		statusStr, completionTime := parseJobStatus(item.Object)
 		jobs = append(jobs, orchestrator.JobStatus{
 			Name:           item.GetName(),
 			Status:         statusStr,
@@ -806,4 +807,76 @@ func (d *DefaultKubeClient) GetCurrentNamespace(clusterName, location, projectID
 		return "", fmt.Errorf("no matching context found for cluster %q in kubeconfig. You can explicitly specify the namespace using the --gke-namespace flag", trimmedCluster)
 	}
 	return orchestrator.ContextNamespace(kubeCtx), nil
+}
+
+var (
+	// dnsGatewayRejectedMarkers identify GKE DNS control-plane gateway, IAM, and VPC-SC rejections
+	// that arrive as HTTP 403 / "Error from server (Forbidden)" and must not be mistaken for K8s RBAC.
+	dnsGatewayRejectedMarkers = []string{
+		"allow_external_traffic is disabled",
+		"container.clusters.connect",
+		"container.googleapis.com/clusters.connect",
+		"prohibited by organization's policy",
+		"vpcservicecontrols",
+	}
+	// nonRBACHTMLMarkers identify HTML error pages that can arrive inside a typed 403 StatusError
+	// from apierrors.NewGenericServerResponse when a proxy/WAF responds with text/html.
+	nonRBACHTMLMarkers = []string{
+		"<!doctype",
+		"<html",
+		"</html>",
+		"<title>",
+	}
+	// nonRBACFallbackMarkers identify proxy, WAF, transport, and credential-plugin errors on the
+	// unstructured string fallback path (checked after typed StatusReasonForbidden so K8s usernames
+	// or resource names containing words like "cloudflare" or "oauth2:" are not misclassified).
+	nonRBACFallbackMarkers = []string{
+		"proxyconnect",
+		"tunnel connection failed",
+		"received unexpected response",
+		"from the server (",
+		"access denied by proxy",
+		"cloudflare",
+		"x-amzn-errortype",
+		"unable to connect to the server",
+		"getting credentials",
+		"oauth2:",
+	}
+)
+
+// isDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
+// or VPC Service Controls 403 rejection rather than a Kubernetes RBAC denial.
+func isDNSGatewayRejectedText(text string) bool {
+	return ContainsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
+}
+
+// IsForbiddenError reports whether err indicates a Kubernetes RBAC 403 Forbidden error,
+// rejecting transport/credential-plugin errors (*url.Error), non-RBAC 403s from proxies/WAFs
+// (unexpected server responses or HTML), GKE DNS gateways, IAM clusters.connect, and VPC Service Controls.
+func IsForbiddenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return false
+	}
+	if apierrors.IsUnexpectedServerError(err) {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if isDNSGatewayRejectedText(msg) || ContainsAnyMarker(msg, nonRBACHTMLMarkers) {
+		return false
+	}
+	var statusErr apierrors.APIStatus
+	if errors.As(err, &statusErr) {
+		return statusErr.Status().Reason == metav1.StatusReasonForbidden
+	}
+	if ContainsAnyMarker(msg, nonRBACFallbackMarkers) {
+		return false
+	}
+	return strings.Contains(msg, "error from server (forbidden)") ||
+		strings.Contains(msg, "403 forbidden") ||
+		strings.Contains(msg, " is forbidden:") ||
+		strings.HasSuffix(msg, " is forbidden")
 }

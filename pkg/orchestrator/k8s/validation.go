@@ -17,6 +17,8 @@ package k8s
 import (
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
 	"strconv"
 	"strings"
 
@@ -140,4 +142,29 @@ func parsePositiveResource(raw, flagName string, minQty resource.Quantity, minDe
 		return resource.Quantity{}, fmt.Errorf("%s must be at least %s, got %q", flagName, minDesc, raw)
 	}
 	return q, nil
+}
+
+// ValidateTier3FlagsWithWarn rejects workload shapes that cannot run as a standalone batch/v1 Indexed Job when JobSet is absent/disabled.
+func (c *Client) ValidateTier3FlagsWithWarn(job *orchestrator.JobDefinition, warnRestarts bool) error {
+	if c.JobSetEnabled() {
+		return nil
+	}
+	if job.NumSlices > 1 {
+		return fmt.Errorf("multi-slice workloads (--num-slices=%d) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or reduce --num-slices to 1 for standalone batch/v1 Job execution)", job.NumSlices)
+	}
+	if warnRestarts && job.MaxRestarts > 1 {
+		logging.Warn("Standalone batch/v1 Indexed Job uses backoffLimit=0; --restarts=%d has no effect without JobSet.", job.MaxRestarts)
+	}
+	return nil
+}
+
+// ValidateGKEMultiHostTier3 rejects multi-host TPU jobs without JobSet on GKE-labeled clusters unless a single
+// TPU node pool is pinned via cloud.google.com/gke-nodepool.
+func ValidateGKEMultiHostTier3(job *orchestrator.JobDefinition) error {
+	pinnedPool := strings.TrimSpace(job.NodeConstraint[GKENodePoolLabel])
+	if job.NodesPerSlice > 1 && (pinnedPool == "" || strings.Contains(pinnedPool, "|")) {
+		return fmt.Errorf("multi-host TPU workloads (nodes_per_slice=%d) without JobSet on GKE cannot guarantee intra-node-pool pod co-scheduling and may split pods across TPU node pools; install/enable JobSet (or unset %s if set), or pin a single TPU node pool via --node-constraint %s=<node-pool>",
+			job.NodesPerSlice, DisableJobSetEnvVar, GKENodePoolLabel)
+	}
+	return nil
 }

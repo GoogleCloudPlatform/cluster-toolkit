@@ -68,7 +68,7 @@ func (s SliceInfo) isSchedulable() bool {
 
 // listTPUSlices queries slice.tpu.google.com/v1alpha1 (spec.{type,topology,partitionIds} and
 // status.conditions Ready) and falls back to v1beta1 strictly on NotFound/NoMatch.
-func listTPUSlices(lister resourceLister, hw tpuHardwareResolver) ([]SliceInfo, bool, error) {
+func listTPUSlices(lister resourceLister) ([]SliceInfo, bool, error) {
 	items, err := lister.ListResources(TPUSliceGVR, "", "", "")
 	if err != nil && IsNotFoundOrNoMatchError(err) {
 		items, err = lister.ListResources(TPUSliceV1Beta1GVR, "", "", "")
@@ -78,7 +78,7 @@ func listTPUSlices(lister resourceLister, hw tpuHardwareResolver) ([]SliceInfo, 
 	}
 	result := make([]SliceInfo, 0, len(items))
 	for i := range items {
-		result = append(result, parseTPUSlice(items[i], hw))
+		result = append(result, parseTPUSlice(items[i]))
 	}
 	sortSlices(result)
 	return result, true, nil
@@ -90,7 +90,7 @@ func listTPUSlices(lister resourceLister, hw tpuHardwareResolver) ([]SliceInfo, 
 // It matches both JobSet-owned slices (owner-name=<ownerName>) and per-Job lifecycle slices created for
 // standard JobSet child Jobs (owner-name=<ownerName>-main-job-<index>), across legacy tpu.google.com/*
 // and slice-scheduler.tpu.google.com/* metadata keys.
-func listTPUSlicesByOwner(lister resourceLister, ownerNamespace, ownerName string, hw tpuHardwareResolver) ([]SliceInfo, error) {
+func listTPUSlicesByOwner(lister resourceLister, ownerNamespace, ownerName string) ([]SliceInfo, error) {
 	if lister == nil {
 		return nil, errListerRequired
 	}
@@ -98,10 +98,7 @@ func listTPUSlicesByOwner(lister resourceLister, ownerNamespace, ownerName strin
 	if ownerName == "" {
 		return nil, nil
 	}
-	if hw == nil {
-		hw = noopHardwareResolver{}
-	}
-	allSlices, _, err := listTPUSlices(lister, hw)
+	allSlices, _, err := listTPUSlices(lister)
 	if err != nil {
 		return nil, err
 	}
@@ -146,13 +143,10 @@ func isJobSetChildOwner(ownerName, ownerKind, workloadName string) bool {
 }
 
 // parseTPUSliceListJSON parses the JSON output of `kubectl get slices -o json` into sorted SliceInfo entries.
-func parseTPUSliceListJSON(raw string, hw tpuHardwareResolver) ([]SliceInfo, error) {
+func parseTPUSliceListJSON(raw string) ([]SliceInfo, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, nil
-	}
-	if hw == nil {
-		hw = noopHardwareResolver{}
 	}
 	var payload *struct {
 		Items []map[string]interface{} `json:"items"`
@@ -168,7 +162,7 @@ func parseTPUSliceListJSON(raw string, hw tpuHardwareResolver) ([]SliceInfo, err
 		if len(item) == 0 {
 			continue
 		}
-		parsed := parseTPUSlice(unstructured.Unstructured{Object: item}, hw)
+		parsed := parseTPUSlice(unstructured.Unstructured{Object: item})
 		if strings.TrimSpace(parsed.Name) == "" {
 			continue
 		}
@@ -179,13 +173,10 @@ func parseTPUSliceListJSON(raw string, hw tpuHardwareResolver) ([]SliceInfo, err
 }
 
 // parseTPUSliceJSON parses the JSON output of `kubectl get slice <name> -o json` into a SliceInfo entry.
-func parseTPUSliceJSON(raw string, hw tpuHardwareResolver) (SliceInfo, error) {
+func parseTPUSliceJSON(raw string) (SliceInfo, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return SliceInfo{}, fmt.Errorf("empty Slice JSON")
-	}
-	if hw == nil {
-		hw = noopHardwareResolver{}
 	}
 	var obj map[string]interface{}
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
@@ -194,7 +185,7 @@ func parseTPUSliceJSON(raw string, hw tpuHardwareResolver) (SliceInfo, error) {
 	if len(obj) == 0 {
 		return SliceInfo{}, fmt.Errorf("empty or null Slice JSON")
 	}
-	parsed := parseTPUSlice(unstructured.Unstructured{Object: obj}, hw)
+	parsed := parseTPUSlice(unstructured.Unstructured{Object: obj})
 	if strings.TrimSpace(parsed.Name) == "" {
 		return SliceInfo{}, fmt.Errorf("slice JSON missing metadata.name")
 	}
@@ -265,7 +256,7 @@ func formatSingleSliceReadiness(s SliceInfo) string {
 	return fmt.Sprintf("%s: %s", header, strings.Join(details, "; "))
 }
 
-func parseTPUSlice(obj unstructured.Unstructured, hw tpuHardwareResolver) SliceInfo {
+func parseTPUSlice(obj unstructured.Unstructured) SliceInfo {
 	labels := obj.GetLabels()
 	rawType := firstNonEmpty(
 		nestedString(obj.Object, "spec", "type"),
@@ -290,12 +281,12 @@ func parseTPUSlice(obj unstructured.Unstructured, hw tpuHardwareResolver) SliceI
 	if totalChips == 1 {
 		chipsHint = 1
 	}
-	tpuType := hw.NormalizeTPUType(rawType)
+	tpuType := normalizeTPUType(rawType)
 	var machineType string
-	if !isAmbiguousSliceHostSize(hw, tpuType, totalChips) {
-		machineType = hw.InferTPUMachine(tpuType, "", chipsHint)
+	if !isAmbiguousSliceHostSize(tpuType, totalChips) {
+		machineType = inferTPUMachine(tpuType, "", chipsHint)
 	}
-	chips := hw.ChipsPerNode(machineType)
+	chips := tpuChipsPerNode(machineType)
 	if chips == 0 && chipsHint > 0 {
 		chips = chipsHint
 	}
@@ -342,24 +333,24 @@ func parseTPUSlice(obj unstructured.Unstructured, hw tpuHardwareResolver) SliceI
 	}
 }
 
-func isAmbiguousSliceHostSize(hw tpuHardwareResolver, tpuType string, totalChips int) bool {
+func isAmbiguousSliceHostSize(tpuType string, totalChips int) bool {
 	if tpuType == "" {
 		return false
 	}
 	if totalChips == 0 {
-		return hasMultipleHostChipSizes(hw, tpuType)
+		return hasMultipleHostChipSizes(tpuType)
 	}
 	if totalChips != 8 {
 		return false
 	}
-	return hw.ChipsPerNode(hw.InferTPUMachine(tpuType, "", 8)) == 8 &&
-		hw.ChipsPerNode(hw.InferTPUMachine(tpuType, "", 4)) == 4
+	return tpuChipsPerNode(inferTPUMachine(tpuType, "", 8)) == 8 &&
+		tpuChipsPerNode(inferTPUMachine(tpuType, "", 4)) == 4
 }
 
-func hasMultipleHostChipSizes(hw tpuHardwareResolver, tpuType string) bool {
+func hasMultipleHostChipSizes(tpuType string) bool {
 	seen := 0
 	for _, hint := range []int{1, 4, 8} {
-		c := hw.ChipsPerNode(hw.InferTPUMachine(tpuType, "", hint))
+		c := tpuChipsPerNode(inferTPUMachine(tpuType, "", hint))
 		if c == 0 {
 			continue
 		}
@@ -472,7 +463,6 @@ const (
 	defaultSliceTeardownTimeout  = 120 * time.Second
 	defaultSliceTeardownInterval = 5 * time.Second
 	sliceTeardownLogInterval     = 30 * time.Second
-	tpuCommContainerPort         = 8471
 )
 
 func (c *Client) tpuSliceEnvOverride() (enabled, overridden bool) {
@@ -517,8 +507,8 @@ func (c *Client) hasTPUSliceAPI() bool {
 }
 
 // shouldEnableTPUCommPort reports whether TPU containers should declare containerPort 8471 (tpu-comm).
-func (c *Client) shouldEnableTPUCommPort(isTPU, isPathways bool) bool {
-	return c.labelScheme() == SchemeTPUSlice && isTPU && !isPathways
+func (c *Client) shouldEnableTPUCommPort(isTPU bool) bool {
+	return c.labelScheme() == SchemeTPUSlice && isTPU
 }
 
 // buildTPUSliceWorkloadLabels renders top-level JobSet.metadata.labels required by slice-provisioner
@@ -584,10 +574,10 @@ func (c *Client) resolveTPUSliceTypeLabel(job orchestrator.JobDefinition, profil
 		return tpuType
 	}
 	rawType := cmp.Or(strings.TrimSpace(job.ComputeType), strings.TrimSpace(job.MachineType))
-	if defaultTPUHardwareResolver.IsTPUMachine(job.MachineType) {
+	if isTPUMachine(job.MachineType) {
 		rawType = job.MachineType
 	}
-	jobType := defaultTPUHardwareResolver.NormalizeTPUType(rawType)
+	jobType := normalizeTPUType(rawType)
 	if invType := c.inventoryTPUType(); invType != "" && c.matchesPrimaryInventoryTPU(jobType, cmp.Or(job.MachineType, job.ComputeType)) {
 		return invType
 	}
@@ -651,7 +641,7 @@ func (c *Client) fetchWorkloadSlices(ns, workloadName string, isBatchJob bool) (
 	listOK := false
 	res := c.Kubectl("get", TPUSliceResource, "-o", "json", KubectlReadTimeout)
 	if res.ExitCode == 0 {
-		if parsed, err := parseTPUSliceListJSON(res.Stdout, defaultTPUHardwareResolver); err == nil {
+		if parsed, err := parseTPUSliceListJSON(res.Stdout); err == nil {
 			allSlices = parsed
 			listOK = true
 			if owned := filterOwnedTPUSlices(allSlices, ns, workloadName); len(owned) > 0 {
@@ -694,7 +684,7 @@ func (c *Client) fetchSlicesIndividually(names []string) []SliceInfo {
 			}
 			continue
 		}
-		if s, err := parseTPUSliceJSON(res.Stdout, defaultTPUHardwareResolver); err == nil {
+		if s, err := parseTPUSliceJSON(res.Stdout); err == nil {
 			matched = append(matched, s)
 		}
 	}
@@ -799,18 +789,8 @@ func wantedSliceNames(sliceList []SliceInfo) map[string]bool {
 	return wanted
 }
 
-// formatWorkloadSliceDiagnostics returns formatted Slice readiness and events for a workload,
-// or "" if slice.tpu.google.com is absent or no associated Slice CRs exist.
-func (c *Client) formatWorkloadSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
-	return c.formatSliceDiagnostics(ns, workloadName, isBatchJob, false)
-}
-
-// formatPendingSliceDiagnostics returns Slice readiness and events only when at least one
-// associated Slice CR is not Ready (for example waiting on TPU capacity, gang completion, or node labeling).
-func (c *Client) formatPendingSliceDiagnostics(ns, workloadName string, isBatchJob bool) string {
-	return c.formatSliceDiagnostics(ns, workloadName, isBatchJob, true)
-}
-
+// formatSliceDiagnostics returns formatted Slice readiness and events for a workload,
+// or "" if slice.tpu.google.com is absent, no associated Slice CRs exist, or onlyIfNotReady is true and all slices are Ready.
 func (c *Client) formatSliceDiagnostics(ns, workloadName string, isBatchJob, onlyIfNotReady bool) string {
 	if !c.hasTPUSliceAPI() {
 		return ""
@@ -958,12 +938,11 @@ func validateNoDynamicExclusiveTopology(kind, prefix, hint string, objectAnnots,
 	if kind != "JobSet" {
 		return nil
 	}
-	const key = "alpha.jobset.sigs.k8s.io/exclusive-topology"
-	if val, exists := objectAnnots[key]; exists {
-		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("JobSet metadata.annotations must not set %s (%q) on dynamically provisioned TPU workloads", key, val), hint))
+	if val, exists := objectAnnots[ExclusiveTopologyAnnotation]; exists {
+		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("JobSet metadata.annotations must not set %s (%q) on dynamically provisioned TPU workloads", ExclusiveTopologyAnnotation, val), hint))
 	}
-	if val, exists := jobAnnots[key]; exists {
-		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s template.metadata.annotations must not set %s (%q) on dynamically provisioned TPU workloads", prefix, key, val), hint))
+	if val, exists := jobAnnots[ExclusiveTopologyAnnotation]; exists {
+		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s template.metadata.annotations must not set %s (%q) on dynamically provisioned TPU workloads", prefix, ExclusiveTopologyAnnotation, val), hint))
 	}
 	return nil
 }
@@ -999,8 +978,8 @@ func validatePodTPUSliceContract(prefix, hint string, expectedLabels map[string]
 	if !commPortEnabled {
 		return nil
 	}
-	if !hasContainerPort(tmpl.Spec.Containers, tpuCommContainerPort) {
-		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s is missing required TPU communication containerPort %d", prefix, tpuCommContainerPort), hint))
+	if !hasContainerPort(tmpl.Spec.Containers, tpuSliceBuilderPort) {
+		return fmt.Errorf("%s", AppendHint(fmt.Sprintf("%s is missing required TPU communication containerPort %d", prefix, tpuSliceBuilderPort), hint))
 	}
 	return nil
 }
@@ -1122,7 +1101,7 @@ func (c *Client) waitForOwnedSlicesTeardown(ns, workloadName string) {
 	var simulatedElapsed time.Duration
 	var state sliceTeardownState
 	for {
-		sliceList, err := listTPUSlicesByOwner(c.KubeClient, ns, workloadName, defaultTPUHardwareResolver)
+		sliceList, err := listTPUSlicesByOwner(c.KubeClient, ns, workloadName)
 		if err != nil && isFatalSliceTeardownError(workloadName, err) {
 			return
 		}

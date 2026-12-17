@@ -246,13 +246,32 @@ func (o *Orchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, pr
 	}
 }
 
+type nodeSelectorTarget struct {
+	schedOpts   SchedulingOptions
+	profile     JobProfile
+	accelLabel  string
+	computeType string
+	machineType string
+	isTPU       bool
+	isGPU       bool
+}
+
 func (o *Orchestrator) buildNodeSelector(schedOpts SchedulingOptions, job orchestrator.JobDefinition, profile JobProfile) (string, error) {
 	nodeSelector, err := BuildBaseNodeSelector(schedOpts)
 	if err != nil {
 		return "", err
 	}
 	accelLabel, isTPU, isGPU := o.resolveNodeSelectorAccelerator(job, profile)
-	if err := o.applyPlatformNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, job.ComputeType, job.MachineType, isTPU, isGPU, profile.IsCPUMachine); err != nil {
+	target := nodeSelectorTarget{
+		schedOpts:   schedOpts,
+		profile:     profile,
+		accelLabel:  accelLabel,
+		computeType: job.ComputeType,
+		machineType: job.MachineType,
+		isTPU:       isTPU,
+		isGPU:       isGPU,
+	}
+	if err := o.applyPlatformNodeSelectorLabels(nodeSelector, target); err != nil {
 		return "", err
 	}
 	return MarshalNodeSelectorYAML(nodeSelector, 16)
@@ -268,33 +287,33 @@ func (o *Orchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefini
 	return accelLabel, isTPU, isGPU
 }
 
-func (o *Orchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
+func (o *Orchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, target nodeSelectorTarget) error {
 	if o.client.labelScheme() == SchemeGKE {
-		return o.applyGKESchemeNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, computeType, machineType, isTPU, isGPU, isCPUMachine)
+		return o.applyGKESchemeNodeSelectorLabels(nodeSelector, target)
 	}
-	if schedOpts.Topology != "" && (isGPU || isCPUMachine) {
+	if target.schedOpts.Topology != "" && (target.isGPU || target.profile.IsCPUMachine) {
 		return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
 	}
-	if o.client.labelScheme() == SchemeGeneric || isGPU || isCPUMachine {
-		o.client.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
+	if o.client.labelScheme() == SchemeGeneric || target.isGPU || target.profile.IsCPUMachine {
+		o.client.applyGenericObservedNodeSelector(nodeSelector, target.schedOpts.NodeAffinityLabels, target.profile, target.computeType, target.machineType, target.isGPU)
 	}
 	return nil
 }
 
-func (o *Orchestrator) applyGKESchemeNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
-	if accelLabel != "" && !isCPUMachine {
-		if isTPU {
-			nodeSelector[GKETPUAcceleratorLabel] = accelLabel
+func (o *Orchestrator) applyGKESchemeNodeSelectorLabels(nodeSelector map[string]string, target nodeSelectorTarget) error {
+	if target.accelLabel != "" && !target.profile.IsCPUMachine {
+		if target.isTPU {
+			nodeSelector[GKETPUAcceleratorLabel] = target.accelLabel
 		} else {
-			nodeSelector[GKEAcceleratorLabel] = accelLabel
+			nodeSelector[GKEAcceleratorLabel] = target.accelLabel
 		}
-	} else if isGPU || isTPU {
-		o.client.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
+	} else if target.isGPU || target.isTPU {
+		o.client.applyGenericObservedNodeSelector(nodeSelector, target.schedOpts.NodeAffinityLabels, target.profile, target.computeType, target.machineType, target.isGPU)
 	}
-	return AddTopologyLabel(nodeSelector, schedOpts, isGPU, isCPUMachine)
+	return AddTopologyLabel(nodeSelector, target.schedOpts, target.isGPU, target.profile.IsCPUMachine)
 }
 
-func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) string {
+func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) (string, error) {
 	var topologyAnnotation map[string]string
 	if o.client.labelScheme() != SchemeGKE {
 		topologyAnnotation = buildTPUSliceGangAnnotations(opts.WorkloadName, opts.NumSlices, opts.DynamicTPUSlice)
@@ -303,12 +322,14 @@ func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) string {
 			"cloud.google.com/gke-tpu-slice-topology": opts.Topology,
 		}
 	}
-	if len(topologyAnnotation) > 0 {
-		if b, err := yaml.Marshal(topologyAnnotation); err == nil {
-			return IndentYAML(string(b), 16)
-		}
+	if len(topologyAnnotation) == 0 {
+		return "", nil
 	}
-	return ""
+	b, err := yaml.Marshal(topologyAnnotation)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal topology annotation: %w", err)
+	}
+	return IndentYAML(string(b), 16), nil
 }
 
 func (o *Orchestrator) resolveGPUWorkloadTolerationResource(computeType, machineType, cpuReq, memReq string, profile JobProfile) string {
@@ -326,4 +347,27 @@ func (o *Orchestrator) resolveTolerationsForWorkload(job orchestrator.JobDefinit
 		tolerations = append(tolerations, k8sGPUTolerations(gpuRes)...)
 	}
 	return MarshalTolerationsYAML(tolerations, indent)
+}
+
+func parseAffinityValues(k string, v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+
+	if k == GKETPUTopologyLabel && strings.Contains(v, "|") {
+		return nil, fmt.Errorf("multiple topologies in node constraints are not supported for key %s: got %q. GKE Warden validation rejects templates targeting multiple topologies", k, v)
+	}
+
+	var values []string
+	for _, val := range strings.Split(v, "|") {
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" {
+			return nil, fmt.Errorf("invalid node constraint for key %s: empty element in %q", k, v)
+		}
+		if !slices.Contains(values, trimmed) {
+			values = append(values, trimmed)
+		}
+	}
+
+	return values, nil
 }

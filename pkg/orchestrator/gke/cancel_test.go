@@ -246,9 +246,6 @@ func TestToolkitGatewayClaimPrefixMatchesGenerator(t *testing.T) {
 			t.Errorf("generated claim %q does not match k8s.IsGatewayClaimName(..., gkeGatewayClaimPrefixes)", claim)
 		}
 	}
-	if !k8s.IsNFSGatewayClaimName(k8s.NFSGatewayPVCName("10.0.0.1", "export")) {
-		t.Errorf("NFS gateway PVC name did not match k8s.IsNFSGatewayClaimName")
-	}
 }
 
 func makeTestOwnedBatchJob(name, uid string) unstructured.Unstructured {

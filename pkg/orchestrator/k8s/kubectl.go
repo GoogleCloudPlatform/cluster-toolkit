@@ -117,17 +117,17 @@ func KubectlFailureDetail(res shell.CommandResult) string {
 	return fmt.Sprintf("exit code %d", res.ExitCode)
 }
 
-// Kubectl runs kubectl against the context chosen by ConfigureKubectl.
+// Kubectl runs kubectl against the context set via SetContext or configureK8sContext.
 func (c *Client) Kubectl(args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlWithTimeout runs kubectl with a process timeout against the context chosen by ConfigureKubectl.
+// KubectlWithTimeout runs kubectl with a process timeout against the context set via SetContext or configureK8sContext.
 func (c *Client) KubectlWithTimeout(timeout time.Duration, args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// kubectlStream streams kubectl output against the context chosen by ConfigureKubectl.
+// kubectlStream streams kubectl output against the context set via SetContext or configureK8sContext.
 func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }

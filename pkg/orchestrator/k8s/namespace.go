@@ -121,7 +121,11 @@ func (s limitRangeSummary) satisfies(res corev1.ResourceName, requireLimit bool)
 // checkNamespaceResourcePolicies warns on namespace LimitRange/ResourceQuota conflicts for pods
 // with unbounded CPU/memory; warn-only so mutating webhooks or globalDefault PriorityClasses are never blocked.
 func (c *Client) checkNamespaceResourcePolicies(manifestContent string) {
-	pods := collectWorkloadPods(manifestContent)
+	pods, err := collectWorkloadPods(manifestContent)
+	if err != nil {
+		logging.Warn("Could not parse workload manifest for resource policy preflight (%v); skipping LimitRange and ResourceQuota preflight checks.", err)
+		return
+	}
 	if !anyPodHasUnboundedCPUMem(pods) {
 		return
 	}
@@ -201,14 +205,17 @@ func (c *Client) policyPreflightTarget(ns string) (KubeClient, string, bool) {
 	return kc, listNS, true
 }
 
-func collectWorkloadPods(manifestContent string) []*corev1.PodSpec {
+func collectWorkloadPods(manifestContent string) ([]*corev1.PodSpec, error) {
 	var pods []*corev1.PodSpec
-	_ = ForEachWorkloadJobSpec(manifestContent, func(_, _ string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
+	err := ForEachWorkloadJobSpec(manifestContent, func(_, _ string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
 		specCopy := tmpl.Spec
 		pods = append(pods, &specCopy)
 		return nil
 	})
-	return pods
+	if err != nil {
+		return nil, err
+	}
+	return pods, nil
 }
 
 func hasCPUMemEntry(list corev1.ResourceList) bool {

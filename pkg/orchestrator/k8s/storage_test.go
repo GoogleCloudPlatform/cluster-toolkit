@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
@@ -580,6 +581,79 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		}
 		exec.AssertAllKubectlPinned(t, kubeCtx)
 	})
+
+	t.Run("deleteStorageGateway PV delete failure logs pinned context", func(t *testing.T) {
+		pvc := unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "v1",
+			"kind":       "PersistentVolumeClaim",
+			"metadata": map[string]interface{}{
+				"name":              pvcName,
+				"uid":               "pvc-uid",
+				"creationTimestamp": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+				"labels":            map[string]interface{}{ManagedByLabel: ManagedByValue},
+			},
+			"spec": map[string]interface{}{"volumeName": pvName},
+		}}
+		pv := unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "v1",
+			"kind":       "PersistentVolume",
+			"metadata": map[string]interface{}{
+				"name":   pvName,
+				"uid":    "pv-uid",
+				"labels": map[string]interface{}{ManagedByLabel: ManagedByValue},
+			},
+			"spec": map[string]interface{}{"claimRef": map[string]interface{}{"uid": "pvc-uid"}},
+		}}
+		js := unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "jobset.x-k8s.io/v1alpha2",
+			"kind":       "JobSet",
+			"metadata":   map[string]interface{}{"name": "job-a"},
+			"spec": map[string]interface{}{
+				"replicatedJobs": []interface{}{
+					map[string]interface{}{
+						"template": map[string]interface{}{
+							"spec": map[string]interface{}{
+								"template": map[string]interface{}{
+									"spec": map[string]interface{}{
+										"volumes": []interface{}{
+											map[string]interface{}{
+												"name":                  "data",
+												"persistentVolumeClaim": map[string]interface{}{"claimName": pvcName},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}}
+		mock := &k8stest.MockKubeClient{
+			Namespace: ns,
+			Objects: map[string][]unstructured.Unstructured{
+				"jobsets":                {js},
+				"persistentvolumeclaims": {pvc},
+				"persistentvolumes":      {pv},
+			},
+			DeleteErrs: map[string]error{"persistentvolumes": fmt.Errorf("forbidden")},
+		}
+		c := newMockedTestClient(nil)
+		c.KubeClient = mock
+		c.KubeContext = kubeCtx
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+		if err := c.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, CancelConfig{
+			ExtraGatewayClaimPrefixes: []string{"gcluster-gcsfuse-"},
+		}); err != nil {
+			t.Fatalf("CancelJob() err = %v", err)
+		}
+		_, errOut := snap()
+		want := "kubectl --context " + kubeCtx + " delete pv " + pvName
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("deleteStorageGateway stderr = %q, want %q", errOut, want)
+		}
+	})
 }
 
 func TestStorageManager_KubernetesSkipsGCSFuseSidecar(t *testing.T) {
@@ -791,11 +865,20 @@ func TestVerifyStorageGateways_BatchRollbackDeleteErrorHints(t *testing.T) {
 func TestManifestGatewayClaims(t *testing.T) {
 	const claim = "gcluster-gcsfuse-new-training-aaaaaa"
 	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: my-own-pvc\n---\napiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: job-new\n"
-	if got := manifestGatewayClaims(manifest, []string{"gcluster-gcsfuse-"}); !reflect.DeepEqual(got, []string{claim}) {
-		t.Errorf("manifestGatewayClaims() = %v, want [%s]", got, claim)
+	if got, err := manifestGatewayClaims(manifest, []string{"gcluster-gcsfuse-"}); err != nil || !reflect.DeepEqual(got, []string{claim}) {
+		t.Errorf("manifestGatewayClaims() = (%v, %v), want ([%s], nil)", got, err, claim)
 	}
-	if got := manifestGatewayClaims("kind: JobSet\nmetadata:\n  name: x\n", []string{"gcluster-gcsfuse-"}); len(got) != 0 {
-		t.Errorf("manifestGatewayClaims() without gateways = %v, want none", got)
+	if got, err := manifestGatewayClaims("kind: JobSet\nmetadata:\n  name: x\n", []string{"gcluster-gcsfuse-"}); err != nil || len(got) != 0 {
+		t.Errorf("manifestGatewayClaims() without gateways = (%v, %v), want (none, nil)", got, err)
+	}
+	if _, err := manifestGatewayClaims("kind: [broken", nil); err == nil {
+		t.Errorf("manifestGatewayClaims(malformed YAML) = nil, want parse error")
+	}
+	if !isNFSGatewayClaimName(NFSGatewayPVCName("10.0.0.1", "export")) {
+		t.Errorf("NFS gateway PVC name did not match isNFSGatewayClaimName")
+	}
+	if isNFSGatewayClaimName("my-own-pvc") {
+		t.Errorf("non-gateway PVC name unexpectedly matched isNFSGatewayClaimName")
 	}
 }
 

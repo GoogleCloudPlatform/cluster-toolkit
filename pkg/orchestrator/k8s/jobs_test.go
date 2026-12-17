@@ -2138,3 +2138,36 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 		}
 	})
 }
+
+func TestLookupNamespacedJobSetConflict_MissingCRD404(t *testing.T) {
+	t.Parallel()
+	c := newTestClient()
+
+	// Real apiserver returns HTTP 404 StatusError with Details == nil when the JobSet CRD is absent.
+	missingCRDErr := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Reason:  metav1.StatusReasonNotFound,
+		Code:    404,
+		Message: "the server could not find the requested resource",
+	}}
+	dynMissingCRD := &k8stest.VersionTrackingDynamicClient{
+		GetByGVR: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+			return nil, missingCRDErr
+		},
+	}
+	status, noMatch, err := c.lookupNamespacedJobSetConflict(t.Context(), dynMissingCRD, "ml", "my-job", true)
+	if err != nil || status != "" || !noMatch {
+		t.Errorf("lookupNamespacedJobSetConflict(CRD 404 Details==nil) = (%q, noMatch=%v, %v), want (\"\", true, nil)", status, noMatch, err)
+	}
+
+	// Resource-level 404 carries Details != nil and must report noMatch == false.
+	dynMissingObj := &k8stest.VersionTrackingDynamicClient{
+		GetByGVR: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+			return nil, apierrors.NewNotFound(JobSetGVR.GroupResource(), "my-job")
+		},
+	}
+	status, noMatch, err = c.lookupNamespacedJobSetConflict(t.Context(), dynMissingObj, "ml", "my-job", true)
+	if err != nil || status != "" || noMatch {
+		t.Errorf("lookupNamespacedJobSetConflict(object 404 Details!=nil) = (%q, noMatch=%v, %v), want (\"\", false, nil)", status, noMatch, err)
+	}
+}

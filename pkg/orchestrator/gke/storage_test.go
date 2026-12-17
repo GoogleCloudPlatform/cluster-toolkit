@@ -1833,47 +1833,6 @@ func TestGCSFuseProfile_ExistingGatewayPVCheck(t *testing.T) {
 	}
 }
 
-func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
-	const (
-		kubeCtx = "gke_proj_us-central1_cluster"
-		pvName  = "gcluster-gcsfuse-bkt-training-pv"
-		pvcName = "gcluster-gcsfuse-bkt-training"
-		ns      = "ml-team"
-	)
-
-	t.Run("deleteStorageGateway PV delete failure logs pinned context", func(t *testing.T) {
-		pvc := gatewayPVC(pvcName, pvName, time.Hour)
-		pvc.SetUID("pvc-uid")
-		pv := *managedStorageObject("PersistentVolume", pvName)
-		pv.SetUID("pv-uid")
-		pv.Object["spec"] = map[string]interface{}{"claimRef": map[string]interface{}{"uid": "pvc-uid"}}
-		mock := &k8stest.MockKubeClient{
-			Namespace: ns,
-			Objects: map[string][]unstructured.Unstructured{
-				"jobsets":                {*jobSetWithClaims("job-a", false, pvcName)},
-				"persistentvolumeclaims": {pvc},
-				"persistentvolumes":      {pv},
-			},
-			DeleteErrs: map[string]error{"persistentvolumes": fmt.Errorf("forbidden")},
-		}
-		g := newTestGKEOrchestrator(nil)
-		g.client.KubeClient = mock
-		g.client.KubeContext = kubeCtx
-		snap, restore := logging.CaptureForTesting(t)
-		defer restore()
-		if err := g.client.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, k8s.CancelConfig{
-			ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
-		}); err != nil {
-			t.Fatalf("CancelJob() err = %v", err)
-		}
-		_, errOut := snap()
-		want := "kubectl --context " + kubeCtx + " delete pv " + pvName
-		if !strings.Contains(errOut, want) {
-			t.Fatalf("deleteStorageGateway stderr = %q, want %q", errOut, want)
-		}
-	})
-}
-
 func TestGatewayTemplates_ReceiveLabelParams(t *testing.T) {
 	t.Run("gcsfuse override can use label params", func(t *testing.T) {
 		dir := t.TempDir()

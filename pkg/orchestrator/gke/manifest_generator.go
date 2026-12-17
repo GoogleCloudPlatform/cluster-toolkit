@@ -65,7 +65,7 @@ func (g *GKEOrchestrator) generateWorkloadManifest(opts k8s.ManifestOptions, pro
 	opts.CPURequest = strings.TrimSpace(opts.CPURequest)
 	opts.MemoryRequest = strings.TrimSpace(opts.MemoryRequest)
 
-	resourcesString, isTPU, isGPU, err := g.resolveWorkloadResourcesYAML(&opts, profile, 16)
+	resourcesString, isTPU, isGPU, err := g.resolveWorkloadResourcesYAML(opts, profile, 16)
 	if err != nil {
 		return "", err
 	}
@@ -78,22 +78,17 @@ func (g *GKEOrchestrator) generateWorkloadManifest(opts k8s.ManifestOptions, pro
 	return k8s.RenderAndValidateWorkloadManifest(g.client.CustomTemplatesPath, tmplName, data, opts)
 }
 
-func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts *k8s.ManifestOptions, profile k8s.JobProfile, indent int) (string, bool, bool, error) {
+func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts k8s.ManifestOptions, profile k8s.JobProfile, indent int) (string, bool, bool, error) {
 	if opts.CPURequest != "" || opts.MemoryRequest != "" {
 		if !opts.IsCPUMachine {
 			return "", false, false, fmt.Errorf("--cpu and --memory are only supported for CPU workloads, not accelerator machine type %q", cmp.Or(opts.MachineType, opts.ComputeType))
 		}
-		opts.ComputeType = ""
 		resourcesString, err := k8s.BuildFractionalCPUResources(opts.CPURequest, opts.MemoryRequest, indent)
 		return resourcesString, false, false, err
 	}
-	cpuLimit, memoryLimit, gpuLimit, tpuLimit, err := g.calculateResourceLimits(*opts, profile)
+	cpuLimit, memoryLimit, gpuLimit, tpuLimit, err := g.calculateResourceLimits(opts, profile)
 	if err != nil {
 		return "", false, false, fmt.Errorf("failed to calculate resource limits: %w", err)
-	}
-	if opts.ComputeType != "" && gpuLimit == "" && tpuLimit == "" {
-		logging.Info("Suppressing nodeSelector label for deduced CPU machine %s", opts.ComputeType)
-		opts.ComputeType = ""
 	}
 	resourcesString, err := k8s.BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, "", tpuLimit, indent)
 	return resourcesString, tpuLimit != "", gpuLimit != "", err
@@ -135,7 +130,7 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 
 	pathwaysInstanceType := derivePathwaysInstanceType(k8s.GenerateGKENodeSelectorLabel(originalAccelType), job.MachineType, originalAccelType, schedOpts.Topology)
 
-	telemetryImg, telemetryPort, err := g.resolveTelemetryCollector(job, schedOpts.IsTPU)
+	telemetryImg, telemetryPort, err := resolveTelemetryCollector(job, schedOpts.IsTPU, g.client.Getenv())
 	if err != nil {
 		return k8s.ManifestOptions{}, err
 	}
@@ -545,9 +540,9 @@ func resolveExclusiveTopologyAnnotation(opts k8s.ManifestOptions) string {
 		return ""
 	}
 	if opts.NodesPerSlice <= 1 {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + corev1.LabelHostname
+		return k8s.ExclusiveTopologyAnnotation + ": " + corev1.LabelHostname
 	}
-	return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + k8s.GKENodePoolLabel
+	return k8s.ExclusiveTopologyAnnotation + ": " + k8s.GKENodePoolLabel
 }
 
 func (g *GKEOrchestrator) prepareJobSetTemplateData(opts k8s.ManifestOptions, command []string, resourcesYAML string, isTPU, isGPU bool) k8s.JobSetTemplateData {

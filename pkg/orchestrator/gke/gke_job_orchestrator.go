@@ -213,7 +213,7 @@ func (g *GKEOrchestrator) pinTelemetryAndValidate(job *orchestrator.JobDefinitio
 	if err := g.validateJobConflicts(*job); err != nil {
 		return err
 	}
-	telemetryImg, _, err := g.resolveTelemetryCollector(*job, isTPU)
+	telemetryImg, _, err := resolveTelemetryCollector(*job, isTPU, g.client.Getenv())
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 	if err := validateGKEJobMounts(sm, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != ""); err != nil {
 		return err
 	}
-	if err := g.validateTelemetryFlags(job); err != nil {
+	if err := validateTelemetryFlags(job, g.client.Getenv()); err != nil {
 		return err
 	}
 	if job.IsPathwaysJob && job.Pathways.RunSPSWorkload == "" {
@@ -287,6 +287,19 @@ func (g *GKEOrchestrator) GetJobLogs(name string, opts orchestrator.LogsOptions)
 		return "", err
 	}
 	return g.client.GetJobLogs(name, opts)
+}
+
+var gkeGatewayClaimPrefixes = []string{gcsFuseGatewayPrefix + "-", filestoreGatewayPrefix + "-"}
+
+// CancelJob deletes a job from the cluster by name and reclaims unused gcluster-managed storage gateways.
+func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions) error {
+	g.client.Namespace = opts.GKENamespace
+	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
+		return err
+	}
+	return g.client.CancelJob(name, opts, k8s.CancelConfig{
+		ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
+	})
 }
 
 func (g *GKEOrchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing, isStaticSlicing bool) error {

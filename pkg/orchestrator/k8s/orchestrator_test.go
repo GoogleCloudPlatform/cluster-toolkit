@@ -638,7 +638,10 @@ func TestValidateTier3Workload_StaticSliceReuseGuard(t *testing.T) {
 				o.client.Addons = AddonPlan{Resolved: true, JobSetEnabled: false, KueueEnabled: false}
 			})
 			job := tc.job
-			err := orc.validateTier3Workload(&job, true)
+			err := orc.client.ValidateTier3FlagsWithWarn(&job, false)
+			if err == nil {
+				err = orc.validateTier3Workload(&job, true)
+			}
 			if err == nil {
 				_, err = orc.client.resolveAndValidateTPUSlices(&job)
 			}
@@ -2250,7 +2253,7 @@ func TestSchemeGenericNodeSelectorAndCrossTierCollisions(t *testing.T) {
 		}
 	})
 	sel := map[string]string{}
-	if err := genOrc.applyPlatformNodeSelectorLabels(sel, SchedulingOptions{}, JobProfile{}, "nvidia-h100-80gb", "", "a3-highgpu-8g", false, true, false); err != nil {
+	if err := genOrc.applyPlatformNodeSelectorLabels(sel, nodeSelectorTarget{accelLabel: "nvidia-h100-80gb", machineType: "a3-highgpu-8g", isGPU: true}); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(SchemeGeneric) err = %v", err)
 	}
 	if sel[corev1.LabelInstanceTypeStable] != "a3-highgpu-8g" || sel[nvidiaGPUProductLabel] != "NVIDIA-H100-80GB-HBM3" {
@@ -2370,7 +2373,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	schedOpts := SchedulingOptions{
 		NodeAffinityLabels: map[string]string{corev1.LabelInstanceTypeStable: "a2-highgpu-8g|a2-ultragpu-8g"},
 	}
-	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "", "a2-highgpu-8g", false, true, false)
+	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, nodeSelectorTarget{schedOpts: schedOpts, profile: JobProfile{K8sPool: &gpuPool}, accelLabel: "nvidia-a100-80gb", machineType: "a2-highgpu-8g", isGPU: true})
 	if err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(GPU on SchemeTPUSlice) err = %v", err)
 	}
@@ -2384,7 +2387,7 @@ func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t
 	// CPU job on SchemeTPUSlice cluster emits observed instance-type selector.
 	cpuPool := tpuSliceOrc.client.Inventory.Pools["cpu-pool"]
 	cpuSel := map[string]string{}
-	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, SchedulingOptions{}, JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "", "n2-standard-16", false, false, true); err != nil {
+	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, nodeSelectorTarget{profile: JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, machineType: "n2-standard-16"}); err != nil {
 		t.Fatalf("applyPlatformNodeSelectorLabels(CPU on SchemeTPUSlice) err = %v", err)
 	}
 	if cpuSel[corev1.LabelInstanceTypeStable] != "n2-standard-16" {

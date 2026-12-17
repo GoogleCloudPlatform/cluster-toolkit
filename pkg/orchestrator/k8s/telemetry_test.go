@@ -86,10 +86,22 @@ func TestValidateTelemetryPort(t *testing.T) {
 	}
 }
 
-func TestTelemetryImageFromEnv(t *testing.T) {
+func TestAmbientTelemetryImage(t *testing.T) {
 	t.Setenv(TelemetryImageEnvVar, "  reg.local/env-collector:v1  ")
-	if got := telemetryImageFromEnv(); got != "reg.local/env-collector:v1" {
-		t.Errorf("telemetryImageFromEnv() = %q, want trimmed env value", got)
+	if got := AmbientTelemetryImage(orchestrator.JobDefinition{}, nil); got != "reg.local/env-collector:v1" {
+		t.Errorf("AmbientTelemetryImage(nil getenv) = %q, want trimmed env value", got)
+	}
+	customGetenv := func(k string) string {
+		if k == TelemetryImageEnvVar {
+			return "  reg.local/custom-collector:v2  "
+		}
+		return ""
+	}
+	if got := AmbientTelemetryImage(orchestrator.JobDefinition{}, customGetenv); got != "reg.local/custom-collector:v2" {
+		t.Errorf("AmbientTelemetryImage(custom getenv) = %q, want custom value", got)
+	}
+	if got := AmbientTelemetryImage(orchestrator.JobDefinition{MLDiagnosticsImageSpecified: true}, customGetenv); got != "" {
+		t.Errorf("AmbientTelemetryImage(specified) = %q, want empty", got)
 	}
 }
 

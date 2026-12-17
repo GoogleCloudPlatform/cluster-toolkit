@@ -350,7 +350,7 @@ func TestValidateTelemetryFlags(t *testing.T) {
 		{name: "enabled with port and image", job: orchestrator.JobDefinition{MLDiagnosticsEnabled: true, MLDiagnosticsImage: "registry.local/col:v1", MLDiagnosticsTelemetryPort: 9095}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := orc.validateTelemetryFlags(tc.job)
+			err := validateTelemetryFlags(tc.job, orc.client.Getenv())
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("validateTelemetryFlags() = %v, want nil", err)
@@ -539,7 +539,7 @@ func TestResolveTelemetryCollector_PartialTPUInputs(t *testing.T) {
 		{WorkloadName: "ct-only", ComputeType: "v6e-4", MLDiagnosticsEnabled: true, MLDiagnosticsImage: "registry.local/col:v1"},
 		{WorkloadName: "mt-only", MachineType: "tpu-v6e-slice", MLDiagnosticsEnabled: true, MLDiagnosticsImage: "registry.local/col:v1"},
 	} {
-		if img, _, err := orc.resolveTelemetryCollector(partial, true); err != nil || img != "registry.local/col:v1" {
+		if img, _, err := resolveTelemetryCollector(partial, true, orc.client.Getenv()); err != nil || img != "registry.local/col:v1" {
 			t.Fatalf("resolveTelemetryCollector(%s) = (%q, %v), want registry.local/col:v1", partial.WorkloadName, img, err)
 		}
 	}

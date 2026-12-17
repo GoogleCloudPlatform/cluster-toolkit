@@ -288,28 +288,6 @@ func TestRequiresWorkloadPolicy(t *testing.T) {
 	}
 }
 
-func TestGetAffinity(t *testing.T) {
-	opts := k8s.SchedulingOptions{}
-	affinity, err := k8s.GetAffinity(opts)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if affinity == nil {
-		t.Fatal("Expected affinity, got nil")
-	}
-	if affinity.NodeAffinity == nil {
-		t.Fatal("Expected NodeAffinity, got nil")
-	}
-	terms := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-	if len(terms) == 0 {
-		t.Fatal("Expected NodeSelectorTerms")
-	}
-	match := terms[0].MatchExpressions[0]
-	if match.Key != "cloud.google.com/gke-nodepool" || match.Operator != corev1.NodeSelectorOpNotIn || match.Values[0] != "default-pool" {
-		t.Errorf("Expected default-pool exclusion, got %v", match)
-	}
-}
-
 func TestGetTopologyAnnotation(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -452,35 +430,6 @@ func TestGetTopologyAnnotation(t *testing.T) {
 	}
 }
 
-func TestGetTolerations(t *testing.T) {
-	tests := []struct {
-		acceleratorType string
-		wantToleration  bool
-	}{
-		{"", false},
-		{"nvidia-tesla-t4", false},
-		{"tpu-v4-8", true},
-		{"v4-8", true},
-		{"v5p-8", true},
-		{"a100-80gb", false},
-	}
-
-	for _, tt := range tests {
-		got := k8s.GetTolerations(tt.acceleratorType)
-		if tt.wantToleration {
-			if got == nil {
-				t.Errorf("expected toleration for %s, got nil", tt.acceleratorType)
-			} else if got[0].Key != "google.com/tpu" {
-				t.Errorf("expected toleration key to be google.com/tpu, got %s", got[0].Key)
-			}
-		} else {
-			if got != nil {
-				t.Errorf("expected nil toleration for %s, got %v", tt.acceleratorType, got)
-			}
-		}
-	}
-}
-
 func TestGetNodeSelector_DynamicTopology(t *testing.T) {
 	opts := gkeSchedulingOptions{
 		SchedulingOptions: k8s.SchedulingOptions{
@@ -505,93 +454,6 @@ func TestGetNodeSelector_DynamicTopology(t *testing.T) {
 	}
 	if selector["cloud.google.com/gke-tpu-topology"] != "2x2" {
 		t.Errorf("Expected cloud.google.com/gke-tpu-topology to be '2x2', got %v", selector["cloud.google.com/gke-tpu-topology"])
-	}
-}
-
-func TestGetAffinity_ConstraintsAndMerging(t *testing.T) {
-	tests := []struct {
-		name       string
-		opts       k8s.SchedulingOptions
-		wantKey    string
-		wantValues []string
-		wantErr    bool
-	}{
-		{
-			name: "pipe separated values (non-topology)",
-			opts: k8s.SchedulingOptions{
-				NodeAffinityLabels: map[string]string{
-					"pipe-key": "val1|val2",
-				},
-			},
-			wantKey:    "pipe-key",
-			wantValues: []string{"val1", "val2"},
-		},
-		{
-			name: "multiple topologies in constraint fails",
-			opts: k8s.SchedulingOptions{
-				Topology: "2x2x1",
-				NodeAffinityLabels: map[string]string{
-					"cloud.google.com/gke-tpu-topology": "2x2x2|2x2x1",
-				},
-			},
-			wantErr: true,
-		},
-		{
-			name: "null safety with whitespace (now fails)",
-			opts: k8s.SchedulingOptions{
-				Topology: "2x2x1",
-				NodeAffinityLabels: map[string]string{
-					"cloud.google.com/gke-tpu-topology": " | ",
-				},
-			},
-			wantErr: true,
-		},
-		{
-			name: "empty element in list",
-			opts: k8s.SchedulingOptions{
-				NodeAffinityLabels: map[string]string{
-					"pipe-key": "val1||val2",
-				},
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			affinity, err := k8s.GetAffinity(tt.opts)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error but got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if affinity == nil {
-				t.Fatal("Expected affinity, got nil")
-			}
-			terms := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-			if len(terms) == 0 {
-				t.Fatal("Expected NodeSelectorTerms")
-			}
-			var found bool
-			for _, req := range terms[0].MatchExpressions {
-				if req.Key == tt.wantKey {
-					found = true
-					if !slices.Equal(req.Values, tt.wantValues) {
-						t.Errorf("Expected values %v, got %v", tt.wantValues, req.Values)
-					}
-					if req.Operator != corev1.NodeSelectorOpIn {
-						t.Errorf("Expected operator In, got %v", req.Operator)
-					}
-				}
-			}
-			if !found {
-				t.Errorf("Expected to find requirement for key %s", tt.wantKey)
-			}
-		})
 	}
 }
 
@@ -687,7 +549,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	}
 	wantSel := map[string]string{
 		corev1.LabelInstanceTypeStable: "c3-standard-44",
-		machineFamilyLabel:             "c3",
+		k8s.MachineFamilyLabel:         "c3",
 		"topology.kubernetes.io/zone":  "us-central1-a",
 	}
 	if !reflect.DeepEqual(sel, wantSel) {
@@ -761,7 +623,7 @@ func TestApplyCPUHeadPoolAvoidance_ConstraintsTaintsAndSpot(t *testing.T) {
 			headNP:        gkeJobNodePool{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2d-standard-64"}},
 			machineType:   "n2d-standard-64",
 			pinCPUMachine: true,
-			constraints:   map[string]string{machineFamilyLabel: "c3"},
+			constraints:   map[string]string{k8s.MachineFamilyLabel: "c3"},
 			wantExcluded:  true,
 		},
 		{
@@ -1178,14 +1040,14 @@ func TestGetNodeSelector_UserNodeConstraintWinsOverPlacementPolicy(t *testing.T)
 			MachineType:   "n2-standard-8",
 			PinCPUMachine: true,
 			NodeAffinityLabels: map[string]string{
-				machineFamilyLabel: "n2d",
+				k8s.MachineFamilyLabel: "n2d",
 			},
 		},
 	})
 	if err != nil {
 		t.Fatalf("getNodeSelector(machine-family) err = %v", err)
 	}
-	if got := famSel[machineFamilyLabel]; got != "n2d" {
+	if got := famSel[k8s.MachineFamilyLabel]; got != "n2d" {
 		t.Errorf("machine-family = %q, want n2d (explicit --node-constraint must win)", got)
 	}
 }

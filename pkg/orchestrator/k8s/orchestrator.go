@@ -15,10 +15,8 @@
 package k8s
 
 import (
-	"cmp"
 	"fmt"
 	"hpc-toolkit/pkg/hardware"
-	"hpc-toolkit/pkg/imagebuilder"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"strings"
@@ -286,9 +284,6 @@ func (o *Orchestrator) validatePostHardwareChecks(sm *StorageManager, job *orche
 }
 
 func (o *Orchestrator) validateTier3Workload(job *orchestrator.JobDefinition, isTPU bool) error {
-	if err := o.client.ValidateTier3FlagsWithWarn(job, false); err != nil {
-		return err
-	}
 	if o.client.JobSetEnabled() || !isTPU || o.client.labelScheme() != SchemeGKE {
 		return nil
 	}
@@ -386,94 +381,4 @@ func (o *Orchestrator) printSubmissionLinks(job orchestrator.JobDefinition) {
 	flags := o.client.jobCLIFlags(job.ClusterName, job.GKENamespace)
 	logging.Info("Workload '%s' submitted. Run 'gcluster job logs %s%s' to stream logs or 'gcluster job inspect --name %s%s' for diagnostics.",
 		job.WorkloadName, job.WorkloadName, flags, job.WorkloadName, flags)
-}
-
-// ValidateJobConflicts rejects submission when a workload (or leftover Tier-3 headless Service) with the same name exists.
-func (c *Client) ValidateJobConflicts(job orchestrator.JobDefinition, namespaceScopedOnly bool) error {
-	if job.DryRunManifest != "" {
-		return nil
-	}
-	status, err := c.getJobStatus(job.WorkloadName, namespaceScopedOnly)
-	if err != nil {
-		return err
-	}
-	if status != "" {
-		ns := cmp.Or(strings.TrimSpace(c.Namespace), strings.TrimSpace(job.GKENamespace))
-		hint := c.FormatCancelCommand(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, ns)
-		if status == orphanedTier3ServiceStatus {
-			return fmt.Errorf("a leftover headless Service named '%s' from a previous job already exists in namespace '%s'. You can remove it using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, ns, hint)
-		}
-		return fmt.Errorf("job with name '%s' already exists in state '%s'. You can cancel the existing job using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, status, hint)
-	}
-	return nil
-}
-
-func (c *Client) resolveBuildTargetNamespace(explicitNS, clusterName, location, projectID string, dryRun bool) (string, error) {
-	if ns := strings.TrimSpace(explicitNS); ns != "" {
-		return ns, nil
-	}
-	ns, err := c.CurrentNamespace(clusterName, location, projectID)
-	if err != nil {
-		if dryRun {
-			return "default", nil
-		}
-		return "", fmt.Errorf("failed to resolve target namespace for image build: %w", err)
-	}
-	return ns, nil
-}
-
-// BuildContainerImage returns the pre-existing image or builds an image on top of job.BaseImage via Crane.
-func (c *Client) BuildContainerImage(job orchestrator.JobDefinition) (string, error) {
-	if job.DryRunManifest != "" {
-		if job.BaseImage != "" {
-			logging.Info("[Dry Run] Skipping Crane build, generating predicted URI...")
-			targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, true)
-			if err != nil {
-				return "", err
-			}
-			return imagebuilder.GenerateImageName(job.ProjectID, job.ClusterLocation, targetNS, job.WorkloadName, job.BaseImage, "")
-		}
-		if job.ImageName != "" {
-			logging.Info("[Dry Run] Using pre-existing container image: %s", job.ImageName)
-			return job.ImageName, nil
-		}
-	}
-
-	if job.BaseImage != "" {
-		logging.Info("Building container image using Crane (Go implementation) on top of %s...", job.BaseImage)
-
-		targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, false)
-		if err != nil {
-			return "", err
-		}
-
-		ignorePatterns := []string{
-			".git", ".terraform", ".ghpc", ".ansible", "vendor", "bin", "pkg", "node_modules", "*.log", "tmp/", ".DS_Store", "__pycache__",
-		}
-
-		ignoreMatcher, err := imagebuilder.ReadDockerignorePatterns(job.BuildContext, ignorePatterns)
-		if err != nil {
-			return "", fmt.Errorf("failed to read .dockerignore patterns: %w", err)
-		}
-
-		fullImageName, err := imagebuilder.BuildContainerImageFromBaseImage(
-			job.ProjectID,
-			job.ClusterLocation,
-			targetNS,
-			job.WorkloadName,
-			job.BaseImage,
-			job.BuildContext,
-			job.Platform,
-			ignoreMatcher,
-		)
-		if err != nil {
-			return "", fmt.Errorf("crane-based image build failed: %w", err)
-		}
-		logging.Info("Built image will be available at: %s", fullImageName)
-		return fullImageName, nil
-	} else if job.ImageName != "" {
-		logging.Info("Using pre-existing container image: %s", job.ImageName)
-		return job.ImageName, nil
-	}
-	return "", fmt.Errorf("either --image or --base-image must be provided")
 }

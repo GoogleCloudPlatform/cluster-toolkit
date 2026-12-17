@@ -22,7 +22,6 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -69,7 +68,7 @@ func sliceCandidateMachineType(s SliceInfo, wantType string) string {
 		return s.MachineType
 	}
 	if s.ChipsPerNode > 0 {
-		return defaultTPUHardwareResolver.InferTPUMachine(cmp.Or(s.TPUType, wantType), "", s.ChipsPerNode)
+		return inferTPUMachine(cmp.Or(s.TPUType, wantType), "", s.ChipsPerNode)
 	}
 	return ""
 }
@@ -118,10 +117,10 @@ func validateK8sTPUTopology(machineType, topology string) error {
 		return fmt.Errorf("provided topology has invalid format %q", topology)
 	}
 	mt := strings.ToLower(strings.TrimSpace(machineType))
-	if topology == "1x1x1" && strings.HasPrefix(mt, "tpu7x") && defaultTPUHardwareResolver.ChipsPerNode(mt) == 1 {
+	if topology == "1x1x1" && strings.HasPrefix(mt, "tpu7x") && tpuChipsPerNode(mt) == 1 {
 		return nil
 	}
-	if defaultTPUHardwareResolver.IsTPUMachine(mt) {
+	if isTPUMachine(mt) {
 		if err := hardware.ValidateHardwareRequest(mt, topology); err != nil {
 			// Newer GCE TPU families not yet in config's static 2D/3D shape tables still pass TopologyRegex.
 			if !strings.Contains(err.Error(), "topology family is unknown") {
@@ -143,7 +142,7 @@ func (c *Client) resolveK8sTPUChipsPerNode(machineType string, matchedPool PoolC
 		return chips
 	}
 	if c.Inventory != nil && c.Inventory.TPU != nil && c.Inventory.TPU.ChipsPerNode > 0 {
-		wantType := defaultTPUHardwareResolver.NormalizeTPUType(machineType)
+		wantType := normalizeTPUType(machineType)
 		if c.Inventory.TPU.TPUType == "" || wantType == "" || strings.EqualFold(c.Inventory.TPU.TPUType, wantType) {
 			return c.Inventory.TPU.ChipsPerNode
 		}
@@ -175,7 +174,7 @@ func (c *Client) validateSliceHardwareMatch(job *orchestrator.JobDefinition, sli
 		return fmt.Errorf("requested topology %q does not match slice %q topology %q", job.Topology, sliceName, s.Topology)
 	}
 	if job.Topology != "" && s.Topology == "" && s.NodesPerSlice > 0 {
-		chips := cmp.Or(s.ChipsPerNode, defaultTPUHardwareResolver.ChipsPerNode(job.MachineType))
+		chips := cmp.Or(s.ChipsPerNode, tpuChipsPerNode(job.MachineType))
 		if chips > 0 {
 			nodes, err := hardware.CalculateAcceleratorNodes(job.MachineType, job.Topology, chips)
 			if err != nil {
@@ -190,20 +189,19 @@ func (c *Client) validateSliceHardwareMatch(job *orchestrator.JobDefinition, sli
 }
 
 func (c *Client) validateSliceTypeAndChipsMatch(job *orchestrator.JobDefinition, sliceName string, s SliceInfo) error {
-	resolver := defaultTPUHardwareResolver
 	sameMachine := s.MachineType != "" && strings.EqualFold(strings.TrimSpace(job.MachineType), strings.TrimSpace(s.MachineType))
 	if !sameMachine && s.TPUType != "" {
 		jobTPUType := ""
 		if pool, ok := c.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU && pool.TPUType != "" {
 			jobTPUType = pool.TPUType
 		} else {
-			jobTPUType = resolver.NormalizeTPUType(cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType)))
+			jobTPUType = normalizeTPUType(cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType)))
 		}
 		if jobTPUType != "" && !strings.EqualFold(jobTPUType, s.TPUType) {
 			return fmt.Errorf("requested TPU type %q does not match slice %q type %q", jobTPUType, sliceName, s.TPUType)
 		}
 	}
-	if wantChips := resolver.ChipsPerNode(job.MachineType); wantChips > 0 && s.ChipsPerNode > 0 && wantChips != s.ChipsPerNode {
+	if wantChips := tpuChipsPerNode(job.MachineType); wantChips > 0 && s.ChipsPerNode > 0 && wantChips != s.ChipsPerNode {
 		return fmt.Errorf("requested TPU host shape %q (%d chips/node) does not match slice %q (%d chips/node)", job.MachineType, wantChips, sliceName, s.ChipsPerNode)
 	}
 	return nil
@@ -213,13 +211,12 @@ func deriveSliceTopologyFromNodes(job *orchestrator.JobDefinition, s SliceInfo) 
 	if s.NodesPerSlice <= 0 {
 		return ""
 	}
-	resolver := defaultTPUHardwareResolver
-	chips := cmp.Or(s.ChipsPerNode, resolver.ChipsPerNode(job.MachineType))
+	chips := cmp.Or(s.ChipsPerNode, tpuChipsPerNode(job.MachineType))
 	if chips <= 0 {
 		return ""
 	}
-	familyTarget := cmp.Or(strings.TrimSpace(s.TPUType), resolver.NormalizeTPUType(cmp.Or(job.MachineType, job.ComputeType)))
-	if resolver.IsTPUMachine(job.MachineType) {
+	familyTarget := cmp.Or(strings.TrimSpace(s.TPUType), normalizeTPUType(cmp.Or(job.MachineType, job.ComputeType)))
+	if isTPUMachine(job.MachineType) {
 		familyTarget = job.MachineType
 	}
 	topo, ok := hardware.DefaultTopologyForChips(familyTarget, s.NodesPerSlice*chips)
@@ -460,14 +457,14 @@ func (c *Client) missingTPUSliceTopologyError(job *orchestrator.JobDefinition) e
 
 func (c *Client) resolveMissingTPUSliceContext(job *orchestrator.JobDefinition) (tpuType string, clusterChips, hintChips int, shapes []string, hasClusterInfo bool) {
 	rawReq := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
-	tpuType = defaultTPUHardwareResolver.NormalizeTPUType(rawReq)
-	reqChips := defaultTPUHardwareResolver.ChipsPerNode(job.MachineType)
+	tpuType = normalizeTPUType(rawReq)
+	reqChips := tpuChipsPerNode(job.MachineType)
 	var poolMachine string
 	if pool, ok := c.findK8sPoolForRequest(job.ComputeType, job.MachineType); ok && pool.IsTPU {
 		hasClusterInfo = true
 		tpuType = cmp.Or(strings.TrimSpace(pool.TPUType), tpuType)
 		poolMachine = strings.TrimSpace(pool.MachineType)
-		clusterChips = cmp.Or(pool.TPUsPerNode, defaultTPUHardwareResolver.ChipsPerNode(poolMachine))
+		clusterChips = cmp.Or(pool.TPUsPerNode, tpuChipsPerNode(poolMachine))
 		shapes = pool.Topologies
 	}
 	wantChips := cmp.Or(clusterChips, reqChips)
@@ -535,29 +532,6 @@ func sliceMatchesHintCandidate(s SliceInfo, tpuType string, chipsPerNode int) bo
 		return false
 	}
 	return tpuType == "" || tpuType == "TPU" || s.TPUType == "" || strings.EqualFold(s.TPUType, tpuType)
-}
-
-func parseAffinityValues(k string, v string) ([]string, error) {
-	if v == "" {
-		return nil, nil
-	}
-
-	if k == GKETPUTopologyLabel && strings.Contains(v, "|") {
-		return nil, fmt.Errorf("multiple topologies in node constraints are not supported for key %s: got %q. GKE Warden validation rejects templates targeting multiple topologies", k, v)
-	}
-
-	var values []string
-	for _, val := range strings.Split(v, "|") {
-		trimmed := strings.TrimSpace(val)
-		if trimmed == "" {
-			return nil, fmt.Errorf("invalid node constraint for key %s: empty element in %q", k, v)
-		}
-		if !slices.Contains(values, trimmed) {
-			values = append(values, trimmed)
-		}
-	}
-
-	return values, nil
 }
 
 const maxTPUSlicePrefixLen = 35

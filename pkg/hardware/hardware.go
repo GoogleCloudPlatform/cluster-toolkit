@@ -504,7 +504,7 @@ func getMaxCubes(machineType string) (int, error) {
 }
 
 // CheckTopologyContainment returns true if the requested topology fits within the container topology.
-func CheckTopologyContainment(requested, container string, accelType string) (bool, error) {
+func CheckTopologyContainment(requested, container string) (bool, error) {
 	reqDims := strings.Split(requested, "x")
 	conDims := strings.Split(container, "x")
 	if len(reqDims) != len(conDims) {
@@ -545,7 +545,7 @@ func Is3DTorusTPU(machineType string) bool {
 var (
 	// unmappedGPUMachinePrefixes lists GCE GPU series absent from machine_mappings.json.
 	unmappedGPUMachinePrefixes = []string{"a5-", "a5x-"}
-	// tpuAliasTokens mirrors extra TPU shorthand aliases recognized by pkg/orchestrator/gke's gceTPUFamilies.
+	// tpuAliasTokens mirrors extra TPU shorthand aliases recognized by pkg/orchestrator/k8s's gceTPUFamilies.
 	tpuAliasTokens = []string{"v5-lite", "v5lite", "v7x", "ironwood", "trillium"}
 )
 

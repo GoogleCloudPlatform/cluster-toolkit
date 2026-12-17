@@ -220,7 +220,7 @@ func (c *Client) reclaimStorageGateways(namespace, cancelledJobSet string, ownCl
 
 // IsGatewayClaimName reports whether claim matches an NFS or extra platform gateway PVC prefix.
 func IsGatewayClaimName(claim string, extraPrefixes []string) bool {
-	if IsNFSGatewayClaimName(claim) {
+	if isNFSGatewayClaimName(claim) {
 		return true
 	}
 	return slices.ContainsFunc(extraPrefixes, func(prefix string) bool {
@@ -429,6 +429,6 @@ func isFinished(obj *unstructured.Unstructured) bool {
 	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
 		return true
 	}
-	status, _ := ParseJobStatus(obj.Object)
+	status, _ := parseJobStatus(obj.Object)
 	return status == "Succeeded" || status == "Failed"
 }

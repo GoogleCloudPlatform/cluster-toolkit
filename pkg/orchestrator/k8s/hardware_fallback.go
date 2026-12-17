@@ -22,10 +22,8 @@ import (
 	"strings"
 )
 
-var defaultTPUHardwareResolver = gceTPUHardwareResolver{}
-
 // gceTPUFamilies centralizes GCE/GKE/TPU-slice family tokens and observed cluster-label shorthands
-// (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to gceTPUHardwareResolver
+// (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to pkg/orchestrator/k8s
 // without expanding user-facing hardware.GetMachineMappings().AcceleratorShorthandMap.
 var gceTPUFamilies = []gceTPUFamilySpec{
 	{
@@ -56,7 +54,7 @@ var gceTPUFamilies = []gceTPUFamilySpec{
 	},
 }
 
-func (gceTPUHardwareResolver) IsTPUMachine(machineType string) bool {
+func isTPUMachine(machineType string) bool {
 	s := strings.ToLower(strings.TrimSpace(machineType))
 	if s == "" {
 		return false
@@ -64,7 +62,7 @@ func (gceTPUHardwareResolver) IsTPUMachine(machineType string) bool {
 	return isKnownGCETPUMachine(s) || isGCEAcceleratorShorthand(s)
 }
 
-func (gceTPUHardwareResolver) NormalizeTPUType(raw string) string {
+func normalizeTPUType(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
@@ -78,25 +76,25 @@ func (gceTPUHardwareResolver) NormalizeTPUType(raw string) string {
 	return s
 }
 
-func (r gceTPUHardwareResolver) InferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string {
+func inferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string {
 	trimmedMachine := strings.TrimSpace(rawMachine)
 	if trimmedMachine != "" && !isGCEAcceleratorShorthand(trimmedMachine) {
 		return trimmedMachine
 	}
 	chips := chipsPerNode
 	if chips <= 0 && trimmedMachine != "" {
-		chips = r.ChipsPerNode(trimmedMachine)
+		chips = tpuChipsPerNode(trimmedMachine)
 	}
-	normType := r.NormalizeTPUType(tpuType)
+	normType := normalizeTPUType(tpuType)
 	if normType == "" && trimmedMachine != "" {
-		normType = r.NormalizeTPUType(trimmedMachine)
+		normType = normalizeTPUType(trimmedMachine)
 	}
 	return defaultGCETPUMachineType(normType, chips)
 }
 
-func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
+func tpuChipsPerNode(machineType string) int {
 	trimmed := strings.TrimSpace(machineType)
-	if trimmed == "" || !r.IsTPUMachine(trimmed) {
+	if trimmed == "" || !isTPUMachine(trimmed) {
 		return 0
 	}
 	lower := strings.ToLower(trimmed)
@@ -111,7 +109,7 @@ func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
 }
 
 func resolveFallbackTPUChips(machineType string) int {
-	if chips := defaultTPUHardwareResolver.ChipsPerNode(machineType); chips > 0 {
+	if chips := tpuChipsPerNode(machineType); chips > 0 {
 		return chips
 	}
 	return 4

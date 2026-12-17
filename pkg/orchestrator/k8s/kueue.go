@@ -593,7 +593,7 @@ func clusterQueueCoversCPUMem(rgs []any) (hasCPU, hasMem bool) {
 
 // RenderLocalQueueInNamespace renders local_queue.tmpl for lqName targeting cqName in ns.
 func (c *Client) RenderLocalQueueInNamespace(lqName, cqName, ns string) ([]byte, error) {
-	localQueueTmpl, err := parseYAMLTemplate(c.CustomTemplatesPath, localQueueTemplateFile)
+	localQueueTmpl, err := parseYAMLTemplate(c.CustomTemplatesPath, localQueueTemplateFile, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse %s: %w", localQueueTemplateFile, err)
 	}
@@ -1151,7 +1151,7 @@ func hasUserPriorityClasses(existing []string) bool {
 
 func (c *Client) installPriorityClasses() error {
 	logging.Info("Installing Kueue PriorityClasses...")
-	tmpl, err := parseYAMLTemplate(c.CustomTemplatesPath, "priority_classes.tmpl")
+	tmpl, err := parseYAMLTemplate(c.CustomTemplatesPath, "priority_classes.tmpl", false)
 	if err != nil {
 		return err
 	}

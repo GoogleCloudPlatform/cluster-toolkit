@@ -138,7 +138,7 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 		},
 	}
 
-	got, err := listTPUSlicesByOwner(lister, "ml", "my-job", nil)
+	got, err := listTPUSlicesByOwner(lister, "ml", "my-job")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("listTPUSlicesByOwner() = (%+v, %v), want 1 slice", got, err)
 	}
@@ -149,6 +149,7 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 	wantSlice := SliceInfo{
 		Name:               "my-job-main-job-0",
 		TPUType:            "tpu7x",
+		MachineType:        "tpu7x-standard-4t",
 		Topology:           "2x2x1",
 		State:              "NotCreated",
 		Ready:              false,
@@ -159,6 +160,8 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 		OwnerName:          "my-job",
 		OwnerNamespace:     "ml",
 		OwnerKind:          "JobSet",
+		NodesPerSlice:      1,
+		ChipsPerNode:       4,
 	}
 	if !reflect.DeepEqual(got[0], wantSlice) {
 		t.Errorf("parsed SliceInfo = %+v, want %+v", got[0], wantSlice)
@@ -172,10 +175,10 @@ func TestListTPUSlicesByOwner_InputValidation(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if _, err := listTPUSlicesByOwner(nil, "ml", "my-job", nil); err == nil {
+	if _, err := listTPUSlicesByOwner(nil, "ml", "my-job"); err == nil {
 		t.Errorf("listTPUSlicesByOwner(nil lister) = nil, want error")
 	}
-	if emptyGot, err := listTPUSlicesByOwner(lister, "ml", "   ", nil); err != nil || len(emptyGot) != 0 {
+	if emptyGot, err := listTPUSlicesByOwner(lister, "ml", "   "); err != nil || len(emptyGot) != 0 {
 		t.Errorf("listTPUSlicesByOwner(blank owner) = (%+v, %v), want (nil, nil)", emptyGot, err)
 	}
 }
@@ -205,7 +208,7 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return []unstructured.Unstructured{alphaSlice}, nil
 		},
 	}
-	if got, err := listTPUSlicesByOwner(alphaLister, "ml", "alpha-job", nil); err != nil || len(got) != 1 || alphaCalls != 1 {
+	if got, err := listTPUSlicesByOwner(alphaLister, "ml", "alpha-job"); err != nil || len(got) != 1 || alphaCalls != 1 {
 		t.Fatalf("listTPUSlicesByOwner(v1alpha1) = (%+v, %v, calls=%d), want 1 slice in 1 call", got, err, alphaCalls)
 	}
 
@@ -217,7 +220,7 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return nil, forbErr
 		},
 	}
-	if _, err := listTPUSlicesByOwner(forbLister, "ml", "my-job", nil); !errors.Is(err, forbErr) || calls != 1 {
+	if _, err := listTPUSlicesByOwner(forbLister, "ml", "my-job"); !errors.Is(err, forbErr) || calls != 1 {
 		t.Errorf("listTPUSlicesByOwner(403) = (%v, calls=%d), want 403 in 1 call", err, calls)
 	}
 }
@@ -248,7 +251,7 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	t.Parallel()
 	longOwner := strings.Repeat("w", 70)
 	annotJSON := `{"metadata":{"name":"s-annot","labels":{"slice-scheduler.tpu.google.com/owner-namespace":"ns-a","slice-scheduler.tpu.google.com/owner-kind":"JobSet"},"annotations":{"slice-scheduler.tpu.google.com/owner-name":"` + longOwner + `"}},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
-	parsed, err := parseTPUSliceJSON(annotJSON, nil)
+	parsed, err := parseTPUSliceJSON(annotJSON)
 	if err != nil || parsed.OwnerName != longOwner || parsed.OwnerNamespace != "ns-a" || parsed.OwnerKind != "JobSet" {
 		t.Fatalf("parseTPUSliceJSON(annotation owner-name) = (%+v, %v)", parsed, err)
 	}
@@ -260,7 +263,7 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	}
 
 	allAnnotJSON := `{"metadata":{"name":"s-all-annot","annotations":{"tpu.google.com/owner-name":"train","tpu.google.com/owner-namespace":"ns-a","tpu.google.com/owner-kind":"JobSet"}},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
-	parsedAnnot, err := parseTPUSliceJSON(allAnnotJSON, nil)
+	parsedAnnot, err := parseTPUSliceJSON(allAnnotJSON)
 	if err != nil || parsedAnnot.OwnerName != "train" || parsedAnnot.OwnerNamespace != "ns-a" || parsedAnnot.OwnerKind != "JobSet" {
 		t.Fatalf("parseTPUSliceJSON(all-annotation owner) = (%+v, %v)", parsedAnnot, err)
 	}
@@ -321,7 +324,7 @@ func TestFormatSliceReadiness(t *testing.T) {
 func TestParseTPUSliceListJSON(t *testing.T) {
 	t.Parallel()
 	listJSON := `{"items":[null,{"metadata":{"name":"s2","deletionTimestamp":"2026-11-25T00:00:00Z"},"spec":{"type":"tpu7x","topology":"2x2x1"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY","message":"synced"}]}},{"metadata":{"name":"s1"},"spec":{"type":"v6e","topology":"2x2","partitionIds":["p0"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}]}`
-	list, err := parseTPUSliceListJSON(listJSON, testHardwareResolver{})
+	list, err := parseTPUSliceListJSON(listJSON)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("parseTPUSliceListJSON = (%+v, %v), want 2 sorted non-null slices", list, err)
 	}
@@ -338,15 +341,15 @@ func TestParseTPUSliceListJSON(t *testing.T) {
 
 func TestParseTPUSliceListJSON_EdgeCases(t *testing.T) {
 	t.Parallel()
-	if emptyList, err := parseTPUSliceListJSON("  ", nil); err != nil || len(emptyList) != 0 {
+	if emptyList, err := parseTPUSliceListJSON("  "); err != nil || len(emptyList) != 0 {
 		t.Errorf("parseTPUSliceListJSON(empty) = (%+v, %v), want nil, nil", emptyList, err)
 	}
 	for _, bad := range []string{"{bad", "null"} {
-		if _, err := parseTPUSliceListJSON(bad, nil); err == nil {
+		if _, err := parseTPUSliceListJSON(bad); err == nil {
 			t.Errorf("parseTPUSliceListJSON(%q) = nil, want error", bad)
 		}
 	}
-	if unnamed, err := parseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`, nil); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
+	if unnamed, err := parseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
 		t.Errorf("parseTPUSliceListJSON(unnamed item) = (%+v, %v), want [s-ok]", unnamed, err)
 	}
 }
@@ -354,12 +357,12 @@ func TestParseTPUSliceListJSON_EdgeCases(t *testing.T) {
 func TestParseTPUSliceJSON(t *testing.T) {
 	t.Parallel()
 	singleJSON := `{"metadata":{"name":"s3"},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`
-	single, err := parseTPUSliceJSON(singleJSON, nil)
+	single, err := parseTPUSliceJSON(singleJSON)
 	if err != nil || single.Name != "s3" || single.TPUType != "tpu7x" || !single.Ready {
 		t.Fatalf("parseTPUSliceJSON = (%+v, %v), want ready tpu7x slice s3", single, err)
 	}
 	for _, bad := range []string{"", "null", "{}", "{bad", `{"metadata":{}}`, `{"kind":"Status","status":"Failure"}`} {
-		if _, err := parseTPUSliceJSON(bad, nil); err == nil {
+		if _, err := parseTPUSliceJSON(bad); err == nil {
 			t.Errorf("parseTPUSliceJSON(%q) = nil, want error", bad)
 		}
 	}
@@ -475,7 +478,7 @@ func TestParseTPUSliceJSON_OmittedTopologyMultiHostFamilies(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		got, err := parseTPUSliceJSON(tc.raw, testHardwareResolver{})
+		got, err := parseTPUSliceJSON(tc.raw)
 		if err != nil {
 			t.Fatalf("%s: parseTPUSliceJSON err = %v", tc.name, err)
 		}
@@ -581,11 +584,11 @@ func TestFormatPendingSliceDiagnostics_AllReadyReturnsEmpty(t *testing.T) {
 	orc.KubeContext = "tpu-slice-ctx"
 	orc.EnableTPUSliceProbe = true
 
-	if msg := orc.formatPendingSliceDiagnostics("ml", "ready-job", false); msg != "" {
-		t.Errorf("formatPendingSliceDiagnostics(all slices Ready) = %q, want empty", msg)
+	if msg := orc.formatSliceDiagnostics("ml", "ready-job", false, true); msg != "" {
+		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) = %q, want empty", msg)
 	}
 	if len(mockExec.Calls) != 2 {
-		t.Errorf("formatPendingSliceDiagnostics(all slices Ready) calls = %v, want only API probe + slice list (no events query)", mockExec.Calls)
+		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) calls = %v, want only API probe + slice list (no events query)", mockExec.Calls)
 	}
 }
 

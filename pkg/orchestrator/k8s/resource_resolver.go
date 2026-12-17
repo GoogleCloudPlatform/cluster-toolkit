@@ -393,7 +393,7 @@ func (c *Client) findK8sPoolByToken(token, wantTPUType string, tryGPU bool) (Poo
 			return pool, true
 		}
 	}
-	if defaultTPUHardwareResolver.IsTPUMachine(token) {
+	if isTPUMachine(token) {
 		return c.findK8sTPUPoolForMachineType(token)
 	}
 	return c.findK8sTPUPoolByCustomType(token)
@@ -503,8 +503,8 @@ func (c *Client) requestedK8sTPUType(computeType string) string {
 	if ct == "" {
 		return ""
 	}
-	if defaultTPUHardwareResolver.IsTPUMachine(ct) {
-		return defaultTPUHardwareResolver.NormalizeTPUType(ct)
+	if isTPUMachine(ct) {
+		return normalizeTPUType(ct)
 	}
 	if pool, ok := c.findK8sTPUPoolByCustomType(ct); ok {
 		return pool.TPUType
@@ -524,7 +524,7 @@ func k8sPoolMatchesTPUType(pool PoolCapacity, wantTPUType string) bool {
 }
 
 func (c *Client) findK8sTPUPoolForMachineType(machineType string) (PoolCapacity, bool) {
-	wantType := defaultTPUHardwareResolver.NormalizeTPUType(machineType)
+	wantType := normalizeTPUType(machineType)
 	wantChips, _ := parseStrictChipSuffix(machineType)
 	var matches []PoolCapacity
 	for _, name := range c.Inventory.PoolNames {
@@ -541,7 +541,7 @@ func (c *Client) findK8sTPUPoolForMachineType(machineType string) (PoolCapacity,
 }
 
 func (c *Client) isUnmatchedK8sTPU(computeType, machineType string) bool {
-	if defaultTPUHardwareResolver.IsTPUMachine(machineType) || defaultTPUHardwareResolver.IsTPUMachine(computeType) {
+	if isTPUMachine(machineType) || isTPUMachine(computeType) {
 		return true
 	}
 	return c.labelScheme() == SchemeTPUSlice && (isTPUSliceFamilyName(machineType) || isTPUSliceFamilyName(computeType))
@@ -754,7 +754,7 @@ func (c *Client) resolveK8sTPUShorthandFromPools(computeType, defaultCandidate s
 	if c.Inventory == nil {
 		return defaultCandidate
 	}
-	wantType := defaultTPUHardwareResolver.NormalizeTPUType(defaultCandidate)
+	wantType := normalizeTPUType(defaultCandidate)
 	normalizedShorthand := normalizeTPUShorthandForTopology(computeType)
 	var matches []PoolCapacity
 	for _, name := range c.Inventory.PoolNames {
@@ -785,7 +785,7 @@ func (c *Client) resolveTPUShorthandFromInventoryTPU(wantType, normalizedShortha
 	}
 	candidate := strings.TrimSpace(invTPU.MachineType)
 	if candidate == "" && invTPU.ChipsPerNode > 0 {
-		candidate = defaultTPUHardwareResolver.InferTPUMachine(invTPU.TPUType, "", invTPU.ChipsPerNode)
+		candidate = inferTPUMachine(invTPU.TPUType, "", invTPU.ChipsPerNode)
 	}
 	if candidate != "" && IsCandidateCompatibleForComputeType(normalizedShorthand, candidate) {
 		return candidate
@@ -800,7 +800,7 @@ func (c *Client) resolveK8sMachineType(computeType string, nodeConstraint map[st
 		return c.preferK8sPoolMachineType(norm, norm)
 	}
 	if mapped, ok := hardware.GetMachineMappings().AcceleratorShorthandMap[lower]; ok {
-		if defaultTPUHardwareResolver.IsTPUMachine(mapped) {
+		if isTPUMachine(mapped) {
 			if fromSlice := c.resolveShorthandFromNamedSlices(lower, nodeConstraint); fromSlice != "" {
 				return fromSlice
 			}
@@ -828,7 +828,7 @@ func (c *Client) resolveK8sFamilyShorthand(computeType, lower string, nodeConstr
 			chipsHint = c.Inventory.TPU.ChipsPerNode
 		}
 	}
-	if inferred := defaultTPUHardwareResolver.InferTPUMachine("", computeType, chipsHint); defaultTPUHardwareResolver.IsTPUMachine(inferred) {
+	if inferred := inferTPUMachine("", computeType, chipsHint); isTPUMachine(inferred) {
 		return c.resolveK8sTPUShorthandFromPools(lower, inferred)
 	}
 	return ""
@@ -1026,7 +1026,7 @@ func isK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
 	if profile.IsCPUMachine {
 		return false
 	}
-	return defaultTPUHardwareResolver.IsTPUMachine(machineType) || defaultTPUHardwareResolver.IsTPUMachine(computeType)
+	return isTPUMachine(machineType) || isTPUMachine(computeType)
 }
 
 func (c *Client) resolveK8sGKEAcceleratorLabel(machineType string, profile JobProfile, isTPU bool) string {

@@ -25,7 +25,6 @@ import (
 	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 
 	"gopkg.in/yaml.v2"
@@ -38,6 +37,8 @@ import (
 )
 
 const (
+	// ExclusiveTopologyAnnotation is the JobSet annotation key enforcing exclusive pod-to-topology placement.
+	ExclusiveTopologyAnnotation = "alpha.jobset.sigs.k8s.io/exclusive-topology"
 	// TemplateExtractCmd is the user-facing CLI command to extract default workload templates.
 	TemplateExtractCmd = "gcluster job gke-template-extract --output-dir=<new-dir>"
 	// workloadTemplateExtractHintFmt takes the workload template name (jobset.tmpl or job.tmpl).
@@ -640,7 +641,7 @@ func (o *Orchestrator) generateWorkloadManifest(opts ManifestOptions, profile Jo
 	opts.CPURequest = strings.TrimSpace(opts.CPURequest)
 	opts.MemoryRequest = strings.TrimSpace(opts.MemoryRequest)
 
-	resourcesString, isTPU, isGPU, err := o.resolveWorkloadResourcesYAML(&opts, profile, 16)
+	resourcesString, isTPU, isGPU, err := o.resolveWorkloadResourcesYAML(opts, profile, 16)
 	if err != nil {
 		return "", err
 	}
@@ -653,22 +654,17 @@ func (o *Orchestrator) generateWorkloadManifest(opts ManifestOptions, profile Jo
 	return RenderAndValidateWorkloadManifest(o.client.CustomTemplatesPath, tmplName, data, opts)
 }
 
-func (o *Orchestrator) resolveWorkloadResourcesYAML(opts *ManifestOptions, profile JobProfile, indent int) (string, bool, bool, error) {
+func (o *Orchestrator) resolveWorkloadResourcesYAML(opts ManifestOptions, profile JobProfile, indent int) (string, bool, bool, error) {
 	if opts.CPURequest != "" || opts.MemoryRequest != "" {
 		if !opts.IsCPUMachine {
 			return "", false, false, fmt.Errorf("--cpu and --memory are only supported for CPU workloads, not accelerator machine type %q", cmp.Or(opts.MachineType, opts.ComputeType))
 		}
-		opts.ComputeType = ""
 		resourcesString, err := BuildFractionalCPUResources(opts.CPURequest, opts.MemoryRequest, indent)
 		return resourcesString, false, false, err
 	}
-	cpuLimit, memoryLimit, gpuLimit, tpuLimit, err := o.calculateResourceLimits(*opts, profile)
+	cpuLimit, memoryLimit, gpuLimit, tpuLimit, err := o.calculateResourceLimits(opts, profile)
 	if err != nil {
 		return "", false, false, fmt.Errorf("failed to calculate resource limits: %w", err)
-	}
-	if opts.ComputeType != "" && gpuLimit == "" && tpuLimit == "" {
-		logging.Info("Suppressing nodeSelector label for deduced CPU machine %s", opts.ComputeType)
-		opts.ComputeType = ""
 	}
 	resourcesString, err := BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, o.client.resolveGPUResourceName(opts.ComputeType, opts.MachineType, profile), tpuLimit, indent)
 	return resourcesString, tpuLimit != "", gpuLimit != "", err
@@ -798,7 +794,11 @@ func (o *Orchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts Sche
 	opts.WorkloadLabels = workloadLabelsStr
 	opts.PodLabels = podLabelsStr
 
-	opts.TopologyAnnotation = o.buildTopologyAnnotation(*opts)
+	topologyAnnotation, err := o.buildTopologyAnnotation(*opts)
+	if err != nil {
+		return err
+	}
+	opts.TopologyAnnotation = topologyAnnotation
 
 	tolerationsStr, err := o.resolveTolerationsForWorkload(job, profile, schedOpts.IsTPU, 16)
 	if err != nil {
@@ -814,13 +814,13 @@ func (o *Orchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOptions, 
 		return ""
 	}
 	if opts.NodesPerSlice <= 1 {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + corev1.LabelHostname
+		return ExclusiveTopologyAnnotation + ": " + corev1.LabelHostname
 	}
 	if o.client.labelScheme() == SchemeTPUSlice && isTPU {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + tpuSliceNameLabel
+		return ExclusiveTopologyAnnotation + ": " + tpuSliceNameLabel
 	}
 	if !opts.OmitGKENodePool && o.hasGKENodePoolLabel(opts.MachineType, opts.K8sPool) {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + GKENodePoolLabel
+		return ExclusiveTopologyAnnotation + ": " + GKENodePoolLabel
 	}
 	return ""
 }
@@ -871,7 +871,7 @@ func (o *Orchestrator) prepareJobSetTemplateData(opts ManifestOptions, command [
 		Verbose:                       opts.Verbose,
 		Env:                           SortedEnvVars(opts.Env),
 		IsTPU:                         isTPU,
-		TPUCommPortEnabled:            o.client.shouldEnableTPUCommPort(isTPU, false),
+		TPUCommPortEnabled:            o.client.shouldEnableTPUCommPort(isTPU),
 		IsGPU:                         isGPU,
 		MLDiagnosticsEnabled:          opts.MLDiagnosticsEnabled,
 		TelemetryCollectorImage:       opts.TelemetryCollectorImage,
