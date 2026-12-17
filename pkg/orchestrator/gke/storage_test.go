@@ -4165,7 +4165,7 @@ func TestInlineGCSSubPathUsesOnlyDir(t *testing.T) {
 	}
 
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{}))
-	manifest, err := orc.GenerateGKEManifest(k8s.ManifestOptions{
+	manifest, err := orc.generateGKEManifest(k8s.ManifestOptions{
 		WorkloadName:     "only-dir-job",
 		FullImageName:    "busybox:latest",
 		CommandToRun:     "ls /a /b",
@@ -4179,7 +4179,7 @@ func TestInlineGCSSubPathUsesOnlyDir(t *testing.T) {
 		VolumeMountsYAML: opts.VolumeMountsYAML,
 	}, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4})
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest() unexpected error: %v", err)
+		t.Fatalf("generateGKEManifest() unexpected error: %v", err)
 	}
 	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
 		t.Fatalf("k8s.ValidateJobSetManifest() rejected inline only-dir JobSet: %v\n%s", err, manifest)
@@ -4370,7 +4370,7 @@ func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
 		opts := &k8s.ManifestOptions{}
 		addVolumeOptions(opts, infos)
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{}))
-		manifest, err := orc.GenerateGKEManifest(k8s.ManifestOptions{
+		manifest, err := orc.generateGKEManifest(k8s.ManifestOptions{
 			WorkloadName:     "shared-inline-gcs",
 			FullImageName:    "busybox:latest",
 			CommandToRun:     "true",
@@ -4384,7 +4384,7 @@ func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
 			VolumeMountsYAML: opts.VolumeMountsYAML,
 		}, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4})
 		if err != nil {
-			t.Fatalf("GenerateGKEManifest() unexpected error: %v", err)
+			t.Fatalf("generateGKEManifest() unexpected error: %v", err)
 		}
 		assertSharedInlineCSIVolume(t, manifest, map[string]string{
 			"bucketName":       "shared",

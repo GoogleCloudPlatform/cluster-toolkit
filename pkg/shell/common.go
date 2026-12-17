@@ -380,3 +380,15 @@ func HandleExecError(result CommandResult, cmdName string, timeoutMsg string) er
 	}
 	return nil
 }
+
+// CmdErrorText returns the most informative failure text from a subprocess result,
+// preferring stderr over execution error and falling back to the exit code.
+func CmdErrorText(res CommandResult) string {
+	if strings.TrimSpace(res.Stderr) != "" {
+		return res.Stderr
+	}
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	return fmt.Sprintf("exit code %d", res.ExitCode)
+}

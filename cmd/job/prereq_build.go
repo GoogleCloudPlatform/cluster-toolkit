@@ -31,7 +31,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func checkArtifactRegistryAPI(projectID string, state *PrereqState, missing *[]missingPrereq) {
+func checkArtifactRegistryAPI(projectID string, state *prereqState, missing *[]missingPrereq) {
 	if projectID == "" {
 		return
 	}
@@ -126,14 +126,14 @@ func ensureBuildPrerequisites(cmd *cobra.Command, projectID string, location str
 	return ensureGARBuildPrerequisites(cmd, dest.GARProject, dest.RegistryHost)
 }
 
-func effectiveARProjectID(state PrereqState) string {
+func effectiveARProjectID(state prereqState) string {
 	if state.LastCheckedARProjectID != "" {
 		return state.LastCheckedARProjectID
 	}
 	return state.LastCheckedProjectID
 }
 
-func hasFreshGARBuildState(state PrereqState, arProject string) bool {
+func hasFreshGARBuildState(state prereqState, arProject string) bool {
 	if isTimestampExpired(state) || !state.ArtifactRegistryAPIEnabled {
 		return false
 	}
@@ -143,7 +143,7 @@ func hasFreshGARBuildState(state PrereqState, arProject string) bool {
 		effectiveARProjectID(state) == arProject
 }
 
-func resetProjectScopedPrereqState(state PrereqState, effectiveProject string) PrereqState {
+func resetProjectScopedPrereqState(state prereqState, effectiveProject string) prereqState {
 	state = expireStalePrereqState(state)
 	if effectiveARProjectID(state) != effectiveProject {
 		state.ArtifactRegistryAPIEnabled = false

@@ -28,6 +28,13 @@ type stubJobOrchestrator struct {
 	det Detection
 }
 
+func unregisterProviderForTest(t Type) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	delete(providerSpecs, t)
+	providerOrder = slices.DeleteFunc(providerOrder, func(x Type) bool { return x == t })
+}
+
 func TestProviderRegistryAndFactory(t *testing.T) {
 	customType := Type("test-custom")
 	inputPrereqs := []PrereqKind{PrereqKubectl}

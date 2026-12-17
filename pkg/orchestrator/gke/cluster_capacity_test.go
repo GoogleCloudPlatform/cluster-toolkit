@@ -422,21 +422,17 @@ func TestCalculateClusterCapacity_MultipleCPUPools(t *testing.T) {
 		t.Fatalf("calculateClusterCapacity failed: %v", err)
 	}
 
-	// 2 debug nodes * 2 cpus + 1 local-ssd node * 2 cpus + 1 hp-pool node * 4 cpus = 10 cpus
-	if cap.CPUs != 10 {
-		t.Errorf("expected 10 CPUs total, got %d", cap.CPUs)
-	}
-	// 2*8GB + 1*8GB + 1*16GB = 40GB
-	if cap.MemoryGi != 40 {
-		t.Errorf("expected 40 GiB total memory, got %d", cap.MemoryGi)
-	}
-
 	defaultFlavor, exists := cap.Flavors["flavor-default"]
 	if !exists {
 		t.Fatalf("expected flavor-default to exist in calculated flavors")
 	}
+	// 2 debug nodes * 2 cpus + 1 local-ssd node * 2 cpus + 1 hp-pool node * 4 cpus = 10 cpus
 	if defaultFlavor.CPUs != 10 {
 		t.Errorf("expected flavor-default to have 10 CPUs, got %d", defaultFlavor.CPUs)
+	}
+	// 2*8GB + 1*8GB + 1*16GB = 40GB
+	if defaultFlavor.MemoryGi != 40 {
+		t.Errorf("expected flavor-default to have 40 GiB memory, got %d", defaultFlavor.MemoryGi)
 	}
 	// Verify flavor-default has NO cloud.google.com/gke-nodepool label!
 	if npLabel, ok := defaultFlavor.NodeLabels["cloud.google.com/gke-nodepool"]; ok {
@@ -539,7 +535,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolCapacity(t *testing.T) {
 
 	t.Run("scale-to-zero cpu-np with autoscaling enabled (min=0, max>0) succeeds and creates pathways-flavor", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc.machineCapCache["n2-standard-16:us-central1-a"] = MachineTypeCap{GuestCpus: 16, MemoryMb: 65536}
+		orc.machineCapCache["n2-standard-16:us-central1-a"] = machineTypeCap{GuestCpus: 16, MemoryMb: 65536}
 		orc.clusterDesc = gkeCluster{
 			NodePools: []gkeJobNodePool{{
 				Name:             "cpu-np",
@@ -594,7 +590,7 @@ func TestPopulateClusterMetadata_PathwaysHeadNodePoolCapacity(t *testing.T) {
 func TestPopulateClusterMetadata_ResetsStateAcrossSubmissions(t *testing.T) {
 	orc := newTestGKEOrchestrator(nil)
 	orc.clusterZones = []string{"us-central1-a"}
-	orc.machineCapCache = map[string]MachineTypeCap{
+	orc.machineCapCache = map[string]machineTypeCap{
 		"n2d-standard-64:us-central1-a": {GuestCpus: 64, MemoryMb: 262144},
 		"n1-standard-8:us-central1-a":   {GuestCpus: 8, MemoryMb: 30720},
 	}
@@ -875,7 +871,7 @@ func TestEnsureClusterCapacity_EdgeBranches(t *testing.T) {
 		mtClient := &countingMachineTypeClient{}
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.machineTypeClient = mtClient
-		orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 8}}}
+		orc.capacity = clusterCapacity{Flavors: map[string]flavorCapacity{"flavor-default": {CPUs: 8}}}
 		orc.clusterDesc = gkeCluster{
 			NodePools: []gkeJobNodePool{{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}}},
 		}
@@ -1115,8 +1111,8 @@ func TestCalculateClusterCapacity_ZeroPoolMixedThreadsPerCoreAndAtomicNAPFailure
 		if err != nil {
 			t.Fatalf("calculateClusterCapacity() err = %v", err)
 		}
-		if cap.CPUs != 24 {
-			t.Errorf("cap.CPUs = %d, want 24 (8 from ThreadsPerCore=1 + 16 from ThreadsPerCore=2)", cap.CPUs)
+		if got := cap.Flavors["flavor-default"].CPUs; got != 24 {
+			t.Errorf("flavor-default CPUs = %d, want 24 (8 from ThreadsPerCore=1 + 16 from ThreadsPerCore=2)", got)
 		}
 	})
 

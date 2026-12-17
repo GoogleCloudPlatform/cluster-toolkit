@@ -62,7 +62,6 @@ const (
 
 	gcsFuseProfileDocsURL = "https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gcsfuse-profiles"
 	gcsFuseProfileIAMURL  = gcsFuseProfileDocsURL + "#configure_permissions"
-	anywhereCacheDocsURL  = "https://cloud.google.com/storage/docs/anywhere-cache"
 
 	gkeServiceAgentTemplate = "service-%d@container-engine-robot.iam.gserviceaccount.com"
 
@@ -639,7 +638,7 @@ var gcsFuseAnywhereCachePermissions = []string{
 	"storage.anywhereCaches.update",
 }
 
-var gcsFuseProfileAllPermissions = append(append([]string{}, gcsFuseProfileBasePermissions...), gcsFuseAnywhereCachePermissions...)
+var gcsFuseProfileAllPermissions = slices.Concat(gcsFuseProfileBasePermissions, gcsFuseAnywhereCachePermissions)
 
 var gcsFuseProfileKnownRoles = map[string][]string{
 	"roles/storage.admin":              gcsFuseProfileAllPermissions,
@@ -955,9 +954,11 @@ func gkeServiceAgentEmail(ctx context.Context, client storagePreflightClient, pr
 }
 
 func requiredProfilePermissions(usesAnywhereCache bool) []string {
-	perms := append([]string{}, gcsFuseProfileBasePermissions...)
+	var perms []string
 	if usesAnywhereCache {
-		perms = append(perms, gcsFuseAnywhereCachePermissions...)
+		perms = slices.Clone(gcsFuseProfileAllPermissions)
+	} else {
+		perms = slices.Clone(gcsFuseProfileBasePermissions)
 	}
 	slices.Sort(perms)
 	return perms

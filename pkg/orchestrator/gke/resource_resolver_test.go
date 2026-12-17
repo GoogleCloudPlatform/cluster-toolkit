@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -103,7 +103,7 @@ func TestResolveMachineName(t *testing.T) {
 }
 
 func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
-	mappings := config.GetMachineMappings()
+	mappings := hardware.GetMachineMappings()
 	if len(mappings.AcceleratorShorthandMap) == 0 {
 		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
 	}
@@ -334,7 +334,7 @@ func TestFetchMachineCapacity_AllZonesFail(t *testing.T) {
 	g.clusterZones = []string{"europe-west2-a", "europe-west2-c", "europe-west2-b"}
 	g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = true
 
-	_, err := g.FetchMachineCapacity("tpu7x-1", "europe-west2")
+	_, err := g.fetchMachineCapacity("tpu7x-1", "europe-west2")
 
 	if err == nil {
 		t.Fatalf("Expected error, got nil")
@@ -352,8 +352,8 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 		t.Parallel()
 		g := newTestGKEOrchestrator(nil)
 		g.machineTypeClient = nil
-		if _, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1-a"); err == nil || !strings.Contains(err.Error(), "machine type client is not initialized") {
-			t.Fatalf("FetchMachineCapabilities(nil client) err = %v, want client not initialized", err)
+		if _, err := g.fetchMachineCapabilities("n2-standard-32", "us-central1-a"); err == nil || !strings.Contains(err.Error(), "machine type client is not initialized") {
+			t.Fatalf("fetchMachineCapabilities(nil client) err = %v, want client not initialized", err)
 		}
 	})
 	t.Run("nil MachineType response returns error without panic", func(t *testing.T) {
@@ -362,8 +362,8 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 		g.machineTypeClient = &countingMachineTypeClient{lookup: func(string, string, string) (*compute.MachineType, error) {
 			return nil, nil
 		}}
-		if _, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1-a"); err == nil || !strings.Contains(err.Error(), "empty machine type response") {
-			t.Fatalf("FetchMachineCapabilities(nil MT) err = %v, want empty response error", err)
+		if _, err := g.fetchMachineCapabilities("n2-standard-32", "us-central1-a"); err == nil || !strings.Contains(err.Error(), "empty machine type response") {
+			t.Fatalf("fetchMachineCapabilities(nil MT) err = %v, want empty response error", err)
 		}
 	})
 	t.Run("regional all-zones failure wraps underlying client error", func(t *testing.T) {
@@ -375,9 +375,9 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 		g.machineTypeClient = &countingMachineTypeClient{lookup: func(string, string, string) (*compute.MachineType, error) {
 			return nil, sentinel
 		}}
-		_, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
+		_, err := g.fetchMachineCapabilities("n2-standard-32", "us-central1")
 		if !errors.Is(err, sentinel) {
-			t.Fatalf("FetchMachineCapabilities(regional failure) err = %v, want wrapped %v", err, sentinel)
+			t.Fatalf("fetchMachineCapabilities(regional failure) err = %v, want wrapped %v", err, sentinel)
 		}
 	})
 	t.Run("regional lookup honors napEnabled even when EnableNodeAutoprovisioning is unset", func(t *testing.T) {
@@ -391,9 +391,9 @@ func TestFetchMachineCapabilities_NilGuardsAndWrappedErr(t *testing.T) {
 			}
 			return nil, errors.New("not in zone a")
 		}}
-		cap, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
+		cap, err := g.fetchMachineCapabilities("n2-standard-32", "us-central1")
 		if err != nil || cap.GuestCpus != 32 || cap.MemoryMb != 131072 {
-			t.Fatalf("FetchMachineCapabilities(regional napEnabled) = (%+v, %v), want 32 vCPU / 131072 MiB", cap, err)
+			t.Fatalf("fetchMachineCapabilities(regional napEnabled) = (%+v, %v), want 32 vCPU / 131072 MiB", cap, err)
 		}
 	})
 }
@@ -410,15 +410,15 @@ func TestFetchMachineCapabilities_RegionalAutoprovisioningLocations(t *testing.T
 		}
 		return nil, errors.New("not in zone")
 	}}
-	cap, err := g.FetchMachineCapabilities("n2-standard-32", "us-central1")
+	cap, err := g.fetchMachineCapabilities("n2-standard-32", "us-central1")
 	if err != nil || cap.GuestCpus != 32 {
-		t.Fatalf("FetchMachineCapabilities(autoprovisioningLocations) = (%+v, %v), want 32 vCPU", cap, err)
+		t.Fatalf("fetchMachineCapabilities(autoprovisioningLocations) = (%+v, %v), want 32 vCPU", cap, err)
 	}
 
 	emptyG := newTestGKEOrchestrator(nil)
 	emptyG.napEnabled = true
-	if _, err := emptyG.FetchMachineCapabilities("n2-standard-32", "us-central1"); err == nil || !strings.Contains(err.Error(), "no candidate zones") {
-		t.Fatalf("FetchMachineCapabilities(empty regional zones) err = %v, want no candidate zones error", err)
+	if _, err := emptyG.fetchMachineCapabilities("n2-standard-32", "us-central1"); err == nil || !strings.Contains(err.Error(), "no candidate zones") {
+		t.Fatalf("fetchMachineCapabilities(empty regional zones) err = %v, want no candidate zones error", err)
 	}
 }
 
@@ -462,18 +462,18 @@ func TestFetchMachineCapabilities_Caching(t *testing.T) {
 	g.machineTypeClient = mtClient
 
 	// First call
-	cap1, err := g.FetchMachineCapabilities("n2-standard-32", "us-east5-b")
+	cap1, err := g.fetchMachineCapabilities("n2-standard-32", "us-east5-b")
 	if err != nil {
-		t.Fatalf("FetchMachineCapabilities failed: %v", err)
+		t.Fatalf("fetchMachineCapabilities failed: %v", err)
 	}
 	if cap1.GuestCpus != 32 {
 		t.Errorf("cap1.GuestCpus = %d, want 32", cap1.GuestCpus)
 	}
 
 	// Second call - should hit cache
-	cap2, err := g.FetchMachineCapabilities("n2-standard-32", "us-east5-b")
+	cap2, err := g.fetchMachineCapabilities("n2-standard-32", "us-east5-b")
 	if err != nil {
-		t.Fatalf("FetchMachineCapabilities failed on second call: %v", err)
+		t.Fatalf("fetchMachineCapabilities failed on second call: %v", err)
 	}
 	if cap2.GuestCpus != 32 {
 		t.Errorf("cap2.GuestCpus = %d, want 32", cap2.GuestCpus)
@@ -1135,9 +1135,9 @@ func TestFetchMachineCapabilities_NodePoolSpecificZones(t *testing.T) {
 		},
 	}
 
-	cap, err := g.FetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
+	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
 	if err != nil {
-		t.Fatalf("FetchMachineCapabilities failed: %v", err)
+		t.Fatalf("fetchMachineCapabilities failed: %v", err)
 	}
 
 	if cap.GuestCpus != 4 {
@@ -1151,7 +1151,7 @@ func TestFetchMachineCapabilities_NoPools_NAPDisabled_Fails(t *testing.T) {
 	g.clusterZones = []string{"us-central1-a", "us-central1-b"}
 	g.clusterDesc.Autoscaling.EnableNodeAutoprovisioning = false
 
-	_, err := g.FetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
+	_, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
 	if err == nil {
 		t.Fatalf("Expected error, got nil")
 	}
@@ -1176,9 +1176,9 @@ func TestFetchMachineCapabilities_NoPools_NAPEnabled_Fallback(t *testing.T) {
 		},
 	}
 
-	cap, err := g.FetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
+	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
 	if err != nil {
-		t.Fatalf("FetchMachineCapabilities failed: %v", err)
+		t.Fatalf("fetchMachineCapabilities failed: %v", err)
 	}
 
 	if cap.GuestCpus != 8 {
@@ -1208,9 +1208,9 @@ func TestFetchMachineCapabilities_NodePoolEmptyLocations_ClusterZonesFallback(t 
 		},
 	}
 
-	cap, err := g.FetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
+	cap, err := g.fetchMachineCapabilities("tpu-v5-lite-podslice", "us-central1")
 	if err != nil {
-		t.Fatalf("FetchMachineCapabilities failed: %v", err)
+		t.Fatalf("fetchMachineCapabilities failed: %v", err)
 	}
 
 	if cap.GuestCpus != 4 {
@@ -1997,9 +1997,9 @@ func TestGKEParallelContainers_OddChipGuardAndEnabled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orc := newTestOrchestrator()
-			orc.machineCapCache = map[string]MachineTypeCap{
+			orc.machineCapCache = map[string]machineTypeCap{
 				tc.machineType + ":": {
-					Accelerators: []MachineAcceleratorCap{{Count: tc.chips, Type: "tpu7x"}},
+					Accelerators: []machineAcceleratorCap{{Count: tc.chips, Type: "tpu7x"}},
 				},
 			}
 			job := orchestrator.JobDefinition{
@@ -2069,8 +2069,8 @@ func TestResolveParallelContainerCount_GKE(t *testing.T) {
 
 	// Verify defensive divisibility check in calculateResourceLimits rejects indivisible parallel splits.
 	orc := newTestOrchestrator()
-	orc.machineCapCache = map[string]MachineTypeCap{
-		"tpu7x-standard-1t:": {Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "tpu7x"}}},
+	orc.machineCapCache = map[string]machineTypeCap{
+		"tpu7x-standard-1t:": {Accelerators: []machineAcceleratorCap{{Count: 1, Type: "tpu7x"}}},
 	}
 	_, _, _, _, err := orc.calculateResourceLimits(
 		k8s.ManifestOptions{ComputeType: "tpu7x-standard-1t", MachineType: "tpu7x-standard-1t", ParallelContainers: 2},
@@ -2637,7 +2637,7 @@ func TestFetchMachineCapacity(t *testing.T) {
 			orc := newTestGKEOrchestrator(mockExecutor)
 			orc.projectID = "mock-project"
 
-			count, err := orc.FetchMachineCapacity(tt.machineType, tt.zone)
+			count, err := orc.fetchMachineCapacity(tt.machineType, tt.zone)
 
 			if tt.wantErr {
 				if err == nil {
@@ -3208,9 +3208,9 @@ func TestFetchMachineCapabilities_ZonalClusterIncludesNodePoolLocations(t *testi
 			Config:    gkeNodePoolConfig{MachineType: "n2-standard-32"},
 		}},
 	}
-	cap, err := orc.FetchMachineCapabilities("n2-standard-32", "us-central1-a")
+	cap, err := orc.fetchMachineCapabilities("n2-standard-32", "us-central1-a")
 	if err != nil || cap.GuestCpus != 32 {
-		t.Fatalf("FetchMachineCapabilities(zonal multi-zone pool) = (%+v, %v), want 32 vCPU from us-central1-b", cap, err)
+		t.Fatalf("fetchMachineCapabilities(zonal multi-zone pool) = (%+v, %v), want 32 vCPU from us-central1-b", cap, err)
 	}
 }
 
@@ -3292,15 +3292,15 @@ func TestFetchMachineCapabilities_CandidateZoneErrorSelectionAndMultiZoneZonalRe
 		},
 	}
 
-	_, err := orc.FetchMachineCapabilities("ct5p-hightpu-4t", "us-central1-a")
+	_, err := orc.fetchMachineCapabilities("ct5p-hightpu-4t", "us-central1-a")
 	if err == nil {
-		t.Fatal("FetchMachineCapabilities() = nil, want error")
+		t.Fatal("fetchMachineCapabilities() = nil, want error")
 	}
 	if !strings.Contains(err.Error(), "403 Forbidden") {
-		t.Errorf("FetchMachineCapabilities() error = %q, want earlier 403 error preserved over trailing 404", err)
+		t.Errorf("fetchMachineCapabilities() error = %q, want earlier 403 error preserved over trailing 404", err)
 	}
 	if !strings.Contains(err.Error(), "across candidate zones [us-central1-a us-central1-b]") {
-		t.Errorf("FetchMachineCapabilities() error = %q, want multi-zone candidate list on zonal cluster", err)
+		t.Errorf("fetchMachineCapabilities() error = %q, want multi-zone candidate list on zonal cluster", err)
 	}
 }
 

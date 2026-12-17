@@ -51,7 +51,7 @@ func TestSaveContext(t *testing.T) {
 
 	t.Setenv("HOME", tempDir)
 
-	ctx := Context{
+	ctx := cliContext{
 		ProjectID:   "test-project",
 		ClusterName: "test-cluster",
 		Location:    "us-central1-a",
@@ -73,7 +73,7 @@ func TestSaveContext(t *testing.T) {
 		t.Fatalf("failed to read created context file: %v", err)
 	}
 
-	var savedCtx Context
+	var savedCtx cliContext
 	if err := json.Unmarshal(data, &savedCtx); err != nil {
 		t.Fatalf("failed to unmarshal saved context: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestLoadContext_Success(t *testing.T) {
 	}
 	filePath := filepath.Join(stateDir, contextFileName)
 
-	ctx := Context{
+	ctx := cliContext{
 		ProjectID:   "test-project",
 		ClusterName: "test-cluster",
 		Location:    "us-central1-a",
@@ -130,7 +130,7 @@ func TestLoadContext_NotExist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadContext() error = %v", err)
 	}
-	expected := Context{}
+	expected := cliContext{}
 	if loaded != expected {
 		t.Errorf("LoadContext() = %+v, want %+v", loaded, expected)
 	}
@@ -159,7 +159,7 @@ func TestLoadContext_CorruptFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "gcluster job config unset all") {
 		t.Fatalf("LoadContext() = %v, expected error mentioning 'gcluster job config unset all'", err)
 	}
-	expected := Context{}
+	expected := cliContext{}
 	if loaded != expected {
 		t.Errorf("LoadContext() = %+v, want %+v", loaded, expected)
 	}

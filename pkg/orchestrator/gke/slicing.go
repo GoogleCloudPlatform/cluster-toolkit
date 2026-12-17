@@ -24,7 +24,7 @@ import (
 	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 
@@ -38,7 +38,7 @@ func dynamicSlicingCacheKey(computeType, topology, namespace, queueName string) 
 }
 
 func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID, queueName string) (bool, error) {
-	if !config.IsTPU(computeType) {
+	if !hardware.IsTPU(computeType) {
 		return false, nil
 	}
 
@@ -100,7 +100,7 @@ func confirmDynamicSlicingTopology(topology, machineType, source string) (bool, 
 }
 
 func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName string) (bool, error) {
-	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") || config.AcceleratorsPerVM(requestedMachineName) != 4 {
+	if !strings.Contains(strings.ToLower(requestedMachineName), "tpu7x") || hardware.AcceleratorsPerVM(requestedMachineName) != 4 {
 		return false, nil
 	}
 	hasTopos, err := g.hasSlicingTopologies()
@@ -111,13 +111,13 @@ func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName 
 }
 
 func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string) (bool, error) {
-	if !config.IsTPU(machineType) {
+	if !hardware.IsTPU(machineType) {
 		return false, nil
 	}
 
 	// Static sub-slicing (logical partitioning) is unsupported for 3D Torus TPUs (v4 and v5p)
 	// and for TPU 7x (tpu7x), which uses dynamic slicing via the GKE Slice Controller.
-	if config.Is3DTorusTPU(machineType) || strings.Contains(strings.ToLower(machineType), "tpu7x") {
+	if hardware.Is3DTorusTPU(machineType) || strings.Contains(strings.ToLower(machineType), "tpu7x") {
 		return false, nil
 	}
 
@@ -146,7 +146,7 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 	}
 
 	for t := range discoveredTopologies {
-		fits, err := config.CheckTopologyContainment(topology, t)
+		fits, err := hardware.CheckTopologyContainment(topology, t)
 		if err != nil {
 			return false, err
 		}
@@ -441,7 +441,7 @@ func (g *GKEOrchestrator) nodePoolDynamicTopologyMode(np gkeJobNodePool, region,
 	}
 	policy, err := g.describeResourcePolicyCached(np.PlacementPolicy.PolicyName, region, projID)
 	if err != nil {
-		if errors.Is(err, ErrResourcePolicyPermissionDenied) {
+		if errors.Is(err, errResourcePolicyPermissionDenied) {
 			logging.Warn("Permission denied querying resource policy %q for node pool %q: %v. Assuming non-dynamic slicing. Pass --queue targeting a dynamic-slicing LocalQueue or grant 'compute.resourcePolicies.get'.", np.PlacementPolicy.PolicyName, np.Name, err)
 			return "", nil
 		}
@@ -470,14 +470,14 @@ func validateTPU7xTopology(topology string, machineType string) error {
 	if trimmed == "" {
 		return fmt.Errorf("topology must be specified explicitly via --topology flag for TPU 7x dynamic slicing")
 	}
-	baseTopology, err := config.ValidateTPU7xTwistedTopology(trimmed, machineType)
+	baseTopology, err := hardware.ValidateTPU7xTwistedTopology(trimmed, machineType)
 	if err != nil {
 		return err
 	}
-	if !config.TopologyRegex.MatchString(baseTopology) {
+	if !hardware.TopologyRegex.MatchString(baseTopology) {
 		return fmt.Errorf("invalid topology format %s", trimmed)
 	}
-	return config.Validate3DTopology(trimmed, machineType, true)
+	return hardware.Validate3DTopology(trimmed, machineType, true)
 }
 
 func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noMatchMsg string, checked, detected *bool, match func(unstructured.Unstructured) bool) (bool, error) {

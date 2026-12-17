@@ -21,7 +21,7 @@ import (
 	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -102,7 +102,7 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	logging.Info("Creating default ClusterQueue and LocalQueue...")
 
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return err
 	}
 
@@ -188,7 +188,7 @@ func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, need
 		return fmt.Errorf("ClusterQueue '%s' is empty and no eligible CPU/memory node pools or NAP limits were discovered to cover %s; inspect it with '%s' and configure spec.resourceGroups[].coveredResources manually", cqName, missingDesc, inspectCmd)
 	}
 	logging.Info("ClusterQueue '%s' is empty. Applying calculated capacity...", cqName)
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return fmt.Errorf("failed to ensure resource flavors for clusterqueue '%s': %w", cqName, err)
 	}
 	clusterQueueBytes, err := g.renderClusterQueue(cqName)
@@ -208,8 +208,8 @@ func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) err
 	return nil
 }
 
-// EnsureResourceFlavors ensures that Kueue ResourceFlavors exist for all GKE cluster capacity flavors.
-func (g *GKEOrchestrator) EnsureResourceFlavors() error {
+// ensureResourceFlavors ensures that Kueue ResourceFlavors exist for all GKE cluster capacity flavors.
+func (g *GKEOrchestrator) ensureResourceFlavors() error {
 	logging.Info("Ensuring Kueue ResourceFlavors exist...")
 	if err := g.ensureClusterCapacity(); err != nil {
 		return err
@@ -292,7 +292,7 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 func (g *GKEOrchestrator) installKueueResources(cqName, lqName string) error {
 	logging.Info("Installing Kueue resources (ClusterQueue, LocalQueue)...")
 
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return err
 	}
 
@@ -374,7 +374,7 @@ func isTPUFlavor(fname string) bool {
 	if strings.EqualFold(cleanName, "ct") {
 		return false
 	}
-	return config.IsTPU(cleanName) || strings.Contains(strings.ToLower(fname), "tpu")
+	return hardware.IsTPU(cleanName) || strings.Contains(strings.ToLower(fname), "tpu")
 }
 
 func isGPUFlavor(fname string) bool {
@@ -409,7 +409,7 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 	return limit, true
 }
 
-func getStaticNominalQuota(resName string, fc FlavorCapacity) interface{} {
+func getStaticNominalQuota(resName string, fc flavorCapacity) interface{} {
 	switch resName {
 	case "cpu":
 		return fc.CPUs
@@ -424,7 +424,7 @@ func getStaticNominalQuota(resName string, fc FlavorCapacity) interface{} {
 	}
 }
 
-func (g *GKEOrchestrator) getNominalQuota(resName string, fc FlavorCapacity, fname string) interface{} {
+func (g *GKEOrchestrator) getNominalQuota(resName string, fc flavorCapacity, fname string) interface{} {
 	if val, ok := g.getNAPNominalQuota(resName, fname); ok {
 		return val
 	}
@@ -445,7 +445,7 @@ func compareKueueFlavors(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-func hasPathwaysFlavor(flavors map[string]FlavorCapacity) bool {
+func hasPathwaysFlavor(flavors map[string]flavorCapacity) bool {
 	for name := range flavors {
 		if isPathwaysFlavorName(name) {
 			return true
@@ -493,7 +493,7 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	return yaml.Marshal(cqMap)
 }
 
-func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc FlavorCapacity, fname string) []map[string]interface{} {
+func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc flavorCapacity, fname string) []map[string]interface{} {
 	resList := slices.Sorted(maps.Keys(coveredMap))
 
 	var resources []map[string]interface{}

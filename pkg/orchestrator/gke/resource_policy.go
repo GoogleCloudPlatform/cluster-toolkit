@@ -35,8 +35,8 @@ import (
 	compute "google.golang.org/api/compute/v1"
 )
 
-// ErrResourcePolicyPermissionDenied indicates the caller lacks GCP IAM permissions to read the compute resource policy.
-var ErrResourcePolicyPermissionDenied = errors.New("permission denied querying compute resource policy")
+// errResourcePolicyPermissionDenied indicates the caller lacks GCP IAM permissions to read the compute resource policy.
+var errResourcePolicyPermissionDenied = errors.New("permission denied querying compute resource policy")
 
 var computeRESTSpec = googleRESTSpec{
 	apiService:          "compute",
@@ -89,7 +89,7 @@ func validateResourcePolicyLocality(parsed parsedResourcePolicy, projectID, clus
 func (g *GKEOrchestrator) validateWorkloadPlacementPolicy(name, region, projectID, expectedTopology string) error {
 	policy, err := g.describeResourcePolicyCached(name, region, projectID)
 	if err != nil {
-		if errors.Is(err, ErrResourcePolicyPermissionDenied) {
+		if errors.Is(err, errResourcePolicyPermissionDenied) {
 			logging.Warn("Permission denied querying placement policy %q: %v. Proceeding without policy validation.", name, err)
 			return nil
 		}
@@ -110,7 +110,7 @@ func (g *GKEOrchestrator) validateWorkloadPlacementPolicy(name, region, projectI
 	return nil
 }
 
-func (d *defaultGCEResourcePolicyDescriber) DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error) {
+func (d *defaultGCEResourcePolicyDescriber) describeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error) {
 	resourcePath := fmt.Sprintf("/projects/%s/regions/%s/resourcePolicies/%s",
 		url.PathEscape(strings.TrimSpace(projectID)),
 		url.PathEscape(strings.TrimSpace(region)),
@@ -128,7 +128,7 @@ func (g *GKEOrchestrator) setResourcePolicyCache(shortPolicyName string, entry r
 
 // describeResourcePolicyCached retrieves GCE resource policy metadata via Compute v1 REST (ADC)
 // with gcloud fallback, caching 200 OK, 404 NotFound, and 403 PermissionDenied per session.
-func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, projectID string) (*GCEWorkloadPolicy, error) {
+func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, projectID string) (*gceWorkloadPolicy, error) {
 	shortPolicyName := parseResourcePolicyURI(policyName).Name
 	region := strings.TrimSpace(shell.ExtractRegion(strings.TrimSpace(location)))
 	projID := cmp.Or(strings.TrimSpace(projectID), strings.TrimSpace(g.projectID))
@@ -144,7 +144,7 @@ func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, pro
 
 	ctx, cancel := context.WithTimeout(context.Background(), shell.DefaultCloudAPITimeout)
 	defer cancel()
-	raw, err := g.resourcePolicyDescriber.DescribeResourcePolicy(ctx, projID, region, shortPolicyName)
+	raw, err := g.resourcePolicyDescriber.describeResourcePolicy(ctx, projID, region, shortPolicyName)
 	cancel()
 	switch {
 	case err == nil:
@@ -161,7 +161,7 @@ func (g *GKEOrchestrator) describeResourcePolicyCached(policyName, location, pro
 	}
 }
 
-func (g *GKEOrchestrator) describeResourcePolicyViaGCloud(shortPolicyName, region, projectID string, inProcessErr error) (*GCEWorkloadPolicy, error) {
+func (g *GKEOrchestrator) describeResourcePolicyViaGCloud(shortPolicyName, region, projectID string, inProcessErr error) (*gceWorkloadPolicy, error) {
 	inProcessForbidden := isGKEAPIStatus(inProcessErr, http.StatusForbidden)
 	res := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "describe", shortPolicyName, "--region="+region, "--project="+projectID, "--format=json")
 	timeoutMsg := fmt.Sprintf("timed out after %v while describing compute resource policy %q in region %s", shell.DefaultCloudAPITimeout, shortPolicyName, region)
@@ -178,23 +178,23 @@ func (g *GKEOrchestrator) describeResourcePolicyViaGCloud(shortPolicyName, regio
 		return nil, err
 	}
 	if res.ExitCode != 0 || res.Err != nil {
-		return g.classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, k8s.CmdErrorText(res), inProcessErr)
+		return g.classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, shell.CmdErrorText(res), inProcessErr)
 	}
 	return g.parseAndCacheResourcePolicy(shortPolicyName, []byte(res.Stdout))
 }
 
-func (g *GKEOrchestrator) cacheInProcessForbidden(shortPolicyName string, inProcessErr error, fallbackDetail string) (*GCEWorkloadPolicy, error) {
+func (g *GKEOrchestrator) cacheInProcessForbidden(shortPolicyName string, inProcessErr error, fallbackDetail string) (*gceWorkloadPolicy, error) {
 	cause := cmp.Or(formatInProcessFallbackCause(inProcessErr), "HTTP 403 from Compute API")
 	return g.cacheResourcePolicyDenied(shortPolicyName, fmt.Sprintf("%s (%s)", cause, fallbackDetail))
 }
 
-func (g *GKEOrchestrator) cacheResourcePolicyDenied(shortPolicyName, detail string) (*GCEWorkloadPolicy, error) {
-	permErr := fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, detail)
+func (g *GKEOrchestrator) cacheResourcePolicyDenied(shortPolicyName, detail string) (*gceWorkloadPolicy, error) {
+	permErr := fmt.Errorf("%w: %s", errResourcePolicyPermissionDenied, detail)
 	g.setResourcePolicyCache(shortPolicyName, resourcePolicyCacheEntry{err: permErr})
 	return nil, permErr
 }
 
-func (g *GKEOrchestrator) classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, stderr string, inProcessErr error) (*GCEWorkloadPolicy, error) {
+func (g *GKEOrchestrator) classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, stderr string, inProcessErr error) (*gceWorkloadPolicy, error) {
 	if isGCloudUnauthenticated(stderr) {
 		if isGKEAPIStatus(inProcessErr, http.StatusForbidden) {
 			return g.cacheInProcessForbidden(shortPolicyName, inProcessErr, fmt.Sprintf("gcloud fallback unauthenticated: %s", stderr))
@@ -222,14 +222,12 @@ func (g *GKEOrchestrator) classifyResourcePolicyGCloudErr(shortPolicyName, regio
 		stderr, shortPolicyName, region, projectID)
 }
 
-func (g *GKEOrchestrator) parseAndCacheResourcePolicy(shortPolicyName string, rawBytes []byte) (*GCEWorkloadPolicy, error) {
+func (g *GKEOrchestrator) parseAndCacheResourcePolicy(shortPolicyName string, rawBytes []byte) (*gceWorkloadPolicy, error) {
 	var raw gceResourcePolicyRaw
 	if err := json.Unmarshal(rawBytes, &raw); err != nil {
 		return nil, fmt.Errorf("failed to parse resource policy json: %w", err)
 	}
-	policy := &GCEWorkloadPolicy{
-		Name:                    raw.Name,
-		Region:                  raw.Region,
+	policy := &gceWorkloadPolicy{
 		AcceleratorTopology:     raw.WorkloadPolicy.AcceleratorTopology,
 		AcceleratorTopologyMode: raw.WorkloadPolicy.AcceleratorTopologyMode,
 		Type:                    raw.WorkloadPolicy.Type,

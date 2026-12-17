@@ -36,8 +36,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func (g *GKEOrchestrator) FetchMachineCapacity(machineType, zone string) (int, error) {
-	cap, err := g.FetchMachineCapabilities(machineType, zone)
+func (g *GKEOrchestrator) fetchMachineCapacity(machineType, zone string) (int, error) {
+	cap, err := g.fetchMachineCapabilities(machineType, zone)
 	if err != nil {
 		return 0, err
 	}
@@ -108,10 +108,10 @@ func (g *GKEOrchestrator) resolveCandidateZonesForMachineType(machineType, zone 
 	return nil, true, fmt.Errorf("failed to fetch machine capabilities for %s: regional cluster %q reported no candidate zones", machineType, zone)
 }
 
-func (g *GKEOrchestrator) FetchMachineCapabilities(machineType, zone string) (MachineTypeCap, error) {
+func (g *GKEOrchestrator) fetchMachineCapabilities(machineType, zone string) (machineTypeCap, error) {
 	cap, discoveredZone, err := g.fetchMachineCapabilitiesQuiet(machineType, zone)
 	if err != nil {
-		return MachineTypeCap{}, err
+		return machineTypeCap{}, err
 	}
 	if discoveredZone != "" {
 		logging.Info("Discovered machine capabilities for %s in zone %s", machineType, discoveredZone)
@@ -119,8 +119,8 @@ func (g *GKEOrchestrator) FetchMachineCapabilities(machineType, zone string) (Ma
 	return cap, nil
 }
 
-func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineType string) MachineTypeCap {
-	cap := MachineTypeCap{
+func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineType string) machineTypeCap {
+	cap := machineTypeCap{
 		GuestCpus: int(mt.GuestCpus),
 		MemoryMb:  int(mt.MemoryMb),
 	}
@@ -132,12 +132,12 @@ func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineTy
 				accelType = mapped
 			}
 		}
-		cap.Accelerators = append(cap.Accelerators, MachineAcceleratorCap{Count: count, Type: accelType})
+		cap.Accelerators = append(cap.Accelerators, machineAcceleratorCap{Count: count, Type: accelType})
 	}
 	return cap
 }
 
-func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string) (MachineTypeCap, string, error) {
+func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string) (machineTypeCap, string, error) {
 	cacheKey := machineType + ":" + zone
 	g.machineCapMu.RLock()
 	if g.machineCapCache != nil {
@@ -150,11 +150,11 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 
 	zonesToTry, isRegion, err := g.resolveCandidateZonesForMachineType(machineType, zone)
 	if err != nil {
-		return MachineTypeCap{}, "", err
+		return machineTypeCap{}, "", err
 	}
 
 	if g.machineTypeClient == nil {
-		return MachineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s: machine type client is not initialized", machineType)
+		return machineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s: machine type client is not initialized", machineType)
 	}
 
 	var lastErr error
@@ -172,7 +172,7 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 		cap := g.buildMachineTypeCap(mt, machineType)
 		g.machineCapMu.Lock()
 		if g.machineCapCache == nil {
-			g.machineCapCache = make(map[string]MachineTypeCap)
+			g.machineCapCache = make(map[string]machineTypeCap)
 		}
 		g.machineCapCache[cacheKey] = cap
 		// Also cache for the specific zone that succeeded
@@ -182,9 +182,9 @@ func (g *GKEOrchestrator) fetchMachineCapabilitiesQuiet(machineType, zone string
 	}
 
 	if isRegion || len(zonesToTry) > 1 {
-		return MachineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s across candidate zones %v: %w", machineType, zonesToTry, lastErr)
+		return machineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s across candidate zones %v: %w", machineType, zonesToTry, lastErr)
 	}
-	return MachineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s in zone %s: %w", machineType, zone, lastErr)
+	return machineTypeCap{}, "", fmt.Errorf("failed to fetch machine capabilities for %s in zone %s: %w", machineType, zone, lastErr)
 }
 
 func isMachineTypeNotFoundErr(err error) bool {
@@ -395,7 +395,7 @@ func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType strin
 }
 
 func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions, mapped string) (int, string, error) {
-	cap, err := g.FetchMachineCapabilities(opts.MachineType, opts.ClusterLocation)
+	cap, err := g.fetchMachineCapabilities(opts.MachineType, opts.ClusterLocation)
 	if err != nil {
 		return 0, mapped, fmt.Errorf("failed to resolve machine type %s: %w", opts.MachineType, err)
 	}
@@ -435,7 +435,7 @@ func (g *GKEOrchestrator) calculateGCPMachineResourceLimits(opts k8s.ManifestOpt
 }
 
 func (g *GKEOrchestrator) resolveMachineName(acceleratorType string) (string, error) {
-	shorthands := config.GetMachineMappings().AcceleratorShorthandMap
+	shorthands := hardware.GetMachineMappings().AcceleratorShorthandMap
 	// Check if shorthand (key) exists in the static map
 	if fullType, exists := shorthands[strings.ToLower(acceleratorType)]; exists {
 		return fullType, nil
@@ -477,8 +477,8 @@ func napUnsupportedMachineTypeError(computeType string) error {
 
 // resolveJobMachineType maps --compute-type to a machine type, preferring the host shape used by the cluster's node pools for TPU shorthands.
 func (g *GKEOrchestrator) resolveJobMachineType(computeType, napProvisioning, napReservation string, hasComputeClass bool) (string, error) {
-	if mapped, isShorthand := config.GetMachineMappings().AcceleratorShorthandMap[strings.ToLower(computeType)]; isShorthand {
-		if config.IsTPU(mapped) {
+	if mapped, isShorthand := hardware.GetMachineMappings().AcceleratorShorthandMap[strings.ToLower(computeType)]; isShorthand {
+		if hardware.IsTPU(mapped) {
 			return g.resolveShorthandFromCluster(computeType, mapped)
 		}
 		return mapped, nil
@@ -488,7 +488,7 @@ func (g *GKEOrchestrator) resolveJobMachineType(computeType, napProvisioning, na
 	if err != nil {
 		return g.resolveUnmatchedComputeType(computeType, hasComputeClass)
 	}
-	if g.napEnabled && !config.IsKnownAccelerator(computeType) &&
+	if g.napEnabled && !hardware.IsKnownAccelerator(computeType) &&
 		isNAPUnsupportedMachineType(strings.ToLower(strings.TrimSpace(machineName)), hasComputeClass) &&
 		!g.hasStaticNodePoolForMachineType(machineName, napProvisioning, napReservation) {
 		return "", napUnsupportedMachineTypeError(computeType)
@@ -506,7 +506,7 @@ func (g *GKEOrchestrator) resolveUnmatchedComputeType(computeType string, hasCom
 		return resolved, nil
 	}
 	lower := strings.ToLower(strings.TrimSpace(computeType))
-	napPassthrough := g.napEnabled && !config.IsKnownAccelerator(computeType) && strings.Contains(computeType, "-")
+	napPassthrough := g.napEnabled && !hardware.IsKnownAccelerator(computeType) && strings.Contains(computeType, "-")
 	if !isKnownGCECPUMachineSeries(lower) {
 		lazyResolved, ok, capErr := g.resolveMachineTypeViaLazyCapacity(computeType)
 		if capErr != nil {
@@ -545,7 +545,7 @@ func (g *GKEOrchestrator) resolveTPURequirements(job *orchestrator.JobDefinition
 
 	// Validate topology shape before resolving/discovering
 	if job.Topology != "" {
-		if err := config.ValidateHardwareRequest(job.MachineType, job.Topology); err != nil {
+		if err := hardware.ValidateHardwareRequest(job.MachineType, job.Topology); err != nil {
 			return false, false, err
 		}
 	}
@@ -590,7 +590,7 @@ func (g *GKEOrchestrator) resolveTPUPlacementPolicy(job *orchestrator.JobDefinit
 }
 
 // resolveWorkloadPlacementPolicy sanitizes user-specified placement policy URIs into bare resource names
-// and validates their existence, project/region locality, topology, and static mode for TPU 7x workloads.
+// and validates their locality plus existence, topology, and static mode for TPU 7x and supported GPU workloads.
 func (g *GKEOrchestrator) resolveWorkloadPlacementPolicy(job *orchestrator.JobDefinition, isTPU7x, isDynamicSlicing bool) error {
 	if job.PlacementPolicy == "" {
 		return nil
@@ -667,7 +667,7 @@ func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefin
 		return k8s.JobProfile{}, false, false, err
 	}
 	job.MachineType = machineName
-	if config.IsTPU(machineName) {
+	if hardware.IsTPU(machineName) {
 		isDynamicSlicing, isStaticSlicing, err = g.resolveGKETPUHardware(job)
 		if err != nil {
 			return k8s.JobProfile{}, false, false, err
@@ -681,7 +681,7 @@ func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefin
 	if err != nil {
 		return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 	}
-	profile.IsTPU = !profile.IsCPUMachine && config.IsTPU(machineName)
+	profile.IsTPU = !profile.IsCPUMachine && hardware.IsTPU(machineName)
 	if err := validateCPUJobResources(job.MachineType, job.CPURequest, job.MemoryRequest, profile); err != nil {
 		return k8s.JobProfile{}, isDynamicSlicing, isStaticSlicing, err
 	}
@@ -793,7 +793,7 @@ func (g *GKEOrchestrator) staticAttachedGPUAccelerators(machineType string) []st
 }
 
 func (g *GKEOrchestrator) checkStaticAttachedGPUMachineError(computeType, machineType string) error {
-	if config.IsKnownAccelerator(computeType) {
+	if hardware.IsKnownAccelerator(computeType) {
 		return nil
 	}
 	if _, isAttachedAccel := g.acceleratorToMachineType[strings.ToLower(strings.TrimSpace(computeType))]; isAttachedAccel {
@@ -806,7 +806,7 @@ func (g *GKEOrchestrator) checkStaticAttachedGPUMachineError(computeType, machin
 }
 
 func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, clusterLocation string) (k8s.JobProfile, error) {
-	if config.IsKnownAccelerator(computeType) || config.IsKnownAccelerator(machineType) {
+	if hardware.IsKnownAccelerator(computeType) || hardware.IsKnownAccelerator(machineType) {
 		return k8s.JobProfile{}, nil
 	}
 	if _, isAttachedAccel := g.acceleratorToMachineType[strings.ToLower(strings.TrimSpace(computeType))]; isAttachedAccel {
@@ -816,7 +816,7 @@ func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, cluste
 		return k8s.JobProfile{}, nil
 	}
 
-	cap, err := g.FetchMachineCapabilities(machineType, clusterLocation)
+	cap, err := g.fetchMachineCapabilities(machineType, clusterLocation)
 	if err != nil {
 		return k8s.JobProfile{}, fmt.Errorf("failed to fetch machine capabilities for %s: %w", machineType, err)
 	}
@@ -838,7 +838,7 @@ func validateGKETPUNumNodes(job orchestrator.JobDefinition) error {
 	if !job.NumNodesSpecified {
 		return nil
 	}
-	if config.IsTPU(job.ComputeType) {
+	if hardware.IsTPU(job.ComputeType) {
 		return k8s.ErrTPUNumNodes
 	}
 	return nil
@@ -868,7 +868,7 @@ func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachin
 		return "", fmt.Errorf("compute type %q is an accelerator label, not a shorthand", computeType)
 	}
 	prefix, _, _ := strings.Cut(computeType, "-")
-	candidates := config.GetCandidatesForShorthand(prefix)
+	candidates := hardware.GetCandidatesForShorthand(prefix)
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("compute type %q is not a known shorthand and could not be resolved", computeType)
 	}
@@ -903,22 +903,16 @@ func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachin
 }
 
 func (g *GKEOrchestrator) dynamicallyCalculateNodesPerSlice(job *orchestrator.JobDefinition) error {
-	if !config.IsTPU(job.MachineType) {
-		if job.NodesPerSlice <= 0 {
-			job.NodesPerSlice = 1 // default to 1 for non-TPU jobs if not provided
-		}
-		return nil
-	}
 	if job.Topology == "" {
 		return fmt.Errorf("could not resolve TPU topology for the provided machine type: %q", job.MachineType)
 	}
 	machineType := job.MachineType
-	accelsPerVM, err := g.FetchMachineCapacity(machineType, job.ClusterLocation)
+	accelsPerVM, err := g.fetchMachineCapacity(machineType, job.ClusterLocation)
 	if err != nil {
 		logging.Warn("Failed to fetch machine capacity for %s: %v. Falling back to static defaults.", machineType, err)
 		accelsPerVM = 0 // Fallback to static logic in CalculateAcceleratorNodes
 	}
-	nodes, err := config.CalculateAcceleratorNodes(machineType, job.Topology, accelsPerVM)
+	nodes, err := hardware.CalculateAcceleratorNodes(machineType, job.Topology, accelsPerVM)
 	if err != nil {
 		return fmt.Errorf("failed to calculate nodes from topology: %w", err)
 	}
@@ -941,7 +935,7 @@ func (g *GKEOrchestrator) queryAllMachineTypes() []string {
 }
 
 func requireDynamicSlicingForTwisted(topology string) error {
-	if _, isTwisted := config.StripTwistedTopology(topology); isTwisted {
+	if _, isTwisted := hardware.StripTwistedTopology(topology); isTwisted {
 		return fmt.Errorf("twisted topology %q requires TPU 7x dynamic slicing (PROVISION_ONLY workload policy and Kueue slice AdmissionCheck)", topology)
 	}
 	return nil
@@ -972,7 +966,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 	}
 
 	if normTopo == "" {
-		topo, err := config.ResolveTopologyForChips(job.ComputeType, job.MachineType)
+		topo, err := hardware.ResolveTopologyForChips(job.ComputeType, job.MachineType)
 		if err == nil {
 			logging.Info("Auto-resolved topology %s for shorthand %s", topo, job.ComputeType)
 			job.Topology = topo
@@ -1006,7 +1000,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 }
 
 func calculateChipsFromTopology(topology string) int {
-	base, _ := config.StripTwistedTopology(topology)
+	base, _ := hardware.StripTwistedTopology(topology)
 	if base == "" {
 		return 0
 	}
@@ -1071,7 +1065,7 @@ func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies
 	}
 
 	for t := range topologies {
-		fit, err := config.CheckTopologyContainment(requested, t)
+		fit, err := hardware.CheckTopologyContainment(requested, t)
 		if err != nil {
 			return fmt.Errorf("failed to check topology containment: %w", err)
 		}
@@ -1102,7 +1096,7 @@ func (g *GKEOrchestrator) resolveDynamicSlicingTopology(job *orchestrator.JobDef
 		logging.Info("Dynamic-slicing detected. Skipping strict physical state queries for topology.")
 		topo := strings.ToLower(strings.TrimSpace(job.Topology))
 		if topo != "" {
-			if err := config.Validate3DTopology(topo, job.MachineType, true); err != nil {
+			if err := hardware.Validate3DTopology(topo, job.MachineType, true); err != nil {
 				return "", true, err
 			}
 			logging.Info("Validated provided Topology (Dynamic-Slicing): %s", topo)
@@ -1308,7 +1302,7 @@ func (g *GKEOrchestrator) resolveParallelContainerCount(job orchestrator.JobDefi
 	if !job.UseParallelContainers || job.IsPathwaysJob || !strings.Contains(mt, "tpu7x") {
 		return 1
 	}
-	if chips := config.AcceleratorsPerVM(mt); chips >= 2 && chips%2 == 0 {
+	if chips := hardware.AcceleratorsPerVM(mt); chips >= 2 && chips%2 == 0 {
 		return 2
 	}
 	return 1

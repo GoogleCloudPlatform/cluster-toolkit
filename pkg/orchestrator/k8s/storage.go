@@ -545,7 +545,7 @@ func splitGCSSource(src string) (bucket string, subPath string, err error) {
 	return bucket, subPath, nil
 }
 
-// GatewaySpecHash digests the PV spec fields checkExistingGatewayPV compares. Naming gateways by it means any spec
+// GatewaySpecHash digests the PV spec fields CheckExistingGatewayPV compares. Naming gateways by it means any spec
 // change (options, attributes, template, capacity, new defaults) yields a new gateway instead of clashing with the
 // immutable spec of an existing one.
 func GatewaySpecHash(renderedYAML string) (string, error) {
@@ -578,7 +578,7 @@ func ShortenWithDigest(name, identity string, maxLen int) string {
 // SplitMountOptions splits a comma-separated mount options string.
 func SplitMountOptions(options string) []string {
 	var out []string
-	for _, opt := range strings.Split(options, ",") {
+	for opt := range strings.SplitSeq(options, ",") {
 		if opt = strings.TrimSpace(opt); opt != "" {
 			out = append(out, opt)
 		}

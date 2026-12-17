@@ -22,7 +22,7 @@ import (
 	"path/filepath"
 )
 
-func contextFilePath() (string, error) {
+func gclusterStateFilePath(fileName string) (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("could not get user home directory: %w", err)
@@ -31,34 +31,38 @@ func contextFilePath() (string, error) {
 	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		return "", fmt.Errorf("could not create state directory %s: %w", stateDir, err)
 	}
-	return filepath.Join(stateDir, contextFileName), nil
+	return filepath.Join(stateDir, fileName), nil
 }
 
-func loadContext() (Context, error) {
+func contextFilePath() (string, error) {
+	return gclusterStateFilePath(contextFileName)
+}
+
+func loadContext() (cliContext, error) {
 	filePath, err := contextFilePath()
 	if err != nil {
 		logging.Error("Failed to get context file path: %v", err)
-		return Context{}, err
+		return cliContext{}, err
 	}
 
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Context{}, nil
+			return cliContext{}, nil
 		}
 		logging.Error("Failed to read context from %s: %v", filePath, err)
-		return Context{}, err
+		return cliContext{}, err
 	}
 
-	var ctx Context
+	var ctx cliContext
 	if err := json.Unmarshal(data, &ctx); err != nil {
 		logging.Error("Failed to unmarshal context from %s: %v", filePath, err)
-		return Context{}, fmt.Errorf("failed to parse saved job config %s: %w (run 'gcluster job config unset all' to reset)", filePath, err)
+		return cliContext{}, fmt.Errorf("failed to parse saved job config %s: %w (run 'gcluster job config unset all' to reset)", filePath, err)
 	}
 	return ctx, nil
 }
 
-func saveContext(ctx Context) error {
+func saveContext(ctx cliContext) error {
 	filePath, err := contextFilePath()
 	if err != nil {
 		return fmt.Errorf("failed to get context file path for saving: %w", err)

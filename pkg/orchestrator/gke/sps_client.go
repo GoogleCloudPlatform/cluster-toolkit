@@ -289,7 +289,7 @@ func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobD
 }
 
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
-	sm := g.newStorageManager()
+	sm := g.storageManager()
 	if err := sm.ValidateClusterMounts(job); err != nil {
 		return err
 	}
@@ -299,7 +299,7 @@ func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinitio
 	if err := g.ensureSPSPathwaysFlavorAlignment(job, g.client.Namespace); err != nil {
 		return err
 	}
-	fullImageName, err := g.BuildContainerImage(job)
+	fullImageName, err := g.buildContainerImage(job)
 	if err != nil {
 		return err
 	}
@@ -307,7 +307,7 @@ func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinitio
 	if err != nil {
 		return err
 	}
-	if err := g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName); err != nil {
+	if err := g.applyManifest(manifest, job.DryRunManifest, job.WorkloadName); err != nil {
 		return err
 	}
 	return g.finishJobSubmission(job)
@@ -374,7 +374,7 @@ func (g *GKEOrchestrator) buildSPSClientManifestOptions(job orchestrator.JobDefi
 		Pathways:                      job.Pathways,
 	}
 	if fullImageName != "" && len(job.RawMounts) > 0 {
-		sm := g.newStorageManager()
+		sm := g.storageManager()
 		mountInfos, manifests, err := sm.ProcessMounts(job.RawMounts, job)
 		if err != nil {
 			return k8s.ManifestOptions{}, err
@@ -453,7 +453,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 		return err
 	}
 	if job.DryRunManifest != "" {
-		return g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName)
+		return g.applyManifest(manifest, job.DryRunManifest, job.WorkloadName)
 	}
 	if err := g.ensureSPSPathwaysFlavorAlignment(job, ns); err != nil {
 		return err
@@ -463,7 +463,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	if err := g.ApplyManifest(manifest, "", job.WorkloadName); err != nil {
+	if err := g.applyManifest(manifest, "", job.WorkloadName); err != nil {
 		return err
 	}
 	defer g.deleteSPSClient(job.WorkloadName, ns)

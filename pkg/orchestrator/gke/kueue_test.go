@@ -89,8 +89,8 @@ func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 	}
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeClient = kc
-	orc.capacity = ClusterCapacity{
-		Flavors: map[string]FlavorCapacity{
+	orc.capacity = clusterCapacity{
+		Flavors: map[string]flavorCapacity{
 			"flavor-default": {CPUs: 30},
 		},
 	}
@@ -149,8 +149,8 @@ func TestCreateDefaultQueues_CustomNamespace(t *testing.T) {
 	}
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeClient = kc
-	orc.capacity = ClusterCapacity{
-		Flavors: map[string]FlavorCapacity{
+	orc.capacity = clusterCapacity{
+		Flavors: map[string]flavorCapacity{
 			"flavor-default": {CPUs: 10},
 		},
 	}
@@ -176,8 +176,8 @@ func TestCreateDefaultQueues_CustomNamespace(t *testing.T) {
 func TestRenderClusterQueue(t *testing.T) {
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"flavor-default": {
 					CPUs:     100,
 					MemoryGi: 400,
@@ -216,8 +216,8 @@ func TestRenderClusterQueue(t *testing.T) {
 func TestRenderClusterQueue_Pathways(t *testing.T) {
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"flavor-tpu": {
 					CPUs:     100,
 					MemoryGi: 400,
@@ -268,7 +268,7 @@ func TestRenderClusterQueue_Pathways(t *testing.T) {
 func TestRenderClusterQueue_Empty(t *testing.T) {
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{}
+		o.capacity = clusterCapacity{}
 	})
 
 	bytes, err := orc.renderClusterQueue("cluster-queue")
@@ -336,8 +336,8 @@ func TestRenderClusterQueue_NAP(t *testing.T) {
 			"nvidia.com/gpu": 80,
 		}
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"flavor-default": {
 					CPUs:     4,
 					MemoryGi: 16,
@@ -497,16 +497,16 @@ func TestEnsureResourceFlavors_ExistingSkipped(t *testing.T) {
 		o.client.Executor = mockExec
 		o.client.KubeClient = kc
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"flavor-default": {CPUs: 10},
 				"flavor-tpu7x":   {TPUs: 8},
 			},
 		}
 	})
 
-	if err := orc.EnsureResourceFlavors(); err != nil {
-		t.Fatalf("EnsureResourceFlavors failed: %v", err)
+	if err := orc.ensureResourceFlavors(); err != nil {
+		t.Fatalf("ensureResourceFlavors failed: %v", err)
 	}
 	if len(kc.Applied) != 0 || len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 {
 		t.Errorf("expected 0 apply calls for pre-existing flavors, got in-process=%d shell=%v", len(kc.Applied), mockExec.Calls)
@@ -525,8 +525,8 @@ func TestEnsureResourceFlavors_ReusesCachedResourceFlavors(t *testing.T) {
 	orc := newTestGKEOrchestrator(nil)
 	orc.client.KubeClient = kc
 	orc.capacityResolved = true
-	orc.capacity = ClusterCapacity{
-		Flavors: map[string]FlavorCapacity{
+	orc.capacity = clusterCapacity{
+		Flavors: map[string]flavorCapacity{
 			"flavor-default": {CPUs: 10},
 		},
 	}
@@ -534,8 +534,8 @@ func TestEnsureResourceFlavors_ReusesCachedResourceFlavors(t *testing.T) {
 	if _, err := orc.client.ListResourceFlavorsCached(kc); err != nil {
 		t.Fatalf("listResourceFlavorsCached() err = %v", err)
 	}
-	if err := orc.EnsureResourceFlavors(); err != nil {
-		t.Fatalf("EnsureResourceFlavors() err = %v", err)
+	if err := orc.ensureResourceFlavors(); err != nil {
+		t.Fatalf("ensureResourceFlavors() err = %v", err)
 	}
 	if got := kc.ListCounts["resourceflavors"]; got != 1 {
 		t.Errorf("resourceflavors LIST count = %d, want 1 (reusing cached list)", got)
@@ -550,8 +550,8 @@ func TestPathwaysFlavorNameHelpers_CustomPoolSuffix(t *testing.T) {
 			"memory": 4000,
 		}
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"pathways-flavor-highmem": {CPUs: 80, MemoryGi: 640, TPUs: 4},
 				"flavor-v6e":              {CPUs: 48, MemoryGi: 192, TPUs: 8},
 			},
@@ -568,8 +568,8 @@ func TestPathwaysFlavorNameHelpers_CustomPoolSuffix(t *testing.T) {
 	// Only pathways-flavor-highmem has GPUs/TPUs in an isolated check: calculateCoveredResources must ignore its accelerators.
 	orcOnlyHead := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"pathways-flavor-highmem": {CPUs: 80, MemoryGi: 640, GPUs: 1, TPUs: 4},
 			},
 		}
@@ -634,15 +634,15 @@ func TestEnsureResourceFlavors_Forbidden(t *testing.T) {
 			},
 		}
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"flavor-default": {},
 			},
 		}
 	})
 
-	if err := orc.EnsureResourceFlavors(); err != nil {
-		t.Fatalf("EnsureResourceFlavors should succeed and skip on 403 Forbidden, got: %v", err)
+	if err := orc.ensureResourceFlavors(); err != nil {
+		t.Fatalf("ensureResourceFlavors should succeed and skip on 403 Forbidden, got: %v", err)
 	}
 }
 
@@ -730,8 +730,8 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 			o.client.KubeClient = kc
 			o.client.Executor = k8stest.NewMockExecutor(nil)
 			o.submissionSession = submissionSession{}
-			o.capacity = ClusterCapacity{
-				Flavors: map[string]FlavorCapacity{
+			o.capacity = clusterCapacity{
+				Flavors: map[string]flavorCapacity{
 					"flavor-default": {CPUs: 64, MemoryGi: 256},
 				},
 			}
@@ -761,8 +761,8 @@ func TestPopulateEmptyClusterQueue(t *testing.T) {
 			}
 			o.client.Executor = k8stest.NewMockExecutor(nil)
 			o.submissionSession = submissionSession{}
-			o.capacity = ClusterCapacity{
-				Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 64, MemoryGi: 256}},
+			o.capacity = clusterCapacity{
+				Flavors: map[string]flavorCapacity{"flavor-default": {CPUs: 64, MemoryGi: 256}},
 			}
 		})
 		err := orc.populateEmptyClusterQueue("empty-cq", true, true)
@@ -779,8 +779,8 @@ func TestPopulateEmptyClusterQueue_ErrorsAndPartialNAP(t *testing.T) {
 				ListErrs: map[string]error{"resourceflavors": errors.New("Unable to connect to the server")},
 			}
 			o.submissionSession = submissionSession{}
-			o.capacity = ClusterCapacity{
-				Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 64}},
+			o.capacity = clusterCapacity{
+				Flavors: map[string]flavorCapacity{"flavor-default": {CPUs: 64}},
 			}
 		})
 		if err := orc.populateEmptyClusterQueue("empty-cq", true, false); err == nil || !strings.Contains(err.Error(), "failed to ensure resource flavors") {
@@ -793,8 +793,8 @@ func TestPopulateEmptyClusterQueue_ErrorsAndPartialNAP(t *testing.T) {
 			o.napEnabled = true
 			o.napLimits = map[string]int64{"cpu": 64}
 			o.submissionSession = submissionSession{}
-			o.capacity = ClusterCapacity{
-				Flavors: map[string]FlavorCapacity{"flavor-default": {}},
+			o.capacity = clusterCapacity{
+				Flavors: map[string]flavorCapacity{"flavor-default": {}},
 			}
 		})
 		err := orc.populateEmptyClusterQueue("empty-cq", true, true)
@@ -858,8 +858,8 @@ func TestEnsureClusterQueueCoverage_ContextHintAndErrors(t *testing.T) {
 				},
 			}
 		})
-		if err := orc.EnsureResourceFlavors(); err == nil || !strings.Contains(err.Error(), "failed to list resource flavors") {
-			t.Fatalf("EnsureResourceFlavors(missing exec plugin) err = %v, want list error", err)
+		if err := orc.ensureResourceFlavors(); err == nil || !strings.Contains(err.Error(), "failed to list resource flavors") {
+			t.Fatalf("ensureResourceFlavors(missing exec plugin) err = %v, want list error", err)
 		}
 	})
 }
@@ -872,8 +872,8 @@ func TestGetNAPNominalQuota_SkipsPathwaysFlavor(t *testing.T) {
 			"memory": 4000,
 		}
 		o.submissionSession = submissionSession{}
-		o.capacity = ClusterCapacity{
-			Flavors: map[string]FlavorCapacity{
+		o.capacity = clusterCapacity{
+			Flavors: map[string]flavorCapacity{
 				"pathways-flavor": {CPUs: 480, MemoryGi: 2000},
 				"flavor-default":  {CPUs: 16, MemoryGi: 64},
 			},
@@ -1180,7 +1180,7 @@ func TestEnsureJobQueueCoverage(t *testing.T) {
 }
 
 func TestEnsureResourceFlavorsAndCheckLocalQueueExists_ErrorSemantics(t *testing.T) {
-	t.Run("EnsureResourceFlavors treats 404/NoMatch as empty and creates flavors", func(t *testing.T) {
+	t.Run("ensureResourceFlavors treats 404/NoMatch as empty and creates flavors", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
@@ -1192,11 +1192,11 @@ func TestEnsureResourceFlavorsAndCheckLocalQueueExists_ErrorSemantics(t *testing
 		}
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.KubeClient = kc
-		orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 16, MemoryGi: 64}}}
+		orc.capacity = clusterCapacity{Flavors: map[string]flavorCapacity{"flavor-default": {CPUs: 16, MemoryGi: 64}}}
 		orc.capacityResolved = true
 
-		if err := orc.EnsureResourceFlavors(); err != nil {
-			t.Fatalf("EnsureResourceFlavors(404) err = %v, want nil", err)
+		if err := orc.ensureResourceFlavors(); err != nil {
+			t.Fatalf("ensureResourceFlavors(404) err = %v, want nil", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Object.GetName() != "flavor-default" {
 			t.Errorf("in-process apply calls = %+v, want 1 ResourceFlavor flavor-default", kc.Applied)
@@ -1246,7 +1246,7 @@ func TestInstallKueueResources_UsesTargetNamespace(t *testing.T) {
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeClient = kc
 	orc.client.Namespace = "team-ml"
-	orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"flavor-default": {CPUs: 8}}}
+	orc.capacity = clusterCapacity{Flavors: map[string]flavorCapacity{"flavor-default": {CPUs: 8}}}
 
 	if err := orc.installKueueResources("cq-ml", "lq-ml"); err != nil {
 		t.Fatalf("installKueueResources() err = %v", err)

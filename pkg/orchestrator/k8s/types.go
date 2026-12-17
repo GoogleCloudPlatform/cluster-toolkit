@@ -957,7 +957,7 @@ type NFSGatewayTemplateParams struct {
 	GatewayMetadataParams
 }
 
-// existingGatewayPV keeps yaml-only tags on Spec (except NFS) so gatewaySpecHash's json.Marshal(pv.Spec)
+// existingGatewayPV keeps yaml-only tags on Spec (except NFS) so GatewaySpecHash's json.Marshal(pv.Spec)
 // continues to hash Go field names and produce identical deterministic gateway PV/PVC names across upgrades.
 type existingGatewayPV struct {
 	Metadata struct {
@@ -996,7 +996,7 @@ type permissionCheck struct {
 type addonState int
 
 const (
-	addonStateUnknown addonState = iota
+	_ addonState = iota
 	addonStateInstalled
 	addonStatePartial
 	addonStateMissing

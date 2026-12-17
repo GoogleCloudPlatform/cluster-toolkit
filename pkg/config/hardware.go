@@ -21,62 +21,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// Re-exports of static hardware/topology tables and helpers from pkg/hardware for
-// existing callers in pkg/config, pkg/orchestrator/gke, and cmd/.
-var TopologyRegex = hardware.TopologyRegex
-
-func StripTwistedTopology(topology string) (string, bool) {
-	return hardware.StripTwistedTopology(topology)
-}
-
-func ValidateTPU7xTwistedTopology(topology, machineType string) (string, error) {
-	return hardware.ValidateTPU7xTwistedTopology(topology, machineType)
-}
-
-func AcceleratorsPerVM(machineType string) int {
-	return hardware.AcceleratorsPerVM(machineType)
-}
-
-func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM int) (int, error) {
-	return hardware.CalculateAcceleratorNodes(machineType, topology, acceleratorsPerVM)
-}
-
-func ResolveMachineType(acceleratorType string) string {
-	return hardware.ResolveMachineType(acceleratorType)
-}
-
-func IsTPU(acceleratorType string) bool {
-	return hardware.IsTPU(acceleratorType)
-}
-
-func GetCandidatesForShorthand(shorthand string) []string {
-	return hardware.GetCandidatesForShorthand(shorthand)
-}
-
-func ResolveTopologyForChips(computeType string, machineType string) (string, error) {
-	return hardware.ResolveTopologyForChips(computeType, machineType)
-}
-
-func ValidateHardwareRequest(machineType, topology string) error {
-	return hardware.ValidateHardwareRequest(machineType, topology)
-}
-
-func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck bool) error {
-	return hardware.Validate3DTopology(topology, machineType, dynamicSlicingCheck)
-}
-
-func CheckTopologyContainment(requested, container string) (bool, error) {
-	return hardware.CheckTopologyContainment(requested, container)
-}
-
-func Is3DTorusTPU(machineType string) bool {
-	return hardware.Is3DTorusTPU(machineType)
-}
-
-func IsKnownAccelerator(computeType string) bool {
-	return hardware.IsKnownAccelerator(computeType)
-}
-
 func evalString(bp Blueprint, val cty.Value) (string, bool) {
 	ev, err := bp.Eval(val)
 	if err != nil || ev == cty.NilVal || ev.IsNull() || !ev.IsKnown() {

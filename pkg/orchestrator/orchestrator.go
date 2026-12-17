@@ -97,13 +97,6 @@ func RegisterProvider(spec ProviderSpec) {
 	providerSpecs[spec.Type] = spec
 }
 
-func unregisterProviderForTest(t Type) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	delete(providerSpecs, t)
-	providerOrder = slices.DeleteFunc(providerOrder, func(x Type) bool { return x == t })
-}
-
 func snapshotProviders() []ProviderSpec {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
@@ -133,8 +126,6 @@ func NewJobOrchestrator(det Detection) (JobOrchestrator, error) {
 	}
 	return spec.Factory(det), nil
 }
-
-var ValidPriorityClasses = []string{"very-low", "low", "medium", "high", "very-high"}
 
 type PathwaysJobDefinition struct {
 	// Core Pathways Images
@@ -174,14 +165,6 @@ func (p PathwaysJobDefinition) HasMode() bool {
 	return p.RunSPSWorkload != "" || p.DeploySPS || p.Headless
 }
 
-type VolumeDefinition struct {
-	Name      string
-	Source    string // The raw <src>
-	MountPath string // The <dest>
-	Type      string // "gcsfuse", "hostPath", "pvc"
-	ReadOnly  bool
-}
-
 type JobDefinition struct {
 	ImageName       string
 	BaseImage       string
@@ -211,7 +194,6 @@ type JobDefinition struct {
 	PlacementPolicy    string
 	NodeConstraint     map[string]string
 	Affinity           map[string]string
-	PodFailurePolicy   map[string]interface{}
 	RestartOnExitCodes []int
 
 	ImagePullSecrets      string
@@ -285,7 +267,7 @@ type LogsOptions struct {
 	MainOnly        *bool
 }
 
-// InspectOptions defines configuration for GKE cluster diagnostic sweeps.
+// InspectOptions defines configuration for GKE and Kubernetes cluster diagnostic sweeps.
 type InspectOptions struct {
 	ProjectID       string
 	ClusterName     string
@@ -318,13 +300,6 @@ type VolumeStatus struct {
 	Name    string
 	Type    string
 	Cluster string
-}
-
-type ClusterOrchestrator interface {
-	ListEnvironments(opts ListOptions) ([]ClusterStatus, error)
-	GetClusterInfo(name string, opts ListOptions) (string, error)
-	DescribeEnvironment(name string, opts ListOptions) (string, error)
-	ListVolumes(opts ListOptions) ([]VolumeStatus, error)
 }
 
 func hasPathwaysFields(job JobDefinition) bool {

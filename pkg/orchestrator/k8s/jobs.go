@@ -525,7 +525,7 @@ func parseJobSetInfo(stdout string) jobSetInfo {
 	if rest == "" {
 		return info
 	}
-	for _, line := range strings.Split(rest, "\n") {
+	for line := range strings.SplitSeq(rest, "\n") {
 		countsPart, containersPart, _ := strings.Cut(line, "\t")
 		pods := 1
 		for _, f := range strings.Fields(countsPart) {
@@ -688,7 +688,7 @@ func (c *Client) lookupOwnedServiceForOwnerRef(ctx context.Context, ns, name str
 
 func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (string, error) {
 	listOpts := metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
+		LabelSelector: fmt.Sprintf("%s=%s", WorkloadLabel, workloadName),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
@@ -913,7 +913,7 @@ func (c *Client) checkWorkloadWarningEvents(ns, workloadName string, isBatchJob 
 	podsRes := c.Kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "name", KubectlReadTimeout)
 	if podsRes.ExitCode == 0 {
 		jobPods := make(map[string]bool)
-		for _, line := range strings.Split(strings.TrimSpace(podsRes.Stdout), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(podsRes.Stdout), "\n") {
 			if name := strings.TrimSpace(line); name != "" {
 				jobPods[name] = true
 			}
@@ -937,7 +937,7 @@ func (c *Client) checkPodWarningEvents(ns string, jobPods map[string]bool) strin
 		return ""
 	}
 	var matched []string
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(res.Stdout), "\n") {
 		line = strings.TrimSpace(line)
 		fields := strings.Fields(line)
 		if len(fields) < 4 || !jobPods[fields[3]] {
@@ -1105,7 +1105,7 @@ func (c *Client) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) st
 	jobPods := make(map[string]bool)
 	totalPods := 0
 	hasPendingPod := false
-	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -1234,7 +1234,7 @@ func (c *Client) getJobPodStreams(ns, selector string) (int, int, error) {
 		return 0, 0, nil
 	}
 	pods, streams := 0, 0
-	for _, line := range strings.Split(stdout, "\n") {
+	for line := range strings.SplitSeq(stdout, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue

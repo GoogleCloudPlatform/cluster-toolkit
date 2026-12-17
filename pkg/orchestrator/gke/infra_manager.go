@@ -18,7 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -41,25 +41,16 @@ var checkpointConfigurationGVR = schema.GroupVersionResource{
 	Resource: "checkpointconfigurations",
 }
 
-// ValidateClusterState runs all cluster-specific validations to fail early on invalid state.
-func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) error {
-	validators := []func() error{
-		func() error {
-			return g.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID)
-		},
-		func() error {
-			return g.resolveClusterAddons(job, false)
-		},
+// validateClusterState runs all cluster-specific validations to fail early on invalid state.
+func (g *GKEOrchestrator) validateClusterState(job *orchestrator.JobDefinition) error {
+	if err := g.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID); err != nil {
+		return err
 	}
-
+	if err := g.resolveClusterAddons(job, false); err != nil {
+		return err
+	}
 	if job.PriorityClassName != "" {
-		validators = append(validators, func() error {
-			return g.client.EnsureAndValidatePriorityClass(job.PriorityClassName)
-		})
-	}
-
-	for _, validate := range validators {
-		if err := validate(); err != nil {
+		if err := g.client.EnsureAndValidatePriorityClass(job.PriorityClassName); err != nil {
 			return err
 		}
 	}
@@ -226,7 +217,7 @@ func (g *GKEOrchestrator) hasAccelerators(np *gkeJobNodePool, machineType, locat
 	if machineType == "" {
 		return false
 	}
-	cap, err := g.FetchMachineCapabilities(machineType, location)
+	cap, err := g.fetchMachineCapabilities(machineType, location)
 	return err == nil && len(cap.Accelerators) > 0
 }
 
@@ -289,7 +280,7 @@ func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector
 	}
 	// GKE taints accelerator nodes without listing the taint in the node pool config;
 	// as elsewhere in gcluster, a non-TPU machine with accelerators is a GPU machine.
-	if config.IsTPU(machineType) {
+	if hardware.IsTPU(machineType) {
 		taints = append(taints, gkeTaint{Key: "google.com/tpu", Value: "present", Effect: "NoSchedule"})
 	} else if g.hasAccelerators(np, machineType, location) {
 		taints = append(taints, gkeTaint{Key: "nvidia.com/gpu", Value: "present", Effect: "NoSchedule"})
@@ -458,8 +449,7 @@ func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) e
 	if strings.TrimSpace(job.GKEMTCRamdiskDirectory) == "" {
 		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
 	}
-	sm := g.newStorageManager()
-	return validateRamdiskDir(sm, job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
+	return validateRamdiskDir(g.storageManager(), job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
 func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) error {

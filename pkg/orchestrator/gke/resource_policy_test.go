@@ -39,7 +39,7 @@ type fakeResourcePolicyDescriber struct {
 	fn func(ctx context.Context, projectID, region, policyName string) ([]byte, error)
 }
 
-func (f fakeResourcePolicyDescriber) DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error) {
+func (f fakeResourcePolicyDescriber) describeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error) {
 	return f.fn(ctx, projectID, region, policyName)
 }
 
@@ -112,7 +112,7 @@ func TestDescribeResourcePolicy_ParseNonWorkloadAndMalformedJSON(t *testing.T) {
 		orc.resourcePolicyDescriber = d
 
 		pol, err := orc.describeResourcePolicyCached("gp", "us-central1-a", "my-proj")
-		if err != nil || pol == nil || pol.Name != "gp" || pol.Type != "" || pol.AcceleratorTopology != "" || pol.AcceleratorTopologyMode != "" {
+		if err != nil || pol == nil || pol.Type != "" || pol.AcceleratorTopology != "" || pol.AcceleratorTopologyMode != "" {
 			t.Fatalf("got (%+v, %v), want zero-value workload fields", pol, err)
 		}
 		if _, err := orc.describeResourcePolicyCached("gp", "us-central1-a", "my-proj"); err != nil || calls.Load() != 1 {
@@ -196,18 +196,18 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 		wantCached bool
 	}{
 		{"403 succeeds via gcloud", http.StatusForbidden, shell.CommandResult{ExitCode: 0, Stdout: `{"name":"pol","workloadPolicy":{"acceleratorTopologyMode":"PROVISION_ONLY"}}`}, "PROVISION_ONLY", nil, "", true},
-		{"403 + missing gcloud -> cached 403 preserving HTTP 403", http.StatusForbidden, missingBin, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
-		{"403 + metadata host 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
-		{"403 + metadata IP 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
-		{"403 + metadata 403 -> cached 403 preserving Compute API HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: meta403}, "", ErrResourcePolicyPermissionDenied, "HTTP 403: auth", true},
-		{"403 + no active account -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", ErrResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + missing gcloud -> cached 403 preserving HTTP 403", http.StatusForbidden, missingBin, "", errResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata host 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", errResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata IP 404 -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", errResourcePolicyPermissionDenied, "HTTP 403", true},
+		{"403 + metadata 403 -> cached 403 preserving Compute API HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: meta403}, "", errResourcePolicyPermissionDenied, "HTTP 403: auth", true},
+		{"403 + no active account -> cached 403 preserving HTTP 403", http.StatusForbidden, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", errResourcePolicyPermissionDenied, "HTTP 403", true},
 		{"403 + timeout -> uncached DeadlineExceeded", http.StatusForbidden, shell.CommandResult{ExitCode: 124, Err: context.DeadlineExceeded}, "", context.DeadlineExceeded, "", false},
 		{"401 + missing gcloud -> preserves HTTP 401", http.StatusUnauthorized, missingBin, "", nil, "HTTP 401", false},
 		{"401 + metadata host 404 -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaHost}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
 		{"401 + metadata IP 404 -> uncached auth error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: metaIP}, "", nil, "failed to authenticate", false},
 		{"401 + metadata 403 -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: meta403}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
 		{"401 + no active account -> uncached auth error preserving HTTP 401", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: noAcct}, "", nil, "HTTP 401: auth (and gcloud fallback failed:", false},
-		{"401 + gcloud 403 -> cached permission denied", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}, "", ErrResourcePolicyPermissionDenied, "compute.resourcePolicies.get", true},
+		{"401 + gcloud 403 -> cached permission denied", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}, "", errResourcePolicyPermissionDenied, "compute.resourcePolicies.get", true},
 		{"401 + gcloud 500 -> uncached generic remediation error", http.StatusUnauthorized, shell.CommandResult{ExitCode: 1, Stderr: "HTTPError 500: internal error"}, "", nil, "gcloud compute resource-policies describe failed", false},
 		{"403 + signal-killed gcloud -> does not treat as missing binary", http.StatusForbidden, shell.CommandResult{ExitCode: -1, Err: &exec.ExitError{}}, "", nil, "failed to execute gcloud", false},
 	} {
@@ -248,7 +248,7 @@ func TestDescribeResourcePolicy_AuthFallbackMatrix(t *testing.T) {
 	})
 }
 
-func assertPolicyAuthOutcome(t *testing.T, status int, pol *GCEWorkloadPolicy, err error, wantMode string, wantErrIs error, wantErrSub string) {
+func assertPolicyAuthOutcome(t *testing.T, status int, pol *gceWorkloadPolicy, err error, wantMode string, wantErrIs error, wantErrSub string) {
 	t.Helper()
 	if (err != nil) != (wantErrIs != nil || wantErrSub != "") {
 		t.Fatalf("err = %v, wantErrIs=%v wantErrSub=%q", err, wantErrIs, wantErrSub)
@@ -259,8 +259,8 @@ func assertPolicyAuthOutcome(t *testing.T, status int, pol *GCEWorkloadPolicy, e
 	if wantErrSub != "" && !strings.Contains(err.Error(), wantErrSub) {
 		t.Fatalf("err = %v, want substring %q", err, wantErrSub)
 	}
-	if wantErrIs != ErrResourcePolicyPermissionDenied && errors.Is(err, ErrResourcePolicyPermissionDenied) {
-		t.Fatalf("status %d must not map to ErrResourcePolicyPermissionDenied: %v", status, err)
+	if wantErrIs != errResourcePolicyPermissionDenied && errors.Is(err, errResourcePolicyPermissionDenied) {
+		t.Fatalf("status %d must not map to errResourcePolicyPermissionDenied: %v", status, err)
 	}
 	if wantMode != "" && (pol == nil || pol.AcceleratorTopologyMode != wantMode) {
 		t.Fatalf("pol = %+v, want mode %q", pol, wantMode)
@@ -285,12 +285,12 @@ func TestDescribeResourcePolicy_ServiceIsolation(t *testing.T) {
 	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncontainer = https://container.example/\n")
 
 	d := newPolicyDescriberWithEnv(map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": srv.URL + "/compute/v1/"}, cfgDir, srv.Client())
-	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotPath != "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1" {
+	if _, err := d.describeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotPath != "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1" {
 		t.Fatalf("override err=%v path=%q", err, gotPath)
 	}
 
 	writeGCloudDefaultConfig(t, cfgDir, "[api_endpoint_overrides]\ncompute = https://compute.example/compute/v1/\n")
-	if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
+	if _, err := d.describeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
 		t.Fatalf("want exact errGKEAPIFallbackToGCloud on compute INI override, got %v", err)
 	}
 }
@@ -308,7 +308,7 @@ func TestDescribeResourcePolicy_UniverseAndBypassOverrides(t *testing.T) {
 	})}
 	ud := newPolicyDescriberWithEnv(map[string]string{"CLOUDSDK_CORE_UNIVERSE_DOMAIN": "my-universe.example"}, t.TempDir(), rt)
 	wantPath := "/compute/v1/projects/proj/regions/us-central1/resourcePolicies/p1"
-	if _, err := ud.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotHost != "compute.my-universe.example" || gotUniversePath != wantPath {
+	if _, err := ud.describeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != nil || gotHost != "compute.my-universe.example" || gotUniversePath != wantPath {
 		t.Fatalf("universe err=%v host=%q path=%q", err, gotHost, gotUniversePath)
 	}
 
@@ -324,7 +324,7 @@ func TestDescribeResourcePolicy_UniverseAndBypassOverrides(t *testing.T) {
 		{"non-v1 compute track", map[string]string{"CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE": "https://compute.example/compute/beta/"}},
 	} {
 		d := newPolicyDescriberWithEnv(tc.env, t.TempDir(), failClient)
-		if _, err := d.DescribeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
+		if _, err := d.describeResourcePolicy(context.Background(), "proj", "us-central1", "p1"); err != errGKEAPIFallbackToGCloud {
 			t.Fatalf("%s: want exact errGKEAPIFallbackToGCloud, got %v", tc.name, err)
 		}
 	}
@@ -336,8 +336,8 @@ func assertDedupPoolOutcome(t *testing.T, got bool, err error, apiCalls int32, g
 	if (err != nil) != wantErr || got != want || apiCalls != 1 || gcloudCalls != wantGCloud {
 		t.Fatalf("got (%v, %v) api=%d gcloud=%d, want (%v, err=%v) api=1 gcloud=%d", got, err, apiCalls, gcloudCalls, want, wantErr, wantGCloud)
 	}
-	if wantErr && (!strings.Contains(err.Error(), wantErrSub) || errors.Is(err, ErrResourcePolicyPermissionDenied)) {
-		t.Errorf("err = %v, want substring %q and not ErrResourcePolicyPermissionDenied", err, wantErrSub)
+	if wantErr && (!strings.Contains(err.Error(), wantErrSub) || errors.Is(err, errResourcePolicyPermissionDenied)) {
+		t.Errorf("err = %v, want substring %q and not errResourcePolicyPermissionDenied", err, wantErrSub)
 	}
 	if warns := strings.Count(warnLogs, "Permission denied querying resource policy"); warns != wantWarns {
 		t.Errorf("warns = %d, want %d; log=%q", warns, wantWarns, warnLogs)

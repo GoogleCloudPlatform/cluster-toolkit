@@ -28,15 +28,15 @@ type missingPrereq struct {
 	commands []string
 }
 
-// Context holds the active CLI context.
-type Context struct {
+// cliContext holds the active CLI context.
+type cliContext struct {
 	ProjectID   string `json:"project"`
 	ClusterName string `json:"cluster"`
 	Location    string `json:"location"`
 }
 
-// PrereqState holds the current state of prerequisite checks.
-type PrereqState struct {
+// prereqState holds the current state of prerequisite checks.
+type prereqState struct {
 	GCloudSDKInstalled           bool      `json:"gcloud_sdk_installed"`
 	GCloudProjectConfigured      bool      `json:"gcloud_project_configured"`
 	GCloudAuthenticated          bool      `json:"gcloud_authenticated"`
@@ -49,14 +49,14 @@ type PrereqState struct {
 	LastCheckedTimestamp         time.Time `json:"last_checked_timestamp"`
 }
 
-// PrereqStore loads and persists CLI prerequisite check state.
-type PrereqStore interface {
-	Load() PrereqState
-	Save(PrereqState)
+// prereqStore loads and persists CLI prerequisite check state.
+type prereqStore interface {
+	Load() prereqState
+	Save(prereqState)
 }
 
-// FilePrereqStore persists PrereqState as JSON under the user's home directory.
-type FilePrereqStore struct{}
+// filePrereqStore persists prereqState as JSON under the user's home directory.
+type filePrereqStore struct{}
 
 type dockerAuthEntry struct {
 	Auth          string `json:"auth"`

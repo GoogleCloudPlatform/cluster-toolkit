@@ -581,3 +581,10 @@ func (s *MySuite) TestIsInteractive_PipedStdoutReturnsFalse(c *C) {
 	c.Assert(isInteractiveWith(0, 1, func(int) bool { return false }), Equals, false)
 	c.Assert(isInteractiveWith(0, 1, func(int) bool { return true }), Equals, true)
 }
+
+func (s *MySuite) TestCmdErrorText(c *C) {
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 2}), Equals, "exit code 2")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}), Equals, "permission denied")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}), Equals, "boom")
+}

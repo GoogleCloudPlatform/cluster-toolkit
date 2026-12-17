@@ -17,7 +17,7 @@ package gke
 import (
 	"cmp"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"path"
@@ -118,9 +118,9 @@ func getNodeSelector(opts gkeSchedulingOptions) (map[string]string, error) {
 	return nodeSelector, nil
 }
 
-// GetTopologyAnnotation returns the GKE and Kueue topology annotations for the given topology and slice count.
+// getTopologyAnnotation returns the GKE and Kueue topology annotations for the given topology and slice count.
 // It dynamically selects the appropriate Kueue annotation key based on whether it is a single-slice or multi-slice job.
-func GetTopologyAnnotation(topology string, machineType string, numSlices int, nodesPerSlice int) map[string]string {
+func getTopologyAnnotation(topology string, machineType string, numSlices int, nodesPerSlice int) map[string]string {
 	topology = strings.ToLower(strings.TrimSpace(topology))
 	if topology == "" {
 		return nil
@@ -130,7 +130,7 @@ func GetTopologyAnnotation(topology string, machineType string, numSlices int, n
 		"cloud.google.com/gke-tpu-slice-topology": topology,
 	}
 	isTPU7x := strings.Contains(strings.ToLower(machineType), "tpu7x")
-	_, isTwisted := config.StripTwistedTopology(topology)
+	_, isTwisted := hardware.StripTwistedTopology(topology)
 	// TPU 7x super-slices (> 1 cube / > 64 chips) and twisted topologies do not have a
 	// cloud.google.com/gke-tpu-partition-<topology>-id node label. Leave Kueue TAS
 	// annotations to the Kueue slice controller's mutating webhook (mjobset.kb.io) so
@@ -426,7 +426,7 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	if profile.IsCPUMachine {
 		return "", false, false, nil
 	}
-	cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation)
+	cap, err := g.fetchMachineCapabilities(job.MachineType, job.ClusterLocation)
 	if err != nil {
 		return "", false, false, fmt.Errorf("failed to fetch machine capabilities: %w", err)
 	}
@@ -435,7 +435,7 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	} else if attachedType, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType); ok {
 		accelLabel = attachedType
 	}
-	isTPU = config.IsTPU(job.MachineType)
+	isTPU = hardware.IsTPU(job.MachineType)
 	isGPU = !isTPU
 	return accelLabel, isTPU, isGPU, nil
 }
@@ -443,7 +443,7 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 func (g *GKEOrchestrator) buildTopologyAnnotation(opts k8s.ManifestOptions) string {
 	var topologyAnnotation map[string]string
 	if opts.IsDynamicSlicing || opts.IsStaticSlicing {
-		topologyAnnotation = GetTopologyAnnotation(opts.Topology, opts.MachineType, opts.NumSlices, opts.NodesPerSlice)
+		topologyAnnotation = getTopologyAnnotation(opts.Topology, opts.MachineType, opts.NumSlices, opts.NodesPerSlice)
 	} else if opts.Topology != "" {
 		topologyAnnotation = map[string]string{
 			"cloud.google.com/gke-tpu-slice-topology": opts.Topology,

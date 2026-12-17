@@ -40,13 +40,13 @@ func TestIsStateStale(t *testing.T) {
 
 	tests := []struct {
 		name             string
-		state            PrereqState
+		state            prereqState
 		currentProjectID string
 		wantStale        bool
 	}{
 		{
 			name: "Fresh state, same project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: freshTime,
 				LastCheckedProjectID: "test-project",
 			},
@@ -55,7 +55,7 @@ func TestIsStateStale(t *testing.T) {
 		},
 		{
 			name: "Stale state (time), same project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: staleTime,
 				LastCheckedProjectID: "test-project",
 			},
@@ -64,7 +64,7 @@ func TestIsStateStale(t *testing.T) {
 		},
 		{
 			name: "Fresh state, different project",
-			state: PrereqState{
+			state: prereqState{
 				LastCheckedTimestamp: freshTime,
 				LastCheckedProjectID: "old-project",
 			},
@@ -107,7 +107,7 @@ func TestStateFilePath(t *testing.T) {
 
 func useFileStore(t *testing.T) {
 	oldStore := store
-	store = &FilePrereqStore{}
+	store = &filePrereqStore{}
 	t.Cleanup(func() {
 		store = oldStore
 	})
@@ -131,7 +131,7 @@ func TestLoadPrereqState_Success(t *testing.T) {
 	}
 	statePath := filepath.Join(stateDir, stateFileName)
 
-	state := PrereqState{
+	state := prereqState{
 		GCloudSDKInstalled:   true,
 		LastCheckedProjectID: "test-project",
 		LastCheckedTimestamp: time.Now(),
@@ -162,7 +162,7 @@ func TestSavePrereqState_Success(t *testing.T) {
 	os.Setenv("HOME", tempDir)
 	defer os.Setenv("HOME", origHome)
 
-	state := PrereqState{
+	state := prereqState{
 		GCloudAuthenticated:  true,
 		LastCheckedProjectID: "test-project",
 		LastCheckedTimestamp: time.Now(),
@@ -182,7 +182,7 @@ func TestSavePrereqState_Success(t *testing.T) {
 		t.Fatalf("failed to read created state file: %v", err)
 	}
 
-	var savedState PrereqState
+	var savedState prereqState
 	if err := json.Unmarshal(data, &savedState); err != nil {
 		t.Fatalf("failed to unmarshal saved state: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestSavePrereqState_WriteError(t *testing.T) {
 	}
 	defer os.Chmod(stateDir, 0755) // Restore to allow cleanup
 
-	state := PrereqState{
+	state := prereqState{
 		GCloudAuthenticated: true,
 	}
 
@@ -445,7 +445,7 @@ func TestCheckK8sDependencies_Timeout(t *testing.T) {
 		}
 		return shell.CommandResult{ExitCode: 124, Err: context.DeadlineExceeded}
 	}
-	var state PrereqState
+	var state prereqState
 	var missing []missingPrereq
 	checkK8sDependencies(&state, &missing)
 	if len(missing) != 2 {
@@ -472,7 +472,7 @@ func TestCheckK8sDependencies_Missing(t *testing.T) {
 		return shell.CommandResult{ExitCode: -1, Err: &exec.Error{Name: name, Err: exec.ErrNotFound}}
 	}
 
-	var state PrereqState
+	var state prereqState
 	var missing []missingPrereq
 	checkK8sDependencies(&state, &missing)
 
@@ -554,13 +554,13 @@ func stubPrereqCommands(t *testing.T) *[]string {
 
 type mockPrereqStore struct{}
 
-func (m *mockPrereqStore) Load() PrereqState {
-	return PrereqState{
+func (m *mockPrereqStore) Load() prereqState {
+	return prereqState{
 		LastCheckedTimestamp: time.Now().Add(-48 * time.Hour), // Stale
 	}
 }
 
-func (m *mockPrereqStore) Save(state PrereqState) {}
+func (m *mockPrereqStore) Save(state prereqState) {}
 
 func TestEnsureBasicPrerequisites_InvalidProject(t *testing.T) {
 	tempDir := t.TempDir()
@@ -781,7 +781,7 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 	}
 	cmd := &cobra.Command{}
 	tenHoursAgo := time.Now().Add(-10 * time.Hour).Round(time.Second)
-	store.Save(PrereqState{
+	store.Save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -804,7 +804,7 @@ func TestEnsureBasicPrerequisitesFor_PreservesUnexpiredAndARProjectState(t *test
 		t.Fatalf("TypeK8s LastCheckedTimestamp = %v, want %v", saved.LastCheckedTimestamp, tenHoursAgo)
 	}
 	saved.LastCheckedTimestamp = time.Time{}
-	wantAfterK8s := PrereqState{
+	wantAfterK8s := prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -845,7 +845,7 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 		return ""
 	}
 	cmd := &cobra.Command{}
-	store.Save(PrereqState{
+	store.Save(prereqState{
 		GCloudSDKInstalled:           true,
 		GCloudProjectConfigured:      true,
 		GCloudAuthenticated:          true,
@@ -864,7 +864,7 @@ func TestEnsureBasicPrerequisitesFor_ExpiredGKEFlagsNotResurrectedByK8sRefresh(t
 	savedAfterK8s := store.Load()
 	cleared := savedAfterK8s
 	cleared.LastCheckedTimestamp = time.Time{}
-	if cleared != (PrereqState{KubectlInstalled: true}) || isTimestampExpired(savedAfterK8s) {
+	if cleared != (prereqState{KubectlInstalled: true}) || isTimestampExpired(savedAfterK8s) {
 		t.Fatalf("saved state after TypeK8s refresh = %+v, want only KubectlInstalled=true with fresh timestamp", savedAfterK8s)
 	}
 

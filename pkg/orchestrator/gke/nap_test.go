@@ -865,7 +865,7 @@ func TestValidateConsumptionForStaticCluster(t *testing.T) {
 			orc.napEnabled = tt.napEnabled
 			orc.napLimits = tt.napLimits
 			orc.clusterDesc.NodePools = tt.nodePools
-			orc.machineCapCache = map[string]MachineTypeCap{
+			orc.machineCapCache = map[string]machineTypeCap{
 				"n2-standard-4:": {
 					GuestCpus: 4,
 					MemoryMb:  16000,
@@ -873,12 +873,12 @@ func TestValidateConsumptionForStaticCluster(t *testing.T) {
 				"my-unknown-gpu-machine:": {
 					GuestCpus:    8,
 					MemoryMb:     32000,
-					Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "unknown-gpu"}},
+					Accelerators: []machineAcceleratorCap{{Count: 1, Type: "unknown-gpu"}},
 				},
 				"g2-standard-12:": {
 					GuestCpus:    12,
 					MemoryMb:     48000,
-					Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "nvidia-l4"}},
+					Accelerators: []machineAcceleratorCap{{Count: 1, Type: "nvidia-l4"}},
 				},
 			}
 
@@ -1185,7 +1185,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 		name            string
 		napEnabled      bool
 		napLimits       map[string]int64
-		wantFlavors     map[string]FlavorCapacity
+		wantFlavors     map[string]flavorCapacity
 		wantErr         bool
 		wantErrContains string
 	}{
@@ -1196,7 +1196,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 				"cpu":       100,
 				"nvidia-l4": 8,
 			},
-			wantFlavors: map[string]FlavorCapacity{},
+			wantFlavors: map[string]flavorCapacity{},
 			wantErr:     false,
 		},
 		{
@@ -1209,7 +1209,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 				"nvidia-l4":         0,
 				"nvidia.com/gpu":    4,
 			},
-			wantFlavors: map[string]FlavorCapacity{
+			wantFlavors: map[string]flavorCapacity{
 				"flavor-default":        {},
 				"flavor-nvidia-generic": {NodeLabels: nil},
 			},
@@ -1224,7 +1224,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 				"google.com/tpu": 4,
 				"nvidia-l4":      8,
 			},
-			wantFlavors: map[string]FlavorCapacity{
+			wantFlavors: map[string]flavorCapacity{
 				"flavor-default": {},
 				"flavor-tpu-generic": {
 					NodeLabels: nil,
@@ -1244,7 +1244,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 				"tpu7x": 4,
 				"tpu6x": 8,
 			},
-			wantFlavors: map[string]FlavorCapacity{
+			wantFlavors: map[string]flavorCapacity{
 				"flavor-tpu7x": {
 					NodeLabels: map[string]string{
 						"cloud.google.com/gke-tpu-accelerator": "tpu7x",
@@ -1276,7 +1276,7 @@ func TestPopulateNAPFlavors(t *testing.T) {
 				o.napEnabled = tt.napEnabled
 				o.napLimits = tt.napLimits
 			})
-			flavors := make(map[string]FlavorCapacity)
+			flavors := make(map[string]flavorCapacity)
 			err := orc.populateNAPFlavors(flavors)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("populateNAPFlavors() error = %v, wantErr %v", err, tt.wantErr)
@@ -1315,8 +1315,8 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 			o.napEnabled = true
 			o.napLimits = map[string]int64{"cpu": 256, "memory": 1024}
 		})
-		existing := FlavorCapacity{CPUs: 64, MemoryGi: 256}
-		flavors := map[string]FlavorCapacity{"flavor-default": existing}
+		existing := flavorCapacity{CPUs: 64, MemoryGi: 256}
+		flavors := map[string]flavorCapacity{"flavor-default": existing}
 		if err := orc.populateNAPFlavors(flavors); err != nil {
 			t.Fatalf("populateNAPFlavors() err = %v", err)
 		}
@@ -1330,7 +1330,7 @@ func TestPopulateNAPFlavors_DefaultFlavorPreservationAndMemoryOnly(t *testing.T)
 			o.napEnabled = true
 			o.napLimits = map[string]int64{"memory": 512}
 		})
-		flavors := map[string]FlavorCapacity{}
+		flavors := map[string]flavorCapacity{}
 		if err := orc.populateNAPFlavors(flavors); err != nil {
 			t.Fatalf("populateNAPFlavors() err = %v", err)
 		}
@@ -1442,7 +1442,7 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	orc.clusterDesc.NodePools = pools
 	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, proj, region, name string) ([]byte, error) {
 		if proj != "my-proj" || region != "us-central1" || name != "ds-pol" {
-			t.Errorf("DescribeResourcePolicy(%q, %q, %q), want (my-proj, us-central1, ds-pol)", proj, region, name)
+			t.Errorf("describeResourcePolicy(%q, %q, %q), want (my-proj, us-central1, ds-pol)", proj, region, name)
 		}
 		apiCalls.Add(1)
 		return nil, errGKEAPIFallbackToGCloud
@@ -1473,7 +1473,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	var queried []string
 	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, proj, region, name string) ([]byte, error) {
 		if proj != "my-proj" || region != "us-central1" {
-			t.Errorf("DescribeResourcePolicy(%q, %q, %q), want proj=my-proj region=us-central1", proj, region, name)
+			t.Errorf("describeResourcePolicy(%q, %q, %q), want proj=my-proj region=us-central1", proj, region, name)
 		}
 		queried = append(queried, name)
 		mode := "AUTO_CONNECT"
@@ -1532,7 +1532,7 @@ func TestFindPolicyInClusterNodePools_CachedEntries(t *testing.T) {
 		name, pol, wantSub, forbidSub string
 		entry                         resourcePolicyCacheEntry
 	}{
-		{"pre-cached 403 warns once with placement-policy hint", "pol-403", "--placement-policy pol-403", "", resourcePolicyCacheEntry{err: ErrResourcePolicyPermissionDenied}},
+		{"pre-cached 403 warns once with placement-policy hint", "pol-403", "--placement-policy pol-403", "", resourcePolicyCacheEntry{err: errResourcePolicyPermissionDenied}},
 		{"pre-cached 404 warns not-found without placement-policy hint", "pol-404", "was not found", "--placement-policy", resourcePolicyCacheEntry{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

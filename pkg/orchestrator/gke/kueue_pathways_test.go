@@ -565,16 +565,16 @@ func TestResolvePathwaysResourceQuota_CopiesNonAcceleratorAndNilGuards(t *testin
 				t.Errorf("extractFlavorQuotas stored nil entry for %q", omitted)
 			}
 		}
-		if got := resolvePathwaysResourceQuota("cpu", quotas, FlavorCapacity{}, false, false); got != pathwaysFlavorDefaultCPUQuota {
+		if got := resolvePathwaysResourceQuota("cpu", quotas, flavorCapacity{}, false, false); got != pathwaysFlavorDefaultCPUQuota {
 			t.Errorf("cpu fallback = %v, want %v", got, pathwaysFlavorDefaultCPUQuota)
 		}
-		if got := resolvePathwaysResourceQuota("memory", quotas, FlavorCapacity{}, false, false); got != pathwaysFlavorDefaultMemoryQuota {
+		if got := resolvePathwaysResourceQuota("memory", quotas, flavorCapacity{}, false, false); got != pathwaysFlavorDefaultMemoryQuota {
 			t.Errorf("memory fallback = %v, want %q", got, pathwaysFlavorDefaultMemoryQuota)
 		}
-		if got := resolvePathwaysResourceQuota("ephemeral-storage", quotas, FlavorCapacity{}, false, false); got != "0" {
+		if got := resolvePathwaysResourceQuota("ephemeral-storage", quotas, flavorCapacity{}, false, false); got != "0" {
 			t.Errorf("ephemeral-storage fallback = %v, want 0", got)
 		}
-		if got := resolvePathwaysResourceQuota("pods", quotas, FlavorCapacity{}, false, false); got != "50" {
+		if got := resolvePathwaysResourceQuota("pods", quotas, flavorCapacity{}, false, false); got != "50" {
 			t.Errorf("pods quota = %v, want 50", got)
 		}
 	})

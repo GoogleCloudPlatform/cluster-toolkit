@@ -768,7 +768,7 @@ func TestSubmitSPSClusterWorkload_ValidatesClusterMounts(t *testing.T) {
 		job.ImageName = ""
 		err := orc.submitSPSClusterWorkload(job, inst)
 		if err == nil || !strings.Contains(err.Error(), "either --image or --base-image must be provided") {
-			t.Fatalf("expected RWO PVC to pass ValidateClusterMounts and reach BuildContainerImage, got: %v", err)
+			t.Fatalf("expected RWO PVC to pass ValidateClusterMounts and reach buildContainerImage, got: %v", err)
 		}
 		if got, _ := orc.newStorageManager().InspectedPVC("default", "train-pvc"); got.VolumeName != "pv-sps-rwo" {
 			t.Errorf("expected inspectedPVCs[default/train-pvc].volumeName = pv-sps-rwo, got %q", got)
@@ -884,14 +884,14 @@ func TestRunSPSWorkload_ResolvesPathwaysBeforeMountsAndBuild(t *testing.T) {
 		})
 	}
 
-	t.Run("positive control advances to BuildContainerImage when proxy image is given", func(t *testing.T) {
+	t.Run("positive control advances to buildContainerImage when proxy image is given", func(t *testing.T) {
 		orc, _ := newOrchestrator()
 		job := baseJob()
 		job.BaseImage = "python:3.12"
 		job.BuildContext = t.TempDir()
 		job.Pathways.ProxyServerImage = "proxy:pinned"
 		if err := orc.runSPSWorkload(job); err == nil || !strings.Contains(err.Error(), "crane-based image build failed") {
-			t.Fatalf("with explicit proxy image, expected BuildContainerImage error, got: %v", err)
+			t.Fatalf("with explicit proxy image, expected buildContainerImage error, got: %v", err)
 		}
 	})
 }

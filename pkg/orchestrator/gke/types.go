@@ -49,13 +49,13 @@ const (
 	multitierCheckpointCSIDriver = "multitier-checkpoint.csi.storage.gke.io"
 )
 
-type MachineTypeClient interface {
+type machineTypeClient interface {
 	GetMachineType(project, zone, machineType string) (*compute.MachineType, error)
 }
 
-type DefaultMachineTypeClient struct{}
+type defaultMachineTypeClient struct{}
 
-func (c DefaultMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (c defaultMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	return config.GetMachineType(project, zone, machineType)
 }
 
@@ -67,15 +67,15 @@ type gkeSchedulingOptions struct {
 	ClusterNAPEnabled bool
 }
 
-// MachineAcceleratorCap describes an accelerator type and count attached to a GCE machine type.
-type MachineAcceleratorCap struct {
+// machineAcceleratorCap describes an accelerator type and count attached to a GCE machine type.
+type machineAcceleratorCap struct {
 	Count int    `json:"guestAcceleratorCount"`
 	Type  string `json:"guestAcceleratorType"`
 }
 
-// MachineTypeCap holds GCE machine type capacity metadata resolved from Compute Engine.
-type MachineTypeCap struct {
-	Accelerators []MachineAcceleratorCap `json:"accelerators"`
+// machineTypeCap holds GCE machine type capacity metadata resolved from Compute Engine.
+type machineTypeCap struct {
+	Accelerators []machineAcceleratorCap `json:"accelerators"`
 	GuestCpus    int                     `json:"guestCpus"`
 	MemoryMb     int                     `json:"memoryMb"`
 }
@@ -87,9 +87,9 @@ type cachedTopology struct {
 }
 
 // resourcePolicyCacheEntry records a terminal resource-policy lookup result for the submission session.
-// A zero-value entry represents a confirmed 404 NotFound; a non-nil err caches ErrResourcePolicyPermissionDenied.
+// A zero-value entry represents a confirmed 404 NotFound; a non-nil err caches errResourcePolicyPermissionDenied.
 type resourcePolicyCacheEntry struct {
-	policy *GCEWorkloadPolicy
+	policy *gceWorkloadPolicy
 	err    error
 }
 
@@ -97,7 +97,7 @@ type resourcePolicyCacheEntry struct {
 // Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
 // add-on decisions, slicing flags, or cluster-scoped caches across submissions.
 type submissionSession struct {
-	capacity                    ClusterCapacity
+	capacity                    clusterCapacity
 	acceleratorToMachineType    map[string]string
 	resolvedHeadNodePool        string
 	machineTypeToThreadsPerCore map[string]string
@@ -114,6 +114,7 @@ type submissionSession struct {
 	sliceAdmissionCheckDetected bool
 	// sliceAdmissionChecks maps each accelerator.gke.io/slice AdmissionCheck name to whether Active=True.
 	sliceAdmissionChecks map[string]bool
+	sm                   *k8s.StorageManager
 }
 
 func newSubmissionSession() submissionSession {
@@ -132,9 +133,9 @@ type GKEOrchestrator struct {
 	projectID         string
 	clusterZones      []string
 	clusterDesc       gkeCluster
-	machineTypeClient MachineTypeClient
+	machineTypeClient machineTypeClient
 	machineCapMu      sync.RWMutex
-	machineCapCache   map[string]MachineTypeCap
+	machineCapCache   map[string]machineTypeCap
 	napEnabled        bool
 	napLimits         map[string]int64
 	submissionSession
@@ -205,7 +206,7 @@ type gcsFusePVPVCTemplateParams struct {
 	k8s.GatewayMetadataParams
 }
 
-type FlavorCapacity struct {
+type flavorCapacity struct {
 	CPUs       int
 	MemoryGi   int
 	GPUs       int
@@ -213,12 +214,8 @@ type FlavorCapacity struct {
 	NodeLabels map[string]string
 }
 
-type ClusterCapacity struct {
-	CPUs     int
-	MemoryGi int
-	GPUs     int
-	TPUs     int
-	Flavors  map[string]FlavorCapacity
+type clusterCapacity struct {
+	Flavors map[string]flavorCapacity
 }
 
 // Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).
@@ -261,13 +258,11 @@ type gkeAutoscaling struct {
 	TotalMaxNodeCount int  `json:"totalMaxNodeCount"`
 }
 
-// GCEWorkloadPolicy represents a Google Compute Engine workload resource policy.
-type GCEWorkloadPolicy struct {
-	Name                    string `json:"name"`
-	Region                  string `json:"region"`
-	AcceleratorTopology     string `json:"acceleratorTopology,omitempty"`
-	AcceleratorTopologyMode string `json:"acceleratorTopologyMode,omitempty"`
-	Type                    string `json:"type,omitempty"`
+// gceWorkloadPolicy represents a Google Compute Engine workload resource policy.
+type gceWorkloadPolicy struct {
+	AcceleratorTopology     string
+	AcceleratorTopologyMode string
+	Type                    string
 }
 
 type gkePlacementPolicy struct {
@@ -397,8 +392,6 @@ type reservationListItem struct {
 
 // gceResourcePolicyRaw represents the raw JSON response from the Compute v1 REST API or gcloud compute resource-policies describe.
 type gceResourcePolicyRaw struct {
-	Name           string `json:"name"`
-	Region         string `json:"region"`
 	WorkloadPolicy struct {
 		AcceleratorTopology     string `json:"acceleratorTopology"`
 		AcceleratorTopologyMode string `json:"acceleratorTopologyMode"`
@@ -543,7 +536,7 @@ type googleRESTClient struct {
 
 // gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
 type gkeClusterDescriber interface {
-	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+	describeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
 }
 
 // defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
@@ -553,7 +546,7 @@ type defaultGKEClusterDescriber struct {
 
 // gceResourcePolicyDescriber fetches raw GCE ResourcePolicy JSON from the Compute API.
 type gceResourcePolicyDescriber interface {
-	DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
+	describeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
 }
 
 // defaultGCEResourcePolicyDescriber queries the GCE Compute v1 REST API directly via ADC.

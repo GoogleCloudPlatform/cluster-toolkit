@@ -49,7 +49,7 @@ var containerRESTSpec = googleRESTSpec{
 	maxResponseBytes:    maxClusterDescribeResponseBytes,
 }
 
-func (d *defaultGKEClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
+func (d *defaultGKEClusterDescriber) describeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
 	resourcePath := fmt.Sprintf("/projects/%s/locations/%s/clusters/%s",
 		url.PathEscape(strings.TrimSpace(projectID)),
 		url.PathEscape(strings.TrimSpace(location)),
@@ -95,7 +95,7 @@ func (g *GKEOrchestrator) describeGKECluster(clusterName, location, projectID st
 func callClusterDescribeWithTimeout(d gkeClusterDescriber, projectID, location, clusterName string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), shell.DefaultCloudAPITimeout)
 	defer cancel()
-	return d.DescribeCluster(ctx, projectID, location, clusterName)
+	return d.describeCluster(ctx, projectID, location, clusterName)
 }
 
 func (g *GKEOrchestrator) describeGKEClusterRegionalFallbackAPI(d gkeClusterDescriber, clusterName, zone, projectID string, primaryErr error) ([]byte, string, error) {

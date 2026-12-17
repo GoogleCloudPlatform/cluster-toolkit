@@ -403,7 +403,7 @@ func TestGetTopologyAnnotation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := GetTopologyAnnotation(tt.topology, tt.machineType, tt.numSlices, tt.nodesPerSlice)
+			got := getTopologyAnnotation(tt.topology, tt.machineType, tt.numSlices, tt.nodesPerSlice)
 			wantTopo := strings.ToLower(strings.TrimSpace(tt.topology))
 			if wantTopo == "" {
 				if got != nil {
@@ -459,8 +459,8 @@ func TestGetNodeSelector_DynamicTopology(t *testing.T) {
 
 func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	g := newTestGKEOrchestrator(nil)
-	g.machineCapCache["tpu7x-standard-4t:"] = MachineTypeCap{}
-	g.machineCapCache["a3-highgpu-8g:"] = MachineTypeCap{}
+	g.machineCapCache["tpu7x-standard-4t:"] = machineTypeCap{}
+	g.machineCapCache["a3-highgpu-8g:"] = machineTypeCap{}
 
 	// 1. TPU workload uses cloud.google.com/placement-policy-name
 	tpuJob := orchestrator.JobDefinition{

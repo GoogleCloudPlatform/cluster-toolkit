@@ -18,7 +18,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -38,8 +38,8 @@ const (
 	minPathwaysWorkerRestartsPerVM = 4
 )
 
-// GenerateGKEManifest generates the Kubernetes JobSet manifest for a standard GKE workload.
-func (g *GKEOrchestrator) GenerateGKEManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
+// generateGKEManifest generates the Kubernetes JobSet manifest for a standard GKE workload.
+func (g *GKEOrchestrator) generateGKEManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
 	var coordHost string
 	if opts.WorkloadName != "" {
 		coordHost = fmt.Sprintf("%s-main-job-0-0.%s", opts.WorkloadName, opts.WorkloadName)
@@ -47,8 +47,8 @@ func (g *GKEOrchestrator) GenerateGKEManifest(opts k8s.ManifestOptions, profile 
 	return g.generateWorkloadManifest(opts, profile, k8s.JobSetTemplate, coordHost, "")
 }
 
-// GenerateJobManifest generates a headless Service and batch/v1 Indexed Job manifest for single-slice workloads.
-func (g *GKEOrchestrator) GenerateJobManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
+// generateJobManifest generates a headless Service and batch/v1 Indexed Job manifest for single-slice workloads.
+func (g *GKEOrchestrator) generateJobManifest(opts k8s.ManifestOptions, profile k8s.JobProfile) (string, error) {
 	if opts.NumSlices > 1 {
 		return "", fmt.Errorf("multi-slice workloads (numSlices=%d) require JobSet and cannot be rendered with job.tmpl", opts.NumSlices)
 	}
@@ -95,7 +95,7 @@ func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts k8s.ManifestOptions,
 }
 
 func isManifestTPU(computeType, machineType string, profile k8s.JobProfile) bool {
-	return profile.IsTPU || config.IsTPU(machineType) || config.IsTPU(computeType)
+	return profile.IsTPU || hardware.IsTPU(machineType) || hardware.IsTPU(computeType)
 }
 
 func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, profile k8s.JobProfile, originalAccelType string, isDynamicSlicing, isStaticSlicing bool) gkeSchedulingOptions {
@@ -119,8 +119,8 @@ func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition,
 	return schedOpts
 }
 
-// PrepareManifestOptions resolves scheduling, storage, pull-secret, and telemetry options for GKE manifest rendering.
-func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (k8s.ManifestOptions, error) {
+// prepareManifestOptions resolves scheduling, storage, pull-secret, and telemetry options for GKE manifest rendering.
+func (g *GKEOrchestrator) prepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (k8s.ManifestOptions, error) {
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	job.Topology = strings.ToLower(strings.TrimSpace(job.Topology))
@@ -187,7 +187,7 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 		return k8s.ManifestOptions{}, err
 	}
 
-	sm := g.newStorageManager()
+	sm := g.storageManager()
 	mountInfos, manifests, err := sm.ProcessMounts(job.RawMounts, job)
 	if err != nil {
 		return k8s.ManifestOptions{}, err
@@ -346,8 +346,8 @@ func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts k8s.ManifestOptions
 	return resStr, tpuLimit != "", gpuLimit != "", err
 }
 
-// GeneratePathwaysManifest generates the Kubernetes JobSet manifest for a Pathways job.
-func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (string, error) {
+// generatePathwaysManifest generates the Kubernetes JobSet manifest for a Pathways job.
+func (g *GKEOrchestrator) generatePathwaysManifest(job orchestrator.JobDefinition, fullImageName string, profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool) (string, error) {
 	job.IsPathwaysJob = true
 	if err := orchestrator.ValidatePathwaysSidecarEnv(len(job.Pathways.SidecarEnv) > 0, job.Pathways.ColocatedPythonSidecarImage); err != nil {
 		return "", err
@@ -372,7 +372,7 @@ func (g *GKEOrchestrator) GeneratePathwaysManifest(job orchestrator.JobDefinitio
 		return "", err
 	}
 
-	opts, err := g.PrepareManifestOptions(job, fullImageName, profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := g.prepareManifestOptions(job, fullImageName, profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
 		return "", err
 	}

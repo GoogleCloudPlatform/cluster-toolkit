@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	// Mock store globally for tests to skip prerequisite checks by default.
 	// Tests that need to verify prerequisite checks can override it.
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -75,7 +75,7 @@ func TestSubmitCmd_PathwaysDryRun(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -149,7 +149,7 @@ func TestSubmitCmd_RegularDryRun(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -219,7 +219,7 @@ func TestSubmitCmd_TPUWithNumNodes_ForwardsFlagToOrchestrator(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -256,7 +256,7 @@ func TestSubmitCmd_LongWorkloadName_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 		},
 	}
@@ -310,7 +310,7 @@ func TestSubmitCmd_PathwaysLongWorkloadName_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 		},
 	}
@@ -381,7 +381,7 @@ func setupSubmitTestEnv(t *testing.T) {
 
 	oldStore := store
 	t.Cleanup(func() { store = oldStore })
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	t.Cleanup(func() {
@@ -465,10 +465,10 @@ func (m *mockOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 }
 
 type MockPrereqStore struct {
-	State PrereqState
+	State prereqState
 }
 
-func (m *MockPrereqStore) Load() PrereqState {
+func (m *MockPrereqStore) Load() prereqState {
 	state := m.State
 	if state.LastCheckedProjectID == "" {
 		state.LastCheckedProjectID = "test-project"
@@ -487,7 +487,7 @@ func (m *MockPrereqStore) Load() PrereqState {
 	return state
 }
 
-func (m *MockPrereqStore) Save(state PrereqState) {
+func (m *MockPrereqStore) Save(state prereqState) {
 	m.State = state
 }
 
@@ -547,7 +547,7 @@ func TestSubmitCmd_MissingRepoEnvVar(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	defer func() { gkeOrchestratorFactory = oldFactory }()
@@ -583,7 +583,7 @@ func TestSubmitCmd_MissingRepoEnvVar_DynamicSuggestions(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	defer func() { gkeOrchestratorFactory = oldFactory }()
@@ -635,7 +635,7 @@ func TestSubmitCmd_MissingUserEnvVar(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	defer func() { gkeOrchestratorFactory = oldFactory }()
@@ -670,7 +670,7 @@ func TestSubmitCmd_InvalidGKENAPProvisioning(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -709,7 +709,7 @@ func TestSubmitCmd_ReservationModelWithoutName_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -748,7 +748,7 @@ func TestSubmitCmd_NonReservationModelWithName_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -793,7 +793,7 @@ func TestSubmitCmd_DryRunMissingDir_Approved(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	defer func() { gkeOrchestratorFactory = oldFactory }()
@@ -843,7 +843,7 @@ func TestSubmitCmd_DryRunMissingDir_Rejected(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	oldFactory := gkeOrchestratorFactory
 	defer func() { gkeOrchestratorFactory = oldFactory }()
@@ -892,7 +892,7 @@ func TestSubmitCmd_DryRunIsDir_Existing(t *testing.T) {
 
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	setupSubmitTestEnv(t)
 
@@ -921,7 +921,7 @@ func TestSubmitCmd_DryRunIsDir_Existing(t *testing.T) {
 func TestSubmitCmd_DryRunIsDir_TrailingSlash(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	setupSubmitTestEnv(t)
 
@@ -951,7 +951,7 @@ func TestSubmitCmd_ValidEnvVars(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 			LastCheckedProjectID: "test-project",
 			GCloudSDKInstalled:   true,
@@ -991,7 +991,7 @@ func TestSubmitCmd_InvalidEnvFormat_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 			LastCheckedProjectID: "test-project",
 			GCloudSDKInstalled:   true,
@@ -1029,7 +1029,7 @@ func TestSubmitCmd_PathwaysEnv_Success(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 			LastCheckedProjectID: "test-project",
 			GCloudSDKInstalled:   true,
@@ -1073,7 +1073,7 @@ func TestSubmitCmd_PathwaysEnv_InvalidFormat_Fails(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp: time.Now(),
 			LastCheckedProjectID: "test-project",
 			GCloudSDKInstalled:   true,
@@ -1289,7 +1289,7 @@ func TestSubmitCmd_InvalidEnvKey_Fails(t *testing.T) {
 			oldStore := store
 			defer func() { store = oldStore }()
 			store = &MockPrereqStore{
-				State: PrereqState{
+				State: prereqState{
 					LastCheckedTimestamp: time.Now(),
 					LastCheckedProjectID: "test-project",
 					GCloudSDKInstalled:   true,
@@ -1328,7 +1328,7 @@ func TestSubmitCmd_PathwaysMTCFlags(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -1381,7 +1381,7 @@ func TestSubmitCmd_PathwaysHeadless(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	store = &MockPrereqStore{
-		State: PrereqState{
+		State: prereqState{
 			LastCheckedTimestamp:         time.Now(),
 			LastCheckedProjectID:         "test-project",
 			GCloudSDKInstalled:           true,
@@ -1428,7 +1428,7 @@ func TestSubmitCmd_SkipPrereqs_BypassesChecks(t *testing.T) {
 	defer func() { store = oldStore }()
 	// Provide a completely empty/stale state. This would ordinarily trigger
 	// the prerequisite checks (like checking for gcloud) and fail.
-	store = &MockPrereqStore{State: PrereqState{}}
+	store = &MockPrereqStore{State: prereqState{}}
 
 	// Force an error in checks to guarantee it fails if they run!
 	oldADC := getADCSetupCommandFunc
@@ -1468,7 +1468,7 @@ func TestSubmitCmd_SkipPrereqsFalse_RunsChecks(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
 	// Provide a completely empty/stale state.
-	store = &MockPrereqStore{State: PrereqState{}}
+	store = &MockPrereqStore{State: prereqState{}}
 
 	// Force an error in checks to guarantee it fails if they run!
 	oldADC := getADCSetupCommandFunc
@@ -1644,7 +1644,7 @@ func TestSubmitCmd_InvalidRestartOnExitCodes(t *testing.T) {
 	})
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{LastCheckedTimestamp: time.Now()}}
+	store = &MockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
 
 	_, err := executeCommand(JobCmd,
 		"submit",
@@ -2138,7 +2138,7 @@ func TestSubmitCmd_DeployPathwaysSPSRejectsWorkloadFlags(t *testing.T) {
 func TestSubmitCmd_ImagePullSecretFlagPresence(t *testing.T) {
 	oldStore := store
 	defer func() { store = oldStore }()
-	store = &MockPrereqStore{State: PrereqState{
+	store = &MockPrereqStore{State: prereqState{
 		LastCheckedTimestamp: time.Now(), LastCheckedProjectID: "test-project", GCloudSDKInstalled: true,
 		GCloudAuthenticated: true, ADCConfigured: true, KubectlInstalled: true, GKEGCloudAuthPluginInstalled: true,
 	}}

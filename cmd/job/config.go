@@ -177,7 +177,7 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		return fmt.Errorf("failed to read temp file: %w", err)
 	}
 
-	var tempConfig Context
+	var tempConfig cliContext
 	trimmedData := strings.TrimSpace(string(tempFileData))
 	if trimmedData == "" {
 		tempFileData = []byte("{}")
@@ -215,7 +215,7 @@ func openInSystemEditor() error {
 	}
 
 	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		if err := saveContext(Context{}); err != nil {
+		if err := saveContext(cliContext{}); err != nil {
 			return err
 		}
 	}
@@ -278,7 +278,7 @@ var configUnsetCmd = &cobra.Command{
 		switch key {
 		case "project", "cluster", "location":
 		case "all":
-			if err := saveContext(Context{}); err != nil {
+			if err := saveContext(cliContext{}); err != nil {
 				return err
 			}
 			reportTelemetryProjectID("")

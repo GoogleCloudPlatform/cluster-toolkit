@@ -36,7 +36,7 @@ type fakeClusterDescriber struct {
 	fn func(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
 }
 
-func (f fakeClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
+func (f fakeClusterDescriber) describeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
 	return f.fn(ctx, projectID, location, clusterName)
 }
 
@@ -483,8 +483,8 @@ func TestClusterDescriber_EndpointOverrideAndPathEscaping(t *testing.T) {
 				option.WithoutAuthentication(),
 			},
 		}}
-		if _, err := d.DescribeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
-			t.Fatalf("DescribeCluster() err = %v", err)
+		if _, err := d.describeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
+			t.Fatalf("describeCluster() err = %v", err)
 		}
 		if gotPath != "/v1/projects/p/locations/us-central1-a/clusters/c" {
 			t.Errorf("request path = %q, want single /v1 prefix", gotPath)
@@ -500,8 +500,8 @@ func TestClusterDescriber_EndpointOverrideAndPathEscaping(t *testing.T) {
 		t.Cleanup(srv.Close)
 
 		d := newTestHTTPDescriber(t, srv, nil)
-		if _, err := d.DescribeCluster(context.Background(), "org:proj", "us-central1-a", "my cluster"); err != nil {
-			t.Fatalf("DescribeCluster() err = %v", err)
+		if _, err := d.describeCluster(context.Background(), "org:proj", "us-central1-a", "my cluster"); err != nil {
+			t.Fatalf("describeCluster() err = %v", err)
 		}
 		if gotEscaped != "/v1/projects/org:proj/locations/us-central1-a/clusters/my%20cluster" {
 			t.Errorf("EscapedPath() = %q, want escaped path", gotEscaped)

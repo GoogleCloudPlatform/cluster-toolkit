@@ -102,7 +102,7 @@ func warnProfileOnlyAttributes(attrs map[string]string, src string) {
 
 // reservedVolumeAttributes are derived by gcluster from other --mount segments, so
 // accepting them from attributes= would give the rendered manifest two sources of
-// truth. Keys here MUST stay in sync with those written by buildVolumeSpec.
+// truth. Keys here MUST stay in sync with those written by gke.buildGCSFuseVolumeSpec.
 // Matching is case sensitive, as the GCSFuse CSI driver treats attribute keys.
 var reservedVolumeAttributes = map[string]string{
 	"mountOptions": "use options=<opt1>,<opt2> instead, which gcluster renders into the correct field for both inline and storage-profile mounts",

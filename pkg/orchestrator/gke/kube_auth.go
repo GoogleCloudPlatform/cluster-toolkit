@@ -467,7 +467,7 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 		return "cannot verify certificate authority: cluster description carries no CA"
 	}
 	if len(cluster.CertificateAuthorityData) == 0 {
-		return "certificate authority data is missing or file-based in kubeconfig"
+		return "certificate authority data is missing in kubeconfig"
 	}
 	if base64.StdEncoding.EncodeToString(cluster.CertificateAuthorityData) != strings.TrimSpace(desc.MasterAuth.ClusterCaCertificate) {
 		return "certificate authority mismatch (cluster may have been recreated)"

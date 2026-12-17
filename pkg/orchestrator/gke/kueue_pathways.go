@@ -490,7 +490,7 @@ func (g *GKEOrchestrator) buildPathwaysFlavorEntry(rg map[string]any, existingFl
 	}
 }
 
-func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, existingQuotas map[string]any, preferCapacity bool, targetFlavor string) (FlavorCapacity, bool) {
+func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, existingQuotas map[string]any, preferCapacity bool, targetFlavor string) (flavorCapacity, bool) {
 	needCPU := slices.Contains(covered, "cpu")
 	needMem := slices.Contains(covered, "memory")
 	fc, hasCapacity := g.capacity.Flavors[pathwaysFlavorName]
@@ -499,11 +499,11 @@ func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, exis
 	}
 	needLookup := preferCapacity || (needCPU && existingQuotas["cpu"] == nil) || (needMem && existingQuotas["memory"] == nil)
 	if !needLookup {
-		return FlavorCapacity{}, false
+		return flavorCapacity{}, false
 	}
 	if err := g.ensureClusterCapacity(); err != nil {
 		logging.Warn("Unable to calculate cluster capacity for Pathways flavor %q; falling back to existing/default quotas: %v", targetFlavor, err)
-		return FlavorCapacity{}, false
+		return flavorCapacity{}, false
 	}
 	fc, hasCapacity = g.capacity.Flavors[pathwaysFlavorName]
 	return fc, hasCapacity
@@ -532,14 +532,14 @@ func extractFlavorQuotas(flavors []any, flavorName string) map[string]any {
 	return quotas
 }
 
-func hasPositiveStaticQuota(resName string, fc FlavorCapacity, hasCapacity bool) bool {
+func hasPositiveStaticQuota(resName string, fc flavorCapacity, hasCapacity bool) bool {
 	if !hasCapacity {
 		return false
 	}
 	return (resName == "cpu" && fc.CPUs > 0) || (resName == "memory" && fc.MemoryGi > 0)
 }
 
-func resolvePathwaysResourceQuota(resName string, existingQuotas map[string]any, fc FlavorCapacity, hasCapacity, preferCapacity bool) any {
+func resolvePathwaysResourceQuota(resName string, existingQuotas map[string]any, fc flavorCapacity, hasCapacity, preferCapacity bool) any {
 	if isAcceleratorResourceName(resName) {
 		return "0"
 	}

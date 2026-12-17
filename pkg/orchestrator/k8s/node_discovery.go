@@ -1163,11 +1163,6 @@ func FindCondition(obj map[string]interface{}, condType string) (isTrue bool, re
 	return false, "", "", false
 }
 
-func findReadyCondition(obj map[string]interface{}) (ready bool, reason string, found bool) {
-	ready, reason, _, found = FindCondition(obj, "Ready")
-	return ready, reason, found
-}
-
 func isNodeReady(node unstructured.Unstructured) bool {
 	if node.GetDeletionTimestamp() != nil {
 		return false
@@ -1175,7 +1170,7 @@ func isNodeReady(node unstructured.Unstructured) bool {
 	if unsched, _, _ := unstructured.NestedBool(node.Object, "spec", "unschedulable"); unsched {
 		return false
 	}
-	ready, _, _ := findReadyCondition(node.Object)
+	ready, _, _, _ := FindCondition(node.Object, "Ready")
 	return ready
 }
 

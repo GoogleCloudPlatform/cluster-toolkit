@@ -294,7 +294,7 @@ func TestInspectCluster_DefaultKubeClientWithDynamicClient(t *testing.T) {
 	orc.projectID = project
 	// Simulate production state where kubeClient is nil and dynClient is provided.
 	orc.client.KubeClient = nil
-	orc.SetDynamicClient(&k8stest.MockDynamicClient{
+	orc.setDynamicClient(&k8stest.MockDynamicClient{
 		GetFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
 			obj := &unstructured.Unstructured{}
 			obj.SetUID(types.UID("jobset-uid-123"))

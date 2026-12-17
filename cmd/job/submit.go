@@ -28,7 +28,7 @@ import (
 	"strconv"
 	"time"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -210,7 +210,7 @@ func init() {
 	SubmitCmd.Flags().BoolVar(&gkeDisableParallelContainers, "gke-disable-parallel-containers", false, "Disable parallel containers for TPU7x on GKE.")
 
 	SubmitCmd.Flags().StringVar(&placementPolicy, "placement-policy", "", "Name of an existing GCE compact placement or workload policy attached to the target node pool. Under NAP on machines that support compact placement it is also used as the GKE placement group identifier.")
-	SubmitCmd.Flags().StringToStringVar(&nodeConstraint, "node-constraint", nil, "Key=value pairs for node labels to target specific nodes. Maps to nodeSelector in GKE, and to SLURM's --constraint.")
+	SubmitCmd.Flags().StringToStringVar(&nodeConstraint, "node-constraint", nil, "Key=value pairs for node labels to target specific nodes (maps to nodeSelector in Kubernetes/GKE).")
 	SubmitCmd.Flags().StringVar(&cpuAffinityStr, "cpu-affinity", "", "CPU affinity rules (e.g., 'numa').")
 	SubmitCmd.Flags().IntSliceVar(&restartOnExitCodes, "restart-on-exit-codes", nil, "List of exit codes that should not trigger a job failure.")
 	SubmitCmd.Flags().StringVar(&imagePullSecrets, "image-pull-secret", "", "Comma-separated list of secrets for pulling images. If omitted, matching dockerconfigjson secrets in the target namespace are attached; pass \"\" to attach none.")
@@ -469,9 +469,6 @@ func validateWorkloadNameLength(name string, isPathways bool) error {
 
 func validatePathwaysFlags(cmd *cobra.Command) error {
 	if isPathwaysJob {
-		if err := validateSPSModeFlags(cmd); err != nil {
-			return err
-		}
 		if pathways.GCSLocation == "" && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("pathways-gcs-location is required when using --pathways")
 		}
@@ -512,7 +509,7 @@ func validateCPUResourceFlags(cmd *cobra.Command) error {
 	if cmd.Flags().Changed("memory") && strings.TrimSpace(memoryRequest) == "" {
 		return fmt.Errorf("--memory cannot be empty")
 	}
-	return k8s.ValidateCPURequestPreflight(computeType, cpuRequest, memoryRequest, isPathwaysJob || pathways.HasMode(), config.IsKnownAccelerator(computeType), detectedOrchestratorType != orchestrator.TypeK8s)
+	return k8s.ValidateCPURequestPreflight(computeType, cpuRequest, memoryRequest, isPathwaysJob || pathways.HasMode(), hardware.IsKnownAccelerator(computeType), detectedOrchestratorType != orchestrator.TypeK8s)
 }
 
 var unsupportedRunSPSWorkloadFlags = []string{
@@ -521,7 +518,6 @@ var unsupportedRunSPSWorkloadFlags = []string{
 	"cpu",
 	"memory",
 	"topology",
-	"gpus",
 	"pathways-server-image",
 	"pathways-worker-image",
 	"pathways-colocated-python-sidecar-image",

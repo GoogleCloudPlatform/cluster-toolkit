@@ -558,7 +558,7 @@ func (c *Client) isK8sResolvedTPU(computeType, machineType string, nodeConstrain
 	if hasPool {
 		return matchedPool.IsTPU
 	}
-	if hasSliceNameConstraintKey(nodeConstraint) {
+	if _, hasSliceName := nodeConstraint[tpuSliceNameLabel]; hasSliceName {
 		return true
 	}
 	return c.isUnmatchedK8sTPU(computeType, machineType)
@@ -953,10 +953,8 @@ func GenerateGKENodeSelectorLabel(acceleratorType string) string {
 	}
 
 	// Try matching first part (e.g., "v6e").
-	if len(parts) >= 1 {
-		if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
-			return label
-		}
+	if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
+		return label
 	}
 
 	return acceleratorType
