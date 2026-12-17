@@ -24,6 +24,7 @@ import re
 import secrets
 import shlex
 import socket
+import stat
 import subprocess
 from pathlib import Path
 import shutil
@@ -100,8 +101,8 @@ def escape_bp_expr(value):
     return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
 
 
-def write_credentials_file(path, content):
-    """Write credential data to path with owner-only (0600) permissions."""
+def write_private_file(path, content):
+    """Write sensitive file content to path with owner-only (0600) permissions."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
@@ -112,6 +113,70 @@ def write_credentials_file(path, content):
         raise
     with fp:
         fp.write(content)
+
+
+def write_credentials_file(path, content):
+    """Write credential data to path with owner-only (0600) permissions."""
+    write_private_file(path, content)
+
+
+# Keep resource directory patterns aligned with TERRAFORM_STATE_PREFIXES below.
+_PRIVATE_FILE_PATTERNS = (
+    ("clusters", "cluster_*", ("cloud_credentials", "cluster.yaml")),
+    ("fs", "fs_*", ("cloud_credentials",)),
+    ("vpcs", "vpc_*", ("cloud_credentials",)),
+    ("workbenches", "workbench_*", ("cloud_credentials",)),
+    ("images", "image_*", ("cloud_credentials",)),
+)
+
+_WEBSITE_PRIVATE_FILES = (
+    "db.sqlite3",
+    "db.sqlite3-wal",
+    "db.sqlite3-shm",
+    "db.sqlite3-journal",
+)
+
+
+def _tighten_private_file(target, flags):
+    fd = None
+    try:
+        fd = os.open(target, flags)
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o077):
+            os.fchmod(fd, 0o600)
+    except FileNotFoundError:
+        return
+    except OSError as err:
+        logger.warning(
+            "Failed to tighten permissions on %s: %s", target, err
+        )
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def tighten_existing_private_files(base_dir):
+    """Tighten permissions on existing private config, DB, and credential files to 0600."""
+    root = Path(base_dir)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    for subdir, pattern, filenames in _PRIVATE_FILE_PATTERNS:
+        parent = root / subdir
+        if parent.is_symlink() or not parent.is_dir():
+            continue
+        for entry in parent.glob(pattern):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            for filename in filenames:
+                _tighten_private_file(entry / filename, flags)
+
+    website_dir = root / "website"
+    if not website_dir.is_symlink() and website_dir.is_dir():
+        for filename in _WEBSITE_PRIVATE_FILES:
+            _tighten_private_file(website_dir / filename, flags)
 
 
 # Terraform state prefixes by resource kind, placed under this database's

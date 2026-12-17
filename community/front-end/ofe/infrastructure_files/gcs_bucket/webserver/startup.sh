@@ -276,6 +276,7 @@ sudo su - gcluster -c /bin/bash <<EOF
   pushd website
   python manage.py makemigrations ghpcfe
   python manage.py migrate
+  chmod 600 db.sqlite3
   printf "\nCreating django super user..."
   DJANGO_SUPERUSER_PASSWORD=$DJANGO_PASSWORD python manage.py createsuperuser --username $DJANGO_USERNAME --email $DJANGO_EMAIL --noinput
   printf "\nInitialise Django db"
@@ -315,6 +316,7 @@ command=/opt/gcluster/django-env/bin/uvicorn website.asgi:application --reload -
 autostart=true
 autorestart=true
 user=gcluster
+umask=077
 redirect_stderr=true
 environment=HOME=/opt/gcluster
 stdout_logfile=/opt/gcluster/run/supvisor.log" >/etc/supervisord.d/gcluster.ini
