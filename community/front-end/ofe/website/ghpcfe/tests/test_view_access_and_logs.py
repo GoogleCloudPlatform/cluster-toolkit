@@ -312,7 +312,10 @@ class AsyncViewPermissionTests(unittest.TestCase):
             ),
             "rest_framework": _module(
                 "rest_framework",
-                viewsets=types.SimpleNamespace(ModelViewSet=type("ModelViewSet", (), {})),
+                viewsets=types.SimpleNamespace(
+                    ModelViewSet=type("ModelViewSet", (), {}),
+                    ReadOnlyModelViewSet=type("ReadOnlyModelViewSet", (), {}),
+                ),
             ),
             "rest_framework.authentication": _module(
                 "rest_framework.authentication",
@@ -675,20 +678,31 @@ class CredentialValidateAPIViewTests(unittest.TestCase):
         )
 
 
+def _load_real_permissions(pkg):
+    stubs = {
+        "rest_framework": _package("rest_framework"),
+        "rest_framework.permissions": _module(
+            "rest_framework.permissions", BasePermission=_StubBasePermission
+        ),
+        "django": _package("django"),
+        "django.contrib": _package("django.contrib"),
+        "django.contrib.auth": _package("django.contrib.auth"),
+        "django.contrib.auth.mixins": _module(
+            "django.contrib.auth.mixins",
+            LoginRequiredMixin=_StubLoginRequiredMixin,
+            UserPassesTestMixin=_StubUserPassesTestMixin,
+        ),
+        pkg: _package(pkg),
+    }
+    return _load_file(f"{pkg}.permissions", GHPCFE_DIR / "permissions.py", stubs)
+
+
 class ApplicationViewsTests(unittest.TestCase):
     """Verify ApplicationDetailView access scoping and SpackPackageViewSet auth."""
 
     def _load_applications(self):
         pkg = "ofe_app_views_test"
-
-        def _is_cluster_admin(user):
-            return bool(getattr(user, "is_authenticated", False)) and (
-                bool(getattr(user, "is_superuser", False))
-                or (
-                    callable(getattr(user, "has_admin_role", None))
-                    and bool(user.has_admin_role())
-                )
-            )
+        real_perms = _load_real_permissions("ofe_app_real_perms")
 
         generic_mod = _module(
             "django.views.generic",
@@ -725,6 +739,7 @@ class ApplicationViewsTests(unittest.TestCase):
                 viewsets=_module(
                     "rest_framework.viewsets",
                     ModelViewSet=type("ModelViewSet", (), {}),
+                    ReadOnlyModelViewSet=type("ReadOnlyModelViewSet", (), {}),
                     ViewSet=type("ViewSet", (), {}),
                 ),
             ),
@@ -774,7 +789,8 @@ class ApplicationViewsTests(unittest.TestCase):
             f"{pkg}.permissions": _module(
                 f"{pkg}.permissions",
                 ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin,
-                is_cluster_admin=_is_cluster_admin,
+                is_cluster_admin=real_perms.is_cluster_admin,
+                filter_applications_for_user=real_perms.filter_applications_for_user,
             ),
             f"{pkg}.serializers": _module(
                 f"{pkg}.serializers",
@@ -848,22 +864,27 @@ class ClusterViewsAccessTests(unittest.TestCase):
 
     def _load_clusters(self):
         pkg = "ofe_cluster_views_test"
-
-        def _is_cluster_admin(user):
-            return bool(getattr(user, "is_authenticated", False)) and (
-                bool(getattr(user, "is_superuser", False))
-                or (
-                    callable(getattr(user, "has_admin_role", None))
-                    and bool(user.has_admin_role())
-                )
-            )
+        real_perms = _load_real_permissions("ofe_cluster_real_perms")
 
         self.get_object_or_404_calls = []
 
         def _fake_get_object_or_404(klass, **kwargs):
             self.get_object_or_404_calls.append((klass, kwargs))
             return types.SimpleNamespace(
-                pk=kwargs.get("pk"), status="r", initialization_started=None
+                id=kwargs.get("pk"),
+                pk=kwargs.get("pk"),
+                status="r",
+                initialization_started=None,
+                data={"ackid": "c1"},
+                cloud_credential=types.SimpleNamespace(detail="{}"),
+                machine_type="c2",
+                cluster=types.SimpleNamespace(
+                    cloud_credential=types.SimpleNamespace(detail="{}"),
+                    cloud_region="r",
+                    cloud_zone="z",
+                ),
+                GPU_type="",
+                GPU_per_node=0,
             )
 
         class _FakeHttpResponse:
@@ -911,6 +932,7 @@ class ClusterViewsAccessTests(unittest.TestCase):
                 viewsets=_module(
                     "rest_framework.viewsets",
                     ModelViewSet=type("ModelViewSet", (), {}),
+                    ReadOnlyModelViewSet=type("ReadOnlyModelViewSet", (), {}),
                     ViewSet=type("ViewSet", (), {}),
                 ),
             ),
@@ -987,7 +1009,11 @@ class ClusterViewsAccessTests(unittest.TestCase):
                 MountPoint=type("MountPoint", (), {}),
                 FilesystemImpl=type("FilesystemImpl", (), {}),
                 Role=types.SimpleNamespace(CLUSTERADMIN=1, NORMALUSER=2, VIEWER=3),
-                ClusterPartition=type("ClusterPartition", (), {}),
+                ClusterPartition=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(
+                        filter=lambda **kw: _StubQuerySet().filter(**kw)
+                    )
+                ),
                 VirtualSubnet=type("VirtualSubnet", (), {}),
                 Task=type(
                     "Task",
@@ -1000,7 +1026,8 @@ class ClusterViewsAccessTests(unittest.TestCase):
             f"{pkg}.permissions": _module(
                 f"{pkg}.permissions",
                 ClusterAdminRequiredMixin=_StubClusterAdminRequiredMixin,
-                is_cluster_admin=_is_cluster_admin,
+                is_cluster_admin=real_perms.is_cluster_admin,
+                filter_clusters_for_user=real_perms.filter_clusters_for_user,
             ),
             f"{pkg}.serializers": _module(
                 f"{pkg}.serializers",
@@ -1015,8 +1042,15 @@ class ClusterViewsAccessTests(unittest.TestCase):
             ),
             f"{pkg}.cluster_manager": _package(
                 f"{pkg}.cluster_manager",
-                cloud_info=_module(f"{pkg}.cluster_manager.cloud_info"),
-                c2=_module(f"{pkg}.cluster_manager.c2"),
+                cloud_info=_module(
+                    f"{pkg}.cluster_manager.cloud_info",
+                    get_region_zone_info=lambda *a: {},
+                    get_instance_pricing=lambda *a: 1.0,
+                ),
+                c2=_module(
+                    f"{pkg}.cluster_manager.c2",
+                    send_update=lambda *a, **kw: None,
+                ),
                 utils=_module(
                     f"{pkg}.cluster_manager.utils",
                     load_config=lambda: {"server": {"gcs_bucket": "bkt"}},
@@ -1084,6 +1118,9 @@ class ClusterViewsAccessTests(unittest.TestCase):
         self.assertEqual(qs.filters, [{"authorised_users": normal}])
         self.assertTrue(qs.distinct_called)
 
+        self.assertTrue(
+            issubclass(mod.ClusterViewSet, mod.viewsets.ReadOnlyModelViewSet)
+        )
         viewset = mod.ClusterViewSet()
         viewset.request = types.SimpleNamespace(user=superuser)
         vs_admin_qs = viewset.get_queryset()
@@ -1135,6 +1172,41 @@ class ClusterViewsAccessTests(unittest.TestCase):
         self.assertEqual(passed_qs_auth.filters, [{"authorised_users": normal}])
         self.assertTrue(passed_qs_auth.distinct_called)
         self.assertEqual(kwargs_auth, {"pk": 9})
+
+        # InstancePricingViewSet scopes ClusterPartition by user's clusters
+        mod.InstancePricingViewSet().retrieve(types.SimpleNamespace(user=normal), pk=7)
+        price_qs, price_kw = self.get_object_or_404_calls[-1]
+        self.assertEqual(price_kw, {"pk": 7})
+        self.assertEqual(
+            price_qs.filters[0]["cluster__in"].filters, [{"authorised_users": normal}]
+        )
+
+        # InstanceAvailabilityViewSet & DiskAvailabilityViewSet scope Cluster lookup
+        avail_req = types.SimpleNamespace(
+            user=normal, query_params={"cluster": 12, "region": "r", "zone": "z"}
+        )
+        mod.InstanceAvailabilityViewSet().list(avail_req)
+        avail_qs, avail_kw = self.get_object_or_404_calls[-1]
+        self.assertEqual(avail_qs.filters, [{"authorised_users": normal}])
+        self.assertEqual(avail_kw, {"pk": 12})
+
+        mod.DiskAvailabilityViewSet().list(avail_req)
+        disk_qs, disk_kw = self.get_object_or_404_calls[-1]
+        self.assertEqual(disk_qs.filters, [{"authorised_users": normal}])
+        self.assertEqual(disk_kw, {"pk": 12})
+
+        # BackendAuthUserGCP2.post scopes Task lookup to owner=request.user
+        task_qs = _StubQuerySet()
+        mod.Task.objects.filter = lambda **kw: task_qs.filter(**kw)
+        post_req = types.SimpleNamespace(
+            user=normal,
+            POST={"task_id": "44", "comm_id": "c1", "verify_key": "k1"},
+        )
+        self.get_object_or_404_calls.clear()
+        mod.BackendAuthUserGCP2().post(post_req, pk=9)
+        task_call_qs, task_call_kw = self.get_object_or_404_calls[-1]
+        self.assertEqual(task_call_qs.filters, [{"owner": normal}])
+        self.assertEqual(task_call_kw, {"pk": "44"})
 
 
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):

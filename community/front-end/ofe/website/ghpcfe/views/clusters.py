@@ -61,7 +61,11 @@ from ..models import (
     ContainerRegistry,
 )
 from ..serializers import ClusterSerializer
-from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    filter_clusters_for_user,
+    is_cluster_admin,
+)
 from ..forms import ClusterForm, ClusterMountPointForm, ClusterPartitionForm, ContainerRegistryForm
 from ..cluster_manager import cloud_info, c2, utils
 from ..cluster_manager.clusterinfo import ClusterInfo
@@ -75,12 +79,7 @@ import secrets
 logger = logging.getLogger(__name__)
 
 
-def _clusters_for_user(qs, user):
-    if not getattr(user, "is_authenticated", False):
-        return qs.none()
-    if is_cluster_admin(user):
-        return qs
-    return qs.filter(authorised_users=user).distinct()
+_clusters_for_user = filter_clusters_for_user
 
 class ClusterPartitionDeleteView(LoginRequiredMixin, View):
     def post(self, request, *args, **kwargs):
@@ -916,8 +915,8 @@ class ClusterCostExportView(ClusterAdminRequiredMixin, generic.DetailView):
 # For APIs
 
 
-class ClusterViewSet(viewsets.ModelViewSet):
-    """Custom ModelViewSet for Cluster model"""
+class ClusterViewSet(viewsets.ReadOnlyModelViewSet):
+    """Custom ReadOnlyModelViewSet for Cluster model"""
 
     permission_classes = (IsAuthenticated,)
     # queryset = Cluster.objects.all().order_by('name')
@@ -982,7 +981,14 @@ class InstancePricingViewSet(viewsets.ViewSet):
     authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def retrieve(self, request, pk=None):
-        partition = get_object_or_404(ClusterPartition, pk=pk)
+        partition = get_object_or_404(
+            ClusterPartition.objects.filter(
+                cluster__in=_clusters_for_user(
+                    Cluster.objects.all(), request.user
+                )
+            ),
+            pk=pk,
+        )
         instance_type = partition.machine_type
         cluster = partition.cluster
 
@@ -1010,7 +1016,8 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
+            _clusters_for_user(Cluster.objects.all(), request.user),
+            pk=request.query_params.get("cluster", -1),
         )
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
@@ -1035,7 +1042,8 @@ class InstanceAvailabilityViewSet(viewsets.ViewSet):
 
     def list(self, request):
         cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
+            _clusters_for_user(Cluster.objects.all(), request.user),
+            pk=request.query_params.get("cluster", -1),
         )
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
@@ -1073,7 +1081,8 @@ class DiskAvailabilityViewSet(viewsets.ViewSet):
 
     def list(self, request):
         cluster = get_object_or_404(
-            Cluster, pk=request.query_params.get("cluster", -1)
+            _clusters_for_user(Cluster.objects.all(), request.user),
+            pk=request.query_params.get("cluster", -1),
         )
         region = request.query_params.get("region", None)
         zone = request.query_params.get("zone", None)
@@ -1385,7 +1394,9 @@ class BackendAuthUserGCP2(LoginRequiredMixin, generic.View):
         try:
             logger.debug("Received POST from browser for GCS Auth.")
             task_id = request.POST["task_id"]
-            task = get_object_or_404(Task, pk=task_id)
+            task = get_object_or_404(
+                Task.objects.filter(owner=request.user), pk=task_id
+            )
             comm_id = request.POST["comm_id"]
 
             verify_key = request.POST["verify_key"]

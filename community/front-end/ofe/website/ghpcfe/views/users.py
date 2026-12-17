@@ -21,7 +21,7 @@ from django.views import generic
 from ..models import User
 from ..serializers import UserSerializer
 from ..forms import UserUpdateForm, UserAdminUpdateForm
-from ..permissions import SuperUserRequiredMixin
+from ..permissions import SuperUserRequiredMixin, is_cluster_admin
 
 
 # list views
@@ -92,5 +92,12 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
     """Custom ModelViewSet for User model"""
 
     permission_classes = (IsAuthenticated,)
-    queryset = User.objects.all().order_by("username")
     serializer_class = UserSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        if not getattr(user, "is_authenticated", False):
+            return User.objects.none()
+        if is_cluster_admin(user):
+            return User.objects.all().order_by("username")
+        return User.objects.filter(pk=user.pk)

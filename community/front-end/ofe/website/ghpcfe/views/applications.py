@@ -43,7 +43,11 @@ from ..models import Cluster
 from ..models import CustomInstallationApplication
 from ..models import SpackApplication
 from ..models import ContainerApplication
-from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    filter_applications_for_user,
+    is_cluster_admin,
+)
 from ..serializers import ApplicationSerializer
 from .view_utils import GCSFile
 from .view_utils import StreamingFileView
@@ -86,12 +90,16 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
 
     def get_context_data(self, *args, **kwargs):
         loading = 0
-        for application in Application.objects.all():
+        apps = getattr(self, "object_list", None)
+        if apps is None:
+            apps = self.get_queryset()
+        for application in apps:
             if application.status in ["p", "q", "i"]:
                 loading = 1
                 break
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "application"
         short_status_messages = {
             "n": "Newly configured",
@@ -113,10 +121,9 @@ class ApplicationDetailView(LoginRequiredMixin, generic.DetailView):
     template_name = "application/detail.html"
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        if is_cluster_admin(self.request.user):
-            return qs
-        return qs.filter(cluster__authorised_users=self.request.user).distinct()
+        return filter_applications_for_user(
+            super().get_queryset(), self.request.user
+        )
 
     def get_template_names(self):
         logger.debug(
@@ -177,7 +184,7 @@ class ApplicationDetailView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class ApplicationCreateSelectView(LoginRequiredMixin, generic.ListView):
+class ApplicationCreateSelectView(ClusterAdminRequiredMixin, generic.ListView):
     """Custom view to select application install types"""
 
     model = Cluster
@@ -208,7 +215,7 @@ class ApplicationCreateSelectView(LoginRequiredMixin, generic.ListView):
         )
 
 
-class ApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class ApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """Custom CreateView for Application model"""
 
     success_url = reverse_lazy("applications")
@@ -235,7 +242,7 @@ class ApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return HttpResponseRedirect(self.get_success_url())
 
 
-class CustomInstallationApplicationCreateView(LoginRequiredMixin, generic.CreateView):  # pylint: disable=line-too-long
+class CustomInstallationApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):  # pylint: disable=line-too-long
     """CreateView for Custom Installation of Application"""
 
     template_name = "application/custom_install_create_form.html"
@@ -273,7 +280,7 @@ class CustomInstallationApplicationCreateView(LoginRequiredMixin, generic.Create
         return HttpResponseRedirect(self.get_success_url())
 
 
-class SpackApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class SpackApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """Custom CreateView for Application model"""
 
     # success_url = reverse_lazy('applications'})
@@ -322,7 +329,7 @@ class SpackApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return HttpResponseRedirect(self.get_success_url())
 
 
-class ContainerApplicationCreateView(LoginRequiredMixin, generic.CreateView):
+class ContainerApplicationCreateView(ClusterAdminRequiredMixin, generic.CreateView):
     """CreateView for Containerised Applications"""
 
     template_name = "application/container_create_form.html"
@@ -369,7 +376,7 @@ class ContainerApplicationCreateView(LoginRequiredMixin, generic.CreateView):
         return reverse("application-detail", kwargs={"pk": self.object.pk})
 
 
-class ApplicationUpdateView(LoginRequiredMixin, generic.UpdateView):
+class ApplicationUpdateView(ClusterAdminRequiredMixin, generic.UpdateView):
     """Custom UpdateView for Application model"""
 
     model = Application
@@ -385,7 +392,7 @@ class ApplicationUpdateView(LoginRequiredMixin, generic.UpdateView):
         return reverse_lazy("application-detail", kwargs={"pk": self.object.pk})
 
 
-class ApplicationDeleteView(LoginRequiredMixin, generic.DeleteView):
+class ApplicationDeleteView(ClusterAdminRequiredMixin, generic.DeleteView):
     """Custom DeleteView for Application model"""
 
     model = Application
@@ -449,12 +456,16 @@ class ApplicationLogView(ClusterAdminRequiredMixin, generic.DetailView):
 # For APIs
 
 
-class ApplicationViewSet(viewsets.ModelViewSet):
-    """Custom ModelViewSet for Application model"""
+class ApplicationViewSet(viewsets.ReadOnlyModelViewSet):
+    """Custom ReadOnlyModelViewSet for Application model"""
 
     permission_classes = (IsAuthenticated,)
-    queryset = Application.objects.all().order_by("name")
     serializer_class = ApplicationSerializer
+
+    def get_queryset(self):
+        return filter_applications_for_user(
+            Application.objects.all(), self.request.user
+        ).order_by("name")
 
 
 class SpackPackageViewSet(viewsets.ViewSet):
@@ -476,7 +487,7 @@ class SpackPackageViewSet(viewsets.ViewSet):
 # Other supporting views
 
 
-class BackendCustomAppInstall(LoginRequiredMixin, generic.View):
+class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch a custom app installation"""
 
     def get(self, request, pk):
@@ -539,7 +550,7 @@ class BackendCustomAppInstall(LoginRequiredMixin, generic.View):
         )
 
 
-class BackendSpackInstall(LoginRequiredMixin, generic.View):
+class BackendSpackInstall(ClusterAdminRequiredMixin, generic.View):
     """Backend logic to launch app installation via Spack"""
 
     def get(self, request, pk):
