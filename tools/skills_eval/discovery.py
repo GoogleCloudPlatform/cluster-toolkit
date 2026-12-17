@@ -115,7 +115,7 @@ def resolve_changed_skills_detailed(
     community_root_abs, community_prefix = _dir_prefix(community_dir, root, "community/skills/")
 
     def _git_q(gargs: List[str]) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run(["git", *gargs], cwd=root, capture_output=True, text=True, check=False)
+        return subprocess.run(["git", *gargs], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
 
     base_p, head_p = _git_q(["rev-parse", "--verify", f"{ref}^{{commit}}"]), _git_q(["rev-parse", "--verify", "HEAD^{commit}"])
     if base_p.returncode != 0 or head_p.returncode != 0 or base_p.stdout.strip() == head_p.stdout.strip():

@@ -19,9 +19,11 @@ facade over six modules:
    `discover_all_skills`), `--changed-from` git-diff target selection (`resolve_changed_skills`,
    `resolve_changed_skills_detailed`), and `gcluster` prerequisite detection (`skills_need_gcluster`).
 4. [`live_backend.py`](live_backend.py) and [`shims/`](shims/) - isolated `git worktree` execution,
-   command wrapper and read-only `command_safety.py` installation, deterministic workspace and trace
-   checks (`no_tracked_template_edits`, `skill_triggering`, `no_tf_read`, `no_generated_file_edits`,
-   `ai_assisted_tag`, `blueprint_reexpand`, `script_validators`), and read-only Gemini judge grading.
+   multi-root skill overlay and worktree `.gemini/`/`.mcp.json` cleanup, upfront refusal of
+   community `live_setup`/`script_validators`, command wrapper and read-only `command_safety.py`
+   installation, deterministic workspace and trace checks (`no_tracked_template_edits`,
+   `skill_triggering`, `no_tf_read`, `no_generated_file_edits`, `ai_assisted_tag`,
+   `blueprint_reexpand`, `script_validators`), and read-only Gemini judge grading.
 5. [`plan_parser.py`](plan_parser.py) - offline self-consistency backend (`MockEvaluatorBackend`)
    and `[PROPOSED REMEDIATION PLAN]` confirmation and bypass checks (`verify_assertions`).
 6. [`reporting.py`](reporting.py) - parallel case orchestration (`evaluate_skill`) and
