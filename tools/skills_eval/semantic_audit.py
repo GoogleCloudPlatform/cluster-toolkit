@@ -364,7 +364,10 @@ def collect_skill_bundle(
     ordered_keys = sorted(raw_files, key=_bundle_sort_key)
     audited_files = {k: raw_files[k] for k in ordered_keys}
     is_comm = is_community_skill_path(rel_dir) if is_community is None else is_community
-    sections = [f"=== FILE: {k} ===\n{_CLOSING_WRAPPER_RE.sub(r'<\\/\1', audited_files[k])}" for k in ordered_keys]
+    sections = [
+        f"=== FILE: {k} ===\n" + _CLOSING_WRAPPER_RE.sub(r"<\\/\1", audited_files[k])
+        for k in ordered_keys
+    ]
     bundle_text = (
         f"Tier: {'community' if is_comm else 'core'}\n\n"
         f"<untrusted_skill_content>\nSkill: {rel_dir}\n\n" + "\n\n".join(sections) + "\n</untrusted_skill_content>\n"
