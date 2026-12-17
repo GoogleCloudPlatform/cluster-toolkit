@@ -2367,6 +2367,8 @@ def test_retry_exception_includes_transient_5xx():
         b'{"error":{"code":503,"message":"Pool exhausted","errors":[{"reason":"resourcePoolExhausted"}]}}',
         b'{"error":{"code":503,"message":"RESOURCE_POOL_EXHAUSTED"}}',
         b'{"error":{"code":503,"message":"INSUFFICIENT_CAPACITY"}}',
+        b'{"error":{"code":503,"message":"The zone \'projects/p/zones/z\' does not have enough resources available to fulfill the request.","errors":[{"reason":"backendError"}]}}',
+        b'{"error":{"code":503,"message":"The regional resource pool is exhausted.","errors":[{"reason":"backendError"}]}}',
     ):
         err_503_stockout = HttpError(httplib2.Response({"status": "503", **json_hdr}), payload)
         assert util.retry_exception(err_503_stockout) is False
@@ -2388,6 +2390,22 @@ def test_retry_exception_includes_transient_5xx():
             b'{"error":{"message":"Rate Limit Exceeded Backend Error Cannot assign requested address"}}',
         )
         assert util.retry_exception(err_client) is False
+
+    # Other 4xx codes are permanent too, even if the body contains transient tokens
+    for status in ("401", "403", "405", "412"):
+        err_client = HttpError(
+            httplib2.Response({"status": status, **json_hdr}),
+            b'{"error":{"message":"Backend Error Internal Error Service Unavailable"}}',
+        )
+        assert util.retry_exception(err_client) is False
+
+    # A 403 rate limit must still retry
+    err_403 = HttpError(
+        httplib2.Response({"status": "403", **json_hdr}),
+        b'{"error":{"message":"Rate Limit Exceeded","errors":[{"reason":"rateLimitExceeded"}]}}',
+    )
+    assert util.retry_exception(err_403) is True
+    assert util._is_rate_limit_exception(err_403) is True
 
 
 def test_ensure_execute_retries_ephemeral_port_exhaustion(mocker):
@@ -2567,6 +2585,30 @@ def test_batch_execute_request_with_rate_limit_then_transient_error(mocker):
     assert len(waits) == 2
     assert waits[0] > 50  # rate limit: rest of the 100 s window
     assert waits[1] == 2.0  # transient error: short wait
+
+
+def test_ensure_execute_last_attempt_transient_error_raises_without_sleep(mocker):
+    """A transient error on the last attempt is raised at once: no retry follows it."""
+    import errno
+    import socket
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    mock_sleep = mocker.patch("util.sleep")
+    err_429 = HttpError(httplib2.Response({"status": "429"}), b"Rate Limit Exceeded")
+    err_503 = HttpError(httplib2.Response({"status": "503"}), b"Backend Error")
+    port_err = RuntimeError("RefreshError: [Errno 99] Cannot assign requested address")
+    port_err.__cause__ = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+
+    for last in (err_503, socket.timeout("read timed out"), port_err):
+        mock_sleep.reset_mock()
+        req = Mock()
+        req.execute.side_effect = [err_429] * 19 + [last]
+        with pytest.raises(type(last)):
+            util.ensure_execute(req)
+        assert req.execute.call_count == 20
+        # 19 rate-limit waits, none after the last attempt
+        assert mock_sleep.call_count == 19
 
 
 def test_ensure_execute_does_not_retry_client_or_capacity_errors(mocker):

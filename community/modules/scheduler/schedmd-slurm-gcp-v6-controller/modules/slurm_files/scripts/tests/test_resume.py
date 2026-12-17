@@ -2259,8 +2259,10 @@ def test_resume_mig_nodes_member_already_exists_preserves_live_vm(
     resume.resume_mig_nodes(["c-n-0", "c-n-1"], excl_job_id=None, lkp=util.Lookup(cfg))
   mock_suspend.assert_not_called()
   mock_handle_failure.assert_not_called()
-  retry_call = mock_compute.regionInstanceGroupManagers().createInstances.call_args_list[-1]
+  first_call, retry_call = mock_compute.regionInstanceGroupManagers().createInstances.call_args_list
   assert retry_call.kwargs["body"]["instances"] == [{"name": "c-n-1"}]
+  # the retry is a new request, so it must not reuse the first requestId
+  assert retry_call.kwargs["requestId"] != first_call.kwargs["requestId"]
 
   # 3. Exclusive partial batch: retry of c-n-1 fails with stockout -> cleanup ONLY c-n-1,
   #    downgrade c-n-0 to IGNORE (never power_down) and REQUEUE c-n-1
@@ -2711,3 +2713,12 @@ def test_resume_mig_nodes_skips_template_patch_when_proactive(
 
   mock_compute.regionInstanceGroupManagers().patch.assert_called_once()
   mock_compute.regionInstanceGroupManagers().createInstances.assert_called_once()
+
+
+@unittest.mock.patch("resume.log_api_request")
+@unittest.mock.patch("resume.lookup")
+def test_create_placement_request_sets_request_id(mock_lookup, mock_log):
+  resume.create_placement_request("pg-0", "us-central1", None, None)
+  kwargs = mock_lookup().compute.resourcePolicies().insert.call_args.kwargs
+  # a requestId lets GCE ignore the duplicate if ensure_execute sends the request again
+  assert str(uuid.UUID(kwargs["requestId"])) == kwargs["requestId"]

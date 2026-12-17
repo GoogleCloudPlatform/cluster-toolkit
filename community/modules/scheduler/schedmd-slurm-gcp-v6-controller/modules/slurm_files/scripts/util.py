@@ -1596,11 +1596,18 @@ def retry_exception(exc) -> bool:
         "resourcepoolexhausted",
         "resource_pool_exhausted",
         "vm_min_count_not_reached",
+        "does not have enough resources available",
+        "resource pool is exhausted",
     )
     if any(tok in msg_lower for tok in non_retryable_capacity):
         return False
 
-    if status in (429, 500, 502, 503, 504):
+    if status is not None and 400 <= status < 500:
+        # A 4xx is permanent, except a rate limit (429, or 403 with rate-limit text).
+        if status == 429:
+            return True
+        return status == 403 and any(err in msg for err in _RATE_LIMIT_ERRORS)
+    if status in (500, 502, 503, 504):
         return True
     return any(err in msg for err in _RATE_LIMIT_ERRORS + _TRANSIENT_RETRY_ERRORS)
 
@@ -1622,7 +1629,7 @@ def ensure_execute(request):
                 if delay > 0:
                     sleep(delay)
                 continue
-            if transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
                 raise
             delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
             transient_retries += 1
@@ -1632,7 +1639,7 @@ def ensure_execute(request):
 
         except socket.timeout as e:
             last_exc = e
-            if transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
                 raise
             delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
             transient_retries += 1
@@ -1643,7 +1650,7 @@ def ensure_execute(request):
         except Exception as e:
             if _is_ephemeral_port_exhaustion(e):
                 last_exc = e
-                if transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
                     raise
                 delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
                 transient_retries += 1

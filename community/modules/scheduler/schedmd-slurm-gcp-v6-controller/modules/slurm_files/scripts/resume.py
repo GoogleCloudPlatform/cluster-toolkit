@@ -1492,7 +1492,11 @@ def create_placement_request(pg_name: str, region: str, max_distance: Optional[i
         }
     
     request = lookup().compute.resourcePolicies().insert(
-        project=lookup().project, region=region, body=config
+        project=lookup().project,
+        region=region,
+        body=config,
+        # Same requestId on a re-send by ensure_execute, so GCE ignores the duplicate.
+        requestId=str(uuid.uuid4()),
     )
 
     log_api_request(request)
