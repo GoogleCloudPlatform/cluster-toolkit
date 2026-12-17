@@ -34,6 +34,7 @@ def create_vpc(vpc: VirtualNetwork) -> None:
     if not target_dir.parent.is_dir():
         target_dir.parent.mkdir(parents=True)
     shutil.copytree(_tf_source_dir_for_vpc("GCP"), target_dir)
+    target_dir.chmod(0o700)
 
     # point Terraform at the shared state bucket before any init runs
     utils.write_backend_tf(

@@ -24,6 +24,7 @@ import re
 import secrets
 import shlex
 import socket
+import stat
 import subprocess
 from pathlib import Path
 import shutil
@@ -100,8 +101,8 @@ def escape_bp_expr(value):
     return _BP_EXPR_RE.sub(lambda m: m.group(1) * 2 + r"\$(", text)
 
 
-def write_credentials_file(path, content):
-    """Write credential data to path with owner-only (0600) permissions."""
+def write_private_file(path, content):
+    """Write sensitive file content to path with owner-only (0600) permissions."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
@@ -112,6 +113,114 @@ def write_credentials_file(path, content):
         raise
     with fp:
         fp.write(content)
+
+
+def write_credentials_file(path, content):
+    """Write credential data to path with owner-only (0600) permissions."""
+    write_private_file(path, content)
+
+
+_EXTRA_PRIVATE_FILES = {
+    "cluster": ("cluster.yaml",),
+}
+
+_WEBSITE_PRIVATE_FILES = (
+    "db.sqlite3",
+    "db.sqlite3-wal",
+    "db.sqlite3-shm",
+    "db.sqlite3-journal",
+)
+
+
+def _tighten_private_file(target, flags, dir_fd=None, display_path=None):
+    fd = None
+    try:
+        fd = os.open(target, flags, dir_fd=dir_fd)
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o077):
+            os.fchmod(fd, 0o600)
+    except FileNotFoundError:
+        return
+    except OSError as err:
+        logger.warning(
+            "Failed to tighten permissions on %s: %s",
+            display_path if display_path is not None else target,
+            err,
+        )
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_and_tighten_dir(path, dir_flags):
+    dir_fd = os.open(path, dir_flags)
+    try:
+        if stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+            os.fchmod(dir_fd, 0o700)
+        return dir_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+def tighten_existing_private_files(base_dir):
+    """Tighten permissions on existing private dirs (0700) and config/DB/credential files (0600)."""
+    root = Path(base_dir)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for kind, template in TERRAFORM_STATE_PREFIXES.items():
+        subdir, pattern = template.format(id="*").split("/", 1)
+        filenames = (
+            "cloud_credentials",
+            "terraform.tfstate.premigration",
+        ) + _EXTRA_PRIVATE_FILES.get(kind, ())
+        parent = root / subdir
+        if parent.is_symlink() or not parent.is_dir():
+            continue
+        try:
+            os.close(_open_and_tighten_dir(parent, dir_flags))
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            logger.warning(
+                "Failed to tighten permissions on %s: %s", parent, err
+            )
+            continue
+        for entry in parent.glob(pattern):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            dir_fd = None
+            try:
+                dir_fd = _open_and_tighten_dir(entry, dir_flags)
+                for filename in filenames:
+                    _tighten_private_file(
+                        filename,
+                        flags,
+                        dir_fd=dir_fd,
+                        display_path=entry / filename,
+                    )
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                logger.warning(
+                    "Failed to tighten permissions on %s: %s", entry, err
+                )
+            finally:
+                if dir_fd is not None:
+                    os.close(dir_fd)
+
+    website_dir = root / "website"
+    if not website_dir.is_symlink() and website_dir.is_dir():
+        for filename in _WEBSITE_PRIVATE_FILES:
+            _tighten_private_file(website_dir / filename, flags)
 
 
 # Terraform state prefixes by resource kind, placed under this database's

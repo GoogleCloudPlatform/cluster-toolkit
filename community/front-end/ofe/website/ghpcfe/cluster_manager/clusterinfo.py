@@ -358,8 +358,7 @@ class ClusterInfo:
             project: {self.cluster.project_id}
             """
 
-            with yaml_file.open("w") as f:
-                f.write(rendered_yaml)
+            utils.write_private_file(yaml_file, rendered_yaml)
             
             self.use_containers = use_containers
 
