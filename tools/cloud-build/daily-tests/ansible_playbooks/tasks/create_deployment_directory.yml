@@ -50,23 +50,25 @@
     chdir: "{{ workspace }}"
   no_log: "{{ no_log_deployment_vars | default(false) | bool }}"
 
-- name: Compress Blueprint
-  when: state_bucket | length > 0
-  ansible.builtin.command:
-    cmd: tar -czf "{{ deployment_name }}.tgz" "{{ deployment_name }}"
-    creates: "{{ workspace }}/{{ deployment_name }}.tgz"
-    chdir: "{{ workspace }}"
-  tags:
-  - skip_ansible_lint
+- name: Archive and upload deployment directory
+  when:
+  - state_bucket | length > 0
+  - not (no_log_deployment_vars | default(false, true) | bool)
+  block:
+  - name: Compress Blueprint
+    ansible.builtin.command:
+      cmd: tar -czf "{{ deployment_name }}.tgz" "{{ deployment_name }}"
+      creates: "{{ workspace }}/{{ deployment_name }}.tgz"
+      chdir: "{{ workspace }}"
+    tags:
+    - skip_ansible_lint
 
-- name: Uploading deployment
-  when: state_bucket | length > 0
-  ansible.builtin.command:
-    cmd: gcloud storage cp "{{ deployment_name }}.tgz" "gs://{{ state_bucket }}/{{ test_name }}/"
-    chdir: "{{ workspace }}"
-  changed_when: True
+  - name: Uploading deployment
+    ansible.builtin.command:
+      cmd: gcloud storage cp "{{ deployment_name }}.tgz" "gs://{{ state_bucket }}/{{ test_name }}/"
+      chdir: "{{ workspace }}"
+    changed_when: true
 
-- name: Print download command
-  when: state_bucket | length > 0
-  ansible.builtin.debug:
-    msg: gcloud storage cp gs://{{ state_bucket }}/{{ test_name }}/{{ deployment_name }}.tgz .
+  - name: Print download command
+    ansible.builtin.debug:
+      msg: gcloud storage cp gs://{{ state_bucket }}/{{ test_name }}/{{ deployment_name }}.tgz .
