@@ -135,6 +135,14 @@ def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
     mp.mount_path = "/data/shared"
     mp.export.filesystem.hostname_or_ip = "10.0.0.2"
     mp.export.export_name = "/export"
-    script = _render_startup_script(tmp_path, None, mount_points=[mp])
+    mp_spaces = mock.Mock()
+    mp_spaces.workbench.id = 1
+    mp_spaces.mount_path = "/data/my shared dir"
+    mp_spaces.export.filesystem.hostname_or_ip = "10.0.0.2"
+    mp_spaces.export.export_name = "/export two"
+    script = _render_startup_script(tmp_path, None, mount_points=[mp, mp_spaces])
     assert "chmod 1777 /data/shared" in script
+    assert "chmod 1777 '/data/my shared dir'" in script
+    assert "mkdir -p '/data/my shared dir'" in script
+    assert "mount '10.0.0.2:/export two' '/data/my shared dir'" in script
     assert "chmod 777 " not in script

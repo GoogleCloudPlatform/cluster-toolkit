@@ -159,7 +159,7 @@ spec:
           SPDX-License-Identifier: Apache-2.0\n\nset -euo pipefail\n\n# Assume env
           contains:\n# SOCKET - Named socket to read from\n\nmkdir -v -p \"$(dirname
           \"$SOCKET\")\"\nrm -f \"$SOCKET\"\nif ! [ -f \"$SOCKET\" ]; then\n\tmkfifo
-          -m 0666 \"$SOCKET\"\nfi\nwhile IFS=\"\" read data; do\n\techo $data\ndone
+          -m 0666 \"$SOCKET\"\nfi\nwhile IFS=\"\" read data; do\n\techo \"$data\"\ndone
           <\"$SOCKET\"\n"
         env:
         - name: SOCKET
