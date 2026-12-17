@@ -157,6 +157,14 @@ class _StubQuerySet:
     def exists(self):
         return False if self.none_called else self._exists
 
+    def __or__(self, other):
+        combined = _StubQuerySet(
+            self.items + other.items, exists_val=self._exists or other._exists
+        )
+        combined.filters = self.filters + other.filters
+        combined.args_filters = self.args_filters + other.args_filters
+        return combined
+
     def __iter__(self):
         return iter(self.items)
 
@@ -551,6 +559,46 @@ class JobViewsScopingTests(unittest.TestCase):
             [{"pk": 20}, {"authorised_users": normal}],
         )
         self.assertTrue(captured_cluster_qs[-1].distinct_called)
+
+        # Revoked application access on rerun also raises PermissionDenied
+        self.cluster_filter_result = _StubQuerySet(["c1"], exists_val=True)
+        self.app_base_qs = _StubQuerySet([], exists_val=False)
+        rerun_revoked_app = mod.JobRerunView()
+        rerun_revoked_app.request = types.SimpleNamespace(user=normal)
+        rerun_revoked_app.kwargs = {"job": 77}
+        with self.assertRaises(_PermissionDenied):
+            rerun_revoked_app.get_initial()
+
+        # Authorized job: JobRerunView.form_valid rejects cluster, app, and partition tampering
+        self.app_base_qs = _StubQuerySet(["a1"], exists_val=True)
+        for tampered in (
+            types.SimpleNamespace(
+                cluster_id=999,
+                application_id=10,
+                partition=types.SimpleNamespace(cluster_id=999, machine_type="c2"),
+                save=mock.MagicMock(),
+            ),
+            types.SimpleNamespace(
+                cluster_id=20,
+                application_id=999,
+                partition=types.SimpleNamespace(cluster_id=20, machine_type="c2"),
+                save=mock.MagicMock(),
+            ),
+            types.SimpleNamespace(
+                cluster_id=20,
+                application_id=10,
+                partition=types.SimpleNamespace(cluster_id=999, machine_type="c2"),
+                save=mock.MagicMock(),
+            ),
+        ):
+            rerun_tamper = mod.JobRerunView()
+            rerun_tamper.request = types.SimpleNamespace(user=normal)
+            rerun_tamper.kwargs = {"job": 77}
+            with self.assertRaises(_PermissionDenied):
+                rerun_tamper.form_valid(
+                    types.SimpleNamespace(save=lambda commit=False, obj=tampered: obj)
+                )
+            tampered.save.assert_not_called()
 
     def test_backend_job_run_enforces_owner_and_checks_cluster_before_save(self):
         mod = self._load_jobs()
@@ -1108,18 +1156,28 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
                 )
             )
 
-        # GetContainerImagesView preserves JSON 404 when registry is not accessible
+        # GetContainerImagesView preserves JSON 404 and scopes registry lookup
+        img_filter_calls = []
+        img_get_calls = []
+
         def _missing_get(**kw):
+            img_get_calls.append(kw)
             raise _DoesNotExist()
 
-        reg_qs.filter = lambda **kw: types.SimpleNamespace(
-            distinct=lambda: types.SimpleNamespace(get=_missing_get)
-        )
+        def _track_reg_filter(**kw):
+            img_filter_calls.append(kw)
+            return types.SimpleNamespace(
+                distinct=lambda: types.SimpleNamespace(get=_missing_get)
+            )
+
+        reg_qs.filter = _track_reg_filter
         img_resp = cont_mod.GetContainerImagesView().get(
             types.SimpleNamespace(user=normal), registry_id=999
         )
         self.assertEqual(img_resp.status_code, 404)
         self.assertEqual(img_resp.payload, {"error": "Registry not found"})
+        self.assertEqual(img_filter_calls, [{"cluster__authorised_users": normal}])
+        self.assertEqual(img_get_calls, [{"id": 999}])
 
     def test_workbench_images_vpc_users_scoping_and_mixins(self):
         perms = _load_permissions("ofe_misc_scoping_perms")
@@ -1218,10 +1276,16 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
                 FilesystemExport=type("FilesystemExport", (), {}),
                 FilesystemImpl=type("FilesystemImpl", (), {}),
                 StartupScript=types.SimpleNamespace(
-                    objects=types.SimpleNamespace(all=lambda: _StubQuerySet())
+                    objects=types.SimpleNamespace(
+                        all=lambda: _StubQuerySet(),
+                        filter=lambda **kw: _StubQuerySet().filter(**kw),
+                    )
                 ),
                 Image=types.SimpleNamespace(
-                    objects=types.SimpleNamespace(all=lambda: _StubQuerySet())
+                    objects=types.SimpleNamespace(
+                        all=lambda: _StubQuerySet(),
+                        filter=lambda **kw: _StubQuerySet().filter(**kw),
+                    )
                 ),
                 User=types.SimpleNamespace(
                     objects=types.SimpleNamespace(
@@ -1349,22 +1413,56 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
                 f"{cls.__name__} must require SuperUserRequiredMixin",
             )
 
+        img_list = img_mod.ImagesListView()
+        img_list.request = types.SimpleNamespace(user=normal)
+        scripts_qs, images_qs = img_list.get_queryset()
+        self.assertTrue(scripts_qs.distinct_called)
+        self.assertTrue(images_qs.distinct_called)
+        self.assertEqual(
+            scripts_qs.filters, [{"owner": normal}, {"authorised_users": normal}]
+        )
+        self.assertEqual(
+            images_qs.filters, [{"owner": normal}, {"authorised_users": normal}]
+        )
+
         img_detail = img_mod.ImageDetailView()
+        img_detail.request = types.SimpleNamespace(user=anon)
+        anon_img = types.SimpleNamespace(
+            owner=normal,
+            authorised_users=_StubQuerySet([], exists_val=True),
+        )
+        self.assertFalse(img_detail.is_admin_or_authorized_user(anon_img))
+
         img_detail.request = types.SimpleNamespace(user=superuser)
+        other_auth_calls = []
+
+        def _make_auth_qs(exists_val):
+            qs = _StubQuerySet([], exists_val=exists_val)
+            orig_filter = qs.filter
+
+            def _tracked_filter(*args, **kw):
+                other_auth_calls.append(kw)
+                return orig_filter(*args, **kw)
+
+            qs.filter = _tracked_filter
+            return qs
+
         other_img = types.SimpleNamespace(
             owner=normal,
-            authorised_users=_StubQuerySet([], exists_val=False),
+            authorised_users=_make_auth_qs(False),
         )
         self.assertTrue(img_detail.is_admin_or_authorized_user(other_img))
 
         other_user = _StubUser(pk=99, is_authenticated=True)
         img_detail.request = types.SimpleNamespace(user=other_user)
         self.assertFalse(img_detail.is_admin_or_authorized_user(other_img))
+        self.assertEqual(other_auth_calls[-1], {"pk": other_user.pk})
         authorized_img = types.SimpleNamespace(
             owner=normal,
-            authorised_users=_StubQuerySet([other_user], exists_val=True),
+            authorised_users=_make_auth_qs(True),
         )
         self.assertTrue(img_detail.is_admin_or_authorized_user(authorized_img))
+        self.assertEqual(other_auth_calls[-1], {"pk": other_user.pk})
 
         # VPCViewSet / VirtualSubnetViewSet require ClusterAdminPermission
         self.assertEqual(

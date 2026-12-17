@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 
 def _can_access_image_resource(user, obj):
+    if not getattr(user, "is_authenticated", False):
+        return False
     return (
         is_cluster_admin(user)
         or user == obj.owner
@@ -79,9 +81,11 @@ class ImagesListView(LoginRequiredMixin, generic.ListView):
             authorized_images = Image.objects.filter(authorised_users=self.request.user)
             
             # Combine the owned and authorized objects
-            startup_scripts |= authorized_startup_scripts
-            images |= authorized_images
-            
+            startup_scripts = (
+                startup_scripts | authorized_startup_scripts
+            ).distinct()
+            images = (images | authorized_images).distinct()
+
             return startup_scripts, images
         
     def get_context_data(self, *args, **kwargs):
