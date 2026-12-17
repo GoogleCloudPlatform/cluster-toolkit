@@ -526,12 +526,16 @@ deployment_groups:
               fi
             elif command -v apt-get >/dev/null 2>&1; then
               export DEBIAN_FRONTEND=noninteractive
-              OS_ID="ubuntu"
+              OS_ID="unknown"
               OS_VER="unknown"
               if [[ -r /etc/os-release ]]; then
                 . /etc/os-release
-                OS_ID="${ID:-ubuntu}"
+                OS_ID="${ID:-unknown}"
                 OS_VER="${VERSION_ID:-unknown}"
+              fi
+              if [[ "${OS_ID}" != "ubuntu" ]]; then
+                echo "ERROR: apptainer is not preinstalled and automatic apt-get installation via ppa:apptainer/ppa is only supported on Ubuntu (detected '${OS_ID}'). Use a custom eval_instance_image with apptainer preinstalled (and set eval_instance_image_custom=true)." >&2
+                exit 1
               fi
               DEB_DIR="/home/.ae_debs/${HOSTTYPE:-x86_64}-${OS_ID}-${OS_VER}"
               mkdir -p -m 0755 "${DEB_DIR}"
