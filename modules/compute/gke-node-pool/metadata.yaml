@@ -132,6 +132,7 @@ ghpc:
       trigger: accelerator_network_profile
       trigger_value: "auto-share"
       dependent: machine_type
+      required: true
       pattern: "^(a3-ultragpu-8g(-nolssd)?|a4-highgpu-8g(-lowmem)?|a4x-highgpu-4g(-nolssd)?|ct6e-standard-(1|4|8)t|tpu7x-standard-4t)$"
     error_message: "accelerator_network_profile 'auto-share' is only supported on a3-ultragpu-8g, a3-ultragpu-8g-nolssd, a4-highgpu-8g, a4-highgpu-8g-lowmem, a4x-highgpu-4g, a4x-highgpu-4g-nolssd, ct6e-standard-1t/4t/8t, and tpu7x-standard-4t. Use 'auto' for newer platforms that share the default VPC by default (e.g., a4x-maxgpu-4g-metal, a5x-highgpu-4g-metal) and for a3-highgpu-8g / a3-megagpu-8g."
   - validator: required

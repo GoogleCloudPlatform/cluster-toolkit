@@ -77,7 +77,7 @@ locals {
 
   # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
-    var.machine_type == "a3-ultragpu-8g" ||
+    startswith(var.machine_type, "a3-ultragpu-") ||
     startswith(var.machine_type, "a4-") ||
     startswith(var.machine_type, "a4x-") ||
     startswith(var.machine_type, "a5x-")
