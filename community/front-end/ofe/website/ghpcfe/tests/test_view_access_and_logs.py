@@ -1174,6 +1174,7 @@ class ClusterViewsAccessTests(unittest.TestCase):
         self.assertEqual(kwargs_auth, {"pk": 9})
 
         # InstancePricingViewSet scopes ClusterPartition by user's clusters
+        self.assertEqual(mod.InstancePricingViewSet.lookup_value_regex, r"\d+")
         mod.InstancePricingViewSet().retrieve(types.SimpleNamespace(user=normal), pk=7)
         price_qs, price_kw = self.get_object_or_404_calls[-1]
         self.assertEqual(price_kw, {"pk": 7})

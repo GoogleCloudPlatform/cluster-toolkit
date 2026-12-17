@@ -74,8 +74,9 @@ class BackendAsyncView(generic.View):
             raise exceptions.PermissionDenied
         if is_cluster_admin(user):
             return
-        cluster = Cluster.objects.get(pk=cluster_id)
-        if user not in cluster.authorised_users.all():
+        if not Cluster.objects.filter(
+            pk=cluster_id, authorised_users=user
+        ).exists():
             raise exceptions.PermissionDenied
 
     @sync_to_async

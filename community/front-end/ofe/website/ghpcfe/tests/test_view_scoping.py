@@ -749,9 +749,10 @@ class ApplicationAndAsyncScopingTests(unittest.TestCase):
 
             return _wrapper
 
-        cluster_obj = types.SimpleNamespace(
-            authorised_users=types.SimpleNamespace(all=lambda: auth_users)
-        )
+        def _cluster_filter(**kw):
+            matched = kw.get("pk") == 1 and kw.get("authorised_users") in auth_users
+            return types.SimpleNamespace(exists=lambda: matched)
+
         stubs = {
             "asgiref": _package("asgiref"),
             "asgiref.sync": _module("asgiref.sync", sync_to_async=_sync_to_async),
@@ -790,7 +791,7 @@ class ApplicationAndAsyncScopingTests(unittest.TestCase):
             f"{pkg}.models": _module(
                 f"{pkg}.models",
                 Cluster=types.SimpleNamespace(
-                    objects=types.SimpleNamespace(get=lambda pk: cluster_obj)
+                    objects=types.SimpleNamespace(filter=_cluster_filter)
                 ),
                 Task=types.SimpleNamespace(
                     objects=types.SimpleNamespace(
@@ -831,6 +832,8 @@ class ApplicationAndAsyncScopingTests(unittest.TestCase):
         asyncio.run(bv.test_user_access_to_cluster(admin, 1))
         auth_users.append(normal)
         asyncio.run(bv.test_user_access_to_cluster(normal, 1))
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(bv.test_user_access_to_cluster(normal, 999))
 
 
 class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):

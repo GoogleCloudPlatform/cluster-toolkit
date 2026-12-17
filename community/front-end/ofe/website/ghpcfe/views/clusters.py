@@ -979,6 +979,7 @@ class InstancePricingViewSet(viewsets.ViewSet):
 
     permission_classes = (IsAuthenticated,)
     authentication_classes = [SessionAuthentication, TokenAuthentication]
+    lookup_value_regex = r"\d+"
 
     def retrieve(self, request, pk=None):
         partition = get_object_or_404(
