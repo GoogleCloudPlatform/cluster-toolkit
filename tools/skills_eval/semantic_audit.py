@@ -167,26 +167,49 @@ def _resolve_audit_rel_dir(skill_path: str, repo_root: str) -> Tuple[Optional[st
     return rel_posix, ""
 
 
+def _decode_err_snippet(data: Union[bytes, str, None], limit: int = 240) -> str:
+    """Safely decode subprocess or HTTP error output without raising on invalid UTF-8."""
+    if not data:
+        return ""
+    text = data.decode("utf-8", errors="replace") if isinstance(data, (bytes, bytearray)) else str(data)
+    return text.strip()[-limit:]
+
+
+def _run_git_skill_cmd(
+    repo_root: str, skill_rel_dir: str, repo_ref: str, subcmd: Sequence[str], *,
+    error_prefix: str, empty_prefix: str,
+    git_fn: Optional[Callable[[List[str], str], subprocess.CompletedProcess[bytes]]] = None,
+) -> Tuple[Optional[bytes], str, str, str]:
+    """Validate git ref/path and run a literal-pathspec git command returning raw stdout bytes."""
+    ref, rel = (repo_ref or "").strip(), _normalize_rel_path(skill_rel_dir).rstrip("/")
+    if not _SAFE_REF_RE.match(ref):
+        return None, ref, rel, f"invalid git ref '{repo_ref}'"
+    if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
+        return None, ref, rel, f"invalid skill relative path '{skill_rel_dir}'"
+    runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=60, check=False))
+    try:
+        res = runner(["--literal-pathspecs", *subcmd, ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, ref, rel, f"{error_prefix} for '{rel}' at '{ref}': {e}"
+    if res.returncode != 0 or not res.stdout:
+        detail = _decode_err_snippet(res.stderr)
+        return None, ref, rel, f"{empty_prefix} '{rel}' at ref '{ref}'" + (f": {detail}" if detail else "")
+    return res.stdout, ref, rel, ""
+
+
 def _list_git_tree_entries(
     repo_root: str, skill_rel_dir: str, repo_ref: str = "HEAD", *,
     git_fn: Optional[Callable[[List[str], str], subprocess.CompletedProcess[bytes]]] = None,
 ) -> Tuple[Optional[Dict[str, str]], str]:
     """List regular git blob OIDs under skill_rel_dir at repo_ref; reject symlinks and gitlinks."""
-    ref, rel = (repo_ref or "").strip(), _normalize_rel_path(skill_rel_dir).rstrip("/")
-    if not _SAFE_REF_RE.match(ref):
-        return None, f"invalid git ref '{repo_ref}'"
-    if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
-        return None, f"invalid skill relative path '{skill_rel_dir}'"
-    runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False))
-    try:
-        res = runner(["--literal-pathspecs", "ls-tree", "-r", "-z", ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
-    except OSError as e:
-        return None, f"git ls-tree failed for '{rel}' at '{ref}': {e}"
-    if res.returncode != 0 or not res.stdout:
-        detail = (res.stderr or b"").decode("utf-8", errors="replace").strip()[-240:]
-        return None, f"could not inspect git tree for '{rel}' at ref '{ref}'" + (f": {detail}" if detail else "")
+    stdout, ref, rel, err = _run_git_skill_cmd(
+        repo_root, skill_rel_dir, repo_ref, ("ls-tree", "-r", "-z"),
+        error_prefix="git ls-tree failed", empty_prefix="could not inspect git tree for", git_fn=git_fn,
+    )
+    if err or stdout is None:
+        return None, err
     entries: Dict[str, str] = {}
-    for rec in res.stdout.split(b"\x00"):
+    for rec in stdout.split(b"\x00"):
         if not rec:
             continue
         meta_b, sep, path_b = rec.partition(b"\t")
@@ -219,20 +242,11 @@ def export_skill_at_ref(
     git_fn: Optional[Callable[[List[str], str], subprocess.CompletedProcess[bytes]]] = None,
 ) -> Tuple[Optional[bytes], str]:
     """Export skill_rel_dir from repo_ref as raw tar bytes via git archive."""
-    ref, rel = (repo_ref or "").strip(), _normalize_rel_path(skill_rel_dir).rstrip("/")
-    if not _SAFE_REF_RE.match(ref):
-        return None, f"invalid git ref '{repo_ref}'"
-    if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
-        return None, f"invalid skill relative path '{skill_rel_dir}'"
-    runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False))
-    try:
-        res = runner(["--literal-pathspecs", "archive", "--format=tar", ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
-    except OSError as e:
-        return None, f"git archive failed for '{rel}' at '{ref}': {e}"
-    if res.returncode != 0 or not res.stdout:
-        detail = (res.stderr or b"").decode("utf-8", errors="replace").strip()[-240:]
-        return None, f"could not export '{rel}' at ref '{ref}'" + (f": {detail}" if detail else "")
-    return res.stdout, ""
+    stdout, _ref, _rel, err = _run_git_skill_cmd(
+        repo_root, skill_rel_dir, repo_ref, ("archive", "--format=tar"),
+        error_prefix="git archive failed", empty_prefix="could not export", git_fn=git_fn,
+    )
+    return (None, err) if (err or stdout is None) else (stdout, "")
 
 
 def collect_skill_bundle(
@@ -359,12 +373,15 @@ def get_access_token(
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError):
         pass
     try:
-        proc = subprocess.run(["gcloud", "auth", "application-default", "print-access-token"], capture_output=True, text=True, timeout=15, check=False)
+        proc = subprocess.run(
+            ["gcloud", "auth", "application-default", "print-access-token"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False,
+        )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise RuntimeError(f"failed to obtain GCP access token via gcloud ADC: {e}") from e
     tok = (proc.stdout or "").strip()
     if proc.returncode != 0 or not tok:
-        detail = (proc.stderr or "").strip()[-200:]
+        detail = _decode_err_snippet(proc.stderr, limit=200)
         raise RuntimeError("failed to obtain GCP access token from metadata server or gcloud ADC" + (f": {detail}" if detail else ""))
     return tok
 
@@ -440,7 +457,7 @@ def call_vertex_generate_content(
         except urllib.error.HTTPError as e:
             err_body = ""
             try:
-                err_body = e.read().decode("utf-8", errors="replace").strip()[-200:]
+                err_body = _decode_err_snippet(e.read(), limit=200)
             except Exception:  # noqa: BLE001
                 pass
             last_err = f"Vertex AI HTTP {e.code}" + (f": {err_body}" if err_body else "")
