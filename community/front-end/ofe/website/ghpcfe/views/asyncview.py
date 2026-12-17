@@ -26,7 +26,8 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import IsAuthenticated
 
-from ..models import Cluster, Role, Task
+from ..models import Cluster, Task
+from ..permissions import is_cluster_admin
 from ..serializers import TaskSerializer
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ class BackendAsyncView(generic.View):
 
     @sync_to_async
     def test_user_is_cluster_admin(self, user):
-        if Role.CLUSTERADMIN not in [x.id for x in user.roles.all()]:
+        if not is_cluster_admin(user):
             raise exceptions.PermissionDenied
 
     @sync_to_async

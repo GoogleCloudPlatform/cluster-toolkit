@@ -22,6 +22,10 @@ from django.urls import reverse
 from django.urls import reverse_lazy
 from django.views import generic
 from rest_framework import viewsets
+from rest_framework.authentication import (
+    SessionAuthentication,
+    TokenAuthentication,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -39,6 +43,7 @@ from ..models import Cluster
 from ..models import CustomInstallationApplication
 from ..models import SpackApplication
 from ..models import ContainerApplication
+from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
 from ..serializers import ApplicationSerializer
 from .view_utils import GCSFile
 from .view_utils import StreamingFileView
@@ -55,7 +60,7 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        if self.request.user.has_admin_role():
+        if is_cluster_admin(self.request.user):
             pass
         else:
             wanted_items = set()
@@ -101,11 +106,17 @@ class ApplicationListView(LoginRequiredMixin, generic.ListView):
         return context
 
 
-class ApplicationDetailView(generic.DetailView):
+class ApplicationDetailView(LoginRequiredMixin, generic.DetailView):
     """Custom DetailView for Application model"""
 
     model = Application
     template_name = "application/detail.html"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if is_cluster_admin(self.request.user):
+            return qs
+        return qs.filter(cluster__authorised_users=self.request.user).distinct()
 
     def get_template_names(self):
         logger.debug(
@@ -118,9 +129,7 @@ class ApplicationDetailView(generic.DetailView):
         return super().get_template_names()
 
     def get_context_data(self, **kwargs):
-        admin_view = 0
-        if self.request.user.has_admin_role():
-            admin_view = 1
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
 
         context = super().get_context_data(**kwargs)
 
@@ -389,7 +398,7 @@ class ApplicationDeleteView(LoginRequiredMixin, generic.DeleteView):
         return context
 
 
-class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
+class ApplicationLogFileView(ClusterAdminRequiredMixin, StreamingFileView):
     """View for application installation logs"""
 
     bucket = utils.load_config()["server"]["gcs_bucket"]
@@ -421,7 +430,7 @@ class ApplicationLogFileView(LoginRequiredMixin, StreamingFileView):
         return self._create_file_info_object(entry, *[bucket_prefix])
 
 
-class ApplicationLogView(LoginRequiredMixin, generic.DetailView):
+class ApplicationLogView(ClusterAdminRequiredMixin, generic.DetailView):
     """View to display application log files"""
 
     model = Application
@@ -448,8 +457,11 @@ class ApplicationViewSet(viewsets.ModelViewSet):
     serializer_class = ApplicationSerializer
 
 
-class SpackPackageViewSet(LoginRequiredMixin, viewsets.ViewSet):
+class SpackPackageViewSet(viewsets.ViewSet):
     """Download a list of Spack packages available"""
+
+    permission_classes = (IsAuthenticated,)
+    authentication_classes = [SessionAuthentication, TokenAuthentication]
 
     def list(self, request):
         return Response(spack.get_package_list())

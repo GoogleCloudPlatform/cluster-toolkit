@@ -204,7 +204,8 @@ class FilesystemImportView(SuperUserRequiredMixin, CreateView):
         self.object.save()
 
         export = FilesystemExport(
-            filesystem=self.object, export_name=form.data["share_name"]
+            filesystem=self.object,
+            export_name=form.cleaned_data["share_name"],
         )
         export.save()
 
@@ -233,7 +234,7 @@ class FilesystemImportUpdateView(SuperUserRequiredMixin, UpdateView):
         self.object = form.save()
 
         export = self.object.exports.first()
-        export.export_name = form.data["share_name"]
+        export.export_name = form.cleaned_data["share_name"]
         export.save()
 
         return super().form_valid(form)
@@ -261,7 +262,7 @@ class FilesystemImportDetailView(SuperUserRequiredMixin, generic.DetailView):
 # Other supporting views
 
 
-class FilesystemTFLogView(StreamingFileView):
+class FilesystemTFLogView(SuperUserRequiredMixin, StreamingFileView):
     def get_file_info(self):
         fs_id = self.kwargs.get("pk")
         fs = get_object_or_404(Filesystem, pk=fs_id)

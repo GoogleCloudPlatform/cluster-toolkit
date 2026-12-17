@@ -14,7 +14,6 @@
 """ gcpfilestore.py """
 
 from django.shortcuts import get_object_or_404
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.views import generic
@@ -26,10 +25,11 @@ from ..models import (
     FilesystemExport,
 )
 from ..forms import FilestoreForm
+from ..permissions import SuperUserRequiredMixin
 
 
 # detail views
-class GCPFilestoreFilesystemDetailView(LoginRequiredMixin, generic.DetailView):
+class GCPFilestoreFilesystemDetailView(SuperUserRequiredMixin, generic.DetailView):
     """Custom DetailView for Filestore  model"""
 
     model = GCPFilestoreFilesystem
@@ -45,7 +45,7 @@ class GCPFilestoreFilesystemDetailView(LoginRequiredMixin, generic.DetailView):
         return context
 
 
-class GCPFilestoreFilesystemUpdateView(UpdateView):
+class GCPFilestoreFilesystemUpdateView(SuperUserRequiredMixin, UpdateView):
     """Custom UpdateView for Filestore model"""
 
     model = GCPFilestoreFilesystem
@@ -67,7 +67,7 @@ class GCPFilestoreFilesystemUpdateView(UpdateView):
         self.object.save()
 
         export = self.object.exports.first()
-        export.export_name = form.data["share_name"]
+        export.export_name = form.cleaned_data["share_name"]
         export.save()
 
         return HttpResponseRedirect(self.get_success_url())
@@ -78,7 +78,7 @@ class GCPFilestoreFilesystemUpdateView(UpdateView):
         return context
 
 
-class GCPFilestoreFilesystemCreateView(LoginRequiredMixin, generic.CreateView):
+class GCPFilestoreFilesystemCreateView(SuperUserRequiredMixin, generic.CreateView):
     """Custom view for Filestore creation"""
 
     template_name = "filesystem/filestore_create_form.html"
@@ -111,7 +111,8 @@ class GCPFilestoreFilesystemCreateView(LoginRequiredMixin, generic.CreateView):
         self.object.save()
 
         export = FilesystemExport(
-            filesystem=self.object, export_name=form.data["share_name"]
+            filesystem=self.object,
+            export_name=form.cleaned_data["share_name"],
         )
         export.save()
         return HttpResponseRedirect(self.get_success_url())
