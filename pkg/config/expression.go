@@ -113,12 +113,12 @@ func BlueprintExpressionLiteralToExpression(s string) (Expression, error) {
 		return nil, diag
 	}
 	toks := hclwrite.Tokens{}
-	for _, st := range sToks {
-		if r, ok := roots[st.Range.Start.Byte]; ok && st.Type == hclsyntax.TokenIdent {
-			toks = append(toks, r...)
+	for i, wt := range toWriteTokens(sToks) {
+		if r, ok := roots[sToks[i].Range.Start.Byte]; ok && wt.Type == hclsyntax.TokenIdent {
+			toks = append(toks, withSpacesBefore(r, wt.SpacesBefore)...)
 			continue
 		}
-		toks = append(toks, &hclwrite.Token{Type: st.Type, Bytes: st.Bytes})
+		toks = append(toks, wt)
 	}
 
 	return ParseExpression(string(toks.Bytes()))
@@ -182,11 +182,43 @@ func parseHcl(s string) (hclwrite.Tokens, error) {
 	if diag.HasErrors() {
 		return nil, diag
 	}
+	return toWriteTokens(sToks), nil
+}
+
+// toWriteTokens converts lexer tokens into hclwrite tokens.
+// Whitespace is dropped unless it separates tokens that would be lexed as a single one without it:
+// `var.a - 1` is a subtraction, while `var.a-1` is a reference to the variable `a-1`.
+func toWriteTokens(sToks hclsyntax.Tokens) hclwrite.Tokens {
 	wToks := make(hclwrite.Tokens, len(sToks))
 	for i, st := range sToks {
 		wToks[i] = &hclwrite.Token{Type: st.Type, Bytes: st.Bytes}
+		if i > 0 && sToks[i-1].Range.End.Byte < st.Range.Start.Byte && needSeparator(sToks[i-1].Type, st.Type) {
+			wToks[i].SpacesBefore = 1
+		}
 	}
-	return wToks, nil
+	return wToks
+}
+
+// needSeparator checks if adjacent tokens of given types have to be separated by whitespace.
+// NOTE: HCL identifiers can contain dashes and digits.
+func needSeparator(left, right hclsyntax.TokenType) bool {
+	switch right {
+	case hclsyntax.TokenIdent, hclsyntax.TokenNumberLit:
+		return left == hclsyntax.TokenIdent || left == hclsyntax.TokenNumberLit
+	case hclsyntax.TokenMinus:
+		return left == hclsyntax.TokenIdent
+	}
+	return false
+}
+
+// withSpacesBefore returns a copy of tokens preceded by the given number of spaces.
+func withSpacesBefore(toks hclwrite.Tokens, spaces int) hclwrite.Tokens {
+	if len(toks) == 0 {
+		return toks
+	}
+	first := *toks[0]
+	first.SpacesBefore = spaces
+	return append(hclwrite.Tokens{&first}, toks[1:]...)
 }
 
 // ParseExpression returns Expression
@@ -639,8 +671,8 @@ func replaceTokens(body, old, new hclwrite.Tokens) hclwrite.Tokens {
 			p = hclwrite.Tokens{}
 		}
 		if len(p) == len(old) { // gathered enough tokens
+			r = append(r, withSpacesBefore(new, p[0].SpacesBefore)...)
 			p = hclwrite.Tokens{}
-			r = append(r, new...)
 		}
 	}
 	return append(r, p...)

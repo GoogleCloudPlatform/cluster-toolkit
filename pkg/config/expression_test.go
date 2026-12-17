@@ -142,6 +142,16 @@ echo "Hello $(vars.project_id)"
 		{"$(amber.blue[amber.idx])", "module.amber.blue[module.amber.idx]", false},
 		{"$(pink.lime.0.salmon)", "module.pink.lime.0.salmon", false},
 
+		// Whitespace that separates tokens
+		{"$(vars.green - 1)", "var.green -1", false},
+		{"$(vars.green - vars.blue)", "var.green -var.blue", false},
+		{"$(amber.blue - box.green)", "module.amber.blue -module.box.green", false},
+		{"$(vars.green-blue)", "var.green-blue", false}, // dash is a part of the name
+		{"x$(vars.green - 1)", `"x${var.green -1}"`, false},
+		{"$([for x in vars.green : x if x != 1])", "[for x in var.green:x if x!=1]", false},
+		{"$([for x in amber.blue : x - 1])", "[for x in module.amber.blue:x -1]", false},
+		{"$({for k, v in vars.green : k => v})", "{for k,v in var.green:k=>v}", false},
+
 		// Untranslatable expressions
 		{"$(vars)", "", true},
 		{"$(sleeve)", "", true},
@@ -262,6 +272,8 @@ func TestReplaceTokens(t *testing.T) {
 		{"var.green + var.green", "var.green", "var.blue", "var.blue+var.blue"},
 		{"vars.green + 5", "vars.green", "var.green", "var.green+5"},
 		{"var.green + var.blue", "vars.gold", "var.silver", "var.green+var.blue"},
+		{"[for x in module.green.blue : x]", "module.green.blue", "var.blue_green", "[for x in var.blue_green:x]"},
+		{"module.green.blue - 5", "module.green.blue", "var.blue_green", "var.blue_green -5"},
 	}
 	for _, tc := range tests {
 		t.Run(fmt.Sprintf("s/%s/%s/%s", tc.old, tc.new, tc.body), func(t *testing.T) {
@@ -283,6 +295,24 @@ func TestReplaceTokens(t *testing.T) {
 				t.Errorf("diff (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestEvalSubtraction(t *testing.T) {
+	bp := Blueprint{Vars: NewDict(map[string]cty.Value{
+		"nodes": cty.NumberIntVal(5),
+		"login": cty.NumberIntVal(2),
+	})}
+	v, err := parseBpLit("$(vars.nodes - vars.login - 1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := bp.Eval(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(cty.NumberIntVal(2), got, ctydebug.CmpOptions); diff != "" {
+		t.Errorf("diff (-want +got):\n%s", diff)
 	}
 }
 

@@ -130,6 +130,22 @@ func TestPartialEval(t *testing.T) {
 	}
 }
 
+func TestPartialEvalErrorPosition(t *testing.T) {
+	in := MustParseExpression(`[for x in upper(module.m.o) : x]`)
+	_, err := partialEval(in, "upper", &hcl.EvalContext{})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	// The error shows the expression on one line and a caret under the failing call on the next.
+	lines := strings.Split(err.Error(), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("unexpected error format: %q", err)
+	}
+	if at := lines[1][len(lines[2])-1:]; !strings.HasPrefix(at, "upper(") {
+		t.Errorf("caret points at %q, want the call to upper:\n%s", at, err)
+	}
+}
+
 func TestEvalGhpcStage(t *testing.T) {
 	mod := Module{
 		Settings: Dict{}.

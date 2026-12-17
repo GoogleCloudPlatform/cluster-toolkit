@@ -139,7 +139,7 @@ func partialEval(exp Expression, fn string, ctx *hcl.EvalContext) (Expression, e
 
 		var sub Expression
 		var err error
-		offset := len(line) - len(string(tail.Bytes()))
+		offset := len(line) - len(string(tail.Bytes())) + tok.SpacesBefore // point at the name, not the space before it
 		sub, tail, err = trimFunctionCall(tail)
 		if err != nil {
 			return nil, prepareParseHclErr(err, line, offset)
