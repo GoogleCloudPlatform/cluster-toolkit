@@ -32,7 +32,7 @@ class GHPCFEConfig(AppConfig):
 
         try:
             utils.tighten_existing_private_files(utils.load_config()["baseDir"])
-        except Exception as err:  # pylint: disable=broad-except
+        except OSError as err:
             logger.warning(
                 "Skipping startup file permission check: %s", err
             )

@@ -53,19 +53,13 @@ def _package(name, **attrs):
 
 
 def _load_utils(name="ofe_cfg_perms_utils"):
-    stubs = {
-        "google": _package("google"),
-        "google.cloud": _package("google.cloud", storage=mock.MagicMock()),
-        "google.api_core": _package("google.api_core", exceptions=mock.MagicMock()),
-    }
-    with mock.patch.dict(sys.modules, stubs):
-        spec = importlib.util.spec_from_file_location(
-            name, CLUSTER_MANAGER / "utils.py"
-        )
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-        return mod
+    spec = importlib.util.spec_from_file_location(
+        name, CLUSTER_MANAGER / "utils.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _load_settings_in_tempdir(tmpdir, generated_key="generated-secret-key"):
@@ -210,6 +204,7 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
             targets = [
                 base / "clusters" / "cluster_1" / "cloud_credentials",
                 base / "clusters" / "cluster_1" / "cluster.yaml",
+                base / "clusters" / "cluster_1" / "terraform.tfstate.premigration",
                 base / "fs" / "fs_2" / "cloud_credentials",
                 base / "vpcs" / "vpc_3" / "cloud_credentials",
                 base / "workbenches" / "workbench_4" / "cloud_credentials",
@@ -220,10 +215,15 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
                 base / "website" / "db.sqlite3-journal",
             ]
             resource_dirs = [
+                base / "clusters",
                 base / "clusters" / "cluster_1",
+                base / "fs",
                 base / "fs" / "fs_2",
+                base / "vpcs",
                 base / "vpcs" / "vpc_3",
+                base / "workbenches",
                 base / "workbenches" / "workbench_4",
+                base / "images",
                 base / "images" / "image_5",
             ]
             for path in targets:
@@ -346,7 +346,7 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
                 ],
             )
 
-            # Survives missing configuration.yaml (e.g. during manage.py collectstatic)
+            # Logs and continues past the sweep if loading configuration.yaml raises OSError
             events.clear()
             fake_utils.load_config = mock.MagicMock(
                 side_effect=FileNotFoundError("configuration.yaml")
@@ -358,7 +358,11 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
 
     def test_startup_sh_and_asgi_set_umask_077(self):
         src = STARTUP_SH.read_text(encoding="utf-8")
-        self.assertIn("(umask 077 && python manage.py migrate)", src)
+        self.assertIn("mkdir -m 700 /opt/gcluster/run", src)
+        self.assertIn(
+            "(umask 077 && python manage.py makemigrations ghpcfe && python manage.py migrate)",
+            src,
+        )
         self.assertIn("chmod 600 db.sqlite3", src)
         start = src.index("[program:gcluster-uvicorn-background]")
         end = src.index("/etc/supervisord.d/gcluster.ini", start)
@@ -369,6 +373,12 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
         self.assertLess(
             asgi_src.index("os.umask(0o077)"),
             asgi_src.index("get_asgi_application()"),
+        )
+
+        vpc_src = (CLUSTER_MANAGER / "vpc.py").read_text(encoding="utf-8")
+        self.assertLess(
+            vpc_src.index('shutil.copytree(_tf_source_dir_for_vpc("GCP"), target_dir)'),
+            vpc_src.index("target_dir.chmod(0o700)"),
         )
 
 

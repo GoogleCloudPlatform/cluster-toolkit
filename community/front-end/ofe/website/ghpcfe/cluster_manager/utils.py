@@ -152,6 +152,17 @@ def _tighten_private_file(target, flags, dir_fd=None, display_path=None):
             os.close(fd)
 
 
+def _open_and_tighten_dir(path, dir_flags):
+    dir_fd = os.open(path, dir_flags)
+    try:
+        if stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
+            os.fchmod(dir_fd, 0o700)
+        return dir_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
 def tighten_existing_private_files(base_dir):
     """Tighten permissions on existing private dirs (0700) and config/DB/credential files (0600)."""
     root = Path(base_dir)
@@ -167,18 +178,28 @@ def tighten_existing_private_files(base_dir):
     )
     for kind, template in TERRAFORM_STATE_PREFIXES.items():
         subdir, pattern = template.format(id="*").split("/", 1)
-        filenames = ("cloud_credentials",) + _EXTRA_PRIVATE_FILES.get(kind, ())
+        filenames = (
+            "cloud_credentials",
+            "terraform.tfstate.premigration",
+        ) + _EXTRA_PRIVATE_FILES.get(kind, ())
         parent = root / subdir
         if parent.is_symlink() or not parent.is_dir():
+            continue
+        try:
+            os.close(_open_and_tighten_dir(parent, dir_flags))
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            logger.warning(
+                "Failed to tighten permissions on %s: %s", parent, err
+            )
             continue
         for entry in parent.glob(pattern):
             if entry.is_symlink() or not entry.is_dir():
                 continue
             dir_fd = None
             try:
-                dir_fd = os.open(entry, dir_flags)
-                if stat.S_IMODE(os.fstat(dir_fd).st_mode) & 0o077:
-                    os.fchmod(dir_fd, 0o700)
+                dir_fd = _open_and_tighten_dir(entry, dir_flags)
                 for filename in filenames:
                     _tighten_private_file(
                         filename,
