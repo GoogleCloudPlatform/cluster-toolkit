@@ -157,6 +157,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
       name = "us-central1-docker.pkg.dev/${var.project_id}/hpc-toolkit-repo/test-runner:latest"
       env = [
         "PROJECT_ID=$PROJECT_ID",
+        "BASE_BRANCH=$BASE_BRANCH",
         "_BASE_BRANCH=$_BASE_BRANCH",
         "_AUDIT_MODEL=$_AUDIT_MODEL",
         "_AUDIT_LOCATION=$_AUDIT_LOCATION",
@@ -176,6 +177,11 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
         fi
         git fetch --no-tags origin \
           "+refs/heads/$${_BASE_BRANCH}:refs/remotes/origin/$${_BASE_BRANCH}"
+        TARGET_BASE="$${BASE_BRANCH:-$${_BASE_BRANCH}}"
+        if [ "$${TARGET_BASE}" != "$${_BASE_BRANCH}" ]; then
+          git fetch --no-tags origin \
+            "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}"
+        fi
         rm -rf /tmp/trusted-audit
         mkdir -p /tmp/trusted-audit
         git archive --format=tar "origin/$${_BASE_BRANCH}" \
@@ -184,7 +190,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
         cd /tmp/trusted-audit
         PYTHONPATH=/tmp/trusted-audit python3 -u /tmp/trusted-audit/tools/run_eval.py \
           --repo-root /workspace \
-          --changed-from "origin/$${_BASE_BRANCH}" \
+          --changed-from "origin/$${TARGET_BASE}" \
           --semantic-audit-only \
           --project "$PROJECT_ID" \
           --audit-model "$${_AUDIT_MODEL}" \
@@ -197,7 +203,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
     owner = "GoogleCloudPlatform"
     name  = "cluster-toolkit"
     pull_request {
-      branch          = "^develop$"
+      branch          = ".*"
       comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"
     }
   }

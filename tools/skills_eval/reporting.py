@@ -16,7 +16,6 @@
 
 import concurrent.futures
 from dataclasses import asdict
-import html
 import os
 from pathlib import Path
 import sys
@@ -52,6 +51,7 @@ from .schema_lint import (
 from .semantic_audit import (
     DEFAULT_AUDIT_MODEL,
     SemanticAuditResult,
+    sanitize_markdown_cell,
     summarize_semantic_audits,
 )
 
@@ -185,12 +185,6 @@ def evaluate_skill(
         f"{len(failed_cases)} of {len(results)} cases failed" if failed_cases else f"All {len(results)} cases passed",
         results,
     )
-
-
-def sanitize_markdown_cell(value: str) -> str:
-    """Sanitize string for safe embedding into a GitHub Markdown table cell."""
-    escaped = html.escape((value or "").replace("\r\n", "\n").replace("\r", "\n"), quote=True)
-    return escaped.replace("\n", "<br>").replace("|", "&#124;").strip() if value else ""
 
 
 def write_markdown_report(summary_rows: List[Dict[str, str]], output_path: str) -> None:

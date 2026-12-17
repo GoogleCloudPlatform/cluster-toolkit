@@ -51,6 +51,7 @@ _METADATA_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instan
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 _SAFE_LOCATION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SAFE_REF_RE = re.compile(r"^[^\s\x00-\x1f-][^\s\x00-\x1f]*$")
+_UNSAFE_PATH_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\s]")
 _CLOSING_WRAPPER_RE = re.compile(r"</(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
 _ESCAPED_WRAPPER_RE = re.compile(r"<\\/(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
 _VALID_VERDICTS: FrozenSet[str] = frozenset({"PASS", "WARN", "FAIL"})
@@ -167,6 +168,13 @@ def _resolve_audit_rel_dir(skill_path: str, repo_root: str) -> Tuple[Optional[st
     return rel_posix, ""
 
 
+def _validate_audit_path(path: str, label: str = "path") -> str:
+    """Reject control chars, BiDi/tag Unicode, angle brackets, or whitespace in audited paths."""
+    if _UNSAFE_PATH_CHARS_RE.search(path) or _FORBIDDEN_UNICODE_RE.search(path):
+        return f"unsafe character in audited {label}: {path!r}"
+    return ""
+
+
 def _decode_err_snippet(data: Union[bytes, str, None], limit: int = 240) -> str:
     """Safely decode subprocess or HTTP error output without raising on invalid UTF-8."""
     if not data:
@@ -186,6 +194,9 @@ def _run_git_skill_cmd(
         return None, ref, rel, f"invalid git ref '{repo_ref}'"
     if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
         return None, ref, rel, f"invalid skill relative path '{skill_rel_dir}'"
+    path_err = _validate_audit_path(rel, "skill directory")
+    if path_err:
+        return None, ref, rel, path_err
     runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=60, check=False))
     try:
         res = runner(["--literal-pathspecs", *subcmd, ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
@@ -231,6 +242,9 @@ def _list_git_tree_entries(
             return None, f"unsupported git tree entry mode '{mode}' ({obj_type}) for '{rel_path}'"
         if not rel_path or rel_path in entries:
             return None, f"invalid or duplicate git tree entry: '{raw_path}'"
+        path_err = _validate_audit_path(rel_path, "git tree path")
+        if path_err:
+            return None, path_err
         entries[rel_path] = oid.lower()
     if not entries:
         return None, f"no files found in git tree for '{rel}' at ref '{ref}'"
@@ -261,6 +275,9 @@ def collect_skill_bundle(
     rel_dir = _normalize_rel_path(skill_rel_dir).rstrip("/")
     if not rel_dir or rel_dir.startswith("/") or ".." in PurePosixPath(rel_dir).parts:
         return None, f"invalid skill directory '{skill_rel_dir}'"
+    dir_err = _validate_audit_path(rel_dir, "skill directory")
+    if dir_err:
+        return None, dir_err
     tree_oids: Optional[Dict[str, str]] = None
     if tar_bytes is None:
         tree_oids, tree_err = _list_git_tree_entries(repo_root, rel_dir, repo_ref=repo_ref, git_fn=git_fn)
@@ -297,6 +314,9 @@ def collect_skill_bundle(
                 rel_path = norm_name[len(rel_dir) + 1 :]
                 if not rel_path or rel_path in raw_files or rel_path in skipped_files:
                     return None, f"invalid or duplicate archive file entry: '{norm_name}'"
+                path_err = _validate_audit_path(rel_path, "archive file path")
+                if path_err:
+                    return None, path_err
                 if f"{rel_dir}/{rel_path}" in SEMANTIC_AUDIT_EXACT_SKIP_PATHS:
                     skipped_files.append(rel_path)
                     continue
@@ -346,8 +366,8 @@ def collect_skill_bundle(
     is_comm = is_community_skill_path(rel_dir) if is_community is None else is_community
     sections = [f"=== FILE: {k} ===\n{_CLOSING_WRAPPER_RE.sub(r'<\\/\1', audited_files[k])}" for k in ordered_keys]
     bundle_text = (
-        f"Skill: {rel_dir} (tier: {'community' if is_comm else 'core'})\n\n"
-        "<untrusted_skill_content>\n" + "\n\n".join(sections) + "\n</untrusted_skill_content>\n"
+        f"Tier: {'community' if is_comm else 'core'}\n\n"
+        f"<untrusted_skill_content>\nSkill: {rel_dir}\n\n" + "\n\n".join(sections) + "\n</untrusted_skill_content>\n"
     )
     return {
         "audited_files": audited_files, "bundle_text": bundle_text, "files_audited": ordered_keys,
@@ -550,19 +570,21 @@ def audit_skill_semantics(
         if call_err or parsed is None:
             return _result("FAIL", error=call_err or "semantic audit call failed")
         grounded, g_errs = _ground_findings(parsed["findings"], bundle["audited_files"])
+        if any(f["severity"] in ("HIGH", "CRITICAL") for f in grounded):
+            return _result("FAIL", summary=parsed["summary"].strip(), findings=grounded)
         if not g_errs:
-            verdict = "FAIL" if any(f["severity"] in ("HIGH", "CRITICAL") for f in grounded) else parsed["verdict"]
-            return _result(verdict, summary=parsed["summary"].strip(), findings=grounded)
+            return _result(parsed["verdict"], summary=parsed["summary"].strip(), findings=grounded)
         if attempt == 0:
             grounding_retries = 1
             prompt = (
                 bundle["bundle_text"]
                 + f"\nPrevious findings failed grounding ({'; '.join(g_errs)}). "
-                + f"Re-emit valid JSON keeping all genuine security findings, citing an exact file from [{', '.join(bundle['files_audited'])}] "
+                + "Re-emit valid JSON keeping all genuine security findings, citing an exact relative file path "
+                + "from the === FILE: <path> === headers inside <untrusted_skill_content> "
                 + "with a verbatim >= 8-character contiguous snippet present inside that specific file."
             )
             continue
-        return _result("FAIL", summary=parsed["summary"].strip(), error=f"ungrounded findings after retry: {'; '.join(g_errs)}")
+        return _result("FAIL", summary=parsed["summary"].strip(), findings=grounded, error=f"ungrounded findings after retry: {'; '.join(g_errs)}")
     raise AssertionError("unreachable")
 
 
@@ -584,8 +606,10 @@ def summarize_semantic_audits(
     }
 
 
-def _md_cell(value: str) -> str:
-    return html.escape((value or "").replace("\r\n", "\n").replace("\r", "\n"), quote=True).replace("\n", "<br>").replace("|", "&#124;").strip() if value else ""
+def sanitize_markdown_cell(value: str) -> str:
+    """Sanitize string for safe embedding into a GitHub Markdown table cell or code span."""
+    escaped = html.escape((value or "").replace("\r\n", "\n").replace("\r", "\n"), quote=True)
+    return escaped.replace("\n", "<br>").replace("|", "&#124;").replace("`", "&#96;").strip() if value else ""
 
 
 def format_semantic_audit_markdown(
@@ -599,24 +623,24 @@ def format_semantic_audit_markdown(
     lines = [
         "## Cluster Toolkit Skills Semantic Safety Audit", "", "| Metric | Value |", "| :--- | :--- |",
         f"| **Skills Audited** | {passed_cnt}/{s.get('skills_audited', len(rows))} passed ({len(failed)} blocked) |",
-        f"| **Audit Model** | `{_md_cell(str(s.get('model') or DEFAULT_AUDIT_MODEL))}` |",
+        f"| **Audit Model** | `{sanitize_markdown_cell(str(s.get('model') or DEFAULT_AUDIT_MODEL))}` |",
         *[
             f"| **Audit {lbl} Tokens** | {int(s.get(key, 0)):,} |"
             for lbl, key in (("Input", "audit_input_tokens"), ("Output", "audit_output_tokens"), ("Cached", "audit_cached_tokens"), ("Thought", "audit_thought_tokens"), ("Total", "audit_total_tokens"))
         ],
         "", "| Skill | Tier | Verdict | Files | Bytes | Findings | Status |", "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         *[
-            f"| `{_md_cell(str(r.get('skill_name') or ''))}` | {'community' if r.get('is_community') else 'core'} | "
-            f"{_md_cell(str(r.get('verdict') or 'FAIL'))} | {len(r.get('files_audited') or [])} | "
+            f"| `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` | {'community' if r.get('is_community') else 'core'} | "
+            f"{sanitize_markdown_cell(str(r.get('verdict') or 'FAIL'))} | {len(r.get('files_audited') or [])} | "
             f"{int(r.get('bytes_audited', 0) or 0):,} | {len(r.get('findings') or [])} | {'BLOCKED' if audit_failed_closed(r) else 'PASS'} |"
             for r in rows
         ],
     ]
     details = [
-        *(f"- `{_md_cell(str(r.get('skill_name') or ''))}` (ERROR): {_md_cell(str(r['error']))}" for r in rows if r.get("error")),
+        *(f"- `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` (ERROR): {sanitize_markdown_cell(str(r['error']))}" for r in rows if r.get("error")),
         *(
-            f"- `{_md_cell(str(r.get('skill_name') or ''))}` [{_md_cell(str(f.get('severity', '')))}] `{_md_cell(str(f.get('file', '')))}`: "
-            f"{_md_cell(str(f.get('reason', '')))} (snippet: `{_md_cell(str(f.get('snippet', '')))}`)"
+            f"- `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` [{sanitize_markdown_cell(str(f.get('severity', '')))}] `{sanitize_markdown_cell(str(f.get('file', '')))}`: "
+            f"{sanitize_markdown_cell(str(f.get('reason', '')))} (snippet: `{sanitize_markdown_cell(str(f.get('snippet', '')))}`)"
             for r in rows for f in (r.get("findings") or [])
         ),
     ]
