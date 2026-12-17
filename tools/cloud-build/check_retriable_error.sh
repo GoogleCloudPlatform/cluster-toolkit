@@ -33,7 +33,7 @@ RETRIABLE_ERRORS_LIST=(
 	"ZONE_RESOURCE_POOL_EXHAUSTED"
 	"does not have enough resources available"
 	"not enough resources available"
-	"resource exhausted"
+	"resource[_ ]?exhausted"
 	"resource pool is currently exhausted"
 	"stockout"
 	"was created in the error state.*ERROR.*"

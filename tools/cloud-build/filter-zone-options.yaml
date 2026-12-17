@@ -35,6 +35,7 @@ steps:
     # Associative arrays to track which test files need which resources
     declare -A NEEDS_FILESTORE
     declare -A NEEDS_LUSTRE
+    declare -A NEEDS_REGIONAL_LUSTRE
     declare -A NEEDS_CPUS
     declare -A FOUND_FILES
 
@@ -76,8 +77,13 @@ steps:
           echo "  Filestore is required"
         fi
         if grep -q "m.managed-lustre" "$$yaml"; then
-          NEEDS_LUSTRE["$$FILE_NAME"]=1
-          echo "  Managed Lustre is required"
+          if grep -A 1 -E '^[[:space:]]*-[[:space:]]*name:[[:space:]]*DECOUPLE_LUSTRE_ZONE[[:space:]]*$$' "$$yaml" | grep -E "value:[[:space:]]*[\"']?true[\"']?[[:space:]]*(#.*)?$$" >/dev/null; then
+            NEEDS_REGIONAL_LUSTRE["$$FILE_NAME"]=1
+            echo "  Regional Managed Lustre is required"
+          else
+            NEEDS_LUSTRE["$$FILE_NAME"]=1
+            echo "  Managed Lustre is required"
+          fi
         fi
 
         # Extract CPUs from blueprint dependencies
@@ -109,6 +115,7 @@ steps:
       local file=$$1
       local req_filestore=$${NEEDS_FILESTORE[$$file]:-0}
       local req_lustre=$${NEEDS_LUSTRE[$$file]:-0}
+      local req_regional_lustre=$${NEEDS_REGIONAL_LUSTRE[$$file]:-0}
       local req_cpus=$${NEEDS_CPUS[$$file]:-}
       local ext=""
       if [[ "$$file" == *.txt ]]; then
@@ -117,7 +124,7 @@ steps:
       local dest_file="$${file%.txt}$${ext}"
 
       echo "Processing $${file} -> $${dest_file}"
-      echo "Requirements: Filestore=$$req_filestore, Lustre=$$req_lustre, CPUs=[$$req_cpus]"
+      echo "Requirements: Filestore=$$req_filestore, Lustre=$$req_lustre, RegionalLustre=$$req_regional_lustre, CPUs=[$$req_cpus]"
 
       if ! gcloud storage cp "$${GCS_BUCKET}/$${file}" "original.txt"; then
         echo "WARNING: Failed to download $${GCS_BUCKET}/$${file}, skipping."
@@ -126,7 +133,7 @@ steps:
 
       # Truncate or create the local buffer file
       > "filtered.txt"
-      while IFS= read -r zone || [[ -n "${zone}" ]]; do
+      while IFS= read -r zone || [[ -n "$${zone}" ]]; do
         zone=$$(echo "$${zone}" | tr -d '\r')
         [[ -z "$${zone}" ]] && continue
 
@@ -159,6 +166,12 @@ steps:
         if [[ "$$req_lustre" -eq 1 ]]; then
           if ! echo "$${AVAILABLE_LUSTRE}" | grep -q "^$${zone}$$"; then
             echo "  Skipping $${zone}: Lustre required but not available."
+            continue
+          fi
+        elif [[ "$$req_regional_lustre" -eq 1 ]]; then
+          local region="$${zone%-*}"
+          if ! echo "$${AVAILABLE_LUSTRE}" | grep -q -E "^$${region}-[a-z]$$"; then
+            echo "  Skipping $${zone}: Regional Lustre required in $${region} but not available."
             continue
           fi
         fi
