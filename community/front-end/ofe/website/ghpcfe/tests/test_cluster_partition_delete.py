@@ -240,6 +240,7 @@ def _load_clusters_view(records=None, fail_get=None):
             viewsets=_module(
                 "rest_framework.viewsets",
                 ModelViewSet=type("ModelViewSet", (), {}),
+                ReadOnlyModelViewSet=type("ReadOnlyModelViewSet", (), {}),
                 ViewSet=type("ViewSet", (), {}),
             ),
         ),
@@ -324,6 +325,7 @@ def _load_clusters_view(records=None, fail_get=None):
                     and bool(u.has_admin_role())
                 )
             ),
+            filter_clusters_for_user=lambda qs, u: qs,
         ),
         f"{pkg}.serializers": _module(
             f"{pkg}.serializers",

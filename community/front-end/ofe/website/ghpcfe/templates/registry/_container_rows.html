@@ -49,6 +49,7 @@
                             </a>
                         </li>
                     {% endfor %}
+                    {% if admin_view == 1 %}
                     <li><hr class="dropdown-divider"></li>
 
                     {% if image.resource_name %}
@@ -70,12 +71,14 @@
                         </a>
                     </li>
                     {% endif %}
+                    {% endif %}
                 </ul>
             {% elif image.builds|length == 1 %}
                 <a href="{{ image.builds.0.url }}" class="btn btn-outline-secondary btn-sm">
                     View Build ({{ image.builds.0.build_id|slice:":8" }})
                 </a>
 
+                {% if admin_view == 1 %}
                 {% if image.resource_name %}
                 <form method="post"
                     action="{% url 'delete-container' object.id image.resource_name %}"
@@ -89,15 +92,17 @@
                 {% else %}
                 <button class="btn btn-danger btn-sm ms-1" disabled>Delete</button>
                 {% endif %}
+                {% endif %}
 
             {% else %}
                 <button class="btn btn-secondary btn-sm" disabled>No Builds</button>
 
+                {% if admin_view == 1 %}
                 {% if image.resource_name %}
                 <form method="post"
                       action="{% url 'delete-container' object.id image.resource_name %}"
                       style="display:inline;"
-                      onsubmit="return confirm('This will remove ALL versions of {{ image.name }}. Proceed?');"
+                      onsubmit="return confirm('This will remove ALL versions of {{ image.name }}. Proceed?');">
                     {% csrf_token %}
                     <button type="submit" class="btn btn-danger btn-sm ms-1">
                         Delete
@@ -105,6 +110,7 @@
                 </form>
                 {% else %}
                 <button class="btn btn-danger btn-sm ms-1" disabled>Delete</button>
+                {% endif %}
                 {% endif %}
             {% endif %}
         </div>
