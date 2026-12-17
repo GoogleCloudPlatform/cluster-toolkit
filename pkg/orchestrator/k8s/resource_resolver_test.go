@@ -15,40 +15,12 @@
 package k8s
 
 import (
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"strings"
 	"testing"
 )
-
-func TestCalculateAllocatableMemoryBytes(t *testing.T) {
-	t.Parallel()
-	const mib int64 = 1024 * 1024
-	for _, tc := range []struct {
-		name     string
-		memoryMb int
-		want     int64
-	}{
-		{name: "zero", memoryMb: 0, want: 0},
-		{name: "tiny clamps to zero", memoryMb: 256, want: 0},
-		{name: "sub-1GiB uses 255MiB + 100MiB", memoryMb: 512, want: (512 - 255 - 100) * mib},
-		{name: "1GiB tier-1 boundary", memoryMb: 1024, want: (1024 - 256 - 100) * mib},
-		{name: "4GiB tier-1", memoryMb: 4096, want: (4096 - 1024 - 100) * mib},
-		{name: "8GiB tier-2", memoryMb: 8192, want: 8192*mib - (1024*mib + (4096*mib*20)/100) - 100*mib},
-		{name: "16GiB tier-3", memoryMb: 16384, want: 16384*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100) - 100*mib},
-		{name: "64GiB tier-4", memoryMb: 65536, want: 65536*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (49152*mib*6)/100) - 100*mib},
-		{name: "128GiB tier-4 boundary", memoryMb: 131072, want: 131072*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100) - 100*mib},
-		{name: "256GiB n2d-standard-64 tier-5", memoryMb: 262144, want: 262144*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100 + (131072*mib*2)/100) - 100*mib},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := CalculateAllocatableMemoryBytes(tc.memoryMb); got != tc.want {
-				t.Errorf("calculateAllocatableMemoryBytes(%d) = %d, want %d", tc.memoryMb, got, tc.want)
-			}
-		})
-	}
-}
 
 func TestFormatAllocatableMemory(t *testing.T) {
 	t.Parallel()
@@ -62,8 +34,8 @@ func TestFormatAllocatableMemory(t *testing.T) {
 		{bytes: 157 * MiBBytes, want: "157Mi"},
 		{bytes: 1024 * MiBBytes, want: "1024Mi (~1Gi)"},
 		{bytes: 121428 * MiBBytes, want: "121428Mi (~118Gi)"},
-		{bytes: CalculateAllocatableMemoryBytes(262144), want: "249878Mi (~244Gi)"},
-		{bytes: CalculateAllocatableMemoryBytes(262144) - 256*MiBBytes, want: "249622Mi (~243Gi)"},
+		{bytes: 249878 * MiBBytes, want: "249878Mi (~244Gi)"},
+		{bytes: 249622 * MiBBytes, want: "249622Mi (~243Gi)"},
 	} {
 		if got := FormatAllocatableMemory(tc.bytes); got != tc.want {
 			t.Errorf("formatAllocatableMemory(%d) = %q, want %q", tc.bytes, got, tc.want)
@@ -950,7 +922,7 @@ func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.
 }
 
 func TestResolveK8sMachineType_AllJSONShorthands(t *testing.T) {
-	mappings := config.GetMachineMappings()
+	mappings := hardware.GetMachineMappings()
 	if len(mappings.AcceleratorShorthandMap) == 0 {
 		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
 	}

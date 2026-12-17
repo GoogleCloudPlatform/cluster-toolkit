@@ -135,23 +135,8 @@ func TestAddTopologyLabel_AndTolerations(t *testing.T) {
 	}
 }
 
-func TestPredefinedMachineFamily_AndCPUPoolConstraints(t *testing.T) {
+func TestHasUserCPUPoolConstraint(t *testing.T) {
 	t.Parallel()
-
-	for mt, want := range map[string]string{
-		"":              "",
-		"custom":        "",
-		"f1-micro":      "n1",
-		"g1-small":      "n1",
-		"custom-8-16":   "",
-		"n2-custom-8":   "",
-		"n2-standard-8": "n2",
-		"c3-highcpu-44": "c3",
-	} {
-		if got := PredefinedMachineFamily(mt); got != want {
-			t.Errorf("PredefinedMachineFamily(%q) = %q, want %q", mt, got, want)
-		}
-	}
 	if HasUserCPUPoolConstraint(map[string]string{"other": "v"}) {
 		t.Errorf("HasUserCPUPoolConstraint(other) = true, want false")
 	}

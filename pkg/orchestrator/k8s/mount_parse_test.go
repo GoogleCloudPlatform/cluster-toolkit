@@ -749,46 +749,46 @@ func TestGCSFuseProfile_SameBucketTwoProfilesPassesValidation(t *testing.T) {
 	if err := sm.ValidateJobMounts([]string{
 		"gs://shared;/train;ro;profile=training",
 		"gs://shared;/ckpt;rw;profile=checkpointing",
-	}, false, false); err != nil {
+	}); err != nil {
 		t.Errorf("same bucket under two profiles must be allowed, got: %v", err)
 	}
 
 	if err := sm.ValidateJobMounts([]string{
 		"gs://shared/train;/train;ro",
 		"gs://shared/eval;/eval;ro",
-	}, false, false); err != nil {
+	}); err != nil {
 		t.Errorf("distinct subpaths on the same inline bucket must be allowed, got: %v", err)
 	}
 
 	if err := sm.ValidateJobMounts([]string{
 		"gs://shared/train;/train;ro;profile=training",
 		"gs://shared/eval;/eval;ro;profile=training",
-	}, false, false); err != nil {
+	}); err != nil {
 		t.Errorf("distinct subpaths on the same profile bucket must be allowed, got: %v", err)
 	}
 
 	if err := sm.ValidateJobMounts([]string{
 		"gs://bkt;/a;profile=training;options=implicit-dirs",
 		"gs://bkt;/c;profile=training;options=file-cache:max-size-mb:2000",
-	}, false, false); err != nil {
+	}); err != nil {
 		t.Errorf("same bucket+profile with distinct options= must be allowed, got: %v", err)
 	}
 
 	if err := sm.ValidateJobMounts([]string{
 		"gs://bkt;/a;profile=training;options=implicit-dirs",
 		"gs://bkt;/c;profile=training;options=implicit-dirs",
-	}, false, false); err == nil {
+	}); err == nil {
 		t.Error("expected a duplicate-source error for identical bucket+profile+options")
 	}
 
 	if err := sm.ValidateJobMounts([]string{
 		"gs://shared;/a;ro;profile=training",
 		"gs://shared;/b;ro;profile=training",
-	}, false, false); err == nil {
+	}); err == nil {
 		t.Error("expected a duplicate-source error for identical source+profile")
 	}
 
-	if err := sm.ValidateJobMounts([]string{"gs://shared;/a", "gs://shared;/b"}, false, false); err == nil {
+	if err := sm.ValidateJobMounts([]string{"gs://shared;/a", "gs://shared;/b"}); err == nil {
 		t.Error("expected a duplicate-source error for repeated profile-less sources")
 	}
 }
@@ -803,7 +803,7 @@ func TestGCSFuseProfile_InvalidSourceFailsPreflight(t *testing.T) {
 		"gs:///;/data;profile=training",
 		"gs:///;/data",
 	} {
-		if err := sm.ValidateJobMounts([]string{mount}, false, false); err == nil {
+		if err := sm.ValidateJobMounts([]string{mount}); err == nil {
 			t.Errorf("ValidateMounts(%q) = nil, want an error before the image build", mount)
 		}
 	}
@@ -943,7 +943,7 @@ func TestPVCSourceValidation_DNS1123ColonsAndControlChars(t *testing.T) {
 	sm := &StorageManager{}
 
 	// Colons in PVC subPath (e.g., ISO-8601 checkpoint directories) and hostPath are valid.
-	if err := sm.ValidateJobMounts([]string{"shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt", "/host/path:with:colon;/host-dst"}, false, false); err != nil {
+	if err := sm.ValidateJobMounts([]string{"shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt", "/host/path:with:colon;/host-dst"}); err != nil {
 		t.Fatalf("expected PVC subPath and hostPath containing ':' to pass, got: %v", err)
 	}
 	pm, err := sm.ParseSingleVolume("shared-pvc/checkpoints/2026-04-14T12:00:00Z;/ckpt")
@@ -969,7 +969,7 @@ func TestPVCSourceValidation_DNS1123ColonsAndControlChars(t *testing.T) {
 		{"bad:pvc/sub;/data", "unsupported scheme: bad"},
 	}
 	for _, tc := range invalidCases {
-		if err := sm.ValidateJobMounts([]string{tc.mount}, false, false); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+		if err := sm.ValidateJobMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("ValidateMounts(%q) = %v, want substring %q", tc.mount, err, tc.wantSub)
 		}
 	}
@@ -979,13 +979,13 @@ func TestNFSValidation_UnbracketedIPv6CanonicalizationAndHostShare(t *testing.T)
 	sm := &StorageManager{}
 
 	// Canonical IPv6 and case-insensitive hostnames deduplicate as duplicates, while share stays case-sensitive.
-	if err := sm.ValidateJobMounts([]string{"nfs://[2001:0db8::1]/export;/d1", "nfs://[2001:db8::1]/export;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://[2001:db8::1]/export") {
+	if err := sm.ValidateJobMounts([]string{"nfs://[2001:0db8::1]/export;/d1", "nfs://[2001:db8::1]/export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://[2001:db8::1]/export") {
 		t.Errorf("expected canonical IPv6 duplicate rejection, got: %v", err)
 	}
-	if err := sm.ValidateJobMounts([]string{"nfs://NFS.Example.Com/Export;/d1", "nfs://nfs.example.com/Export;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://nfs.example.com/Export") {
+	if err := sm.ValidateJobMounts([]string{"nfs://NFS.Example.Com/Export;/d1", "nfs://nfs.example.com/Export;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://nfs.example.com/Export") {
 		t.Errorf("expected case-insensitive hostname duplicate rejection, got: %v", err)
 	}
-	if err := sm.ValidateJobMounts([]string{"nfs://nfs.example.com/Export;/d1", "nfs://nfs.example.com/export;/d2"}, false, false); err != nil {
+	if err := sm.ValidateJobMounts([]string{"nfs://nfs.example.com/Export;/d1", "nfs://nfs.example.com/export;/d2"}); err != nil {
 		t.Errorf("expected case-sensitive shares Export vs export to stay distinct, got: %v", err)
 	}
 	if pm, err := sm.ParseSingleVolume("nfs://NFS.Example.Com./Export;/d1"); err != nil || pm.Src != "nfs://nfs.example.com./Export" {
@@ -1015,7 +1015,7 @@ func TestNFSValidation_UnbracketedIPv6CanonicalizationAndHostShare(t *testing.T)
 		{"nfs://10.0.0.1:02049/export;/data", "invalid port"},
 	}
 	for _, tc := range invalidCases {
-		if err := sm.ValidateJobMounts([]string{tc.mount}, false, false); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+		if err := sm.ValidateJobMounts([]string{tc.mount}); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("ValidateMounts(%q) = %v, want substring %q", tc.mount, err, tc.wantSub)
 		}
 	}

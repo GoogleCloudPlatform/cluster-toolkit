@@ -467,7 +467,7 @@ func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) e
 		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
 	}
 	sm := g.newStorageManager()
-	return sm.ValidateRamdiskDir(job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
+	return validateRamdiskDir(sm, job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
 func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) error {

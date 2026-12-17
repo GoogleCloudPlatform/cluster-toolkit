@@ -334,6 +334,7 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.KubeContext = "tpu-slice-ctx"
+		c.EnableTPUSliceProbe = true
 
 		var buf strings.Builder
 		w := c.NewInspectWriter(&buf)
@@ -375,6 +376,7 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.KubeContext = "tpu-slice-ctx"
+		c.EnableTPUSliceProbe = true
 
 		var buf strings.Builder
 		w := c.NewInspectWriter(&buf)
@@ -577,13 +579,15 @@ func TestOrchestratorInspectCluster_KueueLessK8s(t *testing.T) {
 	}
 	assertK8sInspectOutput(t, string(projBytes))
 
-	// pathways-sps filter is GKE-only.
-	if err := orc.InspectCluster(orchestrator.InspectOptions{
-		ClusterName:  "k8s-cluster",
-		WorkloadName: "sps-1",
-		Filter:       "pathways-sps",
-	}); err == nil || !strings.Contains(err.Error(), "requires GKE mode") {
-		t.Errorf("InspectCluster(pathways-sps) err = %v, want GKE-only error", err)
+	// Any --filter is rejected generically in Kubernetes (k8s) mode.
+	for _, f := range []string{"pathways-sps", "unknown-filter"} {
+		if err := orc.InspectCluster(orchestrator.InspectOptions{
+			ClusterName:  "k8s-cluster",
+			WorkloadName: "sps-1",
+			Filter:       f,
+		}); err == nil || !strings.Contains(err.Error(), "not supported in Kubernetes (k8s) mode") {
+			t.Errorf("InspectCluster(filter=%q) err = %v, want unsupported k8s filter error", f, err)
+		}
 	}
 }
 

@@ -103,23 +103,25 @@ func isManifestTPU(computeType, machineType string, profile k8s.JobProfile) bool
 	return profile.IsTPU || config.IsTPU(machineType) || config.IsTPU(computeType)
 }
 
-func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, profile k8s.JobProfile, originalAccelType string, isDynamicSlicing, isStaticSlicing bool) k8s.SchedulingOptions {
+func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, profile k8s.JobProfile, originalAccelType string, isDynamicSlicing, isStaticSlicing bool) gkeSchedulingOptions {
 	pinCPU := g.shouldPinCPUMachine(profile.IsCPUMachine, job.CPURequest, job.MemoryRequest, job.GKENAPProvisioning, job.GKENAPReservation, job.MachineType)
-	schedOpts := k8s.SchedulingOptions{
-		PlacementPolicy:     job.PlacementPolicy,
-		NodeAffinityLabels:  job.NodeConstraint,
-		Topology:            job.Topology,
-		Scheduler:           job.GKEScheduler,
-		IsDynamicSlicing:    isDynamicSlicing,
-		IsStaticSlicing:     isStaticSlicing,
-		MachineType:         job.MachineType,
-		IsTPU:               isManifestTPU(originalAccelType, job.MachineType, profile),
-		IsNAP:               job.GKENAPProvisioning != "",
-		ClusterNAPEnabled:   g.napEnabled,
-		PinCPUMachine:       pinCPU,
-		ExcludeAccelerators: profile.IsCPUMachine && !job.IsPathwaysJob,
+	schedOpts := gkeSchedulingOptions{
+		SchedulingOptions: k8s.SchedulingOptions{
+			NodeAffinityLabels:  job.NodeConstraint,
+			Topology:            job.Topology,
+			Scheduler:           job.GKEScheduler,
+			IsDynamicSlicing:    isDynamicSlicing,
+			IsStaticSlicing:     isStaticSlicing,
+			MachineType:         job.MachineType,
+			IsTPU:               isManifestTPU(originalAccelType, job.MachineType, profile),
+			PinCPUMachine:       pinCPU,
+			ExcludeAccelerators: profile.IsCPUMachine && !job.IsPathwaysJob,
+		},
+		PlacementPolicy:   job.PlacementPolicy,
+		IsNAP:             job.GKENAPProvisioning != "",
+		ClusterNAPEnabled: g.napEnabled,
 	}
-	g.applyCPUHeadPoolAvoidance(&schedOpts, job.GKENAPProvisioning, job.GKENAPReservation, job.DryRunManifest != "")
+	g.applyCPUHeadPoolAvoidance(&schedOpts.SchedulingOptions, job.GKENAPProvisioning, job.GKENAPReservation, job.DryRunManifest != "")
 	return schedOpts
 }
 
@@ -254,14 +256,14 @@ func derivePathwaysInstanceType(gkeLabel, machineType, accelType, topology strin
 	return fmt.Sprintf("%s:%s", pathwaysPlatform, topology)
 }
 
-func (g *GKEOrchestrator) fillManifestStrings(opts *k8s.ManifestOptions, schedOpts k8s.SchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) error {
+func (g *GKEOrchestrator) fillManifestStrings(opts *k8s.ManifestOptions, schedOpts gkeSchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) error {
 	nodeSelectorStr, err := g.buildNodeSelectorWithProfile(schedOpts, job, profile)
 	if err != nil {
 		return err
 	}
 	opts.NodeSelector = nodeSelectorStr
 
-	affinityStr, err := k8s.BuildAffinityYAML(schedOpts)
+	affinityStr, err := k8s.BuildAffinityYAML(schedOpts.SchedulingOptions)
 	if err != nil {
 		return err
 	}

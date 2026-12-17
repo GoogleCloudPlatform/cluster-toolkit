@@ -504,7 +504,7 @@ func (c *Client) HasTPUSliceAPI() bool {
 	if c.Inventory != nil {
 		return c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice
 	}
-	if c.SkipTPUSliceProbe {
+	if !c.EnableTPUSliceProbe {
 		return false
 	}
 	if c.Executor == nil || strings.TrimSpace(c.KubeContext) == "" {
@@ -1078,7 +1078,7 @@ func (c *Client) canPollTPUSliceTeardown(workloadName string) bool {
 	if c.KubeClient == nil || strings.TrimSpace(workloadName) == "" {
 		return false
 	}
-	if c.SkipTPUSliceProbe {
+	if !c.EnableTPUSliceProbe {
 		return c.Inventory != nil && (c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice)
 	}
 	if enabled, overridden := c.tpuSliceEnvOverride(); overridden {

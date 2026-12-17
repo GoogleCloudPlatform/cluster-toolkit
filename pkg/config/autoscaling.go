@@ -15,46 +15,18 @@
 package config
 
 import (
-	_ "embed"
-	"encoding/json"
 	"fmt"
-	"sync"
+	"hpc-toolkit/pkg/hardware"
 
 	"github.com/zclconf/go-cty/cty"
 )
 
-// Note: machine_mappings.json in this directory is the single source of truth for
-// mapping machine families to GKE accelerator labels (machine_family_to_label_map)
-// and accelerator shorthands to machine types (accelerator_shorthand_map, accessed
-// via GetMachineMappings().AcceleratorShorthandMap and used by ResolveMachineType,
-// GetCandidatesForShorthand, and IsKnownAccelerator).
-// Update machine_mappings.json when adding support for new shorthands or machine
-// families (and keep skills/xpk-to-clustertoolkit/scripts/parse_xpk_to_gcluster.py
-// in sync for standalone skill usage).
+// MachineMappings is an alias to hardware.MachineMappings for backward compatibility.
+type MachineMappings = hardware.MachineMappings
 
-//go:embed machine_mappings.json
-var machineMappingsJSON []byte
-
-type MachineMappings struct {
-	MachineFamilyToLabelMap map[string]string `json:"machine_family_to_label_map"`
-	AcceleratorShorthandMap map[string]string `json:"accelerator_shorthand_map"`
-	CpuMachineFamilies      []string          `json:"cpu_machine_families"`
-}
-
-var (
-	parsedMachineMappings    *MachineMappings
-	parseMachineMappingsOnce sync.Once
-)
-
+// GetMachineMappings returns the embedded machine_mappings.json table from pkg/hardware.
 func GetMachineMappings() *MachineMappings {
-	parseMachineMappingsOnce.Do(func() {
-		parsedMachineMappings = &MachineMappings{}
-		err := json.Unmarshal(machineMappingsJSON, parsedMachineMappings)
-		if err != nil {
-			panic(fmt.Sprintf("Failed to parse machine_mappings.json: %v", err))
-		}
-	})
-	return parsedMachineMappings
+	return hardware.GetMachineMappings()
 }
 
 // ExpandClusterAutoscaling intercepts the cluster_autoscaling variable,
@@ -74,7 +46,7 @@ func ExpandClusterAutoscaling(bp Blueprint, mod *Module) error {
 	}
 
 	// Inject the embedded JSON string directly
-	mod.Settings = mod.Settings.With("machine_mappings_json", cty.StringVal(string(machineMappingsJSON)))
+	mod.Settings = mod.Settings.With("machine_mappings_json", cty.StringVal(hardware.MachineMappingsJSON()))
 
 	it := limitsVal.ElementIterator()
 	var newLimits []cty.Value

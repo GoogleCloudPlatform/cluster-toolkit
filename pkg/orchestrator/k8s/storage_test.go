@@ -109,240 +109,13 @@ func TestValidateMounts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := sm.ValidateJobMounts(tt.mounts, false, false)
+			err := sm.ValidateJobMounts(tt.mounts)
 			if tt.wantErr {
 				if err == nil || !strings.Contains(err.Error(), tt.errSubstr) {
 					t.Errorf("expected error containing %q, got %v", tt.errSubstr, err)
 				}
 			} else if err != nil {
 				t.Errorf("expected no error, got %v", err)
-			}
-		})
-	}
-}
-
-func TestValidateRamdiskDir(t *testing.T) {
-	sm := newTestClient().NewStorageManager(nil)
-
-	type testCase struct {
-		name                string
-		ramdiskDir          string
-		rawMounts           []string
-		isPathways          bool
-		hasColocatedSidecar bool
-		wantErr             bool
-		errSubstr           string
-	}
-
-	tests := []testCase{
-		{
-			name:       "Empty Ramdisk - Pass",
-			ramdiskDir: "",
-		},
-		{
-			name:       "Relative Path - Fail",
-			ramdiskDir: "relative/path",
-			wantErr:    true,
-			errSubstr:  "--gke-mtc-ramdisk-dir must be an absolute path",
-		},
-		{
-			name:       "Root Directory - Fail",
-			ramdiskDir: "/",
-			wantErr:    true,
-			errSubstr:  "cannot be the root directory",
-		},
-		{
-			name:       "Mount Conflict - Fail",
-			ramdiskDir: "/tmp/ramdisk",
-			rawMounts:  []string{"gs://bucket;/tmp/ramdisk"},
-			wantErr:    true,
-			errSubstr:  "conflicts with duplicate mount destination",
-		},
-		{
-			name:       "Valid Path without Conflict - Pass",
-			ramdiskDir: "/tmp/ramdisk",
-			rawMounts:  []string{"gs://bucket;/data"},
-		},
-		{
-			name:       "Valid Nested /tmp Path on Pathways - Pass",
-			ramdiskDir: "/tmp/ramdisk",
-			rawMounts:  []string{"gs://bucket;/data"},
-			isPathways: true,
-		},
-		{
-			name:       "Built-in /tmp Mount Conflict on Pathways - Fail",
-			ramdiskDir: "/tmp",
-			isPathways: true,
-			wantErr:    true,
-			errSubstr:  "conflicts with built-in Pathways mount",
-		},
-		{
-			name:                "Built-in Pathways /tmp/sidecar Mount Conflict - Fail",
-			ramdiskDir:          "/tmp/sidecar",
-			isPathways:          true,
-			hasColocatedSidecar: true,
-			wantErr:             true,
-			errSubstr:           "conflicts with built-in Pathways mount",
-		},
-		{
-			name:                "Built-in Pathways /tmp/sidecar Subdir Mount Conflict - Fail",
-			ramdiskDir:          "/tmp/sidecar/shm",
-			isPathways:          true,
-			hasColocatedSidecar: true,
-			wantErr:             true,
-			errSubstr:           "conflicts with built-in Pathways mount",
-		},
-		{
-			name:                "Pathways /tmp/sidecar Without Colocated Sidecar - Pass",
-			ramdiskDir:          "/tmp/sidecar",
-			isPathways:          true,
-			hasColocatedSidecar: false,
-			wantErr:             false,
-		},
-		{
-			name:       "Pathways Sidecar Path on Non-Pathways Job - Pass",
-			ramdiskDir: "/tmp/sidecar",
-			isPathways: false,
-			wantErr:    false,
-		},
-	}
-
-	for _, reserved := range []string{"/dev", "/proc", "/sys", "/etc", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/proc/"} {
-		tests = append(tests, testCase{
-			name:       "Reserved Dir " + reserved + " - Fail",
-			ramdiskDir: reserved,
-			wantErr:    true,
-			errSubstr:  "cannot be a reserved system directory",
-		})
-	}
-
-	for _, reserved := range []string{"/proc/sys", "/etc/kubernetes", "/usr/local/bin"} {
-		tests = append(tests, testCase{
-			name:       "Nested Reserved Dir " + reserved + " - Fail",
-			ramdiskDir: reserved,
-			wantErr:    true,
-			errSubstr:  "cannot be within a reserved system directory",
-		})
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := sm.ValidateRamdiskDir(tt.ramdiskDir, tt.rawMounts, tt.isPathways, tt.hasColocatedSidecar)
-			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), tt.errSubstr) {
-					t.Errorf("expected error containing %q, got %v", tt.errSubstr, err)
-				}
-			} else if err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
-func TestValidateJobMounts(t *testing.T) {
-	sm := newTestClient().NewStorageManager(nil)
-
-	tests := []struct {
-		name                string
-		mounts              []string
-		isPathways          bool
-		hasColocatedSidecar bool
-		errSubstr           string
-	}{
-		{
-			name:       "Valid Pathways mounts - Pass",
-			mounts:     []string{"gs://bucket-a;/data", "gs://bucket-b;/tmp/checkpoints"},
-			isPathways: true,
-		},
-		{
-			name:   "Non-Pathways job may mount at /tmp",
-			mounts: []string{"gs://bucket;/tmp"},
-		},
-		{
-			name:       "Pathways job rejects /tmp",
-			mounts:     []string{"gs://bucket;/tmp"},
-			isPathways: true,
-			errSubstr:  "conflicts with built-in Pathways mount \"/tmp\"",
-		},
-		{
-			name:       "Pathways job rejects /tmp/ with trailing slash",
-			mounts:     []string{"gs://bucket;/tmp/"},
-			isPathways: true,
-			errSubstr:  "conflicts with built-in Pathways mount \"/tmp\"",
-		},
-		{
-			name:                "Pathways job with sidecar rejects /tmp/sidecar",
-			mounts:              []string{"gs://bucket;/tmp/sidecar"},
-			isPathways:          true,
-			hasColocatedSidecar: true,
-			errSubstr:           "conflicts with built-in Pathways mount \"/tmp/sidecar\"",
-		},
-		{
-			name:                "Pathways job with sidecar rejects /tmp/sidecar/ with trailing slash",
-			mounts:              []string{"gs://bucket;/tmp/sidecar/"},
-			isPathways:          true,
-			hasColocatedSidecar: true,
-			errSubstr:           "conflicts with built-in Pathways mount \"/tmp/sidecar\"",
-		},
-		{
-			name:                "Pathways job with sidecar rejects /tmp/sidecar subpath",
-			mounts:              []string{"gs://bucket;/tmp/sidecar/ipc"},
-			isPathways:          true,
-			hasColocatedSidecar: true,
-			errSubstr:           "conflicts with built-in Pathways mount \"/tmp/sidecar\"",
-		},
-		{
-			name:       "Pathways job without sidecar allows /tmp/sidecar",
-			mounts:     []string{"gs://bucket;/tmp/sidecar"},
-			isPathways: true,
-		},
-		{
-			name:       "Pathways job without sidecar allows /tmp/sidecar subpath",
-			mounts:     []string{"gs://bucket;/tmp/sidecar/ipc"},
-			isPathways: true,
-		},
-		{
-			name:      "Non-Pathways job rejects duplicate destinations",
-			mounts:    []string{"gs://a;/data", "gs://b;/data"},
-			errSubstr: "duplicate volume destination",
-		},
-		{
-			name:       "Pathways job rejects duplicate destinations",
-			mounts:     []string{"gs://a;/data", "gs://b;/data"},
-			isPathways: true,
-			errSubstr:  "duplicate volume destination",
-		},
-		{
-			name:       "Pathways job rejects duplicate sources",
-			mounts:     []string{"gs://same;/data", "gs://same;/tmp/checkpoints"},
-			isPathways: true,
-			errSubstr:  "duplicate volume source",
-		},
-		{
-			name:       "Pathways job rejects reserved system path",
-			mounts:     []string{"gs://bucket;/proc"},
-			isPathways: true,
-			errSubstr:  "reserved system directory",
-		},
-		{
-			name:       "Pathways job rejects invalid mount format",
-			mounts:     []string{"gs://bucket"},
-			isPathways: true,
-			errSubstr:  "Missing destination",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := sm.ValidateJobMounts(tt.mounts, tt.isPathways, tt.hasColocatedSidecar)
-			if tt.errSubstr == "" {
-				if err != nil {
-					t.Fatalf("validateJobMounts() unexpected error: %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.errSubstr) {
-				t.Errorf("validateJobMounts() error = %v, want error containing %q", err, tt.errSubstr)
 			}
 		})
 	}
@@ -482,13 +255,13 @@ func TestUnmanagedGatewayWarning(t *testing.T) {
 
 func TestValidateMounts_SubPathAndCanonicalNFSDuplicates(t *testing.T) {
 	sm := newTestClient().NewStorageManager(nil)
-	if err := sm.ValidateJobMounts([]string{"shared-pvc/sub;/d1", "shared-pvc/sub;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: shared-pvc/sub") {
+	if err := sm.ValidateJobMounts([]string{"shared-pvc/sub;/d1", "shared-pvc/sub;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: shared-pvc/sub") {
 		t.Errorf("ValidateMounts(duplicate subpath) = %v, want duplicate error naming shared-pvc/sub", err)
 	}
-	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1", "nfs://10.0.0.1:2049/exports/;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://10.0.0.1/exports") {
+	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1", "nfs://10.0.0.1:2049/exports/;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://10.0.0.1/exports") {
 		t.Errorf("ValidateMounts(canonical NFS duplicate) = %v, want duplicate error", err)
 	}
-	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1;rw", "nfs://10.0.0.1:2049/exports/;/d2;ro"}, false, false); err != nil {
+	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1;rw", "nfs://10.0.0.1:2049/exports/;/d2;ro"}); err != nil {
 		t.Errorf("ValidateMounts(NFS rw+ro) unexpected error: %v", err)
 	}
 }
@@ -718,7 +491,7 @@ func TestValidateMountsCanonicalInlineOnlyDirDuplicates(t *testing.T) {
 	}
 	for _, tc := range dupCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := sm.ValidateJobMounts(tc.mounts, false, false)
+			err := sm.ValidateJobMounts(tc.mounts)
 			if err == nil || !strings.Contains(err.Error(), "duplicate volume source: gs://shared/train") {
 				t.Errorf("ValidateMounts(%v) = %v, want duplicate volume source: gs://shared/train", tc.mounts, err)
 			}
@@ -734,7 +507,7 @@ func TestValidateMountsCanonicalInlineOnlyDirDuplicates(t *testing.T) {
 	}
 	for _, tc := range okCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := sm.ValidateJobMounts(tc.mounts, false, false); err != nil {
+			if err := sm.ValidateJobMounts(tc.mounts); err != nil {
 				t.Errorf("ValidateMounts(%v) unexpected error: %v", tc.mounts, err)
 			}
 		})

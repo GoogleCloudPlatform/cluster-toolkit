@@ -579,6 +579,7 @@ func TestFormatPendingSliceDiagnostics_AllReadyReturnsEmpty(t *testing.T) {
 	})
 	orc := newMockedTestClient(mockExec)
 	orc.KubeContext = "tpu-slice-ctx"
+	orc.EnableTPUSliceProbe = true
 
 	if msg := orc.formatPendingSliceDiagnostics("ml", "ready-job", false); msg != "" {
 		t.Errorf("formatPendingSliceDiagnostics(all slices Ready) = %q, want empty", msg)
@@ -602,6 +603,7 @@ func TestHasTPUSliceAPI_RespectsEnvSchemeOverride(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(nil)
 			orc := newMockedTestClient(mockExec)
 			orc.KubeContext = "tpu-slice-ctx"
+			orc.EnableTPUSliceProbe = true
 			if got := orc.HasTPUSliceAPI(); got != tc.want || len(mockExec.Calls) != 0 {
 				t.Errorf("hasTPUSliceAPI(override=%s) = (%v, calls=%v), want (%v, 0 calls)", tc.scheme, got, mockExec.Calls, tc.want)
 			}

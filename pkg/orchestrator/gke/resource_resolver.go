@@ -239,6 +239,65 @@ func warnGCSFuseCPUHeadroom(machineType, cpuReq string, effectiveCPUs int) {
 	}
 }
 
+const gkeEvictionMemoryMiB int64 = 100
+
+// calculateAllocatableMemoryBytes estimates GKE allocatable memory using tiered system reservations plus 100 MiB eviction headroom.
+func calculateAllocatableMemoryBytes(memoryMb int) int64 {
+	if memoryMb <= 0 {
+		return 0
+	}
+	totalBytes := int64(memoryMb) * k8s.MiBBytes
+	evictionBytes := gkeEvictionMemoryMiB * k8s.MiBBytes
+	if memoryMb < 1024 {
+		return max(0, totalBytes-255*k8s.MiBBytes-evictionBytes)
+	}
+	var reserveBytes int64
+	tiers := []struct {
+		spanMiB int64
+		pct     int64
+	}{
+		{4096, 25},   // first 4 GiB: 25%
+		{4096, 20},   // next 4 GiB (4..8 GiB): 20%
+		{8192, 10},   // next 8 GiB (8..16 GiB): 10%
+		{114688, 6},  // next 112 GiB (16..128 GiB): 6%
+		{1 << 60, 2}, // above 128 GiB: 2%
+	}
+	remaining := int64(memoryMb)
+	for _, tier := range tiers {
+		if remaining <= 0 {
+			break
+		}
+		chunk := min(remaining, tier.spanMiB)
+		reserveBytes += (chunk * k8s.MiBBytes * tier.pct) / 100
+		remaining -= chunk
+	}
+	return max(0, totalBytes-reserveBytes-evictionBytes)
+}
+
+// calculateMaxAllocatableMemoryBytes returns the GKE 1.37.2+ upper-bound allocatable memory.
+func calculateMaxAllocatableMemoryBytes(memoryMb int) int64 {
+	legacy := calculateAllocatableMemoryBytes(memoryMb)
+	if memoryMb < 1024 {
+		return legacy
+	}
+	// Min GKE 1.37.2+ reserve: 15Mi*8 (min max-pods) + 500Mi (COS) + 100Mi eviction.
+	const minGKE137ReserveMiB = 15*8 + 500 + gkeEvictionMemoryMiB
+	totalBytes := int64(memoryMb) * k8s.MiBBytes
+	return max(legacy, totalBytes-minGKE137ReserveMiB*k8s.MiBBytes)
+}
+
+// calculateMaxAllocatableCPUMilli returns the GKE 1.37.2+ upper-bound allocatable CPU (1000m reserve cap).
+func calculateMaxAllocatableCPUMilli(vCPUs int) int64 {
+	if vCPUs <= 0 {
+		return 0
+	}
+	legacy := k8s.CalculateAllocatableCPUMilli(vCPUs)
+	if vCPUs <= 1 {
+		return legacy
+	}
+	return max(legacy, int64(vCPUs)*1000-1000)
+}
+
 func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
 	if memReq == "" || memoryMb <= 0 {
 		return
@@ -247,7 +306,7 @@ func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
 	if err != nil {
 		return
 	}
-	allocBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
+	allocBytes := calculateAllocatableMemoryBytes(memoryMb)
 	if allocBytes <= gcsFuseMemoryBytes {
 		logging.Warn("--memory %s on machine type %s (pre-GKE 1.37.2 tiered allocatable memory estimate %s) leaves less than %dMi for the GKE GCS FUSE CSI sidecar; pods may stay Pending unless you use a larger --compute-type or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, machineType, k8s.FormatAllocatableMemory(allocBytes), gcsFuseMemoryMiB)
 		return
@@ -345,7 +404,7 @@ func isNAPUnsupportedMachineType(lower string, hasComputeClass bool) bool {
 	if lower == "f1-micro" || lower == "g1-small" {
 		return true
 	}
-	return !hasComputeClass && k8s.IsCustomMachineType(lower)
+	return !hasComputeClass && isCustomMachineType(lower)
 }
 
 func napUnsupportedMachineTypeError(computeType string) error {
@@ -1125,7 +1184,7 @@ func validateCPURequestBound(machineType, cpuReq string, effectiveCPUs int) erro
 		return nil
 	}
 	legacyMilli := k8s.CalculateAllocatableCPUMilli(effectiveCPUs)
-	maxMilli := k8s.CalculateMaxAllocatableCPUMilli(effectiveCPUs)
+	maxMilli := calculateMaxAllocatableCPUMilli(effectiveCPUs)
 	maxQty := resource.NewMilliQuantity(maxMilli, resource.DecimalSI)
 	unit := "effective vCPUs"
 	if effectiveCPUs == 1 {
@@ -1156,8 +1215,8 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	if memoryMb <= 0 {
 		return nil
 	}
-	legacyBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
-	maxBytes := k8s.CalculateMaxAllocatableMemoryBytes(memoryMb)
+	legacyBytes := calculateAllocatableMemoryBytes(memoryMb)
+	maxBytes := calculateMaxAllocatableMemoryBytes(memoryMb)
 	maxQty := resource.NewQuantity(maxBytes, resource.BinarySI)
 	if qty.Cmp(*maxQty) > 0 {
 		allocDesc := k8s.FormatAllocatableMemory(maxBytes)
@@ -1169,7 +1228,7 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	}
 	legacyQty := resource.NewQuantity(legacyBytes, resource.BinarySI)
 	if qty.Cmp(*legacyQty) > 0 {
-		const defaultMaxPodsReserveMiB = 15*110 + 500 + k8s.GKEEvictionMemoryMiB
+		const defaultMaxPodsReserveMiB = 15*110 + 500 + gkeEvictionMemoryMiB
 		defaultPodsBytes := max(legacyBytes, int64(memoryMb)*k8s.MiBBytes-defaultMaxPodsReserveMiB*k8s.MiBBytes)
 		podDensityHint := "higher max-pods-per-node"
 		if qty.Cmp(*resource.NewQuantity(defaultPodsBytes, resource.BinarySI)) > 0 {

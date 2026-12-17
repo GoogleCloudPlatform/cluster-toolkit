@@ -270,7 +270,8 @@ func buildPodLevelMount(pm ParsedMount, idx int, state *MountBuildState) MountIn
 	return info
 }
 
-func normalizeMountPath(p string) string {
+// NormalizeMountPath cleans a container mount path.
+func NormalizeMountPath(p string) string {
 	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
 }
 
@@ -286,7 +287,8 @@ var reservedDirs = map[string]bool{
 	"/lib64": true,
 }
 
-func checkReservedSystemPath(cleanPath string, targetName string) error {
+// CheckReservedSystemPath rejects the root directory and reserved Linux system directories.
+func CheckReservedSystemPath(cleanPath string, targetName string) error {
 	if cleanPath == "/" {
 		return fmt.Errorf("%s cannot be the root directory '/'", targetName)
 	}
@@ -309,9 +311,8 @@ func canonicalAttributesKey(attrs map[string]string) string {
 	return string(b)
 }
 
-// ValidateJobMounts validates --mount values and, for Pathways jobs, rejects
-// destinations that collide with the built-in Pathways mounts.
-func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, hasColocatedSidecar bool) error {
+// ValidateJobMounts validates --mount values for syntax, reserved system paths, and duplicate sources/destinations.
+func (sm *StorageManager) ValidateJobMounts(mounts []string) error {
 	seenSources := make(map[string]bool)
 	seenDestinations := make(map[string]bool)
 
@@ -321,14 +322,9 @@ func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, ha
 			return err
 		}
 
-		cleanDest := normalizeMountPath(pm.Dest)
-		if err := checkReservedSystemPath(cleanDest, fmt.Sprintf("mount destination %q", pm.Dest)); err != nil {
+		cleanDest := NormalizeMountPath(pm.Dest)
+		if err := CheckReservedSystemPath(cleanDest, fmt.Sprintf("mount destination %q", pm.Dest)); err != nil {
 			return err
-		}
-		if isPathways {
-			if builtin := pathwaysMountConflict(cleanDest, hasColocatedSidecar); builtin != "" {
-				return fmt.Errorf("mount destination %q conflicts with built-in Pathways mount %q; choose a different path", pm.Dest, builtin)
-			}
 		}
 
 		dupSrc, optsForKey := canonicalMountSourceKey(pm.Src, pm.SubPath, pm.Options, pm.Profile != "")
@@ -346,50 +342,6 @@ func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, ha
 		}
 		seenSources[sourceKey] = true
 		seenDestinations[cleanDest] = true
-	}
-	return nil
-}
-
-// pathwaysMountConflict returns the built-in Pathways mount that cleanPath
-// collides with, or "" if there is none. /tmp/sidecar is only mounted when a
-// colocated Python sidecar is configured.
-func pathwaysMountConflict(cleanPath string, hasColocatedSidecar bool) string {
-	if cleanPath == "/tmp" {
-		return "/tmp"
-	}
-	if hasColocatedSidecar && (cleanPath == "/tmp/sidecar" || strings.HasPrefix(cleanPath, "/tmp/sidecar/")) {
-		return "/tmp/sidecar"
-	}
-	return ""
-}
-
-// ValidateRamdiskDir checks that --gke-mtc-ramdisk-dir is an absolute,
-// non-reserved path that collides with no --mount destination and, for
-// Pathways jobs, no built-in Pathways mount.
-func (sm *StorageManager) ValidateRamdiskDir(ramdiskDir string, rawMounts []string, isPathways bool, hasColocatedSidecar bool) error {
-	if ramdiskDir == "" {
-		return nil
-	}
-	if !strings.HasPrefix(ramdiskDir, "/") {
-		return fmt.Errorf("--gke-mtc-ramdisk-dir must be an absolute path (e.g. /tmp/ramdisk), got: %q", ramdiskDir)
-	}
-	cleanRamdisk := normalizeMountPath(ramdiskDir)
-	if err := checkReservedSystemPath(cleanRamdisk, "--gke-mtc-ramdisk-dir"); err != nil {
-		return err
-	}
-	if isPathways {
-		if builtin := pathwaysMountConflict(cleanRamdisk, hasColocatedSidecar); builtin != "" {
-			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with built-in Pathways mount %q; choose a different path", ramdiskDir, builtin)
-		}
-	}
-	for _, m := range rawMounts {
-		pm, err := sm.ParseSingleVolume(m)
-		if err != nil {
-			return err
-		}
-		if normalizeMountPath(pm.Dest) == cleanRamdisk {
-			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with duplicate mount destination in --mount flag", ramdiskDir)
-		}
 	}
 	return nil
 }

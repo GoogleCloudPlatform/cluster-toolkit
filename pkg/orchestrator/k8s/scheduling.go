@@ -17,7 +17,7 @@ package k8s
 import (
 	"cmp"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/orchestrator"
 	"slices"
 	"strings"
@@ -38,7 +38,7 @@ func BuildBaseNodeSelector(opts SchedulingOptions) (map[string]string, error) {
 		}
 		if k == GKETPUTopologyLabel {
 			trimmed := strings.ToLower(strings.TrimSpace(v))
-			if !config.TopologyRegex.MatchString(trimmed) {
+			if !hardware.TopologyRegex.MatchString(trimmed) {
 				return nil, fmt.Errorf("invalid topology format %q for key %s", v, k)
 			}
 			nodeSelector[k] = trimmed
@@ -179,7 +179,7 @@ func AddTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOption
 
 // GetTolerations returns standard TPU tolerations when acceleratorType is a TPU type.
 func GetTolerations(acceleratorType string) []corev1.Toleration {
-	if acceleratorType == "" || !config.IsTPU(acceleratorType) {
+	if acceleratorType == "" || !hardware.IsTPU(acceleratorType) {
 		return nil
 	}
 	return []corev1.Toleration{
@@ -211,30 +211,6 @@ func HasUserCPUPoolConstraint(constraints map[string]string) bool {
 		}
 	}
 	return false
-}
-
-// IsCustomMachineType reports whether lower is a GCE custom machine type name.
-func IsCustomMachineType(lower string) bool {
-	return strings.HasPrefix(lower, "custom-") || strings.Contains(lower, "-custom-")
-}
-
-// PredefinedMachineFamily extracts the GCE predefined machine family prefix (e.g. "n2" from "n2-standard-8").
-func PredefinedMachineFamily(machineType string) string {
-	lower := strings.ToLower(strings.TrimSpace(machineType))
-	switch lower {
-	case "", "custom":
-		return ""
-	case "f1-micro", "g1-small":
-		return "n1"
-	}
-	if IsCustomMachineType(lower) {
-		return ""
-	}
-	family, _, ok := strings.Cut(lower, "-")
-	if !ok || family == "" {
-		return ""
-	}
-	return family
 }
 
 func (o *Orchestrator) hasGKENodePoolLabel(machineType string, pool *PoolCapacity) bool {

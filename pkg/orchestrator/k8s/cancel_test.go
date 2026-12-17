@@ -592,6 +592,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded(t *testing.T) {
 		defer restore()
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = kc
+			o.EnableTPUSliceProbe = true
 			o.SliceTeardownTimeout = 30 * time.Second
 			o.SliceTeardownInterval = 5 * time.Second
 			o.SleepFunc = func(time.Duration) { sleeps++ }
@@ -615,6 +616,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded(t *testing.T) {
 		defer restore()
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = kc
+			o.EnableTPUSliceProbe = true
 			o.SliceTeardownTimeout = 15 * time.Second
 			o.SliceTeardownInterval = 5 * time.Second
 			o.SleepFunc = func(d time.Duration) { totalSlept += d }
@@ -638,6 +640,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded(t *testing.T) {
 		defer restore()
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = kc
+			o.EnableTPUSliceProbe = true
 			o.SliceTeardownTimeout = 120 * time.Second
 			o.SliceTeardownInterval = 5 * time.Second
 			o.SleepFunc = func(d time.Duration) { totalSlept += d }
@@ -669,6 +672,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 			readLogs, restore := logging.CaptureForTesting(t)
 			c := newTestClient(func(o *Client) {
 				o.KubeClient = kc
+				o.EnableTPUSliceProbe = true
 				o.SleepFunc = func(time.Duration) { sleeps++ }
 			})
 			c.waitForOwnedSlicesTeardown("ml", "err-job")
@@ -680,7 +684,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 		}
 	})
 
-	t.Run("SkipTPUSliceProbe requires Inventory with TPU slice signal", func(t *testing.T) {
+	t.Run("default client requires Inventory with TPU slice signal", func(t *testing.T) {
 		polls := 0
 		kc := &cancelPollingSliceClient{
 			MockKubeClient: k8stest.MockKubeClient{Namespace: "ml"},
@@ -691,16 +695,15 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 		}
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = kc
-			o.SkipTPUSliceProbe = true
 		})
 		c.waitForOwnedSlicesTeardown("ml", "gke-job")
 		if polls != 0 {
-			t.Fatalf("SkipTPUSliceProbe=true with nil Inventory polled %d times, want 0", polls)
+			t.Fatalf("EnableTPUSliceProbe=false with nil Inventory polled %d times, want 0", polls)
 		}
 		c.Inventory = &Inventory{TPUSliceAPIPresent: true}
 		c.waitForOwnedSlicesTeardown("ml", "gke-job")
 		if polls != 1 {
-			t.Fatalf("SkipTPUSliceProbe=true with TPUSliceAPIPresent=true polled %d times, want 1", polls)
+			t.Fatalf("EnableTPUSliceProbe=false with TPUSliceAPIPresent=true polled %d times, want 1", polls)
 		}
 	})
 
@@ -708,6 +711,7 @@ func TestWaitForOwnedSlicesTeardownIfNeeded_ErrorKinds(t *testing.T) {
 		t.Setenv(LabelSchemeEnvVar, "generic")
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = &k8stest.MockKubeClient{Namespace: "ml"}
+			o.EnableTPUSliceProbe = true
 		})
 		if c.canPollTPUSliceTeardown("any-job") {
 			t.Errorf("canPollTPUSliceTeardown() = true under GCLUSTER_LABEL_SCHEME=generic, want false")

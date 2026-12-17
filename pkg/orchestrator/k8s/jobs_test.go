@@ -2005,8 +2005,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: eventsJSON}},
 		})
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 
 		msg := orc.checkUnscheduledPods("ml", "wait-job", false)
 		for _, want := range []string{"wait-job-0 (Unschedulable:", "waiting for TPU capacity / gang completion", "Ready=False reason=NotCreated: waiting for partition", "Waiting for slice partition"} {
@@ -2025,8 +2025,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: `{"items":[]}`}},
 		})
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 
 		if msg := orc.checkUnscheduledPods("ml", "mix-job", false); !strings.Contains(msg, "mix-job-main-job-0") {
 			t.Errorf("mixed Running + Pending(empty PodScheduled) must surface pending slice diagnostics, got %q", msg)
@@ -2038,6 +2038,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		})
 		failOrc := newMockedTestClient(failExec)
 		failOrc.KubeContext = "tpu-slice-ctx"
+		failOrc.EnableTPUSliceProbe = true
 		if msg := failOrc.checkUnscheduledPods("ml", "fail-job", false); msg != "" {
 			t.Errorf("checkUnscheduledPods(Failed pod with unset PodScheduled) = %q, want empty", msg)
 		}
@@ -2051,6 +2052,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		})
 		pullOrc := newMockedTestClient(pullExec)
 		pullOrc.KubeContext = "tpu-slice-ctx"
+		pullOrc.EnableTPUSliceProbe = true
 		if msg := pullOrc.checkUnscheduledPods("ml", "pull-job", false); msg != "" {
 			t.Errorf("checkUnscheduledPods(Pending + PodScheduled=True) = %q, want empty", msg)
 		}
@@ -2084,8 +2086,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		defer restore()
 
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 		orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 
 		_, _, _, err := orc.waitForJobPods("ml", "pending-job")
@@ -2102,7 +2104,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 }
 
 func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
-	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, SkipTPUSliceProbe must prevent any
+	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, default EnableTPUSliceProbe=false must prevent any
 	// /apis/slice.tpu.google.com probe or TPU slice diagnostics in checkUnscheduledPods or waitForJobPods.
 	t.Setenv(LabelSchemeEnvVar, "tpu-slice")
 
@@ -2112,7 +2114,6 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":             {{ExitCode: 0, Stdout: ""}},
 		})
 		c := newMockedTestClient(mockExec)
-		c.SkipTPUSliceProbe = true
 		c.SetContext("gke_proj_us-central1_cluster")
 
 		msg := c.checkUnscheduledPods("ml", "gke-job", false)
@@ -2120,11 +2121,11 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			t.Errorf("checkUnscheduledPods() = %q, want pod unschedulable diagnostics", msg)
 		}
 		if strings.Contains(msg, "TPU slice") || strings.Contains(msg, "waiting for TPU capacity") {
-			t.Errorf("SkipTPUSliceProbe client must not emit TPU slice diagnostics, got:\n%s", msg)
+			t.Errorf("default client (EnableTPUSliceProbe=false) must not emit TPU slice diagnostics, got:\n%s", msg)
 		}
 		for _, call := range mockExec.Calls {
 			if strings.Contains(call, TPUSliceAPIGroupVersion) || strings.Contains(call, TPUSliceResource) {
-				t.Errorf("SkipTPUSliceProbe client unexpectedly queried TPU Slice API: %s", call)
+				t.Errorf("default client (EnableTPUSliceProbe=false) unexpectedly queried TPU Slice API: %s", call)
 			}
 		}
 	})
@@ -2141,7 +2142,6 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			"kubectl get jobsets.jobset.x-k8s.io gke-pending -n ml":                jobSetPolls,
 		})
 		c := newMockedTestClient(mockExec)
-		c.SkipTPUSliceProbe = true
 		c.SetContext("gke_proj_us-central1_cluster")
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 
@@ -2150,11 +2150,11 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			t.Fatal("waitForJobPods() = nil, want timeout error")
 		}
 		if strings.Contains(err.Error(), "TPU slice") {
-			t.Errorf("SkipTPUSliceProbe client must not report TPU slice error, got: %v", err)
+			t.Errorf("default client (EnableTPUSliceProbe=false) must not report TPU slice error, got: %v", err)
 		}
 		for _, call := range mockExec.Calls {
 			if strings.Contains(call, TPUSliceAPIGroupVersion) || strings.Contains(call, TPUSliceResource) {
-				t.Errorf("SkipTPUSliceProbe client unexpectedly queried TPU Slice API: %s", call)
+				t.Errorf("default client (EnableTPUSliceProbe=false) unexpectedly queried TPU Slice API: %s", call)
 			}
 		}
 	})

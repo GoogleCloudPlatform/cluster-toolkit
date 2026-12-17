@@ -15,7 +15,6 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -476,30 +475,6 @@ func TestIsTPU(t *testing.T) {
 		if got := IsTPU(tt.accelType); got != tt.want {
 			t.Errorf("IsTPU(%q) = %v, want %v", tt.accelType, got, tt.want)
 		}
-	}
-}
-
-func TestMatchesTPUFamily(t *testing.T) {
-	tests := []struct {
-		name      string
-		accelType string
-		families  []string
-		want      bool
-	}{
-		{"v6e matches 2D", "v6e-8", valid2DTPUFamilies, true},
-		{"v5litepod matches 2D", "v5litepod-8", valid2DTPUFamilies, true},
-		{"v5litepod matches 2D", "v5litepod-16", valid2DTPUFamilies, true},
-		{"l4 does not match 2D", "l4-1", valid2DTPUFamilies, false},
-		{"v4 matches 3D", "v4-8", valid3DTPUFamilies, true},
-		{"v5p matches 3D", "v5p-8", valid3DTPUFamilies, true},
-		{"v6e does not match 3D", "v6e-8", valid3DTPUFamilies, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := matchesTPUFamily(tt.accelType, tt.families); got != tt.want {
-				t.Errorf("matchesTPUFamily(%q, %v) = %v, want %v", tt.accelType, tt.families, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -1110,46 +1085,5 @@ func TestExpandHardwareSettings_TypedNullPoliciesDoNotPanic(t *testing.T) {
 	}
 	if topo, ok := ExtractTopology(Blueprint{}, mod); ok || topo != "" {
 		t.Errorf("ExtractTopology() with typed-null policies = (%q, %v), want (\"\", false)", topo, ok)
-	}
-}
-
-func TestAllJSONShorthandsResolve(t *testing.T) {
-	t.Parallel()
-	var raw struct {
-		AcceleratorShorthandMap map[string]string `json:"accelerator_shorthand_map"`
-	}
-	if err := json.Unmarshal(machineMappingsJSON, &raw); err != nil {
-		t.Fatalf("failed to unmarshal embedded machine_mappings.json: %v", err)
-	}
-	if len(raw.AcceleratorShorthandMap) == 0 {
-		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
-	}
-	shorthands := GetMachineMappings().AcceleratorShorthandMap
-	if len(shorthands) != len(raw.AcceleratorShorthandMap) {
-		t.Fatalf("len(GetMachineMappings().AcceleratorShorthandMap) = %d, want %d (matching machine_mappings.json)",
-			len(shorthands), len(raw.AcceleratorShorthandMap))
-	}
-
-	for shorthand, wantMachineType := range raw.AcceleratorShorthandMap {
-		t.Run(shorthand, func(t *testing.T) {
-			if shorthand == "" || shorthand != strings.ToLower(strings.TrimSpace(shorthand)) {
-				t.Errorf("JSON shorthand key %q must be non-empty, trimmed, and lowercase", shorthand)
-			}
-			if wantMachineType == "" || wantMachineType != strings.ToLower(strings.TrimSpace(wantMachineType)) {
-				t.Errorf("JSON machine type %q for shorthand %q must be non-empty, trimmed, and lowercase", wantMachineType, shorthand)
-			}
-			if got := ResolveMachineType(shorthand); got != wantMachineType {
-				t.Errorf("ResolveMachineType(%q) = %q, want %q", shorthand, got, wantMachineType)
-			}
-			if got := ResolveMachineType(strings.ToUpper(shorthand)); got != wantMachineType {
-				t.Errorf("ResolveMachineType(%q) = %q, want %q", strings.ToUpper(shorthand), got, wantMachineType)
-			}
-			if got := shorthands[shorthand]; got != wantMachineType {
-				t.Errorf("GetMachineMappings().AcceleratorShorthandMap[%q] = %q, want %q", shorthand, got, wantMachineType)
-			}
-			if !IsKnownAccelerator(shorthand) {
-				t.Errorf("IsKnownAccelerator(%q) = false, want true", shorthand)
-			}
-		})
 	}
 }

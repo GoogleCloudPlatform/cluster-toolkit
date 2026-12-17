@@ -18,7 +18,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"regexp"
@@ -114,7 +114,7 @@ func (c *Client) resolveTargetSliceChips(nodeConstraint map[string]string) int {
 }
 
 func validateK8sTPUTopology(machineType, topology string) error {
-	if !config.TopologyRegex.MatchString(topology) {
+	if !hardware.TopologyRegex.MatchString(topology) {
 		return fmt.Errorf("provided topology has invalid format %q", topology)
 	}
 	mt := strings.ToLower(strings.TrimSpace(machineType))
@@ -122,7 +122,7 @@ func validateK8sTPUTopology(machineType, topology string) error {
 		return nil
 	}
 	if defaultTPUHardwareResolver.IsTPUMachine(mt) {
-		if err := config.ValidateHardwareRequest(mt, topology); err != nil {
+		if err := hardware.ValidateHardwareRequest(mt, topology); err != nil {
 			// Newer GCE TPU families not yet in config's static 2D/3D shape tables still pass TopologyRegex.
 			if !strings.Contains(err.Error(), "topology family is unknown") {
 				return err
@@ -155,7 +155,7 @@ func calculateK8sTPUNodesPerSlice(job *orchestrator.JobDefinition, chipsPerNode 
 	if job.Topology == "" {
 		return fmt.Errorf("could not resolve TPU topology for the provided machine type: %q", job.MachineType)
 	}
-	nodes, err := config.CalculateAcceleratorNodes(job.MachineType, job.Topology, chipsPerNode)
+	nodes, err := hardware.CalculateAcceleratorNodes(job.MachineType, job.Topology, chipsPerNode)
 	if err != nil {
 		return fmt.Errorf("failed to calculate nodes from topology: %w", err)
 	}
@@ -177,7 +177,7 @@ func (c *Client) validateSliceHardwareMatch(job *orchestrator.JobDefinition, sli
 	if job.Topology != "" && s.Topology == "" && s.NodesPerSlice > 0 {
 		chips := cmp.Or(s.ChipsPerNode, defaultTPUHardwareResolver.ChipsPerNode(job.MachineType))
 		if chips > 0 {
-			nodes, err := config.CalculateAcceleratorNodes(job.MachineType, job.Topology, chips)
+			nodes, err := hardware.CalculateAcceleratorNodes(job.MachineType, job.Topology, chips)
 			if err != nil {
 				return fmt.Errorf("requested topology %q is invalid for slice %q: %w", job.Topology, sliceName, err)
 			}
@@ -222,7 +222,7 @@ func deriveSliceTopologyFromNodes(job *orchestrator.JobDefinition, s SliceInfo) 
 	if resolver.IsTPUMachine(job.MachineType) {
 		familyTarget = job.MachineType
 	}
-	topo, ok := config.DefaultTopologyForChips(familyTarget, s.NodesPerSlice*chips)
+	topo, ok := hardware.DefaultTopologyForChips(familyTarget, s.NodesPerSlice*chips)
 	if !ok {
 		return ""
 	}
@@ -401,7 +401,7 @@ func resolveShorthandTopologyIfPresent(computeType, machineType string) (string,
 	if !isChip {
 		return "", nil
 	}
-	return config.ResolveTopologyForChips(fam.canonical+"-"+chips, machineType)
+	return hardware.ResolveTopologyForChips(fam.canonical+"-"+chips, machineType)
 }
 
 func normalizeTPUShorthandForTopology(computeType string) string {

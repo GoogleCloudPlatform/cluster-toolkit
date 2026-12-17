@@ -7196,7 +7196,7 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 
 func TestFractionalCPUJobManifest_GCSFuseHeadroomWarnings(t *testing.T) {
 	setupMockMachineConfig(t)
-	exactMemBudget := k8s.CalculateAllocatableMemoryBytes(262144) - gcsFuseMemoryBytes
+	exactMemBudget := calculateAllocatableMemoryBytes(262144) - gcsFuseMemoryBytes
 	for _, tc := range []struct {
 		name        string
 		mounts      []string

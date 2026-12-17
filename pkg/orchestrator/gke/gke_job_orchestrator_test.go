@@ -98,7 +98,6 @@ func newTestOrchestrator(setup ...func(*GKEOrchestrator)) *GKEOrchestrator {
 	}
 	g.client.Executor = nil
 	g.client.Guidance = gkeGuidance()
-	g.client.SkipTPUSliceProbe = true
 	for _, s := range setup {
 		s(g)
 	}
@@ -3581,8 +3580,8 @@ func TestProvider_RegisterAndNewDetectedOrchestrator(t *testing.T) {
 	if g.client.ContextResolver == nil {
 		t.Error("detected GKEOrchestrator.client.ContextResolver = nil, want resolveGKEContext")
 	}
-	if !g.client.SkipTPUSliceProbe {
-		t.Error("detected GKEOrchestrator.client.SkipTPUSliceProbe = false, want true")
+	if g.client.EnableTPUSliceProbe {
+		t.Error("detected GKEOrchestrator.client.EnableTPUSliceProbe = true, want false")
 	}
 	if g.client.Guidance.ClusterKind != "GKE cluster" {
 		t.Errorf("Guidance.ClusterKind = %q, want %q", g.client.Guidance.ClusterKind, "GKE cluster")

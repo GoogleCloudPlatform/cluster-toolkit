@@ -63,6 +63,14 @@ func (c DefaultMachineTypeClient) GetMachineType(project, zone, machineType stri
 	return config.GetMachineType(project, zone, machineType)
 }
 
+// gkeSchedulingOptions extends k8s.SchedulingOptions with GKE-specific placement and NAP settings.
+type gkeSchedulingOptions struct {
+	k8s.SchedulingOptions
+	PlacementPolicy   string
+	IsNAP             bool
+	ClusterNAPEnabled bool
+}
+
 // MachineAcceleratorCap describes an accelerator type and count attached to a GCE machine type.
 type MachineAcceleratorCap struct {
 	Count int    `json:"guestAcceleratorCount"`

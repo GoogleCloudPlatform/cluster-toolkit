@@ -391,13 +391,10 @@ type gpuResourceRule struct {
 }
 
 type SchedulingOptions struct {
-	PlacementPolicy     string
 	Topology            string
 	Scheduler           string
 	MachineType         string
 	IsTPU               bool
-	IsNAP               bool
-	ClusterNAPEnabled   bool
 	PinCPUMachine       bool
 	ExcludeAccelerators bool
 	NodeAffinityLabels  map[string]string
@@ -544,9 +541,10 @@ type Client struct {
 	ContextResolver ContextResolver
 	// Guidance configures optional stateless platform-specific user-facing strings and links.
 	Guidance Guidance
-	// SkipTPUSliceProbe disables slice.tpu.google.com discovery and diagnostics when Inventory is nil
-	// (used by GKEOrchestrator so GKE clusters never probe non-GKE TPU Slice CRDs).
-	SkipTPUSliceProbe bool
+	// EnableTPUSliceProbe opts in to slice.tpu.google.com discovery and diagnostics when Inventory is nil
+	// (enabled by k8s.NewOrchestrator; disabled by default so cloud-specific orchestrators such as GKE
+	// never emit unsolicited /apis/slice.tpu.google.com probes).
+	EnableTPUSliceProbe bool
 	// KubeContext is the pinned kubeconfig context; all kubectl and dynamic-client calls use it.
 	KubeContext string
 	// KubeCluster is the kubeconfig context or cluster name a generic Kubernetes cluster was selected by.

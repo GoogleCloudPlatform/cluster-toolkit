@@ -76,6 +76,72 @@ const (
 	storageAPITimeout = 30 * time.Second
 )
 
+// pathwaysMountConflict returns the built-in Pathways mount that cleanPath
+// collides with, or "" if there is none. /tmp/sidecar is only mounted when a
+// colocated Python sidecar is configured.
+func pathwaysMountConflict(cleanPath string, hasColocatedSidecar bool) string {
+	if cleanPath == "/tmp" {
+		return "/tmp"
+	}
+	if hasColocatedSidecar && (cleanPath == "/tmp/sidecar" || strings.HasPrefix(cleanPath, "/tmp/sidecar/")) {
+		return "/tmp/sidecar"
+	}
+	return ""
+}
+
+// validateGKEJobMounts runs generic Kubernetes mount validation and, for Pathways jobs,
+// rejects destinations that collide with built-in Pathways mounts.
+func validateGKEJobMounts(sm *k8s.StorageManager, mounts []string, isPathways, hasColocatedSidecar bool) error {
+	if err := sm.ValidateJobMounts(mounts); err != nil {
+		return err
+	}
+	if !isPathways {
+		return nil
+	}
+	for _, vStr := range mounts {
+		pm, err := sm.ParseSingleVolume(vStr)
+		if err != nil {
+			return err
+		}
+		cleanDest := k8s.NormalizeMountPath(pm.Dest)
+		if builtin := pathwaysMountConflict(cleanDest, hasColocatedSidecar); builtin != "" {
+			return fmt.Errorf("mount destination %q conflicts with built-in Pathways mount %q; choose a different path", pm.Dest, builtin)
+		}
+	}
+	return nil
+}
+
+// validateRamdiskDir checks that --gke-mtc-ramdisk-dir is an absolute,
+// non-reserved path that collides with no --mount destination and, for
+// Pathways jobs, no built-in Pathways mount.
+func validateRamdiskDir(sm *k8s.StorageManager, ramdiskDir string, rawMounts []string, isPathways, hasColocatedSidecar bool) error {
+	if ramdiskDir == "" {
+		return nil
+	}
+	if !strings.HasPrefix(ramdiskDir, "/") {
+		return fmt.Errorf("--gke-mtc-ramdisk-dir must be an absolute path (e.g. /tmp/ramdisk), got: %q", ramdiskDir)
+	}
+	cleanRamdisk := k8s.NormalizeMountPath(ramdiskDir)
+	if err := k8s.CheckReservedSystemPath(cleanRamdisk, "--gke-mtc-ramdisk-dir"); err != nil {
+		return err
+	}
+	if isPathways {
+		if builtin := pathwaysMountConflict(cleanRamdisk, hasColocatedSidecar); builtin != "" {
+			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with built-in Pathways mount %q; choose a different path", ramdiskDir, builtin)
+		}
+	}
+	for _, m := range rawMounts {
+		pm, err := sm.ParseSingleVolume(m)
+		if err != nil {
+			return err
+		}
+		if k8s.NormalizeMountPath(pm.Dest) == cleanRamdisk {
+			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with duplicate mount destination in --mount flag", ramdiskDir)
+		}
+	}
+	return nil
+}
+
 func selectPVCProvisioner(candidates ...string) string {
 	var provisioner string
 	for _, ann := range candidates {

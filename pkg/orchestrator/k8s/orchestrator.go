@@ -17,7 +17,7 @@ package k8s
 import (
 	"cmp"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/imagebuilder"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
@@ -44,8 +44,10 @@ func RegisterProviders() {
 
 // NewOrchestrator constructs a generic Kubernetes job orchestrator.
 func NewOrchestrator() *Orchestrator {
+	c := NewClient(nil)
+	c.EnableTPUSliceProbe = true
 	return &Orchestrator{
-		client: NewClient(nil),
+		client: c,
 	}
 }
 
@@ -138,8 +140,8 @@ func (o *Orchestrator) GetJobLogs(name string, opts orchestrator.LogsOptions) (s
 // InspectCluster runs generic Kubernetes diagnostic checks and writes them to a log file.
 func (o *Orchestrator) InspectCluster(opts orchestrator.InspectOptions) error {
 	o.client.Namespace = strings.TrimSpace(opts.GKENamespace)
-	if opts.Filter == "pathways-sps" {
-		return fmt.Errorf("--filter=pathways-sps requires GKE mode; Pathways workloads are not supported in Kubernetes (k8s) mode")
+	if filter := strings.TrimSpace(opts.Filter); filter != "" {
+		return fmt.Errorf("--filter=%s is not supported in Kubernetes (k8s) mode", filter)
 	}
 	if err := o.client.configureK8sContext(opts.ClusterName); err != nil {
 		return fmt.Errorf("failed to configure kubectl: %w", err)
@@ -199,7 +201,7 @@ func (o *Orchestrator) validateSubmitLocalPreflight(sm *StorageManager, job orch
 	if err := orchestrator.ValidateK8sSubmitJob(job); err != nil {
 		return err
 	}
-	if err := ValidateCPURequestPreflight(job.ComputeType, job.CPURequest, job.MemoryRequest, false, config.IsKnownAccelerator(job.ComputeType), false); err != nil {
+	if err := ValidateCPURequestPreflight(job.ComputeType, job.CPURequest, job.MemoryRequest, false, hardware.IsKnownAccelerator(job.ComputeType), false); err != nil {
 		return err
 	}
 	if !o.client.JobSetEnabled() {
@@ -207,7 +209,7 @@ func (o *Orchestrator) validateSubmitLocalPreflight(sm *StorageManager, job orch
 			return err
 		}
 	}
-	if err := sm.ValidateJobMounts(job.RawMounts, false, false); err != nil {
+	if err := sm.ValidateJobMounts(job.RawMounts); err != nil {
 		return err
 	}
 	if err := ValidateK8sTelemetryFlags(job); err != nil {

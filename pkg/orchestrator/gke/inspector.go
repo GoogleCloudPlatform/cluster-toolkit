@@ -71,7 +71,7 @@ func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error
 	hasKueue := g.client.HasKueueInstalled()
 
 	g.logGKEInfrastructure(writer, opts, targetNamespace)
-	g.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, g.client.HasTPUSliceAPI())
+	g.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, false)
 
 	// --- Console Links ---
 	logConsoleLinks(outputTarget, opts, targetNamespace)

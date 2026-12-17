@@ -55,14 +55,38 @@ func requiresWorkloadPolicy(machineType string) bool {
 	return strings.Contains(strings.ToLower(machineType), "tpu7x") || gpuWorkloadPolicyTopology(machineType) != ""
 }
 
+// isCustomMachineType reports whether lower is a GCE custom machine type name.
+func isCustomMachineType(lower string) bool {
+	return strings.HasPrefix(lower, "custom-") || strings.Contains(lower, "-custom-")
+}
+
+// predefinedMachineFamily extracts the GCE predefined machine family prefix (e.g. "n2" from "n2-standard-8").
+func predefinedMachineFamily(machineType string) string {
+	lower := strings.ToLower(strings.TrimSpace(machineType))
+	switch lower {
+	case "", "custom":
+		return ""
+	case "f1-micro", "g1-small":
+		return "n1"
+	}
+	if isCustomMachineType(lower) {
+		return ""
+	}
+	family, _, ok := strings.Cut(lower, "-")
+	if !ok || family == "" {
+		return ""
+	}
+	return family
+}
+
 func setSelectorIfAbsent(nodeSelector map[string]string, key, value string) {
 	if _, exists := nodeSelector[key]; !exists {
 		nodeSelector[key] = value
 	}
 }
 
-func getNodeSelector(opts k8s.SchedulingOptions) (map[string]string, error) {
-	nodeSelector, err := k8s.BuildBaseNodeSelector(opts)
+func getNodeSelector(opts gkeSchedulingOptions) (map[string]string, error) {
+	nodeSelector, err := k8s.BuildBaseNodeSelector(opts.SchedulingOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +107,7 @@ func getNodeSelector(opts k8s.SchedulingOptions) (map[string]string, error) {
 	}
 
 	if opts.PinCPUMachine && (opts.IsNAP || opts.ClusterNAPEnabled) && !k8s.HasUserCPUPoolConstraint(opts.NodeAffinityLabels) {
-		if family := k8s.PredefinedMachineFamily(opts.MachineType); family != "" {
+		if family := predefinedMachineFamily(opts.MachineType); family != "" {
 			setSelectorIfAbsent(nodeSelector, machineFamilyLabel, family)
 		}
 	}
@@ -177,7 +201,7 @@ func headPoolMatchesUserMachine(headMachine, targetMachine string, constraints m
 		return pipeConstraintContains(inst, headMachine)
 	}
 	if fam := strings.TrimSpace(constraints[machineFamilyLabel]); fam != "" {
-		headFamily := k8s.PredefinedMachineFamily(headMachine)
+		headFamily := predefinedMachineFamily(headMachine)
 		return headFamily != "" && pipeConstraintContains(fam, headFamily)
 	}
 	return strings.EqualFold(headMachine, targetMachine)
@@ -368,7 +392,7 @@ func injectProvisioningLabels(nodeSelector map[string]string, provisioning strin
 	}
 }
 
-func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts k8s.SchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) (string, error) {
+func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts gkeSchedulingOptions, job orchestrator.JobDefinition, profile k8s.JobProfile) (string, error) {
 	nodeSelector := make(map[string]string)
 	existing, err := getNodeSelector(schedOpts)
 	if err != nil {
@@ -392,7 +416,7 @@ func (g *GKEOrchestrator) buildNodeSelectorWithProfile(schedOpts k8s.SchedulingO
 			nodeSelector[k8s.GKEAcceleratorLabel] = accelLabel
 		}
 	}
-	if err := k8s.AddTopologyLabel(nodeSelector, schedOpts, isGPU, profile.IsCPUMachine); err != nil {
+	if err := k8s.AddTopologyLabel(nodeSelector, schedOpts.SchedulingOptions, isGPU, profile.IsCPUMachine); err != nil {
 		return "", err
 	}
 	return k8s.MarshalNodeSelectorYAML(nodeSelector, 16)

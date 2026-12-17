@@ -37,7 +37,6 @@ const (
 func NewGKEOrchestrator() *GKEOrchestrator {
 	client := k8s.NewClient(resolveGKEContext)
 	client.Guidance = gkeGuidance()
-	client.SkipTPUSliceProbe = true
 	return &GKEOrchestrator{
 		client:            client,
 		machineTypeClient: &DefaultMachineTypeClient{},
@@ -237,7 +236,7 @@ func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, j
 			return err
 		}
 	}
-	if err := sm.ValidateJobMounts(job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != ""); err != nil {
+	if err := validateGKEJobMounts(sm, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != ""); err != nil {
 		return err
 	}
 	if err := g.validateTelemetryFlags(job); err != nil {

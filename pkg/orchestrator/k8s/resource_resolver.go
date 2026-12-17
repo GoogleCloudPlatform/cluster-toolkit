@@ -18,7 +18,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"slices"
@@ -37,10 +37,7 @@ func allocatableMilliToWholeCPUs(milli int64) int {
 	return int((milli + 999) / 1000)
 }
 
-const (
-	MiBBytes             int64 = 1024 * 1024
-	GKEEvictionMemoryMiB int64 = 100
-)
+const MiBBytes int64 = 1024 * 1024
 
 // FormatAllocatableMemory floors bytes to MiB (~GiB when >= 1 GiB) so remediation hints never exceed allocatable.
 func FormatAllocatableMemory(bytes int64) string {
@@ -52,63 +49,6 @@ func FormatAllocatableMemory(bytes int64) string {
 		return fmt.Sprintf("%dMi (~%dGi)", mib, mib/1024)
 	}
 	return fmt.Sprintf("%dMi", mib)
-}
-
-// CalculateAllocatableMemoryBytes estimates GKE allocatable memory using tiered system reservations plus 100 MiB eviction headroom.
-func CalculateAllocatableMemoryBytes(memoryMb int) int64 {
-	if memoryMb <= 0 {
-		return 0
-	}
-	totalBytes := int64(memoryMb) * MiBBytes
-	evictionBytes := GKEEvictionMemoryMiB * MiBBytes
-	if memoryMb < 1024 {
-		return max(0, totalBytes-255*MiBBytes-evictionBytes)
-	}
-	var reserveBytes int64
-	tiers := []struct {
-		spanMiB int64
-		pct     int64
-	}{
-		{4096, 25},   // first 4 GiB: 25%
-		{4096, 20},   // next 4 GiB (4..8 GiB): 20%
-		{8192, 10},   // next 8 GiB (8..16 GiB): 10%
-		{114688, 6},  // next 112 GiB (16..128 GiB): 6%
-		{1 << 60, 2}, // above 128 GiB: 2%
-	}
-	remaining := int64(memoryMb)
-	for _, tier := range tiers {
-		if remaining <= 0 {
-			break
-		}
-		chunk := min(remaining, tier.spanMiB)
-		reserveBytes += (chunk * MiBBytes * tier.pct) / 100
-		remaining -= chunk
-	}
-	return max(0, totalBytes-reserveBytes-evictionBytes)
-}
-
-// CalculateMaxAllocatableMemoryBytes returns the GKE 1.37.2+ upper-bound allocatable memory.
-func CalculateMaxAllocatableMemoryBytes(memoryMb int) int64 {
-	legacy := CalculateAllocatableMemoryBytes(memoryMb)
-	if memoryMb < 1024 {
-		return legacy
-	}
-	// Min GKE 1.37.2+ reserve: 15Mi*8 (min max-pods) + 500Mi (COS) + 100Mi eviction.
-	const minGKE137ReserveMiB = 15*8 + 500 + GKEEvictionMemoryMiB
-	totalBytes := int64(memoryMb) * MiBBytes
-	return max(legacy, totalBytes-minGKE137ReserveMiB*MiBBytes)
-}
-
-// CalculateMaxAllocatableCPUMilli returns the GKE 1.37.2+ upper-bound allocatable CPU (1000m reserve cap).
-func CalculateMaxAllocatableCPUMilli(vCPUs int) int64 {
-	if vCPUs <= 0 {
-		return 0
-	}
-	legacy := CalculateAllocatableCPUMilli(vCPUs)
-	if vCPUs <= 1 {
-		return legacy
-	}
-	return max(legacy, int64(vCPUs)*1000-1000)
 }
 
 func validateK8sCPUJobResources(machineType, cpuReq, memReq string, profile JobProfile) error {
@@ -859,7 +799,7 @@ func (c *Client) resolveK8sMachineType(computeType string, nodeConstraint map[st
 	if norm, ok := normalizeGPUResourceName(trimmed); ok {
 		return c.preferK8sPoolMachineType(norm, norm)
 	}
-	if mapped, ok := config.GetMachineMappings().AcceleratorShorthandMap[lower]; ok {
+	if mapped, ok := hardware.GetMachineMappings().AcceleratorShorthandMap[lower]; ok {
 		if defaultTPUHardwareResolver.IsTPUMachine(mapped) {
 			if fromSlice := c.resolveShorthandFromNamedSlices(lower, nodeConstraint); fromSlice != "" {
 				return fromSlice
@@ -1007,14 +947,14 @@ func GenerateGKENodeSelectorLabel(acceleratorType string) string {
 	// Try matching first two parts (e.g., "g2-standard").
 	if len(parts) >= 2 {
 		family := parts[0] + "-" + parts[1]
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
+		if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
 			return label
 		}
 	}
 
 	// Try matching first part (e.g., "v6e").
 	if len(parts) >= 1 {
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
+		if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
 			return label
 		}
 	}
@@ -1061,18 +1001,18 @@ func (c *Client) resolveK8sHardwareWithCPUValidation(job *orchestrator.JobDefini
 var ErrTPUNumNodes = errors.New("--num-nodes cannot be used with TPU jobs (it is calculated automatically from topology)")
 
 func IsCandidateCompatibleForComputeType(computeType, candidate string) bool {
-	if !config.IsTPU(candidate) {
+	if !hardware.IsTPU(candidate) {
 		return true
 	}
-	topo, err := config.ResolveTopologyForChips(strings.ToLower(computeType), candidate)
+	topo, err := hardware.ResolveTopologyForChips(strings.ToLower(computeType), candidate)
 	if err != nil {
 		return true
 	}
-	nodes, err := config.CalculateAcceleratorNodes(candidate, topo, 0)
+	nodes, err := hardware.CalculateAcceleratorNodes(candidate, topo, 0)
 	if err != nil {
 		return false
 	}
-	hostChips := config.AcceleratorsPerVM(candidate)
+	hostChips := hardware.AcceleratorsPerVM(candidate)
 	return nodes == 1 || hostChips == 4
 }
 
@@ -1100,7 +1040,7 @@ func (c *Client) resolveK8sGKEAcceleratorLabel(machineType string, profile JobPr
 	if mapped == "" || strings.Contains(mapped, "/") {
 		return ""
 	}
-	if config.ValidGPUAccelerators[strings.ToLower(mapped)] || !strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
+	if hardware.ValidGPUAccelerators[strings.ToLower(mapped)] || !strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
 		return mapped
 	}
 	return ""

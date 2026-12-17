@@ -116,7 +116,7 @@ def _tpu_machine_type(family: str, chips: int) -> str:
 
 
 
-# Authoritative mappings matching pkg/config/machine_mappings.json (accelerator_shorthand_map)
+# Authoritative mappings matching pkg/hardware/machine_mappings.json (accelerator_shorthand_map)
 STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     # GPU mappings
     "l4-1": "g2-standard-12",
@@ -162,7 +162,7 @@ STATIC_ACCELERATOR_SHORTHAND_MAP: dict[str, str] = {
     "tpu7x": "tpu7x-standard-4t",
 }
 
-# 3D topologies matching pkg/config/hardware.go common3DTopologies (keyed by total chips)
+# 3D topologies matching pkg/hardware/hardware.go common3DTopologies (keyed by total chips)
 COMMON_3D_TOPOLOGIES: dict[int, str] = {
     4: "2x2x1",
     8: "2x2x2",
@@ -176,7 +176,7 @@ COMMON_3D_TOPOLOGIES: dict[int, str] = {
     2048: "8x16x16",
 }
 
-# 2D topologies matching pkg/config/hardware.go allowed2DTopologies (keyed by total chips)
+# 2D topologies matching pkg/hardware/hardware.go allowed2DTopologies (keyed by total chips)
 ALLOWED_2D_TOPOLOGIES: dict[int, str] = {
     1: "1x1",
     4: "2x2",

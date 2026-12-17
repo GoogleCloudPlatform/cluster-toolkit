@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,8 +96,8 @@ func TestDetectedK8sOrchestratorConfiguresClient(t *testing.T) {
 	if !ok {
 		t.Fatalf("NewJobOrchestrator(TypeK8s) returned %T, want *k8s.Orchestrator", raw)
 	}
-	if k8sOrc.client == nil || k8sOrc.client.ContextResolver == nil || k8sOrc.client.SkipTPUSliceProbe {
-		t.Fatalf("K8s client should have default ContextResolver and SkipTPUSliceProbe=false: %+v", k8sOrc.client)
+	if k8sOrc.client == nil || k8sOrc.client.ContextResolver == nil || !k8sOrc.client.EnableTPUSliceProbe {
+		t.Fatalf("K8s client should have default ContextResolver and EnableTPUSliceProbe=true: %+v", k8sOrc.client)
 	}
 	if k8sOrc.client.KubeContext != "kind-dev" || k8sOrc.client.KubeCluster != "dev" {
 		t.Errorf("Kubernetes (KubeContext, KubeCluster) = (%q, %q), want (kind-dev, dev)", k8sOrc.client.KubeContext, k8sOrc.client.KubeCluster)
@@ -3168,5 +3169,43 @@ func TestOrchestrator_SubmitJob_LiveTier3PartialRollback(t *testing.T) {
 	}
 	if !slices.Contains(kc.Deleted["services"], "rollback-t3") {
 		t.Errorf("RollbackPartialBatchJobService did not delete partial headless Service; Deleted=%v", kc.Deleted)
+	}
+}
+
+func TestK8sPackageImportBoundary(t *testing.T) {
+	t.Parallel()
+	list := func(format, pkg string) []string {
+		t.Helper()
+		out, err := exec.Command("go", "list", "-f", format, pkg).CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list %s %s failed: %v\n%s", format, pkg, err, out)
+		}
+		return strings.Fields(string(out))
+	}
+
+	forbiddenDirect := []string{
+		"hpc-toolkit/pkg/orchestrator/gke",
+		"hpc-toolkit/pkg/config",
+		"github.com/hashicorp/hcl",
+		"github.com/zclconf/go-cty",
+		"google.golang.org/api/",
+		"cloud.google.com/go/",
+	}
+	for _, imp := range list(`{{join .Imports "\n"}}`, ".") {
+		for _, prefix := range forbiddenDirect {
+			if imp == prefix || strings.HasPrefix(imp, prefix) {
+				t.Errorf("pkg/orchestrator/k8s must not import %q (matched forbidden %q)", imp, prefix)
+			}
+		}
+	}
+	for _, dep := range list(`{{join .Deps "\n"}}`, ".") {
+		if dep == "hpc-toolkit/pkg/orchestrator/gke" || strings.HasPrefix(dep, "hpc-toolkit/pkg/orchestrator/gke/") {
+			t.Errorf("pkg/orchestrator/k8s must not transitively depend on %q", dep)
+		}
+	}
+	for _, dep := range list(`{{join .Deps "\n"}}`, "../../hardware") {
+		if strings.Contains(dep, ".") {
+			t.Errorf("pkg/hardware must be a zero-SDK stdlib leaf package, found dependency %q", dep)
+		}
 	}
 }

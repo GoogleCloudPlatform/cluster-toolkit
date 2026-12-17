@@ -16,7 +16,7 @@ package k8s
 
 import (
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +26,7 @@ var defaultTPUHardwareResolver = gceTPUHardwareResolver{}
 
 // gceTPUFamilies centralizes GCE/GKE/TPU-slice family tokens and observed cluster-label shorthands
 // (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to gceTPUHardwareResolver
-// without expanding user-facing config.GetMachineMappings().AcceleratorShorthandMap.
+// without expanding user-facing hardware.GetMachineMappings().AcceleratorShorthandMap.
 var gceTPUFamilies = []gceTPUFamilySpec{
 	{
 		canonical:      "tpu7x",
@@ -105,7 +105,7 @@ func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
 		if n, ok := parseStrictChipSuffix(resolved); ok {
 			return n
 		}
-		return config.AcceleratorsPerVM(resolved)
+		return hardware.AcceleratorsPerVM(resolved)
 	}
 	return extraTPUShorthandChips(lower)
 }
@@ -145,7 +145,7 @@ func parseGCETPUChipShorthand(raw string) (fam gceTPUFamilySpec, chips string, i
 	return fam, "", false, true
 }
 
-// resolveGCETPUShorthand delegates official shorthands to config.ResolveMachineType
+// resolveGCETPUShorthand delegates official shorthands to hardware.ResolveMachineType
 // and normalizes cluster-label family aliases (e.g. v5lite-*, tpu-v6e-*, tpu-v5-lite-*)
 // via gceTPUFamilies before lookup.
 func resolveGCETPUShorthand(lower string) string {
@@ -153,7 +153,7 @@ func resolveGCETPUShorthand(lower string) string {
 	if fam, chips, isChip, _ := parseGCETPUChipShorthand(lower); isChip {
 		candidate = fam.canonical + "-" + chips
 	}
-	if resolved := config.ResolveMachineType(candidate); resolved != candidate && config.IsTPU(resolved) {
+	if resolved := hardware.ResolveMachineType(candidate); resolved != candidate && hardware.IsTPU(resolved) {
 		return strings.ToLower(resolved)
 	}
 	return lower
@@ -236,15 +236,15 @@ func defaultGCETPUMachineType(tpuType string, chipsPerNode int) string {
 		if chipsPerNode == 1 {
 			return "tpu7x-standard-1t"
 		}
-		return config.ResolveMachineType("tpu7x")
+		return hardware.ResolveMachineType("tpu7x")
 	case "v6e":
-		return config.ResolveMachineType(fmt.Sprintf("v6e-%d", normalizeGCEChipCount(chipsPerNode)))
+		return hardware.ResolveMachineType(fmt.Sprintf("v6e-%d", normalizeGCEChipCount(chipsPerNode)))
 	case "v5p":
-		return config.ResolveMachineType("v5p-8")
+		return hardware.ResolveMachineType("v5p-8")
 	case "v5e":
-		return config.ResolveMachineType(fmt.Sprintf("v5e-%d", normalizeGCEChipCount(chipsPerNode)))
+		return hardware.ResolveMachineType(fmt.Sprintf("v5e-%d", normalizeGCEChipCount(chipsPerNode)))
 	case "v4":
-		return config.ResolveMachineType("v4-8")
+		return hardware.ResolveMachineType("v4-8")
 	default:
 		return ""
 	}
