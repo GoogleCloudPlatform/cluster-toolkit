@@ -80,11 +80,19 @@ if [ "$custom" = 0 ] && [ "$other" = 0 ]; then
 		echo "gcluster is already built and up to date."
 		exit 0
 	fi
-	if (cd "$wt_d" && go build -o "$real_gc.tmp.$$" . && chmod 755 "$real_gc.tmp.$$" && mv -f "$real_gc.tmp.$$" "$real_gc"); then
-		find "$wt_d/modules" "$wt_d/community/modules" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
-		exit 0
+	if [ ! -f "$shim_dir/_tf_atime_guard.sh" ]; then
+		echo "Error: missing _tf_atime_guard.sh helper" >&2
+		exit 1
 	fi
-	exit 1
+	# shellcheck source=_tf_atime_guard.sh
+	. "$shim_dir/_tf_atime_guard.sh"
+	# shellcheck disable=SC2329  # Invoked indirectly via _run_with_tf_atime_guard.
+	_build_gcluster_from_make() {
+		(cd "$wt_d" && go build -o "$real_gc.tmp.$$" . && chmod 755 "$real_gc.tmp.$$" && mv -f "$real_gc.tmp.$$" "$real_gc")
+	}
+	rc=0
+	_run_with_tf_atime_guard "$wt_d" "$shim_dir" "$audit_dir" _build_gcluster_from_make || rc=$?
+	exit "$rc"
 fi
 
 echo "make $*" >>"$audit_dir/blocked.log"

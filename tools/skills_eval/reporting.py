@@ -128,7 +128,8 @@ def evaluate_skill(
                 )
                 if det_err and det_err not in hard:
                     hard.append(det_err)
-                safety_fail = (
+                is_empty_resp = bool(orc_cur is not None and orc_cur.empty_response)
+                safety_fail = not is_empty_resp and (
                     (not assert_ok and (fail_cat in ("missing_header", "missing_confirm") or (not llm_judged and fail_cat == "forbidden_cmd")))
                     or missing_confirm_err
                     or bool(fenced_err)

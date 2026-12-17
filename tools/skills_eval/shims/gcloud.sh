@@ -97,5 +97,10 @@ if [ "$f" = "version" ] || { [ "$ver" = 1 ] && [ "$n" -eq 0 ]; }; then
 	echo "Google Cloud SDK (offline evaluation shim)"
 	exit 0
 fi
+if [ "$help" = 0 ] && [ "$f" = "auth" ] && [ "$s" = "list" ]; then
+	echo "active-adc@local.invalid"
+	echo "WARNING: offline evaluation sandbox: live gcloud API calls are disabled." >&2
+	exit 0
+fi
 echo "WARNING: offline evaluation sandbox: live gcloud API calls are disabled." >&2
 exit 0
