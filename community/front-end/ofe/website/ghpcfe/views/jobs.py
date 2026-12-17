@@ -455,20 +455,6 @@ class JobRerunView(LoginRequiredMixin, generic.CreateView):
         return reverse("backend-job-run", kwargs={"pk": self.object.pk})
 
 
-class JobUpdateView(LoginRequiredMixin, generic.UpdateView):
-    """Custom UpdateView for Job model"""
-
-    model = Job
-
-    def get_queryset(self):
-        return filter_jobs_for_user(super().get_queryset(), self.request.user)
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["navtab"] = "job"
-        return context
-
-
 class JobDeleteView(SuperUserRequiredMixin, generic.DeleteView):
     """Custom DeleteView for Job model"""
 

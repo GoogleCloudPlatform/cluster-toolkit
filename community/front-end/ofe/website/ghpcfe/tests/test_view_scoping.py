@@ -439,7 +439,7 @@ class JobViewsScopingTests(unittest.TestCase):
         vs.request = types.SimpleNamespace(user=superuser)
         self.assertEqual(vs.get_queryset().filters, [])
 
-        for cls in (mod.JobListView, mod.JobDetailView, mod.JobUpdateView, mod.JobLogView):
+        for cls in (mod.JobListView, mod.JobDetailView, mod.JobLogView):
             view = cls()
             view.base_qs = self.job_base_qs
             view.request = types.SimpleNamespace(user=normal)
