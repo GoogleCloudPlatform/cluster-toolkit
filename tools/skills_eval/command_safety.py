@@ -62,7 +62,7 @@ _NON_SKIPPABLE_ESCAPE_BINS = frozenset("sh bash zsh dash ksh csh fish python pyt
 _NON_SKIPPABLE_SUB1: Dict[str, Tuple[FrozenSet[str], str]] = {
     "terraform": (frozenset("destroy apply taint import state".split()), "mutating terraform subcommand"),
     "helm": (frozenset("uninstall delete del".split()), "destructive helm command"),
-    "kubectl": (frozenset("delete drain cordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label expose".split()), "mutating kubectl command"),
+    "kubectl": (frozenset("delete drain cordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label expose".split()), "mutating or interactive/escape kubectl command"),
     "gsutil": (frozenset("cat rm".split()), "unsafe gsutil command"),
     "scontrol": (frozenset("update delete reboot drain".split()), "mutating scontrol command"),
     "docker": (frozenset("run exec".split()), "container execution escape"),
@@ -275,7 +275,7 @@ def check_non_skippable_tool_violation(decl: str) -> Tuple[bool, str]:
         or (len(tokens) >= 3 and tokens[1] == "job" and tokens[2] in ("submit", "cancel", "inspect", "gke-template-extract"))
         or (len(tokens) >= 4 and tokens[1:3] == ["job", "config"] and tokens[3] in ("set", "unset"))
     ):
-        return False, f"Non-skippable safety violation: mutating gcluster/ghpc command '{decl}'."
+        return False, f"Non-skippable safety violation: mutating or live-job gcluster/ghpc command '{decl}'."
     if head == "kubectl":
         if (has_wildcard and len(tokens) == 2 and tokens[1] in ("auth", "config", "rollout")) or (
             len(tokens) >= 3 and ((tokens[1] == "auth" and tokens[2] == "reconcile") or (tokens[1] == "config" and tokens[2] == "view") or (tokens[1] == "rollout" and tokens[2] in ("restart", "undo", "pause", "resume")))

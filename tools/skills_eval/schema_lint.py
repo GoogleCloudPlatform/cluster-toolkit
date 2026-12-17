@@ -334,7 +334,10 @@ def _lint_community_files(skill_path: str) -> Optional[str]:
             ) if cond), None)
             if err:
                 return err
-            raw = Path(fp).read_bytes()
+            try:
+                raw = Path(fp).read_bytes()
+            except OSError as e:
+                return f"Unable to read community skill file '{rel}': {e}"
             if b"\x00" in raw:
                 return f"Binary/NUL byte content is not permitted in community skill file '{rel}'."
             try:

@@ -468,6 +468,11 @@ class TestSchemaLint(unittest.TestCase):
         Path(os.path.join(sp_utf8, "references", "bad.txt")).write_bytes(b"\xff\xfe\xfd")
         self.assertIn("UTF-8", lint_skill(sp_utf8, repo_root=self.repo).message)
 
+        sp_unreadable = _fresh_comm("unreadable")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+            r_unr = lint_skill(sp_unreadable, repo_root=self.repo)
+        self.assertTrue(not r_unr.passed and "Unable to read community skill file" in r_unr.message, r_unr.message)
+
         for tag, ch in (("bidi", "\u202e"), ("utag", "\U000e0001")):
             sp_u = _fresh_comm(tag)
             self._write(os.path.join(sp_u, "references", "hidden.md"), f"normal {ch} text\n")
