@@ -454,8 +454,6 @@ class ClusterInfo:
 
         Returns each match
         """
-        print(state["resources"])
-        print(filters)
 
         def matches(x):
             try:
@@ -470,7 +468,6 @@ class ClusterInfo:
 
     def _create_model_instances_from_tf_state(self, state, filters):
         tf_resources = self._get_tf_state_resource(state, filters)
-        print(tf_resources)
 
         if not tf_resources:
             logger.error(f"No resources found for filters: {filters}")
