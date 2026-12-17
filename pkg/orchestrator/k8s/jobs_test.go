@@ -1334,9 +1334,6 @@ func TestResolveLogsSelector_MainOnlyTargetsMainReplicatedJob(t *testing.T) {
 }
 
 func TestFetchLogsWithRetry(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	const logsCmd = "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --max-log-requests=10 --tail=-1"
 	const eventsCmd = "kubectl get events -n default --field-selector=involvedObject.name=test-job,involvedObject.kind=JobSet,type=Warning"
@@ -1453,9 +1450,6 @@ func TestGetJobPodStreams(t *testing.T) {
 }
 
 func TestWaitForJobPods(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	stateQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1578,9 +1572,6 @@ func TestWaitForJobPods(t *testing.T) {
 }
 
 func TestGetJobLogs_LatePodCreationAndTerminalJobSet(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1630,9 +1621,6 @@ func TestGetJobLogs_LatePodCreationAndTerminalJobSet(t *testing.T) {
 }
 
 func TestGetJobLogs_InOrderStartupUsesExpectedPodCount(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
 	rank0Logs := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job,jobset.sigs.k8s.io/replicatedjob-name=pathways-head,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0 --max-log-requests=10 --tail=-1"
@@ -1659,9 +1647,6 @@ func TestGetJobLogs_InOrderStartupUsesExpectedPodCount(t *testing.T) {
 }
 
 func TestGetJobLogs_FollowRecountsStreamsAfterProbe(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	falseVal := false
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1691,9 +1676,6 @@ func TestGetJobLogs_FollowRecountsStreamsAfterProbe(t *testing.T) {
 }
 
 func TestGetJobLogs_BatchedMultiContainerUsesSpecStreams(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	falseVal := false
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
@@ -1750,9 +1732,6 @@ func TestGetJobLogs_BatchedMultiContainerUsesSpecStreams(t *testing.T) {
 }
 
 func TestGetJobLogs_FollowProbesContainersBeforeStreaming(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
 	probe := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=10 --tail=1"
@@ -1805,9 +1784,6 @@ func TestGetJobLogs_FollowProbesContainersBeforeStreaming(t *testing.T) {
 }
 
 func TestFetchLogsWithRetry_SurfacesUnscheduledPodsAndEvents(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	const selector = "jobset.sigs.k8s.io/jobset-name=pw-job"
 	const logsCmd = "kubectl logs -n default -l " + selector + " --max-log-requests=10 --tail=-1"
@@ -2084,9 +2060,6 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 	})
 
 	t.Run("wait_for_job_pods_logs_and_times_out_with_pending_slice_diagnostics", func(t *testing.T) {
-		origInterval := LogsRetryInterval
-		LogsRetryInterval = time.Millisecond
-		t.Cleanup(func() { LogsRetryInterval = origInterval })
 
 		sliceJSON := `{"items":[{"metadata":{"name":"pending-job-main-job-0","labels":{"tpu.google.com/owner-name":"pending-job-main-job-0","tpu.google.com/owner-namespace":"ml","tpu.google.com/owner-kind":"Job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
 		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
@@ -2157,9 +2130,6 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 	})
 
 	t.Run("waitForJobPods", func(t *testing.T) {
-		origInterval := LogsRetryInterval
-		LogsRetryInterval = time.Millisecond
-		t.Cleanup(func() { LogsRetryInterval = origInterval })
 
 		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
 		jobSetPolls := make([]shell.CommandResult, logsMaxAttempts)

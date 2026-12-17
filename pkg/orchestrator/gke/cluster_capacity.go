@@ -83,7 +83,7 @@ func (g *GKEOrchestrator) recordPoolAccelerators(np gkeJobNodePool) {
 		}
 		return
 	}
-	if label := g.GenerateGKENodeSelectorLabel(np.Config.MachineType); label != "" && !strings.EqualFold(label, np.Config.MachineType) {
+	if label := k8s.GenerateGKENodeSelectorLabel(np.Config.MachineType); label != "" && !strings.EqualFold(label, np.Config.MachineType) {
 		g.acceleratorToMachineType[strings.ToLower(label)] = np.Config.MachineType
 	}
 }

@@ -35,8 +35,9 @@ import (
 // orchestrator entry point) or, if unset, resolves and caches the namespace of
 // the pinned kubeconfig context, falling back to a lookup by cluster name.
 func (c *Client) CurrentNamespace(clusterName, location, projectID string) (string, error) {
-	if c.Namespace != "" {
-		return c.Namespace, nil
+	if ns := strings.TrimSpace(c.Namespace); ns != "" {
+		c.Namespace = ns
+		return ns, nil
 	}
 
 	if ns, ok := c.pinnedContextNamespace(); ok {
@@ -68,7 +69,7 @@ func (c *Client) pinnedContextNamespace() (string, bool) {
 }
 
 func (c *Client) ValidateTargetNamespaceExists(clusterName, location, projectID string) error {
-	clusterKind := c.ClusterKind()
+	clusterKind := c.clusterKind()
 	ns, err := c.CurrentNamespace(clusterName, location, projectID)
 	if err != nil {
 		return err

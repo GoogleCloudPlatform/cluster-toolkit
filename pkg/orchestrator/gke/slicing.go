@@ -139,7 +139,7 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 		return false, nil
 	}
 
-	accelLabel := g.GenerateGKENodeSelectorLabel(machineType)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(machineType)
 	discoveredTopologies, err := g.queryDiscoveredTopologies(accelLabel, machineType)
 	if err != nil {
 		return false, fmt.Errorf("failed to discover topologies for static sub-slicing check: %w", err)
@@ -205,7 +205,7 @@ func classifyQueueSlicingReadErr(err error, target string) error {
 func (g *GKEOrchestrator) evaluateClusterQueueDynamicSlicing(kc k8s.KubeClient, cqObj *unstructured.Unstructured, requestedMachineName string) (active, decided bool, err error) {
 	entries := clusterQueueACEntries(cqObj)
 	tpuFlavors, hasRGs := clusterQueueTPUFlavors(cqObj)
-	accelLabel := g.GenerateGKENodeSelectorLabel(requestedMachineName)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(requestedMachineName)
 	sawInactiveMatch := false
 	sawUndecided := false
 

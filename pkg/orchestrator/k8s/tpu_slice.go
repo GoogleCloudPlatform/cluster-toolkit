@@ -516,7 +516,7 @@ func (c *Client) HasTPUSliceAPI() bool {
 	if c.tpuSliceAPIChecked && c.tpuSliceAPIContext == c.KubeContext {
 		return c.tpuSliceAPIPresent
 	}
-	present, err := c.HasAPIGroupVersion(TPUSliceAPIGroupVersion)
+	present, err := c.hasAPIGroupVersion(TPUSliceAPIGroupVersion)
 	if err == nil {
 		c.tpuSliceAPIChecked = true
 		c.tpuSliceAPIContext = c.KubeContext
@@ -527,7 +527,7 @@ func (c *Client) HasTPUSliceAPI() bool {
 
 // shouldEnableTPUCommPort reports whether TPU containers should declare containerPort 8471 (tpu-comm).
 func (c *Client) shouldEnableTPUCommPort(isTPU, isPathways bool) bool {
-	return c.LabelScheme() == SchemeTPUSlice && isTPU && !isPathways
+	return c.labelScheme() == SchemeTPUSlice && isTPU && !isPathways
 }
 
 // buildTPUSliceWorkloadLabels renders top-level JobSet.metadata.labels required by slice-provisioner
@@ -558,7 +558,7 @@ func (c *Client) buildTPUSliceWorkloadLabels(job orchestrator.JobDefinition, isT
 // Dynamic JobSets receive tpu.google.com/slice-prefix on JobSet.metadata.labels instead of pod labels;
 // static slice reuse relies on nodeSelector/nodeAffinity and never emits slice-name as a pod label.
 func (c *Client) buildTPUSlicePodLabels(job orchestrator.JobDefinition, schedOpts SchedulingOptions, profile JobProfile) (string, error) {
-	if c.LabelScheme() != SchemeTPUSlice || !schedOpts.IsTPU || job.IsPathwaysJob {
+	if c.labelScheme() != SchemeTPUSlice || !schedOpts.IsTPU || job.IsPathwaysJob {
 		return "", nil
 	}
 	labels := make(map[string]string, 2)

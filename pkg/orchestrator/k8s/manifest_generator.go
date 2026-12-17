@@ -621,8 +621,8 @@ func RenderAndValidateWorkloadManifest(customTemplatesPath, tmplName string, dat
 	return manifest, nil
 }
 
-// GenerateJobSetManifest generates the Kubernetes JobSet manifest for a generic Kubernetes workload.
-func (o *Orchestrator) GenerateJobSetManifest(opts ManifestOptions, profile JobProfile) (string, error) {
+// generateJobSetManifest generates the Kubernetes JobSet manifest for a generic Kubernetes workload.
+func (o *Orchestrator) generateJobSetManifest(opts ManifestOptions, profile JobProfile) (string, error) {
 	var coordHost string
 	if opts.WorkloadName != "" {
 		coordHost = fmt.Sprintf("%s-main-job-0-0.%s", opts.WorkloadName, opts.WorkloadName)
@@ -630,8 +630,8 @@ func (o *Orchestrator) GenerateJobSetManifest(opts ManifestOptions, profile JobP
 	return o.generateWorkloadManifest(opts, profile, JobSetTemplate, coordHost, "")
 }
 
-// GenerateJobManifest generates a headless Service and batch/v1 Indexed Job manifest for single-slice workloads.
-func (o *Orchestrator) GenerateJobManifest(opts ManifestOptions, profile JobProfile) (string, error) {
+// generateJobManifest generates a headless Service and batch/v1 Indexed Job manifest for single-slice workloads.
+func (o *Orchestrator) generateJobManifest(opts ManifestOptions, profile JobProfile) (string, error) {
 	if opts.NumSlices > 1 {
 		return "", fmt.Errorf("multi-slice workloads (numSlices=%d) require JobSet and cannot be rendered with job.tmpl", opts.NumSlices)
 	}
@@ -697,8 +697,8 @@ func (o *Orchestrator) calculateResourceLimits(opts ManifestOptions, profile Job
 	return cpuLim, memLim, gpuLim, tpuLim, nil
 }
 
-// PrepareManifestOptions resolves scheduling, storage, pull-secret, and telemetry options for Kubernetes manifest rendering.
-func (o *Orchestrator) PrepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile JobProfile) (ManifestOptions, error) {
+// prepareManifestOptions resolves scheduling, storage, pull-secret, and telemetry options for Kubernetes manifest rendering.
+func (o *Orchestrator) prepareManifestOptions(job orchestrator.JobDefinition, fullImageName string, profile JobProfile) (ManifestOptions, error) {
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	job.Topology = strings.ToLower(strings.TrimSpace(job.Topology))
@@ -825,7 +825,7 @@ func (o *Orchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOptions, 
 	if opts.NodesPerSlice <= 1 {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname"
 	}
-	if o.client.LabelScheme() == SchemeTPUSlice && isTPU {
+	if o.client.labelScheme() == SchemeTPUSlice && isTPU {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + tpuSliceNameLabel
 	}
 	if !opts.OmitGKENodePool && o.hasGKENodePoolLabel(opts.MachineType, opts.K8sPool) {

@@ -41,7 +41,7 @@ func NewClient(contextResolver ContextResolver) *Client {
 		contextResolver = defaultContextResolver
 	}
 	return &Client{
-		Executor:        &DefaultExecutor{},
+		Executor:        &defaultExecutor{},
 		ContextResolver: contextResolver,
 	}
 }
@@ -109,10 +109,11 @@ func (c *Client) ResetSubmissionState() {
 	c.resetKueueCachesLocked()
 	c.resetStorageCaches()
 	c.resetTPUSliceAPICache()
+	c.gvrCache.reset()
 }
 
 // ClusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
-func (c *Client) ClusterKind() string {
+func (c *Client) clusterKind() string {
 	return cmp.Or(strings.TrimSpace(c.Guidance.ClusterKind), "Kubernetes cluster")
 }
 
@@ -152,7 +153,7 @@ func (c *Client) FormatCancelCommand(name, clusterName, location, projectID, ns 
 }
 
 // WorkloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
-func (c *Client) WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
+func (c *Client) workloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
 	if c.Guidance.WorkloadConsoleURL != nil {
 		return c.Guidance.WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName)
 	}
@@ -160,7 +161,7 @@ func (c *Client) WorkloadConsoleURL(clusterName, location, projectID, ns, worklo
 }
 
 // MainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
-func (c *Client) MainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
+func (c *Client) mainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
 	if c.Guidance.MainOnlyLogsNotice != nil {
 		return c.Guidance.MainOnlyLogsNotice(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
@@ -169,7 +170,7 @@ func (c *Client) MainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptio
 }
 
 // TooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
-func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
+func (c *Client) tooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
 	if c.Guidance.TooManyLogStreamsError != nil {
 		return c.Guidance.TooManyLogStreamsError(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
@@ -182,7 +183,7 @@ func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsO
 }
 
 // LabelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.
-func (c *Client) LabelScheme() LabelScheme {
+func (c *Client) labelScheme() LabelScheme {
 	if c.Inventory != nil {
 		return c.Inventory.LabelScheme
 	}
@@ -218,6 +219,7 @@ func (c *Client) KueueEnabled() bool {
 // configureK8sContext pins the kubeconfig context for a generic Kubernetes cluster, matched by context or
 // cluster name; an empty clusterName keeps the pinned context or falls back to the current-context.
 func (c *Client) configureK8sContext(clusterName string) error {
+	c.ClearProbedClient()
 	trimmed := strings.TrimSpace(clusterName)
 	if strings.TrimSpace(c.KubeContext) != "" && (trimmed == "" || trimmed == c.KubeCluster || trimmed == c.KubeContext) {
 		c.SetContext(c.KubeContext)

@@ -153,7 +153,7 @@ func (c *Client) AwaitCompletion(workloadName, clusterName, clusterLocation, pro
 		return fmt.Errorf("failed to get current namespace: %w", err)
 	}
 
-	jobConsoleLink := c.WorkloadConsoleURL(clusterName, clusterLocation, projectID, ns, workloadName)
+	jobConsoleLink := c.workloadConsoleURL(clusterName, clusterLocation, projectID, ns, workloadName)
 
 	if !c.KueueEnabled() || !queued {
 		return c.awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink)
@@ -958,10 +958,16 @@ const (
 
 	// logsMaxAttempts bounds both wait loops: 12 attempts 5s apart (~1 minute plus kubectl latency).
 	logsMaxAttempts = 12
+
+	defaultLogsRetryInterval = 5 * time.Second
 )
 
-// LogsRetryInterval is the wait between waitForJobPods and fetchLogsWithRetryForWorkload attempts; tests shorten it.
-var LogsRetryInterval = 5 * time.Second
+func (c *Client) logsRetryInterval() time.Duration {
+	if c.LogsRetryInterval > 0 {
+		return c.LogsRetryInterval
+	}
+	return defaultLogsRetryInterval
+}
 
 // GetJobLogs fetches or streams logs for name in the resolved namespace.
 // Callers must configure kubectl context before calling GetJobLogs.
@@ -988,12 +994,12 @@ func (c *Client) GetJobLogs(name string, opts orchestrator.LogsOptions) (string,
 		if podCount <= MaxLogRequests {
 			logging.Info("Job has %d pods (> 5). Defaulting to --main-only logs. To fetch logs from all pods, run with --main-only=false.", podCount)
 		} else {
-			logging.Info("%s", c.MainOnlyLogsNotice(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob))
+			logging.Info("%s", c.mainOnlyLogsNotice(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob))
 		}
 	}
 	selector, mainOnly := resolveLogsSelectorForWorkload(name, opts.MainOnly, podCount, jsInfo.firstJob, jsInfo.isBatchJob)
 	if podCount > MaxLogRequests && !mainOnly {
-		return "", c.TooManyLogStreamsError(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob)
+		return "", c.tooManyLogStreamsError(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob)
 	}
 
 	allContainers := !mainOnly
@@ -1058,7 +1064,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	cmdArgs := buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(LogsRetryInterval)
+			time.Sleep(c.logsRetryInterval())
 		}
 		res = c.Kubectl(cmdArgs...)
 		if res.ExitCode == 0 {
@@ -1169,7 +1175,7 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	selector := workloadPodSelector(jobsetName, info.isBatchJob)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(LogsRetryInterval)
+			time.Sleep(c.logsRetryInterval())
 		}
 		pods, streams, done, err := c.pollJobPodsOnce(ns, jobsetName, &selector, &info)
 		if err != nil || done {

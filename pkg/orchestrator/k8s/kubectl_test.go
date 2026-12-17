@@ -483,9 +483,9 @@ func TestHasAPIGroupVersion(t *testing.T) {
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "k8s-ctx"
 
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 		if err != nil || !ok {
-			t.Fatalf("HasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("hasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
 		}
 		mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
 		if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != apiGroupProbeTimeout {
@@ -503,9 +503,9 @@ func TestHasAPIGroupVersion(t *testing.T) {
 			orc := newMockedTestClient(mockExec)
 			orc.KubeContext = "generic-ctx"
 
-			ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+			ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 			if err != nil || ok {
-				t.Errorf("res %+v: HasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
+				t.Errorf("res %+v: hasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
 			}
 			if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
 				t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
@@ -543,9 +543,9 @@ func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {tc.res}})
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "err-ctx"
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 		if err == nil || ok {
-			t.Errorf("%s: expected error from HasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
+			t.Errorf("%s: expected error from hasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
 			continue
 		}
 		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
@@ -567,12 +567,12 @@ func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
 	blankExec := k8stest.NewMockExecutor(nil)
 	orcBlank := newMockedTestClient(blankExec)
 	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
-		if ok, err := orcBlank.HasAPIGroupVersion(blank); err != nil || ok {
-			t.Fatalf("HasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
+		if ok, err := orcBlank.hasAPIGroupVersion(blank); err != nil || ok {
+			t.Fatalf("hasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
 		}
 	}
-	if ok, err := orcBlank.HasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
-		t.Fatalf("blank kubeContext HasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
+	if ok, err := orcBlank.hasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
+		t.Fatalf("blank kubeContext hasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
 	}
 	if len(blankExec.Calls) != 0 {
 		t.Fatalf("expected 0 kubectl calls on blank kubeContext, got %v", blankExec.Calls)

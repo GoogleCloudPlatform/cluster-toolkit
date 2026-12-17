@@ -95,7 +95,7 @@ func (g *GKEOrchestrator) resolveWorkloadResourcesYAML(opts *k8s.ManifestOptions
 		logging.Info("Suppressing nodeSelector label for deduced CPU machine %s", opts.ComputeType)
 		opts.ComputeType = ""
 	}
-	resourcesString, err := k8s.BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, g.resolveGPUResourceName(profile), tpuLimit, indent)
+	resourcesString, err := k8s.BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, "", tpuLimit, indent)
 	return resourcesString, tpuLimit != "", gpuLimit != "", err
 }
 
@@ -132,7 +132,7 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 
 	schedOpts := g.buildSchedulingOptions(job, profile, originalAccelType, isDynamicSlicing, isStaticSlicing)
 
-	pathwaysInstanceType := derivePathwaysInstanceType(g.GenerateGKENodeSelectorLabel(originalAccelType), job.MachineType, originalAccelType, schedOpts.Topology)
+	pathwaysInstanceType := derivePathwaysInstanceType(k8s.GenerateGKENodeSelectorLabel(originalAccelType), job.MachineType, originalAccelType, schedOpts.Topology)
 
 	telemetryImg, telemetryPort, err := g.resolveTelemetryCollector(job, schedOpts.IsTPU)
 	if err != nil {
@@ -146,7 +146,6 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 	opts := k8s.ManifestOptions{
 		IsDynamicSlicing:              isDynamicSlicing,
 		IsStaticSlicing:               isStaticSlicing,
-		K8sPool:                       profile.K8sPool,
 		WorkloadName:                  job.WorkloadName,
 		FullImageName:                 fullImageName,
 		CommandToRun:                  job.CommandToRun,
@@ -348,7 +347,7 @@ func (g *GKEOrchestrator) renderPathwaysWorkerResources(opts k8s.ManifestOptions
 		logging.Warn("failed to calculate resource limits for Pathways job: %v", err)
 		return "", false, false, nil
 	}
-	resStr, err := k8s.BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, g.resolveGPUResourceName(profile), tpuLimit, 14)
+	resStr, err := k8s.BuildLimitResources(cpuLimit, memoryLimit, gpuLimit, "", tpuLimit, 14)
 	return resStr, tpuLimit != "", gpuLimit != "", err
 }
 
@@ -548,10 +547,7 @@ func resolveExclusiveTopologyAnnotation(opts k8s.ManifestOptions) string {
 	if opts.NodesPerSlice <= 1 {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname"
 	}
-	if !opts.OmitGKENodePool {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + k8s.GKENodePoolLabel
-	}
-	return ""
+	return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + k8s.GKENodePoolLabel
 }
 
 func (g *GKEOrchestrator) prepareJobSetTemplateData(opts k8s.ManifestOptions, command []string, resourcesYAML string, isTPU, isGPU bool) k8s.JobSetTemplateData {
@@ -609,7 +605,7 @@ func (g *GKEOrchestrator) prepareJobSetTemplateData(opts k8s.ManifestOptions, co
 		FullImageName:                 opts.FullImageName,
 		Command:                       command,
 		ResourcesYAML:                 resourcesYAML,
-		AcceleratorTypeLabel:          g.GenerateGKENodeSelectorLabel(opts.ComputeType),
+		AcceleratorTypeLabel:          k8s.GenerateGKENodeSelectorLabel(opts.ComputeType),
 		NodeSelector:                  opts.NodeSelector,
 		Affinity:                      opts.Affinity,
 		PodFailurePolicy:              opts.PodFailurePolicy,

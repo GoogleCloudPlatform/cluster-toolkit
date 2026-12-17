@@ -107,7 +107,7 @@ func (o *Orchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 
 // ListJobs retrieves a list of jobs in the cluster filtered by opts.
 func (o *Orchestrator) ListJobs(opts orchestrator.ListOptions) ([]orchestrator.JobStatus, error) {
-	o.client.Namespace = opts.GKENamespace
+	o.client.Namespace = strings.TrimSpace(opts.GKENamespace)
 	logging.Info("Listing jobs in cluster '%s'...", opts.ClusterName)
 	if err := o.client.configureK8sContext(opts.ClusterName); err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func (o *Orchestrator) ListJobs(opts orchestrator.ListOptions) ([]orchestrator.J
 // CancelJob deletes a job from the cluster by name, waits for any owned dynamic TPU slices to tear down,
 // and reclaims unused gcluster-managed NFS storage gateways.
 func (o *Orchestrator) CancelJob(name string, opts orchestrator.CancelOptions) error {
-	o.client.Namespace = opts.GKENamespace
+	o.client.Namespace = strings.TrimSpace(opts.GKENamespace)
 	if err := o.client.configureK8sContext(opts.ClusterName); err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func (o *Orchestrator) CancelJob(name string, opts orchestrator.CancelOptions) e
 
 // GetJobLogs fetches the logs for a specific job in the cluster.
 func (o *Orchestrator) GetJobLogs(name string, opts orchestrator.LogsOptions) (string, error) {
-	o.client.Namespace = opts.GKENamespace
+	o.client.Namespace = strings.TrimSpace(opts.GKENamespace)
 	logging.Info("Fetching logs for job '%s' in cluster '%s'...", name, opts.ClusterName)
 	if err := o.client.configureK8sContext(opts.ClusterName); err != nil {
 		return "", err
@@ -137,7 +137,7 @@ func (o *Orchestrator) GetJobLogs(name string, opts orchestrator.LogsOptions) (s
 
 // InspectCluster runs generic Kubernetes diagnostic checks and writes them to a log file.
 func (o *Orchestrator) InspectCluster(opts orchestrator.InspectOptions) error {
-	o.client.Namespace = opts.GKENamespace
+	o.client.Namespace = strings.TrimSpace(opts.GKENamespace)
 	if opts.Filter == "pathways-sps" {
 		return fmt.Errorf("--filter=pathways-sps requires GKE mode; Pathways workloads are not supported in Kubernetes (k8s) mode")
 	}
@@ -169,22 +169,21 @@ func (o *Orchestrator) InspectCluster(opts orchestrator.InspectOptions) error {
 	return nil
 }
 
-// ValidateClusterState runs cluster-specific pre-submit validations (target namespace, add-ons, PriorityClass).
-func (o *Orchestrator) ValidateClusterState(job *orchestrator.JobDefinition) error {
+// validateClusterState runs cluster-specific pre-submit validations (target namespace, PriorityClass, add-ons).
+func (o *Orchestrator) validateClusterState(job *orchestrator.JobDefinition) error {
 	if err := o.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID); err != nil {
 		return err
 	}
-	if err := o.client.resolveClusterAddons(job, false, AddonPolicy{}); err != nil {
-		return err
-	}
 	if job.PriorityClassName != "" {
-		return o.client.validateK8sPriorityClass(job.PriorityClassName)
+		if err := o.client.validateK8sPriorityClass(job.PriorityClassName); err != nil {
+			return err
+		}
 	}
-	return nil
+	return o.client.resolveClusterAddons(job, false, AddonPolicy{})
 }
 
-// ApplyManifest validates the workload manifest and either saves it to outputManifestPath or applies it to the cluster.
-func (o *Orchestrator) ApplyManifest(manifestContent, outputManifestPath, workloadName string) error {
+// applyManifest validates the workload manifest and either saves it to outputManifestPath or applies it to the cluster.
+func (o *Orchestrator) applyManifest(manifestContent, outputManifestPath, workloadName string) error {
 	_, err := o.client.ApplyWorkloadManifestWithTracking(manifestContent, outputManifestPath, workloadName, "Kubernetes", nil)
 	return err
 }
@@ -222,12 +221,12 @@ func (o *Orchestrator) initializeJobSubmission(job *orchestrator.JobDefinition) 
 	if err := o.client.configureK8sContext(job.ClusterName); err != nil {
 		return err
 	}
-	if _, err := o.client.DiscoverK8sInventory(); err != nil {
+	if _, err := o.client.discoverK8sInventory(); err != nil {
 		return err
 	}
 
 	if job.DryRunManifest == "" {
-		if err := o.ValidateClusterState(job); err != nil {
+		if err := o.validateClusterState(job); err != nil {
 			return err
 		}
 	} else {
@@ -288,7 +287,7 @@ func (o *Orchestrator) validateTier3Workload(job *orchestrator.JobDefinition, is
 	if err := o.client.ValidateTier3FlagsWithWarn(job, false); err != nil {
 		return err
 	}
-	if o.client.JobSetEnabled() || !isTPU || o.client.LabelScheme() != SchemeGKE {
+	if o.client.JobSetEnabled() || !isTPU || o.client.labelScheme() != SchemeGKE {
 		return nil
 	}
 	return ValidateGKEMultiHostTier3(job)
@@ -328,7 +327,7 @@ func (o *Orchestrator) ensureJobQueueCoverage(job orchestrator.JobDefinition, pr
 }
 
 func (o *Orchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition, fullImageName string, profile JobProfile) error {
-	manifestOpts, err := o.PrepareManifestOptions(job, fullImageName, profile)
+	manifestOpts, err := o.prepareManifestOptions(job, fullImageName, profile)
 	if err != nil {
 		return err
 	}
@@ -344,16 +343,16 @@ func (o *Orchestrator) generateAndSubmitManifests(job orchestrator.JobDefinition
 
 func (o *Orchestrator) generateAndApplyJobSetManifest(opts ManifestOptions, profile JobProfile, outputManifestPath string) error {
 	logging.Info("Generating Kubernetes manifest...")
-	manifestContent, err := o.GenerateJobSetManifest(opts, profile)
+	manifestContent, err := o.generateJobSetManifest(opts, profile)
 	if err != nil {
 		return fmt.Errorf("failed to generate Kubernetes manifest: %w", err)
 	}
-	return o.ApplyManifest(manifestContent, outputManifestPath, opts.WorkloadName)
+	return o.applyManifest(manifestContent, outputManifestPath, opts.WorkloadName)
 }
 
 func (o *Orchestrator) generateAndApplyJobManifest(opts ManifestOptions, profile JobProfile, outputManifestPath string) error {
 	logging.Info("Generating standalone batch/v1 Indexed Job manifest...")
-	jobManifestContent, err := o.GenerateJobManifest(opts, profile)
+	jobManifestContent, err := o.generateJobManifest(opts, profile)
 	if err != nil {
 		return fmt.Errorf("failed to generate batch/v1 Job manifest: %w", err)
 	}

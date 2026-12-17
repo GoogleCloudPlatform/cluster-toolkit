@@ -24,7 +24,7 @@ var gkeGatewayClaimPrefixes = []string{gcsFuseGatewayPrefix + "-", filestoreGate
 // CancelJob deletes a job from the cluster by name and reclaims unused gcluster-managed storage gateways.
 func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions) error {
 	g.client.Namespace = opts.GKENamespace
-	if err := g.configureGKEKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
+	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return err
 	}
 	return g.client.CancelJob(name, opts, k8s.CancelConfig{

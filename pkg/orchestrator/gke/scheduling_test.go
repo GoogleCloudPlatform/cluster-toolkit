@@ -1118,3 +1118,41 @@ func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testin
 		t.Errorf("empty NodePools must skip ResourceFlavors LIST, got %d calls", kc.ListCounts["resourceflavors"])
 	}
 }
+
+func TestGetNodeSelector_UserNodeConstraintWinsOverPlacementPolicy(t *testing.T) {
+	t.Parallel()
+
+	tpuSel, err := getNodeSelector(k8s.SchedulingOptions{
+		PlacementPolicy: "projects/p/regions/us-central1/resourcePolicies/auto-policy",
+		IsTPU:           true,
+		MachineType:     "tpu7x-standard-4t",
+		NodeAffinityLabels: map[string]string{
+			placementPolicyNameLabel: "user-custom-policy",
+		},
+	})
+	if err != nil {
+		t.Fatalf("getNodeSelector(TPU) err = %v", err)
+	}
+	if got := tpuSel[placementPolicyNameLabel]; got != "user-custom-policy" {
+		t.Errorf("placement-policy-name = %q, want user-custom-policy (explicit --node-constraint must win)", got)
+	}
+
+	napSel, err := getNodeSelector(k8s.SchedulingOptions{
+		PlacementPolicy: "auto-compact-policy",
+		IsNAP:           true,
+		MachineType:     "a3-highgpu-8g",
+		NodeAffinityLabels: map[string]string{
+			placementPolicyNameLabel: "custom-policy",
+			placementGroupLabel:      "custom-group",
+		},
+	})
+	if err != nil {
+		t.Fatalf("getNodeSelector(NAP GPU) err = %v", err)
+	}
+	if got := napSel[placementPolicyNameLabel]; got != "custom-policy" {
+		t.Errorf("placement-policy-name = %q, want custom-policy", got)
+	}
+	if got := napSel[placementGroupLabel]; got != "custom-group" {
+		t.Errorf("gke-placement-group = %q, want custom-group", got)
+	}
+}

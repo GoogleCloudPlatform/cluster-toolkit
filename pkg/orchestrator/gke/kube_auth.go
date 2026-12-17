@@ -692,10 +692,10 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 		clusterName, strings.Join(attempts, "; "))
 }
 
-// configureGKEKubectl reuses a verified GKE context, else fetches credentials.
+// configureKubectl reuses a verified GKE context, else fetches credentials.
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
-func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, projectID string) error {
+func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
 	g.resetClusterContextCaches()
 	g.client.SetContext("")
 	defer func() {

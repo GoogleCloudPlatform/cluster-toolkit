@@ -301,11 +301,6 @@ func checkReservedSystemPath(cleanPath string, targetName string) error {
 	return nil
 }
 
-// ValidateMounts checks mounts for duplicate sources/destinations, reserved system paths, and valid formats.
-func (sm *StorageManager) ValidateMounts(mounts []string) error {
-	return sm.ValidateJobMounts(mounts, false, false)
-}
-
 func canonicalAttributesKey(attrs map[string]string) string {
 	if len(attrs) == 0 {
 		return ""

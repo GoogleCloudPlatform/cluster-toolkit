@@ -190,6 +190,7 @@ func TestHasGKENodePoolLabel_SchemeGKEAndGeneric(t *testing.T) {
 	orcGKE := newTestK8sOrchestrator(nil, func(o *Orchestrator) {
 		o.client.Inventory = &Inventory{
 			LabelScheme: SchemeGKE,
+			PoolNames:   []string{"p1", "p2"},
 			Pools: map[string]PoolCapacity{
 				"p1": {MachineType: "n2-standard-8", NodePoolName: "cpu-pool"},
 				"p2": {MachineType: "bare-node"},
@@ -199,8 +200,27 @@ func TestHasGKENodePoolLabel_SchemeGKEAndGeneric(t *testing.T) {
 	if !orcGKE.hasGKENodePoolLabel("n2-standard-8", nil) {
 		t.Errorf("expected true when matched pool has NodePoolName")
 	}
+	if orcGKE.hasGKENodePoolLabel("bare-node", nil) {
+		t.Errorf("expected false when matched pool by machineType has empty NodePoolName")
+	}
 	if orcGKE.hasGKENodePoolLabel("bare-node", &PoolCapacity{MachineType: "bare-node"}) {
-		t.Errorf("expected false when pool has empty NodePoolName")
+		t.Errorf("expected false when explicit pool has empty NodePoolName")
+	}
+	if !orcGKE.hasGKENodePoolLabel("scaled-to-zero-type", nil) {
+		t.Errorf("expected true fallback when no pool matches and at least one pool carries NodePoolName")
+	}
+
+	orcAllEmpty := newTestK8sOrchestrator(nil, func(o *Orchestrator) {
+		o.client.Inventory = &Inventory{
+			LabelScheme: SchemeGKE,
+			PoolNames:   []string{"p2"},
+			Pools: map[string]PoolCapacity{
+				"p2": {MachineType: "bare-node"},
+			},
+		}
+	})
+	if orcAllEmpty.hasGKENodePoolLabel("unmatched-type", nil) {
+		t.Errorf("expected false when no pool carries NodePoolName")
 	}
 
 	orcExplicit := newTestK8sOrchestrator(nil, func(o *Orchestrator) {

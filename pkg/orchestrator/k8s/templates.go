@@ -129,12 +129,12 @@ func readTemplateBytes(customDir, name string, quiet bool) (data []byte, isCusto
 	return data, false, err
 }
 
-// ParseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
-func ParseYAMLTemplate(customDir, name string) (*yamltemplate.Template, error) {
-	return parseYAMLTemplate(customDir, name, false)
+// parseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
+func parseYAMLTemplate(customDir, name string) (*yamltemplate.Template, error) {
+	return parseYAMLTemplateWithQuiet(customDir, name, false)
 }
 
-func parseYAMLTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, error) {
+func parseYAMLTemplateWithQuiet(customDir, name string, quiet bool) (*yamltemplate.Template, error) {
 	data, _, err := readTemplateBytes(customDir, name, quiet)
 	if err != nil {
 		return nil, err
@@ -201,7 +201,7 @@ func ValidateCustomWorkloadTemplates(customDir, workloadTemplate string) error {
 	}
 	for _, name := range []string{"local_queue.tmpl", "priority_classes.tmpl"} {
 		if err := validateOptionalCustomTemplate(customDir, name, func() error {
-			_, err := parseYAMLTemplate(customDir, name, true)
+			_, err := parseYAMLTemplateWithQuiet(customDir, name, true)
 			return err
 		}); err != nil {
 			return err

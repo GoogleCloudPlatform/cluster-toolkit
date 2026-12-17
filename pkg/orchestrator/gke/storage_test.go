@@ -1239,7 +1239,7 @@ func TestGCSFuse_RejectsSubPathWithOnlyDir(t *testing.T) {
 	}
 	for _, mount := range conflicts {
 		t.Run(mount, func(t *testing.T) {
-			if err := sm.ValidateMounts([]string{mount}); err == nil || !strings.Contains(err.Error(), "specifies both a GCS subpath") {
+			if err := sm.ValidateJobMounts([]string{mount}, false, false); err == nil || !strings.Contains(err.Error(), "specifies both a GCS subpath") {
 				t.Errorf("ValidateMounts(%q) = %v, want subpath + only-dir conflict error", mount, err)
 			}
 			if _, _, err := sm.ProcessMounts([]string{mount}, orchestrator.JobDefinition{}); err == nil || !strings.Contains(err.Error(), "specifies both a GCS subpath") {
@@ -1607,7 +1607,7 @@ func TestProcessMounts_Filestore_SameInstanceTwoSpellings(t *testing.T) {
 		"filestore://myinstance/share//;/data3",
 	}
 
-	if err := sm.ValidateMounts(mounts); err != nil {
+	if err := sm.ValidateJobMounts(mounts, false, false); err != nil {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 
@@ -3247,7 +3247,7 @@ func TestPVCSubPathMounts_VolumeDeduplication(t *testing.T) {
 		"shared-pvc/datasets;/mnt/data;ro",
 		"shared-pvc/checkpoints;/mnt/ckpt;rw",
 	}
-	if err := smWithExec.ValidateMounts(mounts); err != nil {
+	if err := smWithExec.ValidateJobMounts(mounts, false, false); err != nil {
 		t.Fatalf("ValidateMounts() unexpected error: %v", err)
 	}
 
@@ -4261,10 +4261,10 @@ func assertDecodedInlineOnlyDir(t *testing.T, manifest string, wantOpts []string
 
 func TestGCSFuseProfile_OptionOrderIndependentGatewayAndDuplicateCheck(t *testing.T) {
 	sm := withCloud(&gkeCloudMounts{})
-	if err := sm.ValidateMounts([]string{
+	if err := sm.ValidateJobMounts([]string{
 		"gs://shared;/d1;profile=training;options=implicit-dirs,uid=1000",
 		"gs://shared;/d2;profile=training;options=uid=1000, implicit-dirs",
-	}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: gs://shared") {
+	}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: gs://shared") {
 		t.Errorf("ValidateMounts(reordered profile options) = %v, want duplicate volume source: gs://shared", err)
 	}
 
@@ -4301,7 +4301,7 @@ func TestGCSFuseProfile_CheckpointingReadOnlyWarns(t *testing.T) {
 			"gs://ckpt-bucket/run1;/ckpt;profile=checkpointing",
 			"gs://bare-ckpt;/ckpt2;ro;profile=checkpointing",
 		}
-		if err := sm.ValidateMounts(mounts); err != nil {
+		if err := sm.ValidateJobMounts(mounts, false, false); err != nil {
 			t.Fatalf("ValidateMounts() unexpected error: %v", err)
 		}
 		if _, warnOut := snap(); warnOut != "" {
@@ -4386,7 +4386,7 @@ func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
 			"gs://shared/ckpt;/mnt/ckpt-ro;ro;options=uid=1000,implicit-dirs;attributes=anywhereCacheTTL=1h,a=1",
 			"gs://shared;/mnt/ckpt-rw;rw;options=only-dir=ckpt,uid=1000,implicit-dirs;attributes=a=1,anywhereCacheTTL=1h",
 		}
-		if err := sm.ValidateMounts(mounts); err != nil {
+		if err := sm.ValidateJobMounts(mounts, false, false); err != nil {
 			t.Fatalf("ValidateMounts() unexpected error: %v", err)
 		}
 		infos, manifests, err := sm.ProcessMounts(mounts, orchestrator.JobDefinition{})

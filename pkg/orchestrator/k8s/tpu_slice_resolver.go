@@ -237,7 +237,7 @@ func (c *Client) resolveAndValidateTPUSlices(job *orchestrator.JobDefinition) (b
 	if err := validateSliceNameConstraintNotEmpty(job.NodeConstraint); err != nil {
 		return false, err
 	}
-	isSliceScheme := c.LabelScheme() == SchemeTPUSlice
+	isSliceScheme := c.labelScheme() == SchemeTPUSlice
 	hasSlices := c.Inventory != nil && len(c.Inventory.Slices) > 0
 	if !isSliceScheme && !hasSlices {
 		return false, nil
@@ -423,10 +423,10 @@ func (c *Client) resolveK8sTPUTopology(job *orchestrator.JobDefinition) (string,
 	if c.Inventory != nil && c.Inventory.ExplicitMode {
 		return "", fmt.Errorf("--topology is required for TPU workloads because listing cluster nodes was denied (403 Forbidden; explicit mode)")
 	}
-	if c.LabelScheme() == SchemeTPUSlice && c.JobSetEnabled() && !hasSliceNameConstraint(job.NodeConstraint) {
+	if c.labelScheme() == SchemeTPUSlice && c.JobSetEnabled() && !hasSliceNameConstraint(job.NodeConstraint) {
 		return "", c.missingTPUSliceTopologyError(job)
 	}
-	if c.LabelScheme() != SchemeTPUSlice && c.Inventory != nil && c.Inventory.TPU != nil && c.Inventory.TPU.Topology != "" {
+	if c.labelScheme() != SchemeTPUSlice && c.Inventory != nil && c.Inventory.TPU != nil && c.Inventory.TPU.Topology != "" {
 		logging.Info("Auto-discovered topology %q from Kubernetes inventory.", c.Inventory.TPU.Topology)
 		return c.Inventory.TPU.Topology, nil
 	}
@@ -581,7 +581,7 @@ func validateSliceNameConstraintNotEmpty(nodeConstraint map[string]string) error
 // isDynamicTPUSliceWorkload reports whether job is a dynamically provisioned TPU JobSet on a
 // SchemeTPUSlice cluster (non-Pathways, JobSet enabled, and no static slice-name constraint).
 func (c *Client) isDynamicTPUSliceWorkload(job orchestrator.JobDefinition, isTPU bool) bool {
-	return c.LabelScheme() == SchemeTPUSlice &&
+	return c.labelScheme() == SchemeTPUSlice &&
 		isTPU &&
 		!job.IsPathwaysJob &&
 		!hasSliceNameConstraint(job.NodeConstraint) &&

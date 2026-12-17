@@ -117,7 +117,7 @@ func newestCollectorImage(nodes []unstructured.Unstructured, machineType string)
 		}
 		tpuNodes++
 		appendBuckets(&all, nodeBuckets)
-		if targetMT != "" && strings.EqualFold(nodes[i].GetLabels()[InstanceTypeLabel], targetMT) {
+		if targetMT != "" && strings.EqualFold(nodes[i].GetLabels()[corev1.LabelInstanceTypeStable], targetMT) {
 			appendBuckets(&preferred, nodeBuckets)
 		}
 	}

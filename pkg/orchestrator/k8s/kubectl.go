@@ -134,9 +134,9 @@ func (c *Client) kubectlStream(args ...string) error {
 
 const apiGroupProbeTimeout = 15 * time.Second
 
-// HasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
+// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
 // via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
-func (c *Client) HasAPIGroupVersion(groupVersion string) (bool, error) {
+func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
 	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
 		return r == '/' || unicode.IsSpace(r)
 	})
@@ -202,15 +202,15 @@ func isAPIGroupNotFoundText(text string) bool {
 		strings.Contains(lower, "404 page not found")
 }
 
-func (d *DefaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommand(name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommandWithTimeout(timeout, name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) error {
+func (d *defaultExecutor) ExecuteCommandStream(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

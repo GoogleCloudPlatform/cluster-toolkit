@@ -244,9 +244,9 @@ func TestGenerateJobManifest_TypedServiceJobAndCustomGPUResourceKey(t *testing.T
 	}
 	profile := JobProfile{IsCPUMachine: false, CapacityCount: 8, GPUResourceName: "amd.com/gpu"}
 
-	manifest, err := g.GenerateJobManifest(opts, profile)
+	manifest, err := g.generateJobManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateJobManifest() err = %v", err)
+		t.Fatalf("generateJobManifest() err = %v", err)
 	}
 	if err := ValidateJobSetManifest(manifest); err != nil {
 		t.Fatalf("ValidateJobSetManifest(Tier 3 Service + Job) err = %v", err)
@@ -400,11 +400,11 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements: %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", profile)
+	opts, err := orc.prepareManifestOptions(job, "registry.local/app:v1", profile)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions: %v", err)
+		t.Fatalf("prepareManifestOptions: %v", err)
 	}
-	manifest, err := orc.GenerateJobSetManifest(opts, profile)
+	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
 		t.Fatalf("GenerateGKEManifest: %v", err)
 	}
@@ -450,11 +450,11 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolveHardwareRequirements: %v", err)
 		}
-		o, err := gkeK8sOrc.PrepareManifestOptions(pinJob, "registry.local/app:v1", p)
+		o, err := gkeK8sOrc.prepareManifestOptions(pinJob, "registry.local/app:v1", p)
 		if err != nil {
-			t.Fatalf("PrepareManifestOptions: %v", err)
+			t.Fatalf("prepareManifestOptions: %v", err)
 		}
-		m, err := gkeK8sOrc.GenerateJobSetManifest(o, p)
+		m, err := gkeK8sOrc.generateJobSetManifest(o, p)
 		if err != nil {
 			t.Fatalf("GenerateGKEManifest: %v", err)
 		}
@@ -465,11 +465,11 @@ func TestGenerateJobSetManifest_TypeK8sFractionalCPU(t *testing.T) {
 
 		overrideJob := pinJob
 		overrideJob.NodeConstraint = map[string]string{GKENodePoolLabel: "custom-cpu-pool"}
-		o2, err := gkeK8sOrc.PrepareManifestOptions(overrideJob, "registry.local/app:v1", p)
+		o2, err := gkeK8sOrc.prepareManifestOptions(overrideJob, "registry.local/app:v1", p)
 		if err != nil {
-			t.Fatalf("PrepareManifestOptions(override): %v", err)
+			t.Fatalf("prepareManifestOptions(override): %v", err)
 		}
-		m2, err := gkeK8sOrc.GenerateJobSetManifest(o2, p)
+		m2, err := gkeK8sOrc.generateJobSetManifest(o2, p)
 		if err != nil {
 			t.Fatalf("GenerateGKEManifest(override): %v", err)
 		}
@@ -778,9 +778,9 @@ func TestK8sGPUWorkloadTolerations(t *testing.T) {
 				inv.PoolNames = slices.Sorted(maps.Keys(tc.pools))
 			}
 			orc.client.Inventory = inv
-			opts, err := orc.PrepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile)
+			opts, err := orc.prepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions() err = %v", err)
+				t.Fatalf("prepareManifestOptions() err = %v", err)
 			}
 			var got []corev1.Toleration
 			if strings.TrimSpace(opts.Tolerations) != "" {
@@ -838,7 +838,7 @@ func TestK8sGPUWorkflow_EndToEndManifestGeneration(t *testing.T) {
 			computeType:   "AMD_INSTINCT_MI300X",
 			wantResKey:    "amd.com/gpu",
 			wantResQty:    "8",
-			wantNodeSel:   map[string]string{InstanceTypeLabel: "mi300x-bm", amdGPUProductLabel: "AMD_INSTINCT_MI300X"},
+			wantNodeSel:   map[string]string{corev1.LabelInstanceTypeStable: "mi300x-bm", amdGPUProductLabel: "AMD_INSTINCT_MI300X"},
 			wantTolerated: []string{"amd.com/gpu"},
 			forbidSubstrs: []string{"nvidia.com/gpu"},
 		},
@@ -864,7 +864,7 @@ func TestK8sGPUWorkflow_EndToEndManifestGeneration(t *testing.T) {
 			computeType:   "nvidia.com/mig-1g.10gb",
 			wantResKey:    "nvidia.com/mig-1g.10gb",
 			wantResQty:    "4",
-			wantNodeSel:   map[string]string{InstanceTypeLabel: "a3-highgpu-8g", nvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
+			wantNodeSel:   map[string]string{corev1.LabelInstanceTypeStable: "a3-highgpu-8g", nvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
 			wantTolerated: []string{"nvidia.com/mig-1g.10gb", "nvidia.com/gpu"},
 		},
 		{
@@ -911,11 +911,11 @@ func TestK8sGPUWorkflow_EndToEndManifestGeneration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveK8sHardwareRequirements() err = %v", err)
 			}
-			opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", prof)
+			opts, err := orc.prepareManifestOptions(job, "registry.local/app:v1", prof)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions() err = %v", err)
+				t.Fatalf("prepareManifestOptions() err = %v", err)
 			}
-			manifest, err := orc.GenerateJobSetManifest(opts, prof)
+			manifest, err := orc.generateJobSetManifest(opts, prof)
 			if err != nil {
 				t.Fatalf("GenerateGKEManifest() err = %v", err)
 			}
@@ -1010,9 +1010,9 @@ func TestPrepareManifestOptions_K8sTPUClassificationConsistency(t *testing.T) {
 			orc := newTestK8sOrchestrator(nil)
 			orc.client.Namespace = "default"
 			orc.client.Inventory = &Inventory{LabelScheme: SchemeTPUSlice, TPUSliceAPIPresent: true}
-			opts, err := orc.PrepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile)
+			opts, err := orc.prepareManifestOptions(tc.job, "registry.local/app:v1", tc.profile)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions() err = %v", err)
+				t.Fatalf("prepareManifestOptions() err = %v", err)
 			}
 			if !opts.DynamicTPUSlice {
 				t.Errorf("DynamicTPUSlice = false, want true")
@@ -1108,11 +1108,11 @@ func renderTPUSliceJobSetForTest(t *testing.T, orc *Orchestrator, job *orchestra
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements() err = %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(*job, "registry.local/jax:v1", profile)
+	opts, err := orc.prepareManifestOptions(*job, "registry.local/jax:v1", profile)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions() err = %v", err)
+		t.Fatalf("prepareManifestOptions() err = %v", err)
 	}
-	manifest, err := orc.GenerateJobSetManifest(opts, profile)
+	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
 		t.Fatalf("GenerateGKEManifest() err = %v", err)
 	}
@@ -1212,12 +1212,12 @@ func TestTPUSlice_ParallelContainersDeclaresTPUCommPortOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements() err = %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(job, "registry.local/jax:v1", profile)
+	opts, err := orc.prepareManifestOptions(job, "registry.local/jax:v1", profile)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions() err = %v", err)
+		t.Fatalf("prepareManifestOptions() err = %v", err)
 	}
 	opts.ParallelContainers = 2
-	manifest, err := orc.GenerateJobSetManifest(opts, profile)
+	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
 		t.Fatalf("GenerateGKEManifest() err = %v", err)
 	}
@@ -1856,11 +1856,11 @@ spec:
 			if err != nil {
 				t.Fatalf("resolveHardwareRequirements() err = %v", err)
 			}
-			opts, err := orc.PrepareManifestOptions(job, "registry.local/jax:v1", profile)
+			opts, err := orc.prepareManifestOptions(job, "registry.local/jax:v1", profile)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions() err = %v", err)
+				t.Fatalf("prepareManifestOptions() err = %v", err)
 			}
-			_, err = orc.GenerateJobSetManifest(opts, profile)
+			_, err = orc.generateJobSetManifest(opts, profile)
 			if err == nil || !strings.Contains(err.Error(), tc.wantSub) || !strings.Contains(err.Error(), "gke-template-extract") {
 				t.Fatalf("GenerateGKEManifest(%s) err = %v, want %q + gke-template-extract hint", tc.name, err, tc.wantSub)
 			}
@@ -2278,9 +2278,9 @@ func TestParallelContainers_ManifestRendering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveK8sHardwareRequirements() err = %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(job, "registry.local/jax:v1", profile)
+	opts, err := orc.prepareManifestOptions(job, "registry.local/jax:v1", profile)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions() err = %v", err)
+		t.Fatalf("prepareManifestOptions() err = %v", err)
 	}
 	opts.ParallelContainers = 2
 	pfp, err := GeneratePodFailurePolicy(job.RestartOnExitCodes, WorkloadContainerNames(opts.ParallelContainers)...)
@@ -2289,14 +2289,14 @@ func TestParallelContainers_ManifestRendering(t *testing.T) {
 	}
 	opts.PodFailurePolicy = IndentYAML(pfp, 12)
 
-	manifest, err := orc.GenerateJobSetManifest(opts, profile)
+	manifest, err := orc.generateJobSetManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateJobSetManifest(ParallelContainers=2) err = %v", err)
+		t.Fatalf("generateJobSetManifest(ParallelContainers=2) err = %v", err)
 	}
 	assertParallelContainerManifest(t, manifest)
 
-	if _, err := orc.GenerateJobSetManifest(opts, JobProfile{IsTPU: true, CapacityCount: 1}); err == nil || !strings.Contains(err.Error(), "cannot be evenly split") {
-		t.Fatalf("GenerateJobSetManifest(1 chip / 2 containers) err = %v, want divisibility error", err)
+	if _, err := orc.generateJobSetManifest(opts, JobProfile{IsTPU: true, CapacityCount: 1}); err == nil || !strings.Contains(err.Error(), "cannot be evenly split") {
+		t.Fatalf("generateJobSetManifest(1 chip / 2 containers) err = %v, want divisibility error", err)
 	}
 }
 
@@ -2334,7 +2334,7 @@ func TestWarnUnpairedCPUMemory_TypeK8s(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			snap, restore := logging.CaptureForTesting(t)
 			defer restore()
-			_, err := orc.PrepareManifestOptions(orchestrator.JobDefinition{
+			_, err := orc.prepareManifestOptions(orchestrator.JobDefinition{
 				WorkloadName:  "cpu-warn",
 				ComputeType:   "n2-standard-8",
 				MachineType:   "n2-standard-8",
@@ -2345,7 +2345,7 @@ func TestWarnUnpairedCPUMemory_TypeK8s(t *testing.T) {
 			}, "alpine:3.20", profile)
 			_, warnOut := snap()
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions() err = %v", err)
+				t.Fatalf("prepareManifestOptions() err = %v", err)
 			}
 			if tc.wantWarn != "" && !strings.Contains(warnOut, tc.wantWarn) {
 				t.Errorf("warn output = %q, want substring %q", warnOut, tc.wantWarn)

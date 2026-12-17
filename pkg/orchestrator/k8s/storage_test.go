@@ -109,7 +109,7 @@ func TestValidateMounts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := sm.ValidateMounts(tt.mounts)
+			err := sm.ValidateJobMounts(tt.mounts, false, false)
 			if tt.wantErr {
 				if err == nil || !strings.Contains(err.Error(), tt.errSubstr) {
 					t.Errorf("expected error containing %q, got %v", tt.errSubstr, err)
@@ -482,13 +482,13 @@ func TestUnmanagedGatewayWarning(t *testing.T) {
 
 func TestValidateMounts_SubPathAndCanonicalNFSDuplicates(t *testing.T) {
 	sm := newTestClient().NewStorageManager(nil)
-	if err := sm.ValidateMounts([]string{"shared-pvc/sub;/d1", "shared-pvc/sub;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: shared-pvc/sub") {
+	if err := sm.ValidateJobMounts([]string{"shared-pvc/sub;/d1", "shared-pvc/sub;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: shared-pvc/sub") {
 		t.Errorf("ValidateMounts(duplicate subpath) = %v, want duplicate error naming shared-pvc/sub", err)
 	}
-	if err := sm.ValidateMounts([]string{"nfs://10.0.0.1/exports;/d1", "nfs://10.0.0.1:2049/exports/;/d2"}); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://10.0.0.1/exports") {
+	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1", "nfs://10.0.0.1:2049/exports/;/d2"}, false, false); err == nil || !strings.Contains(err.Error(), "duplicate volume source: nfs://10.0.0.1/exports") {
 		t.Errorf("ValidateMounts(canonical NFS duplicate) = %v, want duplicate error", err)
 	}
-	if err := sm.ValidateMounts([]string{"nfs://10.0.0.1/exports;/d1;rw", "nfs://10.0.0.1:2049/exports/;/d2;ro"}); err != nil {
+	if err := sm.ValidateJobMounts([]string{"nfs://10.0.0.1/exports;/d1;rw", "nfs://10.0.0.1:2049/exports/;/d2;ro"}, false, false); err != nil {
 		t.Errorf("ValidateMounts(NFS rw+ro) unexpected error: %v", err)
 	}
 }
@@ -718,7 +718,7 @@ func TestValidateMountsCanonicalInlineOnlyDirDuplicates(t *testing.T) {
 	}
 	for _, tc := range dupCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := sm.ValidateMounts(tc.mounts)
+			err := sm.ValidateJobMounts(tc.mounts, false, false)
 			if err == nil || !strings.Contains(err.Error(), "duplicate volume source: gs://shared/train") {
 				t.Errorf("ValidateMounts(%v) = %v, want duplicate volume source: gs://shared/train", tc.mounts, err)
 			}
@@ -734,7 +734,7 @@ func TestValidateMountsCanonicalInlineOnlyDirDuplicates(t *testing.T) {
 	}
 	for _, tc := range okCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := sm.ValidateMounts(tc.mounts); err != nil {
+			if err := sm.ValidateJobMounts(tc.mounts, false, false); err != nil {
 				t.Errorf("ValidateMounts(%v) unexpected error: %v", tc.mounts, err)
 			}
 		})
@@ -933,7 +933,29 @@ func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
 	}
 
 	// Tier-3 batch/v1 Job rollback path when JobSet is disabled.
-	kcBatch := &k8stest.MockKubeClient{Namespace: "ml"}
+	ownedJob := unstructured.Unstructured{Object: map[string]interface{}{
+		"kind": "Job",
+		"metadata": map[string]interface{}{
+			"name":      "t3-job",
+			"namespace": "ml",
+			"labels":    map[string]interface{}{WorkloadLabel: "t3-job"},
+		},
+	}}
+	ownedSvc := unstructured.Unstructured{Object: map[string]interface{}{
+		"kind": "Service",
+		"metadata": map[string]interface{}{
+			"name":      "t3-job",
+			"namespace": "ml",
+			"labels":    map[string]interface{}{WorkloadLabel: "t3-job"},
+		},
+	}}
+	kcBatch := &k8stest.MockKubeClient{
+		Namespace: "ml",
+		Objects: map[string][]unstructured.Unstructured{
+			"jobs":     {ownedJob},
+			"services": {ownedSvc},
+		},
+	}
 	cBatch := newTestClient(func(c *Client) {
 		c.KubeClient = kcBatch
 		c.KubeContext = "ctx-1"
@@ -941,10 +963,58 @@ func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 	})
 	if err := cBatch.verifyStorageGateways(manifest, "t3-job", nil); err == nil || !strings.Contains(err.Error(), `job "t3-job" was not started`) {
-		t.Fatalf("VerifyStorageGateways(batch rollback) = %v, want rollback error", err)
+		t.Fatalf("verifyStorageGateways(batch rollback) = %v, want rollback error", err)
+	}
+	if len(kcBatch.DeletedJobSets) != 0 {
+		t.Errorf("Tier-3 batch rollback must not delete JobSets, got %v", kcBatch.DeletedJobSets)
+	}
+	if !slices.Contains(kcBatch.Deleted["jobs"], "t3-job") || !slices.Contains(kcBatch.Deleted["services"], "t3-job") {
+		t.Errorf("Tier-3 batch rollback Deleted = %v, want jobs+services=[t3-job]", kcBatch.Deleted)
 	}
 	if err := cBatch.verifyStorageGateways("kind: JobSet\nmetadata:\n  name: x\n", "x", nil); err != nil {
-		t.Fatalf("VerifyStorageGateways(no gateways) = %v, want nil", err)
+		t.Fatalf("verifyStorageGateways(no gateways) = %v, want nil", err)
+	}
+}
+
+func TestVerifyStorageGateways_BatchRollbackDeleteErrorHints(t *testing.T) {
+	claim := "gcluster-nfs-10-0-0-1-export-abc123"
+	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: t3-job\n"
+	ownedJob := unstructured.Unstructured{Object: map[string]interface{}{
+		"kind": "Job",
+		"metadata": map[string]interface{}{
+			"name":      "t3-job",
+			"namespace": "ml",
+			"labels":    map[string]interface{}{WorkloadLabel: "t3-job"},
+		},
+	}}
+	ownedSvc := unstructured.Unstructured{Object: map[string]interface{}{
+		"kind": "Service",
+		"metadata": map[string]interface{}{
+			"name":      "t3-job",
+			"namespace": "ml",
+			"labels":    map[string]interface{}{WorkloadLabel: "t3-job"},
+		},
+	}}
+	kcBatchErr := &k8stest.MockKubeClient{
+		Namespace: "ml",
+		Objects: map[string][]unstructured.Unstructured{
+			"jobs":     {ownedJob},
+			"services": {ownedSvc},
+		},
+		DeleteErrs: map[string]error{
+			"jobs":     errors.New("job delete forbidden"),
+			"services": errors.New("svc delete forbidden"),
+		},
+	}
+	cBatchErr := newTestClient(func(c *Client) {
+		c.KubeClient = kcBatchErr
+		c.KubeContext = "ctx-1"
+		c.Namespace = "ml"
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
+	})
+	errBatch := cBatchErr.verifyStorageGateways(manifest, "t3-job", nil)
+	if errBatch == nil || !strings.Contains(errBatch.Error(), "kubectl --context ctx-1 delete job t3-job -n ml") || !strings.Contains(errBatch.Error(), "kubectl --context ctx-1 delete service t3-job -n ml") {
+		t.Errorf("Tier-3 batch rollback delete error = %v, want kubectl delete job and service hints", errBatch)
 	}
 }
 
@@ -1023,6 +1093,9 @@ func TestVerifyStorageGateways_Matrix(t *testing.T) {
 			}
 			if got := slices.Contains(mock.DeletedJobSets, "job-new"); got != tc.wantRollback {
 				t.Errorf("rolled back = %v, want %v", got, tc.wantRollback)
+			}
+			if len(mock.Deleted) != 0 {
+				t.Errorf("verifyStorageGateways must not delete non-JobSet resources, got %v", mock.Deleted)
 			}
 		})
 	}

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -51,7 +52,7 @@ type fakeAPIGroupChecker struct {
 	calls  []string
 }
 
-func (f *fakeAPIGroupChecker) HasAPIGroupVersion(groupVersion string) (bool, error) {
+func (f *fakeAPIGroupChecker) hasAPIGroupVersion(groupVersion string) (bool, error) {
 	f.calls = append(f.calls, groupVersion)
 	if f.err != nil {
 		return false, f.err
@@ -372,7 +373,7 @@ func TestDiscoverInventory_PartitionTreeDoesNotSetTPUSliceAPIPresent(t *testing.
 	// GKE dynamic slicing clusters may serve partition.tpu.google.com without slice.tpu.google.com.
 	lister := &fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
-			NodeGVR: {makeNode("n1", map[string]string{InstanceTypeLabel: "n2-standard-8"}, map[string]interface{}{"cpu": "8"}, true)},
+			NodeGVR: {makeNode("n1", map[string]string{corev1.LabelInstanceTypeStable: "n2-standard-8"}, map[string]interface{}{"cpu": "8"}, true)},
 			tpuPartitionTreeGVR: {
 				{Object: map[string]interface{}{
 					"metadata": map[string]interface{}{"name": "gke-part-tree"},
@@ -442,10 +443,10 @@ func TestDiscoverInventory_FailClosedWhenAutoSchemeUnresolvable(t *testing.T) {
 func TestDiscoverInventory_SkipsProbeOnPureGKEAndIsolatesHybridOverride(t *testing.T) {
 	t.Parallel()
 	pureGKENode := makeNode("gke-1", map[string]string{
-		InstanceTypeLabel:      "ct5p-hightpu-4t",
-		GKENodePoolLabel:       "tpu-pool",
-		GKETPUAcceleratorLabel: "tpu-v5p-slice",
-		GKETPUTopologyLabel:    "2x2x2",
+		corev1.LabelInstanceTypeStable: "ct5p-hightpu-4t",
+		GKENodePoolLabel:               "tpu-pool",
+		GKETPUAcceleratorLabel:         "tpu-v5p-slice",
+		GKETPUTopologyLabel:            "2x2x2",
 	}, map[string]interface{}{"cpu": "200", "memory": "400Gi", "google.com/tpu": "4"}, true)
 
 	api := &fakeAPIGroupChecker{err: errors.New("should not be probed on pure GKE")}
@@ -460,7 +461,7 @@ func TestDiscoverInventory_SkipsProbeOnPureGKEAndIsolatesHybridOverride(t *testi
 
 	// Hybrid node carrying both GKE and tpu.google.com labels under forced gke override.
 	hybridNode := makeNode("hybrid-1", map[string]string{
-		InstanceTypeLabel:                  "ct5p-hightpu-4t",
+		corev1.LabelInstanceTypeStable:     "ct5p-hightpu-4t",
 		GKENodePoolLabel:                   "tpu-pool",
 		GKETPUAcceleratorLabel:             "tpu-v5p-slice",
 		GKETPUTopologyLabel:                "2x2x2",
@@ -489,29 +490,29 @@ func TestDiscoverInventory_PoolAggregationGPUsAndMilliCPU(t *testing.T) {
 	t.Parallel()
 	ctrlNode := makeNode("ctrl", map[string]string{controlPlaneRoleLabel: ""}, map[string]interface{}{"cpu": "500m", "memory": "2Gi"}, true)
 	defaultPoolNode := makeNode("sys-cpu", map[string]string{
-		InstanceTypeLabel: "e2-standard-8",
-		GKENodePoolLabel:  "default-pool",
+		corev1.LabelInstanceTypeStable: "e2-standard-8",
+		GKENodePoolLabel:               "default-pool",
 	}, map[string]interface{}{"cpu": "8", "memory": "32Gi"}, true)
 	workerCPU := makeNode("worker-cpu", map[string]string{
-		InstanceTypeLabel: "e2-standard-4",
-		GKENodePoolLabel:  "cpu-workers",
+		corev1.LabelInstanceTypeStable: "e2-standard-4",
+		GKENodePoolLabel:               "cpu-workers",
 	}, map[string]interface{}{"cpu": "500m", "memory": "4Gi"}, true)
 	unreadyWorkerCPU := makeNode("worker-cpu-bad", map[string]string{
-		InstanceTypeLabel: "e2-standard-4",
-		GKENodePoolLabel:  "cpu-workers",
+		corev1.LabelInstanceTypeStable: "e2-standard-4",
+		GKENodePoolLabel:               "cpu-workers",
 	}, map[string]interface{}{"cpu": "100m", "memory": "1Gi"}, false)
 	migNode := makeNode("gpu-mig", map[string]string{
-		InstanceTypeLabel:     "a3-highgpu-8g",
-		GKENodePoolLabel:      "mig-pool",
-		nvidiaGPUProductLabel: "NVIDIA-H100-80GB",
+		corev1.LabelInstanceTypeStable: "a3-highgpu-8g",
+		GKENodePoolLabel:               "mig-pool",
+		nvidiaGPUProductLabel:          "NVIDIA-H100-80GB",
 	}, map[string]interface{}{"cpu": "100", "memory": "500Gi", "nvidia.com/gpu": "0", "nvidia.com/mig-1g.10gb": "2"}, true)
 	amdNode := makeNode("gpu-amd", map[string]string{
-		InstanceTypeLabel: "custom-amd",
-		GKENodePoolLabel:  "amd-pool",
+		corev1.LabelInstanceTypeStable: "custom-amd",
+		GKENodePoolLabel:               "amd-pool",
 	}, map[string]interface{}{"cpu": "64", "amd.com/gpu": "4"}, true)
 	intelNode := makeNode("gpu-intel", map[string]string{
-		InstanceTypeLabel: "custom-intel",
-		GKENodePoolLabel:  "intel-pool",
+		corev1.LabelInstanceTypeStable: "custom-intel",
+		GKENodePoolLabel:               "intel-pool",
 	}, map[string]interface{}{"cpu": "32", "gpu.intel.com/i915": "2"}, true)
 
 	lister := &fakeDiscoveryLister{
@@ -602,8 +603,8 @@ func TestDiscoverInventory_SingleChipBackfillAndBareMetalChips(t *testing.T) {
 	}, map[string]interface{}{"cpu": "64"}, true)
 	// Custom bare-metal host with no allocatable TPU must not default ChipsPerNode to 4.
 	bmUnknown := makeNode("bm-2", map[string]string{
-		InstanceTypeLabel: "my-baremetal-host",
-		tpuSliceNameLabel: "bm-slice",
+		corev1.LabelInstanceTypeStable: "my-baremetal-host",
+		tpuSliceNameLabel:              "bm-slice",
 	}, map[string]interface{}{"cpu": "64"}, true)
 
 	lister := &fakeDiscoveryLister{
@@ -633,8 +634,8 @@ func TestDiscoverInventory_RestartingPoolChipsBeforeSliceMatch(t *testing.T) {
 	// Restarting ct6e-standard-8t pool reports 0 allocatable TPUs; must derive 8 chips from MachineType
 	// before matching slices so a 4-chip ct6e-standard-4t slice is NOT selected.
 	restartingNode := makeNode("v6e-8t-node", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-8t",
-		tpuSliceTypeLabel: "v6e",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
 	}, map[string]interface{}{"cpu": "120"}, true)
 	lister := &fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
@@ -792,26 +793,26 @@ func TestDiscoverInventory_PoolKeyDisambiguationAndSystemTaints(t *testing.T) {
 	t.Parallel()
 	// Two pools with identical machineType but distinct GKE node pools and GPU models must not merge.
 	gpuL4 := makeNode("gpu-l4", map[string]string{
-		InstanceTypeLabel:   "g2-standard-8",
-		GKENodePoolLabel:    "pool-l4",
-		GKEAcceleratorLabel: "nvidia-l4",
+		corev1.LabelInstanceTypeStable: "g2-standard-8",
+		GKENodePoolLabel:               "pool-l4",
+		GKEAcceleratorLabel:            "nvidia-l4",
 	}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true)
 	gpuH100 := makeNode("gpu-h100", map[string]string{
-		InstanceTypeLabel:   "g2-standard-8",
-		GKENodePoolLabel:    "pool-h100",
-		GKEAcceleratorLabel: "nvidia-h100",
+		corev1.LabelInstanceTypeStable: "g2-standard-8",
+		GKENodePoolLabel:               "pool-h100",
+		GKEAcceleratorLabel:            "nvidia-h100",
 	}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true)
 
 	// System-tainted CPU node (CriticalAddonsOnly) with more CPUs must lose to worker CPU node.
 	sysTainted := makeNodeWithSpec("sys-tainted", map[string]string{
-		InstanceTypeLabel: "n2-standard-32",
-		GKENodePoolLabel:  "addons-pool",
+		corev1.LabelInstanceTypeStable: "n2-standard-32",
+		GKENodePoolLabel:               "addons-pool",
 	}, map[string]interface{}{"cpu": "32"}, true, false, []interface{}{
 		map[string]interface{}{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"},
 	})
 	worker := makeNode("worker-1", map[string]string{
-		InstanceTypeLabel: "n2-standard-4",
-		GKENodePoolLabel:  "worker-pool",
+		corev1.LabelInstanceTypeStable: "n2-standard-4",
+		GKENodePoolLabel:               "worker-pool",
 	}, map[string]interface{}{"cpu": "4"}, true)
 
 	// Two PartitionTrees out of order verify deterministic sorting.
@@ -866,23 +867,23 @@ func TestDiscoverInventory_SelfReviewEdgeCases(t *testing.T) {
 	// Restarting 8t nodes (no allocatable google.com/tpu) enriching a 4x4 v6e CRD update ChipsPerNode to 8
 	// (NodesPerSlice=2) and keep slice Ready; secondary 1t pool and control-plane TPU node are excluded from primary counts.
 	node8tA := makeNode("v6e-8t-1", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-8t",
-		tpuSliceTypeLabel: "v6e",
-		tpuSliceNameLabel: "slice-8t",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
+		tpuSliceNameLabel:              "slice-8t",
 	}, map[string]interface{}{"cpu": "120"}, true)
 	node8tB := makeNode("v6e-8t-2", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-8t",
-		tpuSliceTypeLabel: "v6e",
-		tpuSliceNameLabel: "slice-8t",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
+		tpuSliceNameLabel:              "slice-8t",
 	}, map[string]interface{}{"cpu": "120"}, true)
 	node1t := makeNode("v6e-1t-1", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-1t",
-		tpuSliceTypeLabel: "v6e",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-1t",
+		tpuSliceTypeLabel:              "v6e",
 	}, map[string]interface{}{"cpu": "24", "google.com/tpu": "1"}, true)
 	ctrlTPU := makeNode("ctrl-tpu", map[string]string{
-		InstanceTypeLabel:     "ct6e-standard-8t",
-		tpuSliceTypeLabel:     "v6e",
-		controlPlaneRoleLabel: "",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
+		controlPlaneRoleLabel:          "",
 	}, map[string]interface{}{"cpu": "120", "google.com/tpu": "8"}, true)
 
 	lister := &fakeDiscoveryLister{
@@ -918,8 +919,8 @@ func TestDiscoverInventory_UnreadyFallbackAndFailClosedSkipsTrees(t *testing.T) 
 	lister2 := &fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
 			NodeGVR: {makeNode("v6e-8t-only", map[string]string{
-				InstanceTypeLabel: "ct6e-standard-8t",
-				tpuSliceTypeLabel: "v6e",
+				corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+				tpuSliceTypeLabel:              "v6e",
 			}, map[string]interface{}{"cpu": "120", "google.com/tpu": "8"}, true)},
 			TPUSliceGVR:         {makeSliceCRD("other-4t-slice", "", "v6e", "2x2", "False", "NotCreated", nil)},
 			tpuPartitionTreeGVR: {ptMultiPrefix},
@@ -956,7 +957,7 @@ func TestDiscoverInventory_UnreadyFallbackAndFailClosedSkipsTrees(t *testing.T) 
 func TestDiscoverInventory_CordonedNodeAnd1x1SliceCRD(t *testing.T) {
 	t.Parallel()
 	cordoned := makeNodeWithSpec("cpu-cordoned", map[string]string{
-		InstanceTypeLabel: "n2-standard-8",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
 	}, map[string]interface{}{"cpu": "8", "memory": "32Gi"}, true, true, nil)
 
 	lister := &fakeDiscoveryLister{
@@ -1045,12 +1046,12 @@ func assertExplicitSlicePrecedence(t *testing.T, inv *Inventory, wantSlice, want
 func TestDiscoverInventory_MixedPoolDeterminism25Runs(t *testing.T) {
 	t.Parallel()
 	nodes := []unstructured.Unstructured{
-		makeNode("ctrl-1", map[string]string{InstanceTypeLabel: "n2-standard-8", controlPlaneRoleLabel: ""}, map[string]interface{}{"cpu": "8"}, true),
-		makeNode("cpu-1", map[string]string{InstanceTypeLabel: "n2-standard-8", GKENodePoolLabel: "worker-cpu"}, map[string]interface{}{"cpu": "8"}, true),
-		makeNode("gpu-l4", map[string]string{InstanceTypeLabel: "g2-standard-8", GKENodePoolLabel: "pool-l4", GKEAcceleratorLabel: "nvidia-l4"}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true),
-		makeNode("gpu-h100", map[string]string{InstanceTypeLabel: "g2-standard-8", GKENodePoolLabel: "pool-h100", GKEAcceleratorLabel: "nvidia-h100"}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true),
-		makeNode("tpu-1", map[string]string{InstanceTypeLabel: "tpu7x-standard-4t", tpuSliceTypeLabel: "tpu7x", tpuSliceNameLabel: "slice-b"}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true),
-		makeNode("tpu-2", map[string]string{InstanceTypeLabel: "tpu7x-standard-4t", tpuSliceTypeLabel: "tpu7x", tpuSliceNameLabel: "slice-a"}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true),
+		makeNode("ctrl-1", map[string]string{corev1.LabelInstanceTypeStable: "n2-standard-8", controlPlaneRoleLabel: ""}, map[string]interface{}{"cpu": "8"}, true),
+		makeNode("cpu-1", map[string]string{corev1.LabelInstanceTypeStable: "n2-standard-8", GKENodePoolLabel: "worker-cpu"}, map[string]interface{}{"cpu": "8"}, true),
+		makeNode("gpu-l4", map[string]string{corev1.LabelInstanceTypeStable: "g2-standard-8", GKENodePoolLabel: "pool-l4", GKEAcceleratorLabel: "nvidia-l4"}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true),
+		makeNode("gpu-h100", map[string]string{corev1.LabelInstanceTypeStable: "g2-standard-8", GKENodePoolLabel: "pool-h100", GKEAcceleratorLabel: "nvidia-h100"}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true),
+		makeNode("tpu-1", map[string]string{corev1.LabelInstanceTypeStable: "tpu7x-standard-4t", tpuSliceTypeLabel: "tpu7x", tpuSliceNameLabel: "slice-b"}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true),
+		makeNode("tpu-2", map[string]string{corev1.LabelInstanceTypeStable: "tpu7x-standard-4t", tpuSliceTypeLabel: "tpu7x", tpuSliceNameLabel: "slice-a"}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true),
 	}
 	sliceList := []unstructured.Unstructured{
 		makeSliceCRD("slice-b", "", "tpu7x", "2x2x1", "True", "READY", nil),
@@ -1102,21 +1103,21 @@ func TestDiscoverInventory_MultiPoolTopologiesIntelGPUAndOverflow(t *testing.T) 
 	// Two matching primary ct6e-standard-4t GKE pools with different topologies (2x4 and 4x4)
 	// must contribute BOTH topologies to inv.TPU.Topologies.
 	poolA := makeNode("v6e-a", map[string]string{
-		InstanceTypeLabel:      "ct6e-standard-4t",
-		GKENodePoolLabel:       "pool-a",
-		GKETPUAcceleratorLabel: "tpu-v6e-slice",
-		GKETPUTopologyLabel:    "2x4",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-4t",
+		GKENodePoolLabel:               "pool-a",
+		GKETPUAcceleratorLabel:         "tpu-v6e-slice",
+		GKETPUTopologyLabel:            "2x4",
 	}, map[string]interface{}{"cpu": "120", "google.com/tpu": "4"}, true)
 	poolB := makeNode("v6e-b", map[string]string{
-		InstanceTypeLabel:      "ct6e-standard-4t",
-		GKENodePoolLabel:       "pool-b",
-		GKETPUAcceleratorLabel: "tpu-v6e-slice",
-		GKETPUTopologyLabel:    "4x4",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-4t",
+		GKENodePoolLabel:               "pool-b",
+		GKETPUAcceleratorLabel:         "tpu-v6e-slice",
+		GKETPUTopologyLabel:            "4x4",
 	}, map[string]interface{}{"cpu": "120", "google.com/tpu": "4"}, true)
 	// Intel GPU node with both whole-device i915 and millicores must report 1 GPU (not 1001).
 	intelNode := makeNode("intel-1", map[string]string{
-		InstanceTypeLabel: "n2-standard-8",
-		GKENodePoolLabel:  "intel-pool",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
+		GKENodePoolLabel:               "intel-pool",
 	}, map[string]interface{}{
 		"cpu":                           "8",
 		"gpu.intel.com/i915":            "1",
@@ -1157,9 +1158,9 @@ func TestDiscoverInventory_PartitionTree403NoFallbackAndCordonedTPUSlice(t *test
 	t.Parallel()
 	// Cordoned TPU slice node (Ready=True, unschedulable=true) must mark its slice not ready.
 	cordonedTPU := makeNodeWithSpec("tpu-cordoned", map[string]string{
-		InstanceTypeLabel: "tpu7x-standard-4t",
-		tpuSliceTypeLabel: "tpu7x",
-		tpuSliceNameLabel: "cordoned-slice",
+		corev1.LabelInstanceTypeStable: "tpu7x-standard-4t",
+		tpuSliceTypeLabel:              "tpu7x",
+		tpuSliceNameLabel:              "cordoned-slice",
 	}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true, true, nil)
 
 	lister := &fakeDiscoveryLister{
@@ -1223,8 +1224,8 @@ func TestDiscoverInventory_NonRBACNodeErrorFailsFast(t *testing.T) {
 func TestDiscoverInventory_IntelGPUMetadataOnlyAndFallbackKeys(t *testing.T) {
 	t.Parallel()
 	metadataOnly := makeNode("intel-meta", map[string]string{
-		InstanceTypeLabel: "n2-standard-8",
-		GKENodePoolLabel:  "intel-meta-pool",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
+		GKENodePoolLabel:               "intel-meta-pool",
 	}, map[string]interface{}{
 		"cpu":                           "8",
 		"gpu.intel.com/millicores":      "1000",
@@ -1233,8 +1234,8 @@ func TestDiscoverInventory_IntelGPUMetadataOnlyAndFallbackKeys(t *testing.T) {
 		"gpu.intel.com/tiles":           "2",
 	}, true)
 	customKey := makeNode("intel-custom", map[string]string{
-		InstanceTypeLabel: "n2-standard-8",
-		GKENodePoolLabel:  "intel-custom-pool",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
+		GKENodePoolLabel:               "intel-custom-pool",
 	}, map[string]interface{}{
 		"cpu":                      "8",
 		"gpu.intel.com/millicores": "1000",
@@ -1287,8 +1288,8 @@ func TestDiscoverInventory_Day2TPUPoolRankingAndTerminatingObjects(t *testing.T)
 	// Terminating Node, Slice, and PartitionTree (metadata.deletionTimestamp set) must not be ready/active.
 	const deletionTS = "2026-11-23T00:00:00Z"
 	termNode := makeNode("tpu-term", map[string]string{
-		InstanceTypeLabel: "tpu7x-standard-4t",
-		tpuSliceTypeLabel: "tpu7x",
+		corev1.LabelInstanceTypeStable: "tpu7x-standard-4t",
+		tpuSliceTypeLabel:              "tpu7x",
 	}, map[string]interface{}{"cpu": "240", "google.com/tpu": "4"}, true)
 	termNode.Object["metadata"].(map[string]interface{})["deletionTimestamp"] = deletionTS
 
@@ -1330,8 +1331,8 @@ func TestDiscoverInventory_MultiShape8tPoolAndSingleChipPartitionTree(t *testing
 	// 1. ct6e-standard-8t pool (without node slice-name labels) must reject a 2x2 slice (4 chips)
 	// while selecting a ready 2x4 v6e Slice CRD and computing NodesPerSlice=1 using 8 chips/node.
 	node8t := makeNode("v6e-8t-0", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-8t",
-		tpuSliceTypeLabel: "v6e",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
 	}, map[string]interface{}{"cpu": "120", "google.com/tpu": "8"}, true)
 	inv8t, err := discoverInventory(&fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
@@ -1378,8 +1379,8 @@ func TestDiscoverInventory_SingleHost1tAnd8tSliceRejection(t *testing.T) {
 	t.Parallel()
 	// Single-host 8t pool must reject multi-host 4x4 while keeping 2x4.
 	node8t := makeNode("v6e-8t-0", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-8t",
-		tpuSliceTypeLabel: "v6e",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-8t",
+		tpuSliceTypeLabel:              "v6e",
 	}, map[string]interface{}{"cpu": "120", "google.com/tpu": "8"}, true)
 	inv8t, err := discoverInventory(&fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
@@ -1396,8 +1397,8 @@ func TestDiscoverInventory_SingleHost1tAnd8tSliceRejection(t *testing.T) {
 
 	// Single-chip 1t pool must reject multi-chip 2x4.
 	node1t := makeNode("v6e-1t-0", map[string]string{
-		InstanceTypeLabel: "ct6e-standard-1t",
-		tpuSliceTypeLabel: "v6e",
+		corev1.LabelInstanceTypeStable: "ct6e-standard-1t",
+		tpuSliceTypeLabel:              "v6e",
 	}, map[string]interface{}{"cpu": "24", "google.com/tpu": "1"}, true)
 	inv1t, err := discoverInventory(&fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{
@@ -1413,15 +1414,15 @@ func TestDiscoverInventory_SingleHost1tAnd8tSliceRejection(t *testing.T) {
 func TestDiscoverInventory_ObservedSelectorLabelsAndGPUResourceNames(t *testing.T) {
 	t.Parallel()
 	migNode := makeNode("mig-0", map[string]string{
-		InstanceTypeLabel:     "a3-mig-host",
-		nvidiaGPUProductLabel: "NVIDIA-A100-SXM4-80GB",
+		corev1.LabelInstanceTypeStable: "a3-mig-host",
+		nvidiaGPUProductLabel:          "NVIDIA-A100-SXM4-80GB",
 	}, map[string]interface{}{
 		"cpu":                    "64",
 		"nvidia.com/mig-1g.10gb": "2",
 		"nvidia.com/mig-3g.40gb": "1",
 	}, true)
 	amdNode := makeNode("amd-0", map[string]string{
-		InstanceTypeLabel: "mi300x-node",
+		corev1.LabelInstanceTypeStable: "mi300x-node",
 	}, map[string]interface{}{
 		"cpu":         "128",
 		"amd.com/gpu": "8",
@@ -1521,20 +1522,20 @@ func TestIsNotFoundOrNoMatchErrorAndFirstNonEmpty(t *testing.T) {
 func TestDiscoverInventory_MIGPoolSplitAndRoleFlags(t *testing.T) {
 	t.Parallel()
 	mig1g := makeNode("gpu-mig-1g", map[string]string{
-		InstanceTypeLabel:     "a2-highgpu-1g",
-		nvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+		corev1.LabelInstanceTypeStable: "a2-highgpu-1g",
+		nvidiaGPUProductLabel:          "NVIDIA-A100-SXM4-40GB",
 	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-1g.5gb": "7"}, true)
 	mig3g := makeNode("gpu-mig-3g", map[string]string{
-		InstanceTypeLabel:     "a2-highgpu-1g",
-		nvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+		corev1.LabelInstanceTypeStable: "a2-highgpu-1g",
+		nvidiaGPUProductLabel:          "NVIDIA-A100-SXM4-40GB",
 	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-3g.20gb": "2"}, true)
 	ctrlNode := makeNode("ctrl-1", map[string]string{
-		InstanceTypeLabel:     "n2-standard-8",
-		controlPlaneRoleLabel: "",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
+		controlPlaneRoleLabel:          "",
 	}, map[string]interface{}{"cpu": "8"}, true)
 	sysNode := makeNodeWithSpec("sys-1", map[string]string{
-		InstanceTypeLabel: "n2-standard-8",
-		GKENodePoolLabel:  "addons",
+		corev1.LabelInstanceTypeStable: "n2-standard-8",
+		GKENodePoolLabel:               "addons",
 	}, map[string]interface{}{"cpu": "8"}, true, false, []interface{}{
 		map[string]interface{}{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"},
 	})
@@ -1597,14 +1598,14 @@ func TestIsGPUResourceName(t *testing.T) {
 func TestDiscoverInventory_GKEAccelLabelTerminatingSliceAndExplicitNoMatch(t *testing.T) {
 	t.Parallel()
 	migNode := makeNode("mig-only", map[string]string{
-		InstanceTypeLabel:     "a2-highgpu-1g",
-		GKENodePoolLabel:      "mig-pool",
-		nvidiaGPUProductLabel: "NVIDIA-A100-SXM4-40GB",
+		corev1.LabelInstanceTypeStable: "a2-highgpu-1g",
+		GKENodePoolLabel:               "mig-pool",
+		nvidiaGPUProductLabel:          "NVIDIA-A100-SXM4-40GB",
 	}, map[string]interface{}{"cpu": "12", "nvidia.com/mig-1g.5gb": "7"}, true)
 	gkeNode := makeNode("gke-gpu", map[string]string{
-		InstanceTypeLabel:   "g2-standard-8",
-		GKENodePoolLabel:    "l4-pool",
-		GKEAcceleratorLabel: "nvidia-l4",
+		corev1.LabelInstanceTypeStable: "g2-standard-8",
+		GKENodePoolLabel:               "l4-pool",
+		GKEAcceleratorLabel:            "nvidia-l4",
 	}, map[string]interface{}{"cpu": "8", "nvidia.com/gpu": "1"}, true)
 
 	termSlice := makeSliceCRD("term-slice", "", "tpu7x", "2x2x1", "True", "Ready", nil)
@@ -1657,16 +1658,16 @@ func TestDiscoverInventory_TimeSlicedGPUAndObservedGKETPULabel(t *testing.T) {
 	}
 
 	sharedGPUNode := makeNode("gpu-shared-0", map[string]string{
-		InstanceTypeLabel:     "g2-standard-12",
-		nvidiaGPUProductLabel: "NVIDIA-L4-SHARED",
-		GKENodePoolLabel:      "shared-l4-pool",
+		corev1.LabelInstanceTypeStable: "g2-standard-12",
+		nvidiaGPUProductLabel:          "NVIDIA-L4-SHARED",
+		GKENodePoolLabel:               "shared-l4-pool",
 	}, map[string]interface{}{"cpu": "12", "memory": "48Gi", "nvidia.com/gpu.shared": "4"}, true)
 
 	ct5lNode := makeNode("tpu-ct5l-0", map[string]string{
-		InstanceTypeLabel:      "ct5l-hightpu-8t",
-		GKETPUAcceleratorLabel: "tpu-v5-lite-device",
-		GKETPUTopologyLabel:    "2x4",
-		GKENodePoolLabel:       "v5e-pool",
+		corev1.LabelInstanceTypeStable: "ct5l-hightpu-8t",
+		GKETPUAcceleratorLabel:         "tpu-v5-lite-device",
+		GKETPUTopologyLabel:            "2x4",
+		GKENodePoolLabel:               "v5e-pool",
 	}, map[string]interface{}{"cpu": "224", "memory": "400Gi", "google.com/tpu": "8"}, true)
 
 	inv, err := discoverInventory(&fakeDiscoveryLister{
@@ -1844,8 +1845,8 @@ func TestInventory_HasGPUPools(t *testing.T) {
 	}
 
 	nodes := []unstructured.Unstructured{
-		makeNode("worker-gpu-1", map[string]string{InstanceTypeLabel: "worker-big", nvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
-		makeNode("cpu-worker", map[string]string{InstanceTypeLabel: "cpu-big"}, map[string]interface{}{"cpu": "128"}, true),
+		makeNode("worker-gpu-1", map[string]string{corev1.LabelInstanceTypeStable: "worker-big", nvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3"}, map[string]interface{}{"cpu": "96", "memory": "512Gi", "nvidia.com/gpu": "8"}, true),
+		makeNode("cpu-worker", map[string]string{corev1.LabelInstanceTypeStable: "cpu-big"}, map[string]interface{}{"cpu": "128"}, true),
 	}
 	inv, err := discoverInventory(&fakeDiscoveryLister{
 		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: nodes},
@@ -1965,9 +1966,9 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 	t.Parallel()
 	nodes := []unstructured.Unstructured{
 		makeNode("nv-0", map[string]string{
-			InstanceTypeLabel:     "p5.48xlarge",
-			nvidiaGPUProductLabel: "NVIDIA-H100-80GB-HBM3",
-			amdGPUProductLabel:    "STRAY_AMD",
+			corev1.LabelInstanceTypeStable: "p5.48xlarge",
+			nvidiaGPUProductLabel:          "NVIDIA-H100-80GB-HBM3",
+			amdGPUProductLabel:             "STRAY_AMD",
 		}, map[string]interface{}{"cpu": "192", "nvidia.com/gpu": "8"}, true),
 		makeNode("amd-mi300", map[string]string{
 			amdGPUProductLabel:     "AMD_INSTINCT_MI300X",
@@ -1977,29 +1978,29 @@ func TestDiscoverInventory_VendorScopedGPUProductLabels(t *testing.T) {
 			betaAMDGPUProductLabel: "AMD_INSTINCT_MI250X",
 		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
 		makeNode("amd-mixed-a", map[string]string{
-			InstanceTypeLabel:  "amd-mixed-box",
-			amdGPUProductLabel: "AMD_INSTINCT_MI300X",
+			corev1.LabelInstanceTypeStable: "amd-mixed-box",
+			amdGPUProductLabel:             "AMD_INSTINCT_MI300X",
 		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
 		makeNode("amd-mixed-b", map[string]string{
-			InstanceTypeLabel:      "amd-mixed-box",
-			betaAMDGPUProductLabel: "AMD_INSTINCT_MI300X",
+			corev1.LabelInstanceTypeStable: "amd-mixed-box",
+			betaAMDGPUProductLabel:         "AMD_INSTINCT_MI300X",
 		}, map[string]interface{}{"cpu": "128", "amd.com/gpu": "8"}, true),
 		makeNode("intel-0", map[string]string{
-			InstanceTypeLabel:     "intel-box",
-			nvidiaGPUProductLabel: "STRAY_NVIDIA",
+			corev1.LabelInstanceTypeStable: "intel-box",
+			nvidiaGPUProductLabel:          "STRAY_NVIDIA",
 		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
 		makeNode("intel-max", map[string]string{
-			InstanceTypeLabel:     "intel-max-box",
-			intelGPUProductLabel:  "Max_1550",
-			nvidiaGPUProductLabel: "STRAY_NVIDIA",
+			corev1.LabelInstanceTypeStable: "intel-max-box",
+			intelGPUProductLabel:           "Max_1550",
+			nvidiaGPUProductLabel:          "STRAY_NVIDIA",
 		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/xe": "4"}, true),
 		makeNode("restarting-amd", map[string]string{
-			InstanceTypeLabel:  "amd-restarting",
-			amdGPUProductLabel: "AMD_INSTINCT_MI300X",
+			corev1.LabelInstanceTypeStable: "amd-restarting",
+			amdGPUProductLabel:             "AMD_INSTINCT_MI300X",
 		}, map[string]interface{}{"cpu": "64", "amd.com/gpu": "0"}, true),
 		makeNode("restarting-intel", map[string]string{
-			InstanceTypeLabel:    "intel-restarting",
-			intelGPUProductLabel: "Flex_170",
+			corev1.LabelInstanceTypeStable: "intel-restarting",
+			intelGPUProductLabel:           "Flex_170",
 		}, map[string]interface{}{"cpu": "64", "gpu.intel.com/i915": "0"}, true),
 	}
 	inv, err := discoverInventory(&fakeDiscoveryLister{
@@ -2092,18 +2093,18 @@ func TestDiscoverK8sInventory_LabelSchemeAndHardwareResolverWiring(t *testing.T)
 		Objects: map[string][]unstructured.Unstructured{"nodes": {tpuNode}},
 	}
 
-	invEnv, err := orc.DiscoverK8sInventory()
+	invEnv, err := orc.discoverK8sInventory()
 	if err != nil {
-		t.Fatalf("DiscoverK8sInventory(env=gke) failed: %v", err)
+		t.Fatalf("discoverK8sInventory(env=gke) failed: %v", err)
 	}
 	if invEnv.LabelScheme != SchemeGKE || invEnv.TPU == nil || invEnv.TPU.TPUType != "v5e" || invEnv.TPU.MachineType != "ct5lp-hightpu-4t" {
 		t.Fatalf("unexpected env-wired TPU inventory: scheme=%q TPU=%+v", invEnv.LabelScheme, invEnv.TPU)
 	}
 
 	t.Setenv(LabelSchemeEnvVar, "generic")
-	invGeneric, err := orc.DiscoverK8sInventory()
+	invGeneric, err := orc.discoverK8sInventory()
 	if err != nil {
-		t.Fatalf("DiscoverK8sInventory(env=generic) failed: %v", err)
+		t.Fatalf("discoverK8sInventory(env=generic) failed: %v", err)
 	}
 	if invGeneric.LabelScheme != SchemeGeneric || invGeneric.TPU == nil || invGeneric.TPU.MachineType != "ct5lp-hightpu-4t" {
 		t.Fatalf("unexpected generic-overridden TPU inventory: scheme=%q TPU=%+v", invGeneric.LabelScheme, invGeneric.TPU)
@@ -2120,7 +2121,7 @@ func TestDiscoverK8sInventory_ClientLifecycleAndNoAmbientProbe(t *testing.T) {
 			"slices": apierrors.NewNotFound(TPUSliceGVR.GroupResource(), ""),
 		},
 	}
-	inv, err := orc.DiscoverK8sInventory()
+	inv, err := orc.discoverK8sInventory()
 	if err != nil || inv.LabelScheme != SchemeGeneric {
 		t.Fatalf("blank-context discovery = (%+v, %v), want generic without ambient probe", inv, err)
 	}
@@ -2133,7 +2134,7 @@ func TestDiscoverK8sInventory_ClientLifecycleAndNoAmbientProbe(t *testing.T) {
 	if orc.KubeClient != nil || orc.DynClient != nil || orc.Inventory != nil {
 		t.Errorf("SetKubeClient(typedNil) did not clear kubeClient/dynClient/inventory")
 	}
-	if _, err := orc.DiscoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
+	if _, err := orc.discoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
 		t.Errorf("expected errKubeClientUninitialized after typed-nil reset, got %v", err)
 	}
 }
@@ -2142,16 +2143,16 @@ func TestDiscoverK8sInventory_ErrorPropagation(t *testing.T) {
 	t.Setenv(LabelSchemeEnvVar, "bogus")
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.Inventory = &Inventory{LabelScheme: SchemeGeneric}
-	if _, err := orc.DiscoverK8sInventory(); err == nil || !strings.Contains(err.Error(), LabelSchemeEnvVar) || strings.Contains(err.Error(), "--") {
+	if _, err := orc.discoverK8sInventory(); err == nil || !strings.Contains(err.Error(), LabelSchemeEnvVar) || strings.Contains(err.Error(), "--") {
 		t.Errorf("expected GCLUSTER_LABEL_SCHEME error without CLI flag hints, got: %v", err)
 	}
 	if orc.Inventory != nil {
-		t.Errorf("expected failed DiscoverK8sInventory to clear stale cached inventory")
+		t.Errorf("expected failed discoverK8sInventory to clear stale cached inventory")
 	}
 	t.Setenv(LabelSchemeEnvVar, "")
 
 	orcNoClient := newTestClient()
-	if _, err := orcNoClient.DiscoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
+	if _, err := orcNoClient.discoverK8sInventory(); !errors.Is(err, errKubeClientUninitialized) {
 		t.Errorf("expected errKubeClientUninitialized, got %v", err)
 	}
 }
@@ -2166,7 +2167,7 @@ func TestDiscoverK8sInventory_LazyManagedClientInit(t *testing.T) {
 	if _, err := orcBrokenKube.RequireKubeClient(); err == nil || !strings.Contains(err.Error(), "unreadable kubeconfig") || strings.Contains(err.Error(), "node inventory discovery") {
 		t.Errorf("requireKubeClient() = %v, want raw getDynamicClient error without node-inventory wrapper", err)
 	}
-	if _, err := orcBrokenKube.DiscoverK8sInventory(); err == nil || !strings.Contains(err.Error(), "node inventory discovery") || !strings.Contains(err.Error(), "unreadable kubeconfig") {
+	if _, err := orcBrokenKube.discoverK8sInventory(); err == nil || !strings.Contains(err.Error(), "node inventory discovery") || !strings.Contains(err.Error(), "unreadable kubeconfig") {
 		t.Errorf("expected wrapped getDynamicClient error for node inventory discovery, got: %v", err)
 	}
 }

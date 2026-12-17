@@ -238,7 +238,7 @@ func PredefinedMachineFamily(machineType string) string {
 }
 
 func (o *Orchestrator) hasGKENodePoolLabel(machineType string, pool *PoolCapacity) bool {
-	if o.client.LabelScheme() != SchemeGKE {
+	if o.client.labelScheme() != SchemeGKE {
 		return false
 	}
 	if o.client.Inventory == nil || o.client.Inventory.ExplicitMode || len(o.client.Inventory.Pools) == 0 {
@@ -299,13 +299,13 @@ func (o *Orchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDefini
 }
 
 func (o *Orchestrator) applyPlatformNodeSelectorLabels(nodeSelector map[string]string, schedOpts SchedulingOptions, profile JobProfile, accelLabel, computeType, machineType string, isTPU, isGPU, isCPUMachine bool) error {
-	if o.client.LabelScheme() == SchemeGKE {
+	if o.client.labelScheme() == SchemeGKE {
 		return o.applyGKESchemeNodeSelectorLabels(nodeSelector, schedOpts, profile, accelLabel, computeType, machineType, isTPU, isGPU, isCPUMachine)
 	}
 	if schedOpts.Topology != "" && (isGPU || isCPUMachine) {
 		return fmt.Errorf("topology is not allowed for GPU and CPU jobs")
 	}
-	if o.client.LabelScheme() == SchemeGeneric || isGPU || isCPUMachine {
+	if o.client.labelScheme() == SchemeGeneric || isGPU || isCPUMachine {
 		o.client.applyGenericObservedNodeSelector(nodeSelector, schedOpts.NodeAffinityLabels, profile, computeType, machineType, isGPU)
 	}
 	return nil
@@ -326,7 +326,7 @@ func (o *Orchestrator) applyGKESchemeNodeSelectorLabels(nodeSelector map[string]
 
 func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) string {
 	var topologyAnnotation map[string]string
-	if o.client.LabelScheme() != SchemeGKE {
+	if o.client.labelScheme() != SchemeGKE {
 		topologyAnnotation = buildTPUSliceGangAnnotations(opts.WorkloadName, opts.NumSlices, opts.DynamicTPUSlice)
 	} else if opts.Topology != "" {
 		topologyAnnotation = map[string]string{

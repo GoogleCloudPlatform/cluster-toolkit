@@ -156,7 +156,7 @@ func TestResolveHardwareRequirements_FractionalRTX6000Shorthands(t *testing.T) {
 			if profile.IsCPUMachine || profile.IsTPU || isDyn || isStatic {
 				t.Errorf("unexpected profile/slicing flags for GPU shorthand %q: profile=%+v isDyn=%v isStatic=%v", tc.computeType, profile, isDyn, isStatic)
 			}
-			if gotLabel := g.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
+			if gotLabel := k8s.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
 				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want nvidia-rtx-pro-6000", job.MachineType, gotLabel)
 			}
 		})

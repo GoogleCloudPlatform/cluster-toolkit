@@ -1254,7 +1254,7 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 		t.Fatalf("handleKueueReinstallation(download error) = %v, want github unreachable", err)
 	}
 	if deleteCalled {
-		t.Fatal("DeleteAllKueueResources ran before manifest download succeeded")
+		t.Fatal("deleteAllKueueResources ran before manifest download succeeded")
 	}
 
 	assertInvalidManifestBodiesAbortBeforeDelete(t, orc, &deleteCalled)
@@ -1302,7 +1302,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			t.Fatalf("handleKueueReinstallation(%s) = %v, want substring %q", tc.name, err, tc.wantSubstr)
 		}
 		if *deleteCalled {
-			t.Fatalf("DeleteAllKueueResources ran despite invalid manifest (%s)", tc.name)
+			t.Fatalf("deleteAllKueueResources ran despite invalid manifest (%s)", tc.name)
 		}
 	}
 }
@@ -1329,7 +1329,7 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 		t.Fatalf("handleKueueReinstallation(unwritable HOME) = %v, want directory creation error", err)
 	}
 	if *deleteCalled {
-		t.Fatal("DeleteAllKueueResources ran before local kueue.yaml manifest write succeeded")
+		t.Fatal("deleteAllKueueResources ran before local kueue.yaml manifest write succeeded")
 	}
 }
 
@@ -1396,7 +1396,7 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 			}
 			if strings.Contains(full, "delete crd") {
 				if _, statErr := os.Stat(manifestPath); statErr != nil {
-					t.Errorf("kueue.yaml not written to disk before DeleteAllKueueResources: %v", statErr)
+					t.Errorf("kueue.yaml not written to disk before deleteAllKueueResources: %v", statErr)
 				}
 			}
 			if applyMustFail && strings.Contains(full, "apply -f") {
@@ -2110,13 +2110,13 @@ func TestGetKueueResource_NilDetailsFallbackAndStalePin(t *testing.T) {
 }
 
 func TestDeleteAllKueueResources_UsesAllNamespacesAndGetPodDetails(t *testing.T) {
-	t.Run("DeleteAllKueueResources passes --all-namespaces for namespaced Kueue CRs", func(t *testing.T) {
+	t.Run("deleteAllKueueResources passes --all-namespaces for namespaced Kueue CRs", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl delete": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 		})
 		orc := newMockedTestClient(mockExec)
-		if err := orc.DeleteAllKueueResources(); err != nil {
-			t.Fatalf("DeleteAllKueueResources() err = %v", err)
+		if err := orc.deleteAllKueueResources(); err != nil {
+			t.Fatalf("deleteAllKueueResources() err = %v", err)
 		}
 		var sawAllNS bool
 		for _, call := range mockExec.Calls {
@@ -2243,11 +2243,11 @@ func TestDeleteAllKueueResources_InvalidatesKueueCaches(t *testing.T) {
 	orc.resourceFlavorsCached = true
 	orc.resourceFlavors = []unstructured.Unstructured{testResourceFlavorObject("stale-rf", "", "")}
 
-	if err := orc.DeleteAllKueueResources(); err != nil {
-		t.Fatalf("DeleteAllKueueResources() err = %v", err)
+	if err := orc.deleteAllKueueResources(); err != nil {
+		t.Fatalf("deleteAllKueueResources() err = %v", err)
 	}
 	if orc.kueueAPIVer != "" || orc.resourceFlavorsCached || len(orc.resourceFlavors) != 0 {
-		t.Errorf("DeleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
+		t.Errorf("deleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
 	}
 }
 

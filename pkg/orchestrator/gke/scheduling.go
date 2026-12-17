@@ -55,6 +55,12 @@ func requiresWorkloadPolicy(machineType string) bool {
 	return strings.Contains(strings.ToLower(machineType), "tpu7x") || gpuWorkloadPolicyTopology(machineType) != ""
 }
 
+func setSelectorIfAbsent(nodeSelector map[string]string, key, value string) {
+	if _, exists := nodeSelector[key]; !exists {
+		nodeSelector[key] = value
+	}
+}
+
 func getNodeSelector(opts k8s.SchedulingOptions) (map[string]string, error) {
 	nodeSelector, err := k8s.BuildBaseNodeSelector(opts)
 	if err != nil {
@@ -70,15 +76,15 @@ func getNodeSelector(opts k8s.SchedulingOptions) (map[string]string, error) {
 		// a group named after it. It is only added for NAP on machines that accept group placement.
 		// Slashes from full URIs/paths are stripped so the label value conforms to Kubernetes RFC 1123 format.
 		policyName := path.Base(strings.TrimSuffix(strings.TrimSpace(opts.PlacementPolicy), "/"))
-		nodeSelector[placementPolicyNameLabel] = policyName
+		setSelectorIfAbsent(nodeSelector, placementPolicyNameLabel, policyName)
 		if opts.IsNAP && !opts.IsTPU && !requiresWorkloadPolicy(opts.MachineType) {
-			nodeSelector[placementGroupLabel] = policyName
+			setSelectorIfAbsent(nodeSelector, placementGroupLabel, policyName)
 		}
 	}
 
 	if opts.PinCPUMachine && (opts.IsNAP || opts.ClusterNAPEnabled) && !k8s.HasUserCPUPoolConstraint(opts.NodeAffinityLabels) {
 		if family := k8s.PredefinedMachineFamily(opts.MachineType); family != "" {
-			nodeSelector[machineFamilyLabel] = family
+			setSelectorIfAbsent(nodeSelector, machineFamilyLabel, family)
 		}
 	}
 

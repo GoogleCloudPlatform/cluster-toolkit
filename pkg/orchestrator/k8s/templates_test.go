@@ -44,9 +44,9 @@ func setupTestCustomTemplateDir(t *testing.T) string {
 func TestParseYAMLTemplate_CustomAndRaw(t *testing.T) {
 	t.Parallel()
 	customPath := setupTestCustomTemplateDir(t)
-	tmpl, err := ParseYAMLTemplate(customPath, "jobset.tmpl")
+	tmpl, err := parseYAMLTemplate(customPath, "jobset.tmpl")
 	if err != nil {
-		t.Fatalf("ParseYAMLTemplate failed: %v", err)
+		t.Fatalf("parseYAMLTemplate failed: %v", err)
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, struct{ WorkloadName string }{"my-test-job"}); err != nil {
@@ -60,9 +60,9 @@ func TestParseYAMLTemplate_CustomAndRaw(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customPath, "raw.tmpl"), []byte(rawContent), 0644); err != nil {
 		t.Fatal(err)
 	}
-	rawTmpl, err := ParseYAMLTemplate(customPath, "raw.tmpl")
+	rawTmpl, err := parseYAMLTemplate(customPath, "raw.tmpl")
 	if err != nil {
-		t.Fatalf("ParseYAMLTemplate(raw.tmpl) failed: %v", err)
+		t.Fatalf("parseYAMLTemplate(raw.tmpl) failed: %v", err)
 	}
 	buf.Reset()
 	if err := rawTmpl.Execute(&buf, nil); err != nil || buf.String() != rawContent {
@@ -130,7 +130,7 @@ func TestLoadWorkloadTemplate_DirectoryErrors(t *testing.T) {
 	if err := os.WriteFile(fileNotDir, []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseYAMLTemplate(fileNotDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if _, err := parseYAMLTemplate(fileNotDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("expected not-a-directory error, got: %v", err)
 	}
 
@@ -366,7 +366,7 @@ func TestParseTextTemplate_CustomEmbeddedAndUnreadable(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(customDir, "jobset.tmpl"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseYAMLTemplate(customDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "failed to access custom template") {
+	if _, err := parseYAMLTemplate(customDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "failed to access custom template") {
 		t.Errorf("unreadable custom template: error = %v, want access error", err)
 	}
 	if err := os.MkdirAll(filepath.Join(customDir, "base.tmpl"), 0755); err != nil {
@@ -514,8 +514,8 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 	if _, _, err := LoadWorkloadTemplate(dir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "is empty") {
 		t.Errorf("empty custom jobset.tmpl: error = %v, want 'is empty'", err)
 	}
-	if _, err := ParseYAMLTemplate(dir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "is empty") {
-		t.Errorf("empty custom template via ParseYAMLTemplate: error = %v, want 'is empty'", err)
+	if _, err := parseYAMLTemplate(dir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "is empty") {
+		t.Errorf("empty custom template via parseYAMLTemplate: error = %v, want 'is empty'", err)
 	}
 
 	baseOnly := t.TempDir()

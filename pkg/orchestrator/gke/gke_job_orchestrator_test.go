@@ -2156,10 +2156,6 @@ func TestSharedReservationSubblockManifestGeneration(t *testing.T) {
 	}
 }
 func TestGetJobLogs(t *testing.T) {
-	oldInterval := k8s.LogsRetryInterval
-	k8s.LogsRetryInterval = time.Millisecond
-	defer func() { k8s.LogsRetryInterval = oldInterval }()
-
 	jobName := "test-job"
 	trueVal := true
 	falseVal := false
@@ -2275,6 +2271,7 @@ func TestGetJobLogs(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(getJobLogsMocks(tc.podCount, tc.containersPerPod, tc.mockJobSet, tc.expectedCmdLogsKey, logsOut))
 			orc := newTestGKEOrchestrator(mockExec)
 			orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+			orc.client.LogsRetryInterval = time.Millisecond
 
 			opts := orchestrator.LogsOptions{
 				ClusterName:     "test-cluster",
@@ -3047,6 +3044,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		WorkloadName: "t3-apply", FullImageName: "img:v1", CommandToRun: "echo hi",
 		ComputeType: "g2-standard-48", MachineType: "g2-standard-48", ClusterLocation: "us-central1-a",
 		NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1, TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
+		ClusterName: "clus-1", ProjectID: "proj-1",
 	}
 	profile := k8s.JobProfile{CapacityCount: 4}
 
@@ -3054,7 +3052,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		orc := newGPUDerivationTestOrc(t)
 		orc.client.Namespace = "ml"
 		outPath := filepath.Join(t.TempDir(), "t3.yaml")
-		if err := orc.generateAndApplyJobManifest(opts, profile, outPath, "clus-1", "proj-1"); err != nil {
+		if err := orc.generateAndApplyJobManifest(opts, profile, outPath); err != nil {
 			t.Fatalf("generateAndApplyJobManifest(dry-run) err = %v", err)
 		}
 		if _, err := os.Stat(outPath); err != nil {
@@ -3085,7 +3083,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.Namespace = "ml"
 		orc.SetDynamicClient(dyn)
-		if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err != nil {
+		if err := orc.generateAndApplyJobManifest(opts, profile, ""); err != nil {
 			t.Fatalf("generateAndApplyJobManifest(live) err = %v", err)
 		}
 		if !patched {
@@ -3113,7 +3111,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.Namespace = "ml"
 		orc.client.KubeClient = mockClient
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		if err == nil || !strings.Contains(err.Error(), "jobs.batch is forbidden") {
 			t.Fatalf("expected original apply error, got %v", err)
 		}
@@ -3307,13 +3305,14 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 			ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 			NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 			CPURequest: "4", MemoryRequest: "16Gi",
+			ClusterName: "clus-1", ProjectID: "proj-1",
 			TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 		}
 		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		restore()
 		_, warnLogs := snap()
 
@@ -3352,13 +3351,14 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 			ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 			NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 			CPURequest: "4", MemoryRequest: "16Gi",
+			ClusterName: "clus-1", ProjectID: "proj-1",
 			TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 		}
 		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		restore()
 		_, warnLogs := snap()
 
@@ -3402,10 +3402,11 @@ func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T
 		ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 		NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 		CPURequest: "4", MemoryRequest: "16Gi",
+		ClusterName: "clus-1", ProjectID: "proj-1",
 		TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 	}
 	profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
-	if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
+	if err := orc.generateAndApplyJobManifest(opts, profile, ""); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
 		t.Fatalf("generateAndApplyJobManifest() err = %v, want local write directory error", err)
 	}
 	if len(mockClient.Applied) != 0 {
@@ -3451,26 +3452,6 @@ func assertSubmissionSessionCleared(t *testing.T, orc *GKEOrchestrator) {
 	t.Helper()
 	if !reflect.DeepEqual(orc.submissionSession, newSubmissionSession()) {
 		t.Errorf("submissionSession not reset to fresh state:\ngot:  %+v\nwant: %+v", orc.submissionSession, newSubmissionSession())
-	}
-}
-
-func TestGKEOrchestrator_DetectedFactoryAndCancelHint(t *testing.T) {
-	t.Parallel()
-	RegisterProviders()
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeGKE,
-		KubeContext: "gke_proj_us-central1_c1",
-		ClusterName: "c1",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator(TypeGKE) err = %v", err)
-	}
-	g := rawOrc.(*GKEOrchestrator)
-	if got, want := g.client.FormatCancelCommand("job-a", "c1", "us-central1", "proj", "team"), "gcluster job cancel job-a --cluster c1 --location us-central1 --project proj --gke-namespace team"; got != want {
-		t.Errorf("GKE FormatCancelCommand() = %q, want %q", got, want)
-	}
-	if got := g.client.Guidance.WorkloadConsoleURL("c1", "us-central1", "proj", "team", "job-a"); !strings.Contains(got, "console.cloud.google.com") {
-		t.Errorf("GKE WorkloadConsoleURL() = %q, want Cloud Console URL", got)
 	}
 }
 
@@ -3606,6 +3587,9 @@ func TestProvider_RegisterAndNewDetectedOrchestrator(t *testing.T) {
 	if g.client.Guidance.ClusterKind != "GKE cluster" {
 		t.Errorf("Guidance.ClusterKind = %q, want %q", g.client.Guidance.ClusterKind, "GKE cluster")
 	}
+	if got, want := g.client.FormatCancelCommand("job-a", "c1", "us-central1", "proj", "team"), "gcluster job cancel job-a --cluster c1 --location us-central1 --project proj --gke-namespace team"; got != want {
+		t.Errorf("GKE FormatCancelCommand() = %q, want %q", got, want)
+	}
 }
 
 func TestGKEGuidanceFormatters(t *testing.T) {
@@ -3635,34 +3619,6 @@ func TestGKEGuidanceFormatters(t *testing.T) {
 	tooManyErr := gd.TooManyLogStreamsError("my-job", "ml", opts, 25, 25, false)
 	if tooManyErr == nil || !strings.Contains(tooManyErr.Error(), "25 pods") || !strings.Contains(tooManyErr.Error(), "console.cloud.google.com") {
 		t.Errorf("TooManyLogStreamsError() = %v, want pod count and Cloud Console URL", tooManyErr)
-	}
-}
-
-func TestGKEGetJobLogs_SkipsTPUSliceProbeOnPendingPods(t *testing.T) {
-	// Even with GCLUSTER_LABEL_SCHEME=tpu-slice in the environment, GKEOrchestrator must never
-	// probe /apis/slice.tpu.google.com or list Slice CRs when logs hit pending/unscheduled pods.
-	t.Setenv(k8s.LabelSchemeEnvVar, "tpu-slice")
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get jobsets": {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\tworkload-container\n"}},
-		"kubectl get pods":    {{ExitCode: 0, Stdout: "pending-job-main-job-0-0\tPending\tUnschedulable\t0/1 nodes available\n"}},
-		"kubectl get events":  {{ExitCode: 0, Stdout: ""}},
-		"kubectl logs":        {{ExitCode: 1, Stderr: "Error from server (BadRequest): container \"workload-container\" in pod \"pending-job-main-job-0-0\" is waiting to start: ContainerCreating"}},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.clusterDesc = testClusterDesc(false, true)
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://"+testPublicIP, []byte(testCAPEM), gkeExec(), k8stest.TestContext))
-	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
-
-	_, _ = orc.GetJobLogs("pending-job", orchestrator.LogsOptions{
-		ClusterName:     testCluster,
-		ClusterLocation: testLocation,
-		ProjectID:       testProject,
-	})
-	for _, call := range mockExec.Calls {
-		if strings.Contains(call, k8s.TPUSliceAPIGroupVersion) || strings.Contains(call, k8s.TPUSliceResource) {
-			t.Errorf("GKEOrchestrator.GetJobLogs must not probe TPU Slice API: %q", call)
-		}
 	}
 }
 

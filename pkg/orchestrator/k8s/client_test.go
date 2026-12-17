@@ -17,14 +17,18 @@ package k8s
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -47,14 +51,15 @@ func newMockedTestClient(executor Executor) *Client {
 		// Never read the developer's real kubeconfig in unit tests.
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil }
 		c.ContextProber = func(string) (ProbeOutcome, string) { return ProbeOK, "" }
+		c.LogsRetryInterval = time.Millisecond
 	})
 }
 
 func TestNewClient(t *testing.T) {
 	t.Parallel()
 	c := NewClient(nil)
-	if _, ok := c.Executor.(*DefaultExecutor); !ok {
-		t.Fatalf("NewClient().Executor = %T, want *DefaultExecutor", c.Executor)
+	if _, ok := c.Executor.(*defaultExecutor); !ok {
+		t.Fatalf("NewClient().Executor = %T, want *defaultExecutor", c.Executor)
 	}
 	if c.ContextResolver == nil {
 		t.Fatalf("NewClient(nil).ContextResolver = nil, want defaultContextResolver")
@@ -180,11 +185,11 @@ func TestClient_LabelSchemeAndAddonFlags(t *testing.T) {
 			},
 		}
 	})
-	if got := c.LabelScheme(); got != SchemeAuto {
+	if got := c.labelScheme(); got != SchemeAuto {
 		t.Errorf("LabelScheme() without inventory = %v, want %v", got, SchemeAuto)
 	}
 	c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
-	if got := c.LabelScheme(); got != SchemeTPUSlice {
+	if got := c.labelScheme(); got != SchemeTPUSlice {
 		t.Errorf("LabelScheme() = %v, want %v", got, SchemeTPUSlice)
 	}
 	if c.KueueEnabled() || !c.JobSetEnabled() {
@@ -367,19 +372,19 @@ func TestClientGuidance_Defaults(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(func(o *Client) { o.KubeContext = "dev-ctx" })
 	opts := orchestrator.LogsOptions{ClusterName: "c1", GKENamespace: "ml"}
-	if got := c.ClusterKind(); got != "Kubernetes cluster" {
+	if got := c.clusterKind(); got != "Kubernetes cluster" {
 		t.Errorf("default ClusterKind() = %q, want Kubernetes cluster", got)
 	}
 	if got := c.FormatCancelCommand("j1", "", "ignored", "ignored", "ml"); got != "gcluster job cancel j1 --cluster dev-ctx --gke-namespace ml" {
 		t.Errorf("default FormatCancelCommand() = %q", got)
 	}
-	if got := c.WorkloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "" {
+	if got := c.workloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "" {
 		t.Errorf("default WorkloadConsoleURL() = %q, want empty", got)
 	}
-	if got := c.MainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); !strings.Contains(got, "6 pods") || !strings.Contains(got, "kubectl --context dev-ctx logs") {
+	if got := c.mainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); !strings.Contains(got, "6 pods") || !strings.Contains(got, "kubectl --context dev-ctx logs") {
 		t.Errorf("default MainOnlyLogsNotice() = %q", got)
 	}
-	if err := c.TooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || !strings.Contains(err.Error(), "exceeds the max fetch limit") {
+	if err := c.tooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || !strings.Contains(err.Error(), "exceeds the max fetch limit") {
 		t.Errorf("default TooManyLogStreamsError() = %v", err)
 	}
 }
@@ -404,19 +409,46 @@ func TestClientGuidance_Overrides(t *testing.T) {
 			},
 		}
 	})
-	if got := c.ClusterKind(); got != "GKE" {
+	if got := c.clusterKind(); got != "GKE" {
 		t.Errorf("override ClusterKind() = %q, want GKE", got)
 	}
 	if got := c.FormatCancelCommand("j1", "c1", "us-central1", "p1", "ml"); got != "custom cancel j1 c1 us-central1 p1 ml" {
 		t.Errorf("override FormatCancelCommand() = %q", got)
 	}
-	if got := c.WorkloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "https://console.test/p1/us-central1/c1/ml/j1" {
+	if got := c.workloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "https://console.test/p1/us-central1/c1/ml/j1" {
 		t.Errorf("override WorkloadConsoleURL() = %q", got)
 	}
-	if got := c.MainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); got != "custom main-only j1 ml" {
+	if got := c.mainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); got != "custom main-only j1 ml" {
 		t.Errorf("override MainOnlyLogsNotice() = %q", got)
 	}
-	if err := c.TooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || err.Error() != "custom too many j1 ml" {
+	if err := c.tooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || err.Error() != "custom too many j1 ml" {
 		t.Errorf("override TooManyLogStreamsError() = %v", err)
+	}
+}
+
+func TestConfigureK8sContextClearsProbedClientAndResetSubmissionClearsGVRCache(t *testing.T) {
+	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	c.KubeContext = "ctx-a"
+	c.KubeCluster = "clus-a"
+	c.probedContext = "ctx-a"
+	c.probedRestCfg = &rest.Config{Host: "https://stale.example"}
+	c.probedHTTPClient = &http.Client{}
+	if err := c.configureK8sContext("clus-a"); err != nil {
+		t.Fatalf("configureK8sContext() err = %v", err)
+	}
+	if c.probedContext != "" || c.probedRestCfg != nil || c.probedHTTPClient != nil {
+		t.Errorf("configureK8sContext left stale probed client: ctx=%q cfg=%v http=%v", c.probedContext, c.probedRestCfg, c.probedHTTPClient)
+	}
+
+	c.gvrCache = &gvrDiscoveryCache{}
+	gv := schema.GroupVersion{Group: "jobset.x-k8s.io", Version: "v1alpha2"}
+	gvk := gv.WithKind("JobSet")
+	c.gvrCache.storeGV(gv, nil)
+	if _, _, gvFetched := c.gvrCache.lookup(gvk); !gvFetched {
+		t.Fatalf("expected cached negative GV lookup before reset")
+	}
+	c.ResetSubmissionState()
+	if _, _, gvFetched := c.gvrCache.lookup(gvk); gvFetched {
+		t.Errorf("ResetSubmissionState did not clear gvrCache")
 	}
 }

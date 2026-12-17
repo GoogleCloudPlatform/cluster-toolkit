@@ -592,7 +592,7 @@ func (c *Client) discoveredControllerGPUResources() []string {
 		if !pool.IsGPU {
 			continue
 		}
-		res := NormalizeGPUResourceOrKeep(pool.GPUResourceName)
+		res := normalizeGPUResourceOrKeep(pool.GPUResourceName)
 		if res == "" || res == "nvidia.com/gpu" || strings.EqualFold(res, GKESystemTaintKey) {
 			continue
 		}
@@ -880,7 +880,7 @@ func (c *Client) ProbeAPIGroupOnForbidden(group string) (present, checked bool) 
 	if strings.TrimSpace(c.KubeContext) == "" {
 		return false, false
 	}
-	ok, err := c.HasAPIGroupVersion(group)
+	ok, err := c.hasAPIGroupVersion(group)
 	if err != nil {
 		return false, false
 	}
@@ -915,7 +915,7 @@ func (c *Client) HasKueueInstalled() bool {
 	if !c.KueueEnabled() {
 		return false
 	}
-	present, err := c.HasAPIGroupVersion("kueue.x-k8s.io")
+	present, err := c.hasAPIGroupVersion("kueue.x-k8s.io")
 	if err != nil {
 		return true
 	}
@@ -928,7 +928,7 @@ func (c *Client) HasJobSetInstalled() bool {
 	if !c.JobSetEnabled() {
 		return false
 	}
-	present, err := c.HasAPIGroupVersion("jobset.x-k8s.io")
+	present, err := c.hasAPIGroupVersion("jobset.x-k8s.io")
 	if err != nil {
 		return true
 	}
@@ -1269,7 +1269,7 @@ func (c *Client) shouldBypassMissingKueue(job *orchestrator.JobDefinition, kueue
 	if kueueProbe.state != addonStateMissing {
 		return false
 	}
-	return c.LabelScheme() == SchemeTPUSlice && c.isTPUSliceManagedWorkload(job)
+	return c.labelScheme() == SchemeTPUSlice && c.isTPUSliceManagedWorkload(job)
 }
 
 func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe jobSetAddonProbe, kueueProbe kueueAddonProbe, dryRun bool, policy AddonPolicy) (addonActions, error) {

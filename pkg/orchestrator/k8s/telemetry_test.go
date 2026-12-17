@@ -314,26 +314,26 @@ func TestResolveK8sTelemetryCollector_Precedence(t *testing.T) {
 
 	disabledJob := baseTPUJob
 	disabledJob.MLDiagnosticsEnabled = false
-	opts, err := orc.PrepareManifestOptions(disabledJob, "registry.local/jax:v1", profile)
+	opts, err := orc.prepareManifestOptions(disabledJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "" {
 		t.Fatalf("disabled job should ignore GCLUSTER_TELEMETRY_IMAGE: opts=%+v err=%v", opts, err)
 	}
 
-	opts, err = orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
+	opts, err = orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "registry.local/env-collector:v2" {
 		t.Fatalf("expected env collector image, got %q (err=%v)", opts.TelemetryCollectorImage, err)
 	}
 
 	flagJob := baseTPUJob
 	flagJob.MLDiagnosticsImage = "registry.local/flag-collector:v3"
-	opts, err = orc.PrepareManifestOptions(flagJob, "registry.local/jax:v1", profile)
+	opts, err = orc.prepareManifestOptions(flagJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "registry.local/flag-collector:v3" {
 		t.Fatalf("expected flag collector image, got %q (err=%v)", opts.TelemetryCollectorImage, err)
 	}
 
 	optOutJob := baseTPUJob
 	optOutJob.MLDiagnosticsImageSpecified = true
-	opts, err = orc.PrepareManifestOptions(optOutJob, "registry.local/jax:v1", profile)
+	opts, err = orc.prepareManifestOptions(optOutJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "registry.local/ai-telemetry-collector:v0" {
 		t.Fatalf("explicit empty image on K8s should discover from the node cache, got %q (err=%v)", opts.TelemetryCollectorImage, err)
 	}
@@ -362,7 +362,7 @@ func TestResolveK8sTelemetryCollector_NodeCacheRanking(t *testing.T) {
 			},
 		}
 	})
-	opts, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
+	opts, err := orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "registry.local/ai-telemetry-collector:v1.10.0" {
 		t.Fatalf("got collector image %q (err=%v), want registry.local/ai-telemetry-collector:v1.10.0", opts.TelemetryCollectorImage, err)
 	}
@@ -376,7 +376,7 @@ func TestResolveK8sTelemetryCollector_NodeCacheRanking(t *testing.T) {
 			)},
 		},
 	}
-	opts, err = orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
+	opts, err = orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile)
 	if err != nil || opts.TelemetryCollectorImage != "registry.local/workload-observability-agent:v2" {
 		t.Fatalf("got collector image %q (err=%v), want registry.local/workload-observability-agent:v2", opts.TelemetryCollectorImage, err)
 	}
@@ -388,7 +388,7 @@ func TestResolveK8sTelemetryCollector_ErrorPaths(t *testing.T) {
 	t.Setenv(TelemetryImageEnvVar, "")
 
 	orc := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	if _, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "no running TPU nodes") {
+	if _, err := orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "no running TPU nodes") {
 		t.Errorf("expected zero-TPU-nodes error, got: %v", err)
 	}
 
@@ -398,7 +398,7 @@ func TestResolveK8sTelemetryCollector_ErrorPaths(t *testing.T) {
 			"nodes": {makeK8sNodeWithImages("tpu-no-collector", "", "4", []string{"registry.local/pause:3.9"})},
 		},
 	}
-	if _, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "across 1 TPU node(s)") {
+	if _, err := orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "across 1 TPU node(s)") {
 		t.Errorf("expected TPU-node-without-collector error, got: %v", err)
 	}
 
@@ -406,14 +406,14 @@ func TestResolveK8sTelemetryCollector_ErrorPaths(t *testing.T) {
 		Namespace: "default",
 		ListErrs:  map[string]error{"nodes": apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))},
 	}
-	if _, err := orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "lacking permission to list cluster nodes") || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
+	if _, err := orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "lacking permission to list cluster nodes") || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
 		t.Errorf("expected actionable --ml-diagnostics-image error on 403 node list, got: %v", err)
 	}
 
 	offlineOrc := NewOrchestrator()
 	offlineOrc.client.KubeClient = &DefaultKubeClient{}
 	offlineOrc.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("must not read host kubeconfig") }
-	if _, err := offlineOrc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
+	if _, err := offlineOrc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile); err == nil || !strings.Contains(err.Error(), "--ml-diagnostics-image") {
 		t.Errorf("expected actionable offline error without reading host kubeconfig, got: %v", err)
 	}
 }
@@ -459,8 +459,10 @@ func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
 		return newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 			o.client.KubeContext = "k8s-tpu"
 			o.client.KubeCluster = "test-cluster"
-			o.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://10.0.0.1:6443", nil, nil, "k8s-tpu"))
+			o.client.KubeconfigLoader = staticKubeconfigForContext("k8s-tpu")
 			o.client.KubeClient = kc
+			o.client.DynClient = &k8stest.VersionTrackingDynamicClient{}
+			o.client.IsInteractiveFunc = func() bool { return false }
 		})
 	}
 
@@ -482,7 +484,6 @@ func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
 			BaseImage:            "python:3.11-slim",
 			BuildContext:         filepath.Join(t.TempDir(), "missing-build-ctx"),
 			CommandToRun:         "python3 train.py",
-			DryRunManifest:       filepath.Join(t.TempDir(), "out.yaml"),
 			MLDiagnosticsEnabled: true,
 		})
 		if err == nil || !strings.Contains(err.Error(), "across 1 TPU node(s)") {
@@ -515,7 +516,7 @@ func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SubmitJob() failed: %v", err)
 		}
-		// 1 node list for DiscoverK8sInventory + 1 for discoverTelemetryImage (pinned once, not re-listed during manifest gen).
+		// 1 node list for discoverK8sInventory + 1 for discoverTelemetryImage (pinned once, not re-listed during manifest gen).
 		if kc.ListCounts["nodes"] != 2 {
 			t.Fatalf("nodes listed %d times across SubmitJob, want 2 (1 inventory + 1 pinned telemetry discovery)", kc.ListCounts["nodes"])
 		}

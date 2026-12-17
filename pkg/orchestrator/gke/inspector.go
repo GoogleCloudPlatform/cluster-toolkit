@@ -37,7 +37,7 @@ func (g *GKEOrchestrator) InspectCluster(opts orchestrator.InspectOptions) error
 	}
 
 	// 1. Setup Kubectl (Critical, fail fast)
-	if err := g.configureGKEKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
+	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return fmt.Errorf("failed to configure kubectl: %w", err)
 	}
 

@@ -218,7 +218,7 @@ func CalculateFullNodeCPURequestMilli(vCPUs int, sidecarCPUMilli int64) int64 {
 }
 
 func (c *Client) resolveK8sGKECPUPinMachine(job orchestrator.JobDefinition, profile JobProfile) string {
-	if c.LabelScheme() != SchemeGKE || !profile.IsCPUMachine || (job.CPURequest == "" && job.MemoryRequest == "") {
+	if c.labelScheme() != SchemeGKE || !profile.IsCPUMachine || (job.CPURequest == "" && job.MemoryRequest == "") {
 		return ""
 	}
 	if profile.K8sPool != nil {
@@ -249,7 +249,7 @@ func (c *Client) hasK8sGPUTarget(computeType, machineType string, profile JobPro
 }
 
 func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
-	res := NormalizeGPUResourceOrKeep(gpuResourceName)
+	res := normalizeGPUResourceOrKeep(gpuResourceName)
 	if res == "" {
 		return nil
 	}
@@ -281,7 +281,7 @@ func validateK8sPoolGPUs(pool PoolCapacity) (int, error) {
 	return pool.GPUsPerNode, nil
 }
 
-func NormalizeGPUResourceOrKeep(raw string) string {
+func normalizeGPUResourceOrKeep(raw string) string {
 	res := strings.TrimSpace(raw)
 	if res == "" {
 		return ""
@@ -293,11 +293,11 @@ func NormalizeGPUResourceOrKeep(raw string) string {
 }
 
 func (c *Client) resolveGPUResourceName(computeType, machineType string, profile JobProfile) string {
-	if res := NormalizeGPUResourceOrKeep(profile.GPUResourceName); res != "" {
+	if res := normalizeGPUResourceOrKeep(profile.GPUResourceName); res != "" {
 		return res
 	}
 	if profile.K8sPool != nil {
-		if res := NormalizeGPUResourceOrKeep(profile.K8sPool.GPUResourceName); res != "" {
+		if res := normalizeGPUResourceOrKeep(profile.K8sPool.GPUResourceName); res != "" {
 			return res
 		}
 	}
@@ -308,7 +308,7 @@ func (c *Client) resolveGPUResourceName(computeType, machineType string, profile
 		return ct
 	}
 	if pool, ok := c.findK8sPoolForRequest(computeType, machineType); ok {
-		if res := NormalizeGPUResourceOrKeep(pool.GPUResourceName); res != "" {
+		if res := normalizeGPUResourceOrKeep(pool.GPUResourceName); res != "" {
 			return res
 		}
 	}
@@ -604,7 +604,7 @@ func (c *Client) isUnmatchedK8sTPU(computeType, machineType string) bool {
 	if defaultTPUHardwareResolver.IsTPUMachine(machineType) || defaultTPUHardwareResolver.IsTPUMachine(computeType) {
 		return true
 	}
-	return c.LabelScheme() == SchemeTPUSlice && (isTPUSliceFamilyName(machineType) || isTPUSliceFamilyName(computeType))
+	return c.labelScheme() == SchemeTPUSlice && (isTPUSliceFamilyName(machineType) || isTPUSliceFamilyName(computeType))
 }
 
 func (c *Client) isK8sTPURequest(computeType, machineType string) bool {
@@ -1170,8 +1170,8 @@ func (c *Client) applyGenericObservedNodeSelector(nodeSelector, affinityLabels m
 	} else {
 		return
 	}
-	if pool.InstanceTypeLabel != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, InstanceTypeLabel) {
-		nodeSelector[InstanceTypeLabel] = pool.InstanceTypeLabel
+	if pool.InstanceTypeLabel != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, corev1.LabelInstanceTypeStable) {
+		nodeSelector[corev1.LabelInstanceTypeStable] = pool.InstanceTypeLabel
 	}
 	if isGPU && pool.GPUProductLabel != "" {
 		vendorRes := resolveVendorGPUResourceName(pool.GPUResourceName, profile.GPUResourceName, computeType, machineType)

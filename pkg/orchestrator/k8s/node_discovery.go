@@ -29,6 +29,7 @@ import (
 
 	"hpc-toolkit/pkg/logging"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -50,7 +51,6 @@ const (
 	// for Intel Data Center GPUs (e.g., Flex_170, Max_1550).
 	intelGPUProductLabel = "gpu.intel.com/product"
 
-	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
 	betaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
 	controlPlaneRoleLabel = "node-role.kubernetes.io/control-plane"
 	masterRoleLabel       = "node-role.kubernetes.io/master"
@@ -472,7 +472,7 @@ func probeTPUSliceAPIGroup(apiChecker apiGroupChecker, inv *Inventory, signals n
 	if apiChecker == nil || !shouldProbeTPUSliceAPI(override, inv, signals) {
 		return nil
 	}
-	present, err := apiChecker.HasAPIGroupVersion(TPUSliceAPIGroupVersion)
+	present, err := apiChecker.hasAPIGroupVersion(TPUSliceAPIGroupVersion)
 	if err != nil {
 		return err
 	}
@@ -605,7 +605,7 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver,
 	hasTPUSlice, hasPartition := hasTPUSliceLabels(labels)
 	hasGKE := hasGKELabels(labels)
 
-	observedInstanceLabel := strings.TrimSpace(labels[InstanceTypeLabel])
+	observedInstanceLabel := strings.TrimSpace(labels[corev1.LabelInstanceTypeStable])
 	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
@@ -1809,10 +1809,10 @@ func normalizeUniqueSorted(values []string) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// DiscoverK8sInventory queries Kubernetes nodes, TPU Slices/PartitionTrees, and non-privileged API
+// discoverK8sInventory queries Kubernetes nodes, TPU Slices/PartitionTrees, and non-privileged API
 // group discovery without invoking gcloud, caching the snapshot on c.Inventory.
 // Platform label schemes are never inferred from --node-constraint or --compute-type.
-func (c *Client) DiscoverK8sInventory() (*Inventory, error) {
+func (c *Client) discoverK8sInventory() (*Inventory, error) {
 	c.Inventory = nil
 	schemeOverride, err := resolveLabelSchemeOverride(c.Getenv())
 	if err != nil {

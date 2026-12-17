@@ -60,10 +60,6 @@ func (g *GKEOrchestrator) SetDynamicClient(c dynamic.Interface) {
 	g.resetOwnedClusterAPICaches()
 }
 
-func (g *GKEOrchestrator) GenerateGKENodeSelectorLabel(acceleratorType string) string {
-	return k8s.GenerateGKENodeSelectorLabel(acceleratorType)
-}
-
 func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.client.ResetContextCaches()
 	g.resetOwnedClusterAPICaches()
@@ -72,17 +68,6 @@ func (g *GKEOrchestrator) resetClusterContextCaches() {
 
 func (g *GKEOrchestrator) newStorageManager() *k8s.StorageManager {
 	return g.client.NewStorageManager(&gkeCloudMounts{g: g})
-}
-
-func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
-	return g.configureGKEKubectl(clusterName, clusterLocation, projectID)
-}
-
-func (g *GKEOrchestrator) resolveGPUResourceName(profile k8s.JobProfile) string {
-	if res := k8s.NormalizeGPUResourceOrKeep(profile.GPUResourceName); res != "" {
-		return res
-	}
-	return "nvidia.com/gpu"
 }
 
 // resetOwnedClusterAPICaches clears the cluster- and context-scoped API discovery and read caches GKEOrchestrator
@@ -330,7 +315,7 @@ func (g *GKEOrchestrator) submitWorkloadTemplate(tmplName string, job orchestrat
 		if err != nil {
 			return err
 		}
-		return g.generateAndApplyJobManifest(manifestOpts, profile, job.DryRunManifest, job.ClusterName, job.ProjectID)
+		return g.generateAndApplyJobManifest(manifestOpts, profile, job.DryRunManifest)
 	default:
 		return fmt.Errorf("internal error: no manifest generator is wired for workload template %q", tmplName)
 	}
@@ -417,23 +402,23 @@ func (g *GKEOrchestrator) generateAndApplyManifest(opts k8s.ManifestOptions, pro
 	return g.ApplyManifest(gkeManifestContent, outputManifestPath, opts.WorkloadName)
 }
 
-func (g *GKEOrchestrator) generateAndApplyJobManifest(opts k8s.ManifestOptions, profile k8s.JobProfile, outputManifestPath, clusterName, projectID string) error {
+func (g *GKEOrchestrator) generateAndApplyJobManifest(opts k8s.ManifestOptions, profile k8s.JobProfile, outputManifestPath string) error {
 	logging.Info("Generating standalone batch/v1 Indexed Job manifest...")
 	jobManifestContent, err := g.GenerateJobManifest(opts, profile)
 	if err != nil {
 		return fmt.Errorf("failed to generate batch/v1 Job manifest: %w", err)
 	}
 
-	resolvedProject := cmp.Or(strings.TrimSpace(projectID), strings.TrimSpace(g.projectID))
+	resolvedProject := cmp.Or(strings.TrimSpace(opts.ProjectID), strings.TrimSpace(g.projectID))
 	applyAttempted, err := g.applyManifestWithTracking(jobManifestContent, outputManifestPath, opts.WorkloadName)
 	if err != nil {
 		if applyAttempted && outputManifestPath == "" {
-			g.client.RollbackPartialBatchJobService(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
+			g.client.RollbackPartialBatchJobService(opts.WorkloadName, opts.ClusterName, opts.ClusterLocation, resolvedProject)
 		}
 		return err
 	}
 	if outputManifestPath == "" {
-		g.client.AttachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, clusterName, opts.ClusterLocation, resolvedProject)
+		g.client.AttachBatchJobServiceOwnerRefWithTarget(opts.WorkloadName, opts.ClusterName, opts.ClusterLocation, resolvedProject)
 	}
 	return nil
 }

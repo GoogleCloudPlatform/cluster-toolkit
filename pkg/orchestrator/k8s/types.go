@@ -107,7 +107,7 @@ type resourceReader interface {
 // apiGroupChecker reports whether the Kubernetes API server serves a given API group or group/version
 // (for example via the non-privileged GET /apis/<group>[/<version>] discovery endpoint).
 type apiGroupChecker interface {
-	HasAPIGroupVersion(groupVersion string) (bool, error)
+	hasAPIGroupVersion(groupVersion string) (bool, error)
 }
 
 // tpuHardwareResolver supplies optional provider-specific TPU machine-type normalization and chip-count
@@ -568,6 +568,8 @@ type Client struct {
 	// ContextProber and probeHardTimeout allow hermetic testing of context liveness probing.
 	ContextProber    contextProber
 	probeHardTimeout time.Duration
+	// LogsRetryInterval overrides the wait between log polling attempts; zero defaults to 5s.
+	LogsRetryInterval time.Duration
 	// Connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	Connectivity *ConnectivityChecker
 	githubProbed bool
@@ -764,7 +766,7 @@ type DefaultKubeClient struct {
 	resolveContext ContextResolver
 }
 
-type DefaultExecutor struct{}
+type defaultExecutor struct{}
 
 // ProbeOutcome classifies a connectivity probe result.
 type ProbeOutcome int

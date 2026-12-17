@@ -126,7 +126,7 @@ func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineTy
 	count, accelType, isTPU := config.ResolveAcceleratorInfo(mt, machineType)
 	if count > 0 {
 		if isTPU {
-			mapped := g.GenerateGKENodeSelectorLabel(machineType)
+			mapped := k8s.GenerateGKENodeSelectorLabel(machineType)
 			if accelType == "" || (mapped != "" && !strings.EqualFold(mapped, machineType)) {
 				accelType = mapped
 			}
@@ -534,10 +534,6 @@ func (g *GKEOrchestrator) resolveGPUPlacementPolicy(job *orchestrator.JobDefinit
 }
 
 func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
-	return g.resolveGKEHardware(job)
-}
-
-func (g *GKEOrchestrator) resolveGKEHardware(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
 	if job.ComputeType == "" {
 		return k8s.JobProfile{}, false, false, nil
 	}
@@ -866,7 +862,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 	}
 
 	logging.Info("Auto-discovering Topology for %s...", job.MachineType)
-	accelLabel := g.GenerateGKENodeSelectorLabel(job.MachineType)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(job.MachineType)
 	topologies, err := g.queryDiscoveredTopologies(accelLabel, job.MachineType)
 	if err != nil {
 		return "", false, err
