@@ -2685,9 +2685,14 @@ func TestModuleMetadataRules_StorageAndNodePool(t *testing.T) {
 		{"node-pool anp null valid", nodePoolMod, map[string]cty.Value{"accelerator_network_profile": cty.NullVal(cty.String)}, false},
 		{"node-pool anp auto with dranet valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto"), "machine_type": cty.StringVal("a4x-maxgpu-4g-metal")}, false},
 		{"node-pool anp auto-share on a3-ultragpu-8g valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a3-ultragpu-8g")}, false},
+		{"node-pool anp auto-share on a3-ultragpu-8g-nolssd valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a3-ultragpu-8g-nolssd")}, false},
 		{"node-pool anp auto-share on a4-highgpu-8g valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a4-highgpu-8g")}, false},
+		{"node-pool anp auto-share on a4-highgpu-8g-lowmem valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a4-highgpu-8g-lowmem")}, false},
 		{"node-pool anp auto-share on a4x-highgpu-4g valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a4x-highgpu-4g")}, false},
+		{"node-pool anp auto-share on a4x-highgpu-4g-nolssd valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a4x-highgpu-4g-nolssd")}, false},
+		{"node-pool anp auto-share on ct6e-standard-1t valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("ct6e-standard-1t")}, false},
 		{"node-pool anp auto-share on ct6e-standard-4t valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("ct6e-standard-4t")}, false},
+		{"node-pool anp auto-share on ct6e-standard-8t valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("ct6e-standard-8t")}, false},
 		{"node-pool anp auto-share on tpu7x-standard-4t valid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("tpu7x-standard-4t")}, false},
 		{"node-pool anp invalid enum", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("custom"), "machine_type": cty.StringVal("a4-highgpu-8g")}, true},
 		{"node-pool anp auto-share without dranet invalid", nodePoolMod, map[string]cty.Value{"accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a4-highgpu-8g")}, true},
@@ -2696,6 +2701,7 @@ func TestModuleMetadataRules_StorageAndNodePool(t *testing.T) {
 		{"node-pool anp auto-share on a5x-highgpu-4g-metal invalid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a5x-highgpu-4g-metal")}, true},
 		{"node-pool anp auto-share on a3-highgpu-8g invalid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a3-highgpu-8g")}, true},
 		{"node-pool anp auto-share on a3-megagpu-8g invalid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("a3-megagpu-8g")}, true},
+		{"node-pool anp auto-share on ct6e-standard-2t invalid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("ct6e-standard-2t")}, true},
 		{"node-pool anp auto-share on c2-standard-60 invalid", nodePoolMod, map[string]cty.Value{"enable_dranet": cty.True, "accelerator_network_profile": cty.StringVal("auto-share"), "machine_type": cty.StringVal("c2-standard-60")}, true},
 	}
 

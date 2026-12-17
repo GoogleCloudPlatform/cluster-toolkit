@@ -644,7 +644,7 @@ variable "accelerator_network_profile" {
     default VPC under `"auto"`, and `a3-highgpu-8g` / `a3-megagpu-8g` which must remain on `"auto"`).
     `"auto-share"` attaches secondary host/DCN gVNICs to GKE-managed subnetworks in the cluster's default VPC
     (enabling Multi-NIC storage access such as Managed Lustre and avoiding extra VPC quota consumption).
-    Set explicitly to `"auto"` on a new pool if you need isolated secondary VPCs (for example, under restrictive Shared VPC subnet policies).
+    Set explicitly to `"auto"` on a new pool if you need isolated secondary VPCs (for example, to preserve firewall isolation, avoid subnet/IP-range exhaustion in the cluster's default VPC, or comply with policies restricting automatic subnet creation in the default VPC).
     Only applies at creation; later changes are ignored via `lifecycle.ignore_changes` to prevent Day-2 node pool recreation.
   EOT
 
@@ -659,18 +659,7 @@ variable "accelerator_network_profile" {
   }
 
   validation {
-    condition = var.accelerator_network_profile != "auto-share" || contains([
-      "a3-ultragpu-8g",
-      "a3-ultragpu-8g-nolssd",
-      "a4-highgpu-8g",
-      "a4-highgpu-8g-lowmem",
-      "a4x-highgpu-4g",
-      "a4x-highgpu-4g-nolssd",
-      "ct6e-standard-1t",
-      "ct6e-standard-4t",
-      "ct6e-standard-8t",
-      "tpu7x-standard-4t",
-    ], var.machine_type)
+    condition     = var.accelerator_network_profile != "auto-share" || local.is_auto_share_supported_machine
     error_message = "accelerator_network_profile 'auto-share' is only supported on a3-ultragpu-8g, a3-ultragpu-8g-nolssd, a4-highgpu-8g, a4-highgpu-8g-lowmem, a4x-highgpu-4g, a4x-highgpu-4g-nolssd, ct6e-standard-1t/4t/8t, and tpu7x-standard-4t. Use 'auto' for newer platforms that share the default VPC by default (e.g., a4x-maxgpu-4g-metal, a5x-highgpu-4g-metal) and for a3-highgpu-8g / a3-megagpu-8g."
   }
 }

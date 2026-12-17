@@ -59,6 +59,7 @@ locals {
   )
   is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
   enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
+  # Keep in sync with metadata.yaml and accelerator_network_profile description in variables.tf.
   is_auto_share_supported_machine = contains([
     "a3-ultragpu-8g",
     "a3-ultragpu-8g-nolssd",
@@ -599,6 +600,7 @@ resource "google_container_node_pool" "node_pool" {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
     }
+    # Guards direct Terraform callers passing explicit enable_dranet = null when auto-detection resolves to false.
     precondition {
       condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
       error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
@@ -1054,6 +1056,7 @@ resource "google_container_node_pool" "subblock_node_pool" {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
     }
+    # Guards direct Terraform callers passing explicit enable_dranet = null when auto-detection resolves to false.
     precondition {
       condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
       error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
