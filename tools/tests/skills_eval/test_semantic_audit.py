@@ -545,6 +545,26 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
         ):
             self.assertIn(token, tf_text)
 
+    def test_defensive_subprocess_encoding_and_git_timeout_fail_closed(self):
+        # Verify gcloud ADC fallback passes encoding="utf-8", errors="replace" and decodes errors safely.
+        with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen", side_effect=OSError("no metadata")), \
+             mock.patch("tools.skills_eval.semantic_audit.subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(["gcloud"], 1, stdout="", stderr="auth failed \ufffd")
+            with self.assertRaises(RuntimeError) as cm:
+                get_access_token()
+            self.assertIn("auth failed", str(cm.exception))
+            _, kwargs = mock_run.call_args
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            self.assertEqual(kwargs.get("errors"), "replace")
+
+        # Verify git TimeoutExpired in export_skill_at_ref fails closed cleanly.
+        def slow_git(args: List[str], cwd: str) -> subprocess.CompletedProcess[bytes]:
+            raise subprocess.TimeoutExpired(cmd=["git", *args], timeout=60)
+
+        tar_bytes, err = export_skill_at_ref(REPO_ROOT, "skills/core-a", "HEAD", git_fn=slow_git)
+        self.assertIsNone(tar_bytes)
+        self.assertIn("git archive failed", err)
+
 
 if __name__ == "__main__":
     unittest.main()

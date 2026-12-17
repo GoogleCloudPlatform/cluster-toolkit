@@ -165,7 +165,7 @@ onto the updated `pr-skills-live-eval.yaml`.
   Wait until `PR-skills-safety-audit` passes and review the PR diff (including
   any files under `scripts/`) before approving a live run.
 - **Mixed-PR `/gcbrun` notice:** Commenting `/gcbrun` on an external fork PR
-  triggers all matching Cloud Build triggers (including `PR-validation` and
+  triggers all matching Cloud Build triggers (for example, `PR-validation` and
   `PR-Go-1-26-build-test`, which execute PR-HEAD code). Maintainers must inspect
   all diffs outside `community/skills/` before commenting `/gcbrun`.
 
