@@ -177,6 +177,14 @@ The HA feature is **opt-in**. If `enable_backup_controller` is set to `false`
 (the default), the module deploys a standard single-controller cluster,
 preserving existing behavior.
 
+## Daemon Auto-Restart
+
+First-boot setup installs a systemd drop-in (`90-slurm-restart.conf`) for
+`slurmctld`, `slurmdbd` and `slurmrestd` on every controller, so these daemons
+restart after a crash (`Restart=on-failure`, at most 5 starts in 300 seconds).
+It is written during first-boot setup only, so an existing controller gets it
+when the controller VM is recreated.
+
 ## Controller NFS Exports
 
 The controller shares some directories with login and compute nodes over NFS:
@@ -207,8 +215,11 @@ To limit access to these shares to cluster instances, the module:
 
 The controller sets its exports during first-boot setup (and pins `rpc.mountd`
 to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
-Rocky images alike match the firewall rules). After changing the cluster's
-subnetworks (for example, adding a nodeset in a new subnetwork),
+Rocky images alike match the firewall rules). When the controller exports NFS
+shares to more than 128 configured clients, first-boot setup also writes
+`/etc/nfs.conf.d/slurm-nfsd.conf` to raise `rpc.nfsd` threads above the stock 8
+(one thread per 16 clients, capped at `2048` and by host RAM). After changing
+the cluster's subnetworks (for example, adding a nodeset in a new subnetwork),
 `extra_nfs_client_cidrs`, or `extra_nfs_export_cidrs` on a running cluster,
 re-deploy and then run this as root on the controller to update the exports:
 
@@ -255,7 +266,10 @@ Things to check:
 
   On HA clusters (`enable_backup_controller: true`) serving controller-hosted
   exports, run these in-place controller steps on both the primary and backup
-  controllers.
+  controllers. `/etc/nfs.conf.d/slurm-nfsd.conf` is written during first-boot
+  setup only, so a controller that grows past 128 clients in place gets it when
+  the controller VM is recreated, or by writing `[nfsd]\nthreads = <N>` to that
+  file and restarting `nfs-server`.
 * **Dynamic nodesets**: `schedmd-slurm-gcp-v6-nodeset-dynamic` passes its
   subnetwork to the controller and tags its instances with the Slurm cluster
   name automatically. Dynamic nodes managed outside that module must carry the

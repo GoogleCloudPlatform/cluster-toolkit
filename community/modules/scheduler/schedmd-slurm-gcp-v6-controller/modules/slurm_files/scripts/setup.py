@@ -47,8 +47,10 @@ import conf
 import slurmsync
 
 from setup_network_storage import (
+    configure_nfsd_threads,
     setup_network_storage,
     setup_nfs_exports,
+    wait_for_file,
 )
 
 
@@ -235,6 +237,28 @@ def _generate_key(p: Path) -> None:
     run(f"dd if=/dev/random of={p} bs=1024 count=1")
 
 
+def _atomic_copy_key(src: Path, target: Path, mode: int) -> None:
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.tmp.", dir=str(target.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as dst_f, open(src, "rb") as src_f:
+            os.fchmod(dst_f.fileno(), 0o600)
+            shutil.copyfileobj(src_f, dst_f)
+            dst_f.flush()
+            os.fsync(dst_f.fileno())
+            os.fchmod(dst_f.fileno(), mode)
+        util.chown_slurm(tmp, mode=mode)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
     file_name = "munge.key"
     dir = dirs.munge
@@ -279,29 +303,15 @@ def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
         if not shared_key.exists():
             log.info(f"Syncing {file_name} to {shared_key}")
             try:
-                shutil.copyfile(dst, shared_key)
-                if lkp.cfg.enable_slurm_auth:
-                    util.chown_slurm(shared_key, mode=0o400)
-                else:
-                    util.chown_slurm(shared_key, mode=0o600)
+                shared_mode = 0o400 if lkp.cfg.enable_slurm_auth else 0o600
+                _atomic_copy_key(dst, shared_key, mode=shared_mode)
             except Exception as e:
                 log.warning(f"Failed to sync key to shared storage: {e}")
 
     else:
         # Wait for key to appear in shared storage and copy to local destination
-
-        timeout = lkp.cfg.get("backup_controller_key_timeout", 300)
-        snooze = 10 # seconds
-        retries = int(timeout / snooze)
-        log.info(f"Waiting for {file_name} in {shared_dir} for up to {timeout} seconds")
-        for _ in range(retries):
-            if shared_key.exists():
-                break
-            time.sleep(snooze)
-
-        if not shared_key.exists():
-            log.error(f"Timed out waiting for {file_name} in {shared_dir}")
-            raise FileNotFoundError(f"{file_name} not found in shared storage")
+        timeout = lkp.cfg.get("backup_controller_key_timeout") or 300
+        wait_for_file(shared_key, timeout=timeout)
 
         log.info(f"Copying {file_name} from {shared_dir}")
         shutil.copyfile(shared_key, dst)
@@ -319,8 +329,7 @@ def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
             util.chown_slurm(util.slurmdirs.key_distribution, mode=0o755)
 
             distributed = util.slurmdirs.key_distribution / file_name
-            shutil.copyfile(dst, distributed)
-            util.chown_slurm(distributed, mode=0o400)
+            _atomic_copy_key(dst, distributed, mode=0o400)
         # Munge is distributed from /etc/munge.
     else:
         run("systemctl restart munge", timeout=30)
@@ -349,6 +358,33 @@ slurm ALL= NOPASSWD: /usr/bin/systemctl restart slurmctld.service
     sudoers_file = Path("/etc/sudoers.d/slurm")
     sudoers_file.write_text(content)
     sudoers_file.chmod(0o0440)
+
+
+# 5 restarts per 300s with RestartSec=5s stops crash loops taking up to ~55s per attempt.
+_CONTROLLER_SERVICE_DROPIN_CONTENT = """# Managed by Slurm GCP setup.py for daemon crash resilience
+[Unit]
+StartLimitIntervalSec=300s
+StartLimitBurst=5
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+"""
+
+
+def configure_controller_systemd_units(systemd_dir: Path = Path("/etc/systemd/system")) -> None:
+    """Ensure slurmctld, slurmdbd, and slurmrestd auto-restart on crash with bounded retries."""
+    changed = False
+    for svc in ("slurmctld.service", "slurmdbd.service", "slurmrestd.service"):
+        dropin = systemd_dir / f"{svc}.d" / "90-slurm-restart.conf"
+        util.mkdirp(dropin.parent)
+        dropin.parent.chmod(0o755)
+        if not dropin.exists() or dropin.read_text() != _CONTROLLER_SERVICE_DROPIN_CONTENT:
+            dropin.write_text(_CONTROLLER_SERVICE_DROPIN_CONTENT)
+            dropin.chmod(0o644)
+            changed = True
+    if changed:
+        run("systemctl daemon-reload", timeout=30)
 
 
 def setup_maintenance_script():
@@ -729,6 +765,7 @@ def setup_controller(is_primary: bool):
         if not db_sentinel.exists():
             log.warning("Timed out waiting for database initialization sentinel on primary. Proceeding anyway.")
 
+    configure_controller_systemd_units()
     run("systemctl enable slurmdbd", timeout=30)
     run("systemctl restart slurmdbd", timeout=30)
 
@@ -773,9 +810,10 @@ def setup_controller(is_primary: bool):
 
     setup_slurm_health_check_service(lkp)
 
-    # Pin rpc.mountd to 20048 (needed on Debian/Ubuntu) and restart nfs-server
-    # so pre-enabled images pick up the drop-in before exports are published.
+    # Pin rpc.mountd to 20048 (needed on Debian/Ubuntu), size nfsd threads,
+    # and restart nfs-server so pre-enabled images pick up drop-ins before exports.
     configure_nfs_mountd_port()
+    configure_nfsd_threads(lkp)
     run("systemctl enable nfs-server", timeout=30)
     run("systemctl restart nfs-server", timeout=30)
 
