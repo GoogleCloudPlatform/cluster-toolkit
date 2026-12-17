@@ -336,6 +336,7 @@ class ClusterInfo:
                 "controller_uses": self._yaml_refs_to_uses(controller_uses_refs, indent_level=2),
                 "login_uses": self._yaml_refs_to_uses(filesystems_refs, indent_level=2),
                 "controller_sa": "sa",
+                "login_sa": "login-sa",
                 "startup_bucket": self.config["server"]["gcs_bucket"],
                 "state_bucket": utils.get_terraform_state_bucket(),
                 "state_prefix": utils.terraform_state_prefix(
@@ -562,22 +563,33 @@ class ClusterInfo:
         return service_accounts
 
     def _apply_service_account_permissions(self, service_accounts):
-        # Need to give permission for all instances to download startup scripts
-        # Need to give ability to upload job log files to bucket
-        # TODO:  Figure out who exactly will do this.  For now, grant to all.
-        all_sas = set(service_accounts.values())
+        # Controller needs write access to upload job and install logs; login
+        # and compute nodes only need read-only access to fetch bootstrap and
+        # Ansible setup files from the control bucket.
         bucket = self.config["server"]["gcs_bucket"]
-        for sa in all_sas:
+        controller_sa = service_accounts.get("controller")
+        if controller_sa:
+            cloud_info.gcs_apply_bucket_acl(
+                bucket,
+                f"serviceAccount:{controller_sa}",
+                permission="roles/storage.objectAdmin",
+            )
+        for role, sa in service_accounts.items():
+            if role == "controller" or not sa or sa == controller_sa:
+                continue
             cloud_info.gcs_apply_bucket_acl(
                 bucket,
                 f"serviceAccount:{sa}",
-                permission="roles/storage.objectAdmin",
+                permission="roles/storage.objectViewer",
             )
 
-        # Give Command & Control access
+        # Give Command & Control access to the controller service account only
+        if not controller_sa:
+            logger.error("No controller service account found; skipping C&C IAM setup")
+            return
         try:
             c2.add_cluster_subscription_service_account(
-                self.cluster.id, service_accounts["controller"]
+                self.cluster.id, controller_sa
             )
         except GCPPermissionDenied:
             logger.warning(

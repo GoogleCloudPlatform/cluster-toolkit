@@ -14,9 +14,10 @@
 """Cluster Manager Backend for GHPCFE"""
 import json
 import logging
+import re
 import uuid
 
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, NotFound
 from google.cloud import pubsub
 
 from . import utils
@@ -29,12 +30,16 @@ from . import utils
 
 logger = logging.getLogger(__name__)
 
+_CLUSTER_SUB_ID_RE = re.compile(r"^cluster_[0-9]+$")
+
 # Current design:
-#  1 topic for our overall system
-#  Subscription for FE is set with a filter of messages WITHOUT a "target"
-#  attribute.  Subscriptions for Clusters each have a filter for a "target"
-#  attribute that matches the cluster's ID.  (ideally, should rather be
-#  something less guessable, like a hash or a unique key.)
+#  - Separate response topic (<c2_topic>-c2resp) for cluster -> FE traffic,
+#    with one FE subscription (<c2_topic>-c2resp). Cluster SAs receive
+#    roles/pubsub.publisher ONLY on this response topic.
+#  - Dedicated per-cluster command topic (<c2_topic>-cmd-cluster_<id>) and
+#    subscription (<c2_topic>-cluster_<id>) for FE -> cluster commands. Only
+#    the FE SA publishes to command topics; each cluster SA receives ONLY
+#    roles/pubsub.subscriber on its own command subscription.
 
 # Message data should be json-encoded.
 # Message attributes are used by the C2-infrastructure - data is for programmer
@@ -57,6 +62,11 @@ _c2_callbackMap = {}
 
 def c2_ping(message, source_id):
     # Expect source_id in the form of 'cluster_{id}'
+    if not isinstance(source_id, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
+        source_id
+    ):
+        logger.warning("Ignoring PING with invalid source_id %r", source_id)
+        return True
     if "id" in message:
         pid = message["id"]
         logger.info(
@@ -185,7 +195,7 @@ class _C2State:
         self._streaming_pull_future = None
         self._project_id = None
         self._topic = None
-        self._topic_path = None
+        self._resp_topic_path = None
 
     @property
     def sub_client(self):
@@ -199,16 +209,29 @@ class _C2State:
             self._pub_client = pubsub.PublisherClient()
         return self._pub_client
 
+    def _ensure_topic(self, topic_path):
+        try:
+            self.pub_client.create_topic(request={"name": topic_path})
+            logger.info("PubSub Topic %s created", topic_path)
+        except AlreadyExists:
+            logger.info("PubSub Topic %s already exists", topic_path)
+        return topic_path
+
+    def get_command_topic_path(self, sub_id):
+        topic_id = f"{self._topic}-cmd-{sub_id}"
+        return self.pub_client.topic_path(self._project_id, topic_id)
+
     def startup(self):
         conf = utils.load_config()
         self._project_id = conf["server"]["gcp_project"]
         self._topic = conf["server"]["c2_topic"]
-        self._topic_path = self.pub_client.topic_path(
-            self._project_id, self._topic
+        self._resp_topic_path = self.pub_client.topic_path(
+            self._project_id, f"{self._topic}-c2resp"
         )
+        self._ensure_topic(self._resp_topic_path)
 
         sub_path = self.get_or_create_subscription(
-            "c2resp", filter_target=False
+            "c2resp", filter_target=False, topic_path=self._resp_topic_path
         )
 
         self._streaming_pull_future = self.sub_client.subscribe(
@@ -221,11 +244,18 @@ class _C2State:
         return self.sub_client.subscription_path(self._project_id, sub_id)
 
     def get_or_create_subscription(
-        self, sub_id, filter_target=True, service_account=None
+        self, sub_id, filter_target=True, service_account=None, topic_path=None
     ):
         sub_path = self.get_subscription_path(sub_id)
+        if topic_path is None:
+            if filter_target:
+                topic_path = self._ensure_topic(
+                    self.get_command_topic_path(sub_id)
+                )
+            else:
+                topic_path = self._resp_topic_path
 
-        request = {"name": sub_path, "topic": self._topic_path}
+        request = {"name": sub_path, "topic": topic_path}
         if filter_target:
             request["filter"] = f'attributes.target="{sub_id}"'
         else:
@@ -241,19 +271,20 @@ class _C2State:
 
         except AlreadyExists:
             # A subscription with this name already exists. After an OFE
-            # teardown/redeploy under the same deployment name the old
-            # subscription survives but is still bound to the now-deleted topic
-            # (its topic reads as "_deleted-topic_"), so it silently drops every
-            # message published to the new topic. Recreate it against the
-            # current topic when the binding no longer matches.
+            # teardown/redeploy under the same deployment name (or migration
+            # from the legacy shared topic) the old subscription may be bound
+            # to a deleted or mismatched topic. Recreate it against the
+            # expected topic when the binding no longer matches.
             existing = self.sub_client.get_subscription(
                 request={"subscription": sub_path}
             )
-            if existing.topic != self._topic_path:
+            if existing.topic != topic_path:
                 logger.warning(
                     "PubSub Subscription %s bound to stale topic %s "
                     "(expected %s); recreating",
-                    sub_path, existing.topic, self._topic_path,
+                    sub_path,
+                    existing.topic,
+                    topic_path,
                 )
                 self.sub_client.delete_subscription(
                     request={"subscription": sub_path}
@@ -266,52 +297,115 @@ class _C2State:
 
         return sub_path
 
+    @staticmethod
+    def _add_iam_member(policy, role, member):
+        for binding in policy.bindings:
+            b_role = (
+                binding["role"]
+                if isinstance(binding, dict)
+                else binding.role
+            )
+            if b_role == role:
+                members = (
+                    binding["members"]
+                    if isinstance(binding, dict)
+                    else binding.members
+                )
+                if member not in members:
+                    if isinstance(members, set):
+                        members.add(member)
+                    else:
+                        members.append(member)
+                return
+        policy.bindings.add(role=role, members=[member])
+
+    @staticmethod
+    def _remove_iam_member(policy, role, member):
+        changed = False
+        for binding in policy.bindings:
+            b_role = (
+                binding["role"]
+                if isinstance(binding, dict)
+                else binding.role
+            )
+            if b_role == role:
+                members = (
+                    binding["members"]
+                    if isinstance(binding, dict)
+                    else binding.members
+                )
+                if member in members:
+                    members.remove(member)
+                    changed = True
+        return changed
+
     def setup_service_account(self, sub_id, service_account):
         sub_path = self.get_subscription_path(sub_id)
-        # Need to set 2 policies.  One on the subscription, to allow
-        # access to subscribe one on the main topic, to allow
-        # publication (c2 response)
+        member = f"serviceAccount:{service_account}"
+        # Grant two least-privilege policies:
+        # 1. roles/pubsub.subscriber on this cluster's own command subscription
+        # 2. roles/pubsub.publisher ONLY on the response topic (never on any
+        #    command topic, so clusters cannot publish commands to peers).
 
         policy = self.sub_client.get_iam_policy(request={"resource": sub_path})
-        policy.bindings.add(
-            role="roles/pubsub.subscriber",
-            members=[f"serviceAccount:{service_account}"],
-        )
-        policy = self.sub_client.set_iam_policy(
+        self._add_iam_member(policy, "roles/pubsub.subscriber", member)
+        self.sub_client.set_iam_policy(
             request={"resource": sub_path, "policy": policy}
         )
 
         policy = self.pub_client.get_iam_policy(
-            request={"resource": self._topic_path}
+            request={"resource": self._resp_topic_path}
         )
-        policy.bindings.add(
-            role="roles/pubsub.publisher",
-            members=[f"serviceAccount:{service_account}"],
-        )
-        policy = self.pub_client.set_iam_policy(
-            request={"resource": self._topic_path, "policy": policy}
+        self._add_iam_member(policy, "roles/pubsub.publisher", member)
+        self.pub_client.set_iam_policy(
+            request={"resource": self._resp_topic_path, "policy": policy}
         )
 
     def delete_subscription(self, sub_id, service_account):
         sub_path = self.get_subscription_path(sub_id)
-        self.sub_client.delete_subscription(request={"subscription": sub_path})
+        try:
+            self.sub_client.delete_subscription(
+                request={"subscription": sub_path}
+            )
+        except NotFound:
+            logger.info("PubSub Subscription %s already deleted", sub_path)
+
+        cmd_topic_path = self.get_command_topic_path(sub_id)
+        try:
+            self.pub_client.delete_topic(request={"topic": cmd_topic_path})
+        except NotFound:
+            logger.info("PubSub Topic %s already deleted", cmd_topic_path)
+
         if service_account:
-            # TODO:  Remove IAM permission from topic
-            # policy = self.pub_client.get_iam_policy(request={"resource":
-            # sub_path}) policy.bindings.remove(role='roles/pubsub.publisher',
-            # members=[f"serviceAccount:{service_account}"]) policy =
-            # self.pub_client.set_iam_policy(request={"resource": sub_path,
-            # "policy": policy})
-            pass
+            member = f"serviceAccount:{service_account}"
+            try:
+                policy = self.pub_client.get_iam_policy(
+                    request={"resource": self._resp_topic_path}
+                )
+                if self._remove_iam_member(
+                    policy, "roles/pubsub.publisher", member
+                ):
+                    self.pub_client.set_iam_policy(
+                        request={
+                            "resource": self._resp_topic_path,
+                            "policy": policy,
+                        }
+                    )
+            except NotFound:
+                logger.info(
+                    "PubSub Topic %s already deleted", self._resp_topic_path
+                )
 
     def send_message(self, command, message, target, extra_attrs=None):
-
         extra_attrs = extra_attrs if extra_attrs else {}
-        # TODO: If we want loopback, need to make 'target' optional,
-        # or change up our filters
+        if not isinstance(target, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
+            target
+        ):
+            raise ValueError(f"Invalid C2 target: {target!r}")
+        cmd_topic_path = self.get_command_topic_path(target)
         # TODO: Consider if we want to keep the futures or not
         self.pub_client.publish(
-            self._topic_path,
+            cmd_topic_path,
             bytes(json.dumps(message), "utf-8"),
             target=target,
             command=command,
@@ -324,6 +418,10 @@ _C2STATE = None
 
 def get_cluster_sub_id(cluster_id):
     return f"cluster_{cluster_id}"
+
+
+def get_cluster_command_topic_path(cluster_id):
+    return _C2STATE.get_command_topic_path(get_cluster_sub_id(cluster_id))
 
 
 def get_cluster_subscription_path(cluster_id):
@@ -349,7 +447,8 @@ def delete_cluster_subscription(cluster_id, service_account=None):
 
 
 def get_topic_path():
-    return _C2STATE._topic_path #pylint: disable=protected-access
+    """Return the response topic path clusters publish C2 replies to."""
+    return _C2STATE._resp_topic_path  # pylint: disable=protected-access
 
 
 def startup():

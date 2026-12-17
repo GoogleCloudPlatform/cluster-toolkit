@@ -130,7 +130,10 @@ module "pubsub" {
   source  = "terraform-google-modules/pubsub/google"
   version = "~> 5.0"
 
-  topic               = var.deployment_name
+  # Dedicated response topic for cluster -> frontend C2 replies. Per-cluster
+  # frontend -> cluster command topics are managed separately by the frontend
+  # so cluster service accounts never have publish rights on command topics.
+  topic               = "${var.deployment_name}-c2resp"
   project_id          = var.project_id
   grant_token_creator = false
   topic_labels        = local.labels
@@ -166,7 +169,7 @@ resource "google_compute_instance" "server_vm" {
     startup-script-url      = "${module.control_bucket.bucket.url}/webserver/startup.sh",
     webserver-config-bucket = module.control_bucket.bucket.name,
     terraform-state-bucket  = var.terraform_state_bucket,
-    ghpcfe-c2-topic         = module.pubsub.topic,
+    ghpcfe-c2-topic         = var.deployment_name,
     hostname                = var.webserver_hostname
     deploy_mode             = var.deployment_mode
     deployment_name         = var.deployment_name

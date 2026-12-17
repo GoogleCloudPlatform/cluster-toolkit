@@ -21,6 +21,7 @@ import json
 import logging.handlers
 import os
 import pwd
+import re
 import shutil
 import socket
 import subprocess
@@ -29,7 +30,7 @@ import time
 import concurrent.futures
 from datetime import datetime
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 import pexpect
@@ -589,15 +590,87 @@ def cb_spack_install(message):
     send_message("ACK", final_update)
 
 
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_APP_ID_RE = re.compile(r"^[0-9]+$")
+_DEFAULT_INSTALL_USER = "nobody"
+
+
+def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
+    """Resolve relative_path under base_dir and reject traversal or escapes."""
+    if (
+        not isinstance(relative_path, str)
+        or not relative_path
+        or "\x00" in relative_path
+        or "\\" in relative_path
+    ):
+        raise ValueError("Invalid relative path")
+    rel = PurePosixPath(relative_path)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"Path escapes base directory: {relative_path!r}")
+    base = base_dir.resolve()
+    candidate = (base / rel).resolve()
+    if candidate == base or not candidate.is_relative_to(base):
+        raise ValueError(f"Path escapes base directory: {relative_path!r}")
+    return candidate
+
+
+def _resolve_install_identity():
+    """Return (uid, gid, user, group) for running application install jobs."""
+    install_user = config.get("install_user", _DEFAULT_INSTALL_USER)
+    if not isinstance(install_user, str) or not install_user:
+        raise ValueError("install_user must be a non-empty username")
+    pw = pwd.getpwnam(install_user)
+    if pw.pw_uid == 0 or pw.pw_gid == 0:
+        raise ValueError("Refusing to run application installs as root")
+    gr = grp.getgrgid(pw.pw_gid)
+    return (pw.pw_uid, pw.pw_gid, pw.pw_name, gr.gr_name)
+
+
+def _validate_install_inputs(app_id, partition, name):
+    """Validate application install identifiers before building paths/sbatch."""
+    if isinstance(app_id, bool) or not _APP_ID_RE.fullmatch(str(app_id)):
+        raise ValueError(f"Invalid app_id: {app_id!r}")
+    if (
+        not isinstance(partition, str)
+        or not _SAFE_IDENTIFIER_RE.fullmatch(partition)
+    ):
+        raise ValueError(f"Invalid partition: {partition!r}")
+    if (
+        not isinstance(name, str)
+        or name in (".", "..")
+        or not _SAFE_IDENTIFIER_RE.fullmatch(name)
+    ):
+        raise ValueError(f"Invalid application name: {name!r}")
+    return str(app_id)
+
+
 def _install_submit_job(app_id, partition, name, **message):
-    build_dir = Path("/opt/cluster/installs") / str(app_id)
+    try:
+        app_id_str = _validate_install_inputs(app_id, partition, name)
+        (
+            install_uid,
+            install_gid,
+            install_user,
+            install_group,
+        ) = _resolve_install_identity()
+        build_dir = _resolve_confined_path(
+            Path("/opt/cluster/installs"), app_id_str
+        )
+    except (ValueError, KeyError) as err:
+        logger.error("Invalid application install request: %s", err)
+        return (None, "", str(err))
+
     build_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(build_dir, install_uid, install_gid)
 
     outfile = build_dir / f"{name}.out"
     errfile = build_dir / f"{name}.err"
 
+    raw_install_script = message.get("install_script", "")
+    if not isinstance(raw_install_script, str) or not raw_install_script:
+        return (None, "", "Missing install_script")
     install_script = _make_run_script(
-        build_dir, 0, 0, message["install_script"]
+        build_dir, install_uid, install_gid, raw_install_script
     )
     if not install_script:
         return (None, install_script, "Job not in recognized format")
@@ -607,6 +680,8 @@ def _install_submit_job(app_id, partition, name, **message):
         fileh.write(
             f"""#!/bin/bash
 #SBATCH --partition={partition}
+#SBATCH --uid={install_user}
+#SBATCH --gid={install_group}
 #SBATCH --nodes=1
 #SBATCH --job-name={name}-install
 #SBATCH --output={outfile.as_posix()}
@@ -617,6 +692,7 @@ cd {build_dir.as_posix()}
 exec {install_script}
 """
         )
+    os.chown(script, install_uid, install_gid)
 
     # Submit job
     try:
@@ -649,6 +725,19 @@ def cb_install_app(message):
     logger.info(
         "Beginning install of custom application %s:%s", appid, app_name
     )
+
+    module_name = message.get("module_name", "")
+    module_script = message.get("module_script", "")
+    if module_name:
+        try:
+            _resolve_confined_path(
+                Path("/opt/cluster/modulefiles"), module_name
+            )
+        except ValueError as err:
+            logger.error("Rejected unsafe module_name %r: %s", module_name, err)
+            response["status"] = "e"
+            send_message("ACK", response)
+            return
 
     gcs_tgt_out = f"installs/{appid}/stdout"
     gcs_tgt_err = f"installs/{appid}/stderr"
@@ -691,13 +780,20 @@ def cb_install_app(message):
     response["status"] = status
     if status == "r":
         # Application installed.  Install Module file if appropriate
-        if message.get("module_name", "") and message.get("module_script", ""):
-            module_path = (
-                Path("/opt/cluster/modulefiles") / message["module_name"]
-            )
-            module_path.parent.mkdir(parents=True, exist_ok=True)
-            with module_path.open("w") as fileh:
-                fileh.write(message["module_script"])
+        if module_name and module_script:
+            try:
+                module_path = _resolve_confined_path(
+                    Path("/opt/cluster/modulefiles"), module_name
+                )
+            except ValueError as err:
+                logger.error(
+                    "Rejected unsafe module_name %r: %s", module_name, err
+                )
+                response["status"] = "e"
+            else:
+                module_path.parent.mkdir(parents=True, exist_ok=True)
+                with module_path.open("w", encoding="utf-8") as fileh:
+                    fileh.write(module_script)
 
     logger.info(
         "Uploading install log files for %s:%s (state: %s)",
@@ -708,8 +804,8 @@ def cb_install_app(message):
     try:
         _upload_log_files(
             {
-                gcs_tgt_out: f"/opt/cluster/installs/{appid}/{app_name}.out",
-                gcs_tgt_err: f"/opt/cluster/installs/{appid}/{app_name}.err",
+                gcs_tgt_out: outfile.as_posix(),
+                gcs_tgt_err: errfile.as_posix(),
             }
         )
     except Exception as err:
@@ -1342,9 +1438,24 @@ def callback_handler(message):
     # Do it this way using isEnabledFor avoids the (possible expensive) repr
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug("Received message: %s", repr(message.data))
+    target = message.attributes.get("target")
+    if target != source_id:
+        logger.warning(
+            "Discarding message with unexpected target %r (expected %r)",
+            target,
+            source_id,
+        )
+        message.ack()
+        return
     cmd = message.attributes.get("command", None)
     if cmd in callback_map:
-        callback_map[cmd](json.loads(message.data))
+        try:
+            payload = json.loads(message.data)
+        except (ValueError, TypeError) as err:
+            logger.warning("Discarding malformed JSON payload: %s", err)
+            message.ack()
+            return
+        callback_map[cmd](payload)
     else:
         if cmd:
             logger.warning(

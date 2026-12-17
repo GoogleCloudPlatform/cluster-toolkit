@@ -7,15 +7,15 @@ The new approach is based around [Google PubSub](https://cloud.google.com/pubsub
 
 ## PubSub details
 
-During deployment of a new Frontend system, a new Google PubSub Topic will be created.  This centralized topic is used for all command and control traffice between the Frontend webserver and the client clusters. Individual Subscriptions are created for each cluster controller, as well as for the Frontend itself.  The Frontend creates a new subscription for each cluster, and informs the cluster that it is to use the newly-created subscription.
+During deployment of a new Frontend system, a dedicated Google PubSub response topic (`<deployment>-c2resp`) and Frontend subscription are created for cluster-to-Frontend replies. When a cluster is provisioned, the Frontend creates a dedicated per-cluster command topic (`<deployment>-cmd-cluster_<id>`) and matching subscription (`<deployment>-cluster_<id>`) for Frontend-to-cluster commands, and informs the cluster of its subscription and response topic.
 
 ![PubSub data flow](https://cloud.google.com/pubsub/images/wp_flow.svg)
 
 ### Message Delivery
 
-Each [subscription is filtered](https://cloud.google.com/pubsub/docs/filtering) based off of a message attribute.  Messages to each Cluster **MUST** have an attribute `target=cluster_X` where `X` is the Cluster's unique ID. Messages to the Frontend **MUST NOT** have a `target` attribute.
+Commands from the Frontend are published to each cluster's dedicated command topic (`<deployment>-cmd-cluster_X`) with `target=cluster_X`, and each cluster's [subscription is filtered](https://cloud.google.com/pubsub/docs/filtering) on `attributes.target="cluster_X"` as defense in depth. Cluster replies are published to the separate response topic (`<deployment>-c2resp`) without a `target` attribute.
 
-By using filtering in this way, and having a 1:1 mapping between Subscription and Recipient, we guarantee that the messages being sent are received by only the intended recipient.
+Because cluster service accounts are only granted publish permissions on the response topic and never on any command topic, clusters cannot publish commands to other clusters.
 
 ### Message Schema
 
@@ -49,9 +49,9 @@ During startup of a cluster, a Daemon is installed which creates a Streaming Pul
 
 ### Security
 
-The C2 topic is created at deployment time, as well as the subscription for the Frontend.  Topic creation permission is then no longer required by the Service Accounts of the Frontend or the Clusters.
+The C2 response topic (`<deployment>-c2resp`) and Frontend subscription are created at deployment time, and per-cluster command topics are created and deleted by the Frontend as clusters are provisioned and destroyed.
 
-When a Cluster is created, a new Service Account is created for that Cluster. This Service Account is granted `pubsub.publisher` permissions on the C2 Topic and `pubsub.subscriber` permissions on that cluster's own Subscription (in addition to the project-level roles defined in the cluster blueprint template, such as `pubsub.admin` and `resourcemanager.projectIamAdmin`).
+When a Cluster is created, a dedicated controller Service Account is created for the cluster controller (separate from the minimal-privilege login node Service Account). The controller Service Account is granted `pubsub.publisher` permissions **only** on the C2 response topic and `pubsub.subscriber` permissions **only** on that cluster's own command subscription. No cluster Service Account is granted publish access to any command topic.
 
 Sadly, the Frontend's Service Account must have either the role of `pubsub.admin` or a custom role, set at the project level.  This is because creating subscriptions and setting IAM Policy Bindings are actions done at the project level, rather than attached to the topic.
 
