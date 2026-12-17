@@ -477,7 +477,12 @@ def get_node_action(nodename: str) -> NodeAction:
             return NodeActionIdle()
         if "COMPLETING" in state.flags:
             return NodeActionDown(reason="Unbacked instance")
-        if state.base != "DOWN" and not power_flags:
+        # On PowerDownOnIdle=YES partitions, ALLOCATED/MIXED nodes carry a deferred POWER_DOWN
+        # (!) flag while jobs are running; that deferred flag must not mask a vanished VM.
+        deferred_power_down = (
+            state.base in ("ALLOCATED", "MIXED") and power_flags == {"POWER_DOWN"}
+        )
+        if state.base != "DOWN" and (not power_flags or deferred_power_down):
             return NodeActionDown(reason="Unbacked instance")
         if state.base == "DOWN" and not power_flags:
             if active_mig_creating or mig_list_failed:
