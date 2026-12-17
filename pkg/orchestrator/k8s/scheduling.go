@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/orchestrator"
+	"maps"
 	"slices"
 	"strings"
 
@@ -104,13 +105,7 @@ func GetAffinity(opts SchedulingOptions) (*corev1.Affinity, error) {
 	if opts.ExcludeAccelerators {
 		appendAcceleratorExclusions(&term, opts.NodeAffinityLabels)
 	}
-	keys := make([]string, 0, len(opts.NodeAffinityLabels))
-	for k := range opts.NodeAffinityLabels {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(opts.NodeAffinityLabels)) {
 		v := opts.NodeAffinityLabels[k]
 		if !strings.Contains(v, "|") {
 			continue
@@ -177,18 +172,18 @@ func AddTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOption
 	return nil
 }
 
+var tpuToleration = corev1.Toleration{
+	Key:      "google.com/tpu",
+	Operator: corev1.TolerationOpExists,
+	Effect:   corev1.TaintEffectNoSchedule,
+}
+
 // GetTolerations returns standard TPU tolerations when acceleratorType is a TPU type.
 func GetTolerations(acceleratorType string) []corev1.Toleration {
 	if acceleratorType == "" || !hardware.IsTPU(acceleratorType) {
 		return nil
 	}
-	return []corev1.Toleration{
-		{
-			Key:      "google.com/tpu",
-			Operator: corev1.TolerationOpExists,
-			Effect:   corev1.TaintEffectNoSchedule,
-		},
-	}
+	return []corev1.Toleration{tpuToleration}
 }
 
 // MarshalTolerationsYAML marshals tolerations and indents each line by indent spaces.
@@ -244,7 +239,6 @@ func (o *Orchestrator) buildSchedulingOptions(job orchestrator.JobDefinition, pr
 	return SchedulingOptions{
 		NodeAffinityLabels: job.NodeConstraint,
 		Topology:           job.Topology,
-		Scheduler:          job.GKEScheduler,
 		MachineType:        machineType,
 		IsTPU:              isK8sTPUTarget(originalAccelType, job.MachineType, profile),
 		PinCPUMachine:      pinCPU,
@@ -317,8 +311,8 @@ func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) string {
 	return ""
 }
 
-func (o *Orchestrator) resolveGPUWorkloadTolerationResource(computeType, machineType, cpuReq, memReq string, profile JobProfile, isTPU bool) string {
-	if profile.IsCPUMachine || isTPU || strings.TrimSpace(cpuReq) != "" || strings.TrimSpace(memReq) != "" || !o.client.hasK8sGPUTarget(computeType, machineType, profile) {
+func (o *Orchestrator) resolveGPUWorkloadTolerationResource(computeType, machineType, cpuReq, memReq string, profile JobProfile) string {
+	if profile.IsCPUMachine || strings.TrimSpace(cpuReq) != "" || strings.TrimSpace(memReq) != "" || !o.client.hasK8sGPUTarget(computeType, machineType, profile) {
 		return ""
 	}
 	return o.client.resolveGPUResourceName(computeType, machineType, profile)
@@ -327,12 +321,8 @@ func (o *Orchestrator) resolveGPUWorkloadTolerationResource(computeType, machine
 func (o *Orchestrator) resolveTolerationsForWorkload(job orchestrator.JobDefinition, profile JobProfile, isTPU bool, indent int) (string, error) {
 	var tolerations []corev1.Toleration
 	if isTPU {
-		tolerations = append(tolerations, corev1.Toleration{
-			Key:      "google.com/tpu",
-			Operator: corev1.TolerationOpExists,
-			Effect:   corev1.TaintEffectNoSchedule,
-		})
-	} else if gpuRes := o.resolveGPUWorkloadTolerationResource(job.ComputeType, job.MachineType, job.CPURequest, job.MemoryRequest, profile, isTPU); gpuRes != "" {
+		tolerations = append(tolerations, tpuToleration)
+	} else if gpuRes := o.resolveGPUWorkloadTolerationResource(job.ComputeType, job.MachineType, job.CPURequest, job.MemoryRequest, profile); gpuRes != "" {
 		tolerations = append(tolerations, k8sGPUTolerations(gpuRes)...)
 	}
 	return MarshalTolerationsYAML(tolerations, indent)

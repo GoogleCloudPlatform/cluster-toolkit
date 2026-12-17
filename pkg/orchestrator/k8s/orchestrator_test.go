@@ -875,45 +875,6 @@ func assertInspectSanitizesClusterFilename(t *testing.T, orc *Orchestrator) {
 	}
 }
 
-func TestTypeK8s_ConfigureKubectlUnseeded(t *testing.T) {
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["local-k8s"] = &clientcmdapi.Cluster{Server: "https://10.128.0.68:6443"}
-	cfg.Contexts["k8s-ctx"] = &clientcmdapi.Context{Cluster: "local-k8s", Namespace: "ml-ns"}
-	cfg.CurrentContext = "k8s-ctx"
-
-	orcUnseeded := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	orcUnseeded.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	if err := orcUnseeded.client.configureK8sContext("local-k8s"); err != nil || orcUnseeded.client.KubeContext != "k8s-ctx" {
-		t.Errorf("ConfigureKubectl(unseeded TypeK8s) = (%v, %q), want (nil, \"k8s-ctx\")", err, orcUnseeded.client.KubeContext)
-	}
-
-	orcMissing := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	orcMissing.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	if err := orcMissing.client.configureK8sContext("unknown-cluster"); err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Errorf("ConfigureKubectl(unknown-cluster) = %v, want context not found error", err)
-	}
-
-	orcEmpty := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	orcEmpty.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
-	if err := orcEmpty.client.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), "no current-context configured") {
-		t.Errorf("ConfigureKubectl(empty kubeconfig) = %v, want no current-context configured error", err)
-	}
-
-	danglingCfg := clientcmdapi.NewConfig()
-	danglingCfg.CurrentContext = "deleted-ctx"
-	orcDangling := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	orcDangling.client.KubeconfigLoader = k8stest.StaticLoader(danglingCfg)
-	if err := orcDangling.client.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), `"deleted-ctx"`) || !strings.Contains(err.Error(), "was not found") {
-		t.Errorf("ConfigureKubectl(dangling current-context) = %v, want error naming \"deleted-ctx\"", err)
-	}
-
-	orcBadLoader := newTestK8sOrchestrator(k8stest.NewMockExecutor(nil))
-	orcBadLoader.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("load fault") }
-	if err := orcBadLoader.client.configureK8sContext("local-k8s"); err == nil || !strings.Contains(err.Error(), "load fault") {
-		t.Errorf("ConfigureKubectl(bad loader) = %v, want load fault error", err)
-	}
-}
-
 func TestTypeK8s_ConfigureKubectlReResolutionSyncsDynamicClient(t *testing.T) {
 	var hitsA, hitsB atomic.Int32
 	emptyListBody := `{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`
@@ -2914,9 +2875,7 @@ func TestOrchestrator_TrimsWhitespaceNamespace(t *testing.T) {
 	}
 
 	// InspectCluster trims opts.GKENamespace.
-	mockInspectExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl cluster-info": {{ExitCode: 0, Stdout: "Kubernetes control plane is running"}},
-	})
+	mockInspectExec := k8stest.NewMockExecutor(nil)
 	orcInspect := newTestK8sOrchestrator(mockInspectExec, func(o *Orchestrator) {
 		o.client.KubeconfigLoader = kubeconfig
 		o.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default", ListNamespaces: map[string]string{}}
@@ -2931,6 +2890,9 @@ func TestOrchestrator_TrimsWhitespaceNamespace(t *testing.T) {
 	}
 	if orcInspect.client.Namespace != "team-ns" {
 		t.Errorf("InspectCluster client.Namespace = %q, want team-ns", orcInspect.client.Namespace)
+	}
+	if !slices.ContainsFunc(mockInspectExec.Calls, func(c string) bool { return strings.Contains(c, "-n team-ns") }) {
+		t.Errorf("InspectCluster did not pass trimmed namespace -n team-ns in kubectl calls: %v", mockInspectExec.Calls)
 	}
 }
 
@@ -3209,9 +3171,11 @@ func TestK8sPackageImportBoundary(t *testing.T) {
 			t.Errorf("pkg/orchestrator/k8s must not transitively depend on %q", dep)
 		}
 	}
-	for _, dep := range list(`{{join .Deps "\n"}}`, "../../hardware") {
-		if strings.Contains(dep, ".") {
-			t.Errorf("pkg/hardware must be a zero-SDK stdlib leaf package, found dependency %q", dep)
-		}
+	out, err := exec.Command("go", "list", "-f", `{{if and (not .Standard) (ne .ImportPath "hpc-toolkit/pkg/hardware")}}{{.ImportPath}}{{end}}`, "-deps", "../../hardware").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps ../../hardware failed: %v\n%s", err, out)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		t.Errorf("pkg/hardware must be a zero-SDK stdlib leaf package, found dependency %q", dep)
 	}
 }

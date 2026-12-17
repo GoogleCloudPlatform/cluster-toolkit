@@ -42,21 +42,17 @@ func MachineMappingsJSON() string {
 	return string(machineMappingsJSON)
 }
 
-var (
-	parsedMachineMappings    *MachineMappings
-	parseMachineMappingsOnce sync.Once
-)
+var getMachineMappingsOnce = sync.OnceValue(func() *MachineMappings {
+	m := &MachineMappings{}
+	if err := json.Unmarshal(machineMappingsJSON, m); err != nil {
+		panic(fmt.Sprintf("Failed to parse machine_mappings.json: %v", err))
+	}
+	return m
+})
 
 // GetMachineMappings returns the parsed embedded machine_mappings.json table.
 func GetMachineMappings() *MachineMappings {
-	parseMachineMappingsOnce.Do(func() {
-		parsedMachineMappings = &MachineMappings{}
-		err := json.Unmarshal(machineMappingsJSON, parsedMachineMappings)
-		if err != nil {
-			panic(fmt.Sprintf("Failed to parse machine_mappings.json: %v", err))
-		}
-	})
-	return parsedMachineMappings
+	return getMachineMappingsOnce()
 }
 
 const defaultAcceleratorsPerVM = 4
@@ -76,10 +72,10 @@ var tpuRegex = regexp.MustCompile(`^v[4-6][ep]?(-\d+)?$`)
 // TopologyRegex matches 2D (AxB) and 3D (AxBxC) TPU topology mesh strings.
 var TopologyRegex = regexp.MustCompile("^[1-9][0-9]*x[1-9][0-9]*(x[1-9][0-9]*)?$")
 
-var tpu3DConstraintsMap = map[string]tpu3DConstraints{
-	"ct4":   {maxCubes: 64},
-	"ct5p":  {maxCubes: 140},
-	"tpu7x": {maxCubes: 144},
+var tpu3DMaxCubes = map[string]int{
+	"ct4":   64,
+	"ct5p":  140,
+	"tpu7x": 144,
 }
 
 var valid2DTPUFamilies = []string{"ct6e", "ct5lp", "ct5l", "v5litepod", "v5-lite", "v5e", "v6e"}
@@ -226,7 +222,7 @@ func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM i
 
 	// 1. Calculate Total Accelerators from topology
 	totalAccelerators := 1
-	for _, dim := range strings.Split(baseTopology, "x") {
+	for dim := range strings.SplitSeq(baseTopology, "x") {
 		val, err := strconv.Atoi(dim)
 		if err != nil {
 			return 0, fmt.Errorf("invalid tpu_topology format %q: %w", topology, err)
@@ -269,12 +265,9 @@ func ResolveMachineType(acceleratorType string) string {
 // matchesTPUFamily returns true if the accelerator type matches any of the given families.
 func matchesTPUFamily(machineType string, families []string) bool {
 	mt := strings.ToLower(strings.TrimSpace(machineType))
-	for _, f := range families {
-		if strings.Contains(mt, f) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(families, func(f string) bool {
+		return strings.Contains(mt, f)
+	})
 }
 
 // IsTPU returns true if the accelerator type is a TPU.
@@ -312,15 +305,14 @@ func GetCandidatesForShorthand(shorthand string) []string {
 
 func parseShorthand(accelaratorType string) (size int, err error) {
 	norm := strings.ToLower(strings.TrimSpace(accelaratorType))
-	if strings.Count(norm, "-") != 1 {
+	_, suffix, ok := strings.Cut(norm, "-")
+	if !ok || strings.Contains(suffix, "-") {
 		return 0, fmt.Errorf("invalid accelerator type format for topology resolution: %s (expected prefix-suffix)", accelaratorType)
 	}
 	if strings.HasPrefix(norm, "tpu7x") {
 		return 0, fmt.Errorf("for TPU7x, topology should be passed explicitly via --topology flag. It cannot be passed as chip count via compute-type as a suffix (%q). Please use --topology=AxBxC", accelaratorType)
 	}
 
-	parts := strings.Split(norm, "-")
-	suffix := parts[1]
 	size, err = strconv.Atoi(suffix)
 	if err != nil {
 		if strings.Contains(suffix, "x") {
@@ -503,9 +495,9 @@ func validateDimensions(topology string, a, b, c int, dynamicSlicingCheck bool) 
 
 func getMaxCubes(machineType string) (int, error) {
 	mt := strings.ToLower(strings.TrimSpace(machineType))
-	for prefix, constraints := range tpu3DConstraintsMap {
+	for prefix, maxCubes := range tpu3DMaxCubes {
 		if strings.HasPrefix(mt, prefix) {
-			return constraints.maxCubes, nil
+			return maxCubes, nil
 		}
 	}
 	return 0, fmt.Errorf("unknown 3D TPU family for machine type %s", machineType)
@@ -535,6 +527,8 @@ func CheckTopologyContainment(requested, container string, accelType string) (bo
 	return true, nil
 }
 
+var torus3DTPUFamilies = []string{"v4", "v5p", "ct4p", "ct5p"}
+
 // Is3DTorusTPU returns true if the machine type belongs to a 3D Torus TPU family (v4 or v5p)
 // where static sub-slicing coordinate labeling is unsupported by GKE.
 func Is3DTorusTPU(machineType string) bool {
@@ -543,12 +537,9 @@ func Is3DTorusTPU(machineType string) bool {
 	if strings.Contains(lower, "tpu7") {
 		return false
 	}
-	for _, family := range []string{"v4", "v5p", "ct4p", "ct5p"} {
-		if strings.Contains(lower, family) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(torus3DTPUFamilies, func(family string) bool {
+		return strings.Contains(lower, family)
+	})
 }
 
 var (
@@ -572,17 +563,14 @@ func isDirectAcceleratorToken(lower string) bool {
 	if IsTPU(lower) || strings.HasPrefix(lower, "nvidia-") {
 		return true
 	}
-	for _, alias := range tpuAliasTokens {
-		if lower == alias || strings.HasPrefix(lower, alias+"-") {
-			return true
-		}
+	if slices.ContainsFunc(tpuAliasTokens, func(alias string) bool {
+		return lower == alias || strings.HasPrefix(lower, alias+"-")
+	}) {
+		return true
 	}
-	for _, prefix := range unmappedGPUMachinePrefixes {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(unmappedGPUMachinePrefixes, func(prefix string) bool {
+		return strings.HasPrefix(lower, prefix)
+	})
 }
 
 func isMappedAccelerator(lower string) bool {

@@ -803,7 +803,7 @@ func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachin
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(computeType)), "tpu-") {
 		return "", fmt.Errorf("compute type %q is an accelerator label, not a shorthand", computeType)
 	}
-	prefix := strings.Split(computeType, "-")[0]
+	prefix, _, _ := strings.Cut(computeType, "-")
 	candidates := config.GetCandidatesForShorthand(prefix)
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("compute type %q is not a known shorthand and could not be resolved", computeType)

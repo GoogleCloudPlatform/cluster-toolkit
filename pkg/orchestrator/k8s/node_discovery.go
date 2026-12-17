@@ -49,9 +49,7 @@ const (
 	betaAMDGPUProductLabel = "beta.amd.com/gpu.product-name"
 	// intelGPUProductLabel is emitted by Intel Device Plugins for Kubernetes / Node Feature Discovery (NFD)
 	// for Intel Data Center GPUs (e.g., Flex_170, Max_1550).
-	intelGPUProductLabel = "gpu.intel.com/product"
-
-	betaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
+	intelGPUProductLabel  = "gpu.intel.com/product"
 	controlPlaneRoleLabel = "node-role.kubernetes.io/control-plane"
 	masterRoleLabel       = "node-role.kubernetes.io/master"
 
@@ -589,7 +587,6 @@ func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw tpuHa
 		}
 		signals.hasTPUSliceLabels = signals.hasTPUSliceLabels || snap.hasTPUSlice
 		signals.hasGKELabels = signals.hasGKELabels || snap.hasGKE
-		signals.hasPartitionLabels = signals.hasPartitionLabels || snap.hasPartition
 
 		addNodeToPool(builders, snap)
 		addNodeToSliceAgg(signals.nodeSlices, snap)
@@ -602,20 +599,19 @@ func accumulateNodes(nodes []unstructured.Unstructured, inv *Inventory, hw tpuHa
 func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver, override LabelScheme) nodeSnapshot {
 	labels := node.GetLabels()
 	cpuMilli, memMiB, tpus, gpus, inferredGPUType, gpuResourceName := parseNodeAllocatable(node)
-	hasTPUSlice, hasPartition := hasTPUSliceLabels(labels)
+	hasTPUSlice := hasTPUSliceLabels(labels)
 	hasGKE := hasGKELabels(labels)
 
 	observedInstanceLabel := strings.TrimSpace(labels[corev1.LabelInstanceTypeStable])
 	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
-	rawInstance := firstNonEmpty(observedInstanceLabel, labels[betaInstanceTypeLabel])
+	rawInstance := firstNonEmpty(observedInstanceLabel, labels[corev1.LabelInstanceType])
 	rawTPUType, topology := pickNodeTPULabels(labels, override)
 	sliceName := strings.TrimSpace(labels[tpuSliceNameLabel])
 	nodePool := strings.TrimSpace(labels[GKENodePoolLabel])
 	if override == SchemeGKE || override == SchemeGeneric {
 		sliceName = ""
-		hasPartition = false
 	}
 
 	isTPU := tpus > 0 || rawTPUType != "" || topology != "" || sliceName != "" || hw.IsTPUMachine(rawInstance)
@@ -648,7 +644,6 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw tpuHardwareResolver,
 		sliceName:          sliceName,
 		hasTPUSlice:        hasTPUSlice,
 		hasGKE:             hasGKE,
-		hasPartition:       hasPartition,
 		controlPlane:       isControlPlaneNode(labels),
 		systemPool:         isSystemPoolNode(node, nodePool),
 	}
@@ -766,7 +761,6 @@ func getOrCreatePoolBuilder(builders map[poolGroupKey]*poolBuilder, snap nodeSna
 			IsSystemPool:   snap.systemPool,
 		},
 		topologies: make(map[string]struct{}),
-		slices:     make(map[string]struct{}),
 	}
 	builders[key] = b
 	return b
@@ -809,9 +803,6 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	if snap.topology != "" {
 		b.topologies[snap.topology] = struct{}{}
 	}
-	if snap.sliceName != "" {
-		b.slices[snap.sliceName] = struct{}{}
-	}
 }
 
 func resolveObservedGPUProduct(keyObs, valObs observedLabel) (string, string) {
@@ -844,7 +835,6 @@ func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 	c.TPUsPerNode = cmp.Or(b.readyTPUs, b.allTPUs)
 	c.GPUsPerNode = cmp.Or(b.readyGPUs, b.allGPUs)
 	c.Topologies = slices.Sorted(maps.Keys(b.topologies))
-	c.SliceNames = slices.Sorted(maps.Keys(b.slices))
 	return c
 }
 
@@ -1199,16 +1189,13 @@ func isNodeReady(node unstructured.Unstructured) bool {
 	return ready
 }
 
-func hasTPUSliceLabels(labels map[string]string) (hasTPUSlice, hasPartition bool) {
+func hasTPUSliceLabels(labels map[string]string) bool {
 	for k := range labels {
 		if strings.HasPrefix(k, tpuSliceLabelPrefix) {
-			hasTPUSlice = true
-		}
-		if strings.HasPrefix(k, tpuSlicePartitionLabelPrefix) {
-			hasPartition = true
+			return true
 		}
 	}
-	return hasTPUSlice, hasPartition
+	return false
 }
 
 func hasGKELabels(labels map[string]string) bool {
@@ -1512,7 +1499,7 @@ func buildTPUInventory(inv *Inventory, signals nodeSignals, hw tpuHardwareResolv
 		return nil, nil
 	}
 
-	tpu := &TPUInventory{HasPartitionLabels: signals.hasPartitionLabels}
+	tpu := &TPUInventory{}
 	primaryCtrl := false
 	if primaryPool != nil {
 		primaryCtrl = primaryPool.IsControlPlane

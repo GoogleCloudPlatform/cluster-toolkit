@@ -260,14 +260,13 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 	src := pm.Src
 	trimmed := strings.TrimPrefix(src, "filestore://")
 	trimmed = strings.TrimRight(trimmed, "/")
-	parts := strings.SplitN(trimmed, "/", 2)
+	instanceOrIP, rawShare, ok := strings.Cut(trimmed, "/")
 
-	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+	if !ok || instanceOrIP == "" || rawShare == "" {
 		return k8s.MountInfo{}, "", fmt.Errorf("invalid filestore mount %q. Expected format: filestore://<instance_or_ip>/<share_name>", src)
 	}
 
-	instanceOrIP := parts[0]
-	share := strings.TrimLeft(parts[1], "/")
+	share := strings.TrimLeft(rawShare, "/")
 	if share == "" {
 		return k8s.MountInfo{}, "", fmt.Errorf("invalid filestore mount %q: share name is missing. Expected format: filestore://<instance_or_ip>/<share_name>", src)
 	}

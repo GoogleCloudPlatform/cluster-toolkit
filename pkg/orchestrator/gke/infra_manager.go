@@ -148,15 +148,10 @@ func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition,
 	return k8s.ValidateGKEMultiHostTier3(job)
 }
 
-// Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location.
+// Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
+// (handling regional fallback if necessary).
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
 	g.projectID = projectID
-	return g.initializeGKECluster(clusterName, location)
-}
-
-// initializeGKECluster fetches GKE cluster metadata and resolves the cluster location,
-// handling regional fallback if necessary.
-func (g *GKEOrchestrator) initializeGKECluster(clusterName, location string) (string, error) {
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
 	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
 	if err != nil {
@@ -336,7 +331,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	nodeSelector, _, _ := unstructured.NestedStringMap(cr.Object, "spec", "nodeSelector")
 	tolerations, _, _ := unstructured.NestedSlice(cr.Object, "spec", "tolerations")
 
-	if instType := nodeSelector["node.kubernetes.io/instance-type"]; instType != "" && machineType != "" && !strings.EqualFold(instType, machineType) {
+	if instType := nodeSelector[corev1.LabelInstanceTypeStable]; instType != "" && machineType != "" && !strings.EqualFold(instType, machineType) {
 		return fmt.Errorf("CheckpointConfiguration %q targets node.kubernetes.io/instance-type=%q in spec.nodeSelector, which does not match the job's machine type %q; the multitier-driver DaemonSet will not run on the job's nodes. Update checkpoint_configuration.node_selector in your blueprint and redeploy", crName, instType, machineType)
 	}
 

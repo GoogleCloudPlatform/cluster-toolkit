@@ -307,11 +307,7 @@ func SortedEnvVars(envMap map[string]string) EnvVars {
 	if len(envMap) == 0 {
 		return nil
 	}
-	envKeys := make([]string, 0, len(envMap))
-	for k := range envMap {
-		envKeys = append(envKeys, k)
-	}
-	slices.Sort(envKeys)
+	envKeys := slices.Sorted(maps.Keys(envMap))
 	res := make(EnvVars, len(envKeys))
 	for i, k := range envKeys {
 		res[i] = EnvVar{Name: k, Value: envMap[k]}
@@ -339,21 +335,17 @@ func GeneratePodFailurePolicy(exitCodes []int, containerNames ...string) (string
 }
 
 func dedupeValidExitCodes(exitCodes []int) ([]int, error) {
-	var validCodes []int
-	seen := make(map[int]bool, len(exitCodes))
+	validCodes := make([]int, 0, len(exitCodes))
 	for _, code := range exitCodes {
 		if code < 1 || code > 255 {
 			return nil, fmt.Errorf("invalid exit code %d in restart-on-exit-codes: exit codes must be between 1 and 255", code)
 		}
-		if !seen[code] {
-			seen[code] = true
-			validCodes = append(validCodes, code)
-		}
+		validCodes = append(validCodes, code)
 	}
 	// batch/v1 declares onExitCodes.values as +listType=set: the API server rejects unordered or duplicate
-	// lists ("must be ordered"), so sorting here is required, not cosmetic.
+	// lists ("must be ordered"), so sorting and compacting here is required, not cosmetic.
 	slices.Sort(validCodes)
-	return validCodes, nil
+	return slices.Compact(validCodes), nil
 }
 
 func buildPodFailureRules(validCodes []int, containerNames []string) []map[string]interface{} {
@@ -742,7 +734,6 @@ func (o *Orchestrator) prepareManifestOptions(job orchestrator.JobDefinition, fu
 		TerminationGracePeriodSeconds: job.TerminationGracePeriodSeconds,
 		ServiceAccountName:            job.ServiceAccountName,
 		SchedulerName:                 schedulerName,
-		AwaitJobCompletion:            job.AwaitJobCompletion,
 		PriorityClassName:             job.PriorityClassName,
 		Topology:                      schedOpts.Topology,
 		Verbose:                       job.Verbose,
@@ -823,7 +814,7 @@ func (o *Orchestrator) resolveExclusiveTopologyAnnotation(opts ManifestOptions, 
 		return ""
 	}
 	if opts.NodesPerSlice <= 1 {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname"
+		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + corev1.LabelHostname
 	}
 	if o.client.labelScheme() == SchemeTPUSlice && isTPU {
 		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + tpuSliceNameLabel
@@ -861,7 +852,6 @@ func (o *Orchestrator) prepareJobSetTemplateData(opts ManifestOptions, command [
 		FullImageName:                 opts.FullImageName,
 		Command:                       command,
 		ResourcesYAML:                 resourcesYAML,
-		AcceleratorTypeLabel:          GenerateGKENodeSelectorLabel(opts.ComputeType),
 		NodeSelector:                  opts.NodeSelector,
 		Affinity:                      opts.Affinity,
 		PodFailurePolicy:              opts.PodFailurePolicy,

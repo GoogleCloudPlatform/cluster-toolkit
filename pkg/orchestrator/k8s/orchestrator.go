@@ -165,7 +165,7 @@ func (o *Orchestrator) InspectCluster(opts orchestrator.InspectOptions) error {
 	hasJobSet := o.client.HasJobSetInstalled()
 	writer := o.client.NewInspectWriter(outputTarget)
 	hasKueue := o.client.HasKueueInstalled()
-	o.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, o.client.HasTPUSliceAPI())
+	o.client.WriteClusterDiagnostics(writer, opts, targetNamespace, hasKueue, hasJobSet, o.client.hasTPUSliceAPI())
 
 	logging.Info("Cluster inspection report saved to %s", filePath)
 	return nil

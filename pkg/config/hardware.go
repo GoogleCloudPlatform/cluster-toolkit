@@ -23,10 +23,7 @@ import (
 
 // Re-exports of static hardware/topology tables and helpers from pkg/hardware for
 // existing callers in pkg/config, pkg/orchestrator/gke, and cmd/.
-var (
-	TopologyRegex        = hardware.TopologyRegex
-	ValidGPUAccelerators = hardware.ValidGPUAccelerators
-)
+var TopologyRegex = hardware.TopologyRegex
 
 func StripTwistedTopology(topology string) (string, bool) {
 	return hardware.StripTwistedTopology(topology)
@@ -58,10 +55,6 @@ func GetCandidatesForShorthand(shorthand string) []string {
 
 func ResolveTopologyForChips(computeType string, machineType string) (string, error) {
 	return hardware.ResolveTopologyForChips(computeType, machineType)
-}
-
-func DefaultTopologyForChips(machineType string, totalChips int) (string, bool) {
-	return hardware.DefaultTopologyForChips(machineType, totalChips)
 }
 
 func ValidateHardwareRequest(machineType, topology string) error {

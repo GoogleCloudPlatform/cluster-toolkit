@@ -177,7 +177,6 @@ type PoolCapacity struct {
 	AllocatableCPUMilli    int64
 	MemMiBPerNode          int
 	Topologies             []string
-	SliceNames             []string
 }
 
 // SliceInfo describes a discovered slice.tpu.google.com Slice resource or node-derived slice.
@@ -212,16 +211,15 @@ type PartitionTreeInfo struct {
 
 // TPUInventory summarizes the primary TPU hardware discovered in the cluster.
 type TPUInventory struct {
-	TPUType            string
-	MachineType        string
-	ChipsPerNode       int
-	Topology           string
-	NodesPerSlice      int
-	DefaultSliceName   string
-	TotalTPUNodes      int
-	ReadyTPUNodes      int
-	Topologies         []string
-	HasPartitionLabels bool
+	TPUType          string
+	MachineType      string
+	ChipsPerNode     int
+	Topology         string
+	NodesPerSlice    int
+	DefaultSliceName string
+	TotalTPUNodes    int
+	ReadyTPUNodes    int
+	Topologies       []string
 }
 
 // Inventory holds a pure-Kubernetes cluster discovery snapshot obtained without calling gcloud.
@@ -258,10 +256,9 @@ type discoverOptions struct {
 }
 
 type nodeSignals struct {
-	hasTPUSliceLabels  bool
-	hasGKELabels       bool
-	hasPartitionLabels bool
-	nodeSlices         map[string]*nodeSliceAgg
+	hasTPUSliceLabels bool
+	hasGKELabels      bool
+	nodeSlices        map[string]*nodeSliceAgg
 }
 
 type nodeSliceAgg struct {
@@ -345,7 +342,6 @@ type poolBuilder struct {
 	allGPUs               int
 	readyGPUs             int
 	topologies            map[string]struct{}
-	slices                map[string]struct{}
 }
 
 type nodeSnapshot struct {
@@ -371,7 +367,6 @@ type nodeSnapshot struct {
 	sliceName          string
 	hasTPUSlice        bool
 	hasGKE             bool
-	hasPartition       bool
 	controlPlane       bool
 	systemPool         bool
 }
@@ -392,7 +387,6 @@ type gpuResourceRule struct {
 
 type SchedulingOptions struct {
 	Topology            string
-	Scheduler           string
 	MachineType         string
 	IsTPU               bool
 	PinCPUMachine       bool
@@ -446,7 +440,6 @@ type ManifestOptions struct {
 	SchedulerName                 string
 	SchedulingGates               string
 	Tolerations                   string
-	AwaitJobCompletion            bool
 	PriorityClassName             string
 	VolumesYAML                   string
 	VolumeMountsYAML              string
@@ -1189,7 +1182,6 @@ type JobSetTemplateData struct {
 	FullImageName                 string
 	Command                       []string
 	ResourcesYAML                 string
-	AcceleratorTypeLabel          string
 	NodeSelector                  string
 	Affinity                      string
 	PodFailurePolicy              string

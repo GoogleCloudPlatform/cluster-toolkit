@@ -21,7 +21,3 @@ type MachineMappings struct {
 	AcceleratorShorthandMap map[string]string `json:"accelerator_shorthand_map"`
 	CpuMachineFamilies      []string          `json:"cpu_machine_families"`
 }
-
-type tpu3DConstraints struct {
-	maxCubes int
-}

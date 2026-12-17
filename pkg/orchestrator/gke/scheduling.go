@@ -108,7 +108,7 @@ func getNodeSelector(opts gkeSchedulingOptions) (map[string]string, error) {
 
 	if opts.PinCPUMachine && (opts.IsNAP || opts.ClusterNAPEnabled) && !k8s.HasUserCPUPoolConstraint(opts.NodeAffinityLabels) {
 		if family := predefinedMachineFamily(opts.MachineType); family != "" {
-			setSelectorIfAbsent(nodeSelector, machineFamilyLabel, family)
+			nodeSelector[machineFamilyLabel] = family
 		}
 	}
 

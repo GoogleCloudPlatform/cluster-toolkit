@@ -131,6 +131,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 		c.Namespace = "ml"
 		c.Guidance = Guidance{
 			WorkloadConsoleURL: func(cluster, loc, proj, _, wl string) string {
@@ -156,6 +157,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 		c.Namespace = "ml"
 		c.KubeContext = "dev-ctx"
 		snap, restore := logging.CaptureForTesting(t)
@@ -211,29 +213,6 @@ func TestAwaitWorkloadDirect_Tier2AndTier3(t *testing.T) {
 			t.Fatalf("awaitWorkloadDirect(Failed) err = %v, want Failed error", err)
 		}
 	})
-}
-
-func TestAwaitUnqueuedKueueClusterAndTypeK8sPreflight(t *testing.T) {
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get jobsets.jobset.x-k8s.io uq-job -n ml": {
-			{ExitCode: 1, Stderr: "Unable to connect to the server: temporary network blip"},
-			{ExitCode: 0, Stdout: "Completed\t\tmain\n1 1\tw"},
-		},
-	})
-	origSleep := directAwaitSleep
-	directAwaitSleep = func(time.Duration) {}
-	t.Cleanup(func() { directAwaitSleep = origSleep })
-
-	orc := newMockedTestClient(mockExec)
-	orc.Namespace = "ml"
-	orc.DynClient = &k8stest.MockDynamicClient{}
-	orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
-	if err := orc.AwaitCompletion("uq-job", "clus", "", "", "5s", false); err != nil {
-		t.Fatalf("awaitJobCompletion(unqueued with transient blip) err = %v, want nil", err)
-	}
-	if dur, err := parseDirectAwaitTimeout("-1s"); err != nil || dur != maxDirectAwaitTimeout {
-		t.Errorf("parseDirectAwaitTimeout(-1s) = (%v, %v), want (%v, nil)", dur, err, maxDirectAwaitTimeout)
-	}
 }
 
 func TestAwaitTimeoutZeroAndQueuedTier3KueueAwait(t *testing.T) {

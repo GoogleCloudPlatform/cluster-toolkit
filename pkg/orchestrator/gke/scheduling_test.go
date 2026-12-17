@@ -1171,6 +1171,23 @@ func TestGetNodeSelector_UserNodeConstraintWinsOverPlacementPolicy(t *testing.T)
 	if got := napSel[placementGroupLabel]; got != "custom-group" {
 		t.Errorf("gke-placement-group = %q, want custom-group", got)
 	}
+
+	famSel, err := getNodeSelector(gkeSchedulingOptions{
+		IsNAP: true,
+		SchedulingOptions: k8s.SchedulingOptions{
+			MachineType:   "n2-standard-8",
+			PinCPUMachine: true,
+			NodeAffinityLabels: map[string]string{
+				machineFamilyLabel: "n2d",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("getNodeSelector(machine-family) err = %v", err)
+	}
+	if got := famSel[machineFamilyLabel]; got != "n2d" {
+		t.Errorf("machine-family = %q, want n2d (explicit --node-constraint must win)", got)
+	}
 }
 
 func TestPredefinedMachineFamily(t *testing.T) {

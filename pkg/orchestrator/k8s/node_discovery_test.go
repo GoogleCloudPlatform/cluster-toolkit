@@ -461,14 +461,13 @@ func TestDiscoverInventory_SkipsProbeOnPureGKEAndIsolatesHybridOverride(t *testi
 
 	// Hybrid node carrying both GKE and tpu.google.com labels under forced gke override.
 	hybridNode := makeNode("hybrid-1", map[string]string{
-		corev1.LabelInstanceTypeStable:     "ct5p-hightpu-4t",
-		GKENodePoolLabel:                   "tpu-pool",
-		GKETPUAcceleratorLabel:             "tpu-v5p-slice",
-		GKETPUTopologyLabel:                "2x2x2",
-		tpuSliceTypeLabel:                  "tpu7x",
-		tpuSliceTopologyLabel:              "4x4x4",
-		tpuSliceNameLabel:                  "legacy-slice",
-		tpuSlicePartitionLabelPrefix + "x": "p1",
+		corev1.LabelInstanceTypeStable: "ct5p-hightpu-4t",
+		GKENodePoolLabel:               "tpu-pool",
+		GKETPUAcceleratorLabel:         "tpu-v5p-slice",
+		GKETPUTopologyLabel:            "2x2x2",
+		tpuSliceTypeLabel:              "tpu7x",
+		tpuSliceTopologyLabel:          "4x4x4",
+		tpuSliceNameLabel:              "legacy-slice",
 	}, map[string]interface{}{"google.com/tpu": "4"}, true)
 	listerHybrid := &fakeDiscoveryLister{byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: {hybridNode}}}
 	invForcedGKE, err := discoverInventory(listerHybrid, api, discoverOptions{
@@ -481,8 +480,8 @@ func TestDiscoverInventory_SkipsProbeOnPureGKEAndIsolatesHybridOverride(t *testi
 	if invForcedGKE.TPU == nil || invForcedGKE.TPU.TPUType != "v5p" || invForcedGKE.TPU.Topology != "2x2x2" {
 		t.Errorf("forced GKE should prefer GKE TPU labels, got %+v", invForcedGKE.TPU)
 	}
-	if invForcedGKE.TPU.HasPartitionLabels || len(invForcedGKE.Slices) != 0 || len(invForcedGKE.TPUPoolCap.SliceNames) != 0 {
-		t.Errorf("forced GKE must omit slice/partition metadata: tpu=%+v slices=%+v pool=%+v", invForcedGKE.TPU, invForcedGKE.Slices, invForcedGKE.TPUPoolCap)
+	if len(invForcedGKE.Slices) != 0 {
+		t.Errorf("forced GKE must omit slice metadata: tpu=%+v slices=%+v pool=%+v", invForcedGKE.TPU, invForcedGKE.Slices, invForcedGKE.TPUPoolCap)
 	}
 }
 

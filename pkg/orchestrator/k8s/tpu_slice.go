@@ -52,7 +52,6 @@ const (
 	tpuSliceSchedulerFinalizer      = "slice-scheduler.tpu.google.com/delete-slices"
 	tpuSliceTypeLabel               = "tpu.google.com/type"
 	tpuSliceTopologyLabel           = "tpu.google.com/topology"
-	tpuSlicePartitionLabelPrefix    = "tpu.google.com/partition-id-"
 	tpuNumSlicesAnnotation          = "tpu.google.com/num-slices"
 	tpuSliceGroupNameAnnotation     = "tpu.google.com/slice-group-name"
 	tpuSliceSchedulerName           = "slice-scheduler"
@@ -143,15 +142,7 @@ func isJobSetChildOwner(ownerName, ownerKind, workloadName string) bool {
 		return false
 	}
 	rest, ok := strings.CutPrefix(ownerName, workloadName+"-main-job-")
-	if !ok || rest == "" {
-		return false
-	}
-	for i := 0; i < len(rest); i++ {
-		if rest[i] < '0' || rest[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return ok && isAllDigits(rest)
 }
 
 // parseTPUSliceListJSON parses the JSON output of `kubectl get slices -o json` into sorted SliceInfo entries.
@@ -499,8 +490,8 @@ func (c *Client) tpuSliceEnvOverride() (enabled, overridden bool) {
 	}
 }
 
-// HasTPUSliceAPI reports whether the active Kubernetes cluster serves slice.tpu.google.com.
-func (c *Client) HasTPUSliceAPI() bool {
+// hasTPUSliceAPI reports whether the active Kubernetes cluster serves slice.tpu.google.com.
+func (c *Client) hasTPUSliceAPI() bool {
 	if c.Inventory != nil {
 		return c.Inventory.TPUSliceAPIPresent || c.Inventory.LabelScheme == SchemeTPUSlice
 	}
@@ -821,7 +812,7 @@ func (c *Client) formatPendingSliceDiagnostics(ns, workloadName string, isBatchJ
 }
 
 func (c *Client) formatSliceDiagnostics(ns, workloadName string, isBatchJob, onlyIfNotReady bool) string {
-	if !c.HasTPUSliceAPI() {
+	if !c.hasTPUSliceAPI() {
 		return ""
 	}
 	sliceList, _ := c.fetchWorkloadSlices(ns, workloadName, isBatchJob)

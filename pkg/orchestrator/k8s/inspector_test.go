@@ -338,7 +338,7 @@ func TestInspectClusterAndWorkload_TPUSliceObservability(t *testing.T) {
 
 		var buf strings.Builder
 		w := c.NewInspectWriter(&buf)
-		if !c.HasTPUSliceAPI() {
+		if !c.hasTPUSliceAPI() {
 			t.Fatalf("first hasTPUSliceAPI() = false, want true")
 		}
 		c.inspectWorkload(w, "my-job", "ml", false, true, true)
@@ -656,7 +656,7 @@ func TestOrchestratorInspectCluster_TPUSliceSectionAndNegativeCache(t *testing.T
 		o.client.KubeContext = "generic-ctx"
 		o.client.Inventory = &Inventory{LabelScheme: SchemeGeneric, TPUSliceAPIPresent: false}
 	})
-	if k8sNeg.client.HasTPUSliceAPI() || len(k8sNegExec.Calls) != 0 {
+	if k8sNeg.client.hasTPUSliceAPI() || len(k8sNegExec.Calls) != 0 {
 		t.Errorf("negative inventory hasTPUSliceAPI() must return false with 0 calls, got %v", k8sNegExec.Calls)
 	}
 }

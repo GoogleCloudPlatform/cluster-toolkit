@@ -22,6 +22,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -278,7 +279,7 @@ func parseSPSWorker(worker *spsPodSpecView, replicas int, summary *spsInstanceSu
 	if summary.InstanceCount == 0 && replicas > 0 {
 		summary.InstanceCount = replicas
 	}
-	for _, c := range append(append([]spsContainerView{}, worker.InitContainers...), worker.Containers...) {
+	for _, c := range slices.Concat(worker.InitContainers, worker.Containers) {
 		switch c.Name {
 		case "pathways-worker":
 			if c.Image != "" {
@@ -308,7 +309,7 @@ func statusReadySlices(js *spsJobSetView, instanceCount int) string {
 func parseSPSHead(name string, head *spsPodSpecView, summary *spsInstanceSummary) error {
 	var rm spsContainerView
 	var foundRM bool
-	for _, c := range append(append([]spsContainerView{}, head.InitContainers...), head.Containers...) {
+	for _, c := range slices.Concat(head.InitContainers, head.Containers) {
 		switch {
 		case c.Name == "pathways-rm":
 			rm = c

@@ -109,7 +109,6 @@ func (g *GKEOrchestrator) buildSchedulingOptions(job orchestrator.JobDefinition,
 		SchedulingOptions: k8s.SchedulingOptions{
 			NodeAffinityLabels:  job.NodeConstraint,
 			Topology:            job.Topology,
-			Scheduler:           job.GKEScheduler,
 			IsDynamicSlicing:    isDynamicSlicing,
 			IsStaticSlicing:     isStaticSlicing,
 			MachineType:         job.MachineType,
@@ -168,7 +167,6 @@ func (g *GKEOrchestrator) PrepareManifestOptions(job orchestrator.JobDefinition,
 		TerminationGracePeriodSeconds: job.TerminationGracePeriodSeconds,
 		ServiceAccountName:            job.ServiceAccountName,
 		SchedulerName:                 strings.TrimSpace(job.GKEScheduler),
-		AwaitJobCompletion:            job.AwaitJobCompletion,
 		PriorityClassName:             job.PriorityClassName,
 		Topology:                      schedOpts.Topology,
 		Verbose:                       job.Verbose,
@@ -315,7 +313,7 @@ func (g *GKEOrchestrator) resolveReservationTolerations(machineType, reservation
 }
 
 func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType, consumptionModel, reservationName string, indent int) (string, error) {
-	tolerations := append([]corev1.Toleration(nil), k8s.GetTolerations(acceleratorType)...)
+	tolerations := slices.Clone(k8s.GetTolerations(acceleratorType))
 
 	switch consumptionModel {
 	case "spot":
@@ -547,7 +545,7 @@ func resolveExclusiveTopologyAnnotation(opts k8s.ManifestOptions) string {
 		return ""
 	}
 	if opts.NodesPerSlice <= 1 {
-		return "alpha.jobset.sigs.k8s.io/exclusive-topology: kubernetes.io/hostname"
+		return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + corev1.LabelHostname
 	}
 	return "alpha.jobset.sigs.k8s.io/exclusive-topology: " + k8s.GKENodePoolLabel
 }
@@ -607,7 +605,6 @@ func (g *GKEOrchestrator) prepareJobSetTemplateData(opts k8s.ManifestOptions, co
 		FullImageName:                 opts.FullImageName,
 		Command:                       command,
 		ResourcesYAML:                 resourcesYAML,
-		AcceleratorTypeLabel:          k8s.GenerateGKENodeSelectorLabel(opts.ComputeType),
 		NodeSelector:                  opts.NodeSelector,
 		Affinity:                      opts.Affinity,
 		PodFailurePolicy:              opts.PodFailurePolicy,

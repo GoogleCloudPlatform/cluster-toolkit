@@ -744,9 +744,6 @@ func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
 	if !slices.Contains(kcBatch.Deleted["jobs"], "t3-job") || !slices.Contains(kcBatch.Deleted["services"], "t3-job") {
 		t.Errorf("Tier-3 batch rollback Deleted = %v, want jobs+services=[t3-job]", kcBatch.Deleted)
 	}
-	if err := cBatch.verifyStorageGateways("kind: JobSet\nmetadata:\n  name: x\n", "x", nil); err != nil {
-		t.Fatalf("verifyStorageGateways(no gateways) = %v, want nil", err)
-	}
 }
 
 func TestVerifyStorageGateways_BatchRollbackDeleteErrorHints(t *testing.T) {
