@@ -133,7 +133,7 @@ steps:
             command: ["/bin/bash", "-c"]
             args:
             - |
-              set -x -e
+              set -x -e -o pipefail
               echo "\"test_file_path\": tools/cloud-build/daily-tests/builds/ml-gke.yaml"
               cd /workspace
 
@@ -190,7 +190,8 @@ steps:
                   yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, width=4096)
               ' "\$$SG_EXAMPLE"
 
-              IP=\$(curl ifconfig.me)
+              IP=\$(dig -4 TXT +short +tries=3 +time=5 o-o.myaddr.l.google.com @ns1.google.com | awk -F'"' 'NF>=3{print \$$2; exit}')
+              python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "\$$IP"
               sed -i "s|.*authorized_cidr:.*|  authorized_cidr: \$$IP/32|" \$$SG_EXAMPLE
               bash tools/add_ttl_label.sh \$$SG_EXAMPLE
 

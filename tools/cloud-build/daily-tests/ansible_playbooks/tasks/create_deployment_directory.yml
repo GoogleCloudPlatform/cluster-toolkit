@@ -36,6 +36,7 @@
   ansible.builtin.set_fact:
     deployment_vars_str: "--vars \"\\\"{{ cli_deployment_vars.items() | map('join', '=') | join('\\\"\" --vars \"\\\"') }}\\\"\""
   when: cli_deployment_vars is defined and cli_deployment_vars is mapping
+  no_log: "{{ no_log_deployment_vars | default(false) | bool }}"
 
 - name: Create Blueprint
   ansible.builtin.command: |
@@ -47,6 +48,7 @@
   args:
     creates: "{{ workspace }}/{{ deployment_name }}"
     chdir: "{{ workspace }}"
+  no_log: "{{ no_log_deployment_vars | default(false) | bool }}"
 
 - name: Compress Blueprint
   when: state_bucket | length > 0
