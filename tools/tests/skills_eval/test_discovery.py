@@ -292,6 +292,22 @@ class TestDiscovery(unittest.TestCase):
             _g("commit", "-m", "delete comm-del")
             self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
 
+            # Orphaned file under community/skills/rogue/ (no SKILL.md) is caught by --changed-from and fails lint.
+            _g("checkout", "-B", "comm-orphan", "main")
+            self._write(os.path.join(gr, "community", "skills", "rogue", "conftest.py"), "x = 1\n")
+            _g("add", "-A")
+            _g("commit", "-m", "add orphaned community conftest")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/rogue",), False))
+            p_orph = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
+            self.assertTrue(p_orph.returncode == 1 and "Missing SKILL.md" in p_orph.stdout, p_orph.stdout)
+
+            # Internal symlink inside a discovered skill's references/ is NOT returned as a standalone skill by discover_skills.
+            _g("checkout", "-B", "core-internal-sym", "main")
+            ref_target = self._write(os.path.join(gr, "skills", "core-a", "references", "guide.md"), "# Guide\n")
+            os.symlink(ref_target, os.path.join(gr, "skills", "core-a", "references", "alias.md"))
+            self.assertEqual([os.path.basename(p) for p in discover_skills(os.path.join(gr, "skills"))], ["core-a"])
+            os.remove(os.path.join(gr, "skills", "core-a", "references", "alias.md"))
+
             # Mutually exclusive flags exit 2; duplicate name across roots fails lint.
             self.assertEqual(_rcli("--repo-root", gr, "--all", "--core-only", "--community-only").returncode, 2)
             _make_skill(os.path.join(gr, "community", "skills"), "core-a", "name: core-a\ndescription: Dup.\nmetadata:\n  author: '@alice'")
