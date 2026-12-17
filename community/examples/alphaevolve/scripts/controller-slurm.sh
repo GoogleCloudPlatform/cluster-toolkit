@@ -357,7 +357,7 @@ stage_sif_image() {
 	img_key="$(resolve_image_key "${image_uri}" "${ar_token}")"
 	sif_path="${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif"
 	if [[ ! -f "${sif_path}" ]]; then
-		tmp_sif="${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.${BASHPID:-$$}"
+		tmp_sif="$(mktemp -u "${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.${HOSTNAME:-node}.XXXXXX")"
 		_STAGE_TMP_SIF="${tmp_sif}"
 		trap '[[ -n "${_STAGE_TMP_SIF}" ]] && rm -f "${_STAGE_TMP_SIF}"' EXIT
 		trap '[[ -n "${_STAGE_TMP_SIF}" ]] && rm -f "${_STAGE_TMP_SIF}"; exit 143' TERM
@@ -382,6 +382,7 @@ stage_sif_image() {
 		_STAGE_TMP_SIF=""
 		for old_sif in "${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-"*.sif; do
 			[[ -f "${old_sif}" && "${old_sif}" != "${sif_path}" ]] || continue
+			[[ "${old_sif##*/}" =~ ^${_USER_EXPERIMENT_NAME}-${role}-[0-9a-f]{16}\.sif$ ]] || continue
 			rm -f "${old_sif}"
 		done
 	else

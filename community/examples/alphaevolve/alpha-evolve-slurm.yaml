@@ -458,9 +458,8 @@ deployment_groups:
                   cp -f "${rpm_file}" "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" && mv -f "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" "${RPM_DIR}/${base}"
                   COPIED=1
                 done
-                if [[ "${COPIED}" -eq 1 ]]; then
+                if [[ "${COPIED}" -eq 1 ]] && dnf install -y --disablerepo="*" "${TMP_RPMS}"/*.rpm; then
                   touch "${RPM_DIR}/.done"
-                  dnf install -y --disablerepo="*" "${TMP_RPMS}"/*.rpm || dnf install -y apptainer
                 else
                   dnf install -y apptainer
                 fi
@@ -519,9 +518,8 @@ deployment_groups:
                   cp -f "${rpm_file}" "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" && mv -f "${RPM_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" "${RPM_DIR}/${base}"
                   COPIED=1
                 done
-                if [[ "${COPIED}" -eq 1 ]]; then
+                if [[ "${COPIED}" -eq 1 ]] && dnf install -y --disablerepo="*" "${TMP_RPMS}"/*.rpm; then
                   touch "${RPM_DIR}/.done"
-                  dnf install -y --disablerepo="*" "${TMP_RPMS}"/*.rpm || dnf install -y apptainer
                 else
                   dnf install -y apptainer
                 fi

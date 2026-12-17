@@ -4367,19 +4367,19 @@ blueprints:
     source: "git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/validate-experiment"
     settings: [accelerator_count, accelerator_type, cloud_build_dir, concurrency, evaluation_machine_type, evaluation_mode, evaluation_provisioning_model, example_dir, idle_timeout, max_duration, max_duration_seconds, max_programs_evaluated, max_programs_generated, model, num_samplers, poll_interval, repo_ref, repo_url, user_experiment_name]
   - id: artifact-repository
-    source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git"
+    source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git?ref=v0.9.0"
     settings: [format, location, project_id, repository_id]
   - id: evaluator-sa
     source: modules/project/service-account
     settings: [name, project_roles]
   - id: evaluator-bucket-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam?ref=v8.3.0"
     settings: [bindings, mode, storage_buckets]
   - id: evaluator-pubsub-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam?ref=v8.3.0"
     settings: [bindings, mode, project, pubsub_topics]
   - id: evaluator-sa-user-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/service_accounts_iam?ref=v8.3.0"
     settings: [bindings, mode, project, service_accounts]
   - id: cloud-build
     source: community/modules/container/cloud-build
@@ -4388,10 +4388,10 @@ blueprints:
     source: community/modules/project/pre-existing-project
     settings: [project_id]
   - id: experiment-subscription
-    source: "git::https://github.com/terraform-google-modules/terraform-google-pubsub.git"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-pubsub.git?ref=v8.9.1"
     settings: [create_topic, grant_token_creator, project_id, pull_subscriptions, topic]
   - id: subscription-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_subscriptions_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_subscriptions_iam?ref=v8.3.0"
     settings: [bindings, mode, project, pubsub_subscriptions]
   - id: stage-experiment-source
     source: community/modules/file-system/gcs-sync
@@ -4443,7 +4443,7 @@ blueprints:
     source: community/modules/project/service-agent
     settings: [project_id, service]
   - id: artifact-repository
-    source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git"
+    source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git?ref=v0.9.0"
     settings: [format, location, project_id, repository_id]
   - id: cloud-build-sa
     source: modules/project/service-account
@@ -4452,13 +4452,13 @@ blueprints:
     source: modules/project/service-account
     settings: [name, project_roles]
   - id: bucket-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam?ref=v8.3.0"
     settings: [bindings, mode, storage_buckets]
   - id: pubsubs
-    source: "git::https://github.com/terraform-google-modules/terraform-google-pubsub.git"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-pubsub.git?ref=v8.9.1"
     settings: [create_topic, grant_token_creator, project_id, topic]
   - id: pubsub-iam
-    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam"
+    source: "git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam?ref=v8.3.0"
     settings: [bindings, mode, project, pubsub_topics]
   - id: discovery-engine
     source: community/modules/ai/discovery-engine
