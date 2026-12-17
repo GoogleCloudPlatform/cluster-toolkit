@@ -15,6 +15,8 @@
 package gke
 
 import (
+	"context"
+	"errors"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
@@ -23,14 +25,12 @@ import (
 )
 
 func TestListEnvironments(t *testing.T) {
-	mockResponses := map[string][]shell.CommandResult{
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"gcloud container clusters list --project test-project": {
 			{ExitCode: 0, Stdout: `[{"name": "cluster-1", "location": "us-central1-a", "status": "RUNNING"}, {"name": "cluster-2", "location": "us-east1-b", "status": "STOPPED"}]`},
 		},
-	}
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
+	orc := newTestGKEOrchestrator(mockExec)
 
 	envs, err := orc.ListEnvironments(orchestrator.ListOptions{ProjectID: "test-project"})
 	if err != nil {
@@ -44,40 +44,90 @@ func TestListEnvironments(t *testing.T) {
 	if envs[0].Name != "cluster-1" || envs[0].Status != "RUNNING" {
 		t.Errorf("Unexpected environment status: %+v", envs[0])
 	}
+	if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != shell.DefaultCloudAPITimeout {
+		t.Errorf("ListEnvironments timeouts = %v, want [%v]", mockExec.Timeouts, shell.DefaultCloudAPITimeout)
+	}
+}
+
+func TestListEnvironments_Timeout(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters list --project test-project": {
+			{ExitCode: -1, Err: context.DeadlineExceeded},
+		},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+
+	_, err := orc.ListEnvironments(orchestrator.ListOptions{ProjectID: "test-project"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ListEnvironments() err = %v, want context.DeadlineExceeded", err)
+	}
 }
 
 func TestGetClusterInfo(t *testing.T) {
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project": {
-			{ExitCode: 0, Stdout: `{"name": "cluster-1", "location": "us-central1-a", "nodePools": [{"name": "pool-1", "config": {"machineType": "n2-standard-4"}, "count": 2, "status": "RUNNING"}]}`},
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters describe cluster-1 --location us-central1-a --project test-project --format=json": {
+			{ExitCode: 0, Stdout: `{"name": "cluster-1", "location": "us-central1-a", "nodePools": [{"name": "pool-1", "config": {"machineType": "n2-standard-4"}, "initialNodeCount": 2, "status": "RUNNING"}]}`},
 		},
-	}
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
+	orc := newTestGKEOrchestrator(mockExec)
 
 	info, err := orc.GetClusterInfo("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
 	if err != nil {
 		t.Fatalf("GetClusterInfo failed: %v", err)
 	}
 
-	if !strings.Contains(info, "NodePool: pool-1") {
-		t.Errorf("Info missing node pool name")
+	for _, want := range []string{"Cluster Resource Summary for: cluster-1", "Location: us-central1-a", "NodePool: pool-1", "MachineType: n2-standard-4", "Count: 2", "Status: RUNNING"} {
+		if !strings.Contains(info, want) {
+			t.Errorf("GetClusterInfo() missing %q in:\n%s", want, info)
+		}
 	}
-	if !strings.Contains(info, "MachineType: n2-standard-4") {
-		t.Errorf("Info missing machine type")
+	if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != shell.DefaultCloudAPITimeout {
+		t.Errorf("GetClusterInfo timeouts = %v, want [%v]", mockExec.Timeouts, shell.DefaultCloudAPITimeout)
 	}
 }
 
+func TestGetClusterInfo_RegionalFallbackAndTimeout(t *testing.T) {
+	t.Run("zonal 404 falls back to region", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe cluster-1 --location us-central1-a --project test-project --format=json": {
+				{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"},
+			},
+			"gcloud container clusters describe cluster-1 --location us-central1 --project test-project --format=json": {
+				{ExitCode: 0, Stdout: `{"name": "cluster-1", "location": "us-central1", "nodePools": [{"name": "gpu-pool", "config": {"machineType": "g2-standard-12"}, "initialNodeCount": 4, "status": "RUNNING"}]}`},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+
+		info, err := orc.GetClusterInfo("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
+		if err != nil {
+			t.Fatalf("GetClusterInfo() err = %v", err)
+		}
+		if !strings.Contains(info, "Location: us-central1") || !strings.Contains(info, "Count: 4") {
+			t.Errorf("GetClusterInfo() = %q, want regional location and Count: 4", info)
+		}
+	})
+
+	t.Run("timeout surfaces DeadlineExceeded", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe cluster-1 --location us-central1-a --project test-project --format=json": {
+				{ExitCode: -1, Err: context.DeadlineExceeded},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		_, err := orc.GetClusterInfo("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("GetClusterInfo() err = %v, want context.DeadlineExceeded", err)
+		}
+	})
+}
+
 func TestDescribeEnvironment(t *testing.T) {
-	mockResponses := map[string][]shell.CommandResult{
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project": {
 			{ExitCode: 0, Stdout: "yaml output of describe"},
 		},
-	}
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Executor = k8stest.NewMockExecutor(mockResponses)
 	})
+	orc := newTestGKEOrchestrator(mockExec)
 
 	desc, err := orc.DescribeEnvironment("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
 	if err != nil {
@@ -87,6 +137,47 @@ func TestDescribeEnvironment(t *testing.T) {
 	if desc != "yaml output of describe" {
 		t.Errorf("Expected 'yaml output of describe', got %q", desc)
 	}
+	if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != shell.DefaultCloudAPITimeout {
+		t.Errorf("DescribeEnvironment timeouts = %v, want [%v]", mockExec.Timeouts, shell.DefaultCloudAPITimeout)
+	}
+}
+
+func TestDescribeEnvironment_RegionalFallbackAndTimeout(t *testing.T) {
+	t.Run("zonal 404 falls back to region", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project --format=yaml": {
+				{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"},
+			},
+			"gcloud container clusters describe cluster-1 --location=us-central1 --project test-project --format=yaml": {
+				{ExitCode: 0, Stdout: "regional yaml output"},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+
+		desc, err := orc.DescribeEnvironment("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
+		if err != nil {
+			t.Fatalf("DescribeEnvironment() err = %v", err)
+		}
+		if desc != "regional yaml output" {
+			t.Errorf("DescribeEnvironment() = %q, want 'regional yaml output'", desc)
+		}
+		if len(mockExec.Timeouts) != 2 {
+			t.Errorf("DescribeEnvironment timeout calls = %d, want 2", len(mockExec.Timeouts))
+		}
+	})
+
+	t.Run("timeout surfaces DeadlineExceeded", func(t *testing.T) {
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project --format=yaml": {
+				{ExitCode: -1, Err: context.DeadlineExceeded},
+			},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		_, err := orc.DescribeEnvironment("cluster-1", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("DescribeEnvironment() err = %v, want context.DeadlineExceeded", err)
+		}
+	})
 }
 
 func TestListVolumes_PinsNamedCluster(t *testing.T) {

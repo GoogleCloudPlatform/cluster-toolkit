@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
 	"hpc-toolkit/pkg/config"
@@ -383,17 +384,36 @@ func validateEnvFlags(envs []string) error {
 }
 
 func parseDurationToSeconds(dStr string, flagName string) (int, error) {
-	d, err := time.ParseDuration(dStr)
-	if err == nil {
-		return int(d.Seconds()), nil
+	trimmed := strings.TrimSpace(dStr)
+	if trimmed == "" {
+		return 0, fmt.Errorf("invalid duration format for %s: %q. Expected formats: 1h, 30m, 3600", flagName, dStr)
 	}
 
-	var seconds int
-	if _, err := fmt.Sscanf(dStr, "%d", &seconds); err == nil {
-		return seconds, nil
+	if d, err := time.ParseDuration(trimmed); err == nil {
+		if d < 0 {
+			return 0, fmt.Errorf("%s must be non-negative (got %q)", flagName, dStr)
+		}
+		if d%time.Second != 0 {
+			return 0, fmt.Errorf("%s must be a whole number of seconds (got %q)", flagName, dStr)
+		}
+		secs := d / time.Second
+		if secs > math.MaxInt32 {
+			return 0, fmt.Errorf("%s must be at most %d seconds (got %q)", flagName, math.MaxInt32, dStr)
+		}
+		return int(secs), nil
 	}
 
-	return 0, fmt.Errorf("invalid duration format for %s: %s. Expected formats: 1h, 30m, 3600", flagName, dStr)
+	seconds, err := strconv.Atoi(trimmed)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("%s must be between 0 and %d seconds (got %q)", flagName, math.MaxInt32, dStr)
+		}
+		return 0, fmt.Errorf("invalid duration format for %s: %s. Expected formats: 1h, 30m, 3600", flagName, dStr)
+	}
+	if err := validateNonNegativeInt32(flagName, seconds); err != nil {
+		return 0, err
+	}
+	return seconds, nil
 }
 
 const (

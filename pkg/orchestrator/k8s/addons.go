@@ -250,7 +250,7 @@ func (c *Client) pollJobSetWebhookEndpoints(startAttempt int, start time.Time, e
 			if time.Since(start)+jobSetWebhookPollInterval >= jobSetWebhookWaitTimeout {
 				break
 			}
-			time.Sleep(jobSetWebhookPollInterval)
+			c.Sleep(jobSetWebhookPollInterval)
 		}
 		ready, _, err := c.checkServiceEndpointsReady(jobSetNamespace, jobSetWebhookServiceName)
 		if err != nil && !errors.Is(err, errEndpointsUnreadable) {

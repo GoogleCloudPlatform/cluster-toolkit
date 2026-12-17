@@ -109,6 +109,7 @@ var (
 	}
 
 	gcloudHTTP404Pattern            = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
+	gcloudHTTP409Pattern            = regexp.MustCompile(`(?:^|[\s(:=])409(?:$|[\s),.:;}])`)
 	gcloudMetadataAuthStatusPattern = regexp.MustCompile(`(?:^|[\s(:=])(?:401|403|404)(?:$|[\s),.:;}])`)
 	gcloudMetadataAuthMarkers       = []string{
 		"not found",
@@ -319,11 +320,11 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	opts := buildGoogleAPIClientOptions(spec, getenv, c.extraOpts)
 	httpClient, endpoint, err := googlehttp.NewClient(context.Background(), opts...)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+		return nil, "", errors.Join(errGKEAPIFallbackToGCloud, err)
 	}
 	endpoint = normalizeAPIEndpoint(endpoint, spec.pathPrefix)
 	if endpoint == "" {
-		return nil, "", fmt.Errorf("%w: empty %s endpoint", errGKEAPIFallbackToGCloud, spec.apiLabel)
+		return nil, "", errors.Join(errGKEAPIFallbackToGCloud, fmt.Errorf("empty %s endpoint", spec.apiLabel))
 	}
 	httpClient = k8s.HTTPClientWithoutRedirects(httpClient)
 	c.httpClient = httpClient
@@ -443,7 +444,7 @@ func doGoogleRESTGetAttempt(ctx context.Context, httpClient *http.Client, reqURL
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		if isGKEAPIAuthFallbackError(err) {
-			return nil, false, fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+			return nil, false, errors.Join(errGKEAPIFallbackToGCloud, err)
 		}
 		return nil, isRetryableGoogleRESTErr(err), err
 	}
@@ -520,6 +521,14 @@ func isGCloudNotFound(stderr string) bool {
 	return gcloudHTTP404Pattern.MatchString(stderr) || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
 }
 
+func isGCloudAlreadyExists(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+		return false
+	}
+	return gcloudHTTP409Pattern.MatchString(stderr) || strings.Contains(lower, "already exists") || strings.Contains(lower, "already_exists")
+}
+
 func formatInProcessFallbackCause(err error) string {
 	if err == nil || err == errGKEAPIFallbackToGCloud {
 		return ""
@@ -528,9 +537,22 @@ func formatInProcessFallbackCause(err error) string {
 	if errors.As(err, &statusErr) {
 		return statusErr.Error()
 	}
-	msg := strings.TrimPrefix(err.Error(), errGKEAPIFallbackToGCloud.Error())
-	msg = strings.TrimLeft(msg, ":\n ")
-	return strings.TrimSpace(msg)
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var parts []string
+		for _, sub := range joined.Unwrap() {
+			if sub == nil || errors.Is(sub, errGKEAPIFallbackToGCloud) {
+				continue
+			}
+			if s := strings.TrimSpace(sub.Error()); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	if errors.Is(err, errGKEAPIFallbackToGCloud) {
+		return ""
+	}
+	return strings.TrimSpace(err.Error())
 }
 
 // isGCloudExecUnavailable reports whether gcloud failed to spawn (excluding timeouts and signal-killed

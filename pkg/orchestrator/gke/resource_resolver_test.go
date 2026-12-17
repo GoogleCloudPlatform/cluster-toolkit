@@ -3463,3 +3463,141 @@ func TestCalculateAllocatableMemoryBytes(t *testing.T) {
 		})
 	}
 }
+
+func newAttachedGPUTestOrchestrator(pools []gkeJobNodePool, mt *compute.MachineType) *GKEOrchestrator {
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.projectID = "test-project"
+	orc.clusterZones = []string{"us-central1-a"}
+	orc.clusterDesc.NodePools = pools
+	orc.machineTypeClient = &MockMachineTypeClient{MT: mt}
+	return orc
+}
+
+func TestAttachedGPU_NodeSelectorAndResourceLimits(t *testing.T) {
+	t.Parallel()
+	n1MT := &compute.MachineType{Name: "n1-standard-8", GuestCpus: 8, MemoryMb: 30720}
+	orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+		{
+			Name:             "t4-np",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-8",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}},
+			},
+		},
+	}, n1MT)
+	job := orchestrator.JobDefinition{ComputeType: "nvidia-tesla-t4", ClusterLocation: "us-central1-a"}
+	if err := orc.prepareClusterMetadata(&job); err != nil {
+		t.Fatalf("prepareClusterMetadata() err = %v", err)
+	}
+	profile, _, _, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements() err = %v", err)
+	}
+	if profile.IsCPUMachine || job.MachineType != "n1-standard-8" {
+		t.Fatalf("got IsCPUMachine=%v MachineType=%q, want false and n1-standard-8", profile.IsCPUMachine, job.MachineType)
+	}
+	nsYAML, err := orc.buildNodeSelectorWithProfile(gkeSchedulingOptions{
+		SchedulingOptions: k8s.SchedulingOptions{MachineType: job.MachineType},
+	}, job, profile)
+	if err != nil {
+		t.Fatalf("buildNodeSelectorWithProfile() err = %v", err)
+	}
+	if !strings.Contains(nsYAML, "cloud.google.com/gke-accelerator: nvidia-tesla-t4") {
+		t.Errorf("nodeSelector YAML missing attached GPU label:\n%s", nsYAML)
+	}
+	cpu, mem, gpu, tpu, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+		ComputeType:     job.ComputeType,
+		MachineType:     job.MachineType,
+		ClusterLocation: job.ClusterLocation,
+	}, profile)
+	if err != nil {
+		t.Fatalf("calculateResourceLimits() err = %v", err)
+	}
+	if gpu != "2" || cpu != "" || mem != "" || tpu != "" {
+		t.Errorf("calculateResourceLimits() = (cpu=%q, mem=%q, gpu=%q, tpu=%q), want gpu=%q only", cpu, mem, gpu, tpu, "2")
+	}
+}
+
+func TestAttachedGPU_PrefersActivePoolAndRejectsGuestCPUFallback(t *testing.T) {
+	t.Parallel()
+	n1MT := &compute.MachineType{Name: "n1-standard-8", GuestCpus: 8, MemoryMb: 30720}
+
+	t.Run("prefers active pool and matches requested accelerator", func(t *testing.T) {
+		t.Parallel()
+		orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+			{
+				Name:             "inactive-t4",
+				InitialNodeCount: 0,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+				},
+			},
+			{
+				Name:             "v100-np",
+				InitialNodeCount: 1,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-v100", AcceleratorCount: "1"}},
+				},
+			},
+			{
+				Name:             "active-t4",
+				InitialNodeCount: 2,
+				Config: gkeNodePoolConfig{
+					MachineType:  "n1-standard-8",
+					Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}},
+				},
+			},
+		}, n1MT)
+		_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "NVIDIA-TESLA-T4",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+		}, k8s.JobProfile{})
+		if err != nil || gpu != "2" {
+			t.Fatalf("calculateResourceLimits() = (gpu=%q, err=%v), want 2 from active T4 pool", gpu, err)
+		}
+	})
+
+	t.Run("fails instead of falling back to GuestCpus when no accelerator metadata exists", func(t *testing.T) {
+		t.Parallel()
+		orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+			{Name: "cpu-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n1-standard-8"}},
+		}, n1MT)
+		_, _, _, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+			ComputeType:     "nvidia-tesla-t4",
+			MachineType:     "n1-standard-8",
+			ClusterLocation: "us-central1-a",
+		}, k8s.JobProfile{})
+		if err == nil || !strings.Contains(err.Error(), "failed to determine accelerator capacity") {
+			t.Fatalf("calculateResourceLimits() err = %v, want missing accelerator capacity error", err)
+		}
+	})
+}
+
+func TestAttachedGPU_PreservesBuiltInGPUShape(t *testing.T) {
+	t.Parallel()
+	g2MT := &compute.MachineType{
+		Name:         "g2-standard-12",
+		GuestCpus:    12,
+		MemoryMb:     49152,
+		Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 1, GuestAcceleratorType: "nvidia-l4"}},
+	}
+	orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+		{Name: "l4-np", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "g2-standard-12"}},
+	}, g2MT)
+	label, isTPU, isGPU, err := orc.resolveNodeSelectorAccelerator(orchestrator.JobDefinition{
+		ComputeType: "nvidia-l4", MachineType: "g2-standard-12", ClusterLocation: "us-central1-a",
+	}, k8s.JobProfile{})
+	if err != nil || label != "nvidia-l4" || isTPU || !isGPU {
+		t.Fatalf("resolveNodeSelectorAccelerator() = (%q, tpu=%v, gpu=%v, %v)", label, isTPU, isGPU, err)
+	}
+	_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+		ComputeType: "nvidia-l4", MachineType: "g2-standard-12", ClusterLocation: "us-central1-a",
+	}, k8s.JobProfile{})
+	if err != nil || gpu != "1" {
+		t.Fatalf("calculateResourceLimits() = (gpu=%q, err=%v), want 1", gpu, err)
+	}
+}

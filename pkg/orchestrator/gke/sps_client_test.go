@@ -15,6 +15,7 @@
 package gke
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
@@ -1647,4 +1649,78 @@ func TestRunSPSWorkloadLocally_TemplateErrorDoesNotMutateKueue(t *testing.T) {
 	if h.sawKueueLookup() || len(h.appliedKinds) != 0 {
 		t.Errorf("template failure on local SPS path must not query or mutate Kueue (sawKueueLookup=%v, appliedKinds=%v)", h.sawKueueLookup(), h.appliedKinds)
 	}
+}
+
+func TestKeepPortForwardAliveWith_BackoffAndCap(t *testing.T) {
+	t.Run("exponential backoff capped at max and stops at consecutive failure cap", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleeps []time.Duration
+		restarts := 0
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		keepPortForwardAliveWith(
+			context.Background(),
+			func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			func(context.Context) (func() error, error) {
+				restarts++
+				return func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") }, nil
+			},
+			func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				now = now.Add(d)
+				return nil
+			},
+			func() time.Time { return now },
+			500*time.Millisecond, 10*time.Second, 5*time.Second, 10,
+		)
+		restore()
+		_, warnOut := snap()
+		wantSleeps := []time.Duration{
+			500 * time.Millisecond, 1 * time.Second, 2 * time.Second, 4 * time.Second,
+			8 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second,
+		}
+		if !slices.Equal(sleeps, wantSleeps) {
+			t.Errorf("sleeps = %v, want %v", sleeps, wantSleeps)
+		}
+		if restarts != 9 {
+			t.Errorf("restarts = %d, want 9 (10 total failures)", restarts)
+		}
+		if !strings.Contains(warnOut, "exited 10 consecutive times") {
+			t.Errorf("expected consecutive-failure warning, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("healthy run resets backoff and failure count", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleeps []time.Duration
+		runDurations := []time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 10 * time.Second, 100 * time.Millisecond}
+		idx := 0
+		waitFn := func() error {
+			if idx >= len(runDurations) {
+				cancel()
+				return nil
+			}
+			now = now.Add(runDurations[idx])
+			idx++
+			return nil
+		}
+		keepPortForwardAliveWith(
+			ctx,
+			waitFn,
+			func(context.Context) (func() error, error) { return waitFn, nil },
+			func(_ context.Context, d time.Duration) error {
+				sleeps = append(sleeps, d)
+				now = now.Add(d)
+				return nil
+			},
+			func() time.Time { return now },
+			500*time.Millisecond, 10*time.Second, 5*time.Second, 3,
+		)
+		wantSleeps := []time.Duration{500 * time.Millisecond, 1 * time.Second, 500 * time.Millisecond, 1 * time.Second}
+		if !slices.Equal(sleeps, wantSleeps) {
+			t.Errorf("sleeps = %v, want %v (reset after 10s healthy run)", sleeps, wantSleeps)
+		}
+	})
 }

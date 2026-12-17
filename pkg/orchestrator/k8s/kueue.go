@@ -1025,7 +1025,7 @@ func (c *Client) waitForKueueEndpoints() error {
 			if time.Since(start)+kueueEndpointPollInterval >= kueueEndpointWaitTimeout {
 				break
 			}
-			time.Sleep(kueueEndpointPollInterval)
+			c.Sleep(kueueEndpointPollInterval)
 		}
 		ready, _, err := c.checkServiceEndpointsReady(kueueNamespace, kueueWebhookService)
 		if err != nil && !errors.Is(err, errEndpointsUnreadable) {
@@ -1068,13 +1068,16 @@ func (c *Client) probeKueueWebhookReadiness() error {
 		return fmt.Errorf("failed to close probe manifest file: %w", err)
 	}
 
-	for i := 0; i < 20; i++ {
+	const maxWebhookProbes = 20
+	for i := 0; i < maxWebhookProbes; i++ {
+		if i > 0 {
+			c.Sleep(5 * time.Second)
+		}
 		res := c.Kubectl("apply", "-f", probeFile)
 		if res.ExitCode == 0 {
 			logging.Info("Kueue webhook is fully operational.")
 			return nil
 		}
-		time.Sleep(5 * time.Second)
 	}
 
 	return fmt.Errorf("timed out waiting for Kueue webhook to become operational")
@@ -1299,7 +1302,7 @@ func (c *Client) findTargetWorkloadForKind(ns, workloadName string, timeout time
 		if timeout <= 0 || time.Now().After(deadline) {
 			break
 		}
-		directAwaitSleep(pollInterval)
+		c.Sleep(pollInterval)
 	}
 
 	warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)

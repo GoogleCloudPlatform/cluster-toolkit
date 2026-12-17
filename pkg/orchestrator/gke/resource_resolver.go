@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -348,12 +349,75 @@ func (g *GKEOrchestrator) calculateResourceLimits(opts k8s.ManifestOptions, prof
 	return cpuLim, memLim, gpuLim, tpuLim, nil
 }
 
+func matchPoolAttachedAccelerator(np gkeJobNodePool, computeType, machineType string) (string, int, bool) {
+	if isSystemPool(np) || len(np.Config.Accelerators) == 0 {
+		return "", 0, false
+	}
+	if machineType != "" && !strings.EqualFold(np.Config.MachineType, machineType) {
+		return "", 0, false
+	}
+	target := strings.TrimSpace(computeType)
+	matchAny := target == "" || strings.EqualFold(target, np.Config.MachineType)
+	for _, acc := range np.Config.Accelerators {
+		accType := strings.TrimSpace(acc.AcceleratorType)
+		if accType == "" || (!matchAny && !strings.EqualFold(accType, target)) {
+			continue
+		}
+		if n, err := acc.AcceleratorCount.Int64(); err == nil && n > 0 {
+			return accType, int(n), true
+		}
+	}
+	return "", 0, false
+}
+
+// attachedPoolAccelerator resolves the attached accelerator type and per-node count from
+// cluster node pool metadata when a job targets an attached-GPU pool (e.g. n1-standard-8 + nvidia-tesla-t4).
+// Active pools (node count > 0) are preferred over zero-node pools.
+func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string) (string, int, bool) {
+	var fallbackType string
+	var fallbackCount int
+	for _, np := range g.clusterDesc.NodePools {
+		accType, count, ok := matchPoolAttachedAccelerator(np, computeType, machineType)
+		if !ok {
+			continue
+		}
+		if g.getNodeCount(np) > 0 {
+			return accType, count, true
+		}
+		if fallbackType == "" {
+			fallbackType, fallbackCount = accType, count
+		}
+	}
+	if fallbackType != "" {
+		return fallbackType, fallbackCount, true
+	}
+	return "", 0, false
+}
+
+func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions, mapped string) (int, string, error) {
+	cap, err := g.FetchMachineCapabilities(opts.MachineType, opts.ClusterLocation)
+	if err != nil {
+		return 0, mapped, fmt.Errorf("failed to resolve machine type %s: %w", opts.MachineType, err)
+	}
+	if len(cap.Accelerators) > 0 {
+		return cap.Accelerators[0].Count, mapped, nil
+	}
+	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType); ok {
+		lowerMapped := strings.ToLower(mapped)
+		if !strings.Contains(lowerMapped, "nvidia") && !strings.Contains(lowerMapped, "tpu") {
+			mapped = attachedType
+		}
+		return attachedCount, mapped, nil
+	}
+	return 0, mapped, fmt.Errorf("failed to determine accelerator capacity for machine type %s", opts.MachineType)
+}
+
 func (g *GKEOrchestrator) calculateGCPMachineResourceLimits(opts k8s.ManifestOptions, mapped string) (cpu, mem, gpu, tpu string, err error) {
 	machineName := opts.MachineType
 
-	count, err := g.FetchMachineCapacity(machineName, opts.ClusterLocation)
+	count, mapped, err := g.resolveAcceleratorLimitCount(opts, mapped)
 	if err != nil {
-		return "", "", "", "", fmt.Errorf("failed to resolve machine type %s: %w", machineName, err)
+		return "", "", "", "", err
 	}
 
 	if count > 0 {
@@ -914,7 +978,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 			job.Topology = topo
 			normTopo = topo
 		} else {
-			if !strings.Contains(err.Error(), "invalid accelerator type format") {
+			if !errors.Is(err, hardware.ErrInvalidAcceleratorTypeFormat) {
 				return "", false, err
 			}
 		}

@@ -192,7 +192,8 @@ func (c *Client) Getenv() func(string) string {
 	return os.Getenv
 }
 
-func (c *Client) sleep(d time.Duration) {
+// Sleep pauses for d, using SleepFunc when configured for hermetic testing.
+func (c *Client) Sleep(d time.Duration) {
 	if c.SleepFunc != nil {
 		c.SleepFunc(d)
 		return
@@ -201,7 +202,11 @@ func (c *Client) sleep(d time.Duration) {
 }
 
 func (c *Client) IsEnvTruthy(key string) bool {
-	v, _ := shell.ParseBoolEnv(c.Getenv()(key))
+	raw := c.Getenv()(key)
+	v, ok := shell.ParseBoolEnv(raw)
+	if !ok && strings.TrimSpace(raw) != "" {
+		logging.Warn("Ignoring unrecognized boolean value %q for %s (expected 1/true/yes/on or 0/false/no/off)", raw, key)
+	}
 	return v
 }
 

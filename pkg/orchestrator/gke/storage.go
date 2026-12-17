@@ -968,6 +968,7 @@ func lazyProjectGrants(ctx context.Context, client storagePreflightClient, resol
 	return sync.OnceValue(func() map[string]bool {
 		bindings, err := client.projectIAMBindings(ctx, projectID)
 		if err != nil {
+			logging.Warn("Storage profile pre-flight: could not read project IAM policy for %q (%v); skipping project-level IAM checks.", projectID, err)
 			return nil
 		}
 		return grantedAgentPermissions(ctx, resolve, bindings, agent)

@@ -17,6 +17,7 @@ package hardware
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -303,11 +304,18 @@ func GetCandidatesForShorthand(shorthand string) []string {
 	return slices.Compact(candidates)
 }
 
+var (
+	// ErrInvalidAcceleratorTypeFormat reports that a compute type string is not in prefix-suffix shorthand form.
+	ErrInvalidAcceleratorTypeFormat = errors.New("invalid accelerator type format")
+	// ErrUnknownTopologyFamily reports that a TPU machine type is recognized as a TPU but not in any 2D/3D family table.
+	ErrUnknownTopologyFamily = errors.New("topology family is unknown")
+)
+
 func parseShorthand(accelaratorType string) (size int, err error) {
 	norm := strings.ToLower(strings.TrimSpace(accelaratorType))
 	_, suffix, ok := strings.Cut(norm, "-")
 	if !ok || strings.Contains(suffix, "-") {
-		return 0, fmt.Errorf("invalid accelerator type format for topology resolution: %s (expected prefix-suffix)", accelaratorType)
+		return 0, fmt.Errorf("%w for topology resolution: %s (expected prefix-suffix)", ErrInvalidAcceleratorTypeFormat, accelaratorType)
 	}
 	if strings.HasPrefix(norm, "tpu7x") {
 		return 0, fmt.Errorf("for TPU7x, topology should be passed explicitly via --topology flag. It cannot be passed as chip count via compute-type as a suffix (%q). Please use --topology=AxBxC", accelaratorType)
@@ -402,7 +410,7 @@ func ValidateHardwareRequest(machineType, topology string) error {
 	} else if matchesTPUFamily(machineType, valid3DTPUFamilies) {
 		return Validate3DTopology(topology, machineType, false)
 	} else {
-		return fmt.Errorf("TPU type %q is recognized but its topology family is unknown; please report a bug to the toolkit maintainers", machineType)
+		return fmt.Errorf("TPU type %q is recognized but its %w; please report a bug to the toolkit maintainers", machineType, ErrUnknownTopologyFamily)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 
@@ -450,5 +451,39 @@ func TestConfigureK8sContextClearsProbedClientAndResetSubmissionClearsGVRCache(t
 	c.ResetSubmissionState()
 	if _, _, gvFetched := c.gvrCache.lookup(gvk); gvFetched {
 		t.Errorf("ResetSubmissionState did not clear gvrCache")
+	}
+}
+
+func TestClient_IsEnvTruthyWarnsOnInvalidValue(t *testing.T) {
+	env := map[string]string{
+		"VALID_TRUE":  "true",
+		"VALID_FALSE": "0",
+		"EMPTY":       "",
+		"TYPO":        "tru",
+	}
+	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	c.Connectivity = &ConnectivityChecker{Getenv: func(k string) string { return env[k] }}
+
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	if !c.IsEnvTruthy("VALID_TRUE") {
+		t.Errorf("IsEnvTruthy(VALID_TRUE) = false, want true")
+	}
+	if c.IsEnvTruthy("VALID_FALSE") || c.IsEnvTruthy("EMPTY") {
+		t.Errorf("IsEnvTruthy(VALID_FALSE/EMPTY) = true, want false")
+	}
+	_, warnOut := snap()
+	if warnOut != "" {
+		t.Errorf("unexpected warning on valid/empty values: %q", warnOut)
+	}
+
+	if c.IsEnvTruthy("TYPO") {
+		t.Errorf("IsEnvTruthy(TYPO) = true, want false")
+	}
+	restore()
+	_, warnOut = snap()
+	if !strings.Contains(warnOut, `unrecognized boolean value "tru" for TYPO`) {
+		t.Errorf("expected warning for TYPO, got:\n%s", warnOut)
 	}
 }

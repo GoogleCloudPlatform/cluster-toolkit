@@ -161,7 +161,9 @@ var getADCSetupCommandFunc = getADCSetupCommand
 
 // getADCSetupCommand checks if Application Default Credentials are valid and returns the setup command if not.
 func getADCSetupCommand() string {
-	creds, err := google.FindDefaultCredentials(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+	ctx, cancel := context.WithTimeout(context.Background(), shell.DefaultCloudAPITimeout)
+	defer cancel()
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/cloud-platform")
 	if err != nil {
 		return "gcloud auth application-default login"
 	}

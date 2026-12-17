@@ -432,6 +432,8 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	}
 	if len(cap.Accelerators) > 0 {
 		accelLabel = cap.Accelerators[0].Type
+	} else if attachedType, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType); ok {
+		accelLabel = attachedType
 	}
 	isTPU = config.IsTPU(job.MachineType)
 	isGPU = !isTPU

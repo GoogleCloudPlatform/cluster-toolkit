@@ -350,7 +350,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	canScaleFromZero := g.napEnabled || slices.ContainsFunc(coveredPools, func(np *gkeJobNodePool) bool {
 		return np.Autoscaling.Enabled && np.Autoscaling.MinNodeCount == 0
 	})
-	return waitForMTCDaemonSetReady(client, g.client.KubeContext, crName, uid, canScaleFromZero)
+	return g.waitForMTCDaemonSetReady(client, crName, uid, canScaleFromZero)
 }
 
 var (
@@ -383,7 +383,8 @@ func mtcDaemonSetNotReady(ds *unstructured.Unstructured, kubeContext, crName str
 
 // waitForMTCDaemonSetReady polls until all multitier driver pods are ready. As in the other
 // gcluster wait loops, a 403 skips the check and any other error is retried until the deadline.
-func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid string, canScaleFromZero bool) error {
+func (g *GKEOrchestrator) waitForMTCDaemonSetReady(client dynamic.Interface, crName, uid string, canScaleFromZero bool) error {
+	kubeContext := g.client.KubeContext
 	dsName := "multitier-driver-" + uid
 	dsClient := client.Resource(k8s.DaemonsetGVR).Namespace(mtcDriverNamespace)
 	deadline := time.Now().Add(mtcDaemonSetPollTimeout)
@@ -415,7 +416,7 @@ func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid
 			logging.Info("Waiting up to %s for MTC driver DaemonSet %s/%s to become ready...", mtcDaemonSetPollTimeout, mtcDriverNamespace, dsName)
 			loggedWait = true
 		}
-		time.Sleep(mtcDaemonSetPollInterval)
+		g.client.Sleep(mtcDaemonSetPollInterval)
 	}
 }
 

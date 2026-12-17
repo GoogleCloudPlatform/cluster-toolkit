@@ -701,3 +701,32 @@ func TestInitialize_GCloudUnauthRegionalFallbackAndAuthenticated404(t *testing.T
 		}
 	})
 }
+
+func TestHandleGCloudDescribeExecOrAuthErr_MetadataServer403(t *testing.T) {
+	metadata403 := shell.CommandResult{
+		ExitCode: 1,
+		Stderr:   "ERROR: (gcloud.container.clusters.describe) Could not fetch URL http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+	}
+
+	t.Run("without in-process 403 reports unauth instead of roles/container.viewer", func(t *testing.T) {
+		inProcessErr := errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+		err := handleGCloudDescribeExecOrAuthErr(metadata403, "my-cluster", "'us-central1-a'", "my-project", inProcessErr)
+		if err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Errorf("metadata-server 403 misclassified as missing roles/container.viewer: %v", err)
+		}
+		if !strings.Contains(err.Error(), "computeMetadata") || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") {
+			t.Errorf("err = %v, want formatGCloudUnauthErr output with ADC cause and metadata stderr", err)
+		}
+	})
+
+	t.Run("with in-process 403 preserves roles/container.viewer guidance", func(t *testing.T) {
+		inProcessErr := errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusForbidden, Message: "forbidden"})
+		err := handleGCloudDescribeExecOrAuthErr(metadata403, "my-cluster", "'us-central1-a'", "my-project", inProcessErr)
+		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("err = %v, want roles/container.viewer permission error", err)
+		}
+	})
+}

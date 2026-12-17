@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
@@ -41,9 +42,8 @@ const MaxLogRequests = 10
 
 const maxDirectAwaitTimeout = 168 * time.Hour
 
-// directAwaitSleep sleeps between awaitWorkloadDirect and Kueue workload discovery poll attempts;
-// tests override it to avoid real-time waits.
-var directAwaitSleep = time.Sleep
+// errWorkloadNotFound is wrapped when a batch/v1 Job is absent or lacks the gcluster workload label.
+var errWorkloadNotFound = errors.New("not found in namespace")
 
 // workloadPodSelector returns the label selector matching the pods of a JobSet, or of a standalone batch/v1
 // Job when isBatchJob is set.
@@ -223,7 +223,7 @@ func isPermanentAwaitError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return IsForbiddenError(err) || IsNotFoundOrNoMatchError(err) || strings.Contains(strings.ToLower(err.Error()), "not found in namespace")
+	return IsForbiddenError(err) || IsNotFoundOrNoMatchError(err) || errors.Is(err, errWorkloadNotFound)
 }
 
 func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink string) error {
@@ -244,7 +244,7 @@ func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, job
 				logging.Warn("Transient error polling job '%s' status (%v); retrying until timeout...", workloadName, err)
 				warnedTransient = true
 			}
-			directAwaitSleep(pollInterval)
+			c.Sleep(pollInterval)
 			continue
 		}
 		if info.terminal() {
@@ -253,7 +253,7 @@ func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, job
 		if dur == 0 || time.Now().After(deadline) {
 			return c.formatDirectTimeoutError(ns, workloadName, info.isBatchJob)
 		}
-		directAwaitSleep(pollInterval)
+		c.Sleep(pollInterval)
 	}
 }
 
@@ -449,19 +449,19 @@ func (c *Client) getBatchJobInfo(ns, name string) (jobSetInfo, error) {
 	res := c.Kubectl("get", "job", name, "-n", ns, "-o", "json", KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		if rawErr := KubectlOutputError(res); rawErr != nil && IsNotFoundOrNoMatchError(rawErr) {
-			return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+			return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 		}
 		return jobSetInfo{}, kubectlCommandError(fmt.Sprintf("failed to read status of job '%s'", name), res)
 	}
 	if strings.TrimSpace(res.Stdout) == "" {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+		return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 	}
 	var jobObj batchv1.Job
 	if err := json.Unmarshal([]byte(res.Stdout), &jobObj); err != nil {
 		return jobSetInfo{}, fmt.Errorf("failed to parse batch/v1 Job '%s': %w", name, err)
 	}
 	if jobObj.Labels[WorkloadLabel] != name {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+		return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 	}
 	return parseBatchJobInfo(jobObj), nil
 }
@@ -1065,7 +1065,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	cmdArgs := buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			c.sleep(c.logsRetryInterval())
+			c.Sleep(c.logsRetryInterval())
 		}
 		res = c.Kubectl(cmdArgs...)
 		if res.ExitCode == 0 {
@@ -1176,7 +1176,7 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	selector := workloadPodSelector(jobsetName, info.isBatchJob)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			c.sleep(c.logsRetryInterval())
+			c.Sleep(c.logsRetryInterval())
 		}
 		pods, streams, done, err := c.pollJobPodsOnce(ns, jobsetName, &selector, &info)
 		if err != nil || done {

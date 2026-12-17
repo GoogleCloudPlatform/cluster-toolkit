@@ -2817,10 +2817,18 @@ func TestProjectLevelGrantSatisfiesBucketCheck(t *testing.T) {
 }
 
 func TestProjectLevelGrantsFailOpen(t *testing.T) {
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
 	client := &fakePreflightClient{projectBindingsErr: fmt.Errorf("permission denied")}
 	grants := lazyProjectGrants(context.Background(), client, newRoleResolver(client), "proj", "agent@example.com")
 	if got := grants(); len(got) != 0 {
 		t.Errorf("lazyProjectGrants() = %v, want an empty set when the policy cannot be read", got)
+	}
+	restore()
+	_, warnOut := snap()
+	if !strings.Contains(warnOut, "could not read project IAM policy") {
+		t.Errorf("expected project IAM policy warning, got:\n%s", warnOut)
 	}
 }
 

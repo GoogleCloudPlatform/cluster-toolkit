@@ -585,6 +585,8 @@ func (g *GKEOrchestrator) startPortForward(pod, ns string, sigCh <-chan os.Signa
 	pipeDone := make(chan struct{})
 	go readForwardedPort(stdout, &errOut, portCh, pipeDone)
 
+	startTimer := time.NewTimer(30 * time.Second)
+	defer startTimer.Stop()
 	select {
 	case port, ok := <-portCh:
 		if !ok {
@@ -602,7 +604,7 @@ func (g *GKEOrchestrator) startPortForward(pod, ns string, sigCh <-chan os.Signa
 		<-pipeDone
 		_ = cmd.Wait()
 		return 0, nil, fmt.Errorf("interrupted while starting port-forward to %s", pod)
-	case <-time.After(30 * time.Second):
+	case <-startTimer.C:
 		cancel()
 		<-pipeDone
 		_ = cmd.Wait()
@@ -627,24 +629,69 @@ func readForwardedPort(r io.Reader, errOut *strings.Builder, portCh chan<- int, 
 	close(portCh)
 }
 
+const (
+	portForwardInitialBackoff    = 500 * time.Millisecond
+	portForwardMaxBackoff        = 10 * time.Second
+	portForwardHealthyRunWindow  = 5 * time.Second
+	portForwardMaxConsecFailures = 10
+)
+
 // keepPortForwardAlive restarts kubectl port-forward if it exits before ctx is cancelled (e.g. on Ctrl-C in pdb).
 func keepPortForwardAlive(ctx context.Context, cmd *exec.Cmd, pipeDone <-chan struct{}, kubeContext string, args []string, done chan<- struct{}) {
 	defer close(done)
 	<-pipeDone
-	for {
-		_ = cmd.Wait()
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
+	start := func(ctx context.Context) (func() error, error) {
+		next := exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(kubeContext, args)...)
+		if err := next.Start(); err != nil {
+			return nil, err
 		}
-		cmd = exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(kubeContext, args)...)
-		if err := cmd.Start(); err != nil {
+		return next.Wait, nil
+	}
+	keepPortForwardAliveWith(ctx, cmd.Wait, start, sleepWithContext, time.Now, portForwardInitialBackoff, portForwardMaxBackoff, portForwardHealthyRunWindow, portForwardMaxConsecFailures)
+}
+
+func keepPortForwardAliveWith(
+	ctx context.Context,
+	waitCurrent func() error,
+	startNext func(context.Context) (func() error, error),
+	sleepFn func(context.Context, time.Duration) error,
+	nowFn func() time.Time,
+	initialBackoff, maxBackoff, healthyWindow time.Duration,
+	maxConsecFailures int,
+) {
+	backoff := initialBackoff
+	consecFailures := 0
+	startedAt := nowFn()
+
+	for {
+		_ = waitCurrent()
+		if ctx.Err() != nil {
+			return
+		}
+		if nowFn().Sub(startedAt) >= healthyWindow {
+			backoff = initialBackoff
+			consecFailures = 0
+		} else {
+			consecFailures++
+			if consecFailures >= maxConsecFailures {
+				logging.Warn("kubectl port-forward exited %d consecutive times without staying healthy; stopping automatic restart", consecFailures)
+				return
+			}
+		}
+		if err := sleepFn(ctx, backoff); err != nil {
+			return
+		}
+		backoff = min(backoff*2, maxBackoff)
+
+		startedAt = nowFn()
+		nextWait, err := startNext(ctx)
+		if err != nil {
 			if ctx.Err() == nil {
 				logging.Warn("failed to restart kubectl port-forward: %v", err)
 			}
 			return
 		}
+		waitCurrent = nextWait
 	}
 }
 

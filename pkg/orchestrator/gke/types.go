@@ -143,39 +143,6 @@ type GKEOrchestrator struct {
 	resourcePolicyDescriber gceResourcePolicyDescriber
 }
 
-// Types for GetClusterInfo unmarshaling
-type gkeNodePool struct {
-	Name   string `json:"name"`
-	Config struct {
-		MachineType string `json:"machineType"`
-	} `json:"config"`
-	Count  int    `json:"count"`
-	Status string `json:"status"`
-}
-
-type gkeClusterDescribe struct {
-	Name      string        `json:"name"`
-	Location  string        `json:"location"`
-	NodePools []gkeNodePool `json:"nodePools"`
-}
-
-func (c gkeClusterDescribe) String() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Cluster Resource Summary for: %s\n", c.Name)
-	fmt.Fprintf(&sb, "Location: %s\n", c.Location)
-	sb.WriteString("------------------------------------------\n")
-	for _, np := range c.NodePools {
-		fmt.Fprintf(&sb, "NodePool: %s\n", np.Name)
-		fmt.Fprintf(&sb, "  MachineType: %s\n", np.Config.MachineType)
-		if np.Count > 0 {
-			fmt.Fprintf(&sb, "  Count: %d\n", np.Count)
-		}
-		fmt.Fprintf(&sb, "  Status: %s\n", np.Status)
-		sb.WriteString("\n")
-	}
-	return sb.String()
-}
-
 // gkeCloudMounts serves Filestore and Cloud Storage FUSE mounts on GKE. instancesCache keeps the Filestore
 // instance list for the StorageManager's lifetime; getFilestoreIP and filestoreClient, when set, replace the
 // Filestore API lookup.
@@ -314,6 +281,7 @@ type gkeJobNodePool struct {
 	Name             string              `json:"name"`
 	Config           gkeNodePoolConfig   `json:"config"`
 	InitialNodeCount int                 `json:"initialNodeCount"`
+	Status           string              `json:"status,omitempty"`
 	Locations        []string            `json:"locations,omitempty"`
 	Autoscaling      gkeAutoscaling      `json:"autoscaling"`
 	PlacementPolicy  *gkePlacementPolicy `json:"placementPolicy,omitempty"`
@@ -331,6 +299,8 @@ type gkeClusterAutoscaling struct {
 }
 
 type gkeCluster struct {
+	Name                        string                       `json:"name,omitempty"`
+	Location                    string                       `json:"location,omitempty"`
 	Locations                   []string                     `json:"locations"`
 	NodePools                   []gkeJobNodePool             `json:"nodePools"`
 	Autoscaling                 gkeClusterAutoscaling        `json:"autoscaling"`
@@ -340,6 +310,23 @@ type gkeCluster struct {
 	Endpoint             string                   `json:"endpoint,omitempty"`
 	MasterAuth           *gkeMasterAuth           `json:"masterAuth,omitempty"`
 	PrivateClusterConfig *gkePrivateClusterConfig `json:"privateClusterConfig,omitempty"`
+}
+
+func (c gkeCluster) String() string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Cluster Resource Summary for: %s\n", c.Name)
+	fmt.Fprintf(&sb, "Location: %s\n", c.Location)
+	sb.WriteString("------------------------------------------\n")
+	for _, np := range c.NodePools {
+		fmt.Fprintf(&sb, "NodePool: %s\n", np.Name)
+		fmt.Fprintf(&sb, "  MachineType: %s\n", np.Config.MachineType)
+		if np.InitialNodeCount > 0 {
+			fmt.Fprintf(&sb, "  Count: %d\n", np.InitialNodeCount)
+		}
+		fmt.Fprintf(&sb, "  Status: %s\n", np.Status)
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 type gkeMasterAuth struct {

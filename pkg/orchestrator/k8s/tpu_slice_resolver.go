@@ -123,7 +123,7 @@ func validateK8sTPUTopology(machineType, topology string) error {
 	if isTPUMachine(mt) {
 		if err := hardware.ValidateHardwareRequest(mt, topology); err != nil {
 			// Newer GCE TPU families not yet in config's static 2D/3D shape tables still pass TopologyRegex.
-			if !strings.Contains(err.Error(), "topology family is unknown") {
+			if !errors.Is(err, hardware.ErrUnknownTopologyFamily) {
 				return err
 			}
 		}

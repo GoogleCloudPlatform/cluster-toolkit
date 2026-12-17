@@ -17,14 +17,20 @@ package gke
 import (
 	"encoding/json"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/shell"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 )
 
 // ListEnvironments discovers all available target environments.
 func (g *GKEOrchestrator) ListEnvironments(opts orchestrator.ListOptions) ([]orchestrator.ClusterStatus, error) {
-	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "list", "--project", opts.ProjectID, "--format=json")
+	result := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "list", "--project", opts.ProjectID, "--format=json")
+	if err := shell.HandleExecError(result, "gcloud", fmt.Sprintf("timed out after %v while listing GKE clusters. Please check your network connection", shell.DefaultCloudAPITimeout)); err != nil {
+		return nil, err
+	}
 	if result.ExitCode != 0 {
 		return nil, fmt.Errorf("gcloud container clusters list failed: %s", result.Stderr)
 	}
@@ -39,26 +45,53 @@ func (g *GKEOrchestrator) ListEnvironments(opts orchestrator.ListOptions) ([]orc
 
 // GetClusterInfo shows summarized status of the current target cluster's resources.
 func (g *GKEOrchestrator) GetClusterInfo(name string, opts orchestrator.ListOptions) (string, error) {
-	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=json")
-	if result.ExitCode != 0 {
-		return "", fmt.Errorf("gcloud container clusters describe failed: %s", result.Stderr)
+	raw, _, err := g.describeGKECluster(name, opts.ClusterLocation, opts.ProjectID)
+	if err != nil {
+		return "", err
 	}
 
-	var cluster gkeClusterDescribe
-	if err := json.Unmarshal([]byte(result.Stdout), &cluster); err != nil {
+	var cluster gkeCluster
+	if err := json.Unmarshal(raw, &cluster); err != nil {
 		return "", fmt.Errorf("failed to unmarshal cluster describe: %w", err)
 	}
 
 	return cluster.String(), nil
 }
 
+func (g *GKEOrchestrator) runGCloudDescribeClusterYAML(clusterName, location, projectID string) shell.CommandResult {
+	return g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
+		"--location="+location,
+		"--project", projectID,
+		"--format=yaml")
+}
+
 // DescribeEnvironment details the specific environment exhaustively.
 func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.ListOptions) (string, error) {
-	result := g.client.Executor.ExecuteCommand("gcloud", "container", "clusters", "describe", name, "--location="+opts.ClusterLocation, "--project", opts.ProjectID, "--format=yaml")
-	if result.ExitCode != 0 {
+	loc := strings.TrimSpace(opts.ClusterLocation)
+	result := g.runGCloudDescribeClusterYAML(name, loc, opts.ProjectID)
+	if err := handleGCloudDescribeExecOrAuthErr(result, name, fmt.Sprintf("'%s'", loc), opts.ProjectID, nil); err != nil {
+		return "", err
+	}
+	if result.ExitCode == 0 {
+		return result.Stdout, nil
+	}
+	region := shell.ExtractRegion(loc)
+	if region == loc {
 		return "", fmt.Errorf("gcloud container clusters describe failed: %s", result.Stderr)
 	}
-	return result.Stdout, nil
+	logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", loc, region)
+	fallbackRes := g.runGCloudDescribeClusterYAML(name, region, opts.ProjectID)
+	if err := handleGCloudDescribeExecOrAuthErr(fallbackRes, name, fmt.Sprintf("fallback region '%s'", region), opts.ProjectID, nil); err != nil {
+		return "", err
+	}
+	if fallbackRes.ExitCode != 0 {
+		detail := result.Stderr
+		if !isGCloudNotFound(fallbackRes.Stderr) && strings.TrimSpace(fallbackRes.Stderr) != "" {
+			detail = fallbackRes.Stderr
+		}
+		return "", fmt.Errorf("gcloud container clusters describe failed in zone %s and fallback region %s: %s", loc, region, detail)
+	}
+	return fallbackRes.Stdout, nil
 }
 
 // ListVolumes discovers and lists available storage options (PVCs labeled ghpc_role=file-system).

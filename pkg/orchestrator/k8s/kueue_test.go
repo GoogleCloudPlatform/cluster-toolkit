@@ -2373,17 +2373,14 @@ func TestFindTargetWorkloadForKind_FailFastOnAuthErrors(t *testing.T) {
 		{name: "401 Unauthorized", err: apierrors.NewUnauthorized("token expired")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			origSleep := directAwaitSleep
-			directAwaitSleep = func(time.Duration) {
-				t.Fatalf("unexpected sleep on fail-fast auth error (%s)", tc.name)
-			}
-			t.Cleanup(func() { directAwaitSleep = origSleep })
-
 			kc := &k8stest.MockKubeClient{
 				Namespace: "ml",
 				Err:       tc.err,
 			}
 			orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			orc.SleepFunc = func(time.Duration) {
+				t.Fatalf("unexpected sleep on fail-fast auth error (%s)", tc.name)
+			}
 			orc.KubeClient = kc
 			_, err := orc.findTargetWorkloadForKind("ml", "my-job", 5*time.Second, false)
 			if !errors.Is(err, tc.err) {
@@ -2474,5 +2471,23 @@ func TestWaitForKueueWebhookFast_NilRolloutForbiddenFailsOpen(t *testing.T) {
 	}
 	if rolloutCalls != 1 {
 		t.Errorf("direct waitForKueueWebhookFast(nil) rollout calls = %d, want 1 (calls=%v)", rolloutCalls, mockExec.Calls)
+	}
+}
+
+func TestProbeKueueWebhookReadiness_SkipsFinalSleep(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"kubectl apply -f":  {{ExitCode: 1, Stderr: "connection refused"}},
+		"kubectl delete -f": {{ExitCode: 0}},
+	})
+	c := newMockedTestClient(mockExec)
+	sleeps := 0
+	c.SleepFunc = func(time.Duration) { sleeps++ }
+
+	err := c.probeKueueWebhookReadiness()
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for Kueue webhook") {
+		t.Fatalf("probeKueueWebhookReadiness() err = %v, want timeout error", err)
+	}
+	if sleeps != 19 {
+		t.Errorf("probeKueueWebhookReadiness() sleeps = %d, want 19 (no sleep after 20th failed attempt)", sleeps)
 	}
 }

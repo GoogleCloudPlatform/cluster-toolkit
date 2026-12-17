@@ -161,11 +161,10 @@ func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expect
 	resCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
 	if resCmd.ExitCode != 0 || resCmd.Err != nil {
 		stderr := k8s.CmdErrorText(resCmd)
-		stderrLower := strings.ToLower(stderr)
-		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
+		if isGCloudNotFound(stderr) {
 			return fmt.Errorf("reservation %q does not exist in zone %s (project %s)", name, zone, projectID)
 		}
-		if isPermissionDenied(stderrLower) {
+		if isPermissionDenied(stderr) {
 			logging.Warn("Permission denied querying reservation %q in zone %s (project %s): %s. Proceeding without reservation validation.", name, zone, projectID, stderr)
 			return nil
 		}
@@ -716,8 +715,7 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 	createRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
 	if createRes.ExitCode != 0 || createRes.Err != nil {
 		stderr := k8s.CmdErrorText(createRes)
-		stderrLower := strings.ToLower(stderr)
-		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
+		if isGCloudAlreadyExists(stderr) {
 			if cached := g.resourcePolicyCache[canonicalPolicyName].policy; cached != nil && !isMatchingStaticWorkloadPolicy(cached, topology) {
 				return fmt.Errorf("a resource policy named %q already exists in region %s with incompatible settings (type=%q, topology=%q, mode=%q); expected HIGH_THROUGHPUT, static auto-connected, and %s. Please remove or rename the existing policy, or specify an existing valid placement policy via --placement-policy",
 					canonicalPolicyName, region, cached.Type, cached.AcceleratorTopology, cached.AcceleratorTopologyMode, topology)

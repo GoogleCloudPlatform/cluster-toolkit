@@ -710,3 +710,39 @@ func TestGoogleRESTClient_DoesNotFollowRedirects(t *testing.T) {
 		t.Error("clientAndEndpointFor mutated injected *http.Client CheckRedirect in place")
 	}
 }
+
+func TestIsGCloudAlreadyExists(t *testing.T) {
+	cases := []struct {
+		name   string
+		stderr string
+		want   bool
+	}{
+		{"409 status", "ERROR: ResponseError: code=409, message=Conflict", true},
+		{"already exists phrase", "ERROR: The resource 'projects/p/regions/r/resourcePolicies/pol' already exists", true},
+		{"ALREADY_EXISTS code", "status: ALREADY_EXISTS", true},
+		{"number containing 409", "ERROR: project-4090 failed", false},
+		{"metadata server 409", "http://metadata.google.internal/computeMetadata/v1/token: 409", false},
+		{"unauthenticated", "You do not currently have an active account selected. (409)", false},
+		{"unrelated error", "ERROR: permission denied", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isGCloudAlreadyExists(tc.stderr); got != tc.want {
+				t.Errorf("isGCloudAlreadyExists(%q) = %v, want %v", tc.stderr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
+	if got := formatInProcessFallbackCause(nil); got != "" {
+		t.Errorf("nil = %q, want empty", got)
+	}
+	if got := formatInProcessFallbackCause(errGKEAPIFallbackToGCloud); got != "" {
+		t.Errorf("bare sentinel = %q, want empty", got)
+	}
+	joined := errors.Join(errGKEAPIFallbackToGCloud, errors.New("oauth2: token expired"))
+	if got := formatInProcessFallbackCause(joined); got != "oauth2: token expired" {
+		t.Errorf("joined = %q, want %q", got, "oauth2: token expired")
+	}
+}
