@@ -323,6 +323,58 @@ class TestValidateReadmeSnippets(unittest.TestCase):
             self.assertEqual(len(errs), 1)
             self.assertIn("failed to read file", errs[0])
 
+    def test_validate_community_skills_catalog_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            comm = os.path.join(tmpdir, "community", "skills")
+            os.makedirs(comm, exist_ok=True)
+            real_readme = os.path.join(tmpdir, "outside.md")
+            with open(real_readme, "w", encoding="utf-8") as f:
+                f.write("# Outside\n")
+            readme_link = os.path.join(comm, "README.md")
+            os.symlink(real_readme, readme_link)
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog({os.path.normpath(readme_link)})
+            self.assertEqual(len(errs), 1)
+            self.assertIn("symlink is not permitted", errs[0])
+
+            os.unlink(readme_link)
+            with open(readme_link, "w", encoding="utf-8") as f:
+                f.write("# Community Skills\n")
+            skill_dir = os.path.join(comm, "sym-skill")
+            os.makedirs(skill_dir, exist_ok=True)
+            skill_md_link = os.path.join(skill_dir, "SKILL.md")
+            os.symlink(os.path.join(tmpdir, "does-not-exist.md"), skill_md_link)
+            dir_link = os.path.join(comm, "dir-link")
+            os.symlink(tmpdir, dir_link)
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(
+                    {os.path.normpath(readme_link), os.path.normpath(skill_md_link)}
+                )
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("dir-link: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any("sym-skill/SKILL.md: symlink is not permitted" in e for e in errs))
+
+    def test_validate_markdown_links_ignores_tilde_and_four_backtick_fences(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            md_path = os.path.join(tmpdir, "README.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Example\n\n"
+                    "~~~markdown\n"
+                    "[fake](does-not-exist.md)\n"
+                    "~~~\n\n"
+                    "````markdown\n"
+                    "```yaml\n"
+                    "[also-fake](missing.md)\n"
+                    "```\n"
+                    "````\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli({os.path.normpath(md_path)})
+            self.assertEqual(errs, [])
+
     def test_validate_module_readme_snippets_checks_community_skills(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_md = os.path.join(tmpdir, "community", "skills", "partner-skill", "SKILL.md")

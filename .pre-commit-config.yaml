@@ -18,6 +18,7 @@ repos:
   rev: v1.86.0
   hooks:
   - id: terraform_fmt
+    exclude: ^community/skills/
   - id: terraform_tflint
     exclude: ^community/skills/
     args:
@@ -52,7 +53,7 @@ repos:
     language: golang
     additional_dependencies: [github.com/terraform-docs/terraform-docs@v0.24.0]
     types: [terraform]
-    exclude: (\.terraform|pkg\/.*$)|(tools/validate_configs/golden_copies/.*)
+    exclude: (\.terraform|pkg\/.*$)|(tools/validate_configs/golden_copies/.*)|^community/skills/
     pass_filenames: true
     require_serial: true
   - id: packer-readme
@@ -61,7 +62,7 @@ repos:
     language: golang
     additional_dependencies: [github.com/terraform-docs/terraform-docs@v0.24.0]
     files: ^.*\.pkr\.hcl$
-    exclude: (pkg\/.*$)|(tools/validate_configs/golden_copies/.*)
+    exclude: (pkg\/.*$)|(tools/validate_configs/golden_copies/.*)|^community/skills/
     pass_filenames: true
     require_serial: true
   - id: duplicate-diff
@@ -78,6 +79,7 @@ repos:
     language: python
     language_version: python3
     files: '.*\.tf$'
+    exclude: ^community/skills/
     pass_filenames: false
     require_serial: true
   - id: addlicense
@@ -246,6 +248,7 @@ repos:
     additional_dependencies: [golang.org/x/tools/cmd/goimports@v0.50.0]
     entry: goimports -l -w
     files: '\.go$'
+    exclude: ^community/skills/
 
   - id: go-cyclo
     name: go-cyclo
@@ -254,6 +257,7 @@ repos:
     entry: gocyclo
     args: [-over=13]
     files: '\.go$'
+    exclude: ^community/skills/
 
   - id: shfmt
     name: shfmt
@@ -267,9 +271,11 @@ repos:
   rev: v0.5.1
   hooks:
   - id: go-fmt
+    exclude: ^community/skills/
   - id: go-vet
     exclude: ^community/(cluster-health-check|goog-gpu-health-recovery|skills)/
   - id: go-mod-tidy
+    exclude: ^community/skills/
 # Disabled temporarily due to https://github.com/go-critic/go-critic/issues/1388
 # - repo: https://github.com/tekwizely/pre-commit-golang
 #   rev: v1.0.0-rc.1
@@ -280,6 +286,7 @@ repos:
   hooks:
   - id: golangci-lint
     entry: golangci-lint run --new-from-rev HEAD
+    exclude: ^community/skills/
 - repo: https://github.com/adrienverge/yamllint
   rev: v1.34.0
   hooks:
