@@ -206,8 +206,9 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 
 	instanceOrIP := parts[0]
 	share := strings.TrimLeft(parts[1], "/")
-	if share == "" {
-		return k8s.MountInfo{}, "", fmt.Errorf("invalid filestore mount %q: share name is missing. Expected format: filestore://<instance_or_ip>/<share_name>", src)
+
+	if err := sm.CheckNFSPVCreatePermission(pm.Src, job.DryRunManifest != ""); err != nil {
+		return k8s.MountInfo{}, "", err
 	}
 
 	cleanHost := strings.TrimPrefix(strings.TrimRight(instanceOrIP, "]"), "[")
@@ -219,8 +220,7 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 	}
 	capacityStr := fmt.Sprintf("%dGi", capacityGb)
 
-	pvcName := fmt.Sprintf("%s-%s-%s", filestoreGatewayPrefix, resolvedName, share)
-	pvcName = k8s.TruncatePVCName(k8s.SanitizePVCName(pvcName), k8s.MaxGeneratedPVCNameLength)
+	pvcName := filestoreGatewayPVCName(resolvedName, share)
 
 	params := k8s.NFSGatewayTemplateParams{
 		PVCName:               pvcName,
@@ -237,6 +237,18 @@ func (c *gkeCloudMounts) generateFilestoreResources(sm *k8s.StorageManager, pm k
 		return k8s.MountInfo{}, "", err
 	}
 	return info, pvYAML, nil
+}
+
+// filestoreGatewayPVCName preserves legacy gcluster-filestore-<instance>-<share> names when within
+// the DNS budget so existing bound gateways stay compatible, and falls back to ShortenWithDigest on truncation.
+func filestoreGatewayPVCName(resolvedName, share string) string {
+	prefix := filestoreGatewayPrefix + "-"
+	budget := k8s.MaxGeneratedPVCNameLength - len(prefix)
+	name := k8s.SanitizePVCName(resolvedName + "-" + share)
+	if len(name) > budget {
+		name = k8s.ShortenWithDigest(name, resolvedName+"/"+share, budget)
+	}
+	return k8s.SanitizePVCName(prefix + name)
 }
 
 // gcsFuseGatewayPVCName builds the deterministic PVC name for a (bucket, profile, spec) gateway.

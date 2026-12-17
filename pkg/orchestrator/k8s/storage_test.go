@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -868,4 +869,147 @@ func TestResetStorageCaches_PreservesClusterAPICaches(t *testing.T) {
 	if o.Inventory != inv || o.Addons != addons {
 		t.Errorf("resetStorageCaches() disturbed Inventory=%v or Addons=%+v", o.Inventory, o.Addons)
 	}
+}
+
+func TestCheckExistingGatewayPV_ClaimRef(t *testing.T) {
+	const pvName = "gcluster-nfs-10-0-0-1-export-abc123-default"
+	const pvcName = "gcluster-nfs-10-0-0-1-export-abc123"
+	delPVCmd := "kubectl delete pv " + pvName + " --ignore-not-found --wait=true --timeout=60s"
+
+	renderedYAML := `apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ` + pvName + `
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 1Ti
+  nfs:
+    path: /export
+    server: 10.0.0.1
+`
+
+	t.Run("matching claimRef succeeds", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"default","name":"`+pvcName+`"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		if err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected matching claimRef to pass, got: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		claimRef string
+		want     []string
+		forbid   []string
+	}{
+		{
+			name:     "different PVC same namespace",
+			claimRef: `"namespace":"default","name":"other-pvc"`,
+			want: []string{
+				"default/other-pvc",
+				"kubectl --context ctx-prod delete pvc other-pvc -n default",
+			},
+		},
+		{
+			name:     "same PVC different namespace",
+			claimRef: `"namespace":"other-ns","name":"` + pvcName + `"`,
+			want: []string{
+				"other-ns/" + pvcName,
+				"kubectl --context ctx-prod delete pvc " + pvcName + " -n other-ns",
+			},
+		},
+		{
+			name:     "claimRef with namespace only",
+			claimRef: `"namespace":"other-ns"`,
+			want: []string{
+				`namespace "other-ns" (empty claimRef.name)`,
+			},
+			forbid: []string{"delete pvc", "other-ns/"},
+		},
+		{
+			name:     "claimRef with name only",
+			claimRef: `"name":"other-pvc"`,
+			want: []string{
+				`PersistentVolumeClaim "other-pvc" (missing claimRef.namespace)`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+		{
+			name:     "claimRef with flag-like name omits delete pvc hint",
+			claimRef: `"namespace":"default","name":"--all"`,
+			want: []string{
+				`invalid spec.claimRef target "default"/"--all"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+		{
+			name:     "claimRef with shell metacharacters in namespace omits delete pvc hint",
+			claimRef: `"namespace":"bad;ns","name":"other-pvc"`,
+			want: []string{
+				`invalid spec.claimRef target "bad;ns"/"other-pvc"`,
+			},
+			forbid: []string{"delete pvc"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{`+tc.claimRef+`},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+			c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+			c.KubeClient = &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+			}
+			c.KubeContext = "ctx-prod"
+			sm := c.NewStorageManager(nil)
+			err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+			k8stest.AssertErrContains(t, err, append(tc.want,
+				"kubectl --context ctx-prod delete pv "+pvName,
+				`--mount "<pvc-name>;<dest>"`,
+			)...)
+			for _, f := range tc.forbid {
+				if strings.Contains(err.Error(), f) {
+					t.Fatalf("error %q must not contain %q", err.Error(), f)
+				}
+			}
+			if strings.Count(err.Error(), "default/"+pvcName) != 1 {
+				t.Fatalf("expected target claim default/%s to appear once, got: %v", pvcName, err)
+			}
+		})
+	}
+
+	t.Run("malformed non-string spec.claimRef fails closed", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`"},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"name":123,"namespace":"default"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Bound"}}`)
+		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false)
+		k8stest.AssertErrContains(t, err, "failed to parse existing gateway PV", "claimRef.name")
+	})
+
+	t.Run("Released PV with stale claimRef is still deleted and recreated", func(t *testing.T) {
+		pvObj := k8stest.UnstructuredFromJSON(t, `{"metadata":{"name":"`+pvName+`","labels":{"gcluster.google.com/managed-by":"cluster-toolkit"}},"spec":{"storageClassName":"","capacity":{"storage":"1Ti"},"claimRef":{"namespace":"other-ns","name":"old-pvc"},"nfs":{"path":"/export","server":"10.0.0.1"}},"status":{"phase":"Released"}}`)
+		exec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			delPVCmd: {{ExitCode: 0}},
+		})
+		c := newMockedTestClient(exec)
+		c.KubeClient = &k8stest.MockKubeClient{
+			Namespace: "default",
+			Objects:   map[string][]unstructured.Unstructured{"persistentvolumes": {pvObj}},
+		}
+		sm := c.NewStorageManager(nil)
+		if err := sm.CheckExistingGatewayPV(pvName, pvcName, "default", renderedYAML, false); err != nil {
+			t.Fatalf("expected Released PV to be recreated, got: %v", err)
+		}
+		if wantCalls := []string{delPVCmd}; !slices.Equal(exec.Calls, wantCalls) {
+			t.Fatalf("exec.Calls = %v, want %v", exec.Calls, wantCalls)
+		}
+	})
 }

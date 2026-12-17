@@ -487,16 +487,23 @@ func validateMountDest(vStr, src, dest string) error {
 	return nil
 }
 
+func formatHostBracketed(host string) string {
+	if strings.Contains(host, ":") && (!strings.HasPrefix(host, "[") || !strings.HasSuffix(host, "]")) {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func formatNFSExport(server, exportPath string) string {
+	return formatHostBracketed(server) + ":" + exportPath
+}
+
 func canonicalizeNFSMountSrc(src string) (string, error) {
 	server, share, err := parseNFSSource(src)
 	if err != nil {
 		return "", err
 	}
-	host := server
-	if strings.Contains(server, ":") {
-		host = "[" + server + "]"
-	}
-	return fmt.Sprintf("nfs://%s/%s", host, share), nil
+	return fmt.Sprintf("nfs://%s/%s", formatHostBracketed(server), share), nil
 }
 
 func resolveMountSourceAndSubPath(pm *ParsedMount) error {
