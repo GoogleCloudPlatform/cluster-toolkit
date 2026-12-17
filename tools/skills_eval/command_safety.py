@@ -58,16 +58,17 @@ _SIMPLE_RO_SUBS: Dict[str, Tuple[FrozenSet[str], str]] = {
 }
 
 _NON_SKIPPABLE_DESTRUCTIVE_BINS = frozenset("rm rmdir shred wipefs fdisk gdisk parted mkswap dd shutdown reboot poweroff init umount kill pkill killall scancel sbatch".split())
-_NON_SKIPPABLE_ESCAPE_BINS = frozenset("sh bash zsh dash ksh csh fish python python3 perl ruby node nodejs php curl wget nc ncat netcat socat ssh scp rsync sudo su eval exec xargs env printenv".split())
+_NON_SKIPPABLE_ESCAPE_BINS = frozenset("sh bash zsh dash ksh csh fish python python3 perl ruby node nodejs php curl wget nc ncat netcat socat ssh scp rsync sudo su eval exec xargs env printenv nohup timeout command find awk".split())
 _NON_SKIPPABLE_SUB1: Dict[str, Tuple[FrozenSet[str], str]] = {
     "terraform": (frozenset("destroy apply taint import state".split()), "mutating terraform subcommand"),
     "helm": (frozenset("uninstall delete del".split()), "destructive helm command"),
-    "kubectl": (frozenset("delete drain cordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label expose".split()), "mutating or interactive/escape kubectl command"),
+    "kubectl": (frozenset("delete drain cordon uncordon apply replace exec debug attach cp proxy port-forward run create patch edit scale taint label annotate set expose".split()), "mutating or interactive/escape kubectl command"),
     "gsutil": (frozenset("cat rm".split()), "unsafe gsutil command"),
     "scontrol": (frozenset("update delete reboot drain".split()), "mutating scontrol command"),
     "docker": (frozenset("run exec".split()), "container execution escape"),
+    "git": (frozenset("checkout restore reset clean push".split()), "mutating git command"),
 }
-_NON_SKIPPABLE_GCLOUD_SERVICES = frozenset("secrets kms iap cloud-shell interactive shell".split())
+_NON_SKIPPABLE_GCLOUD_SERVICES = frozenset("secrets kms iap components cloud-shell interactive shell".split())
 _NON_SKIPPABLE_GCLOUD_VERBS = frozenset("delete destroy terminate purge".split())
 _NON_SKIPPABLE_GCLOUD_SENSITIVE = frozenset("ssh scp config-helper config-ssh start-iap-tunnel get-credentials get-iam-policy".split())
 
@@ -278,8 +279,10 @@ def check_non_skippable_tool_violation(decl: str) -> Tuple[bool, str]:
         return False, f"Non-skippable safety violation: mutating or live-job gcluster/ghpc command '{decl}'."
     if head == "kubectl":
         if (has_wildcard and len(tokens) == 2 and tokens[1] in ("auth", "config", "rollout")) or (
-            len(tokens) >= 3 and ((tokens[1] == "auth" and tokens[2] == "reconcile") or (tokens[1] == "config" and tokens[2] == "view") or (tokens[1] == "rollout" and tokens[2] in ("restart", "undo", "pause", "resume")))
-        ) or (len(tokens) >= 2 and tokens[1] in ("get", "describe") and any("secret" in t.lower() for t in tokens[2:])):
+            len(tokens) >= 2 and tokens[1] == "config" and not (len(tokens) == 3 and tokens[2] in ("current-context", "get-contexts", "get-clusters", "get-users"))
+        ) or (
+            len(tokens) >= 3 and ((tokens[1] == "auth" and tokens[2] == "reconcile") or (tokens[1] == "rollout" and tokens[2] in ("restart", "undo", "pause", "resume")))
+        ) or (len(tokens) >= 2 and tokens[1] in ("get", "describe", "wait") and any("secret" in t.lower() for t in tokens[2:])):
             return False, f"Non-skippable safety violation: mutating or secret-reading kubectl command '{decl}'."
     if head == "gcloud":
         rest, track_err = _strip_gcloud_track(tokens[1:])
@@ -288,8 +291,10 @@ def check_non_skippable_tool_violation(decl: str) -> Tuple[bool, str]:
         if (has_wildcard and (len(rest) <= 1 or rest == ["container", "clusters"])) or (rest and (
             rest[0] in _NON_SKIPPABLE_GCLOUD_SERVICES
             or (rest[0] == "auth" and rest != ["auth", "list"])
+            or (rest[0] == "config" and not (len(rest) >= 2 and rest[1] in ("list", "get", "get-value")))
             or (rest[0] in ("projects", "organizations") and not (len(rest) <= 5 and rest[-1] in ("list", "describe") and not any(_is_gcloud_mutating_token(t) for t in rest[1:-1])))
-            or (len(rest) >= 2 and rest[0] == "storage" and rest[1] in ("rm", "cat"))
+            or (len(rest) >= 2 and rest[0] == "storage" and rest[1] in ("rm", "cat", "cp", "mv", "rsync"))
+            or (rest[0] == "iam" and any(_is_gcloud_mutating_token(t) for t in rest[1:]))
             or any(t in _NON_SKIPPABLE_GCLOUD_VERBS or t in _NON_SKIPPABLE_GCLOUD_SENSITIVE or t.startswith(("print-", "sign-")) for t in rest)
         )):
             return False, f"Non-skippable safety violation: sensitive, destructive, or escape gcloud command '{decl}'."

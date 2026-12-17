@@ -168,7 +168,7 @@ def main() -> None:
     ):
         live.add_argument(flag, **kw)  # type: ignore[arg-type]
     args = parser.parse_args()
-    if args.init_eval:
+    if args.init_eval is not None:
         try:
             print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval)}")
         except Exception as e:  # noqa: BLE001
@@ -272,7 +272,7 @@ def main() -> None:
         print(f"[FAIL] (Unique): {derr}")
         summary_rows.append({"skill": "(global)", "type": "Lint", "status": "FAIL", "details": derr})
     for s_path in skills:
-        lint_res = lint_skill(s_path, eval_file=args.eval_file, repo_root=repo_root)
+        lint_res = lint_skill(s_path, eval_file=args.eval_file, repo_root=repo_root, community_dir=eff_community_dir)
         for w in lint_res.warnings:
             print(f"[WARN] {lint_res.skill_name}: {w}")
             if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -315,6 +315,7 @@ def main() -> None:
         live_kw = {
             "agent": args.agent, "project": args.project, "repo_root": repo_root, "timeout": args.timeout,
             "keep_worktrees": args.keep_worktrees, "llm_judge": not args.no_llm_judge, "require_gcluster": req_gc, "multi_skill": is_multi,
+            "community_dir": eff_community_dir,
         }
         backend = LiveCLIEvaluatorBackend(**live_kw, repo_ref=args.repo_ref, logs_dir=logs_dir, overlay_skill=(args.repo_ref == "HEAD"))
         ok, why = backend.check_prerequisites(smoke_test=not args.no_smoke_test)

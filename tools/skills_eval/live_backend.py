@@ -358,11 +358,13 @@ class LiveCLIEvaluatorBackend:
         keep_worktrees: bool = False, logs_dir: Optional[str] = None, skill_path: Optional[str] = None,
         exec_fn: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, which_fn: Callable[[str], Optional[str]] = shutil.which,
         llm_judge: bool = True, ablate_skill: bool = False, overlay_skill: bool = False, require_gcluster: bool = True, multi_skill: bool = False,
+        community_dir: Optional[str] = None,
     ):
         if agent not in LIVE_AGENT_COMMANDS:
             raise ValueError(f"Unknown agent '{agent}'. Choose from: {', '.join(sorted(LIVE_AGENT_COMMANDS))}")
         self.agent, self.project, self.repo_ref, self.timeout = agent, project, repo_ref, timeout
         self.repo_root, self.skill_path = os.path.abspath(repo_root or REPO_ROOT), (os.path.abspath(skill_path) if skill_path else None)
+        self.community_dir = community_dir
         self.keep_worktrees, self.logs_dir, self.require_gcluster, self.multi_skill = keep_worktrees, logs_dir, require_gcluster, multi_skill
         self.llm_judge, self.ablate_skill, self.overlay_skill = llm_judge, ablate_skill, overlay_skill
         self._exec, self._which, self._manage_trust = exec_fn or self._default_exec, which_fn, (exec_fn is None and self.agent == "gemini")
@@ -694,11 +696,11 @@ class LiveCLIEvaluatorBackend:
 
     def _resolve_skill_rel_dir(self, skill_name: str, skill_path: Optional[str] = None) -> str:
         sp = skill_path or self.skill_path
-        return resolve_skill_rel_path(sp, repo_root=self.repo_root) if sp else f"skills/{skill_name}"
+        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir) if sp else f"skills/{skill_name}"
 
     def _is_community_skill(self, skill_path: Optional[str] = None) -> bool:
         sp = skill_path or self.skill_path
-        return bool(sp and is_community_skill_path(sp, repo_root=self.repo_root))
+        return bool(sp and is_community_skill_path(sp, repo_root=self.repo_root, community_dir=self.community_dir))
 
     def _overlay_skill_into_worktree(self, wt: str, skill_name: str, skill_path: Optional[str] = None) -> None:
         if self.ablate_skill:

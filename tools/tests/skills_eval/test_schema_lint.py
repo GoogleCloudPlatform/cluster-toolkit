@@ -535,6 +535,34 @@ class TestSchemaLint(unittest.TestCase):
         self.assertTrue(lint_skill(sc_cli_dir, repo_root=self.repo).passed and evaluate_skill(sc_cli_dir).passed)
         p_init2 = subprocess.run([sys.executable, run_eval_py, "--init-eval", sc_cli_dir], capture_output=True, text=True, check=False)
         self.assertEqual(p_init2.returncode, 2)
+        self.assertNotIn("force=True", p_init2.stderr)
+
+        # --init-eval rejects empty arg and refuses to write through a dangling EVAL.yaml symlink.
+        p_empty = subprocess.run([sys.executable, run_eval_py, "--init-eval", ""], capture_output=True, text=True, check=False)
+        self.assertEqual(p_empty.returncode, 2)
+        sym_ev_dir = _make_skill(os.path.join(self.repo, "skills"), "sym-ev", "name: sym-ev\ndescription: d.", eval_yaml=False)
+        dangling_target = os.path.join(self.repo, "should-not-be-created.yaml")
+        os.symlink(dangling_target, os.path.join(sym_ev_dir, "EVAL.yaml"))
+        with self.assertRaises(ValueError):
+            scaffold_eval_yaml(sym_ev_dir, force=True)
+        self.assertFalse(os.path.exists(dangling_target))
+
+        # CWD-relative --skill inside community/skills/ and custom --community-dir enforce community rules.
+        cwd_comm = _make_skill(os.path.join(self.repo, "community", "skills"), "cwd-comm", "name: cwd-comm\ndescription: Missing author.\nstatus: stable")
+        p_cwd = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "cwd-comm", "--lint-only"],
+            cwd=os.path.dirname(cwd_comm), capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_cwd.returncode == 1 and "metadata.author" in p_cwd.stdout, p_cwd.stdout)
+
+        custom_comm_root = os.path.join(self.repo, "partners")
+        custom_comm_skill = _make_skill(custom_comm_root, "partner-s", "name: partner-s\ndescription: Missing author.\nstatus: stable")
+        self.assertTrue(is_community_skill_path(custom_comm_skill, repo_root=self.repo, community_dir=custom_comm_root))
+        p_cust = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--community-dir", custom_comm_root, "--skill", custom_comm_skill, "--lint-only"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertTrue(p_cust.returncode == 1 and "metadata.author" in p_cust.stdout, p_cust.stdout)
 
         # Out-of-tree --skill copy matching an in-tree core skill name does not falsely collide.
         oot_copy = _make_skill(self.repo, "cluster-job-submit", "name: cluster-job-submit\ndescription: Out of tree copy.\nstatus: stable")

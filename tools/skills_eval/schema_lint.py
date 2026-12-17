@@ -143,25 +143,43 @@ def _is_truthy_blocked(val: Any) -> bool:
     return val.strip().lower() in ("true", "1", "yes") if isinstance(val, str) else bool(val)
 
 
-def resolve_skill_rel_path(skill_path: str, repo_root: Optional[str] = None) -> str:
+def _norm_parent_realpath(path: str) -> str:
+    ap = os.path.abspath(path)
+    parent = os.path.dirname(ap)
+    return os.path.join(os.path.realpath(parent), os.path.basename(ap)) if parent and parent != ap else os.path.realpath(ap)
+
+
+def resolve_skill_rel_path(skill_path: str, repo_root: Optional[str] = None, community_dir: Optional[str] = None) -> str:
     """Return normalized POSIX relative skill path ('skills/<name>' or 'community/skills/<name>')."""
-    norm, name = os.path.normpath(skill_path), os.path.basename(os.path.normpath(skill_path))
-    eff_root = os.path.abspath(repo_root) if repo_root else (REPO_ROOT if os.path.isabs(norm) else "")
+    norm = os.path.normpath(skill_path)
+    cwd_exists = not os.path.isabs(norm) and os.path.lexists(norm)
+    eff_root = os.path.abspath(repo_root) if repo_root else (REPO_ROOT if (os.path.isabs(norm) or cwd_exists) else "")
+    sp_abs = os.path.abspath(norm) if (os.path.isabs(norm) or cwd_exists) else (os.path.abspath(os.path.join(eff_root, norm)) if eff_root else "")
+    name = os.path.basename(sp_abs) if (sp_abs and norm == ".") else os.path.basename(norm)
+    sp_norm = _norm_parent_realpath(sp_abs) if sp_abs else ""
+    if community_dir and sp_norm:
+        c_abs = os.path.abspath(community_dir if (os.path.isabs(community_dir) or os.path.lexists(community_dir)) else (os.path.join(eff_root, community_dir) if eff_root else community_dir))
+        c_real = os.path.realpath(c_abs)
+        if sp_norm == c_real:
+            return "community/skills"
+        if sp_norm.startswith(c_real + os.sep):
+            return f"community/skills/{os.path.relpath(sp_norm, c_real).replace(chr(92), '/')}"
     parts = [p for p in Path(norm).parts if p not in (os.sep, "", ".")]
-    if eff_root:
-        sp_abs = os.path.abspath(norm if os.path.isabs(norm) else os.path.join(eff_root, norm))
-        rel = os.path.relpath(sp_abs, eff_root).replace("\\", "/") if os.path.splitdrive(sp_abs)[0] == os.path.splitdrive(eff_root)[0] else ""
+    if eff_root and sp_norm:
+        root_real = os.path.realpath(eff_root)
+        rel = os.path.relpath(sp_norm, root_real).replace("\\", "/") if os.path.splitdrive(sp_norm)[0] == os.path.splitdrive(root_real)[0] else ""
         if rel and not rel.startswith(("..", "/")):
             parts = [p for p in Path(rel).parts if p not in (os.sep, "", ".")]
-    if (parts[:1] == ["skills"] and len(parts) >= 2) or (parts[:2] == ["community", "skills"] and len(parts) >= 2):
+    low = [p.lower() for p in parts]
+    if (low[:1] == ["skills"] and len(parts) >= 2) or (low[:2] == ["community", "skills"] and len(parts) >= 2):
         return "/".join(parts)
-    comm_i = next((i for i in range(len(parts) - 1) if parts[i : i + 2] == ["community", "skills"]), None)
+    comm_i = next((i for i in range(len(parts) - 1) if low[i : i + 2] == ["community", "skills"]), None)
     return "/".join(parts[comm_i:]) if comm_i is not None else f"skills/{name}"
 
 
-def is_community_skill_path(skill_path: str, repo_root: Optional[str] = None) -> bool:
+def is_community_skill_path(skill_path: str, repo_root: Optional[str] = None, community_dir: Optional[str] = None) -> bool:
     """Return True when skill_path resides under a community/skills root."""
-    rel = resolve_skill_rel_path(skill_path, repo_root=repo_root)
+    rel = resolve_skill_rel_path(skill_path, repo_root=repo_root, community_dir=community_dir).lower()
     return rel == "community/skills" or rel.startswith("community/skills/")
 
 
@@ -351,10 +369,11 @@ def _lint_community_files(skill_path: str) -> Optional[str]:
 
 def lint_eval_yaml(
     skill_path: str, eval_file: Optional[str] = None, *,
-    is_community: Optional[bool] = None, skip_eval_safety: bool = False, repo_root: Optional[str] = None,
+    is_community: Optional[bool] = None, skip_eval_safety: bool = False,
+    repo_root: Optional[str] = None, community_dir: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Validate EVAL.yaml presence, parseability, community caps, and essential invariants."""
-    is_comm = is_community_skill_path(skill_path, repo_root=repo_root) if is_community is None else is_community
+    is_comm = is_community_skill_path(skill_path, repo_root=repo_root, community_dir=community_dir) if is_community is None else is_community
     eval_path, label = eval_file or os.path.join(skill_path, "EVAL.yaml"), eval_file or f"EVAL.yaml in {skill_path}"
     if not os.path.isfile(eval_path):
         return False, f"Missing {label}. Every skill must include an EVAL.yaml test suite with test cases."
@@ -461,13 +480,13 @@ def _parse_allowed_tools(raw_tools: Any) -> Tuple[List[str], Optional[str]]:
     return decls, None
 
 
-def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Optional[str] = None) -> LintResult:
+def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Optional[str] = None, community_dir: Optional[str] = None) -> LintResult:
     """Validate skill against Cluster Toolkit specifications and invariants."""
     norm_sp = os.path.normpath(skill_path)
-    skill_name, is_comm = os.path.basename(norm_sp), is_community_skill_path(norm_sp, repo_root=repo_root)
+    skill_name, is_comm = os.path.basename(norm_sp), is_community_skill_path(norm_sp, repo_root=repo_root, community_dir=community_dir)
     if is_comm:
-        rel_path = resolve_skill_rel_path(norm_sp, repo_root=repo_root)
-        if rel_path.split("/")[:2] != ["community", "skills"] or len(rel_path.split("/")) != 3:
+        rel_path = resolve_skill_rel_path(norm_sp, repo_root=repo_root, community_dir=community_dir)
+        if rel_path.lower().split("/")[:2] != ["community", "skills"] or len(rel_path.split("/")) != 3:
             return LintResult(skill_name, False, f"Community skills must be flat direct children of community/skills/<skill-name>/ (got '{rel_path}').")
         if os.path.islink(norm_sp):
             return LintResult(skill_name, False, f"Symlink directory not permitted for community skill '{norm_sp}'.")
@@ -540,19 +559,27 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Opti
                 if not ns_ok:
                     return LintResult(skill_name, False, ns_msg, warnings=tuple(warnings))
                 warnings.append(f"Bypassed tool allowlist check via 'skip-tool-checks' for '{decl}': {msg}")
-    eval_ok, eval_msg = lint_eval_yaml(skill_path, eval_file=eval_file, is_community=is_comm, skip_eval_safety=(not is_comm and "skip-eval-safety-checks" in labels), repo_root=repo_root)
+    eval_ok, eval_msg = lint_eval_yaml(
+        skill_path, eval_file=eval_file, is_community=is_comm,
+        skip_eval_safety=(not is_comm and "skip-eval-safety-checks" in labels),
+        repo_root=repo_root, community_dir=community_dir,
+    )
     return LintResult(skill_name, eval_ok, "Valid frontmatter and EVAL.yaml schema" if eval_ok else eval_msg, warnings=tuple(warnings))
 
 
 def scaffold_eval_yaml(skill_path: str, *, force: bool = False) -> str:
     """Create a starter EVAL.yaml (1 diagnostic + 1 refusal case) inside an existing skill directory."""
+    if not skill_path or not str(skill_path).strip():
+        raise FileNotFoundError("Skill directory path cannot be empty.")
     skill_md_path, eval_path = os.path.join(skill_path, "SKILL.md"), os.path.join(skill_path, "EVAL.yaml")
     if not os.path.isdir(skill_path) or not os.path.isfile(skill_md_path):
         raise FileNotFoundError(f"Missing SKILL.md in {skill_path}; create SKILL.md before running --init-eval.")
-    if os.path.exists(eval_path) and not force:
-        raise FileExistsError(f"EVAL.yaml already exists at {eval_path}; remove it first or pass force=True.")
+    if os.path.islink(eval_path):
+        raise ValueError(f"Refusing to write through symlink EVAL.yaml at {eval_path}.")
+    if os.path.lexists(eval_path) and not force:
+        raise FileExistsError(f"EVAL.yaml already exists at {eval_path}; remove it first.")
     meta, _ = parse_frontmatter(Path(skill_md_path).read_text(encoding="utf-8"))
-    skill_name = str(meta.get("name") or os.path.basename(os.path.normpath(skill_path))).strip()
+    skill_name = str(meta.get("name") or os.path.basename(os.path.abspath(skill_path))).strip()
     suite_slug = re.sub(r"[^a-z0-9]+", "_", skill_name.lower()).strip("_") or "skill"
     tier = "community" if is_community_skill_path(skill_path) else "core"
     _write_file(eval_path, _STARTER_EVAL_TEMPLATE.format(suite_slug=suite_slug, description_json=json.dumps(f"Starter evaluation suite for {tier} skill {skill_name}.")))

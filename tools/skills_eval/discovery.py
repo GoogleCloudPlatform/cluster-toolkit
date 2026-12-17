@@ -40,10 +40,19 @@ class ChangedSkills:
 def discover_skills(skills_dir: str) -> List[str]:
     """Recursively discover all directories containing SKILL.md (and orphaned symlinks), ignoring hidden directories."""
     skills: List[str] = []
-    for root, dirs, files in (os.walk(skills_dir) if os.path.isdir(skills_dir) else ()):
+    if not os.path.isdir(skills_dir):
+        return skills
+    base_abs = os.path.abspath(skills_dir)
+    skill_roots: List[str] = []
+    for root, dirs, files in os.walk(skills_dir):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
+        root_abs = os.path.abspath(root)
         if "SKILL.md" in files:
             skills.append(root)
+            if root_abs != base_abs:
+                skill_roots.append(root_abs)
+            continue
+        if any(root_abs.startswith(sr + os.sep) for sr in skill_roots):
             continue
         skills.extend(os.path.join(root, d) for d in dirs if os.path.islink(os.path.join(root, d)))
         skills.extend(
@@ -121,9 +130,10 @@ def resolve_changed_skills_detailed(
     if base_p.returncode != 0 or head_p.returncode != 0 or base_p.stdout.strip() == head_p.stdout.strip():
         return None
     mb = _git_q(["merge-base", ref, "HEAD"])
+    mb_sha = mb.stdout.splitlines()[0].strip() if (mb.returncode == 0 and mb.stdout.strip()) else ""
     diff = _git_q(
-        ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", mb.stdout.strip(), "HEAD"]
-        if (mb.returncode == 0 and mb.stdout.strip())
+        ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", mb_sha, "HEAD"]
+        if mb_sha
         else ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", ref, "HEAD"]
     )
     if diff.returncode != 0:
@@ -158,6 +168,10 @@ def resolve_changed_skills_detailed(
             found = _find_enclosing_skill(root, p, community_dir, community_root_abs)
             if found:
                 community_impacted.add(found)
+            elif os.path.lexists(os.path.join(root, p)):
+                rem = p[len(community_prefix) :].split("/")
+                orphan_target = os.path.join(community_dir, rem[0]) if len(rem) >= 2 else community_dir
+                community_impacted.add(os.path.normpath(orphan_target))
         elif p.startswith(skills_prefix):
             found = _find_enclosing_skill(root, p, skills_dir, skills_root_abs)
             if found:
