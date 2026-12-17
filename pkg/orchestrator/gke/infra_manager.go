@@ -138,7 +138,7 @@ func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition,
 // Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
 // (handling regional fallback if necessary).
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
-	g.projectID = projectID
+	g.clusterState = clusterState{projectID: projectID}
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
 	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
 	if err != nil {
@@ -150,11 +150,13 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
-	g.clusterZones = clusterDesc.Locations
-	g.clusterDesc = clusterDesc
-
-	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
-	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
+	g.clusterState = clusterState{
+		projectID:    projectID,
+		clusterZones: clusterDesc.Locations,
+		clusterDesc:  clusterDesc,
+		napEnabled:   clusterDesc.Autoscaling.EnableNodeAutoprovisioning,
+		napLimits:    parseNAPLimits(clusterDesc.Autoscaling),
+	}
 
 	return resolvedLocation, nil
 }
@@ -281,9 +283,9 @@ func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector
 	// GKE taints accelerator nodes without listing the taint in the node pool config;
 	// as elsewhere in gcluster, a non-TPU machine with accelerators is a GPU machine.
 	if hardware.IsTPU(machineType) {
-		taints = append(taints, gkeTaint{Key: "google.com/tpu", Value: "present", Effect: "NoSchedule"})
+		taints = append(taints, gkeTaint{Key: k8s.ResourceGoogleTPU, Value: "present", Effect: "NoSchedule"})
 	} else if g.hasAccelerators(np, machineType, location) {
-		taints = append(taints, gkeTaint{Key: "nvidia.com/gpu", Value: "present", Effect: "NoSchedule"})
+		taints = append(taints, gkeTaint{Key: k8s.ResourceNVIDIAGPU, Value: "present", Effect: "NoSchedule"})
 	}
 	for _, t := range taints {
 		if !tolerationsCoverTaint(tolerations, t) {

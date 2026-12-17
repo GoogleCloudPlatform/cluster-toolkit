@@ -39,7 +39,7 @@ func hasControlChar(s string) bool {
 }
 
 func hasSupportedMountScheme(src string) bool {
-	return strings.HasPrefix(src, "gs://") || strings.HasPrefix(src, "filestore://") || strings.HasPrefix(src, "nfs://")
+	return strings.HasPrefix(src, GCSPrefix) || strings.HasPrefix(src, "filestore://") || strings.HasPrefix(src, "nfs://")
 }
 
 func missingDestOrFormatErr(vStr string) error {
@@ -59,14 +59,10 @@ var GCSFuseProfileStorageClasses = map[string]string{
 	"gcsfusecsi-serving":       "gcsfusecsi-serving",
 }
 
-func supportedGCSFuseProfiles() []string {
-	return slices.Sorted(maps.Keys(GCSFuseProfileStorageClasses))
-}
-
 func normalizeProfileName(profile string) (string, error) {
 	sc, ok := GCSFuseProfileStorageClasses[strings.ToLower(strings.TrimSpace(profile))]
 	if !ok {
-		return "", fmt.Errorf("unsupported storage profile %q. Supported values are: %s", profile, strings.Join(supportedGCSFuseProfiles(), ", "))
+		return "", fmt.Errorf("unsupported storage profile %q. Supported values are: %s", profile, strings.Join(slices.Sorted(maps.Keys(GCSFuseProfileStorageClasses)), ", "))
 	}
 	return sc, nil
 }
@@ -218,7 +214,7 @@ func parseMountSegments(segments []string, vStr string, pm *ParsedMount) (mountS
 }
 
 func validateGCSOnlySegments(pm ParsedMount, profileSet bool) error {
-	if strings.HasPrefix(pm.Src, "gs://") {
+	if strings.HasPrefix(pm.Src, GCSPrefix) {
 		return nil
 	}
 
@@ -330,7 +326,7 @@ func validateGCSMountOptions(options string) error {
 }
 
 func validateAndNormalizeGCSMount(pm *ParsedMount, hasProfile bool) error {
-	if !strings.HasPrefix(pm.Src, "gs://") {
+	if !strings.HasPrefix(pm.Src, GCSPrefix) {
 		return nil
 	}
 	if pm.SubPath != "" {
@@ -393,7 +389,7 @@ func canonicalMountSourceKey(src, subPath, options string, hasProfile bool) (dup
 	if subPath != "" {
 		return src + "/" + subPath, options
 	}
-	if !strings.HasPrefix(src, "gs://") || hasProfile || options == "" {
+	if !strings.HasPrefix(src, GCSPrefix) || hasProfile || options == "" {
 		return dupSrc, options
 	}
 	var remaining []string
@@ -500,12 +496,12 @@ func canonicalizeNFSMountSrc(src string) (string, error) {
 }
 
 func resolveMountSourceAndSubPath(pm *ParsedMount) error {
-	if strings.HasPrefix(pm.Src, "gs://") {
+	if strings.HasPrefix(pm.Src, GCSPrefix) {
 		bucket, subPath, err := splitGCSSource(pm.Src)
 		if err != nil {
 			return err
 		}
-		pm.Src = "gs://" + bucket
+		pm.Src = GCSPrefix + bucket
 		pm.SubPath = subPath
 		return nil
 	}

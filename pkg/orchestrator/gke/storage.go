@@ -318,7 +318,7 @@ func gcsFuseGatewayPVCName(bucket, profileShortName, specHash string) string {
 
 // generateGCSFuseProfileResources renders the PV/PVC gateway backing a storage-profile mount.
 func (c *gkeCloudMounts) generateGCSFuseProfileResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
-	bucket := strings.TrimPrefix(pm.Src, "gs://")
+	bucket := strings.TrimPrefix(pm.Src, k8s.GCSPrefix)
 
 	profileShortName := strings.TrimPrefix(pm.Profile, "gcsfusecsi-")
 	if pm.Profile == checkpointingProfileStorageClass && pm.ReadOnly {
@@ -412,7 +412,7 @@ func buildGCSFuseVolumeSpec(v k8s.MountInfo) map[string]interface{} {
 	// Keys derived here are rejected from attributes= by reservedVolumeAttributes;
 	// add any new derived key there too.
 	volumeAttributes := map[string]interface{}{
-		"bucketName": strings.TrimPrefix(v.Source, "gs://"),
+		"bucketName": strings.TrimPrefix(v.Source, k8s.GCSPrefix),
 	}
 	if v.Options != "" {
 		volumeAttributes["mountOptions"] = v.Options
@@ -725,10 +725,10 @@ func (c *gkeCloudMounts) collectPreflightMounts(sm *k8s.StorageManager, rawMount
 		if err != nil {
 			return nil, nil, err
 		}
-		if !strings.HasPrefix(pm.Src, "gs://") {
+		if !strings.HasPrefix(pm.Src, k8s.GCSPrefix) {
 			continue
 		}
-		bucket := strings.TrimPrefix(pm.Src, "gs://")
+		bucket := strings.TrimPrefix(pm.Src, k8s.GCSPrefix)
 		if pm.Profile == "" {
 			if !k8s.HasImplicitDirsOption(pm.Options) && !seenInline[bucket] {
 				seenInline[bucket] = true
@@ -906,7 +906,7 @@ func warnFlatBucketsMissingImplicitDirs(fetchBucket func(string) (bucketLocation
 }
 
 func warnOnMissingIAM(ctx context.Context, client storagePreflightClient, projectID, agent string, mounts []profileMount) {
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	projectGranted := lazyProjectGrants(ctx, client, resolve, projectID, agent)
 
 	buckets, needsCache := bucketCacheUse(mounts)
@@ -991,7 +991,7 @@ func bucketIAMWarning(ctx context.Context, client storagePreflightClient, resolv
 		"bucket-level and project-level bindings only, so it cannot see permissions inherited from a folder or organization, "+
 		"or granted through a group. Proceeding with job submission. To grant them explicitly see %s",
 		agent, strings.Join(missing, ", "), bucket, gcsFuseProfileIAMURL)
-	if unreadable := resolve.unreadableRoles(); len(unreadable) > 0 {
+	if unreadable := slices.Sorted(maps.Keys(resolve.unreadable)); len(unreadable) > 0 {
 		msg += fmt.Sprintf(" The definitions of these roles held by the agent could not be read, so any of the permissions above that they grant were not counted: %s.",
 			strings.Join(unreadable, ", "))
 	}
@@ -1012,10 +1012,6 @@ func bucketIAMShortfall(ctx context.Context, client storagePreflightClient, reso
 	return missingPermissions(required, granted), nil
 }
 
-func newRoleResolver(client storagePreflightClient) *roleResolver {
-	return &roleResolver{client: client, cache: map[string][]string{}, unreadable: map[string]bool{}}
-}
-
 // permissions expands a role into its permissions, memoizing successes and failures.
 func (r *roleResolver) permissions(ctx context.Context, role string) []string {
 	if perms, ok := r.cache[role]; ok {
@@ -1025,16 +1021,18 @@ func (r *roleResolver) permissions(ctx context.Context, role string) []string {
 	if !known {
 		var err error
 		if perms, err = r.client.rolePermissions(ctx, role); err != nil {
+			if r.unreadable == nil {
+				r.unreadable = map[string]bool{}
+			}
 			r.unreadable[role] = true
 			perms = nil
 		}
 	}
+	if r.cache == nil {
+		r.cache = map[string][]string{}
+	}
 	r.cache[role] = perms
 	return perms
-}
-
-func (r *roleResolver) unreadableRoles() []string {
-	return slices.Sorted(maps.Keys(r.unreadable))
 }
 
 func grantedAgentPermissions(ctx context.Context, resolve *roleResolver, bindings []iamBinding, agent string) map[string]bool {

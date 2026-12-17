@@ -40,9 +40,27 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-// TPUSliceAPIGroupVersion is the group-level Kubernetes API path exposed by the tpu.google.com slice controller
-// (covers both v1alpha1 and v1beta1).
-const TPUSliceAPIGroupVersion = "slice.tpu.google.com"
+const (
+	// TPUSliceAPIGroupVersion is the group-level Kubernetes API path exposed by the tpu.google.com slice controller
+	// (covers both v1alpha1 and v1beta1).
+	TPUSliceAPIGroupVersion = "slice.tpu.google.com"
+	// ResourceNVIDIAGPU is the default Kubernetes extended resource name for NVIDIA GPUs.
+	ResourceNVIDIAGPU = "nvidia.com/gpu"
+	// ResourceGoogleTPU is the Kubernetes extended resource name for Google Cloud TPUs.
+	ResourceGoogleTPU = "google.com/tpu"
+	// KueueAPIGroup is the Kubernetes API group for Kueue resources.
+	KueueAPIGroup = "kueue.x-k8s.io"
+	// GCSPrefix is the URI scheme prefix for Google Cloud Storage buckets and objects.
+	GCSPrefix = "gs://"
+	// JobSetNameLabel is the pod/job label identifying the owning JobSet name.
+	JobSetNameLabel = "jobset.sigs.k8s.io/jobset-name"
+	// JobSetReplicatedJobLabel is the pod/job label identifying the owning JobSet ReplicatedJob name.
+	JobSetReplicatedJobLabel = "jobset.sigs.k8s.io/replicatedjob-name"
+	// GKETPUSliceTopologyLabel is the GKE label selecting a TPU slice topology.
+	GKETPUSliceTopologyLabel = "cloud.google.com/gke-tpu-slice-topology"
+	// GKEAuthPluginBinary is the executable name for the GKE kubeconfig exec auth plugin.
+	GKEAuthPluginBinary = "gke-gcloud-auth-plugin"
+)
 
 // NodeGVR identifies core/v1 Node resources for dynamic Kubernetes queries.
 var NodeGVR = schema.GroupVersionResource{
@@ -503,18 +521,60 @@ func (d AddonDecision) HasActions() bool {
 	return d.InstallJobSet || d.InstallKueue || d.UpgradeKueue
 }
 
-// CancelConfig configures optional platform-specific cancel behavior.
-// Zero-value CancelConfig selects generic Kubernetes behavior.
-type CancelConfig struct {
-	// ExtraGatewayClaimPrefixes lists additional platform gateway PVC name prefixes
-	// (beyond "gcluster-nfs-") eligible for unused-gateway reclamation.
-	ExtraGatewayClaimPrefixes []string
-}
-
 // InspectWriter runs diagnostic commands and writes their output to an inspect log stream.
 type InspectWriter struct {
 	Writer io.Writer
 	client *Client
+}
+
+// probedClientCache caches the verified client-go REST config and HTTP transport from ProbeContext
+// so GetDynamicClient reuses the same HTTP/2 pool and exec-plugin token cache.
+type probedClientCache struct {
+	probedContext    string
+	probedRestCfg    *rest.Config
+	probedHTTPClient *http.Client
+}
+
+// contextCache holds cluster- and context-scoped API discovery and inventory caches cleared
+// together by resetAPICaches (excluding gvrCache which is reset in place and kueueCache which
+// is guarded by Client.kueueMu).
+type contextCache struct {
+	// Inventory caches pure-Kubernetes node, slice, and label-scheme discovery results for the current run.
+	Inventory *Inventory
+	// jobSetAPI* caches the lightweight /apis/jobset.x-k8s.io probe per kubeContext on 403 fallback paths.
+	jobSetAPIProbed  bool
+	jobSetAPIPresent bool
+	jobSetAPIContext string
+	// tpuSliceAPI* caches the lightweight /apis/slice.tpu.google.com probe per kubeContext when inventory is nil.
+	tpuSliceAPIChecked bool
+	tpuSliceAPIPresent bool
+	tpuSliceAPIContext string
+}
+
+// kueueCache holds per-session Kueue API version and read caches guarded by Client.kueueMu.
+type kueueCache struct {
+	kueueAPIVer             string
+	kueueTopologyAPIVer     string
+	localQueueClusterQueues map[string]string
+	resourceFlavorsCached   bool
+	resourceFlavors         []unstructured.Unstructured
+}
+
+// storageCache holds per-submission storage validation caches cleared by resetStorageCaches.
+type storageCache struct {
+	// inspectedPVCs caches per-submit PVC metadata inspected during ValidateClusterMounts.
+	inspectedPVCs map[string]PVCInspectResult
+	// nfsAuthChecked records that the user may create cluster-scoped PersistentVolumes for NFS gateways.
+	nfsAuthChecked bool
+}
+
+// submissionCache holds per-submission transient state cleared by ResetSubmissionState.
+type submissionCache struct {
+	// Addons caches the resolved 3-state JobSet/Kueue matrix once per submission.
+	Addons       AddonPlan
+	githubProbed bool
+	githubOnline bool
+	storageCache
 }
 
 // Client owns Kubernetes cluster access, kubeconfig context pinning, API discovery caches,
@@ -542,15 +602,11 @@ type Client struct {
 	// concurrent read fan-outs receive an already-resolved KubeClient value.
 	DynClient        dynamic.Interface
 	KubeClient       KubeClient
-	discClient       gvrDiscoverer
+	discClient       *restGVRDiscoverer
 	gvrCache         *gvrDiscoveryCache
 	dynClientManaged bool
 	dynClientContext string
-	// probed* caches the verified client-go REST config and HTTP transport from ProbeContext
-	// so GetDynamicClient reuses the same HTTP/2 pool and exec-plugin token cache.
-	probedContext    string
-	probedRestCfg    *rest.Config
-	probedHTTPClient *http.Client
+	probedClientCache
 	// ContextProber and probeHardTimeout allow hermetic testing of context liveness probing.
 	ContextProber    contextProber
 	probeHardTimeout time.Duration
@@ -558,41 +614,21 @@ type Client struct {
 	LogsRetryInterval time.Duration
 	// Connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	Connectivity *ConnectivityChecker
-	githubProbed bool
-	githubOnline bool
 	// HTTPClient fetches remote add-on release manifests; initialized lazily to a 30s http.Client when nil.
 	HTTPClient HTTPClient
 	httpOnce   sync.Once
 	// IsInteractiveFunc and PromptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
 	IsInteractiveFunc func() bool
 	PromptLineFunc    func(string) (string, bool)
-	// Addons caches the resolved 3-state JobSet/Kueue matrix once per submission.
-	Addons AddonPlan
-	// jobSetAPI* caches the lightweight /apis/jobset.x-k8s.io probe per kubeContext on 403 fallback paths.
-	jobSetAPIProbed  bool
-	jobSetAPIPresent bool
-	jobSetAPIContext string
-	// kueueMu guards the per-session Kueue API version and read caches below.
-	kueueMu                 sync.Mutex
-	kueueAPIVer             string
-	kueueTopologyAPIVer     string
-	localQueueClusterQueues map[string]string
-	resourceFlavorsCached   bool
-	resourceFlavors         []unstructured.Unstructured
-	// Inventory caches pure-Kubernetes node, slice, and label-scheme discovery results for the current run.
-	Inventory *Inventory
-	// tpuSliceAPI* caches the lightweight /apis/slice.tpu.google.com probe per kubeContext when inventory is nil.
-	tpuSliceAPIChecked bool
-	tpuSliceAPIPresent bool
-	tpuSliceAPIContext string
+	contextCache
+	// kueueMu guards kueueCache.
+	kueueMu sync.Mutex
+	kueueCache
+	submissionCache
 	// SliceTeardownTimeout, SliceTeardownInterval, and SleepFunc allow hermetic testing of CancelJob slice teardown wait.
 	SliceTeardownTimeout  time.Duration
 	SliceTeardownInterval time.Duration
 	SleepFunc             func(time.Duration)
-	// inspectedPVCs caches per-submit PVC metadata inspected during ValidateClusterMounts.
-	inspectedPVCs map[string]PVCInspectResult
-	// nfsAuthChecked records that the user may create cluster-scoped PersistentVolumes for NFS gateways.
-	nfsAuthChecked bool
 	// CustomTemplatesPath is the --gke-custom-templates-path directory overriding the embedded templates.
 	CustomTemplatesPath string
 }
@@ -711,7 +747,7 @@ var CSIDriverGVR = schema.GroupVersionResource{
 
 func KueueGVR(version, resource string) schema.GroupVersionResource {
 	return schema.GroupVersionResource{
-		Group:    "kueue.x-k8s.io",
+		Group:    KueueAPIGroup,
 		Version:  version,
 		Resource: resource,
 	}
@@ -726,7 +762,6 @@ type Executor interface {
 // KubeClient defines the interface for specific Kubernetes API operations needed by the orchestrator.
 type KubeClient interface {
 	ListWorkloads(namespace string, workloadName string) ([]string, error)
-	DeleteJobSet(namespace string, name string) error
 	ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error)
 	GetCurrentNamespace(clusterName, location, projectID string) (string, error)
 	// An empty namespace means cluster-scoped.
@@ -744,10 +779,11 @@ type KubeClient interface {
 // DefaultKubeClient implements KubeClient using the actual dynamic client.
 type DefaultKubeClient struct {
 	dynClient        dynamic.Interface
-	discClient       gvrDiscoverer
+	discClient       *restGVRDiscoverer
 	gvrCache         *gvrDiscoveryCache
 	KubeconfigLoader orchestrator.KubeconfigLoader
 	jobSetEnabled    func() bool
+	getenv           func(string) string
 	// resolveContext maps a cluster to its kubeconfig context; nil defaults to orchestrator.ResolveContext.
 	resolveContext ContextResolver
 }
@@ -785,11 +821,6 @@ type contextProber func(contextName string) (ProbeOutcome, string)
 type probeCallResult struct {
 	err     error
 	rawBody []byte
-}
-
-// gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
-type gvrDiscoverer interface {
-	discoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 }
 
 type restGVRDiscoverer struct {
@@ -1041,6 +1072,34 @@ type addonActions struct {
 	installJobSet bool
 	installKueue  bool
 	upgradeKueue  bool
+}
+
+type forbiddenAddonCheck struct {
+	apiGroupPresent bool
+	crdPresent      bool
+	crdForbidden    bool
+	compPresent     bool
+	compForbidden   bool
+}
+
+type missingAddonContext struct {
+	missingJobSet   bool
+	missingKueue    bool
+	outdatedKueue   bool
+	currentKueueVer string
+	jobSetInstalled bool
+	kueueInstalled  bool
+}
+
+type cancelFallbackRequest struct {
+	namespace       string
+	name            string
+	actionVerb      string
+	ownClaims       []string
+	origErr         error
+	opErr           error
+	jobSetAttempted bool
+	extraPrefixes   []string
 }
 
 type jobSetCondition struct {

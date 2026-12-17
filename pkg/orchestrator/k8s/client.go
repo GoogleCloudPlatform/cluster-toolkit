@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -67,25 +68,9 @@ func (c *Client) SetContext(ctxName string) {
 // add-on plans when a client is swapped.
 func (c *Client) resetAPICaches() {
 	c.gvrCache.reset()
-	c.Inventory = nil
-	c.resetTPUSliceAPICache()
-	c.jobSetAPIProbed = false
-	c.jobSetAPIPresent = false
-	c.jobSetAPIContext = ""
-	c.resetKueueCaches()
-}
-
-func (c *Client) resetKueueCachesLocked() {
-	c.kueueAPIVer = ""
-	c.kueueTopologyAPIVer = ""
-	c.localQueueClusterQueues = make(map[string]string)
-	c.resourceFlavorsCached = false
-	c.resourceFlavors = nil
-}
-
-func (c *Client) resetKueueCaches() {
+	c.contextCache = contextCache{}
 	c.kueueMu.Lock()
-	c.resetKueueCachesLocked()
+	c.kueueCache = kueueCache{localQueueClusterQueues: make(map[string]string)}
 	c.kueueMu.Unlock()
 }
 
@@ -100,10 +85,9 @@ func (c *Client) ResetContextCaches() {
 // ResetSubmissionState clears the per-submission state so a reused client starts every submission
 // without a stale add-on plan, node inventory, storage check, connectivity probe, Kueue cache, or TPU Slice API probe result.
 func (c *Client) ResetSubmissionState() {
-	c.Addons = AddonPlan{}
-	c.githubProbed = false
-	c.githubOnline = false
-	c.resetStorageCaches()
+	c.submissionCache = submissionCache{
+		storageCache: storageCache{inspectedPVCs: make(map[string]PVCInspectResult)},
+	}
 	c.resetAPICaches()
 }
 
@@ -266,7 +250,7 @@ func (c *Client) resolveBuildTargetNamespace(explicitNS, clusterName, location, 
 	ns, err := c.CurrentNamespace(clusterName, location, projectID)
 	if err != nil {
 		if dryRun {
-			return "default", nil
+			return corev1.NamespaceDefault, nil
 		}
 		return "", fmt.Errorf("failed to resolve target namespace for image build: %w", err)
 	}

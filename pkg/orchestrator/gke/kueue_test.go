@@ -1271,7 +1271,7 @@ func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
 	t.Run("sliceControllerConfig enabled blocks without claiming PROVISION_ONLY", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{
-			SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true},
+			SliceControllerConfig: &gkeEnabledConfig{Enabled: true},
 		}
 		err := orc.checkDynamicSlicingBlocksKueue("ds-cluster")
 		if err == nil {
@@ -1306,7 +1306,7 @@ func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
 	t.Run("static cluster with sliceControllerConfig disabled allows install", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{
-			SliceControllerConfig: &gkeSliceControllerConfig{Enabled: false},
+			SliceControllerConfig: &gkeEnabledConfig{Enabled: false},
 		}
 		if err := orc.checkDynamicSlicingBlocksKueue("static-cluster"); err != nil {
 			t.Fatalf("unexpected error: %v", err)

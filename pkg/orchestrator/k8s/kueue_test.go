@@ -1385,7 +1385,7 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 	shell.PromptYesNo = func(string) bool { return true }
 
-	manifestPath := filepath.Join(home, ".gcluster", "generated", kueueManifestFile("gke-ctx"))
+	manifestPath := filepath.Join(home, ".gcluster", "generated", scopedManifestFile("kueue", "gke-ctx"))
 	var events []string
 	applyMustFail := false
 	mock := &mockExecutor{
@@ -1476,7 +1476,7 @@ func recordKueueReinstallEvent(full string, events *[]string) {
 	if strings.Contains(full, "delete crd") {
 		*events = append(*events, "delete")
 	}
-	if strings.Contains(full, "apply -f") && strings.HasSuffix(full, kueueManifestFile("gke-ctx")) {
+	if strings.Contains(full, "apply -f") && strings.HasSuffix(full, scopedManifestFile("kueue", "gke-ctx")) {
 		*events = append(*events, "apply")
 	}
 }
@@ -2314,7 +2314,7 @@ func TestFindTargetWorkload(t *testing.T) {
 				orc.KubeClient = mockKube
 			}
 
-			got, err := orc.findTargetWorkload("default", "test-workload", tt.timeout)
+			got, err := orc.findTargetWorkloadForKind("default", "test-workload", tt.timeout, !orc.JobSetEnabled())
 			if tt.expectedError == "" {
 				if err != nil {
 					t.Fatalf("findTargetWorkload unexpected error: %v", err)
@@ -2348,7 +2348,7 @@ func TestFindTargetWorkload(t *testing.T) {
 		orc1 := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		orc1.KubeClient = nil
 		orc1.DynClient = mockDyn
-		got1, err1 := orc1.findTargetWorkload("default", "test-workload", 50*time.Millisecond)
+		got1, err1 := orc1.findTargetWorkloadForKind("default", "test-workload", 50*time.Millisecond, !orc1.JobSetEnabled())
 		if err1 != nil || got1 != "jobset-workload-lazy" {
 			t.Errorf("findTargetWorkload with nil kubeClient = (%q, %v), want (%q, nil)", got1, err1, "jobset-workload-lazy")
 		}
@@ -2357,7 +2357,7 @@ func TestFindTargetWorkload(t *testing.T) {
 		orc2 := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		orc2.KubeClient = &DefaultKubeClient{}
 		orc2.DynClient = mockDyn
-		got2, err2 := orc2.findTargetWorkload("default", "test-workload", 50*time.Millisecond)
+		got2, err2 := orc2.findTargetWorkloadForKind("default", "test-workload", 50*time.Millisecond, !orc2.JobSetEnabled())
 		if err2 != nil || got2 != "jobset-workload-lazy" {
 			t.Errorf("findTargetWorkload with nil DefaultKubeClient.dynClient = (%q, %v), want (%q, nil)", got2, err2, "jobset-workload-lazy")
 		}

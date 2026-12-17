@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -62,7 +63,7 @@ func (g *GKEOrchestrator) setDynamicClient(c dynamic.Interface) {
 func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.client.ResetContextCaches()
 	g.resetOwnedClusterAPICaches()
-	g.resetOwnedContextCaches()
+	g.resourcePolicyCache = make(map[string]resourcePolicyCacheEntry)
 }
 
 func (g *GKEOrchestrator) newStorageManager() *k8s.StorageManager {
@@ -79,20 +80,7 @@ func (g *GKEOrchestrator) storageManager() *k8s.StorageManager {
 // resetOwnedClusterAPICaches clears the cluster- and context-scoped API discovery and read caches GKEOrchestrator
 // owns, without disturbing submission-wide add-on plans.
 func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
-	g.dynamicSlicingCache = make(map[string]bool)
-	g.staticSlicingCache = make(map[string]bool)
-	g.topologyCache = make(map[string]cachedTopology)
-	g.discoveredTopologiesCache = make(map[string]map[string]bool)
-	g.slicingTopologiesChecked = false
-	g.slicingTopologiesDetected = false
-	g.sliceAdmissionCheckChecked = false
-	g.sliceAdmissionCheckDetected = false
-	g.sliceAdmissionChecks = nil
-}
-
-// resetOwnedContextCaches clears the resource-policy cache GKEOrchestrator owns whenever kubectl switches contexts.
-func (g *GKEOrchestrator) resetOwnedContextCaches() {
-	g.resourcePolicyCache = make(map[string]resourcePolicyCacheEntry)
+	g.clusterAPICaches = newClusterAPICaches()
 }
 
 func (g *GKEOrchestrator) resetSubmissionSession() {
@@ -218,7 +206,7 @@ func (g *GKEOrchestrator) validateResolvedCustomTemplate(job orchestrator.JobDef
 // pinTelemetryAndValidate runs the cheap name-conflict check, then resolves the ML Diagnostics collector before
 // the image build, and finally validates the MTC configuration.
 func (g *GKEOrchestrator) pinTelemetryAndValidate(job *orchestrator.JobDefinition, isTPU bool) error {
-	if err := g.validateJobConflicts(*job); err != nil {
+	if err := g.client.ValidateJobConflicts(*job, false); err != nil {
 		return err
 	}
 	telemetryImg, _, err := resolveTelemetryCollector(*job, isTPU, g.client.Getenv())
@@ -305,9 +293,7 @@ func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions
 	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
 		return err
 	}
-	return g.client.CancelJob(name, opts, k8s.CancelConfig{
-		ExtraGatewayClaimPrefixes: gkeGatewayClaimPrefixes,
-	})
+	return g.client.CancelJob(name, opts, gkeGatewayClaimPrefixes)
 }
 
 // submitWorkloadTemplate renders and applies the manifest for tmplName. Every workload template has an explicit
@@ -349,10 +335,6 @@ severity>=DEFAULT`, projectID, location, clusterName, namespace, podNamePrefix)
 	encodedFilter := url.QueryEscape(query)
 	return fmt.Sprintf("https://console.cloud.google.com/logs/query;query=%s;storageScope=project;duration=P1D?project=%s",
 		encodedFilter, projectID)
-}
-
-func (g *GKEOrchestrator) validateJobConflicts(job orchestrator.JobDefinition) error {
-	return g.client.ValidateJobConflicts(job, false)
 }
 
 // applyManifest validates the workload manifest and either saves it to outputManifestPath or applies it to the
@@ -451,7 +433,7 @@ func (g *GKEOrchestrator) printSubmissionLinks(job orchestrator.JobDefinition) {
 	if err != nil {
 		// Non-critical path (printing informational links).
 		// Fallback to 'default' to avoid failing the command output if namespace cannot be determined.
-		ns = "default"
+		ns = corev1.NamespaceDefault
 	}
 
 	gkeLink := fmt.Sprintf("https://console.cloud.google.com/kubernetes/job/%s/%s/%s/%s/details?project=%s",

@@ -127,7 +127,7 @@ func getTopologyAnnotation(topology string, machineType string, numSlices int, n
 	}
 
 	annotations := map[string]string{
-		"cloud.google.com/gke-tpu-slice-topology": topology,
+		k8s.GKETPUSliceTopologyLabel: topology,
 	}
 	isTPU7x := strings.Contains(strings.ToLower(machineType), "tpu7x")
 	_, isTwisted := hardware.StripTwistedTopology(topology)
@@ -446,7 +446,7 @@ func (g *GKEOrchestrator) buildTopologyAnnotation(opts k8s.ManifestOptions) stri
 		topologyAnnotation = getTopologyAnnotation(opts.Topology, opts.MachineType, opts.NumSlices, opts.NodesPerSlice)
 	} else if opts.Topology != "" {
 		topologyAnnotation = map[string]string{
-			"cloud.google.com/gke-tpu-slice-topology": opts.Topology,
+			k8s.GKETPUSliceTopologyLabel: opts.Topology,
 		}
 	}
 	if len(topologyAnnotation) > 0 {

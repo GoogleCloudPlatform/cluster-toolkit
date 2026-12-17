@@ -889,8 +889,8 @@ func TestJobSetManifestFile(t *testing.T) {
 		{kubeContext: `..\..\x`, want: "jobset-.._.._x.yaml"},
 	}
 	for _, tc := range tests {
-		if got := jobSetManifestFile(tc.kubeContext); got != tc.want {
-			t.Errorf("jobSetManifestFile(%q) = %q, want %q", tc.kubeContext, got, tc.want)
+		if got := scopedManifestFile("jobset", tc.kubeContext); got != tc.want {
+			t.Errorf("scopedManifestFile(\"jobset\", %q) = %q, want %q", tc.kubeContext, got, tc.want)
 		}
 	}
 }
@@ -2258,7 +2258,13 @@ func TestResolveClusterAddons_OlderKueuePreservedInK8s(t *testing.T) {
 
 func TestResolveForbiddenAddonPresence_PreservesConfirmed200CRD(t *testing.T) {
 	t.Parallel()
-	crd, comp := resolveForbiddenAddonPresence(false, true, false, true, true)
+	crd, comp := resolveForbiddenAddonPresence(forbiddenAddonCheck{
+		apiGroupPresent: false,
+		crdPresent:      true,
+		crdForbidden:    false,
+		compPresent:     true,
+		compForbidden:   true,
+	})
 	if !crd || comp {
 		t.Errorf("resolveForbiddenAddonPresence(present=false, crd200, dep403) = (%v, %v), want (true, false) for Partial", crd, comp)
 	}
@@ -2297,7 +2303,10 @@ func TestDecideMissingAddonActions_OfflineProbeEmitsWarn(t *testing.T) {
 			Probe:  func(context.Context) bool { return false },
 		}
 	})
-	actions, err := c.decideMissingAddonActions(true, true, false, "", false, false, AddonPolicy{AutoInstallNonInteractive: true})
+	actions, err := c.decideMissingAddonActions(missingAddonContext{
+		missingJobSet: true,
+		missingKueue:  true,
+	}, AddonPolicy{AutoInstallNonInteractive: true})
 	if err != nil || actions.installJobSet || actions.installKueue || actions.upgradeKueue || shell.IsKnownAirGapped() || !c.isOfflineForAddons() {
 		t.Fatalf("unexpected actions=%+v err=%v offline=%v", actions, err, c.isOfflineForAddons())
 	}

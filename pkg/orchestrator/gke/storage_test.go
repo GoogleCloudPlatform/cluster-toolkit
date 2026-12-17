@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2421,7 +2422,7 @@ func TestGrantedAgentPermissions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &fakePreflightClient{roles: tt.roles, roleErr: tt.roleErr}
-			got := grantedAgentPermissions(context.Background(), newRoleResolver(client), tt.bindings, agent)
+			got := grantedAgentPermissions(context.Background(), &roleResolver{client: client}, tt.bindings, agent)
 			if len(got) != len(tt.want) {
 				t.Fatalf("grantedAgentPermissions() = %v, want %v", got, tt.want)
 			}
@@ -2646,7 +2647,7 @@ func TestWarnOnMissingBucketIAMQueriesCustomRoleOnce(t *testing.T) {
 		roles: map[string][]string{customRole: append(append([]string{}, gcsFuseProfileBasePermissions...), gcsFuseAnywhereCachePermissions...)},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	if msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(true), lazyProjectGrants(context.Background(), client, resolve, "proj", agent)); msg != "" {
 		t.Errorf("unexpected warning: %s", msg)
 	}
@@ -2711,7 +2712,7 @@ func TestDocumentedIAMSetups(t *testing.T) {
 				roles:           tt.roles,
 			}
 			required := requiredProfilePermissions(tt.usesCache)
-			resolve := newRoleResolver(client)
+			resolve := &roleResolver{client: client}
 			got, err := bucketIAMShortfall(context.Background(), client, resolve, agent, "bkt", required,
 				lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 			if err != nil {
@@ -2719,7 +2720,7 @@ func TestDocumentedIAMSetups(t *testing.T) {
 			}
 			assertSamePermissions(t, "bucketIAMShortfall()", got, tt.wantMissing)
 
-			warnResolve := newRoleResolver(client)
+			warnResolve := &roleResolver{client: client}
 			msg := bucketIAMWarning(context.Background(), client, warnResolve, agent, "bkt", required,
 				lazyProjectGrants(context.Background(), client, warnResolve, "proj", agent))
 			if len(tt.wantMissing) == 0 {
@@ -2767,14 +2768,14 @@ func TestUnreadableRoleStaysSilentOnASatisfiedBucket(t *testing.T) {
 		roleErr: map[string]error{"roles/pubsub.publisher": fmt.Errorf("permission denied")},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(true),
 		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 	if msg != "" {
 		t.Fatalf("bucketIAMWarning() = %q, want silence on a bucket that grants everything", msg)
 	}
-	if got := resolve.unreadableRoles(); !reflect.DeepEqual(got, []string{"roles/pubsub.publisher"}) {
-		t.Errorf("unreadableRoles() = %v, want the failure to be recorded for later reporting", got)
+	if got := slices.Sorted(maps.Keys(resolve.unreadable)); !reflect.DeepEqual(got, []string{"roles/pubsub.publisher"}) {
+		t.Errorf("unreadable roles = %v, want the failure to be recorded for later reporting", got)
 	}
 }
 
@@ -2787,7 +2788,7 @@ func TestUnreadableRoleIsReportedWhenTheBucketFallsShort(t *testing.T) {
 		roleErr:  map[string]error{customRole: fmt.Errorf("permission denied")},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(false),
 		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 	if !strings.Contains(msg, customRole) {
@@ -2806,7 +2807,7 @@ func TestProjectLevelGrantSatisfiesBucketCheck(t *testing.T) {
 		bindings:        map[string][]iamBinding{"bkt": nil},
 	}
 
-	grants := lazyProjectGrants(context.Background(), client, newRoleResolver(client), "proj", agent)
+	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", agent)
 	if missing := missingPermissions(requiredProfilePermissions(true), grants()); len(missing) != 0 {
 		t.Errorf("lazyProjectGrants() left %v missing, want none", missing)
 	}
@@ -2821,7 +2822,7 @@ func TestProjectLevelGrantsFailOpen(t *testing.T) {
 	defer restore()
 
 	client := &fakePreflightClient{projectBindingsErr: fmt.Errorf("permission denied")}
-	grants := lazyProjectGrants(context.Background(), client, newRoleResolver(client), "proj", "agent@example.com")
+	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", "agent@example.com")
 	if got := grants(); len(got) != 0 {
 		t.Errorf("lazyProjectGrants() = %v, want an empty set when the policy cannot be read", got)
 	}

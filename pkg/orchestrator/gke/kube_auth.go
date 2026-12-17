@@ -33,13 +33,14 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const (
 	// gkeAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
-	gkeAuthPluginBinary = "gke-gcloud-auth-plugin"
+	gkeAuthPluginBinary = k8s.GKEAuthPluginBinary
 	// refreshCredentialsEnv forces get-credentials even when a reusable context exists.
 	refreshCredentialsEnv = "GCLUSTER_REFRESH_CREDENTIALS"
 	// gkeVersionProbeTimeout bounds the kubectl version tie-breaker during orchestrator detection on static-token endpoints.
@@ -587,7 +588,7 @@ func (g *GKEOrchestrator) refreshGKEAuth(clusterName, clusterLocation, projectID
 // restoreNamespaceContext re-applies a non-default namespace that gcloud reset.
 func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string) error {
 	namespace = strings.TrimSpace(namespace)
-	if namespace == "" || namespace == "default" {
+	if namespace == "" || namespace == corev1.NamespaceDefault {
 		return nil
 	}
 	logging.Info("Restoring namespace context to '%s'...", namespace)
@@ -601,7 +602,7 @@ func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string)
 // refreshCredentialsPreservingNamespace runs get-credentials and keeps the namespace
 // already stored in the kubeconfig context (not the --gke-namespace flag value).
 func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID string, mode endpointMode) error {
-	originalNamespace := "default"
+	originalNamespace := corev1.NamespaceDefault
 	if cfg, err := g.client.LoadKubeconfig(); err == nil {
 		if _, kubeCtx, ok := gkeNamedContext(cfg, clusterName, clusterLocation, projectID); ok {
 			originalNamespace = orchestrator.ContextNamespace(kubeCtx)
@@ -708,7 +709,7 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 	clusterLocation = strings.TrimSpace(clusterLocation)
 	projectID = strings.TrimSpace(projectID)
 
-	if forceCredentialRefreshEnv(os.Getenv) {
+	if forceCredentialRefreshEnv(g.client.Getenv()) {
 		logging.Info("%s is set; refreshing GKE credentials for cluster '%s'...", refreshCredentialsEnv, clusterName)
 		return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 	}

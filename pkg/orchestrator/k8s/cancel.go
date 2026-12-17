@@ -42,7 +42,7 @@ var storageConsumerGVRs = []schema.GroupVersionResource{
 // CancelJob deletes a JobSet or standalone batch/v1 Job from the cluster, waits for any owned dynamic TPU slices
 // to tear down, and reclaims unused gcluster-managed storage gateways in the namespace.
 // Callers must configure kubectl context before calling CancelJob.
-func (c *Client) CancelJob(name string, opts orchestrator.CancelOptions, cfg CancelConfig) error {
+func (c *Client) CancelJob(name string, opts orchestrator.CancelOptions, extraGatewayClaimPrefixes []string) error {
 	if _, err := c.RequireKubeClient(); err != nil {
 		return fmt.Errorf("failed to initialize k8s client: %w", err)
 	}
@@ -61,18 +61,24 @@ func (c *Client) CancelJob(name string, opts orchestrator.CancelOptions, cfg Can
 	}
 
 	if !c.JobSetEnabled() {
-		return c.cancelFallbackOrReportNotFound(foundNamespace, name, actionVerb, ownClaims, nil, nil, false, cfg.ExtraGatewayClaimPrefixes)
+		return c.cancelFallbackOrReportNotFound(cancelFallbackRequest{
+			namespace:     foundNamespace,
+			name:          name,
+			actionVerb:    actionVerb,
+			ownClaims:     ownClaims,
+			extraPrefixes: extraGatewayClaimPrefixes,
+		})
 	}
 
 	// Sweep the whole namespace to also catch gateways of TTL-deleted jobs.
-	if err := c.KubeClient.DeleteJobSet(foundNamespace, name); err != nil {
-		return c.handleDeleteJobSetError(foundNamespace, name, actionVerb, ownClaims, err, cfg.ExtraGatewayClaimPrefixes)
+	if err := c.KubeClient.DeleteResource(JobSetGVR, foundNamespace, name, nil); err != nil {
+		return c.handleDeleteJobSetError(foundNamespace, name, actionVerb, ownClaims, err, extraGatewayClaimPrefixes)
 	}
 	logging.Info("%s operation on Job '%s' completed successfully.", actionVerb, name)
 	if mayOwnTPUSlices {
 		c.waitForOwnedSlicesTeardown(foundNamespace, name)
 	}
-	c.reclaimStorageGateways(foundNamespace, name, ownClaims, cfg.ExtraGatewayClaimPrefixes)
+	c.reclaimStorageGatewaysForWorkload(foundNamespace, name, ownClaims, false, extraGatewayClaimPrefixes)
 	return nil
 }
 
@@ -101,7 +107,16 @@ func (c *Client) handleDeleteJobSetError(namespace, name, actionVerb string, own
 	if !c.isJobSetAPIAbsent(err) {
 		return opErr
 	}
-	return c.cancelFallbackOrReportNotFound(namespace, name, actionVerb, ownClaims, err, opErr, true, extraPrefixes)
+	return c.cancelFallbackOrReportNotFound(cancelFallbackRequest{
+		namespace:       namespace,
+		name:            name,
+		actionVerb:      actionVerb,
+		ownClaims:       ownClaims,
+		origErr:         err,
+		opErr:           opErr,
+		jobSetAttempted: true,
+		extraPrefixes:   extraPrefixes,
+	})
 }
 
 func (c *Client) peekBatchJobActionVerb(namespace, name string) (string, []string) {
@@ -116,34 +131,34 @@ func (c *Client) peekBatchJobActionVerb(namespace, name string) (string, []strin
 	return verb, collectClaimNames(jobObj.Object)
 }
 
-func (c *Client) cancelFallbackOrReportNotFound(namespace, name, actionVerb string, ownClaims []string, origErr, opErr error, jobSetAttempted bool, extraPrefixes []string) error {
-	deleted, fallbackVerb, fallbackClaims, fallbackErr := c.cancelFallbackBatchJob(namespace, name)
+func (c *Client) cancelFallbackOrReportNotFound(req cancelFallbackRequest) error {
+	deleted, fallbackVerb, fallbackClaims, fallbackErr := c.cancelFallbackBatchJob(req.namespace, req.name)
 	if fallbackErr != nil {
 		return fallbackErr
 	}
 	if deleted {
-		logging.Info("%s operation on Job '%s' completed successfully.", fallbackVerb, name)
-		c.reclaimStorageGatewaysForWorkload(namespace, name, fallbackClaims, true, extraPrefixes)
+		logging.Info("%s operation on Job '%s' completed successfully.", fallbackVerb, req.name)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, req.name, fallbackClaims, true, req.extraPrefixes)
 		return nil
 	}
-	if jobSetAttempted {
-		logging.Info("Job '%s' was not found in namespace '%s'; it may already have been removed by --gke-ttl-after-finished. Checking for unused storage gateways...", name, namespace)
-		c.reclaimStorageGatewaysForWorkload(namespace, name, ownClaims, false, extraPrefixes)
+	if req.jobSetAttempted {
+		logging.Info("Job '%s' was not found in namespace '%s'; it may already have been removed by --gke-ttl-after-finished. Checking for unused storage gateways...", req.name, req.namespace)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, req.name, req.ownClaims, false, req.extraPrefixes)
 	} else {
-		logging.Info("Standalone batch/v1 Job '%s' was not found in namespace '%s' (%s is set; JobSets were not considered). Checking for unused storage gateways...", name, namespace, DisableJobSetEnvVar)
+		logging.Info("Standalone batch/v1 Job '%s' was not found in namespace '%s' (%s is set; JobSets were not considered). Checking for unused storage gateways...", req.name, req.namespace, DisableJobSetEnvVar)
 		// DeleteJobSet was not attempted (e.g. GCLUSTER_DISABLE_JOBSET=1), so a live JobSet
 		// with the same name may still exist; do not exempt it from grace-period or consumer checks.
-		c.reclaimStorageGatewaysForWorkload(namespace, "", nil, true, extraPrefixes)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, "", nil, true, req.extraPrefixes)
 	}
-	if origErr != nil && apierrors.IsNotFound(origErr) && opErr != nil {
-		return opErr
+	if req.origErr != nil && apierrors.IsNotFound(req.origErr) && req.opErr != nil {
+		return req.opErr
 	}
-	if !jobSetAttempted {
+	if !req.jobSetAttempted {
 		return fmt.Errorf("%s operation failed for %s in namespace %s (%s is set; JobSets were not considered): %w",
-			strings.ToLower(actionVerb), name, namespace, DisableJobSetEnvVar, apierrors.NewNotFound(JobGVR.GroupResource(), name))
+			strings.ToLower(req.actionVerb), req.name, req.namespace, DisableJobSetEnvVar, apierrors.NewNotFound(JobGVR.GroupResource(), req.name))
 	}
 	return fmt.Errorf("%s operation failed for %s in namespace %s: %w",
-		strings.ToLower(actionVerb), name, namespace, apierrors.NewNotFound(JobGVR.GroupResource(), name))
+		strings.ToLower(req.actionVerb), req.name, req.namespace, apierrors.NewNotFound(JobGVR.GroupResource(), req.name))
 }
 
 // cancelFallbackBatchJob deletes a standalone batch/v1 Job (and its companion headless Service) when the
@@ -211,11 +226,6 @@ func (c *Client) deleteOwnedFallbackService(namespace, name string) (bool, error
 		return false, fmt.Errorf("failed to delete headless Service %q in namespace %q: %w", name, namespace, err)
 	}
 	return true, nil
-}
-
-// reclaimStorageGateways deletes unused toolkit gateways in the namespace. Failures only warn.
-func (c *Client) reclaimStorageGateways(namespace, cancelledJobSet string, ownClaims, extraPrefixes []string) {
-	c.reclaimStorageGatewaysForWorkload(namespace, cancelledJobSet, ownClaims, false, extraPrefixes)
 }
 
 // IsGatewayClaimName reports whether claim matches an NFS or extra platform gateway PVC prefix.
@@ -421,7 +431,7 @@ func createdByWorkload(obj *unstructured.Unstructured, gvr schema.GroupVersionRe
 		return obj.GetName() == workloadName
 	}
 	labels := obj.GetLabels()
-	return labels["jobset.sigs.k8s.io/jobset-name"] == workloadName ||
+	return labels[JobSetNameLabel] == workloadName ||
 		labels[WorkloadLabel] == workloadName
 }
 

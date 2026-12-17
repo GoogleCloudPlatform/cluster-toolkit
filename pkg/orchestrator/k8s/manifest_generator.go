@@ -223,7 +223,7 @@ func BuildFractionalCPUResources(cpuReq, memReq string, indent int) (string, err
 // BuildLimitResources renders a container resources block containing CPU, memory, GPU, and/or TPU limits.
 func BuildLimitResources(cpu, mem, gpu, gpuResourceName, tpu string, indent int) (string, error) {
 	limits := corev1.ResourceList{}
-	gpuKey := corev1.ResourceName(cmp.Or(strings.TrimSpace(gpuResourceName), "nvidia.com/gpu"))
+	gpuKey := corev1.ResourceName(cmp.Or(strings.TrimSpace(gpuResourceName), ResourceNVIDIAGPU))
 	for _, entry := range []struct {
 		raw   string
 		name  corev1.ResourceName
@@ -232,7 +232,7 @@ func BuildLimitResources(cpu, mem, gpu, gpuResourceName, tpu string, indent int)
 		{cpu, corev1.ResourceCPU, "CPU"},
 		{mem, corev1.ResourceMemory, "memory"},
 		{gpu, gpuKey, "GPU"},
-		{tpu, corev1.ResourceName("google.com/tpu"), "TPU"},
+		{tpu, corev1.ResourceName(ResourceGoogleTPU), "TPU"},
 	} {
 		if entry.raw == "" {
 			continue

@@ -248,12 +248,12 @@ func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, locat
 		if np.Config.AdvancedMachineFeatures != nil {
 			newTPC[np.Config.MachineType] = np.Config.AdvancedMachineFeatures.ThreadsPerCore
 		}
-		cpus, memMb, gpus, tpus, flavor, nodeLabels, err := g.processNodePoolCapacity(np, location, prefetchErrs, newAccel)
+		poolCap, err := g.processNodePoolCapacity(np, location, prefetchErrs, newAccel)
 		if err != nil {
 			return clusterCapacity{}, fmt.Errorf("failed to determine capacity for node pool '%s': %w; this may cause job scheduling to fail due to inaccurate cluster capacity calculations—verify that the cluster is accessible and that you have correct permissions", np.Name, err)
 		}
-		if cpus > 0 || memMb > 0 || gpus > 0 || tpus > 0 {
-			accumulateFlavorCapacity(flavors, flavor, cpus, memMb, gpus, tpus, nodeLabels)
+		if poolCap.cpus > 0 || poolCap.memMb > 0 || poolCap.gpus > 0 || poolCap.tpus > 0 {
+			accumulateFlavorCapacity(flavors, poolCap)
 		}
 	}
 
@@ -268,64 +268,65 @@ func (g *GKEOrchestrator) calculateClusterCapacity(clusterDesc gkeCluster, locat
 	}, nil
 }
 
-func accumulateFlavorCapacity(flavors map[string]flavorCapacity, flavor string, cpus, memMb, gpus, tpus int, nodeLabels map[string]string) {
-	fc := flavors[flavor]
-	fc.CPUs += cpus
-	fc.MemoryGi += memMb / 1024
-	fc.GPUs += gpus
-	fc.TPUs += tpus
-	if len(nodeLabels) > 0 {
-		fc.NodeLabels = nodeLabels
+func accumulateFlavorCapacity(flavors map[string]flavorCapacity, poolCap nodePoolCapacity) {
+	fc := flavors[poolCap.flavor]
+	fc.CPUs += poolCap.cpus
+	fc.MemoryGi += poolCap.memMb / 1024
+	fc.GPUs += poolCap.gpus
+	fc.TPUs += poolCap.tpus
+	if len(poolCap.nodeLabels) > 0 {
+		fc.NodeLabels = poolCap.nodeLabels
 	}
-	flavors[flavor] = fc
+	flavors[poolCap.flavor] = fc
 }
 
-func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location string, prefetchErrs map[string]error, accelMap map[string]string) (cpus, memMb, gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {
+func (g *GKEOrchestrator) processNodePoolCapacity(np gkeJobNodePool, location string, prefetchErrs map[string]error, accelMap map[string]string) (nodePoolCapacity, error) {
 	nodeCount := g.getNodeCount(np)
-	nodeLabels = make(map[string]string)
+	empty := nodePoolCapacity{flavor: "flavor-default", nodeLabels: make(map[string]string)}
 	mt := strings.TrimSpace(np.Config.MachineType)
 
 	if nodeCount == 0 || mt == "" {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, nil
+		return empty, nil
 	}
 	if prefetchErr := prefetchErrs[mt]; prefetchErr != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, prefetchErr
+		return empty, prefetchErr
 	}
 
 	cap, err := g.fetchMachineCapabilities(mt, location)
 	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, err
+		return empty, err
 	}
 
 	poolTPC := ""
 	if np.Config.AdvancedMachineFeatures != nil {
 		poolTPC = np.Config.AdvancedMachineFeatures.ThreadsPerCore
 	}
-	cpus = g.getEffectiveCPUsForThreadsPerCore(mt, cap.GuestCpus, poolTPC) * nodeCount
-	memMb = cap.MemoryMb * nodeCount
-
-	flavor = "flavor-default"
+	res := nodePoolCapacity{
+		cpus:   g.getEffectiveCPUsForThreadsPerCore(mt, cap.GuestCpus, poolTPC) * nodeCount,
+		memMb:  cap.MemoryMb * nodeCount,
+		flavor: "flavor-default",
+	}
 	if np.Name == g.resolvedHeadNodePool {
-		flavor = pathwaysFlavorName
+		res.flavor = pathwaysFlavorName
 	}
 
 	accGpus, accTpus, accFlavor, accLabels, err := resolveAccelerators(np, cap, nodeCount, accelMap)
 	if err != nil {
-		return 0, 0, 0, 0, "flavor-default", nodeLabels, err
+		return empty, err
 	}
 
-	gpus = accGpus
-	tpus = accTpus
-	nodeLabels = accLabels
+	res.gpus = accGpus
+	res.tpus = accTpus
+	res.nodeLabels = accLabels
 	if accFlavor != "flavor-default" {
-		flavor = accFlavor
+		res.flavor = accFlavor
 	}
 
-	if flavor == pathwaysFlavorName {
-		nodeLabels[k8s.GKENodePoolLabel] = np.Name
+	if res.flavor == pathwaysFlavorName {
+		res.nodeLabels[k8s.GKENodePoolLabel] = np.Name
 	}
 
-	return cpus, memMb, gpus, tpus, flavor, nodeLabels, nil
+	return res, nil
 }
 
 func resolveAccelerators(np gkeJobNodePool, cap machineTypeCap, nodeCount int, accelMap map[string]string) (gpus, tpus int, flavor string, nodeLabels map[string]string, err error) {

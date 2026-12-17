@@ -28,6 +28,7 @@ import (
 	"hpc-toolkit/pkg/shell"
 
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -122,7 +123,7 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 			return fmt.Errorf("failed to render clusterqueue: %w", err)
 		}
 		if err := g.client.ApplyManifests(clusterQueueBytes, clusterQueueManifestFile, ""); err != nil {
-			return wrapKueueV1Beta2ApplyError("clusterqueue", err)
+			return k8s.WrapKueueApplyError("clusterqueue", k8s.KueueAPIVersion, err)
 		}
 	} else {
 		logging.Info("ClusterQueue '%s' already exists. Skipping ClusterQueue creation.", cqName)
@@ -135,7 +136,7 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	}
 
 	if err := g.client.ApplyManifests(localQueueBytes, localQueueManifestFile, ""); err != nil {
-		return wrapKueueV1Beta2ApplyError("localqueue", err)
+		return k8s.WrapKueueApplyError("localqueue", k8s.KueueAPIVersion, err)
 	}
 
 	g.client.SetLocalQueueClusterQueue(ns, localQueueName, cqName)
@@ -196,7 +197,7 @@ func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, need
 		return fmt.Errorf("failed to render clusterqueue with new capacity: %w", err)
 	}
 	if err := g.client.ApplyManifests(clusterQueueBytes, clusterQueueManifestFile, ""); err != nil {
-		return wrapKueueV1Beta2ApplyError("clusterqueue with new capacity", err)
+		return k8s.WrapKueueApplyError("clusterqueue with new capacity", k8s.KueueAPIVersion, err)
 	}
 	return nil
 }
@@ -258,13 +259,9 @@ func (g *GKEOrchestrator) ensureResourceFlavors() error {
 	return nil
 }
 
-func wrapKueueV1Beta2ApplyError(resource string, err error) error {
-	return k8s.WrapKueueApplyError(resource, k8s.KueueAPIVersion, err)
-}
-
 func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[string]string) ([]byte, error) {
 	rfMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + g.client.ResolvedKueueAPIVersion(),
+		"apiVersion": k8s.KueueAPIGroup + "/" + g.client.ResolvedKueueAPIVersion(),
 		"kind":       "ResourceFlavor",
 		"metadata": map[string]interface{}{
 			"name": name,
@@ -310,7 +307,7 @@ func (g *GKEOrchestrator) installKueueResources(cqName, lqName string) error {
 	}
 
 	// Install LocalQueue in target namespace (falling back to "default").
-	targetNS := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
+	targetNS := cmp.Or(strings.TrimSpace(g.client.Namespace), corev1.NamespaceDefault)
 	localQueueBytes, err := g.client.RenderLocalQueueInNamespace(lqName, cqName, targetNS)
 	if err != nil {
 		return err
@@ -358,11 +355,11 @@ func (g *GKEOrchestrator) calculateCoveredResources() map[string]bool {
 			coveredMap["memory"] = true
 		}
 		if !isPathwaysFlavorName(fname) {
-			if g.isAccelActive(fc.GPUs, "nvidia.com/gpu", lowerFname, "nvidia") {
-				coveredMap["nvidia.com/gpu"] = true
+			if g.isAccelActive(fc.GPUs, k8s.ResourceNVIDIAGPU, lowerFname, "nvidia") {
+				coveredMap[k8s.ResourceNVIDIAGPU] = true
 			}
-			if g.isAccelActive(fc.TPUs, "google.com/tpu", lowerFname, "tpu") {
-				coveredMap["google.com/tpu"] = true
+			if g.isAccelActive(fc.TPUs, k8s.ResourceGoogleTPU, lowerFname, "tpu") {
+				coveredMap[k8s.ResourceGoogleTPU] = true
 			}
 		}
 	}
@@ -387,7 +384,7 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 		return nil, false
 	}
 	lookupKey := resName
-	if resName == "nvidia.com/gpu" || resName == "google.com/tpu" {
+	if resName == k8s.ResourceNVIDIAGPU || resName == k8s.ResourceGoogleTPU {
 		specificKey := strings.TrimPrefix(fname, "flavor-")
 		if _, ok := g.napLimits[specificKey]; ok {
 			lookupKey = specificKey
@@ -397,10 +394,10 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 	if !ok {
 		return nil, false
 	}
-	if resName == "google.com/tpu" && !isTPUFlavor(fname) {
+	if resName == k8s.ResourceGoogleTPU && !isTPUFlavor(fname) {
 		return 0, true
 	}
-	if resName == "nvidia.com/gpu" && !isGPUFlavor(fname) {
+	if resName == k8s.ResourceNVIDIAGPU && !isGPUFlavor(fname) {
 		return 0, true
 	}
 	if resName == "memory" {
@@ -415,9 +412,9 @@ func getStaticNominalQuota(resName string, fc flavorCapacity) interface{} {
 		return fc.CPUs
 	case "memory":
 		return fmt.Sprintf("%dGi", fc.MemoryGi)
-	case "nvidia.com/gpu":
+	case k8s.ResourceNVIDIAGPU:
 		return fc.GPUs
-	case "google.com/tpu":
+	case k8s.ResourceGoogleTPU:
 		return fc.TPUs
 	default:
 		return 0

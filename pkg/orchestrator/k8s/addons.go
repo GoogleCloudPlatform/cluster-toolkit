@@ -168,7 +168,7 @@ func (c *Client) installJobSetCRD(jobSetManifestsURL string) error {
 		return err
 	}
 
-	manifestPath, err := writeGeneratedManifest(cleanedManifests, jobSetManifestFile(c.KubeContext))
+	manifestPath, err := writeGeneratedManifest(cleanedManifests, scopedManifestFile("jobset", c.KubeContext))
 	if err != nil {
 		return err
 	}
@@ -221,10 +221,6 @@ func scopedManifestFile(prefix, kubeContext string) string {
 		}
 		return '_'
 	}, kubeContext) + ".yaml"
-}
-
-func jobSetManifestFile(kubeContext string) string {
-	return scopedManifestFile("jobset", kubeContext)
 }
 
 // waitForJobSetWebhook waits for the controller that installJobSetCRD applied, then for a ready webhook endpoint.
@@ -593,7 +589,7 @@ func (c *Client) discoveredControllerGPUResources() []string {
 			continue
 		}
 		res := normalizeGPUResourceOrKeep(pool.GPUResourceName)
-		if res == "" || res == "nvidia.com/gpu" || strings.EqualFold(res, GKESystemTaintKey) {
+		if res == "" || res == ResourceNVIDIAGPU || strings.EqualFold(res, GKESystemTaintKey) {
 			continue
 		}
 		seen[res] = struct{}{}
@@ -625,7 +621,7 @@ func (c *Client) appendControllerTolerations(podSpec map[interface{}]interface{}
 	if podSpec == nil {
 		return
 	}
-	keys := []string{"nvidia.com/gpu", GKESystemTaintKey}
+	keys := []string{ResourceNVIDIAGPU, GKESystemTaintKey}
 	keys = append(keys, c.discoveredControllerGPUResources()...)
 
 	existing, _ := podSpec["tolerations"].([]interface{})
@@ -915,7 +911,7 @@ func (c *Client) HasKueueInstalled() bool {
 	if !c.KueueEnabled() {
 		return false
 	}
-	present, err := c.hasAPIGroupVersion("kueue.x-k8s.io")
+	present, err := c.hasAPIGroupVersion(KueueAPIGroup)
 	if err != nil {
 		return true
 	}
@@ -935,11 +931,11 @@ func (c *Client) HasJobSetInstalled() bool {
 	return present
 }
 
-func resolveForbiddenAddonPresence(present, crdPresent, crdForbidden, compPresent, compForbidden bool) (bool, bool) {
-	if !present {
-		return crdPresent && !crdForbidden, compPresent && !compForbidden
+func resolveForbiddenAddonPresence(check forbiddenAddonCheck) (bool, bool) {
+	if !check.apiGroupPresent {
+		return check.crdPresent && !check.crdForbidden, check.compPresent && !check.compForbidden
 	}
-	return crdPresent || crdForbidden, compPresent || compForbidden
+	return check.crdPresent || check.crdForbidden, check.compPresent || check.compForbidden
 }
 
 func (c *Client) classifyJobSetRaw(kc KubeClient) (jobSetRawProbe, error) {
@@ -977,7 +973,13 @@ func (c *Client) finalizeJobSetProbe(raw jobSetRawProbe) jobSetAddonProbe {
 	if raw.crdForbidden || raw.svcForbidden {
 		if present, checked := c.ProbeAPIGroupOnForbidden("jobset.x-k8s.io"); checked {
 			confirmedAbsent = !present
-			crdExists, serviceExists = resolveForbiddenAddonPresence(present, crdExists, raw.crdForbidden, serviceExists, raw.svcForbidden)
+			crdExists, serviceExists = resolveForbiddenAddonPresence(forbiddenAddonCheck{
+				apiGroupPresent: present,
+				crdPresent:      crdExists,
+				crdForbidden:    raw.crdForbidden,
+				compPresent:     serviceExists,
+				compForbidden:   raw.svcForbidden,
+			})
 		}
 	}
 	if raw.crdForbidden && !confirmedAbsent {
@@ -1296,38 +1298,45 @@ func (c *Client) decideAddonActions(job *orchestrator.JobDefinition, jsProbe job
 		}
 		return addonActions{upgradeKueue: true}, nil
 	}
-	return c.decideMissingAddonActions(missingJobSet, missingKueue, outdatedKueue, kueueProbe.currentVersion, jsProbe.state == addonStateInstalled, kueueProbe.state == addonStateInstalled, policy)
+	return c.decideMissingAddonActions(missingAddonContext{
+		missingJobSet:   missingJobSet,
+		missingKueue:    missingKueue,
+		outdatedKueue:   outdatedKueue,
+		currentKueueVer: kueueProbe.currentVersion,
+		jobSetInstalled: jsProbe.state == addonStateInstalled,
+		kueueInstalled:  kueueProbe.state == addonStateInstalled,
+	}, policy)
 }
 
-func (c *Client) decideMissingAddonActions(missingJobSet, missingKueue, outdatedKueue bool, currentKueueVer string, jobSetInstalled, kueueInstalled bool, policy AddonPolicy) (addonActions, error) {
+func (c *Client) decideMissingAddonActions(ctx missingAddonContext, policy AddonPolicy) (addonActions, error) {
 	if !c.isInteractive() && !policy.AutoInstallNonInteractive {
-		logging.Info("Non-interactive Kubernetes mode: %s not installed; continuing with installed Kubernetes APIs without mutating cluster add-ons.", formatMissingAddonsList(missingJobSet, missingKueue))
+		logging.Info("Non-interactive Kubernetes mode: %s not installed; continuing with installed Kubernetes APIs without mutating cluster add-ons.", formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue))
 		return addonActions{}, nil
 	}
 	wasAirGapped := c.IsAirGapped()
 	if !c.IsConnected() {
 		if wasAirGapped {
-			logging.Info("Air-gapped environment: %s not installed; continuing with installed Kubernetes APIs.", formatMissingAddonsList(missingJobSet, missingKueue))
+			logging.Info("Air-gapped environment: %s not installed; continuing with installed Kubernetes APIs.", formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue))
 		} else {
 			logging.Warn("Outbound connectivity check to %s failed; continuing with installed Kubernetes APIs (%s) without installing %s.",
-				githubConnectivityProbeURL, fallbackModeSummary(jobSetInstalled, kueueInstalled), formatMissingAddonsList(missingJobSet, missingKueue))
+				githubConnectivityProbeURL, fallbackModeSummary(ctx.jobSetInstalled, ctx.kueueInstalled), formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue))
 		}
-		if outdatedKueue {
-			logging.Warn("Installed Kueue version %s is below recommended %s, but cannot re-install Kueue %s; continuing with installed Kueue.", currentKueueVer, DefaultKueueVersion, c.airGapReason())
+		if ctx.outdatedKueue {
+			logging.Warn("Installed Kueue version %s is below recommended %s, but cannot re-install Kueue %s; continuing with installed Kueue.", ctx.currentKueueVer, DefaultKueueVersion, c.airGapReason())
 		}
 		return addonActions{}, nil
 	}
-	planned := addonActions{installJobSet: missingJobSet, installKueue: missingKueue, upgradeKueue: outdatedKueue}
+	planned := addonActions{installJobSet: ctx.missingJobSet, installKueue: ctx.missingKueue, upgradeKueue: ctx.outdatedKueue}
 	if !c.isInteractive() {
 		return planned, nil
 	}
-	switch c.promptMissingAddons(missingJobSet, missingKueue, outdatedKueue, currentKueueVer, jobSetInstalled, kueueInstalled) {
+	switch c.promptMissingAddons(ctx) {
 	case "install":
 		return planned, nil
 	case "continue":
-		logging.Info("Continuing with installed Kubernetes APIs without installing %s.", formatMissingAddonsList(missingJobSet, missingKueue))
-		if outdatedKueue {
-			logging.Warn("Installed Kueue version %s is below recommended %s; skipping Kueue re-installation and continuing with installed APIs.", currentKueueVer, DefaultKueueVersion)
+		logging.Info("Continuing with installed Kubernetes APIs without installing %s.", formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue))
+		if ctx.outdatedKueue {
+			logging.Warn("Installed Kueue version %s is below recommended %s; skipping Kueue re-installation and continuing with installed APIs.", ctx.currentKueueVer, DefaultKueueVersion)
 		}
 		return addonActions{}, nil
 	default:
@@ -1357,13 +1366,13 @@ func fallbackModeSummary(jobSetEnabled, kueueEnabled bool) string {
 	}
 }
 
-func (c *Client) promptMissingAddons(missingJobSet, missingKueue, outdatedKueue bool, currentKueueVer string, jobSetEnabled, kueueEnabled bool) string {
-	missingList := formatMissingAddonsList(missingJobSet, missingKueue)
+func (c *Client) promptMissingAddons(ctx missingAddonContext) string {
+	missingList := formatMissingAddonsList(ctx.missingJobSet, ctx.missingKueue)
 	installLabel := fmt.Sprintf("Install %s from GitHub", missingList)
-	continueLabel := fmt.Sprintf("Continue with installed Kubernetes APIs (%s)", fallbackModeSummary(jobSetEnabled, kueueEnabled))
-	if outdatedKueue {
-		installLabel = fmt.Sprintf("Install %s from GitHub and upgrade Kueue (%s -> %s)", missingList, currentKueueVer, DefaultKueueVersion)
-		continueLabel = fmt.Sprintf("Continue with installed Kubernetes APIs (%s, keeping Kueue %s)", fallbackModeSummary(jobSetEnabled, kueueEnabled), currentKueueVer)
+	continueLabel := fmt.Sprintf("Continue with installed Kubernetes APIs (%s)", fallbackModeSummary(ctx.jobSetInstalled, ctx.kueueInstalled))
+	if ctx.outdatedKueue {
+		installLabel = fmt.Sprintf("Install %s from GitHub and upgrade Kueue (%s -> %s)", missingList, ctx.currentKueueVer, DefaultKueueVersion)
+		continueLabel = fmt.Sprintf("Continue with installed Kubernetes APIs (%s, keeping Kueue %s)", fallbackModeSummary(ctx.jobSetInstalled, ctx.kueueInstalled), ctx.currentKueueVer)
 	}
 	prompt := fmt.Sprintf(
 		"%s not installed on this cluster.\n"+

@@ -646,10 +646,6 @@ func isKueueDeploymentRolledOut(dep *appsv1.Deployment) bool {
 		dep.Status.AvailableReplicas >= dep.Status.UpdatedReplicas
 }
 
-func kueueManifestFile(kubeContext string) string {
-	return scopedManifestFile("kueue", kubeContext)
-}
-
 func (c *Client) injectKueueControllerTolerations(data map[interface{}]interface{}) {
 	podSpec, _, ok := matchDeploymentPodSpec(data, kueueControllerDeployment)
 	if !ok {
@@ -668,7 +664,7 @@ func (c *Client) prepareKueueManifest(targetVersion string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return writeGeneratedManifest(cleanedManifests, kueueManifestFile(c.KubeContext))
+	return writeGeneratedManifest(cleanedManifests, scopedManifestFile("kueue", c.KubeContext))
 }
 
 func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb string) error {
@@ -793,9 +789,15 @@ func (c *Client) finalizeKueueProbe(raw kueueRawProbe, policy AddonPolicy) kueue
 	crdInstalled, depInstalled := raw.crdInstalled, raw.depInstalled
 	confirmedAbsent := false
 	if raw.crdForbidden || raw.depForbidden {
-		if present, checked := c.ProbeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+		if present, checked := c.ProbeAPIGroupOnForbidden(KueueAPIGroup); checked {
 			confirmedAbsent = !present
-			crdInstalled, depInstalled = resolveForbiddenAddonPresence(present, crdInstalled, raw.crdForbidden, depInstalled, raw.depForbidden)
+			crdInstalled, depInstalled = resolveForbiddenAddonPresence(forbiddenAddonCheck{
+				apiGroupPresent: present,
+				crdPresent:      crdInstalled,
+				crdForbidden:    raw.crdForbidden,
+				compPresent:     depInstalled,
+				compForbidden:   raw.depForbidden,
+			})
 		}
 	}
 	switch {
@@ -1268,10 +1270,6 @@ func parseKueueWorkloadStatus(obj map[string]interface{}) string {
 	return "Unknown"
 }
 
-func (c *Client) findTargetWorkload(ns, workloadName string, timeout time.Duration) (string, error) {
-	return c.findTargetWorkloadForKind(ns, workloadName, timeout, !c.JobSetEnabled())
-}
-
 func (c *Client) findTargetWorkloadForKind(ns, workloadName string, timeout time.Duration, isBatchJob bool) (string, error) {
 	if _, err := c.RequireKubeClient(); err != nil {
 		return "", fmt.Errorf("kubernetes client is not initialized: %w", err)
@@ -1305,7 +1303,7 @@ func (c *Client) findTargetWorkloadForKind(ns, workloadName string, timeout time
 		c.Sleep(pollInterval)
 	}
 
-	warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
+	warnEvents := c.CheckWorkloadWarningEvents(ns, workloadName, isBatchJob)
 	return "", formatMissingKueueWorkloadError(kindLower, kindTitle, workloadName, warnEvents, timeout, lastErr)
 }
 
@@ -1339,7 +1337,7 @@ func (c *Client) waitWorkloadFinished(targetWorkloadName, clusterName, ns, timeo
 
 	if waitRes.ExitCode != 0 {
 		isBatchJob := !c.JobSetEnabled()
-		warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
+		warnEvents := c.CheckWorkloadWarningEvents(ns, workloadName, isBatchJob)
 		var warnSuffix string
 		if warnEvents != "" {
 			kind := workloadKindLabel(isBatchJob)

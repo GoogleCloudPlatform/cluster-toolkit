@@ -200,7 +200,7 @@ func nodeHasTPUAllocatable(node unstructured.Unstructured) bool {
 	if !ok {
 		return false
 	}
-	qty, ok := parseQuantityField(alloc, "google.com/tpu")
+	qty, ok := parseQuantityField(alloc, ResourceGoogleTPU)
 	return ok && !qty.IsZero()
 }
 

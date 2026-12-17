@@ -41,7 +41,7 @@ func discoverImagePullSecrets(client resourceReader, namespace, serviceAccount s
 		return ""
 	}
 	if namespace == "" {
-		namespace = "default"
+		namespace = corev1.NamespaceDefault
 	}
 	if deferToServiceAccount(client, namespace, serviceAccount) {
 		return ""

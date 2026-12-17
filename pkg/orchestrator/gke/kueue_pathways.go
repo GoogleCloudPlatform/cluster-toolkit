@@ -241,7 +241,7 @@ func coversCPUOrMemory(rg map[string]any) bool {
 }
 
 func isAcceleratorResourceName(resName string) bool {
-	return resName == "google.com/tpu" || resName == "nvidia.com/gpu"
+	return resName == k8s.ResourceGoogleTPU || resName == k8s.ResourceNVIDIAGPU
 }
 
 func isNonZeroQuota(quota any) bool {

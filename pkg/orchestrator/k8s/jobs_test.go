@@ -583,7 +583,7 @@ func TestCheckJobSetWarningEvents(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(tc.mockResponses)
 			orc := newMockedTestClient(mockExec)
 
-			got := orc.CheckJobSetWarningEvents("default", tc.workloadName)
+			got := orc.CheckWorkloadWarningEvents("default", tc.workloadName, false)
 			if got != tc.expected {
 				t.Errorf("checkJobSetWarningEvents() = %q, want %q", got, tc.expected)
 			}
@@ -727,7 +727,7 @@ func TestCheckJobSetWarningEvents_IncludesPodSchedulingEvents(t *testing.T) {
 	})
 	orc := newMockedTestClient(mockExec)
 
-	got := orc.CheckJobSetWarningEvents("default", "pw-job")
+	got := orc.CheckWorkloadWarningEvents("default", "pw-job", false)
 	if !strings.Contains(got, "FailedScheduling") || !strings.Contains(got, "pw-job-pathways-head-0-0-xyz") {
 		t.Errorf("expected FailedScheduling event for pw-job head pod, got:\n%s", got)
 	}

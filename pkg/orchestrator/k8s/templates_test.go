@@ -17,7 +17,7 @@ package k8s
 import (
 	"bytes"
 	"errors"
-	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"io"
 	"maps"
 	"os"
@@ -463,17 +463,6 @@ func TestExtractDefaultTemplates_UnwritableTarget(t *testing.T) {
 	}
 }
 
-// captureTemplateLogs redirects logInfo/logWarn for one test and returns the recorded messages.
-func captureTemplateLogs(t *testing.T) (infos, warns *[]string) {
-	t.Helper()
-	var i, w []string
-	origInfo, origWarn := logInfo, logWarn
-	logInfo = func(f string, a ...any) { i = append(i, fmt.Sprintf(f, a...)) }
-	logWarn = func(f string, a ...any) { w = append(w, fmt.Sprintf(f, a...)) }
-	t.Cleanup(func() { logInfo, logWarn = origInfo, origWarn })
-	return &i, &w
-}
-
 // TestCustomTemplateLogs_PreflightQuietRenderOnce pins that a submit (preflight followed by the render-pass
 // load) reports each custom template and the legacy warning exactly once.
 func TestCustomTemplateLogs_PreflightQuietRenderOnce(t *testing.T) {
@@ -481,25 +470,21 @@ func TestCustomTemplateLogs_PreflightQuietRenderOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "jobset.tmpl"), []byte("kind: JobSet\nname: {{.WorkloadName}}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	infos, warns := captureTemplateLogs(t)
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
 
 	if err := ValidateCustomWorkloadTemplates(dir, "jobset.tmpl"); err != nil {
 		t.Fatalf("preflight failed: %v", err)
 	}
-	if len(*infos)+len(*warns) != 0 {
-		t.Fatalf("preflight must load quietly, logged infos=%q warns=%q", *infos, *warns)
+	if infoOut, errOut := snap(); infoOut != "" || errOut != "" {
+		t.Fatalf("preflight must load quietly, logged info=%q err=%q", infoOut, errOut)
 	}
 	if _, _, err := LoadWorkloadTemplate(dir, "jobset.tmpl"); err != nil {
 		t.Fatalf("render-pass load failed: %v", err)
 	}
-	wantInfo := 0
-	for _, m := range *infos {
-		if strings.Contains(m, `Loading GKE template "jobset.tmpl"`) {
-			wantInfo++
-		}
-	}
-	if wantInfo != 1 || len(*warns) != 1 || !strings.Contains((*warns)[0], "Legacy custom template") {
-		t.Errorf("after preflight+render want 1 load message and 1 legacy warning, got infos=%q warns=%q", *infos, *warns)
+	infoOut, errOut := snap()
+	if strings.Count(infoOut, `Loading GKE template "jobset.tmpl"`) != 1 || strings.Count(errOut, "Legacy custom template") != 1 {
+		t.Errorf("after preflight+render want 1 load message and 1 legacy warning, got info=%q err=%q", infoOut, errOut)
 	}
 }
 
@@ -530,11 +515,12 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(broken, "jobset.tmpl"), []byte("kind: JobSet\n{{ .Unclosed\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	_, warns := captureTemplateLogs(t)
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
 	if _, _, err := LoadWorkloadTemplate(broken, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "unclosed action") {
 		t.Fatalf("malformed legacy template: error = %v, want unclosed action", err)
 	}
-	if len(*warns) != 0 {
-		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", *warns)
+	if _, errOut := snap(); errOut != "" {
+		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", errOut)
 	}
 }

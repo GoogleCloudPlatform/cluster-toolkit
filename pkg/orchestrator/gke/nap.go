@@ -62,7 +62,7 @@ func (g *GKEOrchestrator) validateTPUNAPLimit(resolvedType string) (bool, error)
 			return false, nil
 		}
 	}
-	return g.napLimits["google.com/tpu"] > 0, nil
+	return g.napLimits[k8s.ResourceGoogleTPU] > 0, nil
 }
 
 func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap machineTypeCap) (bool, error) {
@@ -82,7 +82,7 @@ func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap machineTy
 			return false, nil
 		}
 	}
-	return g.napLimits["nvidia.com/gpu"] > 0, nil
+	return g.napLimits[k8s.ResourceNVIDIAGPU] > 0, nil
 }
 
 func (g *GKEOrchestrator) getConfiguredLimitsError(computeType string) error {
@@ -347,12 +347,12 @@ func parseNAPLimits(autoscaling gkeClusterAutoscaling) map[string]int64 {
 		resName := rl.ResourceType
 		maxVal := rl.Maximum
 		if resName == "gpu" || strings.Contains(resName, "nvidia") {
-			if maxVal > limits["nvidia.com/gpu"] {
-				limits["nvidia.com/gpu"] = maxVal
+			if maxVal > limits[k8s.ResourceNVIDIAGPU] {
+				limits[k8s.ResourceNVIDIAGPU] = maxVal
 			}
 		} else if strings.Contains(resName, "tpu") {
-			if maxVal > limits["google.com/tpu"] {
-				limits["google.com/tpu"] = maxVal
+			if maxVal > limits[k8s.ResourceGoogleTPU] {
+				limits[k8s.ResourceGoogleTPU] = maxVal
 			}
 		}
 	}
@@ -373,9 +373,9 @@ func resolveFlavorFromResource(resName string) (string, map[string]string, error
 	var nodeLabels map[string]string
 
 	switch {
-	case resName == "google.com/tpu":
+	case resName == k8s.ResourceGoogleTPU:
 		flavorName = "flavor-tpu-generic"
-	case resName == "nvidia.com/gpu":
+	case resName == k8s.ResourceNVIDIAGPU:
 		flavorName = "flavor-nvidia-generic"
 	case strings.HasPrefix(resName, "nvidia-"):
 		flavorName = "flavor-" + resName
@@ -518,7 +518,15 @@ func (g *GKEOrchestrator) findPolicyInClusterNodePools(machineType, topology, cl
 		if policy == "" {
 			continue
 		}
-		mode, verifiable, err := g.resolveNodePoolPolicyMode(np.PlacementPolicy.AcceleratorTopologyMode, policy, needModeCheck, region, resolvedProj, isDryRun, seenPolicies)
+		mode, verifiable, err := g.resolveNodePoolPolicyMode(nodePoolPolicyModeRequest{
+			inlineMode:    np.PlacementPolicy.AcceleratorTopologyMode,
+			policy:        policy,
+			needModeCheck: needModeCheck,
+			region:        region,
+			projectID:     resolvedProj,
+			isDryRun:      isDryRun,
+			seenPolicies:  seenPolicies,
+		})
 		if err != nil {
 			return "", err
 		}
@@ -561,28 +569,28 @@ func logCachedUnverifiedPolicy(policy string, cachedErr error) {
 	logging.Warn("Skipping node pool placement policy %q for static workload because its topology mode could not be verified. Pass --placement-policy %s explicitly if this policy is for static workloads, or grant 'compute.resourcePolicies.get'.", policy, policy)
 }
 
-func (g *GKEOrchestrator) resolveNodePoolPolicyMode(inlineMode, policy string, needModeCheck bool, region, projectID string, isDryRun bool, seenPolicies map[string]bool) (string, bool, error) {
-	if inlineMode != "" {
-		return inlineMode, true, nil
+func (g *GKEOrchestrator) resolveNodePoolPolicyMode(req nodePoolPolicyModeRequest) (string, bool, error) {
+	if req.inlineMode != "" {
+		return req.inlineMode, true, nil
 	}
-	if entry, cached := g.resourcePolicyCache[policy]; cached {
+	if entry, cached := g.resourcePolicyCache[req.policy]; cached {
 		if entry.err == nil && entry.policy != nil {
 			return entry.policy.AcceleratorTopologyMode, true, nil
 		}
-		if !seenPolicies[policy] {
-			seenPolicies[policy] = true
-			logCachedUnverifiedPolicy(policy, entry.err)
+		if !req.seenPolicies[req.policy] {
+			req.seenPolicies[req.policy] = true
+			logCachedUnverifiedPolicy(req.policy, entry.err)
 		}
 		return "", false, nil
 	}
-	if !needModeCheck {
+	if !req.needModeCheck {
 		return "", true, nil
 	}
-	if seenPolicies[policy] {
+	if req.seenPolicies[req.policy] {
 		return "", false, nil
 	}
-	seenPolicies[policy] = true
-	return g.fetchNodePoolPolicyMode(policy, region, projectID, isDryRun)
+	req.seenPolicies[req.policy] = true
+	return g.fetchNodePoolPolicyMode(req.policy, req.region, req.projectID, req.isDryRun)
 }
 
 func (g *GKEOrchestrator) fetchNodePoolPolicyMode(policy, region, projectID string, isDryRun bool) (string, bool, error) {

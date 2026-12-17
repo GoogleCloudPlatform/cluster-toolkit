@@ -266,7 +266,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 		},
@@ -279,7 +279,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -301,7 +301,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -321,7 +321,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -339,7 +339,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -359,7 +359,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -388,7 +388,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -1451,7 +1451,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clusterDesc := tt.clusterDesc
 			clusterDesc.AddonsConfig = &gkeAddonsConfig{
-				HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+				HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 			}
 			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = clusterDesc

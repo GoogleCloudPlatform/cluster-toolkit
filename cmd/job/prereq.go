@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
@@ -246,7 +247,7 @@ func checkK8sDependencies(state *prereqState, missing *[]missingPrereq) {
 			"gcloud components install gke-gcloud-auth-plugin --quiet   # gcloud from Google's installer, Homebrew, or Windows SDK",
 			"# or install google-cloud-cli-gke-gcloud-auth-plugin with apt/dnf on Linux if gcloud came from a system package",
 		}
-		checkLocalCLI("gke-gcloud-auth-plugin", []string{"--version"}, pluginHints, &state.GKEGCloudAuthPluginInstalled, missing)
+		checkLocalCLI(k8s.GKEAuthPluginBinary, []string{"--version"}, pluginHints, &state.GKEGCloudAuthPluginInstalled, missing)
 	}
 }
 

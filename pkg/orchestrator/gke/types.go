@@ -31,6 +31,7 @@ import (
 	iamapi "google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
@@ -93,6 +94,39 @@ type resourcePolicyCacheEntry struct {
 	err    error
 }
 
+// clusterState holds GKE cluster metadata loaded by Initialize for the active cluster.
+type clusterState struct {
+	projectID    string
+	clusterZones []string
+	clusterDesc  gkeCluster
+	napEnabled   bool
+	napLimits    map[string]int64
+}
+
+// clusterAPICaches holds cluster- and context-scoped API discovery and read caches reset when
+// switching Kubernetes clients or contexts.
+type clusterAPICaches struct {
+	dynamicSlicingCache         map[string]bool
+	staticSlicingCache          map[string]bool
+	topologyCache               map[string]cachedTopology
+	discoveredTopologiesCache   map[string]map[string]bool
+	slicingTopologiesChecked    bool
+	slicingTopologiesDetected   bool
+	sliceAdmissionCheckChecked  bool
+	sliceAdmissionCheckDetected bool
+	// sliceAdmissionChecks maps each accelerator.gke.io/slice AdmissionCheck name to whether Active=True.
+	sliceAdmissionChecks map[string]bool
+}
+
+func newClusterAPICaches() clusterAPICaches {
+	return clusterAPICaches{
+		dynamicSlicingCache:       make(map[string]bool),
+		staticSlicingCache:        make(map[string]bool),
+		topologyCache:             make(map[string]cachedTopology),
+		discoveredTopologiesCache: make(map[string]map[string]bool),
+	}
+}
+
 // submissionSession holds per-submission transient state reset at the start of every SubmitJob call.
 // Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
 // add-on decisions, slicing flags, or cluster-scoped caches across submissions.
@@ -103,41 +137,25 @@ type submissionSession struct {
 	machineTypeToThreadsPerCore map[string]string
 	capacityResolved            bool
 	capacityLocation            string
-	dynamicSlicingCache         map[string]bool
-	staticSlicingCache          map[string]bool
-	topologyCache               map[string]cachedTopology
-	discoveredTopologiesCache   map[string]map[string]bool
-	resourcePolicyCache         map[string]resourcePolicyCacheEntry
-	slicingTopologiesChecked    bool
-	slicingTopologiesDetected   bool
-	sliceAdmissionCheckChecked  bool
-	sliceAdmissionCheckDetected bool
-	// sliceAdmissionChecks maps each accelerator.gke.io/slice AdmissionCheck name to whether Active=True.
-	sliceAdmissionChecks map[string]bool
-	sm                   *k8s.StorageManager
+	clusterAPICaches
+	resourcePolicyCache map[string]resourcePolicyCacheEntry
+	sm                  *k8s.StorageManager
 }
 
 func newSubmissionSession() submissionSession {
 	return submissionSession{
-		acceleratorToMachineType:  make(map[string]string),
-		dynamicSlicingCache:       make(map[string]bool),
-		staticSlicingCache:        make(map[string]bool),
-		topologyCache:             make(map[string]cachedTopology),
-		discoveredTopologiesCache: make(map[string]map[string]bool),
-		resourcePolicyCache:       make(map[string]resourcePolicyCacheEntry),
+		acceleratorToMachineType: make(map[string]string),
+		clusterAPICaches:         newClusterAPICaches(),
+		resourcePolicyCache:      make(map[string]resourcePolicyCacheEntry),
 	}
 }
 
 type GKEOrchestrator struct {
-	client            *k8s.Client
-	projectID         string
-	clusterZones      []string
-	clusterDesc       gkeCluster
+	client *k8s.Client
+	clusterState
 	machineTypeClient machineTypeClient
 	machineCapMu      sync.RWMutex
 	machineCapCache   map[string]machineTypeCap
-	napEnabled        bool
-	napLimits         map[string]int64
 	submissionSession
 	preflightClient         storagePreflightClient
 	clusterDescriber        gkeClusterDescriber
@@ -335,15 +353,11 @@ type gkePrivateClusterConfig struct {
 }
 
 type gkeAddonsConfig struct {
-	HighScaleCheckpointingConfig *gkeHighScaleCheckpointingConfig `json:"highScaleCheckpointingConfig,omitempty"`
-	SliceControllerConfig        *gkeSliceControllerConfig        `json:"sliceControllerConfig,omitempty"`
+	HighScaleCheckpointingConfig *gkeEnabledConfig `json:"highScaleCheckpointingConfig,omitempty"`
+	SliceControllerConfig        *gkeEnabledConfig `json:"sliceControllerConfig,omitempty"`
 }
 
-type gkeHighScaleCheckpointingConfig struct {
-	Enabled bool `json:"enabled"`
-}
-
-type gkeSliceControllerConfig struct {
+type gkeEnabledConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
@@ -564,4 +578,41 @@ type clusterQueueACEntry struct {
 type gkeAPIStatusError struct {
 	StatusCode int
 	Message    string
+}
+
+type kueueResourceMatchSpec struct {
+	resource   string
+	label      string
+	crdName    string
+	noMatchMsg string
+	match      func(unstructured.Unstructured) bool
+}
+
+type publicSidecarNotice struct {
+	sidecar        string
+	deploySPS      bool
+	chosen         []string
+	kept           []string
+	tag            string
+	exact          bool
+	pinnedByDigest bool
+}
+
+type nodePoolPolicyModeRequest struct {
+	inlineMode    string
+	policy        string
+	needModeCheck bool
+	region        string
+	projectID     string
+	isDryRun      bool
+	seenPolicies  map[string]bool
+}
+
+type nodePoolCapacity struct {
+	flavor     string
+	cpus       int
+	memMb      int
+	gpus       int
+	tpus       int
+	nodeLabels map[string]string
 }

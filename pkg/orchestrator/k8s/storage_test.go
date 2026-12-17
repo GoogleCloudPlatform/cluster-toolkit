@@ -643,9 +643,7 @@ func TestGatewayRemediationCommandsPinKubeContext(t *testing.T) {
 		c.KubeContext = kubeCtx
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		if err := c.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, CancelConfig{
-			ExtraGatewayClaimPrefixes: []string{"gcluster-gcsfuse-"},
-		}); err != nil {
+		if err := c.CancelJob("job-a", orchestrator.CancelOptions{ClusterName: "clus"}, []string{"gcluster-gcsfuse-"}); err != nil {
 			t.Fatalf("CancelJob() err = %v", err)
 		}
 		_, errOut := snap()
@@ -763,8 +761,8 @@ func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
 	claim := "gcluster-nfs-10-0-0-1-export-abc123"
 	manifest := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: " + claim + "\n"
 	kc := &k8stest.MockKubeClient{
-		Namespace:       "ml",
-		DeleteJobSetErr: errors.New("delete forbidden"),
+		Namespace:  "ml",
+		DeleteErrs: map[string]error{"jobsets": errors.New("delete forbidden")},
 	}
 	c := newTestClient(func(c *Client) {
 		c.KubeClient = kc
@@ -812,8 +810,8 @@ func TestVerifyStorageGateways_NFSGatewayAndBatchRollback(t *testing.T) {
 	if err := cBatch.verifyStorageGateways(manifest, "t3-job", nil); err == nil || !strings.Contains(err.Error(), `job "t3-job" was not started`) {
 		t.Fatalf("verifyStorageGateways(batch rollback) = %v, want rollback error", err)
 	}
-	if len(kcBatch.DeletedJobSets) != 0 {
-		t.Errorf("Tier-3 batch rollback must not delete JobSets, got %v", kcBatch.DeletedJobSets)
+	if len(kcBatch.Deleted["jobsets"]) != 0 {
+		t.Errorf("Tier-3 batch rollback must not delete JobSets, got %v", kcBatch.Deleted["jobsets"])
 	}
 	if !slices.Contains(kcBatch.Deleted["jobs"], "t3-job") || !slices.Contains(kcBatch.Deleted["services"], "t3-job") {
 		t.Errorf("Tier-3 batch rollback Deleted = %v, want jobs+services=[t3-job]", kcBatch.Deleted)
@@ -916,9 +914,9 @@ func TestVerifyStorageGateways_Matrix(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &k8stest.MockKubeClient{
-				Namespace:       "default",
-				DeleteJobSetErr: tc.rollbackErr,
-				Objects:         map[string][]unstructured.Unstructured{},
+				Namespace:  "default",
+				DeleteErrs: map[string]error{"jobsets": tc.rollbackErr},
+				Objects:    map[string][]unstructured.Unstructured{},
 			}
 			if tc.pvc != nil {
 				mock.Objects["persistentvolumeclaims"] = []unstructured.Unstructured{*tc.pvc}
@@ -944,13 +942,20 @@ func TestVerifyStorageGateways_Matrix(t *testing.T) {
 					t.Errorf("error %v missing %q", err, want)
 				}
 			}
-			if got := slices.Contains(mock.DeletedJobSets, "job-new"); got != tc.wantRollback {
-				t.Errorf("rolled back = %v, want %v", got, tc.wantRollback)
-			}
-			if len(mock.Deleted) != 0 {
-				t.Errorf("verifyStorageGateways must not delete non-JobSet resources, got %v", mock.Deleted)
-			}
+			assertOnlyJobSetDeleted(t, mock.Deleted, "job-new", tc.wantRollback && tc.rollbackErr == nil)
 		})
+	}
+}
+
+func assertOnlyJobSetDeleted(t *testing.T, deleted map[string][]string, jobName string, wantDeleted bool) {
+	t.Helper()
+	if got := slices.Contains(deleted["jobsets"], jobName); got != wantDeleted {
+		t.Errorf("rolled back = %v, want %v", got, wantDeleted)
+	}
+	for resource, names := range deleted {
+		if resource != "jobsets" && len(names) > 0 {
+			t.Errorf("verifyStorageGateways must not delete non-JobSet resources, got %v", deleted)
+		}
 	}
 }
 
@@ -963,7 +968,7 @@ func TestVerifyStorageGateways_NoGatewaysIsANoOp(t *testing.T) {
 	if err := c.verifyStorageGateways("kind: JobSet\nmetadata:\n  name: x\n", "x", nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(mock.DeletedJobSets) != 0 || len(mock.Deleted) != 0 {
-		t.Errorf("expected no deletions for manifest without gateways, got DeletedJobSets=%v Deleted=%v", mock.DeletedJobSets, mock.Deleted)
+	if len(mock.Deleted) != 0 {
+		t.Errorf("expected no deletions for manifest without gateways, got Deleted=%v", mock.Deleted)
 	}
 }

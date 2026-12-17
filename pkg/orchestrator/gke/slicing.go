@@ -28,14 +28,11 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const sliceAdmissionCheckController = "accelerator.gke.io/slice"
-
-func dynamicSlicingCacheKey(computeType, topology, namespace, queueName string) string {
-	return computeType + ":" + topology + ":" + namespace + ":" + queueName
-}
 
 func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID, queueName string) (bool, error) {
 	if !hardware.IsTPU(computeType) {
@@ -46,10 +43,10 @@ func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, t
 		g.dynamicSlicingCache = make(map[string]bool)
 	}
 
-	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
+	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), corev1.NamespaceDefault)
 	queue := strings.TrimSpace(queueName)
 	topology = strings.ToLower(strings.TrimSpace(topology))
-	cacheKey := dynamicSlicingCacheKey(computeType, topology, ns, queue)
+	cacheKey := computeType + ":" + topology + ":" + ns + ":" + queue
 	if val, ok := g.dynamicSlicingCache[cacheKey]; ok {
 		return val, nil
 	}
@@ -287,7 +284,7 @@ func clusterQueueTPUFlavors(cqObj *unstructured.Unstructured) (map[string]bool, 
 			continue
 		}
 		covered, _, _ := unstructured.NestedStringSlice(rg, "coveredResources")
-		if !slices.Contains(covered, "google.com/tpu") {
+		if !slices.Contains(covered, k8s.ResourceGoogleTPU) {
 			continue
 		}
 		collectEligibleTPUFlavors(rg, hasCohort, tpuFlavors)
@@ -320,7 +317,7 @@ func flavorEntryCoversTPU(fname string, fMap map[string]any, hasCohort bool) boo
 		if !ok {
 			continue
 		}
-		if rName, _ := rMap["name"].(string); rName != "google.com/tpu" {
+		if rName, _ := rMap["name"].(string); rName != k8s.ResourceGoogleTPU {
 			continue
 		}
 		if isNonZeroQuota(rMap["nominalQuota"]) {
@@ -480,63 +477,55 @@ func validateTPU7xTopology(topology string, machineType string) error {
 	return hardware.Validate3DTopology(trimmed, machineType, true)
 }
 
-func (g *GKEOrchestrator) hasMatchingKueueResource(resource, label, crdName, noMatchMsg string, checked, detected *bool, match func(unstructured.Unstructured) bool) (bool, error) {
-	if !g.client.KueueEnabled() {
-		return false, nil
-	}
-	if *checked {
-		return *detected, nil
-	}
-
+func (g *GKEOrchestrator) queryKueueResourceMatch(spec kueueResourceMatchSpec) (checked, detected bool, err error) {
 	kc, err := g.client.RequireKubeClient()
 	if err != nil {
-		return false, fmt.Errorf("failed to query %s: %w", label, err)
+		return false, false, fmt.Errorf("failed to query %s: %w", spec.label, err)
 	}
-	items, err := g.client.ListKueueResource(kc, resource, "", "")
+	items, err := g.client.ListKueueResource(kc, spec.resource, "", "")
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):
-			logging.Info("%s CRD not found; slicing not active.", crdName)
-			*checked = true
-			return false, nil
+			logging.Info("%s CRD not found; slicing not active.", spec.crdName)
+			return true, false, nil
 		case k8s.IsForbiddenError(err):
-			logging.Warn("Insufficient RBAC permissions to query %s (403 Forbidden). Assuming slicing not active.", label)
-			*checked = true
-			return false, nil
+			logging.Warn("Insufficient RBAC permissions to query %s (403 Forbidden). Assuming slicing not active.", spec.label)
+			return true, false, nil
 		default:
-			return false, fmt.Errorf("failed to query %s: %w", label, err)
+			return false, false, fmt.Errorf("failed to query %s: %w", spec.label, err)
 		}
 	}
 
-	*checked = true
 	// Visit every item without short-circuiting so match callbacks can collect all matches.
 	matched := false
 	for _, item := range items {
-		if match(item) {
+		if spec.match(item) {
 			matched = true
 		}
 	}
 	if matched {
-		*detected = true
-		return true, nil
+		return true, true, nil
 	}
-	if noMatchMsg != "" {
-		logging.Info("%s", noMatchMsg)
+	if spec.noMatchMsg != "" {
+		logging.Info("%s", spec.noMatchMsg)
 	}
-	return false, nil
+	return true, false, nil
 }
 
 func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
-	wasChecked := g.sliceAdmissionCheckChecked
+	if !g.client.KueueEnabled() {
+		return false, nil
+	}
+	if g.sliceAdmissionCheckChecked {
+		return g.sliceAdmissionCheckDetected, nil
+	}
 	var checks map[string]bool
-	ok, err := g.hasMatchingKueueResource(
-		"admissionchecks",
-		"Kueue AdmissionChecks",
-		"Kueue AdmissionCheck",
-		"No AdmissionCheck with controller '"+sliceAdmissionCheckController+"' found. Dynamic-slicing not active.",
-		&g.sliceAdmissionCheckChecked,
-		&g.sliceAdmissionCheckDetected,
-		func(item unstructured.Unstructured) bool {
+	checked, detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
+		resource:   "admissionchecks",
+		label:      "Kueue AdmissionChecks",
+		crdName:    "Kueue AdmissionCheck",
+		noMatchMsg: "No AdmissionCheck with controller '" + sliceAdmissionCheckController + "' found. Dynamic-slicing not active.",
+		match: func(item unstructured.Unstructured) bool {
 			controllerName, _, _ := unstructured.NestedString(item.Object, "spec", "controllerName")
 			if controllerName != sliceAdmissionCheckController {
 				return false
@@ -550,25 +539,42 @@ func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
 			}
 			return true
 		},
-	)
-	if err == nil && !wasChecked && g.sliceAdmissionCheckChecked {
+	})
+	if err != nil {
+		return false, err
+	}
+	if checked {
+		g.sliceAdmissionCheckChecked = true
+		g.sliceAdmissionCheckDetected = detected
 		g.sliceAdmissionChecks = checks
 	}
-	return ok, err
+	return detected, nil
 }
 
 func (g *GKEOrchestrator) hasSlicingTopologies() (bool, error) {
-	return g.hasMatchingKueueResource(
-		"topologies",
-		"Kueue topologies",
-		"Kueue Topology",
-		"No Kueue slicing topologies with slice/partition labels found. Dynamic-slicing not active.",
-		&g.slicingTopologiesChecked,
-		&g.slicingTopologiesDetected,
-		func(item unstructured.Unstructured) bool {
+	if !g.client.KueueEnabled() {
+		return false, nil
+	}
+	if g.slicingTopologiesChecked {
+		return g.slicingTopologiesDetected, nil
+	}
+	checked, detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
+		resource:   "topologies",
+		label:      "Kueue topologies",
+		crdName:    "Kueue Topology",
+		noMatchMsg: "No Kueue slicing topologies with slice/partition labels found. Dynamic-slicing not active.",
+		match: func(item unstructured.Unstructured) bool {
 			return topologyHasSlicingLevel(item.Object)
 		},
-	)
+	})
+	if err != nil {
+		return false, err
+	}
+	if checked {
+		g.slicingTopologiesChecked = true
+		g.slicingTopologiesDetected = detected
+	}
+	return detected, nil
 }
 
 func topologyHasSlicingLevel(obj map[string]any) bool {

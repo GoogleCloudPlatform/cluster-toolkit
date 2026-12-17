@@ -45,9 +45,7 @@ type MockKubeClient struct {
 	Err                error
 	ExplicitEmpty      bool
 
-	DeleteJobSetErr error
-	DeletedJobSets  []string
-	JobSets         []orchestrator.JobStatus
+	JobSets []orchestrator.JobStatus
 
 	// Fixtures keyed by gvr.Resource.
 	Objects            map[string][]unstructured.Unstructured
@@ -84,16 +82,6 @@ func (m *MockKubeClient) ListWorkloads(namespace string, workloadName string) ([
 		return m.WorkloadsResponses[len(m.WorkloadsResponses)-1], m.Err
 	}
 	return m.Workloads, m.Err
-}
-
-func (m *MockKubeClient) DeleteJobSet(namespace string, name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.DeletedJobSets = append(m.DeletedJobSets, name)
-	if m.DeleteJobSetErr != nil {
-		return m.DeleteJobSetErr
-	}
-	return m.Err
 }
 
 func (m *MockKubeClient) ListJobSets(namespace string, labelSelector string) ([]orchestrator.JobStatus, error) {

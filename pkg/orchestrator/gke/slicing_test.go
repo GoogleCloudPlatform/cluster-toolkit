@@ -94,7 +94,7 @@ func runQueueScopedSlicingCase(t *testing.T, tc queueScopedSlicingCase, topos, r
 		return nil, errors.New("unexpected GCE call")
 	}}
 	if tc.sliceAddon {
-		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 	}
 	orc.clusterDesc.NodePools = []gkeJobNodePool{{Name: "np", Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"}, PlacementPolicy: &gkePlacementPolicy{PolicyName: "pol", AcceleratorTopologyMode: tc.poolMode}}}
 
@@ -403,7 +403,7 @@ func TestVerifyDynamicSlicingActive_RejectsTPU7x1tAndNormalizesCache(t *testing.
 	if err != nil || !active4t {
 		t.Fatalf("tpu7x-standard-4t mixed-case verifyDynamicSlicingActive = (%v, %v), want (true, nil)", active4t, err)
 	}
-	if _, ok := orc.dynamicSlicingCache[dynamicSlicingCacheKey("tpu7x-standard-4t", "4x4x8_twisted", "default", "dyn-lq")]; !ok {
+	if _, ok := orc.dynamicSlicingCache["tpu7x-standard-4t:4x4x8_twisted:default:dyn-lq"]; !ok {
 		t.Errorf("expected normalized lowercase topology key in dynamicSlicingCache, got keys: %v", orc.dynamicSlicingCache)
 	}
 }

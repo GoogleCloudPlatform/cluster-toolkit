@@ -80,10 +80,6 @@ func (m *mockKubeClient) ListWorkloads(namespace string, workloadName string) ([
 	return nil, nil
 }
 
-func (m *mockKubeClient) DeleteJobSet(namespace string, name string) error {
-	return m.err
-}
-
 func (m *mockKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
 	return nil, m.err
 }

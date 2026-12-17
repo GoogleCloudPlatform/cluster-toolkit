@@ -155,7 +155,7 @@ func (g *GKEOrchestrator) readSPSInstance(ref, ns string) (spsInstance, error) {
 	inst.Endpoint = endpoint
 	inst.ProxyImage = proxyImageFor(inst.ServerImage)
 
-	selector := "jobset.sigs.k8s.io/jobset-name=" + name + ",jobset.sigs.k8s.io/replicatedjob-name=pathways-head"
+	selector := k8s.JobSetNameLabel + "=" + name + "," + k8s.JobSetReplicatedJobLabel + "=pathways-head"
 	pods, err := kc.ListResources(k8s.PodGVR, ns, selector, "")
 	if err != nil {
 		return spsInstance{}, fmt.Errorf("failed to check SPS instance pods: %w", err)
@@ -216,7 +216,7 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if inst.InstanceCount > 0 && job.NumSlices > inst.InstanceCount {
 		return fmt.Errorf("--num-slices %d is more than the %d slices of SPS instance %q", job.NumSlices, inst.InstanceCount, inst.Name)
 	}
-	if err := g.validateJobConflicts(*job); err != nil {
+	if err := g.client.ValidateJobConflicts(*job, false); err != nil {
 		return err
 	}
 	if err := g.applySPSKueueAndHeadDefaults(job, inst); err != nil {
@@ -248,7 +248,7 @@ func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
 		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
 	}
 	if forbidden {
-		if present, checked := g.client.ProbeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+		if present, checked := g.client.ProbeAPIGroupOnForbidden(k8s.KueueAPIGroup); checked {
 			return present, nil
 		}
 	}
@@ -284,7 +284,7 @@ func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobD
 	if job.DryRunManifest != "" || !g.client.KueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" {
 		return nil
 	}
-	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace), "default")
+	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace), corev1.NamespaceDefault)
 	return g.ensurePathwaysFlavorAlignment(job.KueueQueueName, targetNS)
 }
 
@@ -484,7 +484,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 
 func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signal) (string, error) {
 	logging.Info("Waiting for the SPS proxy to start (Kueue admission and CPU node scale-up can take a few minutes)...")
-	selector := "jobset.sigs.k8s.io/jobset-name=" + name
+	selector := k8s.JobSetNameLabel + "=" + name
 	deadline := time.Now().Add(spsProxyStartTimeout)
 	var lastTransientErr string
 	for time.Now().Before(deadline) {
@@ -503,7 +503,7 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 		}
 	}
 	var warnSuffix string
-	if warnEvents := g.client.CheckJobSetWarningEvents(ns, name); warnEvents != "" {
+	if warnEvents := g.client.CheckWorkloadWarningEvents(ns, name, false); warnEvents != "" {
 		warnSuffix = fmt.Sprintf("\nJobSet warning events:\n%s", warnEvents)
 	}
 	return "", fmt.Errorf("timed out after %s waiting for the SPS proxy of %q%s", spsProxyStartTimeout, name, warnSuffix)

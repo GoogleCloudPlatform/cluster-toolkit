@@ -32,6 +32,7 @@ import (
 
 	compute "google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -946,7 +947,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		g.topologyCache = make(map[string]cachedTopology)
 	}
 
-	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
+	ns := cmp.Or(strings.TrimSpace(g.client.Namespace), corev1.NamespaceDefault)
 	normTopo := strings.ToLower(strings.TrimSpace(job.Topology))
 	cacheKey := job.ComputeType + ":" + normTopo + ":" + job.MachineType + ":" + ns + ":" + strings.TrimSpace(job.KueueQueueName)
 	if val, ok := g.topologyCache[cacheKey]; ok {

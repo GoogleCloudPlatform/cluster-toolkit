@@ -1438,7 +1438,7 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	cmd := "gcloud compute resource-policies describe ds-pol --region=us-central1 --project=my-proj --format=json"
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{cmd: {{ExitCode: 1, Stderr: "Required 'compute.resourcePolicies.get' permission"}}})
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 	orc.clusterDesc.NodePools = pools
 	orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(_ context.Context, proj, region, name string) ([]byte, error) {
 		if proj != "my-proj" || region != "us-central1" || name != "ds-pol" {
@@ -1495,7 +1495,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	if got, err := staticOrc.findPolicyInClusterNodePools("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false); err != nil || got != "static-pol" {
 		t.Fatalf("static fast path: got (%q, %v)", got, err)
 	}
-	staticOrc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	staticOrc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 	if _, err := staticOrc.resolveWorkloadPolicy("tpu7x-standard-4t", "2x2x2", "us-central1-a", "my-proj", false); !isGKEAPIStatus(err, http.StatusServiceUnavailable) {
 		t.Fatalf("live resolveWorkloadPolicy err = %v, want HTTP 503", err)
 	}
@@ -1563,7 +1563,7 @@ func TestFindPolicyInClusterNodePools_CachedEntries(t *testing.T) {
 func TestFindPolicyInClusterNodePools_InlineModesSkipGCE(t *testing.T) {
 	var calls atomic.Int32
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+	orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 	orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 	orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("ds", "ds-pol", "PROVISION_ONLY"), testTPU7xPolicyPool("st", "st-pol", "AUTO_CONNECT")}
 
@@ -1577,7 +1577,7 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 	t.Run("missing region or project skips unverified policy with warning", func(t *testing.T) {
 		var calls atomic.Int32
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "pol", "")}
 
@@ -1593,7 +1593,7 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 
 	t.Run("GCE 404 skips missing policy with warning", func(t *testing.T) {
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 		orc.clusterDesc.NodePools = []gkeJobNodePool{testTPU7xPolicyPool("np", "missing-pol", "")}
 		orc.resourcePolicyDescriber = fakeResourcePolicyDescriber{fn: func(context.Context, string, string, string) ([]byte, error) {
 			return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound}
@@ -1611,7 +1611,7 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 	t.Run("GPU pool skips mode verification even when sliceControllerConfig enabled", func(t *testing.T) {
 		var calls atomic.Int32
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeSliceControllerConfig{Enabled: true}}
+		orc.clusterDesc.AddonsConfig = &gkeAddonsConfig{SliceControllerConfig: &gkeEnabledConfig{Enabled: true}}
 		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&calls)
 		orc.clusterDesc.NodePools = []gkeJobNodePool{{
 			Name:            "gpu-np",

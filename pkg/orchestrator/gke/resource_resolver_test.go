@@ -1063,8 +1063,8 @@ func TestResolveHardwareRequirements_NAPIncompatibilities(t *testing.T) {
 
 			if tt.dynamicSlicing {
 				orc.dynamicSlicingCache = map[string]bool{
-					dynamicSlicingCacheKey(tt.computeType, tt.topology, "default", ""): true,
-					dynamicSlicingCacheKey(tt.machineType, tt.topology, "default", ""): true,
+					tt.computeType + ":" + tt.topology + ":default:": true,
+					tt.machineType + ":" + tt.topology + ":default:": true,
 				}
 			}
 
