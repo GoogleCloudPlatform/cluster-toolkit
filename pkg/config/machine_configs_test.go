@@ -491,6 +491,30 @@ func TestParseCustomMachineType_Int32Bounds(t *testing.T) {
 	})
 }
 
+func TestParseCustomMachineType_Architecture(t *testing.T) {
+	tests := []struct {
+		machineType string
+		wantArch    string
+	}{
+		{"n4a-custom-8-32768", "ARM64"},
+		{"N4A-CUSTOM-16-65536", "ARM64"},
+		{"n2-custom-8-32768", "X86_64"},
+		{"n4-custom-8-32768", "X86_64"},
+		{"custom-8-32768", "X86_64"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.machineType, func(t *testing.T) {
+			got, ok := parseCustomMachineType(tc.machineType)
+			if !ok || got == nil {
+				t.Fatalf("parseCustomMachineType(%q) = (%+v, %v), want valid MachineType", tc.machineType, got, ok)
+			}
+			if got.Architecture != tc.wantArch {
+				t.Errorf("parseCustomMachineType(%q).Architecture = %q, want %q", tc.machineType, got.Architecture, tc.wantArch)
+			}
+		})
+	}
+}
+
 func TestParseTPUCount_CaseInsensitive(t *testing.T) {
 	if got := ParseTPUCount("CT6E-STANDARD-4T"); got != 4 {
 		t.Errorf("ParseTPUCount(CT6E-STANDARD-4T) = %d, want 4", got)

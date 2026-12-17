@@ -1078,3 +1078,84 @@ func TestApplyCPUHeadPoolAvoidance_EmptyNodePoolsSkipsExclusionAndList(t *testin
 		t.Errorf("empty NodePools must skip ResourceFlavors LIST, got %d calls", kc.ListCounts["resourceflavors"])
 	}
 }
+
+func TestGetTolerations_ARM64(t *testing.T) {
+	t.Parallel()
+	arm64Targets := []string{
+		"a4x-highgpu-4g",
+		"a4x-maxgpu-4g-metal",
+		"a5x-highgpu-4g-metal",
+		"gb200-4",
+		"c4a-standard-16",
+		"n4a-standard-8",
+		"n4a-custom-8-32768",
+		"t2a-standard-4",
+	}
+	wantARM64 := corev1.Toleration{
+		Key:      k8s.ArchLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "arm64",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+	for _, mt := range arm64Targets {
+		t.Run("arm64_"+mt, func(t *testing.T) {
+			got := GetTolerations(mt)
+			if len(got) != 1 || got[0] != wantARM64 {
+				t.Errorf("GetTolerations(%q) = %+v, want [%+v]", mt, got, wantARM64)
+			}
+		})
+	}
+
+	unchangedNil := []string{
+		"a3-highgpu-8g",
+		"a4-highgpu-8g",
+		"g2-standard-12",
+		"n2-standard-32",
+		"c4-standard-16",
+		"t2d-standard-8",
+	}
+	for _, mt := range unchangedNil {
+		t.Run("x86_"+mt, func(t *testing.T) {
+			if got := GetTolerations(mt); got != nil {
+				t.Errorf("GetTolerations(%q) = %+v, want nil", mt, got)
+			}
+		})
+	}
+}
+
+func TestHasStaticNodePoolForMachineType_ARM64ArchTaintTolerated(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(nil)
+	orc.clusterDesc.NodePools = []gkeJobNodePool{
+		{
+			Name:             "arm-cpu-pool",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType: "c4a-standard-16",
+				Taints: []gkeTaint{
+					{Key: k8s.ArchLabel, Value: "arm64", Effect: "NO_SCHEDULE"},
+				},
+			},
+		},
+		{
+			Name:             "arm-cpu-custom-taint",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType: "t2a-standard-8",
+				Taints: []gkeTaint{
+					{Key: k8s.ArchLabel, Value: "arm64", Effect: "NO_SCHEDULE"},
+					{Key: "dedicated", Value: "batch", Effect: "NO_SCHEDULE"},
+				},
+			},
+		},
+	}
+	if !orc.hasStaticNodePoolForMachineType("c4a-standard-16", "", "") {
+		t.Errorf("expected static ARM64 CPU pool with kubernetes.io/arch=arm64:NoSchedule taint to be eligible")
+	}
+	if orc.hasStaticNodePoolForMachineType("t2a-standard-8", "", "") {
+		t.Errorf("expected static ARM64 CPU pool with additional custom NoSchedule taint to remain ineligible")
+	}
+	if hasBlockingTaint([]gkeTaint{{Key: k8s.ArchLabel, Value: "arm64", Effect: "NO_SCHEDULE"}}, "", "", false, false) != true {
+		t.Errorf("expected kubernetes.io/arch=arm64:NoSchedule taint to still block non-ARM64 targets")
+	}
+}

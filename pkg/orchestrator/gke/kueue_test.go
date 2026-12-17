@@ -35,6 +35,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	compute "google.golang.org/api/compute/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -3605,5 +3606,105 @@ func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
 		if err := orc.checkDynamicSlicingBlocksKueue("static-cluster"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+	})
+}
+
+func hasAppliedFlavorARM64Toleration(applied []appliedObject, flavorName string) (found bool, hasTol bool) {
+	for _, obj := range applied {
+		if obj.GVR.Resource != "resourceflavors" || obj.Object.GetName() != flavorName {
+			continue
+		}
+		found = true
+		tols, _, _ := unstructured.NestedSlice(obj.Object.Object, "spec", "tolerations")
+		for _, raw := range tols {
+			m, ok := raw.(map[string]interface{})
+			if ok && m["key"] == k8s.ArchLabel && m["operator"] == "Equal" && m["value"] == "arm64" && m["effect"] == "NoSchedule" {
+				hasTol = true
+			}
+		}
+	}
+	return found, hasTol
+}
+
+func assertAppliedFlavorARM64Toleration(t *testing.T, applied []appliedObject, flavorName string, wantTol bool) {
+	t.Helper()
+	found, hasTol := hasAppliedFlavorARM64Toleration(applied, flavorName)
+	if !found || hasTol != wantTol {
+		t.Errorf("%s: found=%v hasTol=%v, want true/%v", flavorName, found, hasTol, wantTol)
+	}
+}
+
+func runEnsureResourceFlavorsForTest(t *testing.T, pools []gkeJobNodePool, napLimits map[string]int64, mtClient MachineTypeClient) []appliedObject {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	kc := &MockKubeClient{Namespace: "default"}
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.kubeClient = kc
+	orc.projectID = "mock-project"
+	orc.capacityLocation = "us-central1-a"
+	orc.clusterZones = []string{"us-central1-a"}
+	orc.napEnabled = len(napLimits) > 0
+	orc.napLimits = napLimits
+	orc.clusterDesc = gkeCluster{
+		Locations: []string{"us-central1-a"},
+		NodePools: pools,
+	}
+	orc.machineTypeClient = mtClient
+	if err := orc.EnsureResourceFlavors(); err != nil {
+		t.Fatalf("EnsureResourceFlavors() err = %v", err)
+	}
+	return kc.Applied
+}
+
+func TestEnsureResourceFlavors_ARM64Tolerations(t *testing.T) {
+	t.Run("mixed_x86_cpu_and_arm64_gpu_adds_toleration_only_to_arm64_gpu_flavor", func(t *testing.T) {
+		applied := runEnsureResourceFlavorsForTest(t, []gkeJobNodePool{
+			{Name: "default-pool", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n2-standard-16"}},
+			{Name: "a4x-pool", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "a4x-highgpu-4g"}},
+		}, nil, &countingMachineTypeClient{
+			lookup: func(_, _, mt string) (*compute.MachineType, error) {
+				if mt == "a4x-highgpu-4g" {
+					return &compute.MachineType{
+						Name: mt, Architecture: "ARM64", GuestCpus: 144, MemoryMb: 900000,
+						Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "nvidia-gb200"}},
+					}, nil
+				}
+				return &compute.MachineType{Name: mt, Architecture: "X86_64", GuestCpus: 16, MemoryMb: 65536}, nil
+			},
+		})
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-nvidia-gb200", true)
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-default", false)
+	})
+
+	t.Run("mixed_x86_and_arm64_cpu_pools_omit_toleration_on_flavor_default", func(t *testing.T) {
+		applied := runEnsureResourceFlavorsForTest(t, []gkeJobNodePool{
+			{Name: "x86-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}},
+			{Name: "arm-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "c4a-standard-8"}},
+		}, nil, &countingMachineTypeClient{
+			lookup: func(_, _, mt string) (*compute.MachineType, error) {
+				arch := "X86_64"
+				if strings.HasPrefix(mt, "c4a-") {
+					arch = "ARM64"
+				}
+				return &compute.MachineType{Name: mt, Architecture: arch, GuestCpus: 8, MemoryMb: 32768}, nil
+			},
+		})
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-default", false)
+	})
+
+	t.Run("arm64_only_cpu_pool_without_nap_adds_toleration_on_flavor_default", func(t *testing.T) {
+		applied := runEnsureResourceFlavorsForTest(t, []gkeJobNodePool{
+			{Name: "arm-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "c4a-standard-8"}},
+		}, nil, &MockMachineTypeClient{MT: &compute.MachineType{Name: "c4a-standard-8", Architecture: "ARM64", GuestCpus: 8, MemoryMb: 32768}})
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-default", true)
+	})
+
+	t.Run("nap_keeps_flavor_default_x86_safe_and_marks_nap_gb200_arm64", func(t *testing.T) {
+		applied := runEnsureResourceFlavorsForTest(t, []gkeJobNodePool{
+			{Name: "arm-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "c4a-standard-8"}},
+		}, map[string]int64{"cpu": 256, "memory": 1024, "nvidia-gb200": 8},
+			&MockMachineTypeClient{MT: &compute.MachineType{Name: "c4a-standard-8", Architecture: "ARM64", GuestCpus: 8, MemoryMb: 32768}})
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-default", false)
+		assertAppliedFlavorARM64Toleration(t, applied, "flavor-nvidia-gb200", true)
 	})
 }

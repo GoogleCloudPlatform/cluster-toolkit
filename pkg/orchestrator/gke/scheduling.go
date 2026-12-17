@@ -212,6 +212,43 @@ func GetTopologyAnnotation(topology string, machineType string, numSlices int, n
 	return annotations
 }
 
+func arm64ArchToleration() corev1.Toleration {
+	return corev1.Toleration{
+		Key:      k8s.ArchLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "arm64",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+}
+
+func isArchTolerationCovered(existing []corev1.Toleration, candidate corev1.Toleration) bool {
+	if candidate.Key != k8s.ArchLabel {
+		return false
+	}
+	for _, t := range existing {
+		if t.Key != k8s.ArchLabel {
+			continue
+		}
+		if t.Effect != "" && t.Effect != candidate.Effect {
+			continue
+		}
+		if t.Operator == corev1.TolerationOpExists || (t.Operator == candidate.Operator && t.Value == candidate.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendUniqueTolerations(dst []corev1.Toleration, extras ...corev1.Toleration) []corev1.Toleration {
+	for _, tol := range extras {
+		if slices.Contains(dst, tol) || isArchTolerationCovered(dst, tol) {
+			continue
+		}
+		dst = append(dst, tol)
+	}
+	return dst
+}
+
 func GetTolerations(acceleratorType string) []corev1.Toleration {
 	if acceleratorType == "" {
 		return nil
@@ -224,6 +261,9 @@ func GetTolerations(acceleratorType string) []corev1.Toleration {
 				Effect:   corev1.TaintEffectNoSchedule,
 			},
 		}
+	}
+	if isKnownARM64MachineType(acceleratorType) {
+		return []corev1.Toleration{arm64ArchToleration()}
 	}
 	return nil
 }
@@ -302,7 +342,8 @@ func (g *GKEOrchestrator) isEligibleStaticCPUPool(np gkeJobNodePool, machineType
 		return false
 	}
 	copiesAllTaints := prov == "reservation" && poolMatchesReservation(np.Config, reservationName)
-	return !hasBlockingTaint(np.Config.Taints, prov, reservationName, copiesAllTaints)
+	toleratesARM64 := g.cachedMachineArchitecture(machineType, "") == "arm64" || isKnownARM64MachineType(machineType)
+	return !hasBlockingTaint(np.Config.Taints, prov, reservationName, copiesAllTaints, toleratesARM64)
 }
 
 func (g *GKEOrchestrator) shouldPinCPUMachine(isCPUMachine bool, cpuReq, memReq, napProvisioning, napReservation, machineType string) bool {
@@ -370,13 +411,20 @@ func isToleratedProvisioningTaint(t gkeTaint, effect corev1.TaintEffect, prov, r
 	return false
 }
 
-func hasBlockingTaint(taints []gkeTaint, prov, reservationName string, copiesAllPoolTaints bool) bool {
+func isToleratedArchTaint(t gkeTaint, effect corev1.TaintEffect, toleratesARM64 bool) bool {
+	return toleratesARM64 &&
+		effect == corev1.TaintEffectNoSchedule &&
+		t.Key == k8s.ArchLabel &&
+		strings.EqualFold(strings.TrimSpace(t.Value), "arm64")
+}
+
+func hasBlockingTaint(taints []gkeTaint, prov, reservationName string, copiesAllPoolTaints, toleratesARM64 bool) bool {
 	if copiesAllPoolTaints {
 		return false
 	}
 	return slices.ContainsFunc(taints, func(t gkeTaint) bool {
 		effect := normalizeGKETaintEffect(t.Effect)
-		if isToleratedProvisioningTaint(t, effect, prov, reservationName) {
+		if isToleratedProvisioningTaint(t, effect, prov, reservationName) || isToleratedArchTaint(t, effect, toleratesARM64) {
 			return false
 		}
 		return effect == corev1.TaintEffectNoSchedule || effect == corev1.TaintEffectNoExecute
@@ -451,7 +499,8 @@ func (g *GKEOrchestrator) shouldExcludeHeadPool(headNP gkeJobNodePool, schedOpts
 	}
 	// resolveReservationTolerations only copies extra pool taints when the pool's machine type matches schedOpts.MachineType.
 	copiesAllPoolTaints := prov == "reservation" && strings.EqualFold(headNP.Config.MachineType, schedOpts.MachineType)
-	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints)
+	toleratesARM64 := g.cachedMachineArchitecture(schedOpts.MachineType, "") == "arm64" || isKnownARM64MachineType(schedOpts.MachineType)
+	return hasBlockingTaint(headNP.Config.Taints, prov, reservationName, copiesAllPoolTaints, toleratesARM64)
 }
 
 func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *SchedulingOptions) bool {

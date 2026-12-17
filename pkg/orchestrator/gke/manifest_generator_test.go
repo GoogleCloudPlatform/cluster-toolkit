@@ -8573,3 +8573,269 @@ func TestK8sGPUCaseConsistency_CustomVendorResource(t *testing.T) {
 		t.Errorf("k8sGPUTolerations(%q) = %+v, want %+v", gotRes, gotTols, wantTols)
 	}
 }
+
+func extractManifestPodTolerations(t *testing.T, manifest string) []corev1.Toleration {
+	t.Helper()
+	var got []corev1.Toleration
+	err := forEachWorkloadJobSpec(manifest, func(_, _ string, _ *batchv1.PodFailurePolicy, tmpl *corev1.PodTemplateSpec) error {
+		got = append(got, tmpl.Spec.Tolerations...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("forEachWorkloadJobSpec() err = %v", err)
+	}
+	return got
+}
+
+func countArchTolerations(tols []corev1.Toleration) int {
+	n := 0
+	for _, tol := range tols {
+		if tol.Key == k8s.ArchLabel {
+			n++
+		}
+	}
+	return n
+}
+
+func renderARM64TestGKEManifest(t *testing.T, mt *compute.MachineType, job orchestrator.JobDefinition, pools []gkeJobNodePool, nap bool) string {
+	t.Helper()
+	orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+	orc.projectID = "mock-project"
+	orc.clusterZones = []string{"us-central1-a"}
+	orc.clusterDesc.NodePools = pools
+	orc.napEnabled = nap
+	if nap {
+		orc.napLimits = map[string]int64{"nvidia.com/gpu": 100, "cpu": 1000, "memory": 4096}
+	}
+	orc.machineTypeClient = &MockMachineTypeClient{MT: mt}
+	profile, isDyn, isStat, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements() err = %v", err)
+	}
+	opts, err := orc.PrepareManifestOptions(job, "us-docker.pkg.dev/p/r/img:v1", profile, isDyn, isStat)
+	if err != nil {
+		t.Fatalf("PrepareManifestOptions() err = %v", err)
+	}
+	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	if err != nil {
+		t.Fatalf("GenerateGKEManifest() err = %v", err)
+	}
+	return manifest
+}
+
+func assertSingleARM64Toleration(t *testing.T, label string, tols []corev1.Toleration) {
+	t.Helper()
+	wantArchTol := corev1.Toleration{
+		Key:      k8s.ArchLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "arm64",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
+	if !slices.Contains(tols, wantArchTol) || countArchTolerations(tols) != 1 {
+		t.Errorf("%s tolerations = %+v, want single %+v", label, tols, wantArchTol)
+	}
+}
+
+func TestGenerateGKEManifest_ARM64Tolerations(t *testing.T) {
+	setupMockMachineConfig(t)
+	a4xMT := &compute.MachineType{
+		Name:         "a4x-highgpu-4g",
+		Architecture: "ARM64",
+		Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "nvidia-gb200"}},
+	}
+
+	t.Run("a4x_with_kueue_disabled_and_dry_run", func(t *testing.T) {
+		job := orchestrator.JobDefinition{
+			WorkloadName:              "a4x-nokueue",
+			CommandToRun:              "echo hi",
+			ComputeType:               "a4x-highgpu-4g",
+			ClusterLocation:           "us-central1-a",
+			ProjectID:                 "mock-project",
+			DryRunManifest:            "out.yaml",
+			ImagePullSecretsSpecified: true,
+		}
+		manifest := renderARM64TestGKEManifest(t, a4xMT, job, []gkeJobNodePool{{
+			Name: "a4x-pool", Config: gkeNodePoolConfig{MachineType: "a4x-highgpu-4g"},
+		}}, false)
+		assertSingleARM64Toleration(t, "a4x", extractManifestPodTolerations(t, manifest))
+	})
+
+	t.Run("a4x_reservation_pool_taint_deduplicated", func(t *testing.T) {
+		job := orchestrator.JobDefinition{
+			WorkloadName:              "a4x-res",
+			CommandToRun:              "echo hi",
+			ComputeType:               "a4x-highgpu-4g",
+			ClusterLocation:           "us-central1-a",
+			ProjectID:                 "mock-project",
+			DryRunManifest:            "out.yaml",
+			GKENAPProvisioning:        "reservation",
+			GKENAPReservation:         "my-res",
+			ImagePullSecretsSpecified: true,
+		}
+		pools := []gkeJobNodePool{{
+			Name: "a4x-res-pool",
+			Config: gkeNodePoolConfig{
+				MachineType: "a4x-highgpu-4g",
+				Labels:      map[string]string{"cloud.google.com/reservation-name": "my-res"},
+				Taints: []gkeTaint{
+					{Key: k8s.ArchLabel, Value: "arm64", Effect: "NO_SCHEDULE"},
+					{Key: "cloud.google.com/reservation-name", Value: "my-res", Effect: "NO_SCHEDULE"},
+				},
+			},
+			PlacementPolicy: &gkePlacementPolicy{PolicyName: "a4x-wp"},
+		}}
+		manifest := renderARM64TestGKEManifest(t, a4xMT, job, pools, true)
+		assertSingleARM64Toleration(t, "a4x reservation", extractManifestPodTolerations(t, manifest))
+	})
+
+	t.Run("api_discovered_future_arm64_gpu", func(t *testing.T) {
+		mt := &compute.MachineType{
+			Name:         "future-arm-gpu-4g",
+			Architecture: "ARM64",
+			Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "nvidia-future-gpu"}},
+		}
+		job := orchestrator.JobDefinition{
+			WorkloadName:              "future-arm",
+			CommandToRun:              "echo hi",
+			ComputeType:               "nvidia-future-gpu",
+			ClusterLocation:           "us-central1-a",
+			ProjectID:                 "mock-project",
+			ImagePullSecretsSpecified: true,
+		}
+		pools := []gkeJobNodePool{{
+			Name:             "future-pool",
+			InitialNodeCount: 1,
+			Config: gkeNodePoolConfig{
+				MachineType:  "future-arm-gpu-4g",
+				Accelerators: []gkeAccelerator{{AcceleratorCount: "4", AcceleratorType: "nvidia-future-gpu"}},
+			},
+		}}
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "mock-project"
+		orc.clusterZones = []string{"us-central1-a"}
+		orc.clusterDesc.NodePools = pools
+		orc.acceleratorToMachineType["nvidia-future-gpu"] = "future-arm-gpu-4g"
+		orc.machineTypeClient = &MockMachineTypeClient{MT: mt}
+		profile, isDyn, isStat, err := orc.resolveHardwareRequirements(&job)
+		if err != nil {
+			t.Fatalf("resolveHardwareRequirements() err = %v", err)
+		}
+		opts, err := orc.PrepareManifestOptions(job, "us-docker.pkg.dev/p/r/img:v1", profile, isDyn, isStat)
+		if err != nil {
+			t.Fatalf("PrepareManifestOptions() err = %v", err)
+		}
+		manifest, err := orc.GenerateGKEManifest(opts, profile)
+		if err != nil {
+			t.Fatalf("GenerateGKEManifest() err = %v", err)
+		}
+		assertSingleARM64Toleration(t, "future ARM64 GPU", extractManifestPodTolerations(t, manifest))
+	})
+}
+
+func TestGenerateGKEManifest_X86AndTPUUnchanged(t *testing.T) {
+	setupMockMachineConfig(t)
+	cases := []struct {
+		name     string
+		mt       *compute.MachineType
+		compute  string
+		wantKey  string
+		wantNone bool
+	}{
+		{
+			name: "x86_gpu_a3",
+			mt: &compute.MachineType{
+				Name: "a3-highgpu-8g", Architecture: "X86_64",
+				Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 8, GuestAcceleratorType: "nvidia-h100-80gb"}},
+			},
+			compute: "a3-highgpu-8g", wantNone: true,
+		},
+		{
+			name: "tpu_v6e",
+			mt: &compute.MachineType{
+				Name: "ct6e-standard-4t", Architecture: "X86_64", GuestCpus: 180, MemoryMb: 737280,
+			},
+			compute: "ct6e-standard-4t", wantKey: "google.com/tpu",
+		},
+		{
+			name: "x86_cpu_n2",
+			mt: &compute.MachineType{
+				Name: "n2-standard-32", Architecture: "X86_64", GuestCpus: 32, MemoryMb: 131072,
+			},
+			compute: "n2-standard-32", wantNone: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := orchestrator.JobDefinition{
+				WorkloadName:              "job-" + tc.name,
+				CommandToRun:              "echo hi",
+				ComputeType:               tc.compute,
+				ClusterLocation:           "us-central1-a",
+				ProjectID:                 "mock-project",
+				ImagePullSecretsSpecified: true,
+			}
+			if tc.wantKey == "google.com/tpu" {
+				job.Topology = "2x2"
+			}
+			pools := []gkeJobNodePool{{
+				Name: "p1", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: tc.compute},
+			}}
+			manifest := renderARM64TestGKEManifest(t, tc.mt, job, pools, false)
+			tols := extractManifestPodTolerations(t, manifest)
+			if countArchTolerations(tols) != 0 {
+				t.Errorf("%s unexpectedly emitted kubernetes.io/arch toleration: %+v", tc.name, tols)
+			}
+			if tc.wantNone && len(tols) != 0 {
+				t.Errorf("%s tolerations = %+v, want empty", tc.name, tols)
+			}
+			if tc.wantKey != "" && (len(tols) != 1 || tols[0].Key != tc.wantKey) {
+				t.Errorf("%s tolerations = %+v, want single key %q", tc.name, tols, tc.wantKey)
+			}
+		})
+	}
+}
+
+func TestGenerateGKEManifest_K8sARM64GPUPoolTolerations(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(nil)
+	orc.mode = orchestrator.TypeK8s
+	orc.namespace = "default"
+	armPool := k8s.PoolCapacity{
+		MachineType:     "gh200-bm",
+		IsGPU:           true,
+		GPUType:         "NVIDIA-GH200-480GB",
+		GPUResourceName: "nvidia.com/gpu",
+		GPUsPerNode:     4,
+		ReadyNodes:      2,
+		Architecture:    "arm64",
+	}
+	orc.inventory = &k8s.Inventory{
+		LabelScheme: k8s.SchemeGeneric,
+		PoolNames:   []string{"gh200-bm"},
+		Pools:       map[string]k8s.PoolCapacity{"gh200-bm": armPool},
+	}
+	job := orchestrator.JobDefinition{
+		WorkloadName:              "k8s-arm-gpu",
+		CommandToRun:              "echo hi",
+		ComputeType:               "gh200-bm",
+		ImagePullSecretsSpecified: true,
+	}
+	profile, isDyn, isStat, err := orc.resolveHardwareRequirements(&job)
+	if err != nil {
+		t.Fatalf("resolveHardwareRequirements(k8s) err = %v", err)
+	}
+	opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", profile, isDyn, isStat)
+	if err != nil {
+		t.Fatalf("PrepareManifestOptions(k8s) err = %v", err)
+	}
+	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	if err != nil {
+		t.Fatalf("GenerateGKEManifest(k8s) err = %v", err)
+	}
+	tols := extractManifestPodTolerations(t, manifest)
+	wantGPU := corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	if !slices.Contains(tols, wantGPU) {
+		t.Errorf("k8s ARM64 GPU tolerations = %+v, want GPU toleration %+v", tols, wantGPU)
+	}
+	assertSingleARM64Toleration(t, "k8s ARM64 GPU", tols)
+}

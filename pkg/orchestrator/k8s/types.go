@@ -154,6 +154,7 @@ type PoolCapacity struct {
 	GPUProductLabel        string
 	GKEAcceleratorLabel    string
 	GKETPUAcceleratorLabel string
+	Architecture           string
 	TPUsPerNode            int
 	GPUsPerNode            int
 	AllocatableCPUMilli    int64
@@ -318,6 +319,8 @@ type poolBuilder struct {
 	readyGKEAccelLabel    observedLabel
 	allGKETPUAccelLabel   observedLabel
 	readyGKETPUAccelLabel observedLabel
+	allArch               observedLabel
+	readyArch             observedLabel
 	allCPUMilli           int64
 	readyCPUMilli         int64
 	allMemMiB             int
@@ -346,6 +349,7 @@ type nodeSnapshot struct {
 	gpuProductLabel    string
 	gkeAccelLabel      string
 	gkeTPUAccelLabel   string
+	arch               string
 	machineType        string
 	poolKey            string
 	nodePool           string

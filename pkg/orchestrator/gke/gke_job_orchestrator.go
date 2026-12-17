@@ -64,6 +64,9 @@ const (
 // logsRetryInterval is the wait between waitForJobPods and fetchLogsWithRetry attempts; tests shorten it.
 var logsRetryInterval = 5 * time.Second
 
+// buildContainerImageFromBaseImage wraps imagebuilder.BuildContainerImageFromBaseImage for hermetic unit tests.
+var buildContainerImageFromBaseImage = imagebuilder.BuildContainerImageFromBaseImage
+
 // directAwaitSleep sleeps between awaitWorkloadDirect poll attempts; tests override it to avoid real-time waits.
 var directAwaitSleep = time.Sleep
 
@@ -165,6 +168,9 @@ func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 		return err
 	}
 	if err := g.ensureJobQueueCoverage(job, profile); err != nil {
+		return err
+	}
+	if err := g.resolveBuildPlatform(&job, &profile); err != nil {
 		return err
 	}
 
@@ -1115,6 +1121,53 @@ func (g *GKEOrchestrator) resolveBuildTargetNamespace(explicitNS, clusterName, l
 	return ns, nil
 }
 
+// parsePlatformArch extracts and normalizes the CPU architecture from an "os/arch" platform string.
+func parsePlatformArch(platformStr string) (string, error) {
+	trimmed := strings.TrimSpace(platformStr)
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return "", fmt.Errorf("invalid --platform format %q: expected \"os/arch\" (e.g., \"linux/amd64\" or \"linux/arm64\")", platformStr)
+	}
+	return k8s.NormalizeArchitecture(parts[1]), nil
+}
+
+// resolveBuildPlatform selects the Crane build platform for --base-image workloads after
+// hardware resolution and before image building. When --platform was omitted, ARM64 targets
+// automatically switch to linux/arm64; when --platform was explicitly provided and conflicts
+// with the resolved target architecture, submission fails fast before building.
+func (g *GKEOrchestrator) resolveBuildPlatform(job *orchestrator.JobDefinition, profile *JobProfile) error {
+	if strings.TrimSpace(job.BaseImage) == "" || job.Pathways.Headless || job.Pathways.DeploySPS {
+		return nil
+	}
+	targetArch := g.resolveTargetArchitecture(*job, *profile, true)
+	if targetArch != "" && profile.Architecture == "" {
+		profile.Architecture = targetArch
+	}
+	if !job.PlatformSpecified {
+		if targetArch == "arm64" {
+			job.Platform = "linux/arm64"
+			target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType), "ARM64 target")
+			logging.Info("Auto-selected image build platform %s for ARM64 target %s.", job.Platform, target)
+			return nil
+		}
+		if strings.TrimSpace(job.Platform) == "" {
+			job.Platform = "linux/amd64"
+		}
+		return nil
+	}
+
+	platformArch, err := parsePlatformArch(job.Platform)
+	if err != nil {
+		return err
+	}
+	if targetArch != "" && platformArch != targetArch {
+		target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType), "target machine")
+		return fmt.Errorf("--platform %q (%s) does not match target %s architecture (%s); use --platform linux/%s or omit --platform to auto-select",
+			job.Platform, platformArch, target, targetArch, targetArch)
+	}
+	return nil
+}
+
 func (g *GKEOrchestrator) BuildContainerImage(job orchestrator.JobDefinition) (string, error) {
 	if job.Pathways.Headless || job.Pathways.DeploySPS {
 		return "", nil
@@ -1151,7 +1204,7 @@ func (g *GKEOrchestrator) BuildContainerImage(job orchestrator.JobDefinition) (s
 			return "", fmt.Errorf("failed to read .dockerignore patterns: %w", err)
 		}
 
-		fullImageName, err := imagebuilder.BuildContainerImageFromBaseImage(
+		fullImageName, err := buildContainerImageFromBaseImage(
 			job.ProjectID,
 			job.ClusterLocation,
 			targetNS,

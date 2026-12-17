@@ -158,10 +158,15 @@ func parseCustomMachineType(machineType string) (*compute.MachineType, bool) {
 	if err1 != nil || err2 != nil || vcpus <= 0 || memMb <= 0 {
 		return nil, false
 	}
+	arch := "X86_64"
+	if strings.HasPrefix(lower, "n4a-") {
+		arch = "ARM64"
+	}
 	return &compute.MachineType{
-		Name:      machineType,
-		GuestCpus: vcpus,
-		MemoryMb:  memMb,
+		Name:         machineType,
+		Architecture: arch,
+		GuestCpus:    vcpus,
+		MemoryMb:     memMb,
 	}, true
 }
 

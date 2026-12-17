@@ -182,18 +182,20 @@ type VolumeDefinition struct {
 }
 
 type JobDefinition struct {
-	ImageName       string
-	BaseImage       string
-	BuildContext    string
-	Platform        string
-	CommandToRun    string
-	ComputeType     string
-	MachineType     string
-	DryRunManifest  string
-	ProjectID       string
-	ClusterName     string
-	ClusterLocation string
-	GKENamespace    string
+	ImageName    string
+	BaseImage    string
+	BuildContext string
+	Platform     string
+	// PlatformSpecified reports that --platform was explicitly passed on the CLI.
+	PlatformSpecified bool
+	CommandToRun      string
+	ComputeType       string
+	MachineType       string
+	DryRunManifest    string
+	ProjectID         string
+	ClusterName       string
+	ClusterLocation   string
+	GKENamespace      string
 
 	WorkloadName   string
 	KueueQueueName string

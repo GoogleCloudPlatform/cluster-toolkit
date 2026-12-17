@@ -52,6 +52,8 @@ const (
 
 	InstanceTypeLabel     = "node.kubernetes.io/instance-type"
 	BetaInstanceTypeLabel = "beta.kubernetes.io/instance-type"
+	ArchLabel             = "kubernetes.io/arch"
+	BetaArchLabel         = "beta.kubernetes.io/arch"
 	ControlPlaneRoleLabel = "node-role.kubernetes.io/control-plane"
 	MasterRoleLabel       = "node-role.kubernetes.io/master"
 
@@ -60,6 +62,22 @@ const (
 )
 
 var errListerRequired = errors.New("Kubernetes resource lister is required for cluster inventory discovery")
+
+// NormalizeArchitecture maps Compute Engine, OCI, and Kubernetes CPU architecture names
+// (such as "ARM64", "aarch64", "X86_64", "amd64") to canonical lowercase Go/OCI names
+// ("arm64", "amd64"), returning "" for empty or unspecified values.
+func NormalizeArchitecture(raw string) string {
+	switch lower := strings.ToLower(strings.TrimSpace(raw)); lower {
+	case "", "architecture_unspecified":
+		return ""
+	case "arm64", "aarch64":
+		return "arm64"
+	case "amd64", "x86_64", "x86-64":
+		return "amd64"
+	default:
+		return lower
+	}
+}
 
 // ParseLabelScheme parses a user-supplied label scheme ("tpu-slice", "gke", "generic", or "" for auto).
 func ParseLabelScheme(raw string) (LabelScheme, error) {
@@ -609,6 +627,7 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 	observedGPUProductKey, observedGPUProductLabel := pickNodeGPUProductLabel(labels, gpuResourceName)
 	observedGKEAccelLabel := strings.TrimSpace(labels[GKEAcceleratorLabel])
 	observedGKETPUAccelLabel := strings.TrimSpace(labels[GKETPUAcceleratorLabel])
+	observedArch := NormalizeArchitecture(firstNonEmpty(labels[ArchLabel], labels[BetaArchLabel]))
 	rawInstance := firstNonEmpty(observedInstanceLabel, labels[BetaInstanceTypeLabel])
 	rawTPUType, topology := pickNodeTPULabels(labels, override)
 	sliceName := strings.TrimSpace(labels[TPUSliceNameLabel])
@@ -641,6 +660,7 @@ func extractNodeSnapshot(node unstructured.Unstructured, hw TPUHardwareResolver,
 		gpuProductLabel:    observedGPUProductLabel,
 		gkeAccelLabel:      observedGKEAccelLabel,
 		gkeTPUAccelLabel:   observedGKETPUAccelLabel,
+		arch:               observedArch,
 		machineType:        machineType,
 		poolKey:            poolKey,
 		nodePool:           nodePool,
@@ -786,6 +806,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 	b.allGPUProductLabel.observe(snap.gpuProductLabel)
 	b.allGKEAccelLabel.observe(snap.gkeAccelLabel)
 	b.allGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
+	b.allArch.observe(snap.arch)
 	b.allCPUMilli = minPositive(b.allCPUMilli, snap.cpuMilli)
 	b.allMemMiB = minPositive(b.allMemMiB, snap.memMiB)
 	b.allTPUs = minPositive(b.allTPUs, snap.tpus)
@@ -801,6 +822,7 @@ func addNodeToPool(builders map[poolGroupKey]*poolBuilder, snap nodeSnapshot) {
 		b.readyGPUProductLabel.observe(snap.gpuProductLabel)
 		b.readyGKEAccelLabel.observe(snap.gkeAccelLabel)
 		b.readyGKETPUAccelLabel.observe(snap.gkeTPUAccelLabel)
+		b.readyArch.observe(snap.arch)
 		b.readyCPUMilli = minPositive(b.readyCPUMilli, snap.cpuMilli)
 		b.readyMemMiB = minPositive(b.readyMemMiB, snap.memMiB)
 		b.readyTPUs = minPositive(b.readyTPUs, snap.tpus)
@@ -833,11 +855,13 @@ func finalizeBuilderCapacity(b *poolBuilder) PoolCapacity {
 		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.readyGPUProductKey, b.readyGPUProductLabel)
 		c.GKEAcceleratorLabel = b.readyGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.readyGKETPUAccelLabel.resolved()
+		c.Architecture = b.readyArch.resolved()
 	} else {
 		c.InstanceTypeLabel = b.allInstanceLabel.resolved()
 		c.GPUProductLabelKey, c.GPUProductLabel = resolveObservedGPUProduct(b.allGPUProductKey, b.allGPUProductLabel)
 		c.GKEAcceleratorLabel = b.allGKEAccelLabel.resolved()
 		c.GKETPUAcceleratorLabel = b.allGKETPUAccelLabel.resolved()
+		c.Architecture = b.allArch.resolved()
 	}
 	c.AllocatableCPUMilli = cmp.Or(b.readyCPUMilli, b.allCPUMilli)
 	c.MemMiBPerNode = cmp.Or(b.readyMemMiB, b.allMemMiB)

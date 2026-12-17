@@ -4170,3 +4170,45 @@ func TestGKECPUMachineCPULimitLogsResolvedMachineType(t *testing.T) {
 		t.Errorf("calculateResourceLimits() = (%q, %q, %q, %q), want (%q, \"\", \"\", \"\")", cpu, mem, gpu, tpu, "6910m")
 	}
 }
+
+func TestBuildMachineTypeCap_Architecture(t *testing.T) {
+	orc := &GKEOrchestrator{}
+	tests := []struct {
+		name        string
+		machineType string
+		apiArch     string
+		wantArch    string
+	}{
+		{"compute API ARM64 takes precedence for unknown family", "a6x-highgpu-4g", "ARM64", "arm64"},
+		{"compute API X86_64 takes precedence", "future-gpu-8g", "X86_64", "amd64"},
+		{"fallback a4x-highgpu-4g when API empty", "a4x-highgpu-4g", "", "arm64"},
+		{"fallback a4x-maxgpu-4g-metal when API unspecified", "a4x-maxgpu-4g-metal", "ARCHITECTURE_UNSPECIFIED", "arm64"},
+		{"fallback a5x-highgpu-4g-metal", "a5x-highgpu-4g-metal", "", "arm64"},
+		{"fallback gb200-4 shorthand", "gb200-4", "", "arm64"},
+		{"fallback c4a CPU", "c4a-standard-16", "", "arm64"},
+		{"fallback n4a CPU", "n4a-standard-8", "", "arm64"},
+		{"fallback n4a custom CPU", "n4a-custom-8-32768", "", "arm64"},
+		{"fallback t2a CPU", "t2a-standard-4", "", "arm64"},
+		{"fallback x86 GPU a3", "a3-highgpu-8g", "", "amd64"},
+		{"fallback x86 GPU a4 does not match a4x", "a4-highgpu-8g", "", "amd64"},
+		{"fallback x86 CPU n2", "n2-standard-32", "", "amd64"},
+		{"fallback x86 CPU t2d", "t2d-standard-8", "", "amd64"},
+		{"fallback TPU ct6e", "ct6e-standard-4t", "", "amd64"},
+		{"fallback TPU tpu7x", "tpu7x-standard-4t", "", "amd64"},
+		{"unknown generic node returns empty", "custom-worker-box", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mt := &compute.MachineType{
+				Name:         tc.machineType,
+				Architecture: tc.apiArch,
+				GuestCpus:    8,
+				MemoryMb:     32768,
+			}
+			cap := orc.buildMachineTypeCap(mt, tc.machineType)
+			if cap.Architecture != tc.wantArch {
+				t.Errorf("buildMachineTypeCap(%q, apiArch=%q).Architecture = %q, want %q", tc.machineType, tc.apiArch, cap.Architecture, tc.wantArch)
+			}
+		})
+	}
+}

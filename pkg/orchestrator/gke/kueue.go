@@ -1434,7 +1434,11 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 			continue
 		}
 		logging.Info("Ensuring ResourceFlavor '%s'...", name)
-		rfBytes, err := g.renderResourceFlavor(name, fc.NodeLabels)
+		var tolerations []corev1.Toleration
+		if fc.isARM64Only() {
+			tolerations = []corev1.Toleration{arm64ArchToleration()}
+		}
+		rfBytes, err := g.renderResourceFlavorWithTolerations(name, fc.NodeLabels, tolerations)
 		if err != nil {
 			return fmt.Errorf("failed to render ResourceFlavor %s: %w", name, err)
 		}
@@ -1460,6 +1464,34 @@ func wrapKueueApplyError(resource, apiVer string, err error) error {
 }
 
 func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[string]string) ([]byte, error) {
+	return g.renderResourceFlavorWithTolerations(name, nodeLabels, nil)
+}
+
+func tolerationMaps(tolerations []corev1.Toleration) []map[string]interface{} {
+	if len(tolerations) == 0 {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(tolerations))
+	for _, t := range tolerations {
+		m := map[string]interface{}{}
+		if t.Key != "" {
+			m["key"] = t.Key
+		}
+		if t.Operator != "" {
+			m["operator"] = string(t.Operator)
+		}
+		if t.Value != "" {
+			m["value"] = t.Value
+		}
+		if t.Effect != "" {
+			m["effect"] = string(t.Effect)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (g *GKEOrchestrator) renderResourceFlavorWithTolerations(name string, nodeLabels map[string]string, tolerations []corev1.Toleration) ([]byte, error) {
 	rfMap := map[string]interface{}{
 		"apiVersion": "kueue.x-k8s.io/" + g.resolvedKueueAPIVersion(),
 		"kind":       "ResourceFlavor",
@@ -1467,6 +1499,7 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 			"name": name,
 		},
 	}
+	spec := map[string]interface{}{}
 	if len(nodeLabels) > 0 {
 		filteredLabels := make(map[string]string)
 		// Omit instance-specific slice and topology labels to keep ResourceFlavor generic across TPU node pools.
@@ -1478,10 +1511,14 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 			}
 		}
 		if len(filteredLabels) > 0 {
-			rfMap["spec"] = map[string]interface{}{
-				"nodeLabels": filteredLabels,
-			}
+			spec["nodeLabels"] = filteredLabels
 		}
+	}
+	if tolMaps := tolerationMaps(tolerations); len(tolMaps) > 0 {
+		spec["tolerations"] = tolMaps
+	}
+	if len(spec) > 0 {
+		rfMap["spec"] = spec
 	}
 	return yaml.Marshal(rfMap)
 }

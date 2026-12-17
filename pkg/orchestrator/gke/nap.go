@@ -400,9 +400,10 @@ func (g *GKEOrchestrator) populateNAPFlavors(flavors map[string]FlavorCapacity) 
 		return nil
 	}
 	if g.napLimits["cpu"] > 0 || g.napLimits["memory"] > 0 {
-		if _, ok := flavors["flavor-default"]; !ok {
-			flavors["flavor-default"] = FlavorCapacity{}
-		}
+		// NAP CPU auto-provisioning can create x86_64 pools under flavor-default, so never mark it ARM64-only.
+		fc := flavors["flavor-default"]
+		fc.HasNonARM64 = true
+		flavors["flavor-default"] = fc
 	}
 
 	for resName, maxLimit := range g.napLimits {
@@ -419,8 +420,11 @@ func (g *GKEOrchestrator) populateNAPFlavors(flavors map[string]FlavorCapacity) 
 		}
 
 		if _, ok := flavors[flavorName]; !ok {
+			isARM64 := isKnownARM64MachineType(resName)
 			flavors[flavorName] = FlavorCapacity{
-				NodeLabels: nodeLabels,
+				NodeLabels:  nodeLabels,
+				HasARM64:    isARM64,
+				HasNonARM64: !isARM64,
 			}
 		}
 	}

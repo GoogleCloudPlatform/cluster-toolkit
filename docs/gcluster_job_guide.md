@@ -574,6 +574,8 @@ Use `--placement-policy` to name an existing GCE compact placement policy or wor
 
 A4X (`gb200-4`) and multi-host TPU 7x nodes require a `HIGH_THROUGHPUT` workload policy. When `--placement-policy` is omitted for these machine types, gcluster uses the policy attached to the matching node pool; under NAP it looks up, and if needed creates, the canonical policy (`gb200-4-1x72-placement-policy`, `tpu7x-<cores>-<topology>-placement-policy`) in the cluster's region.
 
+For ARM64 targets (such as `a4x`, `a4x-max-bm`, `a5x-bm`, `c4a`, `n4a`, `t2a`, and ARM64 Kubernetes node pools), `gcluster job submit` automatically adds the `kubernetes.io/arch=arm64:NoSchedule` toleration to generated pod specs (even when Kueue is disabled or using `--dry-run-out`) and automatically selects `linux/arm64` for `--base-image` Crane builds when `--platform` is omitted. If `--platform` is passed explicitly with an architecture that does not match the target machine, submission fails fast before building.
+
 **Example 5: Pod Failure Policy**
 Use `--restart-on-exit-codes` to specify the allowlist of retriable container exit codes (`PodFailurePolicy` with `action: FailJob` on `NotIn`). Any non-zero exit code *not* in the list from the workload container fails the JobSet immediately, whereas exit codes in the list allow the job to restart up to the `--restarts` budget. The rules are always scoped to the workload container(s) (`workload-container`, or `workload-container-<n>` with parallel containers), so the exit code of a sidecar (ML Diagnostics, Cloud Storage FUSE, MTC, Pathways `pathways-rm`/`pathways-proxy`, a sidecar added in a custom `base.tmpl`, or one injected by a cluster webhook) never decides the outcome. A custom template must therefore keep the `workload-container` name prefix when this flag is used; otherwise `gcluster` fails fast before applying the manifest.
 
@@ -1623,7 +1625,7 @@ The `gcluster job submit` command deploys a container image as a job (Kubernetes
 | `-i, --image` | `string` | Full registry path of a pre-built container image to run. Either `--image`, **or** both `--base-image` and `--build-context`, is required and the two forms are mutually exclusive (except when `--pathways-headless` or `--pathways-deploy-sps` is set, where no image is needed, or when `--pathways-run-sps-workload` is used in terminal mode). |
 | `-B, --base-image` | `string` | Name of the base container image to build upon (e.g., `python:3.9-slim`). Requires `--build-context`; mutually exclusive with `--image`. |
 | `-b, --build-context` | `string` | Path to the local build context directory for on-the-fly image builds. Requires `--base-image`; mutually exclusive with `--image`. |
-| `-f, --platform` | `string` | Target platform architecture for the image build (Default: `linux/amd64`). |
+| `-f, --platform` | `string` | Target platform architecture for `--base-image` Crane builds (e.g., `linux/amd64`, `linux/arm64`). Auto-selects `linux/arm64` on ARM64 targets and `linux/amd64` otherwise when omitted; fails fast if explicitly set to an architecture that mismatches the target machine. |
 | `-o, --dry-run-out` | `string` | Local file path to save the generated Kubernetes manifest instead of applying it (must specify a file path, not a directory). |
 | `--num-slices` | `int` | Number of independent groups/slices to use (Default: `1`). |
 | `--num-nodes` | `int` | Number of nodes to use per group/slice (Default: `1`). Auto-calculated for TPUs based on topology. |

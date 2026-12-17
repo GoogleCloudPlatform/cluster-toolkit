@@ -35,6 +35,8 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	"github.com/moby/patternmatcher"
+	compute "google.golang.org/api/compute/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -6763,4 +6765,289 @@ func TestResolveNodeSelectorAccelerator_K8sComputeTypeFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveBuildPlatform_AutoSelectAndSkip(t *testing.T) {
+	t.Run("omitting_platform_on_arm64_auto_selects_linux_arm64_and_logs", func(t *testing.T) {
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "mock-project"
+		orc.clusterZones = []string{"us-central1-a"}
+		orc.machineTypeClient = &MockMachineTypeClient{MT: &compute.MachineType{
+			Name: "a4x-highgpu-4g", Architecture: "ARM64",
+			Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "nvidia-gb200"}},
+		}}
+		job := orchestrator.JobDefinition{
+			BaseImage:       "python:3.12-slim",
+			BuildContext:    ".",
+			Platform:        "linux/amd64",
+			ComputeType:     "gb200-4",
+			MachineType:     "a4x-highgpu-4g",
+			ClusterLocation: "us-central1-a",
+		}
+		profile := JobProfile{}
+		if err := orc.resolveBuildPlatform(&job, &profile); err != nil {
+			t.Fatalf("resolveBuildPlatform() err = %v", err)
+		}
+		if job.Platform != "linux/arm64" || profile.Architecture != "arm64" {
+			t.Errorf("got platform=%q arch=%q, want linux/arm64 / arm64", job.Platform, profile.Architecture)
+		}
+		infoOut, _ := snap()
+		if !strings.Contains(infoOut, "linux/arm64") {
+			t.Errorf("expected info log mentioning linux/arm64, got %q", infoOut)
+		}
+	})
+
+	t.Run("omitting_platform_on_amd64_keeps_linux_amd64", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		orc.projectID = "mock-project"
+		orc.clusterZones = []string{"us-central1-a"}
+		orc.machineTypeClient = &MockMachineTypeClient{MT: &compute.MachineType{
+			Name: "a3-highgpu-8g", Architecture: "X86_64",
+			Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 8, GuestAcceleratorType: "nvidia-h100-80gb"}},
+		}}
+		job := orchestrator.JobDefinition{
+			BaseImage:       "python:3.12-slim",
+			BuildContext:    ".",
+			Platform:        "linux/amd64",
+			ComputeType:     "a3-highgpu-8g",
+			MachineType:     "a3-highgpu-8g",
+			ClusterLocation: "us-central1-a",
+		}
+		profile := JobProfile{}
+		if err := orc.resolveBuildPlatform(&job, &profile); err != nil {
+			t.Fatalf("resolveBuildPlatform() err = %v", err)
+		}
+		if job.Platform != "linux/amd64" {
+			t.Errorf("job.Platform = %q, want linux/amd64", job.Platform)
+		}
+	})
+
+	t.Run("prebuilt_image_skips_platform_validation", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+		job := orchestrator.JobDefinition{
+			ImageName:         "us-docker.pkg.dev/p/r/img:v1",
+			Platform:          "linux/amd64",
+			PlatformSpecified: true,
+			ComputeType:       "a4x-highgpu-4g",
+			MachineType:       "a4x-highgpu-4g",
+		}
+		profile := JobProfile{Architecture: "arm64"}
+		if err := orc.resolveBuildPlatform(&job, &profile); err != nil {
+			t.Fatalf("resolveBuildPlatform(prebuilt --image) unexpected err = %v", err)
+		}
+	})
+}
+
+func TestResolveBuildPlatform_ExplicitMismatchAndK8s(t *testing.T) {
+	t.Run("explicit_mismatched_platform_fails_fast_both_directions", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			machineType string
+			apiArch     string
+			platform    string
+			wantSubstr  string
+		}{
+			{"amd64_on_arm64_target", "a4x-highgpu-4g", "ARM64", "linux/amd64", "use --platform linux/arm64"},
+			{"arm64_on_amd64_target", "a3-highgpu-8g", "X86_64", "linux/arm64", "use --platform linux/amd64"},
+			{"malformed_platform", "a4x-highgpu-4g", "ARM64", "arm64", "invalid --platform format"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				orc := newTestGKEOrchestrator(NewMockExecutor(nil))
+				orc.projectID = "mock-project"
+				orc.clusterZones = []string{"us-central1-a"}
+				orc.machineTypeClient = &MockMachineTypeClient{MT: &compute.MachineType{Name: tc.machineType, Architecture: tc.apiArch}}
+				job := orchestrator.JobDefinition{
+					BaseImage:         "python:3.12-slim",
+					BuildContext:      ".",
+					Platform:          tc.platform,
+					PlatformSpecified: true,
+					ComputeType:       tc.machineType,
+					MachineType:       tc.machineType,
+					ClusterLocation:   "us-central1-a",
+				}
+				profile := JobProfile{}
+				err := orc.resolveBuildPlatform(&job, &profile)
+				if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Fatalf("resolveBuildPlatform() err = %v, want substring %q", err, tc.wantSubstr)
+				}
+			})
+		}
+	})
+
+	t.Run("k8s_mode_auto_selects_and_validates_from_pool_architecture", func(t *testing.T) {
+		orc := newTestGKEOrchestrator(nil)
+		orc.mode = orchestrator.TypeK8s
+		armPool := &k8s.PoolCapacity{MachineType: "gh200-bm", IsGPU: true, GPUsPerNode: 4, Architecture: "arm64"}
+		job := orchestrator.JobDefinition{
+			BaseImage:    "python:3.12-slim",
+			BuildContext: ".",
+			Platform:     "linux/amd64",
+			ComputeType:  "gh200-bm",
+			MachineType:  "gh200-bm",
+		}
+		profile := JobProfile{Architecture: "arm64", K8sPool: armPool}
+		if err := orc.resolveBuildPlatform(&job, &profile); err != nil {
+			t.Fatalf("resolveBuildPlatform(k8s auto) err = %v", err)
+		}
+		if job.Platform != "linux/arm64" {
+			t.Errorf("k8s job.Platform = %q, want linux/arm64", job.Platform)
+		}
+
+		badJob := orchestrator.JobDefinition{
+			BaseImage:         "python:3.12-slim",
+			BuildContext:      ".",
+			Platform:          "linux/amd64",
+			PlatformSpecified: true,
+			ComputeType:       "gh200-bm",
+			MachineType:       "gh200-bm",
+		}
+		if err := orc.resolveBuildPlatform(&badJob, &profile); err == nil || !strings.Contains(err.Error(), "linux/arm64") {
+			t.Fatalf("resolveBuildPlatform(k8s mismatch) err = %v, want linux/arm64 mismatch error", err)
+		}
+	})
+}
+
+func TestSubmitJob_ARM64PlatformAutoSelectAndMismatchBeforeBuild(t *testing.T) {
+	setupMockMachineConfig(t)
+	ctxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ctxDir, "train.py"), []byte("print('ok')\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GCLUSTER_DISABLE_KUEUE", "1")
+	t.Setenv("GCLUSTER_IMAGE_REPO", "us-central1-docker.pkg.dev/mock-project/test-repo")
+
+	newARM64Orchestrator := func(t *testing.T) (*GKEOrchestrator, *MockKubeClient) {
+		t.Helper()
+		kc := testHealthyAddonsKubeClient("default")
+		mockExec := NewMockExecutor(map[string][]shell.CommandResult{
+			"gcloud container clusters describe a4x-cluster": {{
+				ExitCode: 0,
+				Stdout:   `{"endpoint":"127.0.0.1","locations":["us-central1-a"],"nodePools":[{"name":"a4x-pool","initialNodeCount":1,"config":{"machineType":"a4x-highgpu-4g"},"placementPolicy":{"policyName":"a4x-wp"}}]}`,
+			}},
+			"gcloud container clusters get-credentials a4x-cluster": {{ExitCode: 0}},
+		})
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.projectID = "mock-project"
+		orc.clusterZones = []string{"us-central1-a"}
+		orc.kubeClient = kc
+		orc.dynClient = &mockDynamicClient{}
+		orc.clusterDesc = gkeCluster{
+			Endpoint:  "127.0.0.1",
+			Locations: []string{"us-central1-a"},
+			NodePools: []gkeJobNodePool{{
+				Name:             "a4x-pool",
+				InitialNodeCount: 1,
+				Config:           gkeNodePoolConfig{MachineType: "a4x-highgpu-4g"},
+				PlacementPolicy:  &gkePlacementPolicy{PolicyName: "a4x-wp"},
+			}},
+		}
+		orc.machineTypeClient = &MockMachineTypeClient{MT: &compute.MachineType{
+			Name: "a4x-highgpu-4g", Architecture: "ARM64", GuestCpus: 144, MemoryMb: 900000,
+			Accelerators: []*compute.MachineTypeAccelerators{{GuestAcceleratorCount: 4, GuestAcceleratorType: "nvidia-gb200"}},
+		}}
+		orc.kubeconfigLoader = func() (*clientcmdapi.Config, error) {
+			cfg := clientcmdapi.NewConfig()
+			cfg.Clusters["gke_mock-project_us-central1-a_a4x-cluster"] = &clientcmdapi.Cluster{
+				Server:                "https://127.0.0.1",
+				InsecureSkipTLSVerify: true,
+			}
+			cfg.Contexts["gke_mock-project_us-central1-a_a4x-cluster"] = &clientcmdapi.Context{
+				Cluster:   "gke_mock-project_us-central1-a_a4x-cluster",
+				Namespace: "default",
+			}
+			cfg.CurrentContext = "gke_mock-project_us-central1-a_a4x-cluster"
+			return cfg, nil
+		}
+		return orc, kc
+	}
+
+	t.Run("auto_selects_linux_arm64_for_crane_and_emits_arch_toleration", func(t *testing.T) {
+		var builtPlatform string
+		oldBuilder := buildContainerImageFromBaseImage
+		buildContainerImageFromBaseImage = func(_, _, _, _, _, _, platformStr string, _ *patternmatcher.PatternMatcher) (string, error) {
+			builtPlatform = platformStr
+			return "us-central1-docker.pkg.dev/mock-project/test-repo/app:arm64", nil
+		}
+		t.Cleanup(func() { buildContainerImageFromBaseImage = oldBuilder })
+
+		orc, kc := newARM64Orchestrator(t)
+		job := orchestrator.JobDefinition{
+			WorkloadName:              "a4x-crane",
+			BaseImage:                 "python:3.12-slim",
+			BuildContext:              ctxDir,
+			Platform:                  "linux/amd64",
+			CommandToRun:              "python3 train.py",
+			ComputeType:               "nvidia-gb200",
+			ProjectID:                 "mock-project",
+			ClusterName:               "a4x-cluster",
+			ClusterLocation:           "us-central1-a",
+			NumSlices:                 1,
+			NodesPerSlice:             1,
+			ImagePullSecretsSpecified: true,
+		}
+		if err := orc.SubmitJob(job); err != nil {
+			t.Fatalf("SubmitJob() unexpected err = %v", err)
+		}
+		if builtPlatform != "linux/arm64" {
+			t.Errorf("Crane build platform = %q, want linux/arm64", builtPlatform)
+		}
+		var sawJobSet bool
+		for _, applied := range kc.Applied {
+			if applied.GVR.Resource != "jobsets" {
+				continue
+			}
+			sawJobSet = true
+			rawYAML, err := k8syaml.Marshal(applied.Object.Object)
+			if err != nil {
+				t.Fatalf("marshal applied JobSet: %v", err)
+			}
+			tols := extractManifestPodTolerations(t, string(rawYAML))
+			want := corev1.Toleration{Key: k8s.ArchLabel, Operator: corev1.TolerationOpEqual, Value: "arm64", Effect: corev1.TaintEffectNoSchedule}
+			if !slices.Contains(tols, want) || countArchTolerations(tols) != 1 {
+				t.Errorf("applied JobSet tolerations = %+v, want single %+v", tols, want)
+			}
+		}
+		if !sawJobSet {
+			t.Fatal("expected JobSet to be applied")
+		}
+	})
+
+	t.Run("explicit_mismatched_platform_fails_before_crane_build", func(t *testing.T) {
+		buildCalls := 0
+		oldBuilder := buildContainerImageFromBaseImage
+		buildContainerImageFromBaseImage = func(_, _, _, _, _, _, _ string, _ *patternmatcher.PatternMatcher) (string, error) {
+			buildCalls++
+			return "should-not-run", nil
+		}
+		t.Cleanup(func() { buildContainerImageFromBaseImage = oldBuilder })
+
+		orc, _ := newARM64Orchestrator(t)
+		job := orchestrator.JobDefinition{
+			WorkloadName:              "a4x-bad-plat",
+			BaseImage:                 "python:3.12-slim",
+			BuildContext:              ctxDir,
+			Platform:                  "linux/amd64",
+			PlatformSpecified:         true,
+			CommandToRun:              "python3 train.py",
+			ComputeType:               "nvidia-gb200",
+			ProjectID:                 "mock-project",
+			ClusterName:               "a4x-cluster",
+			ClusterLocation:           "us-central1-a",
+			NumSlices:                 1,
+			NodesPerSlice:             1,
+			ImagePullSecretsSpecified: true,
+		}
+		err := orc.SubmitJob(job)
+		if err == nil || !strings.Contains(err.Error(), "use --platform linux/arm64") {
+			t.Fatalf("SubmitJob(mismatched --platform) err = %v, want mismatch error", err)
+		}
+		if buildCalls != 0 {
+			t.Errorf("Crane builder was invoked %d times despite --platform mismatch, want 0", buildCalls)
+		}
+	})
 }

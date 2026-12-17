@@ -811,6 +811,7 @@ func (g *GKEOrchestrator) buildUnlabeledCPUProfile(job *orchestrator.JobDefiniti
 	}
 	return JobProfile{
 		IsCPUMachine:        true,
+		Architecture:        g.resolveK8sTargetArchitecture(job.ComputeType, job.MachineType, job.NodeConstraint, &cp),
 		CapacityCount:       allocatableMilliToWholeCPUs(cp.AllocatableCPUMilli),
 		AllocatableCPUMilli: cp.AllocatableCPUMilli,
 		K8sPool:             &cp,
@@ -1556,11 +1557,13 @@ func (g *GKEOrchestrator) buildK8sJobProfile(job *orchestrator.JobDefinition, ma
 		poolCopy := matchedPool
 		poolPtr = &poolCopy
 	}
+	arch := g.resolveK8sTargetArchitecture(job.ComputeType, job.MachineType, job.NodeConstraint, poolPtr)
 	if isTPU {
 		chips := g.resolveK8sTPUChipsPerNode(job.MachineType, matchedPool, hasPool, g.resolveTargetSliceChips(job.NodeConstraint))
 		return JobProfile{
 			IsCPUMachine:  false,
 			IsTPU:         true,
+			Architecture:  arch,
 			CapacityCount: chips,
 			K8sPool:       poolPtr,
 		}, nil
@@ -1576,6 +1579,7 @@ func (g *GKEOrchestrator) buildK8sJobProfile(job *orchestrator.JobDefinition, ma
 			}
 			return JobProfile{
 				IsCPUMachine:    false,
+				Architecture:    arch,
 				CapacityCount:   gpus,
 				GPUResourceName: matchedPool.GPUResourceName,
 				K8sPool:         poolPtr,
@@ -1583,12 +1587,15 @@ func (g *GKEOrchestrator) buildK8sJobProfile(job *orchestrator.JobDefinition, ma
 		}
 		return JobProfile{
 			IsCPUMachine:        true,
+			Architecture:        arch,
 			CapacityCount:       allocatableMilliToWholeCPUs(matchedPool.AllocatableCPUMilli),
 			AllocatableCPUMilli: matchedPool.AllocatableCPUMilli,
 			K8sPool:             poolPtr,
 		}, nil
 	}
-	return g.buildK8sFallbackJobProfile(job.ComputeType, job.MachineType), nil
+	profile := g.buildK8sFallbackJobProfile(job.ComputeType, job.MachineType)
+	profile.Architecture = arch
+	return profile, nil
 }
 
 func (g *GKEOrchestrator) buildK8sFallbackJobProfile(computeType, machineType string) JobProfile {

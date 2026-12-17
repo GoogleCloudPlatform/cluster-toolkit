@@ -120,8 +120,9 @@ func (g *GKEOrchestrator) FetchMachineCapabilities(machineType, zone string) (Ma
 
 func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineType string) MachineTypeCap {
 	cap := MachineTypeCap{
-		GuestCpus: int(mt.GuestCpus),
-		MemoryMb:  int(mt.MemoryMb),
+		GuestCpus:    int(mt.GuestCpus),
+		MemoryMb:     int(mt.MemoryMb),
+		Architecture: inferMachineArchitecture(mt.Architecture, machineType),
 	}
 	count, accelType, isTPU := config.ResolveAcceleratorInfo(mt, machineType)
 	if count > 0 {
@@ -590,6 +591,160 @@ func isSharedCoreMachineType(machineType string) bool {
 	return trimmed != "" && strings.Count(trimmed, "-") <= 1
 }
 
+var (
+	// arm64MachineFamilies lists GCE ARM64 machine families used as fallback when Compute API
+	// architecture metadata is unavailable or unspecified.
+	arm64MachineFamilies = []string{"a4x", "a5x", "c4a", "n4a", "t2a"}
+	// arm64AcceleratorLabels lists GKE accelerator labels exclusive to ARM64 hosts.
+	arm64AcceleratorLabels = []string{"nvidia-gb200", "nvidia-gb300", "nvidia-vr200"}
+	// x86GPUMachinePrefixes lists GCE x86_64 GPU machine-type prefixes used as fallback when
+	// Compute API architecture metadata is unavailable.
+	x86GPUMachinePrefixes = []string{"a2-", "a3-", "a4-", "g2-", "g4-"}
+	// x86GPUAcceleratorLabels lists GKE accelerator labels hosted on x86_64 machines.
+	x86GPUAcceleratorLabels = []string{
+		"nvidia-l4",
+		"nvidia-tesla-t4",
+		"nvidia-tesla-v100",
+		"nvidia-tesla-a100",
+		"nvidia-h100-80gb",
+		"nvidia-h100-mega-80gb",
+		"nvidia-h200-141gb",
+		"nvidia-b200",
+		"nvidia-rtx-pro-6000",
+	}
+)
+
+func resolveArchitectureMachineToken(machineType string) string {
+	lower := strings.ToLower(strings.TrimSpace(machineType))
+	if lower == "" {
+		return ""
+	}
+	if mapped, ok := config.AcceleratorShorthandMap[lower]; ok {
+		return strings.ToLower(mapped)
+	}
+	return lower
+}
+
+func isKnownARM64MachineType(machineType string) bool {
+	lower := resolveArchitectureMachineToken(machineType)
+	if lower == "" {
+		return false
+	}
+	if slices.Contains(arm64AcceleratorLabels, lower) {
+		return true
+	}
+	return slices.ContainsFunc(arm64MachineFamilies, func(family string) bool {
+		return lower == family || strings.HasPrefix(lower, family+"-")
+	})
+}
+
+func isKnownX86MachineType(machineType string) bool {
+	lower := resolveArchitectureMachineToken(machineType)
+	if lower == "" || isKnownARM64MachineType(lower) {
+		return false
+	}
+	isBareCustom := strings.HasPrefix(lower, "custom-") && len(lower) > len("custom-") && lower[len("custom-")] >= '0' && lower[len("custom-")] <= '9'
+	if config.IsTPU(lower) || hasGCECPUPrefix(lower) || isBareCustom || slices.Contains(x86GPUAcceleratorLabels, lower) {
+		return true
+	}
+	return slices.ContainsFunc(x86GPUMachinePrefixes, func(prefix string) bool {
+		return strings.HasPrefix(lower, prefix)
+	})
+}
+
+func inferMachineArchitecture(apiArch, machineType string) string {
+	if arch := k8s.NormalizeArchitecture(apiArch); arch != "" {
+		return arch
+	}
+	if isKnownARM64MachineType(machineType) {
+		return "arm64"
+	}
+	if isKnownX86MachineType(machineType) {
+		return "amd64"
+	}
+	return ""
+}
+
+func singleNodeConstraintArch(constraints map[string]string) string {
+	for _, key := range []string{k8s.ArchLabel, k8s.BetaArchLabel} {
+		raw := strings.TrimSpace(constraints[key])
+		if raw == "" || strings.Contains(raw, "|") {
+			continue
+		}
+		if arch := k8s.NormalizeArchitecture(raw); arch != "" {
+			return arch
+		}
+	}
+	return ""
+}
+
+func (g *GKEOrchestrator) cachedMachineArchitecture(machineType, location string) string {
+	mt := strings.TrimSpace(machineType)
+	if mt == "" {
+		return ""
+	}
+	g.machineCapMu.RLock()
+	defer g.machineCapMu.RUnlock()
+	if g.machineCapCache == nil {
+		return ""
+	}
+	if location != "" {
+		if cap, ok := g.machineCapCache[mt+":"+location]; ok && cap.Architecture != "" {
+			return cap.Architecture
+		}
+	}
+	prefix := mt + ":"
+	for k, cap := range g.machineCapCache {
+		if strings.HasPrefix(k, prefix) && cap.Architecture != "" {
+			return cap.Architecture
+		}
+	}
+	return ""
+}
+
+// resolveTargetArchitecture returns the canonical target CPU architecture ("arm64", "amd64", or "" if unknown).
+// When fetchIfUncached is true in GKE mode and no cached MachineTypeCap exists, it queries Compute Engine so
+// unknown future ARM64/x86 machine families are detected via MachineType.Architecture before falling back to
+// known family prefixes.
+func (g *GKEOrchestrator) resolveTargetArchitecture(job orchestrator.JobDefinition, profile JobProfile, fetchIfUncached bool) string {
+	if arch := k8s.NormalizeArchitecture(profile.Architecture); arch != "" {
+		return arch
+	}
+	if g.mode == orchestrator.TypeK8s {
+		return g.resolveK8sTargetArchitecture(job.ComputeType, job.MachineType, job.NodeConstraint, profile.K8sPool)
+	}
+	target := cmp.Or(strings.TrimSpace(job.MachineType), strings.TrimSpace(job.ComputeType))
+	if arch := g.cachedMachineArchitecture(target, job.ClusterLocation); arch != "" {
+		return arch
+	}
+	if fetchIfUncached && strings.TrimSpace(job.MachineType) != "" && strings.TrimSpace(job.ClusterLocation) != "" && g.machineTypeClient != nil {
+		if cap, err := g.FetchMachineCapabilities(job.MachineType, job.ClusterLocation); err == nil && cap.Architecture != "" {
+			return cap.Architecture
+		}
+	}
+	if arch := inferMachineArchitecture("", target); arch != "" {
+		return arch
+	}
+	return singleNodeConstraintArch(job.NodeConstraint)
+}
+
+func (g *GKEOrchestrator) resolveK8sTargetArchitecture(computeType, machineType string, nodeConstraint map[string]string, pool *k8s.PoolCapacity) string {
+	if pool != nil {
+		if arch := k8s.NormalizeArchitecture(pool.Architecture); arch != "" {
+			return arch
+		}
+	}
+	if matched, ok := g.findK8sPoolForRequest(computeType, machineType); ok {
+		if arch := k8s.NormalizeArchitecture(matched.Architecture); arch != "" {
+			return arch
+		}
+	}
+	if arch := singleNodeConstraintArch(nodeConstraint); arch != "" {
+		return arch
+	}
+	return inferMachineArchitecture("", cmp.Or(strings.TrimSpace(machineType), strings.TrimSpace(computeType)))
+}
+
 var singleThreadPerCorePrefixes = []string{"t2a-", "t2d-", "c4a-", "n4a-", "h3-", "h4d-"}
 
 func isSingleThreadPerCoreFamily(machineType string) bool {
@@ -707,12 +862,13 @@ func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, cluste
 	}
 
 	if len(cap.Accelerators) > 0 {
-		return JobProfile{}, nil
+		return JobProfile{Architecture: cap.Architecture}, nil
 	}
 
 	logging.Info("Dynamically determined %s is a CPU-only machine during manifest preparation", machineType)
 	return JobProfile{
 		IsCPUMachine:  true,
+		Architecture:  cap.Architecture,
 		CapacityCount: g.getEffectiveCPUs(machineType, cap.GuestCpus),
 		MemoryMb:      cap.MemoryMb,
 	}, nil

@@ -124,8 +124,8 @@ func TestProcessNodePoolCapacity_Hyperthreading(t *testing.T) {
 				orc.machineTypeToThreadsPerCore[tt.np.Config.MachineType] = tt.np.Config.AdvancedMachineFeatures.ThreadsPerCore
 			}
 
-			cpus, _, _, _, _, _, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
-			t.Logf("Test case %s: cpus=%d, err=%v", tt.name, cpus, err)
+			res, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
+			t.Logf("Test case %s: cpus=%d, err=%v", tt.name, res.cpus, err)
 
 			if tt.wantErr {
 				if err == nil {
@@ -135,8 +135,8 @@ func TestProcessNodePoolCapacity_Hyperthreading(t *testing.T) {
 				if err != nil {
 					t.Errorf("Unexpected error: %v", err)
 				}
-				if cpus != tt.wantCpus {
-					t.Errorf("Expected cpus %d, got %d", tt.wantCpus, cpus)
+				if res.cpus != tt.wantCpus {
+					t.Errorf("Expected cpus %d, got %d", tt.wantCpus, res.cpus)
 				}
 			}
 		})
@@ -348,7 +348,8 @@ func TestProcessNodePoolCapacity_FlavorsAndLabels(t *testing.T) {
 			orc.projectID = "mock-project"
 			orc.resolvedHeadNodePool = tt.resolvedHeadNodePool
 
-			_, _, _, _, flavor, labels, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
+			res, err := orc.processNodePoolCapacity(tt.np, "us-central1-a", nil, nil)
+			flavor, labels := res.flavor, res.nodeLabels
 
 			if tt.wantErr {
 				if err == nil {

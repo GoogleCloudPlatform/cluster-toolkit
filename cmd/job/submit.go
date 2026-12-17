@@ -191,7 +191,7 @@ func init() {
 	SubmitCmd.Flags().StringVarP(&commandToRun, "command", "e", "", "Command to execute in the container (e.g., 'python train.py'). Required.")
 	SubmitCmd.Flags().StringVar(&computeType, "compute-type", "", "Type of compute to request (e.g., 'n2-standard-32', 'nvidia-l4', 'v6e-8').")
 	SubmitCmd.Flags().StringVarP(&dryRunManifest, "dry-run-out", "o", "", "Path to output the generated Kubernetes manifest instead of applying it.")
-	SubmitCmd.Flags().StringVarP(&platform, "platform", "f", "linux/amd64", "Target platform for the image build (e.g., 'linux/amd64', 'linux/arm64'). Used with --base-image.")
+	SubmitCmd.Flags().StringVarP(&platform, "platform", "f", "linux/amd64", "Target platform for the image build (e.g., 'linux/amd64', 'linux/arm64'). Used with --base-image; defaults to linux/arm64 on ARM64 targets and linux/amd64 otherwise.")
 
 	SubmitCmd.Flags().StringArrayVar(&volumeStr, "mount", nil, "Volumes to mount (format: \"<src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]\", quoted so ';' does not split shell commands; <src> is gs://<bucket>[/<path>], filestore://<instance-or-ip>/<share>, nfs://<server>/<export>, <pvc-name>[/<sub-path>], or /host/path; mode can be 'ro' or 'rw', default 'ro'). profile=, options=, and attributes= apply to gs:// sources only; profile= selects a GKE GCSFuse storage profile (training, checkpointing or serving) and provisions a shared PV/PVC gateway instead of an inline CSI volume.")
 	SubmitCmd.Flags().StringArrayVar(&envVars, "env", []string{}, "Workload container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
@@ -257,6 +257,7 @@ func buildSubmitJobDefinitionBase(cmd *cobra.Command) orchestrator.JobDefinition
 		BaseImage:                   baseImage,
 		BuildContext:                buildContext,
 		Platform:                    platform,
+		PlatformSpecified:           cmd.Flags().Changed("platform"),
 		CommandToRun:                commandToRun,
 		ComputeType:                 computeType,
 		DryRunManifest:              dryRunManifest,

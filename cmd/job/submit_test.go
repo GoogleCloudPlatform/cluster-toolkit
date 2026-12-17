@@ -2701,3 +2701,65 @@ func TestSubmitCmd_CPUMemoryFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmitCmd_PlatformSpecifiedPropagated(t *testing.T) {
+	ctxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ctxDir, "train.py"), []byte("print(1)\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name          string
+		extraArgs     []string
+		wantPlatform  string
+		wantSpecified bool
+	}{
+		{
+			name:          "omitted_platform_keeps_default_and_unspecified",
+			wantPlatform:  "linux/amd64",
+			wantSpecified: false,
+		},
+		{
+			name:          "explicit_linux_amd64_sets_specified",
+			extraArgs:     []string{"--platform", "linux/amd64"},
+			wantPlatform:  "linux/amd64",
+			wantSpecified: true,
+		},
+		{
+			name:          "explicit_linux_arm64_sets_specified",
+			extraArgs:     []string{"--platform", "linux/arm64"},
+			wantPlatform:  "linux/arm64",
+			wantSpecified: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSubmitTestEnv(t)
+			t.Setenv("GCLUSTER_IMAGE_REPO", "harbor.example.com/ml-team")
+			mockOrc := &mockOrchestrator{}
+			oldFactory := gkeOrchestratorFactory
+			gkeOrchestratorFactory = func() orchestrator.JobOrchestrator { return mockOrc }
+			t.Cleanup(func() { gkeOrchestratorFactory = oldFactory })
+
+			args := []string{
+				"submit",
+				"--skip-prereqs",
+				"--cluster", "test-cluster",
+				"--location", "us-central1-a",
+				"--project", "test-project",
+				"--name", "platform-flag-job",
+				"--base-image", "python:3.12-slim",
+				"--build-context", ctxDir,
+				"--command", "python3 train.py",
+				"--compute-type", "gb200-4",
+			}
+			args = append(args, tc.extraArgs...)
+			if _, err := executeCommand(JobCmd, args...); err != nil {
+				t.Fatalf("submit failed: %v", err)
+			}
+			if mockOrc.SubmittedJob.Platform != tc.wantPlatform || mockOrc.SubmittedJob.PlatformSpecified != tc.wantSpecified {
+				t.Errorf("SubmittedJob Platform=(%q, specified=%v), want (%q, specified=%v)",
+					mockOrc.SubmittedJob.Platform, mockOrc.SubmittedJob.PlatformSpecified, tc.wantPlatform, tc.wantSpecified)
+			}
+		})
+	}
+}

@@ -175,7 +175,7 @@ gcluster job submit \
 
 ## 6. Pure-Python Crane Overlay on ARM64 (`a4x` & ARM64 CPU Pools)
 
-Use Crane (`--base-image` + `--build-context`) only when dependencies are in the base image (`gb200-4` = `a4x-highgpu-4g`; check `a4x-max-bm`/`a5x-bm` via `gcluster cluster info`) and place `.dockerignore` at `./scripts/.dockerignore` (§3). Set `export GCLUSTER_IMAGE_REPO` (unless live `--help` shows an image-repo flag) and `--platform="linux/arm64"` (Crane-only); on tainted ARM64 GPU/CPU pools (`a4x*`, `a5x-bm`, `c4a`/`n4a`/`t2a`), extract templates via gated `gcluster job gke-template-extract` and pass `--gke-custom-templates-path` unless a user-confirmed `--dry-run-out` emits `kubernetes.io/arch=arm64:NoSchedule`.
+Use Crane (`--base-image` + `--build-context`) only when dependencies are in the base image (`gb200-4` = `a4x-highgpu-4g`; check `a4x-max-bm`/`a5x-bm` via `gcluster cluster info`) and place `.dockerignore` at `./scripts/.dockerignore` (§3). Set `export GCLUSTER_IMAGE_REPO` (unless live `--help` shows an image-repo flag). Current `gcluster job submit` automatically selects `linux/arm64` when `--platform` is omitted (failing fast if an explicit `--platform` conflicts) and emits the `kubernetes.io/arch=arm64:NoSchedule` toleration on ARM64 GPU/CPU pools (`a4x*`, `a5x-bm`, `c4a`/`n4a`/`t2a`, and ARM64 `k8s` pools); on older binaries, pass `--platform="linux/arm64"` and use gated `gcluster job gke-template-extract` + `--gke-custom-templates-path` if `--dry-run-out` omits the toleration.
 
 ```bash
 export GCLUSTER_IMAGE_REPO="${IMAGE_REPO}"
@@ -191,8 +191,6 @@ gcluster job submit \
   --num-nodes=1 \
   --base-image="${ARM64_BASE_IMAGE}" \
   --build-context="./scripts" \
-  --platform="linux/arm64" \
-  --gke-custom-templates-path="${CUSTOM_TEMPLATES_DIR}" \
   --mount="gs://${BUCKET}/checkpoints;/mnt/checkpoints;rw;profile=checkpointing" \
   --command="python3 eval.py --checkpoint-dir /mnt/checkpoints" \
   </dev/null

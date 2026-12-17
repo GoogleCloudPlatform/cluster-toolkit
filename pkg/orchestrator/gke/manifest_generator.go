@@ -477,7 +477,8 @@ func (g *GKEOrchestrator) fillManifestStrings(opts *ManifestOptions, schedOpts S
 
 	isTPU := schedOpts.IsTPU
 	gpuResourceName := g.resolveK8sGPUWorkloadTolerationResource(job.ComputeType, job.MachineType, job.CPURequest, job.MemoryRequest, profile, isTPU)
-	tolerationsStr, err := g.resolveTolerationsForWorkload(job.MachineType, isTPU, gpuResourceName, job.GKENAPProvisioning, job.GKENAPReservation, 16)
+	isARM64 := g.resolveTargetArchitecture(job, profile, false) == "arm64"
+	tolerationsStr, err := g.resolveTolerationsForWorkloadWithArch(job.MachineType, isTPU, gpuResourceName, isARM64, job.GKENAPProvisioning, job.GKENAPReservation, 16)
 	if err != nil {
 		return err
 	}
@@ -569,32 +570,41 @@ func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
 }
 
 func (g *GKEOrchestrator) resolveTolerationsForWorkload(acceleratorType string, isTPU bool, gpuResourceName string, consumptionModel string, reservationName string, indent int) (string, error) {
+	isARM64 := g.cachedMachineArchitecture(acceleratorType, "") == "arm64" || isKnownARM64MachineType(acceleratorType)
+	return g.resolveTolerationsForWorkloadWithArch(acceleratorType, isTPU, gpuResourceName, isARM64, consumptionModel, reservationName, indent)
+}
+
+func (g *GKEOrchestrator) resolveTolerationsForWorkloadWithArch(acceleratorType string, isTPU bool, gpuResourceName string, isARM64 bool, consumptionModel string, reservationName string, indent int) (string, error) {
 	var tolerations []corev1.Toleration
 	if g.mode == orchestrator.TypeK8s {
 		if isTPU {
-			tolerations = append(tolerations, corev1.Toleration{
+			tolerations = appendUniqueTolerations(tolerations, corev1.Toleration{
 				Key:      "google.com/tpu",
 				Operator: corev1.TolerationOpExists,
 				Effect:   corev1.TaintEffectNoSchedule,
 			})
 		} else if gpuResourceName != "" {
-			tolerations = append(tolerations, k8sGPUTolerations(gpuResourceName)...)
+			tolerations = appendUniqueTolerations(tolerations, k8sGPUTolerations(gpuResourceName)...)
 		}
 	} else {
 		// Copy the slice to avoid mutating any shared underlying array returned by GetTolerations
-		tolerations = append([]corev1.Toleration(nil), GetTolerations(acceleratorType)...)
+		tolerations = appendUniqueTolerations(tolerations, GetTolerations(acceleratorType)...)
+	}
+
+	if isARM64 {
+		tolerations = appendUniqueTolerations(tolerations, arm64ArchToleration())
 	}
 
 	switch consumptionModel {
 	case "spot":
-		tolerations = append(tolerations, corev1.Toleration{
+		tolerations = appendUniqueTolerations(tolerations, corev1.Toleration{
 			Key:      "cloud.google.com/gke-provisioning",
 			Operator: corev1.TolerationOpEqual,
 			Value:    "spot",
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
 	case "reservation":
-		tolerations = append(tolerations, g.resolveReservationTolerations(acceleratorType, reservationName)...)
+		tolerations = appendUniqueTolerations(tolerations, g.resolveReservationTolerations(acceleratorType, reservationName)...)
 	}
 
 	if len(tolerations) == 0 {

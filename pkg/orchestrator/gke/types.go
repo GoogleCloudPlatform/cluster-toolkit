@@ -253,6 +253,7 @@ type MachineTypeCap struct {
 	Accelerators []MachineAcceleratorCap `json:"accelerators"`
 	GuestCpus    int                     `json:"guestCpus"`
 	MemoryMb     int                     `json:"memoryMb"`
+	Architecture string                  `json:"architecture,omitempty"`
 }
 
 // cachedTopology stores a resolved topology and whether dynamic slicing was active for that lookup.
@@ -449,6 +450,7 @@ type SchedulingOptions struct {
 type JobProfile struct {
 	IsCPUMachine bool
 	IsTPU        bool
+	Architecture string
 	// CapacityCount holds effective vCPUs (already adjusted via getEffectiveCPUs) when IsCPUMachine is true.
 	CapacityCount       int
 	MemoryMb            int
@@ -676,11 +678,17 @@ type existingGatewayPV struct {
 }
 
 type FlavorCapacity struct {
-	CPUs       int
-	MemoryGi   int
-	GPUs       int
-	TPUs       int
-	NodeLabels map[string]string
+	CPUs        int
+	MemoryGi    int
+	GPUs        int
+	TPUs        int
+	NodeLabels  map[string]string
+	HasARM64    bool
+	HasNonARM64 bool
+}
+
+func (fc FlavorCapacity) isARM64Only() bool {
+	return fc.HasARM64 && !fc.HasNonARM64
 }
 
 type ClusterCapacity struct {

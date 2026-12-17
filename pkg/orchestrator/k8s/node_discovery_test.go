@@ -2056,3 +2056,79 @@ func assertVendorProductPool(t *testing.T, inv *Inventory, machineType, gpuType,
 	}
 	t.Fatalf("missing pool (mt=%q gpu=%q) in %+v", machineType, gpuType, inv.Pools)
 }
+
+func TestNormalizeArchitecture(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"ARCHITECTURE_UNSPECIFIED", ""},
+		{"architecture_unspecified", ""},
+		{"ARM64", "arm64"},
+		{"arm64", "arm64"},
+		{"aarch64", "arm64"},
+		{" AARCH64 ", "arm64"},
+		{"X86_64", "amd64"},
+		{"x86_64", "amd64"},
+		{"x86-64", "amd64"},
+		{"amd64", "amd64"},
+		{"ppc64le", "ppc64le"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeArchitecture(tc.in); got != tc.want {
+			t.Errorf("NormalizeArchitecture(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoverInventory_PoolArchitecture(t *testing.T) {
+	t.Parallel()
+	nodes := []unstructured.Unstructured{
+		makeNode("arm-gpu-1", map[string]string{
+			InstanceTypeLabel:     "a4x-highgpu-4g",
+			GKEAcceleratorLabel:   "nvidia-gb200",
+			ArchLabel:             "arm64",
+			NvidiaGPUProductLabel: "NVIDIA-GB200",
+		}, map[string]interface{}{"cpu": "144", "nvidia.com/gpu": "4"}, true),
+		makeNode("x86-cpu-1", map[string]string{
+			InstanceTypeLabel: "n2-standard-16",
+			BetaArchLabel:     "amd64",
+		}, map[string]interface{}{"cpu": "16"}, true),
+		makeNode("mixed-1", map[string]string{
+			InstanceTypeLabel: "mixed-box",
+			ArchLabel:         "amd64",
+		}, map[string]interface{}{"cpu": "8"}, true),
+		makeNode("mixed-2", map[string]string{
+			InstanceTypeLabel: "mixed-box",
+			ArchLabel:         "arm64",
+		}, map[string]interface{}{"cpu": "8"}, true),
+	}
+	inv, err := DiscoverInventory(&fakeDiscoveryLister{
+		byGVR: map[schema.GroupVersionResource][]unstructured.Unstructured{NodeGVR: nodes},
+	}, &fakeAPIGroupChecker{}, DiscoverOptions{})
+	if err != nil {
+		t.Fatalf("DiscoverInventory() err = %v", err)
+	}
+	wantByMT := map[string]string{
+		"a4x-highgpu-4g": "arm64",
+		"n2-standard-16": "amd64",
+		"mixed-box":      "",
+	}
+	found := map[string]bool{}
+	for _, p := range inv.Pools {
+		want, ok := wantByMT[p.MachineType]
+		if !ok {
+			continue
+		}
+		found[p.MachineType] = true
+		if p.Architecture != want {
+			t.Errorf("pool %q Architecture = %q, want %q", p.MachineType, p.Architecture, want)
+		}
+	}
+	if len(found) != len(wantByMT) {
+		t.Fatalf("discovered pools %v, want all of %v", found, wantByMT)
+	}
+}
