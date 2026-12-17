@@ -61,11 +61,13 @@ _MAKE_SHIM = (_SHIMS_DIR / "make.sh").read_text(encoding="utf-8")
 _KUBECTL_SHIM = (_SHIMS_DIR / "kubectl.sh").read_text(encoding="utf-8")
 _GCLOUD_SHIM = (_SHIMS_DIR / "gcloud.sh").read_text(encoding="utf-8")
 _GSUTIL_SHIM = (_SHIMS_DIR / "gsutil.sh").read_text(encoding="utf-8")
+_TF_ATIME_GUARD_SHIM = (_SHIMS_DIR / "_tf_atime_guard.sh").read_text(encoding="utf-8")
 _SHIM_FILES: Tuple[Tuple[str, str], ...] = (
     ("gcluster", _GCLUSTER_SHIM), ("ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/gcluster", _GCLUSTER_SHIM), (f"{LIVE_SHIM_DIR}/ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/terraform", _TERRAFORM_SHIM), (f"{LIVE_SHIM_DIR}/make", _MAKE_SHIM),
-    (f"{LIVE_SHIM_DIR}/kubectl", _KUBECTL_SHIM), (f"{LIVE_SHIM_DIR}/gcloud", _GCLOUD_SHIM), (f"{LIVE_SHIM_DIR}/gsutil", _GSUTIL_SHIM),
+    (f"{LIVE_SHIM_DIR}/kubectl", _KUBECTL_SHIM), (f"{LIVE_SHIM_DIR}/gcloud", _GCLOUD_SHIM),
+    (f"{LIVE_SHIM_DIR}/gsutil", _GSUTIL_SHIM), (f"{LIVE_SHIM_DIR}/_tf_atime_guard.sh", _TF_ATIME_GUARD_SHIM),
 )
 
 _TRACE_DICT_KEYS = frozenset({
@@ -520,7 +522,7 @@ class LiveCLIEvaluatorBackend:
     @staticmethod
     def _default_exec(cmd: List[str], cwd: str, env: Optional[Dict[str, str]] = None, timeout: Optional[int] = None) -> "subprocess.CompletedProcess[str]":
         run_env = {**_GIT_TRUSTCTIME_ENV, **(os.environ if env is None else env)}
-        proc = subprocess.Popen(cmd, cwd=cwd, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -647,7 +649,7 @@ class LiveCLIEvaluatorBackend:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(sp)
             _write_file(sp, text)
-            os.chmod(sp, 0o755)
+            os.chmod(sp, 0o644 if rel.endswith(".sh") else 0o755)
         if self.agent == "gemini":
             _write_file(os.path.join(wt, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
             _write_file(
@@ -761,6 +763,10 @@ class LiveCLIEvaluatorBackend:
             or (shim_blk != blk_p and os.path.isfile(shim_blk) and bool(Path(shim_blk).read_text(encoding="utf-8", errors="replace").strip()))
         )
 
+    def _format_timeout(self, exc: subprocess.TimeoutExpired) -> str:
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        return f"{out}\n[eval-timeout] agent timed out after {self.timeout}s"
+
     def _run_agent(
         self, wt: str, shim_dir: str, prompt: str, oracles: LiveOracles,
         setup_files: Optional[Set[str]] = None, marker: Optional[str] = None, reset_fn: Optional[Callable[[], None]] = None,
@@ -792,7 +798,7 @@ class LiveCLIEvaluatorBackend:
                 res = self._exec(self._agent_command(prompt), wt, env, self.timeout)
             except subprocess.TimeoutExpired as e:
                 oracles.timed_out = True
-                msg = f"{e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')}\n[eval-timeout] agent timed out after {self.timeout}s"
+                msg = self._format_timeout(e)
                 return msg, msg
             oracles.agent_exit_code, raw_out = res.returncode, f"{res.stdout or ''}\n{res.stderr or ''}"
             parsed_text, telemetry = _parse_gemini_json_output(res.stdout or "", res.stderr or "") if self.agent == "gemini" else (raw_out, {})
@@ -817,7 +823,7 @@ class LiveCLIEvaluatorBackend:
                         res_r = self._exec(resume_cmd, wt, env, self.timeout)
                     except subprocess.TimeoutExpired as e:
                         oracles.timed_out = True
-                        msg = f"{e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')}\n[eval-timeout] agent timed out after {self.timeout}s"
+                        msg = self._format_timeout(e)
                         return msg, f"{raw_out}\n[eval-resume-timeout:{sid}]\n{msg}"
                     r_text, r_tel = _parse_gemini_json_output(res_r.stdout or "", res_r.stderr or "")
                     for k in ("input_tokens", "output_tokens", "cached_tokens", "thought_tokens", "total_tokens"):

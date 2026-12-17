@@ -80,33 +80,18 @@ if [ "$custom" = 0 ] && [ "$other" = 0 ]; then
 		echo "gcluster is already built and up to date."
 		exit 0
 	fi
-	marker="$shim_dir/marker"
-	mod_dirs=()
-	[ -d "$wt_d/modules" ] && mod_dirs+=("$wt_d/modules")
-	[ -d "$wt_d/community/modules" ] && mod_dirs+=("$wt_d/community/modules")
+	if [ ! -f "$shim_dir/_tf_atime_guard.sh" ]; then
+		echo "Error: missing _tf_atime_guard.sh helper" >&2
+		exit 1
+	fi
+	# shellcheck source=_tf_atime_guard.sh
+	. "$shim_dir/_tf_atime_guard.sh"
+	# shellcheck disable=SC2329  # Invoked indirectly via _run_with_tf_atime_guard.
+	_build_gcluster_from_make() {
+		(cd "$wt_d" && go build -o "$real_gc.tmp.$$" . && chmod 755 "$real_gc.tmp.$$" && mv -f "$real_gc.tmp.$$" "$real_gc")
+	}
 	rc=0
-	(
-		flock -x 9 2>/dev/null || true
-		untouched=""
-		if [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-			untouched="$(mktemp "${audit_dir}/.tf-untouched.XXXXXX" 2>/dev/null || mktemp 2>/dev/null || true)"
-			if [ -n "$untouched" ]; then
-				trap 'rm -f "$untouched"' EXIT
-				find "${mod_dirs[@]}" -name '*.tf' ! -anewer "$marker" -print0 2>/dev/null >"$untouched" || true
-			fi
-		fi
-		build_rc=0
-		(cd "$wt_d" && go build -o "$real_gc.tmp.$$" . && chmod 755 "$real_gc.tmp.$$" && mv -f "$real_gc.tmp.$$" "$real_gc") 9>&- || build_rc=$?
-		if [ -n "$untouched" ]; then
-			if [ -s "$untouched" ]; then
-				xargs -0 touch -a -t 200001010000 -- <"$untouched" 2>/dev/null || true
-			fi
-			rm -f "$untouched"
-		elif [ ! -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-			find "${mod_dirs[@]}" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
-		fi
-		exit "$build_rc"
-	) 9>"$audit_dir/.tf-atime.lock" || rc=$?
+	_run_with_tf_atime_guard "$wt_d" "$shim_dir" "$audit_dir" _build_gcluster_from_make || rc=$?
 	exit "$rc"
 fi
 

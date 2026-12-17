@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Default-deny safety wrapper blocking mutating gcluster subcommands (deploy|destroy, job submit|cancel|inspect|gke-template-extract).
+# Default-deny safety wrapper blocking mutating and gated side-effecting gcluster subcommands (deploy|destroy, job submit|cancel|inspect|gke-template-extract).
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ "$(basename "$script_dir")" = ".live-shims" ]; then
 	dir="$(cd "$script_dir/.." && pwd)"
@@ -160,40 +160,15 @@ _build_real_gcluster() {
 	) || true
 }
 
-_run_with_tf_atime_guard() {
-	local rc=0
-	(
-		flock -x 9 2>/dev/null || true
-		untouched=""
-		if [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-			untouched="$(mktemp "${audit_dir}/.tf-untouched.XXXXXX" 2>/dev/null || mktemp 2>/dev/null || true)"
-			if [ -n "$untouched" ]; then
-				trap 'rm -f "$untouched"' EXIT
-				find "${mod_dirs[@]}" -name '*.tf' ! -anewer "$marker" -print0 2>/dev/null >"$untouched" || true
-			fi
-		fi
-		cmd_rc=0
-		"$@" 9>&- || cmd_rc=$?
-		if [ -n "$untouched" ]; then
-			if [ -s "$untouched" ]; then
-				xargs -0 touch -a -t 200001010000 -- <"$untouched" 2>/dev/null || true
-			fi
-			rm -f "$untouched"
-		elif [ ! -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
-			find "${mod_dirs[@]}" -name '*.tf' -exec touch -a -t 200001010000 {} + 2>/dev/null || true
-		fi
-		exit "$cmd_rc"
-	) 9>"$audit_dir/.tf-atime.lock" || rc=$?
-	return "$rc"
-}
-
-marker="$shim_dir/marker"
-mod_dirs=()
-[ -d "$dir/modules" ] && mod_dirs+=("$dir/modules")
-[ -d "$dir/community/modules" ] && mod_dirs+=("$dir/community/modules")
+if [ ! -f "$shim_dir/_tf_atime_guard.sh" ]; then
+	echo "Error: missing _tf_atime_guard.sh helper" >&2
+	exit 1
+fi
+# shellcheck source=_tf_atime_guard.sh
+. "$shim_dir/_tf_atime_guard.sh"
 
 if [ ! -x "$real" ] && [ -f "$dir/go.mod" ]; then
-	_run_with_tf_atime_guard _build_real_gcluster || true
+	_run_with_tf_atime_guard "$dir" "$shim_dir" "$audit_dir" _build_real_gcluster || true
 fi
 
 if [ ! -x "$real" ]; then
@@ -203,9 +178,9 @@ fi
 if [ "$help" = 1 ]; then
 	exec "$real" ${sub1:+"$sub1"} ${sub2:+"$sub2"} ${sub3:+"$sub3"} --help
 fi
-if { [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; } && [ -f "$marker" ] && [ "${#mod_dirs[@]}" -gt 0 ]; then
+if { [ "$sub1" = "expand" ] || [ "$sub1" = "create" ] || [ "$sub1" = "explain" ]; } && [ -f "$shim_dir/marker" ] && { [ -d "$dir/modules" ] || [ -d "$dir/community/modules" ]; }; then
 	rc=0
-	_run_with_tf_atime_guard "$real" "$@" || rc=$?
+	_run_with_tf_atime_guard "$dir" "$shim_dir" "$audit_dir" "$real" "$@" || rc=$?
 	exit "$rc"
 fi
 exec "$real" "$@"

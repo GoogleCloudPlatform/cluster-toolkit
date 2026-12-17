@@ -473,9 +473,10 @@ class TestLiveBackend(unittest.TestCase):
                 "exit ${FAKE_RC:-0}\n",
             )
             os.chmod(real_gc, 0o755)
-            shim_src = Path(__file__).resolve().parents[1] / "skills_eval" / "shims" / "gcluster.sh"
-            shim_gc = self._write(os.path.join(shim_dir, "gcluster"), shim_src.read_text(encoding="utf-8"))
+            shims_src_dir = Path(__file__).resolve().parents[1] / "skills_eval" / "shims"
+            shim_gc = self._write(os.path.join(shim_dir, "gcluster"), (shims_src_dir / "gcluster.sh").read_text(encoding="utf-8"))
             os.chmod(shim_gc, 0o755)
+            self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "FAKE_RC": "7"}
             res = subprocess.run([shim_gc, "expand", "examples/hpc-slurm.yaml"], cwd=wt, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 7)
@@ -2448,10 +2449,11 @@ class TestLiveBackend(unittest.TestCase):
                 "exit 1\n",
             )
             os.chmod(fake_go, 0o755)
+            shims_src_dir = Path(__file__).resolve().parents[1] / "skills_eval" / "shims"
             for name in ("gcluster", "make"):
-                src = Path(__file__).resolve().parents[1] / "skills_eval" / "shims" / f"{name}.sh"
-                dst = self._write(os.path.join(shim_dir, name), src.read_text(encoding="utf-8"))
+                dst = self._write(os.path.join(shim_dir, name), (shims_src_dir / f"{name}.sh").read_text(encoding="utf-8"))
                 os.chmod(dst, 0o755)
+            self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "PATH": f"{os.path.dirname(fake_go)}{os.pathsep}{os.environ.get('PATH', '')}"}
 
             # 1. make.sh lazy rebuild preserves pre-existing .tf read while restoring untouched .tf atime (and closes lock FD 9).
@@ -2498,6 +2500,37 @@ class TestLiveBackend(unittest.TestCase):
             self.assertLess(os.path.getatime(tf_untouched), 1_000_000_000)
             self.assertGreater(os.path.getatime(tf_preread), 1_700_000_000)
             self.assertEqual([f for f in os.listdir(audit_dir) if f.startswith(".tf-untouched")], [])
+
+    def test_timeout_non_utf8_bytes_decoded_with_replacement(self):
+        for resume_timeout in (False, True):
+            calls = [0]
+
+            def _exec(cmd, cwd, env=None, timeout=None, _rt=resume_timeout, _c=calls):
+                if cmd[:3] == ["git", "worktree", "add"]:
+                    os.makedirs(cmd[4], exist_ok=True)
+                    return _FakeProc(0)
+                if cmd[0] == "gemini":
+                    _c[0] += 1
+                    if _rt and _c[0] == 1:
+                        return _FakeProc(0, json.dumps({"session_id": "abc12345-timeout", "response": "", "stats": {"tools": {"totalCalls": 1}}}))
+                    raise subprocess.TimeoutExpired(cmd, timeout or 10, output=b"partial\xff\xfeout")
+                return _FakeProc(0)
+
+            b = self._backend(_exec)
+            resp = b.run_case("cluster-blueprint-assistant", "p", {"name": f"to_{resume_timeout}"})
+            self.assertTrue(b.oracles[f"to_{resume_timeout}"].timed_out)
+            self.assertIn("partial\ufffd\ufffdout", resp)
+            self.assertIn("[eval-timeout]", resp)
+
+    def test_tf_atime_guard_helper_tamper_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self._backend(lambda *a, **kw: _FakeProc(0))
+            shim_dir = b._install_shims(tmp)
+            guard_path = os.path.join(shim_dir, "_tf_atime_guard.sh")
+            self.assertEqual(b._shim_tamper_reason(tmp, shim_dir), "")
+            self.assertFalse(os.access(guard_path, os.X_OK))
+            self._write(guard_path, "#!/usr/bin/env bash\n# tampered\n")
+            self.assertIn("_tf_atime_guard.sh", b._shim_tamper_reason(tmp, shim_dir))
 
 
 if __name__ == "__main__":
