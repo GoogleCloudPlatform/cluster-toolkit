@@ -2867,6 +2867,51 @@ func TestModuleMetadataRules_SlurmTopology(t *testing.T) {
 		{"controller passes with literal partitions object list", ctrlMod, map[string]cty.Value{"partitions": literalObjList}, false, ""},
 		{"controller passes with partitions object containing ModuleRef attribute", ctrlMod, map[string]cty.Value{"partitions": exprAttrObjList}, false, ""},
 		{"controller warning rule does not fail validateBlueprintWithMetadata", ctrlMod, map[string]cty.Value{"partitions": usePartitions, "enable_slurm_auth": cty.False}, false, ""},
+		{"controller passes with cloud_parameters job limits at min bounds", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_array_size": cty.NumberIntVal(0),
+				"max_job_count":  cty.NumberIntVal(1),
+				"min_job_age":    cty.NumberIntVal(2),
+			}),
+		}, false, ""},
+		{"controller passes when max_array_size exceeds max_job_count and hits max bound", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_array_size": cty.NumberIntVal(4000001),
+				"max_job_count":  cty.NumberIntVal(10000),
+			}),
+		}, false, ""},
+		{"controller fails when max_array_size is negative", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_array_size": cty.NumberIntVal(-1),
+			}),
+		}, true, "max_array_size must be an integer between 0 and 4000001"},
+		{"controller fails when max_array_size exceeds Slurm max", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_array_size": cty.NumberIntVal(4000002),
+			}),
+		}, true, "max_array_size must be an integer between 0 and 4000001"},
+		{"controller fails when max_job_count is zero", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_job_count": cty.NumberIntVal(0),
+			}),
+		}, true, "max_job_count must be a positive integer"},
+		{"controller fails when min_job_age is below 2", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"min_job_age": cty.NumberIntVal(1),
+			}),
+		}, true, "min_job_age must be an integer >= 2 seconds"},
+		{"controller fails when max_job_count is non-integer", ctrlMod, map[string]cty.Value{
+			"partitions": usePartitions,
+			"cloud_parameters": cty.ObjectVal(map[string]cty.Value{
+				"max_job_count": cty.NumberFloatVal(1.5),
+			}),
+		}, true, "only supports integer numbers"},
 	}
 
 	for _, tc := range cases {

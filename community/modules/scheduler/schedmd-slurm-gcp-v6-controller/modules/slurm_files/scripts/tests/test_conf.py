@@ -369,6 +369,35 @@ def test_conflines_enable_openmetrics(mock_slurm_version, version, expect_featur
         assert "MetricsType=metrics/openmetrics" not in res
 
 
+@pytest.mark.parametrize("version", ["24.11", "25.05", "25.11", "26.05"])
+@pytest.mark.parametrize("as_nsdict", [False, True])
+@mock.patch('util.Lookup.slurm_version', new_callable=mock.PropertyMock)
+def test_conflines_job_limits(mock_slurm_version, as_nsdict, version):
+    mock_slurm_version.return_value = version
+    wrap = NSDict if as_nsdict else dict
+    limits = {"MaxArraySize": 10001, "MaxJobCount": 500000, "MinJobAge": 60}
+
+    # Unset and explicit None values are omitted.
+    for raw in ({}, {"max_array_size": None, "max_job_count": None, "min_job_age": None}):
+        lkp = util.Lookup(TstCfg(install_dir="ukulele", cloud_parameters=wrap(raw)))
+        lkp.template_info = mock.Mock(return_value=TstTemplateInfo(gpu=None))
+        res = conf.conflines(lkp).splitlines()
+        for key in limits:
+            assert not any(line.startswith(f"{key}=") for line in res)
+
+    # Zero is valid for max_array_size (disables job arrays) and must not be dropped.
+    lkp = util.Lookup(TstCfg(install_dir="ukulele", cloud_parameters=wrap({"max_array_size": 0})))
+    lkp.template_info = mock.Mock(return_value=TstTemplateInfo(gpu=None))
+    assert "MaxArraySize=0" in conf.conflines(lkp).splitlines()
+
+    params = {"max_array_size": 10001, "max_job_count": 500000, "min_job_age": 60}
+    lkp = util.Lookup(TstCfg(install_dir="ukulele", cloud_parameters=wrap(params)))
+    lkp.template_info = mock.Mock(return_value=TstTemplateInfo(gpu=None))
+    res = conf.conflines(lkp).splitlines()
+    for key, value in limits.items():
+        assert f"{key}={value}" in res
+
+
 @pytest.mark.parametrize(
     "version",
     ["25.05", "25.11"]
@@ -465,6 +494,69 @@ def test_install_slurm_conf_no_load_balancer(mock_chown, mock_gethostbyname, tmp
     assert conf_file.exists()
     content = conf_file.read_text()
     assert "SlurmctldHost=controller-0(5.6.7.8)" in content
+
+
+@pytest.mark.parametrize("use_v2411", [False, True])
+@mock.patch('util.Lookup.hostname', new_callable=mock.PropertyMock, return_value="c-ns1-1")
+def test_gen_topology_prebuckets_instances_once_across_nodesets(mock_hostname, use_v2411):
+    import conf_v2411
+
+    cfg = TstCfg(
+        slurm_cluster_name="c",
+        nodeset={
+            "ns1": TstNodeset("ns1", node_count_static=1, node_count_dynamic_max=1),
+            "ns2": TstNodeset("ns2", node_count_static=0, node_count_dynamic_max=2),
+            "ns3": TstNodeset("ns3", node_count_static=0, node_count_dynamic_max=1),
+        },
+    )
+    lkp = util.Lookup(cfg)
+    inst1 = mock.Mock(resource_status=mock.Mock(physical_host="/rack0/host0"))
+    inst1.name = "c-ns1-0"
+    inst2 = mock.Mock(resource_status=mock.Mock(physical_host="/rack1/host1"))
+    inst2.name = "c-ns2-1"
+    non_compute = mock.Mock(resource_status=mock.Mock(physical_host=""))
+    non_compute.name = "c-controller"
+    empty_name = mock.Mock(resource_status=mock.Mock(physical_host="/rack0/host9"))
+    empty_name.name = ""
+    none_name = mock.Mock(resource_status=mock.Mock(physical_host="/rack0/host8"))
+    none_name.name = None
+    lkp.instances = mock.Mock(
+        return_value={
+            "c-ns1-0": inst1,
+            "c-ns2-1": inst2,
+            "c-controller": non_compute,
+            "empty": empty_name,
+            "none": none_name,
+        }
+    )
+
+    builder: conf.TopologyBuilder | conf_v2411.TopologyBuilder = (
+        conf_v2411.gen_topology(lkp) if use_v2411 else conf.gen_topology(lkp)
+    )
+
+    # lkp.instances() is queried once even when a nodeset (ns3) has 0 running instances.
+    lkp.instances.assert_called_once()
+    assert set(builder.summary.physical_host.keys()) == {"c-ns1-0", "c-ns2-1"}
+    assert set(builder.summary.down_nodes) == {"c-ns1-1", "c-ns2-0", "c-ns3-0"}
+
+
+@mock.patch('util.Lookup.hostname', new_callable=mock.PropertyMock, return_value="c-ns1-1")
+def test_bucket_instances_by_nodeset_returns_plain_dict(mock_hostname):
+    cfg = TstCfg(
+        slurm_cluster_name="c",
+        nodeset={"ns1": TstNodeset("ns1", node_count_static=2)},
+    )
+    lkp = util.Lookup(cfg)
+    inst = mock.Mock(resource_status=mock.Mock(physical_host=""))
+    inst.name = "c-ns1-0"
+    empty = mock.Mock(resource_status=mock.Mock(physical_host=""))
+    empty.name = ""
+    lkp.instances = mock.Mock(return_value={"c-ns1-0": inst, "empty": empty})
+
+    buckets = conf.bucket_instances_by_nodeset(lkp)
+
+    assert type(buckets) is dict
+    assert buckets == {"ns1": [inst]}
 
 @mock.patch("util.Lookup.slurm_version", new_callable=mock.PropertyMock)
 def test_v2605_generator_tpu_vs_cpu(mock_slurm_version, tmp_path):
