@@ -315,6 +315,14 @@ class TestValidateReadmeSnippets(unittest.TestCase):
                 errs = vrs.validate_community_skills_catalog(non_ignored)
             self.assertEqual(errs, [])
 
+            # Invalid UTF-8 in community/skills/README.md fails closed cleanly.
+            with open(readme, "wb") as f:
+                f.write(b"\xff\xfe invalid utf8")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("failed to read file", errs[0])
+
     def test_validate_module_readme_snippets_checks_community_skills(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_md = os.path.join(tmpdir, "community", "skills", "partner-skill", "SKILL.md")

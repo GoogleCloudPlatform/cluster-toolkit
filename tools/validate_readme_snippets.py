@@ -757,8 +757,7 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
             errors.append(f"{rel_path}: contains legacy './ghpc' CLI reference (use './gcluster')")
 
         no_fences = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        no_fences = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", no_fences)
-        no_code = re.sub(r"`[^`\n]+`", "", no_fences)
+        no_code = _strip_inline_code_keep_link_labels(no_fences)
 
         ref_defs: set[str] = set()
         targets: list[str] = []
@@ -767,7 +766,7 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         for m in re.finditer(r"^\s*\[([^\]]+)\]:\s*(\S+)", no_code, flags=re.MULTILINE):
             ref_defs.add(re.sub(r"\s+", " ", m.group(1).strip().lower()))
             targets.append(m.group(2))
-        for m in re.finditer(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]", no_code):
+        for m in _MD_REF_USE_RE.finditer(no_code):
             ref_label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
             if ref_label not in ref_defs:
                 errors.append(
@@ -836,6 +835,15 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
     return errors
 
 
+_MD_REF_USE_RE = re.compile(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]")
+
+
+def _strip_inline_code_keep_link_labels(text: str) -> str:
+    """Unwraps backticked link labels (`[`name`](...)`) then removes remaining inline code spans."""
+    unwrapped = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", text)
+    return re.sub(r"`[^`\n]+`", "", unwrapped)
+
+
 def _strip_fenced_code_blocks(text: str) -> str:
     """Removes CommonMark fenced code blocks (backtick or tilde fences) line by line."""
     lines: list[str] = []
@@ -892,13 +900,12 @@ def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> li
     try:
         with open(readme_path, encoding="utf-8") as f:
             text = f.read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return [f"community/skills/README.md: failed to read file: {exc}"]
 
     stripped = _strip_fenced_code_blocks(text)
     stripped = re.sub(r"<!--.*?-->", "", stripped, flags=re.DOTALL)
-    stripped = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", stripped)
-    stripped = re.sub(r"`[^`\n]+`", "", stripped)
+    stripped = _strip_inline_code_keep_link_labels(stripped)
 
     ref_targets: dict[str, str] = {}
     for m in re.finditer(r"^ {0,3}\[([^\]]+)\]:\s*(\S+)", stripped, flags=re.MULTILINE):
@@ -912,7 +919,7 @@ def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> li
             stripped,
         )
     ]
-    for m in re.finditer(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]", stripped):
+    for m in _MD_REF_USE_RE.finditer(stripped):
         label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
         if label in ref_targets:
             raw_targets.append(ref_targets[label])
