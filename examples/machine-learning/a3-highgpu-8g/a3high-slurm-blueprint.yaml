@@ -119,56 +119,78 @@ deployment_groups:
           - name: Install TCPx-patched kernel
             hosts: all
             become: true
+            vars:
+              tcpx_ppa_repo: "https://private-ppa.launchpadcontent.net/canonical-kernel-gcp-tcpx/release/ubuntu {{ ansible_distribution_release }} main"
             tasks:
-            - name: setup apt authentication
-              ansible.builtin.copy:
-                dest: /etc/apt/auth.conf
-                owner: root
-                group: root
-                mode: 0o600
-                content: |
-                  machine https://private-ppa.launchpadcontent.net/canonical-kernel-gcp-tcpx/release/ubuntu
-                  login $(vars.tcpx_kernel_login)
-                  password $(vars.tcpx_kernel_password)
-            - name: Add Ubuntu tcpx apt GPG key
-              ansible.builtin.apt_key:
-                keyserver: keyserver.ubuntu.com
-                id: $(vars.keyserver_ubuntu_key)
-            - name: Setup tcpx kernel apt repository
-              ansible.builtin.apt_repository:
-                repo: deb https://private-ppa.launchpadcontent.net/canonical-kernel-gcp-tcpx/release/ubuntu {{ ansible_distribution_release }} main
-                state: present
-            - name: Setup tcpx kernel apt source repository
-              ansible.builtin.apt_repository:
-                repo: deb-src https://private-ppa.launchpadcontent.net/canonical-kernel-gcp-tcpx/release/ubuntu {{ ansible_distribution_release }} main
-                state: present
-            - name: Install dkms package
-              ansible.builtin.package:
-                name: dkms
-                state: present
-            - name: Install tcpx kernel
-              ansible.builtin.package:
-                name: linux-gcp-tcpx
-                state: present
-              notify: Update GRUB
-            - name: Find the tcpx kernel menu entry string
-              ansible.builtin.shell:
-                cmd: "grep '^menuentry.*gcp-tcpx' /boot/grub/grub.cfg | head -n 1 | cut -d\\' -f2"
-              register: tcpx_menu_entry
-              changed_when: false
-            - name: Set GRUB default to the tcpx kernel by name
-              ansible.builtin.lineinfile:
-                path: /etc/default/grub
-                regexp: '^GRUB_DEFAULT='
-                line: 'GRUB_DEFAULT="{{ tcpx_menu_entry.stdout }}"'
-              notify: Update GRUB
-            - name: Freeze tpcx kernel
-              ansible.builtin.dpkg_selections:
-                name: "{{ item }}"
-                selection: hold
-              loop:
-              - linux-image-gcp-tcpx
-              - linux-headers-gcp-tcpx
+            - name: Install TCPx kernel with temporary APT authentication
+              block:
+              - name: setup apt authentication
+                no_log: true
+                ansible.builtin.copy:
+                  dest: /etc/apt/auth.conf
+                  owner: root
+                  group: root
+                  mode: 0o600
+                  content: |
+                    machine https://private-ppa.launchpadcontent.net/canonical-kernel-gcp-tcpx/release/ubuntu
+                    login $(vars.tcpx_kernel_login)
+                    password $(vars.tcpx_kernel_password)
+              - name: Add Ubuntu tcpx apt GPG key
+                ansible.builtin.apt_key:
+                  keyserver: keyserver.ubuntu.com
+                  id: $(vars.keyserver_ubuntu_key)
+              - name: Setup tcpx kernel apt repositories
+                ansible.builtin.apt_repository:
+                  repo: "{{ item }} {{ tcpx_ppa_repo }}"
+                  state: present
+                loop:
+                - deb
+                - deb-src
+              - name: Install dkms package
+                ansible.builtin.package:
+                  name: dkms
+                  state: present
+              - name: Install tcpx kernel
+                ansible.builtin.package:
+                  name: linux-gcp-tcpx
+                  state: present
+                notify: Update GRUB
+              - name: Find the tcpx kernel menu entry string
+                ansible.builtin.shell:
+                  cmd: "grep '^menuentry.*gcp-tcpx' /boot/grub/grub.cfg | head -n 1 | cut -d\\' -f2"
+                register: tcpx_menu_entry
+                changed_when: false
+              - name: Set GRUB default to the tcpx kernel by name
+                ansible.builtin.lineinfile:
+                  path: /etc/default/grub
+                  regexp: '^GRUB_DEFAULT='
+                  line: 'GRUB_DEFAULT="{{ tcpx_menu_entry.stdout }}"'
+                notify: Update GRUB
+              - name: Freeze tpcx kernel
+                ansible.builtin.dpkg_selections:
+                  name: "{{ item }}"
+                  selection: hold
+                loop:
+                - linux-image-gcp-tcpx
+                - linux-headers-gcp-tcpx
+              always:
+              - name: Remove apt authentication file
+                ansible.builtin.file:
+                  path: /etc/apt/auth.conf
+                  state: absent
+              - name: Remove temporary runner playbook
+                ansible.builtin.file:
+                  path: "{{ playbook_dir }}/install_tcpx_kernel.yml"
+                  state: absent
+                when: playbook_dir is match('^/tmp/')
+              - name: Remove tcpx kernel apt repositories
+                ansible.builtin.apt_repository:
+                  repo: "{{ item }} {{ tcpx_ppa_repo }}"
+                  state: absent
+                  update_cache: false
+                loop:
+                - deb
+                - deb-src
             handlers:
               - name: Update GRUB
                 ansible.builtin.command: update-grub
