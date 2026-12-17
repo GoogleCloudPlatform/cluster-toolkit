@@ -573,6 +573,35 @@ class TestBuildWheel(_FakeRepo):
         with self.assertRaises(ValueError):
             self.build()
 
+    def test_community_skills_excluded_from_share_files_and_wheel(self):
+        _write(os.path.join(self.root, "community", "skills", "README.md"), "# Community Skills\n")
+        _write(
+            os.path.join(self.root, "community", "skills", "partner-skill", "SKILL.md"),
+            "---\nname: partner-skill\n---\n",
+        )
+        _write(
+            os.path.join(self.root, "community", "skills", "partner-skill", "scripts", "helper.sh"),
+            "#!/bin/bash\n",
+        )
+        share = f"{WHEEL_NAME}-1.107.0.data/data/share/cluster-toolkit"
+        for mode in ("walk", "git"):
+            if mode == "git":
+                self.init_git()
+            with self.subTest(mode=mode):
+                rels = [rel for _, rel, _ in bw._share_files(self.root)]
+                self.assertIn("skills/sample-skill/SKILL.md", rels)
+                self.assertFalse(
+                    any(r.startswith("community/skills/") or "partner-skill" in r for r in rels),
+                    f"unexpected community skill in _share_files: {rels}",
+                )
+                with zipfile.ZipFile(self.build()) as z:
+                    names = z.namelist()
+                self.assertIn(f"{share}/skills/sample-skill/SKILL.md", names)
+                self.assertFalse(
+                    any("community/skills/" in n or "partner-skill" in n for n in names),
+                    f"unexpected community skill in wheel: {names}",
+                )
+
 
 class TestMain(_FakeRepo):
 
