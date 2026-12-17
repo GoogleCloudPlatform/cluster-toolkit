@@ -166,7 +166,6 @@ GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FIL
 repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}")
 repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}")
 rm -rf -- "${CONFIG_TMPDIR}"
-# 'yq' does not handle multi-line string properly, need to restore the correct key format
 
 printf "\n####################\n#### Creating firewall & SELinux rules\n####################\n"
 printf "Adding rule for port 22 (ssh): "

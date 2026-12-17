@@ -233,8 +233,6 @@ class ClusterInfo:
         has_registries = registries.exists()  # Check if any registries exist
 
         for registry in registries:
-            # logger.info(f"Processing registry ID: {registry.id}, repo_mode: {registry.repo_mode}")
-
             registry.status = "i"
             registry.cloud_state = "nm"
             registry.save(update_fields=["status"])
@@ -250,7 +248,6 @@ class ClusterInfo:
                 "use_upstream_credentials": registry.use_upstream_credentials,
             }
 
-            # logger.info(f"Registry Context: {json.dumps(context, indent=2)}")
             rendered_yaml = template.render(context)
             if not rendered_yaml.strip():
                 logger.warning(f"Rendered YAML for registry {registry.id} (mode: {registry.repo_mode}) is EMPTY!")
