@@ -203,26 +203,18 @@ if id gcluster >/dev/null 2>&1; then
 fi
 useradd -r -m -d /opt/gcluster gcluster
 
-if [ "${deploy_mode}" == "git" ]; then
-	fetch_hpc_toolkit="git clone -b \"${repo_branch}\" https://github.com/${repo_fork}/cluster-toolkit.git"
-
-elif [ "${deploy_mode}" == "tarball" ]; then
-	printf "\n####################\n#### Download web application files\n####################\n"
-	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
-
-	fetch_hpc_toolkit="tar xfz /tmp/deployment.tar.gz"
-fi
-
 # Clean up anything we may have missed
 #
 chown gcluster:gcluster -R /opt/gcluster
 
-# Run the following as 'gcluster' user
-#
-sudo su - gcluster -c /bin/bash <<EOF
-  cd /opt/gcluster
-  ${fetch_hpc_toolkit}
-EOF
+if [ "${deploy_mode}" == "git" ]; then
+	sudo -u gcluster -H git -C /opt/gcluster clone --branch="${repo_branch}" -- "https://github.com/${repo_fork}/cluster-toolkit.git"
+elif [ "${deploy_mode}" == "tarball" ]; then
+	printf "\n####################\n#### Download web application files\n####################\n"
+	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
+	sudo -u gcluster -H tar -C /opt/gcluster -xzf /tmp/deployment.tar.gz
+	rm -f /tmp/deployment.tar.gz
+fi
 
 # Install go version specified in go.mod file
 #
