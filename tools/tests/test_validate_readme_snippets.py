@@ -251,6 +251,87 @@ class TestValidateReadmeSnippets(unittest.TestCase):
                         f"{module}: {name!r} now has a default; drop it from REQUIRED_MODULE_SETTINGS",
                     )
 
+    def test_validate_community_skills_catalog_empty_passes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Non-existent community/skills/ directory passes cleanly.
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                self.assertEqual(vrs.validate_community_skills_catalog(set()), [])
+            readme = os.path.join(tmpdir, "community", "skills", "README.md")
+            os.makedirs(os.path.dirname(readme), exist_ok=True)
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write("# Community Skills\n\n| Skill |\n| :--- |\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog({os.path.normpath(readme)})
+            self.assertEqual(errs, [])
+
+    def test_validate_community_skills_catalog_missing_readme_fails(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, "community", "skills"), exist_ok=True)
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(set())
+            self.assertEqual(len(errs), 1)
+            self.assertIn("community/skills/README.md", errs[0])
+
+    def test_validate_community_skills_catalog_linked_and_unlinked(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            comm = os.path.join(tmpdir, "community", "skills")
+            readme = os.path.join(comm, "README.md")
+            skill_a = os.path.join(comm, "alpha-skill", "SKILL.md")
+            skill_b = os.path.join(comm, "beta-skill", "SKILL.md")
+            skill_c = os.path.join(comm, "gamma-skill", "SKILL.md")
+            skill_d = os.path.join(comm, "delta-skill", "SKILL.md")
+            skill_ignored = os.path.join(comm, "ignored-skill", "SKILL.md")
+            for p in (skill_a, skill_b, skill_c, skill_d, skill_ignored):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("---\nname: test\n---\n")
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Community Skills\n\n"
+                    "```inline``` text on a normal line must not swallow following rows.\n\n"
+                    "| Skill | Scope |\n"
+                    "| :--- | :--- |\n"
+                    "| [`alpha-skill`](alpha-skill/SKILL.md) | Alpha |\n"
+                    "| [beta-skill](./beta-skill/SKILL.md) | Beta |\n"
+                    "| [delta-skill][delta-ref] | Delta |\n"
+                    "![gamma-skill](gamma-skill/SKILL.md)\n"
+                    "<!-- [gamma-skill](gamma-skill/SKILL.md) -->\n\n"
+                    "[delta-ref]: delta-skill/SKILL.md\n\n"
+                    "```markdown\n"
+                    "```yaml\n"
+                    "| [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside fence |\n"
+                    "```\n"
+                )
+            non_ignored = {os.path.normpath(p) for p in (readme, skill_a, skill_b, skill_c, skill_d)}
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("gamma-skill/SKILL.md", errs[0])
+
+            # Adding the real catalog row makes validation pass (ignored-skill stays skipped).
+            with open(readme, "a", encoding="utf-8") as f:
+                f.write("| [`gamma-skill`](gamma-skill/SKILL.md) | Gamma |\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_community_skills_catalog(non_ignored)
+            self.assertEqual(errs, [])
+
+    def test_validate_module_readme_snippets_checks_community_skills(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skill_md = os.path.join(tmpdir, "community", "skills", "partner-skill", "SKILL.md")
+            os.makedirs(os.path.dirname(skill_md), exist_ok=True)
+            with open(skill_md, "w", encoding="utf-8") as f:
+                f.write(
+                    "---\nname: partner-skill\n---\n\n"
+                    "```yaml\n"
+                    "bad: [unclosed\n"
+                    "```\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
+                errs = vrs.validate_module_readme_snippets({os.path.normpath(skill_md)})
+            self.assertEqual(len(errs), 1)
+            self.assertIn("community/skills/partner-skill/SKILL.md", errs[0].replace("\\", "/"))
+            self.assertIn("invalid YAML syntax in snippet", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

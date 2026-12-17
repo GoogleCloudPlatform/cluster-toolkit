@@ -297,7 +297,7 @@ repos:
     # MD041 - First line in file should be a top level header
     # MD046 - Code block style
     # MD024 - Multiple headings cannot contain the same content.
-    exclude: (AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills\/.*|tools\/tests\/fixtures\/semantic_audit_adversarial\/.*)
+    exclude: (AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills\/.*|community\/skills\/.*|tools\/tests\/fixtures\/semantic_audit_adversarial\/.*)
     args: [--disable-rules, "MD013,MD022,MD033,MD034,MD041,MD046,MD024", scan]
 - repo: https://github.com/jumanjihouse/pre-commit-hooks
   rev: "3.0.0"

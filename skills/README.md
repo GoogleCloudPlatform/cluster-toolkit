@@ -1,6 +1,6 @@
 # Cluster Toolkit Agent Skills
 
-This directory contains task-specific skills that help coding agents (for example, Gemini CLI, Claude Code, Codex, etc.) configure, validate, migrate, and troubleshoot Cluster Toolkit deployments on Google Cloud. Skill layout and frontmatter follow the [agentskills.io](https://agentskills.io) specification and pair with the repository-wide rules in [`AGENTS.md`](../AGENTS.md).
+This directory contains core task-specific skills that help coding agents (for example, Gemini CLI, Claude Code, Codex, etc.) configure, validate, migrate, and troubleshoot Cluster Toolkit deployments on Google Cloud. Skill layout and frontmatter follow the [agentskills.io](https://agentskills.io) specification and pair with the repository-wide rules in [`AGENTS.md`](../AGENTS.md). For opt-in partner and community skills (available from a repository checkout only; never bundled in PyPI wheels or `gcluster init`), see [`community/skills/README.md`](../community/skills/README.md).
 
 ---
 
@@ -344,6 +344,8 @@ pre-commit run validate-readme-snippets --all-files
 - **Google Cloud Build ([`tools/cloud-build/pr-skills-live-eval.yaml`](../tools/cloud-build/pr-skills-live-eval.yaml), [`tools/cloud-build/provision/pr-skills-live-eval.tf`](../tools/cloud-build/provision/pr-skills-live-eval.tf))**:
   - `PR-skills-smoke-eval`: Runs `--changed-from <base> --core-only --cases smoke` on matching core skill, runner, and router PRs (ignoring docs and generated catalog updates).
   - `PR-test-skills-full-eval`: Runs `--all --core-only --cases all` across core skills after explicit Cloud Build approval (`gcloud builds approve` or `tools/cloud-build/babysit/run --pr <N> --names PR-test-skills-full-eval`). External fork PRs require maintainer `/gcbrun` approval; see [`pr-skills-live-eval.tf`](../tools/cloud-build/provision/pr-skills-live-eval.tf) for trigger filters and approval settings.
+  - `PR-skills-safety-audit`: Runs on pull requests targeting `develop` that touch core skills, community skills, or shared skill/runner files (external fork PRs require `/gcbrun`). Extracts trusted auditor code from `origin/develop` via `git archive` and audits changed skills via stateless Vertex AI without executing PR code.
+  - `PR-community-skills-live-eval`: Approval-gated trigger (`approval_required = true`) on pull requests touching `community/skills/**` (ignoring `community/skills/README.md`; external fork PRs also require `/gcbrun`). Runs `--changed-from <base> --community-only --cases all` on only the directly modified community skills after `PR-skills-safety-audit` passes and a maintainer reviews the diff and approves the build.
 
 ---
 
