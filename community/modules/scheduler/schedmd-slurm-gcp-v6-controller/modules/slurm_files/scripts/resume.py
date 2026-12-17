@@ -26,6 +26,7 @@ import logging
 import error_handler
 import os
 import re
+import uuid
 import yaml
 import collections
 from pathlib import Path
@@ -215,6 +216,9 @@ def create_instances_request(nodes: List[str], placement_group: Optional[str], e
     req = api_method(
         project=lookup().project, 
         body=body, 
+        # ensure_execute may send this request again after a 5xx or a timeout;
+        # with the same requestId GCE ignores the duplicate.
+        requestId=str(uuid.uuid4()),
         **method_args)
     log.debug(f"new request: endpoint={req.methodId} nodes={to_hostlist(nodes)}")
     log_api_request(req)
@@ -942,6 +946,8 @@ def resume_mig_nodes(nodes: List[str], excl_job_id: Optional[int], lkp: util.Loo
                     project=lkp.project,
                     region=region,
                     instanceGroupManager=mig_name,
+                    # Same requestId on a re-send by ensure_execute, so GCE ignores the duplicate.
+                    requestId=str(uuid.uuid4()),
                     body={"instances": chunk}
                 )
                 res = ensure_execute(pic_req)
@@ -999,6 +1005,7 @@ def resume_mig_nodes(nodes: List[str], excl_job_id: Optional[int], lkp: util.Loo
                                     project=lkp.project,
                                     region=region,
                                     instanceGroupManager=mig_name,
+                                    requestId=str(uuid.uuid4()),
                                     body={"instances": chunk}
                                 )
                                 retry_res = ensure_execute(retry_req)
@@ -1485,7 +1492,11 @@ def create_placement_request(pg_name: str, region: str, max_distance: Optional[i
         }
     
     request = lookup().compute.resourcePolicies().insert(
-        project=lookup().project, region=region, body=config
+        project=lookup().project,
+        region=region,
+        body=config,
+        # Same requestId on a re-send by ensure_execute, so GCE ignores the duplicate.
+        requestId=str(uuid.uuid4()),
     )
 
     log_api_request(request)
