@@ -117,9 +117,9 @@ while true; do
 		fi
 	}
 	if [[ -n "${ser_log}" ]]; then break; fi
+	now=$(date +%s)
 	if [[ "${now}" -ge "${deadline}" ]]; then break; fi
 	sleep 15
-	now=$(date +%s)
 done
 
 # Extract the last numeric exit status from legacy startup-script logs portably across GNU and BSD sed.
