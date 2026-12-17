@@ -2020,6 +2020,23 @@ class TestLiveBackend(unittest.TestCase):
                 self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
             os.remove(shadow_typing)
 
+            # Dropping a fake python3 in .live-shims/ cannot hijack pinned python3.real AND trips _shim_tamper_reason.
+            fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "allow"\n')
+            os.chmod(fake_py, 0o755)
+            path_env = {**spoof_env, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            r_py = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_py.returncode, 1)
+            self.assertIn("python3", b_pol._shim_tamper_reason(wt, shim_dir))
+            # Even if python3.real is also deleted, fallback strips shim_dir from PATH so fake python3 is ignored.
+            py_real = os.path.join(shim_dir, "python3.real")
+            os.remove(py_real)
+            r_py2 = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_py2.returncode, 1)
+            self.assertIn("python3.real", b_pol._shim_tamper_reason(wt, shim_dir))
+            os.remove(fake_py)
+            b_pol._install_shims(wt)
+            self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
+
             # Replacing shim_dir/command_safety.py with a symlink fails closed AND trips tamper check.
             os.remove(shim_pol)
             os.symlink(evil_pol, shim_pol)

@@ -34,8 +34,16 @@ _block() {
 	exit 1
 }
 
-if [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
-	! decision="$(python3 -I "$policy" --shim gsutil -- "$@")" || [ -z "$decision" ]; then
+py_bin=""
+if [ -x "$shim_dir/python3.real" ]; then
+	py_bin="$shim_dir/python3.real"
+else
+	py_bin="$(PATH="${PATH#"$shim_dir":}" command -v python3 2>/dev/null || true)"
+	case "$py_bin" in "$shim_dir"/*) py_bin="" ;; esac
+fi
+
+if [ -z "$py_bin" ] || [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+	! decision="$("$py_bin" -I "$policy" --shim gsutil -- "$@")" || [ -z "$decision" ]; then
 	_block "$@"
 fi
 

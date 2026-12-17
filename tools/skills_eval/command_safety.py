@@ -29,7 +29,7 @@ _GCLUSTER_BINS, _GCLUSTER_EXACT_ONLY_SUBS = frozenset("gcluster ./gcluster ghpc 
 _GCLUSTER_RO_PREFIXES: FrozenSet[Tuple[str, ...]] = frozenset({
     ("explain",), ("expand",), ("create",), ("cluster", "list"), ("cluster", "describe"), ("cluster", "info"), ("job", "config", "show"),
 })
-_KUBECTL_RO_SINGLE_SUBS = frozenset("logs top events explain api-resources api-versions version cluster-info wait".split())
+_KUBECTL_RO_SINGLE_SUBS = frozenset("logs top events explain api-resources api-versions version cluster-info".split())
 _KUBECTL_RO_TWO_SUBS: FrozenSet[Tuple[str, str]] = frozenset({
     ("auth", "can-i"), ("auth", "whoami"), ("rollout", "status"), ("rollout", "history"),
     ("config", "current-context"), ("config", "get-contexts"), ("config", "get-clusters"), ("config", "get-users"),
@@ -56,6 +56,11 @@ _SIMPLE_RO_SUBS: Dict[str, Tuple[FrozenSet[str], str]] = {
 }
 
 # Flag-arity tables for live shim argv classification.
+_GCLOUD_TRACKS = frozenset({"alpha", "beta", "preview"})
+_GCLOUD_BOOL_FLAGS = frozenset(
+    "-q --quiet --uri --log-http --no-log-http --user-output-enabled --no-user-output-enabled "
+    "--show-reasons --no-show-reasons --no-cache --global".split()
+)
 _GCLOUD_VALUE_FLAGS = frozenset(
     "--project --account --configuration --format --filter --flatten --limit --page-size --sort-by --verbosity --zone --region --location --cluster "
     "--node-pool --machine-type --network --subnetwork --impersonate-service-account --billing-project --flags-file --command --access-token-file --trace-token".split()
@@ -93,8 +98,8 @@ def _is_gcloud_mutating_token(tok: str) -> bool:
 
 
 def _strip_gcloud_track(tokens: List[str]) -> Tuple[Optional[List[str]], Optional[str]]:
-    rest = tokens[1:] if tokens and tokens[0] in ("alpha", "beta") else list(tokens)
-    return (None, "duplicate release track") if len(rest) < len(tokens) and rest and rest[0] in ("alpha", "beta") else (rest, None)
+    rest = tokens[1:] if tokens and tokens[0] in _GCLOUD_TRACKS else list(tokens)
+    return (None, "duplicate release track") if len(rest) < len(tokens) and rest and rest[0] in _GCLOUD_TRACKS else (rest, None)
 
 
 def _parse_flat_bash_declaration(decl: str) -> Tuple[Optional[List[str]], bool, Optional[str]]:
@@ -208,7 +213,7 @@ def validate_tool_declaration(decl: str, *, is_community: bool = False, skill_pa
     if head == "kubectl":
         if (len(tokens) == 2 and tokens[1] in _KUBECTL_RO_SINGLE_SUBS) or (len(tokens) == 3 and (tokens[1], tokens[2]) in _KUBECTL_RO_TWO_SUBS):
             return True, "OK"
-        if len(tokens) >= 2 and tokens[1] in ("get", "describe"):
+        if len(tokens) >= 2 and tokens[1] in ("get", "describe", "wait"):
             bad_arg = next((a for a in tokens[2:] if "secret" in a.lower() or a.lower() == "all"), None)
             if bad_arg is not None:
                 return False, f"Secret or wildcard 'all' target '{bad_arg}' is not permitted in '{decl}'."
@@ -237,19 +242,33 @@ def _is_kubectl_secret_resource_spec(spec: str) -> bool:
 
 
 def _classify_gcloud(argv: List[str]) -> Tuple[str, str]:
-    help_flag = ver_flag = skip = False
+    help_flag = ver_flag = skip = seen_ro = False
     pos: List[str] = []
     for a in argv:
-        if skip or a == "--":
-            if not skip:
-                break
+        if skip:
             skip = False
+        elif a == "--":
+            break
+        elif not a:
+            continue
         elif a in ("--help", "-h", "-v", "--version"):
             help_flag, ver_flag = help_flag or a in ("--help", "-h"), ver_flag or a in ("-v", "--version")
         elif a in _GCLOUD_VALUE_FLAGS:
             skip = True
-        elif not a.startswith("-"):
+        elif a in _GCLOUD_BOOL_FLAGS or (a.startswith("--") and "=" in a):
+            continue
+        elif a.startswith("-"):
+            if not seen_ro:
+                pos.append("__blocked_opt__")
+        else:
             pos.append(a)
+            p_s, _ = _strip_gcloud_track(pos)
+            if p_s and (
+                (len(p_s) >= 2 and a in ("list", "describe"))
+                or p_s in (["version"], ["info"], ["help"], ["auth", "list"], ["storage", "ls"], ["logging", "read"])
+                or (len(p_s) == 2 and p_s[0] == "config" and p_s[1] in ("list", "get", "get-value"))
+            ):
+                seen_ro = True
     pos_s, track_err = _strip_gcloud_track(pos)
     if track_err or pos_s is None:
         return "block", track_err or "duplicate release track"
@@ -258,10 +277,10 @@ def _classify_gcloud(argv: List[str]) -> Tuple[str, str]:
     if not argv:
         return "offline_stub", ""
     if help_flag:
-        return ("block", f"blocked service '{f}' with mutating verb") if f in _GCLOUD_BLOCKED_SERVICES and any(_is_gcloud_mutating_token(t) for t in pos[1:]) else ("offline_stub", "")
+        return ("block", "unpermitted gcloud help invocation") if ("__blocked_opt__" in pos or (f in _GCLOUD_BLOCKED_SERVICES and any(_is_gcloud_mutating_token(t) for t in pos[1:]))) else ("offline_stub", "")
     if ver_flag and n == 0:
         return "version_stub", ""
-    if not pos:
+    if not pos or "__blocked_opt__" in pos:
         return "block", "unpermitted gcloud command"
     special = _classify_gcloud_special(pos, runtime=True)
     if special is not None:
@@ -271,7 +290,9 @@ def _classify_gcloud(argv: List[str]) -> Tuple[str, str]:
             if _is_gcloud_mutating_token(pos[i]):
                 return "block", f"mutating verb '{pos[i]}'"
             if pos[i] in ("list", "describe"):
-                return ("block", "unexpected positional arguments after 'list'") if pos[i] == "list" and i != n - 1 else ("offline_stub", "")
+                if pos[i] == "list" and any(_is_gcloud_mutating_token(t) for t in pos[i + 1 :]):
+                    return "block", "mutating token after 'list'"
+                return "offline_stub", ""
     return "block", "unpermitted gcloud command"
 
 
@@ -288,11 +309,14 @@ def _classify_kubectl(argv: List[str]) -> Tuple[str, str]:
 
     for a in argv:
         if after_dd:
-            pos.append(a)
+            if a:
+                pos.append(a)
         elif skip:
             skip = False
+        elif not a:
+            continue
         elif a == "--":
-            if not pos or pos[0] not in ("get", "describe"):
+            if not pos or pos[0] not in ("get", "describe", "wait"):
                 break
             after_dd = True
         elif a in ("--help", "-h"):
@@ -315,9 +339,11 @@ def _classify_kubectl(argv: List[str]) -> Tuple[str, str]:
         return "offline_stub", ""
     if raw_flag:
         return "block", "kubectl --raw blocked"
-    if sub1 in ("get", "describe"):
+    if sub1 in ("get", "describe", "wait"):
         bad_sec = (sub2 and _is_kubectl_secret_resource_spec(sub2)) or any(("/" in p or bad_help) and _is_kubectl_secret_resource_spec(p) for p in extra)
         return ("block", "kubectl secret access blocked") if bad_sec else ("offline_stub", "")
+    if sub1 == "cluster-info" and sub2:
+        return "block", "kubectl cluster-info subcommand blocked"
     if sub1 in _KUBECTL_RO_SINGLE_SUBS or sub1 == "help" or (sub1, sub2) in _KUBECTL_RO_TWO_SUBS or (sub1, sub2) == ("config", "view"):
         return "offline_stub", ""
     return "block", "unpermitted kubectl command"
@@ -331,6 +357,8 @@ def _classify_gsutil(argv: List[str]) -> Tuple[str, str]:
             if not skip:
                 break
             skip = False
+        elif not a:
+            continue
         elif a in ("--help", "-?", "-v", "--version"):
             help_flag, ver_flag = help_flag or (not sub and a in ("--help", "-?")), ver_flag or (not sub and a in ("-v", "--version"))
         elif a in _GSUTIL_VALUE_FLAGS:
@@ -364,6 +392,8 @@ def _classify_gcluster(argv: List[str]) -> Tuple[str, str]:
             if not skip:
                 break
             skip = False
+        elif not a:
+            continue
         elif a in ("--help", "-h"):
             help_flag = True
         elif a in ("-v", "--version"):

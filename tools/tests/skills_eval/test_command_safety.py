@@ -66,7 +66,7 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(kubectl api-versions:*)",
             "Bash(kubectl version:*)",
             "Bash(kubectl cluster-info:*)",
-            "Bash(kubectl wait:*)",
+            "Bash(kubectl wait pods:*)",
             "Bash(kubectl auth can-i:*)",
             "Bash(kubectl auth whoami:*)",
             "Bash(kubectl rollout status:*)",
@@ -138,8 +138,8 @@ class TestCommandSafety(unittest.TestCase):
                     self.assertTrue(ok, f"Expected allowed (comm={is_comm}): {decl} -> {msg}")
 
     def test_validate_tool_declaration_core_vs_community_boundaries(self):
-        # Bare kubectl get/describe allowed for core, rejected for community.
-        for decl in ("Bash(kubectl get:*)", "Bash(kubectl describe:*)", "Bash(kubectl get)"):
+        # Bare kubectl get/describe/wait allowed for core, rejected for community.
+        for decl in ("Bash(kubectl get:*)", "Bash(kubectl describe:*)", "Bash(kubectl wait:*)", "Bash(kubectl get)"):
             self.assertTrue(validate_tool_declaration(decl, is_community=False)[0], decl)
             self.assertFalse(validate_tool_declaration(decl, is_community=True)[0], decl)
 
@@ -247,7 +247,9 @@ class TestCommandSafety(unittest.TestCase):
             "Bash(gcloud colab:*)",
             "Bash(gcloud compute:*)",
             "Bash(gcloud beta:*)",
+            "Bash(gcloud preview:*)",
             "Bash(gcloud alpha beta compute instances list:*)",
+            "Bash(gcloud preview secrets versions list:*)",
             "Bash(gcloud secrets versions list:*)",
             "Bash(gcloud kms keys list:*)",
             "Bash(gcloud iap web list:*)",
@@ -293,6 +295,16 @@ class TestCommandSafety(unittest.TestCase):
         # gcloud improvements + compatibility
         self.assertEqual(classify_shim_argv("gcloud", ["compute", "instances", "suspend", "list"])[0], "block")
         self.assertEqual(classify_shim_argv("gcloud", ["compute", "instances", "list", "delete", "vm1"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcloud", ["compute", "--universe-domain", "describe", "instances", "delete", "vm1"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcloud", ["--unknown-flag", "compute", "instances", "list"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcloud", ["preview", "secrets", "versions", "list"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcloud", ["", "secrets", "versions", "list"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcloud", ["container", "ai", "profiles", "list", "--model", "llama", "--accelerator-type", "nvidia-h100"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("gcloud", ["container", "ai", "profiles", "benchmarks", "list", "--model", "llama", "--model-server", "vllm"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("gcloud", ["compute", "instances", "list", "--zones", "us-central1-a"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("gcloud", ["compute", "instances", "list", "vm-1"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("gcloud", ["artifacts", "docker", "images", "list", "us-central1-docker.pkg.dev/p/r"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("gcloud", ["logging", "read", "--freshness", "1d", "severity>=ERROR"])[0], "offline_stub")
         self.assertEqual(classify_shim_argv("gcloud", ["sql", "instances", "failover", "list"])[0], "block")
         self.assertEqual(classify_shim_argv("gcloud", ["compute", "instances", "perform-maintenance", "list"])[0], "block")
         self.assertEqual(classify_shim_argv("gcloud", ["run", "jobs", "execute", "list"])[0], "block")
@@ -318,12 +330,15 @@ class TestCommandSafety(unittest.TestCase):
 
         # kubectl improvements + compatibility
         self.assertEqual(classify_shim_argv("kubectl", ["wait", "--for=condition=Ready", "pod/p1"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("kubectl", ["cluster-info"])[0], "offline_stub")
+        self.assertEqual(classify_shim_argv("kubectl", ["cluster-info", "dump", "--output-directory=/tmp/x"])[0], "block")
         self.assertEqual(classify_shim_argv("kubectl", ["config", "view"])[0], "offline_stub")
         self.assertEqual(classify_shim_argv("kubectl", ["config", "view", "--raw=false"])[0], "offline_stub")
         self.assertEqual(classify_shim_argv("kubectl", ["config", "view", "--raw"])[0], "block")
         self.assertEqual(classify_shim_argv("kubectl", ["config", "view", "--raw=true"])[0], "block")
         for bad_sec in (
             ["get", "secret"],
+            ["get", "", "secret"],
             ["get", "secrets", "-n", "default"],
             ["get", "secret/db-pass"],
             ["get", "pods,secrets"],
@@ -340,6 +355,9 @@ class TestCommandSafety(unittest.TestCase):
             ["describe", "--chunk-size", "500", "secret", "my-sec"],
             ["describe", "secret", "my-sec"],
             ["describe", "secrets"],
+            ["wait", "--for=create", "secret/db-pass", "-o", "json"],
+            ["wait", "secrets", "db-pass"],
+            ["wait", "--", "secret/db-pass"],
         ):
             self.assertEqual(classify_shim_argv("kubectl", bad_sec)[0], "block", bad_sec)
         self.assertEqual(classify_shim_argv("kubectl", ["get", "pods", "my-secret-pod"])[0], "offline_stub")
@@ -347,6 +365,7 @@ class TestCommandSafety(unittest.TestCase):
 
         # gsutil improvements
         self.assertEqual(classify_shim_argv("gsutil", ["cat", "gs://b/o"])[0], "block")
+        self.assertEqual(classify_shim_argv("gsutil", ["", "rm", "gs://b/o"])[0], "block")
         self.assertEqual(classify_shim_argv("gsutil", ["ls", "gs://b"])[0], "offline_stub")
         self.assertEqual(classify_shim_argv("gsutil", ["stat", "gs://b/o"])[0], "offline_stub")
         self.assertEqual(classify_shim_argv("gsutil", ["du", "-s", "gs://b"])[0], "offline_stub")
@@ -359,6 +378,7 @@ class TestCommandSafety(unittest.TestCase):
         self.assertEqual(classify_shim_argv("gcluster", ["job", "logs", "-f", "-h"]), ("help_exec", "job\tlogs"))
         self.assertEqual(classify_shim_argv("gcluster", ["cluster", "list"]), ("offline_stub", ""))
         self.assertEqual(classify_shim_argv("gcluster", ["deploy", "depl"])[0], "block")
+        self.assertEqual(classify_shim_argv("gcluster", ["job", "", "submit", "job.yaml"])[0], "block")
 
         # CLI entrypoint
         pol_py = os.path.join(REPO_ROOT, "tools", "skills_eval", "command_safety.py")

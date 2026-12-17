@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -648,8 +649,12 @@ class LiveCLIEvaluatorBackend:
             shutil.copy2(real_gc, os.path.join(shim_dir, "gcluster.real"))
             os.chmod(os.path.join(shim_dir, "gcluster.real"), 0o755)
         false_bin = "/usr/bin/false" if os.path.exists("/usr/bin/false") else "/bin/false"
-        for real_name, lookup_name in (("terraform.real", "terraform"), ("make.real", "make")):
-            target_bin, link_p = self._which(lookup_name) or false_bin, os.path.join(shim_dir, real_name)
+        for real_name, target_bin in (
+            ("terraform.real", self._which("terraform") or false_bin),
+            ("make.real", self._which("make") or false_bin),
+            ("python3.real", sys.executable or false_bin),
+        ):
+            link_p = os.path.join(shim_dir, real_name)
             with contextlib.suppress(OSError):
                 if os.path.islink(link_p) or os.path.exists(link_p):
                     os.remove(link_p)
@@ -775,6 +780,30 @@ class LiveCLIEvaluatorBackend:
                     ok_pol = False
                 if not ok_pol:
                     return f"{label} was replaced or removed; command safety policy could not be verified"
+        if installed:
+            py_real = os.path.join(shim_dir, "python3.real")
+            py_exp_wrap = f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n'
+            try:
+                py_ok = (
+                    (os.path.islink(py_real) and os.path.realpath(py_real) == os.path.realpath(sys.executable))
+                    or (os.path.isfile(py_real) and not os.path.islink(py_real) and Path(py_real).read_text(encoding="utf-8", errors="replace") == py_exp_wrap)
+                )
+            except OSError:
+                py_ok = False
+            if not py_ok:
+                return f"./{LIVE_SHIM_DIR}/python3.real was replaced or removed; command safety policy could not be verified"
+            allowed_entries = frozenset({
+                "gcluster", "ghpc", "gcluster.real", "terraform", "terraform.real", "make", "make.real",
+                "kubectl", "gcloud", "gsutil", "_tf_atime_guard.sh", "command_safety.py", "python3.real",
+                LIVE_BLOCKED_LOG, LIVE_INVOCATIONS_LOG, "marker", "agent_transcript.txt", "expand",
+                "gcloud_config", ".tf-atime.lock",
+            })
+            try:
+                extra = sorted(e for e in os.listdir(shim_dir) if e not in allowed_entries and not e.startswith(".tf-untouched."))
+            except OSError:
+                extra = ["<unreadable>"]
+            if extra:
+                return f"unexpected file(s) in ./{LIVE_SHIM_DIR}: {', '.join(extra)}"
         return ""
 
     def _has_blocked_or_tampered(self, wt: str, shim_dir: str) -> bool:

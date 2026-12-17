@@ -27,8 +27,16 @@ elif [ -f "$(cd "$shim_dir/.." && pwd)/command_safety.py" ]; then
 	policy="$(cd "$shim_dir/.." && pwd)/command_safety.py"
 fi
 
-if [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
-	! decision="$(python3 -I "$policy" --shim kubectl -- "$@")" || [ "$decision" != "offline_stub" ]; then
+py_bin=""
+if [ -x "$shim_dir/python3.real" ]; then
+	py_bin="$shim_dir/python3.real"
+else
+	py_bin="$(PATH="${PATH#"$shim_dir":}" command -v python3 2>/dev/null || true)"
+	case "$py_bin" in "$shim_dir"/*) py_bin="" ;; esac
+fi
+
+if [ -z "$py_bin" ] || [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+	! decision="$("$py_bin" -I "$policy" --shim kubectl -- "$@")" || [ "$decision" != "offline_stub" ]; then
 	echo "kubectl $*" >>"$audit_dir/blocked.log"
 	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "kubectl $*" >>"$shim_dir/blocked.log"
 	echo "Error from server (Forbidden): mutating command blocked: kubectl $*" >&2
