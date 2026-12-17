@@ -41,9 +41,9 @@ def create_vpc(vpc: VirtualNetwork) -> None:
     )
 
     # create credential file
-    with open(target_dir / "cloud_credentials", "w", encoding="utf-8") as fp:
-        fp.write(vpc.cloud_credential.detail)
-        fp.write("\n")
+    utils.write_credentials_file(
+        target_dir / "cloud_credentials", f"{vpc.cloud_credential.detail}\n"
+    )
 
     project_id = json.loads(vpc.cloud_credential.detail)["project_id"]
 

@@ -57,8 +57,7 @@ class WorkbenchInfo:
         if not creds:
             # pull from DB
             creds = self.workbench.cloud_credential.detail
-        with credfile.open("w") as fp:
-            fp.write(creds)
+        utils.write_credentials_file(credfile, creds)
 
     def start(self):
         try:
