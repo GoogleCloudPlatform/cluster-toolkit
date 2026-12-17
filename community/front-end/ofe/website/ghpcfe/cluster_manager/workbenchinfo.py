@@ -292,7 +292,7 @@ EOF
                         + mp.mount_path
                         + "\n"
                     )
-                    f.write("chmod 777 " + mp.mount_path + "\n")
+                    f.write("chmod 1777 " + mp.mount_path + "\n")
                     f.write(f"ln -sfn {mp.mount_path} {link_name}\n")
                     f.write(
                         'echo "'

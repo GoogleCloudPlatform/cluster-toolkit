@@ -669,7 +669,7 @@ def GenerateBugReport(
     # Ensure the duplicated script is executable.
     RunCommand(
         command=(
-            f"chmod 777 {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
+            f"chmod 0755 {constants.DUPLICATED_NVIDIA_BUG_REPORT_SCRIPT_PATH}"
         )
     )
     # Generate the NVIDIA bug report.

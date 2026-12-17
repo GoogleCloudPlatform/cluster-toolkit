@@ -35,7 +35,7 @@ UNIQUE_ID = f"{str(uuid.uuid4())[:8]}"
 LOG_DIR = (
     f"{HOME_DIR}/af3_service_log_{datetime.datetime.now().strftime('%Y-%m-%d-%H-%M')}-{UNIQUE_ID}"
 )
-os.makedirs(LOG_DIR, mode=0o777, exist_ok=True)
+os.makedirs(LOG_DIR, mode=0o755, exist_ok=True)
 
 # --- Logging Setup ---
 logging.basicConfig(
@@ -140,7 +140,7 @@ def setup_slurm_job_workspace(
     # Create directories with exist_ok=True
     for dir_path in [local_result_dir, local_running_dir, local_slurm_log_dir, local_slurm_script_dir]:
         try:
-            os.makedirs(dir_path, mode=0o777, exist_ok=True) # Added mode for clarity
+            os.makedirs(dir_path, mode=0o755, exist_ok=True)
             logger.debug(f"Ensured directory exists: {dir_path}")
         except OSError as e:
             logger.error(f"Failed to create directory {dir_path}: {e}")
