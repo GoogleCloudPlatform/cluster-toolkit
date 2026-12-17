@@ -511,8 +511,8 @@ func TestEnsurePriorityClassesInstalled_Missing(t *testing.T) {
 		t.Fatalf("expected priority classes to be installed via in-process apply, got 0 applied objects")
 	}
 	for _, a := range kc.Applied {
-		if a.GVR != PriorityClassGVR || a.Namespace != "" {
-			t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, PriorityClassGVR)
+		if a.GVR != priorityClassGVR || a.Namespace != "" {
+			t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
 		}
 	}
 }
@@ -732,7 +732,7 @@ func TestValidatePriorityClass_Forbidden(t *testing.T) {
 	orc := newTestClient(func(o *Client) {
 		o.KubeClient = &k8stest.MockKubeClient{
 			ListErrs: map[string]error{
-				"priorityclasses": apierrors.NewForbidden(PriorityClassGVR.GroupResource(), "", errors.New("forbidden")),
+				"priorityclasses": apierrors.NewForbidden(priorityClassGVR.GroupResource(), "", errors.New("forbidden")),
 			},
 		}
 	})
@@ -746,7 +746,7 @@ func TestEnsurePriorityClassesInstalled_Forbidden(t *testing.T) {
 	orc := newTestClient(func(o *Client) {
 		o.KubeClient = &k8stest.MockKubeClient{
 			ListErrs: map[string]error{
-				"priorityclasses": apierrors.NewForbidden(PriorityClassGVR.GroupResource(), "", errors.New("forbidden")),
+				"priorityclasses": apierrors.NewForbidden(priorityClassGVR.GroupResource(), "", errors.New("forbidden")),
 			},
 		}
 	})
@@ -1068,8 +1068,8 @@ func TestEnsureAndValidatePriorityClass_SingleListAndRelistOnInstall(t *testing.
 			t.Fatalf("expected default priority classes to be applied in-process, got 0")
 		}
 		for _, a := range kc.Applied {
-			if a.GVR != PriorityClassGVR || a.Namespace != "" {
-				t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, PriorityClassGVR)
+			if a.GVR != priorityClassGVR || a.Namespace != "" {
+				t.Errorf("applied PriorityClass = (gvr=%v, ns=%q), want cluster-scoped %v", a.GVR, a.Namespace, priorityClassGVR)
 			}
 		}
 		if listCalls != 2 {
@@ -1082,7 +1082,7 @@ func TestEnsureAndValidatePriorityClass_ForbiddenSingleList(t *testing.T) {
 	kc := &k8stest.MockKubeClient{
 		ListCounts: map[string]int{},
 		ListErrs: map[string]error{
-			"priorityclasses": apierrors.NewForbidden(PriorityClassGVR.GroupResource(), "", errors.New("forbidden")),
+			"priorityclasses": apierrors.NewForbidden(priorityClassGVR.GroupResource(), "", errors.New("forbidden")),
 		},
 	}
 
@@ -1254,7 +1254,7 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 		t.Fatalf("handleKueueReinstallation(download error) = %v, want github unreachable", err)
 	}
 	if deleteCalled {
-		t.Fatal("DeleteAllKueueResources ran before manifest download succeeded")
+		t.Fatal("deleteAllKueueResources ran before manifest download succeeded")
 	}
 
 	assertInvalidManifestBodiesAbortBeforeDelete(t, orc, &deleteCalled)
@@ -1302,7 +1302,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			t.Fatalf("handleKueueReinstallation(%s) = %v, want substring %q", tc.name, err, tc.wantSubstr)
 		}
 		if *deleteCalled {
-			t.Fatalf("DeleteAllKueueResources ran despite invalid manifest (%s)", tc.name)
+			t.Fatalf("deleteAllKueueResources ran despite invalid manifest (%s)", tc.name)
 		}
 	}
 }
@@ -1329,7 +1329,7 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 		t.Fatalf("handleKueueReinstallation(unwritable HOME) = %v, want directory creation error", err)
 	}
 	if *deleteCalled {
-		t.Fatal("DeleteAllKueueResources ran before local kueue.yaml manifest write succeeded")
+		t.Fatal("deleteAllKueueResources ran before local kueue.yaml manifest write succeeded")
 	}
 }
 
@@ -1396,7 +1396,7 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 			}
 			if strings.Contains(full, "delete crd") {
 				if _, statErr := os.Stat(manifestPath); statErr != nil {
-					t.Errorf("kueue.yaml not written to disk before DeleteAllKueueResources: %v", statErr)
+					t.Errorf("kueue.yaml not written to disk before deleteAllKueueResources: %v", statErr)
 				}
 			}
 			if applyMustFail && strings.Contains(full, "apply -f") {
@@ -1683,7 +1683,7 @@ func TestValidateK8sPriorityClass(t *testing.T) {
 			name:      "forbidden_warns_and_proceeds",
 			requested: "high",
 			kc: &k8stest.MockKubeClient{
-				GetErr: apierrors.NewForbidden(PriorityClassGVR.GroupResource(), "high", errors.New("denied")),
+				GetErr: apierrors.NewForbidden(priorityClassGVR.GroupResource(), "high", errors.New("denied")),
 			},
 		},
 		{
@@ -1730,7 +1730,7 @@ func TestValidateK8sPriorityClass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 			orc.KubeClient = tc.kc
-			err := orc.ValidateK8sPriorityClass(tc.requested)
+			err := orc.validateK8sPriorityClass(tc.requested)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("validatePriorityClassForMode() err = %v, want substring %q", err, tc.wantErr)
@@ -1754,7 +1754,7 @@ func TestConfigureK8sKueueEnvironment_RBACAndNoMatchResilience(t *testing.T) {
 			},
 		}
 		job := orchestrator.JobDefinition{KueueQueueName: "team-q"}
-		if err := orc.ConfigureK8sKueueEnvironment(&job, "ml"); err != nil {
+		if err := orc.configureK8sKueueEnvironment(&job, "ml"); err != nil {
 			t.Fatalf("configureK8sKueueEnvironment(403 explicit queue) err = %v, want nil", err)
 		}
 		if job.KueueQueueName != "team-q" {
@@ -1771,7 +1771,7 @@ func TestConfigureK8sKueueEnvironment_RBACAndNoMatchResilience(t *testing.T) {
 			},
 		}
 		job := orchestrator.JobDefinition{}
-		if err := orc.ConfigureK8sKueueEnvironment(&job, "ml"); err != nil {
+		if err := orc.configureK8sKueueEnvironment(&job, "ml"); err != nil {
 			t.Fatalf("configureK8sKueueEnvironment(NoMatch) err = %v, want nil", err)
 		}
 		if job.KueueQueueName != "" {
@@ -1847,16 +1847,16 @@ func TestListKueueResource_CoreVersionFallbackAndPinning(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].GetName() != "team-lq" {
 		t.Fatalf("first listKueueResource() = (%v, %v), want [team-lq]", items, err)
 	}
-	if !slices.Equal(versions, []string{KueueAPIVersion, KueueFallbackAPIVersion}) {
-		t.Errorf("first call versions = %v, want [%s %s]", versions, KueueAPIVersion, KueueFallbackAPIVersion)
+	if !slices.Equal(versions, []string{KueueAPIVersion, kueueFallbackAPIVersion}) {
+		t.Errorf("first call versions = %v, want [%s %s]", versions, KueueAPIVersion, kueueFallbackAPIVersion)
 	}
 
 	versions = nil
 	if _, err := orc.ListKueueResource(kc, "resourceflavors", "", ""); err != nil {
 		t.Fatalf("second listKueueResource() err = %v", err)
 	}
-	if !slices.Equal(versions, []string{KueueFallbackAPIVersion}) {
-		t.Errorf("pinned call versions = %v, want [%s]", versions, KueueFallbackAPIVersion)
+	if !slices.Equal(versions, []string{kueueFallbackAPIVersion}) {
+		t.Errorf("pinned call versions = %v, want [%s]", versions, kueueFallbackAPIVersion)
 	}
 }
 
@@ -1876,7 +1876,7 @@ func TestListKueueResource_TopologiesVersionFallbackAndPinning(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("listKueueResource(topologies) = (%v, %v), want 1 item", items, err)
 	}
-	if !slices.Equal(versions, []string{KueueAPIVersion, KueueFallbackAPIVersion, kueueTopologyAlphaAPIVersion}) {
+	if !slices.Equal(versions, []string{KueueAPIVersion, kueueFallbackAPIVersion, kueueTopologyAlphaAPIVersion}) {
 		t.Errorf("topology versions tried = %v, want v1beta2->v1beta1->v1alpha1", versions)
 	}
 	if orc.kueueTopologyAPIVer != kueueTopologyAlphaAPIVersion || orc.kueueAPIVer != "" {
@@ -2068,7 +2068,7 @@ func TestListKueueResource_NonFallbackAndExhaustion(t *testing.T) {
 	if _, err := orc.ListKueueResource(kc404, "clusterqueues", "", ""); !apierrors.IsNotFound(err) {
 		t.Fatalf("listKueueResource(all 404) err = %v, want NotFound", err)
 	}
-	if !slices.Equal(tried, []string{KueueAPIVersion, KueueFallbackAPIVersion}) || orc.kueueAPIVer != "" {
+	if !slices.Equal(tried, []string{KueueAPIVersion, kueueFallbackAPIVersion}) || orc.kueueAPIVer != "" {
 		t.Errorf("all-404 tried=%v pin=%q, want [v1beta2 v1beta1] and unpinned", tried, orc.kueueAPIVer)
 	}
 }
@@ -2087,7 +2087,7 @@ func TestGetKueueResource_NilDetailsFallbackAndStalePin(t *testing.T) {
 	if _, err := orc.GetKueueResource(kc, "localqueues", "ml", "lq-1"); err != nil {
 		t.Fatalf("getKueueResource(nil-details 404 fallback) err = %v", err)
 	}
-	if !slices.Equal(tried, []string{KueueAPIVersion, KueueFallbackAPIVersion}) || orc.kueueAPIVer != KueueFallbackAPIVersion {
+	if !slices.Equal(tried, []string{KueueAPIVersion, kueueFallbackAPIVersion}) || orc.kueueAPIVer != kueueFallbackAPIVersion {
 		t.Errorf("nil-details fallback tried=%v pin=%q, want [v1beta2 v1beta1] and v1beta1", tried, orc.kueueAPIVer)
 	}
 
@@ -2095,7 +2095,7 @@ func TestGetKueueResource_NilDetailsFallbackAndStalePin(t *testing.T) {
 	tried = nil
 	kcUpgraded := &k8stest.MockKubeClient{GetFunc: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
 		tried = append(tried, gvr.Version)
-		if gvr.Version == KueueFallbackAPIVersion {
+		if gvr.Version == kueueFallbackAPIVersion {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), "")
 		}
 		obj := testLocalQueueObject(ns, name, "cq-new")
@@ -2104,19 +2104,19 @@ func TestGetKueueResource_NilDetailsFallbackAndStalePin(t *testing.T) {
 	if _, err := orc.GetKueueResource(kcUpgraded, "localqueues", "ml", "lq-1"); err != nil {
 		t.Fatalf("getKueueResource(stale pin recovery) err = %v", err)
 	}
-	if !slices.Equal(tried, []string{KueueFallbackAPIVersion, KueueAPIVersion}) || orc.kueueAPIVer != KueueAPIVersion {
+	if !slices.Equal(tried, []string{kueueFallbackAPIVersion, KueueAPIVersion}) || orc.kueueAPIVer != KueueAPIVersion {
 		t.Errorf("stale pin recovery tried=%v pin=%q, want [v1beta1 v1beta2] and v1beta2", tried, orc.kueueAPIVer)
 	}
 }
 
 func TestDeleteAllKueueResources_UsesAllNamespacesAndGetPodDetails(t *testing.T) {
-	t.Run("DeleteAllKueueResources passes --all-namespaces for namespaced Kueue CRs", func(t *testing.T) {
+	t.Run("deleteAllKueueResources passes --all-namespaces for namespaced Kueue CRs", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"kubectl delete": {{ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}, {ExitCode: 0}},
 		})
 		orc := newMockedTestClient(mockExec)
-		if err := orc.DeleteAllKueueResources(); err != nil {
-			t.Fatalf("DeleteAllKueueResources() err = %v", err)
+		if err := orc.deleteAllKueueResources(); err != nil {
+			t.Fatalf("deleteAllKueueResources() err = %v", err)
 		}
 		var sawAllNS bool
 		for _, call := range mockExec.Calls {
@@ -2243,11 +2243,11 @@ func TestDeleteAllKueueResources_InvalidatesKueueCaches(t *testing.T) {
 	orc.resourceFlavorsCached = true
 	orc.resourceFlavors = []unstructured.Unstructured{testResourceFlavorObject("stale-rf", "", "")}
 
-	if err := orc.DeleteAllKueueResources(); err != nil {
-		t.Fatalf("DeleteAllKueueResources() err = %v", err)
+	if err := orc.deleteAllKueueResources(); err != nil {
+		t.Fatalf("deleteAllKueueResources() err = %v", err)
 	}
 	if orc.kueueAPIVer != "" || orc.resourceFlavorsCached || len(orc.resourceFlavors) != 0 {
-		t.Errorf("DeleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
+		t.Errorf("deleteAllKueueResources() left stale Kueue caches: apiVer=%q cached=%v len=%d", orc.kueueAPIVer, orc.resourceFlavorsCached, len(orc.resourceFlavors))
 	}
 }
 

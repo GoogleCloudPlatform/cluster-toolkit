@@ -17,10 +17,13 @@ package k8s
 import (
 	"cmp"
 	"fmt"
+	"hpc-toolkit/pkg/imagebuilder"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"strings"
+	"time"
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -41,7 +44,7 @@ func NewClient(contextResolver ContextResolver) *Client {
 		contextResolver = defaultContextResolver
 	}
 	return &Client{
-		Executor:        &DefaultExecutor{},
+		Executor:        &defaultExecutor{},
 		ContextResolver: contextResolver,
 	}
 }
@@ -97,28 +100,21 @@ func (c *Client) ResetContextCaches() {
 // ResetSubmissionState clears the per-submission state so a reused client starts every submission
 // without a stale add-on plan, node inventory, storage check, connectivity probe, Kueue cache, or TPU Slice API probe result.
 func (c *Client) ResetSubmissionState() {
-	c.kueueMu.Lock()
-	defer c.kueueMu.Unlock()
 	c.Addons = AddonPlan{}
-	c.Inventory = nil
 	c.githubProbed = false
 	c.githubOnline = false
-	c.jobSetAPIProbed = false
-	c.jobSetAPIPresent = false
-	c.jobSetAPIContext = ""
-	c.resetKueueCachesLocked()
 	c.resetStorageCaches()
-	c.resetTPUSliceAPICache()
+	c.resetAPICaches()
 }
 
-// ClusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
-func (c *Client) ClusterKind() string {
+// clusterKind returns the human-readable cluster kind from Guidance, defaulting to "Kubernetes cluster".
+func (c *Client) clusterKind() string {
 	return cmp.Or(strings.TrimSpace(c.Guidance.ClusterKind), "Kubernetes cluster")
 }
 
-// JobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
+// jobCLIFlags returns the --cluster and --gke-namespace flags that point a follow-up gcluster job command at
 // the same Kubernetes cluster and namespace, with a leading space, or "" if neither is known.
-func (c *Client) JobCLIFlags(clusterName, ns string) string {
+func (c *Client) jobCLIFlags(clusterName, ns string) string {
 	var parts []string
 	if cl := cmp.Or(strings.TrimSpace(clusterName), strings.TrimSpace(c.KubeCluster), strings.TrimSpace(c.KubeContext)); cl != "" {
 		parts = append(parts, "--cluster", cl)
@@ -132,8 +128,8 @@ func (c *Client) JobCLIFlags(clusterName, ns string) string {
 	return " " + strings.Join(parts, " ")
 }
 
-// AllPodsLogsCommand renders a kubectl logs command for all pods of a JobSet or standalone batch/v1 Job.
-func (c *Client) AllPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
+// allPodsLogsCommand renders a kubectl logs command for all pods of a JobSet or standalone batch/v1 Job.
+func (c *Client) allPodsLogsCommand(namespace, name string, maxReqs int, follow, isBatchJob bool) string {
 	selector := workloadPodSelector(name, isBatchJob)
 	args := []string{"logs", "-n", namespace, "-l", selector, "--all-containers", "--prefix"}
 	if follow {
@@ -148,32 +144,32 @@ func (c *Client) FormatCancelCommand(name, clusterName, location, projectID, ns 
 	if c.Guidance.CancelCommand != nil {
 		return c.Guidance.CancelCommand(name, clusterName, location, projectID, ns)
 	}
-	return fmt.Sprintf("gcluster job cancel %s%s", name, c.JobCLIFlags(clusterName, ns))
+	return fmt.Sprintf("gcluster job cancel %s%s", name, c.jobCLIFlags(clusterName, ns))
 }
 
-// WorkloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
-func (c *Client) WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
+// workloadConsoleURL returns a platform workload console URL when configured, or "" on generic Kubernetes.
+func (c *Client) workloadConsoleURL(clusterName, location, projectID, ns, workloadName string) string {
 	if c.Guidance.WorkloadConsoleURL != nil {
 		return c.Guidance.WorkloadConsoleURL(clusterName, location, projectID, ns, workloadName)
 	}
 	return ""
 }
 
-// MainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
-func (c *Client) MainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
+// mainOnlyLogsNotice returns the guidance notice when logs default to --main-only above MaxLogRequests.
+func (c *Client) mainOnlyLogsNotice(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) string {
 	if c.Guidance.MainOnlyLogsNotice != nil {
 		return c.Guidance.MainOnlyLogsNotice(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
-	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	cmdLine := c.allPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
 	return fmt.Sprintf("Job has %d pods (> %d). Defaulting to --main-only logs. To view logs from all pods, run '%s'.", podCount, MaxLogRequests, cmdLine)
 }
 
-// TooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
-func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
+// tooManyLogStreamsError returns the error when --main-only=false exceeds MaxLogRequests.
+func (c *Client) tooManyLogStreamsError(name, ns string, opts orchestrator.LogsOptions, podCount, streamCount int, isBatchJob bool) error {
 	if c.Guidance.TooManyLogStreamsError != nil {
 		return c.Guidance.TooManyLogStreamsError(name, ns, opts, podCount, streamCount, isBatchJob)
 	}
-	cmdLine := c.AllPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
+	cmdLine := c.allPodsLogsCommand(ns, name, streamCount, opts.Follow, isBatchJob)
 	verb := "fetch"
 	if opts.Follow {
 		verb = "stream"
@@ -181,8 +177,8 @@ func (c *Client) TooManyLogStreamsError(name, ns string, opts orchestrator.LogsO
 	return fmt.Errorf("job %q has %d pods matching logs query, which exceeds the max fetch limit (%d). Omit --main-only=false to %s only the main pod's logs, or %s all logs directly via '%s'", name, podCount, MaxLogRequests, verb, verb, cmdLine)
 }
 
-// LabelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.
-func (c *Client) LabelScheme() LabelScheme {
+// labelScheme returns the discovered cluster label scheme, or SchemeAuto when inventory has not been loaded.
+func (c *Client) labelScheme() LabelScheme {
 	if c.Inventory != nil {
 		return c.Inventory.LabelScheme
 	}
@@ -194,6 +190,14 @@ func (c *Client) Getenv() func(string) string {
 		return c.Connectivity.Getenv
 	}
 	return os.Getenv
+}
+
+func (c *Client) sleep(d time.Duration) {
+	if c.SleepFunc != nil {
+		c.SleepFunc(d)
+		return
+	}
+	time.Sleep(d)
 }
 
 func (c *Client) IsEnvTruthy(key string) bool {
@@ -215,9 +219,10 @@ func (c *Client) KueueEnabled() bool {
 	return c.Addons.KueueEnabled
 }
 
-// ConfigureK8sContext pins the kubeconfig context for a generic Kubernetes cluster, matched by context or
+// configureK8sContext pins the kubeconfig context for a generic Kubernetes cluster, matched by context or
 // cluster name; an empty clusterName keeps the pinned context or falls back to the current-context.
-func (c *Client) ConfigureK8sContext(clusterName string) error {
+func (c *Client) configureK8sContext(clusterName string) error {
+	c.ClearProbedClient()
 	trimmed := strings.TrimSpace(clusterName)
 	if strings.TrimSpace(c.KubeContext) != "" && (trimmed == "" || trimmed == c.KubeCluster || trimmed == c.KubeContext) {
 		c.SetContext(c.KubeContext)
@@ -247,4 +252,74 @@ func (c *Client) ConfigureK8sContext(clusterName string) error {
 		return fmt.Errorf("kubeconfig current-context %q was not found; run 'kubectl config get-contexts' or pass --cluster <context>", dangling)
 	}
 	return fmt.Errorf("no current-context configured in kubeconfig; run 'kubectl config use-context <context>' or pass --cluster <context>")
+}
+
+func (c *Client) resolveBuildTargetNamespace(explicitNS, clusterName, location, projectID string, dryRun bool) (string, error) {
+	if ns := strings.TrimSpace(explicitNS); ns != "" {
+		return ns, nil
+	}
+	ns, err := c.CurrentNamespace(clusterName, location, projectID)
+	if err != nil {
+		if dryRun {
+			return "default", nil
+		}
+		return "", fmt.Errorf("failed to resolve target namespace for image build: %w", err)
+	}
+	return ns, nil
+}
+
+// BuildContainerImage returns the pre-existing image or builds an image on top of job.BaseImage via Crane.
+func (c *Client) BuildContainerImage(job orchestrator.JobDefinition) (string, error) {
+	if job.DryRunManifest != "" {
+		if job.BaseImage != "" {
+			logging.Info("[Dry Run] Skipping Crane build, generating predicted URI...")
+			targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, true)
+			if err != nil {
+				return "", err
+			}
+			return imagebuilder.GenerateImageName(job.ProjectID, job.ClusterLocation, targetNS, job.WorkloadName, job.BaseImage, "")
+		}
+		if job.ImageName != "" {
+			logging.Info("[Dry Run] Using pre-existing container image: %s", job.ImageName)
+			return job.ImageName, nil
+		}
+	}
+
+	if job.BaseImage != "" {
+		logging.Info("Building container image using Crane (Go implementation) on top of %s...", job.BaseImage)
+
+		targetNS, err := c.resolveBuildTargetNamespace(job.GKENamespace, job.ClusterName, job.ClusterLocation, job.ProjectID, false)
+		if err != nil {
+			return "", err
+		}
+
+		ignorePatterns := []string{
+			".git", ".terraform", ".ghpc", ".ansible", "vendor", "bin", "pkg", "node_modules", "*.log", "tmp/", ".DS_Store", "__pycache__",
+		}
+
+		ignoreMatcher, err := imagebuilder.ReadDockerignorePatterns(job.BuildContext, ignorePatterns)
+		if err != nil {
+			return "", fmt.Errorf("failed to read .dockerignore patterns: %w", err)
+		}
+
+		fullImageName, err := imagebuilder.BuildContainerImageFromBaseImage(
+			job.ProjectID,
+			job.ClusterLocation,
+			targetNS,
+			job.WorkloadName,
+			job.BaseImage,
+			job.BuildContext,
+			job.Platform,
+			ignoreMatcher,
+		)
+		if err != nil {
+			return "", fmt.Errorf("crane-based image build failed: %w", err)
+		}
+		logging.Info("Built image will be available at: %s", fullImageName)
+		return fullImageName, nil
+	} else if job.ImageName != "" {
+		logging.Info("Using pre-existing container image: %s", job.ImageName)
+		return job.ImageName, nil
+	}
+	return "", fmt.Errorf("either --image or --base-image must be provided")
 }

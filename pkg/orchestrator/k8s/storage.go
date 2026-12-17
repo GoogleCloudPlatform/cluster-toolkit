@@ -36,8 +36,10 @@ import (
 
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8syaml "sigs.k8s.io/yaml"
 )
 
 const (
@@ -75,8 +77,8 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-// IsNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
-func IsNFSGatewayClaimName(claim string) bool {
+// isNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
+func isNFSGatewayClaimName(claim string) bool {
 	return strings.HasPrefix(claim, nfsGatewayPrefix+"-")
 }
 
@@ -268,7 +270,8 @@ func buildPodLevelMount(pm ParsedMount, idx int, state *MountBuildState) MountIn
 	return info
 }
 
-func normalizeMountPath(p string) string {
+// NormalizeMountPath cleans a container mount path.
+func NormalizeMountPath(p string) string {
 	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
 }
 
@@ -284,7 +287,8 @@ var reservedDirs = map[string]bool{
 	"/lib64": true,
 }
 
-func checkReservedSystemPath(cleanPath string, targetName string) error {
+// CheckReservedSystemPath rejects the root directory and reserved Linux system directories.
+func CheckReservedSystemPath(cleanPath string, targetName string) error {
 	if cleanPath == "/" {
 		return fmt.Errorf("%s cannot be the root directory '/'", targetName)
 	}
@@ -299,11 +303,6 @@ func checkReservedSystemPath(cleanPath string, targetName string) error {
 	return nil
 }
 
-// ValidateMounts checks mounts for duplicate sources/destinations, reserved system paths, and valid formats.
-func (sm *StorageManager) ValidateMounts(mounts []string) error {
-	return sm.ValidateJobMounts(mounts, false, false)
-}
-
 func canonicalAttributesKey(attrs map[string]string) string {
 	if len(attrs) == 0 {
 		return ""
@@ -312,9 +311,8 @@ func canonicalAttributesKey(attrs map[string]string) string {
 	return string(b)
 }
 
-// ValidateJobMounts validates --mount values and, for Pathways jobs, rejects
-// destinations that collide with the built-in Pathways mounts.
-func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, hasColocatedSidecar bool) error {
+// ValidateJobMounts validates --mount values for syntax, reserved system paths, and duplicate sources/destinations.
+func (sm *StorageManager) ValidateJobMounts(mounts []string) error {
 	seenSources := make(map[string]bool)
 	seenDestinations := make(map[string]bool)
 
@@ -324,14 +322,9 @@ func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, ha
 			return err
 		}
 
-		cleanDest := normalizeMountPath(pm.Dest)
-		if err := checkReservedSystemPath(cleanDest, fmt.Sprintf("mount destination %q", pm.Dest)); err != nil {
+		cleanDest := NormalizeMountPath(pm.Dest)
+		if err := CheckReservedSystemPath(cleanDest, fmt.Sprintf("mount destination %q", pm.Dest)); err != nil {
 			return err
-		}
-		if isPathways {
-			if builtin := pathwaysMountConflict(cleanDest, hasColocatedSidecar); builtin != "" {
-				return fmt.Errorf("mount destination %q conflicts with built-in Pathways mount %q; choose a different path", pm.Dest, builtin)
-			}
 		}
 
 		dupSrc, optsForKey := canonicalMountSourceKey(pm.Src, pm.SubPath, pm.Options, pm.Profile != "")
@@ -349,50 +342,6 @@ func (sm *StorageManager) ValidateJobMounts(mounts []string, isPathways bool, ha
 		}
 		seenSources[sourceKey] = true
 		seenDestinations[cleanDest] = true
-	}
-	return nil
-}
-
-// pathwaysMountConflict returns the built-in Pathways mount that cleanPath
-// collides with, or "" if there is none. /tmp/sidecar is only mounted when a
-// colocated Python sidecar is configured.
-func pathwaysMountConflict(cleanPath string, hasColocatedSidecar bool) string {
-	if cleanPath == "/tmp" {
-		return "/tmp"
-	}
-	if hasColocatedSidecar && (cleanPath == "/tmp/sidecar" || strings.HasPrefix(cleanPath, "/tmp/sidecar/")) {
-		return "/tmp/sidecar"
-	}
-	return ""
-}
-
-// ValidateRamdiskDir checks that --gke-mtc-ramdisk-dir is an absolute,
-// non-reserved path that collides with no --mount destination and, for
-// Pathways jobs, no built-in Pathways mount.
-func (sm *StorageManager) ValidateRamdiskDir(ramdiskDir string, rawMounts []string, isPathways bool, hasColocatedSidecar bool) error {
-	if ramdiskDir == "" {
-		return nil
-	}
-	if !strings.HasPrefix(ramdiskDir, "/") {
-		return fmt.Errorf("--gke-mtc-ramdisk-dir must be an absolute path (e.g. /tmp/ramdisk), got: %q", ramdiskDir)
-	}
-	cleanRamdisk := normalizeMountPath(ramdiskDir)
-	if err := checkReservedSystemPath(cleanRamdisk, "--gke-mtc-ramdisk-dir"); err != nil {
-		return err
-	}
-	if isPathways {
-		if builtin := pathwaysMountConflict(cleanRamdisk, hasColocatedSidecar); builtin != "" {
-			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with built-in Pathways mount %q; choose a different path", ramdiskDir, builtin)
-		}
-	}
-	for _, m := range rawMounts {
-		pm, err := sm.ParseSingleVolume(m)
-		if err != nil {
-			return err
-		}
-		if normalizeMountPath(pm.Dest) == cleanRamdisk {
-			return fmt.Errorf("--gke-mtc-ramdisk-dir path %q conflicts with duplicate mount destination in --mount flag", ramdiskDir)
-		}
 	}
 	return nil
 }
@@ -1049,4 +998,117 @@ func (sm *StorageManager) RunStorageProfilePreflight(rawMounts []string, project
 func (c *Client) resetStorageCaches() {
 	c.inspectedPVCs = make(map[string]PVCInspectResult)
 	c.nfsAuthChecked = false
+}
+
+// verifyStorageGateways runs after a successful apply and rolls the job back if a concurrent cleanup removed one of
+// its toolkit-managed storage gateways.
+func (c *Client) verifyStorageGateways(manifest, jobSetName string, extraPrefixes []string) error {
+	claims, err := manifestGatewayClaims(manifest, extraPrefixes)
+	if err != nil {
+		logging.Warn("Could not inspect manifest for storage gateways: %v", err)
+	}
+	if len(claims) == 0 {
+		return nil
+	}
+	if _, err := c.RequireKubeClient(); err != nil {
+		logging.Warn("Could not verify storage gateways: %v", err)
+		return nil
+	}
+	ns, err := c.CurrentNamespace("", "", "")
+	if err != nil {
+		logging.Warn("Could not verify storage gateways: %v", err)
+		return nil
+	}
+	for _, claim := range claims {
+		removed, pvName, err := c.gatewayRemoved(ns, claim)
+		if err != nil {
+			logging.Warn("Could not verify storage gateway '%s': %v", claim, err)
+			continue
+		}
+		if removed {
+			if pvName == "" {
+				pvName = SanitizePVCName(claim + "-" + ns)
+			}
+			return c.rollBackJob(ns, jobSetName, fmt.Errorf("storage gateway %q was removed by a concurrent cleanup; resubmit to recreate it "+
+				"(if it fails again, run `%s` and `%s`)",
+				claim,
+				KubectlCommandLine(c.KubeContext, "delete", "pvc", claim, "-n", ns, "--ignore-not-found"),
+				KubectlCommandLine(c.KubeContext, "delete", "pv", pvName, "--ignore-not-found")))
+		}
+	}
+	return nil
+}
+
+// gatewayRemoved reports whether the gateway PVC or its PV is gone, being deleted, or still bound to a deleted PVC,
+// along with the PVC's spec.volumeName when available.
+func (c *Client) gatewayRemoved(ns, claim string) (bool, string, error) {
+	pvc, err := c.KubeClient.GetResource(PVCGVR, ns, claim)
+	if apierrors.IsNotFound(err) {
+		return true, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	pvName, _, _ := unstructured.NestedString(pvc.Object, "spec", "volumeName")
+	if pvc.GetDeletionTimestamp() != nil || pvName == "" {
+		return pvc.GetDeletionTimestamp() != nil, pvName, nil
+	}
+	pv, err := c.KubeClient.GetResource(PVGVR, "", pvName)
+	if apierrors.IsNotFound(err) {
+		return true, pvName, nil
+	}
+	if err != nil {
+		return false, pvName, err
+	}
+	boundUID, _, _ := unstructured.NestedString(pv.Object, "spec", "claimRef", "uid")
+	return pv.GetDeletionTimestamp() != nil || (boundUID != "" && boundUID != string(pvc.GetUID())), pvName, nil
+}
+
+func (c *Client) rollBackJob(ns, jobSetName string, cause error) error {
+	if !c.JobSetEnabled() {
+		return c.rollBackBatchJob(ns, jobSetName, cause)
+	}
+	if err := c.KubeClient.DeleteJobSet(ns, jobSetName); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("%w; rolling back job %q also failed, delete it with `%s`: %v", cause, jobSetName, KubectlCommandLine(c.KubeContext, "delete", "jobset", jobSetName, "-n", ns), err)
+	}
+	return fmt.Errorf("job %q was not started: %w", jobSetName, cause)
+}
+
+func (c *Client) rollBackBatchJob(ns, name string, cause error) error {
+	if _, _, _, err := c.cancelFallbackBatchJob(ns, name); err != nil {
+		return fmt.Errorf("%w; rolling back batch/v1 job %q also failed, delete it with `%s` and `%s`: %v",
+			cause, name,
+			KubectlCommandLine(c.KubeContext, "delete", "job", name, "-n", ns),
+			KubectlCommandLine(c.KubeContext, "delete", "service", name, "-n", ns),
+			err)
+	}
+	return fmt.Errorf("job %q was not started: %w", name, cause)
+}
+
+// manifestGatewayClaims returns the toolkit gateway PVCs declared in manifest along with any YAML parse error encountered.
+func manifestGatewayClaims(manifest string, extraPrefixes []string) ([]string, error) {
+	docs, err := SplitYAMLDocuments(manifest)
+	if err != nil {
+		return nil, err
+	}
+	var claims []string
+	var firstErr error
+	for _, doc := range docs {
+		var obj struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		if err := k8syaml.Unmarshal([]byte(doc), &obj); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if obj.Kind == "PersistentVolumeClaim" && IsGatewayClaimName(obj.Metadata.Name, extraPrefixes) {
+			claims = append(claims, obj.Metadata.Name)
+		}
+	}
+	return claims, firstErr
 }

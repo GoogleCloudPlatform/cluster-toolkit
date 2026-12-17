@@ -15,6 +15,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -153,7 +154,7 @@ func (c *Client) AwaitCompletion(workloadName, clusterName, clusterLocation, pro
 		return fmt.Errorf("failed to get current namespace: %w", err)
 	}
 
-	jobConsoleLink := c.WorkloadConsoleURL(clusterName, clusterLocation, projectID, ns, workloadName)
+	jobConsoleLink := c.workloadConsoleURL(clusterName, clusterLocation, projectID, ns, workloadName)
 
 	if !c.KueueEnabled() || !queued {
 		return c.awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink)
@@ -261,7 +262,7 @@ func (c *Client) reportWorkloadTerminal(workloadName, clusterName, ns, jobConsol
 		if jobConsoleLink != "" {
 			logging.Error("Job '%s' finished with status '%s'. Check details in the Cloud Console: %s", workloadName, terminalState, jobConsoleLink)
 		} else {
-			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.JobCLIFlags(clusterName, ns))
+			logging.Error("Job '%s' finished with status '%s'. Run 'gcluster job inspect --name %s%s' for details.", workloadName, terminalState, workloadName, c.jobCLIFlags(clusterName, ns))
 		}
 		return fmt.Errorf("job completed unsuccessfully with status: %s", terminalState)
 	}
@@ -356,8 +357,8 @@ const (
 	// name on line 1 (tab-separated), followed by "<replicas> <parallelism>\t<container names>" per replicated job.
 	jobSetInfoJSONPath = `{.status.terminalState}{"\t"}{.status.conditions[?(@.type=="Suspended")].status}{"\t"}{.spec.replicatedJobs[0].name}{"\n"}{range .spec.replicatedJobs[*]}{.replicas}{" "}{.template.spec.parallelism}{"\t"}{.template.spec.template.spec.initContainers[*].name}{" "}{.template.spec.template.spec.containers[*].name}{"\n"}{end}`
 
-	// OrphanedTier3ServiceStatus marks a leftover standalone gcluster headless Service whose Job is gone.
-	OrphanedTier3ServiceStatus = "orphaned-service"
+	// orphanedTier3ServiceStatus marks a leftover standalone gcluster headless Service whose Job is gone.
+	orphanedTier3ServiceStatus = "orphaned-service"
 )
 
 func workloadKindLabel(isBatchJob bool) string {
@@ -689,7 +690,7 @@ func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (
 	listOpts := metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	podList, err := client.Resource(PodGVR).Namespace(ns).List(ctx, listOpts)
 	if err != nil {
@@ -723,10 +724,10 @@ func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (
 	return "Running", nil
 }
 
-// GetJobStatus checks whether a conflicting JobSet, batch/v1 Job, or headless Service named name already exists.
+// getJobStatus checks whether a conflicting JobSet, batch/v1 Job, or headless Service named name already exists.
 // When namespaceScopedOnly is true and c.Namespace is set, strict JobSet lookup queries only c.Namespace instead
 // of listing JobSets across all namespaces.
-func (c *Client) GetJobStatus(name string, namespaceScopedOnly bool) (string, error) {
+func (c *Client) getJobStatus(name string, namespaceScopedOnly bool) (string, error) {
 	client, err := c.GetDynamicClient()
 	if err != nil {
 		return "", err
@@ -751,7 +752,7 @@ func (c *Client) GetJobStatus(name string, namespaceScopedOnly bool) (string, er
 }
 
 func (c *Client) lookupJobSetConflict(client dynamic.Interface, name string, strict, namespaceScopedOnly bool) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeListTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
 	if c.Namespace != "" && (!strict || namespaceScopedOnly) {
 		return c.lookupNamespacedJobSetConflict(ctx, client, c.Namespace, name, strict)
@@ -787,7 +788,7 @@ func (c *Client) lookupNamespacedJobSetConflict(ctx context.Context, client dyna
 	obj, err := client.Resource(JobSetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if IsNotFoundOrNoMatchError(err) {
-			return "", IsNoMatchError(err), nil
+			return "", IsAPIVersionMissing(err), nil
 		}
 		if !strict && IsForbiddenError(err) {
 			return "", false, nil
@@ -805,7 +806,7 @@ func (c *Client) lookupBatchJobConflict(client dynamic.Interface, name string, s
 	if c.Namespace == "" {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	return c.lookupNamespacedBatchJobConflict(ctx, client, c.Namespace, name, strict)
 }
@@ -834,7 +835,7 @@ func (c *Client) lookupServiceConflict(client dynamic.Interface, name string, ch
 	if c.Namespace == "" || name == "" {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultKubeClientTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeClientTimeout)
 	defer cancel()
 	svc, err := client.Resource(ServiceGVR).Namespace(c.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
@@ -848,7 +849,7 @@ func (c *Client) lookupServiceConflict(client dynamic.Interface, name string, ch
 	}
 	if svc.GetLabels()[WorkloadLabel] == name && !isJobSetOwnedJob(svc) {
 		if checkOwnedOrphan {
-			return OrphanedTier3ServiceStatus, nil
+			return orphanedTier3ServiceStatus, nil
 		}
 		return "", nil
 	}
@@ -877,7 +878,7 @@ func (c *Client) resolveWorkloadObjectStatus(client dynamic.Interface, name stri
 	if isBatchJob {
 		status, _ = parseBatchJobStatus(obj.Object)
 	} else {
-		status, _ = ParseJobStatus(obj.Object)
+		status, _ = parseJobStatus(obj.Object)
 	}
 
 	if status == "Running" {
@@ -958,10 +959,16 @@ const (
 
 	// logsMaxAttempts bounds both wait loops: 12 attempts 5s apart (~1 minute plus kubectl latency).
 	logsMaxAttempts = 12
+
+	defaultLogsRetryInterval = 5 * time.Second
 )
 
-// LogsRetryInterval is the wait between waitForJobPods and fetchLogsWithRetryForWorkload attempts; tests shorten it.
-var LogsRetryInterval = 5 * time.Second
+func (c *Client) logsRetryInterval() time.Duration {
+	if c.LogsRetryInterval > 0 {
+		return c.LogsRetryInterval
+	}
+	return defaultLogsRetryInterval
+}
 
 // GetJobLogs fetches or streams logs for name in the resolved namespace.
 // Callers must configure kubectl context before calling GetJobLogs.
@@ -988,12 +995,12 @@ func (c *Client) GetJobLogs(name string, opts orchestrator.LogsOptions) (string,
 		if podCount <= MaxLogRequests {
 			logging.Info("Job has %d pods (> 5). Defaulting to --main-only logs. To fetch logs from all pods, run with --main-only=false.", podCount)
 		} else {
-			logging.Info("%s", c.MainOnlyLogsNotice(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob))
+			logging.Info("%s", c.mainOnlyLogsNotice(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob))
 		}
 	}
 	selector, mainOnly := resolveLogsSelectorForWorkload(name, opts.MainOnly, podCount, jsInfo.firstJob, jsInfo.isBatchJob)
 	if podCount > MaxLogRequests && !mainOnly {
-		return "", c.TooManyLogStreamsError(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob)
+		return "", c.tooManyLogStreamsError(name, foundNamespace, opts, podCount, streamCount, jsInfo.isBatchJob)
 	}
 
 	allContainers := !mainOnly
@@ -1032,7 +1039,7 @@ func (c *Client) followJobLogs(ns, name, selector string, allContainers bool, st
 		streamCount = max(streamCount, fresh) // pods created while the probe waited
 	}
 	args := buildKubectlLogsArgs(ns, selector, allContainers, true, streamCount, -1)
-	return c.KubectlStream(args...)
+	return c.kubectlStream(args...)
 }
 
 // buildKubectlLogsArgs leaves the container to kubectl unless allContainers is set. kubectl (1.24+) then reads the
@@ -1058,7 +1065,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	cmdArgs := buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(LogsRetryInterval)
+			c.sleep(c.logsRetryInterval())
 		}
 		res = c.Kubectl(cmdArgs...)
 		if res.ExitCode == 0 {
@@ -1124,7 +1131,7 @@ func (c *Client) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) st
 	}
 	if len(unscheduled) == 0 {
 		if totalPods == 0 || hasPendingPod {
-			return c.formatPendingSliceDiagnostics(ns, jobsetName, isBatchJob)
+			return c.formatSliceDiagnostics(ns, jobsetName, isBatchJob, true)
 		}
 		return ""
 	}
@@ -1156,7 +1163,7 @@ func (c *Client) appendUnscheduledDiagnostics(ns, jobsetName string, isBatchJob 
 	if podEvents := c.checkPodWarningEvents(ns, jobPods); podEvents != "" {
 		unscheduled = append(unscheduled, podEvents)
 	}
-	if sliceDiag := c.formatWorkloadSliceDiagnostics(ns, jobsetName, isBatchJob); sliceDiag != "" {
+	if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, isBatchJob, false); sliceDiag != "" {
 		unscheduled = append(unscheduled, sliceDiag)
 	}
 	return strings.Join(unscheduled, "\n")
@@ -1169,21 +1176,21 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	selector := workloadPodSelector(jobsetName, info.isBatchJob)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			time.Sleep(LogsRetryInterval)
+			c.sleep(c.logsRetryInterval())
 		}
 		pods, streams, done, err := c.pollJobPodsOnce(ns, jobsetName, &selector, &info)
 		if err != nil || done {
 			return pods, streams, info, err
 		}
 		if i == 0 {
-			if sliceDiag := c.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+			if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, info.isBatchJob, true); sliceDiag != "" {
 				logging.Info("Waiting for job '%s' TPU slice(s) to become ready:\n%s", jobsetName, sliceDiag)
 			} else {
 				logging.Info("Waiting for job '%s' pods to be created...", jobsetName)
 			}
 		}
 	}
-	if sliceDiag := c.formatPendingSliceDiagnostics(ns, jobsetName, info.isBatchJob); sliceDiag != "" {
+	if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, info.isBatchJob, true); sliceDiag != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
 	}
 	if warnEvents := c.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
@@ -1272,4 +1279,24 @@ func scaleExpectedStreams(livePods, liveStreams, expectedPods, expectedStreams i
 		streams = max(streams, expectedPods*perPod)
 	}
 	return max(expectedPods, streams)
+}
+
+// ValidateJobConflicts rejects submission when a workload (or leftover Tier-3 headless Service) with the same name exists.
+func (c *Client) ValidateJobConflicts(job orchestrator.JobDefinition, namespaceScopedOnly bool) error {
+	if job.DryRunManifest != "" {
+		return nil
+	}
+	status, err := c.getJobStatus(job.WorkloadName, namespaceScopedOnly)
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		ns := cmp.Or(strings.TrimSpace(c.Namespace), strings.TrimSpace(job.GKENamespace))
+		hint := c.FormatCancelCommand(job.WorkloadName, job.ClusterName, job.ClusterLocation, job.ProjectID, ns)
+		if status == orphanedTier3ServiceStatus {
+			return fmt.Errorf("a leftover headless Service named '%s' from a previous job already exists in namespace '%s'. You can remove it using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, ns, hint)
+		}
+		return fmt.Errorf("job with name '%s' already exists in state '%s'. You can cancel the existing job using '%s' or resubmit this workload with a different name using '--name'", job.WorkloadName, status, hint)
+	}
+	return nil
 }

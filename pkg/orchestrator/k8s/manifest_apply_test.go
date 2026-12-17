@@ -202,7 +202,7 @@ metadata:
   name: train-1
   namespace: team-a
 `
-	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "team-a")
+	attempted, err := orc.applyManifestYAML([]byte(manifest), "team-a")
 	if err != nil || !attempted {
 		t.Fatalf("applyManifestYAML() = (attempted=%v, err=%v), want (true, nil)", attempted, err)
 	}
@@ -274,7 +274,7 @@ func TestApplyManifestYAML_PreValidationZeroAPICalls(t *testing.T) {
 			orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 			orc.KubeClient = kc
 
-			attempted, err := orc.ApplyManifestYAML([]byte(tc.manifest), tc.namespace)
+			attempted, err := orc.applyManifestYAML([]byte(tc.manifest), tc.namespace)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("applyManifestYAML() err = %v, want substring %q", err, tc.wantErr)
 			}
@@ -295,7 +295,7 @@ func TestApplyManifestYAML_PinnedContextNamespaceFallback(t *testing.T) {
 	orc.KubeconfigLoader = k8stest.StaticLoader(cfg)
 
 	manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-ctx\n"
-	if _, err := orc.ApplyManifestYAML([]byte(manifest), ""); err != nil {
+	if _, err := orc.applyManifestYAML([]byte(manifest), ""); err != nil {
 		t.Fatalf("applyManifestYAML() err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "ctx-ns" || kc.Applied[0].Object.GetNamespace() != "ctx-ns" {
@@ -318,7 +318,7 @@ func TestApplyManifestYAML_CustomCRDLazyDiscovery(t *testing.T) {
 	orc.KubeClient = kc
 
 	manifest := "apiVersion: ml.example.com/v1alpha1\nkind: TrainingRun\nmetadata:\n  name: run-1\n"
-	if _, err := orc.ApplyManifestYAML([]byte(manifest), "ml"); err != nil {
+	if _, err := orc.applyManifestYAML([]byte(manifest), "ml"); err != nil {
 		t.Fatalf("applyManifestYAML(custom CRD) err = %v", err)
 	}
 	if len(kc.Applied) != 1 || kc.Applied[0].GVR != customGVR || kc.Applied[0].Namespace != "ml" {
@@ -336,7 +336,7 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 	orc.KubeClient = kc
 
 	manifest := "apiVersion: v1\nkind: Service\nmetadata:\n  name: job-1\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: job-1\n"
-	attempted, err := orc.ApplyManifestYAML([]byte(manifest), "ml")
+	attempted, err := orc.applyManifestYAML([]byte(manifest), "ml")
 	if !attempted {
 		t.Fatalf("attempted = false, want true after Service succeeded and Job failed")
 	}
@@ -353,7 +353,7 @@ func TestApplyManifestYAML_PartialApplyFailureRollbackTracking(t *testing.T) {
 		ApplyErrs: map[string]error{"resourceflavors": apierrors.NewForbidden(schema.GroupResource{Group: "kueue.x-k8s.io", Resource: "resourceflavors"}, "rf-1", errors.New("denied"))},
 	}
 	orc.KubeClient = rfKC
-	attempted, err = orc.ApplyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
+	attempted, err = orc.applyManifestYAML([]byte("apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"), "")
 	if !attempted || err == nil || !strings.Contains(err.Error(), `failed to apply ResourceFlavor "rf-1":`) || strings.Contains(err.Error(), "in namespace") {
 		t.Fatalf("cluster-scoped applyManifestYAML() = (attempted=%v, err=%v), want cluster-scoped format without namespace", attempted, err)
 	}
@@ -389,11 +389,11 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		}
 
 		namespacedDoc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-1\n"
-		if _, err := orc.ApplyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(namespacedDoc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(explicit ns) err = %v", err)
 		}
 		clusterScopedDoc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-1\n"
-		if _, err := orc.ApplyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(clusterScopedDoc), ""); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped) err = %v", err)
 		}
 		if loadCalls != 0 {
@@ -407,7 +407,7 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		orc.KubeClient = kc
 
 		doc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-trim\n  namespace: ' team-a '\n"
-		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(padded ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "team-a" || kc.Applied[0].Object.GetNamespace() != "team-a" {
@@ -421,7 +421,7 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 		orc.KubeClient = kc
 
 		doc := "apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata:\n  name: rf-blank-ns\n  namespace: '  '\n"
-		if _, err := orc.ApplyManifestYAML([]byte(doc), "team-a"); err != nil {
+		if _, err := orc.applyManifestYAML([]byte(doc), "team-a"); err != nil {
 			t.Fatalf("applyManifestYAML(cluster-scoped blank ns) err = %v", err)
 		}
 		if len(kc.Applied) != 1 || kc.Applied[0].Namespace != "" {

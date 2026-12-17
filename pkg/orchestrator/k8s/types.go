@@ -20,6 +20,7 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/safetext/yamltemplate"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -63,15 +65,15 @@ var TPUSliceV1Beta1GVR = schema.GroupVersionResource{
 	Resource: "slices",
 }
 
-// TPUPartitionTreeGVR identifies partition.tpu.google.com/v1alpha1 PartitionTree resources.
-var TPUPartitionTreeGVR = schema.GroupVersionResource{
+// tpuPartitionTreeGVR identifies partition.tpu.google.com/v1alpha1 PartitionTree resources.
+var tpuPartitionTreeGVR = schema.GroupVersionResource{
 	Group:    "partition.tpu.google.com",
 	Version:  "v1alpha1",
 	Resource: "partitiontrees",
 }
 
-// TPUPartitionTreeV1Beta1GVR identifies partition.tpu.google.com/v1beta1 PartitionTree resources.
-var TPUPartitionTreeV1Beta1GVR = schema.GroupVersionResource{
+// tpuPartitionTreeV1Beta1GVR identifies partition.tpu.google.com/v1beta1 PartitionTree resources.
+var tpuPartitionTreeV1Beta1GVR = schema.GroupVersionResource{
 	Group:    "partition.tpu.google.com",
 	Version:  "v1beta1",
 	Resource: "partitiontrees",
@@ -91,33 +93,22 @@ var ServiceAccountGVR = schema.GroupVersionResource{
 	Resource: "serviceaccounts",
 }
 
-// ResourceLister lists unstructured Kubernetes resources for cluster and secret discovery.
-type ResourceLister interface {
+// resourceLister lists unstructured Kubernetes resources for cluster and secret discovery.
+type resourceLister interface {
 	ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error)
 }
 
-// ResourceReader lists and gets unstructured Kubernetes resources.
-type ResourceReader interface {
-	ResourceLister
+// resourceReader lists and gets unstructured Kubernetes resources.
+type resourceReader interface {
+	resourceLister
 	GetResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error)
 }
 
-// APIGroupChecker reports whether the Kubernetes API server serves a given API group or group/version
+// apiGroupChecker reports whether the Kubernetes API server serves a given API group or group/version
 // (for example via the non-privileged GET /apis/<group>[/<version>] discovery endpoint).
-type APIGroupChecker interface {
-	HasAPIGroupVersion(groupVersion string) (bool, error)
+type apiGroupChecker interface {
+	hasAPIGroupVersion(groupVersion string) (bool, error)
 }
-
-// TPUHardwareResolver supplies optional provider-specific TPU machine-type normalization and chip-count
-// lookup so pkg/orchestrator/k8s remains decoupled from GCE machine-type tables.
-type TPUHardwareResolver interface {
-	IsTPUMachine(machineType string) bool
-	NormalizeTPUType(raw string) string
-	InferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string
-	ChipsPerNode(machineType string) int
-}
-
-type noopHardwareResolver struct{}
 
 // dockerConfigJSON is a .dockerconfigjson payload. authn.AuthConfig decodes "auth" with the kubelet's own rules
 // (base64 of "user:pass"), so a payload the kubelet would reject fails to unmarshal here as well.
@@ -175,7 +166,6 @@ type PoolCapacity struct {
 	AllocatableCPUMilli    int64
 	MemMiBPerNode          int
 	Topologies             []string
-	SliceNames             []string
 }
 
 // SliceInfo describes a discovered slice.tpu.google.com Slice resource or node-derived slice.
@@ -210,16 +200,15 @@ type PartitionTreeInfo struct {
 
 // TPUInventory summarizes the primary TPU hardware discovered in the cluster.
 type TPUInventory struct {
-	TPUType            string
-	MachineType        string
-	ChipsPerNode       int
-	Topology           string
-	NodesPerSlice      int
-	DefaultSliceName   string
-	TotalTPUNodes      int
-	ReadyTPUNodes      int
-	Topologies         []string
-	HasPartitionLabels bool
+	TPUType          string
+	MachineType      string
+	ChipsPerNode     int
+	Topology         string
+	NodesPerSlice    int
+	DefaultSliceName string
+	TotalTPUNodes    int
+	ReadyTPUNodes    int
+	Topologies       []string
 }
 
 // Inventory holds a pure-Kubernetes cluster discovery snapshot obtained without calling gcloud.
@@ -246,20 +235,25 @@ type Inventory struct {
 	PartitionTrees []PartitionTreeInfo
 }
 
-// DiscoverOptions configures pure-Kubernetes cluster inventory discovery.
+// discoverOptions configures pure-Kubernetes cluster inventory discovery.
 // Platform label schemes are never inferred from --node-constraint or --compute-type.
-type DiscoverOptions struct {
+type discoverOptions struct {
 	// LabelSchemeOverride forces a specific LabelScheme when non-empty (from GCLUSTER_LABEL_SCHEME).
 	LabelSchemeOverride LabelScheme
-	// HardwareResolver provides optional provider-specific TPU machine normalization and chip-count math.
-	HardwareResolver TPUHardwareResolver
+}
+
+type crdDiscoveryInput struct {
+	lister     resourceLister
+	apiChecker apiGroupChecker
+	probeErr   error
+	signals    nodeSignals
+	override   LabelScheme
 }
 
 type nodeSignals struct {
-	hasTPUSliceLabels  bool
-	hasGKELabels       bool
-	hasPartitionLabels bool
-	nodeSlices         map[string]*nodeSliceAgg
+	hasTPUSliceLabels bool
+	hasGKELabels      bool
+	nodeSlices        map[string]*nodeSliceAgg
 }
 
 type nodeSliceAgg struct {
@@ -343,7 +337,6 @@ type poolBuilder struct {
 	allGPUs               int
 	readyGPUs             int
 	topologies            map[string]struct{}
-	slices                map[string]struct{}
 }
 
 type nodeSnapshot struct {
@@ -369,7 +362,6 @@ type nodeSnapshot struct {
 	sliceName          string
 	hasTPUSlice        bool
 	hasGKE             bool
-	hasPartition       bool
 	controlPlane       bool
 	systemPool         bool
 }
@@ -389,13 +381,9 @@ type gpuResourceRule struct {
 }
 
 type SchedulingOptions struct {
-	PlacementPolicy     string
 	Topology            string
-	Scheduler           string
 	MachineType         string
 	IsTPU               bool
-	IsNAP               bool
-	ClusterNAPEnabled   bool
 	PinCPUMachine       bool
 	ExcludeAccelerators bool
 	NodeAffinityLabels  map[string]string
@@ -447,7 +435,6 @@ type ManifestOptions struct {
 	SchedulerName                 string
 	SchedulingGates               string
 	Tolerations                   string
-	AwaitJobCompletion            bool
 	PriorityClassName             string
 	VolumesYAML                   string
 	VolumeMountsYAML              string
@@ -522,33 +509,12 @@ type CancelConfig struct {
 	// ExtraGatewayClaimPrefixes lists additional platform gateway PVC name prefixes
 	// (beyond "gcluster-nfs-") eligible for unused-gateway reclamation.
 	ExtraGatewayClaimPrefixes []string
-	// SkipSliceTeardownProbe disables probing /apis/slice.tpu.google.com when Inventory is nil.
-	SkipSliceTeardownProbe bool
 }
 
 // InspectWriter runs diagnostic commands and writes their output to an inspect log stream.
 type InspectWriter struct {
 	Writer io.Writer
 	client *Client
-}
-
-// ExtractURIPart returns the path segment immediately following key in a slash-delimited URI or URL.
-// Comparison is case-insensitive.
-// E.g., ExtractURIPart("projects/p/regions/r/resourcePolicies/name", "regions") -> "r".
-func ExtractURIPart(uri, key string) string {
-	uri = strings.TrimSuffix(strings.TrimSpace(uri), "/")
-	for {
-		part, rest, found := strings.Cut(uri, "/")
-		if strings.EqualFold(part, key) {
-			val, _, _ := strings.Cut(rest, "/")
-			return val
-		}
-		if !found {
-			break
-		}
-		uri = rest
-	}
-	return ""
 }
 
 // Client owns Kubernetes cluster access, kubeconfig context pinning, API discovery caches,
@@ -563,9 +529,10 @@ type Client struct {
 	ContextResolver ContextResolver
 	// Guidance configures optional stateless platform-specific user-facing strings and links.
 	Guidance Guidance
-	// SkipTPUSliceProbe disables slice.tpu.google.com discovery and diagnostics when Inventory is nil
-	// (used by GKEOrchestrator so GKE clusters never probe non-GKE TPU Slice CRDs).
-	SkipTPUSliceProbe bool
+	// EnableTPUSliceProbe opts in to slice.tpu.google.com discovery and diagnostics when Inventory is nil
+	// (enabled by k8s.NewOrchestrator; disabled by default so cloud-specific orchestrators such as GKE
+	// never emit unsolicited /apis/slice.tpu.google.com probes).
+	EnableTPUSliceProbe bool
 	// KubeContext is the pinned kubeconfig context; all kubectl and dynamic-client calls use it.
 	KubeContext string
 	// KubeCluster is the kubeconfig context or cluster name a generic Kubernetes cluster was selected by.
@@ -587,6 +554,8 @@ type Client struct {
 	// ContextProber and probeHardTimeout allow hermetic testing of context liveness probing.
 	ContextProber    contextProber
 	probeHardTimeout time.Duration
+	// LogsRetryInterval overrides the wait between log polling attempts; zero defaults to 5s.
+	LogsRetryInterval time.Duration
 	// Connectivity lazily probes outbound GitHub reachability once per run when an add-on install is considered.
 	Connectivity *ConnectivityChecker
 	githubProbed bool
@@ -710,19 +679,19 @@ var EndpointSliceGVR = schema.GroupVersionResource{
 	Resource: "endpointslices",
 }
 
-var PriorityClassGVR = schema.GroupVersionResource{
+var priorityClassGVR = schema.GroupVersionResource{
 	Group:    "scheduling.k8s.io",
 	Version:  "v1",
 	Resource: "priorityclasses",
 }
 
-var LimitRangeGVR = schema.GroupVersionResource{
+var limitRangeGVR = schema.GroupVersionResource{
 	Group:    "",
 	Version:  "v1",
 	Resource: "limitranges",
 }
 
-var ResourceQuotaGVR = schema.GroupVersionResource{
+var resourceQuotaGVR = schema.GroupVersionResource{
 	Group:    "",
 	Version:  "v1",
 	Resource: "resourcequotas",
@@ -783,7 +752,7 @@ type DefaultKubeClient struct {
 	resolveContext ContextResolver
 }
 
-type DefaultExecutor struct{}
+type defaultExecutor struct{}
 
 // ProbeOutcome classifies a connectivity probe result.
 type ProbeOutcome int
@@ -820,7 +789,7 @@ type probeCallResult struct {
 
 // gvrDiscoverer fetches APIResourceList for a single GroupVersion (e.g. "v1" or "example.com/v1").
 type gvrDiscoverer interface {
-	DiscoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
+	discoverGroupVersionResources(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 }
 
 type restGVRDiscoverer struct {
@@ -846,9 +815,6 @@ type preparedApplyObject struct {
 
 // WorkloadLabel marks Kubernetes resources owned by a gcluster job submission.
 const WorkloadLabel = "gcluster.google.com/workload"
-
-// gceTPUHardwareResolver implements TPUHardwareResolver using GCE machine-type conventions.
-type gceTPUHardwareResolver struct{}
 
 type gceTPUFamilySpec struct {
 	canonical      string
@@ -878,7 +844,7 @@ type WorkloadManifestObject struct {
 	Tmpl           *corev1.PodTemplateSpec
 }
 
-type TPUSliceManifestContract struct {
+type tpuSliceManifestContract struct {
 	WorkloadLabelsYAML string
 	PodLabelsYAML      string
 	TopologyAnnotYAML  string
@@ -1144,4 +1110,124 @@ type kueueWorkload struct {
 
 type kueueWorkloadList struct {
 	Items []kueueWorkload `json:"items"`
+}
+
+const (
+	// MachineFamilyLabel is the GKE label selecting a GCE machine family.
+	MachineFamilyLabel = "cloud.google.com/machine-family"
+	// ComputeClassLabel is the GKE label selecting a custom ComputeClass.
+	ComputeClassLabel = "cloud.google.com/compute-class"
+)
+
+// Orchestrator implements orchestrator.JobOrchestrator for generic and air-gapped Kubernetes clusters.
+type Orchestrator struct {
+	client *Client
+}
+
+// ContainerData holds per-container rendering inputs for workload templates.
+type ContainerData struct {
+	Name          string
+	ResourcesYAML string
+}
+
+// EnvVar represents a custom environment variable key-value pair.
+type EnvVar struct {
+	// Name is the environment variable key.
+	Name string
+	// Value is the environment variable value.
+	Value string
+}
+
+// EnvVars is the env list rendered into one container. The embedded workload templates call Has on the Env and
+// Pathways*Env fields to skip a default the user sets, so data rendered by those templates must expose them as
+// EnvVars.
+type EnvVars []EnvVar
+
+// Has reports whether the list sets the variable name.
+func (e EnvVars) Has(name string) bool {
+	return slices.ContainsFunc(e, func(v EnvVar) bool { return v.Name == name })
+}
+
+// JobSetTemplateData holds all template variables for jobset.tmpl, job.tmpl, and pathways_jobset.tmpl.
+type JobSetTemplateData struct {
+	WorkloadName string
+	// Namespace is the namespace resolved for the submission; rendered as metadata.namespace so a saved manifest
+	// applies to the same namespace as the PV/PVC documents appended to it. Empty when unresolved (dry-run offline).
+	Namespace                     string
+	ClusterName                   string
+	Containers                    []ContainerData
+	ProjectID                     string
+	KueueQueueName                string
+	TtlSecondsAfterFinished       int
+	TerminationGracePeriodSeconds int
+	MaxRestarts                   int
+	NumSlices                     int
+	NodesPerSlice                 int
+	WorkerBackoffLimit            int
+	WorkerBackoffLimitPerIndex    int
+	PathwaysInstanceType          string
+	CommandToRun                  string
+	ResourcesString               string
+	ProxyArgsList                 []string
+	ServerArgsList                []string
+	WorkerArgsList                []string
+	FullImageName                 string
+	Command                       []string
+	ResourcesYAML                 string
+	NodeSelector                  string
+	Affinity                      string
+	PodFailurePolicy              string
+	ImagePullSecrets              string
+	ServiceAccountName            string
+	WorkloadLabels                string
+	PodLabels                     string
+	TopologyAnnotation            string
+	SchedulerName                 string
+	SchedulingGates               string
+	Tolerations                   string
+	PriorityClassName             string
+	VolumesYAML                   string
+	VolumeMountsYAML              string
+	GCSFuseEnabled                bool
+	HostNetworkEnabled            bool
+	Pathways                      orchestrator.PathwaysJobDefinition
+	PathwaysProxyEnabled          bool   // pathways-head runs pathways-proxy (false for an SPS server)
+	PathwaysWorkloadEnabled       bool   // pathways-head runs the user's workload (false for headless and SPS)
+	PathwaysRMEnabled             bool   // pathways-head runs pathways-rm (false for an SPS client)
+	PathwaysWorkersEnabled        bool   // the JobSet has TPU workers (false for an SPS client)
+	PathwaysRMAddress             string // remote resource manager for the proxy (SPS client); empty means the local head
+	ExclusiveTopologyAnnotation   string
+	Verbose                       bool
+	Env                           EnvVars
+	PathwaysProxyEnv              EnvVars
+	PathwaysServerEnv             EnvVars
+	PathwaysWorkerEnv             EnvVars
+	PathwaysSidecarEnv            EnvVars
+	IsTPU                         bool
+	TPUCommPortEnabled            bool
+	IsGPU                         bool
+	GKEMTCEnabled                 bool
+	GKEMTCRamdiskDirectory        string
+	MLDiagnosticsEnabled          bool
+	TelemetryCollectorImage       string
+	TelemetryCollectorPort        int
+	Subdomain                     string
+	baseBlocks                    map[string]*yamltemplate.Template
+}
+
+// SetBaseBlocks binds the parsed base.tmpl blocks used by RenderBlock.
+func (d *JobSetTemplateData) SetBaseBlocks(blocks map[string]*yamltemplate.Template) {
+	d.baseBlocks = blocks
+}
+
+type limitRangeSummary struct {
+	known       bool
+	defaults    map[corev1.ResourceName]bool
+	defaultReqs map[corev1.ResourceName]bool
+}
+
+type quotaRequirementCheck struct {
+	hardKey      corev1.ResourceName
+	resName      corev1.ResourceName
+	requireLimit bool
 }

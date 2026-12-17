@@ -52,12 +52,12 @@ var (
 
 func templateFuncs() yamltemplate.FuncMap {
 	return yamltemplate.FuncMap{
-		"reindent": ReindentYAML,
+		"reindent": reindentYAML,
 	}
 }
 
-// ReindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
-func ReindentYAML(indent int, s string) string {
+// reindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
+func reindentYAML(indent int, s string) string {
 	lines := strings.Split(strings.Trim(s, "\n"), "\n")
 	minIndent := -1
 	for _, line := range lines {
@@ -129,11 +129,7 @@ func readTemplateBytes(customDir, name string, quiet bool) (data []byte, isCusto
 	return data, false, err
 }
 
-// ParseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
-func ParseYAMLTemplate(customDir, name string) (*yamltemplate.Template, error) {
-	return parseYAMLTemplate(customDir, name, false)
-}
-
+// parseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
 func parseYAMLTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, error) {
 	data, _, err := readTemplateBytes(customDir, name, quiet)
 	if err != nil {

@@ -126,7 +126,7 @@ func (g *GKEOrchestrator) buildMachineTypeCap(mt *compute.MachineType, machineTy
 	count, accelType, isTPU := config.ResolveAcceleratorInfo(mt, machineType)
 	if count > 0 {
 		if isTPU {
-			mapped := g.GenerateGKENodeSelectorLabel(machineType)
+			mapped := k8s.GenerateGKENodeSelectorLabel(machineType)
 			if accelType == "" || (mapped != "" && !strings.EqualFold(mapped, machineType)) {
 				accelType = mapped
 			}
@@ -214,11 +214,7 @@ const (
 )
 
 func warnFractionalCPUOptions(machineType, cpuReq, memReq string, gcsFuseEnabled bool, effectiveCPUs, memoryMb int) {
-	if cpuReq == "" {
-		logging.Warn("--memory is set without --cpu; pods on shared CPU nodes receive minimal CPU share when sibling pods are busy; consider setting --cpu as well")
-	} else if memReq == "" {
-		logging.Warn("--cpu is set without --memory; pods on shared CPU nodes have no memory reservation and are prioritized for OOM eviction; consider setting --memory as well")
-	}
+	k8s.WarnUnpairedCPUMemory(cpuReq, memReq)
 	if !gcsFuseEnabled {
 		return
 	}
@@ -243,6 +239,65 @@ func warnGCSFuseCPUHeadroom(machineType, cpuReq string, effectiveCPUs int) {
 	}
 }
 
+const gkeEvictionMemoryMiB int64 = 100
+
+// calculateAllocatableMemoryBytes estimates GKE allocatable memory using tiered system reservations plus 100 MiB eviction headroom.
+func calculateAllocatableMemoryBytes(memoryMb int) int64 {
+	if memoryMb <= 0 {
+		return 0
+	}
+	totalBytes := int64(memoryMb) * k8s.MiBBytes
+	evictionBytes := gkeEvictionMemoryMiB * k8s.MiBBytes
+	if memoryMb < 1024 {
+		return max(0, totalBytes-255*k8s.MiBBytes-evictionBytes)
+	}
+	var reserveBytes int64
+	tiers := []struct {
+		spanMiB int64
+		pct     int64
+	}{
+		{4096, 25},   // first 4 GiB: 25%
+		{4096, 20},   // next 4 GiB (4..8 GiB): 20%
+		{8192, 10},   // next 8 GiB (8..16 GiB): 10%
+		{114688, 6},  // next 112 GiB (16..128 GiB): 6%
+		{1 << 60, 2}, // above 128 GiB: 2%
+	}
+	remaining := int64(memoryMb)
+	for _, tier := range tiers {
+		if remaining <= 0 {
+			break
+		}
+		chunk := min(remaining, tier.spanMiB)
+		reserveBytes += (chunk * k8s.MiBBytes * tier.pct) / 100
+		remaining -= chunk
+	}
+	return max(0, totalBytes-reserveBytes-evictionBytes)
+}
+
+// calculateMaxAllocatableMemoryBytes returns the GKE 1.37.2+ upper-bound allocatable memory.
+func calculateMaxAllocatableMemoryBytes(memoryMb int) int64 {
+	legacy := calculateAllocatableMemoryBytes(memoryMb)
+	if memoryMb < 1024 {
+		return legacy
+	}
+	// Min GKE 1.37.2+ reserve: 15Mi*8 (min max-pods) + 500Mi (COS) + 100Mi eviction.
+	const minGKE137ReserveMiB = 15*8 + 500 + gkeEvictionMemoryMiB
+	totalBytes := int64(memoryMb) * k8s.MiBBytes
+	return max(legacy, totalBytes-minGKE137ReserveMiB*k8s.MiBBytes)
+}
+
+// calculateMaxAllocatableCPUMilli returns the GKE 1.37.2+ upper-bound allocatable CPU (1000m reserve cap).
+func calculateMaxAllocatableCPUMilli(vCPUs int) int64 {
+	if vCPUs <= 0 {
+		return 0
+	}
+	legacy := k8s.CalculateAllocatableCPUMilli(vCPUs)
+	if vCPUs <= 1 {
+		return legacy
+	}
+	return max(legacy, int64(vCPUs)*1000-1000)
+}
+
 func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
 	if memReq == "" || memoryMb <= 0 {
 		return
@@ -251,7 +306,7 @@ func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
 	if err != nil {
 		return
 	}
-	allocBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
+	allocBytes := calculateAllocatableMemoryBytes(memoryMb)
 	if allocBytes <= gcsFuseMemoryBytes {
 		logging.Warn("--memory %s on machine type %s (pre-GKE 1.37.2 tiered allocatable memory estimate %s) leaves less than %dMi for the GKE GCS FUSE CSI sidecar; pods may stay Pending unless you use a larger --compute-type or add the gke-gcsfuse/memory-request pod annotation under pod_template in a custom base.tmpl (--gke-custom-templates-path)", memReq, machineType, k8s.FormatAllocatableMemory(allocBytes), gcsFuseMemoryMiB)
 		return
@@ -264,12 +319,6 @@ func warnGCSFuseMemoryHeadroom(machineType, memReq string, memoryMb int) {
 }
 
 func (g *GKEOrchestrator) calculatePlatformResourceLimits(opts k8s.ManifestOptions, profile k8s.JobProfile) (cpu, mem, gpu, tpu string, err error) {
-	if g.mode == orchestrator.TypeK8s {
-		if profile.IsCPUMachine {
-			return k8s.CalculateK8sCPUResourceLimit(profile), "", "", "", nil
-		}
-		return g.client.CalculateK8sMachineResourceLimits(opts, profile)
-	}
 	if profile.IsCPUMachine {
 		machineType := opts.MachineType
 		if machineType == "" {
@@ -284,7 +333,7 @@ func (g *GKEOrchestrator) calculatePlatformResourceLimits(opts k8s.ManifestOptio
 		cpuMilli := k8s.CalculateFullNodeCPURequestMilli(vCPUs, sidecarCPUMilli)
 		return fmt.Sprintf("%dm", cpuMilli), "", "", "", nil
 	}
-	return g.calculateGCPMachineResourceLimits(opts, g.client.GenerateGKENodeSelectorLabel(opts.ComputeType))
+	return g.calculateGCPMachineResourceLimits(opts, k8s.GenerateGKENodeSelectorLabel(opts.ComputeType))
 }
 
 func (g *GKEOrchestrator) calculateResourceLimits(opts k8s.ManifestOptions, profile k8s.JobProfile) (cpu, mem, gpu, tpu string, err error) {
@@ -292,15 +341,9 @@ func (g *GKEOrchestrator) calculateResourceLimits(opts k8s.ManifestOptions, prof
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("cluster resolution failed for %s: %w", opts.ComputeType, err)
 	}
-	if opts.ParallelContainers > 1 && tpuLim != "" {
-		tpuInt, err := strconv.Atoi(tpuLim)
-		if err != nil {
-			return "", "", "", "", fmt.Errorf("failed to parse tpu limit %q: %w", tpuLim, err)
-		}
-		if tpuInt < opts.ParallelContainers || tpuInt%opts.ParallelContainers != 0 {
-			return "", "", "", "", fmt.Errorf("TPU chip count %d cannot be evenly split across %d parallel containers", tpuInt, opts.ParallelContainers)
-		}
-		tpuLim = strconv.Itoa(tpuInt / opts.ParallelContainers)
+	tpuLim, err = k8s.SplitParallelTPULimit(tpuLim, opts.ParallelContainers)
+	if err != nil {
+		return "", "", "", "", err
 	}
 	return cpuLim, memLim, gpuLim, tpuLim, nil
 }
@@ -550,18 +593,11 @@ func (g *GKEOrchestrator) resolveGPUPlacementPolicy(job *orchestrator.JobDefinit
 }
 
 func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
-	if g.mode == orchestrator.TypeK8s {
-		return g.client.ResolveK8sHardwareWithCPUValidation(job)
-	}
-	return g.resolveGKEHardware(job)
-}
-
-func (g *GKEOrchestrator) resolveGKEHardware(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
 	if job.ComputeType == "" {
 		return k8s.JobProfile{}, false, false, nil
 	}
 
-	hasComputeClass := strings.TrimSpace(job.NodeConstraint[computeClassLabel]) != ""
+	hasComputeClass := strings.TrimSpace(job.NodeConstraint[k8s.ComputeClassLabel]) != ""
 	machineName, err := g.resolveJobMachineType(job.ComputeType, job.GKENAPProvisioning, job.GKENAPReservation, hasComputeClass)
 	if err != nil {
 		return k8s.JobProfile{}, false, false, err
@@ -733,8 +769,7 @@ func (g *GKEOrchestrator) determineIfCPUMachine(computeType, machineType, cluste
 	}, nil
 }
 
-// validateGKETPUNumNodes rejects --num-nodes on GKE TPU jobs before any cluster access or add-on prompts. In k8s
-// mode the equivalent check runs after node discovery, since custom TPU pools are only identifiable from inventory.
+// validateGKETPUNumNodes rejects --num-nodes on GKE TPU jobs before any cluster access or add-on prompts.
 func validateGKETPUNumNodes(job orchestrator.JobDefinition) error {
 	if !job.NumNodesSpecified {
 		return nil
@@ -768,7 +803,7 @@ func (g *GKEOrchestrator) resolveShorthandFromCluster(computeType, defaultMachin
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(computeType)), "tpu-") {
 		return "", fmt.Errorf("compute type %q is an accelerator label, not a shorthand", computeType)
 	}
-	prefix := strings.Split(computeType, "-")[0]
+	prefix, _, _ := strings.Cut(computeType, "-")
 	candidates := config.GetCandidatesForShorthand(prefix)
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("compute type %q is not a known shorthand and could not be resolved", computeType)
@@ -886,7 +921,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 	}
 
 	logging.Info("Auto-discovering Topology for %s...", job.MachineType)
-	accelLabel := g.GenerateGKENodeSelectorLabel(job.MachineType)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(job.MachineType)
 	topologies, err := g.queryDiscoveredTopologies(accelLabel, job.MachineType)
 	if err != nil {
 		return "", false, err
@@ -899,7 +934,7 @@ func (g *GKEOrchestrator) resolveTopology(job *orchestrator.JobDefinition) (stri
 		// We ignore the error and fall back to resolving without size restriction.
 		requestedChips, _ = strconv.Atoi(parts[1])
 	}
-	res, err := g.selectTopology(normTopo, topologies, job.MachineType, requestedChips)
+	res, err := g.selectTopology(normTopo, topologies, requestedChips)
 	if err == nil {
 		g.topologyCache[cacheKey] = cachedTopology{topology: res, isDynamicSlicing: false}
 	}
@@ -922,7 +957,7 @@ func calculateChipsFromTopology(topology string) int {
 	return chips
 }
 
-func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string]bool, accelType string, requestedChips int) (string, error) {
+func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string]bool, requestedChips int) (string, error) {
 	if len(topologies) == 0 {
 		if requested != "" {
 			logging.Info("Warning: No active topologies discovered from Kueue or Nodes. Fast-tracking provided topology: %s", requested)
@@ -932,7 +967,7 @@ func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string
 	}
 
 	if requested != "" {
-		if err := g.validateRequestedTopology(requested, topologies, accelType); err != nil {
+		if err := g.validateRequestedTopology(requested, topologies); err != nil {
 			return "", err
 		}
 		return requested, nil
@@ -960,7 +995,7 @@ func (g *GKEOrchestrator) selectTopology(requested string, topologies map[string
 	return uniqueTops[0], nil
 }
 
-func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies map[string]bool, accelType string) error {
+func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies map[string]bool) error {
 	if topologies[requested] {
 		logging.Info("Validated provided Topology: %s", requested)
 		return nil
@@ -972,7 +1007,7 @@ func (g *GKEOrchestrator) validateRequestedTopology(requested string, topologies
 	}
 
 	for t := range topologies {
-		fit, err := config.CheckTopologyContainment(requested, t, accelType)
+		fit, err := config.CheckTopologyContainment(requested, t)
 		if err != nil {
 			return fmt.Errorf("failed to check topology containment: %w", err)
 		}
@@ -1149,7 +1184,7 @@ func validateCPURequestBound(machineType, cpuReq string, effectiveCPUs int) erro
 		return nil
 	}
 	legacyMilli := k8s.CalculateAllocatableCPUMilli(effectiveCPUs)
-	maxMilli := k8s.CalculateMaxAllocatableCPUMilli(effectiveCPUs)
+	maxMilli := calculateMaxAllocatableCPUMilli(effectiveCPUs)
 	maxQty := resource.NewMilliQuantity(maxMilli, resource.DecimalSI)
 	unit := "effective vCPUs"
 	if effectiveCPUs == 1 {
@@ -1180,8 +1215,8 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	if memoryMb <= 0 {
 		return nil
 	}
-	legacyBytes := k8s.CalculateAllocatableMemoryBytes(memoryMb)
-	maxBytes := k8s.CalculateMaxAllocatableMemoryBytes(memoryMb)
+	legacyBytes := calculateAllocatableMemoryBytes(memoryMb)
+	maxBytes := calculateMaxAllocatableMemoryBytes(memoryMb)
 	maxQty := resource.NewQuantity(maxBytes, resource.BinarySI)
 	if qty.Cmp(*maxQty) > 0 {
 		allocDesc := k8s.FormatAllocatableMemory(maxBytes)
@@ -1193,7 +1228,7 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 	}
 	legacyQty := resource.NewQuantity(legacyBytes, resource.BinarySI)
 	if qty.Cmp(*legacyQty) > 0 {
-		const defaultMaxPodsReserveMiB = 15*110 + 500 + k8s.GKEEvictionMemoryMiB
+		const defaultMaxPodsReserveMiB = 15*110 + 500 + gkeEvictionMemoryMiB
 		defaultPodsBytes := max(legacyBytes, int64(memoryMb)*k8s.MiBBytes-defaultMaxPodsReserveMiB*k8s.MiBBytes)
 		podDensityHint := "higher max-pods-per-node"
 		if qty.Cmp(*resource.NewQuantity(defaultPodsBytes, resource.BinarySI)) > 0 {
@@ -1206,7 +1241,7 @@ func validateMemoryRequestBound(machineType, memReq string, memoryMb int) error 
 
 func (g *GKEOrchestrator) resolveParallelContainerCount(job orchestrator.JobDefinition) int {
 	mt := strings.ToLower(strings.TrimSpace(job.MachineType))
-	if g.mode == orchestrator.TypeK8s || !job.UseParallelContainers || job.IsPathwaysJob || !strings.Contains(mt, "tpu7x") {
+	if !job.UseParallelContainers || job.IsPathwaysJob || !strings.Contains(mt, "tpu7x") {
 		return 1
 	}
 	if chips := config.AcceleratorsPerVM(mt); chips >= 2 && chips%2 == 0 {

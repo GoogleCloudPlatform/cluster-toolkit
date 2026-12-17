@@ -26,7 +26,6 @@ import (
 
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
-	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,7 +38,7 @@ func dynamicSlicingCacheKey(computeType, topology, namespace, queueName string) 
 }
 
 func (g *GKEOrchestrator) verifyDynamicSlicingActive(computeType, machineType, topology, location, projectID, queueName string) (bool, error) {
-	if g.mode == orchestrator.TypeK8s || !config.IsTPU(computeType) {
+	if !config.IsTPU(computeType) {
 		return false, nil
 	}
 
@@ -112,9 +111,6 @@ func (g *GKEOrchestrator) checkDynamicSlicingPreconditions(requestedMachineName 
 }
 
 func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string) (bool, error) {
-	if g.mode == orchestrator.TypeK8s {
-		return false, nil
-	}
 	if !config.IsTPU(machineType) {
 		return false, nil
 	}
@@ -143,14 +139,14 @@ func (g *GKEOrchestrator) verifyStaticSlicingActive(machineType, topology string
 		return false, nil
 	}
 
-	accelLabel := g.GenerateGKENodeSelectorLabel(machineType)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(machineType)
 	discoveredTopologies, err := g.queryDiscoveredTopologies(accelLabel, machineType)
 	if err != nil {
 		return false, fmt.Errorf("failed to discover topologies for static sub-slicing check: %w", err)
 	}
 
 	for t := range discoveredTopologies {
-		fits, err := config.CheckTopologyContainment(topology, t, machineType)
+		fits, err := config.CheckTopologyContainment(topology, t)
 		if err != nil {
 			return false, err
 		}
@@ -209,7 +205,7 @@ func classifyQueueSlicingReadErr(err error, target string) error {
 func (g *GKEOrchestrator) evaluateClusterQueueDynamicSlicing(kc k8s.KubeClient, cqObj *unstructured.Unstructured, requestedMachineName string) (active, decided bool, err error) {
 	entries := clusterQueueACEntries(cqObj)
 	tpuFlavors, hasRGs := clusterQueueTPUFlavors(cqObj)
-	accelLabel := g.GenerateGKENodeSelectorLabel(requestedMachineName)
+	accelLabel := k8s.GenerateGKENodeSelectorLabel(requestedMachineName)
 	sawInactiveMatch := false
 	sawUndecided := false
 

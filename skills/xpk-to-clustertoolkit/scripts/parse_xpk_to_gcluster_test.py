@@ -497,12 +497,12 @@ class ParseXpkToGclusterTest(unittest.TestCase):
       self.assertIn("gcluster job submit --name job2", printed)
 
   def test_hardware_go_static_tables_golden(self):
-    """Verifies embedded Python tables match pkg/config/machine_mappings.json and pkg/config/hardware.go."""
+    """Verifies embedded Python tables match pkg/hardware/machine_mappings.json and pkg/hardware/hardware.go."""
     cur_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = None
     candidate = cur_dir
     while candidate != os.path.dirname(candidate):
-      check_path = os.path.join(candidate, "pkg", "config", "hardware.go")
+      check_path = os.path.join(candidate, "pkg", "hardware", "hardware.go")
       if os.path.exists(check_path):
         repo_root = candidate
         break
@@ -511,9 +511,9 @@ class ParseXpkToGclusterTest(unittest.TestCase):
     if not repo_root:
       self.skipTest(f"hardware.go not found relative to {cur_dir}")
 
-    hw_path = os.path.join(repo_root, "pkg", "config", "hardware.go")
+    hw_path = os.path.join(repo_root, "pkg", "hardware", "hardware.go")
     mappings_path = os.path.join(
-        repo_root, "pkg", "config", "machine_mappings.json"
+        repo_root, "pkg", "hardware", "machine_mappings.json"
     )
 
     with open(mappings_path, "r", encoding="utf-8") as f:
@@ -530,7 +530,7 @@ class ParseXpkToGclusterTest(unittest.TestCase):
         parse_xpk_to_gcluster.STATIC_ACCELERATOR_SHORTHAND_MAP,
         json_shorthands,
         "STATIC_ACCELERATOR_SHORTHAND_MAP does not match"
-        " pkg/config/machine_mappings.json accelerator_shorthand_map",
+        " pkg/hardware/machine_mappings.json accelerator_shorthand_map",
     )
 
     with open(hw_path, "r", encoding="utf-8") as f:
@@ -555,7 +555,7 @@ class ParseXpkToGclusterTest(unittest.TestCase):
     self.assertEqual(
         parse_xpk_to_gcluster.COMMON_3D_TOPOLOGIES,
         go_3d,
-        "COMMON_3D_TOPOLOGIES does not match pkg/config/hardware.go"
+        "COMMON_3D_TOPOLOGIES does not match pkg/hardware/hardware.go"
         " common3DTopologies",
     )
 
@@ -578,7 +578,7 @@ class ParseXpkToGclusterTest(unittest.TestCase):
     self.assertEqual(
         parse_xpk_to_gcluster.ALLOWED_2D_TOPOLOGIES,
         go_2d,
-        "ALLOWED_2D_TOPOLOGIES does not match pkg/config/hardware.go"
+        "ALLOWED_2D_TOPOLOGIES does not match pkg/hardware/hardware.go"
         " allowed2DTopologies",
     )
 

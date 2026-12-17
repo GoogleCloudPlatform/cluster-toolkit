@@ -238,11 +238,10 @@ func activeWorkloadImages(job orchestrator.JobDefinition, fullImageName, telemet
 	return images
 }
 
-// ambientTelemetryImage returns GCLUSTER_TELEMETRY_IMAGE unless --ml-diagnostics-image was given explicitly
-// (an explicit empty value opts out of the environment default, mirroring --image-pull-secret="").
-func ambientTelemetryImage(job orchestrator.JobDefinition) string {
-	if job.MLDiagnosticsImageSpecified {
-		return ""
-	}
-	return k8s.TelemetryImageFromEnv()
+// resolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value
+// attaches none), otherwise the dockerconfigjson secrets in the target namespace matching the workload's images
+// (including the ML Diagnostics telemetry sidecar image when sidecar injection is active).
+// An unavailable API client or an RBAC denial degrades to no secrets; a namespace that cannot be resolved is an error.
+func (g *GKEOrchestrator) resolveImagePullSecrets(job orchestrator.JobDefinition, fullImageName, telemetryImage string) (string, error) {
+	return g.client.ResolveImagePullSecrets(job, activeWorkloadImages(job, fullImageName, telemetryImage))
 }

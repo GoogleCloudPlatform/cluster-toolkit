@@ -21,10 +21,11 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -227,11 +228,7 @@ func (c *Client) logNodeCounts(w io.Writer) {
 	totalNodesPerPool, healthyNodesPerPool := countNodes(nodeList)
 
 	// Sort keys for deterministic output
-	var pools []string
-	for k := range totalNodesPerPool {
-		pools = append(pools, k)
-	}
-	sort.Strings(pools)
+	pools := slices.Sorted(maps.Keys(totalNodesPerPool))
 
 	outputStr := "Output:\n"
 	outputStr += "Node Pool Node Counts:\n"
@@ -504,8 +501,8 @@ func createFallbackInspectFile(clusterSegment, timestamp, defaultSuffix, fileNam
 	return nil, "", fmt.Errorf("failed to create log file %s (and fallback locations ~/.gcluster/logs and %s: %v): %w", cwdPath, os.TempDir(), tmpErr, cwdErr)
 }
 
-// VerifyClusterReachable probes c.KubeContext and returns an error for auth or connectivity failures.
-func (c *Client) VerifyClusterReachable() error {
+// verifyClusterReachable probes c.KubeContext and returns an error for auth or connectivity failures.
+func (c *Client) verifyClusterReachable() error {
 	outcome, stderr := c.ProbeContext(c.KubeContext)
 	detail := FirstLine(stderr)
 	switch outcome {

@@ -131,6 +131,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 		c.Namespace = "ml"
 		c.Guidance = Guidance{
 			WorkloadConsoleURL: func(cluster, loc, proj, _, wl string) string {
@@ -156,6 +157,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 		})
 		c := newMockedTestClient(mockExec)
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
+		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 		c.Namespace = "ml"
 		c.KubeContext = "dev-ctx"
 		snap, restore := logging.CaptureForTesting(t)
@@ -211,29 +213,6 @@ func TestAwaitWorkloadDirect_Tier2AndTier3(t *testing.T) {
 			t.Fatalf("awaitWorkloadDirect(Failed) err = %v, want Failed error", err)
 		}
 	})
-}
-
-func TestAwaitUnqueuedKueueClusterAndTypeK8sPreflight(t *testing.T) {
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get jobsets.jobset.x-k8s.io uq-job -n ml": {
-			{ExitCode: 1, Stderr: "Unable to connect to the server: temporary network blip"},
-			{ExitCode: 0, Stdout: "Completed\t\tmain\n1 1\tw"},
-		},
-	})
-	origSleep := directAwaitSleep
-	directAwaitSleep = func(time.Duration) {}
-	t.Cleanup(func() { directAwaitSleep = origSleep })
-
-	orc := newMockedTestClient(mockExec)
-	orc.Namespace = "ml"
-	orc.DynClient = &k8stest.MockDynamicClient{}
-	orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
-	if err := orc.AwaitCompletion("uq-job", "clus", "", "", "5s", false); err != nil {
-		t.Fatalf("awaitJobCompletion(unqueued with transient blip) err = %v, want nil", err)
-	}
-	if dur, err := parseDirectAwaitTimeout("-1s"); err != nil || dur != maxDirectAwaitTimeout {
-		t.Errorf("parseDirectAwaitTimeout(-1s) = (%v, %v), want (%v, nil)", dur, err, maxDirectAwaitTimeout)
-	}
 }
 
 func TestAwaitTimeoutZeroAndQueuedTier3KueueAwait(t *testing.T) {
@@ -800,7 +779,7 @@ func TestGetJobStatus_FallbackAnd403Propagation(t *testing.T) {
 			o.DynClient = dyn
 			o.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
 		})
-		status, err := orc.GetJobStatus("tier3-job", false)
+		status, err := orc.getJobStatus("tier3-job", false)
 		if err != nil || status != "Succeeded" || jobSetListHits != 1 {
 			t.Fatalf("getJobStatus(NoMatch fallback) = (%q, %v, hits=%d), want (\"Succeeded\", nil, 1)", status, err, jobSetListHits)
 		}
@@ -819,7 +798,7 @@ func TestGetJobStatus_FallbackAnd403Propagation(t *testing.T) {
 			o.Namespace = "ml-ns"
 			o.DynClient = dyn
 		})
-		if _, err := orc.GetJobStatus("tier3-job", false); !apierrors.IsForbidden(err) {
+		if _, err := orc.getJobStatus("tier3-job", false); !apierrors.IsForbidden(err) {
 			t.Fatalf("getJobStatus(403) err = %v, want Forbidden", err)
 		}
 	})
@@ -971,14 +950,14 @@ func TestOrphanedTier3ServiceConflictAndBatchJobWorkloadLookup(t *testing.T) {
 		orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		orc.Namespace = "ml"
 		orc.SetDynamicClient(dyn)
-		st, err := orc.GetJobStatus("orphan-svc", false)
-		if err != nil || st != OrphanedTier3ServiceStatus {
-			t.Fatalf("GetJobStatus(orphaned Tier-3 Service) = (%q, %v), want (%q, nil)", st, err, OrphanedTier3ServiceStatus)
+		st, err := orc.getJobStatus("orphan-svc", false)
+		if err != nil || st != orphanedTier3ServiceStatus {
+			t.Fatalf("getJobStatus(orphaned Tier-3 Service) = (%q, %v), want (%q, nil)", st, err, orphanedTier3ServiceStatus)
 		}
 		if jobGets != 1 || svcGets != 1 {
 			t.Errorf("expected at most 1 query per GVR, got jobGets=%d svcGets=%d", jobGets, svcGets)
 		}
-		if _, err := orc.GetJobStatus("err-svc", false); err == nil || !strings.Contains(err.Error(), "apiserver timeout") {
+		if _, err := orc.getJobStatus("err-svc", false); err == nil || !strings.Contains(err.Error(), "apiserver timeout") {
 			t.Fatalf("getJobStatus(unexpected Service error) err = %v, want apiserver timeout", err)
 		}
 	})
@@ -1111,7 +1090,7 @@ func TestLookupJobSetConflict_GKEForbiddenFallbackAndNoKindMatch(t *testing.T) {
 			o.Namespace = "ml"
 			o.DynClient = dyn
 		})
-		status, err := orc.GetJobStatus("gke-js", false)
+		status, err := orc.getJobStatus("gke-js", false)
 		if err != nil || status != "Pending" {
 			t.Fatalf("getJobStatus(GKE 403 list -> namespaced get) = (%q, %v), want (Pending, nil)", status, err)
 		}
@@ -1139,7 +1118,7 @@ func TestLookupJobSetConflict_GKEForbiddenFallbackAndNoKindMatch(t *testing.T) {
 			o.Namespace = "ml"
 			o.DynClient = dyn
 		})
-		if _, err := orc.GetJobStatus("collide", false); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+		if _, err := orc.getJobStatus("collide", false); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 			t.Fatalf("getJobStatus(NoKindMatch + unowned batch Job) err = %v, want collision error", err)
 		}
 	})
@@ -1205,10 +1184,10 @@ func TestStrictTier3ConflictAgainstJobSetOwnedObjects(t *testing.T) {
 	orc.Namespace = "ml"
 	orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 	orc.SetDynamicClient(dyn)
-	if _, err := orc.GetJobStatus("train-main-0", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+	if _, err := orc.getJobStatus("train-main-0", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Errorf("strict Tier-3 must reject colliding JobSet-owned child Job, got %v", err)
 	}
-	if _, err := orc.GetJobStatus("train-svc", true); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
+	if _, err := orc.getJobStatus("train-svc", true); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
 		t.Errorf("strict Tier-3 must reject colliding JobSet-owned Service, got %v", err)
 	}
 }
@@ -1234,7 +1213,7 @@ func TestNamespacedMissingCRD404TriggersStrictBatchJobCheck(t *testing.T) {
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.Namespace = "ml"
 	orc.SetDynamicClient(dyn)
-	if _, err := orc.GetJobStatus("taken", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
+	if _, err := orc.getJobStatus("taken", true); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Errorf("namespaced missing-CRD 404 must run strict batch Job conflict check, got %v", err)
 	}
 }
@@ -1259,8 +1238,8 @@ func TestPodAggregatedStatusAndCrossNamespaceConflict(t *testing.T) {
 	if st, err := getPodAggregatedStatus(dyn, "ml", "j1"); err != nil || st != "Running" {
 		t.Errorf("getPodAggregatedStatus() = (%q, %v), want (Running, nil)", st, err)
 	}
-	if st, err := c.GetJobStatus("other-js", false); err != nil || st != "Suspended" {
-		t.Errorf("GetJobStatus(cross-ns) = (%q, %v), want (Suspended, nil)", st, err)
+	if st, err := c.getJobStatus("other-js", false); err != nil || st != "Suspended" {
+		t.Errorf("getJobStatus(cross-ns) = (%q, %v), want (Suspended, nil)", st, err)
 	}
 }
 
@@ -1334,9 +1313,6 @@ func TestResolveLogsSelector_MainOnlyTargetsMainReplicatedJob(t *testing.T) {
 }
 
 func TestFetchLogsWithRetry(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	const logsCmd = "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --max-log-requests=10 --tail=-1"
 	const eventsCmd = "kubectl get events -n default --field-selector=involvedObject.name=test-job,involvedObject.kind=JobSet,type=Warning"
@@ -1453,9 +1429,6 @@ func TestGetJobPodStreams(t *testing.T) {
 }
 
 func TestWaitForJobPods(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	stateQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1578,9 +1551,6 @@ func TestWaitForJobPods(t *testing.T) {
 }
 
 func TestGetJobLogs_LatePodCreationAndTerminalJobSet(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1630,9 +1600,6 @@ func TestGetJobLogs_LatePodCreationAndTerminalJobSet(t *testing.T) {
 }
 
 func TestGetJobLogs_InOrderStartupUsesExpectedPodCount(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
 	rank0Logs := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job,jobset.sigs.k8s.io/replicatedjob-name=pathways-head,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0 --max-log-requests=10 --tail=-1"
@@ -1659,9 +1626,6 @@ func TestGetJobLogs_InOrderStartupUsesExpectedPodCount(t *testing.T) {
 }
 
 func TestGetJobLogs_FollowRecountsStreamsAfterProbe(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	falseVal := false
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
@@ -1691,9 +1655,6 @@ func TestGetJobLogs_FollowRecountsStreamsAfterProbe(t *testing.T) {
 }
 
 func TestGetJobLogs_BatchedMultiContainerUsesSpecStreams(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	falseVal := false
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
@@ -1750,9 +1711,6 @@ func TestGetJobLogs_BatchedMultiContainerUsesSpecStreams(t *testing.T) {
 }
 
 func TestGetJobLogs_FollowProbesContainersBeforeStreaming(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
 	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
 	probe := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=10 --tail=1"
@@ -1805,9 +1763,6 @@ func TestGetJobLogs_FollowProbesContainersBeforeStreaming(t *testing.T) {
 }
 
 func TestFetchLogsWithRetry_SurfacesUnscheduledPodsAndEvents(t *testing.T) {
-	oldInterval := LogsRetryInterval
-	LogsRetryInterval = time.Millisecond
-	defer func() { LogsRetryInterval = oldInterval }()
 
 	const selector = "jobset.sigs.k8s.io/jobset-name=pw-job"
 	const logsCmd = "kubectl logs -n default -l " + selector + " --max-log-requests=10 --tail=-1"
@@ -2029,8 +1984,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: eventsJSON}},
 		})
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 
 		msg := orc.checkUnscheduledPods("ml", "wait-job", false)
 		for _, want := range []string{"wait-job-0 (Unschedulable:", "waiting for TPU capacity / gang completion", "Ready=False reason=NotCreated: waiting for partition", "Waiting for slice partition"} {
@@ -2049,8 +2004,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: `{"items":[]}`}},
 		})
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 
 		if msg := orc.checkUnscheduledPods("ml", "mix-job", false); !strings.Contains(msg, "mix-job-main-job-0") {
 			t.Errorf("mixed Running + Pending(empty PodScheduled) must surface pending slice diagnostics, got %q", msg)
@@ -2062,6 +2017,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		})
 		failOrc := newMockedTestClient(failExec)
 		failOrc.KubeContext = "tpu-slice-ctx"
+		failOrc.EnableTPUSliceProbe = true
 		if msg := failOrc.checkUnscheduledPods("ml", "fail-job", false); msg != "" {
 			t.Errorf("checkUnscheduledPods(Failed pod with unset PodScheduled) = %q, want empty", msg)
 		}
@@ -2075,6 +2031,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		})
 		pullOrc := newMockedTestClient(pullExec)
 		pullOrc.KubeContext = "tpu-slice-ctx"
+		pullOrc.EnableTPUSliceProbe = true
 		if msg := pullOrc.checkUnscheduledPods("ml", "pull-job", false); msg != "" {
 			t.Errorf("checkUnscheduledPods(Pending + PodScheduled=True) = %q, want empty", msg)
 		}
@@ -2084,9 +2041,6 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 	})
 
 	t.Run("wait_for_job_pods_logs_and_times_out_with_pending_slice_diagnostics", func(t *testing.T) {
-		origInterval := LogsRetryInterval
-		LogsRetryInterval = time.Millisecond
-		t.Cleanup(func() { LogsRetryInterval = origInterval })
 
 		sliceJSON := `{"items":[{"metadata":{"name":"pending-job-main-job-0","labels":{"tpu.google.com/owner-name":"pending-job-main-job-0","tpu.google.com/owner-namespace":"ml","tpu.google.com/owner-kind":"Job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
 		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
@@ -2111,8 +2065,8 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 		defer restore()
 
 		orc := newMockedTestClient(mockExec)
-		orc.KubeContext = "gke_test-project_us-central1-a_test-cluster"
 		orc.KubeContext = "tpu-slice-ctx"
+		orc.EnableTPUSliceProbe = true
 		orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 
 		_, _, _, err := orc.waitForJobPods("ml", "pending-job")
@@ -2129,7 +2083,7 @@ func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
 }
 
 func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
-	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, SkipTPUSliceProbe must prevent any
+	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, default EnableTPUSliceProbe=false must prevent any
 	// /apis/slice.tpu.google.com probe or TPU slice diagnostics in checkUnscheduledPods or waitForJobPods.
 	t.Setenv(LabelSchemeEnvVar, "tpu-slice")
 
@@ -2139,7 +2093,6 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":             {{ExitCode: 0, Stdout: ""}},
 		})
 		c := newMockedTestClient(mockExec)
-		c.SkipTPUSliceProbe = true
 		c.SetContext("gke_proj_us-central1_cluster")
 
 		msg := c.checkUnscheduledPods("ml", "gke-job", false)
@@ -2147,19 +2100,16 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			t.Errorf("checkUnscheduledPods() = %q, want pod unschedulable diagnostics", msg)
 		}
 		if strings.Contains(msg, "TPU slice") || strings.Contains(msg, "waiting for TPU capacity") {
-			t.Errorf("SkipTPUSliceProbe client must not emit TPU slice diagnostics, got:\n%s", msg)
+			t.Errorf("default client (EnableTPUSliceProbe=false) must not emit TPU slice diagnostics, got:\n%s", msg)
 		}
 		for _, call := range mockExec.Calls {
 			if strings.Contains(call, TPUSliceAPIGroupVersion) || strings.Contains(call, TPUSliceResource) {
-				t.Errorf("SkipTPUSliceProbe client unexpectedly queried TPU Slice API: %s", call)
+				t.Errorf("default client (EnableTPUSliceProbe=false) unexpectedly queried TPU Slice API: %s", call)
 			}
 		}
 	})
 
 	t.Run("waitForJobPods", func(t *testing.T) {
-		origInterval := LogsRetryInterval
-		LogsRetryInterval = time.Millisecond
-		t.Cleanup(func() { LogsRetryInterval = origInterval })
 
 		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
 		jobSetPolls := make([]shell.CommandResult, logsMaxAttempts)
@@ -2171,7 +2121,6 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			"kubectl get jobsets.jobset.x-k8s.io gke-pending -n ml":                jobSetPolls,
 		})
 		c := newMockedTestClient(mockExec)
-		c.SkipTPUSliceProbe = true
 		c.SetContext("gke_proj_us-central1_cluster")
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 
@@ -2180,12 +2129,45 @@ func TestWaitForJobPods_SkipsTPUSliceProbeWhenDisabled(t *testing.T) {
 			t.Fatal("waitForJobPods() = nil, want timeout error")
 		}
 		if strings.Contains(err.Error(), "TPU slice") {
-			t.Errorf("SkipTPUSliceProbe client must not report TPU slice error, got: %v", err)
+			t.Errorf("default client (EnableTPUSliceProbe=false) must not report TPU slice error, got: %v", err)
 		}
 		for _, call := range mockExec.Calls {
 			if strings.Contains(call, TPUSliceAPIGroupVersion) || strings.Contains(call, TPUSliceResource) {
-				t.Errorf("SkipTPUSliceProbe client unexpectedly queried TPU Slice API: %s", call)
+				t.Errorf("default client (EnableTPUSliceProbe=false) unexpectedly queried TPU Slice API: %s", call)
 			}
 		}
 	})
+}
+
+func TestLookupNamespacedJobSetConflict_MissingCRD404(t *testing.T) {
+	t.Parallel()
+	c := newTestClient()
+
+	// Real apiserver returns HTTP 404 StatusError with Details == nil when the JobSet CRD is absent.
+	missingCRDErr := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Reason:  metav1.StatusReasonNotFound,
+		Code:    404,
+		Message: "the server could not find the requested resource",
+	}}
+	dynMissingCRD := &k8stest.VersionTrackingDynamicClient{
+		GetByGVR: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+			return nil, missingCRDErr
+		},
+	}
+	status, noMatch, err := c.lookupNamespacedJobSetConflict(t.Context(), dynMissingCRD, "ml", "my-job", true)
+	if err != nil || status != "" || !noMatch {
+		t.Errorf("lookupNamespacedJobSetConflict(CRD 404 Details==nil) = (%q, noMatch=%v, %v), want (\"\", true, nil)", status, noMatch, err)
+	}
+
+	// Resource-level 404 carries Details != nil and must report noMatch == false.
+	dynMissingObj := &k8stest.VersionTrackingDynamicClient{
+		GetByGVR: func(schema.GroupVersionResource, string, string) (*unstructured.Unstructured, error) {
+			return nil, apierrors.NewNotFound(JobSetGVR.GroupResource(), "my-job")
+		},
+	}
+	status, noMatch, err = c.lookupNamespacedJobSetConflict(t.Context(), dynMissingObj, "ml", "my-job", true)
+	if err != nil || status != "" || noMatch {
+		t.Errorf("lookupNamespacedJobSetConflict(object 404 Details!=nil) = (%q, noMatch=%v, %v), want (\"\", false, nil)", status, noMatch, err)
+	}
 }

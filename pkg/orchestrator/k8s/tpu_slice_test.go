@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/shell"
 	"reflect"
 	"strings"
 	"testing"
@@ -53,8 +55,8 @@ func TestSliceInfo_IsSchedulable(t *testing.T) {
 		{name: "not_ready", s: SliceInfo{Ready: false, NodesLabeledKnown: true, NodesLabeled: true}, want: false},
 	}
 	for _, tc := range cases {
-		if got := tc.s.IsSchedulable(); got != tc.want {
-			t.Errorf("%s: IsSchedulable() = %v, want %v", tc.name, got, tc.want)
+		if got := tc.s.isSchedulable(); got != tc.want {
+			t.Errorf("%s: isSchedulable() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -92,9 +94,9 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 			"metadata": map[string]interface{}{
 				"name": "my-job-main-job-0",
 				"labels": map[string]interface{}{
-					TPUSliceOwnerNameLabel:      "my-job",
-					TPUSliceOwnerNamespaceLabel: "ml",
-					TPUSliceOwnerKindLabel:      "JobSet",
+					tpuSliceOwnerNameLabel:      "my-job",
+					tpuSliceOwnerNamespaceLabel: "ml",
+					tpuSliceOwnerKindLabel:      "JobSet",
 				},
 			},
 			"spec": map[string]interface{}{
@@ -114,8 +116,8 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 			"metadata": map[string]interface{}{
 				"name": "other-ns-slice",
 				"labels": map[string]interface{}{
-					TPUSliceOwnerNameLabel:      "my-job",
-					TPUSliceOwnerNamespaceLabel: "other-ns",
+					tpuSliceOwnerNameLabel:      "my-job",
+					tpuSliceOwnerNamespaceLabel: "other-ns",
 				},
 			},
 			"spec": map[string]interface{}{"type": "tpu7x", "topology": "2x2x1"},
@@ -136,7 +138,7 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 		},
 	}
 
-	got, err := listTPUSlicesByOwner(lister, "ml", "my-job", nil)
+	got, err := listTPUSlicesByOwner(lister, "ml", "my-job")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("listTPUSlicesByOwner() = (%+v, %v), want 1 slice", got, err)
 	}
@@ -147,6 +149,7 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 	wantSlice := SliceInfo{
 		Name:               "my-job-main-job-0",
 		TPUType:            "tpu7x",
+		MachineType:        "tpu7x-standard-4t",
 		Topology:           "2x2x1",
 		State:              "NotCreated",
 		Ready:              false,
@@ -157,6 +160,8 @@ func TestListTPUSlicesByOwner(t *testing.T) {
 		OwnerName:          "my-job",
 		OwnerNamespace:     "ml",
 		OwnerKind:          "JobSet",
+		NodesPerSlice:      1,
+		ChipsPerNode:       4,
 	}
 	if !reflect.DeepEqual(got[0], wantSlice) {
 		t.Errorf("parsed SliceInfo = %+v, want %+v", got[0], wantSlice)
@@ -170,10 +175,10 @@ func TestListTPUSlicesByOwner_InputValidation(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if _, err := listTPUSlicesByOwner(nil, "ml", "my-job", nil); err == nil {
+	if _, err := listTPUSlicesByOwner(nil, "ml", "my-job"); err == nil {
 		t.Errorf("listTPUSlicesByOwner(nil lister) = nil, want error")
 	}
-	if emptyGot, err := listTPUSlicesByOwner(lister, "ml", "   ", nil); err != nil || len(emptyGot) != 0 {
+	if emptyGot, err := listTPUSlicesByOwner(lister, "ml", "   "); err != nil || len(emptyGot) != 0 {
 		t.Errorf("listTPUSlicesByOwner(blank owner) = (%+v, %v), want (nil, nil)", emptyGot, err)
 	}
 }
@@ -185,9 +190,9 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			"metadata": map[string]interface{}{
 				"name": "alpha-job-main-job-0",
 				"labels": map[string]interface{}{
-					TPUSliceSchedulerOwnerNameLabel: "alpha-job",
-					TPUSliceSchedulerOwnerNSLabel:   "ml",
-					TPUSliceSchedulerOwnerKindLabel: "JobSet",
+					tpuSliceSchedulerOwnerNameLabel: "alpha-job",
+					tpuSliceSchedulerOwnerNSLabel:   "ml",
+					tpuSliceSchedulerOwnerKindLabel: "JobSet",
 				},
 			},
 			"spec": map[string]interface{}{"type": "tpu7x", "topology": "2x2x2"},
@@ -203,7 +208,7 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return []unstructured.Unstructured{alphaSlice}, nil
 		},
 	}
-	if got, err := listTPUSlicesByOwner(alphaLister, "ml", "alpha-job", nil); err != nil || len(got) != 1 || alphaCalls != 1 {
+	if got, err := listTPUSlicesByOwner(alphaLister, "ml", "alpha-job"); err != nil || len(got) != 1 || alphaCalls != 1 {
 		t.Fatalf("listTPUSlicesByOwner(v1alpha1) = (%+v, %v, calls=%d), want 1 slice in 1 call", got, err, alphaCalls)
 	}
 
@@ -215,7 +220,7 @@ func TestListTPUSlicesByOwner_DirectAlphaAndForbidden(t *testing.T) {
 			return nil, forbErr
 		},
 	}
-	if _, err := listTPUSlicesByOwner(forbLister, "ml", "my-job", nil); !errors.Is(err, forbErr) || calls != 1 {
+	if _, err := listTPUSlicesByOwner(forbLister, "ml", "my-job"); !errors.Is(err, forbErr) || calls != 1 {
 		t.Errorf("listTPUSlicesByOwner(403) = (%v, calls=%d), want 403 in 1 call", err, calls)
 	}
 }
@@ -246,9 +251,9 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	t.Parallel()
 	longOwner := strings.Repeat("w", 70)
 	annotJSON := `{"metadata":{"name":"s-annot","labels":{"slice-scheduler.tpu.google.com/owner-namespace":"ns-a","slice-scheduler.tpu.google.com/owner-kind":"JobSet"},"annotations":{"slice-scheduler.tpu.google.com/owner-name":"` + longOwner + `"}},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
-	parsed, err := ParseTPUSliceJSON(annotJSON, nil)
+	parsed, err := parseTPUSliceJSON(annotJSON)
 	if err != nil || parsed.OwnerName != longOwner || parsed.OwnerNamespace != "ns-a" || parsed.OwnerKind != "JobSet" {
-		t.Fatalf("ParseTPUSliceJSON(annotation owner-name) = (%+v, %v)", parsed, err)
+		t.Fatalf("parseTPUSliceJSON(annotation owner-name) = (%+v, %v)", parsed, err)
 	}
 	if matched := filterOwnedTPUSlices([]SliceInfo{parsed}, "ns-a", longOwner); len(matched) != 1 {
 		t.Errorf("filterOwnedTPUSlices(ns-a, longOwner) = %+v, want 1 match", matched)
@@ -258,9 +263,9 @@ func TestFilterOwnedTPUSlices_AnnotationOwnerIsolation(t *testing.T) {
 	}
 
 	allAnnotJSON := `{"metadata":{"name":"s-all-annot","annotations":{"tpu.google.com/owner-name":"train","tpu.google.com/owner-namespace":"ns-a","tpu.google.com/owner-kind":"JobSet"}},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
-	parsedAnnot, err := ParseTPUSliceJSON(allAnnotJSON, nil)
+	parsedAnnot, err := parseTPUSliceJSON(allAnnotJSON)
 	if err != nil || parsedAnnot.OwnerName != "train" || parsedAnnot.OwnerNamespace != "ns-a" || parsedAnnot.OwnerKind != "JobSet" {
-		t.Fatalf("ParseTPUSliceJSON(all-annotation owner) = (%+v, %v)", parsedAnnot, err)
+		t.Fatalf("parseTPUSliceJSON(all-annotation owner) = (%+v, %v)", parsedAnnot, err)
 	}
 	if matched := filterOwnedTPUSlices([]SliceInfo{parsedAnnot}, "ns-a", "train"); len(matched) != 1 {
 		t.Errorf("filterOwnedTPUSlices(ns-a, train) = %+v, want 1 match", matched)
@@ -319,7 +324,7 @@ func TestFormatSliceReadiness(t *testing.T) {
 func TestParseTPUSliceListJSON(t *testing.T) {
 	t.Parallel()
 	listJSON := `{"items":[null,{"metadata":{"name":"s2","deletionTimestamp":"2026-11-25T00:00:00Z"},"spec":{"type":"tpu7x","topology":"2x2x1"},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY","message":"synced"}]}},{"metadata":{"name":"s1"},"spec":{"type":"v6e","topology":"2x2","partitionIds":["p0"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}]}`
-	list, err := parseTPUSliceListJSON(listJSON, testHardwareResolver{})
+	list, err := parseTPUSliceListJSON(listJSON)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("parseTPUSliceListJSON = (%+v, %v), want 2 sorted non-null slices", list, err)
 	}
@@ -336,15 +341,15 @@ func TestParseTPUSliceListJSON(t *testing.T) {
 
 func TestParseTPUSliceListJSON_EdgeCases(t *testing.T) {
 	t.Parallel()
-	if emptyList, err := parseTPUSliceListJSON("  ", nil); err != nil || len(emptyList) != 0 {
+	if emptyList, err := parseTPUSliceListJSON("  "); err != nil || len(emptyList) != 0 {
 		t.Errorf("parseTPUSliceListJSON(empty) = (%+v, %v), want nil, nil", emptyList, err)
 	}
 	for _, bad := range []string{"{bad", "null"} {
-		if _, err := parseTPUSliceListJSON(bad, nil); err == nil {
+		if _, err := parseTPUSliceListJSON(bad); err == nil {
 			t.Errorf("parseTPUSliceListJSON(%q) = nil, want error", bad)
 		}
 	}
-	if unnamed, err := parseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`, nil); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
+	if unnamed, err := parseTPUSliceListJSON(`{"items":[{"metadata":{}},{"metadata":{"name":"s-ok"}}]}`); err != nil || len(unnamed) != 1 || unnamed[0].Name != "s-ok" {
 		t.Errorf("parseTPUSliceListJSON(unnamed item) = (%+v, %v), want [s-ok]", unnamed, err)
 	}
 }
@@ -352,13 +357,13 @@ func TestParseTPUSliceListJSON_EdgeCases(t *testing.T) {
 func TestParseTPUSliceJSON(t *testing.T) {
 	t.Parallel()
 	singleJSON := `{"metadata":{"name":"s3"},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`
-	single, err := ParseTPUSliceJSON(singleJSON, nil)
+	single, err := parseTPUSliceJSON(singleJSON)
 	if err != nil || single.Name != "s3" || single.TPUType != "tpu7x" || !single.Ready {
-		t.Fatalf("ParseTPUSliceJSON = (%+v, %v), want ready tpu7x slice s3", single, err)
+		t.Fatalf("parseTPUSliceJSON = (%+v, %v), want ready tpu7x slice s3", single, err)
 	}
 	for _, bad := range []string{"", "null", "{}", "{bad", `{"metadata":{}}`, `{"kind":"Status","status":"Failure"}`} {
-		if _, err := ParseTPUSliceJSON(bad, nil); err == nil {
-			t.Errorf("ParseTPUSliceJSON(%q) = nil, want error", bad)
+		if _, err := parseTPUSliceJSON(bad); err == nil {
+			t.Errorf("parseTPUSliceJSON(%q) = nil, want error", bad)
 		}
 	}
 }
@@ -417,8 +422,8 @@ func TestFilterSliceEventsJSON_ChronologicalCapAndAPIVersionFilter(t *testing.T)
 	}
 	out := filterSliceEventsJSON(string(raw), map[string]bool{"slice-a": true, "slice-b": true})
 	lines := strings.Split(out, "\n")
-	if len(lines) != MaxSliceEvents {
-		t.Fatalf("len(lines) = %d, want %d:\n%s", len(lines), MaxSliceEvents, out)
+	if len(lines) != maxSliceEvents {
+		t.Fatalf("len(lines) = %d, want %d:\n%s", len(lines), maxSliceEvents, out)
 	}
 	for _, forbid := range []string{"older-00", "older-01", "WrongGroup", "WrongKind"} {
 		if strings.Contains(out, forbid) {
@@ -473,13 +478,338 @@ func TestParseTPUSliceJSON_OmittedTopologyMultiHostFamilies(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		got, err := ParseTPUSliceJSON(tc.raw, testHardwareResolver{})
+		got, err := parseTPUSliceJSON(tc.raw)
 		if err != nil {
-			t.Fatalf("%s: ParseTPUSliceJSON err = %v", tc.name, err)
+			t.Fatalf("%s: parseTPUSliceJSON err = %v", tc.name, err)
 		}
 		if got.MachineType != tc.wantMachine || got.ChipsPerNode != tc.wantChips {
 			t.Errorf("%s: got (MachineType=%q, ChipsPerNode=%d), want (%q, %d)",
 				tc.name, got.MachineType, got.ChipsPerNode, tc.wantMachine, tc.wantChips)
 		}
+	}
+}
+
+func TestFetchWorkloadSlices_BatchJobStaticLookupAndIndividualFallback(t *testing.T) {
+	t.Run("batch_job_skips_cluster_list_and_uses_targeted_get", func(t *testing.T) {
+		sliceJSON := `{"metadata":{"name":"static-job-slice"},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p0"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`
+		batchJobJSON := `{"spec":{"template":{"spec":{"nodeSelector":{"tpu.google.com/slice-name":"static-job-slice"}}}}}`
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get job -n ml -o json " + KubectlReadTimeout + " -- shared-name":                     {{ExitCode: 0, Stdout: batchJobJSON}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- static-job-slice": {{ExitCode: 0, Stdout: sliceJSON}},
+		})
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "tpu-slice-ctx"
+
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "shared-name", true)
+		if len(staticNames) != 1 || staticNames[0] != "static-job-slice" || len(gotSlices) != 1 || gotSlices[0].Name != "static-job-slice" {
+			t.Fatalf("fetchWorkloadSlices(isBatchJob=true) = (%+v, %v), want static-job-slice only", gotSlices, staticNames)
+		}
+		for _, call := range mockExec.Calls {
+			if strings.HasSuffix(call, "get "+TPUSliceResource+" -o json "+KubectlReadTimeout) {
+				t.Errorf("batch/v1 Job must not run cluster-wide Slice LIST: %v", mockExec.Calls)
+			}
+		}
+	})
+
+	t.Run("batch_job_non_tpu_makes_zero_slice_calls", func(t *testing.T) {
+		cpuJobJSON := `{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}}}`
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get job -n ml -o json " + KubectlReadTimeout + " -- cpu-job": {{ExitCode: 0, Stdout: cpuJobJSON}},
+		})
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "tpu-slice-ctx"
+
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "cpu-job", true)
+		if len(gotSlices) != 0 || len(staticNames) != 0 {
+			t.Fatalf("fetchWorkloadSlices(non-TPU batch Job) = (%+v, %v), want nil, nil", gotSlices, staticNames)
+		}
+		if len(mockExec.Calls) != 1 {
+			t.Errorf("non-TPU batch Job must issue zero Slice API calls, got %v", mockExec.Calls)
+		}
+	})
+}
+
+func TestFetchWorkloadSlices_IndividualFallbackAndForbiddenFiltering(t *testing.T) {
+	t.Run("list_failure_falls_back_to_individual_get_and_short_circuits_on_403", func(t *testing.T) {
+		sliceJSON := `{"metadata":{"name":"s1"},"spec":{"type":"tpu7x","topology":"2x2x1","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"READY"}]}}`
+		jsJSON := `{"spec":{"replicatedJobs":[{"name":"main-job","template":{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"tpu.google.com/slice-name","operator":"In","values":["s1","s2","s3"]}]}]}}}}}}}}]}}`
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout:                       {{ExitCode: 1, Stderr: "list denied"}},
+			"kubectl get jobsets.jobset.x-k8s.io -n ml -o json " + KubectlReadTimeout + " -- fallback": {{ExitCode: 0, Stdout: jsJSON}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- s1":            {{ExitCode: 0, Stdout: sliceJSON}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- s2":            {{ExitCode: 1, Stderr: "Error from server (Forbidden): slices is forbidden"}},
+		})
+		orc := newMockedTestClient(mockExec)
+		orc.KubeContext = "tpu-slice-ctx"
+
+		gotSlices, staticNames := orc.fetchWorkloadSlices("ml", "fallback", false)
+		if len(staticNames) != 3 || len(gotSlices) != 1 || gotSlices[0].Name != "s1" {
+			t.Fatalf("fetchWorkloadSlices(individual fallback) = (%+v, %v), want [s1] + 3 names", gotSlices, staticNames)
+		}
+		for _, call := range mockExec.Calls {
+			if strings.HasSuffix(call, "-- s3") {
+				t.Errorf("fetchSlicesIndividually must short-circuit on 403 Forbidden and skip s3: %v", mockExec.Calls)
+			}
+		}
+	})
+
+	t.Run("individual_get_ignores_non_rbac_forbidden_strings", func(t *testing.T) {
+		s2JSON := `{"metadata":{"name":"s2"},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
+		s4JSON := `{"metadata":{"name":"s4"},"spec":{"type":"tpu7x","topology":"2x2x1"}}`
+		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- forbidden-slice": {{ExitCode: 1, Stderr: `Error from server (NotFound): slices.slice.tpu.google.com "forbidden-slice" not found`}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- s2":              {{ExitCode: 0, Stdout: s2JSON}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- spawn-fail":      {{ExitCode: -1, Stderr: "403 Forbidden"}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- proxy-html":      {{ExitCode: 1, Stderr: "<html><body>403 Forbidden</body></html>"}},
+			"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout + " -- s4":              {{ExitCode: 0, Stdout: s4JSON}},
+		})
+		orc := newMockedTestClient(mockExec)
+		got := orc.fetchSlicesIndividually([]string{"forbidden-slice", "s2", "spawn-fail", "proxy-html", "s4"})
+		if len(got) != 2 || got[0].Name != "s2" || got[1].Name != "s4" {
+			t.Fatalf("fetchSlicesIndividually(non-RBAC errors) = %+v, want [s2, s4]", got)
+		}
+	})
+}
+
+func TestFormatPendingSliceDiagnostics_AllReadyReturnsEmpty(t *testing.T) {
+	readySlicesJSON := `{"items":[` +
+		`{"metadata":{"name":"ready-job-main-job-0","labels":{"tpu.google.com/owner-name":"ready-job","tpu.google.com/owner-namespace":"ml"}},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p0"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"SliceReady"}]}},` +
+		`{"metadata":{"name":"ready-job-main-job-1","labels":{"tpu.google.com/owner-name":"ready-job","tpu.google.com/owner-namespace":"ml"}},"spec":{"type":"tpu7x","topology":"2x2x2","partitionIds":["p1"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"SliceReady"}]}}` +
+		`]}`
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"kubectl get --raw /apis/" + TPUSliceAPIGroupVersion:                 {{ExitCode: 0, Stdout: "{}"}},
+		"kubectl get " + TPUSliceResource + " -o json " + KubectlReadTimeout: {{ExitCode: 0, Stdout: readySlicesJSON}},
+	})
+	orc := newMockedTestClient(mockExec)
+	orc.KubeContext = "tpu-slice-ctx"
+	orc.EnableTPUSliceProbe = true
+
+	if msg := orc.formatSliceDiagnostics("ml", "ready-job", false, true); msg != "" {
+		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) = %q, want empty", msg)
+	}
+	if len(mockExec.Calls) != 2 {
+		t.Errorf("formatSliceDiagnostics(all slices Ready, onlyIfNotReady=true) calls = %v, want only API probe + slice list (no events query)", mockExec.Calls)
+	}
+}
+
+func TestHasTPUSliceAPI_RespectsEnvSchemeOverride(t *testing.T) {
+	for _, tc := range []struct {
+		scheme string
+		want   bool
+	}{
+		{scheme: "generic", want: false},
+		{scheme: "gke", want: false},
+		{scheme: "tpu-slice", want: true},
+	} {
+		t.Run(tc.scheme, func(t *testing.T) {
+			t.Setenv(LabelSchemeEnvVar, tc.scheme)
+			mockExec := k8stest.NewMockExecutor(nil)
+			orc := newMockedTestClient(mockExec)
+			orc.KubeContext = "tpu-slice-ctx"
+			orc.EnableTPUSliceProbe = true
+			if got := orc.hasTPUSliceAPI(); got != tc.want || len(mockExec.Calls) != 0 {
+				t.Errorf("hasTPUSliceAPI(override=%s) = (%v, calls=%v), want (%v, 0 calls)", tc.scheme, got, mockExec.Calls, tc.want)
+			}
+		})
+	}
+}
+
+func TestTPUSlice_ForbidsSchedulerSliceNameLabel(t *testing.T) {
+	contract := tpuSliceManifestContract{
+		WorkloadLabelsYAML: tpuSlicePrefixLabel + ": dyn-job",
+		PodLabelsYAML:      tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
+		CommPortEnabled:    true,
+		DynamicTPUSlice:    true,
+		SchedulerName:      tpuSliceSchedulerName,
+	}
+	jobSetWithSchedSliceName := `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: dyn-job
+  labels:
+    tpu.google.com/slice-prefix: dyn-job
+    slice-scheduler.tpu.google.com/slice-name: stolen-slice
+spec:
+  replicatedJobs:
+  - name: main-job
+    template:
+      spec:
+        template:
+          metadata:
+            labels:
+              tpu.google.com/type: tpu7x
+              tpu.google.com/topology: 2x2x1
+          spec:
+            schedulerName: slice-scheduler
+            containers:
+            - name: workload-container
+              ports:
+              - containerPort: 8471
+`
+	if err := validateTPUSliceManifest(jobSetWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceSchedulerNameLabel) {
+		t.Errorf("validateTPUSliceManifest(JobSet scheduler slice-name) err = %v, want %s error", err, tpuSliceSchedulerNameLabel)
+	}
+
+	podWithSchedSliceName := `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: dyn-job
+  labels:
+    tpu.google.com/slice-prefix: dyn-job
+spec:
+  replicatedJobs:
+  - name: main-job
+    template:
+      metadata:
+        labels:
+          tpu.google.com/type: tpu7x
+          tpu.google.com/topology: 2x2x1
+      spec:
+        template:
+          metadata:
+            labels:
+              tpu.google.com/type: tpu7x
+              tpu.google.com/topology: 2x2x1
+              slice-scheduler.tpu.google.com/slice-name: stolen-slice
+          spec:
+            schedulerName: slice-scheduler
+            containers:
+            - name: workload-container
+              ports:
+              - containerPort: 8471
+`
+	if err := validateTPUSliceManifest(podWithSchedSliceName, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceSchedulerNameLabel) {
+		t.Errorf("validateTPUSliceManifest(Pod scheduler slice-name) err = %v, want %s error", err, tpuSliceSchedulerNameLabel)
+	}
+}
+
+func TestTPUSlice_ForbidsSliceNameOnStaticReuseWorkloadMetadata(t *testing.T) {
+	staticContract := tpuSliceManifestContract{
+		PodLabelsYAML:   tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
+		CommPortEnabled: true,
+		DynamicTPUSlice: false,
+	}
+	for _, key := range []string{tpuSliceNameLabel, tpuSliceSchedulerNameLabel} {
+		jsManifest := fmt.Sprintf(`apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: static-job
+  labels:
+    %s: shared-slice
+spec:
+  replicatedJobs:
+  - name: main-job
+    template:
+      spec:
+        template:
+          metadata:
+            labels:
+              tpu.google.com/type: tpu7x
+              tpu.google.com/topology: 2x2x1
+          spec:
+            containers:
+            - name: workload-container
+              ports:
+              - containerPort: 8471
+`, key)
+		if err := validateTPUSliceManifest(jsManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("static JobSet with metadata.labels[%s] err = %v, want rejection", key, err)
+		}
+
+		batchJobManifest := fmt.Sprintf(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: static-batch
+  labels:
+    %s: shared-slice
+spec:
+  template:
+    metadata:
+      labels:
+        tpu.google.com/type: tpu7x
+        tpu.google.com/topology: 2x2x1
+    spec:
+      containers:
+      - name: workload-container
+        ports:
+        - containerPort: 8471
+`, key)
+		if err := validateTPUSliceManifest(batchJobManifest, staticContract, "hint"); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("static batch Job with metadata.labels[%s] err = %v, want rejection", key, err)
+		}
+	}
+}
+
+func TestTPUSlice_RejectsEmptyStringForbiddenLabelsAndAnnotations(t *testing.T) {
+	contract := tpuSliceManifestContract{
+		WorkloadLabelsYAML: tpuSlicePrefixLabel + ": dyn-job",
+		PodLabelsYAML:      tpuSliceTypeLabel + ": tpu7x\n" + tpuSliceTopologyLabel + ": 2x2x1",
+		CommPortEnabled:    true,
+		DynamicTPUSlice:    true,
+		SchedulerName:      tpuSliceSchedulerName,
+	}
+	emptySliceNameLabel := `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: dyn-job
+  labels:
+    tpu.google.com/slice-prefix: dyn-job
+    tpu.google.com/slice-name: ""
+spec:
+  replicatedJobs:
+  - name: main-job
+    template:
+      metadata:
+        labels:
+          tpu.google.com/type: tpu7x
+          tpu.google.com/topology: 2x2x1
+      spec:
+        template:
+          metadata:
+            labels:
+              tpu.google.com/type: tpu7x
+              tpu.google.com/topology: 2x2x1
+          spec:
+            schedulerName: slice-scheduler
+            containers:
+            - name: workload-container
+              ports:
+              - containerPort: 8471
+`
+	if err := validateTPUSliceManifest(emptySliceNameLabel, contract, "hint"); err == nil || !strings.Contains(err.Error(), tpuSliceNameLabel) {
+		t.Errorf("empty-value slice-name label err = %v, want rejection", err)
+	}
+
+	emptyExclusiveAnnot := `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: dyn-job
+  labels:
+    tpu.google.com/slice-prefix: dyn-job
+  annotations:
+    alpha.jobset.sigs.k8s.io/exclusive-topology: ""
+spec:
+  replicatedJobs:
+  - name: main-job
+    template:
+      metadata:
+        labels:
+          tpu.google.com/type: tpu7x
+          tpu.google.com/topology: 2x2x1
+      spec:
+        template:
+          metadata:
+            labels:
+              tpu.google.com/type: tpu7x
+              tpu.google.com/topology: 2x2x1
+          spec:
+            schedulerName: slice-scheduler
+            containers:
+            - name: workload-container
+              ports:
+              - containerPort: 8471
+`
+	if err := validateTPUSliceManifest(emptyExclusiveAnnot, contract, "hint"); err == nil || !strings.Contains(err.Error(), "exclusive-topology") {
+		t.Errorf("empty-value exclusive-topology annotation err = %v, want rejection", err)
 	}
 }

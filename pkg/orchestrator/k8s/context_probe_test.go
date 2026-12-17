@@ -98,7 +98,7 @@ func TestClassifyProbeFailure(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.stderr, func(t *testing.T) {
-			if got := ClassifyProbeFailure(tt.stderr); got != tt.want {
+			if got := classifyProbeFailure(tt.stderr); got != tt.want {
 				t.Errorf("classifyProbeFailure(%q) = %v, want %v", tt.stderr, got, tt.want)
 			}
 		})
@@ -373,7 +373,7 @@ func TestProbeContextInProcess_SetupAndExecErrors(t *testing.T) {
 	t.Run("invalid exec apiVersion returns probeAuth", func(t *testing.T) {
 		cfg := k8stest.KubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
 			APIVersion:      "client.authentication.k8s.io/v1alpha1",
-			Command:         GKEAuthPluginBinary,
+			Command:         "gke-gcloud-auth-plugin",
 			InteractiveMode: clientcmdapi.IfAvailableExecInteractiveMode,
 		}, k8stest.TestContext)
 		orc := newMockedTestClient(k8stest.NewExactExecutor(nil))
@@ -442,8 +442,8 @@ func TestProbeAuthPluginName_WindowsPath(t *testing.T) {
 	gotBase := probeAuthPluginName(&rest.Config{
 		ExecProvider: &clientcmdapi.ExecConfig{Command: `C:\Program Files\Google\Cloud SDK\bin\gke-gcloud-auth-plugin.exe`},
 	})
-	if gotBase != GKEAuthPluginBinary {
-		t.Errorf("probeAuthPluginName(Windows path) = %q, want %q", gotBase, GKEAuthPluginBinary)
+	if gotBase != "gke-gcloud-auth-plugin" {
+		t.Errorf("probeAuthPluginName(Windows path) = %q, want %q", gotBase, "gke-gcloud-auth-plugin")
 	}
 }
 

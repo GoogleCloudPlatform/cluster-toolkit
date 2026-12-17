@@ -960,7 +960,7 @@ func TestShouldUseDNSEndpoint(t *testing.T) {
 }
 
 func TestEndpointModeOrder_DNSOnlyOmitsIPFallback(t *testing.T) {
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.clusterDesc = gkeCluster{
 			Endpoint: testDNSHost,
 			ControlPlaneEndpointsConfig: &controlPlaneEndpointsConfig{
@@ -1208,85 +1208,6 @@ func TestConfigureKubectl_FailureClearsPinnedContext(t *testing.T) {
 	}
 }
 
-func TestRestConfig_PersistsRotatedOIDCTokensToKubeconfig(t *testing.T) {
-	freshPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":4102444800}`))
-	freshIDToken := "eyJhbGciOiJub25lIn0." + freshPayload + ".sig"
-
-	var idpURL string
-	idpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/.well-known/openid-configuration" {
-			_, _ = fmt.Fprintf(w, `{"issuer":%q,"token_endpoint":%q}`, idpURL, idpURL+"/token")
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"access_token":"acc-2","token_type":"Bearer","refresh_token":"rotated-rt-2","id_token":%q}`, freshIDToken)
-	}))
-	t.Cleanup(idpSrv.Close)
-	idpURL = idpSrv.URL
-
-	var gotBearer atomic.Value
-	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBearer.Store(r.Header.Get("Authorization"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
-	}))
-	t.Cleanup(apiSrv.Close)
-
-	idpCAPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idpSrv.Certificate().Raw})
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["oidc-clus"] = &clientcmdapi.Cluster{Server: apiSrv.URL, InsecureSkipTLSVerify: true}
-	cfg.AuthInfos["oidc-user"] = &clientcmdapi.AuthInfo{
-		AuthProvider: &clientcmdapi.AuthProviderConfig{
-			Name: "oidc",
-			Config: map[string]string{
-				"idp-issuer-url":                 idpSrv.URL,
-				"client-id":                      "test-client",
-				"refresh-token":                  "single-use-rt-1",
-				"idp-certificate-authority-data": base64.StdEncoding.EncodeToString(idpCAPEM),
-			},
-		},
-	}
-	cfg.Contexts["oidc-ctx"] = &clientcmdapi.Context{Cluster: "oidc-clus", AuthInfo: "oidc-user", Namespace: "ml-ns"}
-	cfg.CurrentContext = "oidc-ctx"
-
-	raw, err := clientcmd.Write(*cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kcFile := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(kcFile, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KUBECONFIG", kcFile)
-
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeK8s,
-		KubeContext: "oidc-ctx",
-		ClusterName: "oidc-clus",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.SetExecutor(k8stest.NewMockExecutor(nil))
-
-	if _, err := orc.ListJobs(orchestrator.ListOptions{ClusterName: "oidc-clus"}); err != nil {
-		t.Fatalf("ListJobs(OIDC) error = %v", err)
-	}
-	if got, _ := gotBearer.Load().(string); got != "Bearer "+freshIDToken {
-		t.Errorf("API Authorization header = %q, want %q", got, "Bearer "+freshIDToken)
-	}
-
-	persisted, err := clientcmd.LoadFromFile(kcFile)
-	if err != nil {
-		t.Fatalf("LoadFromFile(%s): %v", kcFile, err)
-	}
-	persistedCfg := persisted.AuthInfos["oidc-user"].AuthProvider.Config
-	if persistedCfg["refresh-token"] != "rotated-rt-2" || persistedCfg["id-token"] != freshIDToken {
-		t.Fatalf("persisted OIDC config = %v, want rotated refresh-token=\"rotated-rt-2\" and refreshed id-token", persistedCfg)
-	}
-}
-
 func TestConfigureKubectl_BlankContextNameIsNotReused(t *testing.T) {
 	if (kubeContextCheck{}).reusable() || (kubeContextCheck{contextName: "   "}).reusable() {
 		t.Fatal("expected blank/whitespace kubeContextCheck.reusable() to be false")
@@ -1462,300 +1383,27 @@ func TestRestoreNamespaceContext(t *testing.T) {
 	}
 }
 
-func newTypeK8sInspectMockExecutor() *k8stest.MockExecutor {
-	okDescribe := shell.CommandResult{ExitCode: 0, Stdout: "ok"}
-	okWorkloads := shell.CommandResult{ExitCode: 0, Stdout: `{"items":[]}`}
-	okLogs := shell.CommandResult{ExitCode: 0, Stdout: "controller ok"}
-	okPod := shell.CommandResult{ExitCode: 0, Stdout: "workload-container\n"}
-	okJobSet := shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\tworkload-container\n"}
-	return k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/kueue.x-k8s.io":  {{ExitCode: 0, Stdout: "{}"}},
-		"kubectl get --raw /apis/jobset.x-k8s.io": {{ExitCode: 0, Stdout: "{}"}},
-		"kubectl get nodes -o wide":               {{ExitCode: 0, Stdout: "NAME STATUS\n"}},
-		"kubectl get nodes -o json":               {{ExitCode: 0, Stdout: `{"items":[]}`}},
-		"kubectl get pods -n ml-ns":               {okPod, okPod, okPod},
-		"kubectl get jobsets -n ml-ns -o wide":    {{ExitCode: 0, Stdout: "NAME\n"}},
-		"kubectl get jobs -l gcluster.google.com/workload,!jobset.sigs.k8s.io/jobset-name": {{ExitCode: 0, Stdout: "NAME\n"}},
-		"kubectl get jobsets.jobset.x-k8s.io sample-job":                                   {okJobSet, okJobSet},
-		"kubectl describe ": {okDescribe, okDescribe, okDescribe, okDescribe, okDescribe},
-		"kubectl logs ":     {okLogs, okLogs, okLogs, okLogs},
-		"kubectl get crd topologies.kueue.x-k8s.io": {{ExitCode: 1, Stderr: "NotFound"}},
-		"kubectl get workloads ":                    {okWorkloads, okWorkloads, okWorkloads},
-	})
-}
-
-func TestTypeK8s_ZeroGCloudAcrossLifecycle(t *testing.T) {
-	var listHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		listHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["local-k8s"] = &clientcmdapi.Cluster{Server: srv.URL}
-	cfg.Contexts["k8s-ctx"] = &clientcmdapi.Context{Cluster: "local-k8s", Namespace: "ml-ns"}
-	cfg.CurrentContext = "k8s-ctx"
-
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeK8s,
-		KubeContext: "k8s-ctx",
-		ClusterName: "local-k8s",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator(TypeK8s) error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-
-	mockExec := newTypeK8sInspectMockExecutor()
-	orc.SetExecutor(mockExec)
-
-	if loc, err := orc.Initialize("local-k8s", "", ""); err != nil || loc != "" {
-		t.Fatalf("Initialize(TypeK8s) = (%q, %v), want ('', nil)", loc, err)
-	}
-	if err := orc.configureKubectl("local-k8s", "", ""); err != nil || orc.client.KubeContext != "k8s-ctx" {
-		t.Fatalf("ConfigureKubectl(TypeK8s) = (%v, %q), want (nil, \"k8s-ctx\")", err, orc.client.KubeContext)
-	}
-	assertTypeK8sListAndLogsZeroGCloud(t, orc, mockExec, &listHits)
-	outPath := filepath.Join(t.TempDir(), "inspect.log")
-	if err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: "local-k8s", OutputPath: outPath}); err != nil {
-		t.Fatalf("InspectCluster(TypeK8s) error = %v", err)
-	}
-	assertTypeK8sInspectClean(t, mockExec, outPath)
-	mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
-
-	assertInspectSanitizesClusterFilename(t, orc)
-}
-
-func assertTypeK8sListAndLogsZeroGCloud(t *testing.T, orc *GKEOrchestrator, mockExec *k8stest.MockExecutor, listHits *atomic.Int32) {
-	t.Helper()
-	if jobs, err := orc.ListJobs(orchestrator.ListOptions{ClusterName: "local-k8s"}); err != nil || len(jobs) != 0 || listHits.Load() != 2 {
-		t.Fatalf("ListJobs(TypeK8s) = (%v, %v), listHits=%d, want ([], nil, 2)", jobs, err, listHits.Load())
-	}
-	if out, err := orc.GetJobLogs("sample-job", orchestrator.LogsOptions{ClusterName: "local-k8s"}); err != nil || strings.TrimSpace(out) != "controller ok" {
-		t.Fatalf("GetJobLogs(TypeK8s, Follow=false) = (%q, %v), want (\"controller ok\", nil)", out, err)
-	}
-	if _, err := orc.GetJobLogs("sample-job", orchestrator.LogsOptions{ClusterName: "local-k8s", Follow: true}); err != nil || len(mockExec.StreamCalls) != 1 {
-		t.Fatalf("GetJobLogs(TypeK8s, Follow=true) = %v, streamCalls=%v, want nil and 1 stream call", err, mockExec.StreamCalls)
-	}
-}
-
-func assertTypeK8sInspectClean(t *testing.T, mockExec *k8stest.MockExecutor, outPath string) {
-	t.Helper()
-	for _, call := range slices.Concat(mockExec.Calls, mockExec.StreamCalls) {
-		if strings.HasPrefix(call, "gcloud") {
-			t.Errorf("unexpected gcloud invocation in TypeK8s mode: %q", call)
-		}
-		if strings.Contains(call, "local-k8s-metadata") || strings.Contains(call, "local-k8s-resources") {
-			t.Errorf("TypeK8s InspectCluster queried GKE-only blueprint ConfigMap: %q", call)
-		}
-	}
-	if len(mockExec.Calls) == 0 {
-		t.Fatalf("expected kubectl diagnostic commands during InspectCluster")
-	}
-	inspectBytes, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", outPath, err)
-	}
-	if strings.Contains(string(inspectBytes), "console.cloud.google.com") {
-		t.Errorf("TypeK8s InspectCluster output must not emit broken Google Cloud Console URLs")
-	}
-	if strings.Contains(string(inspectBytes), "mock error:") {
-		t.Errorf("TypeK8s InspectCluster output contained unmocked command failure:\n%s", string(inspectBytes))
-	}
-}
-
-func assertInspectSanitizesClusterFilename(t *testing.T, orc *GKEOrchestrator) {
-	t.Helper()
-	tmpDir := t.TempDir()
-	t.Chdir(tmpDir)
-	const eksARN = "arn:aws:eks:us-west-2:123456789012:cluster/prod-ml"
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters[eksARN] = &clientcmdapi.Cluster{Server: "https://10.128.0.68:6443"}
-	cfg.Contexts[eksARN] = &clientcmdapi.Context{Cluster: eksARN, Namespace: "ml-ns"}
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	orc.client.KubeContext = eksARN
-	orc.client.KubeCluster = eksARN
-	orc.client.ContextProber = func(string) (k8s.ProbeOutcome, string) { return k8s.ProbeOK, "" }
-	orc.SetExecutor(newTypeK8sInspectMockExecutor())
-
-	if err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: eksARN}); err != nil {
-		t.Fatalf("InspectCluster(EKS ARN default output) error = %v", err)
-	}
-	matches, err := filepath.Glob(filepath.Join(tmpDir, "gcluster-inspect-arn-aws-eks-us-west-2-123456789012-cluster-prod-ml-*.log"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("sanitized inspect output matches = %v (err=%v), want 1 file", matches, err)
-	}
-	inspectBytes, err := os.ReadFile(matches[0])
-	if err != nil || strings.Contains(string(inspectBytes), "mock error:") {
-		t.Fatalf("sanitized inspect output err=%v or contained mock error:\n%s", err, string(inspectBytes))
-	}
-}
-
-func TestTypeK8s_ConfigureKubectlUnseeded(t *testing.T) {
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["local-k8s"] = &clientcmdapi.Cluster{Server: "https://10.128.0.68:6443"}
-	cfg.Contexts["k8s-ctx"] = &clientcmdapi.Context{Cluster: "local-k8s", Namespace: "ml-ns"}
-	cfg.CurrentContext = "k8s-ctx"
-
-	orcUnseeded := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orcUnseeded, orchestrator.TypeK8s)
-	orcUnseeded.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	if err := orcUnseeded.configureKubectl("local-k8s", "", ""); err != nil || orcUnseeded.client.KubeContext != "k8s-ctx" {
-		t.Errorf("ConfigureKubectl(unseeded TypeK8s) = (%v, %q), want (nil, \"k8s-ctx\")", err, orcUnseeded.client.KubeContext)
-	}
-
-	orcMissing := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orcMissing, orchestrator.TypeK8s)
-	orcMissing.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	if err := orcMissing.configureKubectl("unknown-cluster", "", ""); err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Errorf("ConfigureKubectl(unknown-cluster) = %v, want context not found error", err)
-	}
-
-	orcEmpty := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orcEmpty, orchestrator.TypeK8s)
-	orcEmpty.client.KubeconfigLoader = k8stest.StaticLoader(clientcmdapi.NewConfig())
-	if err := orcEmpty.configureKubectl("", "", ""); err == nil || !strings.Contains(err.Error(), "no current-context configured") {
-		t.Errorf("ConfigureKubectl(empty kubeconfig) = %v, want no current-context configured error", err)
-	}
-
-	danglingCfg := clientcmdapi.NewConfig()
-	danglingCfg.CurrentContext = "deleted-ctx"
-	orcDangling := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orcDangling, orchestrator.TypeK8s)
-	orcDangling.client.KubeconfigLoader = k8stest.StaticLoader(danglingCfg)
-	if err := orcDangling.configureKubectl("", "", ""); err == nil || !strings.Contains(err.Error(), `"deleted-ctx"`) || !strings.Contains(err.Error(), "was not found") {
-		t.Errorf("ConfigureKubectl(dangling current-context) = %v, want error naming \"deleted-ctx\"", err)
-	}
-
-	orcBadLoader := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orcBadLoader, orchestrator.TypeK8s)
-	orcBadLoader.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("load fault") }
-	if err := orcBadLoader.configureKubectl("local-k8s", "", ""); err == nil || !strings.Contains(err.Error(), "load fault") {
-		t.Errorf("ConfigureKubectl(bad loader) = %v, want load fault error", err)
-	}
-}
-
-func TestTypeK8s_ConfigureKubectlReResolutionSyncsDynamicClient(t *testing.T) {
+func TestSameContextGKERegenerateInvalidatesDynamicClient(t *testing.T) {
 	var hitsA, hitsB atomic.Int32
-	emptyListBody := `{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hitsA.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(emptyListBody))
+		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
 	}))
 	t.Cleanup(srvA.Close)
 	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hitsB.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(emptyListBody))
+		_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSetList","items":[]}`))
 	}))
 	t.Cleanup(srvB.Close)
 
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["cluster-a"] = &clientcmdapi.Cluster{Server: srvA.URL}
-	cfg.Clusters["cluster-b"] = &clientcmdapi.Cluster{Server: srvB.URL}
-	cfg.Contexts["ctx-a"] = &clientcmdapi.Context{Cluster: "cluster-a", Namespace: "ns-a"}
-	cfg.Contexts["ctx-b"] = &clientcmdapi.Context{Cluster: "cluster-b", Namespace: "ns-b"}
-
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeK8s,
-		KubeContext: "ctx-a",
-		ClusterName: "cluster-a",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.SetExecutor(k8stest.NewMockExecutor(nil))
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-
-	if _, err := orc.ListJobs(orchestrator.ListOptions{ClusterName: "cluster-a"}); err != nil {
-		t.Fatalf("ListJobs(cluster-a) error = %v", err)
-	}
-	if hitsA.Load() != 2 || hitsB.Load() != 0 {
-		t.Fatalf("hits after cluster-a = (%d, %d), want (2, 0)", hitsA.Load(), hitsB.Load())
-	}
-
-	if _, err := orc.ListJobs(orchestrator.ListOptions{ClusterName: "cluster-b"}); err != nil {
-		t.Fatalf("ListJobs(cluster-b) error = %v", err)
-	}
-	if hitsA.Load() != 2 || hitsB.Load() != 2 {
-		t.Fatalf("hits after direct ListJobs(cluster-b) = (%d, %d), want (2, 2)", hitsA.Load(), hitsB.Load())
-	}
-	kc := orc.client.UsableKubeClient()
-	if kc == nil {
-		t.Fatal("usableKubeClient() after context switch = nil, want DefaultKubeClient bound to ctx-b")
-	}
-	if _, err := kc.ListJobSets("ns-b", ""); err != nil {
-		t.Fatalf("usableKubeClient().ListJobSets(ns-b) error = %v", err)
-	}
-	if hitsA.Load() != 2 || hitsB.Load() != 3 {
-		t.Fatalf("hits after cluster-b usableKubeClient = (%d, %d), want (2, 3)", hitsA.Load(), hitsB.Load())
-	}
-	assertUnseededClusterAndErrorInvalidation(t, cfg)
-	assertSameContextGKERegenerateInvalidatesDynamicClient(t, srvA.URL, srvB.URL, &hitsA, &hitsB)
-	assertInjectedDynamicClientPreserved(t, orc)
-	assertSeededCurrentContextWinsOverCollidingContextName(t, emptyListBody)
-}
-
-func assertSeededCurrentContextWinsOverCollidingContextName(t *testing.T, emptyListBody string) {
-	t.Helper()
-	var hitsAdmin, hitsColliding atomic.Int32
-	srvAdmin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hitsAdmin.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(emptyListBody))
-	}))
-	t.Cleanup(srvAdmin.Close)
-	srvColliding := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hitsColliding.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(emptyListBody))
-	}))
-	t.Cleanup(srvColliding.Close)
-
-	collidingCfg := clientcmdapi.NewConfig()
-	collidingCfg.Clusters["prod"] = &clientcmdapi.Cluster{Server: srvAdmin.URL}
-	collidingCfg.Clusters["other-clus"] = &clientcmdapi.Cluster{Server: srvColliding.URL}
-	collidingCfg.Contexts["admin@prod"] = &clientcmdapi.Context{Cluster: "prod", Namespace: "ns-admin"}
-	collidingCfg.Contexts["prod"] = &clientcmdapi.Context{Cluster: "other-clus", Namespace: "ns-other"}
-	collidingCfg.CurrentContext = "admin@prod"
-
-	det, err := (&orchestrator.Detector{
-		Getenv:           func(k string) string { return map[string]string{shell.AirGappedEnvVar: "true"}[k] },
-		KubeconfigLoader: k8stest.StaticLoader(collidingCfg),
-	}).Detect("", "", "")
-	if err != nil || det.Type != orchestrator.TypeK8s || det.KubeContext != "admin@prod" || det.ClusterName != "prod" {
-		t.Fatalf("Detect() = (%+v, %v), want TypeK8s KubeContext=admin@prod ClusterName=prod", det, err)
-	}
-	rawOrc, err := orchestrator.NewJobOrchestrator(det)
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator(det) error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.SetExecutor(k8stest.NewMockExecutor(nil))
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(collidingCfg)
-
-	if _, err := orc.ListJobs(orchestrator.ListOptions{ClusterName: det.ClusterName}); err != nil {
-		t.Fatalf("ListJobs(%q) error = %v", det.ClusterName, err)
-	}
-	if hitsAdmin.Load() != 2 || hitsColliding.Load() != 0 {
-		t.Fatalf("ListJobs(%q) hits = (admin=%d, colliding=%d), want (2, 0)", det.ClusterName, hitsAdmin.Load(), hitsColliding.Load())
-	}
-}
-
-func assertSameContextGKERegenerateInvalidatesDynamicClient(t *testing.T, urlA, urlB string, hitsA, hitsB *atomic.Int32) {
-	t.Helper()
-	activeURL := urlA
+	activeURL := srvA.URL
 	exec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{
 		getCredsIP: {{ExitCode: 0}},
 		setNSCmd:   {{ExitCode: 0}},
 	})
 	orc := newTestGKEOrchestrator(exec)
-	setTestMode(orc, orchestrator.TypeGKE)
 	orc.client.KubeClient = nil
 	orc.clusterDesc = testClusterDesc(false, true)
 	orc.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
@@ -1766,17 +1414,16 @@ func assertSameContextGKERegenerateInvalidatesDynamicClient(t *testing.T, urlA, 
 	}
 	orc.client.KubeContext = k8stest.TestContext
 
-	beforeA, beforeB := hitsA.Load(), hitsB.Load()
 	if kc := orc.client.UsableKubeClient(); kc == nil {
 		t.Fatal("initial GKE usableKubeClient() = nil")
 	} else if _, err := kc.ListJobSets("team-ns", ""); err != nil {
 		t.Fatalf("initial GKE ListJobSets error = %v", err)
 	}
-	if hitsA.Load() != beforeA+1 || hitsB.Load() != beforeB {
-		t.Fatalf("hits before same-context regenerate = (%d, %d), want (%d, %d)", hitsA.Load(), hitsB.Load(), beforeA+1, beforeB)
+	if hitsA.Load() != 1 || hitsB.Load() != 0 {
+		t.Fatalf("hits before same-context regenerate = (%d, %d), want (1, 0)", hitsA.Load(), hitsB.Load())
 	}
 
-	activeURL = urlB
+	activeURL = srvB.URL
 	if err := orc.regenerateKubeContext(testCluster, testLocation, testProject, endpointModeUnknown); err != nil {
 		t.Fatalf("regenerateKubeContext error = %v", err)
 	}
@@ -1786,143 +1433,25 @@ func assertSameContextGKERegenerateInvalidatesDynamicClient(t *testing.T, urlA, 
 	if _, err := orc.client.KubeClient.ListJobSets("team-ns", ""); err != nil {
 		t.Fatalf("ListJobSets after same-context regenerate error = %v", err)
 	}
-	if hitsA.Load() != beforeA+1 || hitsB.Load() != beforeB+1 {
-		t.Fatalf("hits after same-context regenerate = (%d, %d), want (%d, %d)", hitsA.Load(), hitsB.Load(), beforeA+1, beforeB+1)
+	if hitsA.Load() != 1 || hitsB.Load() != 1 {
+		t.Fatalf("hits after same-context regenerate = (%d, %d), want (1, 1)", hitsA.Load(), hitsB.Load())
 	}
 }
 
-func assertUnseededClusterAndErrorInvalidation(t *testing.T, cfg *clientcmdapi.Config) {
-	t.Helper()
-	cfgWithCurrent := cfg.DeepCopy()
-	cfgWithCurrent.CurrentContext = "ctx-a"
-
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeK8s,
-		KubeContext: "ctx-a",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator(empty ClusterName) error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.SetExecutor(k8stest.NewMockExecutor(nil))
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfgWithCurrent)
-
-	if err := orc.configureKubectl("cluster-b", "", ""); err != nil || orc.client.KubeContext != "ctx-b" || orc.client.KubeCluster != "cluster-b" {
-		t.Fatalf("ConfigureKubectl(cluster-b with empty initial KubeCluster) = (%v, %q, %q), want (nil, ctx-b, cluster-b)", err, orc.client.KubeContext, orc.client.KubeCluster)
-	}
-	if orc.client.UsableKubeClient() == nil {
-		t.Fatal("usableKubeClient() after cluster-b resolution = nil, want initialized client")
-	}
-
-	if err := orc.configureKubectl("unknown-cluster", "", ""); err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Fatalf("ConfigureKubectl(unknown-cluster) = %v, want error containing \"was not found\"", err)
-	}
-	if orc.client.DynClient != nil {
-		t.Fatalf("dynClient after failed ConfigureKubectl = %v, want nil", orc.client.DynClient)
-	}
-	if orc.client.KubeContext != "" || orc.client.KubeCluster != "" {
-		t.Fatalf("after failed ConfigureKubectl: kubeContext=%q KubeCluster=%q, want both empty", orc.client.KubeContext, orc.client.KubeCluster)
-	}
-	if kc := orc.client.UsableKubeClient(); kc != nil {
-		t.Fatalf("usableKubeClient() after failed ConfigureKubectl = %v, want nil (must not fall back to CurrentContext)", kc)
-	}
-}
-
-func assertInjectedDynamicClientPreserved(t *testing.T, orc *GKEOrchestrator) {
-	t.Helper()
-	// SetDynamicClient marks dynClient unmanaged so test doubles survive context switches.
-	injected := &k8stest.MockDynamicClient{}
-	orc.SetDynamicClient(injected)
-	if err := orc.configureKubectl("cluster-a", "", ""); err != nil {
-		t.Fatalf("ConfigureKubectl(cluster-a) with injected client error = %v", err)
-	}
-	gotDyn, err := orc.client.GetDynamicClient()
-	if err != nil || gotDyn != injected {
-		t.Fatalf("getDynamicClient() with injected client = (%v, %v), want (%v, nil)", gotDyn, err, injected)
-	}
-}
-
-func TestTypeK8s_LogsAllPodsHintsAndBatchedStreamScaling(t *testing.T) {
-	twelvePods := strings.Repeat("workload-container sidecar-a sidecar-b\n", 12)
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get pods": {
-			{ExitCode: 0, Stdout: twelvePods},
-			{ExitCode: 0, Stdout: twelvePods},
-			{ExitCode: 0, Stdout: twelvePods},
-			{ExitCode: 0, Stdout: twelvePods},
-		},
-		"kubectl get jobsets": {
-			{ExitCode: 0, Stdout: "\tFalse\tmain-job\n12 1\n"},
-			{ExitCode: 0, Stdout: "\tFalse\tmain-job\n12 1\n"},
-			{ExitCode: 0, Stdout: "\tFalse\tmain-job\n12 1\n"},
-			{ExitCode: 0, Stdout: "\tFalse\tmain-job\n12 1\n"},
-		},
-		"kubectl logs": {
-			{ExitCode: 0, Stdout: "rank-0 log line\n"},
-			{ExitCode: 0, Stdout: "rank-0 log line\n"},
-		},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.KubeContext = "k8s ctx"
-	orc.client.KubeCluster = "local-k8s"
-	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml-ns"}
-
-	falseVal := false
-	_, err := orc.GetJobLogs("big-job", orchestrator.LogsOptions{ClusterName: "local-k8s", MainOnly: &falseVal})
-	wantSnapCmd := `kubectl --context "k8s ctx" logs -n ml-ns -l jobset.sigs.k8s.io/jobset-name=big-job --all-containers --prefix --max-log-requests=36 --tail=-1`
-	if err == nil || strings.Contains(err.Error(), "console.cloud.google.com") || !strings.Contains(err.Error(), `"big-job"`) || !strings.Contains(err.Error(), wantSnapCmd) {
-		t.Fatalf("GetJobLogs(MainOnly=false, Follow=false) = %v, want %q without Cloud Console URL", err, wantSnapCmd)
-	}
-
-	_, err = orc.GetJobLogs("big-job", orchestrator.LogsOptions{ClusterName: "local-k8s", MainOnly: &falseVal, Follow: true})
-	wantFollowCmd := `kubectl --context "k8s ctx" logs -n ml-ns -l jobset.sigs.k8s.io/jobset-name=big-job --all-containers --prefix -f --max-log-requests=36 --tail=-1`
-	if err == nil || strings.Contains(err.Error(), "console.cloud.google.com") || !strings.Contains(err.Error(), wantFollowCmd) {
-		t.Fatalf("GetJobLogs(MainOnly=false, Follow=true) = %v, want %q", err, wantFollowCmd)
-	}
-
-	assertTypeK8sDefaultLogsInfoOutput(t, orc, wantSnapCmd, wantFollowCmd)
-	assertMainOnlyDefaultSixPodsAndGKEConsoleHints(t)
-	assertTypeK8sBatchedSlowStartStreamScaling(t)
-	mockExec.AssertAllKubectlPinned(t, "k8s ctx")
-}
-
-func assertMainOnlyDefaultSixPodsAndGKEConsoleHints(t *testing.T) {
-	t.Helper()
-	sixPods := strings.Repeat("workload-container\n", 6)
+func TestGKELogs_DefaultElevenPodsShowsConsoleHint(t *testing.T) {
 	elevenPods := strings.Repeat("workload-container\n", 11)
-	exec6 := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get pods":    {{ExitCode: 0, Stdout: sixPods}},
-		"kubectl get jobsets": {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n6 1\tworkload-container\n"}},
-		"kubectl logs":        {{ExitCode: 0, Stdout: "ok\n"}},
-	})
-	orc6 := newTestGKEOrchestrator(exec6)
-	setTestMode(orc6, orchestrator.TypeK8s)
-	orc6.client.KubeContext = "k8s-ctx"
-	orc6.client.KubeCluster = "local-k8s"
-	orc6.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml-ns"}
-	snap6, restore6 := logging.CaptureForTesting(t)
-	defer restore6()
-	_, err := orc6.GetJobLogs("six-pod-job", orchestrator.LogsOptions{ClusterName: "local-k8s"})
-	info6, _ := snap6()
-	restore6()
-	if err != nil || !strings.Contains(info6, "--main-only=false") {
-		t.Fatalf("6-pod MainOnly=nil GetJobLogs = (%v, %q), want --main-only=false hint", err, info6)
-	}
-
 	exec11 := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl get pods":    {{ExitCode: 0, Stdout: elevenPods}},
 		"kubectl get jobsets": {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n11 1\tworkload-container\n"}},
 		"kubectl logs":        {{ExitCode: 0, Stdout: "ok\n"}},
 	})
 	orcGKE := newTestGKEOrchestrator(exec11)
-	setTestMode(orcGKE, orchestrator.TypeGKE)
 	orcGKE.clusterDesc = testClusterDesc(false, true)
 	orcGKE.client.KubeconfigLoader = k8stest.StaticLoader(k8stest.KubeconfigWith("https://"+testPublicIP, []byte(testCAPEM), gkeExec(), k8stest.TestContext))
 	orcGKE.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml-ns"}
 	snapGKE, restoreGKE := logging.CaptureForTesting(t)
 	defer restoreGKE()
-	_, err = orcGKE.GetJobLogs("eleven-pod-job", orchestrator.LogsOptions{
+	_, err := orcGKE.GetJobLogs("eleven-pod-job", orchestrator.LogsOptions{
 		ClusterName:     testCluster,
 		ClusterLocation: testLocation,
 		ProjectID:       testProject,
@@ -1931,213 +1460,6 @@ func assertMainOnlyDefaultSixPodsAndGKEConsoleHints(t *testing.T) {
 	restoreGKE()
 	if err != nil || !strings.Contains(infoGKE, "console.cloud.google.com") {
 		t.Fatalf("11-pod GKE MainOnly=nil GetJobLogs = (%v, %q), want Cloud Console URL hint", err, infoGKE)
-	}
-}
-
-func assertTypeK8sDefaultLogsInfoOutput(t *testing.T, orc *GKEOrchestrator, wantSnapCmd, wantFollowCmd string) {
-	t.Helper()
-	snapLogs, restoreLogs := logging.CaptureForTesting(t)
-	defer restoreLogs()
-	if _, err := orc.GetJobLogs("big-job", orchestrator.LogsOptions{ClusterName: "local-k8s"}); err != nil {
-		t.Fatalf("GetJobLogs(MainOnly=nil, Follow=false) error = %v", err)
-	}
-	if _, err := orc.GetJobLogs("big-job", orchestrator.LogsOptions{ClusterName: "local-k8s", Follow: true}); err != nil {
-		t.Fatalf("GetJobLogs(MainOnly=nil, Follow=true) error = %v", err)
-	}
-	infoOut, _ := snapLogs()
-	for _, want := range []string{wantSnapCmd, wantFollowCmd} {
-		if !strings.Contains(infoOut, want) {
-			t.Errorf("captured info logs missing %q; got:\n%s", want, infoOut)
-		}
-	}
-	if strings.Contains(infoOut, "console.cloud.google.com") {
-		t.Errorf("captured info logs contained Cloud Console URL:\n%s", infoOut)
-	}
-}
-
-func assertTypeK8sBatchedSlowStartStreamScaling(t *testing.T) {
-	t.Helper()
-	// Verify both JobSet container counting and live-pod ceiling fallback when only 2 of 12 pods are scheduled.
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get pods": {
-			{ExitCode: 0, Stdout: "c1 c2 c3\nc1 c2 c3\n"},
-		},
-		"kubectl get jobsets": {
-			{ExitCode: 0, Stdout: "\tFalse\tpathways-head\n1 1\tc1 c2\n1 11\tc1 c2 c3\n"},
-		},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.KubeContext = "k8s-ctx"
-	orc.client.KubeCluster = "local-k8s"
-	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml-ns"}
-
-	falseVal := false
-	_, err := orc.GetJobLogs("batched-job", orchestrator.LogsOptions{ClusterName: "local-k8s", MainOnly: &falseVal, Follow: true})
-	want := "kubectl --context k8s-ctx logs -n ml-ns -l jobset.sigs.k8s.io/jobset-name=batched-job --all-containers --prefix -f --max-log-requests=35 --tail=-1"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("GetJobLogs(batched slow-start) = %v, want %q", err, want)
-	}
-}
-
-func TestTypeK8s_CancelJobPinsContextAndZeroGCloud(t *testing.T) {
-	var deletedPath atomic.Value
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodDelete {
-			deletedPath.Store(r.URL.Path)
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Success"}`))
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/jobsets/job-1") {
-			_, _ = w.Write([]byte(`{"apiVersion":"jobset.x-k8s.io/v1alpha2","kind":"JobSet","metadata":{"name":"job-1","namespace":"ml-ns"}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"List","items":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["local-k8s"] = &clientcmdapi.Cluster{Server: srv.URL}
-	cfg.Contexts["k8s-ctx"] = &clientcmdapi.Context{Cluster: "local-k8s", Namespace: "ml-ns"}
-
-	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
-		Type:        orchestrator.TypeK8s,
-		KubeContext: "k8s-ctx",
-		ClusterName: "local-k8s",
-	})
-	if err != nil {
-		t.Fatalf("NewJobOrchestrator error = %v", err)
-	}
-	orc := rawOrc.(*GKEOrchestrator)
-	orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-	mockExec := k8stest.NewMockExecutor(nil)
-	orc.SetExecutor(mockExec)
-
-	if err := orc.CancelJob("job-1", orchestrator.CancelOptions{ClusterName: "local-k8s"}); err != nil {
-		t.Fatalf("CancelJob(TypeK8s) error = %v, want nil", err)
-	}
-	if got, _ := deletedPath.Load().(string); got != "/apis/jobset.x-k8s.io/v1alpha2/namespaces/ml-ns/jobsets/job-1" {
-		t.Errorf("DELETE path = %q, want /apis/jobset.x-k8s.io/v1alpha2/namespaces/ml-ns/jobsets/job-1", got)
-	}
-	if len(mockExec.Calls) != 0 {
-		t.Errorf("CancelJob(TypeK8s) unexpected subprocesses = %v, want 0", mockExec.Calls)
-	}
-}
-
-func TestTypeK8s_InspectClusterFailsFastOnUnreachableOrUnauthorizedContext(t *testing.T) {
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["local-k8s"] = &clientcmdapi.Cluster{Server: "https://10.128.0.68:6443"}
-	cfg.Contexts["k8s-ctx"] = &clientcmdapi.Context{Cluster: "local-k8s", Namespace: "ml-ns"}
-
-	for _, tc := range []struct {
-		name       string
-		stderr     string
-		wantSubstr string
-	}{
-		{
-			name:       "unreachable_endpoint",
-			stderr:     "Unable to connect to the server: dial tcp 10.128.0.68:6443: i/o timeout",
-			wantSubstr: "unreachable",
-		},
-		{
-			name:       "connection_refused_kubectl_rewrite",
-			stderr:     "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?",
-			wantSubstr: "unreachable",
-		},
-		{
-			name:       "service_unavailable_503",
-			stderr:     "Error from server (ServiceUnavailable): the server is currently unable to handle the request",
-			wantSubstr: "unreachable",
-		},
-		{
-			name:       "expired_credentials",
-			stderr:     "error: You must be logged in to the server (Unauthorized)",
-			wantSubstr: "authentication to Kubernetes context",
-		},
-		{
-			name:       "expired_oidc_id_token",
-			stderr:     "Unable to connect to the server: No valid id-token, and cannot refresh without refresh-token",
-			wantSubstr: "authentication to Kubernetes context",
-		},
-		{
-			name:       "missing_certificate_authority_file",
-			stderr:     "error: unable to read certificate-authority /missing/ca.crt for local-k8s due to open /missing/ca.crt: no such file or directory",
-			wantSubstr: "cannot verify Kubernetes context",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mockExec := k8stest.NewMockExecutor(nil)
-			orc := newTestGKEOrchestrator(mockExec)
-			probeCalls := 0
-			orc.client.ContextProber = func(string) (k8s.ProbeOutcome, string) {
-				probeCalls++
-				return k8s.ClassifyProbeFailure(tc.stderr), tc.stderr
-			}
-			setTestMode(orc, orchestrator.TypeK8s)
-			orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-			orc.client.KubeContext = "k8s-ctx"
-			orc.client.KubeCluster = "local-k8s"
-			outPath := filepath.Join(t.TempDir(), "must-not-exist.log")
-
-			err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: "local-k8s", OutputPath: outPath})
-			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
-				t.Fatalf("InspectCluster(%s) = %v, want error containing %q", tc.name, err, tc.wantSubstr)
-			}
-			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
-				t.Errorf("InspectCluster(%s) created %s despite pre-flight failure", tc.name, outPath)
-			}
-			if probeCalls != 1 || len(mockExec.Calls) != 0 {
-				t.Errorf("InspectCluster(%s) probeCalls=%d subprocess calls=%v, want 1 in-process probe and 0 subprocesses", tc.name, probeCalls, mockExec.Calls)
-			}
-		})
-	}
-
-	assertTypeK8sInspectProceedsOnForbiddenAndUnknownProbe(t, cfg)
-}
-
-func assertTypeK8sInspectProceedsOnForbiddenAndUnknownProbe(t *testing.T, cfg *clientcmdapi.Config) {
-	t.Helper()
-	for _, tc := range []struct {
-		name     string
-		stderr   string
-		wantWarn bool
-	}{
-		{
-			name:   "rbac_forbidden_on_version_proceeds",
-			stderr: `Error from server (Forbidden): forbidden: User "dev" cannot get path "/version"`,
-		},
-		{
-			name:     "unknown_probe_error_warns_and_proceeds",
-			stderr:   "custom apiserver banner error",
-			wantWarn: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mockExec := newTypeK8sInspectMockExecutor()
-			orc := newTestGKEOrchestrator(mockExec)
-			orc.client.ContextProber = func(string) (k8s.ProbeOutcome, string) {
-				return k8s.ClassifyProbeFailure(tc.stderr), tc.stderr
-			}
-			setTestMode(orc, orchestrator.TypeK8s)
-			orc.client.KubeconfigLoader = k8stest.StaticLoader(cfg)
-			orc.client.KubeContext = "k8s-ctx"
-			orc.client.KubeCluster = "local-k8s"
-			outPath := filepath.Join(t.TempDir(), "inspect-ok.log")
-
-			snapLogs, restoreLogs := logging.CaptureForTesting(t)
-			defer restoreLogs()
-			if err := orc.InspectCluster(orchestrator.InspectOptions{ClusterName: "local-k8s", OutputPath: outPath}); err != nil {
-				t.Fatalf("InspectCluster(%s) error = %v, want nil", tc.name, err)
-			}
-			_, warnErrOut := snapLogs()
-			if tc.wantWarn != strings.Contains(warnErrOut, "Could not verify Kubernetes context") {
-				t.Errorf("InspectCluster(%s) warn output = %q, wantWarn=%v", tc.name, warnErrOut, tc.wantWarn)
-			}
-			if _, statErr := os.Stat(outPath); statErr != nil {
-				t.Errorf("InspectCluster(%s) did not create %s: %v", tc.name, outPath, statErr)
-			}
-		})
 	}
 }
 
@@ -2247,7 +1569,7 @@ func TestImagePullSecrets_FallbackEscapingAndLazyInit(t *testing.T) {
 	}
 	assertJobSetEscapedPullSecret(t, orc, opts, profile, "sec\n  hostPID: true")
 
-	lazyOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+	lazyOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.KubeClient = &k8s.DefaultKubeClient{}
 		o.client.KubeContext = "missing-ctx-in-kubeconfig"
 		o.machineCapCache = testMachineCapCache()
@@ -2683,7 +2005,7 @@ func TestExtractProjectIDFromContext(t *testing.T) {
 }
 
 func TestHasMissingPathExecBinary_AfterProbeAuth(t *testing.T) {
-	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", k8s.GKEAuthPluginBinary)
+	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", gkeAuthPluginBinary)
 	cfg := k8stest.KubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
 		APIVersion:      "client.authentication.k8s.io/v1beta1",
 		Command:         missingBin,
@@ -2799,7 +2121,7 @@ users: []
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			ns, err := newTestOrchestrator(orchestrator.TypeGKE).client.CurrentNamespace(tc.cluster, tc.location, tc.project)
+			ns, err := newTestOrchestrator().client.CurrentNamespace(tc.cluster, tc.location, tc.project)
 			if tc.wantErr {
 				if err == nil {
 					t.Errorf("expected error, got nil")
@@ -2836,17 +2158,17 @@ func TestCurrentNamespace_OrchestratorLoaderPropagationGKE(t *testing.T) {
 		name string
 		orc  *GKEOrchestrator
 	}{
-		{name: "pre-seeded DefaultKubeClient", orc: newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+		{name: "pre-seeded DefaultKubeClient", orc: newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.KubeClient = &k8s.DefaultKubeClient{}
 			o.client.KubeconfigLoader = k8stest.StaticLoader(orcCfg)
 		})},
-		{name: "nil kubeClient", orc: newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+		{name: "nil kubeClient", orc: newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.KubeconfigLoader = k8stest.StaticLoader(orcCfg)
 		})},
-		{name: "pre-injected DefaultKubeClient loader preserved", orc: newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+		{name: "pre-injected DefaultKubeClient loader preserved", orc: newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.KubeClient = &k8s.DefaultKubeClient{KubeconfigLoader: k8stest.StaticLoader(orcCfg)}
 		})},
-		{name: "pinned context trims namespace", orc: newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+		{name: "pinned context trims namespace", orc: newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.KubeContext = "pinned-only-ctx"
 			o.client.KubeClient = &k8stest.MockKubeClient{Namespace: "wrong-fallback"}
 			o.client.KubeconfigLoader = k8stest.StaticLoader(pinnedOnlyCfg)

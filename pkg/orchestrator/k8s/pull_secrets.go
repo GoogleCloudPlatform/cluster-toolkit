@@ -17,7 +17,7 @@ package k8s
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"path"
@@ -25,90 +25,18 @@ import (
 	"strings"
 
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var (
-	// dnsGatewayRejectedMarkers identify GKE DNS control-plane gateway, IAM, and VPC-SC rejections
-	// that arrive as HTTP 403 / "Error from server (Forbidden)" and must not be mistaken for K8s RBAC.
-	dnsGatewayRejectedMarkers = []string{
-		"allow_external_traffic is disabled",
-		"container.clusters.connect",
-		"container.googleapis.com/clusters.connect",
-		"prohibited by organization's policy",
-		"vpcservicecontrols",
-	}
-	// nonRBACHTMLMarkers identify HTML error pages that can arrive inside a typed 403 StatusError
-	// from apierrors.NewGenericServerResponse when a proxy/WAF responds with text/html.
-	nonRBACHTMLMarkers = []string{
-		"<!doctype",
-		"<html",
-		"</html>",
-		"<title>",
-	}
-	// nonRBACFallbackMarkers identify proxy, WAF, transport, and credential-plugin errors on the
-	// unstructured string fallback path (checked after typed StatusReasonForbidden so K8s usernames
-	// or resource names containing words like "cloudflare" or "oauth2:" are not misclassified).
-	nonRBACFallbackMarkers = []string{
-		"proxyconnect",
-		"tunnel connection failed",
-		"received unexpected response",
-		"from the server (",
-		"access denied by proxy",
-		"cloudflare",
-		"x-amzn-errortype",
-		"unable to connect to the server",
-		"getting credentials",
-		"oauth2:",
-	}
-)
-
-// IsDNSGatewayRejectedText reports whether text indicates a GKE DNS gateway, IAM clusters.connect,
-// or VPC Service Controls 403 rejection rather than a Kubernetes RBAC denial.
-func IsDNSGatewayRejectedText(text string) bool {
-	return ContainsAnyMarker(strings.ToLower(text), dnsGatewayRejectedMarkers)
-}
-
-// IsForbiddenError reports whether err indicates a Kubernetes RBAC 403 Forbidden error,
-// rejecting transport/credential-plugin errors (*url.Error), non-RBAC 403s from proxies/WAFs
-// (unexpected server responses or HTML), GKE DNS gateways, IAM clusters.connect, and VPC Service Controls.
-func IsForbiddenError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return false
-	}
-	if apierrors.IsUnexpectedServerError(err) {
-		return false
-	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if IsDNSGatewayRejectedText(msg) || ContainsAnyMarker(msg, nonRBACHTMLMarkers) {
-		return false
-	}
-	var statusErr apierrors.APIStatus
-	if errors.As(err, &statusErr) {
-		return statusErr.Status().Reason == metav1.StatusReasonForbidden
-	}
-	if ContainsAnyMarker(msg, nonRBACFallbackMarkers) {
-		return false
-	}
-	return strings.Contains(msg, "error from server (forbidden)") ||
-		strings.Contains(msg, "403 forbidden") ||
-		strings.Contains(msg, " is forbidden:") ||
-		strings.HasSuffix(msg, " is forbidden")
-}
-
-// DiscoverImagePullSecrets returns the comma-separated names of the kubernetes.io/dockerconfigjson Secrets
+// discoverImagePullSecrets returns the comma-separated names of the kubernetes.io/dockerconfigjson Secrets
 // in namespace whose auths entries match images, using the same host/path matching as the kubelet's
 // credential keyring. It returns "" when the client is unavailable, Secrets cannot be listed, or the pods'
 // ServiceAccount already lists imagePullSecrets, and skips an image when several secrets match it.
-func DiscoverImagePullSecrets(client ResourceReader, namespace, serviceAccount string, images []string) string {
+func discoverImagePullSecrets(client resourceReader, namespace, serviceAccount string, images []string) string {
 	if client == nil || len(images) == 0 {
 		return ""
 	}
@@ -144,7 +72,7 @@ func DiscoverImagePullSecrets(client ResourceReader, namespace, serviceAccount s
 // deferToServiceAccount reports whether discovery must leave the pods' imagePullSecrets empty: the ServiceAccount
 // admission plugin copies the ServiceAccount's imagePullSecrets only into pods that declare none, so attaching
 // discovered secrets would silently drop them. An unreadable ServiceAccount is treated the same way.
-func deferToServiceAccount(client ResourceReader, namespace, name string) bool {
+func deferToServiceAccount(client resourceReader, namespace, name string) bool {
 	if name == "" {
 		name = "default"
 	}
@@ -265,4 +193,22 @@ func splitHostPort(hostport string) (string, string) {
 		return host, port
 	}
 	return hostport, ""
+}
+
+// ResolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value
+// attaches none), otherwise the dockerconfigjson secrets in the target namespace matching images.
+// An unavailable API client or an RBAC denial degrades to no secrets; a namespace that cannot be resolved is an error.
+func (c *Client) ResolveImagePullSecrets(job orchestrator.JobDefinition, images []string) (string, error) {
+	if job.ImagePullSecrets != "" || job.ImagePullSecretsSpecified {
+		return job.ImagePullSecrets, nil
+	}
+	kc := c.UsableKubeClient()
+	if kc == nil {
+		return "", nil
+	}
+	ns, err := c.CurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve the target namespace for imagePullSecrets discovery: %w", err)
+	}
+	return discoverImagePullSecrets(kc, ns, job.ServiceAccountName, images), nil
 }

@@ -54,7 +54,7 @@ func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) 
 
 	if job.PriorityClassName != "" {
 		validators = append(validators, func() error {
-			return g.validatePriorityClassForMode(job.PriorityClassName)
+			return g.client.EnsureAndValidatePriorityClass(job.PriorityClassName)
 		})
 	}
 
@@ -71,9 +71,6 @@ func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) 
 func (g *GKEOrchestrator) resolveClusterAddons(job *orchestrator.JobDefinition, dryRun bool) error {
 	if g.client.Addons.Resolved {
 		return nil
-	}
-	if g.mode == orchestrator.TypeK8s {
-		return g.client.ResolveClusterAddons(job, dryRun, k8s.AddonPolicy{})
 	}
 	policy := k8s.AddonPolicy{
 		AutoInstallNonInteractive: true,
@@ -132,30 +129,6 @@ func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8
 	return nil
 }
 
-func (g *GKEOrchestrator) hasGKENodePoolLabel(machineType string, pool *k8s.PoolCapacity) bool {
-	if g.mode != orchestrator.TypeK8s {
-		return true
-	}
-	if g.client.LabelScheme() != k8s.SchemeGKE {
-		return false
-	}
-	if g.client.Inventory == nil || g.client.Inventory.ExplicitMode || len(g.client.Inventory.Pools) == 0 {
-		return true
-	}
-	if pool != nil {
-		return pool.NodePoolName != ""
-	}
-	if matched, ok := g.client.FindK8sPoolForRequest("", machineType); ok {
-		return matched.NodePoolName != ""
-	}
-	for _, p := range g.client.Inventory.Pools {
-		if p.NodePoolName != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *GKEOrchestrator) validateGKETier3Flags(job *orchestrator.JobDefinition, warnRestarts bool) error {
 	if !g.client.JobSetEnabled() && (job.IsPathwaysJob || strings.TrimSpace(job.Pathways.RunSPSWorkload) != "") {
 		return fmt.Errorf("Pathways workloads (--pathways / --pathways-run-sps-workload) require JobSet, which is not installed or is disabled on this cluster; ask your cluster administrator to install JobSet (or unset %s if set)", k8s.DisableJobSetEnvVar) //nolint:staticcheck // Pathways is a proper noun
@@ -163,38 +136,18 @@ func (g *GKEOrchestrator) validateGKETier3Flags(job *orchestrator.JobDefinition,
 	return g.client.ValidateTier3FlagsWithWarn(job, warnRestarts)
 }
 
-// validateTier3Workload enforces Tier-3 flag compatibility and the GKE multi-host co-scheduling guard
-// when JobSet is absent/disabled. SchemeTPUSlice static slice validation runs earlier inside
-// resolveK8sTPURequirements so missing or unready slices report before topology checks.
+// validateTier3Workload enforces the GKE multi-host co-scheduling guard when JobSet is absent/disabled.
 func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition, isTPU bool) error {
-	if err := g.validateGKETier3Flags(job, false); err != nil {
-		return err
-	}
 	if g.client.JobSetEnabled() || !isTPU {
 		return nil
 	}
-	if g.mode != orchestrator.TypeK8s || g.client.LabelScheme() == k8s.SchemeGKE {
-		pinnedPool := strings.TrimSpace(job.NodeConstraint[k8s.GKENodePoolLabel])
-		if job.NodesPerSlice > 1 && (pinnedPool == "" || strings.Contains(pinnedPool, "|")) {
-			return fmt.Errorf("multi-host TPU workloads (nodes_per_slice=%d) without JobSet on GKE cannot guarantee intra-node-pool pod co-scheduling and may split pods across TPU node pools; install/enable JobSet (or unset %s if set), or pin a single TPU node pool via --node-constraint %s=<node-pool>",
-				job.NodesPerSlice, k8s.DisableJobSetEnvVar, k8s.GKENodePoolLabel)
-		}
-	}
-	return nil
+	return k8s.ValidateGKEMultiHostTier3(job)
 }
 
-// Initialize records the project and loads platform cluster metadata, returning the resolved cluster location.
+// Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
+// (handling regional fallback if necessary).
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
 	g.projectID = projectID
-	if g.mode == orchestrator.TypeK8s {
-		return location, nil
-	}
-	return g.initializeGKECluster(clusterName, location)
-}
-
-// initializeGKECluster fetches GKE cluster metadata and resolves the cluster location,
-// handling regional fallback if necessary.
-func (g *GKEOrchestrator) initializeGKECluster(clusterName, location string) (string, error) {
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
 	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
 	if err != nil {
@@ -374,7 +327,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	nodeSelector, _, _ := unstructured.NestedStringMap(cr.Object, "spec", "nodeSelector")
 	tolerations, _, _ := unstructured.NestedSlice(cr.Object, "spec", "tolerations")
 
-	if instType := nodeSelector["node.kubernetes.io/instance-type"]; instType != "" && machineType != "" && !strings.EqualFold(instType, machineType) {
+	if instType := nodeSelector[corev1.LabelInstanceTypeStable]; instType != "" && machineType != "" && !strings.EqualFold(instType, machineType) {
 		return fmt.Errorf("CheckpointConfiguration %q targets node.kubernetes.io/instance-type=%q in spec.nodeSelector, which does not match the job's machine type %q; the multitier-driver DaemonSet will not run on the job's nodes. Update checkpoint_configuration.node_selector in your blueprint and redeploy", crName, instType, machineType)
 	}
 
@@ -505,7 +458,7 @@ func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) e
 		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
 	}
 	sm := g.newStorageManager()
-	return sm.ValidateRamdiskDir(job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
+	return validateRamdiskDir(sm, job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
 func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) error {

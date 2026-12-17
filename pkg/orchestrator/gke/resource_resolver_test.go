@@ -109,8 +109,6 @@ func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
 	}
 
 	g := newTestGKEOrchestrator(nil)
-	k8sOrc := newTestGKEOrchestrator(nil)
-	setTestMode(k8sOrc, orchestrator.TypeK8s)
 
 	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
 		t.Run(shorthand, func(t *testing.T) {
@@ -128,36 +126,7 @@ func TestResolveMachineName_AllJSONShorthands(t *testing.T) {
 			if gotJob != wantMachineType {
 				t.Errorf("resolveJobMachineType(%q) = %q, want %q", shorthand, gotJob, wantMachineType)
 			}
-			if gotK8s := k8sOrc.client.ResolveK8sMachineType(shorthand, nil); gotK8s != wantMachineType {
-				t.Errorf("ResolveK8sMachineType(%q) = %q, want %q", shorthand, gotK8s, wantMachineType)
-			}
 		})
-	}
-}
-
-func assertFractionalRTX6000K8sExplicit(t *testing.T, computeType, wantMachine string) {
-	t.Helper()
-	readLogs, restore := logging.CaptureForTesting(t)
-	defer restore()
-
-	k8sOrc := newTestGKEOrchestrator(nil)
-	setTestMode(k8sOrc, orchestrator.TypeK8s)
-	k8sOrc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
-	job := orchestrator.JobDefinition{ComputeType: computeType}
-
-	profile, isDyn, isStatic, err := k8sOrc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements(%q) in TypeK8s explicit mode unexpected error: %v", computeType, err)
-	}
-	if job.MachineType != wantMachine {
-		t.Errorf("job.MachineType = %q, want %q", job.MachineType, wantMachine)
-	}
-	if profile.IsCPUMachine || profile.IsTPU || profile.CapacityCount != 1 || isDyn || isStatic {
-		t.Errorf("unexpected profile/slicing for %q: profile=%+v isDyn=%v isStatic=%v", computeType, profile, isDyn, isStatic)
-	}
-	infoLogs, errLogs := readLogs()
-	if strings.Contains(infoLogs+errLogs, "Unable to infer GPU count") {
-		t.Errorf("unexpected GPU count fallback warning for %q in logs:\n%s\n%s", computeType, infoLogs, errLogs)
 	}
 }
 
@@ -187,12 +156,9 @@ func TestResolveHardwareRequirements_FractionalRTX6000Shorthands(t *testing.T) {
 			if profile.IsCPUMachine || profile.IsTPU || isDyn || isStatic {
 				t.Errorf("unexpected profile/slicing flags for GPU shorthand %q: profile=%+v isDyn=%v isStatic=%v", tc.computeType, profile, isDyn, isStatic)
 			}
-			if gotLabel := g.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
+			if gotLabel := k8s.GenerateGKENodeSelectorLabel(job.MachineType); gotLabel != "nvidia-rtx-pro-6000" {
 				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want nvidia-rtx-pro-6000", job.MachineType, gotLabel)
 			}
-		})
-		t.Run("TypeK8s_explicit/"+tc.computeType, func(t *testing.T) {
-			assertFractionalRTX6000K8sExplicit(t, tc.computeType, tc.wantMachine)
 		})
 	}
 }
@@ -2017,29 +1983,24 @@ func TestVerifyDynamicSlicingActive(t *testing.T) {
 	}
 }
 
-func TestK8sParallelContainersDisabledOnTypeK8sAndSingleChip(t *testing.T) {
+func TestGKEParallelContainers_OddChipGuardAndEnabled(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
-		mode         orchestrator.Type
 		machineType  string
 		chips        int
 		wantParallel int
 		wantTPU      string
 	}{
-		{"k8s_tpu7x_1t", orchestrator.TypeK8s, "tpu7x-standard-1t", 1, 1, "1"},
-		{"k8s_tpu7x_4t", orchestrator.TypeK8s, "tpu7x-standard-4t", 4, 1, "4"},
-		{"gke_tpu7x_1t_odd_chip_guard", orchestrator.TypeGKE, "tpu7x-standard-1t", 1, 1, "1"},
-		{"gke_tpu7x_4t_parallel_enabled", orchestrator.TypeGKE, "tpu7x-standard-4t", 4, 2, "2"},
+		{"gke_tpu7x_1t_odd_chip_guard", "tpu7x-standard-1t", 1, 1, "1"},
+		{"gke_tpu7x_4t_parallel_enabled", "tpu7x-standard-4t", 4, 2, "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orc := newTestOrchestrator(tc.mode)
-			if tc.mode == orchestrator.TypeGKE {
-				orc.machineCapCache = map[string]MachineTypeCap{
-					tc.machineType + ":": {
-						Accelerators: []MachineAcceleratorCap{{Count: tc.chips, Type: "tpu7x"}},
-					},
-				}
+			orc := newTestOrchestrator()
+			orc.machineCapCache = map[string]MachineTypeCap{
+				tc.machineType + ":": {
+					Accelerators: []MachineAcceleratorCap{{Count: tc.chips, Type: "tpu7x"}},
+				},
 			}
 			job := orchestrator.JobDefinition{
 				MachineType:           tc.machineType,
@@ -2052,7 +2013,7 @@ func TestK8sParallelContainersDisabledOnTypeK8sAndSingleChip(t *testing.T) {
 			}
 			profile := k8s.JobProfile{IsTPU: true, CapacityCount: tc.chips}
 			orc.applySchedulingGatesAndParallelism(&opts, profile, job)
-			resStr, _, _, err := orc.resolveWorkloadResourcesYAML(&opts, profile, 16)
+			resStr, _, _, err := orc.resolveWorkloadResourcesYAML(opts, profile, 16)
 			if err != nil {
 				t.Fatalf("resolveWorkloadResourcesYAML() err = %v", err)
 			}
@@ -2065,157 +2026,41 @@ func TestK8sParallelContainersDisabledOnTypeK8sAndSingleChip(t *testing.T) {
 	}
 }
 
-func TestK8sResourceResolution_NonTPUSubstringAndCustomTPUTypes(t *testing.T) {
-	t.Parallel()
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			PoolNames:   []string{"cpu-output", "bm-tpu", "custom-tpu-pool"},
-			Pools: map[string]k8s.PoolCapacity{
-				"cpu-output":      {MachineType: "output-worker", IsTPU: false, IsGPU: false, ReadyNodes: 2, AllocatableCPUMilli: 16000},
-				"bm-tpu":          {MachineType: "bm-host", IsTPU: true, TPUType: "tpu7x", TPUsPerNode: 4, ReadyNodes: 2},
-				"custom-tpu-pool": {MachineType: "custom-tpu-node", IsTPU: true, TPUType: "tpu-custom-a", TPUsPerNode: 4, ReadyNodes: 2},
-			},
-		}
-	})
-
-	cpuJob := orchestrator.JobDefinition{ComputeType: "output-worker", NumSlices: 1, NodesPerSlice: 2, NumNodesSpecified: true}
-	cpuProf, _, _, err := orc.client.ResolveK8sHardwareRequirements(&cpuJob)
-	if err != nil {
-		t.Fatalf("output-worker CPU pool rejected as TPU: %v", err)
-	}
-	if !cpuProf.IsCPUMachine || cpuProf.IsTPU || cpuJob.NodesPerSlice != 2 {
-		t.Errorf("output-worker profile = %+v nodes=%d, want CPU with 2 nodes", cpuProf, cpuJob.NodesPerSlice)
-	}
-	if len(orc.machineCapCache) != 0 {
-		t.Errorf("TypeK8s must not write machineCapCache, got %v", orc.machineCapCache)
-	}
-
-	bmJob := orchestrator.JobDefinition{ComputeType: "bm-host", Topology: "2x2x2", NumSlices: 1}
-	bmProf, _, _, err := orc.client.ResolveK8sHardwareRequirements(&bmJob)
-	if err != nil {
-		t.Fatalf("bm-host TPU pool err = %v", err)
-	}
-	if !bmProf.IsTPU || bmProf.CapacityCount != 4 || bmJob.NodesPerSlice != 2 {
-		t.Errorf("bm-host profile = %+v nodes=%d, want TPU 4 chips/node, 2 nodes", bmProf, bmJob.NodesPerSlice)
-	}
-
-	customTPUJob := orchestrator.JobDefinition{ComputeType: "custom-tpu-node", Topology: "2x2x2", NumSlices: 1}
-	customTPUProf, _, _, err := orc.client.ResolveK8sHardwareRequirements(&customTPUJob)
-	if err != nil {
-		t.Fatalf("custom-tpu-node custom TPU pool err = %v", err)
-	}
-	if !customTPUProf.IsTPU || customTPUJob.NodesPerSlice != 2 {
-		t.Errorf("custom-tpu-node profile = %+v nodes=%d, want TPU with 2 nodes", customTPUProf, customTPUJob.NodesPerSlice)
-	}
-}
-
-func TestK8sResourceResolution_UnlabeledCPUAndPoolRanking(t *testing.T) {
-	t.Parallel()
-	// Unlabeled CPU worker (MachineType == "") auto-discovers cleanly without emitting an instance-type selector.
-	unlabeledOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			CPUPoolCap:  &k8s.PoolCapacity{MachineType: "", ReadyNodes: 2, AllocatableCPUMilli: 8000},
-			PoolNames:   []string{"cpu"},
-			Pools: map[string]k8s.PoolCapacity{
-				"cpu": {MachineType: "", ReadyNodes: 2, AllocatableCPUMilli: 8000},
-			},
-		}
-	})
-	job := orchestrator.JobDefinition{NumSlices: 1}
-	prof, _, _, err := unlabeledOrc.client.ResolveK8sHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("unlabeled CPU auto-discovery err = %v", err)
-	}
-	if !prof.IsCPUMachine || prof.K8sPool == nil {
-		t.Errorf("unlabeled CPU profile = %+v, want IsCPUMachine=true with K8sPool", prof)
-	}
-	sel, err := unlabeledOrc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{}, job, prof)
-	if err != nil || strings.Contains(sel, k8s.InstanceTypeLabel) {
-		t.Errorf("unlabeled CPU nodeSelector = (%q, %v), must omit %s", sel, err, k8s.InstanceTypeLabel)
-	}
-
-	// Ready worker pool beats control-plane and unready pools for the same machine type.
-	rankOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			PoolNames:   []string{"a-ctrl", "b-unready", "c-worker"},
-			Pools: map[string]k8s.PoolCapacity{
-				"a-ctrl":    {MachineType: "n2-standard-8", NodePoolName: "ctrl", IsControlPlane: true, ReadyNodes: 1},
-				"b-unready": {MachineType: "n2-standard-8", NodePoolName: "down", ReadyNodes: 0},
-				"c-worker":  {MachineType: "n2-standard-8", NodePoolName: "workers", ReadyNodes: 3},
-			},
-		}
-	})
-	picked, ok := rankOrc.client.FindK8sPoolForRequest("", "n2-standard-8")
-	if !ok || picked.NodePoolName != "workers" {
-		t.Errorf("findK8sPoolForRequest = (%+v, %v), want workers pool", picked, ok)
-	}
-
-	// Empty PoolNames with inventory.TPU still resolves TPU shorthands.
-	tpuFallbackOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeTPUSlice,
-			TPU:         &k8s.TPUInventory{TPUType: "v6e", MachineType: "ct6e-standard-4t", ChipsPerNode: 4},
-		}
-	})
-	if got := tpuFallbackOrc.client.ResolveK8sMachineType("v6e-8", nil); got != "ct6e-standard-4t" {
-		t.Errorf("resolveK8sMachineType(v6e-8 with empty PoolNames) = %q, want ct6e-standard-4t", got)
-	}
-}
-
-func TestResolveParallelContainerCount_GKEAndK8s(t *testing.T) {
+func TestResolveParallelContainerCount_GKE(t *testing.T) {
 	tests := []struct {
 		name string
-		mode orchestrator.Type
 		job  orchestrator.JobDefinition
 		want int
 	}{
 		{
 			name: "gke_tpu7x_4t_uses_2_containers",
-			mode: orchestrator.TypeGKE,
 			job:  orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", UseParallelContainers: true},
 			want: 2,
 		},
 		{
 			name: "gke_tpu7x_1t_uses_1_container",
-			mode: orchestrator.TypeGKE,
 			job:  orchestrator.JobDefinition{MachineType: "tpu7x-standard-1t", UseParallelContainers: true},
 			want: 1,
 		},
 		{
 			name: "gke_tpu7x_4t_disabled_uses_1_container",
-			mode: orchestrator.TypeGKE,
 			job:  orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", UseParallelContainers: false},
 			want: 1,
 		},
 		{
 			name: "gke_tpu7x_pathways_uses_1_container",
-			mode: orchestrator.TypeGKE,
 			job:  orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", UseParallelContainers: true, IsPathwaysJob: true},
 			want: 1,
 		},
 		{
 			name: "gke_non_tpu7x_uses_1_container",
-			mode: orchestrator.TypeGKE,
 			job:  orchestrator.JobDefinition{MachineType: "ct6e-standard-4t", UseParallelContainers: true},
-			want: 1,
-		},
-		{
-			name: "k8s_tpu7x_4t_uses_1_container",
-			mode: orchestrator.TypeK8s,
-			job:  orchestrator.JobDefinition{MachineType: "tpu7x-standard-4t", UseParallelContainers: true},
 			want: 1,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			orc := newTestOrchestrator(tc.mode)
+			orc := newTestOrchestrator()
 			if got := orc.resolveParallelContainerCount(tc.job); got != tc.want {
 				t.Errorf("resolveParallelContainerCount() = %d, want %d", got, tc.want)
 			}
@@ -2223,8 +2068,11 @@ func TestResolveParallelContainerCount_GKEAndK8s(t *testing.T) {
 	}
 
 	// Verify defensive divisibility check in calculateResourceLimits rejects indivisible parallel splits.
-	k8sOrc := newTestOrchestrator(orchestrator.TypeK8s)
-	_, _, _, _, err := k8sOrc.calculateResourceLimits(
+	orc := newTestOrchestrator()
+	orc.machineCapCache = map[string]MachineTypeCap{
+		"tpu7x-standard-1t:": {Accelerators: []MachineAcceleratorCap{{Count: 1, Type: "tpu7x"}}},
+	}
+	_, _, _, _, err := orc.calculateResourceLimits(
 		k8s.ManifestOptions{ComputeType: "tpu7x-standard-1t", MachineType: "tpu7x-standard-1t", ParallelContainers: 2},
 		k8s.JobProfile{IsTPU: true, CapacityCount: 1},
 	)
@@ -2248,8 +2096,8 @@ func TestValidateCPUJobResources(t *testing.T) {
 		{name: "valid fractional CPU and memory", machineType: "n2d-standard-64", cpuReq: "8", memReq: "64Gi", profile: n2d64},
 		{name: "valid memory only", machineType: "n2d-standard-64", memReq: "200G", profile: n2d64},
 		{name: "valid CPU at exact allocatable ceiling", machineType: "n2d-standard-64", cpuReq: "63770m", profile: n2d64},
-		{name: "valid memory at exact pre-1.37.2 allocatable ceiling", machineType: "n2d-standard-64", memReq: fmt.Sprintf("%d", k8s.CalculateAllocatableMemoryBytes(262144)), profile: n2d64},
-		{name: "memory 1 byte over 1.37.2+ max allocatable fails with human-readable Mi/Gi", machineType: "n2d-standard-64", memReq: fmt.Sprintf("%d", k8s.CalculateMaxAllocatableMemoryBytes(262144)+1), profile: n2d64, wantErr: "Mi (~"},
+		{name: "valid memory at exact pre-1.37.2 allocatable ceiling", machineType: "n2d-standard-64", memReq: fmt.Sprintf("%d", calculateAllocatableMemoryBytes(262144)), profile: n2d64},
+		{name: "memory 1 byte over 1.37.2+ max allocatable fails with human-readable Mi/Gi", machineType: "n2d-standard-64", memReq: fmt.Sprintf("%d", calculateMaxAllocatableMemoryBytes(262144)+1), profile: n2d64, wantErr: "Mi (~"},
 		{name: "CPU exceeding allocatable fails with effective vCPUs", machineType: "n2d-standard-64", cpuReq: "64", profile: n2d64, wantErr: "from 64 effective vCPUs"},
 		{name: "large node CPU exceeding 1.37.2+ max allocatable fails", machineType: "m2-hypermem-416", cpuReq: "415001m", profile: k8s.JobProfile{IsCPUMachine: true, CapacityCount: 416, MemoryMb: 12288000}, wantErr: "exceeds estimated GKE 1.37.2+ upper-bound allocatable CPU (415 from 416 effective vCPUs)"},
 		{name: "memory exceeding 1.37.2+ max allocatable fails with human-readable units", machineType: "n2d-standard-64", memReq: "256Gi", profile: n2d64, wantErr: "exceeds estimated GKE 1.37.2+ upper-bound allocatable memory (261424Mi (~255Gi))"},
@@ -2728,112 +2576,6 @@ func TestResolveJobMachineType_NAPUnsupportedPoolFiltering(t *testing.T) {
 			}
 			if err != nil || got != tc.want {
 				t.Fatalf("resolveJobMachineType(%q) = (%q, %v), want (%q, nil)", tc.computeType, got, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestResolveHardwareRequirements_TypeK8sCPUMemory(t *testing.T) {
-	t.Parallel()
-	cpuPool := k8s.PoolCapacity{
-		AllocatableCPUMilli: 15800,
-		MemMiBPerNode:       32768,
-		ReadyNodes:          2,
-	}
-	gpuPool := k8s.PoolCapacity{
-		MachineType:     "mi300x-node",
-		IsGPU:           true,
-		GPUsPerNode:     8,
-		GPUResourceName: "amd.com/gpu",
-		ReadyNodes:      1,
-	}
-	tpuPool := k8s.PoolCapacity{
-		MachineType: "ct6e-standard-4t",
-		IsTPU:       true,
-		TPUType:     "v6e",
-		TPUsPerNode: 4,
-		Topologies:  []string{"2x2"},
-		ReadyNodes:  1,
-	}
-
-	for _, tc := range []struct {
-		name    string
-		inv     *k8s.Inventory
-		job     orchestrator.JobDefinition
-		wantErr string
-	}{
-		{
-			name: "unlabeled CPU pool accepts fractional --cpu and --memory without --compute-type",
-			inv: &k8s.Inventory{
-				LabelScheme: k8s.SchemeGeneric,
-				CPUPoolCap:  &cpuPool,
-				PoolNames:   []string{"cpu"},
-				Pools:       map[string]k8s.PoolCapacity{"cpu": cpuPool},
-			},
-			job: orchestrator.JobDefinition{CPURequest: "4", MemoryRequest: "16Gi"},
-		},
-		{
-			name: "unlabeled CPU pool rejects --cpu above node allocatable",
-			inv: &k8s.Inventory{
-				LabelScheme: k8s.SchemeGeneric,
-				CPUPoolCap:  &cpuPool,
-				PoolNames:   []string{"cpu"},
-				Pools:       map[string]k8s.PoolCapacity{"cpu": cpuPool},
-			},
-			job:     orchestrator.JobDefinition{CPURequest: "16"},
-			wantErr: "exceeds node allocatable CPU (15800m)",
-		},
-		{
-			name: "unlabeled CPU pool rejects --memory above node allocatable",
-			inv: &k8s.Inventory{
-				LabelScheme: k8s.SchemeGeneric,
-				CPUPoolCap:  &cpuPool,
-				PoolNames:   []string{"cpu"},
-				Pools:       map[string]k8s.PoolCapacity{"cpu": cpuPool},
-			},
-			job:     orchestrator.JobDefinition{MemoryRequest: "33Gi"},
-			wantErr: "exceeds node allocatable memory (32768Mi (~32Gi))",
-		},
-		{
-			name: "GPU pool rejects --cpu",
-			inv: &k8s.Inventory{
-				LabelScheme: k8s.SchemeGeneric,
-				PoolNames:   []string{"mi300x-node"},
-				Pools:       map[string]k8s.PoolCapacity{"mi300x-node": gpuPool},
-			},
-			job:     orchestrator.JobDefinition{ComputeType: "mi300x-node", CPURequest: "4"},
-			wantErr: "not accelerator machine type",
-		},
-		{
-			name: "TPU pool rejects --memory",
-			inv: &k8s.Inventory{
-				LabelScheme: k8s.SchemeGKE,
-				TPUPoolCap:  &tpuPool,
-				PoolNames:   []string{"ct6e-standard-4t"},
-				Pools:       map[string]k8s.PoolCapacity{"ct6e-standard-4t": tpuPool},
-			},
-			job:     orchestrator.JobDefinition{ComputeType: "ct6e-standard-4t", Topology: "2x2", MemoryRequest: "16Gi"},
-			wantErr: "not accelerator machine type",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			orc := newTestGKEOrchestrator(nil)
-			setTestMode(orc, orchestrator.TypeK8s)
-			orc.client.Inventory = tc.inv
-			job := tc.job
-			profile, _, _, err := orc.resolveHardwareRequirements(&job)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("resolveHardwareRequirements() err = %v, want substring %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("resolveHardwareRequirements() unexpected err: %v", err)
-			}
-			if !profile.IsCPUMachine || profile.AllocatableCPUMilli != 15800 {
-				t.Errorf("got profile = %+v, want CPU profile with AllocatableCPUMilli=15800", profile)
 			}
 		})
 	}
@@ -3675,7 +3417,7 @@ func TestResolveUnmatchedComputeType_AbsentCPUOnNonNAPSkipsLazyCapacity(t *testi
 }
 
 func TestGKECPUMachineCPULimitLogsResolvedMachineType(t *testing.T) {
-	g := newTestOrchestrator("")
+	g := newTestOrchestrator()
 	snap, restore := logging.CaptureForTesting(t)
 	defer restore()
 	cpu, mem, gpu, tpu, err := g.calculateResourceLimits(
@@ -3691,5 +3433,33 @@ func TestGKECPUMachineCPULimitLogsResolvedMachineType(t *testing.T) {
 	}
 	if cpu != "6910m" || mem != "" || gpu != "" || tpu != "" {
 		t.Errorf("calculateResourceLimits() = (%q, %q, %q, %q), want (%q, \"\", \"\", \"\")", cpu, mem, gpu, tpu, "6910m")
+	}
+}
+
+func TestCalculateAllocatableMemoryBytes(t *testing.T) {
+	t.Parallel()
+	const mib int64 = 1024 * 1024
+	for _, tc := range []struct {
+		name     string
+		memoryMb int
+		want     int64
+	}{
+		{name: "zero", memoryMb: 0, want: 0},
+		{name: "tiny clamps to zero", memoryMb: 256, want: 0},
+		{name: "sub-1GiB uses 255MiB + 100MiB", memoryMb: 512, want: (512 - 255 - 100) * mib},
+		{name: "1GiB tier-1 boundary", memoryMb: 1024, want: (1024 - 256 - 100) * mib},
+		{name: "4GiB tier-1", memoryMb: 4096, want: (4096 - 1024 - 100) * mib},
+		{name: "8GiB tier-2", memoryMb: 8192, want: 8192*mib - (1024*mib + (4096*mib*20)/100) - 100*mib},
+		{name: "16GiB tier-3", memoryMb: 16384, want: 16384*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100) - 100*mib},
+		{name: "64GiB tier-4", memoryMb: 65536, want: 65536*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (49152*mib*6)/100) - 100*mib},
+		{name: "128GiB tier-4 boundary", memoryMb: 131072, want: 131072*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100) - 100*mib},
+		{name: "256GiB n2d-standard-64 tier-5", memoryMb: 262144, want: 262144*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100 + (131072*mib*2)/100) - 100*mib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := calculateAllocatableMemoryBytes(tc.memoryMb); got != tc.want {
+				t.Errorf("calculateAllocatableMemoryBytes(%d) = %d, want %d", tc.memoryMb, got, tc.want)
+			}
+		})
 	}
 }

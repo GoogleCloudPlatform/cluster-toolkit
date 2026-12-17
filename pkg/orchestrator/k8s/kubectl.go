@@ -117,26 +117,26 @@ func KubectlFailureDetail(res shell.CommandResult) string {
 	return fmt.Sprintf("exit code %d", res.ExitCode)
 }
 
-// Kubectl runs kubectl against the context chosen by ConfigureKubectl.
+// Kubectl runs kubectl against the context set via SetContext or configureK8sContext.
 func (c *Client) Kubectl(args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlWithTimeout runs kubectl with a process timeout against the context chosen by ConfigureKubectl.
+// KubectlWithTimeout runs kubectl with a process timeout against the context set via SetContext or configureK8sContext.
 func (c *Client) KubectlWithTimeout(timeout time.Duration, args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlStream streams kubectl output against the context chosen by ConfigureKubectl.
-func (c *Client) KubectlStream(args ...string) error {
+// kubectlStream streams kubectl output against the context set via SetContext or configureK8sContext.
+func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
 const apiGroupProbeTimeout = 15 * time.Second
 
-// HasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
-// via the non-privileged API discovery endpoint (implements k8s.APIGroupChecker).
-func (c *Client) HasAPIGroupVersion(groupVersion string) (bool, error) {
+// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
+// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
+func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
 	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
 		return r == '/' || unicode.IsSpace(r)
 	})
@@ -202,19 +202,15 @@ func isAPIGroupNotFoundText(text string) bool {
 		strings.Contains(lower, "404 page not found")
 }
 
-func (c *Client) SetExecutor(e Executor) {
-	c.Executor = e
-}
-
-func (d *DefaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommand(name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommandWithTimeout(timeout, name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) error {
+func (d *defaultExecutor) ExecuteCommandStream(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -52,7 +52,7 @@ func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (
 }
 
 func (g *GKEOrchestrator) validateTPUNAPLimit(resolvedType string) (bool, error) {
-	key := strings.ToLower(g.GenerateGKENodeSelectorLabel(resolvedType))
+	key := strings.ToLower(k8s.GenerateGKENodeSelectorLabel(resolvedType))
 	if limit, exists := g.napLimits[key]; exists {
 		return limit > 0, nil
 	}
@@ -66,9 +66,9 @@ func (g *GKEOrchestrator) validateTPUNAPLimit(resolvedType string) (bool, error)
 }
 
 func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap MachineTypeCap) (bool, error) {
-	key := strings.ToLower(g.GenerateGKENodeSelectorLabel(resolvedType))
+	key := strings.ToLower(k8s.GenerateGKENodeSelectorLabel(resolvedType))
 	if strings.EqualFold(key, resolvedType) {
-		key = strings.ToLower(g.GenerateGKENodeSelectorLabel(cap.Accelerators[0].Type))
+		key = strings.ToLower(k8s.GenerateGKENodeSelectorLabel(cap.Accelerators[0].Type))
 	}
 	if !isKnownGKEAccelerator(key) && !isSpecificGPUKey(key) {
 		return false, fmt.Errorf("unknown accelerator label: %q", cap.Accelerators[0].Type)

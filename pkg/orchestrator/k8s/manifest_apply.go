@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
+	"os"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,8 +42,8 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	{Group: "", Version: "v1", Kind: "ServiceAccount"}:        {gvr: ServiceAccountGVR, namespaced: true},
 	{Group: "", Version: "v1", Kind: "Namespace"}:             {gvr: NamespaceGVR, namespaced: false},
 	{Group: "", Version: "v1", Kind: "Pod"}:                   {gvr: PodGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "ResourceQuota"}:         {gvr: ResourceQuotaGVR, namespaced: true},
-	{Group: "", Version: "v1", Kind: "LimitRange"}:            {gvr: LimitRangeGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "ResourceQuota"}:         {gvr: resourceQuotaGVR, namespaced: true},
+	{Group: "", Version: "v1", Kind: "LimitRange"}:            {gvr: limitRangeGVR, namespaced: true},
 
 	// apps/v1 & batch/v1
 	{Group: "apps", Version: "v1", Kind: "Deployment"}:  {gvr: DeploymentGVR, namespaced: true},
@@ -76,7 +77,7 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 
 	// Cluster add-ons, scheduling, RBAC, networking, storage
 	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}: {gvr: CRDGVR, namespaced: false},
-	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {gvr: PriorityClassGVR, namespaced: false},
+	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {gvr: priorityClassGVR, namespaced: false},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}:                {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, namespaced: true},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}:         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, namespaced: true},
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}:         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, namespaced: false},
@@ -191,7 +192,7 @@ func (c *Client) prepareApplyObjects(kc KubeClient, raw []byte, defaultNamespace
 			return explicitNS
 		}
 		if !ctxNSLoaded {
-			ctxNS, _ = c.PinnedContextNamespace()
+			ctxNS, _ = c.pinnedContextNamespace()
 			ctxNSLoaded = true
 		}
 		return cmp.Or(ctxNS, "default")
@@ -241,9 +242,9 @@ func resolveApplyTargetNamespace(obj *unstructured.Unstructured, namespaced bool
 	return resolveFallbackNS(), nil
 }
 
-// ApplyManifestYAML decodes, pre-validates, and sequentially applies all objects in raw via Server-Side Apply.
+// applyManifestYAML decodes, pre-validates, and sequentially applies all objects in raw via Server-Side Apply.
 // Returns attempted=true once the first API write is initiated so callers can trigger partial-apply rollback.
-func (c *Client) ApplyManifestYAML(raw []byte, namespace string) (bool, error) {
+func (c *Client) applyManifestYAML(raw []byte, namespace string) (bool, error) {
 	kc, err := c.RequireKubeClient()
 	if err != nil {
 		return false, err
@@ -278,4 +279,35 @@ func (c *Client) applyManifestFile(filePath string) error {
 	}
 	logging.Info("Manifests applied successfully.")
 	return nil
+}
+
+// ApplyWorkloadManifestWithTracking validates manifestContent and either writes it to outputManifestPath
+// or checks namespace resource policies, persists the generated file, applies it to the cluster in c.Namespace,
+// and verifies toolkit-managed storage gateways.
+func (c *Client) ApplyWorkloadManifestWithTracking(manifestContent, outputManifestPath, workloadName, manifestLabel string, extraGatewayPrefixes []string) (applyAttempted bool, err error) {
+	if err := ValidateJobSetManifest(manifestContent); err != nil {
+		return false, err
+	}
+	if outputManifestPath != "" {
+		logging.Info("Saving %s manifest to %s", manifestLabel, outputManifestPath)
+		if err := os.WriteFile(outputManifestPath, []byte(manifestContent), 0644); err != nil {
+			return false, fmt.Errorf("failed to write %s manifest to file %s: %w", manifestLabel, outputManifestPath, err)
+		}
+		logging.Info("%s manifest saved successfully.", manifestLabel)
+		return false, nil
+	}
+	c.checkNamespaceResourcePolicies(manifestContent)
+	logging.Info("Applying %s manifest to cluster...", manifestLabel)
+	if _, err := writeGeneratedManifest([]byte(manifestContent), workloadName+".yaml"); err != nil {
+		return false, fmt.Errorf("failed to apply %s manifest: %w", manifestLabel, err)
+	}
+	attempted, err := c.applyManifestYAML([]byte(manifestContent), strings.TrimSpace(c.Namespace))
+	if err != nil {
+		return attempted, fmt.Errorf("failed to apply %s manifest: %w", manifestLabel, err)
+	}
+	if err := c.verifyStorageGateways(manifestContent, workloadName, extraGatewayPrefixes); err != nil {
+		return true, err
+	}
+	logging.Info("%s workload deployed successfully.", manifestLabel)
+	return true, nil
 }
