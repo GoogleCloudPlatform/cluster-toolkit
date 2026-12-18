@@ -661,6 +661,98 @@ func (c *gkeCloudMounts) ValidateCloudMounts(sm *k8s.StorageManager, projectID, 
 	return c.validateGCSFuseCSIDriver(sm, firstGCSMount)
 }
 
+func (g *GKEOrchestrator) customTemplatesPath(job orchestrator.JobDefinition) string {
+	if p := strings.TrimSpace(job.GkeCustomTemplatesPath); p != "" {
+		return p
+	}
+	if g != nil && g.client != nil {
+		return strings.TrimSpace(g.client.CustomTemplatesPath)
+	}
+	return ""
+}
+
+func isInClusterSPSWorkload(job orchestrator.JobDefinition) bool {
+	return strings.TrimSpace(job.Pathways.RunSPSWorkload) != "" && (job.ImageName != "" || job.BaseImage != "")
+}
+
+func appliesPathwaysMountTargetCheck(job orchestrator.JobDefinition) (applies, inClusterSPS bool) {
+	inClusterSPS = isInClusterSPSWorkload(job)
+	if len(job.RawMounts) == 0 {
+		return false, inClusterSPS
+	}
+	return inClusterSPS || (job.IsPathwaysJob && strings.TrimSpace(job.Pathways.RunSPSWorkload) == ""), inClusterSPS
+}
+
+func (g *GKEOrchestrator) resolvePathwaysMountTargets(job orchestrator.JobDefinition) pathwaysMountTargets {
+	inClusterSPS := isInClusterSPSWorkload(job)
+	defaultHead := inClusterSPS || job.Pathways.RunsWorkloadContainer()
+	defaultWorker := !inClusterSPS && job.Pathways.HasColocatedSidecar()
+	customDir := g.customTemplatesPath(job)
+	if !k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+		return pathwaysMountTargets{head: defaultHead, worker: defaultWorker}
+	}
+	headAttaches, workerAttaches, ok := probeCustomPathwaysMountTargets(customDir, job)
+	if !ok {
+		return pathwaysMountTargets{
+			head:        true,
+			worker:      true,
+			customExtra: !defaultHead || !defaultWorker,
+		}
+	}
+	return pathwaysMountTargets{
+		head:        headAttaches,
+		worker:      workerAttaches,
+		customExtra: (headAttaches && !defaultHead) || (workerAttaches && !defaultWorker),
+	}
+}
+
+func (g *GKEOrchestrator) validatePathwaysMountTargets(job orchestrator.JobDefinition) error {
+	applies, inClusterSPS := appliesPathwaysMountTargetCheck(job)
+	if !applies {
+		return nil
+	}
+	targets := g.resolvePathwaysMountTargets(job)
+	if targets.head || (!inClusterSPS && targets.worker) {
+		return nil
+	}
+	customDir := g.customTemplatesPath(job)
+	hasDefaultTarget := inClusterSPS || job.Pathways.RunsWorkloadContainer() || job.Pathways.HasColocatedSidecar()
+	if hasDefaultTarget && k8s.HasCustomWorkloadTemplate(customDir, k8s.PathwaysJobSetTemplate) {
+		return fmt.Errorf("custom %s in %q attaches --mount volumes to no pod; render .VolumesYAML or re-extract with '%s'", k8s.PathwaysJobSetTemplate, customDir, k8s.TemplateExtractCmd)
+	}
+	return job.Pathways.NoMountTargetError()
+}
+
+func (c *gkeCloudMounts) EffectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown, hintSuffix string, ok bool) {
+	if c.g == nil {
+		return 0, "", "", false
+	}
+	inClusterSPS := isInClusterSPSWorkload(job)
+	if !inClusterSPS && strings.TrimSpace(job.Pathways.RunSPSWorkload) != "" {
+		return 1, "", "", true
+	}
+	if !job.IsPathwaysJob && !inClusterSPS {
+		return 0, "", "", false
+	}
+	numSlices, nodesPerSlice := max(1, job.NumSlices), max(1, job.NodesPerSlice)
+	workerNodes := numSlices * nodesPerSlice
+	workerBreakdown := fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
+	targets := c.g.resolvePathwaysMountTargets(job)
+	if targets.customExtra {
+		hintSuffix = ". " + pathwaysTemplateExtractHint
+	}
+	switch {
+	case targets.head && targets.worker:
+		return workerNodes + 1, workerBreakdown + ", plus 1 Pathways head node", hintSuffix, true
+	case targets.worker:
+		return workerNodes, workerBreakdown, hintSuffix, true
+	case targets.head:
+		return 1, "1 Pathways head node", hintSuffix, true
+	default:
+		return 0, "", "", true
+	}
+}
+
 func (c *gkeCloudMounts) validateGCSFuseCSIDriver(sm *k8s.StorageManager, mountSrc string) error {
 	kc, err := sm.OptionalFailClosedKubeClient()
 	if err != nil {

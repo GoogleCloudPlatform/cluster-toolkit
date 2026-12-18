@@ -505,7 +505,7 @@ func resolveMountSourceAndSubPath(pm *ParsedMount) error {
 		pm.SubPath = subPath
 		return nil
 	}
-	if isPVCMountSource(pm.Src) {
+	if IsPVCMountSource(pm.Src) {
 		claim, subPath, err := splitPVCSource(pm.Src)
 		if err != nil {
 			return err

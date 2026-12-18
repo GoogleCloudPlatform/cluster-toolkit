@@ -197,7 +197,7 @@ func (d JobSetTemplateData) RenderBlock(name string, indent int) (string, error)
 	if err := bt.Execute(&buf, d); err != nil {
 		return "", fmt.Errorf("failed to execute base template block %q: %w", name, err)
 	}
-	return reindentYAML(indent, buf.String()), nil
+	return ReindentYAML(indent, buf.String()), nil
 }
 
 // BuildFractionalCPUResources renders a container resources block containing CPU/memory requests.

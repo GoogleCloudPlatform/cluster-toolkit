@@ -77,7 +77,8 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-func isPVCMountSource(src string) bool {
+// IsPVCMountSource reports whether src names an existing PersistentVolumeClaim (not a host path or URI scheme).
+func IsPVCMountSource(src string) bool {
 	first, _, _ := strings.Cut(src, "/")
 	return !strings.HasPrefix(src, "/") && !strings.Contains(first, ":")
 }
@@ -805,9 +806,9 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 		return err
 	}
 
-	totalNodes, breakdown := effectiveWorkloadNodes(job)
+	totalNodes, breakdown, hintSuffix := sm.effectiveWorkloadNodes(job)
 	for _, req := range pvcReqs {
-		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown); err != nil {
+		if err := sm.validateSingleUserPVC(kc, req, ns, totalNodes, breakdown, hintSuffix); err != nil {
 			return err
 		}
 	}
@@ -815,18 +816,14 @@ func (sm *StorageManager) ValidateClusterMounts(job orchestrator.JobDefinition) 
 	return nil
 }
 
-func effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown string) {
-	if job.Pathways.RunSPSWorkload != "" {
-		return 1, ""
+func (sm *StorageManager) effectiveWorkloadNodes(job orchestrator.JobDefinition) (totalNodes int, breakdown, hintSuffix string) {
+	if sm.cloud != nil {
+		if total, desc, hint, ok := sm.cloud.EffectiveWorkloadNodes(job); ok {
+			return total, desc, hint
+		}
 	}
 	numSlices, nodesPerSlice := max(1, job.NumSlices), max(1, job.NodesPerSlice)
-	totalNodes = numSlices * nodesPerSlice
-	breakdown = fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice)
-	if job.IsPathwaysJob {
-		totalNodes++
-		breakdown += ", plus 1 Pathways head node"
-	}
-	return totalNodes, breakdown
+	return numSlices * nodesPerSlice, fmt.Sprintf("numSlices=%d, nodesPerSlice=%d", numSlices, nodesPerSlice), ""
 }
 
 func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReqs []userPVCRequest, firstGCS, firstFilestore, firstNFS string, err error) {
@@ -843,7 +840,7 @@ func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReq
 			firstFilestore = pm.Src
 		case strings.HasPrefix(pm.Src, "nfs://") && firstNFS == "":
 			firstNFS = pm.Src
-		case isPVCMountSource(pm.Src):
+		case IsPVCMountSource(pm.Src):
 			recordUserPVCRequest(&pvcReqs, idxByClaim, pm)
 		}
 	}
@@ -889,7 +886,7 @@ func CloudMountUnsupportedError(mount, reason string) error {
 	)
 }
 
-func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown string) error {
+func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCRequest, ns string, totalNodes int, breakdown, hintSuffix string) error {
 	obj, err := kc.GetResource(PVCGVR, ns, req.claim)
 	if err != nil {
 		if IsNotFoundOrNoMatchError(err) {
@@ -920,7 +917,7 @@ func (sm *StorageManager) validateSingleUserPVC(kc KubeClient, req userPVCReques
 	if len(modes) == 0 {
 		modes = pvcObj.Spec.AccessModes
 	}
-	return validatePVCAccessModes(req, modes, totalNodes, breakdown)
+	return validatePVCAccessModes(req, modes, totalNodes, breakdown, hintSuffix)
 }
 
 func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, ns string) error {
@@ -942,7 +939,7 @@ func validatePVCState(req userPVCRequest, pvcObj *corev1.PersistentVolumeClaim, 
 	return nil
 }
 
-func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown string) error {
+func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeAccessMode, totalNodes int, breakdown, hintSuffix string) error {
 	if len(modes) == 0 {
 		return nil
 	}
@@ -956,14 +953,14 @@ func validatePVCAccessModes(req userPVCRequest, modes []corev1.PersistentVolumeA
 				"PersistentVolumeClaim %q (mounted at %q) has accessModes %v, which does not allow mounting across multiple nodes, "+
 					"but this job requests %d nodes (%s). "+
 					"Single-node (ReadWriteOnce) and single-Pod (ReadWriteOncePod) volumes cannot be attached to multiple hosts simultaneously and will fail with Multi-Attach errors. "+
-					"Use a ReadWriteMany (or ReadOnlyMany for read-only mounts) PVC, mount an NFS share with --mount \"nfs://<server>/<export>;%s\", or use a node-local path with --mount \"/host/path;%s\"",
-				req.claim, req.firstDest, modes, totalNodes, breakdown, req.firstDest, req.firstDest)
+					"Use a ReadWriteMany (or ReadOnlyMany for read-only mounts) PVC, mount an NFS share with --mount \"nfs://<server>/<export>;%s\", or use a node-local path with --mount \"/host/path;%s\"%s",
+				req.claim, req.firstDest, modes, totalNodes, breakdown, req.firstDest, req.firstDest, hintSuffix)
 		}
 		if req.needsRW && !hasRWX {
 			return fmt.Errorf(
 				"PersistentVolumeClaim %q (mounted read-write at %q) has accessModes %v and does not support ReadWriteMany across %d nodes (%s). "+
-					"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a ReadWriteMany PVC or --mount \"nfs://<server>/<export>;%s;rw\"",
-				req.claim, req.firstRWDest, modes, totalNodes, breakdown, req.firstRWSrc, req.firstRWDest, req.firstRWDest)
+					"Mount the PVC read-only (--mount \"%s;%s;ro\") or use a ReadWriteMany PVC or --mount \"nfs://<server>/<export>;%s;rw\"%s",
+				req.claim, req.firstRWDest, modes, totalNodes, breakdown, req.firstRWSrc, req.firstRWDest, req.firstRWDest, hintSuffix)
 		}
 		return nil
 	}
