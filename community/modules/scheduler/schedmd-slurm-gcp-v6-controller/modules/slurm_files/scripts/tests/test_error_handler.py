@@ -24,6 +24,7 @@ class TestErrorHandler:
         ("RESOURCE_EXHAUSTED", "Resource exhausted", Action.REQUEUE),
         ("RATE_LIMIT_EXCEEDED", "rateLimitExceeded", Action.REQUEUE),
         ("rateLimitExceeded: Rate Limit Exceeded", "Too many requests", Action.REQUEUE),
+        ("Rate Limit Exceeded", "HttpError 403 Rate Limit Exceeded", Action.REQUEUE),
         (
             "VM_MIN_COUNT_NOT_REACHED+RESOURCE_ALREADY_EXISTS",
             "VM_MIN_COUNT_NOT_REACHED: min count not reached; RESOURCE_ALREADY_EXISTS: already exists",

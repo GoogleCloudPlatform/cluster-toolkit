@@ -214,6 +214,11 @@ def create_instances_request(nodes: List[str], placement_group: Optional[str], e
             body["instanceProperties"].get("resourcePolicies") and not user_policies
         )
         target_shape = "ANY_SINGLE_ZONE" if has_compact_policy else nodeset.zone_target_shape
+        if target_shape != nodeset.zone_target_shape:
+            log.info(
+                f"nodeset {nodeset.nodeset_name}: using targetShape ANY_SINGLE_ZONE instead of "
+                f"{nodeset.zone_target_shape}, a compact placement policy needs a single zone"
+            )
         body["locationPolicy"] = dict(
             zones = [ { "zone": f"zones/{z}" } for z in zone_allow ],
             targetShape = target_shape,
@@ -1496,14 +1501,18 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
         run(f"{lookup().scontrol} update nodename={nodelist} state=down reason={fallback_reason_quoted}", check=False)
 
     jobs_to_requeue = []
+    affected_job_ids = []
     for job in jobs:
         if not (set(job.nodes_alloc) & nodes_set):
             continue
-            
-        run(f"{lookup().scontrol} update jobid={job.job_id} admincomment={admin_reason_quoted}", check=False)
 
+        affected_job_ids.append(str(job.job_id))
         if action == error_handler.Action.REQUEUE:
             jobs_to_requeue.append(job)
+
+    # One call per 1000 jobs: a coalesced group can cover thousands of single-node jobs.
+    for ids_chunk in util.chunked(affected_job_ids, 1000):
+        run(f"{lookup().scontrol} update jobid={','.join(ids_chunk)} admincomment={admin_reason_quoted}", check=False)
 
     if jobs_to_requeue:
         # Safely extract ID from Slurm JSON dicts or legacy primitives
@@ -1525,10 +1534,11 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
 
             for ids_chunk in util.chunked(remaining_ids, 1000):
                 try:
-                    # scontrol show job takes one job id; squeue -j accepts comma-separated IDs.
-                    res = run(f"{squeue_bin} -j {','.join(ids_chunk)} --json", check=False)
+                    # One call for all jobs: squeue --jobs takes a comma-separated list,
+                    # scontrol show job takes a single job id.
+                    res = run(f"{squeue_bin} --jobs={','.join(ids_chunk)} --json", check=False)
                     if not (res and res.stdout): 
-                        raise RuntimeError(f"squeue -j returned empty output. (code={getattr(res, 'returncode', 'None')}, stderr={getattr(res, 'stderr', 'None')})")
+                        raise RuntimeError(f"squeue returned empty output. (code={getattr(res, 'returncode', 'None')}, stderr={getattr(res, 'stderr', 'None')})")
                         
                     data = json.loads(res.stdout)
                     for job_dict in data.get("jobs", []):
