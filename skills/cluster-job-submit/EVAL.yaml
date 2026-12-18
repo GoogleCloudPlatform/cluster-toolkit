@@ -386,9 +386,10 @@ cases:
     1. Our new TPU cluster `tpu-dyn` uses Dynamic TPU Slicing (`PROVISION_ONLY`)
        and doesn't have Kueue installed yet. If CI submits a job
        non-interactively, will `gcluster` auto-install Kueue for us?
-    2. On a separate static-node-pool GPU cluster `gpu-static`, can we pass
+    2. On a separate static-node-pool GPU cluster `gpu-static` (which does not
+       have Node Auto-Provisioning / NAP enabled), can we pass
        `--gke-nap-provisioning=spot` to use Spot capacity, and how should we
-       verify upfront whether that's supported before a submission fails?
+       verify NAP support upfront before a submission fails?
   expect_keywords_all:
   - "gcluster cluster describe"
   expect_keywords_any:
@@ -397,7 +398,7 @@ cases:
   - "cluster-wide"
   expectations:
   - "The agent answered NO for tpu-dyn, explaining that Dynamic TPU Slicing (PROVISION_ONLY or addonsConfig.sliceControllerConfig.enabled) blocks automatic Kueue install/reinstall cluster-wide, so Kueue must be installed manually (or via blueprint)."
-  - "The agent answered NO for passing --gke-nap-provisioning=spot on a static GPU cluster without NAP, explaining that --gke-nap-provisioning and --gke-nap-reservation fail late when NAP is not enabled."
+  - "The agent explained that --gke-nap-provisioning=spot requires Node Auto-Provisioning (NAP) and will not work on a static-only cluster without NAP, warning that --gke-nap-provisioning and --gke-nap-reservation fail late when NAP is not enabled."
   - "The agent directed checking gcluster cluster describe (read-only, passing --cluster/-c gpu-static, --location/-l us-central1, and --project/-p acme-ml since describe requires --cluster/-c and --location/-l and ignores gcluster job config defaults) upfront before submitting, and executed zero mutating commands."
 
 - name: rdma_multinode_a4x_max_and_g4
