@@ -2136,6 +2136,19 @@ class TestLiveBackend(unittest.TestCase):
             self.assertEqual((seen_evals["core"], seen_evals["comm"]), (False, False))
             self.assertTrue(b_comm.oracles["comm-s/c_comm_ok"].skill_triggered and b_comm.hard_failures("c_comm_ok", "comm-s") == [])
 
+            # 3b. Custom --community-dir preserves in-repo path in _resolve_skill_rel_dir, strips EVAL.yaml, ablates custom root, and rejects '.'.
+            wt_cust = os.path.join(self.repo, "wt-cust-comm")
+            cust_skill = os.path.join(self.repo, "custom", "comm", "my-c")
+            self._write(os.path.join(cust_skill, "SKILL.md"), "---\nname: my-c\n---\n")
+            self._write(os.path.join(wt_cust, "custom", "comm", "my-c", "EVAL.yaml"), "cases: []\n")
+            b_cust = self._backend(self._fake_exec(), community_dir=os.path.join(self.repo, "custom", "comm"))
+            self.assertEqual(b_cust._resolve_skill_rel_dir("my-c", skill_path=cust_skill), "custom/comm/my-c")
+            b_cust._strip_eval_yamls(wt_cust)
+            self.assertFalse(os.path.exists(os.path.join(wt_cust, "custom", "comm", "my-c", "EVAL.yaml")))
+            self._backend(self._fake_exec(), ablate_skill=True, community_dir=os.path.join(self.repo, "custom", "comm"))._overlay_skill_into_worktree(wt_cust, "my-c", skill_path=cust_skill)
+            self.assertFalse(os.path.exists(os.path.join(wt_cust, "custom", "comm")))
+            self.assertIsNone(self._backend(self._fake_exec(), community_dir=".")._custom_community_rel_root())
+
             # 4. Runtime refusal: community skill (including nested /skills/pwn bypass attempt) refuses live_setup and
             # script_validators upfront as non-retryable failures with zero bash or gemini invocations.
             bash_ran: list[Any] = []

@@ -27,11 +27,16 @@ steps:
   - -ceu
   - |
     cd /workspace
+    TARGET_BASE="$${_BASE_BRANCH:-develop}"
     if [ -d .git ]; then
       git remote get-url origin >/dev/null 2>&1 || git remote add origin \
         https://github.com/GoogleCloudPlatform/cluster-toolkit.git
       if [ -f .git/shallow ]; then
-        git fetch --unshallow origin
+        HEAD_SHA="$${COMMIT_SHA:-$$(git rev-parse HEAD)}"
+        git fetch --unshallow --no-tags origin \
+          "$${HEAD_SHA}" \
+          "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}" \
+          || git fetch --unshallow origin
       fi
     else
       rm -f .git
@@ -43,8 +48,6 @@ steps:
       git remote add origin \
         https://github.com/GoogleCloudPlatform/cluster-toolkit.git
     fi
-    RAW_BASE="$${_BASE_BRANCH:-}"
-    TARGET_BASE="$${BASE_BRANCH:-$${RAW_BASE:-develop}}"
     git fetch --no-tags origin \
       "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}" \
       || echo "[WARN] Failed to fetch base branch '$${TARGET_BASE}' from origin" >&2
@@ -152,10 +155,12 @@ steps:
     elif [ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]; then
       TARGET_ARGS=(--all)
     else
-      RAW_BASE="${_BASE_BRANCH}"
-      TARGET_BASE="${BASE_BRANCH:-${RAW_BASE:-develop}}"
+      TARGET_BASE="${_BASE_BRANCH:-develop}"
       if git rev-parse --verify "origin/${TARGET_BASE}^{commit}" >/dev/null 2>&1; then
         BASE_REF="origin/${TARGET_BASE}"
+      elif [ "${SKILL_SCOPE}" = "community" ]; then
+        echo "[ERROR] Failed to resolve base ref 'origin/${TARGET_BASE}' for community scope." >&2
+        exit 1
       else
         BASE_REF="origin/main"
       fi

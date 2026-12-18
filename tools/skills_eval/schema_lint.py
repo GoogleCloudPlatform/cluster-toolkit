@@ -160,10 +160,16 @@ def resolve_skill_rel_path(skill_path: str, repo_root: Optional[str] = None, com
     if community_dir and sp_norm:
         c_abs = os.path.abspath(community_dir if (os.path.isabs(community_dir) or os.path.lexists(community_dir)) else (os.path.join(eff_root, community_dir) if eff_root else community_dir))
         c_real = os.path.realpath(c_abs)
-        if sp_norm == c_real:
-            return "community/skills"
-        if sp_norm.startswith(c_real + os.sep):
-            return f"community/skills/{os.path.relpath(sp_norm, c_real).replace(chr(92), '/')}"
+        cand_prefix = sp_norm[: len(c_real)]
+        same_ci = False
+        if cand_prefix.lower() == c_real.lower() and (len(sp_norm) == len(c_real) or sp_norm[len(c_real)] == os.sep):
+            try:
+                same_ci = os.path.samefile(cand_prefix, c_real)
+            except OSError:
+                same_ci = False
+        if sp_norm == c_real or sp_norm.startswith(c_real + os.sep) or same_ci:
+            suffix = sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
+            return f"community/skills/{suffix}" if suffix else "community/skills"
     parts = [p for p in Path(norm).parts if p not in (os.sep, "", ".")]
     if eff_root and sp_norm:
         root_real = os.path.realpath(eff_root)

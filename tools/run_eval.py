@@ -30,6 +30,8 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from tools.skills_eval.schema_lint import _norm_parent_realpath  # noqa: E402
+
 from tools.skills_eval import (  # noqa: E402,F401
     ASSERTION_LIST_FIELDS,
     BLUEPRINT_HYGIENE_SCORERS,
@@ -198,12 +200,14 @@ def main() -> None:
         reg_ok, _ = check_baseline_regression(b_raw, a_raw)
         sys.exit(0 if reg_ok else 1)
     repo_root = os.path.abspath(args.repo_root) if args.repo_root else (REPO_ROOT if args.skills_dir == "skills" else os.path.dirname(os.path.abspath(args.skills_dir)))
-    eff_skills_dir = os.path.join(repo_root, "skills") if (args.repo_root and args.skills_dir == "skills") else args.skills_dir
-    eff_community_dir = os.path.join(repo_root, "community", "skills") if (args.community_dir == "community/skills" and (args.repo_root or args.skills_dir != "skills")) else args.community_dir
+    eff_skills_dir = os.path.join(repo_root, "skills") if args.skills_dir == "skills" else args.skills_dir
+    eff_community_dir = os.path.join(repo_root, "community", "skills") if args.community_dir == "community/skills" else args.community_dir
     include_core, include_community = not args.community_only, not args.core_only
 
     def _resolve_skill_arg(token: str) -> str:
         t = token.strip()
+        if args.repo_root and not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
+            return os.path.join(repo_root, t)
         if os.path.isdir(t):
             return t
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
@@ -220,9 +224,9 @@ def main() -> None:
             args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root, include_core=include_core, include_community=include_community,
         )
         if changed is None:
-            if args.community_only:
-                _die(f"Could not resolve git diff for --community-only --changed-from '{args.changed_from}'.")
-            raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
+            if include_community:
+                _die(f"Could not resolve git diff for --changed-from '{args.changed_from}' (community skills require a resolvable diff).")
+            raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=False)
         elif len(changed) == 0:
             if args.check_needs_gcluster:
                 sys.exit(1)
@@ -260,9 +264,9 @@ def main() -> None:
     logs_dir = args.live_logs or os.path.join("live-logs", f"{args.agent}-{time.strftime('%Y%m%d-%H%M%S')}")
     all_passed, summary_rows, eval_results, valid_skills = True, [], [], []
     print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner ({'LINT' if args.lint_only else ('LIVE EVAL' if args.live else 'EVAL')})\n{'=' * 70}")
-    roots_abs = tuple(os.path.abspath(d) + os.sep for d in (eff_skills_dir, eff_community_dir))
-    in_tree = [s for s in skills if os.path.abspath(s).startswith(roots_abs)]
-    target_names = {os.path.basename(os.path.normpath(s)) for s in in_tree}
+    roots_abs = tuple(os.path.normcase(os.path.realpath(d)) + os.sep for d in (eff_skills_dir, eff_community_dir))
+    in_tree = [s for s in skills if os.path.normcase(_norm_parent_realpath(s)).startswith(roots_abs)]
+    target_names = {os.path.basename(_norm_parent_realpath(s)) for s in in_tree}
     dup_errors = list(dict.fromkeys([
         *validate_unique_skill_names(skills),
         *(e for e in (validate_unique_skill_names([*in_tree, *discover_all_skills(eff_skills_dir, eff_community_dir)]) if in_tree else ()) if any(f"'{tn}'" in e for tn in target_names)),

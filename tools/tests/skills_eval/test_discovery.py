@@ -183,14 +183,19 @@ class TestDiscovery(unittest.TestCase):
         cb_yaml = Path(REPO_ROOT, "tools", "cloud-build", "pr-skills-live-eval.yaml").read_text(encoding="utf-8")
         self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
         self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
+        self.assertIn('git fetch --unshallow --no-tags origin', cb_yaml)
+        self.assertIn('elif [ "${SKILL_SCOPE}" = "community" ]; then', cb_yaml)
         m_full = re.search(r'resource\s+"google_cloudbuild_trigger"\s+"pr_test_skills_full_eval"\s*\{(.*)\}', tf_text, re.DOTALL)
         full_blk = m_full.group(1) if m_full else ""
         self.assertTrue("approval_required = true" in full_blk and 'comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"' in full_blk)
         self.assertTrue("skills-eval-runner@" in tf_text and "roles/serviceusage.serviceUsageConsumer" in tf_text and "roles/storage.objectUser" in tf_text and "roles/storage.legacyBucketReader" in tf_text)
         wf_data = yaml.safe_load(Path(REPO_ROOT, ".github", "workflows", "skills-lint.yml").read_text(encoding="utf-8"))
         wf_on = wf_data.get("on") or wf_data.get(True)
-        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")}
+        non_cb = {p for p in tf_included if not p.startswith("tools/cloud-build/")} | {"community/skills/**"}
         self.assertTrue(non_cb.issubset(set(wf_on["pull_request"]["paths"])) and non_cb.issubset(set(wf_on["push"]["paths"])))
+        pc_data = yaml.safe_load(Path(REPO_ROOT, ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+        skills_hook = next(h for r in pc_data["repos"] if r["repo"] == "local" for h in r["hooks"] if h["id"] == "skills-lint")
+        self.assertRegex("community/skills/demo/SKILL.md", skills_hook["files"])
         for sym in ("_GLOBAL_EVAL_TRIGGERS", "_GLOBAL_EVAL_TRIGGER_PREFIXES", "_SKILL_SPECIFIC_TRIGGER_PREFIXES", "discover_skills", "resolve_changed_skills", "skills_need_gcluster"):
             self.assertIs(getattr(reporting_mod, sym), getattr(discovery_mod, sym), sym)
 
@@ -265,8 +270,20 @@ class TestDiscovery(unittest.TestCase):
             p_sdir = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
             self.assertTrue(p_sdir.returncode == 1 and "Symlink directory" in p_sdir.stdout, p_sdir.stdout)
 
-            # --community-only --changed-from fails closed on unresolvable git ref instead of evaluating all community skills.
+            # --changed-from with community included fails closed on unresolvable git ref (both --community-only and default).
             self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only").returncode, 2)
+            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--lint-only").returncode, 2)
+
+            # Reverted commit (zero net diff with HEAD != main) returns empty ChangedSkills and skips cleanly (exit 0).
+            _g("checkout", "-B", "zero-diff", "main")
+            self._write(os.path.join(gr, "tmp.txt"), "hello\n")
+            _g("add", "tmp.txt")
+            _g("commit", "-m", "add tmp")
+            os.remove(os.path.join(gr, "tmp.txt"))
+            _g("add", "-A")
+            _g("commit", "-m", "revert tmp")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
+            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only").returncode, 0)
 
             # Mixed PR: global trigger (AGENTS.md) + community skill edit keeps community skill recorded!
             _g("checkout", "-B", "mixed-global", "main")
@@ -292,7 +309,7 @@ class TestDiscovery(unittest.TestCase):
             _g("commit", "-m", "delete comm-del")
             self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
 
-            # Orphaned file under community/skills/rogue/ (no SKILL.md) is caught by --changed-from and fails lint.
+            # Orphaned file under community/skills/rogue/ (no SKILL.md) is caught by BOTH --changed-from and --all.
             _g("checkout", "-B", "comm-orphan", "main")
             self._write(os.path.join(gr, "community", "skills", "rogue", "conftest.py"), "x = 1\n")
             _g("add", "-A")
@@ -300,6 +317,27 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/rogue",), False))
             p_orph = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
             self.assertTrue(p_orph.returncode == 1 and "Missing SKILL.md" in p_orph.stdout, p_orph.stdout)
+            p_orph_all = _rcli("--repo-root", gr, "--all", "--lint-only")
+            self.assertTrue(p_orph_all.returncode == 1 and "Missing SKILL.md" in p_orph_all.stdout, p_orph_all.stdout)
+
+            # Deleting SKILL.md while leaving another file behind under community/skills/comm-a/ is caught as an orphan dir.
+            _g("checkout", "-B", "comm-del-skillmd", "main")
+            self._write(os.path.join(gr, "community", "skills", "comm-a", "scripts", "leftover.py"), "print(1)\n")
+            os.remove(os.path.join(gr, "community", "skills", "comm-a", "SKILL.md"))
+            _g("add", "-A")
+            _g("commit", "-m", "delete SKILL.md leave script")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), ("community/skills/comm-a",), False))
+
+            # Dot-prefixed hidden dir under community/skills/ is caught by --all --lint-only.
+            _g("checkout", "-B", "comm-hidden", "main")
+            self._write(os.path.join(gr, "community", "skills", ".hidden", "SKILL.md"), "---\nname: .hidden\ndescription: d\n---\n")
+            p_hid = _rcli("--repo-root", gr, "--all", "--lint-only")
+            self.assertEqual(p_hid.returncode, 1, p_hid.stdout)
+            shutil.rmtree(os.path.join(gr, "community", "skills", ".hidden"))
+
+            # --repo-root relative --skill resolves against --repo-root before CWD.
+            p_rel_rr = _rcli("--repo-root", gr, "--skill", "skills/core-a", "--lint-only", cwd=REPO_ROOT)
+            self.assertTrue(p_rel_rr.returncode == 0 and "core-a (Lint)" in p_rel_rr.stdout, p_rel_rr.stdout)
 
             # Internal symlink inside a discovered skill's references/ is NOT returned as a standalone skill by discover_skills.
             _g("checkout", "-B", "core-internal-sym", "main")
