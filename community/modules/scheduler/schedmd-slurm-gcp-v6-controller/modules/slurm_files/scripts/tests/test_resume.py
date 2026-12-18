@@ -444,6 +444,38 @@ def test_resume_mig_nodes_exception_handling(mock_compute_prop, mock_handle_fail
   assert "Quota Exceeded" in mock_handle_failure.call_args[0][1]
 
 
+@unittest.mock.patch("resume.handle_resume_failure")
+@unittest.mock.patch.object(util.Lookup, "compute", new_callable=unittest.mock.PropertyMock)
+def test_resume_mig_nodes_rate_limit_is_requeued(mock_compute_prop, mock_handle_failure):
+  """A structured rateLimitExceeded error on createInstances requeues, like on the bulkInsert path."""
+  import httplib2
+  from googleapiclient.errors import HttpError  # type: ignore
+
+  cfg = TstCfg(
+      slurm_cluster_name="c",
+      provisioning_engine="MIG",
+      nodeset={
+          "n": TstNodeset(nodeset_name="n", node_count_static=2, instance_template="projects/p/global/instanceTemplates/t1"),
+      }
+  )
+  lkp = util.Lookup(cfg)
+  mock_compute = unittest.mock.MagicMock()
+  mock_compute_prop.return_value = mock_compute
+  mock_compute.instances().aggregatedList().execute.return_value = {}
+  mock_compute.instances().aggregatedList_next.return_value = None
+  mock_compute.regionInstanceGroupManagers().createInstances.side_effect = HttpError(
+      httplib2.Response({"status": "403", "content-type": "application/json"}),
+      b'{"error": {"code": 403, "message": "Too many requests", '
+      b'"errors": [{"reason": "rateLimitExceeded", "message": "Too many requests"}]}}',
+  )
+
+  resume.resume_mig_nodes(["c-n-0", "c-n-1"], excl_job_id=None, lkp=lkp)
+
+  mock_handle_failure.assert_called_once()
+  assert mock_handle_failure.call_args.args[0] == ["c-n-0", "c-n-1"]
+  assert mock_handle_failure.call_args.args[3] == error_handler.Action.REQUEUE
+
+
 @unittest.mock.patch("resume.ensure_execute")
 @unittest.mock.patch.object(util.Lookup, "compute", new_callable=unittest.mock.PropertyMock)
 def test_resume_mig_nodes_multi_mig_shard_continuity(mock_compute_prop, mock_execute):
@@ -3255,6 +3287,69 @@ def test_handle_bulk_insert_op_vm_min_count_rollback_preserves_root_cause_and_sk
     assert mock_fail.call_args_list[1].args[4] == expected_comment
 
 
+@pytest.mark.parametrize("first,second", [("stockout", "invalid"), ("invalid", "stockout")])
+def test_handle_bulk_insert_op_rollback_mixed_child_errors_prefer_permanent(first, second):
+    """With a transient and a permanent child error, the rolled-back nodes get the permanent
+    action (IGNORE) whichever child is seen first, so a broken template is not requeued in a loop."""
+    children = {
+        "stockout": ("c-n-1", "ZONE_RESOURCE_POOL_EXHAUSTED", "zone out of stock"),
+        "invalid": ("c-n-2", "INVALID_FIELD_VALUE", "invalid template field"),
+    }
+    op = {
+        "name": "op-bulk-1",
+        "operationType": "bulkInsert",
+        "status": "DONE",
+        "operationGroupId": "gid-1",
+        "error": {"errors": [{"code": "VM_MIN_COUNT_NOT_REACHED", "message": "minimum count not reached"}]},
+        "instancesBulkInsertOperationMetadata": {
+            "perLocationStatus": {
+                "zones/us-central1-a": {"targetVmCount": 4, "createdVmCount": 2, "deletedVmCount": 2}
+            }
+        },
+    }
+    zonal_failed = [
+        {
+            "name": f"op-ins-{node}",
+            "targetLink": f"https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/{node}",
+            "error": {"errors": [{"code": code, "message": msg}]},
+        }
+        for node, code, msg in (children[first], children[second])
+    ]
+    nodes = ["c-n-0", "c-n-1", "c-n-2", "c-n-3"]
+
+    with unittest.mock.patch("resume._get_failed_instance_inserts", return_value=zonal_failed), \
+         unittest.mock.patch("resume.util.lookup"), \
+         unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
+        resume._handle_bulk_insert_op(op, nodes, None)
+
+    by_nodes = {tuple(c.args[0]): c.args[3] for c in mock_fail.call_args_list}
+    assert by_nodes == {
+        ("c-n-1",): error_handler.Action.REQUEUE,
+        ("c-n-2",): error_handler.Action.IGNORE,
+        ("c-n-0", "c-n-3"): error_handler.Action.IGNORE,
+    }
+
+
+def test_get_failed_zonal_instance_inserts_returns_empty_when_listing_cannot_run():
+    """No operationGroupId means no API call; a failing list call is logged and gives no entries."""
+    cfg = TstCfg(slurm_cluster_name="c", project="proj-1")
+    lkp = util.Lookup(cfg)
+    mock_compute = unittest.mock.MagicMock()
+    mock_zops = mock_compute.zoneOperations.return_value
+
+    with unittest.mock.patch.object(
+        util.Lookup, "compute", new_callable=unittest.mock.PropertyMock, return_value=mock_compute
+    ), unittest.mock.patch("util.ensure_execute", side_effect=RuntimeError("HTTP 403")) as mock_exec, \
+         unittest.mock.patch.object(resume.log, "exception") as mock_log_exc:
+        assert resume._get_failed_zonal_instance_inserts({}, "us-central1-f", lkp) == []
+        mock_zops.list.assert_not_called()
+        mock_exec.assert_not_called()
+
+        assert resume._get_failed_zonal_instance_inserts({"operationGroupId": "gid-1"}, "us-central1-f", lkp) == []
+        mock_exec.assert_called_once()
+        mock_log_exc.assert_called_once()
+
+
 def test_get_failed_zonal_instance_inserts_uses_aip160_operation_group_filter():
     cfg = TstCfg(slurm_cluster_name="c", project="proj-1")
     lkp = util.Lookup(cfg)
@@ -3347,22 +3442,27 @@ def test_resume_nodes_propagates_http_error_details_reason_to_classifier():
     )
     lkp = util.Lookup(cfg)
 
-    class FakeHttpError(Exception):
-        error_details = [{"reason": "rateLimitExceeded", "message": "Rate Limit Exceeded"}]
+    import httplib2
+    from googleapiclient.errors import HttpError  # type: ignore
 
-        def _get_reason(self):
-            return "Rate Limit Exceeded"
+    # The message alone ("Too many requests") is not a known code; only the reason is.
+    err = HttpError(
+        httplib2.Response({"status": "403", "content-type": "application/json"}),
+        b'{"error": {"code": 403, "message": "Too many requests", '
+        b'"errors": [{"reason": "rateLimitExceeded", "message": "Too many requests"}]}}',
+    )
 
     with unittest.mock.patch("resume.lookup", return_value=lkp), \
          unittest.mock.patch("resume.create_instances_request", return_value="req-1"), \
-         unittest.mock.patch("resume.ensure_execute", side_effect=FakeHttpError("HTTP 403")), \
+         unittest.mock.patch("resume.ensure_execute", side_effect=err), \
          unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
         resume.resume_nodes(["c-n1-0"], ResumeData(jobs=[]))
 
     mock_fail.assert_called_once()
     assert mock_fail.call_args.args[0] == ["c-n1-0"]
+    assert mock_fail.call_args.args[1] == "GCP Error: rateLimitExceeded: Too many requests"
     assert mock_fail.call_args.args[3] == error_handler.Action.REQUEUE
-    assert mock_fail.call_args.args[4] == "GCP Capacity Exhausted: Rate Limit Exceeded"
+    assert mock_fail.call_args.args[4] == "GCP Capacity Exhausted: Too many requests"
 
 
 def test_create_instances_request_coerces_target_shape_for_placement():
