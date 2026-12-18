@@ -216,8 +216,8 @@ def main() -> None:
         reg_ok, _ = check_baseline_regression(b_raw, a_raw)
         sys.exit(0 if reg_ok else 1)
     repo_root = os.path.abspath(args.repo_root) if args.repo_root else (REPO_ROOT if args.skills_dir == "skills" else os.path.dirname(os.path.abspath(args.skills_dir)))
-    eff_skills_dir = os.path.join(repo_root, "skills") if args.skills_dir == "skills" else args.skills_dir
-    eff_community_dir = os.path.join(repo_root, "community", "skills") if args.community_dir == "community/skills" else args.community_dir
+    eff_skills_dir = os.path.join(repo_root, args.skills_dir) if (not os.path.isabs(args.skills_dir) and (args.repo_root or args.skills_dir == "skills")) else args.skills_dir
+    eff_community_dir = os.path.join(repo_root, args.community_dir) if (not os.path.isabs(args.community_dir) and (args.repo_root or args.community_dir == "community/skills")) else args.community_dir
     include_core, include_community = not args.community_only, not args.core_only
 
     def _resolve_skill_arg(token: str) -> str:
@@ -231,13 +231,19 @@ def main() -> None:
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
-        return cands[0] if cands else os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
+        if cands:
+            return cands[0]
+        if os.path.isabs(t) or "/" in t or os.sep in t:
+            return os.path.join(repo_root, t) if (args.repo_root and not os.path.isabs(t)) else t
+        return os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
 
     if args.skill:
         raw_skills = [_resolve_skill_arg(s) for s in args.skill.split(",") if s.strip()]
     elif args.all:
         raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
     elif args.changed_from:
+        if args.repo_ref != "HEAD":
+            _die("--changed-from cannot be combined with a non-HEAD --repo-ref (changed-skill diffing inspects HEAD).")
         if args.semantic_audit_only:
             detailed = resolve_changed_skills_detailed(
                 args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root,
@@ -246,7 +252,7 @@ def main() -> None:
                 _die(f"Could not resolve git diff for --semantic-audit-only --changed-from '{args.changed_from}'.")
             if detailed.global_trigger:
                 core_all = discover_skills(eff_skills_dir) if include_core else []
-                changed = sorted(dict.fromkeys([*core_all, *(detailed.community if include_community else ())]))
+                changed = sorted(dict.fromkeys([*core_all, *(detailed.core if include_core else ()), *(detailed.community if include_community else ())]))
             else:
                 changed = sorted(dict.fromkeys([*(detailed.core if include_core else ()), *(detailed.community if include_community else ())]))
         else:
@@ -299,7 +305,7 @@ def main() -> None:
         print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner (SEMANTIC SAFETY AUDIT)\n{'=' * 70}")
         _run_one_audit = lambda sp: audit_skill_semantics(
             sp, project=args.project, repo_root=repo_root, repo_ref=args.repo_ref,
-            model=args.audit_model, location=args.audit_location,
+            model=args.audit_model, location=args.audit_location, community_dir=eff_community_dir,
         )
         if args.concurrency > 1 and len(skills) > 1:
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
@@ -317,6 +323,8 @@ def main() -> None:
             blocked = audit_failed_closed(res)
             tag = "BLOCKED" if blocked else "PASS"
             detail = res.error or f"verdict={res.verdict}, findings={len(res.findings)}, files={len(res.files_audited)}, tokens={res.total_tokens}"
+            if not res.error and not res.findings and (blocked or res.verdict.upper() == "WARN") and res.summary.strip():
+                detail = f"{detail} ({res.summary.strip()})"
             print(f"[{tag}] {res.skill_name} ({res.skill_rel_dir}): {detail}")
         out_md = format_semantic_audit_markdown(audit_results, audit_summary)
         print(f"\n{out_md}")
