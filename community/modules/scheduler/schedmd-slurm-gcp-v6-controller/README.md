@@ -177,6 +177,17 @@ The HA feature is **opt-in**. If `enable_backup_controller` is set to `false`
 (the default), the module deploys a standard single-controller cluster,
 preserving existing behavior.
 
+## Daemon Auto-Restart
+
+First-boot setup installs a systemd drop-in (`90-slurm-restart.conf`) for
+`slurmctld`, `slurmdbd` and `slurmrestd` on every controller, so these daemons
+restart after a crash (`Restart=on-failure`, at most 5 starts in 300 seconds).
+The limit also counts manual starts: after a crash loop, `systemctl restart` is
+refused until the 300 seconds pass, unless you first run
+`sudo systemctl reset-failed <unit>`. The drop-in is written during first-boot
+setup only, so an existing controller gets it when the controller VM is
+recreated.
+
 ## Controller NFS Exports
 
 The controller shares some directories with login and compute nodes over NFS:
@@ -207,8 +218,14 @@ To limit access to these shares to cluster instances, the module:
 
 The controller sets its exports during first-boot setup (and pins `rpc.mountd`
 to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
-Rocky images alike match the firewall rules). After changing the cluster's
-subnetworks (for example, adding a nodeset in a new subnetwork),
+Rocky images alike match the firewall rules). When the controller exports NFS
+shares to more than 128 configured clients, first-boot setup also writes
+`/etc/nfs.conf.d/slurm-nfsd.conf` to raise `rpc.nfsd` threads above the stock 8
+(one thread per 16 clients, capped at `2048` and by host RAM). Nodes of
+`schedmd-slurm-gcp-v6-nodeset-dynamic` have no configured size and are not
+counted; set the threads by hand for those (see "Existing clusters" below).
+After changing the cluster's subnetworks (for example, adding a nodeset in a
+new subnetwork),
 `extra_nfs_client_cidrs`, or `extra_nfs_export_cidrs` on a running cluster,
 re-deploy and then run this as root on the controller to update the exports:
 
@@ -251,6 +268,15 @@ Things to check:
 
   ```shell
   sudo install -d -m 0755 /etc/nfs.conf.d && printf '[mountd]\nport = 20048\n' | sudo tee /etc/nfs.conf.d/slurm-mountd.conf && sudo systemctl restart nfs-server
+  ```
+
+  `/etc/nfs.conf.d/slurm-nfsd.conf` is also written during first-boot setup
+  only. A controller that grows past 128 clients in place gets it when the
+  controller VM is recreated, or by setting the threads by hand (one per 16
+  clients):
+
+  ```shell
+  sudo install -d -m 0755 /etc/nfs.conf.d && printf '[nfsd]\nthreads = <N>\n' | sudo tee /etc/nfs.conf.d/slurm-nfsd.conf && sudo systemctl restart nfs-server
   ```
 
   On HA clusters (`enable_backup_controller: true`) serving controller-hosted
@@ -533,6 +559,43 @@ can outlast its systemd start timeout. Two `cloud_parameters` options help:
         topology_region_switches: true
 ```
 
+## Large Job Counts
+
+Slurm's defaults limit job array indices to 1,000 (`MaxArraySize=1001`) and the
+controller to 10,000 jobs in memory (`MaxJobCount`). Clusters that run large
+arrays or many short jobs can raise these limits with `cloud_parameters`
+instead of replacing the whole `slurm.conf` template:
+
+* `max_array_size`: sets `MaxArraySize`. Must be one more than the largest
+  array index you need, e.g. `10001` for `--array=1-10000` (`0` disables job
+  arrays). If queuing more than 10,000 concurrent array tasks on the default
+  template, also raise `max_job_count`.
+* `max_job_count`: sets `MaxJobCount`, the number of jobs `slurmctld` keeps in
+  memory, including recently finished ones. Higher values use more controller
+  memory. Do not lower or unset it on a cluster that has jobs: after the
+  redeploy, `slurmctld` restarts and can drop jobs above the new limit.
+* `min_job_age`: sets `MinJobAge`, the seconds a finished job stays in
+  `slurmctld` memory. Lowering it frees job records sooner when running many
+  short jobs.
+
+Unset fields are omitted from `cloud.conf`, preserving Slurm's defaults or
+values from a custom `slurm_conf_tpl` or `slurm_conf_template` (such as
+`htc-slurm.conf.tpl`). Set fields are written to `cloud.conf` and override
+values earlier in `slurm.conf` (if the same key is also set in a custom
+`slurm_conf_tpl` or `slurm_conf_template`, `slurmctld` uses the `cloud.conf`
+value and logs a non-fatal `specified more than once` error).
+
+```yaml
+  - id: slurm_controller
+    source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
+    # ...
+    settings:
+      cloud_parameters:
+        max_array_size: 10001
+        max_job_count: 500000
+        min_job_age: 60
+```
+
 ## Support
 
 The Cluster Toolkit team maintains the wrapper around the [slurm-on-gcp]
@@ -636,7 +699,7 @@ limitations under the License.
 | <a name="input_bucket_name"></a> [bucket\_name](#input\_bucket\_name) | Name of GCS bucket.<br/>Ignored when 'create\_bucket' is true. | `string` | `null` | no |
 | <a name="input_can_ip_forward"></a> [can\_ip\_forward](#input\_can\_ip\_forward) | Enable IP forwarding, for NAT instances for example. | `bool` | `false` | no |
 | <a name="input_cgroup_conf_tpl"></a> [cgroup\_conf\_tpl](#input\_cgroup\_conf\_tpl) | Slurm cgroup.conf template file path. | `string` | `null` | no |
-| <a name="input_cloud_parameters"></a> [cloud\_parameters](#input\_cloud\_parameters) | cloud.conf options. Defaults inherited from [Slurm GCP repo](https://github.com/GoogleCloudPlatform/slurm-gcp/blob/master/terraform/slurm_cluster/modules/slurm_files/README_TF.md#input_cloud_parameters) | <pre>object({<br/>    no_comma_params          = optional(bool, false)<br/>    private_data             = optional(list(string))<br/>    scheduler_parameters     = optional(list(string))<br/>    resume_rate              = optional(number)<br/>    resume_timeout           = optional(number)<br/>    suspend_rate             = optional(number)<br/>    suspend_timeout          = optional(number)<br/>    slurmd_timeout           = optional(number)<br/>    unkillable_step_timeout  = optional(number)<br/>    topology_plugin          = optional(string)<br/>    topology_param           = optional(string)<br/>    tree_width               = optional(number)<br/>    prolog_flags             = optional(string)<br/>    switch_type              = optional(string)<br/>    skip_nodeset_lines       = optional(bool, false)<br/>    topology_region_switches = optional(bool, false)<br/>  })</pre> | `{}` | no |
+| <a name="input_cloud_parameters"></a> [cloud\_parameters](#input\_cloud\_parameters) | cloud.conf options. Defaults inherited from [Slurm GCP repo](https://github.com/GoogleCloudPlatform/slurm-gcp/blob/master/terraform/slurm_cluster/modules/slurm_files/README_TF.md#input_cloud_parameters) | <pre>object({<br/>    no_comma_params          = optional(bool, false)<br/>    private_data             = optional(list(string))<br/>    scheduler_parameters     = optional(list(string))<br/>    resume_rate              = optional(number)<br/>    resume_timeout           = optional(number)<br/>    suspend_rate             = optional(number)<br/>    suspend_timeout          = optional(number)<br/>    slurmd_timeout           = optional(number)<br/>    unkillable_step_timeout  = optional(number)<br/>    topology_plugin          = optional(string)<br/>    topology_param           = optional(string)<br/>    tree_width               = optional(number)<br/>    prolog_flags             = optional(string)<br/>    switch_type              = optional(string)<br/>    skip_nodeset_lines       = optional(bool, false)<br/>    topology_region_switches = optional(bool, false)<br/>    max_array_size           = optional(number)<br/>    max_job_count            = optional(number)<br/>    min_job_age              = optional(number)<br/>  })</pre> | `{}` | no |
 | <a name="input_cloudsql"></a> [cloudsql](#input\_cloudsql) | Use this database instead of the one on the controller.<br/>  server\_ip : Address of the database server.<br/>  user      : The user to access the database as.<br/>  password  : The password, given the user, to access the given database. (sensitive)<br/>  db\_name   : The database to access.<br/>  user\_managed\_replication : The list of location and (optional) kms\_key\_name for secret | <pre>object({<br/>    server_ip = string<br/>    user      = string<br/>    password  = string # sensitive<br/>    db_name   = string<br/>    user_managed_replication = optional(list(object({<br/>      location     = string<br/>      kms_key_name = optional(string)<br/>    })), [])<br/>  })</pre> | `null` | no |
 | <a name="input_compute_startup_script"></a> [compute\_startup\_script](#input\_compute\_startup\_script) | DEPRECATED: `compute_startup_script` has been deprecated.<br/>Use `startup_script` of nodeset module instead. | `any` | `null` | no |
 | <a name="input_compute_startup_scripts_timeout"></a> [compute\_startup\_scripts\_timeout](#input\_compute\_startup\_scripts\_timeout) | The timeout (seconds) applied to each startup script in compute nodes. If<br/>any script exceeds this timeout, then the instance setup process is considered<br/>failed and handled accordingly.<br/><br/>NOTE: When set to 0, the timeout is considered infinite and thus disabled. | `number` | `300` | no |

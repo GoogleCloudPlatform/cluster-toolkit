@@ -68,9 +68,11 @@ def create_vpc(vpc: VirtualNetwork) -> None:
     the cloud until start_vpc."""
     base_dir = _base_dir(vpc)
     base_dir.mkdir(parents=True, exist_ok=True)
-    with open(_credentials_file(vpc), "w", encoding="utf-8") as fp:
-        fp.write(vpc.cloud_credential.detail)
-        fp.write("\n")
+    # Owner-only: it holds the credential and the deployment's state.
+    base_dir.chmod(0o700)
+    utils.write_credentials_file(
+        _credentials_file(vpc), f"{vpc.cloud_credential.detail}\n"
+    )
 
 
 class VPCDeploymentError(RuntimeError):

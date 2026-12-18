@@ -72,7 +72,21 @@ limitations under the License.
       - type: {{ part.GPU_type }}
         count: {{ part.GPU_per_node }}
     {% endif %}
+    service_account_email: $(hpc_login_service_account.service_account_email)
+    service_account_scopes:
+      - https://www.googleapis.com/auth/monitoring.write
+      - https://www.googleapis.com/auth/logging.write
+      - https://www.googleapis.com/auth/devstorage.read_only
     startup_script: |
       #!/bin/bash
       echo "******************************************** CALLING COMPUTE STARTUP"
-      gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_compute.sh | bash
+      tmp_dir=$(mktemp -d)
+      trap 'rm -rf "$tmp_dir"' EXIT
+      for i in $(seq 1 30); do
+        if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_compute.sh" "${tmp_dir}/bootstrap_compute.sh"; then
+          bash "${tmp_dir}/bootstrap_compute.sh"
+          exit $?
+        fi
+        sleep 5
+      done
+      exit 1

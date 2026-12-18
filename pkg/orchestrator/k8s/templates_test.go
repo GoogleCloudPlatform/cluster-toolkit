@@ -17,7 +17,7 @@ package k8s
 import (
 	"bytes"
 	"errors"
-	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"io"
 	"maps"
 	"os"
@@ -44,9 +44,9 @@ func setupTestCustomTemplateDir(t *testing.T) string {
 func TestParseYAMLTemplate_CustomAndRaw(t *testing.T) {
 	t.Parallel()
 	customPath := setupTestCustomTemplateDir(t)
-	tmpl, err := ParseYAMLTemplate(customPath, "jobset.tmpl")
+	tmpl, err := parseYAMLTemplate(customPath, "jobset.tmpl", false)
 	if err != nil {
-		t.Fatalf("ParseYAMLTemplate failed: %v", err)
+		t.Fatalf("parseYAMLTemplate failed: %v", err)
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, struct{ WorkloadName string }{"my-test-job"}); err != nil {
@@ -60,9 +60,9 @@ func TestParseYAMLTemplate_CustomAndRaw(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customPath, "raw.tmpl"), []byte(rawContent), 0644); err != nil {
 		t.Fatal(err)
 	}
-	rawTmpl, err := ParseYAMLTemplate(customPath, "raw.tmpl")
+	rawTmpl, err := parseYAMLTemplate(customPath, "raw.tmpl", false)
 	if err != nil {
-		t.Fatalf("ParseYAMLTemplate(raw.tmpl) failed: %v", err)
+		t.Fatalf("parseYAMLTemplate(raw.tmpl) failed: %v", err)
 	}
 	buf.Reset()
 	if err := rawTmpl.Execute(&buf, nil); err != nil || buf.String() != rawContent {
@@ -130,7 +130,7 @@ func TestLoadWorkloadTemplate_DirectoryErrors(t *testing.T) {
 	if err := os.WriteFile(fileNotDir, []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseYAMLTemplate(fileNotDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if _, err := parseYAMLTemplate(fileNotDir, "jobset.tmpl", false); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("expected not-a-directory error, got: %v", err)
 	}
 
@@ -167,8 +167,8 @@ func TestReindentYAML(t *testing.T) {
 		{name: "tab-indented lines count as column zero", indent: 2, in: "\tkey: val\n  other: 1", want: "  \tkey: val\n    other: 1"},
 	}
 	for _, tc := range cases {
-		if got := ReindentYAML(tc.indent, tc.in); got != tc.want {
-			t.Errorf("%s: ReindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
+		if got := reindentYAML(tc.indent, tc.in); got != tc.want {
+			t.Errorf("%s: reindentYAML(%d, %q) = %q, want %q", tc.name, tc.indent, tc.in, got, tc.want)
 		}
 	}
 }
@@ -273,7 +273,7 @@ func TestLoadWorkloadTemplate_PodTemplateTPUSliceLabelsAndPort(t *testing.T) {
 		WorkloadName:                  "tpu-job",
 		PodLabels:                     "tpu.google.com/topology: 2x2x1\ntpu.google.com/type: tpu7x",
 		TerminationGracePeriodSeconds: 30,
-		SchedulerName:                 TPUSliceSchedulerName,
+		SchedulerName:                 tpuSliceSchedulerName,
 		TPUCommPortEnabled:            true,
 		Containers: []struct {
 			Name          string
@@ -366,7 +366,7 @@ func TestParseTextTemplate_CustomEmbeddedAndUnreadable(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(customDir, "jobset.tmpl"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseYAMLTemplate(customDir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "failed to access custom template") {
+	if _, err := parseYAMLTemplate(customDir, "jobset.tmpl", false); err == nil || !strings.Contains(err.Error(), "failed to access custom template") {
 		t.Errorf("unreadable custom template: error = %v, want access error", err)
 	}
 	if err := os.MkdirAll(filepath.Join(customDir, "base.tmpl"), 0755); err != nil {
@@ -463,17 +463,6 @@ func TestExtractDefaultTemplates_UnwritableTarget(t *testing.T) {
 	}
 }
 
-// captureTemplateLogs redirects logInfo/logWarn for one test and returns the recorded messages.
-func captureTemplateLogs(t *testing.T) (infos, warns *[]string) {
-	t.Helper()
-	var i, w []string
-	origInfo, origWarn := logInfo, logWarn
-	logInfo = func(f string, a ...any) { i = append(i, fmt.Sprintf(f, a...)) }
-	logWarn = func(f string, a ...any) { w = append(w, fmt.Sprintf(f, a...)) }
-	t.Cleanup(func() { logInfo, logWarn = origInfo, origWarn })
-	return &i, &w
-}
-
 // TestCustomTemplateLogs_PreflightQuietRenderOnce pins that a submit (preflight followed by the render-pass
 // load) reports each custom template and the legacy warning exactly once.
 func TestCustomTemplateLogs_PreflightQuietRenderOnce(t *testing.T) {
@@ -481,25 +470,21 @@ func TestCustomTemplateLogs_PreflightQuietRenderOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "jobset.tmpl"), []byte("kind: JobSet\nname: {{.WorkloadName}}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	infos, warns := captureTemplateLogs(t)
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
 
 	if err := ValidateCustomWorkloadTemplates(dir, "jobset.tmpl"); err != nil {
 		t.Fatalf("preflight failed: %v", err)
 	}
-	if len(*infos)+len(*warns) != 0 {
-		t.Fatalf("preflight must load quietly, logged infos=%q warns=%q", *infos, *warns)
+	if infoOut, errOut := snap(); infoOut != "" || errOut != "" {
+		t.Fatalf("preflight must load quietly, logged info=%q err=%q", infoOut, errOut)
 	}
 	if _, _, err := LoadWorkloadTemplate(dir, "jobset.tmpl"); err != nil {
 		t.Fatalf("render-pass load failed: %v", err)
 	}
-	wantInfo := 0
-	for _, m := range *infos {
-		if strings.Contains(m, `Loading GKE template "jobset.tmpl"`) {
-			wantInfo++
-		}
-	}
-	if wantInfo != 1 || len(*warns) != 1 || !strings.Contains((*warns)[0], "Legacy custom template") {
-		t.Errorf("after preflight+render want 1 load message and 1 legacy warning, got infos=%q warns=%q", *infos, *warns)
+	infoOut, errOut := snap()
+	if strings.Count(infoOut, `Loading GKE template "jobset.tmpl"`) != 1 || strings.Count(errOut, "Legacy custom template") != 1 {
+		t.Errorf("after preflight+render want 1 load message and 1 legacy warning, got info=%q err=%q", infoOut, errOut)
 	}
 }
 
@@ -514,8 +499,8 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 	if _, _, err := LoadWorkloadTemplate(dir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "is empty") {
 		t.Errorf("empty custom jobset.tmpl: error = %v, want 'is empty'", err)
 	}
-	if _, err := ParseYAMLTemplate(dir, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "is empty") {
-		t.Errorf("empty custom template via ParseYAMLTemplate: error = %v, want 'is empty'", err)
+	if _, err := parseYAMLTemplate(dir, "jobset.tmpl", false); err == nil || !strings.Contains(err.Error(), "is empty") {
+		t.Errorf("empty custom template via parseYAMLTemplate: error = %v, want 'is empty'", err)
 	}
 
 	baseOnly := t.TempDir()
@@ -530,11 +515,12 @@ func TestCustomTemplateLoading_EmptyFileAndWarningOrder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(broken, "jobset.tmpl"), []byte("kind: JobSet\n{{ .Unclosed\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	_, warns := captureTemplateLogs(t)
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
 	if _, _, err := LoadWorkloadTemplate(broken, "jobset.tmpl"); err == nil || !strings.Contains(err.Error(), "unclosed action") {
 		t.Fatalf("malformed legacy template: error = %v, want unclosed action", err)
 	}
-	if len(*warns) != 0 {
-		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", *warns)
+	if _, errOut := snap(); errOut != "" {
+		t.Errorf("a template that fails to parse must not emit the legacy warning first, got %q", errOut)
 	}
 }

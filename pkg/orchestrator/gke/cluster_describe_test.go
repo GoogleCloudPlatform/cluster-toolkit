@@ -36,7 +36,7 @@ type fakeClusterDescriber struct {
 	fn func(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
 }
 
-func (f fakeClusterDescriber) DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
+func (f fakeClusterDescriber) describeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error) {
 	return f.fn(ctx, projectID, location, clusterName)
 }
 
@@ -483,8 +483,8 @@ func TestClusterDescriber_EndpointOverrideAndPathEscaping(t *testing.T) {
 				option.WithoutAuthentication(),
 			},
 		}}
-		if _, err := d.DescribeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
-			t.Fatalf("DescribeCluster() err = %v", err)
+		if _, err := d.describeCluster(context.Background(), "p", "us-central1-a", "c"); err != nil {
+			t.Fatalf("describeCluster() err = %v", err)
 		}
 		if gotPath != "/v1/projects/p/locations/us-central1-a/clusters/c" {
 			t.Errorf("request path = %q, want single /v1 prefix", gotPath)
@@ -500,8 +500,8 @@ func TestClusterDescriber_EndpointOverrideAndPathEscaping(t *testing.T) {
 		t.Cleanup(srv.Close)
 
 		d := newTestHTTPDescriber(t, srv, nil)
-		if _, err := d.DescribeCluster(context.Background(), "org:proj", "us-central1-a", "my cluster"); err != nil {
-			t.Fatalf("DescribeCluster() err = %v", err)
+		if _, err := d.describeCluster(context.Background(), "org:proj", "us-central1-a", "my cluster"); err != nil {
+			t.Fatalf("describeCluster() err = %v", err)
 		}
 		if gotEscaped != "/v1/projects/org:proj/locations/us-central1-a/clusters/my%20cluster" {
 			t.Errorf("EscapedPath() = %q, want escaped path", gotEscaped)
@@ -645,59 +645,110 @@ func TestInitialize_GCloudFallbackMissingBinaryAndUnauth(t *testing.T) {
 	})
 }
 
-func TestInitialize_GCloudUnauthPreservesADCCause(t *testing.T) {
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud container clusters describe ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.clusterDescriber = fakeClusterDescriber{
-		fn: func(_ context.Context, _, _, _ string) ([]byte, error) {
-			return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+func TestInitialize_GCloudFallbackADCCause(t *testing.T) {
+	adc401 := errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+	gcloudUnauth := shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}
+	gcloud404 := shell.CommandResult{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}
+
+	for _, tc := range []struct {
+		name         string
+		location     string
+		responses    map[string][]shell.CommandResult
+		zone404First bool
+		wantSubstrs  []string
+		forbidSubstr string
+		wantCalls    int
+	}{
+		{
+			name:        "zonal unauth preserves ADC 401 cause",
+			location:    "us-central1-a",
+			responses:   map[string][]shell.CommandResult{"gcloud container clusters describe ": {gcloudUnauth}},
+			wantSubstrs: []string{"HTTP 401: invalid credentials", "active account"},
+			wantCalls:   1,
 		},
-	}
-	_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
-	if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") || !strings.Contains(err.Error(), "active account") {
-		t.Fatalf("Initialize() err = %v, want both ADC 401 cause and gcloud active account message", err)
-	}
-	if len(mockExec.Calls) != 1 {
-		t.Errorf("gcloud calls = %d, want 1", len(mockExec.Calls))
+		{
+			name:         "regional fallback leg preserves ADC 401 when gcloud is unauthenticated",
+			location:     "us-central1-a",
+			zone404First: true,
+			responses: map[string][]shell.CommandResult{
+				"gcloud container clusters describe my-cluster --location us-central1-a ": {gcloud404},
+				"gcloud container clusters describe my-cluster --location us-central1 ":   {gcloudUnauth},
+			},
+			wantSubstrs: []string{"HTTP 401: invalid credentials", "active account"},
+		},
+		{
+			name:         "authenticated gcloud 404 after ADC 401 does not prepend stale ADC cause",
+			location:     "us-central1",
+			responses:    map[string][]shell.CommandResult{"gcloud container clusters describe ": {gcloud404}},
+			wantSubstrs:  []string{"Not found"},
+			forbidSubstr: "HTTP 401",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := k8stest.NewMockExecutor(tc.responses)
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.clusterDescriber = fakeClusterDescriber{
+				fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
+					if tc.zone404First && location == "us-central1-a" {
+						return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "zone not found"}
+					}
+					return nil, adc401
+				},
+			}
+			_, err := orc.Initialize("my-cluster", tc.location, "my-project")
+			if err == nil {
+				t.Fatalf("Initialize() err = nil, want substrings %v", tc.wantSubstrs)
+			}
+			for _, want := range tc.wantSubstrs {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Initialize() err = %v, want substring %q", err, want)
+				}
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Errorf("Initialize() err = %v, did not want substring %q", err, tc.forbidSubstr)
+			}
+			if tc.wantCalls > 0 && len(mockExec.Calls) != tc.wantCalls {
+				t.Errorf("gcloud calls = %d, want %d", len(mockExec.Calls), tc.wantCalls)
+			}
+		})
 	}
 }
 
-func TestInitialize_GCloudUnauthRegionalFallbackAndAuthenticated404(t *testing.T) {
-	t.Run("regional fallback leg preserves ADC 401 when gcloud is unauthenticated", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe my-cluster --location us-central1-a ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
-			"gcloud container clusters describe my-cluster --location us-central1 ":   {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) You do not currently have an active account selected."}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.clusterDescriber = fakeClusterDescriber{
-			fn: func(_ context.Context, _, location, _ string) ([]byte, error) {
-				if location == "us-central1-a" {
-					return nil, &gkeAPIStatusError{StatusCode: http.StatusNotFound, Message: "zone not found"}
-				}
-				return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
-			},
+func TestHandleGCloudDescribeExecOrAuthErr_MetadataServer403(t *testing.T) {
+	metadata403 := shell.CommandResult{
+		ExitCode: 1,
+		Stderr:   "ERROR: (gcloud.container.clusters.describe) Could not fetch URL http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+	}
+
+	t.Run("without in-process 403 reports unauth instead of roles/container.viewer", func(t *testing.T) {
+		inProcessErr := errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
+		err := handleGCloudDescribeExecOrAuthErr(metadata403, "my-cluster", "'us-central1-a'", "my-project", inProcessErr)
+		if err == nil {
+			t.Fatalf("expected error, got nil")
 		}
-		_, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
-		if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") || !strings.Contains(err.Error(), "active account") {
-			t.Fatalf("Initialize() err = %v, want both ADC 401 and active account message", err)
+		if strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Errorf("metadata-server 403 misclassified as missing roles/container.viewer: %v", err)
+		}
+		if !strings.Contains(err.Error(), "computeMetadata") || !strings.Contains(err.Error(), "HTTP 401: invalid credentials") {
+			t.Errorf("err = %v, want formatGCloudUnauthErr output with ADC cause and metadata stderr", err)
 		}
 	})
 
-	t.Run("authenticated gcloud 404 after ADC 401 does not prepend stale ADC cause", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe ": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.clusterDescriber = fakeClusterDescriber{
-			fn: func(_ context.Context, _, _, _ string) ([]byte, error) {
-				return nil, errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "invalid credentials"})
-			},
+	t.Run("with in-process 403 preserves roles/container.viewer guidance", func(t *testing.T) {
+		inProcessErr := errors.Join(errGKEAPIFallbackToGCloud, &gkeAPIStatusError{StatusCode: http.StatusForbidden, Message: "forbidden"})
+		err := handleGCloudDescribeExecOrAuthErr(metadata403, "my-cluster", "'us-central1-a'", "my-project", inProcessErr)
+		if err == nil || !strings.Contains(err.Error(), "roles/container.viewer") {
+			t.Fatalf("err = %v, want roles/container.viewer permission error", err)
 		}
-		_, err := orc.Initialize("my-cluster", "us-central1", "my-project")
-		if err == nil || !strings.Contains(err.Error(), "Not found") || strings.Contains(err.Error(), "HTTP 401") {
-			t.Fatalf("Initialize() err = %v, want plain gcloud 404 without stale ADC 401", err)
+	})
+
+	t.Run("cluster or project named tpu-403 returning 404 is not misclassified as Permission Denied", func(t *testing.T) {
+		notFound403Name := shell.CommandResult{
+			ExitCode: 1,
+			Stderr:   "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/tpu-403/locations/us-central1-a/clusters/tpu-403.",
+		}
+		if err := handleGCloudDescribeExecOrAuthErr(notFound403Name, "tpu-403", "'us-central1-a'", "tpu-403", nil); err != nil {
+			t.Fatalf("handleGCloudDescribeExecOrAuthErr(404 for tpu-403) = %v, want nil (not Permission Denied)", err)
 		}
 	})
 }

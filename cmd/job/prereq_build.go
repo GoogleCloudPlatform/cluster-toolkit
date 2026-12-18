@@ -15,6 +15,7 @@
 package job
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func checkArtifactRegistryAPI(projectID string, state *PrereqState, missing *[]missingPrereq) {
+func checkArtifactRegistryAPI(projectID string, state *prereqState, missing *[]missingPrereq) {
 	if projectID == "" {
 		return
 	}
@@ -126,26 +127,19 @@ func ensureBuildPrerequisites(cmd *cobra.Command, projectID string, location str
 	return ensureGARBuildPrerequisites(cmd, dest.GARProject, dest.RegistryHost)
 }
 
-func effectiveARProjectID(state PrereqState) string {
-	if state.LastCheckedARProjectID != "" {
-		return state.LastCheckedARProjectID
-	}
-	return state.LastCheckedProjectID
-}
-
-func hasFreshGARBuildState(state PrereqState, arProject string) bool {
+func hasFreshGARBuildState(state prereqState, arProject string) bool {
 	if isTimestampExpired(state) || !state.ArtifactRegistryAPIEnabled {
 		return false
 	}
 	return state.GCloudSDKInstalled &&
 		state.GCloudAuthenticated &&
 		state.ADCConfigured &&
-		effectiveARProjectID(state) == arProject
+		cmp.Or(state.LastCheckedARProjectID, state.LastCheckedProjectID) == arProject
 }
 
-func resetProjectScopedPrereqState(state PrereqState, effectiveProject string) PrereqState {
+func resetProjectScopedPrereqState(state prereqState, effectiveProject string) prereqState {
 	state = expireStalePrereqState(state)
-	if effectiveARProjectID(state) != effectiveProject {
+	if cmp.Or(state.LastCheckedARProjectID, state.LastCheckedProjectID) != effectiveProject {
 		state.ArtifactRegistryAPIEnabled = false
 		state.LastCheckedARProjectID = ""
 	}
@@ -153,7 +147,7 @@ func resetProjectScopedPrereqState(state PrereqState, effectiveProject string) P
 }
 
 func ensureGARBuildPrerequisites(cmd *cobra.Command, effectiveProject, registry string) error {
-	state := store.Load()
+	state := store.load()
 
 	// The Docker config is a local file and the registry depends on the target region,
 	// so it is read on every build; only the Artifact Registry API lookup is cached.
@@ -191,7 +185,7 @@ func ensureGARBuildPrerequisites(cmd *cobra.Command, effectiveProject, registry 
 	if checkedAuth || state.LastCheckedTimestamp.IsZero() {
 		state.LastCheckedTimestamp = time.Now()
 	}
-	store.Save(state)
+	store.save(state)
 
 	logging.Info("Prerequisites checked successfully.")
 	return nil

@@ -29,7 +29,6 @@
 
 {% block content %}
   <h2>Workbench List</h2>
-  {% with viewer=request.user.has_viewer_role normaluser=request.user.has_normaluser_role admin=request.user.has_admin_role %}
   {% if workbench_list %}
   <div class="table-responsive" style="min-height:25em;">
   <table class="table align-middle" id="id_workbench_table">
@@ -45,7 +44,6 @@
     </thead>
     <tbody> 
     {% for workbench in workbench_list %}
-      {% if workbench.trusted_user == request.user or admin %}
         <tr>
           <th>{{ workbench.id }}</th>
           <td><a href="{% url 'workbench-detail' workbench.id %}">{{ workbench.name }}</a></td>
@@ -75,53 +73,42 @@
                 Actions
               </button>
               <div class="dropdown-menu" aria-labelledby="dropdownMenuButton">
-                {% if viewer or normaluser or admin %}
-                  <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'workbench-detail' workbench.id  %}">Detail</a>
-                {% endif %}
-                {% if workbench.status == "d" or workbench.status == "n" %}
-                  {% if normaluser or admin %}
+                <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'workbench-detail' workbench.id  %}">Detail</a>
+                {% if admin_view == 1 %}
+                  {% if workbench.status == "d" or workbench.status == "n" %}
                     <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'workbench-delete' workbench.id  %}">Delete</a>
                   {% endif %}
-                {% endif %}
-                {% if workbench.status == "n" %}
-                  {% if normaluser or admin %}
+                  {% if workbench.status == "n" %}
                     {% if not workbench.status == "d" %}
                       <div class="dropdown-divider"></div>
                     {% endif %}
                     <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'backend-start-workbench' workbench.id %}">Start Workbench</a>
                   {% endif %}
-                {% endif %}
-                {% if normaluser or admin %}
                   {% if workbench.status == "r" or workbench.status == "i" or workbench.status == "s"  %}
                     <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'workbench-destroy' workbench.id %}">Destroy</a>
                   {% endif %}
                 {% endif %}
                 {% if workbench.status == "r" %}
-                  {% if viewer or normaluser or admin %}
-                    <div class="dropdown-divider"></div>
-                    <a class="dropdown-item btn btn-sm btn-secondary" href="https://{{ workbench.proxy_uri }}" target="_blank">Open JupyterLab </a>
-                  {% endif %}
+                  <div class="dropdown-divider"></div>
+                  <a class="dropdown-item btn btn-sm btn-secondary" href="https://{{ workbench.proxy_uri }}" target="_blank">Open JupyterLab </a>
                 {% endif %}
               </div>
             </div>
           </td>
         </tr>
-      {% endif %}
-  
     {% endfor %}
     </tbody>
   </table>
   <input type="checkbox" id="id_show_destroyed"/> <label for="id_show_destroyed">Show Destroyed workbenches</label>
   </div>
   {% else %}
-    {% if normaluser or admin %}
+    {% if admin_view == 1 %}
     <p>This is no record of any workbench in this system. Create one!</p>
     {% endif %}
   {% endif %}
-    {% if normaluser or admin %}
-    <a href="{% url 'workbench-create' %}" class="btn btn-primary">Add workbench</a>
-    {% endif %}
-  {% endwith %}
+  {% if admin_view == 1 %}
+  <a href="{% url 'workbench-create' %}" class="btn btn-primary">Add workbench</a>
+  {% endif %}
 {% endblock %}
 
 {% block tailscript %}

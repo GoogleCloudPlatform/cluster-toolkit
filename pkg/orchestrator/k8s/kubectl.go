@@ -65,7 +65,7 @@ func KubectlOutputError(res shell.CommandResult) error {
 	return errors.New(strings.TrimSpace(res.Stderr + "\n" + res.Stdout))
 }
 
-func KubectlCommandError(prefix string, res shell.CommandResult) error {
+func kubectlCommandError(prefix string, res shell.CommandResult) error {
 	detail := strings.TrimSpace(res.Stderr + "\n" + res.Stdout)
 	if detail == "" {
 		if res.Err != nil {
@@ -90,18 +90,6 @@ func IsKubectlConflictError(err error) bool {
 	return strings.Contains(msg, "(conflict)") || strings.Contains(msg, "the object has been modified")
 }
 
-// CmdErrorText returns the most informative failure text from a subprocess result,
-// preferring stderr over execution error and falling back to the exit code.
-func CmdErrorText(res shell.CommandResult) string {
-	if strings.TrimSpace(res.Stderr) != "" {
-		return res.Stderr
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
 // KubectlFailureDetail returns a trimmed failure summary for kubectl commands,
 // falling back to stdout before res.Err and exit code.
 func KubectlFailureDetail(res shell.CommandResult) string {
@@ -117,26 +105,26 @@ func KubectlFailureDetail(res shell.CommandResult) string {
 	return fmt.Sprintf("exit code %d", res.ExitCode)
 }
 
-// Kubectl runs kubectl against the context chosen by ConfigureKubectl.
+// Kubectl runs kubectl against the context set via SetContext or configureK8sContext.
 func (c *Client) Kubectl(args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlWithTimeout runs kubectl with a process timeout against the context chosen by ConfigureKubectl.
+// KubectlWithTimeout runs kubectl with a process timeout against the context set via SetContext or configureK8sContext.
 func (c *Client) KubectlWithTimeout(timeout time.Duration, args ...string) shell.CommandResult {
 	return c.Executor.ExecuteCommandWithTimeout(timeout, "kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
-// KubectlStream streams kubectl output against the context chosen by ConfigureKubectl.
-func (c *Client) KubectlStream(args ...string) error {
+// kubectlStream streams kubectl output against the context set via SetContext or configureK8sContext.
+func (c *Client) kubectlStream(args ...string) error {
 	return c.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(c.KubeContext, args)...)
 }
 
 const apiGroupProbeTimeout = 15 * time.Second
 
-// HasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
-// via the non-privileged API discovery endpoint (implements k8s.APIGroupChecker).
-func (c *Client) HasAPIGroupVersion(groupVersion string) (bool, error) {
+// hasAPIGroupVersion checks whether the Kubernetes apiserver serves /apis/<groupVersion>
+// via the non-privileged API discovery endpoint (implements k8s.apiGroupChecker).
+func (c *Client) hasAPIGroupVersion(groupVersion string) (bool, error) {
 	gv := strings.TrimFunc(groupVersion, func(r rune) bool {
 		return r == '/' || unicode.IsSpace(r)
 	})
@@ -178,7 +166,7 @@ func isJSONObject(raw string) bool {
 }
 
 func firstNonWarningLine(s string) string {
-	for _, raw := range strings.Split(s, "\n") {
+	for raw := range strings.SplitSeq(s, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || isKubectlWarningLine(line) {
 			continue
@@ -202,19 +190,15 @@ func isAPIGroupNotFoundText(text string) bool {
 		strings.Contains(lower, "404 page not found")
 }
 
-func (c *Client) SetExecutor(e Executor) {
-	c.Executor = e
-}
-
-func (d *DefaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommand(name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
+func (d *defaultExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
 	return shell.ExecuteCommandWithTimeout(timeout, name, args...)
 }
 
-func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) error {
+func (d *defaultExecutor) ExecuteCommandStream(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -224,8 +208,8 @@ func (d *DefaultExecutor) ExecuteCommandStream(name string, args ...string) erro
 // KubectlReadTimeout bounds one kubectl read made while diagnosing a webhook or inspecting cluster resources.
 const KubectlReadTimeout = "--request-timeout=10s"
 
-// KubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
-const KubectlWriteTimeout = "--request-timeout=30s"
+// kubectlWriteTimeout bounds one kubectl write (such as replace) so a stalled API server cannot hang indefinitely.
+const kubectlWriteTimeout = "--request-timeout=30s"
 
 func isAllDigits(s string) bool {
 	if s == "" {

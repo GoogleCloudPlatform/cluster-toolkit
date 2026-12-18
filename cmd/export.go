@@ -75,9 +75,10 @@ func runExportCmd(cmd *cobra.Command, args []string) {
 
 	checkDependencies(cmd, "terraform")
 
+	runCtx := shell.WithGracefulSignals(commandContext(cmd))
 	tf, err := shell.ConfigureTerraform(groupDir)
 	checkErr(err, ctx)
 
 	// Always output text when exporting (never JSON)
-	checkErr(shell.ExportOutputs(tf, artifactsDir, shell.NeverApply, shell.TextOutput), ctx)
+	checkErr(shell.ExportOutputs(runCtx, tf, artifactsDir, shell.NeverApply, shell.TextOutput), ctx)
 }

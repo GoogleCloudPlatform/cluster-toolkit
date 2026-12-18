@@ -273,6 +273,14 @@ func (s *MySuite) TestExplainHardcodedModuleSourcesExist(c *C) {
 	specs := parseSpecTokens([]string{"slurm", "a3u", "a3ultra", "h200"})
 	c.Check(len(specs), Equals, 2)
 
+	// Open Cluster Scheduler is found under the names of the Sun Grid Engine family.
+	for _, token := range []string{"ocs", "gridengine", "sge", "gridware"} {
+		ocsSpecs := parseSpecTokens([]string{token})
+		c.Assert(len(ocsSpecs), Equals, 1, Commentf("token %s", token))
+		c.Check(ocsSpecs[0].Canonical, Equals, "ocs", Commentf("token %s", token))
+		c.Check(ocsSpecs[0].Category, Equals, "scheduler", Commentf("token %s", token))
+	}
+
 	outGkeLustre, err := runExplainForTest("gke", "a3-megagpu", "lustre")
 	c.Assert(err, IsNil)
 	c.Check(strings.Contains(outGkeLustre, "examples/gke-managed-lustre.yaml"), Equals, true)

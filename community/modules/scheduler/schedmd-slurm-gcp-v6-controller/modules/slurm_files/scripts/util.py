@@ -21,6 +21,7 @@ import base64
 import copy
 from dataclasses import dataclass, field
 from datetime import timedelta, datetime, timezone
+import errno
 import hashlib
 import inspect
 import json
@@ -29,12 +30,14 @@ import logging.config
 import logging.handlers
 import math
 import os
+import random
 import re
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 from enum import Enum
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1390,8 +1393,34 @@ METADATA_TIMEOUT = 2
 # one, an on-prem controller, does not wait for the same failure on every key.
 _metadata_unreachable = False
 
+
 class MetadataNotFoundError(Exception):
     pass
+
+
+def _is_ephemeral_port_exhaustion(exc: BaseException) -> bool:
+    """Return True if an exception stems from local EADDRNOTAVAIL rather than a missing server."""
+    visited: set[int] = set()
+    stack: List[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in visited:
+            continue
+        visited.add(id(cur))
+        if (isinstance(cur, OSError) and cur.errno == errno.EADDRNOTAVAIL) or (
+            "Cannot assign requested address" in str(cur)
+        ):
+            return True
+        for child in (
+            getattr(cur, "reason", None),
+            getattr(cur, "__cause__", None),
+            getattr(cur, "__context__", None),
+            *getattr(cur, "args", ()),
+        ):
+            if isinstance(child, BaseException):
+                stack.append(child)
+    return False
+
 
 def get_metadata(path:str, silent=False) -> str:
     """Get metadata relative to metadata/computeMetadata/v1"""
@@ -1404,13 +1433,13 @@ def get_metadata(path:str, silent=False) -> str:
         resp = requests_lib.get(url, headers=HEADERS, timeout=METADATA_TIMEOUT)
         resp.raise_for_status()
         return resp.text
-    except requests_lib.exceptions.ConnectionError:
-        # Nothing listening at all, an on-prem controller, so stop asking it for
-        # anything else. A timeout does not qualify, there the server is up and
-        # just slow, and poisoning the process would break a cloud node.
-        _metadata_unreachable = True
+    except requests_lib.exceptions.ConnectionError as e:
+        # Local ephemeral port exhaustion (EADDRNOTAVAIL / Errno 99) is transient
+        # and must not permanently poison _metadata_unreachable on a cloud VM.
+        if not _is_ephemeral_port_exhaustion(e):
+            _metadata_unreachable = True
         if not silent:
-            log.warning(f"metadata server unreachable ({url})")
+            log.warning(f"metadata server unreachable ({url}): {e}")
         raise MetadataNotFoundError(f"failed to get_metadata from {url}")
     except (requests_lib.exceptions.Timeout, requests_lib.exceptions.HTTPError):
         if not silent:
@@ -1512,39 +1541,127 @@ def to_hostnames(nodelist: str) -> List[str]:
     return hostnames
 
 
+_RATE_LIMIT_ERRORS = (
+    "Rate Limit Exceeded",
+    "rateLimitExceeded",
+    "Quota Exceeded",
+    "Quota exceeded",
+)
+_TRANSIENT_RETRY_ERRORS = (
+    "backendError",
+    "Backend Error",
+    "Internal Error",
+    "Service Unavailable",
+)
+_TRANSIENT_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
+
+
+def _http_status(exc: Any) -> Optional[int]:
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status is None:
+        return None
+    try:
+        return int(status)
+    except (ValueError, TypeError):
+        return None
+
+
+def _is_rate_limit_exception(exc: Any) -> bool:
+    status = _http_status(exc)
+    if status in (400, 404, 409):
+        return False
+    if status == 429:
+        return True
+    msg = str(exc)
+    return any(err in msg for err in _RATE_LIMIT_ERRORS)
+
+
 def retry_exception(exc) -> bool:
     """return true for exceptions that should always be retried"""
+    if not isinstance(exc, HttpError) and _is_ephemeral_port_exhaustion(exc):
+        return True
+    status = _http_status(exc)
+    if status in (400, 404, 409):
+        return False
     msg = str(exc)
-    retry_errors = (
-        "Rate Limit Exceeded",
-        "Quota Exceeded",
-        "Quota exceeded",
+    msg_lower = msg.lower()
+    # Do not retry GCE capacity stockouts on HTTP 503; let callers handle them
+    # (aligned with error_handler.py & slurmsync.py capacity codes, excluding
+    # rate/quota limits such as rate_limit_exceeded and resource_exhausted).
+    non_retryable_capacity = (
+        "insufficientcapacity",
+        "insufficient_capacity",
+        "insufficient_resource_capacity",
+        "sufficient capacity",
+        "resourcepoolexhausted",
+        "resource_pool_exhausted",
+        "vm_min_count_not_reached",
+        "does not have enough resources available",
+        "resource pool is exhausted",
     )
-    return any(err in msg for err in retry_errors)
+    if any(tok in msg_lower for tok in non_retryable_capacity):
+        return False
+
+    if status is not None and 400 <= status < 500:
+        # A 4xx is permanent, except a rate limit (429, or 403 with rate-limit text).
+        if status == 429:
+            return True
+        return status == 403 and any(err in msg for err in _RATE_LIMIT_ERRORS)
+    if status in (500, 502, 503, 504):
+        return True
+    return any(err in msg for err in _RATE_LIMIT_ERRORS + _TRANSIENT_RETRY_ERRORS)
 
 
 def ensure_execute(request):
-    """Handle rate limits and socket time outs"""
-
+    """Handle rate limits, transient 5xx/port exhaustion, and socket timeouts."""
+    last_exc: Optional[BaseException] = None
+    transient_retries = 0
     for retry, wait in enumerate(backoff_delay(0.5, timeout=10 * 60, count=20)):
         try:
             return request.execute()
-        except googleapiclient.errors.HttpError as e:
-            if retry_exception(e):
-                log.error(f"retry:{retry} '{e}'")
-                sleep(wait)
+        except HttpError as e:
+            if not retry_exception(e):
+                raise
+            last_exc = e
+            if _is_rate_limit_exception(e):
+                delay = wait * random.uniform(0.75, 1.25) if wait > 0 else 0
+                log.warning(f"retry:{retry} '{e}'")
+                if delay > 0:
+                    sleep(delay)
                 continue
-            raise
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                raise
+            delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+            transient_retries += 1
+            log.warning(f"retry:{retry} '{e}'")
+            sleep(delay)
+            continue
 
         except socket.timeout as e:
-            # socket timed out, try again
-            log.debug(e)
+            last_exc = e
+            if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                raise
+            delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+            transient_retries += 1
+            log.warning(f"retry:{retry} socket timeout: {e}")
+            sleep(delay)
+            continue
 
         except Exception as e:
+            if _is_ephemeral_port_exhaustion(e):
+                last_exc = e
+                if wait == 0 or transient_retries >= len(_TRANSIENT_RETRY_DELAYS):
+                    raise
+                delay = _TRANSIENT_RETRY_DELAYS[transient_retries] * random.uniform(0.75, 1.25)
+                transient_retries += 1
+                log.warning(f"retry:{retry} transient local port exhaustion: {e}")
+                sleep(delay)
+                continue
             log.error(e, exc_info=True)
             raise
 
-        break
+    assert last_exc is not None
+    raise last_exc
 
 
 def batch_execute(requests, retry_cb=None, log_err=log.error):
@@ -1569,27 +1686,63 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
         return done, failed
 
     BATCH_LIMIT = 1000
+    MAX_BATCH_RETRIES = 12
+    MAX_TRANSIENT_BATCH_RETRIES = 3
     if not isinstance(requests, dict):
         requests = {str(k): v for k, v in enumerate(requests)}  # rid generated here
+    else:
+        requests = dict(requests)
     done = {}
     failed = {}
+    attempts: Dict[str, int] = defaultdict(int)
+    transient_attempts: Dict[str, int] = defaultdict(int)
+    cb_lock = threading.Lock()
     timestamps: List[float] = []
     rate_limited = False
+    transient_error = False
+    transient_wave = 0
 
     def batch_callback(rid, resp, exc):
-        nonlocal rate_limited
+        nonlocal rate_limited, transient_error
         if exc is not None:
-            log_err(f"compute request exception {rid}: {exc}")
-            if retry_exception(exc):
-                rate_limited = True
-            else:
-                req = requests.pop(rid)
-                failed[rid] = (req, exc)
+            is_retryable = retry_exception(exc)
+            is_rate_limit = is_retryable and _is_rate_limit_exception(exc)
+            retry_attempt = None
+            max_retries = MAX_BATCH_RETRIES if is_rate_limit else MAX_TRANSIENT_BATCH_RETRIES
+            failed_now = False
+            with cb_lock:
+                can_retry = (
+                    is_retryable
+                    and attempts[rid] < MAX_BATCH_RETRIES
+                    and (is_rate_limit or transient_attempts[rid] < MAX_TRANSIENT_BATCH_RETRIES)
+                )
+                if can_retry:
+                    attempts[rid] += 1
+                    if is_rate_limit:
+                        rate_limited = True
+                        retry_attempt = attempts[rid]
+                    else:
+                        transient_attempts[rid] += 1
+                        transient_error = True
+                        retry_attempt = transient_attempts[rid]
+                else:
+                    req = requests.pop(rid, None)
+                    if req is not None:
+                        failed[rid] = (req, exc)
+                        failed_now = True
+            if retry_attempt is not None:
+                log.debug(
+                    f"retrying compute request {rid} "
+                    f"(attempt {retry_attempt}/{max_retries}): {exc}"
+                )
+            elif failed_now:
+                log_err(f"compute request exception {rid}: {exc}")
         else:
             # if retry_cb is set, don't move to done until it returns false
             if retry_cb is None or not retry_cb(resp):
-                requests.pop(rid)
-                done[rid] = resp
+                with cb_lock:
+                    requests.pop(rid, None)
+                    done[rid] = resp
 
     def batch_request(reqs):
         batch = lookup().compute.new_batch_http_request(callback=batch_callback)
@@ -1597,29 +1750,51 @@ def batch_execute(requests, retry_cb=None, log_err=log.error):
             batch.add(req, request_id=rid)
         return batch
 
-    while requests:
-        if timestamps:
-            timestamps = [stamp for stamp in timestamps if stamp > time()]
-        if rate_limited and timestamps:
-            stamp = next(iter(timestamps))
-            sleep(max(stamp - time(), 0))
-            rate_limited = False
-        # up to API_REQ_LIMIT (2000) requests
-        # in chunks of up to BATCH_LIMIT (1000)
-        batches = [
-            batch_request(chunk)
-            for chunk in chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT)
-        ]
-        timestamps.append(time() + 100)
-        with ThreadPoolExecutor() as exe:
-            futures = []
-            for batch in batches:
-                future = exe.submit(ensure_execute, batch)
-                futures.append(future)
-            for future in futures:
-                result = future.exception()
-                if result is not None:
-                    raise result
+    with ThreadPoolExecutor() as exe:
+        while requests:
+            if timestamps:
+                timestamps = [stamp for stamp in timestamps if stamp > time()]
+            if rate_limited:
+                rate_limited = False
+                transient_error = False
+                transient_wave = 0
+                if timestamps:
+                    stamp = next(iter(timestamps))
+                    wait = max(stamp - time(), 0)
+                    log.warning(
+                        f"batch_execute rate-limited; retrying {len(requests)} requests "
+                        f"after {wait:.1f}s"
+                    )
+                    sleep(wait)
+            elif transient_error:
+                transient_error = False
+                transient_wave += 1
+                wait = 2.0 * (2 ** min(transient_wave - 1, 2))
+                log.warning(
+                    f"batch_execute retrying {len(requests)} requests after transient error; "
+                    f"sleeping {wait:.1f}s"
+                )
+                sleep(wait)
+            else:
+                transient_wave = 0
+            # up to API_REQ_LIMIT (2000) requests
+            # in chunks of up to BATCH_LIMIT (1000)
+            chunks = list(chunked(islice(requests.items(), API_REQ_LIMIT), BATCH_LIMIT))
+            timestamps.append(time() + 100)
+            futures = [exe.submit(ensure_execute, batch_request(chunk)) for chunk in chunks]
+            for chunk, future in zip(chunks, futures):
+                exc = future.exception()
+                if exc is None:
+                    continue
+                if not isinstance(exc, Exception):
+                    raise exc
+                # The whole batch call failed. Fail the requests of this batch that got
+                # no response and keep going, so the caller still gets the other results.
+                with cb_lock:
+                    lost = [(rid, requests.pop(rid)) for rid, _ in chunk if rid in requests]
+                    for rid, req in lost:
+                        failed[rid] = (req, exc)
+                log_err(f"compute batch request failed for {len(lost)} requests: {exc}")
 
     return done, failed
 
@@ -2197,8 +2372,8 @@ class Lookup:
     @lru_cache()
     def _get_reservation(self, project: str, zone: str, name: str) -> Any:
         """See https://cloud.google.com/compute/docs/reference/rest/v1/reservations"""
-        return self.compute.reservations().get(
-            project=project, zone=zone, reservation=name).execute()
+        req = self.compute.reservations().get(project=project, zone=zone, reservation=name)
+        return ensure_execute(req)
 
     @lru_cache()
     def get_mig(self, project: str, region: str, self_link: str) -> Any:
@@ -2342,7 +2517,8 @@ class Lookup:
     @lru_cache()
     def _get_future_reservation(self, project:str, zone:str, name: str) -> Any:
         """See https://cloud.google.com/compute/docs/reference/rest/v1/futureReservations"""
-        return self.compute.futureReservations().get(project=project, zone=zone, futureReservation=name).execute()
+        req = self.compute.futureReservations().get(project=project, zone=zone, futureReservation=name)
+        return ensure_execute(req)
 
     def get_reservation_details(self, project:str, zone:str, name:str, bulk_insert_name:str) -> ReservationDetails:
         try:

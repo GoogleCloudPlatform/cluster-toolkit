@@ -1041,14 +1041,15 @@ class FilesystemImportForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
+        max_length=256,
         help_text="Mount point from this filesystem (ie:  /shared)",
         widget=forms.TextInput(attrs={"class": "form-control"}),
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,63}",
+                regex=r"^/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+(?:/(?!\.\.?(?:/|\Z))[-a-zA-Z0-9_.]+)*/?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 64 "
-                    "characters long, with no spaces"
+                    "Share name must start with a '/' and contain valid path "
+                    "segments with no spaces"
                 ),
             ),
         ],
@@ -1097,17 +1098,27 @@ class FilestoreForm(forms.ModelForm):
 
     share_name = forms.CharField(
         label="Export Name",
-        max_length=16,
+        max_length=17,
         validators=[
             RegexValidator(
-                regex="^/[-a-zA-Z0-9_]{1,16}",
+                regex=r"^/[a-zA-Z](?:[a-zA-Z0-9_]{0,14}[a-zA-Z0-9])?\Z",
                 message=(
-                    "Share name must start with a '/' and be no more than 16 "
-                    "characters long, with no spaces"
+                    "Share name must start with '/' followed by a letter, "
+                    "contain only letters, numbers, and underscores, end with "
+                    "a letter or number, and be 1 to 16 characters after '/'"
                 ),
             ),
         ],
     )
+
+    def clean_cloud_zone(self):
+        zone = self.cleaned_data.get("cloud_zone")
+        if not zone:
+            raise ValidationError("Invalid cloud_zone: must be a valid GCP zone.")
+        err = image_manager.validate_image_identifier("cloud_zone", zone)
+        if err:
+            raise ValidationError(err)
+        return zone
 
     def _get_creds(self, kwargs):
         # We do this, because on Create views, there isn't an instance, so we
@@ -1126,6 +1137,14 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
+        self.fields["name"].validators = [
+            *self.fields["name"].validators,
+            RFC1035Validator(
+                40,
+                "Filesystem Name must be RFC1035 Compliant (lower case, "
+                "alphanumeric and hyphens only)",
+            ),
+        ]
 
         # The name is the gcluster deployment name and folder and the module
         # id, so must be a valid GCP label value and resource name (at most

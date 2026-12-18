@@ -515,6 +515,8 @@ var schedulerMatchers = []struct {
 	{"batch", "batch"},
 	{"htcondor", "htcondor"},
 	{"flux", "flux"},
+	// With the slash: a bare "ocs" would also match "docs".
+	{"/ocs-", "ocs"},
 }
 
 func inferScheduler(modules []ModuleSummary) string {

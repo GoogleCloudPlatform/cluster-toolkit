@@ -55,3 +55,5 @@ urlpatterns += [
     path("accounts/", include("django.contrib.auth.urls")),
     path("accounts/", include("allauth.urls")),
 ]
+
+handler403 = "ghpcfe.views.error_pages.custom_error_403"

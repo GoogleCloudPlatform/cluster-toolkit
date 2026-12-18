@@ -15,39 +15,12 @@
 package k8s
 
 import (
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"strings"
 	"testing"
 )
-
-func TestCalculateAllocatableMemoryBytes(t *testing.T) {
-	t.Parallel()
-	const mib int64 = 1024 * 1024
-	for _, tc := range []struct {
-		name     string
-		memoryMb int
-		want     int64
-	}{
-		{name: "zero", memoryMb: 0, want: 0},
-		{name: "tiny clamps to zero", memoryMb: 256, want: 0},
-		{name: "sub-1GiB uses 255MiB + 100MiB", memoryMb: 512, want: (512 - 255 - 100) * mib},
-		{name: "1GiB tier-1 boundary", memoryMb: 1024, want: (1024 - 256 - 100) * mib},
-		{name: "4GiB tier-1", memoryMb: 4096, want: (4096 - 1024 - 100) * mib},
-		{name: "8GiB tier-2", memoryMb: 8192, want: 8192*mib - (1024*mib + (4096*mib*20)/100) - 100*mib},
-		{name: "16GiB tier-3", memoryMb: 16384, want: 16384*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100) - 100*mib},
-		{name: "64GiB tier-4", memoryMb: 65536, want: 65536*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (49152*mib*6)/100) - 100*mib},
-		{name: "128GiB tier-4 boundary", memoryMb: 131072, want: 131072*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100) - 100*mib},
-		{name: "256GiB n2d-standard-64 tier-5", memoryMb: 262144, want: 262144*mib - (1024*mib + (4096*mib*20)/100 + (8192*mib*10)/100 + (114688*mib*6)/100 + (131072*mib*2)/100) - 100*mib},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := CalculateAllocatableMemoryBytes(tc.memoryMb); got != tc.want {
-				t.Errorf("calculateAllocatableMemoryBytes(%d) = %d, want %d", tc.memoryMb, got, tc.want)
-			}
-		})
-	}
-}
 
 func TestFormatAllocatableMemory(t *testing.T) {
 	t.Parallel()
@@ -61,8 +34,8 @@ func TestFormatAllocatableMemory(t *testing.T) {
 		{bytes: 157 * MiBBytes, want: "157Mi"},
 		{bytes: 1024 * MiBBytes, want: "1024Mi (~1Gi)"},
 		{bytes: 121428 * MiBBytes, want: "121428Mi (~118Gi)"},
-		{bytes: CalculateAllocatableMemoryBytes(262144), want: "249878Mi (~244Gi)"},
-		{bytes: CalculateAllocatableMemoryBytes(262144) - 256*MiBBytes, want: "249622Mi (~243Gi)"},
+		{bytes: 249878 * MiBBytes, want: "249878Mi (~244Gi)"},
+		{bytes: 249622 * MiBBytes, want: "249622Mi (~243Gi)"},
 	} {
 		if got := FormatAllocatableMemory(tc.bytes); got != tc.want {
 			t.Errorf("formatAllocatableMemory(%d) = %q, want %q", tc.bytes, got, tc.want)
@@ -81,12 +54,12 @@ func TestResolveK8sGKETPUAcceleratorLabel_NoPoolFallbackNeverEmitsRawMachineType
 		"ct6e-standard-4t":  "tpu-v6e-slice",
 		"tpu7x-standard-4t": "tpu7x",
 	} {
-		if got := orc.ResolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
+		if got := orc.resolveK8sGKEAcceleratorLabel(machineType, JobProfile{}, true); got != want {
 			t.Errorf("resolveK8sGKEAcceleratorLabel(%q, no pool) = %q, want %q", machineType, got, want)
 		}
 	}
 	observed := JobProfile{K8sPool: &PoolCapacity{IsTPU: true, GKETPUAcceleratorLabel: "tpu-v5-lite-device"}}
-	if got := orc.ResolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
+	if got := orc.resolveK8sGKEAcceleratorLabel("ct5l-hightpu-8t", observed, true); got != "tpu-v5-lite-device" {
 		t.Errorf("resolveK8sGKEAcceleratorLabel(ct5l-hightpu-8t, observed pool) = %q, want tpu-v5-lite-device", got)
 	}
 }
@@ -98,7 +71,7 @@ func TestK8sResourceResolution_TPUShorthandDisambiguation(t *testing.T) {
 			TPU:         &TPUInventory{TPUType: "v6e", MachineType: "ct6e-standard-8t", ChipsPerNode: 8},
 		}
 	})
-	if got := orc8t.ResolveK8sMachineType("v6e-16", nil); got != "ct6e-standard-4t" {
+	if got := orc8t.resolveK8sMachineType("v6e-16", nil); got != "ct6e-standard-4t" {
 		t.Errorf("resolveK8sMachineType(v6e-16 on 8t primary) = %q, want ct6e-standard-4t", got)
 	}
 
@@ -112,7 +85,7 @@ func TestK8sResourceResolution_TPUShorthandDisambiguation(t *testing.T) {
 			TPU: &TPUInventory{TPUType: "v6e", MachineType: "ct6e-standard-4t", ChipsPerNode: 4},
 		}
 	})
-	if got := orc4t.ResolveK8sMachineType("v6e-8", nil); got != "ct6e-standard-4t" {
+	if got := orc4t.resolveK8sMachineType("v6e-8", nil); got != "ct6e-standard-4t" {
 		t.Errorf("resolveK8sMachineType(v6e-8 on 4t pool) = %q, want ct6e-standard-4t", got)
 	}
 	if chips := orc4t.resolveK8sTPUChipsPerNode("ct6e-standard-1t", PoolCapacity{}, false, 0); chips != 1 {
@@ -136,6 +109,9 @@ func TestK8sResourceResolution_SuffixesAndExplicitCPUFallback(t *testing.T) {
 		{"g2-standard-12", 1, false},
 		{"g2-standard-32", 1, false},
 		{"g2-standard-192", 1, true},
+		{"g4-standard-6", 1, false},
+		{"g4-standard-12", 1, false},
+		{"g4-standard-24", 1, false},
 		{"g4-standard-48", 1, false},
 		{"g4-standard-384-nolocalssd", 8, false},
 		{"g4-standard-768", 1, true},
@@ -188,7 +164,7 @@ func TestK8sResourceResolution_GPUResourceNameAndTPUNumNodesGuard(t *testing.T) 
 		}
 	})
 	gpuJob := orchestrator.JobDefinition{ComputeType: "gpu.intel.com/i915", NumSlices: 1}
-	prof, _, _, err := orc.ResolveK8sHardwareRequirements(&gpuJob)
+	prof, err := orc.resolveK8sHardwareRequirements(&gpuJob)
 	if err != nil || prof.GPUResourceName != "gpu.intel.com/i915" || prof.CapacityCount != 2 {
 		t.Fatalf("intel GPU profile = (%+v, %v), want 2 of gpu.intel.com/i915", prof, err)
 	}
@@ -201,7 +177,7 @@ func TestK8sResourceResolution_GPUResourceNameAndTPUNumNodesGuard(t *testing.T) 
 	})
 	for _, ct := range []string{"", "trillium"} {
 		job := orchestrator.JobDefinition{ComputeType: ct, NumSlices: 1, NodesPerSlice: 2, NumNodesSpecified: true}
-		if _, _, _, err := tpuOrc.ResolveK8sHardwareRequirements(&job); err == nil || !strings.Contains(err.Error(), "--num-nodes cannot be used with TPU jobs") {
+		if _, err := tpuOrc.resolveK8sHardwareRequirements(&job); err == nil || !strings.Contains(err.Error(), "--num-nodes cannot be used with TPU jobs") {
 			t.Fatalf("TPU computeType=%q with --num-nodes err = %v, want rejection", ct, err)
 		}
 	}
@@ -219,7 +195,7 @@ func TestK8sResourceResolution_ZeroGPUPoolAndExplicitModeNonNvidiaGPUs(t *testin
 		}
 	})
 	zeroJob := orchestrator.JobDefinition{ComputeType: "gpu-broken", NumSlices: 1}
-	if _, _, _, err := zeroGPUOrc.ResolveK8sHardwareRequirements(&zeroJob); err == nil || !strings.Contains(err.Error(), "0 allocatable GPUs") {
+	if _, err := zeroGPUOrc.resolveK8sHardwareRequirements(&zeroJob); err == nil || !strings.Contains(err.Error(), "0 allocatable GPUs") {
 		t.Fatalf("0-GPU pool err = %v, want 0 allocatable GPUs error", err)
 	}
 
@@ -228,7 +204,7 @@ func TestK8sResourceResolution_ZeroGPUPoolAndExplicitModeNonNvidiaGPUs(t *testin
 	})
 	for _, resKey := range []string{"amd.com/gpu", "gpu.intel.com/i915", "nvidia.com/mig-1g.5gb"} {
 		job := orchestrator.JobDefinition{ComputeType: resKey, NumSlices: 1}
-		prof, _, _, err := explicitOrc.ResolveK8sHardwareRequirements(&job)
+		prof, err := explicitOrc.resolveK8sHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("ExplicitMode %s err = %v", resKey, err)
 		}
@@ -251,7 +227,7 @@ func TestK8sRebuttalFixes_V4V5pTopoCustomSliceZeroGPUPoolAndCaseValidation(t *te
 		{"v4", "ct4p-hightpu-4t", 1, "2x2x1"},
 		{"v4", "ct4p-hightpu-4t", 2, "2x2x2"},
 	} {
-		got := DeriveSliceTopologyFromNodes(
+		got := deriveSliceTopologyFromNodes(
 			&orchestrator.JobDefinition{MachineType: tc.mt},
 			SliceInfo{TPUType: tc.tpuType, MachineType: tc.mt, ChipsPerNode: 4, NodesPerSlice: tc.nodes},
 		)
@@ -277,12 +253,12 @@ func TestK8sRebuttalFixes_V4V5pTopoCustomSliceZeroGPUPoolAndCaseValidation(t *te
 			},
 		}
 	})
-	bmJob := orchestrator.JobDefinition{NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-bm"}}
-	if prof, _, _, err := bmOrc.ResolveK8sHardwareRequirements(&bmJob); err != nil || !prof.IsTPU || bmJob.NodesPerSlice != 2 {
+	bmJob := orchestrator.JobDefinition{NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-bm"}}
+	if prof, err := bmOrc.resolveK8sHardwareRequirements(&bmJob); err != nil || !prof.IsTPU || bmJob.NodesPerSlice != 2 {
 		t.Fatalf("custom bm-host slice resolution = (prof=%+v nodes=%d err=%v), want TPU 2 nodes", prof, bmJob.NodesPerSlice, err)
 	}
-	mismatchNoTopo := orchestrator.JobDefinition{ComputeType: "v6e-16", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-no-topo"}}
-	if _, _, _, err := bmOrc.ResolveK8sHardwareRequirements(&mismatchNoTopo); err == nil || !strings.Contains(err.Error(), "does not match slice") {
+	mismatchNoTopo := orchestrator.JobDefinition{ComputeType: "v6e-16", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-no-topo"}}
+	if _, err := bmOrc.resolveK8sHardwareRequirements(&mismatchNoTopo); err == nil || !strings.Contains(err.Error(), "does not match slice") {
 		t.Errorf("v6e-16 (4 nodes) on 2-node empty-topology slice err = %v, want mismatch", err)
 	}
 	if chips := bmOrc.resolveK8sTPUChipsPerNode("custom-8", PoolCapacity{}, false, 8); chips != 8 {
@@ -296,7 +272,7 @@ func TestK8sRebuttalFixes_V4V5pTopoCustomSliceZeroGPUPoolAndCaseValidation(t *te
 
 func assertZeroGPURankingAndCaseValidation(t *testing.T) {
 	t.Helper()
-	// C5 + C6: Healthy 8-GPU pool beats restarting 0-GPU pool; CalculateK8sMachineResourceLimits handles empty JobProfile.
+	// C5 + C6: Healthy 8-GPU pool beats restarting 0-GPU pool; calculateK8sMachineResourceLimits handles empty JobProfile.
 	gpuOrc := newTestClient(func(o *Client) {
 		o.Inventory = &Inventory{
 			LabelScheme: SchemeGeneric,
@@ -309,18 +285,18 @@ func assertZeroGPURankingAndCaseValidation(t *testing.T) {
 			},
 		}
 	})
-	picked, ok := gpuOrc.FindK8sPoolForRequest("a3-highgpu-8g", "a3-highgpu-8g")
+	picked, ok := gpuOrc.findK8sPoolForRequest("a3-highgpu-8g", "a3-highgpu-8g")
 	if !ok || picked.GPUsPerNode != 8 {
 		t.Errorf("findK8sPoolForRequest(a3-highgpu-8g) picked %+v (ok=%v), want 8-GPU pool over 0-GPU restarting pool", picked, ok)
 	}
-	if _, _, gpu, tpu, err := gpuOrc.CalculateK8sMachineResourceLimits(ManifestOptions{MachineType: "bm-host"}, JobProfile{}); err != nil || tpu != "4" || gpu != "" {
-		t.Errorf("CalculateK8sMachineResourceLimits(bm-host, empty profile) = (gpu=%q tpu=%q err=%v), want tpu=4", gpu, tpu, err)
+	if _, _, gpu, tpu, err := gpuOrc.calculateK8sMachineResourceLimits(ManifestOptions{MachineType: "bm-host"}, JobProfile{}); err != nil || tpu != "4" || gpu != "" {
+		t.Errorf("calculateK8sMachineResourceLimits(bm-host, empty profile) = (gpu=%q tpu=%q err=%v), want tpu=4", gpu, tpu, err)
 	}
 	if prof, err := gpuOrc.buildK8sJobProfile(&orchestrator.JobDefinition{MachineType: "output-gpu-worker"}, PoolCapacity{}, false, false); err != nil || prof.IsCPUMachine || prof.CapacityCount != 1 {
 		t.Errorf("buildK8sJobProfile(output-gpu-worker) = (%+v, %v), want gpu CapacityCount=1", prof, err)
 	}
-	if _, _, gpu, _, err := gpuOrc.CalculateK8sMachineResourceLimits(ManifestOptions{ComputeType: "nvidia.com/mig-3g.40gb", MachineType: "a3-highgpu-8g"}, JobProfile{}); err != nil || gpu != "2" {
-		t.Errorf("CalculateK8sMachineResourceLimits(mig-3g.40gb) = (gpu=%q err=%v), want gpu=2", gpu, err)
+	if _, _, gpu, _, err := gpuOrc.calculateK8sMachineResourceLimits(ManifestOptions{ComputeType: "nvidia.com/mig-3g.40gb", MachineType: "a3-highgpu-8g"}, JobProfile{}); err != nil || gpu != "2" {
+		t.Errorf("calculateK8sMachineResourceLimits(mig-3g.40gb) = (gpu=%q err=%v), want gpu=2", gpu, err)
 	}
 	assertCaseAndNamedSliceShorthandValidation(t)
 }
@@ -348,16 +324,15 @@ func assertCaseAndNamedSliceShorthandValidation(t *testing.T) {
 			},
 		}
 	})
-	if got := sliceOrc.ResolveK8sMachineType("tpu-v6e-slice", map[string]string{TPUSliceNameLabel: "s-1t"}); got != "ct6e-standard-1t" {
+	if got := sliceOrc.resolveK8sMachineType("tpu-v6e-slice", map[string]string{tpuSliceNameLabel: "s-1t"}); got != "ct6e-standard-1t" {
 		t.Errorf("resolveK8sMachineType(tpu-v6e-slice on s-1t) = %q, want ct6e-standard-1t", got)
 	}
-	if got := sliceOrc.ResolveK8sMachineType("v6e-8", map[string]string{TPUSliceNameLabel: "s-4t"}); got != "ct6e-standard-4t" {
+	if got := sliceOrc.resolveK8sMachineType("v6e-8", map[string]string{tpuSliceNameLabel: "s-4t"}); got != "ct6e-standard-4t" {
 		t.Errorf("resolveK8sMachineType(v6e-8 on s-4t) = %q, want ct6e-standard-4t", got)
 	}
 }
 
 func TestGenerateGKENodeSelectorLabel(t *testing.T) {
-	orc := newTestClient()
 	tests := []struct {
 		input string
 		want  string
@@ -393,7 +368,7 @@ func TestGenerateGKENodeSelectorLabel(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.input, func(t *testing.T) {
-			got := orc.GenerateGKENodeSelectorLabel(tc.input)
+			got := GenerateGKENodeSelectorLabel(tc.input)
 			if got != tc.want {
 				t.Errorf("GenerateGKENodeSelectorLabel(%q) = %q, want %q", tc.input, got, tc.want)
 			}
@@ -431,7 +406,7 @@ func TestResolveK8sHardwareRequirements_MixedClusterAutoDiscovery(t *testing.T) 
 		}
 	})
 	job := orchestrator.JobDefinition{NumSlices: 1}
-	_, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+	_, err := orc.resolveK8sHardwareRequirements(&job)
 	if err == nil || !strings.Contains(err.Error(), "--compute-type is required; discovered:") ||
 		!strings.Contains(err.Error(), "a3-highgpu-8g") || !strings.Contains(err.Error(), "n2-standard-32") {
 		t.Fatalf("mixed GPU+CPU auto-discovery err = %v, want ambiguous discovered list", err)
@@ -448,7 +423,7 @@ func TestResolveK8sHardwareRequirements_MixedClusterAutoDiscovery(t *testing.T) 
 		}
 	})
 	gpuJob := orchestrator.JobDefinition{NumSlices: 1}
-	if prof, _, _, err := ctrlAndGPU.ResolveK8sHardwareRequirements(&gpuJob); err != nil || prof.IsCPUMachine || prof.CapacityCount != 1 {
+	if prof, err := ctrlAndGPU.resolveK8sHardwareRequirements(&gpuJob); err != nil || prof.IsCPUMachine || prof.CapacityCount != 1 {
 		t.Fatalf("control-plane + single GPU worker = (prof=%+v, err=%v), want 1 GPU", prof, err)
 	}
 }
@@ -465,17 +440,17 @@ func TestResolveK8sHardwareRequirements_TwoGPUPoolsAmbiguity(t *testing.T) {
 		}
 	})
 	omitted := orchestrator.JobDefinition{NumSlices: 1}
-	if _, _, _, err := orc.ResolveK8sHardwareRequirements(&omitted); err == nil || !strings.Contains(err.Error(), "--compute-type is required; discovered:") ||
+	if _, err := orc.resolveK8sHardwareRequirements(&omitted); err == nil || !strings.Contains(err.Error(), "--compute-type is required; discovered:") ||
 		!strings.Contains(err.Error(), "nvidia-l4") || !strings.Contains(err.Error(), "nvidia-h100-80gb") {
 		t.Fatalf("two-GPU omitted compute-type err = %v, want ambiguous discovered list", err)
 	}
 	byRes := orchestrator.JobDefinition{ComputeType: "nvidia.com/gpu", NumSlices: 1}
-	if _, _, _, err := orc.ResolveK8sHardwareRequirements(&byRes); err == nil || !strings.Contains(err.Error(), "--compute-type is required") ||
+	if _, err := orc.resolveK8sHardwareRequirements(&byRes); err == nil || !strings.Contains(err.Error(), "--compute-type is required") ||
 		!strings.Contains(err.Error(), "nvidia-l4") || !strings.Contains(err.Error(), "nvidia-h100-80gb") {
 		t.Fatalf("two-GPU nvidia.com/gpu query err = %v, want ambiguous discovered list", err)
 	}
 	specific := orchestrator.JobDefinition{ComputeType: "nvidia-l4", NumSlices: 1}
-	if prof, _, _, err := orc.ResolveK8sHardwareRequirements(&specific); err != nil || prof.CapacityCount != 1 {
+	if prof, err := orc.resolveK8sHardwareRequirements(&specific); err != nil || prof.CapacityCount != 1 {
 		t.Fatalf("specific nvidia-l4 query = (prof=%+v, err=%v), want 1 GPU", prof, err)
 	}
 }
@@ -494,7 +469,7 @@ func TestResolveK8sHardwareRequirements_SharedMachineTypeAndRestartingGPUAmbigui
 	})
 	for _, ct := range []string{"", "nvidia.com/gpu", "n1-standard-8"} {
 		job := orchestrator.JobDefinition{ComputeType: ct, NumSlices: 1}
-		if _, _, _, err := sharedMT.ResolveK8sHardwareRequirements(&job); err == nil ||
+		if _, err := sharedMT.resolveK8sHardwareRequirements(&job); err == nil ||
 			!strings.Contains(err.Error(), "nvidia-tesla-t4") || !strings.Contains(err.Error(), "nvidia-tesla-v100") {
 			t.Errorf("shared-MT compute-type=%q err = %v, want ambiguity listing both T4 and V100", ct, err)
 		}
@@ -512,12 +487,12 @@ func TestResolveK8sHardwareRequirements_SharedMachineTypeAndRestartingGPUAmbigui
 		}
 	})
 	migByMT := orchestrator.JobDefinition{ComputeType: "a3-highgpu-8g", NumSlices: 1}
-	if _, _, _, err := migOrc.ResolveK8sHardwareRequirements(&migByMT); err == nil ||
+	if _, err := migOrc.resolveK8sHardwareRequirements(&migByMT); err == nil ||
 		!strings.Contains(err.Error(), "nvidia.com/mig-1g.10gb") || !strings.Contains(err.Error(), "nvidia.com/mig-3g.40gb") {
 		t.Errorf("MIG shared-MT query err = %v, want both MIG resource names listed", err)
 	}
 	migSpecific := orchestrator.JobDefinition{ComputeType: "nvidia.com/mig-3g.40gb", NumSlices: 1}
-	if prof, _, _, err := migOrc.ResolveK8sHardwareRequirements(&migSpecific); err != nil || prof.CapacityCount != 2 {
+	if prof, err := migOrc.resolveK8sHardwareRequirements(&migSpecific); err != nil || prof.CapacityCount != 2 {
 		t.Errorf("specific MIG query = (prof=%+v, err=%v), want 2 MIG instances", prof, err)
 	}
 
@@ -533,7 +508,7 @@ func TestResolveK8sHardwareRequirements_SharedMachineTypeAndRestartingGPUAmbigui
 		}
 	})
 	autoJob := orchestrator.JobDefinition{NumSlices: 1}
-	if prof, _, _, err := restartingOrc.ResolveK8sHardwareRequirements(&autoJob); err != nil || prof.CapacityCount != 8 {
+	if prof, err := restartingOrc.resolveK8sHardwareRequirements(&autoJob); err != nil || prof.CapacityCount != 8 {
 		t.Errorf("single GPU pool with restarting 0-GPU node = (prof=%+v, err=%v), want 8 GPUs", prof, err)
 	}
 }
@@ -558,7 +533,7 @@ func runK8sPoolResolutionCase(t *testing.T, tc k8sPoolResolutionCase) {
 		o.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 	})
 	job := tc.job
-	prof, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+	prof, err := orc.resolveK8sHardwareRequirements(&job)
 	if tc.wantErr != "" {
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Fatalf("resolveK8sHardwareRequirements() err = %v, want substring %q", err, tc.wantErr)
@@ -635,7 +610,7 @@ func TestResolveK8sHardwareRequirements_GPUPoolQueryAndAmbiguity(t *testing.T) {
 		GPUType:             "A10G",
 		GKEAcceleratorLabel: "nvidia-a10g-gke",
 		GPUResourceName:     "nvidia.com/gpu",
-		GPUProductLabelKey:  NvidiaGPUProductLabel,
+		GPUProductLabelKey:  nvidiaGPUProductLabel,
 		GPUProductLabel:     "NVIDIA-A10G",
 		GPUsPerNode:         4,
 		ReadyNodes:          2,
@@ -700,7 +675,7 @@ func TestResolveK8sHardwareRequirements_GPUPoolQueryAndAmbiguity(t *testing.T) {
 					IsGPU:               true,
 					GPUType:             "H100",
 					GKEAcceleratorLabel: "nvidia-h100-80gb",
-					GPUProductLabelKey:  NvidiaGPUProductLabel,
+					GPUProductLabelKey:  nvidiaGPUProductLabel,
 					GPUProductLabel:     "NVIDIA-H100-80GB-HBM3",
 					GPUResourceName:     "nvidia.com/gpu",
 					GPUsPerNode:         8,
@@ -762,7 +737,7 @@ func TestBuildK8sJobProfile_FallbackGPUWarningOnlyWhenDefaulted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			snap, restore := logging.CaptureForTesting(t)
 			job := orchestrator.JobDefinition{ComputeType: tc.computeType, NumSlices: 1}
-			_, _, _, err := tc.orc.ResolveK8sHardwareRequirements(&job)
+			_, err := tc.orc.resolveK8sHardwareRequirements(&job)
 			_, logs := snap()
 			restore()
 			if err != nil {
@@ -794,7 +769,7 @@ func TestResolveK8sHardwareRequirements_GPUCPUAndExplicitSlice(t *testing.T) {
 			}
 		})
 		job := orchestrator.JobDefinition{NumSlices: 1}
-		profile, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+		profile, err := orc.resolveK8sHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("resolveK8sHardwareRequirements(GPU) err = %v", err)
 		}
@@ -815,7 +790,7 @@ func TestResolveK8sHardwareRequirements_GPUCPUAndExplicitSlice(t *testing.T) {
 			}
 		})
 		job := orchestrator.JobDefinition{NumSlices: 1}
-		profile, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+		profile, err := orc.resolveK8sHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("resolveK8sHardwareRequirements(CPU) err = %v", err)
 		}
@@ -829,7 +804,7 @@ func TestResolveK8sHardwareRequirements_GPUCPUAndExplicitSlice(t *testing.T) {
 			o.Inventory = &Inventory{LabelScheme: SchemeGeneric, ExplicitMode: true}
 		})
 		job := orchestrator.JobDefinition{ComputeType: "g2-standard-4", NumSlices: 1}
-		profile, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+		profile, err := orc.resolveK8sHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("resolveK8sHardwareRequirements(g2-standard-4) err = %v", err)
 		}
@@ -843,7 +818,7 @@ func TestResolveK8sHardwareRequirements_GPUCPUAndExplicitSlice(t *testing.T) {
 			o.Inventory = &Inventory{LabelScheme: SchemeGeneric, ExplicitMode: true}
 		})
 		job := orchestrator.JobDefinition{ComputeType: "n2-standard-8", NumSlices: 1}
-		profile, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+		profile, err := orc.resolveK8sHardwareRequirements(&job)
 		if err != nil {
 			t.Fatalf("resolveK8sHardwareRequirements(n2-standard-8) err = %v", err)
 		}
@@ -864,7 +839,7 @@ func TestK8sGPUAndTPUFallbackResolution(t *testing.T) {
 		}
 	})
 	job := orchestrator.JobDefinition{NumSlices: 1}
-	prof, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+	prof, err := orc.resolveK8sHardwareRequirements(&job)
 	if err != nil || prof.IsCPUMachine || prof.CapacityCount != 8 {
 		t.Fatalf("baremetal GPU pool = (prof=%+v, err=%v), want 8 GPUs", prof, err)
 	}
@@ -872,7 +847,7 @@ func TestK8sGPUAndTPUFallbackResolution(t *testing.T) {
 	explicitOrc := newTestClient(func(o *Client) {
 		o.Inventory = &Inventory{LabelScheme: SchemeGKE, ExplicitMode: true}
 	})
-	if lbl := explicitOrc.ResolveK8sGKEAcceleratorLabel("a3-highgpu-8g", JobProfile{}, false); lbl != "nvidia-h100-80gb" {
+	if lbl := explicitOrc.resolveK8sGKEAcceleratorLabel("a3-highgpu-8g", JobProfile{}, false); lbl != "nvidia-h100-80gb" {
 		t.Errorf("explicit SchemeGKE a3-highgpu-8g label = %q, want nvidia-h100-80gb", lbl)
 	}
 	if prof, err := explicitOrc.buildK8sJobProfile(&orchestrator.JobDefinition{MachineType: "g4-standard-192"}, PoolCapacity{}, false, false); err != nil || prof.IsCPUMachine || prof.CapacityCount != 4 {
@@ -894,16 +869,16 @@ func TestK8sTPUPoolChipCountAndExplicitSliceTopologyMismatch(t *testing.T) {
 			Slices: []SliceInfo{{Name: "s-2x4", TPUType: "v6e", Topology: "2x4", Ready: true, NodesPerSlice: 2}},
 		}
 	})
-	if got := orc.ResolveK8sMachineType("v6e-1", nil); got != "ct6e-standard-1t" {
+	if got := orc.resolveK8sMachineType("v6e-1", nil); got != "ct6e-standard-1t" {
 		t.Errorf("resolveK8sMachineType(v6e-1) = %q, want ct6e-standard-1t (not 4t pool)", got)
 	}
 	mismatchJob := orchestrator.JobDefinition{
 		ComputeType:    "v6e-4",
 		Topology:       "4x4",
 		NumSlices:      1,
-		NodeConstraint: map[string]string{TPUSliceNameLabel: "s-2x4"},
+		NodeConstraint: map[string]string{tpuSliceNameLabel: "s-2x4"},
 	}
-	if _, _, _, err := orc.ResolveK8sHardwareRequirements(&mismatchJob); err == nil || !strings.Contains(err.Error(), "does not match slice") {
+	if _, err := orc.resolveK8sHardwareRequirements(&mismatchJob); err == nil || !strings.Contains(err.Error(), "does not match slice") {
 		t.Errorf("explicit slice topology mismatch err = %v, want mismatch error", err)
 	}
 }
@@ -914,13 +889,13 @@ func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.
 		IsGPU:              true,
 		GPUType:            "AMD_INSTINCT_MI300X",
 		GPUResourceName:    "amd.com/gpu",
-		GPUProductLabelKey: AMDGPUProductLabel,
+		GPUProductLabelKey: amdGPUProductLabel,
 		GPUProductLabel:    "AMD_INSTINCT_MI300X",
 		GPUsPerNode:        8,
 		ReadyNodes:         2,
 	}
 	amdBetaPool := amdPool
-	amdBetaPool.GPUProductLabelKey = BetaAMDGPUProductLabel
+	amdBetaPool.GPUProductLabelKey = betaAMDGPUProductLabel
 	orc := newTestClient()
 
 	// Constraining beta.amd.com/gpu.product-name suppresses GA sibling, and GA constrains beta sibling symmetrically.
@@ -931,16 +906,67 @@ func TestGenericObservedNodeSelector_AMDSiblingConstraintSuppression(t *testing.
 		aff       map[string]string
 		forbidKey string
 	}{
-		{"beta_aff_suppresses_ga", amdPool, map[string]string{}, map[string]string{BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, AMDGPUProductLabel},
-		{"beta_sel_suppresses_ga", amdPool, map[string]string{BetaAMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, AMDGPUProductLabel},
-		{"ga_aff_suppresses_beta", amdBetaPool, map[string]string{}, map[string]string{AMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, BetaAMDGPUProductLabel},
-		{"ga_sel_suppresses_beta", amdBetaPool, map[string]string{AMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, BetaAMDGPUProductLabel},
+		{"beta_aff_suppresses_ga", amdPool, map[string]string{}, map[string]string{betaAMDGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, amdGPUProductLabel},
+		{"beta_sel_suppresses_ga", amdPool, map[string]string{betaAMDGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, amdGPUProductLabel},
+		{"ga_aff_suppresses_beta", amdBetaPool, map[string]string{}, map[string]string{amdGPUProductLabel: "AMD_INSTINCT_MI300X|AMD_INSTINCT_MI325X"}, betaAMDGPUProductLabel},
+		{"ga_sel_suppresses_beta", amdBetaPool, map[string]string{amdGPUProductLabel: "AMD_INSTINCT_MI300X"}, nil, betaAMDGPUProductLabel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := tc.pool
-			orc.ApplyGenericObservedNodeSelector(tc.sel, tc.aff, JobProfile{K8sPool: &p}, "", "", true)
+			orc.applyGenericObservedNodeSelector(tc.sel, tc.aff, JobProfile{K8sPool: &p}, "", "", true)
 			if _, leaked := tc.sel[tc.forbidKey]; leaked {
 				t.Errorf("%s leaked despite sibling constraint: %v", tc.forbidKey, tc.sel)
+			}
+		})
+	}
+}
+
+func TestResolveK8sMachineType_AllJSONShorthands(t *testing.T) {
+	mappings := hardware.GetMachineMappings()
+	if len(mappings.AcceleratorShorthandMap) == 0 {
+		t.Fatal("expected non-empty accelerator_shorthand_map in machine_mappings.json")
+	}
+	c := newTestClient()
+	for shorthand, wantMachineType := range mappings.AcceleratorShorthandMap {
+		t.Run(shorthand, func(t *testing.T) {
+			if got := c.resolveK8sMachineType(shorthand, nil); got != wantMachineType {
+				t.Errorf("resolveK8sMachineType(%q) = %q, want %q", shorthand, got, wantMachineType)
+			}
+		})
+	}
+}
+
+func TestResolveK8sHardwareRequirements_FractionalRTX6000Shorthands(t *testing.T) {
+	for _, tc := range []struct {
+		computeType string
+		wantMachine string
+	}{
+		{"rtx-6000-1/8", "g4-standard-6"},
+		{"rtx-6000-1/4", "g4-standard-12"},
+		{"rtx-6000-1/2", "g4-standard-24"},
+	} {
+		t.Run("TypeK8s_explicit/"+tc.computeType, func(t *testing.T) {
+			readLogs, restore := logging.CaptureForTesting(t)
+			defer restore()
+
+			c := newTestClient(func(c *Client) {
+				c.Inventory = &Inventory{LabelScheme: SchemeGKE, ExplicitMode: true}
+			})
+			job := orchestrator.JobDefinition{ComputeType: tc.computeType}
+
+			profile, err := c.resolveK8sHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveK8sHardwareRequirements(%q) in TypeK8s explicit mode unexpected error: %v", tc.computeType, err)
+			}
+			if job.MachineType != tc.wantMachine {
+				t.Errorf("job.MachineType = %q, want %q", job.MachineType, tc.wantMachine)
+			}
+			if profile.IsCPUMachine || profile.IsTPU || profile.CapacityCount != 1 {
+				t.Errorf("unexpected profile for %q: profile=%+v", tc.computeType, profile)
+			}
+			infoLogs, errLogs := readLogs()
+			if strings.Contains(infoLogs+errLogs, "Unable to infer GPU count") {
+				t.Errorf("unexpected GPU count fallback warning for %q in logs:\n%s\n%s", tc.computeType, infoLogs, errLogs)
 			}
 		})
 	}

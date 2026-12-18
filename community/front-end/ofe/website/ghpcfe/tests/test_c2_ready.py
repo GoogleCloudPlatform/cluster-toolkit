@@ -54,6 +54,7 @@ def _load_c2(cluster_model):
         "google.api_core.exceptions": _module(
             "google.api_core.exceptions", AlreadyExists=Exception,
             NotFound=type("NotFound", (Exception,), {}),
+            Aborted=type("Aborted", (Exception,), {}),
         ),
         "google.cloud": _module("google.cloud", pubsub=mock.MagicMock()),
     }

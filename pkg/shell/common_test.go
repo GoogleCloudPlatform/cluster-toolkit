@@ -30,6 +30,7 @@ import (
 	"strings"
 	"testing/iotest"
 	"time"
+	"unicode/utf8"
 
 	. "gopkg.in/check.v1"
 )
@@ -197,6 +198,50 @@ func (s *MySuite) TestRandomString(c *C) {
 	res2, err := RandomString(10)
 	c.Assert(err, IsNil)
 	c.Assert(res, Not(Equals), res2)
+}
+
+func (s *MySuite) TestExtractRegionIsZoneIsRegion(c *C) {
+	tests := []struct {
+		location string
+		region   string
+		isZone   bool
+		isRegion bool
+	}{
+		// Standard regions and zones.
+		{"us-central1", "us-central1", false, true},
+		{"us-central1-a", "us-central1", true, false},
+		{"europe-west4-b", "europe-west4", true, false},
+		{"northamerica-northeast1", "northamerica-northeast1", false, true},
+		{"northamerica-northeast1-b", "northamerica-northeast1", true, false},
+		// Sovereign regions and zones have an extra leading segment.
+		{"u-france-east1", "u-france-east1", false, true},
+		{"u-france-east1-a", "u-france-east1", true, false},
+		{"u-france-east1-ai1a", "u-france-east1", true, false},
+		// AI zones have a multi-character suffix.
+		{"us-central1-ai1a", "us-central1", true, false},
+		{"europe-west4-ai1a", "europe-west4", true, false},
+		{"us-south1-ai1b", "us-south1", true, false},
+		// Case is preserved.
+		{"US-CENTRAL1-A", "US-CENTRAL1", true, false},
+		{"US-CENTRAL1", "US-CENTRAL1", false, true},
+		// Single-segment tokens are neither regions nor zones (dual-regions, machine families).
+		{"nam4", "nam4", false, false},
+		{"nam4-a", "nam4-a", false, false},
+		{"n2-standard", "n2-standard", false, false},
+		{"e2-micro", "e2-micro", false, false},
+		// Anything else is returned unchanged.
+		{"", "", false, false},
+		{"us", "us", false, false},
+		{"not-a-zone", "not-a-zone", false, false},
+		{"us-central1-", "us-central1-", false, false},
+		{"us-central1-1", "us-central1-1", false, false},
+		{"projects/p/zones/us-central1-a", "projects/p/zones/us-central1-a", false, false},
+	}
+	for _, tc := range tests {
+		c.Check(ExtractRegion(tc.location), Equals, tc.region, Commentf("ExtractRegion(%q)", tc.location))
+		c.Check(IsZone(tc.location), Equals, tc.isZone, Commentf("IsZone(%q)", tc.location))
+		c.Check(IsRegion(tc.location), Equals, tc.isRegion, Commentf("IsRegion(%q)", tc.location))
+	}
 }
 
 func (s *MySuite) TestAskForConfirmation_Yes(c *C) {
@@ -536,4 +581,28 @@ func (s *MySuite) TestIsInteractive_PipedStdoutReturnsFalse(c *C) {
 	c.Assert(isInteractiveWith(0, 1, func(fd int) bool { return fd == 1 }), Equals, false)
 	c.Assert(isInteractiveWith(0, 1, func(int) bool { return false }), Equals, false)
 	c.Assert(isInteractiveWith(0, 1, func(int) bool { return true }), Equals, true)
+}
+
+func (s *MySuite) TestCmdErrorText(c *C) {
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 2}), Equals, "exit code 2")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}), Equals, "permission denied")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "Authorization: Bearer tok-secret-value-123456 failed"}), Equals, "Authorization: Bearer [REDACTED] failed")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("token Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 rejected")}), Equals, "token Bearer [REDACTED] rejected")
+	longWithTrailer := strings.Repeat("x", maxSanitizedErrorBytes+64) + " /computemetadata/ invalid_grant"
+	c.Assert(strings.HasSuffix(CmdErrorText(CommandResult{ExitCode: 1, Stderr: longWithTrailer}), "/computemetadata/ invalid_grant"), Equals, true)
+}
+
+func (s *MySuite) TestSanitizeErrorText_TruncatesAtUTF8Boundary(c *C) {
+	c.Assert(SanitizeErrorText("Authorization: bearer shorttok"), Equals, "Authorization: bearer [REDACTED]")
+	c.Assert(SanitizeErrorText("bearer tok-abcdefghijklmnopqrstuvwxyz"), Equals, "bearer [REDACTED]")
+	// 3-byte UTF-8 rune ("€", 4096%3 == 1) repeated past the 4 KiB cap forces UTF-8 boundary walk-back.
+	long := strings.Repeat("€", maxSanitizedErrorBytes)
+	got := SanitizeErrorText(long)
+	c.Assert(strings.HasSuffix(got, "... (truncated)"), Equals, true)
+	prefix := strings.TrimSuffix(got, "... (truncated)")
+	c.Assert(utf8.ValidString(prefix), Equals, true)
+	c.Assert(len(prefix) <= maxSanitizedErrorBytes, Equals, true)
+	c.Assert(len(prefix)%len("€"), Equals, 0)
 }

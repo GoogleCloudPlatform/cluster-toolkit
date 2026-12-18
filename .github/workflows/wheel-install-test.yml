@@ -14,14 +14,12 @@
 
 # Builds the PyPI wheels the same way the release does (tools/build_wheels.py
 # on binaries stamped with the wheel version), then installs them with pip,
-# pip --user, uv, uvx and pipx on Linux and macOS, and with pip on Alpine.
-# Each install must work from an empty folder: gcluster --version, explain
-# lists the installed examples, and expand uses an installed example.
+# pip --user, uv, uvx and pipx on Linux, macOS and Windows, and with pip on
+# Alpine. Each install must work from an empty folder: gcluster --version,
+# explain lists the installed examples, and expand uses an installed example.
 #
-# Windows is not tested yet: the release has no signed Windows binary
-# (tools/build_wheels.py only builds unsigned Windows wheels with
-# --allow-unsigned-windows), and uv and pipx copy gcluster.exe out of the
-# package prefix, so it can't find the installed examples there yet.
+# The Windows wheel here is built from an unsigned gcluster.exe
+# (--allow-unsigned-windows); release wheels need a signed one.
 
 name: Wheel install test
 
@@ -77,10 +75,14 @@ jobs:
     - name: Build binaries
       run: |
         set -euo pipefail
-        for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+        for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64; do
           GOOS="${target%_*}" GOARCH="${target#*_}" make \
             GIT_TAG_VERSION="v${WHEEL_VERSION}" GIT_IS_OFFICIAL=false INSTALLATION_MODE=BINARY
-          mv gcluster "gcluster_${target}"
+          if [[ "$target" == windows_* ]]; then
+            mv gcluster.exe "gcluster_${target}.exe" # go build adds .exe for Windows
+          else
+            mv gcluster "gcluster_${target}"
+          fi
         done
     - name: Build wheels
       run: |
@@ -90,7 +92,8 @@ jobs:
           --binary linux_amd64=gcluster_linux_amd64 \
           --binary linux_arm64=gcluster_linux_arm64 \
           --binary darwin_amd64=gcluster_darwin_amd64 \
-          --binary darwin_arm64=gcluster_darwin_arm64
+          --binary darwin_arm64=gcluster_darwin_arm64 \
+          --binary windows_amd64=gcluster_windows_amd64.exe --allow-unsigned-windows
         ls -l dist
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 #v4.6.2
       with:
@@ -167,6 +170,89 @@ jobs:
       run: |
         "$RUNNER_TEMP/tools/bin/pipx" install "$WHEEL"
         "$CHECK" "$PIPX_BIN_DIR/gcluster" -- "$WHEEL_VERSION"
+
+  # On Windows, uv and pipx copy gcluster.exe out of their environment into a
+  # folder on PATH. They run with their default folders here, so the test also
+  # checks that gcluster finds those environments.
+  install-windows:
+    name: Install on windows-latest
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 #v6.1.0
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 #v6.3.0
+      with:
+        python-version: '3.12'
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 #v4.3.0
+      with:
+        name: wheels
+        path: dist
+    - name: Pick the wheel for this machine
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        wheels=(dist/*win_amd64.whl)
+        [[ ${#wheels[@]} -eq 1 ]] || { echo "expected 1 wheel, got: ${wheels[*]}"; exit 1; }
+        # Windows paths, for the Windows programs (pip, uv, pipx) that read them.
+        echo "WHEEL=$(cygpath -w "$PWD/${wheels[0]}")" >> "$GITHUB_ENV"
+        echo "CHECK=$PWD/tools/tests/check_wheel_install.sh" >> "$GITHUB_ENV"
+        python -m venv "$RUNNER_TEMP/tools"
+        "$RUNNER_TEMP/tools/Scripts/pip" install -q uv pipx
+    - name: pip install in a venv
+      run: |
+        python -m venv "$RUNNER_TEMP/venv"
+        "$RUNNER_TEMP/venv/Scripts/pip" install -q "$WHEEL"
+        "$CHECK" "$RUNNER_TEMP/venv/Scripts/gcluster.exe" -- "$WHEEL_VERSION"
+    - name: pip install --user
+      env:
+        PYTHONUSERBASE: ${{ runner.temp }}\userbase
+      run: |
+        python -m pip install -q --user "$WHEEL"
+        "$CHECK" "$PYTHONUSERBASE/Python312/Scripts/gcluster.exe" -- "$WHEEL_VERSION"
+    # Before uv tool install: uvx reuses an installed tool of the same version,
+    # so this runs gcluster from the uvx cache.
+    - name: uvx
+      run: |
+        "$CHECK" "$RUNNER_TEMP/tools/Scripts/uvx" --from "$WHEEL" gcluster -- "$WHEEL_VERSION"
+    # uv and pipx may link gcluster.exe instead of copying it when they can
+    # (this runner is an admin). Each step also runs a copy made by hand, which
+    # is what users without symlink rights get.
+    - name: uv tool install
+      run: |
+        set -euo pipefail
+        uv="$RUNNER_TEMP/tools/Scripts/uv"
+        "$uv" tool install "$WHEEL"
+        tools="$(cygpath -u "$("$uv" tool dir)")"
+        bin="$(cygpath -u "$("$uv" tool dir --bin)")"
+        echo "uv tool dir: $tools; bin: $bin"
+        powershell -NoProfile -Command "Get-Item '$(cygpath -w "$bin/gcluster.exe")' | Format-List FullName,LinkType,Target"
+        PATH="$bin:$PATH" "$CHECK" gcluster -- "$WHEEL_VERSION"
+        mkdir -p "$RUNNER_TEMP/uv-copy"
+        cp "$tools/google-cloud-cluster-toolkit/Scripts/gcluster.exe" "$RUNNER_TEMP/uv-copy/"
+        "$CHECK" "$RUNNER_TEMP/uv-copy/gcluster.exe" -- "$WHEEL_VERSION"
+        # pipx uses the same bin folder, and the pipx copy must not match uv's install.
+        "$uv" tool uninstall google-cloud-cluster-toolkit
+    - name: pipx install
+      run: |
+        set -euo pipefail
+        # pipx's default folders: the runner image sets PIPX_HOME and PIPX_BIN_DIR.
+        unset PIPX_HOME PIPX_BIN_DIR
+        pipx="$RUNNER_TEMP/tools/Scripts/pipx"
+        "$pipx" install "$WHEEL"
+        "$pipx" environment
+        home="$(cygpath -u "$("$pipx" environment --value PIPX_HOME)")"
+        bin="$(cygpath -u "$("$pipx" environment --value PIPX_BIN_DIR)")"
+        powershell -NoProfile -Command "Get-Item '$(cygpath -w "$bin/gcluster.exe")' | Format-List FullName,LinkType,Target"
+        "$CHECK" "$bin/gcluster.exe" -- "$WHEEL_VERSION"
+        mkdir -p "$RUNNER_TEMP/pipx-copy"
+        cp "$home/venvs/google-cloud-cluster-toolkit/Scripts/gcluster.exe" "$RUNNER_TEMP/pipx-copy/"
+        "$CHECK" "$RUNNER_TEMP/pipx-copy/gcluster.exe" -- "$WHEEL_VERSION"
 
   # The Linux wheels are also tagged musllinux_1_2 because the binaries are
   # static (CGO_ENABLED=0). Install them on Alpine to prove that tag is right.

@@ -20,10 +20,12 @@ import (
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 )
 
 func TestBasicPrerequisites(t *testing.T) {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 	t.Parallel()
 
 	k8sKinds := orchestrator.BasicPrerequisites(orchestrator.TypeK8s)

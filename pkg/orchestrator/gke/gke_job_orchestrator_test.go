@@ -19,35 +19,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
-	"reflect"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
 
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
+	compute "google.golang.org/api/compute/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"k8s.io/client-go/util/jsonpath"
-	k8syaml "sigs.k8s.io/yaml"
 )
+
+func (g *GKEOrchestrator) setDynamicClient(c dynamic.Interface) {
+	g.client.SetDynamicClient(c)
+	g.clusterAPICaches = newClusterAPICaches()
+}
 
 func setupMockMachineConfig(t *testing.T) {
 	mockJSON := `{
@@ -89,48 +87,36 @@ func setupMockMachineConfig(t *testing.T) {
 // gcloudFallbackClusterDescriber always delegates to the gcloud CLI fallback in unit tests.
 type gcloudFallbackClusterDescriber struct{}
 
-func (gcloudFallbackClusterDescriber) DescribeCluster(_ context.Context, _, _, _ string) ([]byte, error) {
+func (gcloudFallbackClusterDescriber) describeCluster(_ context.Context, _, _, _ string) ([]byte, error) {
 	return nil, errGKEAPIFallbackToGCloud
 }
 
 // gcloudFallbackResourcePolicyDescriber always delegates to the gcloud CLI fallback in unit tests.
 type gcloudFallbackResourcePolicyDescriber struct{}
 
-func (gcloudFallbackResourcePolicyDescriber) DescribeResourcePolicy(_ context.Context, _, _, _ string) ([]byte, error) {
+func (gcloudFallbackResourcePolicyDescriber) describeResourcePolicy(_ context.Context, _, _, _ string) ([]byte, error) {
 	return nil, errGKEAPIFallbackToGCloud
 }
 
-// newTestOrchestrator builds a bare orchestrator for the given orchestrator type ("" leaves it unset, as for
-// programmatic callers) and applies setup to install test fixtures.
-func newTestOrchestrator(mode orchestrator.Type, setup ...func(*GKEOrchestrator)) *GKEOrchestrator {
+// newTestOrchestrator builds a bare GKE orchestrator and applies setup to install test fixtures.
+func newTestOrchestrator(setup ...func(*GKEOrchestrator)) *GKEOrchestrator {
 	g := &GKEOrchestrator{
 		client: k8s.NewClient(resolveGKEContext),
 	}
 	g.client.Executor = nil
-	setTestMode(g, mode)
+	g.client.Guidance = gkeGuidance()
 	for _, s := range setup {
 		s(g)
 	}
 	return g
 }
 
-// setTestMode switches an existing test orchestrator to the mode and ContextResolver installed by the
-// detection factory for the given orchestrator type.
-func setTestMode(g *GKEOrchestrator, mode orchestrator.Type) {
-	g.mode = mode
-	if mode == orchestrator.TypeK8s {
-		g.client.ContextResolver = nil
-	} else {
-		g.client.ContextResolver = resolveGKEContext
-	}
-}
-
 func newTestGKEOrchestrator(executor k8s.Executor) *GKEOrchestrator {
-	return newTestOrchestrator("", func(o *GKEOrchestrator) {
+	return newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = executor
 		o.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
 		o.machineTypeClient = &MockMachineTypeClient{Executor: executor}
-		o.machineCapCache = make(map[string]MachineTypeCap)
+		o.machineCapCache = make(map[string]machineTypeCap)
 		o.submissionSession = newSubmissionSession()
 		// Never read the developer's real kubeconfig in unit tests.
 		o.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil }
@@ -151,13 +137,6 @@ func managedStorageObject(kind, name string) *unstructured.Unstructured {
 				"gcluster.google.com/storage-type": "gcsfuse",
 			},
 		},
-	}}
-}
-
-func unmanagedStorageObject(kind, name string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]interface{}{
-		"kind":     kind,
-		"metadata": map[string]interface{}{"name": name},
 	}}
 }
 
@@ -293,7 +272,7 @@ func testResourceFlavorObject(name, accelLabel, topology string) unstructured.Un
 		nodeLabels["cloud.google.com/gke-tpu-accelerator"] = accelLabel
 	}
 	if topology != "" {
-		nodeLabels[tpuTopologyLabel] = topology
+		nodeLabels[k8s.GKETPUTopologyLabel] = topology
 	}
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kueue.x-k8s.io/v1beta2",
@@ -309,7 +288,7 @@ func testTPUNodeObject(name, accelLabel, topology string) unstructured.Unstructu
 		lbls["cloud.google.com/gke-tpu-accelerator"] = accelLabel
 	}
 	if topology != "" {
-		lbls[tpuTopologyLabel] = topology
+		lbls[k8s.GKETPUTopologyLabel] = topology
 	}
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
@@ -550,9 +529,9 @@ func TestGenerateGKEManifest_Accelerators(t *testing.T) {
 			var manifest string
 			if err == nil {
 				var opts k8s.ManifestOptions
-				opts, err = orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+				opts, err = orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 				if err == nil {
-					manifest, err = orc.GenerateGKEManifest(opts, profile)
+					manifest, err = orc.generateGKEManifest(opts, profile)
 				}
 			}
 
@@ -614,16 +593,16 @@ func TestGenerateGKEManifest_Volumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
 		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
 	opts.ComputeType = "n2-standard-4"
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	expectedSubStrs := []string{
@@ -672,10 +651,10 @@ func TestGenerateGKEManifest_CommandEscaping(t *testing.T) {
 		ClusterLocation: "us-central1-a",
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, k8s.JobProfile{})
+	manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{})
 
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	// We expect the command to be properly rendered as a YAML list including the wrapper
@@ -690,49 +669,6 @@ func TestGenerateGKEManifest_CommandEscaping(t *testing.T) {
 		if !strings.Contains(manifest, expected) {
 			t.Errorf("manifest command string missing expected substring %q.\nActual manifest:\n%s", expected, manifest)
 		}
-	}
-}
-
-func TestInjectTolerations(t *testing.T) {
-	orc := NewGKEOrchestrator()
-
-	// Sample Deployment YAML
-	inputYAML := `
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: jobset-controller-manager
-  namespace: jobset-system
-spec:
-  template:
-    metadata:
-      labels:
-        foo: bar
-    spec:
-      containers:
-      - name: manager
-        image: jobset:v0.1.0
-`
-	// Convert to byte array
-	manifestBytes := []byte(inputYAML)
-
-	// Clean and inject
-	cleanedBytes, err := orc.cleanJobSetManifests(manifestBytes)
-	if err != nil {
-		t.Fatalf("cleanJobSetManifests failed: %v", err)
-	}
-
-	cleanedString := string(cleanedBytes)
-
-	// Check for tolerations
-	if !strings.Contains(cleanedString, "key: nvidia.com/gpu") {
-		t.Errorf("Resulting manifest should contain nvidia.com/gpu toleration.\nGot:\n%s", cleanedString)
-	}
-	if !strings.Contains(cleanedString, "key: components.gke.io/gke-managed-components") {
-		t.Errorf("Resulting manifest should contain components.gke.io/gke-managed-components toleration.\nGot:\n%s", cleanedString)
-	}
-	if !strings.Contains(cleanedString, "control-plane: controller-manager") {
-		t.Errorf("Resulting manifest should contain control-plane: controller-manager label.\nGot:\n%s", cleanedString)
 	}
 }
 
@@ -845,7 +781,7 @@ func TestAwaitJobCompletion(t *testing.T) {
 			orc.client.KubeClient = mockKube
 			orc.client.DynClient = &k8stest.MockDynamicClient{} // Avoid loading real kubeconfig
 
-			err := orc.awaitJobCompletion(workloadName, clusterName, clusterLocation, projectID, "1h", true)
+			err := orc.client.AwaitCompletion(workloadName, clusterName, clusterLocation, projectID, "1h", true)
 
 			if tt.expectedError == "" {
 				if err != nil {
@@ -854,195 +790,6 @@ func TestAwaitJobCompletion(t *testing.T) {
 			} else {
 				if err == nil || !strings.Contains(err.Error(), tt.expectedError) {
 					t.Errorf("Expected error containing %q, but got: %v", tt.expectedError, err)
-				}
-			}
-		})
-	}
-}
-
-func TestFindTargetWorkload(t *testing.T) {
-	tests := []struct {
-		name                   string
-		timeout                time.Duration
-		mockWorkloads          []string
-		mockWorkloadsResponses [][]string
-		mockErr                error
-		wantWorkload           string
-		expectedError          string
-	}{
-		{
-			name:          "Immediate discovery",
-			timeout:       50 * time.Millisecond,
-			mockWorkloads: []string{"jobset-workload-1"},
-			wantWorkload:  "jobset-workload-1",
-		},
-		{
-			name:                   "Delayed discovery retry",
-			timeout:                1 * time.Second,
-			mockWorkloadsResponses: [][]string{{}, {"jobset-workload-delayed"}},
-			wantWorkload:           "jobset-workload-delayed",
-		},
-		{
-			name:          "Discovery timeout",
-			timeout:       100 * time.Millisecond,
-			mockWorkloads: []string{},
-			expectedError: "failed to find Kueue workload for jobset test-workload (timed out waiting for Kueue to create workload)",
-		},
-		{
-			name:          "Immediate discovery with timeout <= 0",
-			timeout:       0,
-			mockWorkloads: []string{"jobset-workload-instant"},
-			wantWorkload:  "jobset-workload-instant",
-		},
-		{
-			name:          "Discovery failure with timeout <= 0",
-			timeout:       0,
-			mockWorkloads: []string{},
-			expectedError: "failed to find Kueue workload for jobset test-workload",
-		},
-		{
-			name:          "KubeClient is nil",
-			timeout:       50 * time.Millisecond,
-			mockWorkloads: []string{"jobset-workload-1"},
-			expectedError: "kubernetes client is not initialized",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "nonexistent"))
-			mockKube := &k8stest.MockKubeClient{
-				Workloads:          tt.mockWorkloads,
-				WorkloadsResponses: tt.mockWorkloadsResponses,
-				Err:                tt.mockErr,
-			}
-			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-			if tt.name == "KubeClient is nil" {
-				orc.client.KubeClient = nil
-			} else {
-				orc.client.KubeClient = mockKube
-			}
-
-			got, err := orc.findTargetWorkload("default", "test-workload", tt.timeout)
-			if tt.expectedError == "" {
-				if err != nil {
-					t.Fatalf("findTargetWorkload unexpected error: %v", err)
-				}
-				if got != tt.wantWorkload {
-					t.Errorf("findTargetWorkload = %q, want %q", got, tt.wantWorkload)
-				}
-			} else {
-				if err == nil || !strings.Contains(err.Error(), tt.expectedError) {
-					t.Errorf("findTargetWorkload error = %v, want containing %q", err, tt.expectedError)
-				}
-			}
-		})
-	}
-
-	t.Run("Lazy initialization when kubeClient is nil or has nil dynClient", func(t *testing.T) {
-		mockDyn := &k8stest.MockDynamicClient{
-			GetFunc: func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error) {
-				obj := &unstructured.Unstructured{}
-				obj.SetUID(types.UID("jobset-uid-lazy"))
-				return obj, nil
-			},
-			ListFunc: func(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				wl := unstructured.Unstructured{}
-				wl.SetName("jobset-workload-lazy")
-				return &unstructured.UnstructuredList{Items: []unstructured.Unstructured{wl}}, nil
-			},
-		}
-
-		// Case 1: kubeClient is nil, dynClient is set on orchestrator
-		orc1 := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc1.client.KubeClient = nil
-		orc1.client.DynClient = mockDyn
-		got1, err1 := orc1.findTargetWorkload("default", "test-workload", 50*time.Millisecond)
-		if err1 != nil || got1 != "jobset-workload-lazy" {
-			t.Errorf("findTargetWorkload with nil kubeClient = (%q, %v), want (%q, nil)", got1, err1, "jobset-workload-lazy")
-		}
-
-		// Case 2: kubeClient is DefaultKubeClient with nil dynClient, dynClient is set on orchestrator
-		orc2 := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc2.client.KubeClient = &k8s.DefaultKubeClient{}
-		orc2.client.DynClient = mockDyn
-		got2, err2 := orc2.findTargetWorkload("default", "test-workload", 50*time.Millisecond)
-		if err2 != nil || got2 != "jobset-workload-lazy" {
-			t.Errorf("findTargetWorkload with nil DefaultKubeClient.dynClient = (%q, %v), want (%q, nil)", got2, err2, "jobset-workload-lazy")
-		}
-	})
-}
-
-func TestGetJobSetStatus(t *testing.T) {
-	tests := []struct {
-		name          string
-		stdout        string
-		exitCode      int
-		wantStatus    string
-		expectedError string
-	}{
-		{
-			name:       "Active Completed condition",
-			stdout:     `{"status": {"conditions": [{"type": "Completed", "status": "True", "lastTransitionTime": "2026-04-12T12:00:00Z"}]}}`,
-			wantStatus: "Completed",
-		},
-		{
-			name:       "Active JobSetCompleted condition",
-			stdout:     `{"status": {"conditions": [{"type": "JobSetCompleted", "status": "True", "lastTransitionTime": "2026-04-12T12:00:00Z"}]}}`,
-			wantStatus: "Completed",
-		},
-		{
-			name:       "Active JobSetFailed condition",
-			stdout:     `{"status": {"conditions": [{"type": "JobSetFailed", "status": "True", "lastTransitionTime": "2026-04-12T12:00:00Z"}]}}`,
-			wantStatus: "Failed",
-		},
-		{
-			name:       "Inactive Suspended with newer timestamp does not override Completed",
-			stdout:     `{"status": {"conditions": [{"type": "Completed", "status": "True", "lastTransitionTime": "2026-04-12T12:00:00Z"}, {"type": "Suspended", "status": "False", "lastTransitionTime": "2026-04-12T12:05:00Z"}]}}`,
-			wantStatus: "Completed",
-		},
-		{
-			name:       "Active Suspended condition",
-			stdout:     `{"status": {"conditions": [{"type": "Suspended", "status": "True", "lastTransitionTime": "2026-04-12T12:05:00Z"}]}}`,
-			wantStatus: "Suspended",
-		},
-		{
-			name:       "No conditions, spec not suspended -> Running",
-			stdout:     `{"spec": {"suspend": false}, "status": {}}`,
-			wantStatus: "Running",
-		},
-		{
-			name:       "No conditions, spec suspended -> Suspended",
-			stdout:     `{"spec": {"suspend": true}, "status": {}}`,
-			wantStatus: "Suspended",
-		},
-		{
-			name:          "Kubectl execution failure",
-			exitCode:      1,
-			stdout:        "",
-			expectedError: "failed to get final job status",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cmd := "kubectl get jobset test-jobset -n default -o json"
-			responses := map[string][]shell.CommandResult{
-				cmd: {{ExitCode: tt.exitCode, Stdout: tt.stdout, Stderr: "error details"}},
-			}
-			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
-
-			gotStatus, err := orc.getJobSetStatus("test-jobset", "default")
-			if tt.expectedError == "" {
-				if err != nil {
-					t.Fatalf("getJobSetStatus unexpected error: %v", err)
-				}
-				if gotStatus != tt.wantStatus {
-					t.Errorf("getJobSetStatus = %q, want %q", gotStatus, tt.wantStatus)
-				}
-			} else {
-				if err == nil || !strings.Contains(err.Error(), tt.expectedError) {
-					t.Errorf("getJobSetStatus error = %v, want containing %q", err, tt.expectedError)
 				}
 			}
 		})
@@ -1123,7 +870,7 @@ func TestDetermineIfCPUMachine_Hyperthreading(t *testing.T) {
 			if tt.threadsPerCore != "" {
 				orc.machineTypeToThreadsPerCore[tt.job.ComputeType] = tt.threadsPerCore
 			}
-			orc.machineCapCache = make(map[string]MachineTypeCap)
+			orc.machineCapCache = make(map[string]machineTypeCap)
 
 			profile, err := orc.determineIfCPUMachine(tt.job.ComputeType, tt.job.MachineType, tt.job.ClusterLocation)
 
@@ -1146,228 +893,60 @@ func TestDetermineIfCPUMachine_Hyperthreading(t *testing.T) {
 	}
 }
 
-func TestGenerateGKEManifest_Verbose_GPU(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe nvidia-l4 --zone=us-central1-a --format=json": {
-			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 1}]}`},
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{Config: gkeNodePoolConfig{MachineType: "nvidia-l4"}},
-	}
-	opts := k8s.ManifestOptions{
-		WorkloadName:    "test-workload",
-		FullImageName:   "test-image:latest",
-		CommandToRun:    "python app.py",
-		ComputeType:     "nvidia-l4",
-		MachineType:     "nvidia-l4",
-		ClusterLocation: "us-central1-a",
-		Verbose:         true,
-	}
-
-	manifest, err := orc.GenerateGKEManifest(opts, k8s.JobProfile{})
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
-
-	if !strings.Contains(manifest, "name: NCCL_DEBUG") || !strings.Contains(manifest, "value: \"INFO\"") {
-		t.Errorf("manifest missing expected GPU verbose env var.\nManifest: %s", manifest)
-	}
-}
-
-func TestGenerateGKEManifest_Verbose_TPU(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu-v6e-slice --zone=us-central1-a --format=json": {
-			{ExitCode: 0, Stdout: `{"accelerators": [{"guestAcceleratorCount": 4}]}`},
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{Config: gkeNodePoolConfig{MachineType: "tpu-v6e-slice"}},
-	}
-	opts := k8s.ManifestOptions{
-		WorkloadName:    "test-workload",
-		FullImageName:   "test-image:latest",
-		CommandToRun:    "python app.py",
-		ComputeType:     "tpu-v6e-slice",
-		MachineType:     "tpu-v6e-slice",
-		ClusterLocation: "us-central1-a",
-		Verbose:         true,
-	}
-
-	manifest, err := orc.GenerateGKEManifest(opts, k8s.JobProfile{})
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
-
-	if !strings.Contains(manifest, "name: TPU_STDERR_LOG_LEVEL") || !strings.Contains(manifest, "value: \"0\"") {
-		t.Errorf("manifest missing expected TPU verbose env var.\nManifest: %s", manifest)
-	}
-}
-
-func TestParseJobStatus_CompletionTime(t *testing.T) {
+func TestGenerateGKEManifest_Verbose(t *testing.T) {
 	tests := []struct {
-		name               string
-		obj                map[string]interface{}
-		wantStatus         string
-		wantCompletionTime string
+		name         string
+		machineType  string
+		accelCount   int
+		wantEnvName  string
+		wantEnvValue string
 	}{
 		{
-			name: "Top-level completionTime",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"completionTime": "2026-04-03T12:00:00Z",
-				},
-			},
-			wantStatus:         "Unknown",
-			wantCompletionTime: "2026-04-03T12:00:00Z",
+			name:         "GPU",
+			machineType:  "nvidia-l4",
+			accelCount:   1,
+			wantEnvName:  "name: NCCL_DEBUG",
+			wantEnvValue: "value: \"INFO\"",
 		},
 		{
-			name: "TransitionTime in Succeeded condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":               "Succeeded",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:15:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Succeeded",
-			wantCompletionTime: "2026-04-03T12:15:00Z",
-		},
-		{
-			name: "TransitionTime in Failed condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":               "Failed",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:30:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Failed",
-			wantCompletionTime: "2026-04-03T12:30:00Z",
-		},
-		{
-			name: "Top-level completionTime wins over condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"completionTime": "2026-04-03T12:00:00Z",
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":               "Succeeded",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:15:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Succeeded",
-			wantCompletionTime: "2026-04-03T12:00:00Z",
-		},
-		{
-			name: "Running (no completion time)",
-			obj: map[string]interface{}{
-				"spec": map[string]interface{}{
-					"suspend": false,
-				},
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":   "Active",
-							"status": "True",
-						},
-					},
-				},
-			},
-			wantStatus:         "Running",
-			wantCompletionTime: "",
-		},
-		{
-			name: "JobSetCompleted condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":               "JobSetCompleted",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:15:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Succeeded",
-			wantCompletionTime: "2026-04-03T12:15:00Z",
-		},
-		{
-			name: "JobSetFailed condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":               "JobSetFailed",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:30:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Failed",
-			wantCompletionTime: "2026-04-03T12:30:00Z",
-		},
-		{
-			name: "JobSetSuspended condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{
-							"type":   "JobSetSuspended",
-							"status": "True",
-						},
-					},
-				},
-			},
-			wantStatus:         "Suspended",
-			wantCompletionTime: "",
-		},
-		{
-			name: "Malformed non-map condition element",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						"invalid-string-element",
-						map[string]interface{}{
-							"type":               "Completed",
-							"status":             "True",
-							"lastTransitionTime": "2026-04-03T12:00:00Z",
-						},
-					},
-				},
-			},
-			wantStatus:         "Succeeded",
-			wantCompletionTime: "2026-04-03T12:00:00Z",
+			name:         "TPU",
+			machineType:  "tpu-v6e-slice",
+			accelCount:   4,
+			wantEnvName:  "name: TPU_STDERR_LOG_LEVEL",
+			wantEnvValue: "value: \"0\"",
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotStatus, gotCompletionTime := k8s.ParseJobStatus(tt.obj)
-			if gotStatus != tt.wantStatus {
-				t.Errorf("parseJobStatus() gotStatus = %v, want %v", gotStatus, tt.wantStatus)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
+
+			mockResponses := map[string][]shell.CommandResult{
+				fmt.Sprintf("gcloud compute machine-types describe %s --zone=us-central1-a --format=json", tc.machineType): {
+					{ExitCode: 0, Stdout: fmt.Sprintf(`{"accelerators": [{"guestAcceleratorCount": %d}]}`, tc.accelCount)},
+				},
 			}
-			if gotCompletionTime != tt.wantCompletionTime {
-				t.Errorf("parseJobStatus() gotCompletionTime = %v, want %v", gotCompletionTime, tt.wantCompletionTime)
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{Config: gkeNodePoolConfig{MachineType: tc.machineType}},
+			}
+			opts := k8s.ManifestOptions{
+				WorkloadName:    "test-workload",
+				FullImageName:   "test-image:latest",
+				CommandToRun:    "python app.py",
+				ComputeType:     tc.machineType,
+				MachineType:     tc.machineType,
+				ClusterLocation: "us-central1-a",
+				Verbose:         true,
+			}
+
+			manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{})
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
+
+			if !strings.Contains(manifest, tc.wantEnvName) || !strings.Contains(manifest, tc.wantEnvValue) {
+				t.Errorf("manifest missing expected %s verbose env var (%s / %s).\nManifest: %s", tc.name, tc.wantEnvName, tc.wantEnvValue, manifest)
 			}
 		})
 	}
@@ -1399,15 +978,15 @@ func TestGenerateGKEManifest_DynamicVmsPerSlice(t *testing.T) {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
 		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	expectedParallelism := "parallelism: 32"
@@ -1446,14 +1025,14 @@ func TestGenerateGKEManifest_RespectUserNumNodes(t *testing.T) {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	expectedParallelism := "parallelism: 32"
@@ -1492,14 +1071,14 @@ func TestGenerateGKEManifest_ParallelContainers(t *testing.T) {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	// Verify that we have two containers!
@@ -1544,9 +1123,9 @@ func TestGPUTopologyAwareScheduling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
 	if opts.SchedulingGates == "" {
@@ -1557,9 +1136,9 @@ func TestGPUTopologyAwareScheduling(t *testing.T) {
 		t.Errorf("Expected SchedulerName to be empty, got %v", opts.SchedulerName)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	if !strings.Contains(manifest, "schedulingGates:") {
@@ -1621,14 +1200,14 @@ func TestGenerateGKEManifest_DynamicSlicingActive_TPU7x(t *testing.T) {
 		t.Fatalf("Expected resolveHardwareRequirements to flag isDynamicSlicing as true")
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	// Because dynamic slicing is true:
@@ -1651,172 +1230,129 @@ func TestGenerateGKEManifest_DynamicSlicingActive_TPU7x(t *testing.T) {
 	}
 }
 
-func TestGenerateGKEManifest_DynamicSlicingTwisted_tpu7x(t *testing.T) {
-	setupMockMachineConfig(t)
-
-	job := orchestrator.JobDefinition{
-		WorkloadName:    "test-twisted-job",
-		CommandToRun:    "echo hello",
-		ComputeType:     "tpu7x",
-		Topology:        "4x4x8_twisted",
-		NumSlices:       1,
-		ClusterLocation: "us-central1-a",
-	}
-
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
-	}
-
-	mockExec := k8stest.NewMockExecutor(mockResponses)
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.projectID = "mock-project"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "default",
-		Objects: map[string][]unstructured.Unstructured{
-			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
-			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
-		},
-	}
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
+func TestGenerateGKEManifest_DynamicSlicingTwisted(t *testing.T) {
+	tests := []struct {
+		name         string
+		workloadName string
+		topology     string
+		numSlices    int
+		wantStrings  []string
+		forbidden    []string
+	}{
 		{
-			Name:   "tpu-pool",
-			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
-			PlacementPolicy: &gkePlacementPolicy{
-				AcceleratorTopologyMode: "PROVISION_ONLY",
+			name:         "single slice tpu7x",
+			workloadName: "test-twisted-job",
+			topology:     "4x4x8_twisted",
+			numSlices:    1,
+			wantStrings: []string{
+				"parallelism: 32",
+				"completions: 32",
+				"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+			},
+			forbidden: []string{
+				"cloud.google.com/gke-tpu-topology: 4x4x8_twisted",
+				"gke-tpu-partition-4x4x8_twisted-id",
+				"kueue.x-k8s.io/podset-required-topology",
+				"kueue.x-k8s.io/podset-slice-required-topology",
+				"kueue.x-k8s.io/podset-slice-size",
+			},
+		},
+		{
+			name:         "multi-slice normalized topology",
+			workloadName: "test-twisted-multislice",
+			topology:     " 4X4X8_TWISTED ",
+			numSlices:    2,
+			wantStrings: []string{
+				"replicas: 2",
+				"parallelism: 32",
+				"completions: 32",
+				"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
+			},
+			forbidden: []string{
+				"4X4X8_TWISTED",
+				"cloud.google.com/gke-tpu-topology",
+				"gke-tpu-partition-4x4x8_twisted-id",
+				"kueue.x-k8s.io/podset-required-topology",
+				"kueue.x-k8s.io/podset-slice-required-topology",
+				"kueue.x-k8s.io/podset-slice-size",
+				"alpha.jobset.sigs.k8s.io/exclusive-topology",
 			},
 		},
 	}
 
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-	if !isDynamicSlicing {
-		t.Fatalf("Expected isDynamicSlicing to be true")
-	}
-	if job.NodesPerSlice != 32 {
-		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupMockMachineConfig(t)
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
-	}
-	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
-		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
-	}
+			job := orchestrator.JobDefinition{
+				WorkloadName:    tc.workloadName,
+				CommandToRun:    "echo hello",
+				ComputeType:     "tpu7x",
+				Topology:        tc.topology,
+				NumSlices:       tc.numSlices,
+				ClusterLocation: "us-central1-a",
+			}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
-	for _, want := range []string{
-		"parallelism: 32",
-		"completions: 32",
-		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
-	} {
-		if !strings.Contains(manifest, want) {
-			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
-		}
-	}
-	if strings.Contains(manifest, "cloud.google.com/gke-tpu-topology: 4x4x8_twisted") {
-		t.Errorf("Expected manifest to NOT contain strict nodeSelector topology, but it was found\nManifest:\n%s", manifest)
-	}
-	for _, forbidden := range []string{
-		"gke-tpu-partition-4x4x8_twisted-id",
-		"kueue.x-k8s.io/podset-required-topology",
-		"kueue.x-k8s.io/podset-slice-required-topology",
-		"kueue.x-k8s.io/podset-slice-size",
-	} {
-		if strings.Contains(manifest, forbidden) {
-			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
-		}
-	}
-}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
+			}
 
-func TestGenerateGKEManifest_DynamicSlicingTwisted_MultiSlice(t *testing.T) {
-	setupMockMachineConfig(t)
+			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
+			orc.projectID = "mock-project"
+			orc.client.KubeClient = &k8stest.MockKubeClient{
+				Namespace: "default",
+				Objects: map[string][]unstructured.Unstructured{
+					"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
+					"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
+				},
+			}
+			orc.clusterDesc.NodePools = []gkeJobNodePool{
+				{
+					Name:   "tpu-pool",
+					Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
+					PlacementPolicy: &gkePlacementPolicy{
+						AcceleratorTopologyMode: "PROVISION_ONLY",
+					},
+				},
+			}
 
-	job := orchestrator.JobDefinition{
-		WorkloadName:    "test-twisted-multislice",
-		CommandToRun:    "echo hello",
-		ComputeType:     "tpu7x",
-		Topology:        " 4X4X8_TWISTED ",
-		NumSlices:       2,
-		ClusterLocation: "us-central1-a",
-	}
+			profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
+			if !isDynamicSlicing {
+				t.Fatalf("Expected isDynamicSlicing to be true")
+			}
+			if job.Topology != "4x4x8_twisted" {
+				t.Fatalf("job.Topology = %q, want normalized %q", job.Topology, "4x4x8_twisted")
+			}
+			if job.NodesPerSlice != 32 {
+				t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
+			}
 
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute machine-types describe tpu7x-standard-4t --zone=us-central1-a --format=json": {{ExitCode: 0, Stdout: `{"guestCpus": 8, "memoryMb": 32768, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu7x"}]}`}},
-	}
+			opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+			if err != nil {
+				t.Fatalf("prepareManifestOptions failed: %v", err)
+			}
+			if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
+				t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
+			}
 
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(mockResponses))
-	orc.projectID = "mock-project"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "default",
-		Objects: map[string][]unstructured.Unstructured{
-			"topologies":      {testTopologyObject("tpu-topology", "cloud.google.com/gke-tpu-partition-4x4x4-id")},
-			"admissionchecks": {testAdmissionCheckObject("slice-check", "accelerator.gke.io/slice")},
-		},
-	}
-	orc.clusterDesc.NodePools = []gkeJobNodePool{
-		{
-			Name:   "tpu-pool",
-			Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t"},
-			PlacementPolicy: &gkePlacementPolicy{
-				AcceleratorTopologyMode: "PROVISION_ONLY",
-			},
-		},
-	}
-
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-	if !isDynamicSlicing {
-		t.Fatalf("Expected isDynamicSlicing to be true")
-	}
-	if job.Topology != "4x4x8_twisted" {
-		t.Fatalf("job.Topology = %q, want normalized %q", job.Topology, "4x4x8_twisted")
-	}
-	if job.NodesPerSlice != 32 {
-		t.Fatalf("NodesPerSlice = %d, want 32", job.NodesPerSlice)
-	}
-
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
-	}
-	if opts.PathwaysInstanceType != "tpu7x:4x4x8_twisted" {
-		t.Errorf("PathwaysInstanceType = %q, want %q", opts.PathwaysInstanceType, "tpu7x:4x4x8_twisted")
-	}
-
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
-	for _, want := range []string{
-		"replicas: 2",
-		"parallelism: 32",
-		"completions: 32",
-		"cloud.google.com/gke-tpu-slice-topology: 4x4x8_twisted",
-	} {
-		if !strings.Contains(manifest, want) {
-			t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
-		}
-	}
-	for _, forbidden := range []string{
-		"4X4X8_TWISTED",
-		"cloud.google.com/gke-tpu-topology",
-		"gke-tpu-partition-4x4x8_twisted-id",
-		"kueue.x-k8s.io/podset-required-topology",
-		"kueue.x-k8s.io/podset-slice-required-topology",
-		"kueue.x-k8s.io/podset-slice-size",
-		"alpha.jobset.sigs.k8s.io/exclusive-topology",
-	} {
-		if strings.Contains(manifest, forbidden) {
-			t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
-		}
+			manifest, err := orc.generateGKEManifest(opts, profile)
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
+			for _, want := range tc.wantStrings {
+				if !strings.Contains(manifest, want) {
+					t.Errorf("manifest missing %q\nManifest:\n%s", want, manifest)
+				}
+			}
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(manifest, forbidden) {
+					t.Errorf("manifest unexpectedly contains %q\nManifest:\n%s", forbidden, manifest)
+				}
+			}
+		})
 	}
 }
 
@@ -1871,9 +1407,9 @@ func TestGeneratePathwaysManifest_DynamicSlicingTwisted_tpu7x(t *testing.T) {
 		t.Fatalf("Expected isDynamicSlicing to be true")
 	}
 
-	manifest, err := orc.GeneratePathwaysManifest(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	manifest, err := orc.generatePathwaysManifest(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+		t.Fatalf("generatePathwaysManifest failed: %v", err)
 	}
 	for _, want := range []string{
 		"--instance_type=tpu7x:4x4x8_twisted",
@@ -2086,14 +1622,14 @@ func TestGenerateGKEManifest_StaticSlicingActive_v6e(t *testing.T) {
 		t.Fatalf("Expected resolveHardwareRequirements to flag isStaticSlicing as true")
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	// Because static sub-slicing is true:
@@ -2139,14 +1675,14 @@ func TestGenerateGKEManifest_CustomEnv(t *testing.T) {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+	opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
+		t.Fatalf("prepareManifestOptions failed: %v", err)
 	}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 
 	expectedLines := []string{
@@ -2275,9 +1811,9 @@ func TestPrepareManifestOptions_PathwaysPlatform(t *testing.T) {
 				t.Fatalf("resolveHardwareRequirements failed: %v", err)
 			}
 
-			opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+			opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions failed: %v", err)
+				t.Fatalf("prepareManifestOptions failed: %v", err)
 			}
 
 			if opts.PathwaysInstanceType != tc.wantPlatform {
@@ -2288,137 +1824,95 @@ func TestPrepareManifestOptions_PathwaysPlatform(t *testing.T) {
 }
 
 func TestSharedReservationManifestGeneration(t *testing.T) {
-	orc := NewGKEOrchestrator()
-	orc.projectID = "my-consumer-project"
-	orc.clusterDesc = gkeCluster{
-		Locations: []string{"us-central1-a"},
-	}
-	orc.napEnabled = true
-	orc.napLimits = map[string]int64{
-		"nvidia.com/gpu": 100,
-	}
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
-			{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
+	tests := []struct {
+		name           string
+		workloadName   string
+		reservation    string
+		expectedLabels []string
+	}{
+		{
+			name:         "shared reservation",
+			workloadName: "shared-res-job",
+			reservation:  "projects/my-owner-project/reservations/my-shared-res",
+			expectedLabels: []string{
+				"cloud.google.com/reservation-name: my-shared-res",
+				"cloud.google.com/reservation-project: my-owner-project",
+				"cloud.google.com/reservation-affinity: specific",
+			},
 		},
-	}
-	orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
-	// Mock machine capabilities fetcher to avoid actual API calls
-	orc.machineCapCache = map[string]MachineTypeCap{
-		"a3-highgpu-8g:us-central1-a": {
-			GuestCpus:    208,
-			MemoryMb:     1884160,
-			Accelerators: []MachineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
-		},
-	}
-
-	job := orchestrator.JobDefinition{
-		WorkloadName:       "shared-res-job",
-		MachineType:        "a3-highgpu-8g",
-		ComputeType:        "a3-highgpu-8g",
-		ClusterLocation:    "us-central1-a",
-		GKENAPProvisioning: "reservation",
-		GKENAPReservation:  "projects/my-owner-project/reservations/my-shared-res",
-	}
-
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
-
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
-	}
-
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
-
-	// Verify that the manifest contains the correct node selector labels
-	expectedLabels := []string{
-		"cloud.google.com/reservation-name: my-shared-res",
-		"cloud.google.com/reservation-project: my-owner-project",
-		"cloud.google.com/reservation-affinity: specific",
-	}
-
-	for _, label := range expectedLabels {
-		if !strings.Contains(manifest, label) {
-			t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
-		}
-	}
-}
-
-func TestSharedReservationSubblockManifestGeneration(t *testing.T) {
-	orc := NewGKEOrchestrator()
-	orc.projectID = "my-consumer-project"
-	orc.clusterDesc = gkeCluster{
-		Locations: []string{"us-central1-a"},
-	}
-	orc.napEnabled = true
-	orc.napLimits = map[string]int64{
-		"nvidia.com/gpu": 100,
-	}
-	mockResponses := map[string][]shell.CommandResult{
-		"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
-			{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
-		},
-	}
-	orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
-	// Mock machine capabilities fetcher to avoid actual API calls
-	orc.machineCapCache = map[string]MachineTypeCap{
-		"a3-highgpu-8g:us-central1-a": {
-			GuestCpus:    208,
-			MemoryMb:     1884160,
-			Accelerators: []MachineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
+		{
+			name:         "shared reservation subblock",
+			workloadName: "shared-res-subblock-job",
+			reservation:  "projects/my-owner-project/reservations/my-shared-res/reservationBlocks/block-1/reservationSubBlocks/subblock-2",
+			expectedLabels: []string{
+				"cloud.google.com/reservation-name: my-shared-res",
+				"cloud.google.com/reservation-project: my-owner-project",
+				"cloud.google.com/reservation-blocks: block-1",
+				"cloud.google.com/reservation-subblocks: subblock-2",
+				"cloud.google.com/reservation-affinity: specific",
+			},
 		},
 	}
 
-	job := orchestrator.JobDefinition{
-		WorkloadName:       "shared-res-subblock-job",
-		MachineType:        "a3-highgpu-8g",
-		ComputeType:        "a3-highgpu-8g",
-		ClusterLocation:    "us-central1-a",
-		GKENAPProvisioning: "reservation",
-		GKENAPReservation:  "projects/my-owner-project/reservations/my-shared-res/reservationBlocks/block-1/reservationSubBlocks/subblock-2",
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := NewGKEOrchestrator()
+			orc.projectID = "my-consumer-project"
+			orc.clusterDesc = gkeCluster{
+				Locations: []string{"us-central1-a"},
+			}
+			orc.napEnabled = true
+			orc.napLimits = map[string]int64{
+				"nvidia.com/gpu": 100,
+			}
+			mockResponses := map[string][]shell.CommandResult{
+				"gcloud compute reservations describe my-shared-res --zone=us-central1-a --project=my-owner-project --format=json": {
+					{ExitCode: 0, Stdout: `{"name":"my-shared-res","specificReservation":{"instanceProperties":{"machineType":"a3-highgpu-8g"}}}`},
+				},
+			}
+			orc.client.Executor = k8stest.NewMockExecutor(mockResponses)
+			// Mock machine capabilities fetcher to avoid actual API calls
+			orc.machineCapCache = map[string]machineTypeCap{
+				"a3-highgpu-8g:us-central1-a": {
+					GuestCpus:    208,
+					MemoryMb:     1884160,
+					Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}},
+				},
+			}
 
-	profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
-	if err != nil {
-		t.Fatalf("resolveHardwareRequirements failed: %v", err)
-	}
+			job := orchestrator.JobDefinition{
+				WorkloadName:       tc.workloadName,
+				MachineType:        "a3-highgpu-8g",
+				ComputeType:        "a3-highgpu-8g",
+				ClusterLocation:    "us-central1-a",
+				GKENAPProvisioning: "reservation",
+				GKENAPReservation:  tc.reservation,
+			}
 
-	opts, err := orc.PrepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
-	if err != nil {
-		t.Fatalf("PrepareManifestOptions failed: %v", err)
-	}
+			profile, isDynamicSlicing, isStaticSlicing, err := orc.resolveHardwareRequirements(&job)
+			if err != nil {
+				t.Fatalf("resolveHardwareRequirements failed: %v", err)
+			}
 
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
-	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
-	}
+			opts, err := orc.prepareManifestOptions(job, "test-image:latest", profile, isDynamicSlicing, isStaticSlicing)
+			if err != nil {
+				t.Fatalf("prepareManifestOptions failed: %v", err)
+			}
 
-	// Verify that the manifest contains the correct node selector labels, including subblock
-	expectedLabels := []string{
-		"cloud.google.com/reservation-name: my-shared-res",
-		"cloud.google.com/reservation-project: my-owner-project",
-		"cloud.google.com/reservation-blocks: block-1",
-		"cloud.google.com/reservation-subblocks: subblock-2",
-		"cloud.google.com/reservation-affinity: specific",
-	}
+			manifest, err := orc.generateGKEManifest(opts, profile)
+			if err != nil {
+				t.Fatalf("generateGKEManifest failed: %v", err)
+			}
 
-	for _, label := range expectedLabels {
-		if !strings.Contains(manifest, label) {
-			t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
-		}
+			for _, label := range tc.expectedLabels {
+				if !strings.Contains(manifest, label) {
+					t.Errorf("Expected manifest to contain nodeSelector label %q, but it was missing.\nManifest:\n%s", label, manifest)
+				}
+			}
+		})
 	}
 }
 func TestGetJobLogs(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
 	jobName := "test-job"
 	trueVal := true
 	falseVal := false
@@ -2534,6 +2028,7 @@ func TestGetJobLogs(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(getJobLogsMocks(tc.podCount, tc.containersPerPod, tc.mockJobSet, tc.expectedCmdLogsKey, logsOut))
 			orc := newTestGKEOrchestrator(mockExec)
 			orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
+			orc.client.LogsRetryInterval = time.Millisecond
 
 			opts := orchestrator.LogsOptions{
 				ClusterName:     "test-cluster",
@@ -2585,10 +2080,10 @@ func getJobLogsMocks(podCount, containersPerPod int, jobSet shell.CommandResult,
 	responses := map[string][]shell.CommandResult{
 		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
 		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		"kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath: {
+		"kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + `{range .items[*]}{.spec.initContainers[*].name}{" "}{.spec.containers[*].name}{" "}{.spec.ephemeralContainers[*].name}{"\n"}{end}`: {
 			{ExitCode: 0, Stdout: podList},
 		},
-		"kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath: {jobSet},
+		"kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + `{.status.terminalState}{"\t"}{.status.conditions[?(@.type=="Suspended")].status}{"\t"}{.spec.replicatedJobs[0].name}{"\n"}{range .spec.replicatedJobs[*]}{.replicas}{" "}{.template.spec.parallelism}{"\t"}{.template.spec.template.spec.initContainers[*].name}{" "}{.template.spec.template.spec.containers[*].name}{"\n"}{end}`: {jobSet},
 	}
 	if logsKey != "" { // an empty key would prefix-match every command
 		responses[logsKey] = []shell.CommandResult{{ExitCode: 0, Stdout: logsOut}}
@@ -2599,461 +2094,6 @@ func getJobLogsMocks(podCount, containersPerPod int, jobSet shell.CommandResult,
 		}
 	}
 	return responses
-}
-
-// Regression: --main-only used to match both pathways-head-0-0 and worker-0-0 (job-index/job-completion-index
-// are per replicated job), so `kubectl logs -c workload-container` failed against the worker.
-func TestResolveLogsSelector_MainOnlyTargetsMainReplicatedJob(t *testing.T) {
-	trueVal := true
-	pod := func(jobSet, replicatedJob, completionIndex string) labels.Set {
-		return labels.Set{
-			"jobset.sigs.k8s.io/jobset-name":           jobSet,
-			"jobset.sigs.k8s.io/replicatedjob-name":    replicatedJob,
-			"jobset.sigs.k8s.io/job-index":             "0",
-			"batch.kubernetes.io/job-completion-index": completionIndex,
-		}
-	}
-
-	tests := []struct {
-		name        string
-		firstJob    string
-		wantMatch   []labels.Set
-		wantNoMatch []labels.Set
-	}{
-		{
-			name:        "Pathways JobSet: pathways-head matched, workers excluded",
-			firstJob:    "pathways-head",
-			wantMatch:   []labels.Set{pod("pw-job", "pathways-head", "0")},
-			wantNoMatch: []labels.Set{pod("pw-job", "worker", "0"), pod("pw-job", "pathways-head", "1"), pod("other-job", "pathways-head", "0")},
-		},
-		{
-			name:        "custom template with a renamed first replicated job",
-			firstJob:    "trainer",
-			wantMatch:   []labels.Set{pod("pw-job", "trainer", "0")},
-			wantNoMatch: []labels.Set{pod("pw-job", "evaluator", "0"), pod("pw-job", "main-job", "0")},
-		},
-		{
-			name:        "unreadable JobSet falls back to rank-0 of every replicated job",
-			firstJob:    "",
-			wantMatch:   []labels.Set{pod("pw-job", "pathways-head", "0"), pod("pw-job", "worker", "0")},
-			wantNoMatch: []labels.Set{pod("pw-job", "worker", "1"), pod("other-job", "worker", "0")},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-
-			selector, mainOnly := orc.resolveLogsSelectorForWorkload("pw-job", &trueVal, 1, tt.firstJob, false)
-			if !mainOnly {
-				t.Fatalf("resolveLogsSelector() mainOnly = false, want true")
-			}
-			sel, err := labels.Parse(selector)
-			if err != nil {
-				t.Fatalf("selector %q is not a valid label selector: %v", selector, err)
-			}
-			for _, p := range tt.wantMatch {
-				if !sel.Matches(p) {
-					t.Errorf("selector %q must match pod %v", selector, p)
-				}
-			}
-			for _, p := range tt.wantNoMatch {
-				if sel.Matches(p) {
-					t.Errorf("selector %q must not match pod %v", selector, p)
-				}
-			}
-		})
-	}
-}
-
-func TestFetchLogsWithRetry(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
-	const logsCmd = "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --max-log-requests=10 --tail=-1"
-	const eventsCmd = "kubectl get events -n default --field-selector=involvedObject.name=test-job,involvedObject.kind=JobSet,type=Warning"
-	waiting := shell.CommandResult{ExitCode: 1, Stderr: `container "workload-container" in pod "test-job-main-job-0-0" is waiting to start: ContainerCreating`}
-	success := shell.CommandResult{ExitCode: 0, Stdout: "Successful Job Output Log"}
-	timedOut := make([]shell.CommandResult, 12)
-	for i := range timedOut {
-		timedOut[i] = waiting
-	}
-
-	tests := []struct {
-		name       string
-		logs       []shell.CommandResult
-		events     []shell.CommandResult
-		wantStdout string
-		wantCalls  int
-		wantErr    []string
-	}{
-		{
-			name:       "waits while containers are starting",
-			logs:       []shell.CommandResult{waiting, success},
-			wantStdout: "Successful Job Output Log",
-			wantCalls:  2,
-		},
-		{
-			name:       "waits while containers are starting, with Windows line endings",
-			logs:       []shell.CommandResult{{ExitCode: 1, Stderr: waiting.Stderr + "\r\n"}, success},
-			wantStdout: "Successful Job Output Log",
-			wantCalls:  2,
-		},
-		{
-			name:      "returns at once when no pod matches (kubectl exits 0)",
-			logs:      []shell.CommandResult{{ExitCode: 0, Stderr: "No resources found in default namespace."}},
-			wantCalls: 1,
-		},
-		{
-			name:      "returns empty output from running pods without waiting",
-			logs:      []shell.CommandResult{{ExitCode: 0}},
-			wantCalls: 1,
-		},
-		{
-			name:      "fails fast on other errors",
-			logs:      []shell.CommandResult{{ExitCode: 1, Stderr: "Error from server (Forbidden)"}},
-			wantCalls: 1,
-			wantErr:   []string{"failed to get logs", "Forbidden"},
-		},
-		{
-			name:      "times out after 12 attempts and reports JobSet warning events",
-			logs:      timedOut,
-			events:    []shell.CommandResult{{ExitCode: 0, Stdout: "Warning FailedCreate jobset/test-job quota exceeded"}},
-			wantCalls: 12,
-			wantErr:   []string{"timed out waiting for job to start", "quota exceeded", "is waiting to start"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			responses := map[string][]shell.CommandResult{logsCmd: tt.logs}
-			if tt.events != nil {
-				responses[eventsCmd] = tt.events
-			}
-			mockExec := k8stest.NewMockExecutor(responses)
-			g := newTestGKEOrchestrator(mockExec)
-
-			res, err := g.fetchLogsWithRetryForWorkload("default", "test-job", "jobset.sigs.k8s.io/jobset-name=test-job", false, 0, -1, false)
-			if len(tt.wantErr) == 0 && err != nil {
-				t.Fatalf("fetchLogsWithRetry() error = %v", err)
-			}
-			for _, want := range tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("fetchLogsWithRetry() error = %v, want it to contain %q", err, want)
-				}
-			}
-			if res.Stdout != tt.wantStdout {
-				t.Errorf("fetchLogsWithRetry() stdout = %q, want %q", res.Stdout, tt.wantStdout)
-			}
-			if got := mockExec.CallCount[logsCmd]; got != tt.wantCalls {
-				t.Errorf("kubectl logs called %d times, want %d", got, tt.wantCalls)
-			}
-		})
-	}
-}
-
-func TestGetJobSetInfo(t *testing.T) {
-	query := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	tests := []struct {
-		name    string
-		result  shell.CommandResult
-		want    jobSetInfo
-		wantErr string
-	}{
-		{
-			name:   "standard JobSet",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n1 1\n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 1, queried: true},
-		},
-		{
-			name:   "Pathways JobSet with replicas x parallelism summed",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tpathways-head\n2 3\n1 1\n"},
-			want:   jobSetInfo{firstJob: "pathways-head", expectedPods: 7, queried: true},
-		},
-		{
-			name:   "suspended JobSet",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\tTrue\tmain-job\n1 4\n"},
-			want:   jobSetInfo{suspended: true, firstJob: "main-job", expectedPods: 4, queried: true},
-		},
-		{
-			name:   "Windows line endings and Failed terminal state",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "Failed\tFalse\ttrainer\r\n2 3\r\n"},
-			want:   jobSetInfo{terminalState: "Failed", firstJob: "trainer", expectedPods: 6, queried: true},
-		},
-		{
-			name:   "missing replicas defaults to 1",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n 6\n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 6, queried: true},
-		},
-		{
-			name:   "missing parallelism defaults to 1",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n1 \n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 1, queried: true},
-		},
-		{
-			name:   "both fields missing still counts one pod",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n \n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 1, queried: true},
-		},
-		{
-			name:   "leading or trailing job with both fields missing still counts one pod",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n \n1 6\n \n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 8, queried: true},
-		},
-		{
-			name:   "explicit zero replicas or parallelism counts zero pods",
-			result: shell.CommandResult{ExitCode: 0, Stdout: "\t\tmain-job\n0 3\n1 1\n2 0\n"},
-			want:   jobSetInfo{firstJob: "main-job", expectedPods: 1, queried: true},
-		},
-		{
-			name:   "empty output treated as unknown",
-			result: shell.CommandResult{ExitCode: 0, Stdout: ""},
-			want:   jobSetInfo{queried: true},
-		},
-		{
-			name:    "NotFound error",
-			result:  shell.CommandResult{ExitCode: 1, Stderr: `Error from server (NotFound): jobsets.jobset.x-k8s.io "test-job" not found`},
-			wantErr: "job 'test-job' not found in namespace 'default'",
-		},
-		{
-			name:    "Forbidden error",
-			result:  shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden)"},
-			wantErr: "failed to read status of job 'test-job': Error from server (Forbidden)",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			responses := map[string][]shell.CommandResult{
-				query: {tt.result},
-				"kubectl get job test-job -n default -o json": {
-					{ExitCode: 1, Stderr: `Error from server (NotFound): jobs.batch "test-job" not found`},
-				},
-			}
-			g := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
-
-			got, err := g.getJobSetInfo("default", "test-job")
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("getJobSetInfo() error = %v, want substring %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("getJobSetInfo() unexpected error = %v", err)
-			}
-			if got != tt.want {
-				t.Errorf("getJobSetInfo() = %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestGetJobPodStreams(t *testing.T) {
-	query := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	tests := []struct {
-		name        string
-		result      shell.CommandResult
-		wantPods    int
-		wantStreams int
-		wantErr     bool
-	}{
-		{name: "one container per pod", result: shell.CommandResult{Stdout: " main \n main \n"}, wantPods: 2, wantStreams: 2},
-		{name: "init and sidecar containers", result: shell.CommandResult{Stdout: "init-a main sidecar\n main \n"}, wantPods: 2, wantStreams: 4},
-		{name: "Windows line endings", result: shell.CommandResult{Stdout: " main \r\n main sidecar \r\n"}, wantPods: 2, wantStreams: 3},
-		{name: "blank lines are ignored", result: shell.CommandResult{Stdout: " main \n   \n main \n"}, wantPods: 2, wantStreams: 2},
-		{name: "no pods (kubectl exits 0)", result: shell.CommandResult{Stdout: ""}, wantPods: 0, wantStreams: 0},
-		{name: "query fails", result: shell.CommandResult{ExitCode: 1, Stderr: "Error from server (Forbidden)"}, wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{query: {tt.result}}))
-
-			gotPods, gotStreams, err := g.getJobPodStreams("default", "jobset.sigs.k8s.io/jobset-name=test-job")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("getJobPodStreams() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if gotPods != tt.wantPods || gotStreams != tt.wantStreams {
-				t.Errorf("getJobPodStreams() = (%d, %d), want (%d, %d)", gotPods, gotStreams, tt.wantPods, tt.wantStreams)
-			}
-		})
-	}
-}
-
-func TestWaitForJobPods(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	stateQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	eventsQuery := "kubectl get events -n default --field-selector=involvedObject.name=test-job,involvedObject.kind=JobSet,type=Warning"
-	noPods := shell.CommandResult{ExitCode: 0, Stdout: ""}
-	activeState := shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\n"}
-	suspendedState := shell.CommandResult{ExitCode: 0, Stdout: "\tTrue\tmain-job\n1 1\n"}
-	twelveNoPods := make([]shell.CommandResult, 12)
-	twelveActiveStates := make([]shell.CommandResult, 12)
-	twelveSuspendedStates := make([]shell.CommandResult, 12)
-	for i := range twelveNoPods {
-		twelveNoPods[i] = noPods
-		twelveActiveStates[i] = activeState
-		twelveSuspendedStates[i] = suspendedState
-	}
-
-	tests := []struct {
-		name        string
-		pods        []shell.CommandResult
-		states      []shell.CommandResult
-		events      []shell.CommandResult
-		wantPods    int
-		wantStreams int
-		wantErr     string
-	}{
-		{
-			name:        "waits for suspended JobSet to create pods",
-			pods:        []shell.CommandResult{noPods, noPods, {Stdout: " main \n main sidecar \n"}},
-			states:      []shell.CommandResult{suspendedState, suspendedState},
-			wantPods:    2,
-			wantStreams: 3,
-		},
-		{
-			name:     "returns 0 pods immediately when JobSet is Completed",
-			pods:     []shell.CommandResult{noPods},
-			states:   []shell.CommandResult{{Stdout: "Completed\tFalse\tmain-job\n1 1\n"}},
-			wantPods: 0,
-		},
-		{
-			name:     "returns 0 pods immediately when JobSet is Failed with CRLF",
-			pods:     []shell.CommandResult{noPods},
-			states:   []shell.CommandResult{{Stdout: "Failed\tFalse\tmain-job\r\n1 1\r\n"}},
-			wantPods: 0,
-		},
-		{
-			name:     "stops waiting when JobSet transitions to Failed mid-loop",
-			pods:     []shell.CommandResult{noPods, noPods},
-			states:   []shell.CommandResult{activeState, {Stdout: "Failed\tFalse\tmain-job\n1 1\n"}},
-			wantPods: 0,
-		},
-		{
-			name:    "fails immediately when JobSet does not exist",
-			pods:    []shell.CommandResult{noPods},
-			states:  []shell.CommandResult{{ExitCode: 1, Stderr: `Error from server (NotFound): jobsets.jobset.x-k8s.io "test-job" not found`}},
-			wantErr: "job 'test-job' not found in namespace 'default' (run 'gcluster job list' or check --gke-namespace)",
-		},
-		{
-			name:    "fails fast when pod query fails",
-			pods:    []shell.CommandResult{{ExitCode: 1, Stderr: "Error from server (Forbidden)"}},
-			wantErr: "failed to query pods",
-		},
-		{
-			name:    "fails fast when JobSet query fails with a non-NotFound error",
-			pods:    []shell.CommandResult{noPods},
-			states:  []shell.CommandResult{{ExitCode: 1, Stderr: `Error from server (Forbidden): jobsets.jobset.x-k8s.io "test-job" is forbidden`}},
-			wantErr: "failed to read status of job 'test-job': Error from server (Forbidden)",
-		},
-		{
-			name:    "times out after 12 attempts and reports JobSet warning events",
-			pods:    twelveNoPods,
-			states:  twelveActiveStates,
-			events:  []shell.CommandResult{{Stdout: "Warning FailedCreate jobset/test-job admission webhook denied"}},
-			wantErr: "admission webhook denied",
-		},
-		{
-			name:    "times out after 12 attempts when JobSet is suspended by Kueue",
-			pods:    twelveNoPods,
-			states:  twelveSuspendedStates,
-			events:  []shell.CommandResult{{Stdout: ""}},
-			wantErr: "job is still queued (JobSet suspended, waiting for Kueue admission); re-run once admitted or check gcluster job inspect",
-		},
-		{
-			name:    "times out after 12 attempts with no warning events",
-			pods:    twelveNoPods,
-			states:  twelveActiveStates,
-			events:  []shell.CommandResult{{Stdout: ""}},
-			wantErr: "timed out waiting for job to start: no pods created for job 'test-job'",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			responses := map[string][]shell.CommandResult{
-				podsQuery:  tt.pods,
-				stateQuery: tt.states,
-				"kubectl get job test-job -n default -o json": {
-					{ExitCode: 1, Stderr: `Error from server (NotFound): jobs.batch "test-job" not found`},
-				},
-			}
-			if tt.events != nil {
-				responses[eventsQuery] = tt.events
-			}
-			g := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
-
-			gotPods, gotStreams, _, err := g.waitForJobPods("default", "test-job")
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("waitForJobPods() error = %v, want substring %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("waitForJobPods() unexpected error = %v", err)
-			}
-			if gotPods != tt.wantPods || gotStreams != tt.wantStreams {
-				t.Errorf("waitForJobPods() = (%d, %d), want (%d, %d)", gotPods, gotStreams, tt.wantPods, tt.wantStreams)
-			}
-		})
-	}
-}
-
-func TestGetJobLogs_LatePodCreationAndTerminalJobSet(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	rank0Logs := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job,jobset.sigs.k8s.io/replicatedjob-name=main-job,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0 --max-log-requests=10 --tail=-1"
-
-	t.Run("6-pod JobSet starting with 0 pods waits for pods, defaults to --main-only, and queries JobSet only once", func(t *testing.T) {
-		responses := map[string][]shell.CommandResult{
-			"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-			"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-			podsQuery:                            {{Stdout: ""}, {Stdout: strings.Repeat("main\n", 6)}},
-			jobSetQuery:                          {{Stdout: "\tTrue\tmain-job\n1 6\n"}},
-			rank0Logs:                            {{Stdout: "rank-0 log output"}},
-		}
-		mockExec := k8stest.NewMockExecutor(responses)
-		orc := newTestGKEOrchestrator(mockExec)
-		logs, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-			ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-		})
-		if err != nil || logs != "rank-0 log output" {
-			t.Fatalf("GetJobLogs() = (%q, %v), want (\"rank-0 log output\", nil)", logs, err)
-		}
-		if got := mockExec.CallCount[jobSetQuery]; got != 1 {
-			t.Errorf("JobSet queried %d times, want 1", got)
-		}
-		mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
-	})
-
-	t.Run("Completed JobSet with 0 pods returns no-live-logs message immediately", func(t *testing.T) {
-		responses := map[string][]shell.CommandResult{
-			"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-			"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-			podsQuery:                            {{Stdout: ""}},
-			jobSetQuery:                          {{Stdout: "Completed\tFalse\tmain-job\n1 1\n"}},
-		}
-		mockExec := k8stest.NewMockExecutor(responses)
-		orc := newTestGKEOrchestrator(mockExec)
-		logs, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-			ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-		})
-		if err != nil || !strings.Contains(logs, "no live logs available") {
-			t.Fatalf("GetJobLogs() = (%q, %v), want no-live-logs message", logs, err)
-		}
-		mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
-	})
 }
 
 func TestSubmitJob_PathwaysMountCollisionFailsBeforeClusterCalls(t *testing.T) {
@@ -3085,357 +2125,6 @@ func TestSubmitJob_PathwaysMountCollisionFailsBeforeClusterCalls(t *testing.T) {
 			if len(mockExec.Calls) != 0 || len(mockExec.StreamCalls) != 0 {
 				t.Errorf("SubmitJob() ran commands before rejecting the mount: %v %v", mockExec.Calls, mockExec.StreamCalls)
 			}
-		})
-	}
-}
-
-func TestCheckJobSetWarningEvents(t *testing.T) {
-	tests := []struct {
-		name          string
-		workloadName  string
-		mockResponses map[string][]shell.CommandResult
-		expected      string
-	}{
-		{
-			name:         "warning event found",
-			workloadName: "my-job",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get events -n default --field-selector=involvedObject.name=my-job,involvedObject.kind=JobSet,type=Warning --request-timeout=10s --no-headers": {
-					{
-						ExitCode: 0,
-						Stdout:   "Warning FailedCreate jobset/my-job error creating job: Job.batch \"my-job-worker-0\" is invalid",
-					},
-				},
-			},
-			expected: "Warning FailedCreate jobset/my-job error creating job: Job.batch \"my-job-worker-0\" is invalid",
-		},
-		{
-			name:         "no events found",
-			workloadName: "my-job",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get events -n default --field-selector=involvedObject.name=my-job,involvedObject.kind=JobSet,type=Warning --request-timeout=10s --no-headers": {
-					{
-						ExitCode: 0,
-						Stdout:   "",
-					},
-				},
-			},
-			expected: "",
-		},
-		{
-			name:         "kubectl error (e.g. 403 forbidden)",
-			workloadName: "my-job",
-			mockResponses: map[string][]shell.CommandResult{
-				"kubectl get events -n default --field-selector=involvedObject.name=my-job,involvedObject.kind=JobSet,type=Warning --request-timeout=10s --no-headers": {
-					{
-						ExitCode: 1,
-						Stderr:   "Error from server (Forbidden): events is forbidden",
-					},
-				},
-			},
-			expected: "",
-		},
-		{
-			name:         "empty workload name",
-			workloadName: "",
-			expected:     "",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			mockExec := k8stest.NewMockExecutor(tc.mockResponses)
-			orc := newTestGKEOrchestrator(mockExec)
-
-			got := orc.checkJobSetWarningEvents("default", tc.workloadName)
-			if got != tc.expected {
-				t.Errorf("checkJobSetWarningEvents() = %q, want %q", got, tc.expected)
-			}
-		})
-	}
-}
-
-func TestJobSetInfoJSONPath(t *testing.T) {
-	replicatedJob := func(name string, replicas, parallelism any) map[string]any {
-		spec := map[string]any{}
-		if parallelism != nil {
-			spec["parallelism"] = parallelism
-		}
-		rj := map[string]any{
-			"name":     name,
-			"template": map[string]any{"spec": spec},
-		}
-		if replicas != nil {
-			rj["replicas"] = replicas
-		}
-		return rj
-	}
-	tests := []struct {
-		name string
-		obj  map[string]any
-		want jobSetInfo
-	}{
-		{
-			name: "suspended Pathways JobSet",
-			obj: map[string]any{
-				"spec": map[string]any{
-					"replicatedJobs": []any{
-						replicatedJob("pathways-head", 1, 1),
-						replicatedJob("worker", 1, 6),
-					},
-				},
-				"status": map[string]any{
-					"conditions": []any{
-						map[string]any{"type": "Suspended", "status": "True"},
-					},
-				},
-			},
-			want: jobSetInfo{suspended: true, firstJob: "pathways-head", expectedPods: 7},
-		},
-		{
-			name: "Completed JobSet with missing replicas and parallelism defaults",
-			obj: map[string]any{
-				"spec": map[string]any{
-					"replicatedJobs": []any{
-						replicatedJob("main-job", nil, nil),
-					},
-				},
-				"status": map[string]any{
-					"terminalState": "Completed",
-					"conditions": []any{
-						map[string]any{"type": "Suspended", "status": "False"},
-						map[string]any{"type": "Completed", "status": "True"},
-					},
-				},
-			},
-			want: jobSetInfo{terminalState: "Completed", firstJob: "main-job", expectedPods: 1},
-		},
-		{
-			name: "JobSet with no status yet",
-			obj: map[string]any{
-				"spec": map[string]any{
-					"replicatedJobs": []any{
-						replicatedJob("trainer", 2, 4),
-					},
-				},
-			},
-			want: jobSetInfo{firstJob: "trainer", expectedPods: 8},
-		},
-		{
-			name: "heterogeneous replicatedJobs count init and app container streams",
-			obj: map[string]any{
-				"spec": map[string]any{
-					"replicatedJobs": []any{
-						map[string]any{
-							"name":     "pathways-head",
-							"replicas": 1,
-							"template": map[string]any{"spec": map[string]any{
-								"parallelism": 1,
-								"template": map[string]any{"spec": map[string]any{
-									"containers": []any{map[string]any{"name": "proxy"}, map[string]any{"name": "rm"}},
-								}},
-							}},
-						},
-						map[string]any{
-							"name":     "worker",
-							"replicas": 2,
-							"template": map[string]any{"spec": map[string]any{
-								"parallelism": 4,
-								"template": map[string]any{"spec": map[string]any{
-									"initContainers": []any{map[string]any{"name": "sidecar"}},
-									"containers":     []any{map[string]any{"name": "worker"}, map[string]any{"name": "metrics"}},
-								}},
-							}},
-						},
-					},
-				},
-			},
-			want: jobSetInfo{firstJob: "pathways-head", expectedPods: 9, expectedStreams: 26},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			jp := jsonpath.New("jobset").AllowMissingKeys(true)
-			if err := jp.Parse(jobSetInfoJSONPath); err != nil {
-				t.Fatalf("jobSetInfoJSONPath failed to parse: %v", err)
-			}
-			var buf strings.Builder
-			if err := jp.Execute(&buf, tt.obj); err != nil {
-				t.Fatalf("jsonpath Execute() error = %v", err)
-			}
-			if got := parseJobSetInfo(buf.String()); got != tt.want {
-				t.Errorf("parseJobSetInfo(%q) = %+v, want %+v", buf.String(), got, tt.want)
-			}
-		})
-	}
-}
-
-func TestGetJobLogs_InOrderStartupUsesExpectedPodCount(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	rank0Logs := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job,jobset.sigs.k8s.io/replicatedjob-name=pathways-head,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0 --max-log-requests=10 --tail=-1"
-	responses := map[string][]shell.CommandResult{
-		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		podsQuery:                            {{Stdout: "head-init head-main\n"}},              // only the leader exists so far
-		jobSetQuery:                          {{Stdout: "\tFalse\tpathways-head\n1 1\n1 6\n"}}, // 1 head + 6 workers
-		rank0Logs:                            {{Stdout: "head log output"}},
-	}
-	mockExec := k8stest.NewMockExecutor(responses)
-	orc := newTestGKEOrchestrator(mockExec)
-	logs, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-		ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-	})
-	if err != nil || logs != "head log output" {
-		t.Fatalf("GetJobLogs() = (%q, %v), want main-only rank-0 logs", logs, err)
-	}
-	if got := mockExec.CallCount[jobSetQuery]; got != 1 {
-		t.Errorf("JobSet queried %d times, want 1", got)
-	}
-	mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
-}
-
-func TestGetJobLogs_FollowRecountsStreamsAfterProbe(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-	falseVal := false
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	probe := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=10 --tail=1"
-	responses := map[string][]shell.CommandResult{
-		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		// First count sees 1 pod; by the time the probe passes all 7 pods (14 streams) exist.
-		podsQuery:   {{Stdout: "head-init head-main\n"}, {Stdout: "head-init head-main\n" + strings.Repeat("main side\n", 6)}},
-		jobSetQuery: {{Stdout: "\tFalse\tpathways-head\n1 1\thead-main\n1 6\tmain\n"}},
-		probe:       {{ExitCode: 0, Stdout: "x"}},
-	}
-	mockExec := k8stest.NewMockExecutor(responses)
-	orc := newTestGKEOrchestrator(mockExec)
-	if _, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-		ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-		Follow: true, MainOnly: &falseVal,
-	}); err != nil {
-		t.Fatalf("GetJobLogs() error = %v", err)
-	}
-	want := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers -f --max-log-requests=14 --tail=-1"
-	if len(mockExec.StreamCalls) != 1 || mockExec.StreamCalls[0] != want {
-		t.Fatalf("stream calls = %q, want [%q]", mockExec.StreamCalls, want)
-	}
-	mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
-}
-
-func TestGetJobLogs_BatchedMultiContainerUsesSpecStreams(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
-	falseVal := false
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	twoLivePods := "workload sidecar\nworkload sidecar\n"
-	eightPodSpec := "\tFalse\tmain-job\n1 8\tworkload sidecar\n"
-	waiting := shell.CommandResult{ExitCode: 1, Stderr: `container "workload" in pod "p-0" is waiting to start: ContainerCreating`}
-
-	t.Run("snapshot_retries_with_spec_max_log_requests", func(t *testing.T) {
-		snapCmd := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=16 --tail=-1"
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-			"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-			podsQuery:                            {{Stdout: twoLivePods}},
-			jobSetQuery:                          {{Stdout: eightPodSpec}},
-			snapCmd:                              {waiting, {ExitCode: 0, Stdout: "all 16 streams\n"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		out, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-			ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-			MainOnly: &falseVal,
-		})
-		if err != nil || out != "all 16 streams\n" {
-			t.Fatalf("GetJobLogs(snapshot) = (%q, %v), want (\"all 16 streams\\n\", nil)", out, err)
-		}
-		if got := mockExec.CallCount[snapCmd]; got != 2 {
-			t.Errorf("snapshot logs call count = %d, want 2", got)
-		}
-	})
-
-	t.Run("follow_probes_and_streams_with_spec_max_log_requests", func(t *testing.T) {
-		probeCmd := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=16 --tail=1"
-		streamCmd := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers -f --max-log-requests=16 --tail=-1"
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-			"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-			podsQuery:                            {{Stdout: twoLivePods}, {Stdout: twoLivePods}},
-			jobSetQuery:                          {{Stdout: eightPodSpec}},
-			probeCmd:                             {{ExitCode: 0, Stdout: "ready\n"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		if _, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-			ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project",
-			Follow: true, MainOnly: &falseVal,
-		}); err != nil {
-			t.Fatalf("GetJobLogs(follow) error = %v", err)
-		}
-		if len(mockExec.StreamCalls) != 1 || mockExec.StreamCalls[0] != streamCmd {
-			t.Fatalf("stream calls = %q, want [%q]", mockExec.StreamCalls, streamCmd)
-		}
-	})
-}
-
-func TestGetJobLogs_FollowProbesContainersBeforeStreaming(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-	podsQuery := "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=test-job -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io test-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	probe := "kubectl logs -n default -l jobset.sigs.k8s.io/jobset-name=test-job --all-containers --max-log-requests=10 --tail=1"
-	waiting := shell.CommandResult{ExitCode: 1, Stderr: `container "main" in pod "p" is waiting to start: ContainerCreating`}
-	neverStarts := make([]shell.CommandResult, logsMaxAttempts)
-	for i := range neverStarts {
-		neverStarts[i] = waiting
-	}
-	tests := []struct {
-		name        string
-		probes      []shell.CommandResult
-		wantErr     bool
-		wantStreams int
-	}{
-		{name: "streams once containers have started", probes: []shell.CommandResult{waiting, {ExitCode: 0}}, wantStreams: 1},
-		{name: "never streams if containers never start", probes: neverStarts, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-				"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-				"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-				podsQuery:                            {{Stdout: " main \n"}},
-				jobSetQuery:                          {{Stdout: "\tFalse\tmain-job\n1 1\n"}},
-				probe:                                tt.probes,
-			})
-			orc := newTestGKEOrchestrator(mockExec)
-			_, err := orc.GetJobLogs("test-job", orchestrator.LogsOptions{
-				ClusterName: "test-cluster", ClusterLocation: "us-central1-a", ProjectID: "test-project", Follow: true,
-			})
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("GetJobLogs() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			probes := 0
-			for _, c := range mockExec.Calls {
-				if c == probe {
-					probes++
-				}
-			}
-			if probes != len(tt.probes) {
-				t.Errorf("probe %q ran %d times, want %d", probe, probes, len(tt.probes))
-			}
-			if len(mockExec.StreamCalls) != tt.wantStreams {
-				t.Errorf("stream calls = %q, want %d", mockExec.StreamCalls, tt.wantStreams)
-			}
-			mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
 		})
 	}
 }
@@ -3623,252 +2312,6 @@ func TestSubmitJob_MTCFastFailBeforeClusterCalls(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCheckJobSetWarningEvents_IncludesPodSchedulingEvents(t *testing.T) {
-	const jobSetEventsCmd = "kubectl get events -n default --field-selector=involvedObject.name=pw-job,involvedObject.kind=JobSet,type=Warning --request-timeout=10s --no-headers"
-	const jobPodsCmd = "kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=pw-job -o name"
-	const podEventsCmd = "kubectl get events -n default --field-selector=involvedObject.kind=Pod --request-timeout=10s --no-headers"
-
-	podEventsOutput := strings.Join([]string{
-		"2m          Normal    Scheduled           pod/pw-job-worker-0-0-abc   Successfully assigned default/pw-job-worker-0-0-abc to node-1",
-		"70s         Normal    Pulled              pod/pw-job-worker-0-0-abc   Pulled container image with no Warning reported",
-		"90s         Warning   FailedScheduling    pod/pw-job-pathways-head-0-0-xyz   0/5 nodes are available: 5 Insufficient cpu.",
-		"85s         Normal    NotTriggerScaleUp   pod/pw-job-pathways-head-0-0-xyz   pod didn't trigger scale-up: 1 max node group size reached",
-		"80s         Warning   FailedScheduling    pod/other-pw-job-0-0-def   0/5 nodes are available",
-		"75s         Warning   FailedScheduling    pod/pw-job-2-worker-0-0-abc   0/5 nodes are available",
-	}, "\n")
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		jobSetEventsCmd: {{ExitCode: 0, Stdout: ""}},
-		jobPodsCmd:      {{ExitCode: 0, Stdout: "pod/pw-job-worker-0-0-abc\npod/pw-job-pathways-head-0-0-xyz\n"}},
-		podEventsCmd:    {{ExitCode: 0, Stdout: podEventsOutput}},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-
-	got := orc.checkJobSetWarningEvents("default", "pw-job")
-	if !strings.Contains(got, "FailedScheduling") || !strings.Contains(got, "pw-job-pathways-head-0-0-xyz") {
-		t.Errorf("expected FailedScheduling event for pw-job head pod, got:\n%s", got)
-	}
-	if !strings.Contains(got, "NotTriggerScaleUp") {
-		t.Errorf("expected NotTriggerScaleUp event for pw-job head pod, got:\n%s", got)
-	}
-	if strings.Contains(got, "Successfully assigned") {
-		t.Errorf("did not expect Normal Scheduled event in warning output, got:\n%s", got)
-	}
-	if strings.Contains(got, "Pulled container image") {
-		t.Errorf("did not expect Normal event mentioning 'Warning' in message, got:\n%s", got)
-	}
-	if strings.Contains(got, "other-pw-job") {
-		t.Errorf("did not expect events from unrelated job with matching suffix, got:\n%s", got)
-	}
-	if strings.Contains(got, "pw-job-2") {
-		t.Errorf("did not expect events from unrelated job with matching prefix, got:\n%s", got)
-	}
-}
-
-func TestFetchLogsWithRetry_SurfacesUnscheduledPodsAndEvents(t *testing.T) {
-	oldInterval := logsRetryInterval
-	logsRetryInterval = time.Millisecond
-	defer func() { logsRetryInterval = oldInterval }()
-
-	const selector = "jobset.sigs.k8s.io/jobset-name=pw-job"
-	const logsCmd = "kubectl logs -n default -l " + selector + " --max-log-requests=10 --tail=-1"
-	const unschedCmd = "kubectl get pods -n default -l " + selector + " -o jsonpath=" + unscheduledPodsJSONPath
-	const podEventsCmd = "kubectl get events -n default --field-selector=involvedObject.kind=Pod --request-timeout=10s --no-headers"
-
-	waiting := shell.CommandResult{ExitCode: 1, Stderr: `container "worker" in pod "pw-job-worker-0-0-abc" is waiting to start: PodInitializing`}
-	timedOut := make([]shell.CommandResult, 12)
-	for i := range timedOut {
-		timedOut[i] = waiting
-	}
-	unschedResult := shell.CommandResult{
-		ExitCode: 0,
-		Stdout: "pw-job-worker-0-0-abc\tPending\tTrue\t\t\n" +
-			"pw-job-pathways-head-0-0-xyz\tPending\tFalse\tUnschedulable\t0/4 nodes are available: 4 node(s) didn't match Pod's node affinity/selector.\n",
-	}
-	podEventResult := shell.CommandResult{
-		ExitCode: 0,
-		Stdout:   "60s Normal NotTriggerScaleUp pod/pw-job-pathways-head-0-0-xyz pod didn't trigger scale-up: 2 node(s) didn't match Pod's node affinity/selector\n",
-	}
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		logsCmd:      timedOut,
-		unschedCmd:   {unschedResult, unschedResult},
-		podEventsCmd: {podEventResult, podEventResult, podEventResult},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-
-	_, err := orc.fetchLogsWithRetryForWorkload("default", "pw-job", selector, false, 0, -1, false)
-	if err == nil {
-		t.Fatal("expected fetchLogsWithRetry to return timeout error, got nil")
-	}
-	for _, want := range []string{
-		"unscheduled pods:",
-		"pw-job-pathways-head-0-0-xyz (Unschedulable: 0/4 nodes are available",
-		"NotTriggerScaleUp",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("expected error to contain %q, got:\n%v", want, err)
-		}
-	}
-	if n := strings.Count(err.Error(), "NotTriggerScaleUp"); n != 1 {
-		t.Errorf("want NotTriggerScaleUp once in the timeout error, got %d:\n%v", n, err)
-	}
-}
-
-func TestGetJobLogs_EmptyLogsSurfacesUnscheduledPods(t *testing.T) {
-	const selector = "jobset.sigs.k8s.io/jobset-name=stuck-pod-test"
-	podsQuery := "kubectl get pods -n default -l " + selector + " -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io stuck-pod-test -n default -o jsonpath=" + jobSetInfoJSONPath
-	logsCmd := "kubectl logs -n default -l " + selector + " --all-containers --max-log-requests=10 --tail=-1"
-	unschedCmd := "kubectl get pods -n default -l " + selector + " -o jsonpath=" + unscheduledPodsJSONPath
-	podEventsCmd := "kubectl get events -n default --field-selector=involvedObject.kind=Pod --request-timeout=10s --no-headers"
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		podsQuery:                            {{ExitCode: 0, Stdout: "main\n"}},
-		jobSetQuery:                          {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\n"}},
-		logsCmd:                              {{ExitCode: 0, Stdout: ""}},
-		unschedCmd: {
-			{
-				ExitCode: 0,
-				Stdout:   "stuck-pod-test-main-job-0-0-f9lv8\tPending\tFalse\tUnschedulable\t0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.\n",
-			},
-		},
-		podEventsCmd: {
-			{
-				ExitCode: 0,
-				Stdout:   "2m51s Warning FailedScheduling pod/stuck-pod-test-main-job-0-0-f9lv8 0/1 nodes are available\n3m9s Normal NotTriggerScaleUp pod/stuck-pod-test-main-job-0-0-f9lv8 Pod didn't trigger scale-up\n",
-			},
-		},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-
-	got, err := orc.GetJobLogs("stuck-pod-test", orchestrator.LogsOptions{
-		ClusterName:     "test-cluster",
-		ClusterLocation: "us-central1-a",
-		ProjectID:       "test-project",
-	})
-	if err != nil {
-		t.Fatalf("GetJobLogs() unexpected error: %v", err)
-	}
-	for _, want := range []string{
-		"Job pods are waiting to be scheduled (no container logs available yet):",
-		"stuck-pod-test-main-job-0-0-f9lv8 (Unschedulable: 0/1 nodes are available",
-		"FailedScheduling",
-		"NotTriggerScaleUp",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("GetJobLogs() = %q, want substring %q", got, want)
-		}
-	}
-}
-
-func TestGetJobLogs_MainOnlySurfacesUnscheduledWorkerPods(t *testing.T) {
-	const jobsetSel = "jobset.sigs.k8s.io/jobset-name=pw-job"
-	const headSel = jobsetSel + ",jobset.sigs.k8s.io/replicatedjob-name=pathways-head,jobset.sigs.k8s.io/job-index=0,batch.kubernetes.io/job-completion-index=0"
-	podsQuery := "kubectl get pods -n default -l " + jobsetSel + " -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io pw-job -n default -o jsonpath=" + jobSetInfoJSONPath
-	logsCmd := "kubectl logs -n default -l " + headSel + " --max-log-requests=10 --tail=-1"
-	unschedCmd := "kubectl get pods -n default -l " + jobsetSel + " -o jsonpath=" + unscheduledPodsJSONPath
-	podEventsCmd := "kubectl get events -n default --field-selector=involvedObject.kind=Pod --request-timeout=10s --no-headers"
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		// >5 pods automatically narrows log selector to pathways-head rank 0.
-		podsQuery:   {{ExitCode: 0, Stdout: "pathways-head\n" + strings.Repeat("worker\n", 5)}},
-		jobSetQuery: {{ExitCode: 0, Stdout: "\tFalse\tpathways-head\n1 1\n1 5\n"}},
-		logsCmd:     {{ExitCode: 0, Stdout: ""}},
-		unschedCmd: {
-			{
-				ExitCode: 0,
-				Stdout: "pw-job-pathways-head-0-0-abc\tRunning\tTrue\t\t\n" +
-					"pw-job-worker-0-0-xyz\tPending\tFalse\tUnschedulable\t0/2 nodes are available: 2 Insufficient google.com/tpu.\n",
-			},
-		},
-		podEventsCmd: {
-			{
-				ExitCode: 0,
-				Stdout:   "30s Warning FailedScheduling pod/pw-job-worker-0-0-xyz 0/2 nodes are available: 2 Insufficient google.com/tpu.\n",
-			},
-		},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-
-	got, err := orc.GetJobLogs("pw-job", orchestrator.LogsOptions{
-		ClusterName:     "test-cluster",
-		ClusterLocation: "us-central1-a",
-		ProjectID:       "test-project",
-	})
-	if err != nil {
-		t.Fatalf("GetJobLogs() unexpected error: %v", err)
-	}
-	for _, want := range []string{
-		"Job pods are waiting to be scheduled (no container logs available yet):",
-		"pw-job-worker-0-0-xyz (Unschedulable: 0/2 nodes are available",
-		"FailedScheduling",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("GetJobLogs() = %q, want substring %q", got, want)
-		}
-	}
-	if strings.Contains(got, "pw-job-pathways-head-0-0-abc") {
-		t.Errorf("did not expect scheduled head pod in unscheduled output, got: %q", got)
-	}
-	mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
-}
-
-func TestGetJobLogs_FollowEmptyProbeChecksUnscheduledPods(t *testing.T) {
-	const selector = "jobset.sigs.k8s.io/jobset-name=stuck-pod-test"
-	podsQuery := "kubectl get pods -n default -l " + selector + " -o jsonpath=" + podContainersJSONPath
-	jobSetQuery := "kubectl get jobsets.jobset.x-k8s.io stuck-pod-test -n default -o jsonpath=" + jobSetInfoJSONPath
-	probeCmd := "kubectl logs -n default -l " + selector + " --all-containers --max-log-requests=10 --tail=1"
-	streamCmd := "kubectl logs -n default -l " + selector + " --all-containers -f --max-log-requests=10 --tail=-1"
-	unschedCmd := "kubectl get pods -n default -l " + selector + " -o jsonpath=" + unscheduledPodsJSONPath
-	podEventsCmd := "kubectl get events -n default --field-selector=involvedObject.kind=Pod --request-timeout=10s --no-headers"
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud container clusters get-credentials test-cluster --location us-central1-a --project test-project": {{ExitCode: 0}},
-		"gcloud container clusters describe": {{ExitCode: 0, Stdout: "description"}},
-		podsQuery:                            {{ExitCode: 0, Stdout: "main\n"}, {ExitCode: 0, Stdout: "main\n"}},
-		jobSetQuery:                          {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\n"}},
-		probeCmd:                             {{ExitCode: 0, Stdout: ""}},
-		unschedCmd: {
-			{
-				ExitCode: 0,
-				Stdout:   "stuck-pod-test-main-job-0-0-f9lv8\tPending\tFalse\tUnschedulable\t0/1 nodes are available.\n",
-			},
-		},
-		podEventsCmd: {
-			{
-				ExitCode: 0,
-				Stdout:   "30s Warning FailedScheduling pod/stuck-pod-test-main-job-0-0-f9lv8 0/1 nodes are available\n",
-			},
-		},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-
-	if _, err := orc.GetJobLogs("stuck-pod-test", orchestrator.LogsOptions{
-		ClusterName:     "test-cluster",
-		ClusterLocation: "us-central1-a",
-		ProjectID:       "test-project",
-		Follow:          true,
-	}); err != nil {
-		t.Fatalf("GetJobLogs() unexpected error: %v", err)
-	}
-	if mockExec.CallCount[unschedCmd] != 1 {
-		t.Errorf("expected unscheduled pods query to run once, got %d", mockExec.CallCount[unschedCmd])
-	}
-	if mockExec.CallCount[podEventsCmd] != 1 {
-		t.Errorf("expected pod events query to run once for unscheduled pod, got %d", mockExec.CallCount[podEventsCmd])
-	}
-	if len(mockExec.StreamCalls) != 1 || mockExec.StreamCalls[0] != streamCmd {
-		t.Errorf("streamCalls = %q, want [%q]", mockExec.StreamCalls, streamCmd)
-	}
-	mockExec.AssertAllKubectlPinned(t, "gke_test-project_us-central1-a_test-cluster")
 }
 
 func TestSubmitJob_TelemetryAndTemplateFastFailBeforeImageBuild(t *testing.T) {
@@ -4084,95 +2527,6 @@ func TestSubmitJob_ClusterMountsResetCacheAndFailFastBeforePinTelemetry(t *testi
 	}
 }
 
-func TestSubmitJob_TPUTelemetryNodeCachePinning(t *testing.T) {
-	newTPUSubmitOrc := func(t *testing.T, kc *k8stest.MockKubeClient) *GKEOrchestrator {
-		t.Helper()
-		setupMockMachineConfig(t)
-		t.Setenv("GCLUSTER_TELEMETRY_IMAGE", "")
-		tpuCap := `{"guestCpus": 112, "memoryMb": 196608, "accelerators": [{"guestAcceleratorCount": 4, "guestAcceleratorType": "tpu-v6e-slice"}]}`
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe": {
-				{ExitCode: 0, Stdout: `{"locations":["us-central1-a"],"nodePools":[{"name":"tpu-pool","initialNodeCount":1,"config":{"machineType":"tpu-v6e-slice"}}]}`},
-			},
-			"gcloud container clusters get-credentials": {{ExitCode: 0}},
-			"gcloud compute machine-types list":         {{ExitCode: 0, Stdout: `[{"name":"tpu-v6e-slice"}]`}},
-			"gcloud compute machine-types describe":     {{ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}, {ExitCode: 0, Stdout: tpuCap}},
-		})
-		healthy := testHealthyAddonsKubeClient("default")
-		if kc.Objects == nil {
-			kc.Objects = map[string][]unstructured.Unstructured{}
-		}
-		for k, v := range healthy.Objects {
-			if _, exists := kc.Objects[k]; !exists {
-				kc.Objects[k] = v
-			}
-		}
-		kc.Objects["resourceflavors"] = []unstructured.Unstructured{testResourceFlavorObject("rf-v6e-2x2", "tpu-v6e-slice", "2x2")}
-		kc.FilterLabels = true
-		orc := newTestGKEOrchestrator(mockExec)
-		orc.client.KubeClient = kc
-		return orc
-	}
-
-	t.Run("rejects missing TPU node collector cache before Crane image build", func(t *testing.T) {
-		orc := newTPUSubmitOrc(t, &k8stest.MockKubeClient{Namespace: "default"})
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:         "tpu-telem-fast-fail",
-			ClusterName:          "test-cluster",
-			ClusterLocation:      "us-central1-a",
-			GKENamespace:         "default",
-			ComputeType:          "v6e-4",
-			Topology:             "2x2",
-			NumSlices:            1,
-			BaseImage:            "python:3.11-slim",
-			BuildContext:         filepath.Join(t.TempDir(), "missing-build-ctx"),
-			CommandToRun:         "python3 train.py",
-			DryRunManifest:       filepath.Join(t.TempDir(), "out.yaml"),
-			MLDiagnosticsEnabled: true,
-		})
-		if err == nil || !strings.Contains(err.Error(), "no running TPU nodes") {
-			t.Fatalf("got err = %v, want missing TPU node cache error before Crane build", err)
-		}
-	})
-
-	t.Run("pins discovered TPU collector image once across SubmitJob", func(t *testing.T) {
-		kc := &k8stest.MockKubeClient{
-			Namespace:  "default",
-			ListCounts: map[string]int{},
-			Objects: map[string][]unstructured.Unstructured{
-				"nodes": {makeNodeWithImages("tpu-0", "4", []string{"registry.local/ai-telemetry-collector:v1.2.3"})},
-			},
-		}
-		orc := newTPUSubmitOrc(t, kc)
-		outPath := filepath.Join(t.TempDir(), "tpu-jobset.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:         "tpu-telem-pin",
-			ClusterName:          "test-cluster",
-			ClusterLocation:      "us-central1-a",
-			GKENamespace:         "default",
-			ComputeType:          "v6e-4",
-			Topology:             "2x2",
-			NumSlices:            1,
-			ImageName:            "registry.local/jax:v1",
-			CommandToRun:         "python3 train.py",
-			DryRunManifest:       outPath,
-			MLDiagnosticsEnabled: true,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob() failed: %v", err)
-		}
-		if kc.ListCounts["nodes"] != 1 {
-			t.Fatalf("nodes listed %d times across SubmitJob, want 1 (pinTelemetryAndValidate must pin MLDiagnosticsImage)", kc.ListCounts["nodes"])
-		}
-		raw, err := os.ReadFile(outPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, templates := parseStrictJobSetTemplates(t, string(raw))
-		assertTelemetrySidecarSpec(t, "JobSet", templates["main-job"].Spec.Template.Spec.InitContainers, 8889, nil)
-	})
-}
-
 type recordingNamespaceKubeClient struct {
 	k8s.KubeClient
 	t           *testing.T
@@ -4199,12 +2553,12 @@ func TestBuildContainerImage_NamespacePrecedenceAndPrebuiltHermeticity(t *testin
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 		orc.client.KubeClient = &recordingNamespaceKubeClient{t: t, forbidCalls: true}
 
-		got, err := orc.BuildContainerImage(orchestrator.JobDefinition{
+		got, err := orc.buildContainerImage(orchestrator.JobDefinition{
 			WorkloadName: "prebuilt-job",
 			ImageName:    "10.128.0.68:5000/ml/jax:v5p",
 		})
 		if err != nil || got != "10.128.0.68:5000/ml/jax:v5p" {
-			t.Fatalf("BuildContainerImage(prebuilt) = (%q, %v), want prebuilt URI", got, err)
+			t.Fatalf("buildContainerImage(prebuilt) = (%q, %v), want prebuilt URI", got, err)
 		}
 	})
 
@@ -4214,17 +2568,17 @@ func TestBuildContainerImage_NamespacePrecedenceAndPrebuiltHermeticity(t *testin
 		orc.client.Namespace = "unchanged-orch-ns"
 		orc.client.KubeClient = &recordingNamespaceKubeClient{t: t, forbidCalls: true}
 
-		got, err := orc.BuildContainerImage(orchestrator.JobDefinition{
+		got, err := orc.buildContainerImage(orchestrator.JobDefinition{
 			WorkloadName:   "train-v5p",
 			GKENamespace:   "explicit-flag-ns",
 			BaseImage:      "10.128.0.68:5000/ml/jax:v5p",
 			DryRunManifest: "/tmp/dry-run.yaml",
 		})
 		if err != nil || !strings.HasPrefix(got, "10.128.0.68:5000/library/gcluster/explicit-flag-ns/train-v5p:") {
-			t.Fatalf("BuildContainerImage(explicit GKENamespace) = (%q, %v)", got, err)
+			t.Fatalf("buildContainerImage(explicit GKENamespace) = (%q, %v)", got, err)
 		}
 		if orc.client.Namespace != "unchanged-orch-ns" {
-			t.Fatalf("BuildContainerImage mutated orc.namespace = %q, want unchanged-orch-ns", orc.client.Namespace)
+			t.Fatalf("buildContainerImage mutated orc.namespace = %q, want unchanged-orch-ns", orc.client.Namespace)
 		}
 	})
 
@@ -4234,7 +2588,7 @@ func TestBuildContainerImage_NamespacePrecedenceAndPrebuiltHermeticity(t *testin
 		spy := &recordingNamespaceKubeClient{t: t, ns: "ctx-ns"}
 		orc.client.KubeClient = spy
 
-		got, err := orc.BuildContainerImage(orchestrator.JobDefinition{
+		got, err := orc.buildContainerImage(orchestrator.JobDefinition{
 			WorkloadName:    "train-v5p",
 			ClusterName:     "clus-a",
 			ClusterLocation: "us-central1-a",
@@ -4243,7 +2597,7 @@ func TestBuildContainerImage_NamespacePrecedenceAndPrebuiltHermeticity(t *testin
 			DryRunManifest:  "/tmp/dry-run.yaml",
 		})
 		if err != nil || !strings.HasPrefix(got, "10.128.0.68:5000/library/gcluster/ctx-ns/train-v5p:") {
-			t.Fatalf("BuildContainerImage(ctx-ns) = (%q, %v)", got, err)
+			t.Fatalf("buildContainerImage(ctx-ns) = (%q, %v)", got, err)
 		}
 		if spy.gotCluster != "clus-a" || spy.gotLocation != "us-central1-a" || spy.gotProject != "proj-a" {
 			t.Fatalf("GetCurrentNamespace args = (%q, %q, %q), want (clus-a, us-central1-a, proj-a)", spy.gotCluster, spy.gotLocation, spy.gotProject)
@@ -4256,18 +2610,18 @@ func TestBuildContainerImage_OfflineDryRunFallbackAndLiveError(t *testing.T) {
 
 	orcDryOffline := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orcDryOffline.client.KubeClient = &recordingNamespaceKubeClient{t: t, err: fmt.Errorf("no kubeconfig")}
-	got, err := orcDryOffline.BuildContainerImage(orchestrator.JobDefinition{
+	got, err := orcDryOffline.buildContainerImage(orchestrator.JobDefinition{
 		WorkloadName:   "train-v5p",
 		BaseImage:      "10.128.0.68:5000/ml/jax:v5p",
 		DryRunManifest: "/tmp/dry-run.yaml",
 	})
 	if err != nil || !strings.HasPrefix(got, "10.128.0.68:5000/library/gcluster/default/train-v5p:") {
-		t.Fatalf("BuildContainerImage(dry-run offline fallback) = (%q, %v), want default namespace URI", got, err)
+		t.Fatalf("buildContainerImage(dry-run offline fallback) = (%q, %v), want default namespace URI", got, err)
 	}
 
 	orcLiveBroken := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orcLiveBroken.client.KubeClient = &recordingNamespaceKubeClient{t: t, err: fmt.Errorf("broken kubeconfig")}
-	_, err = orcLiveBroken.BuildContainerImage(orchestrator.JobDefinition{
+	_, err = orcLiveBroken.buildContainerImage(orchestrator.JobDefinition{
 		WorkloadName: "train-v5p",
 		BaseImage:    "10.128.0.68:5000/ml/jax:v5p",
 		BuildContext: t.TempDir(),
@@ -4275,585 +2629,6 @@ func TestBuildContainerImage_OfflineDryRunFallbackAndLiveError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "broken kubeconfig") {
 		t.Fatalf("expected live Crane build to fail fast on broken kubeconfig, got: %v", err)
 	}
-}
-
-func makeTPUSliceK8sSubmitOrchestrator(t *testing.T, disableJobSet bool) (*GKEOrchestrator, *k8stest.MockExecutor) {
-	t.Helper()
-	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
-	responses := map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-	}
-	mockExec := k8stest.NewMockExecutor(responses)
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.KubeContext = "tpu-slice-ctx"
-	orc.client.KubeCluster = "tpu-slice-cluster"
-	orc.client.Connectivity = &k8s.ConnectivityChecker{
-		Getenv: func(k string) string {
-			if disableJobSet && k == k8s.DisableJobSetEnvVar {
-				return "1"
-			}
-			return ""
-		},
-	}
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "ml-ns",
-		Objects: map[string][]unstructured.Unstructured{
-			"namespaces":                {k8stest.NamespaceObject("ml-ns")},
-			"customresourcedefinitions": {testCRDObject("jobsets.jobset.x-k8s.io")},
-			"endpointslices":            {testEndpointSliceObject("jobset-system", "jobset-webhook-service", true, "10.0.0.2")},
-			"nodes": {
-				{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{
-						"name": "tpu-worker-0",
-						"labels": map[string]interface{}{
-							k8s.TPUSliceTypeLabel:     "tpu7x",
-							k8s.TPUSliceTopologyLabel: "2x2x2",
-							k8s.TPUSliceNameLabel:     "ready-2x2x2",
-						},
-					},
-					"status": map[string]interface{}{
-						"allocatable": map[string]interface{}{"cpu": "240", "memory": "1024Gi", "google.com/tpu": "4"},
-						"conditions":  []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}},
-					},
-				}},
-				{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{
-						"name": "tpu-worker-1",
-						"labels": map[string]interface{}{
-							k8s.TPUSliceTypeLabel:     "tpu7x",
-							k8s.TPUSliceTopologyLabel: "2x2x2",
-							k8s.TPUSliceNameLabel:     "ready-2x2x2",
-						},
-					},
-					"status": map[string]interface{}{
-						"allocatable": map[string]interface{}{"cpu": "240", "memory": "1024Gi", "google.com/tpu": "4"},
-						"conditions":  []interface{}{map[string]interface{}{"type": "Ready", "status": "True"}},
-					},
-				}},
-			},
-			"slices": {
-				{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": "ready-2x2x2"},
-					"spec":     map[string]interface{}{"type": "tpu7x", "topology": "2x2x2"},
-					"status": map[string]interface{}{
-						"conditions": []interface{}{
-							map[string]interface{}{"type": "Ready", "status": "True", "reason": "SliceReady"},
-						},
-					},
-				}},
-			},
-		},
-	}
-	return orc, mockExec
-}
-
-func assertZeroGCloudOrKueueSlicingCalls(t *testing.T, calls []string) {
-	t.Helper()
-	for _, call := range calls {
-		if strings.HasPrefix(call, "gcloud") {
-			t.Errorf("unexpected gcloud call in TypeK8s mode: %q", call)
-		}
-		if strings.Contains(call, "topologies.kueue.x-k8s.io") || strings.Contains(call, "resourceflavors.kueue.x-k8s.io") {
-			t.Errorf("unexpected Kueue slicing lookup when Kueue is absent: %q", call)
-		}
-	}
-}
-
-func TestSubmitJob_TypeK8sTier2AndTier3DryRun(t *testing.T) {
-	t.Run("tier2_jobset_static_reuse_without_kueue_or_gke_labels", func(t *testing.T) {
-		orc, mockExec := makeTPUSliceK8sSubmitOrchestrator(t, false)
-		outPath := filepath.Join(t.TempDir(), "tier2-static.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "tpu-tier2-static",
-			ClusterName:    "tpu-slice-cluster",
-			GKENamespace:   "ml-ns",
-			Topology:       "2x2x2",
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "python3 train.py",
-			NumSlices:      1,
-			NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-2x2x2"},
-			DryRunManifest: outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(TypeK8s Tier 2 static) err = %v", err)
-		}
-		assertZeroGCloudOrKueueSlicingCalls(t, mockExec.Calls)
-		assertTier2StaticTPUDryRunYAML(t, outPath)
-	})
-
-	t.Run("tier2_jobset_dynamic_slice_provisioning", func(t *testing.T) {
-		orc, mockExec := makeTPUSliceK8sSubmitOrchestrator(t, false)
-		outPath := filepath.Join(t.TempDir(), "tier2-dynamic.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "tpu-tier2",
-			ClusterName:    "tpu-slice-cluster",
-			GKENamespace:   "ml-ns",
-			ComputeType:    "tpu7x",
-			Topology:       "2x2x2",
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "python3 train.py",
-			NumSlices:      1,
-			DryRunManifest: outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(TypeK8s Tier 2 dynamic) err = %v", err)
-		}
-		assertZeroGCloudOrKueueSlicingCalls(t, mockExec.Calls)
-		assertTier2TPUDryRunYAML(t, outPath)
-	})
-
-	t.Run("tier3_batch_job_reuses_ready_slice_and_renders_service_plus_job", func(t *testing.T) {
-		orc, mockExec := makeTPUSliceK8sSubmitOrchestrator(t, true)
-		outPath := filepath.Join(t.TempDir(), "tier3.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "tpu-tier3",
-			ClusterName:    "tpu-slice-cluster",
-			GKENamespace:   "ml-ns",
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "python3 train.py",
-			NumSlices:      1,
-			NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-2x2x2"},
-			DryRunManifest: outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(TypeK8s Tier 3) err = %v", err)
-		}
-		assertZeroGCloudOrKueueSlicingCalls(t, mockExec.Calls)
-		assertTier3TPUDryRunYAML(t, outPath)
-	})
-}
-
-func assertTier2StaticTPUDryRunYAML(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	js := parseRenderedJobSet(t, string(raw))
-	if js.Name != "tpu-tier2-static" {
-		t.Fatalf("Tier 2 static JobSet name = %q, want tpu-tier2-static", js.Name)
-	}
-	if _, hasPrefix := js.Labels[k8s.TPUSlicePrefixLabel]; hasPrefix {
-		t.Errorf("Tier 2 static reuse must omit %s: %v", k8s.TPUSlicePrefixLabel, js.Labels)
-	}
-	if got := js.Annotations["alpha.jobset.sigs.k8s.io/exclusive-topology"]; got != k8s.TPUSliceNameLabel {
-		t.Errorf("Tier 2 multi-host static reuse exclusive-topology = %q, want %q", got, k8s.TPUSliceNameLabel)
-	}
-	podTmpl := js.Spec.ReplicatedJobs[0].Template.Spec.Template
-	if podTmpl.Spec.NodeSelector[k8s.TPUSliceNameLabel] != "ready-2x2x2" {
-		t.Errorf("Tier 2 static reuse nodeSelector = %v, want %s=ready-2x2x2", podTmpl.Spec.NodeSelector, k8s.TPUSliceNameLabel)
-	}
-	if podTmpl.Spec.SchedulerName != "" {
-		t.Errorf("Tier 2 static reuse schedulerName = %q, want empty", podTmpl.Spec.SchedulerName)
-	}
-	if podTmpl.Labels[k8s.TPUSliceTypeLabel] != "tpu7x" || podTmpl.Labels[k8s.TPUSliceTopologyLabel] != "2x2x2" {
-		t.Errorf("Tier 2 static reuse pod labels = %v, want type=tpu7x topology=2x2x2", podTmpl.Labels)
-	}
-	if len(podTmpl.Spec.Containers[0].Ports) == 0 || podTmpl.Spec.Containers[0].Ports[0].ContainerPort != 8471 {
-		t.Errorf("Tier 2 static reuse missing containerPort 8471: %+v", podTmpl.Spec.Containers[0].Ports)
-	}
-}
-
-func assertTier2TPUDryRunYAML(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	docs, err := k8s.SplitYAMLDocuments(string(raw))
-	if err != nil || len(docs) != 1 {
-		t.Fatalf("Tier 2 splitYAMLDocuments len=%d err=%v, want 1 JobSet", len(docs), err)
-	}
-	js := parseRenderedJobSet(t, docs[0])
-	if js.Kind != "JobSet" || js.Name != "tpu-tier2" {
-		t.Fatalf("Tier 2 object = (%s/%s), want JobSet/tpu-tier2", js.Kind, js.Name)
-	}
-	if _, hasQueue := js.Labels["kueue.x-k8s.io/queue-name"]; hasQueue {
-		t.Errorf("Tier 2 JobSet must omit queue label: %v", js.Labels)
-	}
-	if js.Labels[k8s.TPUSlicePrefixLabel] != "tpu-tier2" {
-		t.Errorf("Tier 2 dynamic JobSet metadata.labels = %v, want %s=tpu-tier2", js.Labels, k8s.TPUSlicePrefixLabel)
-	}
-	podTmpl := js.Spec.ReplicatedJobs[0].Template.Spec.Template
-	if podTmpl.Spec.SchedulerName != k8s.TPUSliceSchedulerName {
-		t.Errorf("Tier 2 dynamic schedulerName = %q, want %q", podTmpl.Spec.SchedulerName, k8s.TPUSliceSchedulerName)
-	}
-	manifest := string(raw)
-	for _, want := range []string{
-		"google.com/tpu: \"4\"",
-		"parallelism: 2",
-		"completions: 2",
-		"tpu.google.com/slice-prefix: tpu-tier2",
-		"tpu.google.com/type: tpu7x",
-		"tpu.google.com/topology: 2x2x2",
-		"schedulerName: slice-scheduler",
-		"containerPort: 8471",
-	} {
-		if !strings.Contains(manifest, want) {
-			t.Errorf("Tier 2 manifest missing %q:\n%s", want, manifest)
-		}
-	}
-	for _, forbid := range []string{
-		"cloud.google.com/gke-nodepool",
-		"cloud.google.com/gke-tpu-accelerator",
-		"cloud.google.com/gke-tpu-topology",
-		"tpu.google.com/slice-name",
-		"ready-2x2x2",
-	} {
-		if strings.Contains(manifest, forbid) {
-			t.Errorf("Tier 2 manifest must omit %q:\n%s", forbid, manifest)
-		}
-	}
-}
-
-func assertTier3TPUDryRunYAML(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	docs, err := k8s.SplitYAMLDocuments(string(raw))
-	if err != nil || len(docs) != 2 {
-		t.Fatalf("Tier 3 splitYAMLDocuments len=%d err=%v, want 2 (Service + Job)", len(docs), err)
-	}
-	assertHeadlessServiceYAML(t, docs[0], "tpu-tier3")
-	var job batchv1.Job
-	if err := k8syaml.Unmarshal([]byte(docs[1]), &job); err != nil {
-		t.Fatalf("unmarshal Tier 3 Job: %v", err)
-	}
-	if job.Kind != "Job" || job.Name != "tpu-tier3" || job.Spec.Template.Spec.Subdomain != "tpu-tier3" {
-		t.Errorf("unexpected Tier 3 Job: %+v", job)
-	}
-	if job.Spec.Template.Spec.NodeSelector[k8s.TPUSliceNameLabel] != "ready-2x2x2" {
-		t.Errorf("Tier 3 Job nodeSelector = %v, want %s=ready-2x2x2", job.Spec.Template.Spec.NodeSelector, k8s.TPUSliceNameLabel)
-	}
-	assertTier3TPUPodLabelsAndPort(t, job)
-	tpuQty := job.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceName("google.com/tpu")]
-	if tpuQty.String() != "4" {
-		t.Errorf("Tier 3 Job TPU limit = %q, want 4", tpuQty.String())
-	}
-}
-
-func assertTier3TPUPodLabelsAndPort(t *testing.T, job batchv1.Job) {
-	t.Helper()
-	labels := job.Spec.Template.Labels
-	if labels[k8s.TPUSliceTypeLabel] != "tpu7x" || labels[k8s.TPUSliceTopologyLabel] != "2x2x2" {
-		t.Errorf("Tier 3 Job pod labels = %v, want type=tpu7x topology=2x2x2", labels)
-	}
-	if _, hasName := labels[k8s.TPUSliceNameLabel]; hasName {
-		t.Errorf("Tier 3 static reuse Job pod labels must omit %s: %v", k8s.TPUSliceNameLabel, labels)
-	}
-	ports := job.Spec.Template.Spec.Containers[0].Ports
-	if len(ports) == 0 || ports[0].ContainerPort != 8471 {
-		t.Errorf("Tier 3 Job container ports = %+v, want containerPort 8471", ports)
-	}
-}
-
-func TestSubmitJob_TypeK8sExplicitModeRBACRequirements(t *testing.T) {
-	t.Cleanup(func() { shell.SetDefaultAirGapped(false) })
-	newExplicitOrc := func() (*GKEOrchestrator, *k8stest.MockExecutor) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "explicit-ctx"
-		orc.client.KubeCluster = "explicit-cluster"
-		orc.client.KubeClient = &k8stest.MockKubeClient{
-			Namespace: "ml-ns",
-			Objects: map[string][]unstructured.Unstructured{
-				"namespaces":                {k8stest.NamespaceObject("ml-ns")},
-				"customresourcedefinitions": {testCRDObject(jobSetCRDName)},
-				"endpointslices":            {testEndpointSliceObject(jobSetNamespace, jobSetWebhookServiceName, true, "10.0.0.2")},
-			},
-			FilterLabels: true,
-			ListErrs: map[string]error{
-				"nodes":          apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("denied")),
-				"slices":         apierrors.NewForbidden(schema.GroupResource{Resource: "slices"}, "", errors.New("denied")),
-				"partitiontrees": apierrors.NewForbidden(schema.GroupResource{Resource: "partitiontrees"}, "", errors.New("denied")),
-			},
-		}
-		return orc, mockExec
-	}
-
-	t.Run("missing_compute_type_names_rbac_cause", func(t *testing.T) {
-		orc, _ := newExplicitOrc()
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "explicit-no-ct",
-			ClusterName:    "explicit-cluster",
-			GKENamespace:   "ml-ns",
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "echo hi",
-			NumSlices:      1,
-			DryRunManifest: filepath.Join(t.TempDir(), "out.yaml"),
-		})
-		if err == nil || !strings.Contains(err.Error(), "--compute-type") || !strings.Contains(err.Error(), "403 Forbidden") {
-			t.Fatalf("SubmitJob(ExplicitMode no compute-type) err = %v, want RBAC --compute-type error", err)
-		}
-	})
-
-	t.Run("tpu_missing_topology_names_rbac_cause", func(t *testing.T) {
-		orc, _ := newExplicitOrc()
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "explicit-no-topo",
-			ClusterName:    "explicit-cluster",
-			GKENamespace:   "ml-ns",
-			ComputeType:    "tpu7x",
-			NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"},
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "echo hi",
-			NumSlices:      1,
-			DryRunManifest: filepath.Join(t.TempDir(), "out.yaml"),
-		})
-		if err == nil || !strings.Contains(err.Error(), "--topology") || !strings.Contains(err.Error(), "403 Forbidden") {
-			t.Fatalf("SubmitJob(ExplicitMode no topology) err = %v, want RBAC --topology error", err)
-		}
-	})
-
-	t.Run("explicit_flags_succeed_with_zero_gcloud_and_dry_run_skips_priority_probe", func(t *testing.T) {
-		orc, mockExec := newExplicitOrc()
-		outPath := filepath.Join(t.TempDir(), "explicit.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:      "explicit-ok",
-			ClusterName:       "explicit-cluster",
-			GKENamespace:      "ml-ns",
-			ComputeType:       "tpu7x",
-			Topology:          "2x2x2",
-			PriorityClassName: "custom-priority",
-			NodeConstraint:    map[string]string{k8s.TPUSliceNameLabel: "precreated-slice"},
-			ImageName:         "registry.local/jax:v1",
-			CommandToRun:      "echo hi",
-			NumSlices:         1,
-			DryRunManifest:    outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(ExplicitMode with flags) err = %v", err)
-		}
-		assertZeroGCloudOrKueueSlicingCalls(t, mockExec.Calls)
-		for _, call := range mockExec.Calls {
-			if strings.Contains(call, "get priorityclass") {
-				t.Errorf("--dry-run-out must not probe PriorityClass via kubectl; got call %q", call)
-			}
-		}
-	})
-
-	t.Run("explicit_mode_unnamed_tpu_slice_provisions_dynamically", func(t *testing.T) {
-		orc, _ := newExplicitOrc()
-		outPath := filepath.Join(t.TempDir(), "explicit-unnamed.yaml")
-		err := orc.SubmitJob(orchestrator.JobDefinition{
-			WorkloadName:   "explicit-unnamed",
-			ClusterName:    "explicit-cluster",
-			GKENamespace:   "ml-ns",
-			ComputeType:    "tpu7x",
-			Topology:       "2x2x2",
-			ImageName:      "registry.local/jax:v1",
-			CommandToRun:   "echo hi",
-			NumSlices:      1,
-			DryRunManifest: outPath,
-		})
-		if err != nil {
-			t.Fatalf("SubmitJob(ExplicitMode unnamed tpu-slice) err = %v, want nil", err)
-		}
-		assertExplicitDynamicTPUSliceYAML(t, outPath)
-	})
-}
-
-func assertExplicitDynamicTPUSliceYAML(t *testing.T, outPath string) {
-	t.Helper()
-	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	js := parseRenderedJobSet(t, string(raw))
-	if js.Labels[k8s.TPUSlicePrefixLabel] != "explicit-unnamed" {
-		t.Errorf("ExplicitMode dynamic JobSet labels = %v, want %s=explicit-unnamed", js.Labels, k8s.TPUSlicePrefixLabel)
-	}
-	podTmpl := js.Spec.ReplicatedJobs[0].Template.Spec.Template
-	if podTmpl.Spec.SchedulerName != k8s.TPUSliceSchedulerName {
-		t.Errorf("ExplicitMode dynamic schedulerName = %q, want %q", podTmpl.Spec.SchedulerName, k8s.TPUSliceSchedulerName)
-	}
-	if podTmpl.Labels[k8s.TPUSliceTypeLabel] != "tpu7x" || podTmpl.Labels[k8s.TPUSliceTopologyLabel] != "2x2x2" {
-		t.Errorf("ExplicitMode dynamic pod labels = %v, want type=tpu7x topology=2x2x2", podTmpl.Labels)
-	}
-}
-
-func TestListJobs_FallbackAnd403Propagation(t *testing.T) {
-	noMatchErr := errors.New("the server could not find the requested resource")
-	forbiddenErr := apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "jobsets", errors.New("denied"))
-
-	standaloneJob := unstructured.Unstructured{Object: map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"name":              "tier3-job",
-			"creationTimestamp": "2026-10-01T00:00:00Z",
-			"labels":            map[string]interface{}{k8s.WorkloadLabel: "tier3-job"},
-		},
-		"status": map[string]interface{}{"active": int64(1)},
-	}}
-	childJob := unstructured.Unstructured{Object: map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"name":              "js-child",
-			"creationTimestamp": "2026-10-01T00:00:00Z",
-			"labels":            map[string]interface{}{k8s.WorkloadLabel: "parent-js", "jobset.sigs.k8s.io/jobset-name": "parent-js"},
-		},
-		"status": map[string]interface{}{"active": int64(1)},
-	}}
-
-	t.Run("NoMatch_falls_back_to_standalone_batch_jobs_and_skips_jobset_children", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "k8s-ctx"
-		orc.client.DynClient = &k8stest.VersionTrackingDynamicClient{}
-		orc.client.KubeClient = &k8stest.MockKubeClient{
-			Namespace: "default",
-			Err:       noMatchErr,
-			Objects:   map[string][]unstructured.Unstructured{"jobs": {standaloneJob, childJob}},
-		}
-		jobs, err := orc.ListJobs(orchestrator.ListOptions{GKENamespace: "default"})
-		if err != nil {
-			t.Fatalf("ListJobs(NoMatch) err = %v", err)
-		}
-		if len(jobs) != 1 || jobs[0].Name != "tier3-job" || jobs[0].Status != "Running" {
-			t.Fatalf("ListJobs(NoMatch) = %+v, want [tier3-job/Running]", jobs)
-		}
-	})
-
-	t.Run("403_Forbidden_propagates_without_fallback", func(t *testing.T) {
-		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "k8s-ctx"
-		orc.client.DynClient = &k8stest.VersionTrackingDynamicClient{}
-		orc.client.KubeClient = &k8stest.MockKubeClient{
-			Namespace: "default",
-			Err:       forbiddenErr,
-			Objects:   map[string][]unstructured.Unstructured{"jobs": {standaloneJob}},
-		}
-		if _, err := orc.ListJobs(orchestrator.ListOptions{GKENamespace: "default"}); !apierrors.IsForbidden(err) {
-			t.Fatalf("ListJobs(403) err = %v, want Forbidden", err)
-		}
-	})
-}
-
-func TestGetJobLogs_FallbackBatchJobAndMainOnlyRank0(t *testing.T) {
-	mainOnlyTrue := true
-	t.Run("NoMatch_falls_back_to_batch_job_with_rank0_main_only_selector", func(t *testing.T) {
-		jobJSON := `{"metadata":{"name":"tier3-job","labels":{"gcluster.google.com/workload":"tier3-job"}},"spec":{"parallelism":2,"completions":2,"template":{"spec":{"containers":[{"name":"workload-container"}]}}}}`
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=tier3-job":                                      {{ExitCode: 0, Stdout: ""}},
-			"kubectl get jobsets.jobset.x-k8s.io tier3-job -n default":                                                     {{ExitCode: 1, Stderr: `error: the server doesn't have a resource type "jobsets"`}},
-			"kubectl get job tier3-job -n default -o json":                                                                 {{ExitCode: 0, Stdout: jobJSON}},
-			"kubectl get pods -n default -l gcluster.google.com/workload=tier3-job,batch.kubernetes.io/job-name=tier3-job": {{ExitCode: 0, Stdout: "workload-container\nworkload-container\n"}},
-			"kubectl logs -n default -l gcluster.google.com/workload=tier3-job,batch.kubernetes.io/job-name=tier3-job,batch.kubernetes.io/job-completion-index=0 --max-log-requests=10 --tail=-1": {{ExitCode: 0, Stdout: "rank-0 batch logs"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "k8s-ctx"
-		out, err := orc.GetJobLogs("tier3-job", orchestrator.LogsOptions{GKENamespace: "default", MainOnly: &mainOnlyTrue})
-		if err != nil || out != "rank-0 batch logs" {
-			t.Fatalf("GetJobLogs(batch fallback) = (%q, %v), want (\"rank-0 batch logs\", nil)", out, err)
-		}
-	})
-
-	t.Run("403_on_jobset_propagates_without_batch_job_fallback", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n default -l jobset.sigs.k8s.io/jobset-name=tier3-job": {{ExitCode: 0, Stdout: ""}},
-			"kubectl get jobsets.jobset.x-k8s.io tier3-job -n default":                {{ExitCode: 1, Stderr: `Error from server (Forbidden): jobsets.jobset.x-k8s.io "tier3-job" is forbidden`}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "k8s-ctx"
-		_, err := orc.GetJobLogs("tier3-job", orchestrator.LogsOptions{GKENamespace: "default"})
-		if err == nil || !strings.Contains(err.Error(), "Forbidden") {
-			t.Fatalf("GetJobLogs(403) err = %v, want Forbidden", err)
-		}
-		for _, c := range mockExec.Calls {
-			if strings.Contains(c, "kubectl get job ") {
-				t.Errorf("must not fall back to batch/v1 Job on 403; calls=%v", mockExec.Calls)
-			}
-		}
-	})
-}
-
-func TestGetJobStatus_FallbackAnd403Propagation(t *testing.T) {
-	t.Parallel()
-	t.Run("NoMatch_falls_back_to_owned_batch_job", func(t *testing.T) {
-		jobSetListHits := 0
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			ListByGVR: func(gvr schema.GroupVersionResource, _ string, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				if gvr == k8s.JobSetGVR {
-					jobSetListHits++
-					return nil, apierrors.NewNotFound(gvr.GroupResource(), "jobsets")
-				}
-				return &unstructured.UnstructuredList{}, nil
-			},
-			GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-				if gvr == k8s.JobGVR && ns == "ml-ns" && name == "tier3-job" {
-					return &unstructured.Unstructured{Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u1", "labels": map[string]interface{}{k8s.WorkloadLabel: name}},
-						"status":   map[string]interface{}{"conditions": []interface{}{map[string]interface{}{"type": "Complete", "status": "True"}}},
-					}}, nil
-				}
-				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-			},
-		}
-		orc := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml-ns"
-			o.client.DynClient = dyn
-			o.submissionSession = submissionSession{}
-			o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
-		})
-		status, err := orc.getJobStatus("tier3-job")
-		if err != nil || status != "Succeeded" || jobSetListHits != 1 {
-			t.Fatalf("getJobStatus(NoMatch fallback) = (%q, %v, hits=%d), want (\"Succeeded\", nil, 1)", status, err, jobSetListHits)
-		}
-	})
-
-	t.Run("403_on_jobset_propagates_without_fallback", func(t *testing.T) {
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			GetByGVR: func(gvr schema.GroupVersionResource, _, _ string) (*unstructured.Unstructured, error) {
-				return nil, apierrors.NewForbidden(gvr.GroupResource(), "tier3-job", errors.New("denied"))
-			},
-			ListByGVR: func(gvr schema.GroupVersionResource, _ string, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				return nil, apierrors.NewForbidden(gvr.GroupResource(), "jobsets", errors.New("denied"))
-			},
-		}
-		orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml-ns"
-			o.client.DynClient = dyn
-		})
-		if _, err := orc.getJobStatus("tier3-job"); !apierrors.IsForbidden(err) {
-			t.Fatalf("getJobStatus(403) err = %v, want Forbidden", err)
-		}
-	})
-}
-
-func TestAwaitWorkloadDirect_Tier2AndTier3(t *testing.T) {
-	t.Run("tier3_batch_job_completes", func(t *testing.T) {
-		jobJSON := `{"metadata":{"name":"t3","labels":{"gcluster.google.com/workload":"t3"}},"spec":{"parallelism":1,"template":{"spec":{"containers":[{"name":"w"}]}}},"status":{"conditions":[{"type":"Complete","status":"True"}]}}`
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get jobsets.jobset.x-k8s.io t3 -n default": {{ExitCode: 1, Stderr: `the server doesn't have a resource type "jobsets"`}},
-			"kubectl get job t3 -n default -o json":             {{ExitCode: 0, Stdout: jobJSON}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false, KueueEnabled: false}
-		if err := orc.awaitWorkloadDirect("t3", "k8s-clus", "default", "5s", ""); err != nil {
-			t.Fatalf("awaitWorkloadDirect(Complete) err = %v, want nil", err)
-		}
-	})
-
-	t.Run("tier2_jobset_failed_returns_error", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get jobsets.jobset.x-k8s.io t2 -n default": {{ExitCode: 0, Stdout: "Failed\t\tmain\n1 1\tw"}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: false}
-		err := orc.awaitWorkloadDirect("t2", "k8s-clus", "default", "5s", "")
-		if err == nil || !strings.Contains(err.Error(), "job completed unsuccessfully with status: Failed") {
-			t.Fatalf("awaitWorkloadDirect(Failed) err = %v, want Failed error", err)
-		}
-	})
 }
 
 func TestListJobs_MergesStandaloneBatchJobsAndDisableJobSetSkipsJobSets(t *testing.T) {
@@ -4885,7 +2660,7 @@ func TestListJobs_MergesStandaloneBatchJobsAndDisableJobSetSkipsJobSets(t *testi
 	}
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.client.KubeClient = mock
-	jobs, err := orc.listWorkloadsWithFallback("default")
+	jobs, err := orc.client.ListJobs(orchestrator.ListOptions{})
 	if err != nil {
 		t.Fatalf("listWorkloadsWithFallback(JobSet enabled) err = %v", err)
 	}
@@ -4908,361 +2683,9 @@ func TestListJobs_MergesStandaloneBatchJobsAndDisableJobSetSkipsJobSets(t *testi
 			return ""
 		},
 	}
-	disabledJobs, err := orc.listWorkloadsWithFallback("default")
+	disabledJobs, err := orc.client.ListJobs(orchestrator.ListOptions{})
 	if err != nil || len(disabledJobs) != 1 || disabledJobs[0].Name != "t3-only" {
 		t.Fatalf("listWorkloadsWithFallback(GCLUSTER_DISABLE_JOBSET=1) = (%+v, %v), want [t3-only]", disabledJobs, err)
-	}
-}
-
-func TestK8sCPUSizing_NoSharedCoreClampingOrTruncation(t *testing.T) {
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			PoolNames:   []string{"aws-cpu", "small-cpu"},
-			Pools: map[string]k8s.PoolCapacity{
-				"aws-cpu":   {MachineType: "m5.16xlarge", AllocatableCPUMilli: 63800, MemMiBPerNode: 256000, ReadyNodes: 1},
-				"small-cpu": {MachineType: "kind-worker", AllocatableCPUMilli: 940, MemMiBPerNode: 2048, ReadyNodes: 1},
-			},
-		}
-	})
-	bigJob := orchestrator.JobDefinition{ComputeType: "m5.16xlarge", NumSlices: 1}
-	bigProf, _, _, err := orc.client.ResolveK8sHardwareRequirements(&bigJob)
-	if err != nil {
-		t.Fatalf("resolveK8sHardwareRequirements(m5.16xlarge) err = %v", err)
-	}
-	cpuLim, _, _, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{MachineType: "m5.16xlarge"}, bigProf)
-	if err != nil || cpuLim != "62800m" {
-		t.Errorf("m5.16xlarge CPU limit = (%q, %v), want 62800m (not clamped to 570m)", cpuLim, err)
-	}
-
-	smallJob := orchestrator.JobDefinition{ComputeType: "kind-worker", NumSlices: 1}
-	smallProf, _, _, err := orc.client.ResolveK8sHardwareRequirements(&smallJob)
-	if err != nil {
-		t.Fatalf("resolveK8sHardwareRequirements(kind-worker) err = %v", err)
-	}
-	smallLim, _, _, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{MachineType: "kind-worker"}, smallProf)
-	if err != nil || smallLim != "570m" {
-		t.Errorf("kind-worker(940m) CPU limit = (%q, %v), want 570m (not truncated to 0)", smallLim, err)
-	}
-}
-
-func TestTier3ConflictAndRollback(t *testing.T) {
-	unownedJobDyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.client.Namespace = "team-a"
-		o.submissionSession = submissionSession{}
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-		o.client.DynClient = unownedJobDyn
-	})
-	if _, err := orc.getJobStatus("taken"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Fatalf("getJobStatus(unowned Job) err = %v, want unowned conflict error", err)
-	}
-
-	unownedSvcDyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.ServiceGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	orc.client.DynClient = unownedSvcDyn
-	if _, err := orc.getJobStatus("taken-svc"); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
-		t.Fatalf("getJobStatus(unowned Service) err = %v, want unowned service conflict error", err)
-	}
-
-	rbJob := makeTestOwnedBatchJob("rb-job", "1")
-	rbJob.SetNamespace("ml")
-	rbSvc := makeTestOwnedService("rb-job", "1")
-	rbSvc.SetNamespace("ml")
-	mock := &k8stest.MockKubeClient{
-		Namespace: "ml",
-		Objects: map[string][]unstructured.Unstructured{
-			"jobs":     {rbJob},
-			"services": {rbSvc},
-		},
-	}
-	rbOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.client.KubeClient = mock
-		o.submissionSession = submissionSession{}
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	})
-	if err := rbOrc.rollBackJob("ml", "rb-job", errors.New("gateway broken")); err == nil || !strings.Contains(err.Error(), "was not started") {
-		t.Fatalf("rollBackJob(Tier-3) err = %v, want was not started", err)
-	}
-	if !slices.Equal(mock.Deleted["jobs"], []string{"rb-job"}) || !slices.Equal(mock.Deleted["services"], []string{"rb-job"}) {
-		t.Errorf("rollBackJob(Tier-3) Deleted = %v, want jobs+services=[rb-job]", mock.Deleted)
-	}
-}
-
-func TestAwaitUnqueuedKueueClusterAndTypeK8sPreflight(t *testing.T) {
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get jobsets.jobset.x-k8s.io uq-job -n ml": {
-			{ExitCode: 1, Stderr: "Unable to connect to the server: temporary network blip"},
-			{ExitCode: 0, Stdout: "Completed\t\tmain\n1 1\tw"},
-		},
-	})
-	origSleep := directAwaitSleep
-	directAwaitSleep = func(time.Duration) {}
-	t.Cleanup(func() { directAwaitSleep = origSleep })
-
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.Namespace = "ml"
-	orc.client.DynClient = &k8stest.MockDynamicClient{}
-	orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
-	if err := orc.awaitJobCompletion("uq-job", "clus", "", "", "5s", false); err != nil {
-		t.Fatalf("awaitJobCompletion(unqueued with transient blip) err = %v, want nil", err)
-	}
-	if dur, err := parseDirectAwaitTimeout("-1s"); err != nil || dur != maxDirectAwaitTimeout {
-		t.Errorf("parseDirectAwaitTimeout(-1s) = (%v, %v), want (%v, nil)", dur, err, maxDirectAwaitTimeout)
-	}
-}
-
-func TestTypeK8sLocalPreflight_RejectsGKEOnlyFlagsAndCloudMounts(t *testing.T) {
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orc, orchestrator.TypeK8s)
-	sm := orc.newStorageManager()
-	cases := []struct {
-		name    string
-		job     orchestrator.JobDefinition
-		wantErr string
-	}{
-		{"pathways", orchestrator.JobDefinition{IsPathwaysJob: true}, "Pathways"},
-		{"placement_policy", orchestrator.JobDefinition{PlacementPolicy: "compact"}, "--placement-policy"},
-		{"nap_provisioning", orchestrator.JobDefinition{GKENAPProvisioning: "spot"}, "--gke-nap-provisioning"},
-		{"dry_run_gcs", orchestrator.JobDefinition{RawMounts: []string{"gs://my-bucket;/data"}, DryRunManifest: "/tmp/out.yaml"}, "GCS mounts"},
-		{"dry_run_filestore", orchestrator.JobDefinition{RawMounts: []string{"filestore://10.0.0.1/share;/data"}, DryRunManifest: "/tmp/out.yaml"}, "Filestore mounts"},
-	}
-	for _, tc := range cases {
-		if err := orc.validateSubmitLocalPreflight(sm, tc.job); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-			t.Errorf("%s: preflight err = %v, want %q", tc.name, err, tc.wantErr)
-		}
-	}
-}
-
-func TestParseBatchJobStatus_DefaultSuspendFalseAndPartialIndexed(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		obj  map[string]interface{}
-		want string
-	}{
-		{
-			name: "api_defaulted_suspend_false_no_pods_is_pending",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": false, "completions": int64(2)},
-				"status": map[string]interface{}{},
-			},
-			want: "Pending",
-		},
-		{
-			name: "partial_indexed_completion_stays_running",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": false, "completions": int64(4)},
-				"status": map[string]interface{}{"succeeded": int64(1)},
-			},
-			want: "Running",
-		},
-		{
-			name: "all_indexed_completions_succeeded",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": false, "completions": int64(4)},
-				"status": map[string]interface{}{"succeeded": int64(4)},
-			},
-			want: "Succeeded",
-		},
-		{
-			name: "partial_indexed_with_failed_reports_failed",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": false, "completions": int64(2)},
-				"status": map[string]interface{}{"succeeded": int64(1), "failed": int64(1)},
-			},
-			want: "Failed",
-		},
-		{
-			name: "retried_full_completions_with_prior_failure_reports_succeeded",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": false, "completions": int64(2)},
-				"status": map[string]interface{}{"succeeded": int64(2), "failed": int64(1)},
-			},
-			want: "Succeeded",
-		},
-		{
-			name: "suspended_condition_does_not_overwrite_terminal_condition",
-			obj: map[string]interface{}{
-				"status": map[string]interface{}{
-					"conditions": []interface{}{
-						map[string]interface{}{"type": "Complete", "status": "True"},
-						map[string]interface{}{"type": "Suspended", "status": "True"},
-					},
-				},
-			},
-			want: "Succeeded",
-		},
-		{
-			name: "suspended_spec_reports_suspended",
-			obj: map[string]interface{}{
-				"spec":   map[string]interface{}{"suspend": true},
-				"status": map[string]interface{}{},
-			},
-			want: "Suspended",
-		},
-	}
-	for _, tc := range cases {
-		got, _ := parseBatchJobStatus(tc.obj)
-		if got != tc.want {
-			t.Errorf("%s: parseBatchJobStatus() = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestAttachBatchJobServiceOwnerRef_PatchesAndWarnsWithValidCancelCmd(t *testing.T) {
-	var patched []byte
-	var patchErr error
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			metaMap := map[string]interface{}{
-				"name": name, "namespace": ns, "uid": "job-uid-123",
-				"labels": map[string]interface{}{k8s.WorkloadLabel: name},
-			}
-			if gvr == k8s.JobGVR || gvr == k8s.ServiceGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{"metadata": metaMap}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-		PatchByGVR: func(gvr schema.GroupVersionResource, _, _ string, pt types.PatchType, data []byte) (*unstructured.Unstructured, error) {
-			if patchErr != nil {
-				return nil, patchErr
-			}
-			if gvr == k8s.ServiceGVR && pt == types.JSONPatchType {
-				patched = data
-			}
-			return &unstructured.Unstructured{}, nil
-		},
-	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.Namespace = "ml"
-	})
-	orc.SetDynamicClient(dyn)
-	orc.attachBatchJobServiceOwnerRefWithTarget("t3-job", "", "", "")
-	patchStr := string(patched)
-	if !strings.Contains(patchStr, `"uid":"job-uid-123"`) || !strings.Contains(patchStr, `"controller":true`) || strings.Contains(patchStr, "blockOwnerDeletion") {
-		t.Fatalf("unexpected Service ownerRef patch: %s", patchStr)
-	}
-
-	// Patch failure warning must suggest positional `gcluster job cancel t3-job` (not `--name`).
-	patchErr = errors.New("403 forbidden")
-	snap, restore := logging.CaptureForTesting(t)
-	defer restore()
-	orc.attachBatchJobServiceOwnerRefWithTarget("t3-job", "", "", "")
-	_, errLogs := snap()
-	if !strings.Contains(errLogs, "gcluster job cancel t3-job") || strings.Contains(errLogs, "cancel --name") {
-		t.Errorf("ownerRef patch warning has invalid cancel syntax:\n%s", errLogs)
-	}
-}
-
-func TestSchemeGenericNodeSelectorAndCrossTierCollisions(t *testing.T) {
-	genOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			PoolNames:   []string{"h100", "l4"},
-			Pools: map[string]k8s.PoolCapacity{
-				"h100": {MachineType: "a3-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a3-highgpu-8g", GPUProductLabel: "NVIDIA-H100-80GB-HBM3"},
-				"l4":   {MachineType: "g2-standard-96", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "g2-standard-96", GPUProductLabel: "NVIDIA-L4"},
-			},
-		}
-	})
-	sel := map[string]string{}
-	if err := genOrc.applyPlatformNodeSelectorLabels(sel, k8s.SchedulingOptions{}, k8s.JobProfile{}, "nvidia-h100-80gb", "", "a3-highgpu-8g", false, true, false); err != nil {
-		t.Fatalf("applyPlatformNodeSelectorLabels(SchemeGeneric) err = %v", err)
-	}
-	if sel[k8s.InstanceTypeLabel] != "a3-highgpu-8g" || sel[k8s.NvidiaGPUProductLabel] != "NVIDIA-H100-80GB-HBM3" {
-		t.Errorf("SchemeGeneric nodeSelector = %v, want observed H100 labels", sel)
-	}
-
-	crossDyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobGVR && name == "active-t3" {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u1", "labels": map[string]interface{}{k8s.WorkloadLabel: name}},
-					"status":   map[string]interface{}{"active": int64(1)},
-				}}, nil
-			}
-			if gvr == k8s.JobSetGVR && name == "active-js" {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u2"},
-					"spec":     map[string]interface{}{"suspend": false},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	jsOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.client.Namespace = "ml"
-		o.client.DynClient = crossDyn
-		o.submissionSession = submissionSession{}
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
-	})
-	if st, err := jsOrc.getJobStatus("active-t3"); err != nil || st == "" {
-		t.Errorf("JobSet submit checking active Tier-3 job = (%q, %v), want non-empty active status", st, err)
-	}
-	t3Orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.client.Namespace = "ml"
-		o.client.DynClient = crossDyn
-		o.submissionSession = submissionSession{}
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	})
-	if st, err := t3Orc.getJobStatus("active-js"); err != nil || st == "" {
-		t.Errorf("Tier-3 submit checking active JobSet = (%q, %v), want non-empty active status", st, err)
-	}
-}
-
-func TestAwaitTimeoutZeroAndQueuedTier3KueueAwait(t *testing.T) {
-	if dur, err := parseDirectAwaitTimeout("0s"); err != nil || dur != 0 {
-		t.Fatalf("parseDirectAwaitTimeout(0s) = (%v, %v), want (0, nil)", dur, err)
-	}
-	pendingJob := `{"metadata":{"name":"t3-zero","labels":{"gcluster.google.com/workload":"t3-zero"}},"spec":{"parallelism":1},"status":{}}`
-	zeroExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get job t3-zero -n ml -o json": {{ExitCode: 0, Stdout: pendingJob}},
-		"kubectl get events -n ml":              {{ExitCode: 0, Stdout: ""}},
-		"kubectl get pods -n ml":                {{ExitCode: 0, Stdout: ""}},
-	})
-	zeroOrc := newTestGKEOrchestrator(zeroExec)
-	zeroOrc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	if err := zeroOrc.awaitWorkloadDirect("t3-zero", "clus", "ml", "0s", ""); err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("awaitWorkloadDirect(0s pending) err = %v, want immediate timeout", err)
-	}
-	if got := zeroExec.CallCount["kubectl get job t3-zero -n ml -o json"]; got != 1 {
-		t.Errorf("awaitWorkloadDirect(0s) poll count = %d, want 1", got)
-	}
-
-	completeJob := `{"metadata":{"name":"t3-q","labels":{"gcluster.google.com/workload":"t3-q"}},"spec":{"parallelism":1},"status":{"conditions":[{"type":"Complete","status":"True"}]}}`
-	qExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl wait --for=condition=Finished workloads.kueue.x-k8s.io wl-t3-q -n ml --timeout=5s": {{ExitCode: 0}},
-		"kubectl get job t3-q -n ml -o json": {{ExitCode: 0, Stdout: completeJob}},
-	})
-	qOrc := newTestGKEOrchestrator(qExec)
-	setTestMode(qOrc, orchestrator.TypeK8s)
-	qOrc.client.Namespace = "ml"
-	qOrc.client.DynClient = &k8stest.MockDynamicClient{}
-	qOrc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "ml", Workloads: []string{"wl-t3-q"}}
-	qOrc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false, KueueEnabled: true}
-	if err := qOrc.awaitJobCompletion("t3-q", "k8s-clus", "", "", "5s", true); err != nil {
-		t.Fatalf("awaitJobCompletion(queued Tier-3) err = %v, want nil", err)
 	}
 }
 
@@ -5309,12 +2732,12 @@ func TestTier3PreflightAndOwnerRefGKEHint(t *testing.T) {
 		t.Fatalf("validateSubmitLocalPreflight(disableJobSet with valid job.tmpl & broken jobset.tmpl) err = %v, want nil", err)
 	}
 
-	gkeOrc := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
+	gkeOrc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Namespace = "ml"
 		o.projectID = "proj-1"
 		o.client.KubeContext = "gke_proj-1_us-central1_clus-1"
 	})
-	hint := gkeOrc.formatCancelHintInNamespace("t3-job", "clus-1", "us-central1", gkeOrc.projectID, gkeOrc.client.Namespace)
+	hint := gkeOrc.client.FormatCancelCommand("t3-job", "clus-1", "us-central1", gkeOrc.projectID, gkeOrc.client.Namespace)
 	want := "gcluster job cancel t3-job --cluster clus-1 --location us-central1 --project proj-1 --gke-namespace ml"
 	if hint != want {
 		t.Errorf("formatCancelHintInNamespace(GKE) = %q, want %q", hint, want)
@@ -5331,7 +2754,7 @@ func TestCloudStoragePreflight_NotDisabledByGitHubProbeAirGap(t *testing.T) {
 		Getenv: func(string) string { return "" },
 		Probe:  func(context.Context) bool { return false },
 	}
-	if orc.isConnected() {
+	if orc.client.IsConnected() {
 		t.Fatalf("expected offline GitHub probe")
 	}
 	if shell.IsKnownAirGapped() {
@@ -5378,6 +2801,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		WorkloadName: "t3-apply", FullImageName: "img:v1", CommandToRun: "echo hi",
 		ComputeType: "g2-standard-48", MachineType: "g2-standard-48", ClusterLocation: "us-central1-a",
 		NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1, TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
+		ClusterName: "clus-1", ProjectID: "proj-1",
 	}
 	profile := k8s.JobProfile{CapacityCount: 4}
 
@@ -5385,7 +2809,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		orc := newGPUDerivationTestOrc(t)
 		orc.client.Namespace = "ml"
 		outPath := filepath.Join(t.TempDir(), "t3.yaml")
-		if err := orc.generateAndApplyJobManifest(opts, profile, outPath, "clus-1", "proj-1"); err != nil {
+		if err := orc.generateAndApplyJobManifest(opts, profile, outPath); err != nil {
 			t.Fatalf("generateAndApplyJobManifest(dry-run) err = %v", err)
 		}
 		if _, err := os.Stat(outPath); err != nil {
@@ -5415,8 +2839,8 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		})
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.Namespace = "ml"
-		orc.SetDynamicClient(dyn)
-		if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err != nil {
+		orc.setDynamicClient(dyn)
+		if err := orc.generateAndApplyJobManifest(opts, profile, ""); err != nil {
 			t.Fatalf("generateAndApplyJobManifest(live) err = %v", err)
 		}
 		if !patched {
@@ -5444,7 +2868,7 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 		orc := newTestGKEOrchestrator(mockExec)
 		orc.client.Namespace = "ml"
 		orc.client.KubeClient = mockClient
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		if err == nil || !strings.Contains(err.Error(), "jobs.batch is forbidden") {
 			t.Fatalf("expected original apply error, got %v", err)
 		}
@@ -5454,73 +2878,13 @@ func TestGenerateAndApplyJobManifest_DryRunLiveOwnerRefAndPartialRollback(t *tes
 	})
 }
 
-func TestOrphanedTier3ServiceConflictAndBatchJobWorkloadLookup(t *testing.T) {
-	t.Run("jobset_submit_flags_owned_orphaned_tier3_service_and_surfaces_unexpected_err", func(t *testing.T) {
-		var jobGets, svcGets int
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-				if gvr == k8s.JobGVR {
-					jobGets++
-				}
-				if gvr == k8s.ServiceGVR {
-					svcGets++
-					if name == "orphan-svc" {
-						return &unstructured.Unstructured{Object: map[string]interface{}{
-							"metadata": map[string]interface{}{"name": name, "namespace": ns, "labels": map[string]interface{}{k8s.WorkloadLabel: name}},
-						}}, nil
-					}
-					if name == "err-svc" {
-						return nil, errors.New("apiserver timeout")
-					}
-				}
-				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-			},
-		}
-		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.Namespace = "ml"
-		orc.SetDynamicClient(dyn)
-		err := orc.validateJobConflicts(orchestrator.JobDefinition{WorkloadName: "orphan-svc", ClusterName: "c"})
-		if err == nil || !strings.Contains(err.Error(), "leftover headless Service") || strings.Contains(err.Error(), "OrphanedService") {
-			t.Fatalf("validateJobConflicts(orphaned Tier-3 Service) err = %v, want clear leftover Service error", err)
-		}
-		if jobGets != 1 || svcGets != 1 {
-			t.Errorf("expected at most 1 query per GVR, got jobGets=%d svcGets=%d", jobGets, svcGets)
-		}
-		if _, err := orc.getJobStatus("err-svc"); err == nil || !strings.Contains(err.Error(), "apiserver timeout") {
-			t.Fatalf("getJobStatus(unexpected Service error) err = %v, want apiserver timeout", err)
-		}
-	})
-}
-
 func TestFindTargetWorkloadForBatchJobAndCustomTemplate(t *testing.T) {
-	t.Run("findTargetWorkloadForKind_batch_job_skips_jobset_get_and_uses_job_wording", func(t *testing.T) {
-		sawJobSetGet := false
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-				if gvr == k8s.JobSetGVR {
-					sawJobSetGet = true
-				}
-				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-			},
-		}
-		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-		orc.SetDynamicClient(dyn)
-		_, err := orc.findTargetWorkloadForKind("ml", "t3-job", 0, true)
-		if sawJobSetGet {
-			t.Errorf("findTargetWorkloadForKind(isBatchJob=true) must not query jobSetGVR")
-		}
-		if err == nil || !strings.Contains(err.Error(), "failed to find Kueue workload for job t3-job") {
-			t.Errorf("findTargetWorkloadForKind(isBatchJob=true) err = %v, want 'for job t3-job'", err)
-		}
-	})
-
 	t.Run("validateResolvedCustomTemplate_checks_job_tmpl_on_auto_fallback", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "job.tmpl"), []byte("{{ invalid"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
+		orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 			o.client.CustomTemplatesPath = dir
 			o.submissionSession = submissionSession{}
 			o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
@@ -5536,560 +2900,18 @@ func TestFindTargetWorkloadForBatchJobAndCustomTemplate(t *testing.T) {
 	})
 }
 
-func TestBuildOwnerRefJSONPatchAndRollbackGuards(t *testing.T) {
-	t.Run("json_patch_preserves_existing_non_controller_owner_and_skips_conflicts", func(t *testing.T) {
-		isCtrl := true
-		patch, conflict := buildOwnerRefJSONPatch([]metav1.OwnerReference{{UID: "webhook-uid", Kind: "ConfigMap"}}, "t3-job", "job-uid")
-		if conflict != "" || !strings.Contains(string(patch), `"/metadata/ownerReferences/-"`) {
-			t.Fatalf("expected JSONPatch append to /metadata/ownerReferences/-, got (%s, %q)", string(patch), conflict)
-		}
-		if p, c := buildOwnerRefJSONPatch([]metav1.OwnerReference{{UID: "job-uid"}}, "t3-job", "job-uid"); len(p) != 0 || c != "" {
-			t.Errorf("expected quiet no-op when jobUID is already present, got (%s, %q)", string(p), c)
-		}
-		if p, c := buildOwnerRefJSONPatch([]metav1.OwnerReference{{Kind: "Job", Name: "old-job", UID: "other-ctrl", Controller: &isCtrl}}, "t3-job", "job-uid"); len(p) != 0 || !strings.Contains(c, "old-job") {
-			t.Errorf("expected conflict owner when another controller ownerRef already exists, got (%s, %q)", string(p), c)
-		}
-	})
-
-	t.Run("rollback_skips_silently_when_job_exists_and_warns_on_403", func(t *testing.T) {
-		mockLive := &k8stest.MockKubeClient{
-			Namespace: "ml",
-			Objects: map[string][]unstructured.Unstructured{
-				"jobs":     {makeTestOwnedBatchJob("live-job", "1")},
-				"services": {makeTestOwnedService("live-job", "1")},
-			},
-		}
-		orcLive := newTestOrchestrator("", func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml"
-			o.client.KubeClient = mockLive
-		})
-		snapLive, restoreLive := logging.CaptureForTesting(t)
-		orcLive.rollbackPartialBatchJobService("live-job", "c", "l", "p")
-		_, warnLive := snapLive()
-		restoreLive()
-		if len(mockLive.Deleted["services"]) != 0 || warnLive != "" {
-			t.Errorf("live job rollback must not delete or warn: deleted=%v warn=%q", mockLive.Deleted, warnLive)
-		}
-
-		mockForb := &k8stest.MockKubeClient{
-			Namespace: "ml",
-			GetErr:    apierrors.NewForbidden(k8s.JobGVR.GroupResource(), "forb-job", errors.New("denied")),
-			Objects:   map[string][]unstructured.Unstructured{"services": {makeTestOwnedService("forb-job", "1")}},
-		}
-		orcForb := newTestOrchestrator("", func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml"
-			o.client.KubeClient = mockForb
-		})
-		snapForb, restoreForb := logging.CaptureForTesting(t)
-		orcForb.rollbackPartialBatchJobService("forb-job", "c", "l", "p")
-		_, warnForb := snapForb()
-		restoreForb()
-		if len(mockForb.Deleted["services"]) != 0 || !strings.Contains(warnForb, "gcluster job cancel forb-job") {
-			t.Errorf("403 rollback must preserve service and warn with cancel hint: deleted=%v warn=%q", mockForb.Deleted, warnForb)
-		}
-	})
-}
-
-func TestAttachOwnerRefConflictWarnsAndBatchList403IsInfo(t *testing.T) {
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "new-job-uid", "labels": map[string]interface{}{k8s.WorkloadLabel: name}},
-				}}, nil
-			}
-			return &unstructured.Unstructured{Object: map[string]interface{}{
-				"metadata": map[string]interface{}{
-					"name": name, "namespace": ns, "uid": "svc-uid",
-					"labels": map[string]interface{}{k8s.WorkloadLabel: name},
-					"ownerReferences": []interface{}{
-						map[string]interface{}{"kind": "Job", "name": "stale-job", "uid": "old-uid", "controller": true},
-					},
-				},
-			}}, nil
-		},
-	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.Namespace = "ml"
-	})
-	orc.SetDynamicClient(dyn)
-	snap, restore := logging.CaptureForTesting(t)
-	orc.attachBatchJobServiceOwnerRefWithTarget("t3-job", "", "", "")
-	_, warnLogs := snap()
-	restore()
-	if !strings.Contains(warnLogs, "already controlled by Job/stale-job") || !strings.Contains(warnLogs, "gcluster job cancel t3-job") {
-		t.Errorf("expected conflicting controller warning with cancel hint, got:\n%s", warnLogs)
-	}
-
-	listMock := &k8stest.MockKubeClient{
-		Namespace: "ml",
-		ListErrs:  map[string]error{"jobs": apierrors.NewForbidden(k8s.JobGVR.GroupResource(), "", errors.New("denied"))},
-	}
-	listOrc := newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.KubeClient = listMock
-	})
-	snapList, restoreList := logging.CaptureForTesting(t)
-	_, err := listOrc.listWorkloadsWithFallback("ml")
-	_, listWarn := snapList()
-	restoreList()
-	if err != nil {
-		t.Fatalf("listWorkloadsWithFallback(403 jobs) err = %v, want nil", err)
-	}
-	if listWarn != "" {
-		t.Errorf("403 on secondary batch/v1 Job list should log Info, not Warn; got:\n%s", listWarn)
-	}
-}
-
-func TestLookupJobSetConflict_GKEForbiddenFallbackAndNoKindMatch(t *testing.T) {
-	t.Run("gke_cluster_list_403_falls_back_to_namespaced_get", func(t *testing.T) {
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			ListByGVR: func(gvr schema.GroupVersionResource, _ string, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				if gvr == k8s.JobSetGVR {
-					return nil, apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "", errors.New("cluster list denied"))
-				}
-				return &unstructured.UnstructuredList{}, nil
-			},
-			GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-				if gvr == k8s.JobSetGVR && ns == "ml" && name == "gke-js" {
-					return &unstructured.Unstructured{Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "js-1"},
-						"spec":     map[string]interface{}{"suspend": false},
-					}}, nil
-				}
-				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-			},
-		}
-		orc := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml"
-			o.client.DynClient = dyn
-		})
-		status, err := orc.getJobStatus("gke-js")
-		if err != nil || status != "Pending" {
-			t.Fatalf("getJobStatus(GKE 403 list -> namespaced get) = (%q, %v), want (Pending, nil)", status, err)
-		}
-	})
-
-	t.Run("gke_no_kind_match_triggers_strict_tier3_collision_check", func(t *testing.T) {
-		noKindErr := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "jobset.x-k8s.io", Kind: "JobSet"}}
-		dyn := &k8stest.VersionTrackingDynamicClient{
-			ListByGVR: func(gvr schema.GroupVersionResource, _ string, _ metav1.ListOptions) (*unstructured.UnstructuredList, error) {
-				if gvr == k8s.JobSetGVR {
-					return nil, noKindErr
-				}
-				return &unstructured.UnstructuredList{}, nil
-			},
-			GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-				if gvr == k8s.JobGVR && ns == "ml" && name == "collide" {
-					return &unstructured.Unstructured{Object: map[string]interface{}{
-						"metadata": map[string]interface{}{"name": name, "namespace": ns, "labels": map[string]interface{}{"app": "other"}},
-					}}, nil
-				}
-				return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-			},
-		}
-		orc := newTestOrchestrator(orchestrator.TypeGKE, func(o *GKEOrchestrator) {
-			o.client.Namespace = "ml"
-			o.client.DynClient = dyn
-		})
-		if _, err := orc.getJobStatus("collide"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-			t.Fatalf("getJobStatus(NoKindMatch + unowned batch Job) err = %v, want collision error", err)
-		}
-	})
-}
-
-func TestAttachOwnerRef_SkipsJobSetOwnerRefService(t *testing.T) {
-	patchCalls := 0
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "job-uid", "labels": map[string]interface{}{k8s.WorkloadLabel: name}},
-				}}, nil
-			}
-			return &unstructured.Unstructured{Object: map[string]interface{}{
-				"metadata": map[string]interface{}{
-					"name": name, "namespace": ns, "uid": "svc-uid",
-					"labels": map[string]interface{}{k8s.WorkloadLabel: name},
-					"ownerReferences": []interface{}{
-						map[string]interface{}{"apiVersion": "jobset.x-k8s.io/v1alpha2", "kind": "JobSet", "name": name, "uid": "js-uid"},
-					},
-				},
-			}}, nil
-		},
-		PatchByGVR: func(schema.GroupVersionResource, string, string, types.PatchType, []byte) (*unstructured.Unstructured, error) {
-			patchCalls++
-			return &unstructured.Unstructured{}, nil
-		},
-	}
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.Namespace = "ml"
-	})
-	orc.SetDynamicClient(dyn)
-	orc.attachBatchJobServiceOwnerRefWithTarget("t3-job", "", "", "")
-	if patchCalls != 0 {
-		t.Errorf("expected 0 Patch calls on JobSet-ownerRef Service, got %d", patchCalls)
-	}
-}
-
-func TestAwaitDirectPermanentFailFastAndParseBatchJobInfo(t *testing.T) {
-	origSleep := directAwaitSleep
-	sleepCalls := 0
-	directAwaitSleep = func(time.Duration) { sleepCalls++ }
-	t.Cleanup(func() { directAwaitSleep = origSleep })
-
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get job forbidden-job -n ml -o json --request-timeout=10s": {{ExitCode: 1, Stderr: `Error from server (Forbidden): jobs.batch "forbidden-job" is forbidden`}},
-		"kubectl get job empty-job -n ml -o json --request-timeout=10s":     {{ExitCode: 0, Stdout: ""}},
-		"kubectl get job bad-json -n ml -o json --request-timeout=10s":      {{ExitCode: 0, Stdout: "{bad"}},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.submissionSession = submissionSession{}
-	orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	if err := orc.awaitWorkloadDirect("forbidden-job", "c", "ml", "1m", ""); err == nil || !k8s.IsForbiddenError(err) {
-		t.Fatalf("awaitWorkloadDirect(403) err = %v, want Forbidden", err)
-	}
-	if sleepCalls != 0 {
-		t.Errorf("permanent 403 await error must fail fast without sleeping, got %d sleeps", sleepCalls)
-	}
-	if _, err := orc.getBatchJobInfo("ml", "empty-job"); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Errorf("getBatchJobInfo(empty stdout) err = %v, want not found", err)
-	}
-	if _, err := orc.getBatchJobInfo("ml", "bad-json"); err == nil || !strings.Contains(err.Error(), "failed to parse") {
-		t.Errorf("getBatchJobInfo(malformed JSON) err = %v, want parse error", err)
-	}
-
-	info := parseBatchJobInfo(batchv1.Job{
-		Status: batchv1.JobStatus{
-			Conditions: []batchv1.JobCondition{
-				{Type: batchv1.JobComplete, Status: corev1.ConditionFalse},
-				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
-				{Type: batchv1.JobSuspended, Status: corev1.ConditionTrue},
-			},
-		},
-	})
-	if info.terminalState != "Failed" || !info.suspended {
-		t.Errorf("parseBatchJobInfo = %+v, want terminalState=Failed and suspended=true", info)
-	}
-}
-
-func TestStrictTier3ConflictAgainstJobSetOwnedObjects(t *testing.T) {
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobGVR && name == "train-main-0" {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{
-						"name": name, "namespace": ns,
-						"labels": map[string]interface{}{"jobset.sigs.k8s.io/jobset-name": "train"},
-					},
-				}}, nil
-			}
-			if gvr == k8s.ServiceGVR && name == "train-svc" {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{
-						"name": name, "namespace": ns,
-						"labels": map[string]interface{}{"jobset.sigs.k8s.io/jobset-name": "train"},
-					},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	orc.client.Namespace = "ml"
-	orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	orc.SetDynamicClient(dyn)
-	if _, err := orc.getJobStatus("train-main-0"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Errorf("strict Tier-3 must reject colliding JobSet-owned child Job, got %v", err)
-	}
-	if _, err := orc.getJobStatus("train-svc"); err == nil || !strings.Contains(err.Error(), "Kubernetes Service named") {
-		t.Errorf("strict Tier-3 must reject colliding JobSet-owned Service, got %v", err)
-	}
-}
-
-func TestNamespacedMissingCRD404TriggersStrictBatchJobCheck(t *testing.T) {
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == k8s.JobSetGVR {
-				return nil, &apierrors.StatusError{ErrStatus: metav1.Status{
-					Status:  metav1.StatusFailure,
-					Reason:  metav1.StatusReasonNotFound,
-					Message: "the server could not find the requested resource (get jobsets.jobset.x-k8s.io taken)",
-				}}
-			}
-			if gvr == k8s.JobGVR && name == "taken" {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.Namespace = "ml"
-	orc.SetDynamicClient(dyn)
-	if _, err := orc.getJobStatus("taken"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Errorf("namespaced missing-CRD 404 must run strict batch Job conflict check, got %v", err)
-	}
-}
-
-func TestResolveHostNetwork_TypeK8sPreservesHostNetworkWithServiceAccount(t *testing.T) {
-	if !resolveHostNetwork(k8s.ManifestOptions{ServiceAccountName: "my-sa"}, true, false, false) {
-		t.Errorf("TypeK8s TPU job with --service-account must keep hostNetwork=true")
-	}
-	if resolveHostNetwork(k8s.ManifestOptions{ServiceAccountName: "my-sa"}, true, false, true) {
+func TestResolveHostNetwork_GKEWorkloadIdentityDisablesHostNetwork(t *testing.T) {
+	if resolveHostNetwork(k8s.ManifestOptions{ServiceAccountName: "my-sa"}, true, false) {
 		t.Errorf("GKE TPU job with --service-account must disable hostNetwork for Workload Identity")
 	}
-	if !resolveHostNetwork(k8s.ManifestOptions{}, true, false, true) {
+	if !resolveHostNetwork(k8s.ManifestOptions{}, true, false) {
 		t.Errorf("GKE TPU job without --service-account must keep hostNetwork=true")
-	}
-}
-
-func TestSchemeGKETPUNodeSelector_PrefersObservedLabel(t *testing.T) {
-	tpuPool := k8s.PoolCapacity{
-		MachineType:            "ct5l-hightpu-8t",
-		IsTPU:                  true,
-		TPUType:                "v5e",
-		TPUsPerNode:            8,
-		GKETPUAcceleratorLabel: "tpu-v5-lite-device",
-		InstanceTypeLabel:      "ct5l-hightpu-8t",
-		NodePoolName:           "v5e-pool",
-		ReadyNodes:             1,
-	}
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGKE,
-			PoolNames:   []string{"v5e-pool"},
-			Pools:       map[string]k8s.PoolCapacity{"v5e-pool": tpuPool},
-		}
-	})
-	selYAML, err := orc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{Topology: "2x4", IsTPU: true}, orchestrator.JobDefinition{MachineType: "ct5l-hightpu-8t"}, k8s.JobProfile{IsTPU: true, K8sPool: &tpuPool, CapacityCount: 8})
-	if err != nil {
-		t.Fatalf("buildNodeSelectorWithProfile(ct5l-hightpu-8t on SchemeGKE) err = %v", err)
-	}
-	if !strings.Contains(selYAML, "cloud.google.com/gke-tpu-accelerator: tpu-v5-lite-device") {
-		t.Errorf("expected observed gke-tpu-accelerator label tpu-v5-lite-device, got:\n%s", selYAML)
-	}
-	if strings.Contains(selYAML, "cloud.google.com/gke-tpu-accelerator: ct5l-hightpu-8t") {
-		t.Errorf("must not emit raw ct5l-hightpu-8t into gke-tpu-accelerator:\n%s", selYAML)
-	}
-
-	// ExplicitMode (no matched pool) falls back to static machine map.
-	explicitOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
-	})
-	explicitYAML, err := explicitOrc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{Topology: "2x2", IsTPU: true}, orchestrator.JobDefinition{MachineType: "ct6e-standard-4t"}, k8s.JobProfile{IsTPU: true, CapacityCount: 4})
-	if err != nil {
-		t.Fatalf("buildNodeSelectorWithProfile(explicit SchemeGKE TPU) err = %v", err)
-	}
-	if !strings.Contains(explicitYAML, "cloud.google.com/gke-tpu-accelerator: tpu-v6e-slice") {
-		t.Errorf("expected static map fallback tpu-v6e-slice when no pool matched, got:\n%s", explicitYAML)
-	}
-
-	// Matched SchemeGKE TPU pool without gke-tpu-accelerator label falls back to observed instance-type label.
-	unlabeledTPUPool := k8s.PoolCapacity{
-		MachineType:       "ct5l-hightpu-8t",
-		IsTPU:             true,
-		TPUType:           "v5e",
-		TPUsPerNode:       8,
-		InstanceTypeLabel: "ct5l-hightpu-8t",
-		ReadyNodes:        1,
-	}
-	fallbackYAML, err := orc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{Topology: "2x4", IsTPU: true}, orchestrator.JobDefinition{MachineType: "ct5l-hightpu-8t"}, k8s.JobProfile{IsTPU: true, K8sPool: &unlabeledTPUPool, CapacityCount: 8})
-	if err != nil {
-		t.Fatalf("buildNodeSelectorWithProfile(unlabeled SchemeGKE TPU pool) err = %v", err)
-	}
-	if strings.Contains(fallbackYAML, "cloud.google.com/gke-tpu-accelerator") || !strings.Contains(fallbackYAML, "node.kubernetes.io/instance-type: ct5l-hightpu-8t") {
-		t.Errorf("unlabeled SchemeGKE TPU pool should fall back to observed instance-type, got:\n%s", fallbackYAML)
-	}
-}
-
-func TestObservedNodeSelector_PreservesPipeAffinityAndEmitsForCPUGPUOnTPUSlice(t *testing.T) {
-	tpuSliceOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeTPUSlice,
-			PoolNames:   []string{"gpu-a100", "cpu-pool"},
-			Pools: map[string]k8s.PoolCapacity{
-				"gpu-a100": {MachineType: "a2-highgpu-8g", IsGPU: true, GPUsPerNode: 8, GPUResourceName: "nvidia.com/gpu", InstanceTypeLabel: "a2-highgpu-8g", GPUProductLabel: "NVIDIA-A100-SXM4-80GB", ReadyNodes: 2},
-				"cpu-pool": {MachineType: "n2-standard-16", InstanceTypeLabel: "n2-standard-16", ReadyNodes: 2},
-			},
-		}
-	})
-
-	// GPU job on a SchemeTPUSlice cluster with pipe-delimited affinity on instance-type:
-	// must NOT overwrite instance-type in nodeSelector, while still emitting observed GPU product label.
-	gpuPool := tpuSliceOrc.client.Inventory.Pools["gpu-a100"]
-	sel := map[string]string{}
-	schedOpts := k8s.SchedulingOptions{
-		NodeAffinityLabels: map[string]string{k8s.InstanceTypeLabel: "a2-highgpu-8g|a2-ultragpu-8g"},
-	}
-	err := tpuSliceOrc.applyPlatformNodeSelectorLabels(sel, schedOpts, k8s.JobProfile{K8sPool: &gpuPool}, "nvidia-a100-80gb", "", "a2-highgpu-8g", false, true, false)
-	if err != nil {
-		t.Fatalf("applyPlatformNodeSelectorLabels(GPU on SchemeTPUSlice) err = %v", err)
-	}
-	if _, leaked := sel[k8s.InstanceTypeLabel]; leaked {
-		t.Errorf("nodeSelector leaked pipe-affinity key %s: %v", k8s.InstanceTypeLabel, sel)
-	}
-	if sel[k8s.NvidiaGPUProductLabel] != "NVIDIA-A100-SXM4-80GB" {
-		t.Errorf("GPU on SchemeTPUSlice missing observed product label: %v", sel)
-	}
-
-	// CPU job on SchemeTPUSlice cluster emits observed instance-type selector.
-	cpuPool := tpuSliceOrc.client.Inventory.Pools["cpu-pool"]
-	cpuSel := map[string]string{}
-	if err := tpuSliceOrc.applyPlatformNodeSelectorLabels(cpuSel, k8s.SchedulingOptions{}, k8s.JobProfile{IsCPUMachine: true, K8sPool: &cpuPool}, "", "", "n2-standard-16", false, false, true); err != nil {
-		t.Fatalf("applyPlatformNodeSelectorLabels(CPU on SchemeTPUSlice) err = %v", err)
-	}
-	if cpuSel[k8s.InstanceTypeLabel] != "n2-standard-16" {
-		t.Errorf("CPU on SchemeTPUSlice nodeSelector = %v, want %s=n2-standard-16", cpuSel, k8s.InstanceTypeLabel)
-	}
-}
-
-func TestSchemeGKEGPUNodeSelector_NoSyntheticOrSlashLabels(t *testing.T) {
-	migPool := k8s.PoolCapacity{
-		MachineType:       "a2-highgpu-1g",
-		NodePoolName:      "mig-pool",
-		IsGPU:             true,
-		GPUsPerNode:       7,
-		GPUType:           "nvidia.com/mig-1g.5gb",
-		GPUResourceName:   "nvidia.com/mig-1g.5gb",
-		InstanceTypeLabel: "a2-highgpu-1g",
-		GPUProductLabel:   "NVIDIA-A100-SXM4-40GB",
-		ReadyNodes:        2,
-	}
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGKE,
-			PoolNames:   []string{"mig"},
-			Pools:       map[string]k8s.PoolCapacity{"mig": migPool},
-		}
-	})
-	selYAML, err := orc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{}, orchestrator.JobDefinition{MachineType: "a2-highgpu-1g"}, k8s.JobProfile{K8sPool: &migPool, CapacityCount: 7, GPUResourceName: "nvidia.com/mig-1g.5gb"})
-	if err != nil {
-		t.Fatalf("buildNodeSelectorWithProfile(MIG on SchemeGKE) err = %v", err)
-	}
-	if strings.Contains(selYAML, "cloud.google.com/gke-accelerator") {
-		t.Errorf("MIG pool without gke-accelerator label must not emit cloud.google.com/gke-accelerator:\n%s", selYAML)
-	}
-	if !strings.Contains(selYAML, "nvidia.com/gpu.product: NVIDIA-A100-SXM4-40GB") {
-		t.Errorf("MIG pool on SchemeGKE should fall back to observed product label:\n%s", selYAML)
-	}
-
-	// ExplicitMode with nvidia.com/mig-1g.5gb must never emit '/' in cloud.google.com/gke-accelerator.
-	explicitOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE, ExplicitMode: true}
-	})
-	explicitYAML, err := explicitOrc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{}, orchestrator.JobDefinition{MachineType: "nvidia.com/mig-1g.5gb"}, k8s.JobProfile{CapacityCount: 1, GPUResourceName: "nvidia.com/mig-1g.5gb"})
-	if err != nil || strings.Contains(explicitYAML, "cloud.google.com/gke-accelerator") {
-		t.Errorf("ExplicitMode nvidia.com/mig-1g.5gb emitted invalid selector: %q (err=%v)", explicitYAML, err)
-	}
-}
-
-func TestMultiSliceTPUSliceJobSet_ExclusiveTopologyCardinalityAndTypoFailFast(t *testing.T) {
-	orc, _ := makeTPUSliceK8sSubmitOrchestrator(t, false)
-	// Add second identical READY 2x2x2 slice to test pipe-delimited multi-slice JobSet.
-	mk := orc.client.KubeClient.(*k8stest.MockKubeClient)
-	mk.Objects["slices"] = append(mk.Objects["slices"], unstructured.Unstructured{Object: map[string]interface{}{
-		"metadata": map[string]interface{}{"name": "ready-2x2x2-b"},
-		"spec":     map[string]interface{}{"type": "tpu7x", "topology": "2x2x2"},
-		"status": map[string]interface{}{
-			"conditions": []interface{}{
-				map[string]interface{}{"type": "Ready", "status": "True", "reason": "SliceReady"},
-			},
-		},
-	}})
-
-	outPath := filepath.Join(t.TempDir(), "multi-slice.yaml")
-	if err := orc.SubmitJob(orchestrator.JobDefinition{
-		WorkloadName:   "tpu-multi",
-		ClusterName:    "tpu-slice-cluster",
-		GKENamespace:   "ml-ns",
-		ImageName:      "registry.local/jax:v1",
-		CommandToRun:   "python3 train.py",
-		NumSlices:      2,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-2x2x2|ready-2x2x2-b"},
-		DryRunManifest: outPath,
-	}); err != nil {
-		t.Fatalf("multi-slice JobSet SubmitJob err = %v", err)
-	}
-	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "alpha.jobset.sigs.k8s.io/exclusive-topology: "+k8s.TPUSliceNameLabel) {
-		t.Errorf("multi-slice SchemeTPUSlice JobSet missing exclusive-topology annotation:\n%s", string(raw))
-	}
-
-	// Cardinality guard: --num-slices=2 with single slice (or duplicate) fails fast.
-	orc2, _ := makeTPUSliceK8sSubmitOrchestrator(t, false)
-	if err := orc2.SubmitJob(orchestrator.JobDefinition{
-		WorkloadName:   "tpu-short",
-		ClusterName:    "tpu-slice-cluster",
-		GKENamespace:   "ml-ns",
-		ImageName:      "registry.local/jax:v1",
-		CommandToRun:   "python3 train.py",
-		NumSlices:      2,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-2x2x2|ready-2x2x2"},
-		DryRunManifest: filepath.Join(t.TempDir(), "short.yaml"),
-	}); err == nil || !strings.Contains(err.Error(), "requires at least 2 distinct READY slices") {
-		t.Errorf("--num-slices=2 with duplicate slice err = %v, want distinct slice count error", err)
-	}
-
-	// Typo slice without --topology fails with "does not exist", NOT "--topology is required".
-	orc3, _ := makeTPUSliceK8sSubmitOrchestrator(t, false)
-	if err := orc3.SubmitJob(orchestrator.JobDefinition{
-		WorkloadName:   "tpu-typo",
-		ClusterName:    "tpu-slice-cluster",
-		GKENamespace:   "ml-ns",
-		ComputeType:    "tpu7x",
-		ImageName:      "registry.local/jax:v1",
-		CommandToRun:   "python3 train.py",
-		NumSlices:      1,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "typo-slice"},
-		DryRunManifest: filepath.Join(t.TempDir(), "typo.yaml"),
-	}); err == nil || !strings.Contains(err.Error(), `TPU slice "typo-slice" does not exist`) {
-		t.Errorf("typo slice without --topology err = %v, want 'does not exist'", err)
-	}
-}
-
-func TestInitializeK8sJobSubmission_ValidatesResolvedCustomTemplate(t *testing.T) {
-	tplDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tplDir, "job.tmpl"), []byte("{{ .InvalidUnclosed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate JobSet and Kueue absent at runtime (GCLUSTER_DISABLE_JOBSET unset).
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion: {{ExitCode: 0, Stdout: "{}"}},
-	})
-	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeK8s)
-	orc.client.KubeContext = "tier3-tpl-ctx"
-	orc.client.KubeCluster = "tpu-slice-cluster"
-	orc.client.CustomTemplatesPath = tplDir
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		Namespace: "ml-ns",
-		Objects:   map[string][]unstructured.Unstructured{"namespaces": {k8stest.NamespaceObject("ml-ns")}},
-	}
-	job := orchestrator.JobDefinition{
-		WorkloadName:   "bad-tpl",
-		ClusterName:    "tpu-slice-cluster",
-		GKENamespace:   "ml-ns",
-		DryRunManifest: filepath.Join(t.TempDir(), "out.yaml"),
-	}
-	if err := orc.initializeJobSubmission(&job); err == nil || !strings.Contains(err.Error(), "job.tmpl") {
-		t.Fatalf("initializeJobSubmission(broken custom job.tmpl) err = %v, want job.tmpl validation error", err)
 	}
 }
 
 func TestGKELocalPreflight_RejectsTPUNumNodesBeforeClusterAccess(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(nil)
 	orc := newTestGKEOrchestrator(mockExec)
-	setTestMode(orc, orchestrator.TypeGKE)
 	sm := orc.newStorageManager()
 	for _, ct := range []string{"v6e-8", "ct6e-standard-4t", "tpu7x"} {
 		err := orc.validateSubmitLocalPreflight(sm, orchestrator.JobDefinition{ComputeType: ct, NumNodesSpecified: true, NumSlices: 1})
@@ -6111,12 +2933,6 @@ func TestGKELocalPreflight_RejectsTPUNumNodesBeforeClusterAccess(t *testing.T) {
 		}
 	}
 
-	k8sOrc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	setTestMode(k8sOrc, orchestrator.TypeK8s)
-	err := k8sOrc.validateSubmitLocalPreflight(k8sOrc.newStorageManager(), orchestrator.JobDefinition{ComputeType: "v6e-8", NumNodesSpecified: true, NumSlices: 1})
-	if errors.Is(err, k8s.ErrTPUNumNodes) {
-		t.Errorf("k8s preflight err = %v; TPU --num-nodes must be checked after node discovery in k8s mode", err)
-	}
 }
 
 func TestValidateSubmitLocalPreflight_CPURequests(t *testing.T) {
@@ -6170,6 +2986,54 @@ func TestValidateSubmitLocalPreflight_CPURequests(t *testing.T) {
 	}
 }
 
+func TestValidateSubmitLocalPreflight_PathwaysSidecarEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sidecarImage string
+		wantErr      string
+	}{
+		{
+			name:         "sidecar env with sidecar image passes",
+			sidecarImage: "sidecar:v1",
+		},
+		{
+			name:    "sidecar env without sidecar image fails before cluster calls",
+			wantErr: "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+		{
+			name:         "sidecar env with whitespace-only sidecar image fails before cluster calls",
+			sidecarImage: "   ",
+			wantErr:      "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := k8stest.NewMockExecutor(nil)
+			orc := newTestGKEOrchestrator(mockExec)
+			sm := orc.newStorageManager()
+			job := orchestrator.JobDefinition{
+				ComputeType:   "v6e-8",
+				IsPathwaysJob: true,
+				Pathways: orchestrator.PathwaysJobDefinition{
+					GCSLocation:                 "gs://pw-bkt",
+					ColocatedPythonSidecarImage: tc.sidecarImage,
+					SidecarEnv:                  map[string]string{"FOO": "bar"},
+				},
+			}
+			err := orc.validateSubmitLocalPreflight(sm, job)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateSubmitLocalPreflight() err = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateSubmitLocalPreflight() err = %v, want substring %q", err, tc.wantErr)
+			}
+			if len(mockExec.Calls) != 0 {
+				t.Errorf("expected 0 shell calls during local preflight, got %v", mockExec.Calls)
+			}
+		})
+	}
+}
+
 func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -6191,20 +3055,21 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 		orc.client.Namespace = "ml"
 		orc.client.KubeClient = mockClient
 		orc.client.CustomTemplatesPath = tmplDir
-		orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
+		orc.machineCapCache["n2d-standard-64:us-central1-a"] = machineTypeCap{GuestCpus: 64, MemoryMb: 262144}
 
 		opts := k8s.ManifestOptions{
 			WorkloadName: "t3-cpu", FullImageName: "img:v1", CommandToRun: "python3 app.py",
 			ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 			NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 			CPURequest: "4", MemoryRequest: "16Gi",
+			ClusterName: "clus-1", ProjectID: "proj-1",
 			TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 		}
 		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		restore()
 		_, warnLogs := snap()
 
@@ -6236,20 +3101,21 @@ func TestGenerateAndApplyJobManifest_PreApplyValidationAndPolicyWarning(t *testi
 			},
 		}
 		orc.client.KubeClient = kc
-		orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
+		orc.machineCapCache["n2d-standard-64:us-central1-a"] = machineTypeCap{GuestCpus: 64, MemoryMb: 262144}
 
 		opts := k8s.ManifestOptions{
 			WorkloadName: "t3-cpu", FullImageName: "img:v1", CommandToRun: "python3 app.py",
 			ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 			NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 			CPURequest: "4", MemoryRequest: "16Gi",
+			ClusterName: "clus-1", ProjectID: "proj-1",
 			TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 		}
 		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
 
 		snap, restore := logging.CaptureForTesting(t)
 		defer restore()
-		err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1")
+		err := orc.generateAndApplyJobManifest(opts, profile, "")
 		restore()
 		_, warnLogs := snap()
 
@@ -6286,17 +3152,18 @@ func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.Namespace = "ml"
 	orc.client.KubeClient = mockClient
-	orc.machineCapCache["n2d-standard-64:us-central1-a"] = MachineTypeCap{GuestCpus: 64, MemoryMb: 262144}
+	orc.machineCapCache["n2d-standard-64:us-central1-a"] = machineTypeCap{GuestCpus: 64, MemoryMb: 262144}
 
 	opts := k8s.ManifestOptions{
 		WorkloadName: "t3-cpu", FullImageName: "img:v1", CommandToRun: "python3 app.py",
 		ComputeType: "n2d-standard-64", MachineType: "n2d-standard-64", ClusterLocation: "us-central1-a",
 		NumSlices: 1, NodesPerSlice: 1, ParallelContainers: 1,
 		CPURequest: "4", MemoryRequest: "16Gi",
+		ClusterName: "clus-1", ProjectID: "proj-1",
 		TtlSecondsAfterFinished: 3600, TerminationGracePeriodSeconds: 30,
 	}
 	profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144}
-	if err := orc.generateAndApplyJobManifest(opts, profile, "", "clus-1", "proj-1"); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
+	if err := orc.generateAndApplyJobManifest(opts, profile, ""); err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
 		t.Fatalf("generateAndApplyJobManifest() err = %v, want local write directory error", err)
 	}
 	if len(mockClient.Applied) != 0 {
@@ -6310,36 +3177,171 @@ func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T
 func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	t.Parallel()
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	orc.capacity = ClusterCapacity{Flavors: map[string]FlavorCapacity{"f": {CPUs: 4}}}
+	orc.clusterState = clusterState{
+		projectID:    "proj-a",
+		clusterZones: []string{"us-central1-a"},
+		clusterDesc: gkeCluster{
+			Name:     "cluster-a",
+			Location: "us-central1-a",
+			NodePools: []gkeJobNodePool{
+				{Name: "pool-a", InitialNodeCount: 2},
+			},
+		},
+		napEnabled: true,
+		napLimits:  map[string]int64{"cpu": 64},
+	}
+	orc.capacity = map[string]flavorCapacity{"f": {CPUs: 4}}
 	orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 	orc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE}
-	orc.jobSetAPIProbed = true
-	orc.jobSetAPIPresent = true
-	orc.jobSetAPIContext = "ctx-1"
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x1": true}
 	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
 	orc.topologyCache = map[string]cachedTopology{"v6e-8::ct6e-standard-4t": {topology: "2x2", isDynamicSlicing: true}}
-	orc.resourcePolicyCache = map[string]resourcePolicyCacheEntry{"pol": {policy: &GCEWorkloadPolicy{Name: "pol"}}}
+	orc.resourcePolicyCache = map[string]resourcePolicyCacheEntry{"pol": {policy: &gceWorkloadPolicy{Type: "HIGH_THROUGHPUT"}}}
 	orc.acceleratorToMachineType = map[string]string{"nvidia-l4": "g2-standard-12"}
 	orc.resolvedHeadNodePool = "head-np"
 	orc.machineTypeToThreadsPerCore = map[string]string{"n2-standard-16": "1"}
 	orc.capacityResolved = true
 	orc.capacityLocation = "us-central1-a"
-	orc.kueueAPIVer = k8s.KueueFallbackAPIVersion
-	orc.kueueTopologyAPIVer = kueueTopologyAlphaAPIVersion
-	orc.localQueueClusterQueues["default/lq-1"] = "cq-1"
+	orc.client.SetLocalQueueClusterQueue("default", "lq-1", "cq-1")
 	orc.discoveredTopologiesCache["tpu-v6e-slice:ct6e-standard-4t"] = map[string]bool{"2x2": true}
 	orc.sliceAdmissionCheckChecked = true
 	orc.sliceAdmissionCheckDetected = true
 	orc.sliceAdmissionChecks = map[string]bool{"dynamic-slicing-ac": true}
 	orc.slicingTopologiesChecked = true
 	orc.slicingTopologiesDetected = true
+	orc.sm = orc.newStorageManager()
 
 	orc.resetSubmissionSession()
 
 	assertSubmissionSessionCleared(t, orc)
+	if orc.projectID != "proj-a" || orc.clusterDesc.Name != "cluster-a" || !orc.napEnabled {
+		t.Errorf("resetSubmissionSession unexpectedly cleared same-cluster clusterState: %+v", orc.clusterState)
+	}
+	if orc.sm != nil {
+		t.Errorf("resetSubmissionSession left sm = %v, want nil", orc.sm)
+	}
 	if orc.client.Addons != (k8s.AddonPlan{}) || orc.client.Inventory != nil {
 		t.Errorf("resetSubmissionSession left Addons = %+v, Inventory = %v, want both cleared", orc.client.Addons, orc.client.Inventory)
+	}
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("lq-1", "default"); err == nil {
+		t.Errorf("resetSubmissionSession left LocalQueueClusterQueue cached = %q, want cleared", cq)
+	}
+}
+
+func TestInitializeThenSubmitJob_PreservesClusterState(t *testing.T) {
+	t.Parallel()
+	clusterJSON := `{
+		"name": "my-cluster",
+		"location": "us-central1",
+		"locations": ["us-central1-a", "us-central1-b"],
+		"autoscaling": {
+			"enableNodeAutoprovisioning": true,
+			"resourceLimits": [{"resourceType": "cpu", "maximum": "64"}]
+		},
+		"nodePools": [
+			{
+				"name": "gpu-pool",
+				"initialNodeCount": 2,
+				"config": {
+					"machineType": "n1-standard-8",
+					"accelerators": [{"acceleratorType": "nvidia-tesla-t4", "acceleratorCount": "2"}]
+				}
+			}
+		]
+	}`
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters describe my-cluster --location us-central1-a --project my-project --format=json": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found."}},
+		"gcloud container clusters describe my-cluster --location us-central1 --project my-project --format=json":   {{ExitCode: 0, Stdout: clusterJSON}},
+		"gcloud container clusters get-credentials my-cluster --location us-central1 --project my-project":          {{ExitCode: 0}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.clusterDescriber = nil
+	orc.machineTypeClient = &countingMachineTypeClient{
+		lookup: func(project, _, mt string) (*compute.MachineType, error) {
+			if project != "my-project" {
+				t.Errorf("getMachineType called with project=%q, want %q", project, "my-project")
+			}
+			return &compute.MachineType{Name: mt, GuestCpus: 8, MemoryMb: 30720}, nil
+		},
+	}
+
+	resolvedLoc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+	if err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+	if resolvedLoc != "us-central1" {
+		t.Fatalf("Initialize() resolvedLoc = %q, want %q", resolvedLoc, "us-central1")
+	}
+
+	manifestPath := filepath.Join(t.TempDir(), "manifest.yaml")
+	err = orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName:    "t4-job",
+		ClusterName:     "my-cluster",
+		ClusterLocation: resolvedLoc,
+		ProjectID:       "my-project",
+		ImageName:       "busybox",
+		CommandToRun:    "echo ok",
+		ComputeType:     "nvidia-tesla-t4",
+		NodesPerSlice:   1,
+		DryRunManifest:  manifestPath,
+	})
+	if err != nil {
+		t.Fatalf("SubmitJob() after Initialize() error = %v", err)
+	}
+	if orc.projectID != "my-project" || !orc.napEnabled || len(orc.clusterDesc.NodePools) != 1 {
+		t.Fatalf("SubmitJob() cleared same-cluster clusterState: %+v", orc.clusterState)
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("ReadFile(manifest) error = %v", err)
+	}
+	manifest := string(raw)
+	for _, want := range []string{`nvidia.com/gpu: "2"`, "cloud.google.com/gke-accelerator: nvidia-tesla-t4"} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest missing %q:\n%s", want, manifest)
+		}
+	}
+
+	// Requested zone matches the regional fallback initialized above; a different region or project clears clusterState.
+	matchCases := []struct {
+		loc, proj string
+		want      bool
+	}{
+		{"us-central1-a", "my-project", true},
+		{"us-east1-b", "my-project", false},
+		{"us-central1", "other-project", false},
+	}
+	for _, mc := range matchCases {
+		if got := orc.matchesClusterTarget("my-cluster", mc.loc, mc.proj); got != mc.want {
+			t.Errorf("matchesClusterTarget(my-cluster, %q, %q) = %v, want %v", mc.loc, mc.proj, got, mc.want)
+		}
+	}
+}
+
+func TestSubmitJob_SPSReuseClearsPriorClusterState(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.clusterState = clusterState{
+		clusterName:  "cluster-a",
+		location:     "us-central1-a",
+		projectID:    "cluster-a-project",
+		clusterZones: []string{"us-central1-a"},
+		clusterDesc:  gkeCluster{Name: "cluster-a", Location: "us-central1-a"},
+		napEnabled:   true,
+		napLimits:    map[string]int64{"cpu": 128},
+	}
+
+	// SPS submits on a different cluster skip Initialize, so SubmitJob must clear prior clusterState before runSPSWorkload runs.
+	_ = orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName:    "sps-client-job",
+		ClusterName:     "cluster-b",
+		ClusterLocation: "us-east1-b",
+		ProjectID:       "cluster-b-project",
+		Pathways:        orchestrator.PathwaysJobDefinition{RunSPSWorkload: "my-sps"},
+	})
+
+	if !reflect.DeepEqual(orc.clusterState, clusterState{}) {
+		t.Errorf("SubmitJob(SPS) leaked prior clusterState = %+v, want zero value", orc.clusterState)
 	}
 }
 
@@ -6350,188 +3352,38 @@ func assertSubmissionSessionCleared(t *testing.T, orc *GKEOrchestrator) {
 	}
 }
 
-func TestFindTargetWorkloadForKind_FailFastOnAuthErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "403 Forbidden", err: apierrors.NewForbidden(k8s.KueueGVR(k8s.KueueAPIVersion, "workloads").GroupResource(), "", errors.New("denied"))},
-		{name: "401 Unauthorized", err: apierrors.NewUnauthorized("token expired")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			origSleep := directAwaitSleep
-			directAwaitSleep = func(time.Duration) {
-				t.Fatalf("unexpected sleep on fail-fast auth error (%s)", tc.name)
-			}
-			t.Cleanup(func() { directAwaitSleep = origSleep })
-
-			kc := &k8stest.MockKubeClient{
-				Namespace: "ml",
-				Err:       tc.err,
-			}
-			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-			orc.client.KubeClient = kc
-			_, err := orc.findTargetWorkloadForKind("ml", "my-job", 5*time.Second, false)
-			if !errors.Is(err, tc.err) {
-				t.Fatalf("findTargetWorkloadForKind(%s) err = %v, want wrapped %v", tc.name, err, tc.err)
-			}
-			if kc.WorkloadCallCount != 1 {
-				t.Errorf("findTargetWorkloadForKind(%s) ListWorkloads calls = %d, want 1", tc.name, kc.WorkloadCallCount)
-			}
-		})
-	}
-}
-
-func TestGenericObservedNodeSelector_AMDAndVendorFallback(t *testing.T) {
-	amdPool := k8s.PoolCapacity{
-		MachineType:        "mi300x-bm",
-		IsGPU:              true,
-		GPUType:            "AMD_INSTINCT_MI300X",
-		GPUResourceName:    "amd.com/gpu",
-		InstanceTypeLabel:  "mi300x-bm",
-		GPUProductLabelKey: k8s.AMDGPUProductLabel,
-		GPUProductLabel:    "AMD_INSTINCT_MI300X",
-		GPUsPerNode:        8,
-		ReadyNodes:         2,
-	}
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{
-			LabelScheme: k8s.SchemeGeneric,
-			PoolNames:   []string{"amd-pool"},
-			Pools:       map[string]k8s.PoolCapacity{"amd-pool": amdPool},
-		}
-	})
-
-	// Emits amd.com/gpu.product-name and finds pool via job.ComputeType when K8sPool is nil.
-	selYAML, err := orc.buildNodeSelectorWithProfile(k8s.SchedulingOptions{}, orchestrator.JobDefinition{ComputeType: "AMD_INSTINCT_MI300X"}, k8s.JobProfile{CapacityCount: 8, GPUResourceName: "amd.com/gpu"})
-	if err != nil {
-		t.Fatalf("buildNodeSelectorWithProfile(AMD) err = %v", err)
-	}
-	if !strings.Contains(selYAML, "amd.com/gpu.product-name: AMD_INSTINCT_MI300X") || strings.Contains(selYAML, "nvidia.com/gpu.product") {
-		t.Errorf("AMD nodeSelector = %q, want amd.com/gpu.product-name and no nvidia label", selYAML)
-	}
-
-	// Empty GPUProductLabelKey falls back by vendor: AMD -> amd.com/gpu.product-name, Intel -> gpu.intel.com/product, unknown -> none.
-	amdNoKey := amdPool
-	amdNoKey.GPUProductLabelKey = ""
-	amdNoRes := amdNoKey
-	amdNoRes.GPUResourceName = ""
-	intelPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "gpu.intel.com/xe", GPUProductLabel: "Max_1550"}
-	customPool := k8s.PoolCapacity{IsGPU: true, GPUResourceName: "example.com/gpu", GPUProductLabel: "Custom-X1"}
-
-	for _, tc := range []struct {
-		name        string
-		profile     k8s.JobProfile
-		computeType string
-		want        map[string]string
-	}{
-		{
-			name:    "amd_pool_resource_fallback",
-			profile: k8s.JobProfile{K8sPool: &amdNoKey},
-			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
-		},
-		{
-			name:    "amd_profile_resource_fallback",
-			profile: k8s.JobProfile{K8sPool: &amdNoRes, GPUResourceName: "amd.com/gpu"},
-			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
-		},
-		{
-			name:        "amd_uppercase_computetype_fallback",
-			profile:     k8s.JobProfile{K8sPool: &amdNoRes},
-			computeType: "AMD.COM/GPU",
-			want:        map[string]string{k8s.InstanceTypeLabel: "mi300x-bm", k8s.AMDGPUProductLabel: "AMD_INSTINCT_MI300X"},
-		},
-		{
-			name:    "unknown_vendor_fails_closed",
-			profile: k8s.JobProfile{K8sPool: &amdNoRes},
-			want:    map[string]string{k8s.InstanceTypeLabel: "mi300x-bm"},
-		},
-		{
-			name:    "intel_pool_resource_fallback",
-			profile: k8s.JobProfile{K8sPool: &intelPool},
-			want:    map[string]string{k8s.IntelGPUProductLabel: "Max_1550"},
-		},
-		{
-			name:    "unrecognized_vendor_omits_product_label",
-			profile: k8s.JobProfile{K8sPool: &customPool},
-			want:    map[string]string{},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sel := map[string]string{}
-			orc.client.ApplyGenericObservedNodeSelector(sel, nil, tc.profile, tc.computeType, "", true)
-			if !maps.Equal(sel, tc.want) {
-				t.Errorf("selector = %v, want %v", sel, tc.want)
-			}
-		})
-	}
-}
-
-func TestResolveNodeSelectorAccelerator_K8sComputeTypeFallback(t *testing.T) {
-	orc := newTestOrchestrator(orchestrator.TypeK8s)
-	for _, tc := range []struct {
-		name      string
-		compute   string
-		wantLabel string
-		wantTPU   bool
-		wantGPU   bool
-	}{
-		{"tpu_shorthand_only", "v6e-4", "tpu-v6e-slice", true, false},
-		{"gke_gpu_label_only", "nvidia-h100-80gb", "nvidia-h100-80gb", false, true},
-		{"non_gke_gpu_resource_ignored", "amd.com/gpu", "", false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gotLabel, gotTPU, gotGPU, err := orc.resolveNodeSelectorAccelerator(orchestrator.JobDefinition{ComputeType: tc.compute}, k8s.JobProfile{})
-			if err != nil {
-				t.Fatalf("resolveNodeSelectorAccelerator(%q) err = %v", tc.compute, err)
-			}
-			if gotLabel != tc.wantLabel || gotTPU != tc.wantTPU || gotGPU != tc.wantGPU {
-				t.Errorf("resolveNodeSelectorAccelerator(%q) = (%q, tpu=%v, gpu=%v), want (%q, tpu=%v, gpu=%v)",
-					tc.compute, gotLabel, gotTPU, gotGPU, tc.wantLabel, tc.wantTPU, tc.wantGPU)
-			}
-		})
-	}
-}
-
-func TestGKEOrchestrator_IsGKEAndCancelHint(t *testing.T) {
-	t.Parallel()
-	g := newTestOrchestrator(orchestrator.TypeGKE)
-
-	if got, want := g.formatCancelHintInNamespace("job-a", "c1", "us-central1", "proj", "team"), "gcluster job cancel job-a --cluster c1 --location us-central1 --project proj --gke-namespace team"; got != want {
-		t.Errorf("GKE formatCancelHintInNamespace() = %q, want %q", got, want)
-	}
-	k8sOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) { o.client.KubeContext = "kind-dev" })
-	if got, want := k8sOrc.formatCancelHintInNamespace("job-a", "", "ignored-loc", "ignored-proj", "team"), "gcluster job cancel job-a --cluster kind-dev --gke-namespace team"; got != want {
-		t.Errorf("K8s formatCancelHintInNamespace() = %q, want %q", got, want)
-	}
-	if !g.isGKE("") {
-		t.Error("detected GKE isGKE(\"\") = false, want true")
-	}
-	if k8sOrc.isGKE("proj") {
-		t.Error("detected K8s isGKE(\"proj\") = true, want false")
-	}
-	unset := NewGKEOrchestrator()
-	if unset.isGKE("") || !unset.isGKE("proj") {
-		t.Error("programmatic GKE isGKE should require a project")
-	}
-}
-
-func seedClusterAPICachesForTest(orc *GKEOrchestrator) {
+func seedClusterAPICachesForTest(t *testing.T, orc *GKEOrchestrator) {
+	t.Helper()
 	orc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice}
-	orc.kueueAPIVer = "v1beta1"
-	orc.kueueTopologyAPIVer = "v1alpha1"
-	orc.localQueueClusterQueues = map[string]string{"ns/lq": "cq"}
+	orc.client.SetLocalQueueClusterQueue("ns", "lq", "cq")
+	seedKC := &k8stest.MockKubeClient{
+		ListFunc: func(gvr schema.GroupVersionResource, _, _, _ string) ([]unstructured.Unstructured, error) {
+			if gvr.Version == k8s.KueueAPIVersion {
+				return nil, apierrors.NewNotFound(gvr.GroupResource(), "")
+			}
+			return []unstructured.Unstructured{
+				{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}}},
+			}, nil
+		},
+	}
+	if _, err := orc.client.ListResourceFlavorsCached(seedKC); err != nil {
+		t.Fatalf("seedClusterAPICachesForTest ListResourceFlavorsCached() err = %v", err)
+	}
+	if orc.client.ResolvedKueueAPIVersion() != "v1beta1" {
+		t.Fatalf("seedClusterAPICachesForTest kueueAPIVer = %q, want v1beta1", orc.client.ResolvedKueueAPIVersion())
+	}
+	if orc.client.CachedResourceFlavorObject("pathways-flavor") == nil {
+		t.Fatalf("seedClusterAPICachesForTest did not seed pathways-flavor")
+	}
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x2:default:q": true}
 	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
 	orc.topologyCache = map[string]cachedTopology{"tpu7x:2x2x2:tpu7x-standard-4t:default:q": {topology: "2x2x2", isDynamicSlicing: true}}
 	orc.discoveredTopologiesCache = map[string]map[string]bool{"a:b": {"2x2": true}}
 	orc.slicingTopologiesChecked = true
+	orc.slicingTopologiesDetected = true
 	orc.sliceAdmissionCheckChecked = true
 	orc.sliceAdmissionCheckDetected = true
 	orc.sliceAdmissionChecks = map[string]bool{"slice-ac": true}
-	orc.resourceFlavorsCached = true
-	orc.resourceFlavors = []unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}}}}
 }
 
 func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step string) {
@@ -6541,24 +3393,25 @@ func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step stri
 		ok   bool
 	}{
 		{"inventory", orc.client.Inventory == nil},
-		{"kueueAPIVer", orc.kueueAPIVer == ""},
-		{"kueueTopologyAPIVer", orc.kueueTopologyAPIVer == ""},
-		{"localQueueClusterQueues", len(orc.localQueueClusterQueues) == 0},
+		{"kueueAPIVer", orc.client.ResolvedKueueAPIVersion() == k8s.KueueAPIVersion},
 		{"discoveredTopologiesCache", len(orc.discoveredTopologiesCache) == 0},
 		{"dynamicSlicingCache", len(orc.dynamicSlicingCache) == 0},
 		{"staticSlicingCache", len(orc.staticSlicingCache) == 0},
 		{"topologyCache", len(orc.topologyCache) == 0},
 		{"slicingTopologiesChecked", !orc.slicingTopologiesChecked},
+		{"slicingTopologiesDetected", !orc.slicingTopologiesDetected},
 		{"sliceAdmissionCheckChecked", !orc.sliceAdmissionCheckChecked},
 		{"sliceAdmissionCheckDetected", !orc.sliceAdmissionCheckDetected},
 		{"sliceAdmissionChecks", len(orc.sliceAdmissionChecks) == 0},
-		{"resourceFlavorsCached", !orc.resourceFlavorsCached},
-		{"resourceFlavors", len(orc.resourceFlavors) == 0},
+		{"resourceFlavors", orc.client.CachedResourceFlavorObject("pathways-flavor") == nil},
 	}
 	for _, c := range cleared {
 		if !c.ok {
 			t.Fatalf("%s did not clear cluster API cache %s", step, c.name)
 		}
+	}
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("lq", "ns"); err == nil {
+		t.Fatalf("%s did not clear localQueueClusterQueues cache (returned %q)", step, cq)
 	}
 }
 
@@ -6566,17 +3419,17 @@ func TestSetKubeClientAndSetDynamicClientClearGKECaches(t *testing.T) {
 	t.Parallel()
 	orc := NewGKEOrchestrator()
 
-	seedClusterAPICachesForTest(orc)
+	seedClusterAPICachesForTest(t, orc)
 	orc.SetKubeClient(&k8stest.MockKubeClient{})
 	assertClusterAPICachesCleared(t, orc, "SetKubeClient(custom)")
 
-	seedClusterAPICachesForTest(orc)
-	orc.SetDynamicClient(&k8stest.StubDynClient{ID: "a"})
-	assertClusterAPICachesCleared(t, orc, "SetDynamicClient")
+	seedClusterAPICachesForTest(t, orc)
+	orc.setDynamicClient(&k8stest.MockDynamicClient{})
+	assertClusterAPICachesCleared(t, orc, "setDynamicClient")
 
 	// ResetClusterContextCaches clears both cluster API caches and resourcePolicyCache.
-	seedClusterAPICachesForTest(orc)
-	orc.setResourcePolicyCache("pol", resourcePolicyCacheEntry{policy: &GCEWorkloadPolicy{Name: "pol"}})
+	seedClusterAPICachesForTest(t, orc)
+	orc.setResourcePolicyCache("pol", resourcePolicyCacheEntry{policy: &gceWorkloadPolicy{Type: "HIGH_THROUGHPUT"}})
 	orc.resetClusterContextCaches()
 	assertClusterAPICachesCleared(t, orc, "ResetClusterContextCaches")
 	if len(orc.resourcePolicyCache) != 0 {
@@ -6584,373 +3437,281 @@ func TestSetKubeClientAndSetDynamicClientClearGKECaches(t *testing.T) {
 	}
 }
 
-func TestResetSubmissionSessionClearsBaseAddonPlan(t *testing.T) {
-	t.Parallel()
-	orc := newTestOrchestrator("", func(o *GKEOrchestrator) {
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
-	})
-	orc.resetSubmissionSession()
-	if orc.client.Addons != (k8s.AddonPlan{}) {
-		t.Errorf("Addons after resetSubmissionSession = %+v, want zero", orc.client.Addons)
-	}
-}
+func TestGetJobLogs_SkipsTPUSliceProbeInGKEMode(t *testing.T) {
+	// Even with GCLUSTER_LABEL_SCHEME=tpu-slice set, GKE mode must never probe the
+	// TPU Slice API or emit TPU slice diagnostics when fetching logs for pending pods.
+	t.Setenv("GCLUSTER_LABEL_SCHEME", "tpu-slice")
 
-func TestResolveAndValidateTPUSlices_Tier3DuplicatePipeAndProfileIsTPU(t *testing.T) {
-	inv := &k8s.Inventory{
-		LabelScheme: k8s.SchemeTPUSlice,
-		Slices: []k8s.SliceInfo{
-			{Name: "ready-slice", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, NodesPerSlice: 1, ChipsPerNode: 4},
-			{Name: "ready-slice-2", TPUType: "tpu7x", Topology: "2x2x1", Ready: true, NodesPerSlice: 1, ChipsPerNode: 4},
-		},
-	}
-	orc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = inv
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	})
-
-	dupJob := orchestrator.JobDefinition{
-		ComputeType:    "tpu7x-standard-4t",
-		NumSlices:      1,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice|ready-slice"},
-	}
-	if _, _, _, err := orc.client.ResolveK8sHardwareRequirements(&dupJob); err != nil {
-		t.Fatalf("duplicate pipe-delimited single slice should deduplicate via parseAffinityValues, got err = %v", err)
-	}
-	if dupJob.Topology != "2x2x1" || dupJob.NodesPerSlice != 1 {
-		t.Errorf("dupJob resolved (Topology=%q, NodesPerSlice=%d), want (2x2x1, 1)", dupJob.Topology, dupJob.NodesPerSlice)
-	}
-
-	multiJob := orchestrator.JobDefinition{
-		ComputeType:    "tpu7x-standard-4t",
-		NumSlices:      1,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice|ready-slice-2"},
-	}
-	if _, _, _, err := orc.client.ResolveK8sHardwareRequirements(&multiJob); err == nil || !strings.Contains(err.Error(), "cannot target multiple TPU slices") {
-		t.Fatalf("distinct pipe-delimited slices in Tier-3 err = %v, want multi-slice rejection", err)
-	}
-
-	emptyElemJob := orchestrator.JobDefinition{
-		ComputeType:    "tpu7x-standard-4t",
-		NumSlices:      1,
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "ready-slice|"},
-	}
-	if _, _, _, err := orc.client.ResolveK8sHardwareRequirements(&emptyElemJob); err == nil || !strings.Contains(err.Error(), "empty element") {
-		t.Fatalf("trailing pipe slice constraint err = %v, want empty element error", err)
-	}
-
-	// Verify validatePostHardwareChecks honors profile.IsTPU directly without re-scanning pools.
-	gkeSchemeOrc := newTestOrchestrator(orchestrator.TypeK8s, func(o *GKEOrchestrator) {
-		o.submissionSession = submissionSession{}
-		o.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE}
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: false}
-	})
-	customHostJob := orchestrator.JobDefinition{
-		MachineType:    "bm-host",
-		NodesPerSlice:  2,
-		NumSlices:      1,
-		DryRunManifest: "/tmp/out.yaml",
-	}
-	if err := gkeSchemeOrc.validatePostHardwareChecks(gkeSchemeOrc.newStorageManager(), &customHostJob, k8s.JobProfile{IsTPU: true}); err == nil || !strings.Contains(err.Error(), k8s.GKENodePoolLabel) {
-		t.Errorf("validatePostHardwareChecks(IsTPU=true on bm-host) err = %v, want GKE nodepool pinning error", err)
-	}
-	if err := gkeSchemeOrc.validatePostHardwareChecks(gkeSchemeOrc.newStorageManager(), &customHostJob, k8s.JobProfile{IsTPU: false}); err != nil {
-		t.Errorf("validatePostHardwareChecks(IsTPU=false on bm-host) unexpected err = %v", err)
-	}
-}
-
-func TestGetJobLogs_TPUSliceReadinessDiagnostics(t *testing.T) {
-	t.Run("unscheduled_pods_surface_slice_capacity_wait_and_events", func(t *testing.T) {
-		sliceJSON := `{"items":[{"metadata":{"name":"wait-job-main-job-0","labels":{"tpu.google.com/owner-name":"wait-job","tpu.google.com/owner-namespace":"ml"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated","message":"waiting for partition"}]}}]}`
-		eventsJSON := mustMarshalEventList(t, corev1.Event{
-			InvolvedObject: corev1.ObjectReference{Name: "wait-job-main-job-0"},
-			Type:           "Normal",
-			Reason:         "Scheduling",
-			Message:        "Waiting for slice partition",
-		})
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=wait-job -o jsonpath=":                             {{ExitCode: 0, Stdout: "wait-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
-			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":                                          {{ExitCode: 0, Stdout: ""}},
-			"kubectl get " + k8s.TPUSliceResource + " -o json " + k8s.KubectlReadTimeout:                                 {{ExitCode: 0, Stdout: sliceJSON}},
-			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + k8s.KubectlReadTimeout: {{ExitCode: 0, Stdout: eventsJSON}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "tpu-slice-ctx"
-
-		msg := orc.checkUnscheduledPods("ml", "wait-job", false)
-		for _, want := range []string{"wait-job-0 (Unschedulable:", "waiting for TPU capacity / gang completion", "Ready=False reason=NotCreated: waiting for partition", "Waiting for slice partition"} {
-			if !strings.Contains(msg, want) {
-				t.Errorf("checkUnscheduledPods() missing %q:\n%s", want, msg)
-			}
-		}
-	})
-
-	t.Run("trailing_tabs_pending_pod_and_terminal_failed_pod", func(t *testing.T) {
-		pendingSliceJSON := `{"items":[{"metadata":{"name":"mix-job-main-job-0","labels":{"tpu.google.com/owner-name":"mix-job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion:                                                     {{ExitCode: 0, Stdout: "{}"}},
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=mix-job -o jsonpath=":                              {{ExitCode: 0, Stdout: "mix-job-0\tRunning\tTrue\t\t\nmix-job-1\tPending\t\t\t\n"}},
-			"kubectl get " + k8s.TPUSliceResource + " -o json " + k8s.KubectlReadTimeout:                                 {{ExitCode: 0, Stdout: pendingSliceJSON}},
-			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + k8s.KubectlReadTimeout: {{ExitCode: 0, Stdout: `{"items":[]}`}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "tpu-slice-ctx"
-
-		if msg := orc.checkUnscheduledPods("ml", "mix-job", false); !strings.Contains(msg, "mix-job-main-job-0") {
-			t.Errorf("mixed Running + Pending(empty PodScheduled) must surface pending slice diagnostics, got %q", msg)
-		}
-
-		// Terminal Failed pod with unset PodScheduled must NOT query slices or emit bogus waiting diagnostics.
-		failExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=fail-job -o jsonpath=": {{ExitCode: 0, Stdout: "fail-job-0\tFailed\t\t\t\n"}},
-		})
-		failOrc := newTestGKEOrchestrator(failExec)
-		setTestMode(failOrc, orchestrator.TypeK8s)
-		failOrc.client.KubeContext = "tpu-slice-ctx"
-		if msg := failOrc.checkUnscheduledPods("ml", "fail-job", false); msg != "" {
-			t.Errorf("checkUnscheduledPods(Failed pod with unset PodScheduled) = %q, want empty", msg)
-		}
-		if len(failExec.Calls) != 1 {
-			t.Errorf("terminal Failed pod must issue 0 slice queries, got %v", failExec.Calls)
-		}
-
-		// Scheduled pod pulling an image (Pending + PodScheduled=True) must NOT query slices or emit unscheduled warnings.
-		pullExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=pull-job -o jsonpath=": {{ExitCode: 0, Stdout: "pull-job-0\tPending\tTrue\t\t\n"}},
-		})
-		pullOrc := newTestGKEOrchestrator(pullExec)
-		setTestMode(pullOrc, orchestrator.TypeK8s)
-		pullOrc.client.KubeContext = "tpu-slice-ctx"
-		if msg := pullOrc.checkUnscheduledPods("ml", "pull-job", false); msg != "" {
-			t.Errorf("checkUnscheduledPods(Pending + PodScheduled=True) = %q, want empty", msg)
-		}
-		if len(pullExec.Calls) != 1 {
-			t.Errorf("scheduled image-pulling pod must issue 0 slice queries, got %v", pullExec.Calls)
-		}
-	})
-
-	t.Run("wait_for_job_pods_logs_and_times_out_with_pending_slice_diagnostics", func(t *testing.T) {
-		origInterval := logsRetryInterval
-		logsRetryInterval = time.Millisecond
-		t.Cleanup(func() { logsRetryInterval = origInterval })
-
-		sliceJSON := `{"items":[{"metadata":{"name":"pending-job-main-job-0","labels":{"tpu.google.com/owner-name":"pending-job-main-job-0","tpu.google.com/owner-namespace":"ml","tpu.google.com/owner-kind":"Job"}},"spec":{"type":"tpu7x","topology":"2x2x2"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"NotCreated"}]}}]}`
-		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
-		jobSetPolls := make([]shell.CommandResult, logsMaxAttempts)
-		for i := range jobSetPolls {
-			jobSetPolls[i] = shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 2\tworkload-container\n"}
-		}
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=pending-job": emptyPods,
-			"kubectl get jobsets.jobset.x-k8s.io pending-job -n ml":                jobSetPolls,
-			"kubectl get --raw /apis/" + k8s.TPUSliceAPIGroupVersion:               {{ExitCode: 0, Stdout: "{}"}},
-			"kubectl get " + k8s.TPUSliceResource + " -o json " + k8s.KubectlReadTimeout: {
-				{ExitCode: 0, Stdout: sliceJSON},
-				{ExitCode: 0, Stdout: sliceJSON},
-			},
-			"kubectl get events -n default --field-selector=involvedObject.kind=Slice -o json " + k8s.KubectlReadTimeout: {
-				{ExitCode: 0, Stdout: `{"items":[]}`},
-				{ExitCode: 0, Stdout: `{"items":[]}`},
-			},
-		})
-		readLogs, restore := logging.CaptureForTesting(t)
-		defer restore()
-
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeK8s)
-		orc.client.KubeContext = "tpu-slice-ctx"
-		orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
-
-		_, _, _, err := orc.waitForJobPods("ml", "pending-job")
-		infoLogs, errLogs := readLogs()
-		restore()
-
-		if err == nil || !strings.Contains(err.Error(), "TPU slice provisioning is still pending") || !strings.Contains(err.Error(), "pending-job-main-job-0") {
-			t.Fatalf("waitForJobPods() err = %v, want pending slice timeout error", err)
-		}
-		if !strings.Contains(infoLogs+errLogs, "Waiting for job 'pending-job' TPU slice(s) to become ready") {
-			t.Errorf("expected initial pending-slice wait log, got:\n%s\n%s", infoLogs, errLogs)
-		}
-	})
-}
-
-func TestGKEWaitForJobPods_SkipsTPUSliceProbeInGKEMode(t *testing.T) {
-	// Even if GCLUSTER_LABEL_SCHEME=tpu-slice is set, GKE mode must never probe the
-	// TPU Slice API or emit TPU slice diagnostics in checkUnscheduledPods or waitForJobPods.
-	t.Setenv(k8s.LabelSchemeEnvVar, "tpu-slice")
-
-	t.Run("checkUnscheduledPods", func(t *testing.T) {
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=gke-job -o jsonpath=": {{ExitCode: 0, Stdout: "gke-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
-			"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":             {{ExitCode: 0, Stdout: ""}},
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeGKE)
-		orc.client.SetContext("gke_proj_us-central1_cluster")
-
-		msg := orc.checkUnscheduledPods("ml", "gke-job", false)
-		if !strings.Contains(msg, "gke-job-0 (Unschedulable:") {
-			t.Errorf("checkUnscheduledPods() = %q, want pod unschedulable diagnostics", msg)
-		}
-		if strings.Contains(msg, "TPU slice") || strings.Contains(msg, "waiting for TPU capacity") {
-			t.Errorf("GKE mode must not emit TPU slice diagnostics, got:\n%s", msg)
-		}
-		for _, call := range mockExec.Calls {
-			if strings.Contains(call, k8s.TPUSliceAPIGroupVersion) || strings.Contains(call, k8s.TPUSliceResource) {
-				t.Errorf("GKE mode unexpectedly queried TPU Slice API: %s", call)
-			}
-		}
-	})
-
-	t.Run("waitForJobPods", func(t *testing.T) {
-		origInterval := logsRetryInterval
-		logsRetryInterval = time.Millisecond
-		t.Cleanup(func() { logsRetryInterval = origInterval })
-
-		emptyPods := make([]shell.CommandResult, logsMaxAttempts)
-		jobSetPolls := make([]shell.CommandResult, logsMaxAttempts)
-		for i := range jobSetPolls {
-			jobSetPolls[i] = shell.CommandResult{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 2\tworkload-container\n"}
-		}
-		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=gke-pending": emptyPods,
-			"kubectl get jobsets.jobset.x-k8s.io gke-pending -n ml":                jobSetPolls,
-		})
-		orc := newTestGKEOrchestrator(mockExec)
-		setTestMode(orc, orchestrator.TypeGKE)
-		orc.client.SetContext("gke_proj_us-central1_cluster")
-		orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
-
-		_, _, _, err := orc.waitForJobPods("ml", "gke-pending")
-		if err == nil {
-			t.Fatal("waitForJobPods() = nil, want timeout error")
-		}
-		if strings.Contains(err.Error(), "TPU slice") {
-			t.Errorf("GKE mode must not report TPU slice error, got: %v", err)
-		}
-		for _, call := range mockExec.Calls {
-			if strings.Contains(call, k8s.TPUSliceAPIGroupVersion) || strings.Contains(call, k8s.TPUSliceResource) {
-				t.Errorf("GKE mode unexpectedly queried TPU Slice API: %s", call)
-			}
-		}
-	})
-}
-
-func TestSubmitJob_TypeK8sMultiSliceDryRun(t *testing.T) {
-	orc, mockExec := makeTPUSliceK8sSubmitOrchestrator(t, false)
-	outPath := filepath.Join(t.TempDir(), "multislice.yaml")
-	err := orc.SubmitJob(orchestrator.JobDefinition{
-		WorkloadName:          "ms-job",
-		ClusterName:           "tpu-slice-cluster",
-		GKENamespace:          "ml-ns",
-		Topology:              "2x2x1",
-		ImageName:             "registry.local/jax:v1",
-		CommandToRun:          "python3 train.py",
-		NumSlices:             2,
-		UseParallelContainers: true,
-		DryRunManifest:        outPath,
-	})
-	if err != nil {
-		t.Fatalf("SubmitJob(multi-slice) err = %v", err)
-	}
-	assertZeroGCloudOrKueueSlicingCalls(t, mockExec.Calls)
-	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	js := parseRenderedJobSet(t, string(raw))
-	if js.Labels[k8s.TPUSlicePrefixLabel] != "ms-job" {
-		t.Errorf("multi-slice JobSet labels = %v, want %s=ms-job", js.Labels, k8s.TPUSlicePrefixLabel)
-	}
-	podTmpl := js.Spec.ReplicatedJobs[0].Template.Spec.Template
-	if podTmpl.Labels[k8s.TPUSliceTopologyLabel] != "2x2x1" || podTmpl.Labels[k8s.TPUSliceTypeLabel] != "tpu7x" {
-		t.Errorf("multi-slice pod labels = %v, want type=tpu7x topology=2x2x1", podTmpl.Labels)
-	}
-	if _, hasPrefix := podTmpl.Labels[k8s.TPUSlicePrefixLabel]; hasPrefix {
-		t.Errorf("multi-slice pod must not set %s: %v", k8s.TPUSlicePrefixLabel, podTmpl.Labels)
-	}
-	if podTmpl.Spec.SchedulerName != k8s.TPUSliceSchedulerName {
-		t.Errorf("multi-slice schedulerName = %q, want %q", podTmpl.Spec.SchedulerName, k8s.TPUSliceSchedulerName)
-	}
-	if podTmpl.Annotations[k8s.TPUNumSlicesAnnotation] != "2" || podTmpl.Annotations[k8s.TPUSliceGroupNameAnnotation] != "ms-job" {
-		t.Errorf("multi-slice annotations = %v, want num-slices=2 slice-group-name=ms-job", podTmpl.Annotations)
-	}
-	if len(podTmpl.Spec.Containers) != 1 || len(podTmpl.Spec.Containers[0].Ports) != 1 || podTmpl.Spec.Containers[0].Ports[0].ContainerPort != 8471 {
-		t.Errorf("expected 1 container with port 8471 in TypeK8s mode, got %+v", podTmpl.Spec.Containers)
-	}
-}
-
-func TestDiscoverK8sInventory_NodeConstraintInvariant(t *testing.T) {
-	t.Setenv(k8s.LabelSchemeEnvVar, "")
-
-	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/slice.tpu.google.com --request-timeout=10s": {{ExitCode: 1, Stderr: "Error from server (NotFound): 404 page not found"}},
+		"gcloud container clusters get-credentials my-cluster --location us-central1 --project my-project": {{ExitCode: 0}},
+		"kubectl get jobsets.jobset.x-k8s.io gke-job -n ml":                                                {{ExitCode: 0, Stdout: "\tFalse\tmain-job\n1 1\tworkload-container\n"}},
+		"kubectl get pods -n ml -l jobset.sigs.k8s.io/jobset-name=gke-job -o jsonpath=":                    {{ExitCode: 0, Stdout: "workload-container\n"}, {ExitCode: 0, Stdout: "gke-job-0\tPending\tFalse\tUnschedulable\t0/2 nodes match\n"}},
+		"kubectl logs -n ml -l jobset.sigs.k8s.io/jobset-name=gke-job":                                     {{ExitCode: 0, Stdout: ""}},
+		"kubectl get events -n ml --field-selector=involvedObject.kind=Pod":                                {{ExitCode: 0, Stdout: ""}},
 	})
 	orc := newTestGKEOrchestrator(mockExec)
-	orc.client.KubeContext = "generic-ctx"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		ListErrs: map[string]error{"nodes": forbidden},
+
+	logs, err := orc.GetJobLogs("gke-job", orchestrator.LogsOptions{
+		ClusterName:     "my-cluster",
+		ClusterLocation: "us-central1",
+		ProjectID:       "my-project",
+		GKENamespace:    "ml",
+	})
+	if err != nil {
+		t.Fatalf("GetJobLogs() unexpected error: %v", err)
 	}
+	if !strings.Contains(logs, "gke-job-0 (Unschedulable:") {
+		t.Errorf("GetJobLogs() = %q, want pod unschedulable diagnostics", logs)
+	}
+	if strings.Contains(logs, "TPU slice") || strings.Contains(logs, "waiting for TPU capacity") {
+		t.Errorf("GKE mode must not emit TPU slice diagnostics, got:\n%s", logs)
+	}
+	for _, call := range mockExec.Calls {
+		if strings.Contains(call, "slice.tpu.google.com") {
+			t.Errorf("GKE mode unexpectedly queried TPU Slice API: %s", call)
+		}
+	}
+}
+
+func TestProvider_RegisterAndNewDetectedOrchestrator(t *testing.T) {
+	t.Parallel()
+	RegisterProviders()
+
+	rawOrc, err := orchestrator.NewJobOrchestrator(orchestrator.Detection{
+		Type:        orchestrator.TypeGKE,
+		KubeContext: "gke_proj_us-central1_c1",
+		ClusterName: "c1",
+	})
+	if err != nil {
+		t.Fatalf("NewJobOrchestrator(TypeGKE) err = %v", err)
+	}
+	g, ok := rawOrc.(*GKEOrchestrator)
+	if !ok {
+		t.Fatalf("NewJobOrchestrator(TypeGKE) returned %T, want *GKEOrchestrator", rawOrc)
+	}
+	if g.client.ContextResolver == nil {
+		t.Error("detected GKEOrchestrator.client.ContextResolver = nil, want resolveGKEContext")
+	}
+	if g.client.EnableTPUSliceProbe {
+		t.Error("detected GKEOrchestrator.client.EnableTPUSliceProbe = true, want false")
+	}
+	if g.client.Guidance.ClusterKind != "GKE cluster" {
+		t.Errorf("Guidance.ClusterKind = %q, want %q", g.client.Guidance.ClusterKind, "GKE cluster")
+	}
+	if got, want := g.client.FormatCancelCommand("job-a", "c1", "us-central1", "proj", "team"), "gcluster job cancel job-a --cluster c1 --location us-central1 --project proj --gke-namespace team"; got != want {
+		t.Errorf("GKE FormatCancelCommand() = %q, want %q", got, want)
+	}
+}
+
+func TestGKEGuidanceFormatters(t *testing.T) {
+	t.Parallel()
+	gd := gkeGuidance()
+
+	if got, want := gd.CancelCommand("my-job", "my-cluster", "us-central1", "my-proj", "ml"),
+		"gcluster job cancel my-job --cluster my-cluster --location us-central1 --project my-proj --gke-namespace ml"; got != want {
+		t.Errorf("CancelCommand() = %q, want %q", got, want)
+	}
+	if got, want := gd.CancelCommand("my-job", "", "", "", ""),
+		"gcluster job cancel my-job"; got != want {
+		t.Errorf("CancelCommand(minimal) = %q, want %q", got, want)
+	}
+
+	url := gd.WorkloadConsoleURL("my-cluster", "us-central1", "my-proj", "ml", "my-job")
+	if !strings.Contains(url, "console.cloud.google.com/kubernetes/workload/gke/us-central1/my-cluster/details/my-job?project=my-proj") {
+		t.Errorf("WorkloadConsoleURL() = %q, want GKE workload console URL", url)
+	}
+
+	opts := orchestrator.LogsOptions{ClusterName: "my-cluster", ClusterLocation: "us-central1", ProjectID: "my-proj"}
+	notice := gd.MainOnlyLogsNotice("my-job", "ml", opts, 12, 12, false)
+	if !strings.Contains(notice, "12 pods") || !strings.Contains(notice, "console.cloud.google.com") {
+		t.Errorf("MainOnlyLogsNotice() = %q, want pod count and Cloud Console URL", notice)
+	}
+
+	tooManyErr := gd.TooManyLogStreamsError("my-job", "ml", opts, 25, 25, false)
+	if tooManyErr == nil || !strings.Contains(tooManyErr.Error(), "25 pods") || !strings.Contains(tooManyErr.Error(), "console.cloud.google.com") {
+		t.Errorf("TooManyLogStreamsError() = %v, want pod count and Cloud Console URL", tooManyErr)
+	}
+}
+
+const burstableJobSetManifest = `apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: policy-test
+spec:
+  replicatedJobs:
+  - name: pathways-head
+    replicas: 1
+    template:
+      spec:
+        template:
+          spec:
+            containers:
+            - name: pathways-rm
+              image: img:v1
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 8Gi
+            - name: pathways-proxy
+              image: img:v1
+              resources:
+                requests:
+                  cpu: "8"
+                  memory: 32Gi
+`
+
+func assertAppliedJobSets(t *testing.T, applied []k8stest.AppliedObject, wantCount int, wantNS, wantName string) {
+	t.Helper()
+	if len(applied) != wantCount {
+		t.Fatalf("expected %d in-process apply calls after warning-only preflight, got %d", wantCount, len(applied))
+	}
+	for i, a := range applied {
+		if a.Namespace != wantNS || a.GVR != k8s.JobSetGVR || a.Object.GetName() != wantName {
+			t.Errorf("applied[%d] = (ns=%q, gvr=%v, name=%q), want (%q, jobSetGVR, %q)", i, a.Namespace, a.GVR, a.Object.GetName(), wantNS, wantName)
+		}
+	}
+}
+
+func TestApplyManifest_NamespacePolicyPreflightPathways(t *testing.T) {
+	setupMockMachineConfig(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	job := orchestrator.JobDefinition{
-		ComputeType:    "tpu7x",
-		NodeConstraint: map[string]string{k8s.TPUSliceNameLabel: "some-slice"},
+		WorkloadName:              "pw-policy",
+		CommandToRun:              "python3 train.py",
+		ComputeType:               "v6e-8",
+		MachineType:               "ct6e-standard-4t",
+		Topology:                  "2x4",
+		ClusterLocation:           "us-central1-a",
+		NumSlices:                 1,
+		NodesPerSlice:             2,
+		IsPathwaysJob:             true,
+		ImagePullSecretsSpecified: true,
+		Pathways: orchestrator.PathwaysJobDefinition{
+			GCSLocation:  "gs://bkt/pw",
+			HeadNodePool: "cpu-np",
+		},
 	}
-	sm := orc.newStorageManager()
-	if err := orc.validateSubmitLocalPreflight(sm, job); err != nil {
-		t.Fatalf("validateSubmitLocalPreflight failed: %v", err)
+	mockExec := k8stest.NewMockExecutor(nil)
+	kc := &k8stest.MockKubeClient{
+		Namespace: "ml-ns",
+		Objects: map[string][]unstructured.Unstructured{
+			"resourcequotas": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"unscoped-q"},"spec":{"hard":{"limits.memory":"100Gi"}}}]}`),
+		},
 	}
-	inv, err := orc.DiscoverK8sInventory()
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.KubeClient = kc
+	orc.client.Namespace = "ml-ns"
+	orc.machineCapCache["ct6e-standard-4t:us-central1-a"] = machineTypeCap{GuestCpus: 180, MemoryMb: 737280}
+	manifest, err := orc.generatePathwaysManifest(job, "test-image:latest", k8s.JobProfile{CapacityCount: 4}, false, false)
 	if err != nil {
-		t.Fatalf("DiscoverK8sInventory failed: %v", err)
+		t.Fatalf("generatePathwaysManifest: %v", err)
 	}
-	if !inv.ExplicitMode || inv.LabelScheme != k8s.SchemeGeneric {
-		t.Fatalf("got ExplicitMode=%v LabelScheme=%q, want (true, generic)", inv.ExplicitMode, inv.LabelScheme)
+
+	snap1, restore1 := logging.CaptureForTesting(t)
+	if err := orc.applyManifest(manifest, "", job.WorkloadName); err != nil {
+		restore1()
+		t.Fatalf("unscoped quota applyManifest() unexpected err: %v", err)
 	}
-	if orc.client.Inventory != inv {
-		t.Errorf("orc.inventory did not cache discovered inventory")
+	_, warn1 := snap1()
+	restore1()
+	if !strings.Contains(warn1, "pathways-proxy") || !strings.Contains(warn1, "pathways-worker") {
+		t.Errorf("unscoped quota warnings = %q, want both pathways-proxy and pathways-worker", warn1)
 	}
-	mockExec.AssertAllKubectlPinned(t, "generic-ctx")
-	if len(mockExec.Timeouts) != 1 {
-		t.Errorf("timeouts = %v, want the single bounded API group probe", mockExec.Timeouts)
+
+	kc.Objects["resourcequotas"] = testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"nb-q"},"spec":{"scopes":["NotBestEffort"],"hard":{"limits.memory":"100Gi"}}}]}`)
+	snap2, restore2 := logging.CaptureForTesting(t)
+	if err := orc.applyManifest(manifest, "", job.WorkloadName); err != nil {
+		restore2()
+		t.Fatalf("NotBestEffort quota applyManifest() unexpected err: %v", err)
+	}
+	_, warn2 := snap2()
+	restore2()
+	if !strings.Contains(warn2, "pathways-proxy") || strings.Contains(warn2, "pathways-worker") {
+		t.Errorf("NotBestEffort quota warnings = %q, want head containers without BestEffort pathways-worker", warn2)
+	}
+	assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", job.WorkloadName)
+	if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
+		t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
 	}
 }
 
-func TestDiscoverK8sInventory_TPUSliceExplicitModeAndCacheInvalidation(t *testing.T) {
-	t.Setenv(k8s.LabelSchemeEnvVar, "")
+func TestApplyManifest_NamespacePolicyPreflightCPUAndDryRun(t *testing.T) {
+	setupMockMachineConfig(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
-	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, "", errors.New("forbidden"))
-	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl get --raw /apis/slice.tpu.google.com --request-timeout=10s": {{ExitCode: 0, Stdout: "{}"}},
+	t.Run("rendered fractional CPU manifest warns on tight and burst-capping LimitRanges and proceeds to in-process apply", func(t *testing.T) {
+		opts := k8s.ManifestOptions{
+			WorkloadName:    "cpu-policy",
+			FullImageName:   "test-image:latest",
+			CommandToRun:    "python3 app.py",
+			ComputeType:     "n2d-standard-64",
+			MachineType:     "n2d-standard-64",
+			ClusterLocation: "us-central1-a",
+			NumSlices:       1,
+			NodesPerSlice:   1,
+			CPURequest:      "4",
+			MemoryRequest:   "16Gi",
+		}
+		mockExec := k8stest.NewMockExecutor(nil)
+		kc := &k8stest.MockKubeClient{
+			Namespace: "ml-ns",
+			Objects: map[string][]unstructured.Unstructured{
+				"limitranges": testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"tight-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"8Gi"}}]}}]}`),
+			},
+		}
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.client.KubeClient = kc
+		orc.client.Namespace = "ml-ns"
+		manifest, err := orc.generateGKEManifest(opts, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 64, MemoryMb: 262144})
+		if err != nil {
+			t.Fatalf("generateGKEManifest: %v", err)
+		}
+
+		snapTight, restoreTight := logging.CaptureForTesting(t)
+		if err := orc.applyManifest(manifest, "", opts.WorkloadName); err != nil {
+			restoreTight()
+			t.Fatalf("tight LimitRange applyManifest() unexpected err: %v", err)
+		}
+		_, warnTight := snapTight()
+		restoreTight()
+		if !strings.Contains(warnTight, `LimitRange "tight-lr" default memory limit (8Gi)`) {
+			t.Errorf("expected tight LimitRange warning in logs, got:\n%s", warnTight)
+		}
+
+		kc.Objects["limitranges"] = testUnstructuredListFromJSON(t, `{"items":[{"metadata":{"name":"cap-lr"},"spec":{"limits":[{"type":"Container","default":{"memory":"64Gi"}}]}}]}`)
+		snapCap, restoreCap := logging.CaptureForTesting(t)
+		if err := orc.applyManifest(manifest, "", opts.WorkloadName); err != nil {
+			restoreCap()
+			t.Fatalf("warn-only LimitRange applyManifest() unexpected err: %v", err)
+		}
+		_, warnCap := snapCap()
+		restoreCap()
+		if !strings.Contains(warnCap, "will have bursting capped at 64Gi") {
+			t.Errorf("expected burst-cap warning in logs, got:\n%s", warnCap)
+		}
+		assertAppliedJobSets(t, kc.Applied, 2, "ml-ns", opts.WorkloadName)
+		if applied := commandsWithPrefix(mockExec, "kubectl apply"); len(applied) != 0 {
+			t.Errorf("expected 0 kubectl apply subprocesses, got %v", applied)
+		}
 	})
-	orc := newTestGKEOrchestrator(mockExec)
-	orc.client.KubeContext = "tpu-slice-ctx"
-	orc.client.KubeClient = &k8stest.MockKubeClient{
-		ListErrs: map[string]error{
-			"nodes":          forbidden,
-			"slices":         forbidden,
-			"partitiontrees": forbidden,
-		},
-	}
 
-	inv, err := orc.DiscoverK8sInventory()
-	if err != nil {
-		t.Fatalf("DiscoverK8sInventory failed: %v", err)
-	}
-	if !inv.ExplicitMode || inv.LabelScheme != k8s.SchemeTPUSlice || orc.client.Inventory != inv {
-		t.Fatalf("got ExplicitMode=%v LabelScheme=%q cached=%v, want (true, tpu-slice, true)", inv.ExplicitMode, inv.LabelScheme, orc.client.Inventory == inv)
-	}
-	mockExec.AssertAllKubectlPinned(t, "tpu-slice-ctx")
-
-	setTestMode(orc, orchestrator.TypeK8s)
-	if err := orc.SubmitJob(orchestrator.JobDefinition{GKEMTCEnabled: true}); err == nil || !strings.Contains(err.Error(), "not supported in Kubernetes (k8s) mode") {
-		t.Fatalf("SubmitJob(TypeK8s MTC) err = %v, want TypeK8s unsupported error", err)
-	}
-	if orc.client.Inventory != nil {
-		t.Errorf("TypeK8s SubmitJob early return must clear cached inventory")
-	}
+	t.Run("dry-run skips cluster policy queries", func(t *testing.T) {
+		kc := &k8stest.MockKubeClient{Namespace: "ml-ns", ListCounts: map[string]int{}}
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		orc.client.KubeClient = kc
+		orc.client.Namespace = "ml-ns"
+		outPath := filepath.Join(t.TempDir(), "out.yaml")
+		if err := orc.applyManifest(burstableJobSetManifest, outPath, "policy-test"); err != nil {
+			t.Fatalf("applyManifest(dry-run) unexpected err: %v", err)
+		}
+		if len(mockExec.Calls) != 0 || len(kc.ListCounts) != 0 {
+			t.Errorf("expected 0 cluster calls on dry-run, got exec=%v kc=%v", mockExec.Calls, kc.ListCounts)
+		}
+	})
 }

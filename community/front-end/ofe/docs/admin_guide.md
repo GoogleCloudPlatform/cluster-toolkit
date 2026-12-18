@@ -811,6 +811,33 @@ filesystem's blueprint would also still lack the state backend, and starting
 it would keep its state on the service machine's disk. Delete such a resource
 in the portal and create it again.
 
+### Migrating an existing TKFE deployment to per-cluster C2 topics and scoped IAM
+
+Deployments created before per-cluster C2 command topics and IAM-conditioned
+control-bucket access remain on the legacy shared `<deployment>` Pub/Sub topic
+and broad service-account bindings until migrated. Because TKFE has no in-place
+upgrade command, copying only the web application code and bucket files leaves
+existing clusters on the legacy topic and root C2 daemon. To complete the
+security upgrade on an existing deployment:
+
+1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
+   **before** restarting the updated web application so Terraform owns
+   `<deployment>-c2resp` cleanly.
+2. Delete the legacy shared `<deployment>` Pub/Sub topic (along with its
+   publisher bindings) once clusters are ready to migrate; TKFE logs a
+   `CRITICAL` warning on startup while that topic still exists.
+3. Revoke any legacy unconditional `roles/storage.objectAdmin` /
+   `roles/storage.objectViewer` bindings on the control bucket for pre-existing
+   cluster service accounts and remove project-level `storage.objectAdmin`,
+   `pubsub.admin`, `iam.serviceAccountAdmin`, and
+   `resourcemanager.projectIamAdmin` grants from old cluster controller service
+   accounts.
+4. Recreate existing clusters (recommended) or reconfigure and reboot each
+   cluster so the updated `hpc_login_service_account`, conditioned control-bucket
+   bindings, `ghpcfe-install` user, and per-cluster command topic/subscription
+   take effect. See [ClusterCommandControl.md](ClusterCommandControl.md) for
+   details.
+
 ### Reverting to an older TKFE release
 
 A TKFE release from before state was held in Cloud Storage expects state on

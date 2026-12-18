@@ -95,10 +95,7 @@ class TopologyBuilder:
         return compressed
 
 def gen_topology(lkp: util.Lookup) -> TopologyBuilder:
-    bldr = TopologyBuilder()
-    for ns in lkp.cfg.nodeset.values():
-        conf.add_nodeset_topology(ns, bldr, lkp)
-    return bldr
+    return conf.populate_topology(lkp, TopologyBuilder())
 
 def gen_topology_conf(lkp: util.Lookup) -> Tuple[bool, conf.TopologySummary]:
     """

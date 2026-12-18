@@ -28,6 +28,13 @@ type stubJobOrchestrator struct {
 	det Detection
 }
 
+func unregisterProviderForTest(t Type) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	delete(providerSpecs, t)
+	providerOrder = slices.DeleteFunc(providerOrder, func(x Type) bool { return x == t })
+}
+
 func TestProviderRegistryAndFactory(t *testing.T) {
 	customType := Type("test-custom")
 	inputPrereqs := []PrereqKind{PrereqKubectl}
@@ -259,6 +266,35 @@ func assertDetectorOverrideErrors(t *testing.T, cfg *clientcmdapi.Config, mockPr
 	}
 }
 
+func TestValidatePathwaysSidecarEnv(t *testing.T) {
+	const wantErr = "--pathways-sidecar-env requires --pathways-colocated-python-sidecar-image"
+	for _, tc := range []struct {
+		name          string
+		hasSidecarEnv bool
+		sidecarImage  string
+		wantErr       bool
+	}{
+		{name: "no env, no image"},
+		{name: "no env, image", sidecarImage: "sc:1"},
+		{name: "env, image", hasSidecarEnv: true, sidecarImage: "sc:1"},
+		{name: "env, no image", hasSidecarEnv: true, wantErr: true},
+		{name: "env, whitespace-only image", hasSidecarEnv: true, sidecarImage: "  ", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidatePathwaysSidecarEnv(tc.hasSidecarEnv, tc.sidecarImage)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ValidatePathwaysSidecarEnv() err = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Fatalf("ValidatePathwaysSidecarEnv() err = %v, want substring %q", err, wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateK8sSubmitJob(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -280,6 +316,7 @@ func TestValidateK8sSubmitJob(t *testing.T) {
 		{name: "pathways_gcs_location", job: JobDefinition{Pathways: PathwaysJobDefinition{GCSLocation: "gs://b/p"}}, wantErr: "Pathways"},
 		{name: "pathways_sidecar", job: JobDefinition{Pathways: PathwaysJobDefinition{ColocatedPythonSidecarImage: "sc:1"}}, wantErr: "Pathways"},
 		{name: "pathways_proxy_env", job: JobDefinition{Pathways: PathwaysJobDefinition{ProxyEnv: map[string]string{"A": "1"}}}, wantErr: "Pathways"},
+		{name: "pathways_sidecar_env", job: JobDefinition{Pathways: PathwaysJobDefinition{SidecarEnv: map[string]string{"A": "1"}}}, wantErr: "Pathways"},
 		{name: "pathways_elastic_slices", job: JobDefinition{Pathways: PathwaysJobDefinition{ElasticSlices: 2}}, wantErr: "Pathways"},
 		{name: "pathways_max_slice_restarts", job: JobDefinition{Pathways: PathwaysJobDefinition{MaxSliceRestarts: 5}}, wantErr: "Pathways"},
 		{name: "gke_scheduler", job: JobDefinition{GKEScheduler: "gke.io/topology-aware-auto"}, wantErr: "--gke-scheduler"},

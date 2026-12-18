@@ -171,7 +171,6 @@ urlpatterns += [
         ApplicationUpdateView.as_view(),
         name="application-update",
     ),
-    path("job/update/<int:pk>", JobUpdateView.as_view(), name="job-update"),
     path(
         "credential/delete/<int:pk>",
         CredentialDeleteView.as_view(),

@@ -26,7 +26,16 @@ window.onload=function(event) {
 	{
 		var xhr_{{logfile.id}} = new XMLHttpRequest();
 		xhr_{{logfile.id}}.open("GET", "{% url 'application-log-file' object.id logfile.id %}", true);
-		xhr_{{logfile.id}}.onprogress = function() { $('#id_log_{{ logfile.id }}').append(xhr_{{logfile.id}}.responseText); }
+		xhr_{{logfile.id}}.onprogress = function() {
+			if (xhr_{{logfile.id}}.status === 200) {
+				$('#id_log_{{ logfile.id }}').val(xhr_{{logfile.id}}.responseText);
+			}
+		}
+		xhr_{{logfile.id}}.onload = function() {
+			if (xhr_{{logfile.id}}.status === 200) {
+				$('#id_log_{{ logfile.id }}').val(xhr_{{logfile.id}}.responseText);
+			}
+		}
 		xhr_{{logfile.id}}.send()
 	}
     {% endfor %}

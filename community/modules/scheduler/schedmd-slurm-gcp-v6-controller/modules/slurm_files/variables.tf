@@ -409,9 +409,27 @@ variable "cloud_parameters" {
     switch_type              = optional(string)
     skip_nodeset_lines       = optional(bool, false)
     topology_region_switches = optional(bool, false)
+    max_array_size           = optional(number)
+    max_job_count            = optional(number)
+    min_job_age              = optional(number)
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition     = var.cloud_parameters.max_array_size == null || (floor(var.cloud_parameters.max_array_size) == var.cloud_parameters.max_array_size && var.cloud_parameters.max_array_size >= 0 && var.cloud_parameters.max_array_size <= 4000001)
+    error_message = "In cloud_parameters, max_array_size must be an integer between 0 and 4000001 (Slurm's maximum MaxArraySize)."
+  }
+
+  validation {
+    condition     = var.cloud_parameters.max_job_count == null || (floor(var.cloud_parameters.max_job_count) == var.cloud_parameters.max_job_count && var.cloud_parameters.max_job_count >= 1)
+    error_message = "In cloud_parameters, max_job_count must be a positive integer."
+  }
+
+  validation {
+    condition     = var.cloud_parameters.min_job_age == null || (floor(var.cloud_parameters.min_job_age) == var.cloud_parameters.min_job_age && var.cloud_parameters.min_job_age >= 2)
+    error_message = "In cloud_parameters, min_job_age must be an integer >= 2 seconds (Slurm's minimum MinJobAge)."
+  }
 }
 
 variable "experimental" {

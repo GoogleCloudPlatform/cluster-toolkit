@@ -19,6 +19,32 @@
     - environment-modules
   when: ansible_distribution in ['CentOS', 'Rocky']
 
+- name: Create dedicated application install group
+  ansible.builtin.group:
+    name: ghpcfe-install
+    gid: 1995
+    state: present
+
+- name: Create dedicated application install user
+  ansible.builtin.user:
+    name: ghpcfe-install
+    uid: 1995
+    group: ghpcfe-install
+    shell: /sbin/nologin
+    create_home: false
+    state: present
+
+- name: Create writable application install directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: ghpcfe-install
+    group: ghpcfe-install
+    mode: '0755'
+  loop:
+  - /opt/cluster/installs
+  - /opt/apps
+
 - name: Create Modules directory
   ansible.builtin.file:
     path: /opt/cluster/modulefiles

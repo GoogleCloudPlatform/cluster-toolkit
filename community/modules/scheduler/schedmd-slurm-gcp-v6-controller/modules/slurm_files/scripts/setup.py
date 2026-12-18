@@ -17,19 +17,23 @@
 
 import argparse
 from itertools import chain
+import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import stat
 import sys
+import tempfile
 import time
 import yaml
 from pathlib import Path
 import functools
 import socket
 import grp, pwd
+from typing import Optional, Tuple
 
 import util
 from util import (
@@ -43,8 +47,10 @@ import conf
 import slurmsync
 
 from setup_network_storage import (
+    configure_nfsd_threads,
     setup_network_storage,
     setup_nfs_exports,
+    wait_for_file,
 )
 
 
@@ -231,6 +237,27 @@ def _generate_key(p: Path) -> None:
     run(f"dd if=/dev/random of={p} bs=1024 count=1")
 
 
+def _atomic_copy_key(src: Path, target: Path, mode: int) -> None:
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.tmp.", dir=str(target.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as dst_f, open(src, "rb") as src_f:
+            shutil.copyfileobj(src_f, dst_f)
+            dst_f.flush()
+            os.fsync(dst_f.fileno())
+            os.fchmod(dst_f.fileno(), mode)
+        util.chown_slurm(tmp, mode=mode)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
     file_name = "munge.key"
     dir = dirs.munge
@@ -275,29 +302,15 @@ def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
         if not shared_key.exists():
             log.info(f"Syncing {file_name} to {shared_key}")
             try:
-                shutil.copyfile(dst, shared_key)
-                if lkp.cfg.enable_slurm_auth:
-                    util.chown_slurm(shared_key, mode=0o400)
-                else:
-                    util.chown_slurm(shared_key, mode=0o600)
+                shared_mode = 0o400 if lkp.cfg.enable_slurm_auth else 0o600
+                _atomic_copy_key(dst, shared_key, mode=shared_mode)
             except Exception as e:
                 log.warning(f"Failed to sync key to shared storage: {e}")
 
     else:
         # Wait for key to appear in shared storage and copy to local destination
-
-        timeout = lkp.cfg.get("backup_controller_key_timeout", 300)
-        snooze = 10 # seconds
-        retries = int(timeout / snooze)
-        log.info(f"Waiting for {file_name} in {shared_dir} for up to {timeout} seconds")
-        for _ in range(retries):
-            if shared_key.exists():
-                break
-            time.sleep(snooze)
-
-        if not shared_key.exists():
-            log.error(f"Timed out waiting for {file_name} in {shared_dir}")
-            raise FileNotFoundError(f"{file_name} not found in shared storage")
+        timeout = lkp.cfg.get("backup_controller_key_timeout") or 300
+        wait_for_file(shared_key, timeout=timeout)
 
         log.info(f"Copying {file_name} from {shared_dir}")
         shutil.copyfile(shared_key, dst)
@@ -315,8 +328,7 @@ def setup_key(lkp: util.Lookup, is_primary: bool = True) -> None:
             util.chown_slurm(util.slurmdirs.key_distribution, mode=0o755)
 
             distributed = util.slurmdirs.key_distribution / file_name
-            shutil.copyfile(dst, distributed)
-            util.chown_slurm(distributed, mode=0o400)
+            _atomic_copy_key(dst, distributed, mode=0o400)
         # Munge is distributed from /etc/munge.
     else:
         run("systemctl restart munge", timeout=30)
@@ -345,6 +357,33 @@ slurm ALL= NOPASSWD: /usr/bin/systemctl restart slurmctld.service
     sudoers_file = Path("/etc/sudoers.d/slurm")
     sudoers_file.write_text(content)
     sudoers_file.chmod(0o0440)
+
+
+# 5 restarts per 300s with RestartSec=5s stops crash loops taking up to ~55s per attempt.
+_CONTROLLER_SERVICE_DROPIN_CONTENT = """# Managed by Slurm GCP setup.py for daemon crash resilience
+[Unit]
+StartLimitIntervalSec=300s
+StartLimitBurst=5
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+"""
+
+
+def configure_controller_systemd_units(systemd_dir: Path = Path("/etc/systemd/system")) -> None:
+    """Ensure slurmctld, slurmdbd, and slurmrestd auto-restart on crash with bounded retries."""
+    changed = False
+    for svc in ("slurmctld.service", "slurmdbd.service", "slurmrestd.service"):
+        dropin = systemd_dir / f"{svc}.d" / "90-slurm-restart.conf"
+        util.mkdirp(dropin.parent)
+        dropin.parent.chmod(0o755)
+        if not dropin.exists() or dropin.read_text() != _CONTROLLER_SERVICE_DROPIN_CONTENT:
+            dropin.write_text(_CONTROLLER_SERVICE_DROPIN_CONTENT)
+            dropin.chmod(0o644)
+            changed = True
+    if changed:
+        run("systemctl daemon-reload", timeout=30)
 
 
 def setup_maintenance_script():
@@ -430,26 +469,111 @@ innodb_lock_wait_timeout=900
         run(f"""{cmd} "grant all on {db_name}.* TO 'slurm'@'{host}'";""", timeout=30)
 
 
+def _mysql_cnf_value(val: str) -> str:
+    """Quote a value for a MySQL option file."""
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{escaped}"'
+
+
+def _cloudsql_client_cnf(lkp: util.Lookup) -> Optional[Tuple[str, Path]]:
+    """Write a root-only MySQL option file for the CloudSQL accounting database.
+
+    Returns (database name, option file path), or None when the secret cannot be used.
+    The caller removes the file. The password never appears on a command line.
+    """
+    secret_name = f"{lkp.cfg.slurm_cluster_name}-slurm-secret-cloudsql"
+    raw = util.access_secret_version(lkp.project, secret_name)
+    if not raw:
+        log.warning(f"CloudSQL secret {secret_name} not found")
+        return None
+    # Same fields and fallbacks as conf.install_slurmdbd_conf, so this reaches the database slurmdbd uses.
+    payload = json.loads(raw)
+    # Fields are used as text, the way slurmdbd.conf is rendered from them.
+    db_name = str(payload.get("db_name") or "slurm_acct_db")
+    host, _, port = str(payload.get("server_ip") or "").partition(":")
+    port = port or "3306"
+    user = str(payload.get("user") or "slurm")
+    password = str(payload.get("password") or "")
+    # db_name is passed to mysql as an argument: it must not start with "-" (read as an option).
+    if (
+        not host
+        or "\x00" in host + user + password
+        or not re.fullmatch(r"[0-9]{1,5}", port)
+        or not 1 <= int(port) <= 65535
+        or not re.fullmatch(r"[A-Za-z0-9_$][A-Za-z0-9_$-]{0,63}", db_name)
+    ):
+        log.warning(f"CloudSQL secret {secret_name} has an unexpected server_ip, db_name, user or password")
+        return None
+
+    content = (
+        "[client]\n"
+        f"host={_mysql_cnf_value(host)}\n"
+        f"port={port}\n"
+        f"user={_mysql_cnf_value(user)}\n"
+        f"password={_mysql_cnf_value(password)}\n"
+        # Do not verify the server certificate. CloudSQL signs it with a per-instance CA that
+        # the controller does not have, so newer MariaDB clients refuse to connect (ERROR 2026).
+        # slurmdbd does not verify it either. The `loose-` prefix keeps Oracle MySQL clients
+        # from failing on this MariaDB-only option.
+        "loose-ssl-verify-server-cert=0\n"
+    )
+    # Created with mode 0600; kept after close so the mysql client can read it.
+    f = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", prefix="slurm-cloudsql-", suffix=".cnf", delete=False
+    )
+    try:
+        with f:
+            f.write(content)
+    except BaseException:
+        Path(f.name).unlink(missing_ok=True)
+        raise
+    return db_name, Path(f.name)
+
+
 def widen_event_cluster_nodes(lkp: util.Lookup) -> None:
     """Store the full cluster node list in the slurmdbd event table."""
     # slurmdbd keeps the cluster hostlist in a TEXT column. Past 64 KiB it is truncated, never
     # matches on the next registration and slurmdbd re-logs every node every 5 minutes.
     table = f"{lkp.cfg.slurm_cluster_name}_event_table"
-    query = (
-        "select data_type from information_schema.columns where table_schema='slurm_acct_db'"
-        f" and table_name='{table}' and column_name='cluster_nodes'"
-    )
-    alter = f"alter table `{table}` modify `cluster_nodes` mediumtext not null default ''"
+    cnf: Optional[Path] = None
     # Best effort, a failed ALTER must not keep slurmctld from starting.
     try:
-        data_type = run(f"mysql -N -u root -e {shlex.quote(query)}", timeout=30).stdout.strip()
+        if lkp.cfg.get("cloudsql_secret"):
+            client = _cloudsql_client_cnf(lkp)
+            if client is None:
+                log.warning(f"Not checking {table}.cluster_nodes")
+                return
+            db_name, cnf = client
+            mysql = f"mysql --defaults-file={shlex.quote(str(cnf))}"
+            # MySQL rejects a default on a text column (ERROR 1101), so none is set here.
+            column = "mediumtext not null"
+            # If another session holds a lock on the table, give up after 120 s. Otherwise the
+            # server keeps waiting (default: a year), also after this client is gone, and
+            # event writes queue behind it.
+            prefix = "set session lock_wait_timeout=120; "
+        else:
+            db_name = "slurm_acct_db"
+            mysql = "mysql -u root"
+            column = "mediumtext not null default ''"
+            prefix = ""
+        query = (
+            f"select data_type from information_schema.columns where table_schema='{db_name}'"
+            f" and table_name='{table}' and column_name='cluster_nodes'"
+        )
+        alter = f"{prefix}alter table `{table}` modify `cluster_nodes` {column}"
+        data_type = run(f"{mysql} -N -e {shlex.quote(query)}", timeout=30).stdout.strip()
         if data_type != "text":
-            log.info(f"{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
+            # A missing column points at the wrong database or missing privileges: make it stand out.
+            level = log.info if data_type else log.warning
+            level(f"{db_name}.{table}.cluster_nodes is '{data_type or 'missing'}', not widening")
             return
         log.info(f"Widening {table}.cluster_nodes to mediumtext")
-        run(f"mysql -u root slurm_acct_db -e {shlex.quote(alter)}", timeout=600)
+        run(f"{mysql} {shlex.quote(db_name)} -e {shlex.quote(alter)}", timeout=600)
     except Exception:
         log.exception(f"Failed to widen {table}.cluster_nodes")
+    finally:
+        if cnf is not None:
+            cnf.unlink(missing_ok=True)
 
 
 def configure_dirs():
@@ -640,6 +764,7 @@ def setup_controller(is_primary: bool):
         if not db_sentinel.exists():
             log.warning("Timed out waiting for database initialization sentinel on primary. Proceeding anyway.")
 
+    configure_controller_systemd_units()
     run("systemctl enable slurmdbd", timeout=30)
     run("systemctl restart slurmdbd", timeout=30)
 
@@ -656,7 +781,8 @@ def setup_controller(is_primary: bool):
     elif result.returncode > 1:
         result.check_returncode()  # will raise error
 
-    if not lkp.cfg.cloudsql_secret and is_primary:
+    # TODO(SchedMD/slurm#239): needed only for Slurm < 26.11. Remove once 26.11 is the minimum supported version.
+    if is_primary:
         widen_event_cluster_nodes(lkp)
 
     # Remove clustername file to prevent CLUSTER ID MISMATCH errors when
@@ -683,9 +809,10 @@ def setup_controller(is_primary: bool):
 
     setup_slurm_health_check_service(lkp)
 
-    # Pin rpc.mountd to 20048 (needed on Debian/Ubuntu) and restart nfs-server
-    # so pre-enabled images pick up the drop-in before exports are published.
+    # Pin rpc.mountd to 20048 (needed on Debian/Ubuntu), size nfsd threads,
+    # and restart nfs-server so pre-enabled images pick up drop-ins before exports.
     configure_nfs_mountd_port()
+    configure_nfsd_threads(lkp)
     run("systemctl enable nfs-server", timeout=30)
     run("systemctl restart nfs-server", timeout=30)
 

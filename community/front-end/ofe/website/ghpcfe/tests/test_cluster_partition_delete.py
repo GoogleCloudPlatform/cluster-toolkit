@@ -240,6 +240,7 @@ def _load_clusters_view(records=None, fail_get=None):
             viewsets=_module(
                 "rest_framework.viewsets",
                 ModelViewSet=type("ModelViewSet", (), {}),
+                ReadOnlyModelViewSet=type("ReadOnlyModelViewSet", (), {}),
                 ViewSet=type("ViewSet", (), {}),
             ),
         ),
@@ -311,6 +312,21 @@ def _load_clusters_view(records=None, fail_get=None):
         "django.views.generic.edit": generic_edit_mod,
         pkg: _package(pkg),
         f"{pkg}.models": models_mod,
+        f"{pkg}.permissions": _module(
+            f"{pkg}.permissions",
+            ClusterAdminRequiredMixin=type(
+                "ClusterAdminRequiredMixin", (_StubLoginRequiredMixin,), {}
+            ),
+            is_cluster_admin=lambda u: bool(getattr(u, "is_authenticated", False))
+            and (
+                bool(getattr(u, "is_superuser", False))
+                or (
+                    callable(getattr(u, "has_admin_role", None))
+                    and bool(u.has_admin_role())
+                )
+            ),
+            filter_clusters_for_user=lambda qs, u: qs,
+        ),
         f"{pkg}.serializers": _module(
             f"{pkg}.serializers",
             ClusterSerializer=type("ClusterSerializer", (), {}),

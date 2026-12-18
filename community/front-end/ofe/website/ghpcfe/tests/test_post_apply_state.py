@@ -126,6 +126,10 @@ def _load_image():
             "google.api_core.exceptions", NotFound=Exception
         ),
         "google.cloud": _module("google.cloud", compute_v1=mock.MagicMock()),
+        "google.oauth2": _package("google.oauth2"),
+        "google.oauth2.service_account": _module(
+            "google.oauth2.service_account", Credentials=mock.MagicMock()
+        ),
     })
     return _load("image", stubs)
 

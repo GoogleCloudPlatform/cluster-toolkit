@@ -79,7 +79,7 @@ func TestKubectlHelpers_PinContext(t *testing.T) {
 	if res := g.KubectlWithTimeout(time.Second, "exec", "pod/p"); res.ExitCode != 0 {
 		t.Errorf("kubectlWithTimeout call was not pinned; calls=%v", rec.Calls)
 	}
-	if err := g.KubectlStream("logs", "-f"); err != nil {
+	if err := g.kubectlStream("logs", "-f"); err != nil {
 		t.Fatal(err)
 	}
 	want := "kubectl --context " + k8stest.TestContext + " logs -f"
@@ -215,7 +215,7 @@ func identKubectlCmdArgIndex(call *ast.CallExpr) int {
 func isAllowedKubectlWrapper(relPath, funcName string) bool {
 	switch relPath {
 	case "k8s/kubectl.go":
-		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "KubectlStream"
+		return funcName == "Kubectl" || funcName == "KubectlWithTimeout" || funcName == "kubectlStream"
 	case "gke/kube_auth.go":
 		return funcName == "probeGKEServerVersion"
 	default:
@@ -254,7 +254,7 @@ func validateKubectlInvocation(relPath, funcName string, call *ast.CallExpr, cmd
 	if allowPinned && isPinnedWithContextArg(relPath, call, cmdIdx) {
 		return ""
 	}
-	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.KubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
+	return "runs kubectl without the pinned context; use c.Kubectl / c.KubectlWithTimeout / c.kubectlStream (or WithContext in pkg/orchestrator, orchestrator.WithContext in other packages)"
 }
 
 func isWithContextFun(relPath string, fun ast.Expr) bool {
@@ -361,7 +361,7 @@ func f() {
 			relPath: "k8s/kubectl.go",
 			src: `package k8s
 func Kubectl(args ...string) { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
-func KubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
+func kubectlStream(args ...string) error { return o.Executor.ExecuteCommandStream("kubectl", orchestrator.WithContext(o.KubeContext, args)...) }
 func ProbeContext() { o.Executor.ExecuteCommand("kubectl", orchestrator.WithContext(ctx, args)...) }
 func KubectlWithTimeout() { o.Executor.ExecuteCommandWithTimeout(d, "kubectl", "get", "pods") }`,
 			wantSubstrs: []string{
@@ -483,9 +483,9 @@ func TestHasAPIGroupVersion(t *testing.T) {
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "k8s-ctx"
 
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 		if err != nil || !ok {
-			t.Fatalf("HasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("hasAPIGroupVersion = (%v, %v), want (true, nil)", ok, err)
 		}
 		mockExec.AssertAllKubectlPinned(t, "k8s-ctx")
 		if len(mockExec.Timeouts) != 1 || mockExec.Timeouts[0] != apiGroupProbeTimeout {
@@ -503,9 +503,9 @@ func TestHasAPIGroupVersion(t *testing.T) {
 			orc := newMockedTestClient(mockExec)
 			orc.KubeContext = "generic-ctx"
 
-			ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+			ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 			if err != nil || ok {
-				t.Errorf("res %+v: HasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
+				t.Errorf("res %+v: hasAPIGroupVersion = (%v, %v), want (false, nil)", res, ok, err)
 			}
 			if !slices.Equal(mockExec.Timeouts, []time.Duration{apiGroupProbeTimeout}) {
 				t.Errorf("timeouts = %v, want [%v]", mockExec.Timeouts, apiGroupProbeTimeout)
@@ -543,9 +543,9 @@ func TestHasAPIGroupVersion_ErrorsAndBlankInputs(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{rawCmd: {tc.res}})
 		orc := newMockedTestClient(mockExec)
 		orc.KubeContext = "err-ctx"
-		ok, err := orc.HasAPIGroupVersion(testGroupVersion)
+		ok, err := orc.hasAPIGroupVersion(testGroupVersion)
 		if err == nil || ok {
-			t.Errorf("%s: expected error from HasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
+			t.Errorf("%s: expected error from hasAPIGroupVersion, got (%v, %v)", tc.name, ok, err)
 			continue
 		}
 		if tc.wantWrapped != nil && !errors.Is(err, tc.wantWrapped) {
@@ -567,30 +567,15 @@ func assertHasAPIGroupVersionBlankGuards(t *testing.T, nonBlankGV string) {
 	blankExec := k8stest.NewMockExecutor(nil)
 	orcBlank := newMockedTestClient(blankExec)
 	for _, blank := range []string{"  ", "/ /", "/ / /", "///"} {
-		if ok, err := orcBlank.HasAPIGroupVersion(blank); err != nil || ok {
-			t.Fatalf("HasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
+		if ok, err := orcBlank.hasAPIGroupVersion(blank); err != nil || ok {
+			t.Fatalf("hasAPIGroupVersion(%q) = (%v, %v), want (false, nil)", blank, ok, err)
 		}
 	}
-	if ok, err := orcBlank.HasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
-		t.Fatalf("blank kubeContext HasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
+	if ok, err := orcBlank.hasAPIGroupVersion(nonBlankGV); err == nil || ok || !strings.Contains(err.Error(), "--context") {
+		t.Fatalf("blank kubeContext hasAPIGroupVersion(%q) = (%v, %v), want explicit --context error", nonBlankGV, ok, err)
 	}
 	if len(blankExec.Calls) != 0 {
 		t.Fatalf("expected 0 kubectl calls on blank kubeContext, got %v", blankExec.Calls)
-	}
-}
-
-func TestCmdErrorText_AvoidsNilString(t *testing.T) {
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 2}); got != "exit code 2" || strings.Contains(got, "<nil>") {
-		t.Errorf("cmdErrorText(empty stderr, nil err) = %q, want %q", got, "exit code 2")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(empty stderr, err) = %q, want %q", got, "boom")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}); got != "permission denied" {
-		t.Errorf("cmdErrorText(stderr + err) = %q, want %q", got, "permission denied")
-	}
-	if got := CmdErrorText(shell.CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}); got != "boom" {
-		t.Errorf("cmdErrorText(whitespace stderr + err) = %q, want %q", got, "boom")
 	}
 }
 

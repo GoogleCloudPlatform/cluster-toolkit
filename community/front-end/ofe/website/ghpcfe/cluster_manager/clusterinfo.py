@@ -166,8 +166,7 @@ class ClusterInfo:
         if not creds:
             # pull from DB
             creds = self.cluster.cloud_credential.detail
-        with credfile.open("w") as fp:
-            fp.write(creds)
+        utils.write_credentials_file(credfile, creds)
 
         # Create SSH Keys
         self._create_ssh_key(self.cluster_dir)
@@ -341,6 +340,7 @@ class ClusterInfo:
                 "controller_uses": self._yaml_refs_to_uses(controller_uses_refs, indent_level=2),
                 "login_uses": self._yaml_refs_to_uses(filesystems_refs, indent_level=2),
                 "controller_sa": "sa",
+                "login_sa": "lsa",
                 "startup_bucket": self.config["server"]["gcs_bucket"],
                 "state_bucket": utils.get_terraform_state_bucket(),
                 "state_prefix": utils.terraform_state_prefix(
@@ -363,8 +363,7 @@ class ClusterInfo:
             project: {self.cluster.project_id}
             """
 
-            with yaml_file.open("w") as f:
-                f.write(rendered_yaml)
+            utils.write_private_file(yaml_file, rendered_yaml)
             
             self.use_containers = use_containers
 
@@ -516,12 +515,16 @@ class ClusterInfo:
         }
 
         controller_resources = self._get_tf_state_resource(tf_state, controller_filters)
-        if controller_resources:
-            controller_instance = controller_resources[0]["instances"][0]
+        controller_instances = (
+            controller_resources[0].get("instances") or []
+            if controller_resources
+            else []
+        )
+        if controller_instances:
+            controller_instance = controller_instances[0]
             service_accounts["controller"] = controller_instance["attributes"]["service_account"][0]["email"]
         else:
             logger.error(f"No resources found for controller filters: {controller_filters}")
-
 
         login_filters = {
             "module": 'module.slurm_controller.module.login["slurm-login"].module.instance',
@@ -530,32 +533,127 @@ class ClusterInfo:
         }
 
         login_resources = self._get_tf_state_resource(tf_state, login_filters)
-        if login_resources:
-            login_instance = login_resources[0]["instances"][0]
+        login_instances = (
+            login_resources[0].get("instances") or []
+            if login_resources
+            else []
+        )
+        if login_instances:
+            login_instance = login_instances[0]
             service_accounts["login"] = login_instance["attributes"]["service_account"][0]["email"]
             service_accounts["compute"] = login_instance["attributes"]["service_account"][0]["email"]
         else:
-            logger.error(f"No resources found for login filters: {login_filters}")
+            # modules/project/service-account wraps terraform-google-modules/service-accounts
+            # in nested module.service_account (name="service_accounts").
+            login_sa_resources = [
+                res
+                for res in tf_state.get("resources", [])
+                if res.get("type") == "google_service_account"
+                and (
+                    res.get("module") == "module.hpc_login_service_account"
+                    or res.get("module", "").startswith(
+                        "module.hpc_login_service_account."
+                    )
+                )
+            ]
+            login_sa_instances = (
+                login_sa_resources[0].get("instances") or []
+                if login_sa_resources
+                else []
+            )
+            if login_sa_instances:
+                sa_email = login_sa_instances[0]["attributes"]["email"]
+                service_accounts["login"] = sa_email
+                service_accounts["compute"] = sa_email
+            else:
+                logger.error(f"No resources found for login filters: {login_filters}")
 
         return service_accounts
 
     def _apply_service_account_permissions(self, service_accounts):
-        # Need to give permission for all instances to download startup scripts
-        # Need to give ability to upload job log files to bucket
-        # TODO:  Figure out who exactly will do this.  For now, grant to all.
-        all_sas = set(service_accounts.values())
+        # Controller gets IAM-conditioned read access limited to its own
+        # clusters/<cluster_id>/ prefix and shared clusters/ansible_setup/, plus
+        # IAM-conditioned write access strictly to clusters/<cluster_id>/.
+        # Login and compute nodes get IAM-conditioned read access strictly to
+        # their own bootstrap scripts and shared clusters/ansible_setup/ (never
+        # webserver/* or other clusters' logs/jobs). Including the bucket
+        # resource name allows storage.objects.list for gcloud storage cp -r
+        # without permitting storage.objects.get outside the allowed prefixes.
         bucket = self.config["server"]["gcs_bucket"]
-        for sa in all_sas:
+        bucket_res = f"projects/_/buckets/{bucket}"
+        controller_sa = service_accounts.get("controller")
+        if controller_sa:
+            controller_member = f"serviceAccount:{controller_sa}"
+            controller_read_condition = {
+                "title": f"cluster-{self.cluster.id}-ctrl-read-only",
+                "description": (
+                    f"Restrict controller control-bucket reads to "
+                    f"clusters/{self.cluster.id}/ and clusters/ansible_setup/"
+                ),
+                "expression": (
+                    f'resource.name == "{bucket_res}" '
+                    f'|| resource.name.startsWith("{bucket_res}'
+                    f'/objects/clusters/{self.cluster.id}/") '
+                    f'|| resource.name.startsWith("{bucket_res}'
+                    f'/objects/clusters/ansible_setup/")'
+                ),
+            }
+            cloud_info.gcs_apply_bucket_acl(
+                bucket,
+                controller_member,
+                permission="roles/storage.objectViewer",
+                condition=controller_read_condition,
+            )
+            cluster_prefix_condition = {
+                "title": f"cluster-{self.cluster.id}-prefix-only",
+                "description": (
+                    f"Restrict control-bucket writes to clusters/{self.cluster.id}/"
+                ),
+                "expression": (
+                    f'resource.name.startsWith("{bucket_res}'
+                    f'/objects/clusters/{self.cluster.id}/")'
+                ),
+            }
+            cloud_info.gcs_apply_bucket_acl(
+                bucket,
+                controller_member,
+                permission="roles/storage.objectAdmin",
+                condition=cluster_prefix_condition,
+            )
+        node_read_condition = {
+            "title": f"cluster-{self.cluster.id}-node-bootstrap-read",
+            "description": (
+                f"Restrict node control-bucket reads to "
+                f"clusters/{self.cluster.id}/bootstrap_ and "
+                f"clusters/ansible_setup/"
+            ),
+            "expression": (
+                f'resource.name == "{bucket_res}" '
+                f'|| resource.name.startsWith("{bucket_res}'
+                f'/objects/clusters/{self.cluster.id}/bootstrap_") '
+                f'|| resource.name.startsWith("{bucket_res}'
+                f'/objects/clusters/ansible_setup/")'
+            ),
+        }
+        applied_sas = {controller_sa} if controller_sa else set()
+        for role, sa in service_accounts.items():
+            if role == "controller" or not sa or sa in applied_sas:
+                continue
             cloud_info.gcs_apply_bucket_acl(
                 bucket,
                 f"serviceAccount:{sa}",
-                permission="roles/storage.objectAdmin",
+                permission="roles/storage.objectViewer",
+                condition=node_read_condition,
             )
+            applied_sas.add(sa)
 
-        # Give Command & Control access
+        # Give Command & Control access to the controller service account only
+        if not controller_sa:
+            logger.error("No controller service account found; skipping C&C IAM setup")
+            return
         try:
             c2.add_cluster_subscription_service_account(
-                self.cluster.id, service_accounts["controller"]
+                self.cluster.id, controller_sa
             )
         except GCPPermissionDenied:
             logger.warning(
@@ -752,6 +850,7 @@ class ClusterInfo:
 
     def _destroy_cluster(self):
         controller_sa = None
+        login_sas = []
         never_deployed = self._never_deployed()
         try:
             self.cluster.status = "t"
@@ -784,8 +883,16 @@ class ClusterInfo:
                 registry_count += 1
 
             # A cluster whose deploy failed early has no controller node.
+            # Read the accounts before their node records are deleted.
             if self.cluster.controller_node:
                 controller_sa = self.cluster.controller_node.service_account
+            login_sas = [
+                ln.service_account
+                for ln in self.cluster.login_nodes.all()
+                if getattr(ln, "service_account", None)
+            ]
+
+            if self.cluster.controller_node:
                 self.cluster.controller_node.delete()
             self.cluster.login_nodes.all().delete()
             # Refresh so our python object gets the SET_NULL's from the above
@@ -805,8 +912,17 @@ class ClusterInfo:
                          exc_info=err)
             raise
 
-        # The cluster is gone; its C2 subscription is only bookkeeping, so a
-        # failure to remove it must not mark the cluster failed again.
+        # The cluster is gone. Its access to the control bucket and its C2
+        # subscription and topic are only bookkeeping, so failing to remove
+        # them must not mark the cluster failed again.
+        try:
+            bucket = self.config["server"]["gcs_bucket"]
+            for sa in {sa for sa in [controller_sa, *login_sas] if sa}:
+                cloud_info.gcs_remove_bucket_acl(
+                    bucket, f"serviceAccount:{sa}")
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning("Could not remove the control bucket access of"
+                           " cluster %s: %s", self.cluster.id, err)
         try:
             c2.delete_cluster_subscription(self.cluster.id, controller_sa)
         except Exception as err:  # pylint: disable=broad-except

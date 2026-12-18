@@ -44,20 +44,14 @@ const (
 	JobTemplate = "job.tmpl"
 )
 
-// logInfo and logWarn are package-level so tests can capture template loading messages.
-var (
-	logInfo = logging.Info
-	logWarn = logging.Warn
-)
-
 func templateFuncs() yamltemplate.FuncMap {
 	return yamltemplate.FuncMap{
-		"reindent": ReindentYAML,
+		"reindent": reindentYAML,
 	}
 }
 
-// ReindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
-func ReindentYAML(indent int, s string) string {
+// reindentYAML strips the common leading indentation of s and indents its non-blank lines by indent spaces.
+func reindentYAML(indent int, s string) string {
 	lines := strings.Split(strings.Trim(s, "\n"), "\n")
 	minIndent := -1
 	for _, line := range lines {
@@ -100,14 +94,14 @@ func readCustomTemplateBytes(customDir, name string, quiet bool) (data []byte, f
 	switch {
 	case os.IsNotExist(err):
 		if !quiet {
-			logInfo("Template %q not found in custom path %q. Falling back to embedded default.", name, customDir)
+			logging.Info("Template %q not found in custom path %q. Falling back to embedded default.", name, customDir)
 		}
 		return nil, false, nil
 	case err != nil:
 		return nil, false, fmt.Errorf("failed to access custom template %q: %w", localFile, err)
 	}
 	if !quiet {
-		logInfo("Loading GKE template %q from custom path %q", name, customDir)
+		logging.Info("Loading GKE template %q from custom path %q", name, customDir)
 	}
 	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), true, nil
 }
@@ -129,11 +123,7 @@ func readTemplateBytes(customDir, name string, quiet bool) (data []byte, isCusto
 	return data, false, err
 }
 
-// ParseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
-func ParseYAMLTemplate(customDir, name string) (*yamltemplate.Template, error) {
-	return parseYAMLTemplate(customDir, name, false)
-}
-
+// parseYAMLTemplate loads a safetext YAML template from customDir (if present) or the embedded defaults.
 func parseYAMLTemplate(customDir, name string, quiet bool) (*yamltemplate.Template, error) {
 	data, _, err := readTemplateBytes(customDir, name, quiet)
 	if err != nil {
@@ -181,7 +171,7 @@ func loadWorkloadTemplate(customDir, name string, quiet bool) (*yamltemplate.Tem
 	}
 	// Warn only once the template is known to parse, so a syntax error is not preceded by an unrelated warning.
 	if isCustom && !quiet && !bytes.Contains(data, []byte(".RenderBlock")) {
-		logWarn("Legacy custom template %q in %q does not reference .RenderBlock; features and overrides delivered via base.tmpl (e.g. sidecars) will not apply. Extract fresh defaults with 'gcluster job gke-template-extract --output-dir=<new-dir>' and merge your changes.", name, customDir)
+		logging.Warn("Legacy custom template %q in %q does not reference .RenderBlock; features and overrides delivered via base.tmpl (e.g. sidecars) will not apply. Extract fresh defaults with 'gcluster job gke-template-extract --output-dir=<new-dir>' and merge your changes.", name, customDir)
 	}
 	return tmpl, blocks, nil
 }

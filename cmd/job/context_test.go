@@ -18,27 +18,49 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-func TestContextFilePath(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "context-test-home")
-	if err != nil {
+func TestGclusterStateFilePath(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
+
+	// Pre-create state dir with looser permissions to verify it gets tightened to 0700.
+	stateDir := filepath.Join(tempDir, stateDirName)
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(tempDir)
 
-	t.Setenv("HOME", tempDir)
-
-	path, err := contextFilePath()
-	if err != nil {
-		t.Fatalf("contextFilePath() error = %v", err)
+	for _, name := range []string{contextFileName, stateFileName} {
+		path, err := gclusterStateFilePath(name)
+		if err != nil {
+			t.Fatalf("gclusterStateFilePath(%q) error = %v", name, err)
+		}
+		want := filepath.Join(stateDir, name)
+		if path != want {
+			t.Errorf("gclusterStateFilePath(%q) = %q, want %q", name, path, want)
+		}
+		if !strings.HasSuffix(path, string(filepath.Separator)+name) {
+			t.Errorf("gclusterStateFilePath(%q) = %q, want suffix %q", name, path, name)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(stateDir)
+		if err != nil {
+			t.Fatalf("os.Stat(%q) error = %v", stateDir, err)
+		}
+		if got := info.Mode().Perm(); got != 0700 {
+			t.Errorf("state dir perm = %#o, want 0700", got)
+		}
 	}
 
-	expectedPrefix := filepath.Join(tempDir, stateDirName)
-	if !strings.HasPrefix(path, expectedPrefix) {
-		t.Errorf("expected path to start with %s, got %s", expectedPrefix, path)
+	for _, bad := range []string{"", ".", "..", "../secret.json", "sub/file.json", `sub\file.json`} {
+		if got, err := gclusterStateFilePath(bad); err == nil {
+			t.Errorf("gclusterStateFilePath(%q) = %q, want error", bad, got)
+		}
 	}
 }
 
@@ -51,7 +73,7 @@ func TestSaveContext(t *testing.T) {
 
 	t.Setenv("HOME", tempDir)
 
-	ctx := Context{
+	ctx := cliContext{
 		ProjectID:   "test-project",
 		ClusterName: "test-cluster",
 		Location:    "us-central1-a",
@@ -64,8 +86,12 @@ func TestSaveContext(t *testing.T) {
 	stateDir := filepath.Join(tempDir, stateDirName)
 	filePath := filepath.Join(stateDir, contextFileName)
 
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		t.Fatalf("context file was not created at %s", filePath)
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) failed: %v", filePath, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Errorf("context file perm = %#o, want 0600", info.Mode().Perm())
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -73,13 +99,42 @@ func TestSaveContext(t *testing.T) {
 		t.Fatalf("failed to read created context file: %v", err)
 	}
 
-	var savedCtx Context
+	var savedCtx cliContext
 	if err := json.Unmarshal(data, &savedCtx); err != nil {
 		t.Fatalf("failed to unmarshal saved context: %v", err)
 	}
 
 	if savedCtx != ctx {
 		t.Errorf("saved context = %+v, want %+v", savedCtx, ctx)
+	}
+}
+
+func TestSaveContext_TightensExistingPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes not enforced on Windows")
+	}
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
+
+	stateDir := filepath.Join(tempDir, stateDirName)
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(stateDir, contextFileName)
+	if err := os.WriteFile(filePath, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := saveContext(cliContext{ProjectID: "test-project"}); err != nil {
+		t.Fatalf("saveContext() error = %v", err)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) failed: %v", filePath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("re-saved context file perm = %#o, want 0600", got)
 	}
 }
 
@@ -98,7 +153,7 @@ func TestLoadContext_Success(t *testing.T) {
 	}
 	filePath := filepath.Join(stateDir, contextFileName)
 
-	ctx := Context{
+	ctx := cliContext{
 		ProjectID:   "test-project",
 		ClusterName: "test-cluster",
 		Location:    "us-central1-a",
@@ -130,7 +185,7 @@ func TestLoadContext_NotExist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadContext() error = %v", err)
 	}
-	expected := Context{}
+	expected := cliContext{}
 	if loaded != expected {
 		t.Errorf("LoadContext() = %+v, want %+v", loaded, expected)
 	}
@@ -159,7 +214,7 @@ func TestLoadContext_CorruptFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "gcluster job config unset all") {
 		t.Fatalf("LoadContext() = %v, expected error mentioning 'gcluster job config unset all'", err)
 	}
-	expected := Context{}
+	expected := cliContext{}
 	if loaded != expected {
 		t.Errorf("LoadContext() = %+v, want %+v", loaded, expected)
 	}

@@ -25,9 +25,10 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -89,11 +90,12 @@ var (
 	gkeNapProvisioning string
 	gkeNapReservation  string
 
-	envVars           []string
-	pathwaysProxyEnv  []string
-	pathwaysServerEnv []string
-	pathwaysWorkerEnv []string
-	validEnvKeyRegex  = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
+	envVars            []string
+	pathwaysProxyEnv   []string
+	pathwaysServerEnv  []string
+	pathwaysWorkerEnv  []string
+	pathwaysSidecarEnv []string
+	validEnvKeyRegex   = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
 )
 
 var SubmitCmd = &cobra.Command{
@@ -153,7 +155,7 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 			return err
 		}
 
-		for _, envs := range [][]string{envVars, pathwaysProxyEnv, pathwaysServerEnv, pathwaysWorkerEnv} {
+		for _, envs := range [][]string{envVars, pathwaysProxyEnv, pathwaysServerEnv, pathwaysWorkerEnv, pathwaysSidecarEnv} {
 			if err := validateEnvFlags(envs); err != nil {
 				return err
 			}
@@ -208,7 +210,7 @@ func init() {
 	SubmitCmd.Flags().BoolVar(&gkeDisableParallelContainers, "gke-disable-parallel-containers", false, "Disable parallel containers for TPU7x on GKE.")
 
 	SubmitCmd.Flags().StringVar(&placementPolicy, "placement-policy", "", "Name of an existing GCE compact placement or workload policy attached to the target node pool. Under NAP on machines that support compact placement it is also used as the GKE placement group identifier.")
-	SubmitCmd.Flags().StringToStringVar(&nodeConstraint, "node-constraint", nil, "Key=value pairs for node labels to target specific nodes. Maps to nodeSelector in GKE, and to SLURM's --constraint.")
+	SubmitCmd.Flags().StringToStringVar(&nodeConstraint, "node-constraint", nil, "Key=value pairs for node labels to target specific nodes (maps to nodeSelector in Kubernetes/GKE).")
 	SubmitCmd.Flags().StringVar(&cpuAffinityStr, "cpu-affinity", "", "CPU affinity rules (e.g., 'numa').")
 	SubmitCmd.Flags().IntSliceVar(&restartOnExitCodes, "restart-on-exit-codes", nil, "List of exit codes that should not trigger a job failure.")
 	SubmitCmd.Flags().StringVar(&imagePullSecrets, "image-pull-secret", "", "Comma-separated list of secrets for pulling images. If omitted, matching dockerconfigjson secrets in the target namespace are attached; pass \"\" to attach none.")
@@ -239,6 +241,7 @@ func init() {
 	SubmitCmd.Flags().StringArrayVar(&pathwaysServerEnv, "pathways-server-env", []string{}, "Pathways server container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringArrayVar(&pathwaysWorkerEnv, "pathways-worker-env", []string{}, "Pathways worker container env var in KEY=VALUE format (repeatable). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringVar(&pathways.ColocatedPythonSidecarImage, "pathways-colocated-python-sidecar-image", "", "Optional colocated Python sidecar image sharing /tmp/sidecar with workers. Auto-matches public cloud-pathways server/proxy tags; pass matching image flags for custom or digest-only sidecars.")
+	SubmitCmd.Flags().StringArrayVar(&pathwaysSidecarEnv, "pathways-sidecar-env", []string{}, "Colocated Python sidecar container env var in KEY=VALUE format (repeatable; requires --pathways-colocated-python-sidecar-image). Replaces matching gcluster defaults.")
 	SubmitCmd.Flags().StringVar(&pathways.HeadNodePool, "pathways-head-np", "", "The node pool to use for the Pathways head job. If empty, it will be auto-detected (looking for 'cpu-np' or 'pathways-np').")
 
 	SubmitCmd.Flags().BoolVar(&gkeMtcEnabled, "gke-mtc-enabled", false, "Enable Multi-Tier Checkpointing (MTC).")
@@ -381,17 +384,36 @@ func validateEnvFlags(envs []string) error {
 }
 
 func parseDurationToSeconds(dStr string, flagName string) (int, error) {
-	d, err := time.ParseDuration(dStr)
-	if err == nil {
-		return int(d.Seconds()), nil
+	trimmed := strings.TrimSpace(dStr)
+	if trimmed == "" {
+		return 0, fmt.Errorf("invalid duration format for %s: %q. Expected formats: 1h, 30m, 3600", flagName, dStr)
 	}
 
-	var seconds int
-	if _, err := fmt.Sscanf(dStr, "%d", &seconds); err == nil {
-		return seconds, nil
+	if d, err := time.ParseDuration(trimmed); err == nil {
+		if d < 0 {
+			return 0, fmt.Errorf("%s must be non-negative (got %q)", flagName, dStr)
+		}
+		if d%time.Second != 0 {
+			return 0, fmt.Errorf("%s must be a whole number of seconds (got %q)", flagName, dStr)
+		}
+		secs := d / time.Second
+		if secs > math.MaxInt32 {
+			return 0, fmt.Errorf("%s must be at most %d seconds (got %q)", flagName, math.MaxInt32, dStr)
+		}
+		return int(secs), nil
 	}
 
-	return 0, fmt.Errorf("invalid duration format for %s: %s. Expected formats: 1h, 30m, 3600", flagName, dStr)
+	seconds, err := strconv.Atoi(trimmed)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("%s must be between 0 and %d seconds (got %q)", flagName, math.MaxInt32, dStr)
+		}
+		return 0, fmt.Errorf("invalid duration format for %s: %s. Expected formats: 1h, 30m, 3600", flagName, dStr)
+	}
+	if err := validateNonNegativeInt32(flagName, seconds); err != nil {
+		return 0, err
+	}
+	return seconds, nil
 }
 
 const (
@@ -423,6 +445,7 @@ func applyPathwaysSubmitDefaults(cmd *cobra.Command) {
 	pathways.ProxyEnv = parseEnvFlags(pathwaysProxyEnv)
 	pathways.ServerEnv = parseEnvFlags(pathwaysServerEnv)
 	pathways.WorkerEnv = parseEnvFlags(pathwaysWorkerEnv)
+	pathways.SidecarEnv = parseEnvFlags(pathwaysSidecarEnv)
 }
 
 // isSPSTerminalRun reports whether --pathways-run-sps-workload runs the command on this machine (no image given).
@@ -446,9 +469,6 @@ func validateWorkloadNameLength(name string, isPathways bool) error {
 
 func validatePathwaysFlags(cmd *cobra.Command) error {
 	if isPathwaysJob {
-		if err := validateSPSModeFlags(cmd); err != nil {
-			return err
-		}
 		if pathways.GCSLocation == "" && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("pathways-gcs-location is required when using --pathways")
 		}
@@ -458,12 +478,16 @@ func validatePathwaysFlags(cmd *cobra.Command) error {
 		if err := validateNonNegativeInt32("--pathways-max-slice-restarts", pathways.MaxSliceRestarts); err != nil {
 			return err
 		}
-		return nil
+		return orchestrator.ValidatePathwaysSidecarEnv(len(pathwaysSidecarEnv) > 0, pathways.ColocatedPythonSidecarImage)
 	}
-	if !reflect.DeepEqual(pathways, orchestrator.PathwaysJobDefinition{}) || len(pathwaysProxyEnv) > 0 || len(pathwaysServerEnv) > 0 || len(pathwaysWorkerEnv) > 0 || hasChangedPathwaysFlags(cmd) {
+	if !reflect.DeepEqual(pathways, orchestrator.PathwaysJobDefinition{}) || hasPathwaysEnvFlags() || hasChangedPathwaysFlags(cmd) {
 		return fmt.Errorf("pathways flags specified but --pathways flag is missing")
 	}
 	return nil
+}
+
+func hasPathwaysEnvFlags() bool {
+	return len(pathwaysProxyEnv) > 0 || len(pathwaysServerEnv) > 0 || len(pathwaysWorkerEnv) > 0 || len(pathwaysSidecarEnv) > 0
 }
 
 // validateNonNegativeInt32 checks that a flag backed by a Kubernetes int32
@@ -485,7 +509,7 @@ func validateCPUResourceFlags(cmd *cobra.Command) error {
 	if cmd.Flags().Changed("memory") && strings.TrimSpace(memoryRequest) == "" {
 		return fmt.Errorf("--memory cannot be empty")
 	}
-	return k8s.ValidateCPURequestPreflight(computeType, cpuRequest, memoryRequest, isPathwaysJob || pathways.HasMode(), config.IsKnownAccelerator(computeType), detectedOrchestratorType != orchestrator.TypeK8s)
+	return k8s.ValidateCPURequestPreflight(computeType, cpuRequest, memoryRequest, isPathwaysJob || pathways.HasMode(), hardware.IsKnownAccelerator(computeType), detectedOrchestratorType != orchestrator.TypeK8s)
 }
 
 var unsupportedRunSPSWorkloadFlags = []string{
@@ -494,7 +518,6 @@ var unsupportedRunSPSWorkloadFlags = []string{
 	"cpu",
 	"memory",
 	"topology",
-	"gpus",
 	"pathways-server-image",
 	"pathways-worker-image",
 	"pathways-colocated-python-sidecar-image",
@@ -502,6 +525,7 @@ var unsupportedRunSPSWorkloadFlags = []string{
 	"pathways-worker-args",
 	"pathways-server-env",
 	"pathways-worker-env",
+	"pathways-sidecar-env",
 	"pathways-elastic-slices",
 	"pathways-max-slice-restarts",
 	"gke-mtc-enabled",

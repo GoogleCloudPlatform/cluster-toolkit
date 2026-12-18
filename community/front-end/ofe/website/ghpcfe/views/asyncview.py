@@ -26,17 +26,25 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import IsAuthenticated
 
-from ..models import Cluster, Role, Task
+from ..models import Cluster, Task
+from ..permissions import is_cluster_admin
 from ..serializers import TaskSerializer
 
 logger = logging.getLogger(__name__)
 
 
-class RunningTasksViewSet(viewsets.ModelViewSet):
+class RunningTasksViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = (IsAuthenticated,)
-    queryset = Task.objects.all()
     serializer_class = TaskSerializer
     authentication_classes = [SessionAuthentication, TokenAuthentication]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not getattr(user, "is_authenticated", False):
+            return Task.objects.none()
+        if is_cluster_admin(user):
+            return Task.objects.all()
+        return Task.objects.filter(owner=user)
 
 
 def _consume_task(record, task):
@@ -62,13 +70,18 @@ class BackendAsyncView(generic.View):
 
     @sync_to_async
     def test_user_access_to_cluster(self, user, cluster_id):
-        cluster = Cluster.objects.get(pk=cluster_id)
-        if user not in cluster.authorised_users.all():
+        if not getattr(user, "is_authenticated", False):
+            raise exceptions.PermissionDenied
+        if is_cluster_admin(user):
+            return
+        if not Cluster.objects.filter(
+            pk=cluster_id, authorised_users=user
+        ).exists():
             raise exceptions.PermissionDenied
 
     @sync_to_async
     def test_user_is_cluster_admin(self, user):
-        if Role.CLUSTERADMIN not in [x.id for x in user.roles.all()]:
+        if not is_cluster_admin(user):
             raise exceptions.PermissionDenied
 
     @sync_to_async

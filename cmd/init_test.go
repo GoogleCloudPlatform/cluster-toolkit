@@ -65,7 +65,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	origHome := initUserHomeDir
 	origLookPath := initLookPath
 	origExecPath := initExecPath
-	origGOOS := initGOOS
 	origWD, err := os.Getwd()
 	c.Assert(err, IsNil)
 
@@ -73,7 +72,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 	initUserHomeDir = func() (string, error) { return homeDir, nil }
 	initLookPath = func(file string) (string, error) { return filepath.Join(prefix, "bin", file), nil }
 	initExecPath = func() string { return "gcluster" }
-	initGOOS = "linux"
 	c.Assert(os.Chdir(projectDir), IsNil)
 
 	initFlags.skills = "project"
@@ -85,7 +83,6 @@ func setupInitEnv(c *C) (share, projectDir, homeDir string, restore func()) {
 		initUserHomeDir = origHome
 		initLookPath = origLookPath
 		initExecPath = origExecPath
-		initGOOS = origGOOS
 		initFlags.skills = "project"
 		initFlags.force = false
 		initFlags.appendInstructions = false
@@ -175,12 +172,6 @@ func (s *MySuite) TestInitNoSkillsFoundShowsUpgradeHint(c *C) {
 	_, err := runInitForTest(c)
 	c.Assert(err, NotNil)
 	c.Check(err.Error(), Matches, "(?s).*no packaged agent skills.*upgrade.*")
-
-	initGOOS = "windows"
-	gclusterExecutable = func() string { return "" }
-	_, err = runInitForTest(c)
-	c.Assert(err, NotNil)
-	c.Check(err.Error(), Matches, "(?s).*Windows.*")
 }
 
 func (s *MySuite) TestInitUserInstallsToHomeDirs(c *C) {
@@ -616,14 +607,6 @@ func (s *MySuite) TestInitWarnsOnDefaultEphemeralCachePaths(c *C) {
 	var mismatchBuf bytes.Buffer
 	warnIfEphemeralInstall(&mismatchBuf, venvBin)
 	c.Check(strings.Contains(mismatchBuf.String(), "WARNING:"), Equals, true)
-
-	// Windows warning recommends pip in a venv rather than uv/pipx.
-	initGOOS = "windows"
-	initLookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	var winBuf bytes.Buffer
-	warnIfEphemeralInstall(&winBuf, "gcluster.exe")
-	c.Check(strings.Contains(winBuf.String(), "pip install google-cloud-cluster-toolkit"), Equals, true)
-	c.Check(strings.Contains(winBuf.String(), "uv tool install"), Equals, false)
 }
 
 func (s *MySuite) TestInitSourceCheckoutRequiresToolkitModule(c *C) {

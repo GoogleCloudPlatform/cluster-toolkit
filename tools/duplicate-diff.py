@@ -72,6 +72,10 @@ duplicates = [
         "community/modules/compute/htcondor-execute-point/compute_image.tf"
     ],
     [
+        "community/modules/scheduler/ocs-qmaster/files/ocs-common.sh",
+        "community/modules/compute/ocs-execd/files/ocs-common.sh",
+    ],
+    [
         "modules/scheduler/gke-cluster/templates/gke-network-paramset.yaml.tftpl",
         "modules/scheduler/pre-existing-gke-cluster/templates/gke-network-paramset.yaml.tftpl",
     ],

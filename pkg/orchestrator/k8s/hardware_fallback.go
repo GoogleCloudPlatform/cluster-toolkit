@@ -16,17 +16,15 @@ package k8s
 
 import (
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-var DefaultTPUHardwareResolver = gceTPUHardwareResolver{}
-
 // gceTPUFamilies centralizes GCE/GKE/TPU-slice family tokens and observed cluster-label shorthands
-// (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to gceTPUHardwareResolver
-// without expanding user-facing config.AcceleratorShorthandMap.
+// (such as ironwood, v7x, tpu7x-podslice, v5lite-*, and tpu-v*-slice) locally to pkg/orchestrator/k8s
+// without expanding user-facing hardware.GetMachineMappings().AcceleratorShorthandMap.
 var gceTPUFamilies = []gceTPUFamilySpec{
 	{
 		canonical:      "tpu7x",
@@ -56,7 +54,7 @@ var gceTPUFamilies = []gceTPUFamilySpec{
 	},
 }
 
-func (gceTPUHardwareResolver) IsTPUMachine(machineType string) bool {
+func isTPUMachine(machineType string) bool {
 	s := strings.ToLower(strings.TrimSpace(machineType))
 	if s == "" {
 		return false
@@ -64,7 +62,7 @@ func (gceTPUHardwareResolver) IsTPUMachine(machineType string) bool {
 	return isKnownGCETPUMachine(s) || isGCEAcceleratorShorthand(s)
 }
 
-func (gceTPUHardwareResolver) NormalizeTPUType(raw string) string {
+func normalizeTPUType(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
@@ -78,25 +76,25 @@ func (gceTPUHardwareResolver) NormalizeTPUType(raw string) string {
 	return s
 }
 
-func (r gceTPUHardwareResolver) InferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string {
+func inferTPUMachine(tpuType, rawMachine string, chipsPerNode int) string {
 	trimmedMachine := strings.TrimSpace(rawMachine)
 	if trimmedMachine != "" && !isGCEAcceleratorShorthand(trimmedMachine) {
 		return trimmedMachine
 	}
 	chips := chipsPerNode
 	if chips <= 0 && trimmedMachine != "" {
-		chips = r.ChipsPerNode(trimmedMachine)
+		chips = tpuChipsPerNode(trimmedMachine)
 	}
-	normType := r.NormalizeTPUType(tpuType)
+	normType := normalizeTPUType(tpuType)
 	if normType == "" && trimmedMachine != "" {
-		normType = r.NormalizeTPUType(trimmedMachine)
+		normType = normalizeTPUType(trimmedMachine)
 	}
 	return defaultGCETPUMachineType(normType, chips)
 }
 
-func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
+func tpuChipsPerNode(machineType string) int {
 	trimmed := strings.TrimSpace(machineType)
-	if trimmed == "" || !r.IsTPUMachine(trimmed) {
+	if trimmed == "" || !isTPUMachine(trimmed) {
 		return 0
 	}
 	lower := strings.ToLower(trimmed)
@@ -105,13 +103,13 @@ func (r gceTPUHardwareResolver) ChipsPerNode(machineType string) int {
 		if n, ok := parseStrictChipSuffix(resolved); ok {
 			return n
 		}
-		return config.AcceleratorsPerVM(resolved)
+		return hardware.AcceleratorsPerVM(resolved)
 	}
 	return extraTPUShorthandChips(lower)
 }
 
 func resolveFallbackTPUChips(machineType string) int {
-	if chips := DefaultTPUHardwareResolver.ChipsPerNode(machineType); chips > 0 {
+	if chips := tpuChipsPerNode(machineType); chips > 0 {
 		return chips
 	}
 	return 4
@@ -145,7 +143,7 @@ func parseGCETPUChipShorthand(raw string) (fam gceTPUFamilySpec, chips string, i
 	return fam, "", false, true
 }
 
-// resolveGCETPUShorthand delegates official shorthands to config.ResolveMachineType
+// resolveGCETPUShorthand delegates official shorthands to hardware.ResolveMachineType
 // and normalizes cluster-label family aliases (e.g. v5lite-*, tpu-v6e-*, tpu-v5-lite-*)
 // via gceTPUFamilies before lookup.
 func resolveGCETPUShorthand(lower string) string {
@@ -153,7 +151,7 @@ func resolveGCETPUShorthand(lower string) string {
 	if fam, chips, isChip, _ := parseGCETPUChipShorthand(lower); isChip {
 		candidate = fam.canonical + "-" + chips
 	}
-	if resolved := config.ResolveMachineType(candidate); resolved != candidate && config.IsTPU(resolved) {
+	if resolved := hardware.ResolveMachineType(candidate); resolved != candidate && hardware.IsTPU(resolved) {
 		return strings.ToLower(resolved)
 	}
 	return lower
@@ -236,15 +234,15 @@ func defaultGCETPUMachineType(tpuType string, chipsPerNode int) string {
 		if chipsPerNode == 1 {
 			return "tpu7x-standard-1t"
 		}
-		return config.ResolveMachineType("tpu7x")
+		return hardware.ResolveMachineType("tpu7x")
 	case "v6e":
-		return config.ResolveMachineType(fmt.Sprintf("v6e-%d", normalizeGCEChipCount(chipsPerNode)))
+		return hardware.ResolveMachineType(fmt.Sprintf("v6e-%d", normalizeGCEChipCount(chipsPerNode)))
 	case "v5p":
-		return config.ResolveMachineType("v5p-8")
+		return hardware.ResolveMachineType("v5p-8")
 	case "v5e":
-		return config.ResolveMachineType(fmt.Sprintf("v5e-%d", normalizeGCEChipCount(chipsPerNode)))
+		return hardware.ResolveMachineType(fmt.Sprintf("v5e-%d", normalizeGCEChipCount(chipsPerNode)))
 	case "v4":
-		return config.ResolveMachineType("v4-8")
+		return hardware.ResolveMachineType("v4-8")
 	default:
 		return ""
 	}
@@ -303,7 +301,7 @@ func inferG2OrG4GPUCount(lower string) (count int, ok, defaulted bool) {
 			return 4, true, false
 		case 96:
 			return 2, true, false
-		case 48:
+		case 6, 12, 24, 48:
 			return 1, true, false
 		default:
 			return 1, true, true
@@ -333,7 +331,7 @@ func g2GPUCountFromVCPUs(vcpuStr string) (count int, ok, defaulted bool) {
 
 func inferFallbackGPUCount(machineType string) (count int, isGPU, defaulted bool) {
 	trimmed := strings.TrimSpace(machineType)
-	if _, ok := NormalizeGPUResourceName(trimmed); ok {
+	if _, ok := normalizeGPUResourceName(trimmed); ok {
 		return 1, true, true
 	}
 	if strings.Contains(trimmed, "/") {
@@ -381,17 +379,8 @@ func parsePositiveInt(s string) int {
 	return 0
 }
 
-var gceCPUMachinePrefixes = []string{
-	"e2-", "f1-", "g1-",
-	"n1-", "n2-", "n2d-", "n4-", "n4a-", "n4d-",
-	"c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
-	"t2a-", "t2d-",
-	"m1-", "m2-", "m3-", "m4-",
-	"h3-", "h4d-", "x4-", "z3-",
-}
-
 func HasGCECPUPrefix(lower string) bool {
-	return slices.ContainsFunc(gceCPUMachinePrefixes, func(prefix string) bool {
+	return slices.ContainsFunc(hardware.GetMachineMappings().CpuMachineFamilies, func(prefix string) bool {
 		return strings.HasPrefix(lower, prefix)
 	})
 }

@@ -41,25 +41,41 @@ from ..models import (
     FilesystemImpl,
 )
 from ..forms import WorkbenchForm, WorkbenchMountPointForm
+from ..permissions import ClusterAdminRequiredMixin, is_cluster_admin
 from ..cluster_manager import cloud_info
 from ..cluster_manager.workbenchinfo import WorkbenchInfo
 from .asyncview import BackendAsyncView
 
 
+def _workbenches_for_user(qs, user):
+    if not getattr(user, "is_authenticated", False):
+        return qs.none()
+    if is_cluster_admin(user):
+        return qs
+    return qs.filter(Q(owner=user) | Q(trusted_user=user)).distinct()
+
+
 class WorkbenchListView(LoginRequiredMixin, generic.ListView):
-    """Custom ListView for Cluster model"""
+    """Custom ListView for Workbench model"""
 
     model = Workbench
     template_name = "workbench/list.html"
 
+    def get_queryset(self):
+        return _workbenches_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, *args, **kwargs):
         loading = 0
-        for cluster in Workbench.objects.all():
-            if cluster.status in ["c", "i", "t"]:
+        workbenches = getattr(self, "object_list", None)
+        if workbenches is None:
+            workbenches = self.get_queryset()
+        for workbench in workbenches:
+            if workbench.status in ["c", "i", "t"]:
                 loading = 1
                 break
         context = super().get_context_data(*args, **kwargs)
         context["loading"] = loading
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "workbench"
         return context
 
@@ -70,15 +86,19 @@ class WorkbenchDetailView(LoginRequiredMixin, generic.DetailView):
     model = Workbench
     template_name = "workbench/detail.html"
 
+    def get_queryset(self):
+        return _workbenches_for_user(super().get_queryset(), self.request.user)
+
     def get_context_data(self, **kwargs):
         """Perform extra query to populate instance types data"""
         context = super().get_context_data(**kwargs)
+        context["admin_view"] = 1 if is_cluster_admin(self.request.user) else 0
         context["navtab"] = "workbench"
 
         return context
 
 
-class WorkbenchCreateView1(LoginRequiredMixin, generic.ListView):
+class WorkbenchCreateView1(ClusterAdminRequiredMixin, generic.ListView):
     """Custom view for the first step of cluster creation"""
 
     model = Credential
@@ -98,7 +118,7 @@ class WorkbenchCreateView1(LoginRequiredMixin, generic.ListView):
         )
 
 
-class WorkbenchCreateView2(LoginRequiredMixin, CreateView):
+class WorkbenchCreateView2(ClusterAdminRequiredMixin, CreateView):
     """Custom CreateView for Workbench model"""
 
     template_name = "workbench/create_form.html"
@@ -192,7 +212,7 @@ class WorkbenchCreateView2(LoginRequiredMixin, CreateView):
         )
 
 
-class WorkbenchUpdate(LoginRequiredMixin, UpdateView):
+class WorkbenchUpdate(ClusterAdminRequiredMixin, UpdateView):
     """Custom DetailView for Cluster model"""
 
     model = Workbench
@@ -284,7 +304,7 @@ class WorkbenchUpdate(LoginRequiredMixin, UpdateView):
         return super().form_valid(form)
 
 
-class WorkbenchDeleteView(LoginRequiredMixin, DeleteView):
+class WorkbenchDeleteView(ClusterAdminRequiredMixin, DeleteView):
     """Custom DeleteView for Workbench model"""
 
     model = Workbench
@@ -301,7 +321,7 @@ class WorkbenchDeleteView(LoginRequiredMixin, DeleteView):
         return reverse("workbench")
 
 
-class WorkbenchDestroyView(LoginRequiredMixin, generic.DetailView):
+class WorkbenchDestroyView(ClusterAdminRequiredMixin, generic.DetailView):
     """Custom View to confirm Workbench destroy"""
 
     model = Workbench

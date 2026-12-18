@@ -19,10 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -34,13 +34,13 @@ func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (
 		return false, nil
 	}
 
-	resolvedType := config.ResolveMachineType(machineType)
+	resolvedType := hardware.ResolveMachineType(machineType)
 
-	if config.IsTPU(resolvedType) {
+	if hardware.IsTPU(resolvedType) {
 		return g.validateTPUNAPLimit(resolvedType)
 	}
 
-	cap, err := g.FetchMachineCapabilities(resolvedType, zone)
+	cap, err := g.fetchMachineCapabilities(resolvedType, zone)
 	if err != nil {
 		return false, err
 	}
@@ -52,7 +52,7 @@ func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (
 }
 
 func (g *GKEOrchestrator) validateTPUNAPLimit(resolvedType string) (bool, error) {
-	key := strings.ToLower(g.GenerateGKENodeSelectorLabel(resolvedType))
+	key := strings.ToLower(k8s.GenerateGKENodeSelectorLabel(resolvedType))
 	if limit, exists := g.napLimits[key]; exists {
 		return limit > 0, nil
 	}
@@ -62,13 +62,13 @@ func (g *GKEOrchestrator) validateTPUNAPLimit(resolvedType string) (bool, error)
 			return false, nil
 		}
 	}
-	return g.napLimits["google.com/tpu"] > 0, nil
+	return g.napLimits[k8s.ResourceGoogleTPU] > 0, nil
 }
 
-func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap MachineTypeCap) (bool, error) {
-	key := strings.ToLower(g.GenerateGKENodeSelectorLabel(resolvedType))
+func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap machineTypeCap) (bool, error) {
+	key := strings.ToLower(k8s.GenerateGKENodeSelectorLabel(resolvedType))
 	if strings.EqualFold(key, resolvedType) {
-		key = strings.ToLower(g.GenerateGKENodeSelectorLabel(cap.Accelerators[0].Type))
+		key = strings.ToLower(k8s.GenerateGKENodeSelectorLabel(cap.Accelerators[0].Type))
 	}
 	if !isKnownGKEAccelerator(key) && !isSpecificGPUKey(key) {
 		return false, fmt.Errorf("unknown accelerator label: %q", cap.Accelerators[0].Type)
@@ -82,7 +82,7 @@ func (g *GKEOrchestrator) validateGPUNAPLimit(resolvedType string, cap MachineTy
 			return false, nil
 		}
 	}
-	return g.napLimits["nvidia.com/gpu"] > 0, nil
+	return g.napLimits[k8s.ResourceNVIDIAGPU] > 0, nil
 }
 
 func (g *GKEOrchestrator) getConfiguredLimitsError(computeType string) error {
@@ -92,7 +92,7 @@ func (g *GKEOrchestrator) getConfiguredLimitsError(computeType string) error {
 			configuredLimits = append(configuredLimits, k)
 		}
 	}
-	sort.Strings(configuredLimits)
+	slices.Sort(configuredLimits)
 	return fmt.Errorf("workload submission rejected. Compute type %q is not configured within your cluster's Node Auto-Provisioning (NAP) limits. Configured limits on cluster: %s", computeType, strings.Join(configuredLimits, ", "))
 }
 
@@ -146,7 +146,7 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 	}
 
 	zone := res.Zone
-	if zone == "" && len(strings.Split(job.ClusterLocation, "-")) == 3 {
+	if zone == "" && shell.IsZone(job.ClusterLocation) {
 		zone = job.ClusterLocation
 	}
 
@@ -160,12 +160,11 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expectedMachineType string) error {
 	resCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
 	if resCmd.ExitCode != 0 || resCmd.Err != nil {
-		stderr := k8s.CmdErrorText(resCmd)
-		stderrLower := strings.ToLower(stderr)
-		if strings.Contains(stderrLower, "not found") || strings.Contains(stderrLower, "404") {
+		stderr := shell.CmdErrorText(resCmd)
+		if isGCloudNotFound(stderr) {
 			return fmt.Errorf("reservation %q does not exist in zone %s (project %s)", name, zone, projectID)
 		}
-		if isPermissionDenied(stderrLower) {
+		if isPermissionDenied(stderr) {
 			logging.Warn("Permission denied querying reservation %q in zone %s (project %s): %s. Proceeding without reservation validation.", name, zone, projectID, stderr)
 			return nil
 		}
@@ -194,8 +193,8 @@ func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, pro
 	filter := fmt.Sprintf("name=( '%s' )", name)
 	listCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
 	if listCmd.ExitCode != 0 || listCmd.Err != nil {
-		stderr := k8s.CmdErrorText(listCmd)
-		if isPermissionDenied(strings.ToLower(stderr)) {
+		stderr := shell.CmdErrorText(listCmd)
+		if isPermissionDenied(stderr) {
 			logging.Warn("Permission denied listing reservations for %q in project %s: %s. Proceeding without reservation validation.", name, projectID, stderr)
 			return nil
 		}
@@ -299,20 +298,20 @@ func parseReservationURI(resName string) parsedReservation {
 		return parsedReservation{Name: strings.ToLower(resName)}
 	}
 
-	name := extractURIPart(resName, "reservations")
+	name := k8s.ExtractURIPart(resName, "reservations")
 	if name == "" {
 		name = resolveFallbackName(strings.Split(resName, "/"))
 	}
-	subblock := extractURIPart(resName, "reservationsubblocks")
+	subblock := k8s.ExtractURIPart(resName, "reservationsubblocks")
 	if subblock == "" {
-		subblock = extractURIPart(resName, "subblocks")
+		subblock = k8s.ExtractURIPart(resName, "subblocks")
 	}
 
 	return parsedReservation{
-		Project:  strings.ToLower(extractURIPart(resName, "projects")),
-		Zone:     strings.ToLower(extractURIPart(resName, "zones")),
+		Project:  strings.ToLower(k8s.ExtractURIPart(resName, "projects")),
+		Zone:     strings.ToLower(k8s.ExtractURIPart(resName, "zones")),
 		Name:     strings.ToLower(name),
-		Block:    strings.ToLower(extractURIPart(resName, "reservationblocks")),
+		Block:    strings.ToLower(k8s.ExtractURIPart(resName, "reservationblocks")),
 		Subblock: strings.ToLower(subblock),
 	}
 }
@@ -330,7 +329,7 @@ func isKnownGKEAccelerator(key string) bool {
 	case "nvidia-tesla-t4", "nvidia-tesla-v100":
 		return true
 	}
-	for _, val := range config.GetMachineMappings().MachineFamilyToLabelMap {
+	for _, val := range hardware.GetMachineMappings().MachineFamilyToLabelMap {
 		if val == key {
 			return true
 		}
@@ -347,14 +346,13 @@ func parseNAPLimits(autoscaling gkeClusterAutoscaling) map[string]int64 {
 	for _, rl := range autoscaling.ResourceLimits {
 		resName := rl.ResourceType
 		maxVal := rl.Maximum
+		if maxVal <= 0 {
+			continue
+		}
 		if resName == "gpu" || strings.Contains(resName, "nvidia") {
-			if maxVal > limits["nvidia.com/gpu"] {
-				limits["nvidia.com/gpu"] = maxVal
-			}
+			limits[k8s.ResourceNVIDIAGPU] = max(limits[k8s.ResourceNVIDIAGPU], maxVal)
 		} else if strings.Contains(resName, "tpu") {
-			if maxVal > limits["google.com/tpu"] {
-				limits["google.com/tpu"] = maxVal
-			}
+			limits[k8s.ResourceGoogleTPU] = max(limits[k8s.ResourceGoogleTPU], maxVal)
 		}
 	}
 	return limits
@@ -374,9 +372,9 @@ func resolveFlavorFromResource(resName string) (string, map[string]string, error
 	var nodeLabels map[string]string
 
 	switch {
-	case resName == "google.com/tpu":
+	case resName == k8s.ResourceGoogleTPU:
 		flavorName = "flavor-tpu-generic"
-	case resName == "nvidia.com/gpu":
+	case resName == k8s.ResourceNVIDIAGPU:
 		flavorName = "flavor-nvidia-generic"
 	case strings.HasPrefix(resName, "nvidia-"):
 		flavorName = "flavor-" + resName
@@ -395,13 +393,13 @@ func resolveFlavorFromResource(resName string) (string, map[string]string, error
 	return flavorName, nodeLabels, nil
 }
 
-func (g *GKEOrchestrator) populateNAPFlavors(flavors map[string]FlavorCapacity) error {
+func (g *GKEOrchestrator) populateNAPFlavors(flavors map[string]flavorCapacity) error {
 	if !g.napEnabled {
 		return nil
 	}
 	if g.napLimits["cpu"] > 0 || g.napLimits["memory"] > 0 {
 		if _, ok := flavors["flavor-default"]; !ok {
-			flavors["flavor-default"] = FlavorCapacity{}
+			flavors["flavor-default"] = flavorCapacity{}
 		}
 	}
 
@@ -419,7 +417,7 @@ func (g *GKEOrchestrator) populateNAPFlavors(flavors map[string]FlavorCapacity) 
 		}
 
 		if _, ok := flavors[flavorName]; !ok {
-			flavors[flavorName] = FlavorCapacity{
+			flavors[flavorName] = flavorCapacity{
 				NodeLabels: nodeLabels,
 			}
 		}
@@ -466,7 +464,7 @@ func (g *GKEOrchestrator) resolveWorkloadPolicy(machineType, topology, clusterLo
 
 	policy, err = g.discoverRegionalWorkloadPolicy(canonicalPolicyName, region, resolvedProjID, topology)
 	if err != nil {
-		if errors.Is(err, ErrResourcePolicyPermissionDenied) {
+		if errors.Is(err, errResourcePolicyPermissionDenied) {
 			logging.Warn("Permission denied reading workload policy %q in region %s. Assuming canonical policy name %q. If job fails to schedule, verify with an administrator that the policy exists in region %s.", canonicalPolicyName, region, canonicalPolicyName, region)
 			return canonicalPolicyName, nil
 		}
@@ -492,7 +490,7 @@ func isStaticWorkloadPolicyMode(mode string) bool {
 	return trimmed == "" || strings.EqualFold(trimmed, "AUTO_CONNECT")
 }
 
-func isMatchingStaticWorkloadPolicy(p *GCEWorkloadPolicy, topology string) bool {
+func isMatchingStaticWorkloadPolicy(p *gceWorkloadPolicy, topology string) bool {
 	return p != nil && strings.EqualFold(p.Type, "HIGH_THROUGHPUT") && p.AcceleratorTopology == topology && isStaticWorkloadPolicyMode(p.AcceleratorTopologyMode)
 }
 
@@ -510,7 +508,7 @@ func (g *GKEOrchestrator) getCachedWorkloadPolicy(canonicalPolicyName, topology 
 // Non-static policies (such as dynamic slicing PROVISION_ONLY) and unverified policies on
 // slicing-capable clusters are skipped for static workloads.
 func (g *GKEOrchestrator) findPolicyInClusterNodePools(machineType, topology, clusterLocation, projectID string, isDryRun bool) (string, error) {
-	isTPU := config.IsTPU(machineType)
+	isTPU := hardware.IsTPU(machineType)
 	needModeCheck := isTPU && (g.hasSliceControllerAddon() || g.sliceAdmissionCheckDetected)
 	region, resolvedProj := g.resolvePolicyRegionAndProject(clusterLocation, projectID)
 	seenPolicies := make(map[string]bool)
@@ -519,7 +517,15 @@ func (g *GKEOrchestrator) findPolicyInClusterNodePools(machineType, topology, cl
 		if policy == "" {
 			continue
 		}
-		mode, verifiable, err := g.resolveNodePoolPolicyMode(np.PlacementPolicy.AcceleratorTopologyMode, policy, needModeCheck, region, resolvedProj, isDryRun, seenPolicies)
+		mode, verifiable, err := g.resolveNodePoolPolicyMode(nodePoolPolicyModeRequest{
+			inlineMode:    np.PlacementPolicy.AcceleratorTopologyMode,
+			policy:        policy,
+			needModeCheck: needModeCheck,
+			region:        region,
+			projectID:     resolvedProj,
+			isDryRun:      isDryRun,
+			seenPolicies:  seenPolicies,
+		})
 		if err != nil {
 			return "", err
 		}
@@ -549,7 +555,7 @@ func nodePoolTopology(np gkeJobNodePool) string {
 		}
 	}
 	if np.Config.Labels != nil {
-		return strings.TrimSpace(np.Config.Labels[tpuTopologyLabel])
+		return strings.TrimSpace(np.Config.Labels[k8s.GKETPUTopologyLabel])
 	}
 	return ""
 }
@@ -562,28 +568,28 @@ func logCachedUnverifiedPolicy(policy string, cachedErr error) {
 	logging.Warn("Skipping node pool placement policy %q for static workload because its topology mode could not be verified. Pass --placement-policy %s explicitly if this policy is for static workloads, or grant 'compute.resourcePolicies.get'.", policy, policy)
 }
 
-func (g *GKEOrchestrator) resolveNodePoolPolicyMode(inlineMode, policy string, needModeCheck bool, region, projectID string, isDryRun bool, seenPolicies map[string]bool) (string, bool, error) {
-	if inlineMode != "" {
-		return inlineMode, true, nil
+func (g *GKEOrchestrator) resolveNodePoolPolicyMode(req nodePoolPolicyModeRequest) (string, bool, error) {
+	if req.inlineMode != "" {
+		return req.inlineMode, true, nil
 	}
-	if entry, cached := g.resourcePolicyCache[policy]; cached {
+	if entry, cached := g.resourcePolicyCache[req.policy]; cached {
 		if entry.err == nil && entry.policy != nil {
 			return entry.policy.AcceleratorTopologyMode, true, nil
 		}
-		if !seenPolicies[policy] {
-			seenPolicies[policy] = true
-			logCachedUnverifiedPolicy(policy, entry.err)
+		if !req.seenPolicies[req.policy] {
+			req.seenPolicies[req.policy] = true
+			logCachedUnverifiedPolicy(req.policy, entry.err)
 		}
 		return "", false, nil
 	}
-	if !needModeCheck {
+	if !req.needModeCheck {
 		return "", true, nil
 	}
-	if seenPolicies[policy] {
+	if req.seenPolicies[req.policy] {
 		return "", false, nil
 	}
-	seenPolicies[policy] = true
-	return g.fetchNodePoolPolicyMode(policy, region, projectID, isDryRun)
+	req.seenPolicies[req.policy] = true
+	return g.fetchNodePoolPolicyMode(req.policy, req.region, req.projectID, req.isDryRun)
 }
 
 func (g *GKEOrchestrator) fetchNodePoolPolicyMode(policy, region, projectID string, isDryRun bool) (string, bool, error) {
@@ -594,7 +600,7 @@ func (g *GKEOrchestrator) fetchNodePoolPolicyMode(policy, region, projectID stri
 	pol, err := g.describeResourcePolicyCached(policy, region, projectID)
 	if err != nil {
 		// Fail closed on live transient errors so we never attach an unverified policy; skip on 403/dry-run.
-		if errors.Is(err, ErrResourcePolicyPermissionDenied) || isDryRun {
+		if errors.Is(err, errResourcePolicyPermissionDenied) || isDryRun {
 			logging.Warn("Could not verify placement policy %q topology mode on slicing-capable cluster (%v); skipping it for static workload placement. Pass --placement-policy %s explicitly if this policy is for static workloads, or grant 'compute.resourcePolicies.get'.", policy, err, policy)
 			return "", false, nil
 		}
@@ -621,13 +627,13 @@ func getCanonicalWorkloadPolicyName(machineType, topology string) string {
 	// canonical policy and makes NAP create a new one.
 	shorthand := strings.ToLower(machineType)
 	var matches []string
-	for short, full := range config.AcceleratorShorthandMap {
+	for short, full := range hardware.GetMachineMappings().AcceleratorShorthandMap {
 		if strings.EqualFold(full, machineType) {
 			matches = append(matches, short)
 		}
 	}
 	if len(matches) > 0 {
-		sort.Strings(matches)
+		slices.Sort(matches)
 		shorthand = matches[0]
 	}
 	return fmt.Sprintf("%s-%s-placement-policy", shorthand, topology)
@@ -671,16 +677,14 @@ func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, re
 	filter := fmt.Sprintf("region:( %s ) AND workloadPolicy.acceleratorTopology=%s AND workloadPolicy.type=HIGH_THROUGHPUT", region, topology)
 	listRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "list", "--project="+projectID, "--filter="+filter, "--format=value(name,workloadPolicy.acceleratorTopologyMode)")
 	if listRes.ExitCode != 0 || listRes.Err != nil {
-		stderr := k8s.CmdErrorText(listRes)
+		stderr := shell.CmdErrorText(listRes)
 		if isPermissionDenied(stderr) {
-			return "", fmt.Errorf("%w: %s", ErrResourcePolicyPermissionDenied, stderr)
+			return "", fmt.Errorf("%w: %s", errResourcePolicyPermissionDenied, stderr)
 		}
 		return "", fmt.Errorf("failed to list workload policies in region %s: %s", region, strings.TrimSpace(stderr))
 	}
 	if name, mode, ok := firstStaticWorkloadPolicy(listRes.Stdout); ok {
-		g.setResourcePolicyCache(name, resourcePolicyCacheEntry{policy: &GCEWorkloadPolicy{
-			Name:                    name,
-			Region:                  region,
+		g.setResourcePolicyCache(name, resourcePolicyCacheEntry{policy: &gceWorkloadPolicy{
 			AcceleratorTopology:     topology,
 			AcceleratorTopologyMode: mode,
 			Type:                    "HIGH_THROUGHPUT",
@@ -715,9 +719,8 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 	logging.Info("Workload policy for topology %s not found. Creating workload policy %q...", topology, canonicalPolicyName)
 	createRes := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "resource-policies", "create", "workload-policy", canonicalPolicyName, "--region="+region, "--project="+projectID, "--type=HIGH_THROUGHPUT", "--accelerator-topology="+topology)
 	if createRes.ExitCode != 0 || createRes.Err != nil {
-		stderr := k8s.CmdErrorText(createRes)
-		stderrLower := strings.ToLower(stderr)
-		if strings.Contains(stderrLower, "already exists") || strings.Contains(stderrLower, "409") {
+		stderr := shell.CmdErrorText(createRes)
+		if isGCloudAlreadyExists(stderr) {
 			if cached := g.resourcePolicyCache[canonicalPolicyName].policy; cached != nil && !isMatchingStaticWorkloadPolicy(cached, topology) {
 				return fmt.Errorf("a resource policy named %q already exists in region %s with incompatible settings (type=%q, topology=%q, mode=%q); expected HIGH_THROUGHPUT, static auto-connected, and %s. Please remove or rename the existing policy, or specify an existing valid placement policy via --placement-policy",
 					canonicalPolicyName, region, cached.Type, cached.AcceleratorTopology, cached.AcceleratorTopologyMode, topology)
@@ -731,9 +734,7 @@ func (g *GKEOrchestrator) createWorkloadPolicy(canonicalPolicyName, region, proj
 		logging.Info("Successfully created workload policy %q in region %s", canonicalPolicyName, region)
 	}
 
-	g.setResourcePolicyCache(canonicalPolicyName, resourcePolicyCacheEntry{policy: &GCEWorkloadPolicy{
-		Name:                canonicalPolicyName,
-		Region:              region,
+	g.setResourcePolicyCache(canonicalPolicyName, resourcePolicyCacheEntry{policy: &gceWorkloadPolicy{
 		AcceleratorTopology: topology,
 		Type:                "HIGH_THROUGHPUT",
 	}})

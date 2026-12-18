@@ -18,7 +18,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"slices"
@@ -37,10 +37,7 @@ func allocatableMilliToWholeCPUs(milli int64) int {
 	return int((milli + 999) / 1000)
 }
 
-const (
-	MiBBytes             int64 = 1024 * 1024
-	GKEEvictionMemoryMiB int64 = 100
-)
+const MiBBytes int64 = 1024 * 1024
 
 // FormatAllocatableMemory floors bytes to MiB (~GiB when >= 1 GiB) so remediation hints never exceed allocatable.
 func FormatAllocatableMemory(bytes int64) string {
@@ -52,63 +49,6 @@ func FormatAllocatableMemory(bytes int64) string {
 		return fmt.Sprintf("%dMi (~%dGi)", mib, mib/1024)
 	}
 	return fmt.Sprintf("%dMi", mib)
-}
-
-// CalculateAllocatableMemoryBytes estimates GKE allocatable memory using tiered system reservations plus 100 MiB eviction headroom.
-func CalculateAllocatableMemoryBytes(memoryMb int) int64 {
-	if memoryMb <= 0 {
-		return 0
-	}
-	totalBytes := int64(memoryMb) * MiBBytes
-	evictionBytes := GKEEvictionMemoryMiB * MiBBytes
-	if memoryMb < 1024 {
-		return max(0, totalBytes-255*MiBBytes-evictionBytes)
-	}
-	var reserveBytes int64
-	tiers := []struct {
-		spanMiB int64
-		pct     int64
-	}{
-		{4096, 25},   // first 4 GiB: 25%
-		{4096, 20},   // next 4 GiB (4..8 GiB): 20%
-		{8192, 10},   // next 8 GiB (8..16 GiB): 10%
-		{114688, 6},  // next 112 GiB (16..128 GiB): 6%
-		{1 << 60, 2}, // above 128 GiB: 2%
-	}
-	remaining := int64(memoryMb)
-	for _, tier := range tiers {
-		if remaining <= 0 {
-			break
-		}
-		chunk := min(remaining, tier.spanMiB)
-		reserveBytes += (chunk * MiBBytes * tier.pct) / 100
-		remaining -= chunk
-	}
-	return max(0, totalBytes-reserveBytes-evictionBytes)
-}
-
-// CalculateMaxAllocatableMemoryBytes returns the GKE 1.37.2+ upper-bound allocatable memory.
-func CalculateMaxAllocatableMemoryBytes(memoryMb int) int64 {
-	legacy := CalculateAllocatableMemoryBytes(memoryMb)
-	if memoryMb < 1024 {
-		return legacy
-	}
-	// Min GKE 1.37.2+ reserve: 15Mi*8 (min max-pods) + 500Mi (COS) + 100Mi eviction.
-	const minGKE137ReserveMiB = 15*8 + 500 + GKEEvictionMemoryMiB
-	totalBytes := int64(memoryMb) * MiBBytes
-	return max(legacy, totalBytes-minGKE137ReserveMiB*MiBBytes)
-}
-
-// CalculateMaxAllocatableCPUMilli returns the GKE 1.37.2+ upper-bound allocatable CPU (1000m reserve cap).
-func CalculateMaxAllocatableCPUMilli(vCPUs int) int64 {
-	if vCPUs <= 0 {
-		return 0
-	}
-	legacy := CalculateAllocatableCPUMilli(vCPUs)
-	if vCPUs <= 1 {
-		return legacy
-	}
-	return max(legacy, int64(vCPUs)*1000-1000)
 }
 
 func validateK8sCPUJobResources(machineType, cpuReq, memReq string, profile JobProfile) error {
@@ -189,7 +129,7 @@ func CalculateAllocatableCPUMilli(vCPUs int) int64 {
 	return int64(vCPUs)*1000 - reserveMilli
 }
 
-func CalculateK8sCPUResourceLimit(profile JobProfile) string {
+func calculateK8sCPUResourceLimit(profile JobProfile) string {
 	if profile.AllocatableCPUMilli > 0 {
 		return fmt.Sprintf("%dm", calculateFullNodeCPURequestFromAllocatableMilli(profile.AllocatableCPUMilli, 0))
 	}
@@ -217,8 +157,8 @@ func CalculateFullNodeCPURequestMilli(vCPUs int, sidecarCPUMilli int64) int64 {
 	return calculateFullNodeCPURequestFromAllocatableMilli(CalculateAllocatableCPUMilli(vCPUs), sidecarCPUMilli)
 }
 
-func (c *Client) ResolveK8sGKECPUPinMachine(job orchestrator.JobDefinition, profile JobProfile) string {
-	if c.LabelScheme() != SchemeGKE || !profile.IsCPUMachine || (job.CPURequest == "" && job.MemoryRequest == "") {
+func (c *Client) resolveK8sGKECPUPinMachine(job orchestrator.JobDefinition, profile JobProfile) string {
+	if c.labelScheme() != SchemeGKE || !profile.IsCPUMachine || (job.CPURequest == "" && job.MemoryRequest == "") {
 		return ""
 	}
 	if profile.K8sPool != nil {
@@ -227,14 +167,14 @@ func (c *Client) ResolveK8sGKECPUPinMachine(job orchestrator.JobDefinition, prof
 	return strings.TrimSpace(job.MachineType)
 }
 
-func (c *Client) HasK8sGPUTarget(computeType, machineType string, profile JobProfile) bool {
+func (c *Client) hasK8sGPUTarget(computeType, machineType string, profile JobProfile) bool {
 	if profile.K8sPool != nil {
 		return profile.K8sPool.IsGPU
 	}
 	if strings.TrimSpace(profile.GPUResourceName) != "" {
 		return true
 	}
-	if pool, ok := c.FindK8sPoolForRequest(computeType, machineType); ok {
+	if pool, ok := c.findK8sPoolForRequest(computeType, machineType); ok {
 		return pool.IsGPU
 	}
 	if profile.CapacityCount > 0 {
@@ -248,8 +188,8 @@ func (c *Client) HasK8sGPUTarget(computeType, machineType string, profile JobPro
 	return isGPU
 }
 
-func K8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
-	res := NormalizeGPUResourceOrKeep(gpuResourceName)
+func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
+	res := normalizeGPUResourceOrKeep(gpuResourceName)
 	if res == "" {
 		return nil
 	}
@@ -262,9 +202,9 @@ func K8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
 	}
 	// NVIDIA GPU Operator and cluster admins commonly taint MIG and time-sliced GPU nodes
 	// with nvidia.com/gpu:NoSchedule rather than the per-profile resource key.
-	if strings.HasPrefix(res, "nvidia.com/") && res != "nvidia.com/gpu" {
+	if strings.HasPrefix(res, "nvidia.com/") && res != ResourceNVIDIAGPU {
 		tolerations = append(tolerations, corev1.Toleration{
-			Key:      "nvidia.com/gpu",
+			Key:      ResourceNVIDIAGPU,
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
@@ -272,7 +212,7 @@ func K8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
 	return tolerations
 }
 
-const CustomTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
+const customTemplatesExtractHint = "--gke-custom-templates-path (extract defaults with 'gcluster job gke-template-extract --output-dir=<dir>')"
 
 func validateK8sPoolGPUs(pool PoolCapacity) (int, error) {
 	if pool.GPUsPerNode <= 0 {
@@ -281,41 +221,41 @@ func validateK8sPoolGPUs(pool PoolCapacity) (int, error) {
 	return pool.GPUsPerNode, nil
 }
 
-func NormalizeGPUResourceOrKeep(raw string) string {
+func normalizeGPUResourceOrKeep(raw string) string {
 	res := strings.TrimSpace(raw)
 	if res == "" {
 		return ""
 	}
-	if norm, ok := NormalizeGPUResourceName(res); ok {
+	if norm, ok := normalizeGPUResourceName(res); ok {
 		return norm
 	}
 	return res
 }
 
-func (c *Client) ResolveGPUResourceName(computeType, machineType string, profile JobProfile) string {
-	if res := NormalizeGPUResourceOrKeep(profile.GPUResourceName); res != "" {
+func (c *Client) resolveGPUResourceName(computeType, machineType string, profile JobProfile) string {
+	if res := normalizeGPUResourceOrKeep(profile.GPUResourceName); res != "" {
 		return res
 	}
 	if profile.K8sPool != nil {
-		if res := NormalizeGPUResourceOrKeep(profile.K8sPool.GPUResourceName); res != "" {
+		if res := normalizeGPUResourceOrKeep(profile.K8sPool.GPUResourceName); res != "" {
 			return res
 		}
 	}
-	if mt, ok := NormalizeGPUResourceName(machineType); ok {
+	if mt, ok := normalizeGPUResourceName(machineType); ok {
 		return mt
 	}
-	if ct, ok := NormalizeGPUResourceName(computeType); ok {
+	if ct, ok := normalizeGPUResourceName(computeType); ok {
 		return ct
 	}
-	if pool, ok := c.FindK8sPoolForRequest(computeType, machineType); ok {
-		if res := NormalizeGPUResourceOrKeep(pool.GPUResourceName); res != "" {
+	if pool, ok := c.findK8sPoolForRequest(computeType, machineType); ok {
+		if res := normalizeGPUResourceOrKeep(pool.GPUResourceName); res != "" {
 			return res
 		}
 	}
-	return "nvidia.com/gpu"
+	return ResourceNVIDIAGPU
 }
 
-func (c *Client) CalculateK8sMachineResourceLimits(opts ManifestOptions, profile JobProfile) (cpu, mem, gpu, tpu string, err error) {
+func (c *Client) calculateK8sMachineResourceLimits(opts ManifestOptions, profile JobProfile) (cpu, mem, gpu, tpu string, err error) {
 	if profile.CapacityCount > 0 {
 		if profile.IsTPU {
 			return "", "", "", strconv.Itoa(profile.CapacityCount), nil
@@ -325,7 +265,7 @@ func (c *Client) CalculateK8sMachineResourceLimits(opts ManifestOptions, profile
 	if profile.K8sPool != nil {
 		return limitsFromK8sPool(*profile.K8sPool)
 	}
-	if pool, ok := c.FindK8sPoolForRequest(opts.ComputeType, opts.MachineType); ok {
+	if pool, ok := c.findK8sPoolForRequest(opts.ComputeType, opts.MachineType); ok {
 		return limitsFromK8sPool(pool)
 	}
 	machineName := cmp.Or(strings.TrimSpace(opts.MachineType), strings.TrimSpace(opts.ComputeType))
@@ -351,7 +291,7 @@ func limitsFromK8sPool(pool PoolCapacity) (cpu, mem, gpu, tpu string, err error)
 }
 
 func selectBestK8sPool(candidates []PoolCapacity) (PoolCapacity, bool) {
-	top := TopPreferredPools(candidates)
+	top := topPreferredPools(candidates)
 	if len(top) == 0 {
 		return PoolCapacity{}, false
 	}
@@ -394,7 +334,7 @@ func k8sPoolDisplayLabel(pool PoolCapacity) string {
 		if gt := strings.TrimSpace(pool.GPUType); gt != "" && !strings.EqualFold(gt, base) {
 			details = append(details, gt)
 		}
-		if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, base) && !strings.EqualFold(res, pool.GPUType) && !strings.EqualFold(res, "nvidia.com/gpu") {
+		if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, base) && !strings.EqualFold(res, pool.GPUType) && !strings.EqualFold(res, ResourceNVIDIAGPU) {
 			details = append(details, res)
 		}
 		if len(details) > 0 {
@@ -422,7 +362,7 @@ func distinctK8sPools(pools []PoolCapacity) ([]PoolCapacity, []string) {
 	return distinct, labels
 }
 
-func (c *Client) FindK8sPoolForRequest(computeType, machineType string) (PoolCapacity, bool) {
+func (c *Client) findK8sPoolForRequest(computeType, machineType string) (PoolCapacity, bool) {
 	if c.Inventory == nil || len(c.Inventory.PoolNames) == 0 {
 		return PoolCapacity{}, false
 	}
@@ -453,7 +393,7 @@ func (c *Client) findK8sPoolByToken(token, wantTPUType string, tryGPU bool) (Poo
 			return pool, true
 		}
 	}
-	if DefaultTPUHardwareResolver.IsTPUMachine(token) {
+	if isTPUMachine(token) {
 		return c.findK8sTPUPoolForMachineType(token)
 	}
 	return c.findK8sTPUPoolByCustomType(token)
@@ -530,7 +470,7 @@ func (c *Client) checkAmbiguousK8sPoolQuery(computeType, machineType string) err
 	if q != "" {
 		gpuMatches := c.matchingK8sGPUPoolsByQuery(q)
 		if len(gpuMatches) > 0 {
-			distinct, labels := distinctK8sPools(TopPreferredPools(gpuMatches))
+			distinct, labels := distinctK8sPools(topPreferredPools(gpuMatches))
 			if len(distinct) > 1 {
 				return fmt.Errorf("--compute-type is required; %q matches multiple GPU pools, discovered: %s", q, strings.Join(labels, ", "))
 			}
@@ -549,7 +489,7 @@ func (c *Client) checkAmbiguousK8sPoolQuery(computeType, machineType string) err
 			mtMatches = append(mtMatches, pool)
 		}
 	}
-	distinct, labels := distinctK8sPools(TopPreferredPools(mtMatches))
+	distinct, labels := distinctK8sPools(topPreferredPools(mtMatches))
 	if len(distinct) > 1 {
 		return fmt.Errorf("--compute-type is required; %q matches multiple pools, discovered: %s", cmp.Or(q, mt), strings.Join(labels, ", "))
 	}
@@ -563,8 +503,8 @@ func (c *Client) requestedK8sTPUType(computeType string) string {
 	if ct == "" {
 		return ""
 	}
-	if DefaultTPUHardwareResolver.IsTPUMachine(ct) {
-		return DefaultTPUHardwareResolver.NormalizeTPUType(ct)
+	if isTPUMachine(ct) {
+		return normalizeTPUType(ct)
 	}
 	if pool, ok := c.findK8sTPUPoolByCustomType(ct); ok {
 		return pool.TPUType
@@ -584,7 +524,7 @@ func k8sPoolMatchesTPUType(pool PoolCapacity, wantTPUType string) bool {
 }
 
 func (c *Client) findK8sTPUPoolForMachineType(machineType string) (PoolCapacity, bool) {
-	wantType := DefaultTPUHardwareResolver.NormalizeTPUType(machineType)
+	wantType := normalizeTPUType(machineType)
 	wantChips, _ := parseStrictChipSuffix(machineType)
 	var matches []PoolCapacity
 	for _, name := range c.Inventory.PoolNames {
@@ -601,14 +541,14 @@ func (c *Client) findK8sTPUPoolForMachineType(machineType string) (PoolCapacity,
 }
 
 func (c *Client) isUnmatchedK8sTPU(computeType, machineType string) bool {
-	if DefaultTPUHardwareResolver.IsTPUMachine(machineType) || DefaultTPUHardwareResolver.IsTPUMachine(computeType) {
+	if isTPUMachine(machineType) || isTPUMachine(computeType) {
 		return true
 	}
-	return c.LabelScheme() == SchemeTPUSlice && (isTPUSliceFamilyName(machineType) || isTPUSliceFamilyName(computeType))
+	return c.labelScheme() == SchemeTPUSlice && (isTPUSliceFamilyName(machineType) || isTPUSliceFamilyName(computeType))
 }
 
-func (c *Client) IsK8sTPURequest(computeType, machineType string) bool {
-	if pool, ok := c.FindK8sPoolForRequest(computeType, machineType); ok {
+func (c *Client) isK8sTPURequest(computeType, machineType string) bool {
+	if pool, ok := c.findK8sPoolForRequest(computeType, machineType); ok {
 		return pool.IsTPU
 	}
 	return c.isUnmatchedK8sTPU(computeType, machineType)
@@ -618,51 +558,47 @@ func (c *Client) isK8sResolvedTPU(computeType, machineType string, nodeConstrain
 	if hasPool {
 		return matchedPool.IsTPU
 	}
-	if hasSliceNameConstraintKey(nodeConstraint) {
+	if _, hasSliceName := nodeConstraint[tpuSliceNameLabel]; hasSliceName {
 		return true
 	}
 	return c.isUnmatchedK8sTPU(computeType, machineType)
 }
 
-func (c *Client) ResolveK8sHardwareRequirements(job *orchestrator.JobDefinition) (JobProfile, bool, bool, error) {
+func (c *Client) resolveK8sHardwareRequirements(job *orchestrator.JobDefinition) (JobProfile, error) {
 	if err := validateSliceNameConstraintNotEmpty(job.NodeConstraint); err != nil {
-		return JobProfile{}, false, false, err
+		return JobProfile{}, err
 	}
 	unlabeledCPU, err := c.resolveK8sComputeType(job)
 	if err != nil {
-		return JobProfile{}, false, false, err
+		return JobProfile{}, err
 	}
 	if unlabeledCPU {
 		return c.buildUnlabeledCPUProfile(job)
 	}
 
-	job.MachineType = c.ResolveK8sMachineType(job.ComputeType, job.NodeConstraint)
+	job.MachineType = c.resolveK8sMachineType(job.ComputeType, job.NodeConstraint)
 	if err := c.checkAmbiguousK8sPoolQuery(job.ComputeType, job.MachineType); err != nil {
-		return JobProfile{}, false, false, err
+		return JobProfile{}, err
 	}
-	matchedPool, hasPool := c.FindK8sPoolForRequest(job.ComputeType, job.MachineType)
+	matchedPool, hasPool := c.findK8sPoolForRequest(job.ComputeType, job.MachineType)
 	isTPU := c.isK8sResolvedTPU(job.ComputeType, job.MachineType, job.NodeConstraint, matchedPool, hasPool)
 	if isTPU {
 		if job.NumNodesSpecified {
-			return JobProfile{}, false, false, ErrTPUNumNodes
+			return JobProfile{}, ErrTPUNumNodes
 		}
 		if err := c.resolveK8sTPURequirements(job, matchedPool, hasPool); err != nil {
-			return JobProfile{}, false, false, err
+			return JobProfile{}, err
 		}
 	} else if job.Topology != "" {
-		return JobProfile{}, false, false, fmt.Errorf("topology is not allowed for GPU and CPU jobs")
+		return JobProfile{}, fmt.Errorf("topology is not allowed for GPU and CPU jobs")
 	}
 
-	profile, err := c.buildK8sJobProfile(job, matchedPool, hasPool, isTPU)
-	if err != nil {
-		return JobProfile{}, false, false, err
-	}
-	return profile, false, false, nil
+	return c.buildK8sJobProfile(job, matchedPool, hasPool, isTPU)
 }
 
-func (c *Client) buildUnlabeledCPUProfile(job *orchestrator.JobDefinition) (JobProfile, bool, bool, error) {
+func (c *Client) buildUnlabeledCPUProfile(job *orchestrator.JobDefinition) (JobProfile, error) {
 	if job.Topology != "" {
-		return JobProfile{}, false, false, fmt.Errorf("topology is not allowed for GPU and CPU jobs")
+		return JobProfile{}, fmt.Errorf("topology is not allowed for GPU and CPU jobs")
 	}
 	if job.NodesPerSlice <= 0 {
 		job.NodesPerSlice = 1
@@ -680,7 +616,7 @@ func (c *Client) buildUnlabeledCPUProfile(job *orchestrator.JobDefinition) (JobP
 		CapacityCount:       allocatableMilliToWholeCPUs(cp.AllocatableCPUMilli),
 		AllocatableCPUMilli: cp.AllocatableCPUMilli,
 		K8sPool:             &cp,
-	}, false, false, nil
+	}, nil
 }
 
 func (c *Client) resolveK8sComputeType(job *orchestrator.JobDefinition) (unlabeledCPU bool, err error) {
@@ -729,13 +665,13 @@ func (c *Client) candidateAutoDiscoverPools() []PoolCapacity {
 func filterUsableAutoDiscoverPools(pools []PoolCapacity) []PoolCapacity {
 	usableClasses := make(map[string]struct{}, len(pools))
 	for _, p := range pools {
-		if p.HasUsableCapacity() {
+		if p.hasUsableCapacity() {
 			usableClasses[k8sPoolHardwareClassKey(p)] = struct{}{}
 		}
 	}
 	var kept []PoolCapacity
 	for _, p := range pools {
-		if _, shadowed := usableClasses[k8sPoolHardwareClassKey(p)]; shadowed && !p.HasUsableCapacity() {
+		if _, shadowed := usableClasses[k8sPoolHardwareClassKey(p)]; shadowed && !p.hasUsableCapacity() {
 			continue
 		}
 		kept = append(kept, p)
@@ -805,20 +741,20 @@ func (c *Client) discoverK8sDefaultFromSummary() (computeType, source string, un
 }
 
 func (c *Client) preferK8sPoolMachineType(computeType, candidate string) string {
-	if pool, found := c.FindK8sPoolForRequest(computeType, candidate); found && pool.MachineType != "" {
+	if pool, found := c.findK8sPoolForRequest(computeType, candidate); found && pool.MachineType != "" {
 		return pool.MachineType
 	}
 	return candidate
 }
 
 func (c *Client) resolveK8sTPUShorthandFromPools(computeType, defaultCandidate string) string {
-	if pool, found := c.FindK8sPoolForRequest("", defaultCandidate); found && pool.MachineType != "" {
+	if pool, found := c.findK8sPoolForRequest("", defaultCandidate); found && pool.MachineType != "" {
 		return pool.MachineType
 	}
 	if c.Inventory == nil {
 		return defaultCandidate
 	}
-	wantType := DefaultTPUHardwareResolver.NormalizeTPUType(defaultCandidate)
+	wantType := normalizeTPUType(defaultCandidate)
 	normalizedShorthand := normalizeTPUShorthandForTopology(computeType)
 	var matches []PoolCapacity
 	for _, name := range c.Inventory.PoolNames {
@@ -849,7 +785,7 @@ func (c *Client) resolveTPUShorthandFromInventoryTPU(wantType, normalizedShortha
 	}
 	candidate := strings.TrimSpace(invTPU.MachineType)
 	if candidate == "" && invTPU.ChipsPerNode > 0 {
-		candidate = DefaultTPUHardwareResolver.InferTPUMachine(invTPU.TPUType, "", invTPU.ChipsPerNode)
+		candidate = inferTPUMachine(invTPU.TPUType, "", invTPU.ChipsPerNode)
 	}
 	if candidate != "" && IsCandidateCompatibleForComputeType(normalizedShorthand, candidate) {
 		return candidate
@@ -857,14 +793,14 @@ func (c *Client) resolveTPUShorthandFromInventoryTPU(wantType, normalizedShortha
 	return ""
 }
 
-func (c *Client) ResolveK8sMachineType(computeType string, nodeConstraint map[string]string) string {
+func (c *Client) resolveK8sMachineType(computeType string, nodeConstraint map[string]string) string {
 	trimmed := strings.TrimSpace(computeType)
 	lower := strings.ToLower(trimmed)
-	if norm, ok := NormalizeGPUResourceName(trimmed); ok {
+	if norm, ok := normalizeGPUResourceName(trimmed); ok {
 		return c.preferK8sPoolMachineType(norm, norm)
 	}
-	if mapped, ok := config.AcceleratorShorthandMap[lower]; ok {
-		if DefaultTPUHardwareResolver.IsTPUMachine(mapped) {
+	if mapped, ok := hardware.GetMachineMappings().AcceleratorShorthandMap[lower]; ok {
+		if isTPUMachine(mapped) {
 			if fromSlice := c.resolveShorthandFromNamedSlices(lower, nodeConstraint); fromSlice != "" {
 				return fromSlice
 			}
@@ -892,7 +828,7 @@ func (c *Client) resolveK8sFamilyShorthand(computeType, lower string, nodeConstr
 			chipsHint = c.Inventory.TPU.ChipsPerNode
 		}
 	}
-	if inferred := DefaultTPUHardwareResolver.InferTPUMachine("", computeType, chipsHint); DefaultTPUHardwareResolver.IsTPUMachine(inferred) {
+	if inferred := inferTPUMachine("", computeType, chipsHint); isTPUMachine(inferred) {
 		return c.resolveK8sTPUShorthandFromPools(lower, inferred)
 	}
 	return ""
@@ -902,7 +838,7 @@ func (c *Client) resolveK8sTPURequirements(job *orchestrator.JobDefinition, matc
 	if err := c.validateDynamicTPUSliceWorkloadName(*job, true); err != nil {
 		return err
 	}
-	if done, err := c.ResolveAndValidateTPUSlices(job); err != nil || done {
+	if done, err := c.resolveAndValidateTPUSlices(job); err != nil || done {
 		return err
 	}
 	if job.Topology == "" {
@@ -962,9 +898,9 @@ func (c *Client) buildK8sJobProfile(job *orchestrator.JobDefinition, matchedPool
 
 func (c *Client) buildK8sFallbackJobProfile(computeType, machineType string) JobProfile {
 	gpuKey := ""
-	if norm, ok := NormalizeGPUResourceName(machineType); ok {
+	if norm, ok := normalizeGPUResourceName(machineType); ok {
 		gpuKey = norm
-	} else if norm, ok := NormalizeGPUResourceName(computeType); ok {
+	} else if norm, ok := normalizeGPUResourceName(computeType); ok {
 		gpuKey = norm
 	}
 	target := cmp.Or(strings.TrimSpace(machineType), strings.TrimSpace(computeType))
@@ -989,21 +925,21 @@ func (c *Client) buildK8sFallbackJobProfile(computeType, machineType string) Job
 }
 
 func (c *Client) warnDefaultedGPUCount(target, gpuKey string) {
-	effectiveRes := cmp.Or(strings.TrimSpace(gpuKey), "nvidia.com/gpu")
+	effectiveRes := cmp.Or(strings.TrimSpace(gpuKey), ResourceNVIDIAGPU)
 	if c.Inventory != nil && c.Inventory.ExplicitMode {
-		logging.Warn("Unable to infer GPU count for %q without cluster node inventory (explicit mode); requesting 1 %s per pod. Grant read access to cluster nodes or customize resource requests/limits with %s.", target, effectiveRes, CustomTemplatesExtractHint)
+		logging.Warn("Unable to infer GPU count for %q without cluster node inventory (explicit mode); requesting 1 %s per pod. Grant read access to cluster nodes or customize resource requests/limits with %s.", target, effectiveRes, customTemplatesExtractHint)
 		return
 	}
-	if c.Inventory.HasGPUPools() {
-		logging.Warn("No matching GPU pool found for %q in cluster node inventory; requesting 1 %s per pod. Specify a discovered GPU pool/product with --compute-type or customize resource requests/limits with %s.", target, effectiveRes, CustomTemplatesExtractHint)
+	if c.Inventory.hasGPUPools() {
+		logging.Warn("No matching GPU pool found for %q in cluster node inventory; requesting 1 %s per pod. Specify a discovered GPU pool/product with --compute-type or customize resource requests/limits with %s.", target, effectiveRes, customTemplatesExtractHint)
 		return
 	}
-	logging.Warn("No GPU pools were discovered in cluster node inventory for %q; requesting 1 %s per pod. Customize resource requests/limits with %s.", target, effectiveRes, CustomTemplatesExtractHint)
+	logging.Warn("No GPU pools were discovered in cluster node inventory for %q; requesting 1 %s per pod. Customize resource requests/limits with %s.", target, effectiveRes, customTemplatesExtractHint)
 }
 
 // GenerateGKENodeSelectorLabel maps a GCE machine type or shorthand to its GKE accelerator node-selector label,
 // returning acceleratorType unchanged when no mapping applies.
-func (c *Client) GenerateGKENodeSelectorLabel(acceleratorType string) string {
+func GenerateGKENodeSelectorLabel(acceleratorType string) string {
 	resolvedLower := strings.ToLower(acceleratorType)
 
 	parts := strings.Split(resolvedLower, "-")
@@ -1011,52 +947,74 @@ func (c *Client) GenerateGKENodeSelectorLabel(acceleratorType string) string {
 	// Try matching first two parts (e.g., "g2-standard").
 	if len(parts) >= 2 {
 		family := parts[0] + "-" + parts[1]
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
+		if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[family]; ok {
 			return label
 		}
 	}
 
 	// Try matching first part (e.g., "v6e").
-	if len(parts) >= 1 {
-		if label, ok := config.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
-			return label
-		}
+	if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
+		return label
 	}
 
 	return acceleratorType
 }
 
-func (c *Client) ResolveK8sHardwareWithCPUValidation(job *orchestrator.JobDefinition) (JobProfile, bool, bool, error) {
-	profile, isDynamicSlicing, isStaticSlicing, err := c.ResolveK8sHardwareRequirements(job)
+// SplitParallelTPULimit divides tpuLim evenly across parallelContainers when parallelContainers > 1.
+func SplitParallelTPULimit(tpuLim string, parallelContainers int) (string, error) {
+	if parallelContainers <= 1 || tpuLim == "" {
+		return tpuLim, nil
+	}
+	tpuInt, err := strconv.Atoi(tpuLim)
 	if err != nil {
-		return JobProfile{}, false, false, err
+		return "", fmt.Errorf("failed to parse tpu limit %q: %w", tpuLim, err)
+	}
+	if tpuInt < parallelContainers || tpuInt%parallelContainers != 0 {
+		return "", fmt.Errorf("TPU chip count %d cannot be evenly split across %d parallel containers", tpuInt, parallelContainers)
+	}
+	return strconv.Itoa(tpuInt / parallelContainers), nil
+}
+
+// WarnUnpairedCPUMemory warns when only one of --cpu or --memory is specified on a fractional CPU workload.
+func WarnUnpairedCPUMemory(cpuReq, memReq string) {
+	if cpuReq == "" && memReq != "" {
+		logging.Warn("--memory is set without --cpu; pods on shared CPU nodes receive minimal CPU share when sibling pods are busy; consider setting --cpu as well")
+	} else if memReq == "" && cpuReq != "" {
+		logging.Warn("--cpu is set without --memory; pods on shared CPU nodes have no memory reservation and are prioritized for OOM eviction; consider setting --memory as well")
+	}
+}
+
+func (c *Client) resolveK8sHardwareWithCPUValidation(job *orchestrator.JobDefinition) (JobProfile, error) {
+	profile, err := c.resolveK8sHardwareRequirements(job)
+	if err != nil {
+		return JobProfile{}, err
 	}
 	if err := validateK8sCPUJobResources(cmp.Or(job.MachineType, job.ComputeType), job.CPURequest, job.MemoryRequest, profile); err != nil {
-		return JobProfile{}, false, false, err
+		return JobProfile{}, err
 	}
-	return profile, isDynamicSlicing, isStaticSlicing, nil
+	return profile, nil
 }
 
 // ErrTPUNumNodes is shared by the GKE preflight and the k8s post-discovery TPU --num-nodes checks.
 var ErrTPUNumNodes = errors.New("--num-nodes cannot be used with TPU jobs (it is calculated automatically from topology)")
 
 func IsCandidateCompatibleForComputeType(computeType, candidate string) bool {
-	if !config.IsTPU(candidate) {
+	if !hardware.IsTPU(candidate) {
 		return true
 	}
-	topo, err := config.ResolveTopologyForChips(strings.ToLower(computeType), candidate)
+	topo, err := hardware.ResolveTopologyForChips(strings.ToLower(computeType), candidate)
 	if err != nil {
 		return true
 	}
-	nodes, err := config.CalculateAcceleratorNodes(candidate, topo, 0)
+	nodes, err := hardware.CalculateAcceleratorNodes(candidate, topo, 0)
 	if err != nil {
 		return false
 	}
-	hostChips := config.AcceleratorsPerVM(candidate)
+	hostChips := hardware.AcceleratorsPerVM(candidate)
 	return nodes == 1 || hostChips == 4
 }
 
-func IsK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
+func isK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
 	if profile.IsTPU {
 		return true
 	}
@@ -1066,21 +1024,21 @@ func IsK8sTPUTarget(computeType, machineType string, profile JobProfile) bool {
 	if profile.IsCPUMachine {
 		return false
 	}
-	return DefaultTPUHardwareResolver.IsTPUMachine(machineType) || DefaultTPUHardwareResolver.IsTPUMachine(computeType)
+	return isTPUMachine(machineType) || isTPUMachine(computeType)
 }
 
-func (c *Client) ResolveK8sGKEAcceleratorLabel(machineType string, profile JobProfile, isTPU bool) string {
+func (c *Client) resolveK8sGKEAcceleratorLabel(machineType string, profile JobProfile, isTPU bool) string {
 	if isTPU {
 		return c.resolveK8sGKETPUAcceleratorLabel(machineType, profile)
 	}
 	if profile.K8sPool != nil && profile.K8sPool.IsGPU {
 		return strings.TrimSpace(profile.K8sPool.GKEAcceleratorLabel)
 	}
-	mapped := c.GenerateGKENodeSelectorLabel(machineType)
+	mapped := GenerateGKENodeSelectorLabel(machineType)
 	if mapped == "" || strings.Contains(mapped, "/") {
 		return ""
 	}
-	if config.ValidGPUAccelerators[strings.ToLower(mapped)] || !strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
+	if hardware.ValidGPUAccelerators[strings.ToLower(mapped)] || !strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
 		return mapped
 	}
 	return ""
@@ -1096,7 +1054,7 @@ func (c *Client) resolveK8sGKETPUAcceleratorLabel(machineType string, profile Jo
 		}
 		return ""
 	}
-	mapped := c.GenerateGKENodeSelectorLabel(machineType)
+	mapped := GenerateGKENodeSelectorLabel(machineType)
 	if mapped == "" || strings.Contains(mapped, "/") || strings.EqualFold(mapped, strings.TrimSpace(machineType)) {
 		return ""
 	}
@@ -1116,8 +1074,8 @@ func hasNodeLabelConstraint(nodeSelector, affinityLabels map[string]string, keys
 }
 
 func gpuProductLabelConstraintKeys(prodKey string) []string {
-	if prodKey == AMDGPUProductLabel || prodKey == BetaAMDGPUProductLabel {
-		return []string{AMDGPUProductLabel, BetaAMDGPUProductLabel}
+	if prodKey == amdGPUProductLabel || prodKey == betaAMDGPUProductLabel {
+		return []string{amdGPUProductLabel, betaAMDGPUProductLabel}
 	}
 	return []string{prodKey}
 }
@@ -1127,14 +1085,14 @@ func resolveVendorGPUResourceName(poolGPURes, profileGPURes, computeType, machin
 		return res
 	}
 	for _, q := range []string{computeType, machineType} {
-		if res, ok := NormalizeGPUResourceName(q); ok {
+		if res, ok := normalizeGPUResourceName(q); ok {
 			return res
 		}
 	}
 	return ""
 }
 
-func (c *Client) ApplyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, computeType, machineType string, isGPU bool) {
+func (c *Client) applyGenericObservedNodeSelector(nodeSelector, affinityLabels map[string]string, profile JobProfile, computeType, machineType string, isGPU bool) {
 	if nodeSelector == nil {
 		return
 	}
@@ -1142,7 +1100,7 @@ func (c *Client) ApplyGenericObservedNodeSelector(nodeSelector, affinityLabels m
 	if profile.K8sPool != nil {
 		pool = *profile.K8sPool
 	} else if strings.TrimSpace(computeType) != "" || strings.TrimSpace(machineType) != "" {
-		foundPool, ok := c.FindK8sPoolForRequest(computeType, machineType)
+		foundPool, ok := c.findK8sPoolForRequest(computeType, machineType)
 		if !ok {
 			return
 		}
@@ -1150,12 +1108,12 @@ func (c *Client) ApplyGenericObservedNodeSelector(nodeSelector, affinityLabels m
 	} else {
 		return
 	}
-	if pool.InstanceTypeLabel != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, InstanceTypeLabel) {
-		nodeSelector[InstanceTypeLabel] = pool.InstanceTypeLabel
+	if pool.InstanceTypeLabel != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, corev1.LabelInstanceTypeStable) {
+		nodeSelector[corev1.LabelInstanceTypeStable] = pool.InstanceTypeLabel
 	}
 	if isGPU && pool.GPUProductLabel != "" {
 		vendorRes := resolveVendorGPUResourceName(pool.GPUResourceName, profile.GPUResourceName, computeType, machineType)
-		prodKey := cmp.Or(strings.TrimSpace(pool.GPUProductLabelKey), DefaultGPUProductLabelKey(vendorRes))
+		prodKey := cmp.Or(strings.TrimSpace(pool.GPUProductLabelKey), defaultGPUProductLabelKey(vendorRes))
 		if prodKey != "" && !hasNodeLabelConstraint(nodeSelector, affinityLabels, gpuProductLabelConstraintKeys(prodKey)...) {
 			nodeSelector[prodKey] = pool.GPUProductLabel
 		}
