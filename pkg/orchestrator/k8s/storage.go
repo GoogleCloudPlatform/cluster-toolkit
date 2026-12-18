@@ -77,11 +77,6 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-// isNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
-func isNFSGatewayClaimName(claim string) bool {
-	return strings.HasPrefix(claim, nfsGatewayPrefix+"-")
-}
-
 func isPVCMountSource(src string) bool {
 	first, _, _ := strings.Cut(src, "/")
 	return !strings.HasPrefix(src, "/") && !strings.Contains(first, ":")

@@ -26,7 +26,6 @@ import (
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/client-go/dynamic"
 )
 
 const (
@@ -55,11 +54,6 @@ func (g *GKEOrchestrator) SetKubeClient(c k8s.KubeClient) {
 	g.resetOwnedClusterAPICaches()
 }
 
-func (g *GKEOrchestrator) setDynamicClient(c dynamic.Interface) {
-	g.client.SetDynamicClient(c)
-	g.resetOwnedClusterAPICaches()
-}
-
 func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.client.ResetContextCaches()
 	g.resetOwnedClusterAPICaches()
@@ -84,6 +78,7 @@ func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
 }
 
 func (g *GKEOrchestrator) resetSubmissionSession() {
+	g.clusterState = clusterState{}
 	g.submissionSession = newSubmissionSession()
 	g.client.ResetSubmissionState()
 }

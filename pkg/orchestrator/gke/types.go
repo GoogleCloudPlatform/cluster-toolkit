@@ -131,7 +131,7 @@ func newClusterAPICaches() clusterAPICaches {
 // Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
 // add-on decisions, slicing flags, or cluster-scoped caches across submissions.
 type submissionSession struct {
-	capacity                    clusterCapacity
+	capacity                    map[string]flavorCapacity
 	acceleratorToMachineType    map[string]string
 	resolvedHeadNodePool        string
 	machineTypeToThreadsPerCore map[string]string
@@ -230,10 +230,6 @@ type flavorCapacity struct {
 	GPUs       int
 	TPUs       int
 	NodeLabels map[string]string
-}
-
-type clusterCapacity struct {
-	Flavors map[string]flavorCapacity
 }
 
 // Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).

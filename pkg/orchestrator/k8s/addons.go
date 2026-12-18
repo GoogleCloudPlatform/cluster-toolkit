@@ -778,17 +778,13 @@ func (c *Client) IsConnected() bool {
 		return c.githubOnline
 	}
 	logging.Info("Checking outbound connectivity to %s...", githubConnectivityProbeURL)
-	probe := defaultGitHubConnectivityProbe
 	if c.Connectivity != nil && c.Connectivity.Probe != nil {
-		probe = c.Connectivity.Probe
+		c.githubOnline = c.Connectivity.Probe(context.Background())
+	} else {
+		c.githubOnline = probeURLConnectivity(context.Background(), githubConnectivityProbeURL, connectivityProbeTimeout, defaultConnectivityProbeRetryDelay)
 	}
-	c.githubOnline = probe(context.Background())
 	c.githubProbed = true
 	return c.githubOnline
-}
-
-func defaultGitHubConnectivityProbe(ctx context.Context) bool {
-	return probeURLConnectivity(ctx, githubConnectivityProbeURL, connectivityProbeTimeout, defaultConnectivityProbeRetryDelay)
 }
 
 func isAllowedConnectivityProbeHost(host, initialHost string) bool {

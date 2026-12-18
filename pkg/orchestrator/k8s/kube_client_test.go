@@ -477,7 +477,6 @@ func TestSyncKubeClient_PreservesInjectedJobSetEnabled(t *testing.T) {
 }
 
 func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
-	t.Setenv(DisableJobSetEnvVar, "1")
 	dyn := &k8stest.VersionTrackingDynamicClient{
 		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
 			if gvr == JobGVR {
@@ -488,7 +487,7 @@ func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
 			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
 		},
 	}
-	kc := &DefaultKubeClient{dynClient: dyn}
+	kc := &DefaultKubeClient{dynClient: dyn, jobSetEnabled: func() bool { return false }}
 	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
 		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
 	}

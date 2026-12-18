@@ -872,11 +872,11 @@ func TestManifestGatewayClaims(t *testing.T) {
 	if _, err := manifestGatewayClaims("kind: [broken", nil); err == nil {
 		t.Errorf("manifestGatewayClaims(malformed YAML) = nil, want parse error")
 	}
-	if !isNFSGatewayClaimName(NFSGatewayPVCName("10.0.0.1", "export")) {
-		t.Errorf("NFS gateway PVC name did not match isNFSGatewayClaimName")
+	if !IsGatewayClaimName(NFSGatewayPVCName("10.0.0.1", "export"), nil) {
+		t.Errorf("NFS gateway PVC name did not match IsGatewayClaimName")
 	}
-	if isNFSGatewayClaimName("my-own-pvc") {
-		t.Errorf("non-gateway PVC name unexpectedly matched isNFSGatewayClaimName")
+	if IsGatewayClaimName("my-own-pvc", nil) {
+		t.Errorf("non-gateway PVC name unexpectedly matched IsGatewayClaimName")
 	}
 }
 

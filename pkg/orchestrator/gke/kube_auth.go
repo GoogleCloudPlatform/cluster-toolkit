@@ -183,10 +183,6 @@ func isMultiCloudOrAttachedGKEParts(parts []string) bool {
 	}
 }
 
-func isMultiCloudOrAttachedGKEName(s string) bool {
-	return isMultiCloudOrAttachedGKEParts(strings.SplitN(strings.TrimSpace(s), "_", 4))
-}
-
 func parseCanonicalGKEName(s string) (project, location, cluster string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(s), "_", 4)
 	if len(parts) != 4 || parts[0] != "gke" {
@@ -266,7 +262,7 @@ func isNonStandardGKEContext(ctxName string, kubeCtx *clientcmdapi.Context, auth
 	}
 	for _, n := range names {
 		trimmed := strings.TrimSpace(n)
-		if isMultiCloudOrAttachedGKEName(trimmed) ||
+		if isMultiCloudOrAttachedGKEParts(strings.SplitN(trimmed, "_", 4)) ||
 			strings.HasPrefix(trimmed, "connectgateway_") ||
 			strings.HasPrefix(trimmed, "edgecontainer_") {
 			return true

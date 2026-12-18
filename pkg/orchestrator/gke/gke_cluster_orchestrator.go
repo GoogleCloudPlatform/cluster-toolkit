@@ -86,8 +86,8 @@ func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.Lis
 	}
 	if fallbackRes.ExitCode != 0 {
 		detail := shell.CmdErrorText(result)
-		if fallbackDetail := shell.CmdErrorText(fallbackRes); !isGCloudNotFound(fallbackDetail) {
-			detail = fallbackDetail
+		if fallbackStderr := strings.TrimSpace(fallbackRes.Stderr); fallbackStderr != "" && !isGCloudNotFound(fallbackStderr) {
+			detail = fallbackStderr
 		}
 		return "", fmt.Errorf("gcloud container clusters describe failed in zone %s and fallback region %s: %s", loc, region, detail)
 	}

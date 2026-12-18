@@ -31,9 +31,9 @@ func TestContextFilePath(t *testing.T) {
 
 	t.Setenv("HOME", tempDir)
 
-	path, err := contextFilePath()
+	path, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
-		t.Fatalf("contextFilePath() error = %v", err)
+		t.Fatalf("gclusterStateFilePath(%q) error = %v", contextFileName, err)
 	}
 
 	expectedPrefix := filepath.Join(tempDir, stateDirName)

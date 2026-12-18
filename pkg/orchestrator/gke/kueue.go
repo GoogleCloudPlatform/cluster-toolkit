@@ -239,9 +239,9 @@ func (g *GKEOrchestrator) ensureResourceFlavors() error {
 		}
 	}
 
-	names := slices.Sorted(maps.Keys(g.capacity.Flavors))
+	names := slices.Sorted(maps.Keys(g.capacity))
 	for _, name := range names {
-		fc := g.capacity.Flavors[name]
+		fc := g.capacity[name]
 		if existingFlavors[name] {
 			continue
 		}
@@ -344,9 +344,9 @@ func (g *GKEOrchestrator) isAccelActive(staticAmount int, napLimitKey, lowerFnam
 func (g *GKEOrchestrator) calculateCoveredResources() map[string]bool {
 	coveredMap := make(map[string]bool)
 
-	fnames := slices.Sorted(maps.Keys(g.capacity.Flavors))
+	fnames := slices.Sorted(maps.Keys(g.capacity))
 	for _, fname := range fnames {
-		fc := g.capacity.Flavors[fname]
+		fc := g.capacity[fname]
 		lowerFname := strings.ToLower(fname)
 		if g.isResourceActive(fc.CPUs, "cpu") {
 			coveredMap["cpu"] = true
@@ -457,10 +457,10 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	var mainFlavors []map[string]interface{}
 	// Order pathways-flavor before accelerator flavors so CPU-only Pathways head pods
 	// match pathways-flavor first instead of TPU flavors with unconstrained CPU/Memory quotas.
-	fnames := slices.SortedFunc(maps.Keys(g.capacity.Flavors), compareKueueFlavors)
+	fnames := slices.SortedFunc(maps.Keys(g.capacity), compareKueueFlavors)
 
 	for _, fname := range fnames {
-		fc := g.capacity.Flavors[fname]
+		fc := g.capacity[fname]
 		resources := g.buildFlavorResources(coveredResourcesMap, fc, fname)
 		if len(resources) > 0 {
 			mainFlavors = append(mainFlavors, map[string]interface{}{
@@ -494,7 +494,7 @@ func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc fl
 	resList := slices.Sorted(maps.Keys(coveredMap))
 
 	var resources []map[string]interface{}
-	hasPathways := hasPathwaysFlavor(g.capacity.Flavors)
+	hasPathways := hasPathwaysFlavor(g.capacity)
 	for _, resName := range resList {
 		quota := g.getNominalQuota(resName, fc, fname)
 		// For Pathways TPU flavors, set CPU and Memory nominal quotas to unconstrained values (999999)

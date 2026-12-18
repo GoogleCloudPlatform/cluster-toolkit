@@ -94,9 +94,9 @@ func TestStateFilePath(t *testing.T) {
 	os.Setenv("HOME", tempDir)
 	defer os.Setenv("HOME", origHome)
 
-	path, err := stateFilePath()
+	path, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
-		t.Fatalf("stateFilePath() error = %v", err)
+		t.Fatalf("gclusterStateFilePath(%q) error = %v", stateFileName, err)
 	}
 
 	expectedPrefix := filepath.Join(tempDir, stateDirName)

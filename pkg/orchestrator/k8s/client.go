@@ -85,9 +85,8 @@ func (c *Client) ResetContextCaches() {
 // ResetSubmissionState clears the per-submission state so a reused client starts every submission
 // without a stale add-on plan, node inventory, storage check, connectivity probe, Kueue cache, or TPU Slice API probe result.
 func (c *Client) ResetSubmissionState() {
-	c.submissionCache = submissionCache{
-		storageCache: storageCache{inspectedPVCs: make(map[string]PVCInspectResult)},
-	}
+	c.submissionCache = submissionCache{}
+	c.resetStorageCaches()
 	c.resetAPICaches()
 }
 

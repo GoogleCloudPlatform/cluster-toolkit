@@ -493,7 +493,7 @@ func (g *GKEOrchestrator) buildPathwaysFlavorEntry(rg map[string]any, existingFl
 func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, existingQuotas map[string]any, preferCapacity bool, targetFlavor string) (flavorCapacity, bool) {
 	needCPU := slices.Contains(covered, "cpu")
 	needMem := slices.Contains(covered, "memory")
-	fc, hasCapacity := g.capacity.Flavors[pathwaysFlavorName]
+	fc, hasCapacity := g.capacity[pathwaysFlavorName]
 	if hasCapacity || (!needCPU && !needMem) {
 		return fc, hasCapacity
 	}
@@ -505,7 +505,7 @@ func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, exis
 		logging.Warn("Unable to calculate cluster capacity for Pathways flavor %q; falling back to existing/default quotas: %v", targetFlavor, err)
 		return flavorCapacity{}, false
 	}
-	fc, hasCapacity = g.capacity.Flavors[pathwaysFlavorName]
+	fc, hasCapacity = g.capacity[pathwaysFlavorName]
 	return fc, hasCapacity
 }
 

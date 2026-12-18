@@ -35,7 +35,7 @@ import (
 
 // load reads the persisted prerequisite state from disk, returning a zero value on missing or corrupt files.
 func (f *filePrereqStore) load() prereqState {
-	filePath, err := stateFilePath()
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for loading: %v", err)
 		return prereqState{}
@@ -59,7 +59,7 @@ func (f *filePrereqStore) load() prereqState {
 
 // save writes state as formatted JSON to the user's prerequisite state file.
 func (f *filePrereqStore) save(state prereqState) {
-	filePath, err := stateFilePath()
+	filePath, err := gclusterStateFilePath(stateFileName)
 	if err != nil {
 		logging.Error("Failed to get state file path for saving: %v", err)
 		return
@@ -77,11 +77,6 @@ func (f *filePrereqStore) save(state prereqState) {
 }
 
 var store prereqStore = &filePrereqStore{}
-
-// stateFilePath returns the full path to the prerequisite state file.
-func stateFilePath() (string, error) {
-	return gclusterStateFilePath(stateFileName)
-}
 
 func isTimestampExpired(state prereqState) bool {
 	return state.LastCheckedTimestamp.IsZero() || time.Since(state.LastCheckedTimestamp) > stateFreshness

@@ -230,7 +230,7 @@ func (c *Client) deleteOwnedFallbackService(namespace, name string) (bool, error
 
 // IsGatewayClaimName reports whether claim matches an NFS or extra platform gateway PVC prefix.
 func IsGatewayClaimName(claim string, extraPrefixes []string) bool {
-	if isNFSGatewayClaimName(claim) {
+	if strings.HasPrefix(claim, nfsGatewayPrefix+"-") {
 		return true
 	}
 	return slices.ContainsFunc(extraPrefixes, func(prefix string) bool {

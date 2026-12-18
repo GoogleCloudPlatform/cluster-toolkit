@@ -477,22 +477,22 @@ func validateTPU7xTopology(topology string, machineType string) error {
 	return hardware.Validate3DTopology(trimmed, machineType, true)
 }
 
-func (g *GKEOrchestrator) queryKueueResourceMatch(spec kueueResourceMatchSpec) (checked, detected bool, err error) {
+func (g *GKEOrchestrator) queryKueueResourceMatch(spec kueueResourceMatchSpec) (detected bool, err error) {
 	kc, err := g.client.RequireKubeClient()
 	if err != nil {
-		return false, false, fmt.Errorf("failed to query %s: %w", spec.label, err)
+		return false, fmt.Errorf("failed to query %s: %w", spec.label, err)
 	}
 	items, err := g.client.ListKueueResource(kc, spec.resource, "", "")
 	if err != nil {
 		switch {
 		case k8s.IsNotFoundOrNoMatchError(err):
 			logging.Info("%s CRD not found; slicing not active.", spec.crdName)
-			return true, false, nil
+			return false, nil
 		case k8s.IsForbiddenError(err):
 			logging.Warn("Insufficient RBAC permissions to query %s (403 Forbidden). Assuming slicing not active.", spec.label)
-			return true, false, nil
+			return false, nil
 		default:
-			return false, false, fmt.Errorf("failed to query %s: %w", spec.label, err)
+			return false, fmt.Errorf("failed to query %s: %w", spec.label, err)
 		}
 	}
 
@@ -504,12 +504,12 @@ func (g *GKEOrchestrator) queryKueueResourceMatch(spec kueueResourceMatchSpec) (
 		}
 	}
 	if matched {
-		return true, true, nil
+		return true, nil
 	}
 	if spec.noMatchMsg != "" {
 		logging.Info("%s", spec.noMatchMsg)
 	}
-	return true, false, nil
+	return false, nil
 }
 
 func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
@@ -520,7 +520,7 @@ func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
 		return g.sliceAdmissionCheckDetected, nil
 	}
 	var checks map[string]bool
-	checked, detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
+	detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
 		resource:   "admissionchecks",
 		label:      "Kueue AdmissionChecks",
 		crdName:    "Kueue AdmissionCheck",
@@ -543,11 +543,9 @@ func (g *GKEOrchestrator) hasSliceAdmissionCheck() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if checked {
-		g.sliceAdmissionCheckChecked = true
-		g.sliceAdmissionCheckDetected = detected
-		g.sliceAdmissionChecks = checks
-	}
+	g.sliceAdmissionCheckChecked = true
+	g.sliceAdmissionCheckDetected = detected
+	g.sliceAdmissionChecks = checks
 	return detected, nil
 }
 
@@ -558,7 +556,7 @@ func (g *GKEOrchestrator) hasSlicingTopologies() (bool, error) {
 	if g.slicingTopologiesChecked {
 		return g.slicingTopologiesDetected, nil
 	}
-	checked, detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
+	detected, err := g.queryKueueResourceMatch(kueueResourceMatchSpec{
 		resource:   "topologies",
 		label:      "Kueue topologies",
 		crdName:    "Kueue Topology",
@@ -570,10 +568,8 @@ func (g *GKEOrchestrator) hasSlicingTopologies() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if checked {
-		g.slicingTopologiesChecked = true
-		g.slicingTopologiesDetected = detected
-	}
+	g.slicingTopologiesChecked = true
+	g.slicingTopologiesDetected = detected
 	return detected, nil
 }
 

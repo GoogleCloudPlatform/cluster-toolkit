@@ -34,12 +34,8 @@ func gclusterStateFilePath(fileName string) (string, error) {
 	return filepath.Join(stateDir, fileName), nil
 }
 
-func contextFilePath() (string, error) {
-	return gclusterStateFilePath(contextFileName)
-}
-
 func loadContext() (cliContext, error) {
-	filePath, err := contextFilePath()
+	filePath, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		logging.Error("Failed to get context file path: %v", err)
 		return cliContext{}, err
@@ -63,7 +59,7 @@ func loadContext() (cliContext, error) {
 }
 
 func saveContext(ctx cliContext) error {
-	filePath, err := contextFilePath()
+	filePath, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		return fmt.Errorf("failed to get context file path for saving: %w", err)
 	}

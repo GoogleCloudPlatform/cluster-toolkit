@@ -182,11 +182,12 @@ func TestDescribeEnvironment_RegionalFallbackAndTimeout(t *testing.T) {
 
 func TestDescribeEnvironment_BothZoneAndFallbackFail(t *testing.T) {
 	tests := []struct {
-		name        string
-		location    string
-		zoneRes     shell.CommandResult
-		regionRes   shell.CommandResult
-		wantSubstrs []string
+		name          string
+		location      string
+		zoneRes       shell.CommandResult
+		regionRes     shell.CommandResult
+		wantSubstrs   []string
+		forbidSubstrs []string
 	}{
 		{
 			name:        "both 404 preserves zone stderr",
@@ -196,11 +197,27 @@ func TestDescribeEnvironment_BothZoneAndFallbackFail(t *testing.T) {
 			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "zone 404 not found"},
 		},
 		{
-			name:        "fallback empty stderr with Err surfaces Err",
+			name:        "fallback non-404 stderr surfaces fallback stderr",
 			location:    "us-central1-a",
 			zoneRes:     shell.CommandResult{ExitCode: 1, Stderr: "zone 404 not found"},
-			regionRes:   shell.CommandResult{ExitCode: 2, Err: errors.New("fallback exit status 2")},
-			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "fallback exit status 2"},
+			regionRes:   shell.CommandResult{ExitCode: 1, Stderr: "region 500 internal error"},
+			wantSubstrs: []string{"zone us-central1-a and fallback region us-central1", "region 500 internal error"},
+		},
+		{
+			name:          "fallback empty stderr without Err preserves zone stderr",
+			location:      "us-central1-a",
+			zoneRes:       shell.CommandResult{ExitCode: 1, Stderr: "zone 404 not found"},
+			regionRes:     shell.CommandResult{ExitCode: 1},
+			wantSubstrs:   []string{"zone us-central1-a and fallback region us-central1", "zone 404 not found"},
+			forbidSubstrs: []string{"exit code 1"},
+		},
+		{
+			name:          "fallback empty stderr with Err preserves zone stderr",
+			location:      "us-central1-a",
+			zoneRes:       shell.CommandResult{ExitCode: 1, Stderr: "zone 404 not found"},
+			regionRes:     shell.CommandResult{ExitCode: 2, Err: errors.New("fallback exit status 2")},
+			wantSubstrs:   []string{"zone us-central1-a and fallback region us-central1", "zone 404 not found"},
+			forbidSubstrs: []string{"fallback exit status 2"},
 		},
 		{
 			name:        "zone empty stderr with Err and fallback 404 surfaces zone Err",
@@ -233,6 +250,11 @@ func TestDescribeEnvironment_BothZoneAndFallbackFail(t *testing.T) {
 			for _, sub := range tc.wantSubstrs {
 				if !strings.Contains(err.Error(), sub) {
 					t.Errorf("DescribeEnvironment() err = %q, want substring %q", err.Error(), sub)
+				}
+			}
+			for _, sub := range tc.forbidSubstrs {
+				if strings.Contains(err.Error(), sub) {
+					t.Errorf("DescribeEnvironment() err = %q, must not contain %q", err.Error(), sub)
 				}
 			}
 		})

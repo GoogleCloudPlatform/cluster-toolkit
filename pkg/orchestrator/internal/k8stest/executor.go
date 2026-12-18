@@ -118,7 +118,6 @@ func (m *MockExecutor) AssertAllKubectlPinned(t *testing.T, ctx string) {
 type ExactExecutor struct {
 	responses map[string][]shell.CommandResult
 	Calls     []string
-	timeouts  []time.Duration
 	CallCount map[string]int
 }
 
@@ -128,17 +127,16 @@ func NewExactExecutor(responses map[string][]shell.CommandResult) *ExactExecutor
 }
 
 func (e *ExactExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	return e.execute(0, name, args...)
+	return e.execute(name, args...)
 }
 
-func (e *ExactExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
-	return e.execute(timeout, name, args...)
+func (e *ExactExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
+	return e.execute(name, args...)
 }
 
-func (e *ExactExecutor) execute(timeout time.Duration, name string, args ...string) shell.CommandResult {
+func (e *ExactExecutor) execute(name string, args ...string) shell.CommandResult {
 	key := name + " " + strings.Join(args, " ")
 	e.Calls = append(e.Calls, key)
-	e.timeouts = append(e.timeouts, timeout)
 	results, ok := e.responses[key]
 	if !ok {
 		return shell.CommandResult{ExitCode: 1, Stderr: "exactExecutor: unexpected command: " + key}

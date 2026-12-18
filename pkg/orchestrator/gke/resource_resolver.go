@@ -371,26 +371,43 @@ func matchPoolAttachedAccelerator(np gkeJobNodePool, computeType, machineType st
 	return "", 0, false
 }
 
-func pinnedNodePool(constraints map[string]string) string {
-	pool := strings.TrimSpace(constraints[k8s.GKENodePoolLabel])
-	if pool == "" || strings.Contains(pool, "|") {
-		return ""
+func pinnedNodePools(constraints map[string]string) []string {
+	raw := strings.TrimSpace(constraints[k8s.GKENodePoolLabel])
+	if raw == "" {
+		return nil
 	}
-	return pool
+	var pools []string
+	for part := range strings.SplitSeq(raw, "|") {
+		if p := strings.TrimSpace(part); p != "" {
+			pools = append(pools, p)
+		}
+	}
+	return pools
+}
+
+func matchesAnyNodePool(name string, nodePools []string) bool {
+	return len(nodePools) == 0 || slices.ContainsFunc(nodePools, func(p string) bool {
+		return strings.EqualFold(name, p)
+	})
 }
 
 // attachedPoolAccelerator resolves the attached accelerator type and per-node count from
 // cluster node pool metadata when a job targets an attached-GPU pool (e.g. n1-standard-8 + nvidia-tesla-t4).
-// When nodePool is non-empty, only that named pool is considered; otherwise active pools
+// When nodePools is non-empty, only those named pools are considered; otherwise active pools
 // (node count > 0) are preferred over zero-node pools.
-func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType, nodePool string) (string, int, bool) {
+func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string, nodePools []string) (string, int, bool) {
+	filterMachine := machineType
+	if len(nodePools) > 0 && strings.TrimSpace(computeType) != "" &&
+		!strings.EqualFold(strings.TrimSpace(computeType), strings.TrimSpace(machineType)) {
+		filterMachine = ""
+	}
 	var fallbackType string
 	var fallbackCount int
 	for _, np := range g.clusterDesc.NodePools {
-		if nodePool != "" && !strings.EqualFold(np.Name, nodePool) {
+		if !matchesAnyNodePool(np.Name, nodePools) {
 			continue
 		}
-		accType, count, ok := matchPoolAttachedAccelerator(np, computeType, machineType)
+		accType, count, ok := matchPoolAttachedAccelerator(np, computeType, filterMachine)
 		if !ok {
 			continue
 		}
@@ -415,7 +432,7 @@ func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions,
 	if len(cap.Accelerators) > 0 {
 		return cap.Accelerators[0].Count, mapped, nil
 	}
-	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType, pinnedNodePool(opts.NodeConstraint)); ok {
+	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType, pinnedNodePools(opts.NodeConstraint)); ok {
 		lowerMapped := strings.ToLower(mapped)
 		if !strings.Contains(lowerMapped, "nvidia") && !strings.Contains(lowerMapped, "tpu") {
 			mapped = attachedType

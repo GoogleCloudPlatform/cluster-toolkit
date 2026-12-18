@@ -784,7 +784,6 @@ type DefaultKubeClient struct {
 	gvrCache         *gvrDiscoveryCache
 	KubeconfigLoader orchestrator.KubeconfigLoader
 	jobSetEnabled    func() bool
-	getenv           func(string) string
 	// resolveContext maps a cluster to its kubeconfig context; nil defaults to orchestrator.ResolveContext.
 	resolveContext ContextResolver
 }

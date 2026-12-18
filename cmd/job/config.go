@@ -209,7 +209,7 @@ func openInSystemEditor() error {
 		return fmt.Errorf("cannot open editor in a non-interactive terminal")
 	}
 
-	configFile, err := contextFilePath()
+	configFile, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		return err
 	}
@@ -254,7 +254,7 @@ var configShowCmd = &cobra.Command{
 			return err
 		}
 		reportTelemetryProjectID(ctx.ProjectID)
-		configFile, err := contextFilePath()
+		configFile, err := gclusterStateFilePath(contextFileName)
 		if err != nil {
 			return err
 		}

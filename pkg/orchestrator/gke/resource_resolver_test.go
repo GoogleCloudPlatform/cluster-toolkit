@@ -3619,7 +3619,7 @@ func TestAttachedGPU_PinnedNodePoolAndFallbacks(t *testing.T) {
 		if err != nil || gpu != "4" {
 			t.Fatalf("pinned calculateResourceLimits() = (gpu=%q, err=%v), want 4 from t4-4x", gpu, err)
 		}
-		// Pipe-delimited multi-pool affinity skips single-pool pinning and selects the active pool.
+		// Pipe-delimited multi-pool affinity matches only the pinned pools (ignoring unpinned pools).
 		_, _, gpuPipe, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
 			ComputeType:     "nvidia-tesla-t4",
 			MachineType:     "n1-standard-8",
@@ -3676,4 +3676,100 @@ func TestAttachedGPU_PinnedNodePoolAndFallbacks(t *testing.T) {
 			t.Fatalf("machine-type ComputeType calculateResourceLimits() = (gpu=%q, tpu=%q, err=%v), want gpu=2", gpu, tpu, err)
 		}
 	})
+}
+
+func TestAttachedGPU_PinnedNodePoolAcrossDifferentMachineTypes(t *testing.T) {
+	t.Parallel()
+	n1Std32 := &compute.MachineType{Name: "n1-standard-32", GuestCpus: 32, MemoryMb: 122880}
+	orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+		{
+			Name:             "pool-a",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-8",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}},
+			},
+		},
+		{
+			Name:             "pool-b",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-32",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+			},
+		},
+	}, n1Std32)
+
+	count, mapped, err := orc.resolveAcceleratorLimitCount(k8s.ManifestOptions{
+		ComputeType:     "nvidia-tesla-t4",
+		MachineType:     "n1-standard-32",
+		ClusterLocation: "us-central1-a",
+		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "pool-a"},
+	}, "nvidia-tesla-t4")
+	if err != nil || count != 1 || mapped != "nvidia-tesla-t4" {
+		t.Fatalf("resolveAcceleratorLimitCount() = (%d, %q, %v), want (1, nvidia-tesla-t4, nil)", count, mapped, err)
+	}
+
+	label, isTPU, isGPU, err := orc.resolveNodeSelectorAccelerator(orchestrator.JobDefinition{
+		ComputeType:     "nvidia-tesla-t4",
+		MachineType:     "n1-standard-32",
+		ClusterLocation: "us-central1-a",
+		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "pool-a"},
+	}, k8s.JobProfile{})
+	if err != nil || label != "nvidia-tesla-t4" || isTPU || !isGPU {
+		t.Fatalf("resolveNodeSelectorAccelerator() = (%q, tpu=%v, gpu=%v, %v), want (nvidia-tesla-t4, false, true, nil)", label, isTPU, isGPU, err)
+	}
+}
+
+func TestAttachedGPU_PipeSeparatedPinnedNodePools(t *testing.T) {
+	t.Parallel()
+	n1MT := &compute.MachineType{Name: "n1-standard-8", GuestCpus: 8, MemoryMb: 30720}
+	orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+		{
+			Name:             "pool-b",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-8",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+			},
+		},
+		{
+			Name:             "pool-a",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-8",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}},
+			},
+		},
+		{
+			Name:             "pool-c",
+			InitialNodeCount: 2,
+			Config: gkeNodePoolConfig{
+				MachineType:  "n1-standard-8",
+				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}},
+			},
+		},
+	}, n1MT)
+
+	// Pinning pool-a|pool-c must skip unpinned pool-b (4x) even though pool-b appears first.
+	_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+		ComputeType:     "nvidia-tesla-t4",
+		MachineType:     "n1-standard-8",
+		ClusterLocation: "us-central1-a",
+		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: " pool-a | | pool-c "},
+	}, k8s.JobProfile{})
+	if err != nil || gpu != "1" {
+		t.Fatalf("pipe-pinned calculateResourceLimits() = (gpu=%q, err=%v), want 1 from pool-a", gpu, err)
+	}
+
+	// Pinning only non-matching pools must reject unpinned pools rather than falling back to them.
+	_, _, _, _, err = orc.calculateResourceLimits(k8s.ManifestOptions{
+		ComputeType:     "nvidia-tesla-t4",
+		MachineType:     "n1-standard-8",
+		ClusterLocation: "us-central1-a",
+		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "pool-x|pool-y"},
+	}, k8s.JobProfile{})
+	if err == nil || !strings.Contains(err.Error(), "failed to determine accelerator capacity") {
+		t.Fatalf("unmatched pipe-pinned calculateResourceLimits() err = %v, want missing accelerator capacity error", err)
+	}
 }

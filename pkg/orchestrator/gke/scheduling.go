@@ -432,7 +432,7 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	}
 	if len(cap.Accelerators) > 0 {
 		accelLabel = cap.Accelerators[0].Type
-	} else if attachedType, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType, pinnedNodePool(job.NodeConstraint)); ok {
+	} else if attachedType, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType, pinnedNodePools(job.NodeConstraint)); ok {
 		accelLabel = attachedType
 	}
 	isTPU = hardware.IsTPU(job.MachineType)

@@ -21,10 +21,8 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/shell"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -307,10 +305,6 @@ func (c *Client) syncKubeClient() {
 	if defaultClient != nil && defaultClient.jobSetEnabled != nil {
 		jobSetEnabled = defaultClient.jobSetEnabled
 	}
-	getenv := c.Getenv()
-	if defaultClient != nil && defaultClient.getenv != nil {
-		getenv = defaultClient.getenv
-	}
 	resolveCtx := c.ContextResolver
 	if resolveCtx == nil {
 		resolveCtx = defaultContextResolver
@@ -321,7 +315,6 @@ func (c *Client) syncKubeClient() {
 		gvrCache:         c.gvrCache,
 		KubeconfigLoader: loader,
 		jobSetEnabled:    jobSetEnabled,
-		getenv:           getenv,
 		resolveContext:   resolveCtx,
 	}
 }
@@ -705,15 +698,7 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 }
 
 func (d *DefaultKubeClient) isJobSetDisabled() bool {
-	if d.jobSetEnabled != nil {
-		return !d.jobSetEnabled()
-	}
-	getenv := d.getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	v, _ := shell.ParseBoolEnv(getenv(DisableJobSetEnvVar))
-	return v
+	return d.jobSetEnabled != nil && !d.jobSetEnabled()
 }
 
 func (d *DefaultKubeClient) resolveWorkloadOwnerUID(namespace, workloadName string) (string, error) {

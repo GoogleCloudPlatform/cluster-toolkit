@@ -72,27 +72,6 @@ func TestSubmitCmd_PathwaysDryRun(t *testing.T) {
 	}
 	defer os.Remove(tmpfile.Name())
 
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{
-		State: prereqState{
-			LastCheckedTimestamp:         time.Now(),
-			LastCheckedProjectID:         "test-project",
-			GCloudSDKInstalled:           true,
-			GCloudAuthenticated:          true,
-			ADCConfigured:                true,
-			KubectlInstalled:             true,
-			GKEGCloudAuthPluginInstalled: true,
-		},
-	}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
-
-	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-		return &mockOrchestrator{}
-	}
-
 	// Reset flags before each test
 	setupSubmitTestEnv(t)
 
@@ -145,23 +124,6 @@ func TestSubmitCmd_RegularDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(tmpfile.Name())
-
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{
-		State: prereqState{
-			LastCheckedTimestamp:         time.Now(),
-			LastCheckedProjectID:         "test-project",
-			GCloudSDKInstalled:           true,
-			GCloudAuthenticated:          true,
-			ADCConfigured:                true,
-			KubectlInstalled:             true,
-			GKEGCloudAuthPluginInstalled: true,
-		},
-	}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
 
 	// Reset flags before each test
 	setupSubmitTestEnv(t)
@@ -691,20 +653,6 @@ func TestSubmitCmd_GKENAPProvisioningValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupSubmitTestEnv(t)
 
-			oldStore := store
-			defer func() { store = oldStore }()
-			store = &mockPrereqStore{
-				State: prereqState{
-					LastCheckedTimestamp:         time.Now(),
-					LastCheckedProjectID:         "test-project",
-					GCloudSDKInstalled:           true,
-					GCloudAuthenticated:          true,
-					ADCConfigured:                true,
-					KubectlInstalled:             true,
-					GKEGCloudAuthPluginInstalled: true,
-				},
-			}
-
 			args := append([]string{
 				"submit",
 				"--name", "consumption-test",
@@ -735,16 +683,6 @@ func TestSubmitCmd_DryRunMissingDir_Approved(t *testing.T) {
 	defer os.RemoveAll(tmpDir)
 
 	missingDirPath := filepath.Join(tmpDir, "non-existent-sub-dir", "manifest.yaml")
-
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
-	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-		return &mockOrchestrator{}
-	}
 
 	oldPrompt := shell.PromptYesNo
 	defer func() { shell.PromptYesNo = oldPrompt }()
@@ -786,16 +724,6 @@ func TestSubmitCmd_DryRunMissingDir_Rejected(t *testing.T) {
 
 	missingDirPath := filepath.Join(tmpDir, "non-existent-sub-dir", "manifest.yaml")
 
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
-	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-		return &mockOrchestrator{}
-	}
-
 	oldPrompt := shell.PromptYesNo
 	defer func() { shell.PromptYesNo = oldPrompt }()
 	shell.PromptYesNo = func(prompt string) bool { return false }
@@ -835,10 +763,6 @@ func TestSubmitCmd_DryRunIsDir_Existing(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
-
 	setupSubmitTestEnv(t)
 
 	_, err = executeCommand(JobCmd,
@@ -864,10 +788,6 @@ func TestSubmitCmd_DryRunIsDir_Existing(t *testing.T) {
 }
 
 func TestSubmitCmd_DryRunIsDir_TrailingSlash(t *testing.T) {
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{State: prereqState{LastCheckedTimestamp: time.Now()}}
-
 	setupSubmitTestEnv(t)
 
 	_, err := executeCommand(JobCmd,
@@ -935,25 +855,6 @@ func TestSubmitCmd_EnvVars(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			oldStore := store
-			defer func() { store = oldStore }()
-			store = &mockPrereqStore{
-				State: prereqState{
-					LastCheckedTimestamp: time.Now(),
-					LastCheckedProjectID: "test-project",
-					GCloudSDKInstalled:   true,
-					GCloudAuthenticated:  true,
-					ADCConfigured:        true,
-					KubectlInstalled:     true,
-				},
-			}
-
-			oldFactory := gkeOrchestratorFactory
-			defer func() { gkeOrchestratorFactory = oldFactory }()
-			gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-				return &mockOrchestrator{}
-			}
-
 			setupSubmitTestEnv(t)
 
 			args := append([]string{
@@ -1154,19 +1055,6 @@ func TestSubmitCmd_InvalidEnvKey_Fails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			oldStore := store
-			defer func() { store = oldStore }()
-			store = &mockPrereqStore{
-				State: prereqState{
-					LastCheckedTimestamp: time.Now(),
-					LastCheckedProjectID: "test-project",
-					GCloudSDKInstalled:   true,
-					GCloudAuthenticated:  true,
-					ADCConfigured:        true,
-					KubectlInstalled:     true,
-				},
-			}
-
 			setupSubmitTestEnv(t)
 
 			_, err := executeCommand(JobCmd,
@@ -1193,27 +1081,6 @@ func TestSubmitCmd_InvalidEnvKey_Fails(t *testing.T) {
 }
 
 func TestSubmitCmd_PathwaysMTCFlags(t *testing.T) {
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{
-		State: prereqState{
-			LastCheckedTimestamp:         time.Now(),
-			LastCheckedProjectID:         "test-project",
-			GCloudSDKInstalled:           true,
-			GCloudAuthenticated:          true,
-			ADCConfigured:                true,
-			KubectlInstalled:             true,
-			GKEGCloudAuthPluginInstalled: true,
-		},
-	}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
-
-	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-		return &mockOrchestrator{}
-	}
-
 	setupSubmitTestEnv(t)
 
 	_, err := executeCommand(JobCmd,
@@ -1246,27 +1113,6 @@ func TestSubmitCmd_PathwaysMTCFlags(t *testing.T) {
 }
 
 func TestSubmitCmd_PathwaysHeadless(t *testing.T) {
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{
-		State: prereqState{
-			LastCheckedTimestamp:         time.Now(),
-			LastCheckedProjectID:         "test-project",
-			GCloudSDKInstalled:           true,
-			GCloudAuthenticated:          true,
-			ADCConfigured:                true,
-			KubectlInstalled:             true,
-			GKEGCloudAuthPluginInstalled: true,
-		},
-	}
-
-	oldFactory := gkeOrchestratorFactory
-	defer func() { gkeOrchestratorFactory = oldFactory }()
-
-	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
-		return &mockOrchestrator{}
-	}
-
 	setupSubmitTestEnv(t)
 
 	_, err := executeCommand(JobCmd,
@@ -2004,12 +1850,6 @@ func TestSubmitCmd_DeployPathwaysSPSRejectsWorkloadFlags(t *testing.T) {
 }
 
 func TestSubmitCmd_ImagePullSecretFlagPresence(t *testing.T) {
-	oldStore := store
-	defer func() { store = oldStore }()
-	store = &mockPrereqStore{State: prereqState{
-		LastCheckedTimestamp: time.Now(), LastCheckedProjectID: "test-project", GCloudSDKInstalled: true,
-		GCloudAuthenticated: true, ADCConfigured: true, KubectlInstalled: true, GKEGCloudAuthPluginInstalled: true,
-	}}
 	cases := []struct {
 		name          string
 		flagArgs      []string

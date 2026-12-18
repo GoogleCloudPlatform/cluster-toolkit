@@ -37,8 +37,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
+
+func (g *GKEOrchestrator) setDynamicClient(c dynamic.Interface) {
+	g.client.SetDynamicClient(c)
+	g.resetOwnedClusterAPICaches()
+}
 
 func setupMockMachineConfig(t *testing.T) {
 	mockJSON := `{
@@ -3170,7 +3176,20 @@ func TestGenerateAndApplyJobManifest_LocalWriteFailureSkipsRollback(t *testing.T
 func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	t.Parallel()
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
-	orc.capacity = clusterCapacity{Flavors: map[string]flavorCapacity{"f": {CPUs: 4}}}
+	orc.clusterState = clusterState{
+		projectID:    "proj-a",
+		clusterZones: []string{"us-central1-a"},
+		clusterDesc: gkeCluster{
+			Name:     "cluster-a",
+			Location: "us-central1-a",
+			NodePools: []gkeJobNodePool{
+				{Name: "pool-a", InitialNodeCount: 2},
+			},
+		},
+		napEnabled: true,
+		napLimits:  map[string]int64{"cpu": 64},
+	}
+	orc.capacity = map[string]flavorCapacity{"f": {CPUs: 4}}
 	orc.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 	orc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeGKE}
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x1": true}
@@ -3189,12 +3208,44 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.sliceAdmissionChecks = map[string]bool{"dynamic-slicing-ac": true}
 	orc.slicingTopologiesChecked = true
 	orc.slicingTopologiesDetected = true
+	orc.sm = orc.newStorageManager()
 
 	orc.resetSubmissionSession()
 
 	assertSubmissionSessionCleared(t, orc)
+	if !reflect.DeepEqual(orc.clusterState, clusterState{}) {
+		t.Errorf("resetSubmissionSession left clusterState = %+v, want zero value", orc.clusterState)
+	}
+	if orc.sm != nil {
+		t.Errorf("resetSubmissionSession left sm = %v, want nil", orc.sm)
+	}
 	if orc.client.Addons != (k8s.AddonPlan{}) || orc.client.Inventory != nil {
 		t.Errorf("resetSubmissionSession left Addons = %+v, Inventory = %v, want both cleared", orc.client.Addons, orc.client.Inventory)
+	}
+}
+
+func TestSubmitJob_SPSReuseClearsPriorClusterState(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	orc.clusterState = clusterState{
+		projectID:    "cluster-a-project",
+		clusterZones: []string{"us-central1-a"},
+		clusterDesc:  gkeCluster{Name: "cluster-a", Location: "us-central1-a"},
+		napEnabled:   true,
+		napLimits:    map[string]int64{"cpu": 128},
+	}
+
+	// SPS submits skip Initialize, so SubmitJob must clear prior clusterState before runSPSWorkload runs.
+	_ = orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName:    "sps-client-job",
+		ClusterName:     "cluster-b",
+		ClusterLocation: "us-east1-b",
+		ProjectID:       "cluster-b-project",
+		Pathways:        orchestrator.PathwaysJobDefinition{RunSPSWorkload: "my-sps"},
+	})
+
+	if !reflect.DeepEqual(orc.clusterState, clusterState{}) {
+		t.Errorf("SubmitJob(SPS) leaked prior clusterState = %+v, want zero value", orc.clusterState)
 	}
 }
 
@@ -3205,14 +3256,35 @@ func assertSubmissionSessionCleared(t *testing.T, orc *GKEOrchestrator) {
 	}
 }
 
-func seedClusterAPICachesForTest(orc *GKEOrchestrator) {
+func seedClusterAPICachesForTest(t *testing.T, orc *GKEOrchestrator) {
+	t.Helper()
 	orc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice}
 	orc.client.SetLocalQueueClusterQueue("ns", "lq", "cq")
+	seedKC := &k8stest.MockKubeClient{
+		ListFunc: func(gvr schema.GroupVersionResource, _, _, _ string) ([]unstructured.Unstructured, error) {
+			if gvr.Version == k8s.KueueAPIVersion {
+				return nil, apierrors.NewNotFound(gvr.GroupResource(), "")
+			}
+			return []unstructured.Unstructured{
+				{Object: map[string]any{"metadata": map[string]any{"name": "pathways-flavor"}}},
+			}, nil
+		},
+	}
+	if _, err := orc.client.ListResourceFlavorsCached(seedKC); err != nil {
+		t.Fatalf("seedClusterAPICachesForTest ListResourceFlavorsCached() err = %v", err)
+	}
+	if orc.client.ResolvedKueueAPIVersion() != "v1beta1" {
+		t.Fatalf("seedClusterAPICachesForTest kueueAPIVer = %q, want v1beta1", orc.client.ResolvedKueueAPIVersion())
+	}
+	if orc.client.CachedResourceFlavorObject("pathways-flavor") == nil {
+		t.Fatalf("seedClusterAPICachesForTest did not seed pathways-flavor")
+	}
 	orc.dynamicSlicingCache = map[string]bool{"tpu7x:2x2x2:default:q": true}
 	orc.staticSlicingCache = map[string]bool{"ct6e-2x2": true}
 	orc.topologyCache = map[string]cachedTopology{"tpu7x:2x2x2:tpu7x-standard-4t:default:q": {topology: "2x2x2", isDynamicSlicing: true}}
 	orc.discoveredTopologiesCache = map[string]map[string]bool{"a:b": {"2x2": true}}
 	orc.slicingTopologiesChecked = true
+	orc.slicingTopologiesDetected = true
 	orc.sliceAdmissionCheckChecked = true
 	orc.sliceAdmissionCheckDetected = true
 	orc.sliceAdmissionChecks = map[string]bool{"slice-ac": true}
@@ -3231,6 +3303,7 @@ func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step stri
 		{"staticSlicingCache", len(orc.staticSlicingCache) == 0},
 		{"topologyCache", len(orc.topologyCache) == 0},
 		{"slicingTopologiesChecked", !orc.slicingTopologiesChecked},
+		{"slicingTopologiesDetected", !orc.slicingTopologiesDetected},
 		{"sliceAdmissionCheckChecked", !orc.sliceAdmissionCheckChecked},
 		{"sliceAdmissionCheckDetected", !orc.sliceAdmissionCheckDetected},
 		{"sliceAdmissionChecks", len(orc.sliceAdmissionChecks) == 0},
@@ -3241,38 +3314,30 @@ func assertClusterAPICachesCleared(t *testing.T, orc *GKEOrchestrator, step stri
 			t.Fatalf("%s did not clear cluster API cache %s", step, c.name)
 		}
 	}
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("lq", "ns"); err == nil {
+		t.Fatalf("%s did not clear localQueueClusterQueues cache (returned %q)", step, cq)
+	}
 }
 
 func TestSetKubeClientAndSetDynamicClientClearGKECaches(t *testing.T) {
 	t.Parallel()
 	orc := NewGKEOrchestrator()
 
-	seedClusterAPICachesForTest(orc)
+	seedClusterAPICachesForTest(t, orc)
 	orc.SetKubeClient(&k8stest.MockKubeClient{})
 	assertClusterAPICachesCleared(t, orc, "SetKubeClient(custom)")
 
-	seedClusterAPICachesForTest(orc)
-	orc.setDynamicClient(&k8stest.StubDynClient{ID: "a"})
+	seedClusterAPICachesForTest(t, orc)
+	orc.setDynamicClient(&k8stest.MockDynamicClient{})
 	assertClusterAPICachesCleared(t, orc, "setDynamicClient")
 
 	// ResetClusterContextCaches clears both cluster API caches and resourcePolicyCache.
-	seedClusterAPICachesForTest(orc)
+	seedClusterAPICachesForTest(t, orc)
 	orc.setResourcePolicyCache("pol", resourcePolicyCacheEntry{policy: &gceWorkloadPolicy{Type: "HIGH_THROUGHPUT"}})
 	orc.resetClusterContextCaches()
 	assertClusterAPICachesCleared(t, orc, "ResetClusterContextCaches")
 	if len(orc.resourcePolicyCache) != 0 {
 		t.Fatalf("ResetClusterContextCaches did not clear resourcePolicyCache: %v", orc.resourcePolicyCache)
-	}
-}
-
-func TestResetSubmissionSessionClearsBaseAddonPlan(t *testing.T) {
-	t.Parallel()
-	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
-		o.client.Addons = k8s.AddonPlan{Resolved: true, JobSetEnabled: true}
-	})
-	orc.resetSubmissionSession()
-	if orc.client.Addons != (k8s.AddonPlan{}) {
-		t.Errorf("Addons after resetSubmissionSession = %+v, want zero", orc.client.Addons)
 	}
 }
 
