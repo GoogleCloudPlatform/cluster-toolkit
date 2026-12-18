@@ -49,6 +49,8 @@ spec:
   admissionChecksStrategy:
     admissionChecks:
     - name: dynamic-slicing-ac
+      onFlavors:
+      - "flavor-${accelerator_type}"
   resourceGroups:
   - coveredResources: ["google.com/tpu", "cpu", "memory"]
     flavors:

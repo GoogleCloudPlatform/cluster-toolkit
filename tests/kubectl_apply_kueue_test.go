@@ -232,7 +232,7 @@ func kueuePureEvalFunctions() map[string]function.Function {
 		"join":       stdlib.JoinFunc,
 		"jsonencode": stdlib.JSONEncodeFunc,
 		"keys":       stdlib.KeysFunc,
-		"length":     stdlib.LengthFunc,
+		"length":     ctyLengthFunc(),
 		"lookup":     stdlib.LookupFunc,
 		"merge":      stdlib.MergeFunc,
 		"regex":      stdlib.RegexFunc,
@@ -377,7 +377,7 @@ func buildKueueVarValue(in kueueEvalInput) cty.Value {
 	})
 }
 
-func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]string, []string) {
+func newKueueEvaluator(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) (func(hcl.Expression) cty.Value, func(string) cty.Value) {
 	t.Helper()
 	ver := in.version
 	if ver == "" {
@@ -410,7 +410,7 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 	}
 
 	evaluated := map[string]bool{}
-	var evalLocal func(string)
+	var evalLocal func(string) cty.Value
 	evalExpr := func(expr hcl.Expression) cty.Value {
 		for _, tr := range expr.Variables() {
 			if tr.RootName() == "local" && len(tr) >= 2 {
@@ -425,9 +425,9 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 		}
 		return val
 	}
-	evalLocal = func(name string) {
+	evalLocal = func(name string) cty.Value {
 		if evaluated[name] {
-			return
+			return localMap[name]
 		}
 		expr, ok := parsed.locals[name]
 		if !ok {
@@ -436,7 +436,14 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 		evaluated[name] = true
 		localMap[name] = evalExpr(expr)
 		ctx.Variables["local"] = cty.ObjectVal(localMap)
+		return localMap[name]
 	}
+	return evalExpr, evalLocal
+}
+
+func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]string, []string) {
+	t.Helper()
+	evalExpr, _ := newKueueEvaluator(t, parsed, in)
 
 	failedMsgs := append(
 		evaluateValidationRules(parsed.validations, evalExpr),
@@ -450,6 +457,28 @@ func evalKueueHCL(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) ([]str
 		valuesYAML = append(valuesYAML, elem.AsString())
 	}
 	return valuesYAML, failedMsgs
+}
+
+func evalKueueFinalManifests(t *testing.T, parsed kueueParsedHCL, in kueueEvalInput) []string {
+	t.Helper()
+	evalExpr, evalLocal := newKueueEvaluator(t, parsed, in)
+	failedMsgs := append(
+		evaluateValidationRules(parsed.validations, evalExpr),
+		evaluateValidationRules(parsed.preconditions, evalExpr)...,
+	)
+	if len(failedMsgs) > 0 {
+		t.Fatalf("unexpected validation/precondition errors: %v", failedMsgs)
+	}
+	if !evalLocal("configure_kueue").True() {
+		t.Fatalf("expected local.configure_kueue to be true")
+	}
+	manifestsVal := evalLocal("final_kueue_manifests")
+	var manifests []string
+	for it := manifestsVal.ElementIterator(); it.Next(); {
+		_, elem := it.Element()
+		manifests = append(manifests, elem.AsString())
+	}
+	return manifests
 }
 
 func evaluateValidationRules(rules []validationRule, evalExpr func(hcl.Expression) cty.Value) []string {
@@ -1202,6 +1231,12 @@ func TestKueueHelmValuesDRAExcludeV021(t *testing.T) {
 	t.Run("disabling_exclude_gate_omits_default_excludes", func(t *testing.T) {
 		assertDRAExcludeDisabledGateOmitsDefaults(t, parsed)
 	})
+	t.Run("disabling_exclude_gate_with_manager_config_omits_default_excludes", func(t *testing.T) {
+		assertDRAExcludeDisabledGateWithManagerConfig(t, parsed)
+	})
+	t.Run("disabling_dra_integration_on_0.19.6_omits_v021_only_gates", func(t *testing.T) {
+		assertDRAIntegrationDisabledOn0196OmitsV021Gates(t, parsed)
+	})
 	t.Run("disabling_dra_integration_with_manager_config", func(t *testing.T) {
 		assertDRAExcludeDisabledIntegrationWithManagerConfig(t, parsed)
 	})
@@ -1377,6 +1412,51 @@ controllerManager:
 	}
 	if _, hasMC := merged["managerConfig"]; hasMC {
 		t.Fatalf("expected managerConfig omitted when KueueDRAExcludeDeviceClasses is disabled and no user config set, got %#v", merged["managerConfig"])
+	}
+}
+
+func assertDRAExcludeDisabledGateWithManagerConfig(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	merged := evalMergedHelmValues(t, parsed, "0.21.0", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAExcludeDeviceClasses
+      enabled: false
+managerConfig:
+  controllerManagerConfigYaml: |
+    manageJobsWithoutQueueName: true
+`)
+	gates := extractFeatureGateMap(t, merged)
+	if val, ok := gates["KueueDRAExcludeDeviceClasses"]; !ok || val {
+		t.Fatalf("expected KueueDRAExcludeDeviceClasses=false, got %#v", gates)
+	}
+	cfg := decodeControllerManagerConfig(t, merged)
+	if cfg["manageJobsWithoutQueueName"] != true {
+		t.Fatalf("expected manageJobsWithoutQueueName=true preserved, got %#v", cfg["manageJobsWithoutQueueName"])
+	}
+	if got, hasKey, nonNull := extractExcludeDeviceClassNames(t, cfg); hasKey || nonNull {
+		t.Fatalf("expected default excludeDeviceClassNames omitted when KueueDRAExcludeDeviceClasses=false with managerConfig, got %v (hasKey=%t nonNull=%t)", got, hasKey, nonNull)
+	}
+}
+
+func assertDRAIntegrationDisabledOn0196OmitsV021Gates(t *testing.T, parsed kueueParsedHCL) {
+	t.Helper()
+	merged := evalMergedHelmValues(t, parsed, "0.19.6", `
+controllerManager:
+  featureGates:
+    - name: KueueDRAIntegration
+      enabled: false
+`)
+	gates := extractFeatureGateMap(t, merged)
+	wantGates := map[string]bool{
+		"TopologyAwareScheduling":                 true,
+		"KueueDRAIntegration":                     false,
+		"KueueDRARejectWorkloadsWhenDRADisabled":  false,
+		"KueueDRAIntegrationExtendedResource":     false,
+		"KueueDRAIntegrationPartitionableDevices": false,
+	}
+	if !maps.Equal(gates, wantGates) {
+		t.Fatalf("0.19.6 featureGates = %#v, want %#v (v0.21-only DRA gates must be omitted)", gates, wantGates)
 	}
 }
 
@@ -1723,6 +1803,143 @@ spec:
 				}
 			}
 		})
+	}
+}
+
+func TestKueueDefaultConfigManifestsV021(t *testing.T) {
+	parsed := readKubectlApplyKueueHCL(t)
+
+	cases := []struct {
+		name               string
+		in                 kueueEvalInput
+		wantDynamicSlicing bool
+		wantOnFlavors      []string
+	}{
+		{
+			name:               "dynamic_slicing",
+			in:                 kueueEvalInput{install: true, version: "0.21.0", enableDynamicSlicing: true},
+			wantDynamicSlicing: true,
+		},
+		{
+			name:               "pathways",
+			in:                 kueueEvalInput{install: true, version: "0.21.0", enablePathways: true},
+			wantDynamicSlicing: false,
+		},
+		{
+			name:               "dynamic_slicing_and_pathways",
+			in:                 kueueEvalInput{install: true, version: "0.21.0", enableDynamicSlicing: true, enablePathways: true},
+			wantDynamicSlicing: true,
+			wantOnFlavors:      []string{"flavor-tpu-v5p-slice"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifests := evalKueueFinalManifests(t, parsed, tc.in)
+			assertRenderedKueueManifests(t, manifests, tc.wantDynamicSlicing, tc.wantOnFlavors)
+		})
+	}
+}
+
+func unmarshalKueueManifests(t *testing.T, manifests []string) ([]map[string]any, int) {
+	t.Helper()
+	var docs []map[string]any
+	var kueueDocCount int
+	for i, raw := range manifests {
+		var doc map[string]any
+		if err := sigsyaml.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("manifest %d failed YAML unmarshal: %v\n%s", i, err, raw)
+		}
+		apiVersion, _ := doc["apiVersion"].(string)
+		if strings.HasPrefix(apiVersion, "kueue.x-k8s.io/") {
+			kueueDocCount++
+			if apiVersion != "kueue.x-k8s.io/v1beta2" {
+				kind, _ := doc["kind"].(string)
+				t.Fatalf("expected kueue.x-k8s.io/v1beta2 for %s, got %q", kind, apiVersion)
+			}
+		}
+		docs = append(docs, doc)
+	}
+	return docs, kueueDocCount
+}
+
+func assertRenderedKueueManifests(t *testing.T, manifests []string, wantDynamicSlicing bool, wantOnFlavors []string) {
+	t.Helper()
+	docs, kueueDocCount := unmarshalKueueManifests(t, manifests)
+	var hasTopology, hasAdmissionCheck, hasClusterQueue bool
+
+	for _, doc := range docs {
+		kind, _ := doc["kind"].(string)
+		meta, _ := doc["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		switch kind {
+		case "Topology":
+			hasTopology = hasTopology || name == "dynamic-slicing-topology"
+		case "AdmissionCheck":
+			hasAdmissionCheck = hasAdmissionCheck || name == "dynamic-slicing-ac"
+		case "ClusterQueue":
+			hasClusterQueue = true
+			spec, ok := doc["spec"].(map[string]any)
+			if !ok {
+				t.Fatalf("ClusterQueue/%s missing spec map: %#v", name, doc)
+			}
+			assertClusterQueueAdmissionChecksStrategy(t, spec, wantDynamicSlicing, wantOnFlavors)
+		}
+	}
+
+	if kueueDocCount == 0 || !hasClusterQueue {
+		t.Fatalf("expected rendered kueue.x-k8s.io/v1beta2 manifests including ClusterQueue (kueueDocs=%d, hasClusterQueue=%t)", kueueDocCount, hasClusterQueue)
+	}
+	if hasTopology != wantDynamicSlicing || hasAdmissionCheck != wantDynamicSlicing {
+		t.Fatalf("dynamic slicing resources mismatch: hasTopology=%t hasAdmissionCheck=%t, want %t", hasTopology, hasAdmissionCheck, wantDynamicSlicing)
+	}
+}
+
+func assertClusterQueueAdmissionChecksStrategy(t *testing.T, spec map[string]any, wantDynamicSlicing bool, wantOnFlavors []string) {
+	t.Helper()
+	if _, hasLegacy := spec["admissionChecks"]; hasLegacy {
+		t.Fatalf("ClusterQueue.spec must not use removed v1beta1 admissionChecks field: %#v", spec)
+	}
+	strat, hasStrat := spec["admissionChecksStrategy"].(map[string]any)
+	if !wantDynamicSlicing {
+		if hasStrat {
+			t.Fatalf("unexpected admissionChecksStrategy on non-dynamic-slicing ClusterQueue: %#v", strat)
+		}
+		return
+	}
+	if !hasStrat {
+		t.Fatalf("expected ClusterQueue.spec.admissionChecksStrategy to be preserved, got spec=%#v", spec)
+	}
+	checks, _ := strat["admissionChecks"].([]any)
+	if len(checks) != 1 {
+		t.Fatalf("expected 1 admissionCheck in admissionChecksStrategy, got %#v", checks)
+	}
+	entry, _ := checks[0].(map[string]any)
+	if entry["name"] != "dynamic-slicing-ac" {
+		t.Fatalf("expected admissionChecksStrategy entry name dynamic-slicing-ac, got %#v", entry)
+	}
+	assertAdmissionCheckOnFlavors(t, entry, wantOnFlavors)
+}
+
+func assertAdmissionCheckOnFlavors(t *testing.T, entry map[string]any, wantOnFlavors []string) {
+	t.Helper()
+	raw, hasOnFlavors := entry["onFlavors"]
+	if len(wantOnFlavors) == 0 {
+		if hasOnFlavors {
+			t.Fatalf("expected no onFlavors restriction, got %#v", raw)
+		}
+		return
+	}
+	rawList, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("expected onFlavors list %v, got %#v", wantOnFlavors, raw)
+	}
+	got := make([]string, 0, len(rawList))
+	for _, v := range rawList {
+		got = append(got, fmt.Sprint(v))
+	}
+	if !slices.Equal(got, wantOnFlavors) {
+		t.Fatalf("onFlavors = %v, want %v", got, wantOnFlavors)
 	}
 }
 
