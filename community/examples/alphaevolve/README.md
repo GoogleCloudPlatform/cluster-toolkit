@@ -104,7 +104,7 @@ export BUCKET_NAME=<YOUR_BUCKET_NAME>   # must be globally unique
 export USER_EMAIL=<YOUR_USER_EMAIL>     # Google Cloud user email (e.g. user@example.com) for Colab Enterprise runtime
 ```
 
-And then create your GCS bucket (or skip if your bucket already exists; add `--uniform-bucket-level-access` if you plan to deploy Slurm mode):
+And then create your GCS bucket (or if your bucket already exists and you plan to deploy Slurm mode, ensure Uniform Bucket-Level Access is enabled with `gcloud storage buckets update gs://${BUCKET_NAME} --uniform-bucket-level-access`):
 
 ```bash
 gcloud storage buckets create gs://${BUCKET_NAME} --project=${PROJECT_ID} --location=${REGION} \
@@ -262,6 +262,7 @@ Instead of `alpha-evolve-experiment.yaml` (Cloud Batch), you can deploy [`alpha-
 ### Additional Prerequisites & Naming Limits
 
 * **Base infrastructure deployed:** Run `alpha-evolve-infra.yaml` first (provides the Discovery Engine, Artifact Registry base image, Pub/Sub topic, and controller/build service accounts).
+* **Login SSH IAM permissions:** Users connecting to `<slurm_cluster_name>-login-001` over IAP SSH need `roles/iap.tunnelResourceAccessor`, `roles/compute.osLogin` (or `roles/compute.osAdminLogin`), and `roles/iam.serviceAccountUser` on `<deployment_name>-login` (or on the project).
 * **Uniform Bucket-Level Access (UBLA):** Required on `existing_bucket_name` because `alpha-evolve-slurm.yaml` applies prefix-scoped conditional IAM bindings for the evaluator service account. (Because IAM allow policies do not support `objectListPrefix`, object *names* across the shared bucket are listable while reads/writes stay prefix-scoped; use a dedicated bucket if cross-experiment listing isolation is required.)
 * **`user_experiment_name`:** Lowercase alphanumeric and hyphens, **<= 15 characters** (keeps `<deployment_name>-eval-sa` within GCP's 30-character service account ID limit). Must be unique across both Slurm and Cloud Batch deployments sharing `existing_bucket_name` (defaults to `slurm-exp-1` vs. Cloud Batch's `experiment-1`).
 * **`slurm_cluster_name`:** Lowercase alphanumeric, **<= 10 characters**, unique per concurrent Slurm cluster.
@@ -302,7 +303,7 @@ gcluster deploy alpha-evolve-slurm.yaml -d alpha-evolve-deployment.yaml -o ../de
   -w --auto-approve
 ```
 
-*(For single-node non-MPI examples such as `user_examples/signal_processing`, keep the defaults `slurm_nodes=1`, `slurm_ntasks_per_node=1`, `slurm_cpus_per_task=2`. You can also adjust `--vars eval_disk_size_gb=<GB>` (default `50`) for larger ML/GPU overlays, or `--vars eval_enable_placement=true` if you want compact GCE placement policies for multi-node MPI on supported shapes. For map/list overrides like `eval_advanced_machine_features` (e.g., `{threads_per_core: null}` or `{}`), `slurm_instance_image`, `eval_instance_image`, and `eval_guest_accelerator`, copy `alpha-evolve-deployment.yaml` into a custom deployment YAML file passed via `-d` — `gcluster` accepts a single `-d` file — along with `eval_instance_image_custom: true` when using a custom evaluator image.)*
+*(For single-node non-MPI examples such as `user_examples/signal_processing`, keep the defaults `slurm_nodes=1`, `slurm_ntasks_per_node=1`, `slurm_cpus_per_task=2`. You can also adjust `--vars eval_disk_size_gb=<GB>` (default `50`) for larger ML/GPU overlays, or `--vars eval_enable_placement=true` if you want compact GCE placement policies for multi-node MPI on supported shapes. For custom local experiments with `is_example_dir_local=true`, replace `stage-experiment-source` with `community/modules/file-system/gcs-objects` in a local copy of `alpha-evolve-slurm.yaml`, matching **Option B** above. For map/list overrides like `eval_advanced_machine_features` (e.g., `{threads_per_core: null}` or `{}`), `slurm_instance_image`, `eval_instance_image`, and `eval_guest_accelerator`, copy `alpha-evolve-deployment.yaml` into a custom deployment YAML file passed via `-d` — `gcluster` accepts a single `-d` file — along with `eval_instance_image_custom: true` when using a custom evaluator image.)*
 
 ### Submit & Monitor on the Slurm Login Node
 
@@ -347,7 +348,7 @@ gcluster destroy ../deployment/ae-slm-<user_experiment_name> --auto-approve
 ... tear down your infrastructure. See section [Cleanup and Data Access](#cleanup-and-data-access) for instructions on how to do this. To stop a running experiment, delete the `current_experiment.json` file located under your `user_experiment_name` directory within the GCS Bucket (for Slurm runs, also cancel active Slurm jobs with `scancel` on the login node). There is no need to submit any API call to AlphaEvolve to terminate the experiment.
 
 **If you want to pause your experimentation for a while...**
-... note that while Cloud Batch evaluation worker VMs only spin up on demand during active experiment runs, the **Colab Enterprise runtime (`n2-standard-4`) remains active** and incurs compute charges while running. An automatic **180-minute (3-hour) idle shutdown** is enabled on the runtime to power down inactive VMs and prevent continuous billing if left unattended. To halt billing immediately when inactive, disconnect or stop the runtime session from Colab. To resume experimentation later, re-connect to the runtime session in Jupyter / Colab. The experiment state is saved in `current_experiment.json` on GCS, allowing paused experiments to resume seamlessly from where they left off. Note that if an experiment encounters an unrecoverable failure and enters a `FAILED` state, the platform automatically deletes `current_experiment.json` so that re-running the controller initiates a fresh, clean restart.
+... note that while Cloud Batch evaluation worker VMs (and dynamic Slurm `aectrl` / evaluator nodes after suspend) only run on demand, the **Colab Enterprise runtime (`n2-standard-4`)** incurs compute charges until its **180-minute (3-hour) idle shutdown** (disconnect or stop the Colab runtime session to halt billing immediately), and in **Slurm mode** the controller (`n2-standard-4`), login (`n2-standard-4`), and Cloud NAT resources remain running continuously until you `gcluster destroy` the Slurm workspace. Experiment state is saved in `current_experiment.json` on GCS, allowing paused experiments to resume seamlessly from where they left off (by reconnecting in Jupyter / Colab for Cloud Batch, or redeploying if destroyed and re-submitting `sbatch /opt/alphaevolve/controller-slurm.sh <user_experiment_name>` on the login node for Slurm). Note that if an experiment encounters an unrecoverable failure and enters a `FAILED` state, the platform automatically deletes `current_experiment.json` so that re-running the controller initiates a fresh, clean restart.
 
 ## Cleanup and Data Access
 

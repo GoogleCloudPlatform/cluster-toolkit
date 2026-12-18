@@ -213,12 +213,14 @@ JWT_HOST_FILE="${TOKEN_DIR}/slurm.jwt"
 ENV_FILE="${TOKEN_DIR}/controller.env"
 REFRESHER_PID=""
 CHILD_PID=""
+_STAGE_TMP_SIF=""
 
 cleanup() {
 	if [[ -n "${REFRESHER_PID}" ]]; then
 		kill "${REFRESHER_PID}" 2>/dev/null || true
 		wait "${REFRESHER_PID}" 2>/dev/null || true
 	fi
+	[[ -n "${_STAGE_TMP_SIF:-}" ]] && rm -f "${_STAGE_TMP_SIF}"
 	rm -rf "${TOKEN_DIR}"
 }
 trap cleanup EXIT
@@ -344,39 +346,36 @@ print(hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:16])
 PYEOF
 }
 
-_STAGE_TMP_SIF=""
-
 stage_sif_image() {
 	local role="$1"
 	local image_uri="$2"
 	local ar_token="$3"
+	local -n out_sif="$4"
 	local cache_dir="${HOME}/.ae_images"
 	mkdir -p "${cache_dir}"
 	chmod 0755 "${cache_dir}"
-	local img_key sif_path tmp_sif old_sif
+	local img_key sif_path tmp_sif old_sif pull_rc=0
+	local -a pull_env=()
 	img_key="$(resolve_image_key "${image_uri}" "${ar_token}")"
 	sif_path="${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif"
 	if [[ ! -f "${sif_path}" ]]; then
 		tmp_sif="$(mktemp -u "${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.${HOSTNAME:-node}.XXXXXX")"
 		_STAGE_TMP_SIF="${tmp_sif}"
-		trap '[[ -n "${_STAGE_TMP_SIF}" ]] && rm -f "${_STAGE_TMP_SIF}"' EXIT
-		trap '[[ -n "${_STAGE_TMP_SIF}" ]] && rm -f "${_STAGE_TMP_SIF}"; exit 143' TERM
-		trap '[[ -n "${_STAGE_TMP_SIF}" ]] && rm -f "${_STAGE_TMP_SIF}"; exit 130' INT
 		echo "Staging ${role} image ${image_uri} -> ${sif_path}..." >&2
 		if [[ -n "${ar_token}" ]] && is_google_registry "${image_uri}"; then
-			if ! APPTAINER_DOCKER_USERNAME="oauth2accesstoken" \
-				APPTAINER_DOCKER_PASSWORD="${ar_token}" \
-				apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2; then
-				rm -f "${tmp_sif}"
-				_STAGE_TMP_SIF=""
-				return 1
-			fi
-		else
-			if ! apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2; then
-				rm -f "${tmp_sif}"
-				_STAGE_TMP_SIF=""
-				return 1
-			fi
+			pull_env=(
+				APPTAINER_DOCKER_USERNAME="oauth2accesstoken"
+				APPTAINER_DOCKER_PASSWORD="${ar_token}"
+			)
+		fi
+		env ${pull_env[@]+"${pull_env[@]}"} apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2 &
+		CHILD_PID=$!
+		wait "${CHILD_PID}" || pull_rc=$?
+		CHILD_PID=""
+		if ((pull_rc != 0)); then
+			rm -f "${tmp_sif}"
+			_STAGE_TMP_SIF=""
+			return "${pull_rc}"
 		fi
 		mv -f "${tmp_sif}" "${sif_path}" || return 1
 		_STAGE_TMP_SIF=""
@@ -388,7 +387,8 @@ stage_sif_image() {
 	else
 		echo "Reusing cached ${role} SIF image: ${sif_path}" >&2
 	fi
-	printf '%s' "${sif_path}"
+	# shellcheck disable=SC2034
+	out_sif="${sif_path}"
 }
 
 export _SLURM_JWT_FILE="/run/alphaevolve/slurm.jwt"
@@ -412,10 +412,11 @@ write_container_env_file() {
 SOURCE_DIR="${_MOUNT_PATH}/${_USER_EXPERIMENT_NAME}/source"
 
 AR_TOKEN="$(fetch_ar_token)"
-CONTROLLER_SIF_PATH="$(stage_sif_image "controller" "${_CONTROLLER_IMAGE_URI}" "${AR_TOKEN}")"
+CONTROLLER_SIF_PATH=""
+stage_sif_image "controller" "${_CONTROLLER_IMAGE_URI}" "${AR_TOKEN}" CONTROLLER_SIF_PATH
 if [[ -n "${_EVALUATOR_IMAGE_URI:-}" && -z "${_EVALUATOR_SIF_PATH:-}" ]]; then
+	stage_sif_image "evaluator" "${_EVALUATOR_IMAGE_URI}" "${AR_TOKEN}" _EVALUATOR_SIF_PATH
 	export _EVALUATOR_SIF_PATH
-	_EVALUATOR_SIF_PATH="$(stage_sif_image "evaluator" "${_EVALUATOR_IMAGE_URI}" "${AR_TOKEN}")"
 fi
 write_container_env_file
 
