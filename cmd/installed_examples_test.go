@@ -251,13 +251,20 @@ func (s *MySuite) TestShareDirFor(c *C) {
 }
 
 // makeToolEnv creates a uv or pipx environment at env, with Scripts\gcluster.exe
-// of the given size and, if withShare, the installed examples.
-func makeToolEnv(c *C, env string, size int, withShare bool) {
+// of the given size filled with the byte b and, if withShare, the installed
+// examples.
+func makeToolEnv(c *C, env string, size int, b byte, withShare bool) {
 	c.Assert(os.MkdirAll(filepath.Join(env, "Scripts"), 0o755), IsNil)
-	c.Assert(os.WriteFile(filepath.Join(env, "Scripts", "gcluster.exe"), make([]byte, size), 0o755), IsNil)
+	c.Assert(os.WriteFile(filepath.Join(env, "Scripts", "gcluster.exe"), bytes.Repeat([]byte{b}, size), 0o755), IsNil)
 	if withShare {
 		makeShare(c, filepath.Join(env, "share", "cluster-toolkit"))
 	}
+}
+
+// makeExe writes a gcluster.exe of the given size filled with the byte b.
+func makeExe(c *C, exe string, size int, b byte) {
+	c.Assert(os.MkdirAll(filepath.Dir(exe), 0o755), IsNil)
+	c.Assert(os.WriteFile(exe, bytes.Repeat([]byte{b}, size), 0o755), IsNil)
 }
 
 func (s *MySuite) TestCopiedToolShareDir(c *C) {
@@ -269,6 +276,7 @@ func (s *MySuite) TestCopiedToolShareDir(c *C) {
 	}{
 		{"uv, UV_TOOL_DIR", map[string]string{"UV_TOOL_DIR": "uvtools"}, filepath.Join("uvtools", toolEnvName)},
 		{"uv default", map[string]string{"APPDATA": "Roaming"}, filepath.Join("Roaming", "uv", "tools", toolEnvName)},
+		{"uv before 0.5", map[string]string{"APPDATA": "Roaming"}, filepath.Join("Roaming", "uv", "data", "tools", toolEnvName)},
 		{"pipx, PIPX_HOME", map[string]string{"PIPX_HOME": "px"}, filepath.Join("px", "venvs", toolEnvName)},
 		{"pipx default", map[string]string{"LOCALAPPDATA": "Local"}, filepath.Join("Local", "pipx", "pipx", "venvs", toolEnvName)},
 		{"older pipx", map[string]string{"USERPROFILE": "me"}, filepath.Join("me", "pipx", "venvs", toolEnvName)},
@@ -283,32 +291,109 @@ func (s *MySuite) TestCopiedToolShareDir(c *C) {
 			return ""
 		}
 		exe := filepath.Join(root, "bin", "gcluster.exe") // the copy on PATH
-		c.Assert(os.MkdirAll(filepath.Dir(exe), 0o755), IsNil)
-		c.Assert(os.WriteFile(exe, make([]byte, size), 0o755), IsNil)
+		makeExe(c, exe, size, 'a')
 		env := filepath.Join(root, tc.env)
+		share := filepath.Join(env, "share", "cluster-toolkit")
 
 		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: no environment", tc.name))
-		makeToolEnv(c, env, size, false)
+		makeToolEnv(c, env, size, 'a', false)
 		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: no examples", tc.name))
-		makeToolEnv(c, env, size+1, true)
-		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: other build", tc.name))
-		makeToolEnv(c, env, size, true)
-		c.Check(copiedToolShareDir(exe, getenv), Equals, filepath.Join(env, "share", "cluster-toolkit"), Commentf(tc.name))
+		makeToolEnv(c, env, size+1, 'a', true)
+		c.Check(copiedToolShareDir(exe, getenv), Equals, "", Commentf("%s: other size", tc.name))
+		makeToolEnv(c, env, size, 'a', true)
+		c.Check(copiedToolShareDir(exe, getenv), Equals, share, Commentf(tc.name))
 		c.Check(copiedToolShareDir(filepath.Join(root, "missing.exe"), getenv), Equals, "", Commentf("%s: no binary", tc.name))
 	}
 
-	// The environment of the same build wins over an older one found first.
-	root := c.MkDir()
-	getenv := func(k string) string {
-		return map[string]string{"UV_TOOL_DIR": filepath.Join(root, "uv"), "PIPX_HOME": filepath.Join(root, "px")}[k]
+	twoEnvs := func(uvByte, pipxByte byte) (string, func(string) string, string, string) {
+		root := c.MkDir()
+		getenv := func(k string) string {
+			return map[string]string{"UV_TOOL_DIR": filepath.Join(root, "uv"), "PIPX_HOME": filepath.Join(root, "px")}[k]
+		}
+		exe := filepath.Join(root, "bin", "gcluster.exe")
+		makeExe(c, exe, size, 'a')
+		uvEnv := filepath.Join(root, "uv", toolEnvName)
+		pipxEnv := filepath.Join(root, "px", "venvs", toolEnvName)
+		makeToolEnv(c, uvEnv, size, uvByte, true)
+		makeToolEnv(c, pipxEnv, size, pipxByte, true)
+		return exe, getenv, filepath.Join(uvEnv, "share", "cluster-toolkit"), filepath.Join(pipxEnv, "share", "cluster-toolkit")
 	}
-	exe := filepath.Join(root, "gcluster.exe")
-	c.Assert(os.WriteFile(exe, make([]byte, size), 0o755), IsNil)
-	makeToolEnv(c, filepath.Join(root, "uv", toolEnvName), size+1, true)
-	pipxEnv := filepath.Join(root, "px", "venvs", toolEnvName)
-	makeToolEnv(c, pipxEnv, size, true)
-	c.Check(copiedToolShareDir(exe, getenv), Equals, filepath.Join(pipxEnv, "share", "cluster-toolkit"))
+
+	// Builds of different releases can have the same size: an older uv install
+	// of the same size, found first, must not be used.
+	exe, getenv, _, pipxShare := twoEnvs('b', 'a')
+	c.Check(copiedToolShareDir(exe, getenv), Equals, pipxShare)
 	c.Check(copiedToolShareDir(exe, func(string) string { return "" }), Equals, "")
+
+	// Same size, different bytes, and nothing else: no match.
+	exe, getenv, _, _ = twoEnvs('b', 'c')
+	c.Check(copiedToolShareDir(exe, getenv), Equals, "")
+
+	// A hard link to the environment's binary is the same file.
+	exe, getenv, uvShare, _ := twoEnvs('a', 'a')
+	c.Assert(os.Remove(exe), IsNil)
+	if err := os.Link(filepath.Join(filepath.Dir(filepath.Dir(uvShare)), "Scripts", "gcluster.exe"), exe); err == nil {
+		c.Check(copiedToolShareDir(exe, getenv), Equals, uvShare)
+	}
+}
+
+func (s *MySuite) TestFilesEqual(c *C) {
+	dir := c.MkDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		c.Assert(os.WriteFile(p, data, 0o644), IsNil)
+		return p
+	}
+	big := bytes.Repeat([]byte{'x'}, 3<<20+5) // more than one read buffer
+	bigCopy := append([]byte(nil), big...)
+	bigLast := append([]byte(nil), big...)
+	bigLast[len(bigLast)-1] = 'y'
+	a := write("a", big)
+	c.Check(filesEqual(a, write("same", bigCopy)), Equals, true)
+	c.Check(filesEqual(a, write("last", bigLast)), Equals, false)
+	c.Check(filesEqual(a, write("short", big[:len(big)-1])), Equals, false)
+	c.Check(filesEqual(write("e1", nil), write("e2", nil)), Equals, true)
+	c.Check(filesEqual(a, filepath.Join(dir, "missing")), Equals, false)
+}
+
+func (s *MySuite) TestToolEnvDirsIgnoresRelativeAndNetworkPaths(c *C) {
+	abs := c.MkDir()
+	vars := map[string]string{
+		"UV_TOOL_DIR":  ".",
+		"APPDATA":      `\\host\share`,
+		"PIPX_HOME":    "//host/share",
+		"LOCALAPPDATA": filepath.Join("rel", "dir"),
+		"USERPROFILE":  abs,
+	}
+	dirs := toolEnvDirs(func(k string) string { return vars[k] })
+	c.Check(dirs, DeepEquals, []string{
+		filepath.Join(abs, "pipx", "venvs", toolEnvName),
+		filepath.Join(abs, ".local", "pipx", "venvs", toolEnvName),
+	})
+}
+
+func (s *MySuite) TestInstalledShareDirFor(c *C) {
+	const size = 64
+	root := c.MkDir()
+	uvTools := filepath.Join(root, "uvtools")
+	getenv := func(k string) string { return map[string]string{"UV_TOOL_DIR": uvTools}[k] }
+	env := filepath.Join(uvTools, toolEnvName)
+	makeToolEnv(c, env, size, 'a', true)
+	uvShare := filepath.Join(env, "share", "cluster-toolkit")
+
+	// A copy on PATH finds the uv environment, on Windows only.
+	copied := filepath.Join(root, "bin", "gcluster.exe")
+	makeExe(c, copied, size, 'a')
+	c.Check(installedShareDirFor(copied, "windows", getenv), Equals, uvShare)
+	c.Check(installedShareDirFor(copied, "linux", getenv), Equals, "")
+	c.Check(installedShareDirFor(copied, "darwin", getenv), Equals, "")
+
+	// The same binary in a release bundle uses the bundle's examples.
+	bundle := filepath.Join(root, "gcluster-bundle")
+	makeShare(c, bundle)
+	inBundle := filepath.Join(bundle, "gcluster.exe")
+	makeExe(c, inBundle, size, 'a')
+	c.Check(installedShareDirFor(inBundle, "windows", getenv), Equals, "")
 }
 
 func (s *MySuite) TestResolveBlueprintPathKeepsBrokenLocalSymlink(c *C) {

@@ -15,14 +15,18 @@
 package cmd
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // realExecutable returns the path of the running gcluster binary with symlinks
@@ -76,13 +80,20 @@ const toolEnvName = "google-cloud-cluster-toolkit"
 
 // toolEnvDirs returns the folders where uv and pipx on Windows may have
 // created gcluster's environment, from the environment variables that getenv
-// reads: the uv tool folder (UV_TOOL_DIR, or the default under APPDATA) and
-// the pipx venvs folder (PIPX_HOME\venvs, or the default under LOCALAPPDATA,
-// or the folder older pipx versions used under USERPROFILE).
+// reads: the uv tool folder (UV_TOOL_DIR, or the defaults under APPDATA; uv
+// before 0.5 used uv\data\tools) and the pipx venvs folder (PIPX_HOME\venvs,
+// or the default under LOCALAPPDATA, or the folders older pipx versions used
+// under USERPROFILE). Relative and network (UNC) paths are ignored: gcluster
+// must not read examples from the current folder or reach a network share on
+// every command.
 func toolEnvDirs(getenv func(string) string) []string {
 	var dirs []string
 	add := func(base string, elem ...string) {
-		if base == "" {
+		if base == "" || strings.HasPrefix(base, `\\`) || strings.HasPrefix(base, "//") {
+			return
+		}
+		base = filepath.Clean(base)
+		if !filepath.IsAbs(base) || strings.HasPrefix(base, `\\`) {
 			return
 		}
 		dir := filepath.Join(append([]string{base}, append(elem, toolEnvName)...)...)
@@ -91,6 +102,7 @@ func toolEnvDirs(getenv func(string) string) []string {
 		}
 	}
 	add(getenv("UV_TOOL_DIR"))
+	add(getenv("APPDATA"), "uv", "data", "tools")
 	add(getenv("APPDATA"), "uv", "tools")
 	add(getenv("PIPX_HOME"), "venvs")
 	add(getenv("LOCALAPPDATA"), "pipx", "pipx", "venvs")
@@ -99,40 +111,107 @@ func toolEnvDirs(getenv func(string) string) []string {
 	return dirs
 }
 
+// sameContentCache remembers the result of sameContent for this process, so a
+// command that looks up the installed examples several times reads the
+// binaries once. The key has the paths, sizes and modification times, so tests
+// that swap the binary or the environment don't get a stale answer.
+var sameContentCache sync.Map
+
+// sameContent reports whether the regular files a and b (with infos ai and bi)
+// have the same bytes.
+func sameContent(a, b string, ai, bi os.FileInfo) bool {
+	if os.SameFile(ai, bi) {
+		return true
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d\x00%s\x00%d\x00%d",
+		a, ai.Size(), ai.ModTime().UnixNano(), b, bi.Size(), bi.ModTime().UnixNano())
+	if v, ok := sameContentCache.Load(key); ok {
+		return v.(bool)
+	}
+	same := filesEqual(a, b)
+	sameContentCache.Store(key, same)
+	return same
+}
+
+// filesEqual reports whether the files a and b have the same bytes.
+func filesEqual(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	bufA, bufB := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		na, errA := io.ReadFull(fa, bufA)
+		nb, errB := io.ReadFull(fb, bufB)
+		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false
+		}
+		endA := errors.Is(errA, io.EOF) || errors.Is(errA, io.ErrUnexpectedEOF)
+		endB := errors.Is(errB, io.EOF) || errors.Is(errB, io.ErrUnexpectedEOF)
+		if endA || endB {
+			return endA && endB
+		}
+		if errA != nil || errB != nil {
+			return false
+		}
+	}
+}
+
 // copiedToolShareDir returns the examples folder of the uv or pipx environment
 // that the gcluster binary at exe was copied from, or "". uv and pipx on
 // Windows copy <env>\Scripts\gcluster.exe to a folder on PATH (by default
 // %USERPROFILE%\.local\bin), so the environment can't be found from exe. An
-// environment from toolEnvDirs counts if its gcluster.exe has the same size as
-// exe (so it is the same build, not an older install) and it has the examples.
+// environment from toolEnvDirs counts if it has the examples and its
+// gcluster.exe is the same file as exe or has the same bytes (so it is the same
+// build, not an older install: builds of different releases can have the same
+// size).
 func copiedToolShareDir(exe string, getenv func(string) string) string {
 	info, err := os.Stat(exe)
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	for _, env := range toolEnvDirs(getenv) {
-		copied, err := os.Stat(filepath.Join(env, "Scripts", "gcluster.exe"))
-		if err != nil || copied.IsDir() || copied.Size() != info.Size() {
+		cand := filepath.Join(env, "Scripts", "gcluster.exe")
+		copied, err := os.Stat(cand)
+		if err != nil || !copied.Mode().IsRegular() || copied.Size() != info.Size() {
 			continue
 		}
-		if dir := filepath.Join(env, "share", "cluster-toolkit"); looksLikeToolkitRoot(dir) {
+		dir := filepath.Join(env, "share", "cluster-toolkit")
+		if looksLikeToolkitRoot(dir) && sameContent(exe, cand, info, copied) {
 			return dir
 		}
 	}
 	return ""
 }
 
+// installedShareDirFor returns the folder where the examples of the gcluster
+// binary at exe were installed on the given OS (runtime.GOOS), or "": see
+// shareDirFor and, on Windows, copiedToolShareDir. A binary inside a release
+// bundle or checkout uses the examples there, never a uv or pipx install's.
+func installedShareDirFor(exe, goos string, getenv func(string) string) string {
+	if dir := shareDirFor(exe, goos); dir != "" || goos != "windows" {
+		return dir
+	}
+	if walkUpForExplainRoot(filepath.Dir(exe)) != "" {
+		return ""
+	}
+	return copiedToolShareDir(exe, getenv)
+}
+
 // installedShareDir returns the folder where the running gcluster's examples
-// were installed (see shareDirFor and copiedToolShareDir), or "".
+// were installed (see installedShareDirFor), or "".
 func installedShareDir() string {
 	exe := gclusterExecutable()
 	if exe == "" {
 		return ""
 	}
-	if dir := shareDirFor(exe, runtime.GOOS); dir != "" || runtime.GOOS != "windows" {
-		return dir
-	}
-	return copiedToolShareDir(exe, os.Getenv)
+	return installedShareDirFor(exe, runtime.GOOS, os.Getenv)
 }
 
 // exampleRoots returns the folders that example blueprints are read from, in
