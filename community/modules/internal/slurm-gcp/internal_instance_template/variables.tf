@@ -18,6 +18,13 @@ variable "project_id" {
   default     = null
 }
 
+variable "service_account_email_provided" {
+  type        = bool
+  description = "When true, service_account.email is guaranteed non-null by the caller so per-template project lookup is skipped."
+  default     = false
+  nullable    = false
+}
+
 variable "name_prefix" {
   description = "Name prefix for the instance template"
   type        = string
