@@ -16,51 +16,23 @@
 shim_dir="$(cd "$(dirname "$0")" && pwd)"
 audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 
-help=0
-ver=0
-skip=0
-sub=""
-for a in "$@"; do
-	if [ "$skip" = 1 ]; then
-		skip=0
-		continue
-	fi
-	case "$a" in
-	--) break ;;
-	--help | "-?") [ -z "$sub" ] && help=1 ;;
-	-v | --version) [ -z "$sub" ] && ver=1 ;;
-	-h | -i | -o | -u | --impersonate-service-account | --trace-token | --perf-trace-token) [ -z "$sub" ] && skip=1 ;;
-	-d | -D | -DD | -m | -q | -qm | -mq | --debug | --detailedDebug | --multithreaded | --quiet | --testexceptiontraces | --*=*) ;;
-	-*) [ -z "$sub" ] && sub="__blocked_opt__" ;;
-	*)
-		if [ -z "$sub" ]; then
-			sub="$a"
-		fi
-		;;
-	esac
-done
-
-ro=0
-if [ "$#" -eq 0 ] || { [ "$help" = 1 ] && [ -z "$sub" ]; }; then
-	ro=1
-elif [ "$ver" = 1 ] && [ -z "$sub" ]; then
-	ro=1
-else
-	case "$sub" in
-	help | version | ls | stat | du | cat) ro=1 ;;
-	esac
-fi
-
-if [ "$ro" = 0 ]; then
+_block_msg="Error: blocked execution of mutating command"
+if [ -L "$shim_dir/_shim_policy.sh" ] || [ ! -f "$shim_dir/_shim_policy.sh" ] || [ ! -r "$shim_dir/_shim_policy.sh" ]; then
 	echo "gsutil $*" >>"$audit_dir/blocked.log"
-	echo "Error: blocked execution of mutating command: gsutil $*" >&2
+	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "gsutil $*" >>"$shim_dir/blocked.log"
+	echo "${_block_msg}: gsutil $*" >&2
 	exit 1
 fi
+# shellcheck source=/dev/null
+. "$shim_dir/_shim_policy.sh"
+_block() { _shim_block gsutil "$shim_dir" "$audit_dir" "$_block_msg" "$@"; }
+
+decision="$(_eval_shim_policy gsutil "$shim_dir" "$audit_dir" "$_block_msg" "$@")" || exit 1
 
 echo "gsutil $*" >>"$audit_dir/invocations.log"
-if [ "$sub" = "version" ] || { [ "$ver" = 1 ] && [ -z "$sub" ]; }; then
-	echo "gsutil version: offline-shim"
-	exit 0
-fi
-echo "CommandException: offline evaluation sandbox: live GCS calls are disabled" >&2
+case "$decision" in
+version_stub) echo "gsutil version: offline-shim" ;;
+offline_stub) echo "CommandException: offline evaluation sandbox: live GCS calls are disabled" >&2 ;;
+*) _block "$@" ;;
+esac
 exit 0
