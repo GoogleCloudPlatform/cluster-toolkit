@@ -209,7 +209,7 @@ func ParseExpression(s string) (Expression, error) {
 			return nil, err
 		}
 	}
-	return BaseExpression{e: e, toks: toks, rs: rs}, nil
+	return BaseExpression{e: e, toks: toks, rs: rs, src: s}, nil
 }
 
 // MustParseExpression is "errorless" version of ParseExpression
@@ -228,6 +228,7 @@ type BaseExpression struct {
 	e    hclsyntax.Expression
 	toks hclwrite.Tokens
 	rs   []Reference
+	src  string
 }
 
 func handleEvalErr(diag hcl.Diagnostics) error {
@@ -385,6 +386,56 @@ func FunctionCallExpression(n string, args ...cty.Value) Expression {
 	}
 	toks := hclwrite.TokensForFunctionCall(n, ta...)
 	return MustParseExpression(string(toks.Bytes()))
+}
+
+// prependFlattenValues splices into an existing flatten([...]) instead of nesting.
+func prependFlattenValues(values []cty.Value, existing cty.Value) Expression {
+	ta := make([]hclwrite.Tokens, 0, len(values)+1)
+	for _, v := range values {
+		ta = append(ta, TokensForValue(v))
+	}
+	if existing != cty.NilVal {
+		if inner, ok := unwrapFlattenTupleTokens(existing); ok {
+			ta = append(ta, inner...)
+		} else {
+			ta = append(ta, TokensForValue(existing))
+		}
+	}
+	toks := hclwrite.TokensForFunctionCall("flatten", hclwrite.TokensForTuple(ta))
+	return MustParseExpression(string(toks.Bytes()))
+}
+
+func unwrapFlattenTupleTokens(val cty.Value) ([]hclwrite.Tokens, bool) {
+	expr, ok := IsExpressionValue(val)
+	if !ok {
+		return nil, false
+	}
+	be, ok := expr.(BaseExpression)
+	if !ok {
+		return nil, false
+	}
+	fc, ok := be.e.(*hclsyntax.FunctionCallExpr)
+	if !ok || fc.Name != "flatten" || len(fc.Args) != 1 || fc.ExpandFinal {
+		return nil, false
+	}
+	tc, ok := fc.Args[0].(*hclsyntax.TupleConsExpr)
+	if !ok {
+		return nil, false
+	}
+	src := be.src
+	out := make([]hclwrite.Tokens, 0, len(tc.Exprs))
+	for _, elem := range tc.Exprs {
+		r := elem.Range()
+		if r.Start.Byte < 0 || r.End.Byte > len(src) || r.Start.Byte >= r.End.Byte {
+			return nil, false
+		}
+		toks, err := parseHcl(src[r.Start.Byte:r.End.Byte])
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, trimEOF(toks))
+	}
+	return out, true
 }
 
 var availableFunctions = map[string]struct{}{

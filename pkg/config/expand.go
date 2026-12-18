@@ -681,21 +681,26 @@ func getModuleInputMap(inputs []modulereader.VarInfo) map[string]cty.Type {
 // initialize a Toolkit setting that corresponds to a module input of type list
 // create new list if unset, append if already set, error if value not a list
 func (mod *Module) addListValue(setting string, value cty.Value) {
-	args := []cty.Value{value}
+	mod.addListValues(setting, []cty.Value{value})
+}
+
+func (mod *Module) addListValues(setting string, values []cty.Value) {
 	mods := map[ModuleID]bool{}
-	for _, mod := range IsProductOfModuleUse(value) {
-		mods[mod] = true
-	}
-
-	if mod.Settings.Has(setting) {
-		cur := mod.Settings.Get(setting)
-		for _, mod := range IsProductOfModuleUse(cur) {
-			mods[mod] = true
+	for _, v := range values {
+		for _, m := range IsProductOfModuleUse(v) {
+			mods[m] = true
 		}
-		args = append(args, cur)
 	}
 
-	exp := FunctionCallExpression("flatten", cty.TupleVal(args))
+	cur := cty.NilVal
+	if mod.Settings.Has(setting) {
+		cur = mod.Settings.Get(setting)
+		for _, m := range IsProductOfModuleUse(cur) {
+			mods[m] = true
+		}
+	}
+
+	exp := prependFlattenValues(values, cur)
 	val := AsProductOfModuleUse(exp.AsValue(), maps.Keys(mods)...)
 	mod.Settings = mod.Settings.With(setting, val)
 }
@@ -710,48 +715,74 @@ func (mod *Module) addListValue(setting string, value cty.Value) {
 //	mod: "using" module as defined above
 //	use: "used" module as defined above
 func useModule(mod *Module, use Module) {
+	useModules(mod, []Module{use})
+}
+
+func useModules(mod *Module, usedModules []Module) {
+	if len(usedModules) == 0 {
+		return
+	}
 	modInputsMap := getModuleInputMap(mod.InfoOrDie().Inputs)
-	for _, useOutput := range use.InfoOrDie().Outputs {
-		setting := useOutput.Name
+	pendingLists := map[string][]cty.Value{}
+	var pendingOrder []string
 
-		// Skip settings that do not have matching module inputs
-		inputType, ok := modInputsMap[setting]
-		if !ok || setting == "labels" { // also do not "use" module labels
-			continue
+	for _, use := range usedModules {
+		for _, useOutput := range use.InfoOrDie().Outputs {
+			setting := useOutput.Name
+
+			// Skip settings that do not have matching module inputs
+			inputType, ok := modInputsMap[setting]
+			if !ok || setting == "labels" { // also do not "use" module labels
+				continue
+			}
+
+			alreadySet := mod.Settings.Has(setting)
+			if alreadySet && len(IsProductOfModuleUse(mod.Settings.Get(setting))) == 0 {
+				continue // set explicitly, skip
+			}
+
+			// skip settings that are not of list type, but already have a value
+			// these were probably added by a previous call to this function
+			isList := inputType.IsListType()
+			if alreadySet && !isList {
+				continue
+			}
+
+			v := AsProductOfModuleUse(ModuleRef(use.ID, setting).AsValue(), use.ID)
+
+			if !isList {
+				mod.Settings = mod.Settings.With(setting, v)
+			} else {
+				if _, seen := pendingLists[setting]; !seen {
+					pendingOrder = append(pendingOrder, setting)
+				}
+				pendingLists[setting] = append(pendingLists[setting], v)
+			}
 		}
+	}
 
-		alreadySet := mod.Settings.Has(setting)
-		if alreadySet && len(IsProductOfModuleUse(mod.Settings.Get(setting))) == 0 {
-			continue // set explicitly, skip
-		}
-
-		// skip settings that are not of list type, but already have a value
-		// these were probably added by a previous call to this function
-		isList := inputType.IsListType()
-		if alreadySet && !isList {
-			continue
-		}
-
-		v := AsProductOfModuleUse(ModuleRef(use.ID, setting).AsValue(), use.ID)
-
-		if !isList {
-			mod.Settings = mod.Settings.With(setting, v)
-		} else {
-			mod.addListValue(setting, v)
-		}
+	for _, setting := range pendingOrder {
+		vals := pendingLists[setting]
+		slices.Reverse(vals)
+		mod.addListValues(setting, vals)
 	}
 }
 
 // applyUseModules applies variables from modules listed in the "use" field
 // when/if applicable
 func (bp Blueprint) applyUseModules(m *Module) error {
+	if len(m.Use) == 0 {
+		return nil
+	}
+	usedMods := make([]Module, 0, len(m.Use))
 	for _, u := range m.Use {
 		used, err := bp.Module(u)
 		if err != nil { // should never happen
 			panic(err)
 		}
-		useModule(m, *used)
+		usedMods = append(usedMods, *used)
 	}
+	useModules(m, usedMods)
 	return nil
 }
 

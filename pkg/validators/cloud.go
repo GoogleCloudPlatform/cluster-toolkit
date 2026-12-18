@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/exp/maps"
@@ -124,10 +125,8 @@ func TestApisEnabled(projectID string, requiredAPIs []string) error {
 
 // TestProjectExists whether projectID exists / is accessible with credentials
 func TestProjectExists(projectID string) error {
-	ctx := context.Background()
-	s, err := compute.NewService(ctx)
+	s, err := getSharedComputeService()
 	if err != nil {
-		err = handleClientError(err)
 		return err
 	}
 	_, err = s.Projects.Get(projectID).Fields().Do()
@@ -141,14 +140,41 @@ func TestProjectExists(projectID string) error {
 	return nil
 }
 
-func getRegion(projectID string, region string) (*compute.Region, error) {
-	ctx := context.Background()
-	s, err := compute.NewService(ctx)
+var (
+	sharedComputeMu  sync.Mutex
+	sharedComputeSvc *compute.Service
+	regionCache      sync.Map // map[string]*compute.Region
+	zoneCache        sync.Map // map[string]*compute.Zone
+)
+
+func getSharedComputeService() (*compute.Service, error) {
+	sharedComputeMu.Lock()
+	defer sharedComputeMu.Unlock()
+	if sharedComputeSvc != nil {
+		return sharedComputeSvc, nil
+	}
+	s, err := newComputeService(context.Background())
 	if err != nil {
-		err = handleClientError(err)
+		return nil, handleClientError(err)
+	}
+	sharedComputeSvc = s
+	return sharedComputeSvc, nil
+}
+
+func getRegion(projectID string, region string) (*compute.Region, error) {
+	cacheKey := projectID + "/" + region
+	if cached, ok := regionCache.Load(cacheKey); ok {
+		return cached.(*compute.Region), nil
+	}
+	s, err := getSharedComputeService()
+	if err != nil {
 		return nil, err
 	}
-	return s.Regions.Get(projectID, region).Do()
+	res, err := s.Regions.Get(projectID, region).Do()
+	if err == nil {
+		regionCache.Store(cacheKey, res)
+	}
+	return res, err
 }
 
 // TestRegionExists whether region exists / is accessible with credentials
@@ -161,13 +187,19 @@ func TestRegionExists(projectID string, region string) error {
 }
 
 func getZone(projectID string, zone string) (*compute.Zone, error) {
-	ctx := context.Background()
-	s, err := compute.NewService(ctx)
+	cacheKey := projectID + "/" + zone
+	if cached, ok := zoneCache.Load(cacheKey); ok {
+		return cached.(*compute.Zone), nil
+	}
+	s, err := getSharedComputeService()
 	if err != nil {
-		err = handleClientError(err)
 		return nil, err
 	}
-	return s.Zones.Get(projectID, zone).Do()
+	res, err := s.Zones.Get(projectID, zone).Do()
+	if err == nil {
+		zoneCache.Store(cacheKey, res)
+	}
+	return res, err
 }
 
 // TestZoneExists whether zone exists / is accessible with credentials
@@ -979,9 +1011,9 @@ func testResourceInZoneAvailability(
 	}
 
 	// Initialize Compute API service
-	s, err := compute.NewService(context.Background())
+	s, err := getSharedComputeService()
 	if err != nil {
-		return handleClientError(err)
+		return err
 	}
 	m, err := inputsAsStrings(inputs)
 	if err != nil {
@@ -1002,9 +1034,16 @@ func testResourceInZoneAvailability(
 		return err
 	}
 
-	// 3. Case: Implicitly check all modules for this setting
+	// 3. Case: Implicitly check all modules for this setting (memoizing per (zone, resource) pair)
+	memo := make(map[[2]string]error)
 	return validateSettingsInModules(bp, globalZone, projectID, settingSuffix, resourceLabel, validatorName, func(z, name string, vName string) error {
-		return validateFn(s, projectID, z, name, vName)
+		key := [2]string{z, name}
+		if cachedErr, seen := memo[key]; seen {
+			return cachedErr
+		}
+		resErr := validateFn(s, projectID, z, name, vName)
+		memo[key] = resErr
+		return resErr
 	})
 }
 
