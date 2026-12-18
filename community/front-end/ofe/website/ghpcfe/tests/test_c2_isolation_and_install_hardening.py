@@ -543,6 +543,11 @@ class C2PubSubIsolationTests(unittest.TestCase):
             )
         )
 
+        # A retried teardown, and a cluster whose deploy failed before its
+        # subscription and topic were created, find nothing left to remove.
+        self.c2.delete_cluster_subscription(1, self.sa1)
+        self.c2.delete_cluster_subscription(3, None)
+
     def test_c2_ping_ignores_invalid_source_id(self):
         before = len(self.broker.published)
         self.c2.c2_ping({"id": 99}, "../invalid")
