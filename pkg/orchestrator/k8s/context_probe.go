@@ -46,7 +46,7 @@ var (
 		"you must be logged in to the server",
 		"asked for the client to provide credentials",
 		"getting credentials",
-		"gke-gcloud-auth-plugin",
+		GKEAuthPluginBinary,
 		"fetch token",
 		"oauth2:",
 		"no valid id-token",

@@ -21,10 +21,8 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/shell"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -281,11 +279,6 @@ func (c *Client) SetKubeClient(kc KubeClient) {
 	c.resetAPICaches()
 }
 
-func (c *Client) getKubeClient() KubeClient {
-	c.syncKubeClient()
-	return c.KubeClient
-}
-
 // syncKubeClient publishes a fresh *DefaultKubeClient whenever kubeClient is unset or backed by
 // *DefaultKubeClient so existing snapshots passed to concurrent read probes are never mutated in place.
 func (c *Client) syncKubeClient() {
@@ -337,9 +330,7 @@ func (c *Client) needsDynamicClientInit() bool {
 }
 
 func (c *Client) ClearProbedClient() {
-	c.probedContext = ""
-	c.probedRestCfg = nil
-	c.probedHTTPClient = nil
+	c.probedClientCache = probedClientCache{}
 }
 
 func (c *Client) cacheProbedClient(contextName string, cfg *rest.Config, httpClient *http.Client) {
@@ -534,11 +525,6 @@ func checkGVRResourceExists(kc KubeClient, gvr schema.GroupVersionResource, kind
 	return exists, forbidden, err
 }
 
-// DeleteJobSet deletes a JobSet resource in the specified namespace.
-func (d *DefaultKubeClient) DeleteJobSet(namespace string, name string) error {
-	return d.DeleteResource(JobSetGVR, namespace, name, nil)
-}
-
 func (d *DefaultKubeClient) resource(gvr schema.GroupVersionResource, namespace string) (dynamic.ResourceInterface, error) {
 	if d.dynClient == nil {
 		return nil, errDynClientUninitialized
@@ -711,16 +697,8 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 	return matchedWorkloads, nil
 }
 
-func (d *DefaultKubeClient) isJobSetDisabled() bool {
-	if d.jobSetEnabled != nil {
-		return !d.jobSetEnabled()
-	}
-	v, _ := shell.ParseBoolEnv(os.Getenv(DisableJobSetEnvVar))
-	return v
-}
-
 func (d *DefaultKubeClient) resolveWorkloadOwnerUID(namespace, workloadName string) (string, error) {
-	if d.isJobSetDisabled() {
+	if d.jobSetEnabled != nil && !d.jobSetEnabled() {
 		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
 	}
 	jobset, err := d.GetResource(JobSetGVR, namespace, workloadName)

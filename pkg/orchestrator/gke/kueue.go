@@ -21,13 +21,14 @@ import (
 	"slices"
 	"strings"
 
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -102,7 +103,7 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	logging.Info("Creating default ClusterQueue and LocalQueue...")
 
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return err
 	}
 
@@ -122,7 +123,7 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 			return fmt.Errorf("failed to render clusterqueue: %w", err)
 		}
 		if err := g.client.ApplyManifests(clusterQueueBytes, clusterQueueManifestFile, ""); err != nil {
-			return wrapKueueV1Beta2ApplyError("clusterqueue", err)
+			return k8s.WrapKueueApplyError("clusterqueue", k8s.KueueAPIVersion, err)
 		}
 	} else {
 		logging.Info("ClusterQueue '%s' already exists. Skipping ClusterQueue creation.", cqName)
@@ -135,7 +136,7 @@ func (g *GKEOrchestrator) createDefaultQueues(localQueueName, ns string) error {
 	}
 
 	if err := g.client.ApplyManifests(localQueueBytes, localQueueManifestFile, ""); err != nil {
-		return wrapKueueV1Beta2ApplyError("localqueue", err)
+		return k8s.WrapKueueApplyError("localqueue", k8s.KueueAPIVersion, err)
 	}
 
 	g.client.SetLocalQueueClusterQueue(ns, localQueueName, cqName)
@@ -188,7 +189,7 @@ func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, need
 		return fmt.Errorf("ClusterQueue '%s' is empty and no eligible CPU/memory node pools or NAP limits were discovered to cover %s; inspect it with '%s' and configure spec.resourceGroups[].coveredResources manually", cqName, missingDesc, inspectCmd)
 	}
 	logging.Info("ClusterQueue '%s' is empty. Applying calculated capacity...", cqName)
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return fmt.Errorf("failed to ensure resource flavors for clusterqueue '%s': %w", cqName, err)
 	}
 	clusterQueueBytes, err := g.renderClusterQueue(cqName)
@@ -196,7 +197,7 @@ func (g *GKEOrchestrator) populateEmptyClusterQueue(cqName string, needCPU, need
 		return fmt.Errorf("failed to render clusterqueue with new capacity: %w", err)
 	}
 	if err := g.client.ApplyManifests(clusterQueueBytes, clusterQueueManifestFile, ""); err != nil {
-		return wrapKueueV1Beta2ApplyError("clusterqueue with new capacity", err)
+		return k8s.WrapKueueApplyError("clusterqueue with new capacity", k8s.KueueAPIVersion, err)
 	}
 	return nil
 }
@@ -208,8 +209,8 @@ func (g *GKEOrchestrator) checkDynamicSlicingBlocksKueue(clusterName string) err
 	return nil
 }
 
-// EnsureResourceFlavors ensures that Kueue ResourceFlavors exist for all GKE cluster capacity flavors.
-func (g *GKEOrchestrator) EnsureResourceFlavors() error {
+// ensureResourceFlavors ensures that Kueue ResourceFlavors exist for all GKE cluster capacity flavors.
+func (g *GKEOrchestrator) ensureResourceFlavors() error {
 	logging.Info("Ensuring Kueue ResourceFlavors exist...")
 	if err := g.ensureClusterCapacity(); err != nil {
 		return err
@@ -238,9 +239,9 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 		}
 	}
 
-	names := slices.Sorted(maps.Keys(g.capacity.Flavors))
+	names := slices.Sorted(maps.Keys(g.capacity))
 	for _, name := range names {
-		fc := g.capacity.Flavors[name]
+		fc := g.capacity[name]
 		if existingFlavors[name] {
 			continue
 		}
@@ -258,13 +259,9 @@ func (g *GKEOrchestrator) EnsureResourceFlavors() error {
 	return nil
 }
 
-func wrapKueueV1Beta2ApplyError(resource string, err error) error {
-	return k8s.WrapKueueApplyError(resource, k8s.KueueAPIVersion, err)
-}
-
 func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[string]string) ([]byte, error) {
 	rfMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + g.client.ResolvedKueueAPIVersion(),
+		"apiVersion": k8s.KueueAPIGroup + "/" + g.client.ResolvedKueueAPIVersion(),
 		"kind":       "ResourceFlavor",
 		"metadata": map[string]interface{}{
 			"name": name,
@@ -274,7 +271,7 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 		filteredLabels := make(map[string]string)
 		// Omit instance-specific slice and topology labels to keep ResourceFlavor generic across TPU node pools.
 		for k, v := range nodeLabels {
-			if k != tpuTopologyLabel &&
+			if k != k8s.GKETPUTopologyLabel &&
 				!strings.HasPrefix(k, tpuSliceLabelPrefix) &&
 				!strings.HasPrefix(k, tpuPartitionLabelPrefix) {
 				filteredLabels[k] = v
@@ -292,7 +289,7 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 func (g *GKEOrchestrator) installKueueResources(cqName, lqName string) error {
 	logging.Info("Installing Kueue resources (ClusterQueue, LocalQueue)...")
 
-	if err := g.EnsureResourceFlavors(); err != nil {
+	if err := g.ensureResourceFlavors(); err != nil {
 		return err
 	}
 
@@ -310,7 +307,7 @@ func (g *GKEOrchestrator) installKueueResources(cqName, lqName string) error {
 	}
 
 	// Install LocalQueue in target namespace (falling back to "default").
-	targetNS := cmp.Or(strings.TrimSpace(g.client.Namespace), "default")
+	targetNS := cmp.Or(strings.TrimSpace(g.client.Namespace), corev1.NamespaceDefault)
 	localQueueBytes, err := g.client.RenderLocalQueueInNamespace(lqName, cqName, targetNS)
 	if err != nil {
 		return err
@@ -347,9 +344,9 @@ func (g *GKEOrchestrator) isAccelActive(staticAmount int, napLimitKey, lowerFnam
 func (g *GKEOrchestrator) calculateCoveredResources() map[string]bool {
 	coveredMap := make(map[string]bool)
 
-	fnames := slices.Sorted(maps.Keys(g.capacity.Flavors))
+	fnames := slices.Sorted(maps.Keys(g.capacity))
 	for _, fname := range fnames {
-		fc := g.capacity.Flavors[fname]
+		fc := g.capacity[fname]
 		lowerFname := strings.ToLower(fname)
 		if g.isResourceActive(fc.CPUs, "cpu") {
 			coveredMap["cpu"] = true
@@ -358,11 +355,11 @@ func (g *GKEOrchestrator) calculateCoveredResources() map[string]bool {
 			coveredMap["memory"] = true
 		}
 		if !isPathwaysFlavorName(fname) {
-			if g.isAccelActive(fc.GPUs, "nvidia.com/gpu", lowerFname, "nvidia") {
-				coveredMap["nvidia.com/gpu"] = true
+			if g.isAccelActive(fc.GPUs, k8s.ResourceNVIDIAGPU, lowerFname, "nvidia") {
+				coveredMap[k8s.ResourceNVIDIAGPU] = true
 			}
-			if g.isAccelActive(fc.TPUs, "google.com/tpu", lowerFname, "tpu") {
-				coveredMap["google.com/tpu"] = true
+			if g.isAccelActive(fc.TPUs, k8s.ResourceGoogleTPU, lowerFname, "tpu") {
+				coveredMap[k8s.ResourceGoogleTPU] = true
 			}
 		}
 	}
@@ -374,7 +371,7 @@ func isTPUFlavor(fname string) bool {
 	if strings.EqualFold(cleanName, "ct") {
 		return false
 	}
-	return config.IsTPU(cleanName) || strings.Contains(strings.ToLower(fname), "tpu")
+	return hardware.IsTPU(cleanName) || strings.Contains(strings.ToLower(fname), "tpu")
 }
 
 func isGPUFlavor(fname string) bool {
@@ -387,7 +384,7 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 		return nil, false
 	}
 	lookupKey := resName
-	if resName == "nvidia.com/gpu" || resName == "google.com/tpu" {
+	if isAcceleratorResourceName(resName) {
 		specificKey := strings.TrimPrefix(fname, "flavor-")
 		if _, ok := g.napLimits[specificKey]; ok {
 			lookupKey = specificKey
@@ -397,10 +394,10 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 	if !ok {
 		return nil, false
 	}
-	if resName == "google.com/tpu" && !isTPUFlavor(fname) {
+	if resName == k8s.ResourceGoogleTPU && !isTPUFlavor(fname) {
 		return 0, true
 	}
-	if resName == "nvidia.com/gpu" && !isGPUFlavor(fname) {
+	if resName == k8s.ResourceNVIDIAGPU && !isGPUFlavor(fname) {
 		return 0, true
 	}
 	if resName == "memory" {
@@ -409,22 +406,22 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 	return limit, true
 }
 
-func getStaticNominalQuota(resName string, fc FlavorCapacity) interface{} {
+func getStaticNominalQuota(resName string, fc flavorCapacity) interface{} {
 	switch resName {
 	case "cpu":
 		return fc.CPUs
 	case "memory":
 		return fmt.Sprintf("%dGi", fc.MemoryGi)
-	case "nvidia.com/gpu":
+	case k8s.ResourceNVIDIAGPU:
 		return fc.GPUs
-	case "google.com/tpu":
+	case k8s.ResourceGoogleTPU:
 		return fc.TPUs
 	default:
 		return 0
 	}
 }
 
-func (g *GKEOrchestrator) getNominalQuota(resName string, fc FlavorCapacity, fname string) interface{} {
+func (g *GKEOrchestrator) getNominalQuota(resName string, fc flavorCapacity, fname string) interface{} {
 	if val, ok := g.getNAPNominalQuota(resName, fname); ok {
 		return val
 	}
@@ -445,7 +442,7 @@ func compareKueueFlavors(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-func hasPathwaysFlavor(flavors map[string]FlavorCapacity) bool {
+func hasPathwaysFlavor(flavors map[string]flavorCapacity) bool {
 	for name := range flavors {
 		if isPathwaysFlavorName(name) {
 			return true
@@ -460,10 +457,10 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	var mainFlavors []map[string]interface{}
 	// Order pathways-flavor before accelerator flavors so CPU-only Pathways head pods
 	// match pathways-flavor first instead of TPU flavors with unconstrained CPU/Memory quotas.
-	fnames := slices.SortedFunc(maps.Keys(g.capacity.Flavors), compareKueueFlavors)
+	fnames := slices.SortedFunc(maps.Keys(g.capacity), compareKueueFlavors)
 
 	for _, fname := range fnames {
-		fc := g.capacity.Flavors[fname]
+		fc := g.capacity[fname]
 		resources := g.buildFlavorResources(coveredResourcesMap, fc, fname)
 		if len(resources) > 0 {
 			mainFlavors = append(mainFlavors, map[string]interface{}{
@@ -479,7 +476,7 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	}
 
 	cqMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + k8s.KueueAPIVersion,
+		"apiVersion": k8s.KueueAPIGroup + "/" + k8s.KueueAPIVersion,
 		"kind":       "ClusterQueue",
 		"metadata": map[string]interface{}{
 			"name": name,
@@ -493,11 +490,11 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	return yaml.Marshal(cqMap)
 }
 
-func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc FlavorCapacity, fname string) []map[string]interface{} {
+func (g *GKEOrchestrator) buildFlavorResources(coveredMap map[string]bool, fc flavorCapacity, fname string) []map[string]interface{} {
 	resList := slices.Sorted(maps.Keys(coveredMap))
 
 	var resources []map[string]interface{}
-	hasPathways := hasPathwaysFlavor(g.capacity.Flavors)
+	hasPathways := hasPathwaysFlavor(g.capacity)
 	for _, resName := range resList {
 		quota := g.getNominalQuota(resName, fc, fname)
 		// For Pathways TPU flavors, set CPU and Memory nominal quotas to unconstrained values (999999)

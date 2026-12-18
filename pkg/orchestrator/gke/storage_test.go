@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2421,7 +2422,7 @@ func TestGrantedAgentPermissions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &fakePreflightClient{roles: tt.roles, roleErr: tt.roleErr}
-			got := grantedAgentPermissions(context.Background(), newRoleResolver(client), tt.bindings, agent)
+			got := grantedAgentPermissions(context.Background(), &roleResolver{client: client}, tt.bindings, agent)
 			if len(got) != len(tt.want) {
 				t.Fatalf("grantedAgentPermissions() = %v, want %v", got, tt.want)
 			}
@@ -2646,7 +2647,7 @@ func TestWarnOnMissingBucketIAMQueriesCustomRoleOnce(t *testing.T) {
 		roles: map[string][]string{customRole: append(append([]string{}, gcsFuseProfileBasePermissions...), gcsFuseAnywhereCachePermissions...)},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	if msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(true), lazyProjectGrants(context.Background(), client, resolve, "proj", agent)); msg != "" {
 		t.Errorf("unexpected warning: %s", msg)
 	}
@@ -2711,15 +2712,15 @@ func TestDocumentedIAMSetups(t *testing.T) {
 				roles:           tt.roles,
 			}
 			required := requiredProfilePermissions(tt.usesCache)
-			resolve := newRoleResolver(client)
-			got, err := bucketIAMShortfall(context.Background(), client, resolve, agent, "bkt", required,
+			resolve := &roleResolver{client: client}
+			got, err, _ := bucketIAMShortfall(context.Background(), client, resolve, agent, "bkt", required,
 				lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 			if err != nil {
 				t.Fatalf("bucketIAMShortfall() unexpected error: %v", err)
 			}
 			assertSamePermissions(t, "bucketIAMShortfall()", got, tt.wantMissing)
 
-			warnResolve := newRoleResolver(client)
+			warnResolve := &roleResolver{client: client}
 			msg := bucketIAMWarning(context.Background(), client, warnResolve, agent, "bkt", required,
 				lazyProjectGrants(context.Background(), client, warnResolve, "proj", agent))
 			if len(tt.wantMissing) == 0 {
@@ -2767,14 +2768,14 @@ func TestUnreadableRoleStaysSilentOnASatisfiedBucket(t *testing.T) {
 		roleErr: map[string]error{"roles/pubsub.publisher": fmt.Errorf("permission denied")},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(true),
 		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 	if msg != "" {
 		t.Fatalf("bucketIAMWarning() = %q, want silence on a bucket that grants everything", msg)
 	}
-	if got := resolve.unreadableRoles(); !reflect.DeepEqual(got, []string{"roles/pubsub.publisher"}) {
-		t.Errorf("unreadableRoles() = %v, want the failure to be recorded for later reporting", got)
+	if got := slices.Sorted(maps.Keys(resolve.unreadable)); !reflect.DeepEqual(got, []string{"roles/pubsub.publisher"}) {
+		t.Errorf("unreadable roles = %v, want the failure to be recorded for later reporting", got)
 	}
 }
 
@@ -2787,7 +2788,7 @@ func TestUnreadableRoleIsReportedWhenTheBucketFallsShort(t *testing.T) {
 		roleErr:  map[string]error{customRole: fmt.Errorf("permission denied")},
 	}
 
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(false),
 		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 	if !strings.Contains(msg, customRole) {
@@ -2806,22 +2807,72 @@ func TestProjectLevelGrantSatisfiesBucketCheck(t *testing.T) {
 		bindings:        map[string][]iamBinding{"bkt": nil},
 	}
 
-	grants := lazyProjectGrants(context.Background(), client, newRoleResolver(client), "proj", agent)
-	if missing := missingPermissions(requiredProfilePermissions(true), grants()); len(missing) != 0 {
+	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", agent)
+	gotGrants, err := grants()
+	if err != nil {
+		t.Fatalf("lazyProjectGrants() unexpected error: %v", err)
+	}
+	if missing := missingPermissions(requiredProfilePermissions(true), gotGrants); len(missing) != 0 {
 		t.Errorf("lazyProjectGrants() left %v missing, want none", missing)
 	}
-	grants()
+	_, _ = grants()
 	if !reflect.DeepEqual(client.projectIAMRequests, []string{"proj"}) {
 		t.Errorf("projectIAMBindings calls = %v, want exactly one memoized call for \"proj\"", client.projectIAMRequests)
 	}
 }
 
 func TestProjectLevelGrantsFailOpen(t *testing.T) {
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
 	client := &fakePreflightClient{projectBindingsErr: fmt.Errorf("permission denied")}
-	grants := lazyProjectGrants(context.Background(), client, newRoleResolver(client), "proj", "agent@example.com")
-	if got := grants(); len(got) != 0 {
-		t.Errorf("lazyProjectGrants() = %v, want an empty set when the policy cannot be read", got)
+	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", "agent@example.com")
+	if got, err := grants(); len(got) != 0 || err == nil {
+		t.Errorf("lazyProjectGrants() = (%v, %v), want empty map and non-nil error when the policy cannot be read", got, err)
 	}
+	restore()
+	_, warnOut := snap()
+	if !strings.Contains(warnOut, "could not read project IAM policy") {
+		t.Errorf("expected project IAM policy warning, got:\n%s", warnOut)
+	}
+}
+
+func TestBucketIAMWarning_ProjectIAMUnreadable(t *testing.T) {
+	const agent = "service-42@container-engine-robot.iam.gserviceaccount.com"
+	client := &fakePreflightClient{
+		number:             42,
+		bindings:           map[string][]iamBinding{"bkt": nil},
+		projectBindingsErr: fmt.Errorf("resourcemanager 403"),
+	}
+	resolve := &roleResolver{client: client}
+	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(false),
+		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
+	if msg == "" {
+		t.Fatalf("bucketIAMWarning() stayed silent, want qualified warning")
+	}
+	if strings.Contains(msg, "reads bucket-level and project-level bindings only") {
+		t.Errorf("bucketIAMWarning() falsely claimed project-level bindings were read:\n%s", msg)
+	}
+	for _, want := range []string{"Project-level IAM bindings could not be read", "resourcemanager 403", "bucket-level bindings only"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("bucketIAMWarning() = %q, want substring %q", msg, want)
+		}
+	}
+
+	t.Run("bucket IAM unreadable surfaces manual verification warning", func(t *testing.T) {
+		bktErrClient := &fakePreflightClient{
+			number:      42,
+			bindingsErr: map[string]error{"bkt": fmt.Errorf("storage 403")},
+		}
+		bktResolve := &roleResolver{client: bktErrClient}
+		got := bucketIAMWarning(context.Background(), bktErrClient, bktResolve, agent, "bkt", requiredProfilePermissions(false),
+			lazyProjectGrants(context.Background(), bktErrClient, bktResolve, "proj", agent))
+		for _, want := range []string{"Could not read the IAM policy of bucket gs://bkt", "storage 403"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("bucketIAMWarning(bucketErr) = %q, want substring %q", got, want)
+			}
+		}
+	})
 }
 
 func TestWarnOnMissingIAMQueriesEachBucketOnce(t *testing.T) {
@@ -4157,7 +4208,7 @@ func TestInlineGCSSubPathUsesOnlyDir(t *testing.T) {
 	}
 
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{}))
-	manifest, err := orc.GenerateGKEManifest(k8s.ManifestOptions{
+	manifest, err := orc.generateGKEManifest(k8s.ManifestOptions{
 		WorkloadName:     "only-dir-job",
 		FullImageName:    "busybox:latest",
 		CommandToRun:     "ls /a /b",
@@ -4171,7 +4222,7 @@ func TestInlineGCSSubPathUsesOnlyDir(t *testing.T) {
 		VolumeMountsYAML: opts.VolumeMountsYAML,
 	}, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4})
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest() unexpected error: %v", err)
+		t.Fatalf("generateGKEManifest() unexpected error: %v", err)
 	}
 	if err := k8s.ValidateJobSetManifest(manifest); err != nil {
 		t.Fatalf("k8s.ValidateJobSetManifest() rejected inline only-dir JobSet: %v\n%s", err, manifest)
@@ -4362,7 +4413,7 @@ func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
 		opts := &k8s.ManifestOptions{}
 		addVolumeOptions(opts, infos)
 		orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(map[string][]shell.CommandResult{}))
-		manifest, err := orc.GenerateGKEManifest(k8s.ManifestOptions{
+		manifest, err := orc.generateGKEManifest(k8s.ManifestOptions{
 			WorkloadName:     "shared-inline-gcs",
 			FullImageName:    "busybox:latest",
 			CommandToRun:     "true",
@@ -4376,7 +4427,7 @@ func TestInlineGCSMount_ReadOnlyAndReadWriteShareOneCSIVolume(t *testing.T) {
 			VolumeMountsYAML: opts.VolumeMountsYAML,
 		}, k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4})
 		if err != nil {
-			t.Fatalf("GenerateGKEManifest() unexpected error: %v", err)
+			t.Fatalf("generateGKEManifest() unexpected error: %v", err)
 		}
 		assertSharedInlineCSIVolume(t, manifest, map[string]string{
 			"bucketName":       "shared",

@@ -33,13 +33,12 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const (
-	// gkeAuthPluginBinary mints tokens via client-go's exec credential provider (cached on the reused transport).
-	gkeAuthPluginBinary = "gke-gcloud-auth-plugin"
 	// refreshCredentialsEnv forces get-credentials even when a reusable context exists.
 	refreshCredentialsEnv = "GCLUSTER_REFRESH_CREDENTIALS"
 	// gkeVersionProbeTimeout bounds the kubectl version tie-breaker during orchestrator detection on static-token endpoints.
@@ -184,10 +183,6 @@ func isMultiCloudOrAttachedGKEParts(parts []string) bool {
 	}
 }
 
-func isMultiCloudOrAttachedGKEName(s string) bool {
-	return isMultiCloudOrAttachedGKEParts(strings.SplitN(strings.TrimSpace(s), "_", 4))
-}
-
 func parseCanonicalGKEName(s string) (project, location, cluster string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(s), "_", 4)
 	if len(parts) != 4 || parts[0] != "gke" {
@@ -267,7 +262,7 @@ func isNonStandardGKEContext(ctxName string, kubeCtx *clientcmdapi.Context, auth
 	}
 	for _, n := range names {
 		trimmed := strings.TrimSpace(n)
-		if isMultiCloudOrAttachedGKEName(trimmed) ||
+		if isMultiCloudOrAttachedGKEParts(strings.SplitN(trimmed, "_", 4)) ||
 			strings.HasPrefix(trimmed, "connectgateway_") ||
 			strings.HasPrefix(trimmed, "edgecontainer_") {
 			return true
@@ -289,7 +284,7 @@ func hasLegacyGCPAuthProvider(auth *clientcmdapi.AuthInfo) bool {
 
 func hasNonGCloudExecPlugin(auth *clientcmdapi.AuthInfo) bool {
 	switch orchestrator.ExecPluginBaseName(auth) {
-	case "", gkeAuthPluginBinary, "gcloud", "gcloud.cmd", "gcloud.bat", "gcloud.ps1":
+	case "", k8s.GKEAuthPluginBinary, "gcloud", "gcloud.cmd", "gcloud.bat", "gcloud.ps1":
 		return false
 	default:
 		return true
@@ -358,8 +353,8 @@ func detectGKE(in orchestrator.ProbeInput) (orchestrator.Detection, bool) {
 func detectGKEOfflineReason(ctxName string, kubeCtx *clientcmdapi.Context, auth *clientcmdapi.AuthInfo, cluster *clientcmdapi.Cluster, gkeFlags bool) string {
 	host := orchestrator.ClusterServerHostname(cluster)
 	switch {
-	case orchestrator.ExecPluginBaseName(auth) == gkeAuthPluginBinary:
-		return fmt.Sprintf("kubeconfig context %q authenticates via %s", ctxName, gkeAuthPluginBinary)
+	case orchestrator.ExecPluginBaseName(auth) == k8s.GKEAuthPluginBinary:
+		return fmt.Sprintf("kubeconfig context %q authenticates via %s", ctxName, k8s.GKEAuthPluginBinary)
 	case strings.HasSuffix(host, ".gke.goog"):
 		return fmt.Sprintf("kubeconfig context %q targets GKE endpoint %s", ctxName, host)
 	case hasLegacyGCPAuthProvider(auth):
@@ -467,7 +462,7 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 		return "cannot verify certificate authority: cluster description carries no CA"
 	}
 	if len(cluster.CertificateAuthorityData) == 0 {
-		return "certificate authority data is missing or file-based in kubeconfig"
+		return "certificate authority data is missing in kubeconfig"
 	}
 	if base64.StdEncoding.EncodeToString(cluster.CertificateAuthorityData) != strings.TrimSpace(desc.MasterAuth.ClusterCaCertificate) {
 		return "certificate authority mismatch (cluster may have been recreated)"
@@ -476,8 +471,8 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 }
 
 func validateGKEExecAuth(auth *clientcmdapi.AuthInfo, userName string) string {
-	if orchestrator.ExecPluginBaseName(auth) != gkeAuthPluginBinary {
-		return fmt.Sprintf("user %q does not authenticate via %s", userName, gkeAuthPluginBinary)
+	if orchestrator.ExecPluginBaseName(auth) != k8s.GKEAuthPluginBinary {
+		return fmt.Sprintf("user %q does not authenticate via %s", userName, k8s.GKEAuthPluginBinary)
 	}
 	if auth.Exec.Command != strings.TrimSpace(auth.Exec.Command) {
 		return fmt.Sprintf("user %q exec command %q contains leading or trailing whitespace", userName, auth.Exec.Command)
@@ -512,7 +507,7 @@ func isSupportedExecAPIVersion(apiVersion string) bool {
 
 func authFailureError(clusterName, stderr string) error {
 	return fmt.Errorf("authentication to GKE cluster %q failed: %s. Re-fetching cluster credentials will not help; run 'gcloud auth application-default login' (or 'gcloud auth login') and ensure %s is installed",
-		clusterName, k8s.FirstLine(stderr), gkeAuthPluginBinary)
+		clusterName, k8s.FirstLine(stderr), k8s.GKEAuthPluginBinary)
 }
 
 func forceCredentialRefreshEnv(getenv func(string) string) bool {
@@ -587,7 +582,7 @@ func (g *GKEOrchestrator) refreshGKEAuth(clusterName, clusterLocation, projectID
 // restoreNamespaceContext re-applies a non-default namespace that gcloud reset.
 func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string) error {
 	namespace = strings.TrimSpace(namespace)
-	if namespace == "" || namespace == "default" {
+	if namespace == "" || namespace == corev1.NamespaceDefault {
 		return nil
 	}
 	logging.Info("Restoring namespace context to '%s'...", namespace)
@@ -601,7 +596,7 @@ func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string)
 // refreshCredentialsPreservingNamespace runs get-credentials and keeps the namespace
 // already stored in the kubeconfig context (not the --gke-namespace flag value).
 func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID string, mode endpointMode) error {
-	originalNamespace := "default"
+	originalNamespace := corev1.NamespaceDefault
 	if cfg, err := g.client.LoadKubeconfig(); err == nil {
 		if _, kubeCtx, ok := gkeNamedContext(cfg, clusterName, clusterLocation, projectID); ok {
 			originalNamespace = orchestrator.ContextNamespace(kubeCtx)
@@ -696,6 +691,7 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
 func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
+	g.clearClusterStateIfMismatched(clusterName, clusterLocation, projectID)
 	g.resetClusterContextCaches()
 	g.client.SetContext("")
 	defer func() {
@@ -708,7 +704,7 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 	clusterLocation = strings.TrimSpace(clusterLocation)
 	projectID = strings.TrimSpace(projectID)
 
-	if forceCredentialRefreshEnv(os.Getenv) {
+	if forceCredentialRefreshEnv(g.client.Getenv()) {
 		logging.Info("%s is set; refreshing GKE credentials for cluster '%s'...", refreshCredentialsEnv, clusterName)
 		return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 	}
@@ -727,7 +723,7 @@ func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, project
 		return nil
 	case k8s.ProbeAuth:
 		if g.hasMissingPathExecBinary(check.contextName, stderr) {
-			logging.Warn("Existing kubeconfig context '%s' references a missing %s path (%s). Refreshing credentials...", check.contextName, gkeAuthPluginBinary, k8s.FirstLine(stderr))
+			logging.Warn("Existing kubeconfig context '%s' references a missing %s path (%s). Refreshing credentials...", check.contextName, k8s.GKEAuthPluginBinary, k8s.FirstLine(stderr))
 			break
 		}
 		return authFailureError(clusterName, stderr)

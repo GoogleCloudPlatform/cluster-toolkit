@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"io"
 	"net"
@@ -131,8 +132,8 @@ func TestIsGCloudNotFoundAndMetadataAuthError(t *testing.T) {
 		{"unauth with not found phrase", "You do not currently have an active account selected. Token file not found.", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isGCloudUnauthenticated(tc.stderr); got != tc.wantUnauth {
-				t.Errorf("isGCloudUnauthenticated(%q) = %v, want %v", tc.stderr, got, tc.wantUnauth)
+			if got := IsGCloudUnauthenticated(tc.stderr); got != tc.wantUnauth {
+				t.Errorf("IsGCloudUnauthenticated(%q) = %v, want %v", tc.stderr, got, tc.wantUnauth)
 			}
 			if got := isGCloudNotFound(tc.stderr); got != tc.wantNotFound {
 				t.Errorf("isGCloudNotFound(%q) = %v, want %v", tc.stderr, got, tc.wantNotFound)
@@ -708,5 +709,55 @@ func TestGoogleRESTClient_DoesNotFollowRedirects(t *testing.T) {
 	}
 	if (origCheckRedirect == nil) != (redirectSrv.Client().CheckRedirect == nil) {
 		t.Error("clientAndEndpointFor mutated injected *http.Client CheckRedirect in place")
+	}
+}
+
+func TestIsGCloudAlreadyExists(t *testing.T) {
+	cases := []struct {
+		name   string
+		stderr string
+		want   bool
+	}{
+		{"409 status", "ERROR: ResponseError: code=409, message=Conflict", true},
+		{"already exists phrase", "ERROR: The resource 'projects/p/regions/r/resourcePolicies/pol' already exists", true},
+		{"ALREADY_EXISTS code", "status: ALREADY_EXISTS", true},
+		{"number containing 409", "ERROR: project-4090 failed", false},
+		{"metadata server 409", "http://metadata.google.internal/computeMetadata/v1/token: 409", false},
+		{"unauthenticated", "You do not currently have an active account selected. (409)", false},
+		{"unrelated error", "ERROR: permission denied", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isGCloudAlreadyExists(tc.stderr); got != tc.want {
+				t.Errorf("isGCloudAlreadyExists(%q) = %v, want %v", tc.stderr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
+	if got := formatInProcessFallbackCause(nil); got != "" {
+		t.Errorf("nil = %q, want empty", got)
+	}
+	if got := formatInProcessFallbackCause(errGKEAPIFallbackToGCloud); got != "" {
+		t.Errorf("bare sentinel = %q, want empty", got)
+	}
+	joined := errors.Join(errGKEAPIFallbackToGCloud, errors.New("oauth2: token expired"))
+	if got := formatInProcessFallbackCause(joined); got != "oauth2: token expired" {
+		t.Errorf("joined = %q, want %q", got, "oauth2: token expired")
+	}
+	wrapped := fmt.Errorf("outer: %w", joined)
+	if got := formatInProcessFallbackCause(wrapped); got != "oauth2: token expired" {
+		t.Errorf("wrapped joined = %q, want %q", got, "oauth2: token expired")
+	}
+
+	secretErr := &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "Authorization: Bearer tok-super-secret-value-123456"}
+	if got := formatInProcessFallbackCause(secretErr); strings.Contains(got, "tok-super-secret") || !strings.Contains(got, "[REDACTED]") {
+		t.Errorf("formatInProcessFallbackCause(bearer) = %q, want redacted token", got)
+	}
+
+	hugeErr := errors.New(strings.Repeat("x", 8192))
+	if got := formatInProcessFallbackCause(hugeErr); !strings.HasSuffix(got, "... (truncated)") || len(got) > 4200 {
+		t.Errorf("formatInProcessFallbackCause(huge) len=%d suffix=%q, want truncated <= 4200 bytes", len(got), got[max(0, len(got)-20):])
 	}
 }

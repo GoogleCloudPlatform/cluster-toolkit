@@ -769,7 +769,7 @@ func (c *Client) fetchSliceEvents(sliceList []SliceInfo) string {
 	if len(wanted) == 0 {
 		return ""
 	}
-	res := c.Kubectl("get", "events", "-n", "default",
+	res := c.Kubectl("get", "events", "-n", corev1.NamespaceDefault,
 		"--field-selector=involvedObject.kind=Slice",
 		"-o", "json",
 		KubectlReadTimeout)
@@ -1178,10 +1178,4 @@ func validSliceNames(sliceList []SliceInfo) []string {
 		}
 	}
 	return names
-}
-
-func (c *Client) resetTPUSliceAPICache() {
-	c.tpuSliceAPIChecked = false
-	c.tpuSliceAPIPresent = false
-	c.tpuSliceAPIContext = ""
 }

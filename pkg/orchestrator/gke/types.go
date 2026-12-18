@@ -31,16 +31,13 @@ import (
 	iamapi "google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
 	gcs "google.golang.org/api/storage/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 const (
-	// tpuTopologyLabel is the GKE label for TPU topology.
-	tpuTopologyLabel = k8s.GKETPUTopologyLabel
 	// tpuSliceLabelPrefix and tpuPartitionLabelPrefix identify GKE TPU slice and TPU 7x partition topology labels.
 	tpuSliceLabelPrefix     = "cloud.google.com/gke-tpu-slice-"
 	tpuPartitionLabelPrefix = "cloud.google.com/gke-tpu-partition-"
-	// nodePoolLabel is the GKE label for the node pool name.
-	nodePoolLabel = k8s.GKENodePoolLabel
 	// placementPolicyNameLabel selects nodes carrying a named GCE compact placement or workload policy.
 	placementPolicyNameLabel = "cloud.google.com/placement-policy-name"
 	// placementGroupLabel is the GKE-managed compact placement group identifier used by NAP.
@@ -49,13 +46,13 @@ const (
 	multitierCheckpointCSIDriver = "multitier-checkpoint.csi.storage.gke.io"
 )
 
-type MachineTypeClient interface {
-	GetMachineType(project, zone, machineType string) (*compute.MachineType, error)
+type machineTypeClient interface {
+	getMachineType(project, zone, machineType string) (*compute.MachineType, error)
 }
 
-type DefaultMachineTypeClient struct{}
+type defaultMachineTypeClient struct{}
 
-func (c DefaultMachineTypeClient) GetMachineType(project, zone, machineType string) (*compute.MachineType, error) {
+func (c defaultMachineTypeClient) getMachineType(project, zone, machineType string) (*compute.MachineType, error) {
 	return config.GetMachineType(project, zone, machineType)
 }
 
@@ -67,15 +64,15 @@ type gkeSchedulingOptions struct {
 	ClusterNAPEnabled bool
 }
 
-// MachineAcceleratorCap describes an accelerator type and count attached to a GCE machine type.
-type MachineAcceleratorCap struct {
+// machineAcceleratorCap describes an accelerator type and count attached to a GCE machine type.
+type machineAcceleratorCap struct {
 	Count int    `json:"guestAcceleratorCount"`
 	Type  string `json:"guestAcceleratorType"`
 }
 
-// MachineTypeCap holds GCE machine type capacity metadata resolved from Compute Engine.
-type MachineTypeCap struct {
-	Accelerators []MachineAcceleratorCap `json:"accelerators"`
+// machineTypeCap holds GCE machine type capacity metadata resolved from Compute Engine.
+type machineTypeCap struct {
+	Accelerators []machineAcceleratorCap `json:"accelerators"`
 	GuestCpus    int                     `json:"guestCpus"`
 	MemoryMb     int                     `json:"memoryMb"`
 }
@@ -87,27 +84,31 @@ type cachedTopology struct {
 }
 
 // resourcePolicyCacheEntry records a terminal resource-policy lookup result for the submission session.
-// A zero-value entry represents a confirmed 404 NotFound; a non-nil err caches ErrResourcePolicyPermissionDenied.
+// A zero-value entry represents a confirmed 404 NotFound; a non-nil err caches errResourcePolicyPermissionDenied.
 type resourcePolicyCacheEntry struct {
-	policy *GCEWorkloadPolicy
+	policy *gceWorkloadPolicy
 	err    error
 }
 
-// submissionSession holds per-submission transient state reset at the start of every SubmitJob call.
-// Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
-// add-on decisions, slicing flags, or cluster-scoped caches across submissions.
-type submissionSession struct {
-	capacity                    ClusterCapacity
-	acceleratorToMachineType    map[string]string
-	resolvedHeadNodePool        string
-	machineTypeToThreadsPerCore map[string]string
-	capacityResolved            bool
-	capacityLocation            string
+// clusterState holds GKE cluster metadata loaded by Initialize for the active cluster.
+type clusterState struct {
+	clusterName       string
+	location          string
+	requestedLocation string
+	projectID         string
+	clusterZones      []string
+	clusterDesc       gkeCluster
+	napEnabled        bool
+	napLimits         map[string]int64
+}
+
+// clusterAPICaches holds cluster- and context-scoped API discovery and read caches reset when
+// switching Kubernetes clients or contexts.
+type clusterAPICaches struct {
 	dynamicSlicingCache         map[string]bool
 	staticSlicingCache          map[string]bool
 	topologyCache               map[string]cachedTopology
 	discoveredTopologiesCache   map[string]map[string]bool
-	resourcePolicyCache         map[string]resourcePolicyCacheEntry
 	slicingTopologiesChecked    bool
 	slicingTopologiesDetected   bool
 	sliceAdmissionCheckChecked  bool
@@ -116,64 +117,48 @@ type submissionSession struct {
 	sliceAdmissionChecks map[string]bool
 }
 
-func newSubmissionSession() submissionSession {
-	return submissionSession{
-		acceleratorToMachineType:  make(map[string]string),
+func newClusterAPICaches() clusterAPICaches {
+	return clusterAPICaches{
 		dynamicSlicingCache:       make(map[string]bool),
 		staticSlicingCache:        make(map[string]bool),
 		topologyCache:             make(map[string]cachedTopology),
 		discoveredTopologiesCache: make(map[string]map[string]bool),
-		resourcePolicyCache:       make(map[string]resourcePolicyCacheEntry),
+	}
+}
+
+// submissionSession holds per-submission transient state reset at the start of every SubmitJob call.
+// Keeping these fields isolated ensures reused GKEOrchestrator instances never leak stale inventory,
+// add-on decisions, slicing flags, or cluster-scoped caches across submissions.
+type submissionSession struct {
+	capacity                    map[string]flavorCapacity
+	acceleratorToMachineType    map[string]string
+	resolvedHeadNodePool        string
+	machineTypeToThreadsPerCore map[string]string
+	capacityResolved            bool
+	capacityLocation            string
+	clusterAPICaches
+	resourcePolicyCache map[string]resourcePolicyCacheEntry
+	sm                  *k8s.StorageManager
+}
+
+func newSubmissionSession() submissionSession {
+	return submissionSession{
+		acceleratorToMachineType: make(map[string]string),
+		clusterAPICaches:         newClusterAPICaches(),
+		resourcePolicyCache:      make(map[string]resourcePolicyCacheEntry),
 	}
 }
 
 type GKEOrchestrator struct {
-	client            *k8s.Client
-	projectID         string
-	clusterZones      []string
-	clusterDesc       gkeCluster
-	machineTypeClient MachineTypeClient
+	client *k8s.Client
+	clusterState
+	machineTypeClient machineTypeClient
 	machineCapMu      sync.RWMutex
-	machineCapCache   map[string]MachineTypeCap
-	napEnabled        bool
-	napLimits         map[string]int64
+	machineCapCache   map[string]machineTypeCap
 	submissionSession
 	preflightClient         storagePreflightClient
 	clusterDescriber        gkeClusterDescriber
 	resourcePolicyDescriber gceResourcePolicyDescriber
-}
-
-// Types for GetClusterInfo unmarshaling
-type gkeNodePool struct {
-	Name   string `json:"name"`
-	Config struct {
-		MachineType string `json:"machineType"`
-	} `json:"config"`
-	Count  int    `json:"count"`
-	Status string `json:"status"`
-}
-
-type gkeClusterDescribe struct {
-	Name      string        `json:"name"`
-	Location  string        `json:"location"`
-	NodePools []gkeNodePool `json:"nodePools"`
-}
-
-func (c gkeClusterDescribe) String() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Cluster Resource Summary for: %s\n", c.Name)
-	fmt.Fprintf(&sb, "Location: %s\n", c.Location)
-	sb.WriteString("------------------------------------------\n")
-	for _, np := range c.NodePools {
-		fmt.Fprintf(&sb, "NodePool: %s\n", np.Name)
-		fmt.Fprintf(&sb, "  MachineType: %s\n", np.Config.MachineType)
-		if np.Count > 0 {
-			fmt.Fprintf(&sb, "  Count: %d\n", np.Count)
-		}
-		fmt.Fprintf(&sb, "  Status: %s\n", np.Status)
-		sb.WriteString("\n")
-	}
-	return sb.String()
 }
 
 // gkeCloudMounts serves Filestore and Cloud Storage FUSE mounts on GKE. instancesCache keeps the Filestore
@@ -238,20 +223,12 @@ type gcsFusePVPVCTemplateParams struct {
 	k8s.GatewayMetadataParams
 }
 
-type FlavorCapacity struct {
+type flavorCapacity struct {
 	CPUs       int
 	MemoryGi   int
 	GPUs       int
 	TPUs       int
 	NodeLabels map[string]string
-}
-
-type ClusterCapacity struct {
-	CPUs     int
-	MemoryGi int
-	GPUs     int
-	TPUs     int
-	Flavors  map[string]FlavorCapacity
 }
 
 // Types for GKE Container v1 cluster metadata JSON (in-process REST API and gcloud fallback).
@@ -294,13 +271,11 @@ type gkeAutoscaling struct {
 	TotalMaxNodeCount int  `json:"totalMaxNodeCount"`
 }
 
-// GCEWorkloadPolicy represents a Google Compute Engine workload resource policy.
-type GCEWorkloadPolicy struct {
-	Name                    string `json:"name"`
-	Region                  string `json:"region"`
-	AcceleratorTopology     string `json:"acceleratorTopology,omitempty"`
-	AcceleratorTopologyMode string `json:"acceleratorTopologyMode,omitempty"`
-	Type                    string `json:"type,omitempty"`
+// gceWorkloadPolicy represents a Google Compute Engine workload resource policy.
+type gceWorkloadPolicy struct {
+	AcceleratorTopology     string
+	AcceleratorTopologyMode string
+	Type                    string
 }
 
 type gkePlacementPolicy struct {
@@ -314,6 +289,7 @@ type gkeJobNodePool struct {
 	Name             string              `json:"name"`
 	Config           gkeNodePoolConfig   `json:"config"`
 	InitialNodeCount int                 `json:"initialNodeCount"`
+	Status           string              `json:"status,omitempty"`
 	Locations        []string            `json:"locations,omitempty"`
 	Autoscaling      gkeAutoscaling      `json:"autoscaling"`
 	PlacementPolicy  *gkePlacementPolicy `json:"placementPolicy,omitempty"`
@@ -331,6 +307,8 @@ type gkeClusterAutoscaling struct {
 }
 
 type gkeCluster struct {
+	Name                        string                       `json:"name,omitempty"`
+	Location                    string                       `json:"location,omitempty"`
 	Locations                   []string                     `json:"locations"`
 	NodePools                   []gkeJobNodePool             `json:"nodePools"`
 	Autoscaling                 gkeClusterAutoscaling        `json:"autoscaling"`
@@ -340,6 +318,23 @@ type gkeCluster struct {
 	Endpoint             string                   `json:"endpoint,omitempty"`
 	MasterAuth           *gkeMasterAuth           `json:"masterAuth,omitempty"`
 	PrivateClusterConfig *gkePrivateClusterConfig `json:"privateClusterConfig,omitempty"`
+}
+
+func (c gkeCluster) String() string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Cluster Resource Summary for: %s\n", c.Name)
+	fmt.Fprintf(&sb, "Location: %s\n", c.Location)
+	sb.WriteString("------------------------------------------\n")
+	for _, np := range c.NodePools {
+		fmt.Fprintf(&sb, "NodePool: %s\n", np.Name)
+		fmt.Fprintf(&sb, "  MachineType: %s\n", np.Config.MachineType)
+		if np.InitialNodeCount > 0 {
+			fmt.Fprintf(&sb, "  Count: %d\n", np.InitialNodeCount)
+		}
+		fmt.Fprintf(&sb, "  Status: %s\n", np.Status)
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 type gkeMasterAuth struct {
@@ -353,15 +348,11 @@ type gkePrivateClusterConfig struct {
 }
 
 type gkeAddonsConfig struct {
-	HighScaleCheckpointingConfig *gkeHighScaleCheckpointingConfig `json:"highScaleCheckpointingConfig,omitempty"`
-	SliceControllerConfig        *gkeSliceControllerConfig        `json:"sliceControllerConfig,omitempty"`
+	HighScaleCheckpointingConfig *gkeEnabledConfig `json:"highScaleCheckpointingConfig,omitempty"`
+	SliceControllerConfig        *gkeEnabledConfig `json:"sliceControllerConfig,omitempty"`
 }
 
-type gkeHighScaleCheckpointingConfig struct {
-	Enabled bool `json:"enabled"`
-}
-
-type gkeSliceControllerConfig struct {
+type gkeEnabledConfig struct {
 	Enabled bool `json:"enabled"`
 }
 
@@ -410,8 +401,6 @@ type reservationListItem struct {
 
 // gceResourcePolicyRaw represents the raw JSON response from the Compute v1 REST API or gcloud compute resource-policies describe.
 type gceResourcePolicyRaw struct {
-	Name           string `json:"name"`
-	Region         string `json:"region"`
 	WorkloadPolicy struct {
 		AcceleratorTopology     string `json:"acceleratorTopology"`
 		AcceleratorTopologyMode string `json:"acceleratorTopologyMode"`
@@ -422,6 +411,9 @@ type gceResourcePolicyRaw struct {
 // isPermissionDenied returns true if the error text indicates a GCP IAM permission denial (403).
 func isPermissionDenied(errStr string) bool {
 	lower := strings.ToLower(errStr)
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(errStr) {
+		return false
+	}
 	return strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "permission_denied") ||
 		strings.Contains(lower, "required 'compute.") ||
@@ -556,7 +548,7 @@ type googleRESTClient struct {
 
 // gkeClusterDescriber fetches raw GKE Cluster JSON from the Container API.
 type gkeClusterDescriber interface {
-	DescribeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
+	describeCluster(ctx context.Context, projectID, location, clusterName string) ([]byte, error)
 }
 
 // defaultGKEClusterDescriber queries the GKE Container v1 REST API directly via ADC.
@@ -566,7 +558,7 @@ type defaultGKEClusterDescriber struct {
 
 // gceResourcePolicyDescriber fetches raw GCE ResourcePolicy JSON from the Compute API.
 type gceResourcePolicyDescriber interface {
-	DescribeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
+	describeResourcePolicy(ctx context.Context, projectID, region, policyName string) ([]byte, error)
 }
 
 // defaultGCEResourcePolicyDescriber queries the GCE Compute v1 REST API directly via ADC.
@@ -584,4 +576,52 @@ type clusterQueueACEntry struct {
 type gkeAPIStatusError struct {
 	StatusCode int
 	Message    string
+}
+
+type kueueResourceMatchSpec struct {
+	resource   string
+	label      string
+	crdName    string
+	noMatchMsg string
+	match      func(unstructured.Unstructured) bool
+}
+
+type publicSidecarNotice struct {
+	sidecar        string
+	deploySPS      bool
+	chosen         []string
+	kept           []string
+	tag            string
+	exact          bool
+	pinnedByDigest bool
+}
+
+type nodePoolPolicyModeRequest struct {
+	inlineMode    string
+	policy        string
+	needModeCheck bool
+	region        string
+	projectID     string
+	isDryRun      bool
+	seenPolicies  map[string]bool
+}
+
+type nodePoolCapacity struct {
+	flavor     string
+	cpus       int
+	memMb      int
+	gpus       int
+	tpus       int
+	nodeLabels map[string]string
+}
+
+type portForwardRestartConfig struct {
+	waitCurrent       func() error
+	startNext         func(context.Context) (func() error, error)
+	sleepFn           func(context.Context, time.Duration) error
+	nowFn             func() time.Time
+	initialBackoff    time.Duration
+	maxBackoff        time.Duration
+	healthyWindow     time.Duration
+	maxConsecFailures int
 }

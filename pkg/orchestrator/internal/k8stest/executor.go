@@ -118,7 +118,7 @@ func (m *MockExecutor) AssertAllKubectlPinned(t *testing.T, ctx string) {
 type ExactExecutor struct {
 	responses map[string][]shell.CommandResult
 	Calls     []string
-	timeouts  []time.Duration
+	Timeouts  []time.Duration
 	CallCount map[string]int
 }
 
@@ -128,17 +128,17 @@ func NewExactExecutor(responses map[string][]shell.CommandResult) *ExactExecutor
 }
 
 func (e *ExactExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	return e.execute(0, name, args...)
+	return e.execute(name, args...)
 }
 
 func (e *ExactExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
-	return e.execute(timeout, name, args...)
+	e.Timeouts = append(e.Timeouts, timeout)
+	return e.execute(name, args...)
 }
 
-func (e *ExactExecutor) execute(timeout time.Duration, name string, args ...string) shell.CommandResult {
+func (e *ExactExecutor) execute(name string, args ...string) shell.CommandResult {
 	key := name + " " + strings.Join(args, " ")
 	e.Calls = append(e.Calls, key)
-	e.timeouts = append(e.timeouts, timeout)
 	results, ok := e.responses[key]
 	if !ok {
 		return shell.CommandResult{ExitCode: 1, Stderr: "exactExecutor: unexpected command: " + key}
@@ -154,3 +154,31 @@ func (e *ExactExecutor) execute(timeout time.Duration, name string, args ...stri
 func (e *ExactExecutor) ExecuteCommandStream(name string, args ...string) error { return nil }
 
 func (e *ExactExecutor) Count(key string) int { return e.CallCount[key] }
+
+// FuncExecutor adapts a callback to shell.CommandExecutor, serializing
+// invocations so test closures that mutate local state remain race-free.
+type FuncExecutor struct {
+	mu          sync.Mutex
+	ExecuteFunc func(name string, args ...string) shell.CommandResult
+}
+
+func (f *FuncExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ExecuteFunc != nil {
+		return f.ExecuteFunc(name, args...)
+	}
+	return shell.CommandResult{ExitCode: 0}
+}
+
+func (f *FuncExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
+	return f.ExecuteCommand(name, args...)
+}
+
+func (f *FuncExecutor) ExecuteCommandStream(name string, args ...string) error {
+	res := f.ExecuteCommand(name, args...)
+	if res.ExitCode != 0 {
+		return fmt.Errorf("command failed with exit code %d: %s", res.ExitCode, res.Stderr)
+	}
+	return nil
+}

@@ -122,8 +122,8 @@ func validateK8sTPUTopology(machineType, topology string) error {
 	}
 	if isTPUMachine(mt) {
 		if err := hardware.ValidateHardwareRequest(mt, topology); err != nil {
-			// Newer GCE TPU families not yet in config's static 2D/3D shape tables still pass TopologyRegex.
-			if !strings.Contains(err.Error(), "topology family is unknown") {
+			// Newer GCE TPU families not yet in hardware's static 2D/3D shape tables still pass TopologyRegex.
+			if !errors.Is(err, hardware.ErrUnknownTopologyFamily) {
 				return err
 			}
 		}
@@ -538,11 +538,6 @@ const maxTPUSlicePrefixLen = 35
 
 func hasSliceNameConstraint(nodeConstraint map[string]string) bool {
 	return strings.TrimSpace(nodeConstraint[tpuSliceNameLabel]) != ""
-}
-
-func hasSliceNameConstraintKey(nodeConstraint map[string]string) bool {
-	_, ok := nodeConstraint[tpuSliceNameLabel]
-	return ok
 }
 
 func validateSliceNameConstraintNotEmpty(nodeConstraint map[string]string) error {

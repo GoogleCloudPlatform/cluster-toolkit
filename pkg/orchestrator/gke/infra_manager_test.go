@@ -41,8 +41,8 @@ import (
 )
 
 func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
-	mockExec := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mockExec := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			return shell.CommandResult{ExitCode: 0}
 		},
 	}
@@ -73,9 +73,9 @@ func TestValidateClusterState_TargetNamespaceValidation(t *testing.T) {
 	}
 	orc.client.Namespace = job.GKENamespace // as done at the top of SubmitJob
 
-	err := orc.ValidateClusterState(job)
+	err := orc.validateClusterState(job)
 	if err == nil {
-		t.Fatal("expected ValidateClusterState to fail when namespace validation fails, got nil")
+		t.Fatal("expected validateClusterState to fail when namespace validation fails, got nil")
 	}
 
 	expectedErr := `target namespace "nonexistent-ns" does not exist on GKE cluster "test-cluster"`
@@ -266,7 +266,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 		},
@@ -279,7 +279,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -301,7 +301,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -321,7 +321,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -339,7 +339,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -359,7 +359,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -388,7 +388,7 @@ func TestValidateMTCConfig(t *testing.T) {
 			},
 			clusterDesc: gkeCluster{
 				AddonsConfig: &gkeAddonsConfig{
-					HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+					HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 				},
 			},
 			dynClient: &k8stest.MockDynamicClient{
@@ -617,8 +617,8 @@ func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
 	versionProbeCalls := 0
 	rolloutCalls := 0
 
-	mock := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	mock := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			fullCmd := name + " " + strings.Join(args, " ")
 			if strings.Contains(fullCmd, "/version") {
 				versionProbeCalls++
@@ -647,26 +647,26 @@ func TestValidateClusterState_DedupesReadinessReads(t *testing.T) {
 		ProjectID:         "test-project",
 		PriorityClassName: "high",
 	}
-	if err := orc.ValidateClusterState(job); err != nil {
-		t.Fatalf("ValidateClusterState failed: %v", err)
+	if err := orc.validateClusterState(job); err != nil {
+		t.Fatalf("validateClusterState failed: %v", err)
 	}
 	if versionProbeCalls != 0 {
-		t.Errorf("ValidateClusterState /version probe calls = %d, want 0 (already probed in ConfigureKubectl)", versionProbeCalls)
+		t.Errorf("validateClusterState /version probe calls = %d, want 0 (already probed in ConfigureKubectl)", versionProbeCalls)
 	}
 	if got := kc.GetCounts["deployments"]; got != 1 {
-		t.Errorf("ValidateClusterState kueue deployment get calls = %d, want 1", got)
+		t.Errorf("validateClusterState kueue deployment get calls = %d, want 1", got)
 	}
 	if rolloutCalls != 0 {
-		t.Errorf("ValidateClusterState kueue rollout status calls = %d, want 0 when healthy", rolloutCalls)
+		t.Errorf("validateClusterState kueue rollout status calls = %d, want 0 when healthy", rolloutCalls)
 	}
 	if got := kc.ListCounts["priorityclasses"]; got != 1 {
-		t.Errorf("ValidateClusterState priorityclass list calls = %d, want 1", got)
+		t.Errorf("validateClusterState priorityclass list calls = %d, want 1", got)
 	}
 	if got := kc.GetCounts["services"]; got != 0 {
-		t.Errorf("ValidateClusterState services get calls = %d, want 0 (healthy JobSet uses EndpointSlices directly)", got)
+		t.Errorf("validateClusterState services get calls = %d, want 0 (healthy JobSet uses EndpointSlices directly)", got)
 	}
 	if got := kc.ListCounts["endpointslices"]; got != 2 {
-		t.Errorf("ValidateClusterState endpointslices list calls = %d, want 2 (1 JobSet + 1 Kueue)", got)
+		t.Errorf("validateClusterState endpointslices list calls = %d, want 2 (1 JobSet + 1 Kueue)", got)
 	}
 }
 
@@ -698,7 +698,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 			Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-h100-80gb", AcceleratorCount: "8"}},
 		},
 	}
-	a3Caps := MachineTypeCap{Accelerators: []MachineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}}}
+	a3Caps := machineTypeCap{Accelerators: []machineAcceleratorCap{{Count: 8, Type: "nvidia-h100-80gb"}}}
 	readyDaemonSet := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"metadata": map[string]interface{}{"name": "multitier-driver-uid-123"},
@@ -720,7 +720,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 		name          string
 		job           *orchestrator.JobDefinition
 		clusterDesc   gkeCluster
-		machineCaps   map[string]MachineTypeCap
+		machineCaps   map[string]machineTypeCap
 		cr            *unstructured.Unstructured
 		getDS         func(ctx context.Context, name string, options metav1.GetOptions, subresources ...string) (*unstructured.Unstructured, error)
 		checkCalls    func(t *testing.T)
@@ -819,7 +819,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 				GKEMTCRamdiskDirectory: "/local/ramdisk",
 				MachineType:            "a3-highgpu-8g",
 			},
-			machineCaps: map[string]MachineTypeCap{"a3-highgpu-8g:": a3Caps},
+			machineCaps: map[string]machineTypeCap{"a3-highgpu-8g:": a3Caps},
 			cr: &unstructured.Unstructured{
 				Object: map[string]interface{}{
 					"metadata": map[string]interface{}{"name": "default"},
@@ -1451,7 +1451,7 @@ func TestValidateCheckpointConfigurationCompatibility(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clusterDesc := tt.clusterDesc
 			clusterDesc.AddonsConfig = &gkeAddonsConfig{
-				HighScaleCheckpointingConfig: &gkeHighScaleCheckpointingConfig{Enabled: true},
+				HighScaleCheckpointingConfig: &gkeEnabledConfig{Enabled: true},
 			}
 			orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 				o.clusterDesc = clusterDesc
@@ -1533,7 +1533,7 @@ spec:
       storage: 5Gi
 `
 
-// ApplyManifest must target the namespace SubmitJob resolved (--gke-namespace or the pinned context's
+// applyManifest must target the namespace SubmitJob resolved (--gke-namespace or the pinned context's
 // namespace) even when the manifest declares none, which is the case for custom templates extracted before
 // metadata.namespace was rendered; every read path already uses that namespace.
 func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
@@ -1577,8 +1577,8 @@ func TestApplyManifest_AppliesInTargetNamespace(t *testing.T) {
 			orc.client.KubeClient = kc
 			orc.client.KubeContext = jobSetTestKubeContext
 			orc.client.Namespace = tc.namespace
-			if err := orc.ApplyManifest(tc.manifest, "", "ns-apply"); err != nil {
-				t.Fatalf("ApplyManifest() error = %v", err)
+			if err := orc.applyManifest(tc.manifest, "", "ns-apply"); err != nil {
+				t.Fatalf("applyManifest() error = %v", err)
 			}
 			if got := commandsWithPrefix(mockExec, "kubectl apply"); len(got) != 0 {
 				t.Errorf("expected 0 kubectl apply subprocesses, got %v", got)
@@ -1632,10 +1632,10 @@ func TestApplyManifest_ErrorFormatting(t *testing.T) {
 			orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default", ApplyErr: tc.applyErr}
 			orc.client.KubeContext = jobSetTestKubeContext
 			orc.client.Namespace = tc.namespace
-			err := orc.ApplyManifest(applyManifestTestJobSet, "", "ns-apply")
+			err := orc.applyManifest(applyManifestTestJobSet, "", "ns-apply")
 			for _, want := range tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Fatalf("ApplyManifest() error = %v, want substring %q", err, want)
+					t.Fatalf("applyManifest() error = %v, want substring %q", err, want)
 				}
 			}
 			if err != nil && strings.HasSuffix(err.Error(), "\n") {
@@ -1716,8 +1716,8 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAdd
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
-	orc.client.HTTPClient = &mockHTTPClient{
-		getFunc: func(string) (*http.Response, error) {
+	orc.client.HTTPClient = &k8stest.MockHTTPClient{
+		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),

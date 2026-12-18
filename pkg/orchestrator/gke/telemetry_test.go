@@ -81,9 +81,9 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 			MLDiagnosticsEnabled: true,
 		}
 		profile := k8s.JobProfile{IsCPUMachine: true, CapacityCount: 4}
-		opts, err := orc.PrepareManifestOptions(job, "alpine:3.20", profile, false, false)
+		opts, err := orc.prepareManifestOptions(job, "alpine:3.20", profile, false, false)
 		if err != nil {
-			t.Fatalf("PrepareManifestOptions failed: %v", err)
+			t.Fatalf("prepareManifestOptions failed: %v", err)
 		}
 		if opts.TelemetryCollectorImage != "" || opts.TerminationGracePeriodSeconds != 0 {
 			t.Fatalf("expected empty TelemetryCollectorImage and 0 grace period, got %q / %d", opts.TelemetryCollectorImage, opts.TerminationGracePeriodSeconds)
@@ -154,7 +154,7 @@ func TestMLDiagnostics_WebhookModeAndNonTPUGuard(t *testing.T) {
 					MLDiagnosticsEnabled: true,
 					MLDiagnosticsImage:   tc.img,
 				}
-				_, err := orc.PrepareManifestOptions(job, "alpine:3.20", tc.profile, false, false)
+				_, err := orc.prepareManifestOptions(job, "alpine:3.20", tc.profile, false, false)
 				if err == nil || !strings.Contains(err.Error(), "only supported for TPU workloads") || !strings.Contains(err.Error(), tc.wantTrigger) || !strings.Contains(err.Error(), tc.wantHint) {
 					t.Fatalf("expected TPU-only error naming %q and hint %q, got: %v", tc.wantTrigger, tc.wantHint, err)
 				}
@@ -221,9 +221,9 @@ func TestMLDiagnostics_NativeSidecarRendering(t *testing.T) {
 				Env:                           tc.userEnv,
 			}
 			profile := k8s.JobProfile{CapacityCount: 4}
-			opts, err := orc.PrepareManifestOptions(job, "registry.local/jax:v7x", profile, false, false)
+			opts, err := orc.prepareManifestOptions(job, "registry.local/jax:v7x", profile, false, false)
 			if err != nil {
-				t.Fatalf("PrepareManifestOptions failed: %v", err)
+				t.Fatalf("prepareManifestOptions failed: %v", err)
 			}
 
 			_, k8sJob, _ := parseServiceAndJobDocs(t, mustGenerateJobManifest(t, orc, opts, profile))
@@ -233,9 +233,9 @@ func TestMLDiagnostics_NativeSidecarRendering(t *testing.T) {
 			assertPodFailurePolicyContainers(t, k8sJob.Spec.PodFailurePolicy, []string{"workload-container-1", "workload-container-2"})
 			assertTelemetryPodTemplate(t, "Job", k8sJob.Spec.Template, "tpu7x-telem", tc.wantPort, tc.wantArgs, tc.wantGrace, tc.wantMetricsPort, 2)
 
-			jsManifest, err := orc.GenerateGKEManifest(opts, profile)
+			jsManifest, err := orc.generateGKEManifest(opts, profile)
 			if err != nil {
-				t.Fatalf("GenerateGKEManifest failed: %v", err)
+				t.Fatalf("generateGKEManifest failed: %v", err)
 			}
 			jsLabels, jsTemplates := parseStrictJobSetTemplates(t, jsManifest)
 			if _, exists := jsLabels["managed-mldiagnostics-gke"]; exists {
@@ -310,19 +310,19 @@ func TestResolveTelemetryCollector_Precedence(t *testing.T) {
 
 		disabledJob := baseTPUJob
 		disabledJob.MLDiagnosticsEnabled = false
-		opts, err := orc.PrepareManifestOptions(disabledJob, "registry.local/jax:v1", profile, false, false)
+		opts, err := orc.prepareManifestOptions(disabledJob, "registry.local/jax:v1", profile, false, false)
 		if err != nil || opts.TelemetryCollectorImage != "" {
 			t.Fatalf("disabled job should ignore GCLUSTER_TELEMETRY_IMAGE: opts=%+v err=%v", opts, err)
 		}
 
-		opts, err = orc.PrepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile, false, false)
+		opts, err = orc.prepareManifestOptions(baseTPUJob, "registry.local/jax:v1", profile, false, false)
 		if err != nil || opts.TelemetryCollectorImage != "registry.local/env-collector:v2" {
 			t.Fatalf("expected env collector image, got %q (err=%v)", opts.TelemetryCollectorImage, err)
 		}
 
 		flagJob := baseTPUJob
 		flagJob.MLDiagnosticsImage = "registry.local/flag-collector:v3"
-		opts, err = orc.PrepareManifestOptions(flagJob, "registry.local/jax:v1", profile, false, false)
+		opts, err = orc.prepareManifestOptions(flagJob, "registry.local/jax:v1", profile, false, false)
 		if err != nil || opts.TelemetryCollectorImage != "registry.local/flag-collector:v3" {
 			t.Fatalf("expected flag collector image, got %q (err=%v)", opts.TelemetryCollectorImage, err)
 		}
@@ -379,7 +379,7 @@ func TestResolveTelemetryCollector_ExplicitEmptyImageOnGKE(t *testing.T) {
 	gkeJob := baseTPUJob
 	gkeJob.ProjectID = "gke-proj"
 	gkeJob.MLDiagnosticsImageSpecified = true
-	opts, err := orc.PrepareManifestOptions(gkeJob, "registry.local/jax:v1", profile, false, false)
+	opts, err := orc.prepareManifestOptions(gkeJob, "registry.local/jax:v1", profile, false, false)
 	if err != nil || opts.TelemetryCollectorImage != "" || !opts.MLDiagnosticsEnabled {
 		t.Fatalf("want webhook mode (empty collector image, MLDiagnosticsEnabled), got image=%q enabled=%v err=%v", opts.TelemetryCollectorImage, opts.MLDiagnosticsEnabled, err)
 	}
@@ -390,7 +390,7 @@ func TestResolveTelemetryCollector_ExplicitEmptyImageOnGKE(t *testing.T) {
 	// A custom port still needs sidecar mode; the opt-out must not silently satisfy it via the env var.
 	portJob := gkeJob
 	portJob.MLDiagnosticsTelemetryPort = 9095
-	if _, err := orc.PrepareManifestOptions(portJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "only supported when injecting") {
+	if _, err := orc.prepareManifestOptions(portJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "only supported when injecting") {
 		t.Fatalf("want port-without-sidecar error, got %v", err)
 	}
 }
@@ -406,7 +406,7 @@ func TestResolveTelemetryCollector_WebhookCustomPortError(t *testing.T) {
 	webhookPortJob := baseTPUJob
 	webhookPortJob.ProjectID = "gke-proj"
 	webhookPortJob.MLDiagnosticsTelemetryPort = 9090
-	if _, err := gkeOrc.PrepareManifestOptions(webhookPortJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "--ml-diagnostics-telemetry-port") {
+	if _, err := gkeOrc.prepareManifestOptions(webhookPortJob, "registry.local/jax:v1", profile, false, false); err == nil || !strings.Contains(err.Error(), "--ml-diagnostics-telemetry-port") {
 		t.Errorf("expected webhook custom-port error, got: %v", err)
 	}
 }
@@ -462,9 +462,9 @@ func TestGeneratePathwaysManifest_DualSidecarStrictAcrossModes(t *testing.T) {
 				pwJob.CommandToRun = ""
 			}
 
-			manifest, err := orc.GeneratePathwaysManifest(pwJob, fullImg, k8s.JobProfile{CapacityCount: 4}, false, false)
+			manifest, err := orc.generatePathwaysManifest(pwJob, fullImg, k8s.JobProfile{CapacityCount: 4}, false, false)
 			if err != nil {
-				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+				t.Fatalf("generatePathwaysManifest failed: %v", err)
 			}
 			jsLabels, templates := parseStrictJobSetTemplates(t, manifest)
 			if _, hasWebhook := jsLabels["managed-mldiagnostics-gke"]; hasWebhook {

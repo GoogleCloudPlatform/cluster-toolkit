@@ -90,7 +90,7 @@ func parseSPSClientTarget(name string, data []byte) (spsInstance, error) {
 }
 
 func parseSPSClientTargetHead(name string, pod *spsPodSpecView, inst *spsInstance) error {
-	inst.HeadNodePool = pod.NodeSelector[nodePoolLabel]
+	inst.HeadNodePool = pod.NodeSelector[k8s.GKENodePoolLabel]
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		switch {
 		case c.Name == "pathways-rm":
@@ -155,7 +155,7 @@ func (g *GKEOrchestrator) readSPSInstance(ref, ns string) (spsInstance, error) {
 	inst.Endpoint = endpoint
 	inst.ProxyImage = proxyImageFor(inst.ServerImage)
 
-	selector := "jobset.sigs.k8s.io/jobset-name=" + name + ",jobset.sigs.k8s.io/replicatedjob-name=pathways-head"
+	selector := k8s.JobSetNameLabel + "=" + name + "," + k8s.JobSetReplicatedJobLabel + "=pathways-head"
 	pods, err := kc.ListResources(k8s.PodGVR, ns, selector, "")
 	if err != nil {
 		return spsInstance{}, fmt.Errorf("failed to check SPS instance pods: %w", err)
@@ -216,7 +216,7 @@ func (g *GKEOrchestrator) prepareSPSWorkload(job *orchestrator.JobDefinition, in
 	if inst.InstanceCount > 0 && job.NumSlices > inst.InstanceCount {
 		return fmt.Errorf("--num-slices %d is more than the %d slices of SPS instance %q", job.NumSlices, inst.InstanceCount, inst.Name)
 	}
-	if err := g.validateJobConflicts(*job); err != nil {
+	if err := g.client.ValidateJobConflicts(*job, false); err != nil {
 		return err
 	}
 	if err := g.applySPSKueueAndHeadDefaults(job, inst); err != nil {
@@ -248,7 +248,7 @@ func (g *GKEOrchestrator) hasKueueInstalledForSPS() (bool, error) {
 		return false, fmt.Errorf("failed to check Kueue CRD: %w", err)
 	}
 	if forbidden {
-		if present, checked := g.client.ProbeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+		if present, checked := g.client.ProbeAPIGroupOnForbidden(k8s.KueueAPIGroup); checked {
 			return present, nil
 		}
 	}
@@ -284,12 +284,12 @@ func (g *GKEOrchestrator) ensureSPSPathwaysFlavorAlignment(job orchestrator.JobD
 	if job.DryRunManifest != "" || !g.client.KueueEnabled() || strings.TrimSpace(job.KueueQueueName) == "" {
 		return nil
 	}
-	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace), "default")
+	targetNS := cmp.Or(strings.TrimSpace(ns), strings.TrimSpace(g.client.Namespace), strings.TrimSpace(job.GKENamespace), corev1.NamespaceDefault)
 	return g.ensurePathwaysFlavorAlignment(job.KueueQueueName, targetNS)
 }
 
 func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinition, inst spsInstance) error {
-	sm := g.newStorageManager()
+	sm := g.storageManager()
 	if err := sm.ValidateClusterMounts(job); err != nil {
 		return err
 	}
@@ -299,7 +299,7 @@ func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinitio
 	if err := g.ensureSPSPathwaysFlavorAlignment(job, g.client.Namespace); err != nil {
 		return err
 	}
-	fullImageName, err := g.BuildContainerImage(job)
+	fullImageName, err := g.buildContainerImage(job)
 	if err != nil {
 		return err
 	}
@@ -307,7 +307,7 @@ func (g *GKEOrchestrator) submitSPSClusterWorkload(job orchestrator.JobDefinitio
 	if err != nil {
 		return err
 	}
-	if err := g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName); err != nil {
+	if err := g.applyManifest(manifest, job.DryRunManifest, job.WorkloadName); err != nil {
 		return err
 	}
 	return g.finishJobSubmission(job)
@@ -374,7 +374,7 @@ func (g *GKEOrchestrator) buildSPSClientManifestOptions(job orchestrator.JobDefi
 		Pathways:                      job.Pathways,
 	}
 	if fullImageName != "" && len(job.RawMounts) > 0 {
-		sm := g.newStorageManager()
+		sm := g.storageManager()
 		mountInfos, manifests, err := sm.ProcessMounts(job.RawMounts, job)
 		if err != nil {
 			return k8s.ManifestOptions{}, err
@@ -453,7 +453,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 		return err
 	}
 	if job.DryRunManifest != "" {
-		return g.ApplyManifest(manifest, job.DryRunManifest, job.WorkloadName)
+		return g.applyManifest(manifest, job.DryRunManifest, job.WorkloadName)
 	}
 	if err := g.ensureSPSPathwaysFlavorAlignment(job, ns); err != nil {
 		return err
@@ -463,7 +463,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	if err := g.ApplyManifest(manifest, "", job.WorkloadName); err != nil {
+	if err := g.applyManifest(manifest, "", job.WorkloadName); err != nil {
 		return err
 	}
 	defer g.deleteSPSClient(job.WorkloadName, ns)
@@ -484,7 +484,7 @@ func (g *GKEOrchestrator) runSPSWorkloadLocally(job orchestrator.JobDefinition, 
 
 func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signal) (string, error) {
 	logging.Info("Waiting for the SPS proxy to start (Kueue admission and CPU node scale-up can take a few minutes)...")
-	selector := "jobset.sigs.k8s.io/jobset-name=" + name
+	selector := k8s.JobSetNameLabel + "=" + name
 	deadline := time.Now().Add(spsProxyStartTimeout)
 	var lastTransientErr string
 	for time.Now().Before(deadline) {
@@ -503,7 +503,7 @@ func (g *GKEOrchestrator) waitForSPSProxy(name, ns string, sigCh <-chan os.Signa
 		}
 	}
 	var warnSuffix string
-	if warnEvents := g.client.CheckJobSetWarningEvents(ns, name); warnEvents != "" {
+	if warnEvents := g.client.CheckWorkloadWarningEvents(ns, name, false); warnEvents != "" {
 		warnSuffix = fmt.Sprintf("\nJobSet warning events:\n%s", warnEvents)
 	}
 	return "", fmt.Errorf("timed out after %s waiting for the SPS proxy of %q%s", spsProxyStartTimeout, name, warnSuffix)
@@ -585,6 +585,8 @@ func (g *GKEOrchestrator) startPortForward(pod, ns string, sigCh <-chan os.Signa
 	pipeDone := make(chan struct{})
 	go readForwardedPort(stdout, &errOut, portCh, pipeDone)
 
+	startTimer := time.NewTimer(30 * time.Second)
+	defer startTimer.Stop()
 	select {
 	case port, ok := <-portCh:
 		if !ok {
@@ -602,7 +604,7 @@ func (g *GKEOrchestrator) startPortForward(pod, ns string, sigCh <-chan os.Signa
 		<-pipeDone
 		_ = cmd.Wait()
 		return 0, nil, fmt.Errorf("interrupted while starting port-forward to %s", pod)
-	case <-time.After(30 * time.Second):
+	case <-startTimer.C:
 		cancel()
 		<-pipeDone
 		_ = cmd.Wait()
@@ -627,24 +629,74 @@ func readForwardedPort(r io.Reader, errOut *strings.Builder, portCh chan<- int, 
 	close(portCh)
 }
 
+const (
+	portForwardInitialBackoff    = 500 * time.Millisecond
+	portForwardMaxBackoff        = 10 * time.Second
+	portForwardHealthyRunWindow  = 5 * time.Second
+	portForwardMaxConsecFailures = 10
+)
+
 // keepPortForwardAlive restarts kubectl port-forward if it exits before ctx is cancelled (e.g. on Ctrl-C in pdb).
 func keepPortForwardAlive(ctx context.Context, cmd *exec.Cmd, pipeDone <-chan struct{}, kubeContext string, args []string, done chan<- struct{}) {
 	defer close(done)
-	<-pipeDone
-	for {
-		_ = cmd.Wait()
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
+	waitInitial := func() error {
+		<-pipeDone
+		return cmd.Wait()
+	}
+	start := func(ctx context.Context) (func() error, error) {
+		next := exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(kubeContext, args)...)
+		if err := next.Start(); err != nil {
+			return nil, err
 		}
-		cmd = exec.CommandContext(ctx, "kubectl", orchestrator.WithContext(kubeContext, args)...)
-		if err := cmd.Start(); err != nil {
+		return next.Wait, nil
+	}
+	keepPortForwardAliveWith(ctx, portForwardRestartConfig{
+		waitCurrent:       waitInitial,
+		startNext:         start,
+		sleepFn:           sleepWithContext,
+		nowFn:             time.Now,
+		initialBackoff:    portForwardInitialBackoff,
+		maxBackoff:        portForwardMaxBackoff,
+		healthyWindow:     portForwardHealthyRunWindow,
+		maxConsecFailures: portForwardMaxConsecFailures,
+	})
+}
+
+func keepPortForwardAliveWith(ctx context.Context, cfg portForwardRestartConfig) {
+	waitCurrent := cfg.waitCurrent
+	backoff := cfg.initialBackoff
+	consecFailures := 0
+	startedAt := cfg.nowFn()
+
+	for {
+		_ = waitCurrent()
+		if ctx.Err() != nil {
+			return
+		}
+		if cfg.nowFn().Sub(startedAt) >= cfg.healthyWindow {
+			backoff = cfg.initialBackoff
+			consecFailures = 0
+		} else {
+			consecFailures++
+			if consecFailures >= cfg.maxConsecFailures {
+				logging.Warn("kubectl port-forward exited %d consecutive times without staying healthy; stopping automatic restart", consecFailures)
+				return
+			}
+		}
+		if err := cfg.sleepFn(ctx, backoff); err != nil {
+			return
+		}
+		backoff = min(backoff*2, cfg.maxBackoff)
+
+		startedAt = cfg.nowFn()
+		nextWait, err := cfg.startNext(ctx)
+		if err != nil {
 			if ctx.Err() == nil {
 				logging.Warn("failed to restart kubectl port-forward: %v", err)
 			}
 			return
 		}
+		waitCurrent = nextWait
 	}
 }
 

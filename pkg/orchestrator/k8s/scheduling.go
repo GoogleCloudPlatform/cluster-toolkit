@@ -173,7 +173,7 @@ func AddTopologyLabel(nodeSelector map[string]string, schedOpts SchedulingOption
 }
 
 var tpuToleration = corev1.Toleration{
-	Key:      "google.com/tpu",
+	Key:      ResourceGoogleTPU,
 	Operator: corev1.TolerationOpExists,
 	Effect:   corev1.TaintEffectNoSchedule,
 }
@@ -319,7 +319,7 @@ func (o *Orchestrator) buildTopologyAnnotation(opts ManifestOptions) (string, er
 		topologyAnnotation = buildTPUSliceGangAnnotations(opts.WorkloadName, opts.NumSlices, opts.DynamicTPUSlice)
 	} else if opts.Topology != "" {
 		topologyAnnotation = map[string]string{
-			"cloud.google.com/gke-tpu-slice-topology": opts.Topology,
+			GKETPUSliceTopologyLabel: opts.Topology,
 		}
 	}
 	if len(topologyAnnotation) == 0 {

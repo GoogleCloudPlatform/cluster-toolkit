@@ -379,17 +379,8 @@ func parsePositiveInt(s string) int {
 	return 0
 }
 
-var gceCPUMachinePrefixes = []string{
-	"e2-", "f1-", "g1-",
-	"n1-", "n2-", "n2d-", "n4-", "n4a-", "n4d-",
-	"c2-", "c2d-", "c3-", "c3d-", "c4-", "c4a-", "c4d-",
-	"t2a-", "t2d-",
-	"m1-", "m2-", "m3-", "m4-",
-	"h3-", "h4d-", "x4-", "z3-",
-}
-
 func HasGCECPUPrefix(lower string) bool {
-	return slices.ContainsFunc(gceCPUMachinePrefixes, func(prefix string) bool {
+	return slices.ContainsFunc(hardware.GetMachineMappings().CpuMachineFamilies, func(prefix string) bool {
 		return strings.HasPrefix(lower, prefix)
 	})
 }

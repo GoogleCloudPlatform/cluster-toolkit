@@ -646,10 +646,6 @@ func isKueueDeploymentRolledOut(dep *appsv1.Deployment) bool {
 		dep.Status.AvailableReplicas >= dep.Status.UpdatedReplicas
 }
 
-func kueueManifestFile(kubeContext string) string {
-	return scopedManifestFile("kueue", kubeContext)
-}
-
 func (c *Client) injectKueueControllerTolerations(data map[interface{}]interface{}) {
 	podSpec, _, ok := matchDeploymentPodSpec(data, kueueControllerDeployment)
 	if !ok {
@@ -668,7 +664,7 @@ func (c *Client) prepareKueueManifest(targetVersion string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return writeGeneratedManifest(cleanedManifests, kueueManifestFile(c.KubeContext))
+	return writeGeneratedManifest(cleanedManifests, scopedManifestFile("kueue", c.KubeContext))
 }
 
 func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb string) error {
@@ -793,9 +789,15 @@ func (c *Client) finalizeKueueProbe(raw kueueRawProbe, policy AddonPolicy) kueue
 	crdInstalled, depInstalled := raw.crdInstalled, raw.depInstalled
 	confirmedAbsent := false
 	if raw.crdForbidden || raw.depForbidden {
-		if present, checked := c.ProbeAPIGroupOnForbidden("kueue.x-k8s.io"); checked {
+		if present, checked := c.ProbeAPIGroupOnForbidden(KueueAPIGroup); checked {
 			confirmedAbsent = !present
-			crdInstalled, depInstalled = resolveForbiddenAddonPresence(present, crdInstalled, raw.crdForbidden, depInstalled, raw.depForbidden)
+			crdInstalled, depInstalled = resolveForbiddenAddonPresence(forbiddenAddonCheck{
+				apiGroupPresent: present,
+				crdPresent:      crdInstalled,
+				crdForbidden:    raw.crdForbidden,
+				compPresent:     depInstalled,
+				compForbidden:   raw.depForbidden,
+			})
 		}
 	}
 	switch {
@@ -1025,7 +1027,7 @@ func (c *Client) waitForKueueEndpoints() error {
 			if time.Since(start)+kueueEndpointPollInterval >= kueueEndpointWaitTimeout {
 				break
 			}
-			time.Sleep(kueueEndpointPollInterval)
+			c.Sleep(kueueEndpointPollInterval)
 		}
 		ready, _, err := c.checkServiceEndpointsReady(kueueNamespace, kueueWebhookService)
 		if err != nil && !errors.Is(err, errEndpointsUnreadable) {
@@ -1049,15 +1051,18 @@ func (c *Client) waitForKueueEndpoints() error {
 func (c *Client) probeKueueWebhookReadiness() error {
 	logging.Info("Probing Kueue webhook readiness...")
 	probeName := fmt.Sprintf("gcluster-webhook-probe-%d", time.Now().UnixNano())
-	probeManifest := fmt.Sprintf("apiVersion: kueue.x-k8s.io/%s\nkind: ResourceFlavor\nmetadata:\n  name: %s\n", KueueAPIVersion, probeName)
+	probeManifest := fmt.Sprintf("apiVersion: %s/%s\nkind: ResourceFlavor\nmetadata:\n  name: %s\n", KueueAPIGroup, KueueAPIVersion, probeName)
 	f, err := os.CreateTemp("", "gcluster-webhook-probe-*.yaml")
 	if err != nil {
 		return fmt.Errorf("failed to create probe manifest file: %w", err)
 	}
 	probeFile := f.Name()
+	applied := false
 	defer func() {
 		_ = f.Close()
-		_ = c.Kubectl("delete", "-f", probeFile, "--ignore-not-found")
+		if applied {
+			_ = c.KubectlWithTimeout(30*time.Second, "delete", "-f", probeFile, "--ignore-not-found", "--request-timeout=20s")
+		}
 		_ = os.Remove(probeFile)
 	}()
 
@@ -1068,15 +1073,24 @@ func (c *Client) probeKueueWebhookReadiness() error {
 		return fmt.Errorf("failed to close probe manifest file: %w", err)
 	}
 
-	for i := 0; i < 20; i++ {
-		res := c.Kubectl("apply", "-f", probeFile)
+	const maxWebhookProbes = 20
+	var lastErr string
+	for i := range maxWebhookProbes {
+		if i > 0 {
+			c.Sleep(5 * time.Second)
+		}
+		applied = true
+		res := c.KubectlWithTimeout(30*time.Second, "apply", "-f", probeFile, "--request-timeout=20s")
 		if res.ExitCode == 0 {
 			logging.Info("Kueue webhook is fully operational.")
 			return nil
 		}
-		time.Sleep(5 * time.Second)
+		lastErr = strings.TrimSpace(shell.SanitizeErrorText(shell.CmdErrorText(res)))
 	}
 
+	if lastErr != "" {
+		return fmt.Errorf("timed out waiting for Kueue webhook to become operational (last error: %s)", lastErr)
+	}
 	return fmt.Errorf("timed out waiting for Kueue webhook to become operational")
 }
 
@@ -1265,10 +1279,6 @@ func parseKueueWorkloadStatus(obj map[string]interface{}) string {
 	return "Unknown"
 }
 
-func (c *Client) findTargetWorkload(ns, workloadName string, timeout time.Duration) (string, error) {
-	return c.findTargetWorkloadForKind(ns, workloadName, timeout, !c.JobSetEnabled())
-}
-
 func (c *Client) findTargetWorkloadForKind(ns, workloadName string, timeout time.Duration, isBatchJob bool) (string, error) {
 	if _, err := c.RequireKubeClient(); err != nil {
 		return "", fmt.Errorf("kubernetes client is not initialized: %w", err)
@@ -1299,10 +1309,10 @@ func (c *Client) findTargetWorkloadForKind(ns, workloadName string, timeout time
 		if timeout <= 0 || time.Now().After(deadline) {
 			break
 		}
-		directAwaitSleep(pollInterval)
+		c.Sleep(pollInterval)
 	}
 
-	warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
+	warnEvents := c.CheckWorkloadWarningEvents(ns, workloadName, isBatchJob)
 	return "", formatMissingKueueWorkloadError(kindLower, kindTitle, workloadName, warnEvents, timeout, lastErr)
 }
 
@@ -1332,11 +1342,11 @@ func (c *Client) listKueueWorkloadsForKind(ns, workloadName string, isBatchJob b
 func (c *Client) waitWorkloadFinished(targetWorkloadName, clusterName, ns, timeout, jobConsoleLink, workloadName string) error {
 	logging.Info("Waiting for Kueue workload '%s' to be Finished...", targetWorkloadName)
 	waitRes := c.Kubectl("wait", "--for=condition=Finished",
-		"workloads.kueue.x-k8s.io", targetWorkloadName, "-n", ns, "--timeout="+timeout)
+		"workloads."+KueueAPIGroup, targetWorkloadName, "-n", ns, "--timeout="+timeout)
 
 	if waitRes.ExitCode != 0 {
 		isBatchJob := !c.JobSetEnabled()
-		warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob)
+		warnEvents := c.CheckWorkloadWarningEvents(ns, workloadName, isBatchJob)
 		var warnSuffix string
 		if warnEvents != "" {
 			kind := workloadKindLabel(isBatchJob)

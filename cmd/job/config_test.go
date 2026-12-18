@@ -28,7 +28,7 @@ func TestConfigSetCmd(t *testing.T) {
 	tests := []struct {
 		name        string
 		args        []string
-		expectedCtx Context
+		expectedCtx cliContext
 		expectErr   string
 	}{
 		{
@@ -49,21 +49,21 @@ func TestConfigSetCmd(t *testing.T) {
 		{
 			name: "valid project sets successfully",
 			args: []string{"project", "my-super-project"},
-			expectedCtx: Context{
+			expectedCtx: cliContext{
 				ProjectID: "my-super-project",
 			},
 		},
 		{
 			name: "valid cluster sets successfully",
 			args: []string{"cluster", "my-super-cluster"},
-			expectedCtx: Context{
+			expectedCtx: cliContext{
 				ClusterName: "my-super-cluster",
 			},
 		},
 		{
 			name: "valid location sets successfully",
 			args: []string{"location", "us-west1-a"},
-			expectedCtx: Context{
+			expectedCtx: cliContext{
 				Location: "us-west1-a",
 			},
 		},
@@ -180,7 +180,7 @@ func TestParseEditorArgs(t *testing.T) {
 	}
 }
 
-func assertSavedConfig(t *testing.T, targetFile, expectedTarget string, expectedCtx *Context) {
+func assertSavedConfig(t *testing.T, targetFile, expectedTarget string, expectedCtx *cliContext) {
 	t.Helper()
 	data, err := os.ReadFile(targetFile)
 	if err != nil {
@@ -190,7 +190,7 @@ func assertSavedConfig(t *testing.T, targetFile, expectedTarget string, expected
 		t.Errorf("expected target file %q, got %q", expectedTarget, string(data))
 	}
 	if expectedCtx != nil {
-		var ctx Context
+		var ctx cliContext
 		if err := json.Unmarshal(data, &ctx); err != nil {
 			t.Fatalf("failed to unmarshal target file: %v", err)
 		}
@@ -206,7 +206,7 @@ func TestValidateAndApplyConfig(t *testing.T) {
 		tempContent    string
 		initialTarget  string
 		expectedTarget string
-		expectedCtx    *Context
+		expectedCtx    *cliContext
 		expectErr      string
 	}{
 		{
@@ -218,7 +218,7 @@ func TestValidateAndApplyConfig(t *testing.T) {
 			name:           "valid json applied successfully",
 			tempContent:    `{"project": "proj-1", "cluster": "clus-1", "location": "us-central1"}`,
 			expectedTarget: `{"project": "proj-1", "cluster": "clus-1", "location": "us-central1"}`,
-			expectedCtx:    &Context{ProjectID: "proj-1", ClusterName: "clus-1", Location: "us-central1"},
+			expectedCtx:    &cliContext{ProjectID: "proj-1", ClusterName: "clus-1", Location: "us-central1"},
 		},
 		{
 			name:          "invalid json returns error and preserves target",
@@ -266,50 +266,50 @@ func TestValidateAndApplyConfig(t *testing.T) {
 }
 
 func TestConfigUnsetCmd(t *testing.T) {
-	initial := Context{ProjectID: "proj-1", ClusterName: "clus-1", Location: "us-central1"}
+	initial := cliContext{ProjectID: "proj-1", ClusterName: "clus-1", Location: "us-central1"}
 	tests := []struct {
 		name      string
 		corrupt   bool
 		args      []string
-		wantCtx   Context
+		wantCtx   cliContext
 		wantErr   string
 		wantPrint string
 	}{
 		{
 			name:      "unset_project",
 			args:      []string{"project"},
-			wantCtx:   Context{ClusterName: "clus-1", Location: "us-central1"},
+			wantCtx:   cliContext{ClusterName: "clus-1", Location: "us-central1"},
 			wantPrint: "Cleared default for 'project'",
 		},
 		{
 			name:      "unset_cluster",
 			args:      []string{"cluster"},
-			wantCtx:   Context{ProjectID: "proj-1", Location: "us-central1"},
+			wantCtx:   cliContext{ProjectID: "proj-1", Location: "us-central1"},
 			wantPrint: "Cleared default for 'cluster'",
 		},
 		{
 			name:      "unset_location",
 			args:      []string{"location"},
-			wantCtx:   Context{ProjectID: "proj-1", ClusterName: "clus-1"},
+			wantCtx:   cliContext{ProjectID: "proj-1", ClusterName: "clus-1"},
 			wantPrint: "Cleared default for 'location'",
 		},
 		{
 			name:      "trims_and_lowercases_key",
 			args:      []string{" PROJECT "},
-			wantCtx:   Context{ClusterName: "clus-1", Location: "us-central1"},
+			wantCtx:   cliContext{ClusterName: "clus-1", Location: "us-central1"},
 			wantPrint: "Cleared default for 'project'",
 		},
 		{
 			name:      "unset_all",
 			args:      []string{"all"},
-			wantCtx:   Context{},
+			wantCtx:   cliContext{},
 			wantPrint: "Cleared all saved defaults",
 		},
 		{
 			name:      "unset_all_recovers_corrupt_context_file",
 			corrupt:   true,
 			args:      []string{"all"},
-			wantCtx:   Context{},
+			wantCtx:   cliContext{},
 			wantPrint: "Cleared all saved defaults",
 		},
 		{
@@ -342,7 +342,7 @@ func TestConfigUnsetCmd(t *testing.T) {
 	}
 }
 
-func seedConfigUnsetState(t *testing.T, initial Context, corrupt bool) {
+func seedConfigUnsetState(t *testing.T, initial cliContext, corrupt bool) {
 	t.Helper()
 	if corrupt {
 		p := filepath.Join(os.Getenv("HOME"), ".gcluster", "context.json")
@@ -359,7 +359,7 @@ func seedConfigUnsetState(t *testing.T, initial Context, corrupt bool) {
 	}
 }
 
-func assertConfigUnsetOutcome(t *testing.T, args []string, out string, err error, wantErr, wantPrint string, wantCtx Context, corrupt bool) {
+func assertConfigUnsetOutcome(t *testing.T, args []string, out string, err error, wantErr, wantPrint string, wantCtx cliContext, corrupt bool) {
 	t.Helper()
 	if wantErr != "" {
 		if err == nil || !strings.Contains(err.Error(), wantErr) {
@@ -405,7 +405,7 @@ func TestConfigCmd_ReportsTelemetryProjectID(t *testing.T) {
 
 	t.Run("config show reports saved project", func(t *testing.T) {
 		setupSubmitTestEnv(t)
-		if err := saveContext(Context{ProjectID: "shown-proj"}); err != nil {
+		if err := saveContext(cliContext{ProjectID: "shown-proj"}); err != nil {
 			t.Fatalf("saveContext: %v", err)
 		}
 		reported = ""
@@ -435,7 +435,7 @@ func TestConfigCmd_ReportsTelemetryProjectID(t *testing.T) {
 
 	t.Run("config unset all reports empty project", func(t *testing.T) {
 		setupSubmitTestEnv(t)
-		if err := saveContext(Context{ProjectID: "old-proj"}); err != nil {
+		if err := saveContext(cliContext{ProjectID: "old-proj"}); err != nil {
 			t.Fatalf("saveContext: %v", err)
 		}
 		reported = "sentinel"

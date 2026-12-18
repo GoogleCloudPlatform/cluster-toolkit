@@ -217,7 +217,7 @@ func TestReclaimStorageGateways_Consumers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := cancelGatewayMock(tc.objects)
 			c := newTestClient(func(o *Client) { o.KubeClient = mock })
-			c.reclaimStorageGateways("default", "job-a", nil, nil)
+			c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 			if tc.keep {
 				assertCancelDeleted(t, mock, nil, nil)
 			} else {
@@ -282,7 +282,7 @@ func TestReclaimStorageGateways_Ownership(t *testing.T) {
 				"persistentvolumes":      tc.pvs,
 			}}
 			c := newTestClient(func(o *Client) { o.KubeClient = mock })
-			c.reclaimStorageGateways("default", "job-a", nil, tc.extraPrefixes)
+			c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, tc.extraPrefixes)
 			assertCancelDeleted(t, mock, tc.wantPVCs, tc.wantPVs)
 		})
 	}
@@ -294,7 +294,7 @@ func TestReclaimStorageGateways_ListAndDeleteErrors(t *testing.T) {
 			mock := cancelGatewayMock(nil)
 			mock.ListErrs = map[string]error{gvr.Resource: fmt.Errorf("api down")}
 			c := newTestClient(func(o *Client) { o.KubeClient = mock })
-			c.reclaimStorageGateways("default", "job-a", nil, nil)
+			c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 			assertCancelDeleted(t, mock, nil, nil)
 		})
 	}
@@ -303,7 +303,7 @@ func TestReclaimStorageGateways_ListAndDeleteErrors(t *testing.T) {
 		mock := cancelGatewayMock(nil)
 		mock.ListErrs = map[string]error{"jobsets": apierrors.NewNotFound(JobSetGVR.GroupResource(), "")}
 		c := newTestClient(func(o *Client) { o.KubeClient = mock })
-		c.reclaimStorageGateways("default", "job-a", nil, nil)
+		c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 		assertCancelDeleted(t, mock, []string{testCancelClaim}, []string{testCancelPV})
 	})
 
@@ -311,7 +311,7 @@ func TestReclaimStorageGateways_ListAndDeleteErrors(t *testing.T) {
 		mock := cancelGatewayMock(nil)
 		mock.DeleteErrs = map[string]error{"persistentvolumeclaims": apierrors.NewNotFound(PVCGVR.GroupResource(), testCancelClaim)}
 		c := newTestClient(func(o *Client) { o.KubeClient = mock })
-		c.reclaimStorageGateways("default", "job-a", nil, nil)
+		c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 		assertCancelDeleted(t, mock, nil, []string{testCancelPV})
 	})
 
@@ -319,7 +319,7 @@ func TestReclaimStorageGateways_ListAndDeleteErrors(t *testing.T) {
 		mock := cancelGatewayMock(nil)
 		mock.DeleteErrs = map[string]error{"persistentvolumeclaims": fmt.Errorf("forbidden")}
 		c := newTestClient(func(o *Client) { o.KubeClient = mock })
-		c.reclaimStorageGateways("default", "job-a", nil, nil)
+		c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 		assertCancelDeleted(t, mock, nil, nil)
 	})
 
@@ -327,7 +327,7 @@ func TestReclaimStorageGateways_ListAndDeleteErrors(t *testing.T) {
 		mock := cancelGatewayMock(nil)
 		mock.DeleteErrs = map[string]error{"persistentvolumeclaims": apierrors.NewConflict(PVCGVR.GroupResource(), testCancelClaim, fmt.Errorf("rv changed"))}
 		c := newTestClient(func(o *Client) { o.KubeClient = mock })
-		c.reclaimStorageGateways("default", "job-a", nil, nil)
+		c.reclaimStorageGatewaysForWorkload("default", "job-a", nil, false, nil)
 		assertCancelDeleted(t, mock, nil, nil)
 	})
 }
@@ -485,7 +485,7 @@ func TestCancelJob_DirectClientFlows(t *testing.T) {
 			o.KubeClient = mock
 			o.Namespace = "default"
 		})
-		if err := c.CancelJob("job-b", orchestrator.CancelOptions{ClusterName: "k8s-c"}, CancelConfig{}); err != nil {
+		if err := c.CancelJob("job-b", orchestrator.CancelOptions{ClusterName: "k8s-c"}, nil); err != nil {
 			t.Fatalf("CancelJob() err = %v", err)
 		}
 		assertCancelDeleted(t, mock, []string{testCancelClaim}, []string{testCancelPV})
@@ -510,7 +510,7 @@ func TestCancelJob_DirectClientFlows(t *testing.T) {
 			o.Namespace = "default"
 			o.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 		})
-		if err := c.CancelJob("t3-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, CancelConfig{}); err != nil {
+		if err := c.CancelJob("t3-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, nil); err != nil {
 			t.Fatalf("CancelJob(Tier-3) err = %v", err)
 		}
 		if !reflect.DeepEqual(mock.Deleted["jobs"], []string{"t3-job"}) || !reflect.DeepEqual(mock.Deleted["services"], []string{"t3-job"}) {
@@ -525,7 +525,7 @@ func TestCancelJob_DirectClientFlows(t *testing.T) {
 			o.Namespace = "default"
 			o.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 		})
-		err := c.CancelJob("missing-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, CancelConfig{})
+		err := c.CancelJob("missing-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, nil)
 		if err == nil || !strings.Contains(err.Error(), DisableJobSetEnvVar) {
 			t.Fatalf("CancelJob(missing Tier-3) = %v, want error mentioning %s", err, DisableJobSetEnvVar)
 		}
@@ -534,15 +534,15 @@ func TestCancelJob_DirectClientFlows(t *testing.T) {
 	t.Run("refuses to delete unmanaged batch Job", func(t *testing.T) {
 		unmanaged := cancelWorkloadWithClaims("Job", "foreign-job", nil, nil)
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: apierrors.NewNotFound(JobSetGVR.GroupResource(), "foreign-job"),
-			Objects:         map[string][]unstructured.Unstructured{"jobs": {unmanaged}},
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": apierrors.NewNotFound(JobSetGVR.GroupResource(), "foreign-job")},
+			Objects:    map[string][]unstructured.Unstructured{"jobs": {unmanaged}},
 		}
 		c := newTestClient(func(o *Client) {
 			o.KubeClient = mock
 			o.Namespace = "default"
 		})
-		err := c.CancelJob("foreign-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, CancelConfig{})
+		err := c.CancelJob("foreign-job", orchestrator.CancelOptions{ClusterName: "k8s-c"}, nil)
 		if err == nil || !strings.Contains(err.Error(), "missing required label") {
 			t.Fatalf("CancelJob(foreign job) = %v, want missing required label error", err)
 		}

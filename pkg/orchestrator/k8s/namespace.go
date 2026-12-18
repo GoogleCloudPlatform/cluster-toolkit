@@ -44,7 +44,8 @@ func (c *Client) CurrentNamespace(clusterName, location, projectID string) (stri
 		c.Namespace = ns
 		return ns, nil
 	}
-	ns, err := c.getKubeClient().GetCurrentNamespace(clusterName, location, projectID)
+	c.syncKubeClient()
+	ns, err := c.KubeClient.GetCurrentNamespace(clusterName, location, projectID)
 	if err != nil {
 		return "", err
 	}

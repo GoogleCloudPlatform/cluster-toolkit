@@ -180,7 +180,7 @@ func (g *GKEOrchestrator) inspectSPSInstance(name, ns string) (spsInstanceSummar
 		return spsInstanceSummary{}, err
 	}
 	if summary.Status == "Running" {
-		logs := g.client.Kubectl("logs", "-n", ns, "-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name=pathways-head",
+		logs := g.client.Kubectl("logs", "-n", ns, "-l", k8s.JobSetNameLabel+"="+name+","+k8s.JobSetReplicatedJobLabel+"=pathways-head",
 			"-c", "pathways-rm", "--tail=-1", k8s.KubectlReadTimeout)
 		if logs.ExitCode == 0 {
 			if ready := lastReadySlices(logs.Stdout); ready != "" {
@@ -200,7 +200,7 @@ func (g *GKEOrchestrator) probeSPSSidecarVersions(name, ns string, s *spsInstanc
 		return
 	}
 	pods := g.client.Kubectl("get", "pods", "-n", ns,
-		"-l", "jobset.sigs.k8s.io/jobset-name="+name+",jobset.sigs.k8s.io/replicatedjob-name!=pathways-head",
+		"-l", k8s.JobSetNameLabel+"="+name+","+k8s.JobSetReplicatedJobLabel+"!=pathways-head",
 		"--field-selector=status.phase=Running",
 		"-o", "jsonpath={.items[*].metadata.name}",
 		k8s.KubectlReadTimeout)
@@ -322,12 +322,8 @@ func parseSPSHead(name string, head *spsPodSpecView, summary *spsInstanceSummary
 		return fmt.Errorf("JobSet %q is not an SPS instance: its pathways-head does not run pathways-rm", name)
 	}
 	summary.ServerImage = rm.Image
-	parseRMArgs(rm.Args, summary)
+	summary.InstanceType, summary.InstanceCount, _ = parsePathwaysRMArgs(rm.Args)
 	return nil
-}
-
-func parseRMArgs(args []string, summary *spsInstanceSummary) {
-	summary.InstanceType, summary.InstanceCount, _ = parsePathwaysRMArgs(args)
 }
 
 func parsePathwaysRMArgs(args []string) (instanceType string, instanceCount int, gcsLocation string) {

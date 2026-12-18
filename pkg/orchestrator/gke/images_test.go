@@ -362,7 +362,7 @@ func TestGeneratePathwaysManifest_PublicSidecarImages(t *testing.T) {
 			})
 			restore()
 			if err != nil {
-				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+				t.Fatalf("generatePathwaysManifest failed: %v", err)
 			}
 			specs := pathwaysPodSpecs(t, manifest)
 			got := map[string]string{
@@ -433,9 +433,9 @@ func TestGeneratePathwaysManifest_PublicSidecarPullSecretDiscovery(t *testing.T)
 	if err != nil {
 		t.Fatalf("resolveHardwareRequirements failed: %v", err)
 	}
-	manifest, err := orc.GeneratePathwaysManifest(job, "registry.local/workload:v1", profile, isDyn, isStat)
+	manifest, err := orc.generatePathwaysManifest(job, "registry.local/workload:v1", profile, isDyn, isStat)
 	if err != nil {
-		t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+		t.Fatalf("generatePathwaysManifest failed: %v", err)
 	}
 	specs := pathwaysPodSpecs(t, manifest)
 	for _, podName := range []string{"pathways-head", "worker"} {
@@ -468,7 +468,7 @@ func TestGeneratePathwaysManifest_SidecarImageWarning(t *testing.T) {
 			})
 			restore()
 			if err != nil {
-				t.Fatalf("GeneratePathwaysManifest failed: %v", err)
+				t.Fatalf("generatePathwaysManifest failed: %v", err)
 			}
 			infoOut, errOut := snapshot()
 			if tc.want == "" {

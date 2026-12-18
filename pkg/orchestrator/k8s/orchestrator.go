@@ -122,7 +122,7 @@ func (o *Orchestrator) CancelJob(name string, opts orchestrator.CancelOptions) e
 	if err := o.client.configureK8sContext(opts.ClusterName); err != nil {
 		return err
 	}
-	return o.client.CancelJob(name, opts, CancelConfig{})
+	return o.client.CancelJob(name, opts, nil)
 }
 
 // GetJobLogs fetches the logs for a specific job in the cluster.

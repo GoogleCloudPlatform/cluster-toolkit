@@ -62,7 +62,6 @@ const (
 
 	gcsFuseProfileDocsURL = "https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gcsfuse-profiles"
 	gcsFuseProfileIAMURL  = gcsFuseProfileDocsURL + "#configure_permissions"
-	anywhereCacheDocsURL  = "https://cloud.google.com/storage/docs/anywhere-cache"
 
 	gkeServiceAgentTemplate = "service-%d@container-engine-robot.iam.gserviceaccount.com"
 
@@ -319,7 +318,7 @@ func gcsFuseGatewayPVCName(bucket, profileShortName, specHash string) string {
 
 // generateGCSFuseProfileResources renders the PV/PVC gateway backing a storage-profile mount.
 func (c *gkeCloudMounts) generateGCSFuseProfileResources(sm *k8s.StorageManager, pm k8s.ParsedMount, idx int, job orchestrator.JobDefinition, state *k8s.MountBuildState) (k8s.MountInfo, string, error) {
-	bucket := strings.TrimPrefix(pm.Src, "gs://")
+	bucket := strings.TrimPrefix(pm.Src, k8s.GCSPrefix)
 
 	profileShortName := strings.TrimPrefix(pm.Profile, "gcsfusecsi-")
 	if pm.Profile == checkpointingProfileStorageClass && pm.ReadOnly {
@@ -413,7 +412,7 @@ func buildGCSFuseVolumeSpec(v k8s.MountInfo) map[string]interface{} {
 	// Keys derived here are rejected from attributes= by reservedVolumeAttributes;
 	// add any new derived key there too.
 	volumeAttributes := map[string]interface{}{
-		"bucketName": strings.TrimPrefix(v.Source, "gs://"),
+		"bucketName": strings.TrimPrefix(v.Source, k8s.GCSPrefix),
 	}
 	if v.Options != "" {
 		volumeAttributes["mountOptions"] = v.Options
@@ -639,7 +638,7 @@ var gcsFuseAnywhereCachePermissions = []string{
 	"storage.anywhereCaches.update",
 }
 
-var gcsFuseProfileAllPermissions = append(append([]string{}, gcsFuseProfileBasePermissions...), gcsFuseAnywhereCachePermissions...)
+var gcsFuseProfileAllPermissions = slices.Concat(gcsFuseProfileBasePermissions, gcsFuseAnywhereCachePermissions)
 
 var gcsFuseProfileKnownRoles = map[string][]string{
 	"roles/storage.admin":              gcsFuseProfileAllPermissions,
@@ -726,10 +725,10 @@ func (c *gkeCloudMounts) collectPreflightMounts(sm *k8s.StorageManager, rawMount
 		if err != nil {
 			return nil, nil, err
 		}
-		if !strings.HasPrefix(pm.Src, "gs://") {
+		bucket, ok := strings.CutPrefix(pm.Src, k8s.GCSPrefix)
+		if !ok {
 			continue
 		}
-		bucket := strings.TrimPrefix(pm.Src, "gs://")
 		if pm.Profile == "" {
 			if !k8s.HasImplicitDirsOption(pm.Options) && !seenInline[bucket] {
 				seenInline[bucket] = true
@@ -907,7 +906,7 @@ func warnFlatBucketsMissingImplicitDirs(fetchBucket func(string) (bucketLocation
 }
 
 func warnOnMissingIAM(ctx context.Context, client storagePreflightClient, projectID, agent string, mounts []profileMount) {
-	resolve := newRoleResolver(client)
+	resolve := &roleResolver{client: client}
 	projectGranted := lazyProjectGrants(ctx, client, resolve, projectID, agent)
 
 	buckets, needsCache := bucketCacheUse(mounts)
@@ -955,63 +954,70 @@ func gkeServiceAgentEmail(ctx context.Context, client storagePreflightClient, pr
 }
 
 func requiredProfilePermissions(usesAnywhereCache bool) []string {
-	perms := append([]string{}, gcsFuseProfileBasePermissions...)
+	var perms []string
 	if usesAnywhereCache {
-		perms = append(perms, gcsFuseAnywhereCachePermissions...)
+		perms = slices.Clone(gcsFuseProfileAllPermissions)
+	} else {
+		perms = slices.Clone(gcsFuseProfileBasePermissions)
 	}
 	slices.Sort(perms)
 	return perms
 }
 
 // lazyProjectGrants reads project-level grants only when a bucket check needs them.
-func lazyProjectGrants(ctx context.Context, client storagePreflightClient, resolve *roleResolver, projectID, agent string) func() map[string]bool {
-	return sync.OnceValue(func() map[string]bool {
+func lazyProjectGrants(ctx context.Context, client storagePreflightClient, resolve *roleResolver, projectID, agent string) func() (map[string]bool, error) {
+	return sync.OnceValues(func() (map[string]bool, error) {
 		bindings, err := client.projectIAMBindings(ctx, projectID)
 		if err != nil {
-			return nil
+			logging.Warn("Storage profile pre-flight: could not read project IAM policy for %q (%v); skipping project-level IAM checks.", projectID, err)
+			return nil, err
 		}
-		return grantedAgentPermissions(ctx, resolve, bindings, agent)
+		return grantedAgentPermissions(ctx, resolve, bindings, agent), nil
 	})
 }
 
-func bucketIAMWarning(ctx context.Context, client storagePreflightClient, resolve *roleResolver, agent, bucket string, required []string, projectGranted func() map[string]bool) string {
-	missing, err := bucketIAMShortfall(ctx, client, resolve, agent, bucket, required, projectGranted)
+func bucketIAMWarning(ctx context.Context, client storagePreflightClient, resolve *roleResolver, agent, bucket string, required []string, projectGranted func() (map[string]bool, error)) string {
+	missing, bucketErr, projectErr := bucketIAMShortfall(ctx, client, resolve, agent, bucket, required, projectGranted)
 	if len(missing) == 0 {
 		return ""
 	}
-	if err != nil {
+	if bucketErr != nil {
 		return fmt.Sprintf("Could not read the IAM policy of bucket gs://%s: %v. Verify manually that %s holds %s on the bucket. See %s",
-			bucket, err, agent, strings.Join(required, ", "), gcsFuseProfileIAMURL)
+			bucket, bucketErr, agent, strings.Join(required, ", "), gcsFuseProfileIAMURL)
 	}
 
+	var scopeNote string
+	if projectErr != nil {
+		scopeNote = fmt.Sprintf("Project-level IAM bindings could not be read (%v), so this check read bucket-level bindings only "+
+			"and cannot see permissions granted at the project, folder, or organization level, or through a group.", projectErr)
+	} else {
+		scopeNote = "This check reads bucket-level and project-level bindings only, so it cannot see permissions inherited from a folder or organization, or granted through a group."
+	}
 	msg := fmt.Sprintf("Storage profile pre-flight: the GKE Service Agent %s does not appear to hold %s on bucket gs://%s. "+
-		"Mounting it through a GCSFuse storage profile may fail or its Anywhere Cache may not be provisioned. This check reads "+
-		"bucket-level and project-level bindings only, so it cannot see permissions inherited from a folder or organization, "+
-		"or granted through a group. Proceeding with job submission. To grant them explicitly see %s",
-		agent, strings.Join(missing, ", "), bucket, gcsFuseProfileIAMURL)
-	if unreadable := resolve.unreadableRoles(); len(unreadable) > 0 {
+		"Mounting it through a GCSFuse storage profile may fail or its Anywhere Cache may not be provisioned. %s "+
+		"Proceeding with job submission. To grant them explicitly see %s",
+		agent, strings.Join(missing, ", "), bucket, scopeNote, gcsFuseProfileIAMURL)
+	if unreadable := slices.Sorted(maps.Keys(resolve.unreadable)); len(unreadable) > 0 {
 		msg += fmt.Sprintf(" The definitions of these roles held by the agent could not be read, so any of the permissions above that they grant were not counted: %s.",
 			strings.Join(unreadable, ", "))
 	}
 	return msg
 }
 
-func bucketIAMShortfall(ctx context.Context, client storagePreflightClient, resolve *roleResolver, agent, bucket string, required []string, projectGranted func() map[string]bool) ([]string, error) {
+func bucketIAMShortfall(ctx context.Context, client storagePreflightClient, resolve *roleResolver, agent, bucket string, required []string, projectGranted func() (map[string]bool, error)) ([]string, error, error) {
 	bindings, err := client.bucketIAMBindings(ctx, bucket)
 	if err != nil {
-		return missingPermissions(required, projectGranted()), err
+		projGrants, projErr := projectGranted()
+		return missingPermissions(required, projGrants), err, projErr
 	}
 
 	granted := grantedAgentPermissions(ctx, resolve, bindings, agent)
 	if len(missingPermissions(required, granted)) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	maps.Copy(granted, projectGranted())
-	return missingPermissions(required, granted), nil
-}
-
-func newRoleResolver(client storagePreflightClient) *roleResolver {
-	return &roleResolver{client: client, cache: map[string][]string{}, unreadable: map[string]bool{}}
+	projGrants, projErr := projectGranted()
+	maps.Copy(granted, projGrants)
+	return missingPermissions(required, granted), nil, projErr
 }
 
 // permissions expands a role into its permissions, memoizing successes and failures.
@@ -1023,16 +1029,18 @@ func (r *roleResolver) permissions(ctx context.Context, role string) []string {
 	if !known {
 		var err error
 		if perms, err = r.client.rolePermissions(ctx, role); err != nil {
+			if r.unreadable == nil {
+				r.unreadable = map[string]bool{}
+			}
 			r.unreadable[role] = true
 			perms = nil
 		}
 	}
+	if r.cache == nil {
+		r.cache = map[string][]string{}
+	}
 	r.cache[role] = perms
 	return perms
-}
-
-func (r *roleResolver) unreadableRoles() []string {
-	return slices.Sorted(maps.Keys(r.unreadable))
 }
 
 func grantedAgentPermissions(ctx context.Context, resolve *roleResolver, bindings []iamBinding, agent string) map[string]bool {
