@@ -35,8 +35,6 @@ post_deploy_tests:
 - test-validation/test-gpus-slurm.yml
 - test-validation/test-nccl.yml
 - test-validation/test-chs.yml
-post_destroy_tasks:
-- post-destroy-tasks/delete-image.yml
 custom_vars:
   gpu_count: 8
   gpu_partition: a3mega
@@ -61,5 +59,4 @@ cli_deployment_vars:
   enable_ops_agent: "true"
   enable_nvidia_dcgm: "true"
   enable_nvidia_persistenced: true
-  final_image_family: "{{ deployment_name}}-u24"
   a3mega_enable_spot_vm: true

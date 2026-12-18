@@ -29,7 +29,7 @@ Use the `--only` flag to have the command act on only the specified, comma-separ
 
 **Examples:**
 
-- Deploy only the `base` group (for `a3high-slurm-blueprint.yaml`, which has groups `base`, `build-script`, `image`, `cluster`; `a3mega-slurm-blueprint.yaml` uses `primary`, `build_script`, `slurm-build`, `cluster`):
+- Deploy only the `base` group (for `a3high-slurm-blueprint.yaml`, which has groups `base`, `build-script`, `image`, `cluster`; `a3mega-slurm-blueprint.yaml` uses `primary` and `cluster`):
 
 ```bash
 ./gcluster deploy -d examples/machine-learning/a3-highgpu-8g/a3high-slurm-deployment.yaml examples/machine-learning/a3-highgpu-8g/a3high-slurm-blueprint.yaml --only base
