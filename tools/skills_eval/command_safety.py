@@ -33,6 +33,7 @@ _KUBECTL_RO_SINGLE_SUBS = frozenset("logs top events explain api-resources api-v
 _KUBECTL_RO_TWO_SUBS: FrozenSet[Tuple[str, str]] = frozenset({
     ("auth", "can-i"), ("auth", "whoami"), ("rollout", "status"), ("rollout", "history"),
     ("config", "current-context"), ("config", "get-contexts"), ("config", "get-clusters"), ("config", "get-users"),
+    ("top", "pod"), ("top", "pods"), ("top", "po"), ("top", "node"), ("top", "nodes"), ("top", "no"),
 })
 _GCLOUD_BLOCKED_SERVICES = frozenset("secrets kms iap components init meta source cloud-shell interactive shell".split())
 _GCLOUD_IAM_RO_GROUPS = frozenset("service-accounts roles workload-identity-pools".split())
@@ -116,7 +117,9 @@ def _parse_flat_bash_declaration(decl: str) -> Tuple[Optional[List[str]], bool, 
     exact_ver = not has_wildcard and len(tokens) == 2 and tokens[0] in _GCLUSTER_BINS and tokens[1] == "--version"
     err = next((msg for cond, msg in (
         (not inner.strip(), "Empty 'Bash()' declaration is not permitted in allowed-tools."),
-        (any(ch in _SHELL_META_CHARS or ord(ch) < 32 or ord(ch) >= 127 for ch in inner), f"Disallowed shell metacharacter or control character in allowed-tools declaration '{raw}'."),
+        ("," in inner, f"Bare ',' is not permitted in allowed-tools declaration '{raw}'; list separate 'Bash(...)' entries instead of comma-joined arguments."),
+        (any(ord(ch) >= 127 for ch in inner), f"Non-ASCII character is not permitted in allowed-tools declaration '{raw}'; use plain ASCII spaces and quotes."),
+        (any(ch in _SHELL_META_CHARS or ord(ch) < 32 for ch in inner), f"Disallowed shell metacharacter or control character in allowed-tools declaration '{raw}'."),
         (bad_wc is not None, f"Wildcard character '{bad_wc}' is only permitted as a trailing ':*' in allowed-tools declaration '{raw}'."),
         (not tokens, f"Empty command prefix in allowed-tools declaration '{raw}'."),
         (bool(tokens) and not (tokens[0] in ("./gcluster", "./ghpc") or _SAFE_BINARY_RE.match(tokens[0])), f"Invalid binary or path '{tokens[0] if tokens else ''}' in allowed-tools declaration '{raw}'."),

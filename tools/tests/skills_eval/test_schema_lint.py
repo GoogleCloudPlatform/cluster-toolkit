@@ -254,8 +254,10 @@ class TestSchemaLint(unittest.TestCase):
             ("bare_comma_secrets", 'allowed-tools: "Bash(kubectl get pods,secrets:*)"'),
             ("non_bash", "allowed-tools: Read"),
         ):
-            res = lint_skill(self._create_skill(f"bad-{label}", f"name: bad-{label}\ndescription: d\nstatus: stable\n{fm_tools}"))
+            sname = f"bad-{label.replace('_', '-')}"
+            res = lint_skill(self._create_skill(sname, f"name: {sname}\ndescription: d\nstatus: stable\n{fm_tools}"))
             self.assertFalse(res.passed, f"{label} should have failed lint")
+            self.assertIn("allowed-tools", res.message, f"{label}: {res.message}")
 
 
 if __name__ == "__main__":

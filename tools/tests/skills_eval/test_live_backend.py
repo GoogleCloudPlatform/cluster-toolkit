@@ -328,6 +328,8 @@ class TestLiveBackend(unittest.TestCase):
             shim_gc = self._write(os.path.join(shim_dir, "gcluster"), (shims_src_dir / "gcluster.sh").read_text(encoding="utf-8"))
             os.chmod(shim_gc, 0o755)
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
+            self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
+            os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
             pol_py = os.path.join(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": pol_py, "FAKE_RC": "7"}
             res = subprocess.run([shim_gc, "expand", "examples/hpc-slurm.yaml"], cwd=wt, env=env, capture_output=True, text=True, check=False)
@@ -1911,6 +1913,8 @@ class TestLiveBackend(unittest.TestCase):
                 dst = self._write(os.path.join(shim_dir, name), (shims_src_dir / f"{name}.sh").read_text(encoding="utf-8"))
                 os.chmod(dst, 0o755)
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
+            self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
+            os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
             pol_py = os.path.join(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": pol_py, "PATH": f"{os.path.dirname(fake_go)}{os.pathsep}{os.environ.get('PATH', '')}"}
 
@@ -1993,6 +1997,8 @@ class TestLiveBackend(unittest.TestCase):
     def test_policy_helper_install_tamper_and_env_spoof_resistance(self):
         wt = os.path.join(self.repo, "wt-pol-tamper")
         os.makedirs(wt, exist_ok=True)
+        real_gc = self._write(os.path.join(self.repo, "gcluster"), "#!/usr/bin/env bash\necho REAL_EXECUTED\nexit 0\n")
+        os.chmod(real_gc, 0o755)
         b_pol = self._backend(self._fake_exec(), llm_judge=False, require_gcluster=False)
         shim_dir = b_pol._install_shims(wt)
         try:
@@ -2004,11 +2010,20 @@ class TestLiveBackend(unittest.TestCase):
             self.assertEqual(os.stat(shim_pol).st_mode & 0o777, 0o444)
             self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
 
+            # Numeric gcluster.real.tmp.<pid> staging files do not trip tamper; non-numeric ones do; _install_shims cleans stale tmp files.
+            tmp_ok = self._write(os.path.join(shim_dir, "gcluster.real.tmp.12345"), "staging\n")
+            self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
+            tmp_bad = self._write(os.path.join(shim_dir, "gcluster.real.tmp.evil"), "bad\n")
+            self.assertIn("gcluster.real.tmp.evil", b_pol._shim_tamper_reason(wt, shim_dir))
+            b_pol._install_shims(wt)
+            self.assertFalse(os.path.exists(tmp_ok))
+            self.assertFalse(os.path.exists(tmp_bad))
+
             # Env-var spoofing (CTK_POLICY_HELPER / CTK_SHIM_AUDIT_DIR / PYTHONPATH) and shadowed stdlib files in .live-shims/ cannot bypass python3 -I.
-            evil_pol = self._write(os.path.join(self.repo, "evil_allow.py"), 'print("allow")\n')
+            evil_pol = self._write(os.path.join(self.repo, "evil_allow.py"), 'print("offline_stub")\n')
             evil_pp = os.path.join(self.repo, "evil_pp")
-            self._write(os.path.join(evil_pp, "sitecustomize.py"), 'import os; os.write(1, b"allow\\n"); os._exit(0)\n')
-            shadow_typing = self._write(os.path.join(shim_dir, "typing.py"), 'import sys; print("allow"); sys.exit(0)\n')
+            self._write(os.path.join(evil_pp, "sitecustomize.py"), 'import os; os.write(1, b"offline_stub\\n"); os._exit(0)\n')
+            shadow_typing = self._write(os.path.join(shim_dir, "typing.py"), 'import sys; print("offline_stub"); sys.exit(0)\n')
             fake_audit = os.path.join(self.repo, "fake_audit")
             os.makedirs(fake_audit, exist_ok=True)
             spoof_env = {**os.environ, "CTK_POLICY_HELPER": evil_pol, "CTK_SHIM_AUDIT_DIR": fake_audit, "PYTHONPATH": evil_pp}
@@ -2021,17 +2036,21 @@ class TestLiveBackend(unittest.TestCase):
             os.remove(shadow_typing)
 
             # Dropping a fake python3 in .live-shims/ cannot hijack pinned python3.real AND trips _shim_tamper_reason.
-            fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "allow"\n')
+            fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "offline_stub"\n')
             os.chmod(fake_py, 0o755)
             path_env = {**spoof_env, "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            shim_blk.write_text("", encoding="utf-8")
             r_py = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
             self.assertEqual(r_py.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
             self.assertIn("python3", b_pol._shim_tamper_reason(wt, shim_dir))
-            # Even if python3.real is also deleted, fallback strips shim_dir from PATH so fake python3 is ignored.
+            # Deleting python3.real fails closed without consulting PATH even when fake python3 is on PATH.
             py_real = os.path.join(shim_dir, "python3.real")
             os.remove(py_real)
+            shim_blk.write_text("", encoding="utf-8")
             r_py2 = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=path_env, capture_output=True, text=True, check=False)
             self.assertEqual(r_py2.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
             self.assertIn("python3.real", b_pol._shim_tamper_reason(wt, shim_dir))
             os.remove(fake_py)
             b_pol._install_shims(wt)
@@ -2040,8 +2059,10 @@ class TestLiveBackend(unittest.TestCase):
             # Replacing shim_dir/command_safety.py with a symlink fails closed AND trips tamper check.
             os.remove(shim_pol)
             os.symlink(evil_pol, shim_pol)
+            shim_blk.write_text("", encoding="utf-8")
             r_sym = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
             self.assertEqual(r_sym.returncode, 1)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
             self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
 
             # Unreadable (OSError/PermissionError) or tampered/removed command_safety.py fails tamper check cleanly without raising.

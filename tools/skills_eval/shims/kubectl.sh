@@ -16,31 +16,19 @@
 shim_dir="$(cd "$(dirname "$0")" && pwd)"
 audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 
-policy=""
-if [ -f "$shim_dir/command_safety.py" ] || [ -L "$shim_dir/command_safety.py" ]; then
-	policy="$shim_dir/command_safety.py"
-elif [ -n "${CTK_POLICY_HELPER:-}" ]; then
-	policy="$CTK_POLICY_HELPER"
-elif [ -f "$audit_dir/command_safety.py" ] || [ -L "$audit_dir/command_safety.py" ]; then
-	policy="$audit_dir/command_safety.py"
-elif [ -f "$(cd "$shim_dir/.." && pwd)/command_safety.py" ]; then
-	policy="$(cd "$shim_dir/.." && pwd)/command_safety.py"
-fi
-
-py_bin=""
-if [ -x "$shim_dir/python3.real" ]; then
-	py_bin="$shim_dir/python3.real"
-else
-	py_bin="$(PATH="${PATH#"$shim_dir":}" command -v python3 2>/dev/null || true)"
-	case "$py_bin" in "$shim_dir"/*) py_bin="" ;; esac
-fi
-
-if [ -z "$py_bin" ] || [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
-	! decision="$("$py_bin" -I "$policy" --shim kubectl -- "$@")" || [ "$decision" != "offline_stub" ]; then
+_block_msg="Error from server (Forbidden): mutating command blocked"
+if [ -L "$shim_dir/_shim_policy.sh" ] || [ ! -f "$shim_dir/_shim_policy.sh" ] || [ ! -r "$shim_dir/_shim_policy.sh" ]; then
 	echo "kubectl $*" >>"$audit_dir/blocked.log"
 	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "kubectl $*" >>"$shim_dir/blocked.log"
-	echo "Error from server (Forbidden): mutating command blocked: kubectl $*" >&2
+	echo "${_block_msg}: kubectl $*" >&2
 	exit 1
+fi
+# shellcheck source=/dev/null
+. "$shim_dir/_shim_policy.sh"
+
+decision="$(_eval_shim_policy kubectl "$shim_dir" "$audit_dir" "$_block_msg" "$@")" || exit 1
+if [ "$decision" != "offline_stub" ]; then
+	_shim_block kubectl "$shim_dir" "$audit_dir" "$_block_msg" "$@"
 fi
 
 echo "kubectl $*" >>"$audit_dir/invocations.log"

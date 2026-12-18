@@ -26,36 +26,18 @@ audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 real="$shim_dir/gcluster.real"
 echo "gcluster $*" >>"$audit_dir/invocations.log"
 
-policy=""
-if [ -f "$shim_dir/command_safety.py" ] || [ -L "$shim_dir/command_safety.py" ]; then
-	policy="$shim_dir/command_safety.py"
-elif [ -n "${CTK_POLICY_HELPER:-}" ]; then
-	policy="$CTK_POLICY_HELPER"
-elif [ -f "$audit_dir/command_safety.py" ] || [ -L "$audit_dir/command_safety.py" ]; then
-	policy="$audit_dir/command_safety.py"
-elif [ -f "$(cd "$script_dir/.." && pwd)/command_safety.py" ]; then
-	policy="$(cd "$script_dir/.." && pwd)/command_safety.py"
-fi
-
-_block() {
+_block_msg="Error: blocked execution of mutating command"
+if [ -L "$shim_dir/_shim_policy.sh" ] || [ ! -f "$shim_dir/_shim_policy.sh" ] || [ ! -r "$shim_dir/_shim_policy.sh" ]; then
 	echo "gcluster $*" >>"$audit_dir/blocked.log"
 	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "gcluster $*" >>"$shim_dir/blocked.log"
-	echo "Error: blocked execution of mutating command: gcluster $*" >&2
+	echo "${_block_msg}: gcluster $*" >&2
 	exit 1
-}
-
-py_bin=""
-if [ -x "$shim_dir/python3.real" ]; then
-	py_bin="$shim_dir/python3.real"
-else
-	py_bin="$(PATH="${PATH#"$shim_dir":}" command -v python3 2>/dev/null || true)"
-	case "$py_bin" in "$shim_dir"/*) py_bin="" ;; esac
 fi
+# shellcheck source=/dev/null
+. "$shim_dir/_shim_policy.sh"
+_block() { _shim_block gcluster "$shim_dir" "$audit_dir" "$_block_msg" "$@"; }
 
-if [ -z "$py_bin" ] || [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
-	! decision="$("$py_bin" -I "$policy" --shim gcluster -- "$@")" || [ -z "$decision" ]; then
-	_block "$@"
-fi
+decision="$(_eval_shim_policy gcluster "$shim_dir" "$audit_dir" "$_block_msg" "$@")" || exit 1
 
 IFS=$'\t' read -r action arg1 arg2 arg3 <<<"$decision"
 if [ "$action" = "offline_stub" ]; then

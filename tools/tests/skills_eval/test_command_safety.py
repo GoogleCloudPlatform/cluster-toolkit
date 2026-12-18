@@ -389,15 +389,33 @@ class TestCommandSafety(unittest.TestCase):
         p_bad = subprocess.run([sys.executable, pol_py, "--bad"], capture_output=True, text=True, check=False)
         self.assertEqual(p_bad.returncode, 2)
 
-        # Thin Bash shims fail closed when CTK_POLICY_HELPER points to a missing file.
+        # kubectl top subcommands allowed in lint (core + community); split comma/non-ASCII errors.
+        for comm in (False, True):
+            for decl in ("Bash(kubectl top pods:*)", "Bash(kubectl top nodes:*)", "Bash(kubectl top pod:*)", "Bash(kubectl top node:*)"):
+                self.assertTrue(validate_tool_declaration(decl, is_community=comm)[0], f"{decl} comm={comm}")
+        ok_comma, msg_comma = validate_tool_declaration("Bash(kubectl get pods,secrets:*)")
+        self.assertFalse(ok_comma)
+        self.assertIn("Bare ','", msg_comma)
+        ok_ascii, msg_ascii = validate_tool_declaration("Bash(kubectl\u00a0get pods:*)")
+        self.assertFalse(ok_ascii)
+        self.assertIn("Non-ASCII", msg_ascii)
+
+        # Thin Bash shims fail closed when CTK_POLICY_HELPER points to a missing file (even with python3.real + _shim_policy.sh present).
         audit_dir = os.path.join(self.tmp_dir, "audit")
+        shim_dir = os.path.join(self.tmp_dir, ".live-shims")
         os.makedirs(audit_dir, exist_ok=True)
+        os.makedirs(shim_dir, exist_ok=True)
+        shims_src = Path(REPO_ROOT, "tools", "skills_eval", "shims")
+        Path(shim_dir, "_shim_policy.sh").write_text((shims_src / "_shim_policy.sh").read_text(encoding="utf-8"), encoding="utf-8")
+        os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
         for tool in ("gcloud", "kubectl", "gsutil", "gcluster"):
-            shim_p = os.path.join(REPO_ROOT, "tools", "skills_eval", "shims", f"{tool}.sh")
+            shim_p = os.path.join(shim_dir, tool)
+            Path(shim_p).write_text((shims_src / f"{tool}.sh").read_text(encoding="utf-8"), encoding="utf-8")
+            os.chmod(shim_p, 0o755)
             blk_p = Path(audit_dir, "blocked.log")
             blk_p.write_text("", encoding="utf-8")
             env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": "/nonexistent/policy.py"}
-            r = subprocess.run(["bash", shim_p, "--version"], env=env, capture_output=True, text=True, check=False)
+            r = subprocess.run([shim_p, "--version"], env=env, capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 1, tool)
             self.assertIn(f"{tool} --version", blk_p.read_text(encoding="utf-8"), tool)
 

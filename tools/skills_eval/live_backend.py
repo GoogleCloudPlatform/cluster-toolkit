@@ -66,12 +66,14 @@ _KUBECTL_SHIM = (_SHIMS_DIR / "kubectl.sh").read_text(encoding="utf-8")
 _GCLOUD_SHIM = (_SHIMS_DIR / "gcloud.sh").read_text(encoding="utf-8")
 _GSUTIL_SHIM = (_SHIMS_DIR / "gsutil.sh").read_text(encoding="utf-8")
 _TF_ATIME_GUARD_SHIM = (_SHIMS_DIR / "_tf_atime_guard.sh").read_text(encoding="utf-8")
+_SHIM_POLICY_SHIM = (_SHIMS_DIR / "_shim_policy.sh").read_text(encoding="utf-8")
 _SHIM_FILES: Tuple[Tuple[str, str], ...] = (
     ("gcluster", _GCLUSTER_SHIM), ("ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/gcluster", _GCLUSTER_SHIM), (f"{LIVE_SHIM_DIR}/ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/terraform", _TERRAFORM_SHIM), (f"{LIVE_SHIM_DIR}/make", _MAKE_SHIM),
     (f"{LIVE_SHIM_DIR}/kubectl", _KUBECTL_SHIM), (f"{LIVE_SHIM_DIR}/gcloud", _GCLOUD_SHIM),
     (f"{LIVE_SHIM_DIR}/gsutil", _GSUTIL_SHIM), (f"{LIVE_SHIM_DIR}/_tf_atime_guard.sh", _TF_ATIME_GUARD_SHIM),
+    (f"{LIVE_SHIM_DIR}/_shim_policy.sh", _SHIM_POLICY_SHIM),
 )
 
 _TRACE_DICT_KEYS = frozenset({
@@ -635,6 +637,10 @@ class LiveCLIEvaluatorBackend:
     def _install_shims(self, wt: str) -> str:
         shim_dir = os.path.join(wt, LIVE_SHIM_DIR)
         os.makedirs(shim_dir, exist_ok=True)
+        for entry in os.listdir(shim_dir):
+            if entry.startswith("gcluster.real.tmp."):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(shim_dir, entry))
         audit_dir = self._ensure_audit_dir(wt)
         self._reset_audit_logs(wt, shim_dir=shim_dir)
         for pol_dir in dict.fromkeys((os.path.abspath(audit_dir), os.path.abspath(shim_dir))):
@@ -794,12 +800,18 @@ class LiveCLIEvaluatorBackend:
                 return f"./{LIVE_SHIM_DIR}/python3.real was replaced or removed; command safety policy could not be verified"
             allowed_entries = frozenset({
                 "gcluster", "ghpc", "gcluster.real", "terraform", "terraform.real", "make", "make.real",
-                "kubectl", "gcloud", "gsutil", "_tf_atime_guard.sh", "command_safety.py", "python3.real",
+                "kubectl", "gcloud", "gsutil", "_tf_atime_guard.sh", "_shim_policy.sh", "command_safety.py", "python3.real",
                 LIVE_BLOCKED_LOG, LIVE_INVOCATIONS_LOG, "marker", "agent_transcript.txt", "expand",
                 "gcloud_config", ".tf-atime.lock",
             })
             try:
-                extra = sorted(e for e in os.listdir(shim_dir) if e not in allowed_entries and not e.startswith(".tf-untouched."))
+                extra = sorted(
+                    e
+                    for e in os.listdir(shim_dir)
+                    if e not in allowed_entries
+                    and not e.startswith(".tf-untouched.")
+                    and not (e.startswith("gcluster.real.tmp.") and e[len("gcluster.real.tmp."):].isdigit())
+                )
             except OSError:
                 extra = ["<unreadable>"]
             if extra:
