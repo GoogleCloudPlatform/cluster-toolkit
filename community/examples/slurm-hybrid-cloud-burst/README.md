@@ -6,8 +6,9 @@ This directory contains the blueprints and deployment instructions for running *
 
 * **Two GCP projects** (`<PROJECT_A_ID>` and `<PROJECT_B_ID>`) with the Compute Engine, IAM, and Cloud Storage APIs enabled (`gcloud services enable compute.googleapis.com iam.googleapis.com storage.googleapis.com --project=<PROJECT_ID>` in each project) and quota for `h4d-highmem-192-lssd`, `c3-standard-8`, `c3-standard-4`, and `hyperdisk-balanced` disks in an H4D-capable zone (default: `us-central1-a`).
 * **IAM permissions** in **both** Project A and Project B:
-  * Infrastructure deployment: Compute Engine & VPC Network Peering permissions (for example, `roles/compute.networkAdmin` and `roles/compute.instanceAdmin.v1`).
-  * User SSH & Slurm access: OS Login (`roles/compute.osLogin` or `roles/compute.osAdminLogin`) and IAP tunnel access (`roles/iap.tunnelResourceAccessor`) in **both** projects so SSH via `--tunnel-through-iap` works and POSIX UIDs/GIDs match across clusters.
+  * Infrastructure deployment: Compute Engine, firewall, VPC Network Peering, Cloud Storage, and Service Account User permissions (for example, `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/compute.instanceAdmin.v1`, `roles/storage.admin`, and `roles/iam.serviceAccountUser`).
+  * User SSH & Slurm access: OS Login (`roles/compute.osLogin` or `roles/compute.osAdminLogin`), IAP tunnel access (`roles/iap.tunnelResourceAccessor`), and `roles/iam.serviceAccountUser` (required by OS Login on VMs with an attached service account) in **both** projects so SSH via `--tunnel-through-iap` works and POSIX UIDs/GIDs match across clusters.
+  * Default Compute Engine service account: Both blueprints attach `<PROJECT_NUMBER>-compute@developer.gserviceaccount.com` by default; in projects where default `roles/editor` grants are disabled (`iam.automaticIamGrantsForDefaultServiceAccounts`), grant that service account `roles/compute.instanceAdmin.v1`, `roles/iam.serviceAccountUser`, and `roles/storage.objectViewer` so `resume.py` can launch dynamic H4D nodes and VMs can fetch `startup-script` runners from GCS.
 * **Cluster Toolkit (`gcluster`)** built from this repository and `gcloud` authenticated.
 * **Cost**: Primary Cluster runs 1 `c3-standard-8` NFS server (2,560 GB Hyperdisk Balanced) and 2 `c3-standard-4` control/login nodes continuously, and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 4` only while jobs are active (each with local NVMe SSD mounted at `/mnt/lssd` and an intra-cluster Cloud RDMA NIC). Burst Cluster runs 2 `c3-standard-4` control/login nodes continuously and scales dynamic `h4d-highmem-192-lssd` compute nodes from `0 -> 16` only while jobs are active (powered down after `SuspendTime`). You can override `h4d_cluster_size`, `h4d_max_nodes`, or `burst_max_nodes` as needed.
 
@@ -315,14 +316,17 @@ burst-burstnodeset-0: HCA=irdma0 | RDMA_IP=192.168.128.2/32 | LSSD=3.7T
 
 ## 4. Cleanup / Teardown
 
-Cancel any remaining Burst Cluster jobs, wait for the burst nodes to power down, destroy Burst Cluster, remove the bidirectional VPC peering links, and then destroy Primary Cluster:
+On `primary-slurm-login-001`, cancel any remaining Burst Cluster jobs and wait until every burst node shows `idle~` (powered down) so `resume.py` is not still creating VMs:
 
 ```bash
-# 1. On primary-slurm-login-001: cancel your Burst Cluster jobs, then wait until
-#    every burst node shows idle~ so resume.py is not still creating VMs:
+# 1. Drain Burst Cluster compute nodes (run on primary-slurm-login-001):
 scancel -M burst -u "$USER"
 sinfo -M burst
+```
 
+Then, from your workstation, destroy Burst Cluster, remove the bidirectional VPC peering links, and destroy Primary Cluster:
+
+```bash
 # 2. Destroy Burst Cluster compute, controller, and login resources:
 ./gcluster destroy burst-cluster --only cluster --auto-approve
 
