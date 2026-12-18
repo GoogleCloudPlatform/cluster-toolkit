@@ -59,6 +59,58 @@ A full example can be found in the [examples README][htc-example].
 
 [htc-example]: ../../../../examples/README.md#htc-htcondoryaml--
 
+## Upgrading Existing Pools to HTCondor 26.0
+
+Because HTCondor is typically baked into a custom Packer VM image (for example,
+`htcondor-10x` in `community/examples/htc-htcondor.yaml`), upgrading an existing
+pool to HTCondor `26.0` (`>= 26.0.3`) requires both rebuilding the image and
+updating running pool VMs:
+
+1. **Update config and rebuild the custom VM image:** Update any pinned `25.*`
+   `condor_version` in your blueprint or deployment file, then regenerate the
+   deployment with `./gcluster create <blueprint.yaml> [-d <deployment.yaml>] -w`
+   (when upgrading from an older `gcluster` release, pass `--force` instead of
+   `-w` because `-w` rejects `ghpc_version` changes; note that overwriting a
+   deployment containing a `packer` group discards `packer-manifest.json`, so
+   remove superseded custom Packer images manually). Next, run
+   `./gcluster deploy <deployment> --only primary,packer` so `group: primary`
+   uploads the updated `26.0` install scripts to GCS before Packer builds the
+   new image, followed by `./gcluster deploy <deployment> --only pool` so MIG
+   instance templates pick up the new image.
+2. **Replace or upgrade running pool VMs:** `htcondor-central-manager` defaults
+   to `update_policy = "PROACTIVE"` and will replace automatically on
+   `gcluster deploy`, whereas `htcondor-access-point` and
+   `htcondor-execute-point` default to `update_policy = "OPPORTUNISTIC"`.
+   Re-running `gcluster deploy` alone will **not** replace an already-running
+   Access Point or idle Execute Point VMs:
+   - **Replace regional MIG instances** (or temporarily set
+     `update_policy = "PROACTIVE"`):
+
+     ```shell
+     gcloud compute instance-groups managed update-instances <MIG_NAME> \
+       --all-instances --region <REGION> --project <PROJECT_ID> \
+       --minimal-action replace
+     ```
+
+   - **In-place Linux upgrade (alternative to VM replacement):** Import the
+     26.0 signing key
+     (`sudo rpm --import https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.0-Key`),
+     update both `baseurl` and `gpgkey` in `/etc/yum.repos.d/htcondor.repo` to
+     `26.0`, run `sudo dnf upgrade -y condor && sudo systemctl restart condor`,
+     and verify the installed RPM meets the `>= 26.0.3` floor with
+     `rpm -q --qf '%{VERSION}\n' condor` (or `condor_version`). On the Access
+     Point, also upgrade the autoscaler Python bindings:
+     `sudo /usr/local/htcondor/bin/pip install --upgrade 'htcondor>=26.0.3,<26.1'`.
+   - **Windows Execute Points:** After `gcluster deploy` updates the instance
+     template with the `26.0` MSI startup script, replace or scale down
+     existing VMs so newly launched instances install HTCondor `26.0`
+     (`>= 26.0.3`).
+3. **Review HTCondor 26.0 behavioral changes** when migrating from `25.0`:
+   multiple `QUEUE` statements per submit file are disabled by default,
+   `condor_run` no longer implies `getenv = true` (use `-getenv`), and
+   `scheduler`/`local` universe jobs no longer inherit vanilla resource
+   defaults.
+
 ## Important note
 
 All POSIX users and HTCondor jobs can act as the service account attached to
@@ -133,7 +185,7 @@ No resources.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_condor_version"></a> [condor\_version](#input\_condor\_version) | Yum/DNF-compatible version string; leave unset to use latest 25.0 LTS release (examples: "25.0.0","25.*") | `string` | `"25.*"` | no |
+| <a name="input_condor_version"></a> [condor\_version](#input\_condor\_version) | Yum/DNF-compatible version string; leave unset to use latest 26.0 LTS release (examples: "26.0.3","26.*") | `string` | `"26.*"` | no |
 | <a name="input_enable_docker"></a> [enable\_docker](#input\_enable\_docker) | Install and enable docker daemon alongside HTCondor | `bool` | `true` | no |
 | <a name="input_http_proxy"></a> [http\_proxy](#input\_http\_proxy) | Set system default web (http and https) proxy for Windows HTCondor installation | `string` | `""` | no |
 | <a name="input_python_windows_installer_url"></a> [python\_windows\_installer\_url](#input\_python\_windows\_installer\_url) | URL of Python installer for Windows | `string` | `"https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"` | no |
