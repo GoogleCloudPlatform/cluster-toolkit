@@ -89,6 +89,7 @@ class _FakeFuture:
         self._result = result
         self._error = error
         self.callbacks = []
+        self.cancelled = False
 
     def result(self, timeout=None):
         if self._error is not None:
@@ -100,7 +101,11 @@ class _FakeFuture:
         fn(self)
 
     def cancel(self):
+        self.cancelled = True
         return True
+
+    def done(self):
+        return self.cancelled
 
 
 class _SyncExecutor:
@@ -267,6 +272,14 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
         def set_iam_policy(self, request):
             broker.sub_policies[request["resource"]] = request["policy"]
             return request["policy"]
+
+        def list_subscriptions(self, request):
+            prefix = f"{request['project']}/subscriptions/"
+            return [
+                types.SimpleNamespace(name=name, topic=sub["topic"])
+                for name, sub in broker.subscriptions.items()
+                if name.startswith(prefix)
+            ]
 
         def subscribe(self, sub_path, callback):
             broker.subscriptions.setdefault(sub_path, {})["callback"] = callback
@@ -456,17 +469,28 @@ class C2PubSubIsolationTests(unittest.TestCase):
     def test_cluster_sa_cannot_publish_to_any_command_topic(self):
         cmd1 = self.c2.get_cluster_command_topic_path(1)
         cmd2 = self.c2.get_cluster_command_topic_path(2)
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp2 = self.c2.get_cluster_response_topic_path(2)
 
-        self.assertEqual(resp, "projects/fe-proj/topics/fe-dep-c2resp")
+        self.assertEqual(resp1, "projects/fe-proj/topics/fe-dep-resp-cluster_1")
+        self.assertEqual(resp2, "projects/fe-proj/topics/fe-dep-resp-cluster_2")
+        self.assertEqual(self.c2.get_topic_path(1), resp1)
         self.assertEqual(cmd1, "projects/fe-proj/topics/fe-dep-cmd-cluster_1")
         self.assertEqual(cmd2, "projects/fe-proj/topics/fe-dep-cmd-cluster_2")
 
-        # Cluster 1 SA has publisher only on the response topic, never on command topics.
+        # Cluster 1 SA has publisher ONLY on its own response topic, never on
+        # any command topic or any peer cluster's response topic.
         member1 = f"serviceAccount:{self.sa1}"
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[resp],
+                self.broker.topic_policies[resp1],
+                "roles/pubsub.publisher",
+                member1,
+            )
+        )
+        self.assertFalse(
+            _has_binding(
+                self.broker.topic_policies[resp2],
                 "roles/pubsub.publisher",
                 member1,
             )
@@ -483,30 +507,75 @@ class C2PubSubIsolationTests(unittest.TestCase):
                 target="cluster_2",
                 command="INSTALL_APPLICATION",
             )
+        with self.assertRaises(PermissionError):
+            attacker.publish(
+                resp2,
+                b'{"cluster_id": 2, "status": "e"}',
+                command="CLUSTER_STATUS",
+                source="cluster_2",
+            )
 
     def test_response_topic_messages_never_reach_cluster_subscriptions(self):
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp_sub1 = self.c2.get_cluster_response_subscription_path(1)
         attacker = self.pub_cls()
         attacker.principal = self.sa1
         attacker.publish(
-            resp,
+            resp1,
             b'{"app_id": 1}',
             target="cluster_2",
             command="INSTALL_APPLICATION",
         )
         self.assertEqual(self.broker.published[-1]["delivered"], [])
 
-        # Normal cluster response without target reaches only the FE subscription.
+        # Normal cluster response without target reaches only this cluster's FE subscription.
         attacker.publish(
-            resp,
+            resp1,
             b'{"cluster_id": 1, "status": "r"}',
             command="CLUSTER_STATUS",
             source="cluster_1",
         )
         self.assertEqual(
             self.broker.published[-1]["delivered"],
-            ["projects/fe-proj/subscriptions/fe-dep-c2resp"],
+            [resp_sub1],
         )
+
+        # Even if a compromised controller publishes on its own response topic
+        # claiming another cluster's source or cluster_id, the FE callback bound
+        # to cluster_1 discards it without invoking the handler.
+        cb = self.broker.subscriptions[resp_sub1]["callback"]
+        called = []
+        with mock.patch.dict(
+            self.c2._c2_callbackMap,  # pylint: disable=protected-access
+            {"CLUSTER_STATUS": lambda payload, source_id: called.append((payload, source_id)) or True},
+        ):
+            for bad_msg in (
+                _FakeMessage(
+                    b'{"cluster_id": 2, "status": "e"}',
+                    {"command": "CLUSTER_STATUS", "source": "cluster_2"},
+                ),
+                _FakeMessage(
+                    b'{"cluster_id": 2, "status": "e"}',
+                    {"command": "CLUSTER_STATUS", "source": "cluster_1"},
+                ),
+                _FakeMessage(
+                    b'{"cluster_id": 1, "status": "r"}',
+                    {"command": "CLUSTER_STATUS"},
+                ),
+            ):
+                cb(bad_msg)
+                self.assertTrue(bad_msg.acked)
+            self.assertEqual(called, [])
+
+            good_msg = _FakeMessage(
+                b'{"cluster_id": 1, "status": "r"}',
+                {"command": "CLUSTER_STATUS", "source": "cluster_1"},
+            )
+            cb(good_msg)
+            self.assertTrue(good_msg.acked)
+            self.assertEqual(
+                called, [({"cluster_id": 1, "status": "r"}, "cluster_1")]
+            )
 
     def test_frontend_send_command_targets_only_cluster_command_topic(self):
         self.c2.send_command(2, "PING", {"ackid": "a1"})
@@ -522,22 +591,41 @@ class C2PubSubIsolationTests(unittest.TestCase):
     def test_delete_cluster_subscription_cleans_up_topic_and_iam(self):
         cmd1 = self.c2.get_cluster_command_topic_path(1)
         sub1 = self.c2.get_cluster_subscription_path(1)
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp_sub1 = self.c2.get_cluster_response_subscription_path(1)
+        resp2 = self.c2.get_cluster_response_topic_path(2)
 
+        # Also seed a legacy shared <dep>-c2resp topic carrying a deleted SA
+        # entry to verify delete_cluster_subscription cleans up legacy IAM.
+        legacy_resp = "projects/fe-proj/topics/fe-dep-c2resp"
+        self.broker.topics.add(legacy_resp)
+        legacy_policy = _Policy()
+        legacy_policy.bindings.add(
+            role="roles/pubsub.publisher",
+            members=[
+                f"deleted:serviceAccount:{self.sa1}?uid=4242",
+                f"serviceAccount:{self.sa2}",
+            ],
+        )
+        self.broker.topic_policies[legacy_resp] = legacy_policy
+
+        fut1 = self.c2._C2STATE._resp_futures["cluster_1"]  # pylint: disable=protected-access
         self.c2.delete_cluster_subscription(1, self.sa1)
+        self.assertTrue(fut1.cancelled)
         self.assertNotIn(sub1, self.broker.subscriptions)
         self.assertNotIn(cmd1, self.broker.topics)
-        self.assertFalse(
-            _has_binding(
-                self.broker.topic_policies[resp],
-                "roles/pubsub.publisher",
-                f"serviceAccount:{self.sa1}",
-            )
+        self.assertNotIn(resp_sub1, self.broker.subscriptions)
+        self.assertNotIn(resp1, self.broker.topics)
+        # Legacy c2resp had cluster 1's deleted SA pruned while keeping cluster 2.
+        self.assertEqual(
+            self.broker.topic_policies[legacy_resp].bindings[0].members,
+            [f"serviceAccount:{self.sa2}"],
         )
-        # Cluster 2 binding remains intact.
+        # Cluster 2 response topic and binding remain intact.
+        self.assertIn(resp2, self.broker.topics)
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[resp],
+                self.broker.topic_policies[resp2],
                 "roles/pubsub.publisher",
                 f"serviceAccount:{self.sa2}",
             )
@@ -548,27 +636,58 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.c2.c2_ping({"id": 99}, "../invalid")
         self.assertEqual(len(self.broker.published), before)
 
-    def test_startup_migrates_legacy_c2resp_subscription(self):
+    def test_startup_discovers_per_cluster_response_subs_and_warns_legacy(self):
         broker = _FakeBroker()
         broker.topics.add("projects/fe-proj/topics/fe-dep")
-        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp"] = {
-            "topic": "projects/fe-proj/topics/fe-dep",
+        broker.topics.add("projects/fe-proj/topics/fe-dep-c2resp")
+        broker.topics.add("projects/fe-proj/topics/fe-dep-resp-cluster_9")
+        broker.topics.add("projects/fe-proj/topics/fe-dep-resp-cluster_10")
+        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_8"] = {
+            "topic": "_deleted-topic_",
+            "filter": "NOT attributes:target",
+        }
+        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_9"] = {
+            "topic": "projects/fe-proj/topics/fe-dep-resp-cluster_9",
+            "filter": "NOT attributes:target",
+        }
+        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_10"] = {
+            "topic": "projects/fe-proj/topics/fe-dep-resp-cluster_10",
             "filter": "NOT attributes:target",
         }
         c2_mod, _ = _load_c2_module(broker, self.config)
-        # Startup must migrate c2resp onto the new response topic and warn
-        # loudly while the legacy shared topic still exists.
-        with self.assertLogs(c2_mod.logger, level="CRITICAL") as cm:
+        orig_subscribe = c2_mod.pubsub.SubscriberClient.subscribe
+
+        def flaky_subscribe(sub_self, sub_path, callback):
+            if sub_path.endswith("cluster_9"):
+                raise RuntimeError("transient subscribe error")
+            return orig_subscribe(sub_self, sub_path, callback)
+
+        with mock.patch.object(
+            c2_mod.pubsub.SubscriberClient, "subscribe", flaky_subscribe
+        ), self.assertLogs(c2_mod.logger, level="CRITICAL") as cm:
             c2_mod.startup()
         self.assertTrue(
-            any("Legacy shared C2 Pub/Sub topic" in msg for msg in cm.output)
+            any("topics/fe-dep " in msg for msg in cm.output)
         )
-        self.assertEqual(
-            broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp"][
-                "topic"
-            ],
-            "projects/fe-proj/topics/fe-dep-c2resp",
+        self.assertTrue(
+            any("topics/fe-dep-c2resp " in msg for msg in cm.output)
         )
+        # Detached _deleted-topic_ sub is skipped; failure on cluster_9 does not
+        # stop cluster_10's listener from starting.
+        self.assertNotIn(
+            "callback",
+            broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_8"],
+        )
+        self.assertIn(
+            "callback",
+            broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_10"],
+        )
+        # Calling get_or_create_subscription with filter_target=False and no
+        # topic_path must fail fast instead of using a nonexistent shared topic.
+        with self.assertRaises(ValueError):
+            c2_mod._C2STATE.get_or_create_subscription(  # pylint: disable=protected-access
+                "c2resp-cluster_9", filter_target=False, topic_path=None
+            )
 
     def test_add_iam_member_and_remove_handle_conditions_v3_and_retry(self):
         # Every get_iam_policy call must request policy version 3.
@@ -585,11 +704,29 @@ class C2PubSubIsolationTests(unittest.TestCase):
             members=["serviceAccount:existing@proj.iam.gserviceaccount.com"],
             condition=cond,
         )
-        self.c2._C2State._add_iam_member(  # pylint: disable=protected-access
+        added = self.c2._C2State._add_iam_member(  # pylint: disable=protected-access
             policy,
             "roles/pubsub.publisher",
             "serviceAccount:new@proj.iam.gserviceaccount.com",
         )
+        self.assertTrue(added)
+        # Re-adding the same member returns False so callers skip no-op writes.
+        added_again = self.c2._C2State._add_iam_member(  # pylint: disable=protected-access
+            policy,
+            "roles/pubsub.publisher",
+            "serviceAccount:new@proj.iam.gserviceaccount.com",
+        )
+        self.assertFalse(added_again)
+        # Also verify deleted:serviceAccount:<email>?uid=... entries are removed.
+        policy.bindings[1].members.append(
+            "deleted:serviceAccount:gone@proj.iam.gserviceaccount.com?uid=12345"
+        )
+        removed_deleted = self.c2._C2State._remove_iam_member(  # pylint: disable=protected-access
+            policy,
+            "roles/pubsub.publisher",
+            "serviceAccount:gone@proj.iam.gserviceaccount.com",
+        )
+        self.assertTrue(removed_deleted)
         self.assertEqual(len(policy.bindings), 2)
         self.assertEqual(
             policy.bindings[0].members,
@@ -635,7 +772,9 @@ class C2PubSubIsolationTests(unittest.TestCase):
             )
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[self.c2.get_topic_path()],
+                self.broker.topic_policies[
+                    self.c2.get_cluster_response_topic_path(3)
+                ],
                 "roles/pubsub.publisher",
                 "serviceAccount:hpc-sa@cluster-3.iam.gserviceaccount.com",
             )
@@ -824,7 +963,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertIn("#SBATCH --cpus-per-task=4", run["script_text"])
 
         # Disallowed extra_sbatch flags (--uid/--output/short attached/abbreviated
-        # long/newlines) must be rejected.
+        # long/newlines) must be rejected and emit a single ACK(status="e").
         for bad_extra in (
             ["--uid=0"],
             ["--ui=0"],
@@ -837,6 +976,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
             ["--time=1\n#SBATCH --uid=0"],
         ):
             self.fake_subprocess.runs.clear()
+            self.sent.clear()
             bad_payload = dict(payload, ackid="sp2", extra_sbatch=bad_extra)
             msg = _FakeMessage(
                 json.dumps(bad_payload).encode("utf-8"),
@@ -845,7 +985,52 @@ class C2DaemonHardeningTests(unittest.TestCase):
             self.daemon.callback_handler(msg)
             with self.subTest(extra_sbatch=bad_extra):
                 self.assertEqual(self.fake_subprocess.runs, [])
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(self.sent[-1][0], "ACK")
                 self.assertEqual(self.sent[-1][1]["status"], "e")
+
+    def test_spack_confirm_install_runs_spack_as_install_user(self):
+        log_file = self.sink / "spack_install.out"
+        log_file.write_text(
+            "[+] /opt/cluster/spack/opt/spack/linux-rocky9-x86_64/gcc-11/openmpi-4.1.5-abc1234\n",
+            encoding="utf-8",
+        )
+        spack_json = json.dumps(
+            [
+                {
+                    "name": "openmpi",
+                    "compiler": {"name": "gcc", "version": "11.4.1"},
+                    "arch": {
+                        "platform": "linux",
+                        "platform_os": "rocky9",
+                        "target": {"name": "x86_64"},
+                    },
+                }
+            ]
+        )
+        recorded = []
+
+        def fake_run(cmd, **kwargs):
+            recorded.append(cmd)
+            return types.SimpleNamespace(stdout=spack_json, stderr="", returncode=0)
+
+        with mock.patch.object(self.daemon.subprocess, "run", side_effect=fake_run):
+            res = self.daemon._spack_confirm_install("openmpi", str(log_file))  # pylint: disable=protected-access
+        self.assertEqual(res["status"], "r")
+        self.assertEqual(res["spack_hash"], "abc1234")
+        self.assertEqual(
+            recorded[0][:7],
+            ["sudo", "-n", "-u", "ghpcfe-install", "-g", "ghpcfe-install", "--"],
+        )
+        self.assertIn("HOME=/opt/cluster/spack/var/spack", recorded[0])
+
+    def test_missing_install_user_fails_fast_without_nobody_fallback(self):
+        self.daemon.config.pop("install_user", None)
+        with mock.patch.object(
+            self.daemon.pwd, "getpwnam", side_effect=KeyError("ghpcfe-install")
+        ):
+            with self.assertRaisesRegex(ValueError, "reprovision Ansible roles"):
+                self.daemon._resolve_install_identity()  # pylint: disable=protected-access
 
     def test_install_app_refuses_root_install_user(self):
         self.daemon.config["install_user"] = "root"
@@ -1044,6 +1229,113 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertNotIn("clusters/2/installs/1/fifo", uploaded)
         self.assertEqual(uploaded.get("clusters/2/installs/1/ok"), b"real-log")
 
+    def test_container_job_never_embeds_controller_token_in_submit_sh(self):
+        job_dir = self.sink / "user_home" / "jobs" / "77"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(
+            self.daemon.subprocess,
+            "check_output",
+            create=True,
+            side_effect=AssertionError("must not mint controller token"),
+        ), mock.patch.object(
+            self.daemon.pwd,
+            "getpwuid",
+            return_value=types.SimpleNamespace(pw_name="alice"),
+        ), mock.patch.object(
+            self.daemon.grp,
+            "getgrgid",
+            return_value=types.SimpleNamespace(gr_name="alice"),
+        ):
+            jobid, script_path, _, _ = self.daemon._submit_job(  # pylint: disable=protected-access
+                uid=1001,
+                gid=1001,
+                job_dir=job_dir,
+                job_id=77,
+                partition="batch",
+                num_nodes=1,
+                run_script="#!/bin/bash\necho hello\n",
+                is_container_job=True,
+                ranksPerNode=1,
+                container_image_uri="us-central1-docker.pkg.dev\\#proj/repo/app:v1",
+                container_mounts="/data:/data",
+            )
+        self.assertEqual(jobid, 1234)
+        self.assertEqual(
+            self.fake_subprocess.runs[-1]["cmd"][:3],
+            ["sbatch", "--uid=1001", "--gid=1001"],
+        )
+        submit_text = script_path.read_text(encoding="utf-8")
+        self.assertNotIn("oauth2accesstoken", submit_text)
+        self.assertIn(
+            "#SBATCH --container-image=docker://us-central1-docker.pkg.dev\\#proj/repo/app:v1",
+            submit_text,
+        )
+
+        # Newlines AND same-line whitespace (flag injection like --uid=0) in
+        # container fields must be rejected without invoking sbatch.
+        for field, bad_val in (
+            (
+                "container_image_uri",
+                "us-central1-docker.pkg.dev#p/r/i:v1\n#SBATCH --uid=root",
+            ),
+            ("container_mounts", "/tmp:/tmp --uid=0 --gid=0"),
+            ("container_workdir", "/work\t--uid=0"),
+            ("container_envvars", "FOO=1 --output=/etc/pwn"),
+        ):
+            self.fake_subprocess.runs.clear()
+            bad_jobid, bad_script, _, bad_err = self.daemon._submit_job(  # pylint: disable=protected-access
+                uid=1001,
+                gid=1001,
+                job_dir=job_dir,
+                job_id=78,
+                partition="batch",
+                num_nodes=1,
+                run_script="#!/bin/bash\necho hello\n",
+                is_container_job=True,
+                ranksPerNode=1,
+                **{field: bad_val},
+            )
+            with self.subTest(field=field):
+                self.assertIsNone(bad_jobid)
+                self.assertIsNone(bad_script)
+                self.assertIn(f"Invalid {field}", bad_err)
+                self.assertEqual(self.fake_subprocess.runs, [])
+
+    def test_cb_run_job_handles_none_script_path_on_container_validation_error(
+        self,
+    ):
+        payload = {
+            "ackid": "job-ack-1",
+            "job_id": 79,
+            "login_uid": 1001,
+            "run_script": "#!/bin/bash\necho hi\n",
+            "num_nodes": 1,
+            "partition": "batch",
+            "is_container_job": True,
+            "ranksPerNode": 1,
+            "container_mounts": "/data:/data --uid=0",
+        }
+        msg = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon,
+            "_verify_oslogin_user",
+            return_value=("installer", 1001, 1001, "/home/installer"),
+        ):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(len(self.upload_blobs_calls), 1)
+        uploaded = self.upload_blobs_calls[0]
+        self.assertIn("jobs/79/stderr", uploaded)
+        self.assertIn("Invalid container_mounts", uploaded["jobs/79/stderr"])
+        self.assertNotIn("jobs/79/submit.sh", uploaded)
+        self.assertEqual(
+            self.sent[-1],
+            ("ACK", {"ackid": "job-ack-1", "job_id": 79, "status": "e"}),
+        )
+
 
 class ServiceAccountSeparationTests(unittest.TestCase):
     """Login nodes use a dedicated minimal SA and read-only GCS bucket access."""
@@ -1066,8 +1358,16 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "- iam.serviceAccountAdmin",
             "- resourcemanager.projectIamAdmin",
             "- storage.objectAdmin",
+            "- iam.serviceAccountUser",
+            "- compute.securityAdmin",
+            "- compute.networkAdmin",
+            "- artifactregistry.admin",
+            "- secretmanager.secretAccessor",
         ):
             self.assertNotIn(forbidden_role, text)
+        self.assertIn("id: hpc_controller_act_as_login_sa", text)
+        self.assertIn("roles/iam.serviceAccountUser:", text)
+        self.assertIn("- artifactregistry.reader", text)
 
         login_section = text.split("id: slurm_login", maxsplit=1)[1]
         self.assertNotIn("cloud-platform", login_section)
@@ -1085,9 +1385,11 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("devstorage.read_only", part_text)
 
         # Bootstrap startup scripts must use mktemp -d + gcloud storage cp
-        # (avoiding ARG_MAX on shell variables and predictable /tmp paths).
+        # with generous retry window (seq 1 120 = 10 min) so post-apply IAM
+        # propagation never times out.
         self.assertIn("login_startup_scripts_timeout: 1200", text)
         for tpl in (text, part_text):
+            self.assertIn("for i in $(seq 1 120); do", tpl)
             self.assertIn("tmp_dir=$(mktemp -d)", tpl)
             self.assertIn("gcloud storage cp", tpl)
             self.assertNotIn("gcloud storage cat", tpl)
@@ -1126,6 +1428,20 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         cloud_pkg.storage = fake_gcs
         google_pkg.cloud = cloud_pkg
 
+        class _PreconditionFailed(Exception):
+            pass
+
+        class _Conflict(Exception):
+            pass
+
+        api_core_exc = types.ModuleType("google.api_core.exceptions")
+        api_core_exc.Aborted = _Aborted
+        api_core_exc.Conflict = _Conflict
+        api_core_exc.PreconditionFailed = _PreconditionFailed
+        api_core_pkg = types.ModuleType("google.api_core")
+        api_core_pkg.__path__ = []
+        api_core_pkg.exceptions = api_core_exc
+
         stubs = {
             "archspec": mock.MagicMock(),
             "archspec.cpu": mock.MagicMock(),
@@ -1139,8 +1455,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "google.cloud.compute_v1": mock.MagicMock(),
             "google.oauth2": mock.MagicMock(),
             "google.oauth2.service_account": mock.MagicMock(),
-            "google.api_core": mock.MagicMock(),
-            "google.api_core.exceptions": mock.MagicMock(),
+            "google.api_core": api_core_pkg,
+            "google.api_core.exceptions": api_core_exc,
             "googleapiclient": mock.MagicMock(),
             "googleapiclient.discovery": mock.MagicMock(),
             "googleapiclient.errors": mock.MagicMock(),
@@ -1155,11 +1471,51 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             )
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            mod.gcs_apply_bucket_acl(
-                "ctrl-bucket",
-                "serviceAccount:login@proj.iam.gserviceaccount.com",
-                permission="roles/storage.objectViewer",
-            )
+            # Simulate a transient 412 PreconditionFailed ETag conflict on first
+            # set_iam_policy attempt (server returns fresh policy on each GET)
+            # to verify retry and client.close().
+            server_bindings = [
+                {
+                    "role": "roles/storage.objectAdmin",
+                    "members": {"serviceAccount:fe@proj.iam.gserviceaccount.com"},
+                }
+            ]
+            set_calls = {"count": 0}
+
+            def fresh_policy(requested_policy_version=1):
+                return types.SimpleNamespace(
+                    version=requested_policy_version,
+                    bindings=[
+                        {
+                            "role": b["role"],
+                            "members": set(b["members"]),
+                            **({"condition": dict(b["condition"])} if "condition" in b else {}),
+                        }
+                        for b in server_bindings
+                    ],
+                )
+
+            def flaky_set_iam(policy):
+                set_calls["count"] += 1
+                if set_calls["count"] == 1:
+                    raise _PreconditionFailed("etag mismatch")
+                server_bindings[:] = policy.bindings
+                fake_policy.bindings = policy.bindings
+                fake_policy.version = policy.version
+
+            fake_bucket.get_iam_policy.side_effect = fresh_policy
+            fake_bucket.set_iam_policy.side_effect = flaky_set_iam
+            with mock.patch.object(mod.time, "sleep"):
+                mod.gcs_apply_bucket_acl(
+                    "ctrl-bucket",
+                    "serviceAccount:login@proj.iam.gserviceaccount.com",
+                    permission="roles/storage.objectViewer",
+                )
+            self.assertEqual(set_calls["count"], 2)
+            self.assertGreaterEqual(fake_client.close.call_count, 1)
+            fake_bucket.get_iam_policy.side_effect = None
+            fake_bucket.set_iam_policy.side_effect = None
+
             cond = {
                 "title": "cluster-5-prefix-only",
                 "description": "Restrict writes to clusters/5/",
@@ -1199,20 +1555,73 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 {"serviceAccount:ctrl@proj.iam.gserviceaccount.com"},
             )
 
-            # Removing revokes both unconditional and conditional bindings and
-            # prunes empty ones.
+            # Simulate GCP rewriting a deleted SA to deleted:serviceAccount:<email>?uid=...
+            # in BOTH an unconditional binding (shared with surviving fe SA) and
+            # an unrelated conditional binding, plus an orphaned cluster-5- binding,
+            # so _member_matches is verified independently of condition_title_prefix.
+            fake_policy.bindings[0]["members"].add(
+                "deleted:serviceAccount:ctrl@proj.iam.gserviceaccount.com?uid=999"
+            )
+            fake_policy.bindings.append(
+                {
+                    "role": "roles/storage.objectViewer",
+                    "members": {
+                        "serviceAccount:ctrl@proj.iam.gserviceaccount.com",
+                        "serviceAccount:other@proj.iam.gserviceaccount.com",
+                    },
+                    "condition": {
+                        "title": "unrelated-cond-title",
+                        "expression": 'resource.name == "projects/_/buckets/ctrl-bucket"',
+                    },
+                }
+            )
+            fake_policy.bindings.append(
+                {
+                    "role": "roles/storage.objectViewer",
+                    "members": {
+                        "serviceAccount:orphan@proj.iam.gserviceaccount.com"
+                    },
+                    "condition": {
+                        "title": "cluster-5-ctrl-read-only",
+                        "expression": 'resource.name == "projects/_/buckets/ctrl-bucket"',
+                    },
+                }
+            )
             mod.gcs_remove_bucket_acl(
                 "ctrl-bucket",
                 "serviceAccount:ctrl@proj.iam.gserviceaccount.com",
+                condition_title_prefix="cluster-5-",
             )
             self.assertFalse(
                 any(
-                    "serviceAccount:ctrl@proj.iam.gserviceaccount.com"
-                    in b["members"]
+                    "ctrl@proj.iam.gserviceaccount.com" in m
+                    for b in fake_policy.bindings
+                    for m in b["members"]
+                )
+            )
+            self.assertFalse(
+                any(
+                    (b.get("condition") or {}).get("title", "").startswith("cluster-5-")
                     for b in fake_policy.bindings
                 )
             )
-            self.assertEqual(len(fake_policy.bindings), 2)
+            # Surviving FE member in unconditional binding & other member in
+            # unrelated conditional binding must stay intact.
+            self.assertEqual(
+                fake_policy.bindings[0]["members"],
+                {"serviceAccount:fe@proj.iam.gserviceaccount.com"},
+            )
+            unrelated = [
+                b
+                for b in fake_policy.bindings
+                if (b.get("condition") or {}).get("title") == "unrelated-cond-title"
+            ]
+            self.assertEqual(len(unrelated), 1)
+            self.assertEqual(
+                unrelated[0]["members"],
+                {"serviceAccount:other@proj.iam.gserviceaccount.com"},
+            )
+            self.assertEqual(len(fake_policy.bindings), 3)
 
     def test_apply_service_account_permissions_scopes_and_deduplicates_gcs_and_c2(
         self,
@@ -1345,9 +1754,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
     def test_tf_ansible_and_teardown_hardening_configs(self):
         tf_text = TF_MAIN.read_text(encoding="utf-8")
-        self.assertIn('topic               = "${var.deployment_name}-c2resp"', tf_text)
+        self.assertNotIn('module "pubsub"', tf_text)
         self.assertIn("ghpcfe-c2-topic         = var.deployment_name,", tf_text)
-        self.assertIn("depends_on = [module.pubsub]", tf_text)
         tasks_text = C2_DAEMON_TASKS.read_text(encoding="utf-8")
         self.assertIn("dest: /usr/local/etc/ghpcfe_c2.yaml", tasks_text)
         self.assertIn("mode: '0640'", tasks_text)
@@ -1368,8 +1776,180 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("name: ghpcfe-install", common_text)
         self.assertIn("/opt/apps", common_text)
+        containers_tasks = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "containers"
+            / "tasks"
+            / "main.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/etc/enroot/enroot.conf.d/20-credentials.conf", containers_tasks)
+        self.assertIn("ENROOT_CONFIG_PATH /etc/enroot/config", containers_tasks)
+        self.assertIn("/etc/enroot/config/.credentials", containers_tasks)
+        self.assertIn("retries: 3", containers_tasks)
+        enroot_creds = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "containers"
+            / "templates"
+            / "enroot_credentials.j2"
+        ).read_text(encoding="utf-8")
+        self.assertIn("$(gcloud auth print-access-token)", enroot_creds)
+        spack_tasks = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "spack_install"
+            / "tasks"
+            / "main.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("owner: root", spack_tasks)
+        self.assertIn("follow: false", spack_tasks)
+        self.assertIn("become_user: ghpcfe-install", spack_tasks)
+        self.assertIn('HOME: "{{ spack_dir }}/var/spack"', spack_tasks)
+        spack_setup_tasks = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "spack_setup"
+            / "tasks"
+            / "main.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("follow: false", spack_setup_tasks)
+        self.assertIn("become_user: ghpcfe-install", spack_setup_tasks)
+        self.assertIn('HOME: "{{ spack_dir }}/var/spack"', spack_setup_tasks)
         teardown_text = (OFE_DIR / "teardown.sh").read_text(encoding="utf-8")
         self.assertIn("cleanup_c2_pubsub_resources", teardown_text)
+        self.assertIn("(cmd|resp)-cluster_", teardown_text)
+        self.assertIn("(c2resp-)?cluster_", teardown_text)
+
+    def test_destroy_terraform_falls_back_to_deterministic_sa_emails_and_prunes_conditions(
+        self,
+    ):
+        from .test_post_apply_state import clusterinfo
+
+        info = object.__new__(clusterinfo.ClusterInfo)
+        login_qs = mock.MagicMock()
+        empty_qs = mock.MagicMock()
+        empty_qs.__iter__.return_value = iter([])
+        login_qs.all.return_value = empty_qs
+        cluster_obj = mock.MagicMock()
+        cluster_obj.id = 12
+        cluster_obj.cloud_id = "myclus-deadbeef"
+        cluster_obj.project_id = "proj-x"
+        cluster_obj.controller_node = None
+        cluster_obj.login_nodes = login_qs
+        info.cluster = cluster_obj
+        info.config = {"server": {"gcs_bucket": "ctrl-bucket"}}
+        info.get_terraform_dir = lambda: Path("/tmp/fake-tf")
+        info._get_credentials_file = lambda: "/tmp/fake-creds.json"  # pylint: disable=protected-access
+        info._sweep_orphaned_compute_nodes = mock.MagicMock()  # pylint: disable=protected-access
+
+        cloud_info_mock = mock.MagicMock()
+        c2_mock = mock.MagicMock()
+        utils_mock = mock.MagicMock()
+        cluster_model_mock = mock.MagicMock()
+        cluster_model_mock.objects.get.return_value = cluster_obj
+        reg_model_mock = mock.MagicMock()
+        reg_model_mock.objects.filter.return_value = []
+
+        with mock.patch.object(
+            clusterinfo, "cloud_info", cloud_info_mock
+        ), mock.patch.object(
+            clusterinfo, "c2", c2_mock
+        ), mock.patch.object(
+            clusterinfo, "utils", utils_mock
+        ), mock.patch.object(
+            clusterinfo, "Cluster", cluster_model_mock
+        ), mock.patch.object(
+            clusterinfo, "ContainerRegistry", reg_model_mock
+        ):
+            info._destroy_terraform()  # pylint: disable=protected-access
+
+        expected_ctrl = "myclus-deadbeef-sa@proj-x.iam.gserviceaccount.com"
+        expected_lsa = "myclus-deadbeef-lsa@proj-x.iam.gserviceaccount.com"
+        self.assertEqual(cloud_info_mock.gcs_remove_bucket_acl.call_count, 2)
+        calls = cloud_info_mock.gcs_remove_bucket_acl.call_args_list
+        self.assertEqual(
+            {c.args[1] for c in calls},
+            {f"serviceAccount:{expected_ctrl}", f"serviceAccount:{expected_lsa}"},
+        )
+        self.assertTrue(
+            any(
+                c.kwargs.get("condition_title_prefix") == "cluster-12-"
+                for c in calls
+            )
+        )
+        c2_mock.delete_cluster_subscription.assert_called_once_with(
+            12, expected_ctrl
+        )
+
+        # Partial fallback: controller_node present, login_nodes empty (e.g.
+        # num_login_nodes == 0) still derives deterministic -lsa.
+        cloud_info_mock.reset_mock()
+        c2_mock.reset_mock()
+        cluster_obj.controller_node = mock.MagicMock(
+            service_account="custom-ctrl@proj-x.iam.gserviceaccount.com"
+        )
+        with mock.patch.object(
+            clusterinfo, "cloud_info", cloud_info_mock
+        ), mock.patch.object(
+            clusterinfo, "c2", c2_mock
+        ), mock.patch.object(
+            clusterinfo, "utils", utils_mock
+        ), mock.patch.object(
+            clusterinfo, "Cluster", cluster_model_mock
+        ), mock.patch.object(
+            clusterinfo, "ContainerRegistry", reg_model_mock
+        ):
+            info._destroy_terraform()  # pylint: disable=protected-access
+        self.assertEqual(
+            {c.args[1] for c in cloud_info_mock.gcs_remove_bucket_acl.call_args_list},
+            {
+                "serviceAccount:custom-ctrl@proj-x.iam.gserviceaccount.com",
+                f"serviceAccount:{expected_lsa}",
+            },
+        )
+        c2_mock.delete_cluster_subscription.assert_called_once_with(
+            12, "custom-ctrl@proj-x.iam.gserviceaccount.com"
+        )
+
+        # Empty SA branch: no node rows and no cloud_id still prunes cluster-12-
+        # conditional bindings from the control bucket.
+        cloud_info_mock.reset_mock()
+        c2_mock.reset_mock()
+        cluster_obj.controller_node = None
+        cluster_obj.cloud_id = ""
+        with mock.patch.object(
+            clusterinfo, "cloud_info", cloud_info_mock
+        ), mock.patch.object(
+            clusterinfo, "c2", c2_mock
+        ), mock.patch.object(
+            clusterinfo, "utils", utils_mock
+        ), mock.patch.object(
+            clusterinfo, "Cluster", cluster_model_mock
+        ), mock.patch.object(
+            clusterinfo, "ContainerRegistry", reg_model_mock
+        ):
+            info._destroy_terraform()  # pylint: disable=protected-access
+        cloud_info_mock.gcs_remove_bucket_acl.assert_called_once_with(
+            "ctrl-bucket", condition_title_prefix="cluster-12-"
+        )
+        c2_mock.delete_cluster_subscription.assert_called_once_with(12, None)
 
 
 if __name__ == "__main__":

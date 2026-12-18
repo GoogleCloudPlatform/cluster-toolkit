@@ -18,8 +18,9 @@
     path: "{{ spack_dir }}"
     owner: root
     group: root
+    follow: false
     state: directory
-    mode: 0755
+    mode: '0755'
 
 - name: Clone Spack
   ansible.builtin.git:
@@ -28,14 +29,40 @@
     version: v0.21.0
     depth: 1
 
+- name: Keep Spack code tree root-owned and grant ghpcfe-install writable data dirs
+  ansible.builtin.file:
+    path: "{{ spack_dir }}/{{ item }}"
+    owner: ghpcfe-install
+    group: ghpcfe-install
+    follow: false
+    recurse: true
+    state: directory
+    mode: '0755'
+  loop:
+  - opt
+  - var
+  - etc
+  - share/spack/modules
+  - share/spack/lmod
+
 - name: Apply Global Spack configurations
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add config:db_lock_timeout:30"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
   when: True
 
 - name: Init Spack DB
   ansible.builtin.command: "{{ spack_dir }}/bin/spack reindex"
   args:
     creates: "{{ spack_dir }}/opt/spack/.spack-db/index.json"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
 
 - name: Determine Slurm version
   ansible.builtin.shell:
@@ -49,7 +76,7 @@
 - name: Write Slurm Package file
   ansible.builtin.copy:
     dest: /tmp/spack_pkg.yml
-    mode: 0644
+    mode: '0644'
     content: |
       packages:
         slurm:
@@ -59,6 +86,11 @@
           buildable: false
 - name: Spack import Slurm
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add -f /tmp/spack_pkg.yml"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
   when: True
 - name: Remove temporary file
   ansible.builtin.file:
@@ -67,20 +99,27 @@
 
 - name: Set MPI provider preferences
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add 'packages:all:providers:mpi:[intel-mpi,intel-oneapi-mpi,openmpi,mpich]'"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
   when: True
 
 - name: Set OpenMPI default options
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add packages:openmpi:variants:'+pmi +legacylaunchers schedulers=slurm fabrics=auto'"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
   when: True
 
 - name: Set MPICH default options
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add packages:mpich:variants:'+slurm netmod=tcp'"
+  become: true
+  become_method: sudo
+  become_user: ghpcfe-install
+  environment:
+    HOME: "{{ spack_dir }}/var/spack"
   when: True
-
-- name: Grant ghpcfe-install ownership of Spack directory
-  ansible.builtin.file:
-    path: "{{ spack_dir }}"
-    owner: ghpcfe-install
-    group: ghpcfe-install
-    recurse: true
-    state: directory
