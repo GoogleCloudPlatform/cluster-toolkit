@@ -168,6 +168,12 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
         def topic_path(self, project, topic):
             return f"projects/{project}/topics/{topic}"
 
+        def get_topic(self, request):
+            name = request["topic"]
+            if name not in broker.topics:
+                raise _NotFound(name)
+            return types.SimpleNamespace(name=name)
+
         def create_topic(self, request):
             name = request["name"]
             if name in broker.topics:
@@ -550,7 +556,13 @@ class C2PubSubIsolationTests(unittest.TestCase):
             "filter": "NOT attributes:target",
         }
         c2_mod, _ = _load_c2_module(broker, self.config)
-        c2_mod.startup()
+        # Startup must migrate c2resp onto the new response topic and warn
+        # loudly while the legacy shared topic still exists.
+        with self.assertLogs(c2_mod.logger, level="CRITICAL") as cm:
+            c2_mod.startup()
+        self.assertTrue(
+            any("Legacy shared C2 Pub/Sub topic" in msg for msg in cm.output)
+        )
         self.assertEqual(
             broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp"][
                 "topic"
@@ -1050,6 +1062,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "- pubsub.admin",
             "- iam.serviceAccountAdmin",
             "- resourcemanager.projectIamAdmin",
+            "- storage.objectAdmin",
         ):
             self.assertNotIn(forbidden_role, text)
 
@@ -1221,13 +1234,26 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 }
             )
 
-        # 3 GCS ACL calls: objectViewer + IAM-conditioned objectAdmin for
-        # controller, plus 1 deduplicated objectViewer for login/compute.
+        # 3 GCS ACL calls: IAM-conditioned objectViewer + objectAdmin for
+        # controller, plus 1 deduplicated IAM-conditioned objectViewer for
+        # login/compute (strictly bootstrap_ + ansible_setup, never webserver/*).
         self.assertEqual(cloud_info_mock.gcs_apply_bucket_acl.call_count, 3)
         cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
             "ctrl-bucket",
             "serviceAccount:ctrl@proj-a.iam.gserviceaccount.com",
             permission="roles/storage.objectViewer",
+            condition={
+                "title": "cluster-5-ctrl-read-only",
+                "description": (
+                    "Restrict controller control-bucket reads to "
+                    "clusters/5/ and clusters/ansible_setup/"
+                ),
+                "expression": (
+                    'resource.name == "projects/_/buckets/ctrl-bucket" '
+                    '|| resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/5/") '
+                    '|| resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/ansible_setup/")'
+                ),
+            },
         )
         cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
             "ctrl-bucket",
@@ -1243,6 +1269,18 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "ctrl-bucket",
             "serviceAccount:login@proj-a.iam.gserviceaccount.com",
             permission="roles/storage.objectViewer",
+            condition={
+                "title": "cluster-5-node-bootstrap-read",
+                "description": (
+                    "Restrict node control-bucket reads to "
+                    "clusters/5/bootstrap_ and clusters/ansible_setup/"
+                ),
+                "expression": (
+                    'resource.name == "projects/_/buckets/ctrl-bucket" '
+                    '|| resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/5/bootstrap_") '
+                    '|| resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/ansible_setup/")'
+                ),
+            },
         )
         c2_mock.add_cluster_subscription_service_account.assert_called_once_with(
             5, "ctrl@proj-a.iam.gserviceaccount.com"

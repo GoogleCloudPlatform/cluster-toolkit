@@ -71,6 +71,6 @@ For example, if the Frontend is in GCP Project `Alpha`, the C2 Topic will also b
 
 ## Data Storage
 
-Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time. Each cluster controller's Service Account is granted `roles/storage.objectViewer` on the control bucket (to fetch bootstrap and Ansible files) plus an IAM-conditioned `roles/storage.objectAdmin` binding restricted strictly to its own `clusters/<cluster_id>/` prefix. Login and compute Service Accounts receive `roles/storage.objectViewer` only.
+Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time. Each cluster controller's Service Account is granted IAM-conditioned `roles/storage.objectViewer` limited to `clusters/<cluster_id>/` and `clusters/ansible_setup/` plus IAM-conditioned `roles/storage.objectAdmin` restricted strictly to its own `clusters/<cluster_id>/` prefix (with bucket-level listing so `gcloud storage cp --recursive` works without allowing reads outside those prefixes). Login and compute Service Accounts receive IAM-conditioned `roles/storage.objectViewer` limited strictly to `clusters/<cluster_id>/bootstrap_` and `clusters/ansible_setup/` — they cannot read `webserver/*`, other clusters' artifacts, or job/controller logs.
 
 The Frontend webserver displays log files from the GCS bucket.

@@ -262,7 +262,31 @@ class _C2State:
         self._streaming_pull_future = self.sub_client.subscribe(
             sub_path, callback=_c2_response_callback
         )
+        self._warn_if_legacy_topic_exists()
         # TODO: Currently no clean shutdown method
+
+    def _warn_if_legacy_topic_exists(self):
+        legacy_topic_path = self.pub_client.topic_path(
+            self._project_id, self._topic
+        )
+        try:
+            self.pub_client.get_topic(request={"topic": legacy_topic_path})
+        except NotFound:
+            return
+        except Exception as err:  # pylint: disable=broad-except
+            logger.warning(
+                "Could not check for legacy C2 topic %s: %s",
+                legacy_topic_path,
+                err,
+            )
+            return
+        logger.critical(
+            "Legacy shared C2 Pub/Sub topic %s still exists. Delete this "
+            "topic and migrate existing clusters per "
+            "docs/ClusterCommandControl.md so legacy cluster service accounts "
+            "cannot publish to a shared command topic.",
+            legacy_topic_path,
+        )
 
     def get_subscription_path(self, sub_id):
         sub_id = f"{self._topic}-{sub_id}"

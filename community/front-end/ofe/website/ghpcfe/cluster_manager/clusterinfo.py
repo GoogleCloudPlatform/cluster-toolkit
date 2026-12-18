@@ -595,18 +595,38 @@ class ClusterInfo:
         return service_accounts
 
     def _apply_service_account_permissions(self, service_accounts):
-        # Controller gets read-only access to the control bucket (for bootstrap
-        # and clusters/ansible_setup/) plus IAM-conditioned write access scoped
-        # strictly to its own clusters/<cluster_id>/ prefix. Login and compute
-        # nodes get read-only access only.
+        # Controller gets IAM-conditioned read access limited to its own
+        # clusters/<cluster_id>/ prefix and shared clusters/ansible_setup/, plus
+        # IAM-conditioned write access strictly to clusters/<cluster_id>/.
+        # Login and compute nodes get IAM-conditioned read access strictly to
+        # their own bootstrap scripts and shared clusters/ansible_setup/ (never
+        # webserver/* or other clusters' logs/jobs). Including the bucket
+        # resource name allows storage.objects.list for gcloud storage cp -r
+        # without permitting storage.objects.get outside the allowed prefixes.
         bucket = self.config["server"]["gcs_bucket"]
+        bucket_res = f"projects/_/buckets/{bucket}"
         controller_sa = service_accounts.get("controller")
         if controller_sa:
             controller_member = f"serviceAccount:{controller_sa}"
+            controller_read_condition = {
+                "title": f"cluster-{self.cluster.id}-ctrl-read-only",
+                "description": (
+                    f"Restrict controller control-bucket reads to "
+                    f"clusters/{self.cluster.id}/ and clusters/ansible_setup/"
+                ),
+                "expression": (
+                    f'resource.name == "{bucket_res}" '
+                    f'|| resource.name.startsWith("{bucket_res}'
+                    f'/objects/clusters/{self.cluster.id}/") '
+                    f'|| resource.name.startsWith("{bucket_res}'
+                    f'/objects/clusters/ansible_setup/")'
+                ),
+            }
             cloud_info.gcs_apply_bucket_acl(
                 bucket,
                 controller_member,
                 permission="roles/storage.objectViewer",
+                condition=controller_read_condition,
             )
             cluster_prefix_condition = {
                 "title": f"cluster-{self.cluster.id}-prefix-only",
@@ -614,7 +634,7 @@ class ClusterInfo:
                     f"Restrict control-bucket writes to clusters/{self.cluster.id}/"
                 ),
                 "expression": (
-                    f'resource.name.startsWith("projects/_/buckets/{bucket}'
+                    f'resource.name.startsWith("{bucket_res}'
                     f'/objects/clusters/{self.cluster.id}/")'
                 ),
             }
@@ -624,6 +644,21 @@ class ClusterInfo:
                 permission="roles/storage.objectAdmin",
                 condition=cluster_prefix_condition,
             )
+        node_read_condition = {
+            "title": f"cluster-{self.cluster.id}-node-bootstrap-read",
+            "description": (
+                f"Restrict node control-bucket reads to "
+                f"clusters/{self.cluster.id}/bootstrap_ and "
+                f"clusters/ansible_setup/"
+            ),
+            "expression": (
+                f'resource.name == "{bucket_res}" '
+                f'|| resource.name.startsWith("{bucket_res}'
+                f'/objects/clusters/{self.cluster.id}/bootstrap_") '
+                f'|| resource.name.startsWith("{bucket_res}'
+                f'/objects/clusters/ansible_setup/")'
+            ),
+        }
         applied_sas = {controller_sa} if controller_sa else set()
         for role, sa in service_accounts.items():
             if role == "controller" or not sa or sa in applied_sas:
@@ -632,6 +667,7 @@ class ClusterInfo:
                 bucket,
                 f"serviceAccount:{sa}",
                 permission="roles/storage.objectViewer",
+                condition=node_read_condition,
             )
             applied_sas.add(sa)
 
