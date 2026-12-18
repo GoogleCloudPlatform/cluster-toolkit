@@ -393,7 +393,7 @@ func matchesAnyNodePool(name string, nodePools []string) bool {
 
 // attachedPoolAccelerator resolves the attached accelerator type and per-node count from
 // cluster node pool metadata when a job targets an attached-GPU pool (e.g. n1-standard-8 + nvidia-tesla-t4).
-// When nodePools is non-empty, only those named pools are considered; otherwise active pools
+// When nodePools is non-empty, only those named pools are considered. Among matching pools, active pools
 // (node count > 0) are preferred over zero-node pools.
 func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string, nodePools []string) (string, int, bool) {
 	filterMachine := machineType

@@ -96,11 +96,14 @@ type resourcePolicyCacheEntry struct {
 
 // clusterState holds GKE cluster metadata loaded by Initialize for the active cluster.
 type clusterState struct {
-	projectID    string
-	clusterZones []string
-	clusterDesc  gkeCluster
-	napEnabled   bool
-	napLimits    map[string]int64
+	clusterName       string
+	location          string
+	requestedLocation string
+	projectID         string
+	clusterZones      []string
+	clusterDesc       gkeCluster
+	napEnabled        bool
+	napLimits         map[string]int64
 }
 
 // clusterAPICaches holds cluster- and context-scoped API discovery and read caches reset when

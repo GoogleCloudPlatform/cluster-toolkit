@@ -77,8 +77,32 @@ func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
 	g.clusterAPICaches = newClusterAPICaches()
 }
 
+func sameClusterTarget(stored, want string) bool {
+	stored, want = strings.TrimSpace(stored), strings.TrimSpace(want)
+	return stored == "" || want == "" || strings.EqualFold(stored, want)
+}
+
+func (cs clusterState) matchesClusterTarget(clusterName, location, projectID string) bool {
+	if !sameClusterTarget(cmp.Or(cs.clusterName, cs.clusterDesc.Name), clusterName) ||
+		!sameClusterTarget(cs.projectID, projectID) {
+		return false
+	}
+	wantLoc := strings.TrimSpace(location)
+	storedLoc := cmp.Or(strings.TrimSpace(cs.location), strings.TrimSpace(cs.clusterDesc.Location))
+	reqLoc := strings.TrimSpace(cs.requestedLocation)
+	if wantLoc == "" || (storedLoc == "" && reqLoc == "") {
+		return true
+	}
+	return strings.EqualFold(storedLoc, wantLoc) || strings.EqualFold(reqLoc, wantLoc)
+}
+
+func (g *GKEOrchestrator) clearClusterStateIfMismatched(clusterName, location, projectID string) {
+	if !g.matchesClusterTarget(clusterName, location, projectID) {
+		g.clusterState = clusterState{}
+	}
+}
+
 func (g *GKEOrchestrator) resetSubmissionSession() {
-	g.clusterState = clusterState{}
 	g.submissionSession = newSubmissionSession()
 	g.client.ResetSubmissionState()
 }
@@ -92,6 +116,7 @@ func (g *GKEOrchestrator) SubmitJob(job orchestrator.JobDefinition) error {
 	job.CPURequest = strings.TrimSpace(job.CPURequest)
 	job.MemoryRequest = strings.TrimSpace(job.MemoryRequest)
 	g.client.Namespace = job.GKENamespace
+	g.clearClusterStateIfMismatched(job.ClusterName, job.ClusterLocation, job.ProjectID)
 	g.resetSubmissionSession()
 	logging.Info("Starting gcluster job submit workflow...")
 	g.client.CustomTemplatesPath = job.GkeCustomTemplatesPath

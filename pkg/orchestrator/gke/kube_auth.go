@@ -691,6 +691,7 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
 func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
+	g.clearClusterStateIfMismatched(clusterName, clusterLocation, projectID)
 	g.resetClusterContextCaches()
 	g.client.SetContext("")
 	defer func() {

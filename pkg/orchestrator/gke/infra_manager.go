@@ -151,11 +151,14 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 	}
 
 	g.clusterState = clusterState{
-		projectID:    projectID,
-		clusterZones: clusterDesc.Locations,
-		clusterDesc:  clusterDesc,
-		napEnabled:   clusterDesc.Autoscaling.EnableNodeAutoprovisioning,
-		napLimits:    parseNAPLimits(clusterDesc.Autoscaling),
+		clusterName:       clusterName,
+		location:          resolvedLocation,
+		requestedLocation: location,
+		projectID:         projectID,
+		clusterZones:      clusterDesc.Locations,
+		clusterDesc:       clusterDesc,
+		napEnabled:        clusterDesc.Autoscaling.EnableNodeAutoprovisioning,
+		napLimits:         parseNAPLimits(clusterDesc.Autoscaling),
 	}
 
 	return resolvedLocation, nil

@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	compute "google.golang.org/api/compute/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -3213,8 +3214,8 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	orc.resetSubmissionSession()
 
 	assertSubmissionSessionCleared(t, orc)
-	if !reflect.DeepEqual(orc.clusterState, clusterState{}) {
-		t.Errorf("resetSubmissionSession left clusterState = %+v, want zero value", orc.clusterState)
+	if orc.projectID != "proj-a" || orc.clusterDesc.Name != "cluster-a" || !orc.napEnabled {
+		t.Errorf("resetSubmissionSession unexpectedly cleared same-cluster clusterState: %+v", orc.clusterState)
 	}
 	if orc.sm != nil {
 		t.Errorf("resetSubmissionSession left sm = %v, want nil", orc.sm)
@@ -3224,10 +3225,102 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	}
 }
 
+func TestInitializeThenSubmitJob_PreservesClusterState(t *testing.T) {
+	t.Parallel()
+	clusterJSON := `{
+		"name": "my-cluster",
+		"location": "us-central1",
+		"locations": ["us-central1-a", "us-central1-b"],
+		"autoscaling": {
+			"enableNodeAutoprovisioning": true,
+			"resourceLimits": [{"resourceType": "cpu", "maximum": "64"}]
+		},
+		"nodePools": [
+			{
+				"name": "gpu-pool",
+				"initialNodeCount": 2,
+				"config": {
+					"machineType": "n1-standard-8",
+					"accelerators": [{"acceleratorType": "nvidia-tesla-t4", "acceleratorCount": "2"}]
+				}
+			}
+		]
+	}`
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud container clusters describe my-cluster --location us-central1-a --project my-project --format=json": {{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found."}},
+		"gcloud container clusters describe my-cluster --location us-central1 --project my-project --format=json":   {{ExitCode: 0, Stdout: clusterJSON}},
+		"gcloud container clusters get-credentials my-cluster --location us-central1 --project my-project":          {{ExitCode: 0}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.clusterDescriber = nil
+	orc.machineTypeClient = &countingMachineTypeClient{
+		lookup: func(project, _, mt string) (*compute.MachineType, error) {
+			if project != "my-project" {
+				t.Errorf("getMachineType called with project=%q, want %q", project, "my-project")
+			}
+			return &compute.MachineType{Name: mt, GuestCpus: 8, MemoryMb: 30720}, nil
+		},
+	}
+
+	resolvedLoc, err := orc.Initialize("my-cluster", "us-central1-a", "my-project")
+	if err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+	if resolvedLoc != "us-central1" {
+		t.Fatalf("Initialize() resolvedLoc = %q, want %q", resolvedLoc, "us-central1")
+	}
+
+	manifestPath := filepath.Join(t.TempDir(), "manifest.yaml")
+	err = orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName:    "t4-job",
+		ClusterName:     "my-cluster",
+		ClusterLocation: resolvedLoc,
+		ProjectID:       "my-project",
+		ImageName:       "busybox",
+		CommandToRun:    "echo ok",
+		ComputeType:     "nvidia-tesla-t4",
+		NodesPerSlice:   1,
+		DryRunManifest:  manifestPath,
+	})
+	if err != nil {
+		t.Fatalf("SubmitJob() after Initialize() error = %v", err)
+	}
+	if orc.projectID != "my-project" || !orc.napEnabled || len(orc.clusterDesc.NodePools) != 1 {
+		t.Fatalf("SubmitJob() cleared same-cluster clusterState: %+v", orc.clusterState)
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("ReadFile(manifest) error = %v", err)
+	}
+	manifest := string(raw)
+	for _, want := range []string{`nvidia.com/gpu: "2"`, "cloud.google.com/gke-accelerator: nvidia-tesla-t4"} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest missing %q:\n%s", want, manifest)
+		}
+	}
+
+	// Requested zone matches the regional fallback initialized above; a different region or project clears clusterState.
+	matchCases := []struct {
+		loc, proj string
+		want      bool
+	}{
+		{"us-central1-a", "my-project", true},
+		{"us-east1-b", "my-project", false},
+		{"us-central1", "other-project", false},
+	}
+	for _, mc := range matchCases {
+		if got := orc.matchesClusterTarget("my-cluster", mc.loc, mc.proj); got != mc.want {
+			t.Errorf("matchesClusterTarget(my-cluster, %q, %q) = %v, want %v", mc.loc, mc.proj, got, mc.want)
+		}
+	}
+}
+
 func TestSubmitJob_SPSReuseClearsPriorClusterState(t *testing.T) {
 	t.Parallel()
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.clusterState = clusterState{
+		clusterName:  "cluster-a",
+		location:     "us-central1-a",
 		projectID:    "cluster-a-project",
 		clusterZones: []string{"us-central1-a"},
 		clusterDesc:  gkeCluster{Name: "cluster-a", Location: "us-central1-a"},
@@ -3235,7 +3328,7 @@ func TestSubmitJob_SPSReuseClearsPriorClusterState(t *testing.T) {
 		napLimits:    map[string]int64{"cpu": 128},
 	}
 
-	// SPS submits skip Initialize, so SubmitJob must clear prior clusterState before runSPSWorkload runs.
+	// SPS submits on a different cluster skip Initialize, so SubmitJob must clear prior clusterState before runSPSWorkload runs.
 	_ = orc.SubmitJob(orchestrator.JobDefinition{
 		WorkloadName:    "sps-client-job",
 		ClusterName:     "cluster-b",
