@@ -156,11 +156,12 @@ onto the updated `pr-skills-live-eval.yaml`.
 **Community PR safety workflow and mixed-PR `/gcbrun` check:**
 
 - `PR-skills-safety-audit` uses an inline Terraform `build {}` block matching
-  all PR branches (`branch = ".*"`). It fetches trusted `tools/run_eval.py` and
-  `tools/skills_eval/` from `origin/develop` via `git archive`, diffs against
-  `origin/$BASE_BRANCH` (defaulting to `develop`), and reads PR skill files
-  strictly via `git archive HEAD` without executing PR-HEAD YAML, Python,
-  Makefile, or Go code.
+  all PR branches (`branch = ".*"`). It unshallows the PR `HEAD` commit,
+  fetches trusted `tools/run_eval.py` and `tools/skills_eval/` from
+  `origin/${_TRUSTED_BRANCH}` (`develop`) via `git archive`, diffs against
+  `origin/${_BASE_BRANCH}` (defaulting to `_TRUSTED_BRANCH`), and reads PR
+  skill files strictly via `git archive HEAD` without executing PR-HEAD YAML,
+  Python, Makefile, or Go code.
 - `PR-community-skills-live-eval` is approval-gated (`approval_required = true`)
   and tests only directly modified community skills (`_SKILL_SCOPE = "community"`).
   Wait until `PR-skills-safety-audit` passes and review the PR diff (including

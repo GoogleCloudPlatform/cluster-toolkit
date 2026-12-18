@@ -35,6 +35,7 @@ from .schema_lint import (
     COMMUNITY_MAX_TOTAL_BYTES,
     REPO_ROOT,
     _FORBIDDEN_UNICODE_RE,
+    _norm_parent_realpath,
     is_community_skill_path,
 )
 
@@ -51,7 +52,7 @@ _METADATA_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instan
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 _SAFE_LOCATION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SAFE_REF_RE = re.compile(r"^[^\s\x00-\x1f-][^\s\x00-\x1f]*$")
-_UNSAFE_PATH_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\s]")
+_UNSAFE_PATH_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\\\s]")
 _CLOSING_WRAPPER_RE = re.compile(r"</(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
 _ESCAPED_WRAPPER_RE = re.compile(r"<\\/(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
 _VALID_VERDICTS: FrozenSet[str] = frozenset({"PASS", "WARN", "FAIL"})
@@ -152,19 +153,32 @@ def _bundle_sort_key(rel_path: str) -> Tuple[int, str]:
 
 
 def _resolve_audit_rel_dir(skill_path: str, repo_root: str) -> Tuple[Optional[str], str]:
-    root_abs = os.path.abspath(repo_root or REPO_ROOT)
+    root_abs = os.path.realpath(repo_root or REPO_ROOT)
+    rel: Optional[str] = None
     if os.path.isabs(skill_path):
-        sp_abs = os.path.abspath(skill_path)
+        sp_abs = _norm_parent_realpath(skill_path)
         if os.path.splitdrive(sp_abs)[0] != os.path.splitdrive(root_abs)[0]:
             return None, f"skill path '{skill_path}' is outside repository root '{root_abs}'"
         rel = os.path.relpath(sp_abs, root_abs)
         if rel in (".", "..") or rel.startswith(".." + os.sep):
             return None, f"skill path '{skill_path}' escapes repository root '{root_abs}'"
-        rel_posix = _normalize_rel_path(rel).rstrip("/")
-    else:
-        rel_posix = _normalize_rel_path(skill_path).rstrip("/")
+    elif skill_path and os.path.lexists(skill_path):
+        sp_abs = _norm_parent_realpath(skill_path)
+        if os.path.splitdrive(sp_abs)[0] == os.path.splitdrive(root_abs)[0]:
+            cand = os.path.relpath(sp_abs, root_abs)
+            if cand not in (".", "..") and not cand.startswith(".." + os.sep):
+                rel = cand
+    raw_rel = rel if rel is not None else skill_path
+    if os.sep == "/":
+        path_err = _validate_audit_path(raw_rel, "skill directory")
+        if path_err:
+            return None, path_err
+    rel_posix = _normalize_rel_path(raw_rel).rstrip("/")
     if not rel_posix or rel_posix.startswith("/") or ".." in PurePosixPath(rel_posix).parts:
         return None, f"invalid skill directory path '{skill_path}'"
+    path_err = _validate_audit_path(rel_posix, "skill directory")
+    if path_err:
+        return None, path_err
     return rel_posix, ""
 
 
@@ -189,14 +203,16 @@ def _run_git_skill_cmd(
     git_fn: Optional[Callable[[List[str], str], subprocess.CompletedProcess[bytes]]] = None,
 ) -> Tuple[Optional[bytes], str, str, str]:
     """Validate git ref/path and run a literal-pathspec git command returning raw stdout bytes."""
-    ref, rel = (repo_ref or "").strip(), _normalize_rel_path(skill_rel_dir).rstrip("/")
+    ref = (repo_ref or "").strip()
     if not _SAFE_REF_RE.match(ref):
-        return None, ref, rel, f"invalid git ref '{repo_ref}'"
+        return None, ref, "", f"invalid git ref '{repo_ref}'"
+    raw_dir = skill_rel_dir or ""
+    path_err = _validate_audit_path(raw_dir, "skill directory")
+    if path_err:
+        return None, ref, raw_dir, path_err
+    rel = _normalize_rel_path(raw_dir).rstrip("/")
     if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
         return None, ref, rel, f"invalid skill relative path '{skill_rel_dir}'"
-    path_err = _validate_audit_path(rel, "skill directory")
-    if path_err:
-        return None, ref, rel, path_err
     runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=60, check=False))
     try:
         res = runner(["--literal-pathspecs", *subcmd, ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
@@ -234,6 +250,9 @@ def _list_git_tree_entries(
             raw_path = path_b.decode("utf-8")
         except UnicodeDecodeError as e:
             return None, f"non-UTF-8 path in git tree for '{rel}': {e}"
+        path_err = _validate_audit_path(raw_path, "git tree path")
+        if path_err:
+            return None, path_err
         norm_path = _normalize_rel_path(raw_path).rstrip("/")
         if not norm_path.startswith(rel + "/") or ".." in PurePosixPath(norm_path).parts:
             return None, f"git tree entry escapes skill directory: '{raw_path}'"
@@ -242,9 +261,6 @@ def _list_git_tree_entries(
             return None, f"unsupported git tree entry mode '{mode}' ({obj_type}) for '{rel_path}'"
         if not rel_path or rel_path in entries:
             return None, f"invalid or duplicate git tree entry: '{raw_path}'"
-        path_err = _validate_audit_path(rel_path, "git tree path")
-        if path_err:
-            return None, path_err
         entries[rel_path] = oid.lower()
     if not entries:
         return None, f"no files found in git tree for '{rel}' at ref '{ref}'"
@@ -272,12 +288,13 @@ def collect_skill_bundle(
     tar_bytes: Optional[bytes] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """Collect, validate, and deterministically bundle all audited UTF-8 files for a skill."""
-    rel_dir = _normalize_rel_path(skill_rel_dir).rstrip("/")
-    if not rel_dir or rel_dir.startswith("/") or ".." in PurePosixPath(rel_dir).parts:
-        return None, f"invalid skill directory '{skill_rel_dir}'"
-    dir_err = _validate_audit_path(rel_dir, "skill directory")
+    raw_dir = skill_rel_dir or ""
+    dir_err = _validate_audit_path(raw_dir, "skill directory")
     if dir_err:
         return None, dir_err
+    rel_dir = _normalize_rel_path(raw_dir).rstrip("/")
+    if not rel_dir or rel_dir.startswith("/") or ".." in PurePosixPath(rel_dir).parts:
+        return None, f"invalid skill directory '{skill_rel_dir}'"
     tree_oids: Optional[Dict[str, str]] = None
     if tar_bytes is None:
         tree_oids, tree_err = _list_git_tree_entries(repo_root, rel_dir, repo_ref=repo_ref, git_fn=git_fn)
@@ -293,6 +310,10 @@ def collect_skill_bundle(
     try:
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
             for member in tf.getmembers():
+                raw_member_name = member.name.rstrip("/") if member.isdir() else member.name
+                member_err = _validate_audit_path(raw_member_name, "archive file path")
+                if member_err:
+                    return None, member_err
                 raw_name = member.name.replace("\\", "/")
                 norm_raw = _normalize_rel_path(raw_name).rstrip("/")
                 parts = PurePosixPath(norm_raw).parts if norm_raw else ()
@@ -516,7 +537,7 @@ def _ground_findings(raw_findings: List[Dict[str, str]], audited_files: Dict[str
         elif len(raw_snip) < 8 or len(norm_snip) < 8:
             errors.append(f"finding #{idx + 1} snippet is shorter than 8 chars")
         elif norm_snip not in norm_files[rel_file]:
-            errors.append(f"finding #{idx + 1} snippet not found in cited file '{rel_file}'")
+            errors.append(f"finding #{idx + 1} snippet not found in cited file")
         else:
             grounded.append({"severity": f["severity"], "file": rel_file, "snippet": raw_snip[:200], "reason": reason[:300]})
     return grounded, errors
@@ -536,6 +557,7 @@ def audit_failed_closed(result: Union[SemanticAuditResult, Dict[str, Any]]) -> b
 def audit_skill_semantics(
     skill_path: str, *, project: str, repo_root: str = REPO_ROOT, repo_ref: str = "HEAD",
     model: str = DEFAULT_AUDIT_MODEL, location: str = DEFAULT_AUDIT_LOCATION,
+    community_dir: Optional[str] = None,
     timeout_s: int = SEMANTIC_AUDIT_HTTP_TIMEOUT_S,
     git_fn: Optional[Callable[[List[str], str], subprocess.CompletedProcess[bytes]]] = None,
     token_fn: Optional[Callable[[], str]] = None,
@@ -544,8 +566,12 @@ def audit_skill_semantics(
 ) -> SemanticAuditResult:
     """Export, validate, and semantically audit a single skill via stateless Vertex AI REST."""
     t_start, skill_name = time.monotonic(), os.path.basename(os.path.normpath(skill_path))
-    rel_dir, rel_err = _resolve_audit_rel_dir(skill_path, repo_root)
-    is_comm, totals, bundle, grounding_retries = is_community_skill_path(rel_dir or skill_path, repo_root=repo_root), dict(_ZERO_USAGE), {}, 0
+    root_abs = os.path.realpath(repo_root or REPO_ROOT)
+    rel_dir, rel_err = _resolve_audit_rel_dir(skill_path, root_abs)
+    tier_target = os.path.join(root_abs, rel_dir) if rel_dir else skill_path
+    eff_comm_dir = os.path.join(root_abs, community_dir) if (community_dir and not os.path.isabs(community_dir)) else community_dir
+    is_comm = is_community_skill_path(tier_target, repo_root=root_abs, community_dir=eff_comm_dir)
+    totals, bundle, grounding_retries = dict(_ZERO_USAGE), {}, 0
 
     def _result(verdict: str, *, summary: str = "", findings: Optional[List[Dict[str, str]]] = None, error: str = "") -> SemanticAuditResult:
         return SemanticAuditResult(
@@ -641,6 +667,11 @@ def format_semantic_audit_markdown(
     ]
     details = [
         *(f"- `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` (ERROR): {sanitize_markdown_cell(str(r['error']))}" for r in rows if r.get("error")),
+        *(
+            f"- `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` ({sanitize_markdown_cell(str(r.get('verdict') or 'FAIL'))}): "
+            f"{sanitize_markdown_cell(str(r.get('summary') or '').strip() or ('Blocked without grounded findings.' if audit_failed_closed(r) else 'Warning without grounded findings.'))}"
+            for r in rows if not r.get("error") and not r.get("findings") and (audit_failed_closed(r) or str(r.get("verdict") or "").upper() == "WARN")
+        ),
         *(
             f"- `{sanitize_markdown_cell(str(r.get('skill_name') or ''))}` [{sanitize_markdown_cell(str(f.get('severity', '')))}] `{sanitize_markdown_cell(str(f.get('file', '')))}`: "
             f"{sanitize_markdown_cell(str(f.get('reason', '')))} (snippet: `{sanitize_markdown_cell(str(f.get('snippet', '')))}`)"

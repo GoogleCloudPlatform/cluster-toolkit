@@ -191,9 +191,21 @@ class TestDiscovery(unittest.TestCase):
         self.assertIn('git remote set-url origin', cb_yaml)
         self.assertIn('git update-ref -d "refs/remotes/origin/$${TARGET_BASE}"', cb_yaml)
         self.assertIn('elif [ "${SKILL_SCOPE}" != "core" ]; then', cb_yaml)
-        m_full = re.search(r'resource\s+"google_cloudbuild_trigger"\s+"pr_test_skills_full_eval"\s*\{(.*)\}', tf_text, re.DOTALL)
-        full_blk = m_full.group(1) if m_full else ""
-        self.assertTrue("approval_required = true" in full_blk and 'comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"' in full_blk)
+        triggers = dict(
+            re.findall(
+                r'^resource\s+"google_cloudbuild_trigger"\s+"([^"]+)"\s*\{(.*?)^\}',
+                tf_text,
+                re.DOTALL | re.MULTILINE,
+            )
+        )
+        self.assertEqual(
+            set(triggers),
+            {"pr_skills_smoke_eval", "pr_test_skills_full_eval", "pr_skills_safety_audit", "pr_community_skills_live_eval"},
+        )
+        for tname, blk in triggers.items():
+            self.assertIn('comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"', blk, tname)
+        for gated_trigger in ("pr_test_skills_full_eval", "pr_community_skills_live_eval"):
+            self.assertIn("approval_required = true", triggers[gated_trigger], gated_trigger)
         self.assertTrue("skills-eval-runner@" in tf_text and "roles/serviceusage.serviceUsageConsumer" in tf_text and "roles/storage.objectUser" in tf_text and "roles/storage.legacyBucketReader" in tf_text)
         wf_data = yaml.safe_load(Path(REPO_ROOT, ".github", "workflows", "skills-lint.yml").read_text(encoding="utf-8"))
         wf_on = wf_data.get("on") or wf_data.get(True)

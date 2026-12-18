@@ -142,7 +142,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
     timeout     = "900s"
 
     substitutions = {
-      _BASE_BRANCH    = "develop"
+      _TRUSTED_BRANCH = "develop"
       _AUDIT_MODEL    = "gemini-3.1-pro-preview"
       _AUDIT_LOCATION = "global"
     }
@@ -157,8 +157,9 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
       name = "us-central1-docker.pkg.dev/${var.project_id}/hpc-toolkit-repo/test-runner:latest"
       env = [
         "PROJECT_ID=$PROJECT_ID",
-        "BASE_BRANCH=$BASE_BRANCH",
+        "COMMIT_SHA=$COMMIT_SHA",
         "_BASE_BRANCH=$_BASE_BRANCH",
+        "_TRUSTED_BRANCH=$_TRUSTED_BRANCH",
         "_AUDIT_MODEL=$_AUDIT_MODEL",
         "_AUDIT_LOCATION=$_AUDIT_LOCATION",
       ]
@@ -172,19 +173,25 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
         fi
         git remote get-url origin >/dev/null 2>&1 || git remote add origin \
           https://github.com/GoogleCloudPlatform/cluster-toolkit.git
+        TRUSTED_BRANCH="$${_TRUSTED_BRANCH:-develop}"
+        TARGET_BASE="$${_BASE_BRANCH:-$${TRUSTED_BRANCH}}"
+        TARGET_BASE="$${TARGET_BASE#origin/}"
+        HEAD_SHA="$${COMMIT_SHA:-$(git rev-parse HEAD)}"
         if [ -f .git/shallow ]; then
-          git fetch --unshallow origin
+          git fetch --unshallow --no-tags origin \
+            "$${HEAD_SHA}" \
+            "+refs/heads/$${TRUSTED_BRANCH}:refs/remotes/origin/$${TRUSTED_BRANCH}"
+        else
+          git fetch --no-tags origin \
+            "+refs/heads/$${TRUSTED_BRANCH}:refs/remotes/origin/$${TRUSTED_BRANCH}"
         fi
-        git fetch --no-tags origin \
-          "+refs/heads/$${_BASE_BRANCH}:refs/remotes/origin/$${_BASE_BRANCH}"
-        TARGET_BASE="$${BASE_BRANCH:-$${_BASE_BRANCH}}"
-        if [ "$${TARGET_BASE}" != "$${_BASE_BRANCH}" ]; then
+        if [ "$${TARGET_BASE}" != "$${TRUSTED_BRANCH}" ]; then
           git fetch --no-tags origin \
             "+refs/heads/$${TARGET_BASE}:refs/remotes/origin/$${TARGET_BASE}"
         fi
         rm -rf /tmp/trusted-audit
         mkdir -p /tmp/trusted-audit
-        git archive --format=tar "origin/$${_BASE_BRANCH}" \
+        git archive --format=tar "origin/$${TRUSTED_BRANCH}" \
           -- tools/run_eval.py tools/skills_eval \
           | tar -xf - -C /tmp/trusted-audit
         cd /tmp/trusted-audit

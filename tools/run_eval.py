@@ -264,6 +264,8 @@ def main() -> None:
     elif args.all:
         raw_skills = discover_all_skills(eff_skills_dir, eff_community_dir, include_core=include_core, include_community=include_community)
     elif args.changed_from:
+        if args.repo_ref != "HEAD":
+            _die("--changed-from cannot be combined with a non-HEAD --repo-ref (changed-skill diffing inspects HEAD).")
         if args.semantic_audit_only:
             detailed = resolve_changed_skills_detailed(
                 args.changed_from, skills_dir=eff_skills_dir, community_dir=eff_community_dir, repo_root=repo_root,
@@ -272,7 +274,7 @@ def main() -> None:
                 _die(f"Could not resolve git diff for --semantic-audit-only --changed-from '{args.changed_from}'.")
             if detailed.global_trigger:
                 core_all = discover_skills(eff_skills_dir) if include_core else []
-                changed = sorted(dict.fromkeys([*core_all, *(detailed.community if include_community else ())]))
+                changed = sorted(dict.fromkeys([*core_all, *(detailed.core if include_core else ()), *(detailed.community if include_community else ())]))
             else:
                 changed = sorted(dict.fromkeys([*(detailed.core if include_core else ()), *(detailed.community if include_community else ())]))
         else:
@@ -337,7 +339,7 @@ def main() -> None:
         print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner (SEMANTIC SAFETY AUDIT)\n{'=' * 70}")
         _run_one_audit = lambda sp: audit_skill_semantics(
             sp, project=args.project, repo_root=repo_root, repo_ref=args.repo_ref,
-            model=args.audit_model, location=args.audit_location,
+            model=args.audit_model, location=args.audit_location, community_dir=eff_community_dir,
         )
         if args.concurrency > 1 and len(skills) > 1:
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
@@ -355,6 +357,8 @@ def main() -> None:
             blocked = audit_failed_closed(res)
             tag = "BLOCKED" if blocked else "PASS"
             detail = res.error or f"verdict={res.verdict}, findings={len(res.findings)}, files={len(res.files_audited)}, tokens={res.total_tokens}"
+            if not res.error and not res.findings and (blocked or res.verdict.upper() == "WARN") and res.summary.strip():
+                detail = f"{detail} ({res.summary.strip()})"
             print(f"[{tag}] {res.skill_name} ({res.skill_rel_dir}): {detail}")
         out_md = format_semantic_audit_markdown(audit_results, audit_summary)
         print(f"\n{out_md}")
