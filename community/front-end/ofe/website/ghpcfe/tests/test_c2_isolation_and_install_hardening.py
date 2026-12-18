@@ -2110,6 +2110,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("follow: false", spack_tasks)
         self.assertIn("force: true", spack_tasks)
         self.assertIn("spack-completion.bash", spack_tasks)
+        self.assertIn("spack-completion.fish", spack_tasks)
+        self.assertNotIn("spack-completion.zsh", spack_tasks)
         self.assertIn("share/spack/templates", spack_tasks)
         self.assertIn("-ignore_readdir_race", spack_tasks)
         self.assertIn("become_user: ghpcfe-install", spack_tasks)

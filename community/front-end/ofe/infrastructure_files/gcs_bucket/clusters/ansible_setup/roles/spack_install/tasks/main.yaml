@@ -78,7 +78,7 @@
   - share/spack/setup-env.csh
   - share/spack/setup-env.fish
   - share/spack/spack-completion.bash
-  - share/spack/spack-completion.zsh
+  - share/spack/spack-completion.fish
 
 - name: Create ghpcfe-install writable Spack runtime directories
   ansible.builtin.file:
