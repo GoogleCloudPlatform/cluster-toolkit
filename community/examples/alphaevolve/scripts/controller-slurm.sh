@@ -355,20 +355,19 @@ stage_sif_image() {
 	mkdir -p "${cache_dir}"
 	chmod 0755 "${cache_dir}"
 	local img_key sif_path tmp_sif old_sif pull_rc=0
-	local -a pull_env=()
 	img_key="$(resolve_image_key "${image_uri}" "${ar_token}")"
 	sif_path="${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif"
 	if [[ ! -f "${sif_path}" ]]; then
 		tmp_sif="$(mktemp -u "${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.${HOSTNAME:-node}.XXXXXX")"
 		_STAGE_TMP_SIF="${tmp_sif}"
 		echo "Staging ${role} image ${image_uri} -> ${sif_path}..." >&2
-		if [[ -n "${ar_token}" ]] && is_google_registry "${image_uri}"; then
-			pull_env=(
-				APPTAINER_DOCKER_USERNAME="oauth2accesstoken"
-				APPTAINER_DOCKER_PASSWORD="${ar_token}"
-			)
-		fi
-		env ${pull_env[@]+"${pull_env[@]}"} apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2 &
+		(
+			if [[ -n "${ar_token}" ]] && is_google_registry "${image_uri}"; then
+				export APPTAINER_DOCKER_USERNAME="oauth2accesstoken"
+				export APPTAINER_DOCKER_PASSWORD="${ar_token}"
+			fi
+			exec apptainer pull --force "${tmp_sif}" "docker://${image_uri}" >&2
+		) &
 		CHILD_PID=$!
 		wait "${CHILD_PID}" || pull_rc=$?
 		CHILD_PID=""
