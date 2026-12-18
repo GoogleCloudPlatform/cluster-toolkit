@@ -202,9 +202,9 @@ func k8sGPUTolerations(gpuResourceName string) []corev1.Toleration {
 	}
 	// NVIDIA GPU Operator and cluster admins commonly taint MIG and time-sliced GPU nodes
 	// with nvidia.com/gpu:NoSchedule rather than the per-profile resource key.
-	if strings.HasPrefix(res, "nvidia.com/") && res != "nvidia.com/gpu" {
+	if strings.HasPrefix(res, "nvidia.com/") && res != ResourceNVIDIAGPU {
 		tolerations = append(tolerations, corev1.Toleration{
-			Key:      "nvidia.com/gpu",
+			Key:      ResourceNVIDIAGPU,
 			Operator: corev1.TolerationOpExists,
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
@@ -252,7 +252,7 @@ func (c *Client) resolveGPUResourceName(computeType, machineType string, profile
 			return res
 		}
 	}
-	return "nvidia.com/gpu"
+	return ResourceNVIDIAGPU
 }
 
 func (c *Client) calculateK8sMachineResourceLimits(opts ManifestOptions, profile JobProfile) (cpu, mem, gpu, tpu string, err error) {
@@ -334,7 +334,7 @@ func k8sPoolDisplayLabel(pool PoolCapacity) string {
 		if gt := strings.TrimSpace(pool.GPUType); gt != "" && !strings.EqualFold(gt, base) {
 			details = append(details, gt)
 		}
-		if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, base) && !strings.EqualFold(res, pool.GPUType) && !strings.EqualFold(res, "nvidia.com/gpu") {
+		if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, base) && !strings.EqualFold(res, pool.GPUType) && !strings.EqualFold(res, ResourceNVIDIAGPU) {
 			details = append(details, res)
 		}
 		if len(details) > 0 {
@@ -558,7 +558,7 @@ func (c *Client) isK8sResolvedTPU(computeType, machineType string, nodeConstrain
 	if hasPool {
 		return matchedPool.IsTPU
 	}
-	if hasSliceNameConstraintKey(nodeConstraint) {
+	if _, hasSliceName := nodeConstraint[tpuSliceNameLabel]; hasSliceName {
 		return true
 	}
 	return c.isUnmatchedK8sTPU(computeType, machineType)
@@ -925,7 +925,7 @@ func (c *Client) buildK8sFallbackJobProfile(computeType, machineType string) Job
 }
 
 func (c *Client) warnDefaultedGPUCount(target, gpuKey string) {
-	effectiveRes := cmp.Or(strings.TrimSpace(gpuKey), "nvidia.com/gpu")
+	effectiveRes := cmp.Or(strings.TrimSpace(gpuKey), ResourceNVIDIAGPU)
 	if c.Inventory != nil && c.Inventory.ExplicitMode {
 		logging.Warn("Unable to infer GPU count for %q without cluster node inventory (explicit mode); requesting 1 %s per pod. Grant read access to cluster nodes or customize resource requests/limits with %s.", target, effectiveRes, customTemplatesExtractHint)
 		return
@@ -953,10 +953,8 @@ func GenerateGKENodeSelectorLabel(acceleratorType string) string {
 	}
 
 	// Try matching first part (e.g., "v6e").
-	if len(parts) >= 1 {
-		if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
-			return label
-		}
+	if label, ok := hardware.GetMachineMappings().MachineFamilyToLabelMap[parts[0]]; ok {
+		return label
 	}
 
 	return acceleratorType

@@ -127,7 +127,7 @@ func (c *Client) logClusterWorkloads(writer *InspectWriter, hasKueue, hasJobSet 
 	if hasJobSet {
 		writer.RunAndLog("JobSet: All JobSets", "kubectl", append(append([]string{"get", "jobsets"}, nsArgs...), "-o", "wide")...)
 	}
-	writer.RunAndLog("Batch Jobs: gcluster Workloads", "kubectl", append(append([]string{"get", "jobs", "-l", WorkloadLabel + ",!jobset.sigs.k8s.io/jobset-name"}, nsArgs...), "-o", "wide")...)
+	writer.RunAndLog("Batch Jobs: gcluster Workloads", "kubectl", append(append([]string{"get", "jobs", "-l", WorkloadLabel + ",!" + JobSetNameLabel}, nsArgs...), "-o", "wide")...)
 }
 
 func (c *Client) inspectWorkload(writer *InspectWriter, workloadName, workloadNamespace string, hasKueue, hasJobSet, hasTPUSliceAPI bool) {
@@ -260,8 +260,8 @@ func (c *Client) fetchNodeList() (*corev1.NodeList, error) {
 func inspectNodeGroup(labels map[string]string) string {
 	for _, key := range []string{
 		GKENodePoolLabel,
-		"node.kubernetes.io/instance-type",
-		"beta.kubernetes.io/instance-type",
+		corev1.LabelInstanceTypeStable,
+		corev1.LabelInstanceType,
 	} {
 		if val := strings.TrimSpace(labels[key]); val != "" {
 			return val

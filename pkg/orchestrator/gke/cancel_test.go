@@ -179,7 +179,7 @@ func TestCancelJob_SweepsGatewaysLeftByTTLExpiredJobs(t *testing.T) {
 // job was not found so a mistyped name is not silently accepted.
 func TestCancelJob_NotFoundStillReclaimsAndReportsError(t *testing.T) {
 	mock := gatewayMock(nil)
-	mock.DeleteJobSetErr = apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "job-a")
+	mock.DeleteErrs = map[string]error{"jobsets": apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "job-a")}
 
 	err := cancelTestOrchestrator(mock).CancelJob("job-a", cancelOpts)
 	if err == nil || !apierrors.IsNotFound(errors.Unwrap(err)) {
@@ -192,7 +192,7 @@ func TestCancelJob_NotFoundStillReclaimsAndReportsError(t *testing.T) {
 // the JobSet delete aborts before any storage is touched.
 func TestCancelJob_OtherDeleteErrorSkipsCleanup(t *testing.T) {
 	mock := gatewayMock(nil)
-	mock.DeleteJobSetErr = fmt.Errorf("forbidden")
+	mock.DeleteErrs = map[string]error{"jobsets": fmt.Errorf("forbidden")}
 	if err := cancelTestOrchestrator(mock).CancelJob("job-a", cancelOpts); err == nil {
 		t.Fatal("CancelJob() expected an error")
 	}
@@ -210,7 +210,7 @@ func TestCancelJob_FinishedJobUsesCleanupVerb(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mock := gatewayMock(map[string][]unstructured.Unstructured{"jobsets": {*tc.js}})
-			mock.DeleteJobSetErr = fmt.Errorf("forbidden")
+			mock.DeleteErrs = map[string]error{"jobsets": fmt.Errorf("forbidden")}
 			err := cancelTestOrchestrator(mock).CancelJob("job-a", cancelOpts)
 			if err == nil || !strings.Contains(err.Error(), tc.verb) {
 				t.Fatalf("CancelJob() = %v, want error containing %q", err, tc.verb)
@@ -284,9 +284,9 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 
 	t.Run("NoMatch deletes owned batch/v1 Job and headless Service", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: noMatchErr,
-			ListErrs:        map[string]error{"jobsets": noMatchErr},
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": noMatchErr},
+			ListErrs:   map[string]error{"jobsets": noMatchErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestOwnedBatchJob("tier3-job", "1")},
 				"services": {makeTestOwnedService("tier3-job", "1")},
@@ -302,8 +302,8 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 
 	t.Run("NotFound deletes owned batch/v1 Job and skips unowned same-named Service", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: notFoundErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": notFoundErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestOwnedBatchJob("tier3-job", "2")},
 				"services": {makeTestUnownedObject("Service", "tier3-job")},
@@ -319,8 +319,8 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 
 	t.Run("NotFound refuses to delete unowned same-named batch/v1 Job", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: notFoundErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": notFoundErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestUnownedObject("Job", "tier3-job")},
 				"services": {makeTestOwnedService("tier3-job", "3")},
@@ -337,8 +337,8 @@ func TestCancelJob_FallbackBatchJobAndOwnershipGuards(t *testing.T) {
 
 	t.Run("TTL-expired batch/v1 Job still deletes owned headless Service while sparing unowned", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: notFoundErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": notFoundErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"services": {makeTestOwnedService("tier3-job", "4")},
 			},
@@ -364,8 +364,8 @@ func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &k8stest.MockKubeClient{
-				Namespace:       "default",
-				DeleteJobSetErr: tc.err,
+				Namespace:  "default",
+				DeleteErrs: map[string]error{"jobsets": tc.err},
 				Objects: map[string][]unstructured.Unstructured{
 					"jobs":     {makeTestOwnedBatchJob("tier3-job", "4")},
 					"services": {makeTestOwnedService("tier3-job", "4")},
@@ -383,9 +383,9 @@ func TestCancelJob_FallbackPropagatesForbiddenAndTimeout(t *testing.T) {
 
 	t.Run("403 reading fallback Job propagates without deleting", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "tier3-job"),
-			GetErr:          forbiddenErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "tier3-job")},
+			GetErr:     forbiddenErr,
 		}
 		err := cancelTestOrchestrator(mock).CancelJob("tier3-job", cancelOpts)
 		if err == nil || !errors.Is(err, forbiddenErr) {
@@ -402,8 +402,8 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 
 	t.Run("nomatch_missing_job_returns_batch_job_notfound_not_nomatch", func(t *testing.T) {
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: noMatchErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": noMatchErr},
 		}
 		err := cancelTestOrchestrator(mock).CancelJob("gone-job", cancelOpts)
 		if err == nil || !apierrors.IsNotFound(err) {
@@ -414,8 +414,8 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 	t.Run("disable_jobset_env_skips_jobset_delete_and_avoids_403", func(t *testing.T) {
 		forbiddenErr := apierrors.NewForbidden(k8s.JobSetGVR.GroupResource(), "t3-job", errors.New("denied"))
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: forbiddenErr,
+			Namespace:  "default",
+			DeleteErrs: map[string]error{"jobsets": forbiddenErr},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestOwnedBatchJob("t3-job", "1")},
 				"services": {makeTestOwnedService("t3-job", "1")},
@@ -441,9 +441,11 @@ func TestCancelJob_NoMatchNotFoundMappingDisableJobSetAndServiceDeleteError(t *t
 	t.Run("service_delete_error_propagates_instead_of_being_swallowed", func(t *testing.T) {
 		svcDelErr := apierrors.NewForbidden(k8s.ServiceGVR.GroupResource(), "t3-job", errors.New("svc delete denied"))
 		mock := &k8stest.MockKubeClient{
-			Namespace:       "default",
-			DeleteJobSetErr: apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "t3-job"),
-			DeleteErrs:      map[string]error{"services": svcDelErr},
+			Namespace: "default",
+			DeleteErrs: map[string]error{
+				"jobsets":  apierrors.NewNotFound(k8s.JobSetGVR.GroupResource(), "t3-job"),
+				"services": svcDelErr,
+			},
 			Objects: map[string][]unstructured.Unstructured{
 				"jobs":     {makeTestOwnedBatchJob("t3-job", "1")},
 				"services": {makeTestOwnedService("t3-job", "1")},
@@ -505,7 +507,7 @@ func TestCancelJob_DisableJobSetPreservesQueuedJobSetPVCsAnd403Fallback(t *testi
 			"jobs":     {makeTestOwnedBatchJob("t3-job", "1")},
 			"services": {makeTestOwnedService("t3-job", "1")},
 		})
-		mock.DeleteJobSetErr = forbErr
+		mock.DeleteErrs = map[string]error{"jobsets": forbErr}
 		mock.ListErrs = map[string]error{"jobsets": forbErr}
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 			"gcloud container clusters get-credentials": {{ExitCode: 0}},
@@ -614,8 +616,8 @@ func TestCancelJob_SkipsJobSetOwnerRefService(t *testing.T) {
 	jsOwnedSvc := makeTestOwnedService("tier3-job", "js-ref")
 	jsOwnedSvc.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "jobset.x-k8s.io/v1alpha2", Kind: "JobSet", Name: "tier3-job", UID: "js-uid"}})
 	mock := &k8stest.MockKubeClient{
-		Namespace:       "default",
-		DeleteJobSetErr: notFoundErr,
+		Namespace:  "default",
+		DeleteErrs: map[string]error{"jobsets": notFoundErr},
 		Objects: map[string][]unstructured.Unstructured{
 			"jobs":     {makeTestOwnedBatchJob("tier3-job", "1")},
 			"services": {jsOwnedSvc},

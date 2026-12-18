@@ -62,7 +62,7 @@
   ansible.builtin.template:
     src: ghpcfe_c2.yaml.j2
     dest: /usr/local/etc/ghpcfe_c2.yaml
-    mode: 0755
+    mode: '0640'
 
 - name: Install FE C&C service file
   ansible.builtin.copy:

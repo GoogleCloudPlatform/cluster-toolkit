@@ -48,8 +48,8 @@ func TestDefaultKubeClient_NilDynClient(t *testing.T) {
 	if _, err := client.ListWorkloads("default", "test-workload"); err == nil {
 		t.Errorf("expected ListWorkloads to return error when dynClient is nil, got nil")
 	}
-	if err := client.DeleteJobSet("default", "test-workload"); err == nil {
-		t.Errorf("expected DeleteJobSet to return error when dynClient is nil, got nil")
+	if err := client.DeleteResource(JobSetGVR, "default", "test-workload", nil); err == nil {
+		t.Errorf("expected DeleteResource to return error when dynClient is nil, got nil")
 	}
 	if _, err := client.ListJobSets("default", ""); err == nil {
 		t.Errorf("expected ListJobSets to return error when dynClient is nil, got nil")
@@ -471,26 +471,8 @@ func TestSyncKubeClient_PreservesInjectedJobSetEnabled(t *testing.T) {
 	if !ok {
 		t.Fatalf("requireKubeClient() type = %T, want *DefaultKubeClient", kc)
 	}
-	if !dc.isJobSetDisabled() || !called {
+	if dc.jobSetEnabled == nil || dc.jobSetEnabled() || !called {
 		t.Fatalf("syncKubeClient lost injected jobSetEnabled hook (called=%v)", called)
-	}
-}
-
-func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
-	t.Setenv(DisableJobSetEnvVar, "1")
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u-1", "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	kc := &DefaultKubeClient{dynClient: dyn}
-	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
 	}
 }
 
@@ -1061,14 +1043,15 @@ func TestDefaultKubeClient_ResolveGVR_CacheLifecycleAndNilGuard(t *testing.T) {
 		t.Fatalf("initial ResolveGVR err = %v", err)
 	}
 	orc.syncKubeClient()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR after syncKubeClient err = %v", err)
 	}
 	if discoveryHits.Load() != 1 {
 		t.Errorf("syncKubeClient lost gvrCache; hits = %d, want 1", discoveryHits.Load())
 	}
 	orc.resetAPICaches()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); err != nil {
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); err != nil {
 		t.Fatalf("ResolveGVR after resetClusterAPICaches err = %v", err)
 	}
 	if discoveryHits.Load() != 2 {
@@ -1103,7 +1086,8 @@ func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.
 	// resetManagedDynamicClient must NOT resurrect cluster A's discClient.
 	orc.ResetManagedDynamicClient()
 	orc.resetAPICaches()
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
 		t.Fatalf("ResolveGVR after resetManagedDynamicClient err = %v, want errDiscClientUninitialized", err)
 	}
 	if hitsA.Load() != 1 {
@@ -1115,7 +1099,8 @@ func TestManagedDiscClient_NoCrossClusterResurrectionAndAcceptHeader(t *testing.
 		t.Fatalf("re-init requireKubeClient err = %v", err)
 	}
 	orc.SetDynamicClient(&k8stest.VersionTrackingDynamicClient{})
-	if _, _, err := orc.getKubeClient().ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
+	orc.syncKubeClient()
+	if _, _, err := orc.KubeClient.ResolveGVR(widgetGVK); !errors.Is(err, errDiscClientUninitialized) {
 		t.Fatalf("ResolveGVR after SetDynamicClient err = %v, want errDiscClientUninitialized", err)
 	}
 }

@@ -381,7 +381,7 @@ func formatGPUSummaryLine(poolKey string, pool PoolCapacity) string {
 	if pool.GPUType != "" && !strings.EqualFold(pool.GPUType, label) {
 		details = append(details, "gpu="+pool.GPUType)
 	}
-	if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, "nvidia.com/gpu") && !strings.EqualFold(res, label) && !strings.EqualFold(res, pool.GPUType) {
+	if res := strings.TrimSpace(pool.GPUResourceName); res != "" && !strings.EqualFold(res, ResourceNVIDIAGPU) && !strings.EqualFold(res, label) && !strings.EqualFold(res, pool.GPUType) {
 		details = append(details, "resource="+res)
 	}
 	if pool.GPUsPerNode > 0 {
@@ -1038,7 +1038,7 @@ func parseNodeAllocatable(node unstructured.Unstructured) (cpuMilli int64, memMi
 	if q, ok := parseQuantityField(alloc, "memory"); ok {
 		memMiB = int(q.Value() / (1024 * 1024))
 	}
-	if q, ok := parseQuantityField(alloc, "google.com/tpu"); ok {
+	if q, ok := parseQuantityField(alloc, ResourceGoogleTPU); ok {
 		tpus = int(q.Value())
 	}
 	gpus, inferredGPU, gpuResourceName = parseAllocatableGPUs(alloc)
@@ -1046,7 +1046,7 @@ func parseNodeAllocatable(node unstructured.Unstructured) (cpuMilli int64, memMi
 }
 
 var gpuResourceRules = []gpuResourceRule{
-	{key: "nvidia.com/gpu", inferredType: "nvidia"},
+	{key: ResourceNVIDIAGPU, inferredType: "nvidia"},
 	{key: "nvidia.com/gpu.shared", inferredType: "nvidia"},
 	{key: "nvidia.com/mig-", isPrefix: true},
 	{key: "amd.com/gpu", inferredType: "amd"},
@@ -1163,11 +1163,6 @@ func FindCondition(obj map[string]interface{}, condType string) (isTrue bool, re
 	return false, "", "", false
 }
 
-func findReadyCondition(obj map[string]interface{}) (ready bool, reason string, found bool) {
-	ready, reason, _, found = FindCondition(obj, "Ready")
-	return ready, reason, found
-}
-
 func isNodeReady(node unstructured.Unstructured) bool {
 	if node.GetDeletionTimestamp() != nil {
 		return false
@@ -1175,7 +1170,7 @@ func isNodeReady(node unstructured.Unstructured) bool {
 	if unsched, _, _ := unstructured.NestedBool(node.Object, "spec", "unschedulable"); unsched {
 		return false
 	}
-	ready, _, _ := findReadyCondition(node.Object)
+	ready, _, _, _ := FindCondition(node.Object, "Ready")
 	return ready
 }
 

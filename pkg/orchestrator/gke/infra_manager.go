@@ -18,7 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/hardware"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
@@ -41,25 +41,16 @@ var checkpointConfigurationGVR = schema.GroupVersionResource{
 	Resource: "checkpointconfigurations",
 }
 
-// ValidateClusterState runs all cluster-specific validations to fail early on invalid state.
-func (g *GKEOrchestrator) ValidateClusterState(job *orchestrator.JobDefinition) error {
-	validators := []func() error{
-		func() error {
-			return g.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID)
-		},
-		func() error {
-			return g.resolveClusterAddons(job, false)
-		},
+// validateClusterState runs all cluster-specific validations to fail early on invalid state.
+func (g *GKEOrchestrator) validateClusterState(job *orchestrator.JobDefinition) error {
+	if err := g.client.ValidateTargetNamespaceExists(job.ClusterName, job.ClusterLocation, job.ProjectID); err != nil {
+		return err
 	}
-
+	if err := g.resolveClusterAddons(job, false); err != nil {
+		return err
+	}
 	if job.PriorityClassName != "" {
-		validators = append(validators, func() error {
-			return g.client.EnsureAndValidatePriorityClass(job.PriorityClassName)
-		})
-	}
-
-	for _, validate := range validators {
-		if err := validate(); err != nil {
+		if err := g.client.EnsureAndValidatePriorityClass(job.PriorityClassName); err != nil {
 			return err
 		}
 	}
@@ -102,7 +93,7 @@ func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8
 	plan := decision.Plan
 	if decision.UpgradeKueue {
 		err := g.client.UpgradeKueue(decision)
-		g.resetOwnedClusterAPICaches()
+		g.clusterAPICaches = newClusterAPICaches()
 		if err != nil {
 			return err
 		}
@@ -147,9 +138,9 @@ func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition,
 // Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
 // (handling regional fallback if necessary).
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
-	g.projectID = projectID
+	g.clusterState = clusterState{}
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, projectID)
 	if err != nil {
 		return "", err
 	}
@@ -159,11 +150,16 @@ func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (s
 		return "", fmt.Errorf("failed to parse GKE cluster description: %w", err)
 	}
 
-	g.clusterZones = clusterDesc.Locations
-	g.clusterDesc = clusterDesc
-
-	g.napEnabled = clusterDesc.Autoscaling.EnableNodeAutoprovisioning
-	g.napLimits = parseNAPLimits(clusterDesc.Autoscaling)
+	g.clusterState = clusterState{
+		clusterName:       clusterName,
+		location:          resolvedLocation,
+		requestedLocation: location,
+		projectID:         projectID,
+		clusterZones:      clusterDesc.Locations,
+		clusterDesc:       clusterDesc,
+		napEnabled:        clusterDesc.Autoscaling.EnableNodeAutoprovisioning,
+		napLimits:         parseNAPLimits(clusterDesc.Autoscaling),
+	}
 
 	return resolvedLocation, nil
 }
@@ -226,7 +222,7 @@ func (g *GKEOrchestrator) hasAccelerators(np *gkeJobNodePool, machineType, locat
 	if machineType == "" {
 		return false
 	}
-	cap, err := g.FetchMachineCapabilities(machineType, location)
+	cap, err := g.fetchMachineCapabilities(machineType, location)
 	return err == nil && len(cap.Accelerators) > 0
 }
 
@@ -259,8 +255,8 @@ func tolerationsCoverTaint(rawTolerations []interface{}, taint gkeTaint) bool {
 }
 
 func nodeSelectorMatchesPool(crName string, nodeSelector map[string]string, np *gkeJobNodePool) error {
-	if want := nodeSelector[nodePoolLabel]; want != "" && want != np.Name {
-		return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match the job's node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, nodePoolLabel, want, np.Name)
+	if want := nodeSelector[k8s.GKENodePoolLabel]; want != "" && want != np.Name {
+		return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match the job's node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, k8s.GKENodePoolLabel, want, np.Name)
 	}
 	for k, v := range nodeSelector {
 		if actual, ok := np.Config.Labels[k]; ok && actual != v {
@@ -289,10 +285,10 @@ func (g *GKEOrchestrator) checkpointConfigCoversPool(crName string, nodeSelector
 	}
 	// GKE taints accelerator nodes without listing the taint in the node pool config;
 	// as elsewhere in gcluster, a non-TPU machine with accelerators is a GPU machine.
-	if config.IsTPU(machineType) {
-		taints = append(taints, gkeTaint{Key: "google.com/tpu", Value: "present", Effect: "NoSchedule"})
+	if hardware.IsTPU(machineType) {
+		taints = append(taints, gkeTaint{Key: k8s.ResourceGoogleTPU, Value: "present", Effect: "NoSchedule"})
 	} else if g.hasAccelerators(np, machineType, location) {
-		taints = append(taints, gkeTaint{Key: "nvidia.com/gpu", Value: "present", Effect: "NoSchedule"})
+		taints = append(taints, gkeTaint{Key: k8s.ResourceNVIDIAGPU, Value: "present", Effect: "NoSchedule"})
 	}
 	for _, t := range taints {
 		if !tolerationsCoverTaint(tolerations, t) {
@@ -332,7 +328,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	}
 
 	// The job can land on any candidate pool, so one pool the driver covers is enough.
-	pools := g.mtcCandidateNodePools(job.NodeConstraint[nodePoolLabel], machineType)
+	pools := g.mtcCandidateNodePools(job.NodeConstraint[k8s.GKENodePoolLabel], machineType)
 	if len(pools) == 0 {
 		if err := g.checkpointConfigCoversPool(crName, nodeSelector, tolerations, nil, machineType, job.ClusterLocation); err != nil {
 			return err
@@ -350,7 +346,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	canScaleFromZero := g.napEnabled || slices.ContainsFunc(coveredPools, func(np *gkeJobNodePool) bool {
 		return np.Autoscaling.Enabled && np.Autoscaling.MinNodeCount == 0
 	})
-	return waitForMTCDaemonSetReady(client, g.client.KubeContext, crName, uid, canScaleFromZero)
+	return g.waitForMTCDaemonSetReady(client, crName, uid, canScaleFromZero)
 }
 
 var (
@@ -383,7 +379,8 @@ func mtcDaemonSetNotReady(ds *unstructured.Unstructured, kubeContext, crName str
 
 // waitForMTCDaemonSetReady polls until all multitier driver pods are ready. As in the other
 // gcluster wait loops, a 403 skips the check and any other error is retried until the deadline.
-func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid string, canScaleFromZero bool) error {
+func (g *GKEOrchestrator) waitForMTCDaemonSetReady(client dynamic.Interface, crName, uid string, canScaleFromZero bool) error {
+	kubeContext := g.client.KubeContext
 	dsName := "multitier-driver-" + uid
 	dsClient := client.Resource(k8s.DaemonsetGVR).Namespace(mtcDriverNamespace)
 	deadline := time.Now().Add(mtcDaemonSetPollTimeout)
@@ -415,7 +412,7 @@ func waitForMTCDaemonSetReady(client dynamic.Interface, kubeContext, crName, uid
 			logging.Info("Waiting up to %s for MTC driver DaemonSet %s/%s to become ready...", mtcDaemonSetPollTimeout, mtcDriverNamespace, dsName)
 			loggedWait = true
 		}
-		time.Sleep(mtcDaemonSetPollInterval)
+		g.client.Sleep(mtcDaemonSetPollInterval)
 	}
 }
 
@@ -457,8 +454,7 @@ func (g *GKEOrchestrator) validateMTCJobFlags(job *orchestrator.JobDefinition) e
 	if strings.TrimSpace(job.GKEMTCRamdiskDirectory) == "" {
 		return fmt.Errorf("ramdisk directory path (--gke-mtc-ramdisk-dir) cannot be empty when Multi-Tier Checkpointing (MTC) is enabled (e.g. --gke-mtc-ramdisk-dir=/tmp/mtc_checkpoints)")
 	}
-	sm := g.newStorageManager()
-	return validateRamdiskDir(sm, job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
+	return validateRamdiskDir(g.storageManager(), job.GKEMTCRamdiskDirectory, job.RawMounts, job.IsPathwaysJob, job.Pathways.ColocatedPythonSidecarImage != "")
 }
 
 func (g *GKEOrchestrator) validateMTCConfig(job *orchestrator.JobDefinition) error {

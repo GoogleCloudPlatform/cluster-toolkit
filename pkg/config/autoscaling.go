@@ -21,14 +21,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// MachineMappings is an alias to hardware.MachineMappings for backward compatibility.
-type MachineMappings = hardware.MachineMappings
-
-// GetMachineMappings returns the embedded machine_mappings.json table from pkg/hardware.
-func GetMachineMappings() *MachineMappings {
-	return hardware.GetMachineMappings()
-}
-
 // ExpandClusterAutoscaling intercepts the cluster_autoscaling variable,
 // parses machine_type in Go, and injects internal variables for maximum chips and accelerator type.
 type cachedAcceleratorInfo struct {

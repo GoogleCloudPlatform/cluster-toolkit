@@ -495,21 +495,24 @@ class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
+        app_id = app.id
 
         def response(message):
             if message.get("cluster_id") != cluster_id:
                 logger.error(
                     "Cluster ID mismatch to callback: expected %s, received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
-            if message.get("app_id") != pk:
+                return
+            if message.get("app_id") != app_id:
                 logger.error(
                     "Application ID mismatch to callback:  expected %s, "
                     "received %s",
-                    pk,
+                    app_id,
                     message.get("app_id"),
                 )
+                return
 
             if "log_message" in message:
                 logger.info("Install log message:  %s", message["log_message"])
@@ -558,22 +561,25 @@ class BackendSpackInstall(ClusterAdminRequiredMixin, generic.View):
         app.status = "p"
         app.save()
         cluster_id = app.cluster.id
+        app_id = app.id
 
         def response(message):
             if message.get("cluster_id") != cluster_id:
                 logger.error(
                     "Cluster ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
-            if message.get("app_id") != pk:
+                return
+            if message.get("app_id") != app_id:
                 logger.error(
                     "Application ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    app_id,
                     message.get("app_id"),
                 )
+                return
 
             if "log_message" in message:
                 logger.info("Install log message: %s", message["log_message"])

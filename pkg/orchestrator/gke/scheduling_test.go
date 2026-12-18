@@ -403,7 +403,7 @@ func TestGetTopologyAnnotation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := GetTopologyAnnotation(tt.topology, tt.machineType, tt.numSlices, tt.nodesPerSlice)
+			got := getTopologyAnnotation(tt.topology, tt.machineType, tt.numSlices, tt.nodesPerSlice)
 			wantTopo := strings.ToLower(strings.TrimSpace(tt.topology))
 			if wantTopo == "" {
 				if got != nil {
@@ -459,8 +459,8 @@ func TestGetNodeSelector_DynamicTopology(t *testing.T) {
 
 func TestBuildNodeSelector_PlacementPolicy(t *testing.T) {
 	g := newTestGKEOrchestrator(nil)
-	g.machineCapCache["tpu7x-standard-4t:"] = MachineTypeCap{}
-	g.machineCapCache["a3-highgpu-8g:"] = MachineTypeCap{}
+	g.machineCapCache["tpu7x-standard-4t:"] = machineTypeCap{}
+	g.machineCapCache["a3-highgpu-8g:"] = machineTypeCap{}
 
 	// 1. TPU workload uses cloud.google.com/placement-policy-name
 	tpuJob := orchestrator.JobDefinition{
@@ -565,7 +565,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	}
 	exprs := aff.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
 	wantExprs := []corev1.NodeSelectorRequirement{
-		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool", "cpu-np"}},
+		{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool", "cpu-np"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
@@ -582,7 +582,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	}
 	gpuExprs := affWithUserGPU.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
 	wantGPUExprs := []corev1.NodeSelectorRequirement{
-		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
+		{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
 		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if !reflect.DeepEqual(gpuExprs, wantGPUExprs) {
@@ -881,8 +881,8 @@ func TestApplyCPUHeadPoolAvoidance_CustomPathwaysFlavorPools(t *testing.T) {
 		{Name: "general-cpu", InitialNodeCount: 1, Config: gkeNodePoolConfig{MachineType: "n2-standard-8"}},
 	}
 
-	noShell := &mockExecutor{
-		executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+	noShell := &k8stest.FuncExecutor{
+		ExecuteFunc: func(name string, args ...string) shell.CommandResult {
 			t.Errorf("unexpected subprocess during ResourceFlavor lookup: %s %s", name, strings.Join(args, " "))
 			return shell.CommandResult{ExitCode: 1}
 		},

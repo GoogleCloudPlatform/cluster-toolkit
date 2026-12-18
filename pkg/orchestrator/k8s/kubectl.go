@@ -90,18 +90,6 @@ func IsKubectlConflictError(err error) bool {
 	return strings.Contains(msg, "(conflict)") || strings.Contains(msg, "the object has been modified")
 }
 
-// CmdErrorText returns the most informative failure text from a subprocess result,
-// preferring stderr over execution error and falling back to the exit code.
-func CmdErrorText(res shell.CommandResult) string {
-	if strings.TrimSpace(res.Stderr) != "" {
-		return res.Stderr
-	}
-	if res.Err != nil {
-		return res.Err.Error()
-	}
-	return fmt.Sprintf("exit code %d", res.ExitCode)
-}
-
 // KubectlFailureDetail returns a trimmed failure summary for kubectl commands,
 // falling back to stdout before res.Err and exit code.
 func KubectlFailureDetail(res shell.CommandResult) string {
@@ -178,7 +166,7 @@ func isJSONObject(raw string) bool {
 }
 
 func firstNonWarningLine(s string) string {
-	for _, raw := range strings.Split(s, "\n") {
+	for raw := range strings.SplitSeq(s, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || isKubectlWarningLine(line) {
 			continue

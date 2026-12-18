@@ -18,10 +18,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,9 +43,8 @@ const MaxLogRequests = 10
 
 const maxDirectAwaitTimeout = 168 * time.Hour
 
-// directAwaitSleep sleeps between awaitWorkloadDirect and Kueue workload discovery poll attempts;
-// tests override it to avoid real-time waits.
-var directAwaitSleep = time.Sleep
+// errWorkloadNotFound is wrapped when a batch/v1 Job is absent or lacks the gcluster workload label.
+var errWorkloadNotFound = errors.New("not found in namespace")
 
 // workloadPodSelector returns the label selector matching the pods of a JobSet, or of a standalone batch/v1
 // Job when isBatchJob is set.
@@ -51,7 +52,7 @@ func workloadPodSelector(name string, isBatchJob bool) string {
 	if isBatchJob {
 		return fmt.Sprintf("%s=%s,batch.kubernetes.io/job-name=%s", WorkloadLabel, name, name)
 	}
-	return fmt.Sprintf("jobset.sigs.k8s.io/jobset-name=%s", name)
+	return fmt.Sprintf("%s=%s", JobSetNameLabel, name)
 }
 
 // ListJobs retrieves and filters JobSets and standalone batch/v1 Jobs in the resolved namespace.
@@ -119,7 +120,7 @@ func (c *Client) listWorkloadsWithFallback(ns string) ([]orchestrator.JobStatus,
 }
 
 func (c *Client) listStandaloneBatchJobs(ns string) ([]orchestrator.JobStatus, error) {
-	items, err := c.KubeClient.ListResources(JobGVR, ns, WorkloadLabel+",!jobset.sigs.k8s.io/jobset-name", "")
+	items, err := c.KubeClient.ListResources(JobGVR, ns, WorkloadLabel+",!"+JobSetNameLabel, "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list batch/v1 jobs in namespace %s: %w", ns, err)
 	}
@@ -160,7 +161,7 @@ func (c *Client) AwaitCompletion(workloadName, clusterName, clusterLocation, pro
 		return c.awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink)
 	}
 
-	targetWorkloadName, err := c.findTargetWorkload(ns, workloadName, 60*time.Second)
+	targetWorkloadName, err := c.findTargetWorkloadForKind(ns, workloadName, 60*time.Second, !c.JobSetEnabled())
 	if err != nil {
 		return err
 	}
@@ -223,7 +224,7 @@ func isPermanentAwaitError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return IsForbiddenError(err) || IsNotFoundOrNoMatchError(err) || strings.Contains(strings.ToLower(err.Error()), "not found in namespace")
+	return IsForbiddenError(err) || IsNotFoundOrNoMatchError(err) || errors.Is(err, errWorkloadNotFound)
 }
 
 func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, jobConsoleLink string) error {
@@ -244,7 +245,7 @@ func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, job
 				logging.Warn("Transient error polling job '%s' status (%v); retrying until timeout...", workloadName, err)
 				warnedTransient = true
 			}
-			directAwaitSleep(pollInterval)
+			c.Sleep(pollInterval)
 			continue
 		}
 		if info.terminal() {
@@ -253,7 +254,7 @@ func (c *Client) awaitWorkloadDirect(workloadName, clusterName, ns, timeout, job
 		if dur == 0 || time.Now().After(deadline) {
 			return c.formatDirectTimeoutError(ns, workloadName, info.isBatchJob)
 		}
-		directAwaitSleep(pollInterval)
+		c.Sleep(pollInterval)
 	}
 }
 
@@ -275,7 +276,7 @@ func (c *Client) reportWorkloadTerminal(workloadName, clusterName, ns, jobConsol
 }
 
 func (c *Client) formatDirectTimeoutError(ns, workloadName string, isBatchJob bool) error {
-	if warnEvents := c.checkWorkloadWarningEvents(ns, workloadName, isBatchJob); warnEvents != "" {
+	if warnEvents := c.CheckWorkloadWarningEvents(ns, workloadName, isBatchJob); warnEvents != "" {
 		return fmt.Errorf("job timed out\nWorkload warning events:\n%s", warnEvents)
 	}
 	return fmt.Errorf("job timed out")
@@ -372,15 +373,12 @@ func isJobSetOwnedJob(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
 	}
-	if _, hasJS := obj.GetLabels()["jobset.sigs.k8s.io/jobset-name"]; hasJS {
+	if _, hasJS := obj.GetLabels()[JobSetNameLabel]; hasJS {
 		return true
 	}
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.Kind == "JobSet" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+		return ref.Kind == "JobSet"
+	})
 }
 
 func parseBatchJobStatus(obj map[string]interface{}) (string, string) {
@@ -449,19 +447,19 @@ func (c *Client) getBatchJobInfo(ns, name string) (jobSetInfo, error) {
 	res := c.Kubectl("get", "job", name, "-n", ns, "-o", "json", KubectlReadTimeout)
 	if res.ExitCode != 0 {
 		if rawErr := KubectlOutputError(res); rawErr != nil && IsNotFoundOrNoMatchError(rawErr) {
-			return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+			return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 		}
 		return jobSetInfo{}, kubectlCommandError(fmt.Sprintf("failed to read status of job '%s'", name), res)
 	}
 	if strings.TrimSpace(res.Stdout) == "" {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+		return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 	}
 	var jobObj batchv1.Job
 	if err := json.Unmarshal([]byte(res.Stdout), &jobObj); err != nil {
 		return jobSetInfo{}, fmt.Errorf("failed to parse batch/v1 Job '%s': %w", name, err)
 	}
 	if jobObj.Labels[WorkloadLabel] != name {
-		return jobSetInfo{}, fmt.Errorf("job '%s' not found in namespace '%s' (run 'gcluster job list' or check --gke-namespace)", name, ns)
+		return jobSetInfo{}, fmt.Errorf("job '%s' %w '%s' (run 'gcluster job list' or check --gke-namespace)", name, errWorkloadNotFound, ns)
 	}
 	return parseBatchJobInfo(jobObj), nil
 }
@@ -525,10 +523,10 @@ func parseJobSetInfo(stdout string) jobSetInfo {
 	if rest == "" {
 		return info
 	}
-	for _, line := range strings.Split(rest, "\n") {
+	for line := range strings.SplitSeq(rest, "\n") {
 		countsPart, containersPart, _ := strings.Cut(line, "\t")
 		pods := 1
-		for _, f := range strings.Fields(countsPart) {
+		for f := range strings.FieldsSeq(countsPart) {
 			if n, err := strconv.Atoi(f); err == nil && n >= 0 {
 				pods *= n
 			}
@@ -688,7 +686,7 @@ func (c *Client) lookupOwnedServiceForOwnerRef(ctx context.Context, ns, name str
 
 func getPodAggregatedStatus(client dynamic.Interface, ns, workloadName string) (string, error) {
 	listOpts := metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("gcluster.google.com/workload=%s", workloadName),
+		LabelSelector: fmt.Sprintf("%s=%s", WorkloadLabel, workloadName),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeListTimeout)
 	defer cancel()
@@ -892,11 +890,7 @@ func (c *Client) resolveWorkloadObjectStatus(client dynamic.Interface, name stri
 	return status, nil
 }
 
-func (c *Client) CheckJobSetWarningEvents(ns, workloadName string) string {
-	return c.checkWorkloadWarningEvents(ns, workloadName, false)
-}
-
-func (c *Client) checkWorkloadWarningEvents(ns, workloadName string, isBatchJob bool) string {
+func (c *Client) CheckWorkloadWarningEvents(ns, workloadName string, isBatchJob bool) string {
 	if workloadName == "" {
 		return ""
 	}
@@ -913,7 +907,7 @@ func (c *Client) checkWorkloadWarningEvents(ns, workloadName string, isBatchJob 
 	podsRes := c.Kubectl("get", "pods", "-n", ns, "-l", podSelector, "-o", "name", KubectlReadTimeout)
 	if podsRes.ExitCode == 0 {
 		jobPods := make(map[string]bool)
-		for _, line := range strings.Split(strings.TrimSpace(podsRes.Stdout), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(podsRes.Stdout), "\n") {
 			if name := strings.TrimSpace(line); name != "" {
 				jobPods[name] = true
 			}
@@ -937,7 +931,7 @@ func (c *Client) checkPodWarningEvents(ns string, jobPods map[string]bool) strin
 		return ""
 	}
 	var matched []string
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(res.Stdout), "\n") {
 		line = strings.TrimSpace(line)
 		fields := strings.Fields(line)
 		if len(fields) < 4 || !jobPods[fields[3]] {
@@ -1065,7 +1059,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	cmdArgs := buildKubectlLogsArgs(ns, selector, allContainers, false, streamCount, tail)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			c.sleep(c.logsRetryInterval())
+			c.Sleep(c.logsRetryInterval())
 		}
 		res = c.Kubectl(cmdArgs...)
 		if res.ExitCode == 0 {
@@ -1089,7 +1083,7 @@ func (c *Client) fetchLogsWithRetryForWorkload(ns, jobsetName, selector string, 
 	if schedMsg := c.checkUnscheduledPods(ns, jobsetName, isBatchJob); schedMsg != "" {
 		return res, fmt.Errorf("timed out waiting for job to start; unscheduled pods:\n%s\nlatest error: %s\n%s", schedMsg, res.Stderr, res.Stdout)
 	}
-	if warnEvents := c.checkWorkloadWarningEvents(ns, jobsetName, isBatchJob); warnEvents != "" {
+	if warnEvents := c.CheckWorkloadWarningEvents(ns, jobsetName, isBatchJob); warnEvents != "" {
 		return res, fmt.Errorf("timed out waiting for job to start; %s reported warning events:\n%s\nlatest error: %s\n%s", workloadKindLabel(isBatchJob), warnEvents, res.Stderr, res.Stdout)
 	}
 	return res, fmt.Errorf("timed out waiting for job to start; latest error: %s\n%s", res.Stderr, res.Stdout)
@@ -1105,7 +1099,7 @@ func (c *Client) checkUnscheduledPods(ns, jobsetName string, isBatchJob bool) st
 	jobPods := make(map[string]bool)
 	totalPods := 0
 	hasPendingPod := false
-	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(res.Stdout, "\r\n"), "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -1176,7 +1170,7 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	selector := workloadPodSelector(jobsetName, info.isBatchJob)
 	for i := 0; i < logsMaxAttempts; i++ {
 		if i > 0 {
-			c.sleep(c.logsRetryInterval())
+			c.Sleep(c.logsRetryInterval())
 		}
 		pods, streams, done, err := c.pollJobPodsOnce(ns, jobsetName, &selector, &info)
 		if err != nil || done {
@@ -1193,7 +1187,7 @@ func (c *Client) waitForJobPods(ns, jobsetName string) (int, int, jobSetInfo, er
 	if sliceDiag := c.formatSliceDiagnostics(ns, jobsetName, info.isBatchJob, true); sliceDiag != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job '%s' to start; TPU slice provisioning is still pending:\n%s", jobsetName, sliceDiag)
 	}
-	if warnEvents := c.checkWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
+	if warnEvents := c.CheckWorkloadWarningEvents(ns, jobsetName, info.isBatchJob); warnEvents != "" {
 		return 0, 0, jobSetInfo{}, fmt.Errorf("timed out waiting for job to start; %s reported warning events:\n%s", workloadKindLabel(info.isBatchJob), warnEvents)
 	}
 	if info.suspended {
@@ -1234,7 +1228,7 @@ func (c *Client) getJobPodStreams(ns, selector string) (int, int, error) {
 		return 0, 0, nil
 	}
 	pods, streams := 0, 0
-	for _, line := range strings.Split(stdout, "\n") {
+	for line := range strings.SplitSeq(stdout, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
@@ -1262,7 +1256,7 @@ func resolveLogsSelectorForWorkload(name string, optsMainOnly *bool, podCount in
 
 	if mainOnly {
 		if firstJob != "" {
-			selector += ",jobset.sigs.k8s.io/replicatedjob-name=" + firstJob
+			selector += "," + JobSetReplicatedJobLabel + "=" + firstJob
 		} else {
 			logging.Info("Falling back to the rank-0 pod of every replicated job in '%s'.", name)
 		}

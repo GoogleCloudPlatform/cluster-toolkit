@@ -102,10 +102,6 @@ func TestListJobs_MergingFilteringAndFallback(t *testing.T) {
 }
 
 func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
-	origSleep := directAwaitSleep
-	directAwaitSleep = func(time.Duration) {}
-	t.Cleanup(func() { directAwaitSleep = origSleep })
-
 	t.Run("parseDirectAwaitTimeout and calculatePollInterval", func(t *testing.T) {
 		if d, err := parseDirectAwaitTimeout(""); err != nil || d != maxDirectAwaitTimeout {
 			t.Errorf("empty timeout = (%v, %v)", d, err)
@@ -130,6 +126,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 			},
 		})
 		c := newMockedTestClient(mockExec)
+		c.SleepFunc = func(time.Duration) {}
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true, KueueEnabled: true}
 		c.Namespace = "ml"
@@ -179,6 +176,7 @@ func TestAwaitCompletion_DirectAndKueue(t *testing.T) {
 			"kubectl get jobset q1 -n ml -o json":                                      {{ExitCode: 0, Stdout: jsStatusJSON}},
 		})
 		c := newMockedTestClient(mockExec)
+		c.SleepFunc = func(time.Duration) {}
 		c.DynClient = &k8stest.VersionTrackingDynamicClient{}
 		c.KubeClient = &k8stest.MockKubeClient{Namespace: "ml", Workloads: []string{"jobset-q1"}}
 		c.Namespace = "ml"
@@ -250,10 +248,7 @@ func TestAwaitTimeoutZeroAndQueuedTier3KueueAwait(t *testing.T) {
 }
 
 func TestAwaitDirectPermanentFailFastAndParseBatchJobInfo(t *testing.T) {
-	origSleep := directAwaitSleep
 	sleepCalls := 0
-	directAwaitSleep = func(time.Duration) { sleepCalls++ }
-	t.Cleanup(func() { directAwaitSleep = origSleep })
 
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
 		"kubectl get job forbidden-job -n ml -o json --request-timeout=10s": {{ExitCode: 1, Stderr: `Error from server (Forbidden): jobs.batch "forbidden-job" is forbidden`}},
@@ -261,6 +256,7 @@ func TestAwaitDirectPermanentFailFastAndParseBatchJobInfo(t *testing.T) {
 		"kubectl get job bad-json -n ml -o json --request-timeout=10s":      {{ExitCode: 0, Stdout: "{bad"}},
 	})
 	orc := newMockedTestClient(mockExec)
+	orc.SleepFunc = func(time.Duration) { sleepCalls++ }
 	orc.Addons = AddonPlan{Resolved: true, JobSetEnabled: false}
 	if err := orc.awaitWorkloadDirect("forbidden-job", "c", "ml", "1m", ""); err == nil || !IsForbiddenError(err) {
 		t.Fatalf("awaitWorkloadDirect(403) err = %v, want Forbidden", err)
@@ -587,7 +583,7 @@ func TestCheckJobSetWarningEvents(t *testing.T) {
 			mockExec := k8stest.NewMockExecutor(tc.mockResponses)
 			orc := newMockedTestClient(mockExec)
 
-			got := orc.CheckJobSetWarningEvents("default", tc.workloadName)
+			got := orc.CheckWorkloadWarningEvents("default", tc.workloadName, false)
 			if got != tc.expected {
 				t.Errorf("checkJobSetWarningEvents() = %q, want %q", got, tc.expected)
 			}
@@ -731,7 +727,7 @@ func TestCheckJobSetWarningEvents_IncludesPodSchedulingEvents(t *testing.T) {
 	})
 	orc := newMockedTestClient(mockExec)
 
-	got := orc.CheckJobSetWarningEvents("default", "pw-job")
+	got := orc.CheckWorkloadWarningEvents("default", "pw-job", false)
 	if !strings.Contains(got, "FailedScheduling") || !strings.Contains(got, "pw-job-pathways-head-0-0-xyz") {
 		t.Errorf("expected FailedScheduling event for pw-job head pod, got:\n%s", got)
 	}

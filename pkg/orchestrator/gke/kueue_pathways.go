@@ -110,7 +110,7 @@ func (g *GKEOrchestrator) alignPathwaysFlavorOnce(cqName string, cqObj *unstruct
 	// Kueue rejects a flavor name that appears in more than one resourceGroup.
 	if len(cpuGroups) > 1 {
 		inspectCmd := k8s.KubectlCommandLine(g.client.KubeContext, "get", "clusterqueue", cqName, "-o", "yaml")
-		return fmt.Errorf("ClusterQueue %q splits cpu and memory across separate resourceGroups, so gcluster cannot add a single flavor for Pathways head node pool %q; inspect it with '%s' and either combine cpu and memory into one resourceGroup with a ResourceFlavor matching %s=%s or add distinct ResourceFlavors to each resourceGroup before any accelerator flavor", cqName, g.resolvedHeadNodePool, inspectCmd, nodePoolLabel, g.resolvedHeadNodePool)
+		return fmt.Errorf("ClusterQueue %q splits cpu and memory across separate resourceGroups, so gcluster cannot add a single flavor for Pathways head node pool %q; inspect it with '%s' and either combine cpu and memory into one resourceGroup with a ResourceFlavor matching %s=%s or add distinct ResourceFlavors to each resourceGroup before any accelerator flavor", cqName, g.resolvedHeadNodePool, inspectCmd, k8s.GKENodePoolLabel, g.resolvedHeadNodePool)
 	}
 
 	targetFlavor, err := g.resolveTargetPathwaysFlavor(rfLabels)
@@ -194,7 +194,7 @@ func (g *GKEOrchestrator) pathwaysFlavorNodePools() map[string]bool {
 		if !isPathwaysFlavorName(fname) {
 			continue
 		}
-		if pool := strings.TrimSpace(labels[nodePoolLabel]); pool != "" {
+		if pool := strings.TrimSpace(labels[k8s.GKENodePoolLabel]); pool != "" {
 			pools[pool] = true
 		}
 	}
@@ -241,7 +241,7 @@ func coversCPUOrMemory(rg map[string]any) bool {
 }
 
 func isAcceleratorResourceName(resName string) bool {
-	return resName == "google.com/tpu" || resName == "nvidia.com/gpu"
+	return resName == k8s.ResourceGoogleTPU || resName == k8s.ResourceNVIDIAGPU
 }
 
 func isNonZeroQuota(quota any) bool {
@@ -289,7 +289,7 @@ func groupHasNodePoolLabelKey(flavors []any, rfLabels map[string]map[string]stri
 			return false
 		}
 		fname, _ := fMap["name"].(string)
-		_, has := rfLabels[fname][nodePoolLabel]
+		_, has := rfLabels[fname][k8s.GKENodePoolLabel]
 		return has
 	})
 }
@@ -306,7 +306,7 @@ func hasMatchingPreAcceleratorFlavor(group cpuResourceGroupMatch, rfLabels map[s
 		if !exists {
 			continue
 		}
-		if labels[nodePoolLabel] == targetPool || (len(labels) == 0 && !groupHasNodePoolKey) {
+		if labels[k8s.GKENodePoolLabel] == targetPool || (len(labels) == 0 && !groupHasNodePoolKey) {
 			return true
 		}
 	}
@@ -323,7 +323,7 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 		return pathwaysFlavorName, nil
 	}
 
-	existingPool := existingLabels[nodePoolLabel]
+	existingPool := existingLabels[k8s.GKENodePoolLabel]
 	if existingPool == g.resolvedHeadNodePool {
 		return pathwaysFlavorName, nil
 	}
@@ -340,13 +340,13 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 	}
 
 	targetFlavor := pathwaysFlavorName + "-" + g.resolvedHeadNodePool
-	if currentLabels, ok := rfLabels[targetFlavor]; !ok || len(currentLabels) != 1 || currentLabels[nodePoolLabel] != g.resolvedHeadNodePool {
+	if currentLabels, ok := rfLabels[targetFlavor]; !ok || len(currentLabels) != 1 || currentLabels[k8s.GKENodePoolLabel] != g.resolvedHeadNodePool {
 		if existingPool != "" {
 			logging.Info("Ensuring Kueue ResourceFlavor %q for Pathways head node pool %q (preserving existing '%s' for %q)...", targetFlavor, g.resolvedHeadNodePool, pathwaysFlavorName, existingPool)
 		} else {
 			logging.Info("Ensuring Kueue ResourceFlavor %q for Pathways head node pool %q (preserving label-less '%s')...", targetFlavor, g.resolvedHeadNodePool, pathwaysFlavorName)
 		}
-		if err := g.ensureNodePoolResourceFlavor(targetFlavor, currentLabels[nodePoolLabel], g.resolvedHeadNodePool, hasExtraResourceFlavorLabels(currentLabels)); err != nil {
+		if err := g.ensureNodePoolResourceFlavor(targetFlavor, currentLabels[k8s.GKENodePoolLabel], g.resolvedHeadNodePool, hasExtraResourceFlavorLabels(currentLabels)); err != nil {
 			return "", err
 		}
 	}
@@ -355,7 +355,7 @@ func (g *GKEOrchestrator) resolveTargetPathwaysFlavor(rfLabels map[string]map[st
 
 func hasExtraResourceFlavorLabels(labels map[string]string) bool {
 	for k := range labels {
-		if k != nodePoolLabel {
+		if k != k8s.GKENodePoolLabel {
 			return true
 		}
 	}
@@ -364,12 +364,12 @@ func hasExtraResourceFlavorLabels(labels map[string]string) bool {
 
 func (g *GKEOrchestrator) replaceNodePoolResourceFlavor(rf map[string]any, flavorName, targetPool, filename string) error {
 	if v, _ := rf["apiVersion"].(string); strings.TrimSpace(v) == "" {
-		rf["apiVersion"] = "kueue.x-k8s.io/" + g.client.ResolvedKueueAPIVersion()
+		rf["apiVersion"] = k8s.KueueAPIGroup + "/" + g.client.ResolvedKueueAPIVersion()
 	}
 	if k, _ := rf["kind"].(string); strings.TrimSpace(k) == "" {
 		rf["kind"] = "ResourceFlavor"
 	}
-	if err := unstructured.SetNestedStringMap(rf, map[string]string{nodePoolLabel: targetPool}, "spec", "nodeLabels"); err != nil {
+	if err := unstructured.SetNestedStringMap(rf, map[string]string{k8s.GKENodePoolLabel: targetPool}, "spec", "nodeLabels"); err != nil {
 		return fmt.Errorf("failed to update ResourceFlavor %s labels: %w", flavorName, err)
 	}
 	stripServerManagedCQFields(rf)
@@ -393,7 +393,7 @@ func (g *GKEOrchestrator) ensureNodePoolResourceFlavor(flavorName, existingPool,
 	}
 	if !pruneForeignLabels {
 		rfBytes, renderErr := g.renderResourceFlavor(flavorName, map[string]string{
-			nodePoolLabel: targetPool,
+			k8s.GKENodePoolLabel: targetPool,
 		})
 		if renderErr != nil {
 			return fmt.Errorf("failed to render ResourceFlavor %s: %w", flavorName, renderErr)
@@ -490,22 +490,22 @@ func (g *GKEOrchestrator) buildPathwaysFlavorEntry(rg map[string]any, existingFl
 	}
 }
 
-func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, existingQuotas map[string]any, preferCapacity bool, targetFlavor string) (FlavorCapacity, bool) {
+func (g *GKEOrchestrator) resolveHeadPoolCapacityForEntry(covered []string, existingQuotas map[string]any, preferCapacity bool, targetFlavor string) (flavorCapacity, bool) {
 	needCPU := slices.Contains(covered, "cpu")
 	needMem := slices.Contains(covered, "memory")
-	fc, hasCapacity := g.capacity.Flavors[pathwaysFlavorName]
+	fc, hasCapacity := g.capacity[pathwaysFlavorName]
 	if hasCapacity || (!needCPU && !needMem) {
 		return fc, hasCapacity
 	}
 	needLookup := preferCapacity || (needCPU && existingQuotas["cpu"] == nil) || (needMem && existingQuotas["memory"] == nil)
 	if !needLookup {
-		return FlavorCapacity{}, false
+		return flavorCapacity{}, false
 	}
 	if err := g.ensureClusterCapacity(); err != nil {
 		logging.Warn("Unable to calculate cluster capacity for Pathways flavor %q; falling back to existing/default quotas: %v", targetFlavor, err)
-		return FlavorCapacity{}, false
+		return flavorCapacity{}, false
 	}
-	fc, hasCapacity = g.capacity.Flavors[pathwaysFlavorName]
+	fc, hasCapacity = g.capacity[pathwaysFlavorName]
 	return fc, hasCapacity
 }
 
@@ -532,14 +532,14 @@ func extractFlavorQuotas(flavors []any, flavorName string) map[string]any {
 	return quotas
 }
 
-func hasPositiveStaticQuota(resName string, fc FlavorCapacity, hasCapacity bool) bool {
+func hasPositiveStaticQuota(resName string, fc flavorCapacity, hasCapacity bool) bool {
 	if !hasCapacity {
 		return false
 	}
 	return (resName == "cpu" && fc.CPUs > 0) || (resName == "memory" && fc.MemoryGi > 0)
 }
 
-func resolvePathwaysResourceQuota(resName string, existingQuotas map[string]any, fc FlavorCapacity, hasCapacity, preferCapacity bool) any {
+func resolvePathwaysResourceQuota(resName string, existingQuotas map[string]any, fc flavorCapacity, hasCapacity, preferCapacity bool) any {
 	if isAcceleratorResourceName(resName) {
 		return "0"
 	}

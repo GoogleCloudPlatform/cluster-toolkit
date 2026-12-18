@@ -148,21 +148,24 @@ pip3.12 install --require-hashes -r "$(dirname "$0")/requirements.txt"
 
 # Set Python3.12 as default Python3
 echo '2' | update-alternatives --config python3
-# Download configuration file
+# Download configuration file into a private temporary directory
 #
-gcloud storage cp "gs://${config_bucket}/webserver/config" /tmp/config
+CONFIG_TMPDIR=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${CONFIG_TMPDIR}"' EXIT
+CONFIG_FILE="${CONFIG_TMPDIR}/config"
+(umask 077 && gcloud storage cp "gs://${config_bucket}/webserver/config" "${CONFIG_FILE}") || exit 1
 gcloud storage rm "gs://${config_bucket}/webserver/config"
 
 # Load configurations
 #
-DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' /tmp/config)
-DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' /tmp/config)
-DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' /tmp/config)
-GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' /tmp/config)
-GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' /tmp/config)
-repo_fork=$(/usr/local/bin/yq e '.git_fork' /tmp/config)
-repo_branch=$(/usr/local/bin/yq e '.git_branch' /tmp/config)
-# 'yq' does not handle multi-line string properly, need to restore the correct key format
+DJANGO_USERNAME=$(/usr/local/bin/yq e '.django_username' "${CONFIG_FILE}")
+DJANGO_PASSWORD=$(/usr/local/bin/yq e '.django_password' "${CONFIG_FILE}")
+DJANGO_EMAIL=$(/usr/local/bin/yq e '.django_email' "${CONFIG_FILE}")
+GOOGLE_CLIENT_ID=$(/usr/local/bin/yq e '.google_client_id' "${CONFIG_FILE}")
+GOOGLE_CLIENT_SECRET=$(/usr/local/bin/yq e '.google_client_secret' "${CONFIG_FILE}")
+repo_fork=$(/usr/local/bin/yq e '.git_fork' "${CONFIG_FILE}")
+repo_branch=$(/usr/local/bin/yq e '.git_branch' "${CONFIG_FILE}")
+rm -rf -- "${CONFIG_TMPDIR}"
 
 printf "\n####################\n#### Creating firewall & SELinux rules\n####################\n"
 printf "Adding rule for port 22 (ssh): "
@@ -200,26 +203,18 @@ if id gcluster >/dev/null 2>&1; then
 fi
 useradd -r -m -d /opt/gcluster gcluster
 
-if [ "${deploy_mode}" == "git" ]; then
-	fetch_hpc_toolkit="git clone -b \"${repo_branch}\" https://github.com/${repo_fork}/cluster-toolkit.git"
-
-elif [ "${deploy_mode}" == "tarball" ]; then
-	printf "\n####################\n#### Download web application files\n####################\n"
-	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
-
-	fetch_hpc_toolkit="tar xfz /tmp/deployment.tar.gz"
-fi
-
 # Clean up anything we may have missed
 #
 chown gcluster:gcluster -R /opt/gcluster
 
-# Run the following as 'gcluster' user
-#
-sudo su - gcluster -c /bin/bash <<EOF
-  cd /opt/gcluster
-  ${fetch_hpc_toolkit}
-EOF
+if [ "${deploy_mode}" == "git" ]; then
+	sudo -u gcluster -H git -C /opt/gcluster clone --branch="${repo_branch}" -- "https://github.com/${repo_fork}/cluster-toolkit.git"
+elif [ "${deploy_mode}" == "tarball" ]; then
+	printf "\n####################\n#### Download web application files\n####################\n"
+	gcloud storage cp "gs://${config_bucket}/webserver/deployment.tar.gz" /tmp/deployment.tar.gz
+	sudo -u gcluster -H tar -C /opt/gcluster -xzf /tmp/deployment.tar.gz
+	rm -f /tmp/deployment.tar.gz
+fi
 
 # Install go version specified in go.mod file
 #

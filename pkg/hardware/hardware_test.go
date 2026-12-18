@@ -16,6 +16,7 @@ package hardware
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -779,5 +780,14 @@ func TestTwistedTopologySupport_Invalid(t *testing.T) {
 	}
 	if _, err := CalculateAcceleratorNodes("tpu7x-standard-4t", "4x4x8_twisted", 1); err == nil {
 		t.Errorf("CalculateAcceleratorNodes with explicit non-4 acceleratorsPerVM expected error, got nil")
+	}
+}
+
+func TestSentinelErrors(t *testing.T) {
+	if _, err := ResolveTopologyForChips("ct6e-standard-4t", "ct6e-standard-4t"); !errors.Is(err, ErrInvalidAcceleratorTypeFormat) {
+		t.Errorf("ResolveTopologyForChips() err = %v, want ErrInvalidAcceleratorTypeFormat", err)
+	}
+	if err := ValidateHardwareRequest("ct9x-standard-4t", "2x2x2"); !errors.Is(err, ErrUnknownTopologyFamily) {
+		t.Errorf("ValidateHardwareRequest() err = %v, want ErrUnknownTopologyFamily", err)
 	}
 }

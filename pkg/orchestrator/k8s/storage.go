@@ -77,11 +77,6 @@ const (
 	cloudMountGKEOnlyReason = "is only supported on GKE clusters"
 )
 
-// isNFSGatewayClaimName reports whether claim names an NFS storage gateway PVC that gcluster generated.
-func isNFSGatewayClaimName(claim string) bool {
-	return strings.HasPrefix(claim, nfsGatewayPrefix+"-")
-}
-
 func isPVCMountSource(src string) bool {
 	first, _, _ := strings.Cut(src, "/")
 	return !strings.HasPrefix(src, "/") && !strings.Contains(first, ":")
@@ -157,7 +152,7 @@ func (sm *StorageManager) dispatchMount(pm ParsedMount, idx int, job orchestrato
 	switch {
 	case strings.HasPrefix(pm.Src, "nfs://"):
 		return sm.generateNFSResources(pm, idx, job, state)
-	case strings.HasPrefix(pm.Src, "filestore://"), strings.HasPrefix(pm.Src, "gs://") && pm.Profile != "":
+	case strings.HasPrefix(pm.Src, "filestore://"), strings.HasPrefix(pm.Src, GCSPrefix) && pm.Profile != "":
 		if sm.cloud == nil {
 			return MountInfo{}, "", CloudMountUnsupportedError(pm.Src, cloudMountGKEOnlyReason)
 		}
@@ -183,7 +178,7 @@ func (sm *StorageManager) pvcNeedsGCSFuseSidecar(pvcName string, job orchestrato
 	ns, err := sm.ResolveNamespace(job)
 	if err != nil {
 		logging.Warn("Could not resolve namespace to inspect PVC %q for GCSFuse CSI driver (%v); defaulting to \"default\".", pvcName, err)
-		ns = "default"
+		ns = corev1.NamespaceDefault
 	}
 	needsSidecar := sm.cloud.PVCNeedsGCSFuseSidecar(sm, pvcName, ns)
 	if state != nil && state.pvcNeedsSidecar != nil {
@@ -229,7 +224,7 @@ func ExtractPVCInspectResult(pvc *corev1.PersistentVolumeClaim) PVCInspectResult
 
 func buildPodLevelMount(pm ParsedMount, idx int, state *MountBuildState) MountInfo {
 	volType := "pvc"
-	if strings.HasPrefix(pm.Src, "gs://") {
+	if strings.HasPrefix(pm.Src, GCSPrefix) {
 		volType = "gcsfuse"
 	} else if strings.HasPrefix(pm.Src, "/") {
 		volType = "hostPath"
@@ -529,23 +524,20 @@ func nfsPVPermissionError(kubeContext, src string, res shell.CommandResult) erro
 var gcsBucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 func splitGCSSource(src string) (bucket string, subPath string, err error) {
-	trimmed := strings.TrimPrefix(src, "gs://")
+	trimmed := strings.TrimPrefix(src, GCSPrefix)
 	trimmed = strings.Trim(trimmed, "/")
 	if trimmed == "" {
 		return "", "", fmt.Errorf("invalid GCS mount %q: bucket name is missing. Expected format: gs://<bucket>[/<path>]", src)
 	}
-	parts := strings.SplitN(trimmed, "/", 2)
-	bucket = parts[0]
+	bucket, rest, _ := strings.Cut(trimmed, "/")
 	if !gcsBucketNamePattern.MatchString(bucket) {
 		return "", "", fmt.Errorf("invalid GCS bucket name %q in mount %q", bucket, src)
 	}
-	if len(parts) > 1 {
-		subPath = strings.Trim(parts[1], "/")
-	}
+	subPath = strings.Trim(rest, "/")
 	return bucket, subPath, nil
 }
 
-// GatewaySpecHash digests the PV spec fields checkExistingGatewayPV compares. Naming gateways by it means any spec
+// GatewaySpecHash digests the PV spec fields CheckExistingGatewayPV compares. Naming gateways by it means any spec
 // change (options, attributes, template, capacity, new defaults) yields a new gateway instead of clashing with the
 // immutable spec of an existing one.
 func GatewaySpecHash(renderedYAML string) (string, error) {
@@ -578,7 +570,7 @@ func ShortenWithDigest(name, identity string, maxLen int) string {
 // SplitMountOptions splits a comma-separated mount options string.
 func SplitMountOptions(options string) []string {
 	var out []string
-	for _, opt := range strings.Split(options, ",") {
+	for opt := range strings.SplitSeq(options, ",") {
 		if opt = strings.TrimSpace(opt); opt != "" {
 			out = append(out, opt)
 		}
@@ -845,7 +837,7 @@ func (sm *StorageManager) collectClusterMountTargets(rawMounts []string) (pvcReq
 			return nil, "", "", "", parseErr
 		}
 		switch {
-		case strings.HasPrefix(pm.Src, "gs://") && firstGCS == "":
+		case strings.HasPrefix(pm.Src, GCSPrefix) && firstGCS == "":
 			firstGCS = pm.Src
 		case strings.HasPrefix(pm.Src, "filestore://") && firstFilestore == "":
 			firstFilestore = pm.Src
@@ -996,8 +988,7 @@ func (sm *StorageManager) RunStorageProfilePreflight(rawMounts []string, project
 
 // resetStorageCaches clears the per-submit PVC inspection results and the NFS PersistentVolume permission check.
 func (c *Client) resetStorageCaches() {
-	c.inspectedPVCs = make(map[string]PVCInspectResult)
-	c.nfsAuthChecked = false
+	c.storageCache = storageCache{inspectedPVCs: make(map[string]PVCInspectResult)}
 }
 
 // verifyStorageGateways runs after a successful apply and rolls the job back if a concurrent cleanup removed one of
@@ -1068,7 +1059,7 @@ func (c *Client) rollBackJob(ns, jobSetName string, cause error) error {
 	if !c.JobSetEnabled() {
 		return c.rollBackBatchJob(ns, jobSetName, cause)
 	}
-	if err := c.KubeClient.DeleteJobSet(ns, jobSetName); err != nil && !apierrors.IsNotFound(err) {
+	if err := c.KubeClient.DeleteResource(JobSetGVR, ns, jobSetName, nil); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("%w; rolling back job %q also failed, delete it with `%s`: %v", cause, jobSetName, KubectlCommandLine(c.KubeContext, "delete", "jobset", jobSetName, "-n", ns), err)
 	}
 	return fmt.Errorf("job %q was not started: %w", jobSetName, cause)

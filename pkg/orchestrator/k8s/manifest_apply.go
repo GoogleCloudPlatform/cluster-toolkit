@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -57,23 +58,23 @@ var knownApplyResourceMappings = map[schema.GroupVersionKind]staticGVREntry{
 	{Group: "jobset.x-k8s.io", Version: "v1alpha2", Kind: "JobSet"}: {gvr: JobSetGVR, namespaced: true},
 
 	// kueue.x-k8s.io/v1beta2
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta2", "resourceflavors"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta2", "clusterqueues"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta2", "localqueues"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta2", "workloadpriorityclasses"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Topology"}:              {gvr: KueueGVR("v1beta2", "topologies"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta2", "admissionchecks"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "Workload"}:              {gvr: KueueGVR("v1beta2", "workloads"), namespaced: true},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta2", "resourceflavors"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta2", "clusterqueues"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta2", "localqueues"), namespaced: true},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta2", "workloadpriorityclasses"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "Topology"}:              {gvr: KueueGVR("v1beta2", "topologies"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta2", "admissionchecks"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta2", Kind: "Workload"}:              {gvr: KueueGVR("v1beta2", "workloads"), namespaced: true},
 
 	// kueue.x-k8s.io/v1beta1 & v1alpha1
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta1", "resourceflavors"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta1", "clusterqueues"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta1", "localqueues"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta1", "workloadpriorityclasses"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Topology"}:              {gvr: KueueGVR("v1beta1", "topologies"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta1", "admissionchecks"), namespaced: false},
-	{Group: "kueue.x-k8s.io", Version: "v1beta1", Kind: "Workload"}:              {gvr: KueueGVR("v1beta1", "workloads"), namespaced: true},
-	{Group: "kueue.x-k8s.io", Version: "v1alpha1", Kind: "Topology"}:             {gvr: KueueGVR("v1alpha1", "topologies"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "ResourceFlavor"}:        {gvr: KueueGVR("v1beta1", "resourceflavors"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "ClusterQueue"}:          {gvr: KueueGVR("v1beta1", "clusterqueues"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "LocalQueue"}:            {gvr: KueueGVR("v1beta1", "localqueues"), namespaced: true},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "WorkloadPriorityClass"}: {gvr: KueueGVR("v1beta1", "workloadpriorityclasses"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "Topology"}:              {gvr: KueueGVR("v1beta1", "topologies"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "AdmissionCheck"}:        {gvr: KueueGVR("v1beta1", "admissionchecks"), namespaced: false},
+	{Group: KueueAPIGroup, Version: "v1beta1", Kind: "Workload"}:              {gvr: KueueGVR("v1beta1", "workloads"), namespaced: true},
+	{Group: KueueAPIGroup, Version: "v1alpha1", Kind: "Topology"}:             {gvr: KueueGVR("v1alpha1", "topologies"), namespaced: false},
 
 	// Cluster add-ons, scheduling, RBAC, networking, storage
 	{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}: {gvr: CRDGVR, namespaced: false},
@@ -195,7 +196,7 @@ func (c *Client) prepareApplyObjects(kc KubeClient, raw []byte, defaultNamespace
 			ctxNS, _ = c.pinnedContextNamespace()
 			ctxNSLoaded = true
 		}
-		return cmp.Or(ctxNS, "default")
+		return cmp.Or(ctxNS, corev1.NamespaceDefault)
 	}
 
 	plan := make([]preparedApplyObject, 0, len(objs))

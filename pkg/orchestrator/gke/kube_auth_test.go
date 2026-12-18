@@ -1528,13 +1528,13 @@ func TestImagePullSecrets_NamespacePrecedence(t *testing.T) {
 		NodesPerSlice:   1,
 	}
 
-	if _, err := orc.PrepareManifestOptions(baseJob, "registry.local/app:v1", profile, false, false); err != nil || kc.ListNamespaces["secrets"] != "ctx-ns" {
+	if _, err := orc.prepareManifestOptions(baseJob, "registry.local/app:v1", profile, false, false); err != nil || kc.ListNamespaces["secrets"] != "ctx-ns" {
 		t.Fatalf("got ns=%q err=%v, want ctx-ns", kc.ListNamespaces["secrets"], err)
 	}
 
 	// SubmitJob seeds g.namespace from --gke-namespace before any manifest work.
 	orc.client.Namespace = "flag-ns"
-	if _, err := orc.PrepareManifestOptions(baseJob, "registry.local/app:v1", profile, false, false); err != nil || kc.ListNamespaces["secrets"] != "flag-ns" {
+	if _, err := orc.prepareManifestOptions(baseJob, "registry.local/app:v1", profile, false, false); err != nil || kc.ListNamespaces["secrets"] != "flag-ns" {
 		t.Fatalf("got ns=%q err=%v, want flag-ns", kc.ListNamespaces["secrets"], err)
 	}
 }
@@ -1557,13 +1557,13 @@ func TestImagePullSecrets_FallbackEscapingAndLazyInit(t *testing.T) {
 		NumSlices:       1,
 		NodesPerSlice:   1,
 	}
-	opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
+	opts, err := orc.prepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
 	if err != nil || opts.ImagePullSecrets != "" {
 		t.Fatalf("expected clean fallback on 403 Forbidden, got opts.ImagePullSecrets=%q err=%v", opts.ImagePullSecrets, err)
 	}
 
 	job.ImagePullSecrets = "sec\n  hostPID: true"
-	opts, err = orc.PrepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
+	opts, err = orc.prepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
 	if err != nil {
 		t.Fatalf("unexpected error escaping secret name: %v", err)
 	}
@@ -1576,7 +1576,7 @@ func TestImagePullSecrets_FallbackEscapingAndLazyInit(t *testing.T) {
 		o.client.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil }
 	})
 	job.ImagePullSecrets = ""
-	opts, err = lazyOrc.PrepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
+	opts, err = lazyOrc.prepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
 	if err != nil || opts.ImagePullSecrets != "" {
 		t.Fatalf("expected lazy init error to degrade gracefully, got opts.ImagePullSecrets=%q err=%v", opts.ImagePullSecrets, err)
 	}
@@ -1589,9 +1589,9 @@ func assertJobSetEscapedPullSecret(t *testing.T, orc *GKEOrchestrator, opts k8s.
 		"gcloud compute machine-types describe n2-standard-4 --zone=us-central1-a --format=json": {cpuResp},
 	})
 	orc.clusterZones = []string{"us-central1-a"}
-	manifest, err := orc.GenerateGKEManifest(opts, profile)
+	manifest, err := orc.generateGKEManifest(opts, profile)
 	if err != nil {
-		t.Fatalf("GenerateGKEManifest failed: %v", err)
+		t.Fatalf("generateGKEManifest failed: %v", err)
 	}
 	var js k8s.JobSetValidationSpec
 	if err := k8syaml.Unmarshal([]byte(manifest), &js); err != nil {
@@ -1629,13 +1629,13 @@ func TestImagePullSecrets_NamespaceResolutionFailureFailsFast(t *testing.T) {
 		NumSlices:       1,
 		NodesPerSlice:   1,
 	}
-	_, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
+	_, err := orc.prepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
 	if err == nil || !strings.Contains(err.Error(), "imagePullSecrets discovery") || !strings.Contains(err.Error(), "--gke-namespace") {
 		t.Fatalf("expected namespace resolution error naming --gke-namespace, got: %v", err)
 	}
 
 	orc.client.Namespace = "tenant-ns" // seeded from --gke-namespace by SubmitJob
-	opts, err := orc.PrepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
+	opts, err := orc.prepareManifestOptions(job, "registry.local/app:v1", profile, false, false)
 	if err != nil || !strings.Contains(opts.ImagePullSecrets, "ns-sec") {
 		t.Fatalf("explicit --gke-namespace must bypass resolution and discover ns-sec: opts=%q err=%v", opts.ImagePullSecrets, err)
 	}
@@ -2005,7 +2005,7 @@ func TestExtractProjectIDFromContext(t *testing.T) {
 }
 
 func TestHasMissingPathExecBinary_AfterProbeAuth(t *testing.T) {
-	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", gkeAuthPluginBinary)
+	missingBin := filepath.Join(t.TempDir(), "nonexistent-sdk", k8s.GKEAuthPluginBinary)
 	cfg := k8stest.KubeconfigWith("https://127.0.0.1:6443", nil, &clientcmdapi.ExecConfig{
 		APIVersion:      "client.authentication.k8s.io/v1beta1",
 		Command:         missingBin,
@@ -2231,7 +2231,7 @@ func primeOrchInventoryAndDynClient(t *testing.T, orc *GKEOrchestrator, id strin
 		}
 		dyn = orc.client.DynClient
 	} else {
-		orc.SetDynamicClient(dyn)
+		orc.setDynamicClient(dyn)
 	}
 	orc.client.Inventory = &k8s.Inventory{LabelScheme: k8s.SchemeTPUSlice}
 	return dyn
