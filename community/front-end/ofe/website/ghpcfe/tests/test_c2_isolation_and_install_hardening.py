@@ -603,10 +603,13 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.assertEqual(policy.version, 3)
 
         # _remove_iam_member skips conditional bindings, prunes empty ones via
-        # .pop(idx) (compatible with protobuf RepeatedCompositeFieldContainer).
+        # del policy.bindings[idx] (compatible with protobuf RepeatedCompositeContainer,
+        # which implements __delitem__ and does not expose .pop()).
         class _ProtobufLikeBindings(list):
-            def __delitem__(self, index):
-                raise TypeError("RepeatedCompositeFieldContainer does not support del")
+            def pop(self, index=-1):
+                raise AttributeError(
+                    "RepeatedCompositeContainer has no attribute 'pop'"
+                )
 
         policy.bindings = _ProtobufLikeBindings(policy.bindings)
         changed = self.c2._C2State._remove_iam_member(  # pylint: disable=protected-access

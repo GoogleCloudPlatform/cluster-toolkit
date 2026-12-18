@@ -404,7 +404,7 @@ class _C2State:
                     members.remove(member)
                     changed = True
                 if not members:
-                    policy.bindings.pop(idx)
+                    del policy.bindings[idx]
         return changed
 
     @classmethod
