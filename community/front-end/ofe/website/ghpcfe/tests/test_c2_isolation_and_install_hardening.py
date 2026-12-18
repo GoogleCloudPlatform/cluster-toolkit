@@ -1321,8 +1321,12 @@ class C2DaemonHardeningTests(unittest.TestCase):
             )
         self.assertEqual(jobid, 1234)
         self.assertEqual(
-            self.fake_subprocess.runs[-1]["cmd"][:3],
+            self.fake_subprocess.runs[-1]["cmd"],
             ["sbatch", "--uid=1001", "--gid=1001"],
+        )
+        self.assertIn(
+            "#SBATCH --container-image=docker://us-central1-docker.pkg.dev\\#proj/repo/app:v1",
+            self.fake_subprocess.runs[-1]["script_text"],
         )
         submit_text = script_path.read_text(encoding="utf-8")
         self.assertNotIn("oauth2accesstoken", submit_text)
@@ -1546,6 +1550,29 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][0], "ACK")
         self.assertEqual(self.sent[-1][1]["status"], "c")
         self.assertNotIn("leaked", self.sent[-1][1])
+
+        # Non-OS-Login user rejection must send ACK(status="e") without raising.
+        self.sent.clear()
+        msg = _FakeMessage(
+            json.dumps(
+                {
+                    "ackid": "job-ack-no-oslogin",
+                    "job_id": 84,
+                    "login_uid": 9999,
+                    "run_script": "#!/bin/bash\necho hi\n",
+                    "num_nodes": 1,
+                    "partition": "batch",
+                }
+            ).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon, "_verify_oslogin_user", side_effect=KeyError(9999)
+        ):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.sent[-1][0], "ACK")
+        self.assertEqual(self.sent[-1][1]["status"], "e")
+        self.assertIn("9999", self.sent[-1][1]["message"])
 
     def test_rerun_ansible_omits_boot_restart_flag(self):
         with mock.patch.object(

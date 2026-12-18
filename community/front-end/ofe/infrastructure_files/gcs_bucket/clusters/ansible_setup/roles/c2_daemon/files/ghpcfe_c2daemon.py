@@ -614,14 +614,16 @@ def _read_file_nofollow(
             os.close(fd)
 
 
+_DIR_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
 def _rmtree_dir_fd(parent_fd: int, name: str) -> None:
     """Recursively remove directory `name` under `parent_fd` without following symlinks."""
-    dir_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    child_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    child_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
     try:
         with os.scandir(child_fd) as entries:
             for entry in entries:
@@ -640,12 +642,7 @@ def _open_confined_dir_fd(base_dir: Path, parts, create_missing: bool = False):
         raise ValueError(f"Refusing symlink base directory: {base_dir}")
     if create_missing:
         base_dir.mkdir(parents=True, exist_ok=True)
-    dir_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    cur_fd = os.open(base_dir.as_posix(), dir_flags)
+    cur_fd = os.open(base_dir.as_posix(), _DIR_OPEN_FLAGS)
     try:
         for part in parts:
             if create_missing:
@@ -653,7 +650,7 @@ def _open_confined_dir_fd(base_dir: Path, parts, create_missing: bool = False):
                     os.mkdir(part, 0o755, dir_fd=cur_fd)
                 except FileExistsError:
                     pass
-            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            next_fd = os.open(part, _DIR_OPEN_FLAGS, dir_fd=cur_fd)
             os.close(cur_fd)
             cur_fd = next_fd
     except Exception:
@@ -670,12 +667,7 @@ def _prepare_job_dir(homedir: str, jobid, uid: int, gid: int) -> Path:
         raise ValueError(f"Refusing symlink home directory: {home_path}")
     home_path.mkdir(parents=True, exist_ok=True)
     job_dir = _resolve_confined_path(home_path, f"jobs/{jobid_str}")
-    dir_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    home_fd = os.open(home_path.as_posix(), dir_flags)
+    home_fd = os.open(home_path.as_posix(), _DIR_OPEN_FLAGS)
     jobs_fd = None
     job_fd = None
     try:
@@ -683,13 +675,13 @@ def _prepare_job_dir(homedir: str, jobid, uid: int, gid: int) -> Path:
             os.mkdir("jobs", 0o755, dir_fd=home_fd)
         except FileExistsError:
             pass
-        jobs_fd = os.open("jobs", dir_flags, dir_fd=home_fd)
+        jobs_fd = os.open("jobs", _DIR_OPEN_FLAGS, dir_fd=home_fd)
         os.fchown(jobs_fd, uid, gid)
         try:
             os.mkdir(jobid_str, 0o755, dir_fd=jobs_fd)
         except FileExistsError:
             pass
-        job_fd = os.open(jobid_str, dir_flags, dir_fd=jobs_fd)
+        job_fd = os.open(jobid_str, _DIR_OPEN_FLAGS, dir_fd=jobs_fd)
         os.fchown(job_fd, uid, gid)
     finally:
         if job_fd is not None:
@@ -702,16 +694,11 @@ def _prepare_job_dir(homedir: str, jobid, uid: int, gid: int) -> Path:
 
 def _prepare_install_dir(app_id_str: str, install_uid: int, install_gid: int) -> Path:
     """Create and chown /opt/cluster/installs/<app_id> without following symlinks."""
-    build_dir = _resolve_confined_path(
-        Path("/opt/cluster/installs"), app_id_str
+    base_dir = Path("/opt/cluster/installs")
+    build_dir = _resolve_confined_path(base_dir, app_id_str)
+    dir_fd = _open_confined_dir_fd(
+        base_dir, (app_id_str,), create_missing=True
     )
-    build_dir.mkdir(parents=True, exist_ok=True)
-    dir_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    dir_fd = os.open(build_dir.as_posix(), dir_flags)
     try:
         os.fchown(dir_fd, install_uid, install_gid)
     finally:
@@ -1156,13 +1143,21 @@ def cb_install_app(message):
         # Application installed.  Install Module file if appropriate
         if module_name and module_script:
             try:
-                if not isinstance(module_script, str):
-                    raise ValueError("module_script must be a string")
-                module_path = _resolve_confined_path(
-                    Path("/opt/cluster/modulefiles"), module_name
+                module_base = Path("/opt/cluster/modulefiles")
+                module_path = _resolve_confined_path(module_base, module_name)
+                rel_parts = PurePosixPath(module_name).parts
+                parent_fd = _open_confined_dir_fd(
+                    module_base, rel_parts[:-1], create_missing=True
                 )
-                module_path.parent.mkdir(parents=True, exist_ok=True)
-                _write_file_nofollow(module_path, module_script, mode=0o644)
+                try:
+                    _write_file_nofollow(
+                        module_path,
+                        module_script,
+                        mode=0o644,
+                        dir_fd=parent_fd,
+                    )
+                finally:
+                    os.close(parent_fd)
             except (ValueError, OSError) as err:
                 logger.error(
                     "Failed to write modulefile %r: %s", module_name, err
@@ -1531,11 +1526,13 @@ exit $result
     except (OSError, ValueError) as err:
         logger.error("Failed to write submit script %s: %s", script, err)
         return (None, None, "", str(err))
-    # Submit job with explicit CLI --uid/--gid so script #SBATCH lines can never
-    # override the authenticated submitting user.
+    # Submit job over stdin with explicit CLI --uid/--gid so script #SBATCH
+    # lines can never override the authenticated user and sbatch never re-opens
+    # submit.sh by path as root.
     try:
         proc = subprocess.run(
-            ["sbatch", f"--uid={uid}", f"--gid={gid}", script.as_posix()],
+            ["sbatch", f"--uid={uid}", f"--gid={gid}"],
+            input=script_content,
             cwd=job_dir,
             check=True,
             encoding="utf-8",
@@ -1592,8 +1589,8 @@ def cb_run_job(message, **kwargs):
             )
             response["status"] = "e"
             response["message"] = (
-                f"User {username} (uid={uid}) is not allowed to submit jobs "
-                "to this cluster"
+                f"User (login_uid={message['login_uid']}) is not allowed to "
+                "submit jobs to this cluster"
             )
             send_message("ACK", response)
             return
