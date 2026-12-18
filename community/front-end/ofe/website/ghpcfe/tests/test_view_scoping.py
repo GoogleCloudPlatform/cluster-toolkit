@@ -1345,16 +1345,21 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
             ),
             f"{pkg}.cluster_manager.vpc": _module(
                 f"{pkg}.cluster_manager.vpc",
-                create_subnet=lambda *a: None,
-                delete_subnet=lambda *a: None,
                 create_vpc=lambda *a: None,
                 start_vpc=lambda *a: None,
                 destroy_vpc=lambda *a: None,
+                destroy_blocked_by_psa=lambda *a: False,
+                get_log_file=lambda *a: None,
             ),
             f"{pkg}.views": _package(f"{pkg}.views"),
             f"{pkg}.views.asyncview": _module(
                 f"{pkg}.views.asyncview",
                 BackendAsyncView=type("BackendAsyncView", (_StubView,), {}),
+            ),
+            f"{pkg}.views.view_utils": _module(
+                f"{pkg}.views.view_utils",
+                LocalFile=object,
+                StreamingFileView=type("StreamingFileView", (_StubView,), {}),
             ),
         }
 

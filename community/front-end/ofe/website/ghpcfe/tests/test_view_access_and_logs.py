@@ -1300,6 +1300,9 @@ class StreamingFileAndLogTemplatesTests(unittest.TestCase):
                 f"{pkg}.cluster_manager",
                 cloud_info=_module(f"{pkg}.cluster_manager.cloud_info"),
             ),
+            f"{pkg}.cluster_manager.utils": _module(
+                f"{pkg}.cluster_manager.utils", GCLUSTER_LOG="gcluster.log"
+            ),
             f"{pkg}.views": _package(f"{pkg}.views"),
         }
         mod = _load_file(

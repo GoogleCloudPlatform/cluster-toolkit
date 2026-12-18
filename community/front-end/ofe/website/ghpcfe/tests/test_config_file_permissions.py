@@ -377,8 +377,8 @@ class PrivateFilesAndStartupTighteningTests(unittest.TestCase):
 
         vpc_src = (CLUSTER_MANAGER / "vpc.py").read_text(encoding="utf-8")
         self.assertLess(
-            vpc_src.index('shutil.copytree(_tf_source_dir_for_vpc("GCP"), target_dir)'),
-            vpc_src.index("target_dir.chmod(0o700)"),
+            vpc_src.index("base_dir.mkdir(parents=True, exist_ok=True)"),
+            vpc_src.index("base_dir.chmod(0o700)"),
         )
 
 

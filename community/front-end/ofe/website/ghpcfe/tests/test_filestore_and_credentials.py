@@ -97,16 +97,12 @@ def _load_filesystem_module():
 
 def _load_image_module():
     utils = _load_module("ofe_img_cred_utils", CLUSTER_MANAGER / "utils.py")
-    image_startup = _load_module(
-        "ofe_img_cred_startup", CLUSTER_MANAGER / "image_startup.py"
-    )
 
     pkg = types.ModuleType("ofe_img_cred_stub")
     pkg.__path__ = []
     manager = types.ModuleType("ofe_img_cred_stub.cluster_manager")
     manager.__path__ = []
     manager.utils = utils
-    manager.image_startup = image_startup
 
     django_mod = types.ModuleType("django")
     django_conf = types.ModuleType("django.conf")
@@ -127,7 +123,6 @@ def _load_image_module():
         "ofe_img_cred_stub": pkg,
         "ofe_img_cred_stub.cluster_manager": manager,
         "ofe_img_cred_stub.cluster_manager.utils": utils,
-        "ofe_img_cred_stub.cluster_manager.image_startup": image_startup,
         "django": django_mod,
         "django.conf": django_conf,
         "google": google_mod,
