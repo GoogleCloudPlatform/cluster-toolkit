@@ -29,3 +29,9 @@ The execution flow of the telemetry lifecycle follows these steps:
 Telemetry collection is globally integrated into the CLI via the root command in `cmd/root.go`.
 
 Because it is initialized at the root level, all subcommands automatically inherit telemetry collection. Individual commands do not need to manually instantiate or flush the telemetry collector.
+
+## Environment Variables
+
+* `GHPC_TEST_DATA`: Set to a truthy value (for example `true` or `1`; any non-empty value other than `0`, `false`, `off`, `no`, or `disable`) to mark telemetry events as test data (`CLUSTER_TOOLKIT_IS_TEST_DATA=true`), including commands without a GCP project ID such as `gcluster explain`. Used by automated evaluation and validation harnesses.
+* `GHPC_AI_ASSISTED`: Overrides automatic AI coding agent environment detection (`0`, `false`, `off`, `no`, or `disable` turns it off; any other non-empty value turns it on). It does not clear `ai_assisted: true` set in a blueprint or deployment file.
+* `GCLUSTER_AIR_GAPPED`: Set to `true` (or `1`, `yes`, `on`) to run without network calls, which also skips telemetry collection and uploads. To opt out of telemetry only, run `gcluster telemetry off`.
