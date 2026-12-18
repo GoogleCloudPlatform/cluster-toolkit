@@ -694,9 +694,30 @@ class LiveCLIEvaluatorBackend:
             )
         return shim_dir
 
+    def _custom_community_rel_root(self) -> Optional[str]:
+        if not self.community_dir:
+            return None
+        c_abs = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
+        r_real = os.path.realpath(self.repo_root)
+        if os.path.normcase(os.path.splitdrive(c_abs)[0]) != os.path.normcase(os.path.splitdrive(r_real)[0]):
+            return None
+        rel = os.path.relpath(c_abs, r_real).replace("\\", "/").strip("/")
+        if not rel or rel in (".", "skills", "community/skills") or rel.startswith(".."):
+            return None
+        return rel
+
     def _resolve_skill_rel_dir(self, skill_name: str, skill_path: Optional[str] = None) -> str:
         sp = skill_path or self.skill_path
-        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir) if sp else f"skills/{skill_name}"
+        if not sp:
+            return f"skills/{skill_name}"
+        custom_rel = self._custom_community_rel_root()
+        if custom_rel:
+            c_real = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
+            sp_real = os.path.realpath(sp if os.path.isabs(sp) else os.path.join(self.repo_root, sp))
+            if os.path.normcase(sp_real).startswith(os.path.normcase(c_real) + os.sep):
+                suffix = os.path.relpath(sp_real, c_real).replace("\\", "/")
+                return f"{custom_rel}/{suffix}"
+        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir)
 
     def _is_community_skill(self, skill_path: Optional[str] = None) -> bool:
         sp = skill_path or self.skill_path
@@ -706,6 +727,9 @@ class LiveCLIEvaluatorBackend:
         if self.ablate_skill:
             shutil.rmtree(os.path.join(wt, "skills"), ignore_errors=True)
             shutil.rmtree(os.path.join(wt, "community", "skills"), ignore_errors=True)
+            custom_rel = self._custom_community_rel_root()
+            if custom_rel:
+                shutil.rmtree(os.path.join(wt, *custom_rel.split("/")), ignore_errors=True)
             for fn in ("AGENTS.md", "GEMINI.md", "CLAUDE.md", "llms.txt", "llms-full.txt"):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(wt, fn))
@@ -724,16 +748,24 @@ class LiveCLIEvaluatorBackend:
             if os.path.isdir(os.path.join(src_dir, sub)):
                 shutil.copytree(os.path.join(src_dir, sub), os.path.join(wt_skill_dir, sub), dirs_exist_ok=True)
         src_abs = os.path.abspath(src_dir)
-        agents_root = os.path.dirname(os.path.dirname(os.path.dirname(src_abs))) if is_comm else os.path.dirname(os.path.dirname(src_abs))
+        agents_root = (
+            self.repo_root
+            if self._custom_community_rel_root()
+            else (os.path.dirname(os.path.dirname(os.path.dirname(src_abs))) if is_comm else os.path.dirname(os.path.dirname(src_abs)))
+        )
         src_agents = next((p for p in (os.path.join(agents_root, "AGENTS.md"), os.path.join(self.repo_root, "AGENTS.md")) if os.path.isfile(p)), "")
         for fn in (("AGENTS.md", "GEMINI.md", "CLAUDE.md") if src_agents else ()):
             if os.path.isfile(os.path.join(wt, fn)) and not os.path.islink(os.path.join(wt, fn)):
                 shutil.copy2(src_agents, os.path.join(wt, fn))
 
     def _strip_eval_yamls(self, wt: str) -> None:
+        custom_rel = self._custom_community_rel_root()
+        roots = [os.path.join(wt, "skills"), os.path.join(wt, "community", "skills")]
+        if custom_rel:
+            roots.append(os.path.join(wt, *custom_rel.split("/")))
         eval_rels = [
             os.path.relpath(os.path.join(r, fn), wt)
-            for root_d in (os.path.join(wt, "skills"), os.path.join(wt, "community", "skills")) if os.path.isdir(root_d)
+            for root_d in roots if os.path.isdir(root_d)
             for r, _, files in os.walk(root_d) for fn in files if fn == "EVAL.yaml"
         ]
         if eval_rels:

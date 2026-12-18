@@ -23,6 +23,7 @@ import yaml
 
 from .schema_lint import (
     REPO_ROOT,
+    _norm_parent_realpath,
     filter_cases,
     resolve_active_scorers,
 )
@@ -62,11 +63,31 @@ def discover_skills(skills_dir: str) -> List[str]:
     return sorted(skills)
 
 
+def _discover_community_skills(community_dir: str) -> List[str]:
+    norm = os.path.normpath(community_dir)
+    if not os.path.lexists(norm):
+        return []
+    if os.path.islink(norm) or not os.path.isdir(norm):
+        return [community_dir]
+    found = discover_skills(community_dir)
+    found_abs = [os.path.abspath(p) for p in found]
+    extras: List[str] = []
+    for entry in sorted(os.listdir(community_dir)):
+        entry_p = os.path.join(community_dir, entry)
+        if entry == "README.md" and not os.path.islink(entry_p) and os.path.isfile(entry_p):
+            continue
+        entry_abs = os.path.abspath(entry_p)
+        if any(fa == entry_abs or fa.startswith(entry_abs + os.sep) for fa in found_abs):
+            continue
+        extras.append(entry_p)
+    return sorted([*found, *extras])
+
+
 def discover_all_skills(
     skills_dir: str = "skills", community_dir: str = "community/skills", *, include_core: bool = True, include_community: bool = True
 ) -> List[str]:
     """Discover skills across core and/or community roots in deterministic order."""
-    found = (*(discover_skills(skills_dir) if include_core else ()), *(discover_skills(community_dir) if include_community else ()))
+    found = (*(discover_skills(skills_dir) if include_core else ()), *(_discover_community_skills(community_dir) if include_community else ()))
     return list(dict.fromkeys(os.path.normpath(p) for p in found))
 
 
@@ -91,14 +112,16 @@ _SKILL_SPECIFIC_TRIGGER_PREFIXES = (
 
 
 def _dir_prefix(dir_arg: str, root: str, default_prefix: str) -> Tuple[str, str]:
-    abs_dir = os.path.abspath(dir_arg if os.path.isabs(dir_arg) else os.path.join(root, dir_arg))
-    rel = os.path.relpath(abs_dir, root).replace("\\", "/").strip("/")
+    abs_dir = _norm_parent_realpath(dir_arg if os.path.isabs(dir_arg) else os.path.join(root, dir_arg))
+    same_drv = os.path.normcase(os.path.splitdrive(abs_dir)[0]) == os.path.normcase(os.path.splitdrive(root)[0])
+    rel = os.path.relpath(abs_dir, root).replace("\\", "/").strip("/") if same_drv else ".."
     return abs_dir, (default_prefix if (rel.startswith("..") or not rel or rel == ".") else f"{rel}/")
 
 
 def _find_enclosing_skill(root: str, changed_path: str, dir_arg: str, dir_abs: str) -> str:
+    dir_nc = os.path.normcase(dir_abs)
     cur = os.path.abspath(os.path.dirname(os.path.join(root, changed_path)))
-    while cur == dir_abs or cur.startswith(dir_abs + os.sep):
+    while os.path.normcase(cur) == dir_nc or os.path.normcase(cur).startswith(dir_nc + os.sep):
         sm = os.path.join(cur, "SKILL.md")
         if os.path.lexists(sm) and not os.path.isdir(sm):
             return os.path.normpath(os.path.join(dir_arg, os.path.relpath(cur, dir_abs)))
@@ -107,7 +130,7 @@ def _find_enclosing_skill(root: str, changed_path: str, dir_arg: str, dir_abs: s
             break
         cur = parent
     full_p = os.path.normpath(os.path.abspath(os.path.join(root, changed_path)))
-    if os.path.islink(full_p) and full_p.startswith(dir_abs + os.sep):
+    if os.path.islink(full_p) and os.path.normcase(full_p).startswith(dir_nc + os.sep):
         return os.path.normpath(os.path.join(dir_arg, os.path.relpath(full_p, dir_abs)))
     return ""
 
@@ -119,7 +142,7 @@ def resolve_changed_skills_detailed(
     ref = (base_ref or "").strip()
     if not ref:
         return None
-    root = os.path.abspath(repo_root or REPO_ROOT)
+    root = os.path.realpath(repo_root or REPO_ROOT)
     skills_root_abs, skills_prefix = _dir_prefix(skills_dir, root, "skills/")
     community_root_abs, community_prefix = _dir_prefix(community_dir, root, "community/skills/")
 
@@ -140,7 +163,7 @@ def resolve_changed_skills_detailed(
         return None
     changed = [ln.strip().replace("\\", "/") for ln in diff.stdout.splitlines() if ln.strip()]
     if not changed:
-        return None
+        return ChangedSkills(core=(), community=(), global_trigger=False)
     ignored_exact = {
         f"{skills_prefix}README.md", "skills/README.md", f"{community_prefix}README.md", "community/skills/README.md",
         "tools/skills_eval/README.md", "tools/cloud-build/provision/README.md", "skills/cluster-blueprint-assistant/references/catalog.yaml",
@@ -168,16 +191,23 @@ def resolve_changed_skills_detailed(
             found = _find_enclosing_skill(root, p, community_dir, community_root_abs)
             if found:
                 community_impacted.add(found)
-            elif os.path.lexists(os.path.join(root, p)):
-                rem = p[len(community_prefix) :].split("/")
-                orphan_target = os.path.join(community_dir, rem[0]) if len(rem) >= 2 else community_dir
-                community_impacted.add(os.path.normpath(orphan_target))
+            else:
+                rem = [seg for seg in p[len(community_prefix) :].split("/") if seg]
+                cand_abs = os.path.join(community_root_abs, rem[0]) if rem else community_root_abs
+                if os.path.lexists(cand_abs):
+                    orphan_target = os.path.join(community_dir, rem[0]) if rem else community_dir
+                    community_impacted.add(os.path.normpath(orphan_target))
         elif p.startswith(skills_prefix):
             found = _find_enclosing_skill(root, p, skills_dir, skills_root_abs)
             if found:
                 core_impacted.add(found)
             else:
-                global_trigger = True
+                rem = [seg for seg in p[len(skills_prefix) :].split("/") if seg]
+                cand_abs = os.path.join(skills_root_abs, rem[0]) if rem else skills_root_abs
+                if os.path.lexists(cand_abs):
+                    core_impacted.add(os.path.normpath(os.path.join(skills_dir, rem[0]) if rem else skills_dir))
+                else:
+                    global_trigger = True
     return ChangedSkills(core=tuple(sorted(core_impacted)), community=tuple(sorted(community_impacted)), global_trigger=global_trigger)
 
 
