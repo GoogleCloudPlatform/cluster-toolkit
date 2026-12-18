@@ -66,6 +66,20 @@ func (g *GKEOrchestrator) configureClusterEnvironment(job *orchestrator.JobDefin
 	return g.ensureLocalQueueExists(localQueue, ns, discovered, explicitQueue)
 }
 
+func (g *GKEOrchestrator) formatAvailableLocalQueues(ns string) string {
+	availableQueues, listErr := g.client.ListLocalQueues(ns)
+	if listErr != nil {
+		if !k8s.IsNotFoundOrNoMatchError(listErr) {
+			logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
+		}
+		return ""
+	}
+	if len(availableQueues) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
+}
+
 // ensureLocalQueueExists verifies that the specified LocalQueue exists in the namespace, prompting to create it if missing.
 func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discovered, explicitQueue bool) error {
 	if discovered {
@@ -82,14 +96,10 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 	}
 	var availableStr string
 	if explicitQueue {
-		availableQueues, listErr := g.client.ListLocalQueues(ns)
-		if listErr != nil {
-			if !k8s.IsNotFoundOrNoMatchError(listErr) {
-				logging.Warn("Could not list available LocalQueues in namespace %q: %v", ns, listErr)
-			}
-		} else if len(availableQueues) > 0 {
-			availableStr = fmt.Sprintf(" Available LocalQueues in namespace '%s': %s.", ns, strings.Join(availableQueues, ", "))
-		}
+		availableStr = g.formatAvailableLocalQueues(ns)
+	}
+	if !g.client.IsInteractive() {
+		return fmt.Errorf("LocalQueue %q does not exist in namespace %q and cannot prompt to create default queues in non-interactive mode.%s Specify an existing queue with --queue <name>, create the LocalQueue manually, or set %s=1 to submit without Kueue", localQueue, ns, availableStr, k8s.DisableKueueEnvVar)
 	}
 	promptMsg := fmt.Sprintf("LocalQueue '%s' does not exist in namespace '%s'.%s Do you want gcluster to create default Kueue resources (ClusterQueue and LocalQueue) with calculated cluster capacity?", localQueue, ns, availableStr)
 	if !shell.PromptYesNo(promptMsg) {

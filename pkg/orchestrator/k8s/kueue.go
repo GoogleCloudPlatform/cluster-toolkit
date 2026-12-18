@@ -39,9 +39,22 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// DefaultKueueVersion is the fallback version of Kueue to install.
-// ATTENTION: For cluster creation the corresponding default version
-// is in modules/management/kubectl-apply/variables.tf.
+// DefaultKueueVersion is the fallback version of Kueue to install and the minimum
+// version checked by needsKueueUpgrade in GKE mode.
+//
+// ATTENTION: Cluster creation defaults to a newer Kueue version in
+// modules/management/kubectl-apply/variables.tf (via Helm). This constant is
+// intentionally pinned at v0.15.2 (the existing v1beta2-compatible floor prior
+// to Kueue's v0.18.0 DRA defaults) for two reasons:
+//  1. prepareKueueManifest applies raw upstream manifests.yaml without the Helm
+//     DRA configuration in modules/management/kubectl-apply/kueue.tf. Kueue >=
+//     v0.18.0 enables DRA integration by default, which rejects DRANET and
+//     NVIDIA ComputeDomain workloads unless DRA gates are disabled (v0.18–v0.20)
+//     or KueueDRAExcludeDeviceClasses + resources.excludeDeviceClassNames are
+//     configured (v0.21+, see PR #6889 / kubernetes-sigs/kueue#18632).
+//  2. Raising DefaultKueueVersion raises the needsKueueUpgrade floor, forcing
+//     destructive deleteAllKueueResources() reinstalls (or non-interactive
+//     failures) on existing clusters running v0.15.2+.
 const DefaultKueueVersion = "v0.15.2"
 
 const (
@@ -683,16 +696,30 @@ func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb str
 
 func formatKueueReinstallPrompt(targetVersion, reason string, kueueInstalled bool) string {
 	if kueueInstalled {
-		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all queued and suspended workloads in this cluster before proceeding.\nReplying 'no' will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
+		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (including ClusterQueues, LocalQueues, ResourceFlavors, Topologies, and all queued/suspended workloads) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
 	}
 	return fmt.Sprintf("%s\nKueue requires installation using %s.\nReplying 'no' will cause an immediate exit and you will have to do the installation manually. Proceed?", reason, targetVersion)
+}
+
+func nonInteractiveKueueReinstallError(targetVersion, reason string, kueueInstalled bool) error {
+	if kueueInstalled {
+		return fmt.Errorf("%s Re-installing Kueue to %s requires an interactive terminal because it deletes all Kueue CRDs and resources cluster-wide. Upgrade or re-install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, DisableKueueEnvVar)
+	}
+	return fmt.Errorf("%s Installing Kueue %s requires an interactive terminal. Install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, DisableKueueEnvVar)
 }
 
 // reinstallKueue prompts for confirmation, downloads targetVersion, removes existing Kueue resources when
 // kueueInstalled is true, and applies/waits for the Kueue controller webhook.
 func (c *Client) reinstallKueue(targetVersion, reason string, kueueInstalled bool) error {
+	if !c.IsInteractive() {
+		return nonInteractiveKueueReinstallError(targetVersion, reason, kueueInstalled)
+	}
 	promptMsg := formatKueueReinstallPrompt(targetVersion, reason, kueueInstalled)
-	if !shell.PromptYesNo(promptMsg) {
+	promptFn := shell.PromptYesNo
+	if kueueInstalled {
+		promptFn = shell.PromptYesNoDefaultNo
+	}
+	if !promptFn(promptMsg) {
 		if kueueInstalled {
 			return fmt.Errorf("user declined to re-install Kueue")
 		}

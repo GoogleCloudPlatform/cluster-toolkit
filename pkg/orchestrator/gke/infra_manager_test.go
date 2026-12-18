@@ -1876,7 +1876,9 @@ func resolveAddonOnlyForTest(orc *GKEOrchestrator, disableEnv, clusterName strin
 		},
 		Probe: origProbe,
 	}
-	orc.client.IsInteractiveFunc = func() bool { return false }
+	if orc.client.IsInteractiveFunc == nil {
+		orc.client.IsInteractiveFunc = func() bool { return false }
+	}
 	orc.client.Addons = k8s.AddonPlan{}
 	return orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: clusterName}, false)
 }
@@ -1910,6 +1912,12 @@ func TestResolveClusterAddons_ContinueSkipsDestructiveKueueUpgradeAndProbeRetrie
 	origYesNo := shell.PromptYesNo
 	t.Cleanup(func() { shell.PromptYesNo = origYesNo })
 	shell.PromptYesNo = func(string) bool {
+		t.Fatal("destructive Kueue reinstall prompt must not run when user chose [2] Continue")
+		return false
+	}
+	origYesNoDefaultNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origYesNoDefaultNo })
+	shell.PromptYesNoDefaultNo = func(string) bool {
 		t.Fatal("destructive Kueue reinstall prompt must not run when user chose [2] Continue")
 		return false
 	}
@@ -1974,7 +1982,13 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 	t.Run("declining_outdated_kueue_aborts_before_installing_jobset", func(t *testing.T) {
 		origPrompt := shell.PromptYesNo
 		t.Cleanup(func() { shell.PromptYesNo = origPrompt })
-		shell.PromptYesNo = func(string) bool { return false }
+		shell.PromptYesNo = func(string) bool {
+			t.Fatal("expected PromptYesNoDefaultNo, not PromptYesNo, for destructive Kueue reinstall")
+			return false
+		}
+		origPromptNo := shell.PromptYesNoDefaultNo
+		t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+		shell.PromptYesNoDefaultNo = func(string) bool { return false }
 
 		canIYes := slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes"}}, 10)
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
@@ -1988,7 +2002,8 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 				"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 0)},
 			},
 		}
-		orc.client.IsInteractiveFunc = func() bool { return false }
+		orc.client.IsInteractiveFunc = func() bool { return true }
+		orc.client.PromptLineFunc = func(string) (string, bool) { return "1", true }
 		orc.client.Connectivity = &k8s.ConnectivityChecker{
 			Getenv: func(string) string { return "" },
 			Probe:  func(context.Context) bool { return true },
@@ -2001,6 +2016,68 @@ func TestResolveClusterAddons_OutdatedKueueDeclinedBeforeJobSetInstallAndCRDPres
 			t.Errorf("must not install JobSet before outdated Kueue reinstall is confirmed; calls=%v", mockExec.Calls)
 		}
 	})
+}
+
+func TestResolveClusterAddons_NonInteractiveOutdatedKueueFailsFast(t *testing.T) {
+	origPrompt := shell.PromptYesNo
+	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("PromptYesNo must not be called in non-interactive mode")
+		return false
+	}
+	origPromptNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+	shell.PromptYesNoDefaultNo = func(string) bool {
+		t.Fatal("PromptYesNoDefaultNo must not be called in non-interactive mode")
+		return false
+	}
+
+	for _, tc := range []struct {
+		name           string
+		buildKubeState func() *k8stest.MockKubeClient
+	}{
+		{
+			name: "missing_jobset_and_outdated_kueue",
+			buildKubeState: func() *k8stest.MockKubeClient {
+				return &k8stest.MockKubeClient{
+					Namespace: "default",
+					Objects: map[string][]unstructured.Unstructured{
+						"customresourcedefinitions": {testCRDObject(k8s.KueueCRDName)},
+						"deployments":               {testKueueDeploymentObject("v0.10.2", 1, 0)},
+					},
+				}
+			},
+		},
+		{
+			name: "jobset_installed_and_outdated_kueue",
+			buildKubeState: func() *k8stest.MockKubeClient {
+				kc := testHealthyAddonsKubeClient("default")
+				kc.Objects["deployments"] = []unstructured.Unstructured{testKueueDeploymentObject("v0.10.2", 1, 1)}
+				return kc
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canIYes := slices.Repeat([]shell.CommandResult{{ExitCode: 0, Stdout: "yes"}}, 10)
+			mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+				"kubectl auth can-i": canIYes,
+			})
+			orc := newTestGKEOrchestrator(mockExec)
+			orc.client.KubeClient = tc.buildKubeState()
+			orc.client.IsInteractiveFunc = func() bool { return false }
+			orc.client.Connectivity = &k8s.ConnectivityChecker{
+				Getenv: func(string) string { return "" },
+				Probe:  func(context.Context) bool { return true },
+			}
+			err := orc.resolveClusterAddons(&orchestrator.JobDefinition{ClusterName: "gke-clus"}, false)
+			if err == nil || !strings.Contains(err.Error(), "interactive terminal") || !strings.Contains(err.Error(), k8s.DisableKueueEnvVar+"=1") {
+				t.Fatalf("resolveClusterAddons(%s) err = %v, want non-interactive guidance with %s=1", tc.name, err, k8s.DisableKueueEnvVar)
+			}
+			if len(commandsWithPrefix(mockExec, "kubectl apply")) != 0 || len(commandsWithPrefix(mockExec, "kubectl delete")) != 0 {
+				t.Errorf("must not mutate cluster in non-interactive outdated Kueue path; calls=%v", mockExec.Calls)
+			}
+		})
+	}
 }
 
 func TestAddonAndTier3EdgeCases(t *testing.T) {
@@ -2040,6 +2117,7 @@ func TestExecuteGKEAddonActions_ResetsGKECachesOnUpgradeFailure(t *testing.T) {
 
 	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.IsInteractiveFunc = func() bool { return true }
 	orc.client.KubeClient = &k8stest.MockKubeClient{Namespace: "default"}
 	orc.dynamicSlicingCache["tpu7x:2x2x1"] = true
 	orc.slicingTopologiesChecked = true

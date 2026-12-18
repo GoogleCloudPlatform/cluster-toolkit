@@ -545,20 +545,39 @@ func TestEnsurePriorityClassesInstalled_Present(t *testing.T) {
 func TestHandleKueueReinstallation_UserDeclines(t *testing.T) {
 	origPrompt := shell.PromptYesNo
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+	origPromptNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
 
 	t.Run("installed_warns_about_deleting_workloads", func(t *testing.T) {
 		var capturedPrompt string
-		shell.PromptYesNo = func(prompt string) bool {
+		shell.PromptYesNo = func(string) bool {
+			t.Fatal("expected PromptYesNoDefaultNo for destructive Kueue reinstall")
+			return false
+		}
+		shell.PromptYesNoDefaultNo = func(prompt string) bool {
 			capturedPrompt = prompt
 			return false
 		}
-		orc := newTestClient()
+		orc := newTestClient(func(o *Client) {
+			o.IsInteractiveFunc = func() bool { return true }
+		})
 		err := orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.", true)
 		if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !strings.Contains(capturedPrompt, "WARNING: This deletes all queued and suspended workloads") {
-			t.Errorf("expected deletion warning when Kueue is installed, got prompt:\n%s", capturedPrompt)
+		for _, want := range []string{
+			"WARNING: This deletes all Kueue CRDs and custom resources across all namespaces",
+			"ClusterQueues",
+			"LocalQueues",
+			"ResourceFlavors",
+			"Topologies",
+			"workloads",
+			"kueue-controller-manager",
+			"pressing Enter",
+		} {
+			if !strings.Contains(capturedPrompt, want) {
+				t.Errorf("expected reinstall prompt to contain %q, got prompt:\n%s", want, capturedPrompt)
+			}
 		}
 	})
 
@@ -568,15 +587,116 @@ func TestHandleKueueReinstallation_UserDeclines(t *testing.T) {
 			capturedPrompt = prompt
 			return false
 		}
-		orc := newTestClient()
+		shell.PromptYesNoDefaultNo = func(string) bool {
+			t.Fatal("expected PromptYesNo for non-destructive fresh install")
+			return false
+		}
+		orc := newTestClient(func(o *Client) {
+			o.IsInteractiveFunc = func() bool { return true }
+		})
 		err := orc.reinstallKueue("v0.15.2", "Kueue is not installed.", false)
 		if err == nil || !strings.Contains(err.Error(), "user declined to install Kueue") {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if strings.Contains(capturedPrompt, "deletes all queued") || strings.Contains(capturedPrompt, "WARNING:") {
-			t.Errorf("fresh install prompt must not warn about deleting queued workloads, got prompt:\n%s", capturedPrompt)
+		if strings.Contains(capturedPrompt, "deletes all") || strings.Contains(capturedPrompt, "WARNING:") {
+			t.Errorf("fresh install prompt must not warn about deleting Kueue resources, got prompt:\n%s", capturedPrompt)
 		}
 	})
+}
+
+func TestReinstallKueue_InteractiveEmptyEnterDeclines(t *testing.T) {
+	pipeRead, pipeWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pipeRead.Close() }()
+	if _, err := pipeWrite.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pipeWrite.Close(); err != nil {
+		t.Fatal(err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = pipeRead
+	t.Cleanup(func() { os.Stdin = origStdin })
+
+	deleteCalled := false
+	orc := newTestClient(func(o *Client) {
+		o.IsInteractiveFunc = func() bool { return true }
+		o.Executor = &mockExecutor{
+			executeCommandFunc: func(name string, args ...string) shell.CommandResult {
+				deleteCalled = true
+				return shell.CommandResult{ExitCode: 0}
+			},
+		}
+	})
+	err = orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.", true)
+	if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
+		t.Fatalf("reinstallKueue(empty Enter) = %v, want declined error", err)
+	}
+	if deleteCalled {
+		t.Fatal("empty Enter on [y/N] reinstall prompt must not execute kubectl commands")
+	}
+}
+
+func TestReinstallKueue_NonInteractiveFailsFast(t *testing.T) {
+	origPrompt := shell.PromptYesNo
+	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("PromptYesNo must not be called in non-interactive mode")
+		return false
+	}
+	origPromptNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+	shell.PromptYesNoDefaultNo = func(string) bool {
+		t.Fatal("PromptYesNoDefaultNo must not be called in non-interactive mode")
+		return false
+	}
+
+	for _, tc := range []struct {
+		name           string
+		kueueInstalled bool
+		reason         string
+		wantSubstrs    []string
+	}{
+		{
+			name:           "outdated_kueue_installed",
+			kueueInstalled: true,
+			reason:         "Current Kueue version v0.14.0 is below target v0.15.2.",
+			wantSubstrs:    []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"},
+		},
+		{
+			name:           "kueue_not_installed",
+			kueueInstalled: false,
+			reason:         "Kueue is not installed.",
+			wantSubstrs:    []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execCalled := false
+			orc := newTestClient(func(o *Client) {
+				o.IsInteractiveFunc = func() bool { return false }
+				o.Executor = &mockExecutor{
+					executeCommandFunc: func(string, ...string) shell.CommandResult {
+						execCalled = true
+						return shell.CommandResult{ExitCode: 0}
+					},
+				}
+			})
+			err := orc.reinstallKueue("v0.15.2", tc.reason, tc.kueueInstalled)
+			if err == nil {
+				t.Fatalf("reinstallKueue(non-interactive) = nil, want error")
+			}
+			for _, want := range tc.wantSubstrs {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q missing substring %q", err.Error(), want)
+				}
+			}
+			if execCalled {
+				t.Fatal("non-interactive reinstallKueue must not run kubectl")
+			}
+		})
+	}
 }
 
 func TestValidatePriorityClass_Empty(t *testing.T) {
@@ -1228,9 +1348,9 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	origPrompt := shell.PromptYesNo
-	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
-	shell.PromptYesNo = func(string) bool { return true }
+	origPrompt := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPrompt })
+	shell.PromptYesNoDefaultNo = func(string) bool { return true }
 
 	deleteCalled := false
 	mock := &mockExecutor{
@@ -1243,6 +1363,7 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 	}
 	orc := newTestClient(func(o *Client) {
 		o.KubeContext = "k8s-ctx"
+		o.IsInteractiveFunc = func() bool { return true }
 		o.Executor = mock
 		o.HTTPClient = &mockHTTPClient{
 			getFunc: func(string) (*http.Response, error) {
@@ -1384,6 +1505,9 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	origPrompt := shell.PromptYesNo
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
 	shell.PromptYesNo = func(string) bool { return true }
+	origPromptNo := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
+	shell.PromptYesNoDefaultNo = func(string) bool { return true }
 
 	manifestPath := filepath.Join(home, ".gcluster", "generated", kueueManifestFile("gke-ctx"))
 	var events []string
@@ -1408,6 +1532,7 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	}
 	orc := newTestClient(func(o *Client) {
 		o.KubeContext = "gke-ctx"
+		o.IsInteractiveFunc = func() bool { return true }
 		o.Executor = mock
 		o.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
@@ -1461,8 +1586,8 @@ func assertFreshKueueInstallSkipsDelete(t *testing.T, orc *Client, events *[]str
 	if err := orc.reinstallKueue("v0.15.2", "Kueue is not installed.", false); err != nil {
 		t.Fatalf("handleKueueReinstallation(kueueInstalled=false) error = %v", err)
 	}
-	if strings.Contains(freshPrompt, "deletes all queued") {
-		t.Errorf("kueueInstalled=false prompt unexpectedly warned about deleting workloads:\n%s", freshPrompt)
+	if strings.Contains(freshPrompt, "deletes all") || strings.Contains(freshPrompt, "WARNING:") {
+		t.Errorf("kueueInstalled=false prompt unexpectedly warned about deleting Kueue resources:\n%s", freshPrompt)
 	}
 	if slices.Contains(*events, "delete") {
 		t.Errorf("kueueInstalled=false must not delete Kueue CRDs, events=%v", *events)
