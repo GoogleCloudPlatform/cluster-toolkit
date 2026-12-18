@@ -2331,6 +2331,11 @@ func TestDownloadManifests_SecurityHardening(t *testing.T) {
 		if _, err := c.downloadManifests(unpinned); err == nil || !strings.Contains(err.Error(), "no pinned SHA-256") {
 			t.Fatalf("downloadManifests(empty digest) err = %v, want no pinned SHA-256", err)
 		}
+		// Partial override for one URL must still fall back to pinned defaults for other URLs.
+		got, err := c.expectedManifestSHA256(DefaultJobSetManifestURL)
+		if err != nil || got != defaultJobSetManifestSHA256 {
+			t.Fatalf("expectedManifestSHA256(DefaultJobSetManifestURL) = (%q, %v), want (%q, nil)", got, err, defaultJobSetManifestSHA256)
+		}
 	})
 
 	t.Run("rejects oversized manifest response", func(t *testing.T) {

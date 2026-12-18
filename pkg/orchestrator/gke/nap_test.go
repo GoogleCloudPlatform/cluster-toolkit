@@ -1643,6 +1643,21 @@ func TestNAPReservationNameValidation(t *testing.T) {
 			t.Errorf("reservation validation(%q) made unexpected calls: %v", badName, mockExec.Calls)
 		}
 	}
+	for _, badURI := range []string{"foo' OR true", "res name", "res(1)", "-bad", "projects/my-proj/zones/us-central1-a/reservations/bad'name"} {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		dryRunErr := orc.validateNAPReservation(&orchestrator.JobDefinition{
+			GKENAPProvisioning: "reservation",
+			GKENAPReservation:  badURI,
+			DryRunManifest:     "/tmp/dry-run.yaml",
+		})
+		if dryRunErr == nil || !strings.Contains(dryRunErr.Error(), "invalid reservation name") {
+			t.Errorf("validateNAPReservation(dry-run, %q) err = %v, want invalid reservation name", badURI, dryRunErr)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("validateNAPReservation(dry-run, %q) made unexpected calls: %v", badURI, mockExec.Calls)
+		}
+	}
 }
 
 func TestDiscoverRegionalWorkloadPolicy_Validation(t *testing.T) {

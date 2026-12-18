@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -437,8 +438,19 @@ func openPrivateOutputFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info, statErr := file.Stat(); statErr == nil && info.Mode().IsRegular() {
-		if chmodErr := os.Chmod(path, 0600); chmodErr != nil {
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return nil, statErr
+	}
+	if info.Mode().IsRegular() && info.Mode().Perm() != 0600 {
+		var chmodErr error
+		if runtime.GOOS == "windows" {
+			chmodErr = os.Chmod(path, 0600)
+		} else {
+			chmodErr = file.Chmod(0600)
+		}
+		if chmodErr != nil {
 			_ = file.Close()
 			return nil, chmodErr
 		}

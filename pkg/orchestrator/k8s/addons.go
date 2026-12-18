@@ -45,6 +45,7 @@ import (
 )
 
 // Keep in sync with the jobset.version default in modules/management/kubectl-apply/variables.tf (no 'v' prefix there).
+// Update defaultJobSetManifestSHA256 whenever bumping defaultJobSetVersion (unit tests override ManifestSHA256).
 const (
 	defaultJobSetVersion        = "v0.12.0"
 	defaultJobSetManifestSHA256 = "a41aaf12dd0b7b0a3d626b8d6107f32c3dc889d7e7830adc46b8cdb77a8963bb"
@@ -492,13 +493,13 @@ func manifestCheckRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func (c *Client) expectedManifestSHA256(rawURL string) (string, error) {
-	digests := pinnedManifestSHA256
-	if c.ManifestSHA256 != nil {
-		digests = c.ManifestSHA256
+	raw, ok := c.ManifestSHA256[rawURL]
+	if !ok {
+		raw = pinnedManifestSHA256[rawURL]
 	}
-	expected := strings.ToLower(strings.TrimSpace(digests[rawURL]))
+	expected := strings.ToLower(strings.TrimSpace(raw))
 	if expected == "" {
-		return "", fmt.Errorf("no pinned SHA-256 digest configured for manifest URL %q", rawURL)
+		return "", fmt.Errorf("no pinned SHA-256 digest configured for manifest URL %q; pre-install custom controller versions on the cluster", rawURL)
 	}
 	return expected, nil
 }
@@ -757,11 +758,8 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 		return "", err
 	}
 	filePath := filepath.Join(stateDir, filename)
-	if err := os.WriteFile(filePath, manifests, 0600); err != nil {
+	if err := writePrivateOutputFile(filePath, manifests); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
-	}
-	if err := os.Chmod(filePath, 0600); err != nil {
-		return "", fmt.Errorf("failed to set permissions on %s: %w", filePath, err)
 	}
 	logging.Info("Manifests saved to %s", filePath)
 	return filePath, nil

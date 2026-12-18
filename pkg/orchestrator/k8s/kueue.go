@@ -42,6 +42,7 @@ import (
 // DefaultKueueVersion is the fallback version of Kueue to install.
 // ATTENTION: For cluster creation the corresponding default version
 // is in modules/management/kubectl-apply/variables.tf.
+// Update defaultKueueManifestSHA256 whenever bumping DefaultKueueVersion (unit tests override ManifestSHA256).
 const (
 	DefaultKueueVersion        = "v0.15.2"
 	defaultKueueManifestSHA256 = "156cc9aabcf7e2805c1158b39291f44ca4a32f90ec27451870d618fed0df0120"

@@ -137,11 +137,11 @@ Decision rules:
 4. **Kueue or JobSet missing (non-interactive `k8s` e.g. `</dev/null`, or `GCLUSTER_AIR_GAPPED=true`):** Skips add-on installs automatically (`=false` behaves like unset; interactive TTY connected `k8s` still prompts `[1/2/3]` and can install JobSet/Kueue without default queues). Without Kueue, `--queue` is dropped. In `k8s` with Kueue installed, explicit missing `--queue` fails; omitting `--queue` **auto-discovers** an existing `LocalQueue` in the namespace (erroring on multiple non-standard queues) and submits unqueued **only** when zero `LocalQueue`s exist (set `GCLUSTER_DISABLE_KUEUE=1` to force unqueued, subject to `LocalQueueDefaulting`).
 5. **Outdated Kueue (`< v0.15.2`) or missing `LocalQueue` (connected GKE):** Stop and ask. Outdated reinstall `[Y/n]` **deletes all Kueue CRDs, every Kueue CR across all namespaces** (queues, flavors, cohorts, active/queued Workloads), and the controller Deployment. Never feed stdin.
 6. **Additional Blast Radius items:**
-   - Every live submit (not `--dry-run-out`) writes `~/.gcluster/generated/<name>.yaml` (`0644`).
+   - Every live submit (not `--dry-run-out`) writes `~/.gcluster/generated/<name>.yaml` (`0600`).
    - Non-dynamic-slicing multi-host TPU `7x` and NAP `A4X` (`--gke-nap-provisioning`) without `--placement-policy` may create a regional/project-level GCE `HIGH_THROUGHPUT` workload policy unprompted.
    - `--priority` on GKE creates the same five `PriorityClass`es if none exist.
    - Empty `ClusterQueue` or `--pathways` GKE submits may update `ResourceFlavor`/`ClusterQueue` unprompted.
-   - `--dry-run-out <dir>/file.yaml` prompts `[Y/n]` if `<dir>` is missing (`mkdir -p <dir>` first), overwrites (`0644`), and writes `kueue.x-k8s.io/queue-name` even when missing—verify before `kubectl apply`.
+   - `--dry-run-out <dir>/file.yaml` prompts `[Y/n]` if `<dir>` is missing (`mkdir -p <dir>` first), overwrites (`0600`), and writes `kueue.x-k8s.io/queue-name` even when missing—verify before `kubectl apply`.
    - `--gke-nap-provisioning`/`--gke-nap-reservation` fail **late** without NAP; check `gcluster cluster describe` first.
    - `gcluster job cancel` sweeps unused toolkit-managed gateway PVCs/PVs (2m grace; bucket/share data intact), not extra objects (`ComputeDomain`, `Secret`).
 
@@ -159,7 +159,7 @@ Decision rules:
 
 ## 4. Secrets & Writable Storage
 
-- **Never put secrets in `--env`:** Leaks plain text to pod spec, `~/.gcluster/generated/<name>.yaml` (`0644`), `--dry-run-out` (`0644`), and `kubectl describe pods`.
+- **Never put secrets in `--env`:** Leaks plain text to pod spec, `~/.gcluster/generated/<name>.yaml` (`0600`), `--dry-run-out` (`0600`), and `kubectl describe pods`.
 - **Kubernetes Secrets:** Reuse blueprint Secrets (e.g. `hf-secret`) or create (gated) via `--from-env-file` from a `0600` temp file outside build context read interactively (`stty -echo`) and deleted on exit—**never `--from-literal`** and **never hardcode placeholder tokens in `printf`**. Rotate existing Secrets with `kubectl replace -f -`, never `kubectl apply -f -` (which leaks values into `last-applied-configuration`); always include the gated `--from-env-file` `kubectl create secret` (or `kubectl replace -f -`) snippet inside `[PROPOSED REMEDIATION PLAN]` (never outside the plan, and even in headless mode so the user can review/run it). Use any native secret flag in `--help`; otherwise always show `valueFrom.secretKeyRef` via custom templates or patched `--dry-run-out` ([`skills/cluster-job-submit/references/starter-recipes.md`](references/starter-recipes.md)).
 - **Quote `--mount "..."`:** Defaults to `ro`. Mount weights `;ro` and checkpoints `;rw` (e.g. `--mount "gs://<bucket>/ckpts;/mnt/ckpts;rw;profile=checkpointing"`). Add `options=implicit-dirs` on flat GCS buckets.
 - **Stage weights once:** Use `gcloud storage cp` or a gated CPU staging job with `--service-account <ksa>` (GPU keeps `hostNetwork: true`, bypassing Workload Identity; TPU/Pathways disables `hostNetwork` with a DCN warning).

@@ -27,6 +27,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -292,15 +293,21 @@ func validateEndpointOverrideURL(raw, envVar string) error {
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return fmt.Errorf("invalid %s endpoint override %q: must be an https URL", envVar, raw)
 	}
+	if u.User != nil {
+		return fmt.Errorf("invalid %s endpoint override %q: userinfo is not allowed", envVar, raw)
+	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
 		return nil
 	case "http":
 		host := u.Hostname()
-		if host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost") {
+		if strings.EqualFold(host, "localhost") {
 			return nil
 		}
-		return fmt.Errorf("insecure %s endpoint override %q: plaintext http is only allowed for loopback hosts (127.0.0.1, ::1, localhost)", envVar, raw)
+		if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("insecure %s endpoint override %q: plaintext http is only allowed for loopback hosts (127.0.0.0/8, ::1, localhost)", envVar, raw)
 	default:
 		return fmt.Errorf("invalid %s endpoint override %q: unsupported scheme %q (must use https)", envVar, raw, u.Scheme)
 	}
@@ -331,14 +338,17 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	if configDirFn == nil {
 		configDirFn = defaultGCloudConfigDir
 	}
+	var endpointOverride string
 	if spec.endpointOverrideEnv != "" {
-		if err := validateEndpointOverrideURL(getenv(spec.endpointOverrideEnv), spec.endpointOverrideEnv); err != nil {
+		endpointOverride = getenv(spec.endpointOverrideEnv)
+		// Keep endpoint validation before gcloud fallback checks so insecure overrides fail closed.
+		if err := validateEndpointOverrideURL(endpointOverride, spec.endpointOverrideEnv); err != nil {
 			return nil, "", err
 		}
 	}
 	if shouldBypassInProcessGoogleAPI(getenv) ||
 		hasActiveGCloudConfigOverride(configDirFn(), spec.apiService) ||
-		(spec.endpointOverrideEnv != "" && hasIncompatibleEndpointOverridePath(getenv(spec.endpointOverrideEnv), spec.pathPrefix)) {
+		(spec.endpointOverrideEnv != "" && hasIncompatibleEndpointOverridePath(endpointOverride, spec.pathPrefix)) {
 		return nil, "", errGKEAPIFallbackToGCloud
 	}
 
