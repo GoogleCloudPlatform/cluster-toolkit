@@ -23,11 +23,7 @@ metadata:
   author: GoogleCloudPlatform
   status: experimental
   domain: gke
-allowed-tools: Bash(kubectl:*)
-allowed_read_only_commands:
-  - "kubectl get"
-  - "kubectl describe"
-  - "kubectl logs"
+allowed-tools: Bash(kubectl get:*) Bash(kubectl describe:*) Bash(kubectl logs:*)
 ---
 
 # GKE Kueue Workload & Admission Debugging Playbook

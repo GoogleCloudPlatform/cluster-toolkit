@@ -101,7 +101,7 @@ repos:
     language: python
     language_version: python3
     additional_dependencies: ['pyyaml>=6.0.1']
-    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/skills_eval/.*)$'
+    files: '^(AGENTS\.md|CLAUDE\.md|GEMINI\.md|(community/)?skills/.*|tools/run_eval\.py|tools/skills_eval/.*|tools/tests/skills_eval/.*)$'
     pass_filenames: false
     require_serial: true
   - id: hotfix-version-update-tests
@@ -129,7 +129,7 @@ repos:
     require_serial: true
   - id: pytest-check
     name: pytest-check
-    entry: pytest
+    entry: pytest --ignore=community/skills
     language: python
     additional_dependencies:
     - pytest==8.0.0

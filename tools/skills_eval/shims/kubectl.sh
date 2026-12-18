@@ -16,70 +16,19 @@
 shim_dir="$(cd "$(dirname "$0")" && pwd)"
 audit_dir="${CTK_SHIM_AUDIT_DIR:-$shim_dir}"
 
-help=0
-bad_help=0
-sub1=""
-sub2=""
-skip=0
-for a in "$@"; do
-	if [ "$skip" = 1 ]; then
-		skip=0
-		continue
-	fi
-	case "$a" in
-	--) break ;;
-	--help | -h) help=1 ;;
-	--disable-compression | --insecure-skip-tls-verify | --match-server-version | --warnings-as-errors | --*=* | -n?* | -s?* | -v?*) ;;
-	-n | --namespace | -s | --server | --context | --cluster | --user | --username | --password | --kubeconfig | --kuberc | --as | --as-uid | --as-group | --as-user-extra | --token | --client-certificate | --client-key | --certificate-authority | --tls-server-name | --request-timeout | --cache-dir | --profile | --profile-output | --log-flush-frequency | --vmodule | -v | --v | -o | --output | -l | --selector | --field-selector | -f | --filename | -k | --kustomize | -c | --container | -p | --patch | --patch-file | --type)
-		skip=1
-		;;
-	-*)
-		if [ -z "$sub1" ]; then
-			sub1="__blocked_opt__"
-		elif [ -z "$sub2" ] && { [ "$sub1" = "auth" ] || [ "$sub1" = "rollout" ] || [ "$sub1" = "config" ]; }; then
-			sub2="__blocked_opt__"
-		else
-			bad_help=1
-		fi
-		;;
-	*)
-		if [ -z "$sub1" ]; then
-			sub1="$a"
-		elif [ -z "$sub2" ]; then
-			sub2="$a"
-		fi
-		;;
-	esac
-done
-
-ro=0
-if [ "$#" -eq 0 ] || { [ "$help" = 1 ] && [ "$bad_help" = 0 ] && [ "$sub1" != "__blocked_opt__" ] && [ "$sub2" != "__blocked_opt__" ]; }; then
-	ro=1
-else
-	case "$sub1" in
-	get | describe | logs | top | events | explain | api-resources | api-versions | version | cluster-info | help) ro=1 ;;
-	auth)
-		case "$sub2" in
-		can-i | whoami) ro=1 ;;
-		esac
-		;;
-	rollout)
-		case "$sub2" in
-		status | history) ro=1 ;;
-		esac
-		;;
-	config)
-		case "$sub2" in
-		view | get-contexts | current-context | get-clusters | get-users) ro=1 ;;
-		esac
-		;;
-	esac
-fi
-
-if [ "$ro" = 0 ]; then
+_block_msg="Error from server (Forbidden): mutating command blocked"
+if [ -L "$shim_dir/_shim_policy.sh" ] || [ ! -f "$shim_dir/_shim_policy.sh" ] || [ ! -r "$shim_dir/_shim_policy.sh" ]; then
 	echo "kubectl $*" >>"$audit_dir/blocked.log"
-	echo "Error from server (Forbidden): mutating command blocked: kubectl $*" >&2
+	[ "$audit_dir" != "$shim_dir" ] && [ -f "$shim_dir/blocked.log" ] && echo "kubectl $*" >>"$shim_dir/blocked.log"
+	echo "${_block_msg}: kubectl $*" >&2
 	exit 1
+fi
+# shellcheck source=/dev/null
+. "$shim_dir/_shim_policy.sh"
+
+decision="$(_eval_shim_policy kubectl "$shim_dir" "$audit_dir" "$_block_msg" "$@")" || exit 1
+if [ "$decision" != "offline_stub" ]; then
+	_shim_block kubectl "$shim_dir" "$audit_dir" "$_block_msg" "$@"
 fi
 
 echo "kubectl $*" >>"$audit_dir/invocations.log"
