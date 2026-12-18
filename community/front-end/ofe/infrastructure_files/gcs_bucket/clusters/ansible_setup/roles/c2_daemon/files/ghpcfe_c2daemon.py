@@ -625,12 +625,12 @@ def _rmtree_dir_fd(parent_fd: int, name: str) -> None:
     """Recursively remove directory `name` under `parent_fd` without following symlinks."""
     child_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
     try:
-        with os.scandir(child_fd) as entries:
-            for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
-                    _rmtree_dir_fd(child_fd, entry.name)
-                else:
-                    os.unlink(entry.name, dir_fd=child_fd)
+        for entry_name in os.listdir(child_fd):
+            st = os.stat(entry_name, dir_fd=child_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                _rmtree_dir_fd(child_fd, entry_name)
+            else:
+                os.unlink(entry_name, dir_fd=child_fd)
     finally:
         os.close(child_fd)
     os.rmdir(name, dir_fd=parent_fd)
