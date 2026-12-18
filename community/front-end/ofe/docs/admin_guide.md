@@ -797,11 +797,14 @@ existing clusters on the legacy topic and root C2 daemon. To complete the
 security upgrade on an existing deployment:
 
 1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
-   **before** restarting the updated web application.
-2. Delete any legacy shared `<deployment>` or `<deployment>-c2resp` Pub/Sub
-   topic (along with its publisher bindings) once clusters are ready to
-   migrate; TKFE logs a `CRITICAL` warning on startup while either legacy topic
-   still exists.
+   **before** restarting the updated web application. Note that because
+   `tf/main.tf` removes `module "pubsub"`, this destroys any Terraform-managed
+   legacy `<deployment>` or `<deployment>-c2resp` topic immediately
+   (disconnecting unmigrated clusters until Step 4).
+2. If upgrading without running Terraform or if an out-of-band legacy
+   `<deployment>` or `<deployment>-c2resp` topic still exists, delete it along
+   with its publisher bindings; TKFE logs a `CRITICAL` warning on startup while
+   either legacy topic still exists.
 3. Revoke any legacy unconditional `roles/storage.objectAdmin` /
    `roles/storage.objectViewer` bindings on the control bucket for pre-existing
    cluster service accounts and remove legacy project-level
@@ -811,11 +814,12 @@ security upgrade on an existing deployment:
    and `resourcemanager.projectIamAdmin` grants from old cluster controller
    service accounts.
 4. Recreate existing clusters (recommended) or reconfigure and reboot each
-   cluster so the updated `hpc_login_service_account`, SA-scoped
-   `iam.serviceAccountUser`, conditioned control-bucket bindings, compute-node
-   Enroot credentials, `ghpcfe-install` user, and per-cluster command/response
-   topics take effect. See [ClusterCommandControl.md](ClusterCommandControl.md)
-   for details.
+   cluster so the updated `hpc_login_service_account` (`devstorage.read_only`
+   on login and compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
+   control-bucket bindings, compute-node Enroot credentials, unprivileged
+   `ghpcfe-install` application/Spack installs, and per-cluster
+   command/response topics take effect. See
+   [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
 ### Reverting to an older TKFE release
 

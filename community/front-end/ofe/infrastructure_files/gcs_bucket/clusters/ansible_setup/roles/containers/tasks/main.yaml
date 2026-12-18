@@ -49,6 +49,9 @@
     return_content: true
     timeout: 5
   register: gce_zone_resp
+  retries: 3
+  delay: 2
+  until: gce_zone_resp is succeeded
   ignore_errors: true
 
 - name: Derive node region from GCE zone

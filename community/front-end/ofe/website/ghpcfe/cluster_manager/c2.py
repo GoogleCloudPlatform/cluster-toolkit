@@ -245,7 +245,6 @@ class _C2State:
     def __init__(self):
         self._pub_client = None
         self._sub_client = None
-        self._streaming_pull_future = None
         self._resp_futures = {}
         self._lock = threading.Lock()
         self._project_id = None
@@ -286,7 +285,7 @@ class _C2State:
     def _start_cluster_response_listener(self, sub_id, resp_sub_path):
         with self._lock:
             existing = self._resp_futures.get(sub_id)
-            if existing is not None and not getattr(existing, "done", lambda: False)():
+            if existing is not None and not existing.done():
                 return
             self._resp_futures[sub_id] = self.sub_client.subscribe(
                 resp_sub_path,
@@ -332,11 +331,20 @@ class _C2State:
             )
             for sub in subs:
                 sub_name = getattr(sub, "name", "")
+                if getattr(sub, "topic", "") == "_deleted-topic_":
+                    continue
                 match = pattern.fullmatch(sub_name)
                 if match:
-                    self._start_cluster_response_listener(
-                        match.group(1), sub_name
-                    )
+                    try:
+                        self._start_cluster_response_listener(
+                            match.group(1), sub_name
+                        )
+                    except Exception as err:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Could not start C2 response listener for %s: %s",
+                            sub_name,
+                            err,
+                        )
         except Exception as err:  # pylint: disable=broad-except
             logger.warning(
                 "Could not list existing per-cluster C2 response "
@@ -382,7 +390,9 @@ class _C2State:
                     self.get_command_topic_path(sub_id)
                 )
             else:
-                topic_path = self._resp_topic_path
+                raise ValueError(
+                    "topic_path is required when filter_target=False"
+                )
 
         request = {"name": sub_path, "topic": topic_path}
         if filter_target:
@@ -431,33 +441,19 @@ class _C2State:
 
     @staticmethod
     def _has_iam_condition(binding):
-        if isinstance(binding, dict):
-            cond = binding.get("condition")
-            return bool(cond and cond.get("expression"))
         cond = getattr(binding, "condition", None)
         return bool(cond and getattr(cond, "expression", ""))
 
     @classmethod
     def _add_iam_member(cls, policy, role, member):
         for binding in policy.bindings:
-            b_role = (
-                binding["role"]
-                if isinstance(binding, dict)
-                else binding.role
-            )
-            if b_role == role and not cls._has_iam_condition(binding):
-                members = (
-                    binding["members"]
-                    if isinstance(binding, dict)
-                    else binding.members
-                )
-                if member not in members:
-                    if isinstance(members, set):
-                        members.add(member)
-                    else:
-                        members.append(member)
-                return
+            if binding.role == role and not cls._has_iam_condition(binding):
+                if member in binding.members:
+                    return False
+                binding.members.append(member)
+                return True
         policy.bindings.add(role=role, members=[member])
+        return True
 
     @classmethod
     def _preserve_policy_version(cls, policy):
@@ -470,23 +466,19 @@ class _C2State:
     @classmethod
     def _remove_iam_member(cls, policy, role, member):
         changed = False
+        deleted_prefix = f"deleted:{member}?"
         for idx in range(len(policy.bindings) - 1, -1, -1):
             binding = policy.bindings[idx]
-            b_role = (
-                binding["role"]
-                if isinstance(binding, dict)
-                else binding.role
-            )
-            if b_role == role and not cls._has_iam_condition(binding):
-                members = (
-                    binding["members"]
-                    if isinstance(binding, dict)
-                    else binding.members
-                )
-                if member in members:
-                    members.remove(member)
+            if binding.role == role and not cls._has_iam_condition(binding):
+                to_remove = [
+                    m
+                    for m in binding.members
+                    if m == member or m.startswith(deleted_prefix)
+                ]
+                for m in to_remove:
+                    binding.members.remove(m)
                     changed = True
-                if not members:
+                if not binding.members:
                     del policy.bindings[idx]
         return changed
 
@@ -522,23 +514,25 @@ class _C2State:
         # 2. roles/pubsub.publisher ONLY on this cluster's own response topic
         #    (never on any command topic or any peer cluster's response topic).
 
-        def _grant_sub(policy):
-            self._add_iam_member(policy, "roles/pubsub.subscriber", member)
-            return True
-
-        def _grant_resp(policy):
-            self._add_iam_member(policy, "roles/pubsub.publisher", member)
-            return True
-
-        self._update_iam_policy(self.sub_client, sub_path, _grant_sub)
         self._update_iam_policy(
-            self.pub_client, resp_topic_path, _grant_resp
+            self.sub_client,
+            sub_path,
+            lambda policy: self._add_iam_member(
+                policy, "roles/pubsub.subscriber", member
+            ),
+        )
+        self._update_iam_policy(
+            self.pub_client,
+            resp_topic_path,
+            lambda policy: self._add_iam_member(
+                policy, "roles/pubsub.publisher", member
+            ),
         )
 
     def delete_subscription(self, sub_id, service_account):
         with self._lock:
             fut = self._resp_futures.pop(sub_id, None)
-        if fut is not None and hasattr(fut, "cancel"):
+        if fut is not None:
             try:
                 fut.cancel()
             except Exception as err:  # pylint: disable=broad-except
@@ -606,20 +600,19 @@ class _C2State:
             command=command,
             **extra_attrs,
         )
-        if hasattr(future, "add_done_callback"):
 
-            def _log_publish_error(fut):
-                try:
-                    fut.result()
-                except Exception as err:  # pylint: disable=broad-except
-                    logger.error(
-                        "Failed to publish C2 command %s to %s: %s",
-                        command,
-                        cmd_topic_path,
-                        err,
-                    )
+        def _log_publish_error(fut):
+            try:
+                fut.result()
+            except Exception as err:  # pylint: disable=broad-except
+                logger.error(
+                    "Failed to publish C2 command %s to %s: %s",
+                    command,
+                    cmd_topic_path,
+                    err,
+                )
 
-            future.add_done_callback(_log_publish_error)
+        future.add_done_callback(_log_publish_error)
         return future
 
 
@@ -666,11 +659,9 @@ def delete_cluster_subscription(cluster_id, service_account=None):
     )
 
 
-def get_topic_path(cluster_id=None):
-    """Return the response topic path for a cluster (or legacy shared path)."""
-    if cluster_id is not None:
-        return get_cluster_response_topic_path(cluster_id)
-    return _C2STATE._resp_topic_path  # pylint: disable=protected-access
+def get_topic_path(cluster_id):
+    """Return the per-cluster response topic path for cluster_id."""
+    return get_cluster_response_topic_path(cluster_id)
 
 
 def startup():
@@ -679,15 +670,18 @@ def startup():
         logger.error("ERROR:  C&C PubSub already started!")
         return
 
-    _C2STATE = _C2State()
-    _C2STATE.startup()
-    # Difference between UPDATE and ACK:  ACK removes the callback, UPDATE
-    # leaves it in place
+    # Register command handlers before starting per-cluster streaming pull
+    # threads so queued messages delivered during startup are never dropped.
+    # Difference between UPDATE and ACK: ACK removes the callback, UPDATE
+    # leaves it in place.
     register_command("ACK", cb_ack)
     register_command("UPDATE", cb_update)
     register_command("PING", c2_ping)
     register_command("PONG", c2_pong)
     register_command("CLUSTER_STATUS", cb_cluster_status)
+
+    _C2STATE = _C2State()
+    _C2STATE.startup()
 
 
 def send_command(cluster_id, cmd, data, on_response=None):

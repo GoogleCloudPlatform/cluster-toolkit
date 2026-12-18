@@ -411,7 +411,6 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _APP_ID_RE = re.compile(r"^[0-9]+$")
 _SPACK_HASH_RE = re.compile(r"^[A-Za-z0-9]+$")
 _DEFAULT_INSTALL_USER = "ghpcfe-install"
-_FALLBACK_INSTALL_USER = "nobody"
 _FORBIDDEN_SBATCH_PREFIXES = (
     "--uid",
     "-u",
@@ -465,15 +464,17 @@ def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
 def _resolve_install_identity():
     """Return (uid, gid, user, group) for running application install jobs."""
     configured_user = config.get("install_user")
-    if configured_user is not None:
-        if not isinstance(configured_user, str) or not configured_user:
-            raise ValueError("install_user must be a non-empty username")
+    if configured_user is None:
+        configured_user = _DEFAULT_INSTALL_USER
+    elif not isinstance(configured_user, str) or not configured_user:
+        raise ValueError("install_user must be a non-empty username")
+    try:
         pw = pwd.getpwnam(configured_user)
-    else:
-        try:
-            pw = pwd.getpwnam(_DEFAULT_INSTALL_USER)
-        except KeyError:
-            pw = pwd.getpwnam(_FALLBACK_INSTALL_USER)
+    except KeyError as err:
+        raise ValueError(
+            f"Install user {configured_user!r} does not exist; "
+            "reprovision Ansible roles or recreate the cluster"
+        ) from err
     if pw.pw_uid == 0 or pw.pw_gid == 0:
         raise ValueError("Refusing to run application installs as root")
     gr = grp.getgrgid(pw.pw_gid)
@@ -708,8 +709,24 @@ def _spack_confirm_install(app_name, log_file):
         if not spack_hash:
             return results
 
+        _, _, install_user, install_group = _resolve_install_identity()
         proc = subprocess.run(
-            [spack_bin, "find", "--json", "--deps", f"/{spack_hash}"],
+            [
+                "sudo",
+                "-n",
+                "-u",
+                install_user,
+                "-g",
+                install_group,
+                "--",
+                "env",
+                f"HOME={spack_path}/var/spack",
+                spack_bin,
+                "find",
+                "--json",
+                "--deps",
+                f"/{spack_hash}",
+            ],
             check=True,
             stdout=subprocess.PIPE,
         )
@@ -1245,7 +1262,7 @@ def _submit_job(
             val = kwargs.get(field)
             if val is not None and (
                 not isinstance(val, str)
-                or any(ch in val for ch in ("\n", "\r", "\x00"))
+                or any(ch.isspace() or ch == "\x00" for ch in val)
             ):
                 logger.error("Invalid container field %s: %r", field, val)
                 return (None, None, "", f"Invalid {field}")
@@ -1342,10 +1359,11 @@ result=$?
 exit $result
 """
         )
-    # Submit job
+    # Submit job with explicit CLI --uid/--gid so script #SBATCH lines can never
+    # override the authenticated submitting user.
     try:
         proc = subprocess.run(
-            ["sbatch", script.as_posix()],
+            ["sbatch", f"--uid={uid}", f"--gid={gid}", script.as_posix()],
             cwd=job_dir,
             check=True,
             encoding="utf-8",
