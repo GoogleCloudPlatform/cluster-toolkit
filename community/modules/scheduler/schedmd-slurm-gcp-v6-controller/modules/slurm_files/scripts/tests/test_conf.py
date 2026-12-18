@@ -669,3 +669,70 @@ def test_v2605_generator_tpu_vs_cpu(mock_slurm_version, tmp_path):
     topo_by_name = {entry["topology"]: entry for entry in topo_sections}
     assert conf_v2605.TOPOLOGY_TPU_BLOCK in topo_by_name
     assert topo_by_name[conf_v2605.TOPOLOGY_TPU_BLOCK]["block"]["block_sizes"] == [1]
+
+
+@pytest.mark.parametrize("tpl_name", ["htc-slurm.conf.tpl", "long-prolog-slurm.conf.tpl"])
+def test_custom_slurm_conf_templates_render_ha_and_non_ha(tpl_name, tmp_path):
+    from pathlib import Path
+
+    etc_dir = Path(__file__).resolve().parents[4] / "etc"
+    tpl_text = (etc_dir / tpl_name).read_text()
+
+    cfg = TstCfg(output_dir=str(tmp_path))
+    cfg.enable_controller_load_balancer = False
+    cfg.slurm_control_host = "controller-0"
+    cfg.slurm_control_addr = "10.0.0.2"
+    cfg.slurm_backup_controller_name = "controller-1"
+    cfg.slurm_backup_controller_ip = "10.0.0.3"
+    cfg.accounting_storage_backup_host = None
+    cfg.slurm_conf_tpl = tpl_text
+    cfg.slurm_control_host_port = "6820-6830"
+    cfg.controller_network_attachment = False
+    cfg.ompi_version = None
+    cfg.enable_slurm_auth = True
+    lkp = util.Lookup(cfg)
+
+    with mock.patch("conf.socket.gethostbyname", return_value="10.0.0.2"), \
+         mock.patch("conf.util.chown_slurm"):
+        conf.install_slurm_conf(lkp)
+    ha_text = (tmp_path / "slurm.conf").read_text()
+    assert "SlurmctldHost=controller-0(10.0.0.2)" in ha_text
+    assert "SlurmctldHost=controller-1(10.0.0.3)" in ha_text
+    assert "AccountingStorageBackupHost=controller-1" in ha_text
+
+    cfg.slurm_backup_controller_name = None
+    cfg.slurm_backup_controller_ip = None
+    with mock.patch("conf.socket.gethostbyname", return_value="10.0.0.2"), \
+         mock.patch("conf.util.chown_slurm"):
+        conf.install_slurm_conf(lkp)
+    non_ha_text = (tmp_path / "slurm.conf").read_text()
+    assert "SlurmctldHost=controller-0(10.0.0.2)" in non_ha_text
+    assert "AccountingStorageBackupHost=" not in non_ha_text
+
+
+def test_htc_slurmdbd_conf_template_renders_ha_and_non_ha(tmp_path):
+    from pathlib import Path
+
+    etc_dir = Path(__file__).resolve().parents[4] / "etc"
+    tpl_text = (etc_dir / "htc-slurmdbd.conf.tpl").read_text()
+
+    cfg = TstCfg(output_dir=str(tmp_path))
+    cfg.slurm_control_host = "controller-0"
+    cfg.slurm_backup_controller_name = "controller-1"
+    cfg.slurmdbd_conf_tpl = tpl_text  # type: ignore[attr-defined]
+    cfg.enable_slurm_auth = True
+    cfg.cloudsql_secret = None  # type: ignore[attr-defined]
+    lkp = util.Lookup(cfg)
+
+    with mock.patch("conf.util.chown_slurm"):
+        conf.install_slurmdbd_conf(lkp)
+    ha_text = (tmp_path / "slurmdbd.conf").read_text()
+    assert "DbdHost=controller-0" in ha_text
+    assert "DbdBackupHost=controller-1" in ha_text
+
+    cfg.slurm_backup_controller_name = None
+    with mock.patch("conf.util.chown_slurm"):
+        conf.install_slurmdbd_conf(lkp)
+    non_ha_text = (tmp_path / "slurmdbd.conf").read_text()
+    assert "DbdHost=controller-0" in non_ha_text
+    assert "DbdBackupHost=" not in non_ha_text

@@ -177,6 +177,17 @@ The HA feature is **opt-in**. If `enable_backup_controller` is set to `false`
 (the default), the module deploys a standard single-controller cluster,
 preserving existing behavior.
 
+## Daemon Auto-Restart
+
+First-boot setup installs a systemd drop-in (`90-slurm-restart.conf`) for
+`slurmctld`, `slurmdbd` and `slurmrestd` on every controller, so these daemons
+restart after a crash (`Restart=on-failure`, at most 5 starts in 300 seconds).
+The limit also counts manual starts: after a crash loop, `systemctl restart` is
+refused until the 300 seconds pass, unless you first run
+`sudo systemctl reset-failed <unit>`. The drop-in is written during first-boot
+setup only, so an existing controller gets it when the controller VM is
+recreated.
+
 ## Controller NFS Exports
 
 The controller shares some directories with login and compute nodes over NFS:
@@ -207,8 +218,14 @@ To limit access to these shares to cluster instances, the module:
 
 The controller sets its exports during first-boot setup (and pins `rpc.mountd`
 to port `20048` via `/etc/nfs.conf.d/slurm-mountd.conf` so Debian/Ubuntu and
-Rocky images alike match the firewall rules). After changing the cluster's
-subnetworks (for example, adding a nodeset in a new subnetwork),
+Rocky images alike match the firewall rules). When the controller exports NFS
+shares to more than 128 configured clients, first-boot setup also writes
+`/etc/nfs.conf.d/slurm-nfsd.conf` to raise `rpc.nfsd` threads above the stock 8
+(one thread per 16 clients, capped at `2048` and by host RAM). Nodes of
+`schedmd-slurm-gcp-v6-nodeset-dynamic` have no configured size and are not
+counted; set the threads by hand for those (see "Existing clusters" below).
+After changing the cluster's subnetworks (for example, adding a nodeset in a
+new subnetwork),
 `extra_nfs_client_cidrs`, or `extra_nfs_export_cidrs` on a running cluster,
 re-deploy and then run this as root on the controller to update the exports:
 
@@ -251,6 +268,15 @@ Things to check:
 
   ```shell
   sudo install -d -m 0755 /etc/nfs.conf.d && printf '[mountd]\nport = 20048\n' | sudo tee /etc/nfs.conf.d/slurm-mountd.conf && sudo systemctl restart nfs-server
+  ```
+
+  `/etc/nfs.conf.d/slurm-nfsd.conf` is also written during first-boot setup
+  only. A controller that grows past 128 clients in place gets it when the
+  controller VM is recreated, or by setting the threads by hand (one per 16
+  clients):
+
+  ```shell
+  sudo install -d -m 0755 /etc/nfs.conf.d && printf '[nfsd]\nthreads = <N>\n' | sudo tee /etc/nfs.conf.d/slurm-nfsd.conf && sudo systemctl restart nfs-server
   ```
 
   On HA clusters (`enable_backup_controller: true`) serving controller-hosted

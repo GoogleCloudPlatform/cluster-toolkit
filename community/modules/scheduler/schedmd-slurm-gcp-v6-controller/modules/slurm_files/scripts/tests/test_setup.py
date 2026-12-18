@@ -196,6 +196,7 @@ _CONTROLLER_STEPS = (
     "install_custom_scripts", "setup_sudoers", "setup_network_storage", "mount_save_state_disk", "setup_jwt_key",
     "setup_key", "run_custom_scripts", "check_slurmdbd_ready", "setup_slurm_health_check_service",
     "configure_nfs_mountd_port", "setup_nfs_exports", "setup_maintenance_script", "self_report_controller_address",
+    "configure_controller_systemd_units", "configure_nfsd_threads",
 )
 
 
@@ -247,3 +248,164 @@ def test_configure_nfs_mountd_port(tmp_path):
     with patch.object(setup, "NFS_MOUNTD_CONF", conf_file):
         setup.configure_nfs_mountd_port()
     assert conf_file.read_text() == "[mountd]\nport = 20048\n"
+
+
+def test_configure_controller_systemd_units(tmp_path):
+    import os
+
+    old_umask = os.umask(0o077)
+    try:
+        with patch.object(setup, "run", return_value=Mock(returncode=0)) as run_mock:
+            setup.configure_controller_systemd_units(systemd_dir=tmp_path)
+            assert run_mock.call_count == 1
+            assert "daemon-reload" in run_mock.call_args.args[0]
+            assert run_mock.call_args.kwargs.get("check", True) is True
+            for svc in ("slurmctld.service", "slurmdbd.service", "slurmrestd.service"):
+                dropin = tmp_path / f"{svc}.d" / "90-slurm-restart.conf"
+                content = dropin.read_text()
+                assert (dropin.stat().st_mode & 0o777) == 0o644
+                assert "[Unit]" in content
+                assert "StartLimitIntervalSec=300s" in content
+                assert "StartLimitBurst=5" in content
+                assert "Restart=on-failure" in content
+                assert "RestartSec=5s" in content
+                assert "LimitNOFILE" not in content
+            # Idempotent second call must not trigger daemon-reload
+            setup.configure_controller_systemd_units(systemd_dir=tmp_path)
+            assert run_mock.call_count == 1
+    finally:
+        os.umask(old_umask)
+
+
+def test_setup_key_atomic_publish_restricts_mode_and_uses_300s_default(tmp_path):
+    import os
+    import stat
+
+    etc_primary = tmp_path / "primary_etc"
+    etc_backup = tmp_path / "backup_etc"
+    state_dir = tmp_path / "state"
+    dist_dir = tmp_path / "key_distribution"
+    for d in (etc_primary, etc_backup, state_dir):
+        d.mkdir(parents=True)
+
+    cfg = TstCfg(enable_slurm_auth=True)
+    cfg.controller_state_disk = None  # type: ignore[attr-defined]
+    cfg.backup_controller_key_timeout = None  # type: ignore[attr-defined]
+    lkp = util.Lookup(cfg)
+
+    observed_write_modes = []
+    atomic_events = []
+    orig_copyfileobj = setup.shutil.copyfileobj
+    orig_replace = setup.os.replace
+
+    def spy_copyfileobj(src_f, dst_f, *args, **kwargs):
+        observed_write_modes.append(stat.S_IMODE(os.fstat(dst_f.fileno()).st_mode))
+        return orig_copyfileobj(src_f, dst_f, *args, **kwargs)
+
+    def spy_chown(path, mode=None):
+        atomic_events.append(("chown", str(path), mode))
+
+    def spy_replace(src, dst):
+        atomic_events.append(("replace", str(src), str(dst)))
+        return orig_replace(src, dst)
+
+    fake_slurmdirs_primary = Mock(etc=etc_primary, state=state_dir, key_distribution=dist_dir)
+    with patch.object(setup, "slurmdirs", fake_slurmdirs_primary), \
+         patch.object(setup.util, "slurmdirs", fake_slurmdirs_primary), \
+         patch.object(setup, "_generate_key", side_effect=lambda p: p.write_bytes(b"k" * 1024)), \
+         patch.object(setup.shutil, "copyfileobj", side_effect=spy_copyfileobj), \
+         patch.object(setup.util, "chown_slurm", side_effect=spy_chown), \
+         patch.object(setup.os, "replace", side_effect=spy_replace):
+        setup.setup_key(lkp, is_primary=True)
+
+    assert len(observed_write_modes) == 2
+    assert all((m & 0o077) == 0 for m in observed_write_modes)
+    assert (state_dir / "slurm.key").read_bytes() == b"k" * 1024
+    assert (dist_dir / "slurm.key").read_bytes() == b"k" * 1024
+    assert (state_dir / "slurm.key").stat().st_mode & 0o777 == 0o400
+    assert (dist_dir / "slurm.key").stat().st_mode & 0o777 == 0o400
+    assert not list(state_dir.glob(".slurm.key.tmp.*"))
+
+    # Verify chown_slurm ran on the temp file BEFORE os.replace for both atomic publishes.
+    for target in (state_dir / "slurm.key", dist_dir / "slurm.key"):
+        rep_idx = next(i for i, e in enumerate(atomic_events) if e[0] == "replace" and e[2] == str(target))
+        tmp_path_str = atomic_events[rep_idx][1]
+        assert ".slurm.key.tmp." in tmp_path_str
+        chown_idx = next(i for i, e in enumerate(atomic_events) if e[0] == "chown" and e[1] == tmp_path_str)
+        assert chown_idx < rep_idx
+
+    fake_slurmdirs_backup = Mock(etc=etc_backup, state=state_dir, key_distribution=dist_dir)
+    with patch.object(setup, "slurmdirs", fake_slurmdirs_backup), \
+         patch.object(setup.util, "slurmdirs", fake_slurmdirs_backup), \
+         patch.object(setup, "wait_for_file") as wait_mock, \
+         patch.object(setup.util, "chown_slurm"):
+        setup.setup_key(lkp, is_primary=False)
+
+    # Explicit None in config still falls back to the 300s default.
+    wait_mock.assert_called_once_with(state_dir / "slurm.key", timeout=300)
+    assert (etc_backup / "slurm.key").read_bytes() == b"k" * 1024
+
+
+def test_atomic_copy_key_unlinks_temp_on_failure_without_masking_error(tmp_path):
+    src = tmp_path / "src.key"
+    src.write_bytes(b"secret")
+    target = tmp_path / "dst.key"
+
+    with patch.object(setup.util, "chown_slurm"), \
+         patch.object(setup.os, "replace", side_effect=OSError("nfs EIO")):
+        with pytest.raises(OSError, match="nfs EIO"):
+            setup._atomic_copy_key(src, target, mode=0o400)
+
+    assert not target.exists()
+    assert not list(tmp_path.glob(".dst.key.tmp.*"))
+
+    # If unlink itself fails on a dropped NFS mount, the original error must still propagate.
+    with patch.object(setup.util, "chown_slurm"), \
+         patch.object(setup.os, "replace", side_effect=OSError("original EIO")), \
+         patch.object(setup.Path, "unlink", side_effect=OSError("unlink ESTALE")):
+        with pytest.raises(OSError, match="original EIO"):
+            setup._atomic_copy_key(src, target, mode=0o400)
+
+
+@pytest.mark.parametrize("is_primary", [True, False])
+def test_setup_controller_systemd_and_nfsd_ordering(is_primary, tmp_path):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    if not is_primary:
+        (state_dir / "db_initialized").touch()
+
+    cfg = TstCfg(slurm_cluster_name="c", enable_slurm_auth=True)
+    cfg.cloudsql_secret = "sec"  # type: ignore[attr-defined]
+    cfg.controller_state_disk = None  # type: ignore[attr-defined]
+    lkp = util.Lookup(cfg)
+    fake_slurmdirs = Mock(state=state_dir, prefix=tmp_path)
+    events = []
+
+    def fake_run(cmd, **kwargs):
+        events.append(f"run:{cmd}")
+        return Mock(returncode=0, stdout="")
+
+    with patch.object(setup.util, "lookup", return_value=lkp), \
+         patch.object(setup, "slurmdirs", fake_slurmdirs), \
+         patch.object(setup.util, "chown_slurm"), \
+         patch.object(setup, "install_custom_scripts"), \
+         patch.object(setup.conf, "get_generator", return_value=Mock()), \
+         patch.object(setup, "setup_sudoers"), \
+         patch.object(setup, "setup_network_storage"), \
+         patch.object(setup, "setup_jwt_key"), \
+         patch.object(setup, "setup_key"), \
+         patch.object(setup, "run_custom_scripts"), \
+         patch.object(setup, "check_slurmdbd_ready"), \
+         patch.object(setup, "setup_slurm_health_check_service"), \
+         patch.object(setup, "configure_controller_systemd_units", side_effect=lambda: events.append("systemd")), \
+         patch.object(setup, "configure_nfs_mountd_port", side_effect=lambda: events.append("mountd")), \
+         patch.object(setup, "configure_nfsd_threads", side_effect=lambda _lkp: events.append("nfsd")), \
+         patch.object(setup, "setup_nfs_exports", side_effect=lambda: events.append("exports")), \
+         patch.object(setup, "setup_maintenance_script"), \
+         patch.object(setup, "self_report_controller_address"), \
+         patch.object(setup.slurmsync, "sync_instances"), \
+         patch.object(setup, "run", side_effect=fake_run):
+        setup.setup_controller(is_primary=is_primary)
+
+    assert events.index("systemd") < events.index("run:systemctl enable slurmdbd")
+    assert events.index("nfsd") < events.index("run:systemctl restart nfs-server") < events.index("exports")
