@@ -1412,3 +1412,60 @@ func (s *MySuite) TestInitMarkerIndentedAndUTF8BOM(c *C) {
 	c.Assert(err, IsNil)
 	c.Check(gotFence, Equals, bomFence+"\n"+snippet+"\n")
 }
+
+func (s *MySuite) TestInitExcludesCommunitySkills(c *C) {
+	seedCommunitySkill := func(root string) {
+		for rel, body := range map[string]string{
+			"community/skills/README.md":                       "# Community Skills\n",
+			"community/skills/partner-skill/SKILL.md":          "---\nname: partner-skill\n---\n# Partner\n",
+			"community/skills/partner-skill/scripts/helper.sh": "#!/bin/sh\necho partner\n",
+		} {
+			full := filepath.Join(root, filepath.FromSlash(rel))
+			c.Assert(os.MkdirAll(filepath.Dir(full), 0o755), IsNil)
+			c.Assert(os.WriteFile(full, []byte(body), 0o644), IsNil)
+		}
+	}
+
+	assertCoreOnlyInstalled := func(projectDir string) {
+		for _, base := range []string{
+			filepath.Join(projectDir, ".agents", "skills"),
+			filepath.Join(projectDir, ".claude", "skills"),
+		} {
+			entries, rerr := os.ReadDir(base)
+			c.Assert(rerr, IsNil)
+			c.Check(len(entries), Equals, 2)
+			c.Check(hasRegularFile(filepath.Join(base, "cluster-blueprint-assistant", "SKILL.md")), Equals, true)
+			c.Check(hasRegularFile(filepath.Join(base, "xpk-to-clustertoolkit", "SKILL.md")), Equals, true)
+			_, err := os.Stat(filepath.Join(base, "partner-skill"))
+			c.Check(os.IsNotExist(err), Equals, true)
+			_, err = os.Stat(filepath.Join(base, "community"))
+			c.Check(os.IsNotExist(err), Equals, true)
+			_, err = os.Stat(filepath.Join(base, "README.md"))
+			c.Check(os.IsNotExist(err), Equals, true)
+		}
+	}
+
+	// 1. Installed share root containing community/skills/ installs core skills only.
+	share, projectDir, _, restore := setupInitEnv(c)
+	defer restore()
+	seedCommunitySkill(share)
+	out, err := runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*Skills from:.*"+regexpQuote(share)+".*")
+	assertCoreOnlyInstalled(projectDir)
+
+	// 2. Source checkout root containing community/skills/ installs core skills only.
+	_, projectDir2, _, restore2 := setupInitEnv(c)
+	defer restore2()
+	checkout := c.MkDir()
+	seedFakeSkillsShare(c, checkout)
+	seedCommunitySkill(checkout)
+	c.Assert(os.WriteFile(filepath.Join(checkout, "go.mod"), []byte("module hpc-toolkit\n"), 0o644), IsNil)
+	fakeBin := filepath.Join(checkout, "gcluster")
+	c.Assert(os.WriteFile(fakeBin, []byte("bin"), 0o755), IsNil)
+	gclusterExecutable = func() string { return fakeBin }
+	out, err = runInitForTest(c)
+	c.Assert(err, IsNil)
+	c.Check(out, Matches, "(?s).*Skills from:.*"+regexpQuote(checkout)+".*")
+	assertCoreOnlyInstalled(projectDir2)
+}

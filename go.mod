@@ -2,6 +2,8 @@ module hpc-toolkit
 
 go 1.26.0
 
+ignore ./community/skills
+
 require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/go-git/go-git/v5 v5.19.3

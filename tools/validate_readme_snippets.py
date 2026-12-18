@@ -17,6 +17,7 @@
 
 import glob
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -577,7 +578,7 @@ def validate_yaml_block(
 
 
 def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list[str]:
-    """Validates YAML snippets in module/blueprint READMEs, docs/**/*.md, skills/**/*.md, and os_compatibility_tests."""
+    """Validates YAML snippets in module/blueprint READMEs, docs/**/*.md, skills/**/*.md, community/skills/**/*.md, and os_compatibility_tests."""
     errors: list[str] = []
     if non_ignored is None:
         non_ignored = _get_non_ignored_repo_files()
@@ -598,7 +599,7 @@ def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list
         }
         | set(
             _find_markdown_files_under(
-                ("docs", "examples", "community/examples", "community/front-end", "skills"),
+                ("docs", "examples", "community/examples", "community/front-end", "skills", "community/skills"),
                 non_ignored,
             )
         )
@@ -755,9 +756,8 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         if re.search(r"(?:^|\s)\./ghpc\b", text):
             errors.append(f"{rel_path}: contains legacy './ghpc' CLI reference (use './gcluster')")
 
-        no_fences = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        no_fences = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", no_fences)
-        no_code = re.sub(r"`[^`\n]+`", "", no_fences)
+        no_fences = _strip_fenced_code_blocks(text)
+        no_code = _strip_inline_code_keep_link_labels(no_fences)
 
         ref_defs: set[str] = set()
         targets: list[str] = []
@@ -766,7 +766,7 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
         for m in re.finditer(r"^\s*\[([^\]]+)\]:\s*(\S+)", no_code, flags=re.MULTILINE):
             ref_defs.add(re.sub(r"\s+", " ", m.group(1).strip().lower()))
             targets.append(m.group(2))
-        for m in re.finditer(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]", no_code):
+        for m in _MD_REF_USE_RE.finditer(no_code):
             ref_label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
             if ref_label not in ref_defs:
                 errors.append(
@@ -835,11 +835,133 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
     return errors
 
 
+_MD_REF_USE_RE = re.compile(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]")
+
+
+def _strip_inline_code_keep_link_labels(text: str) -> str:
+    """Unwraps backticked link labels (`[`name`](...)`) then removes remaining inline code spans."""
+    unwrapped = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", text)
+    return re.sub(r"`[^`\n]+`", "", unwrapped)
+
+
+def _strip_fenced_code_blocks(text: str) -> str:
+    """Removes CommonMark fenced code blocks (backtick or tilde fences) line by line."""
+    lines: list[str] = []
+    fence_marker = ""
+    for line in text.splitlines():
+        m_fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if m_fence:
+            marker, rest = m_fence.group(1), m_fence.group(2)
+            if not fence_marker:
+                if marker[0] == "`" and "`" in rest:
+                    lines.append(line)
+                    continue
+                fence_marker = marker
+                continue
+            if marker[0] == fence_marker[0] and len(marker) >= len(fence_marker) and not rest.strip():
+                fence_marker = ""
+                continue
+        if not fence_marker:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> list[str]:
+    """Validates that every community/skills/<name>/SKILL.md is linked in community/skills/README.md."""
+    errors: list[str] = []
+    if non_ignored is None:
+        non_ignored = _get_non_ignored_repo_files()
+
+    comm_dir = os.path.join(REPO_ROOT, "community", "skills")
+    if os.path.islink(comm_dir):
+        return ["community/skills: symlink directory is not permitted"]
+    if not os.path.isdir(comm_dir):
+        return errors
+
+    readme_path = os.path.join(comm_dir, "README.md")
+    if os.path.islink(readme_path):
+        return ["community/skills/README.md: symlink is not permitted"]
+    try:
+        entries = sorted(os.listdir(comm_dir))
+    except OSError as exc:
+        return [f"community/skills: failed to list directory: {exc}"]
+
+    skill_names: list[str] = []
+    for entry in entries:
+        entry_path = os.path.join(comm_dir, entry)
+        if os.path.islink(entry_path):
+            errors.append(f"community/skills/{entry}: symlink is not permitted")
+            continue
+        skill_md = os.path.join(entry_path, "SKILL.md")
+        if os.path.islink(skill_md):
+            errors.append(f"community/skills/{entry}/SKILL.md: symlink is not permitted")
+            continue
+        if _is_checked_repo_file(skill_md, non_ignored):
+            skill_names.append(entry)
+
+    if not _is_checked_repo_file(readme_path, non_ignored):
+        errors.append(
+            "community/skills/README.md: missing catalog file required when community/skills/ exists"
+        )
+        return errors
+
+    if not skill_names:
+        return errors
+
+    try:
+        with open(readme_path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"community/skills/README.md: failed to read file: {exc}")
+        return errors
+
+    stripped = _strip_fenced_code_blocks(text)
+    stripped = re.sub(r"<!--.*?-->", "", stripped, flags=re.DOTALL)
+    stripped = _strip_inline_code_keep_link_labels(stripped)
+
+    ref_targets: dict[str, str] = {}
+    for m in re.finditer(r"^ {0,3}\[([^\]]+)\]:\s*(\S+)", stripped, flags=re.MULTILINE):
+        label = re.sub(r"\s+", " ", m.group(1).strip().lower())
+        ref_targets[label] = m.group(2)
+
+    raw_targets = [
+        m.group(1)
+        for m in re.finditer(
+            r"(?<!!)\[(?:!\[[^\]]*\]\([^\)]*\)|[^\]]+)\]\(([^\)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)",
+            stripped,
+        )
+    ]
+    for m in _MD_REF_USE_RE.finditer(stripped):
+        label = re.sub(r"\s+", " ", (m.group(2) or m.group(1)).strip().lower())
+        if label in ref_targets:
+            raw_targets.append(ref_targets[label])
+
+    linked_paths: set[str] = set()
+    for target in raw_targets:
+        if target.startswith(("http://", "https://", "mailto:", "<")):
+            continue
+        file_part = target.split("#", 1)[0].replace("\\_", "_")
+        if not file_part or file_part.startswith("/"):
+            continue
+        linked_paths.add(posixpath.normpath(file_part))
+
+    for name in skill_names:
+        expected = f"{name}/SKILL.md"
+        if expected not in linked_paths:
+            errors.append(
+                f"community/skills/README.md: missing catalog entry linking '{expected}' "
+                f"(add a row for '{name}' to the Community Skills Catalog table)"
+            )
+
+    return errors
+
+
 def main() -> int:
     non_ignored = _get_non_ignored_repo_files()
     snippet_errors = validate_module_readme_snippets(non_ignored)
     link_errors = validate_markdown_links_and_cli(non_ignored)
-    all_errors = snippet_errors + link_errors
+    catalog_errors = validate_community_skills_catalog(non_ignored)
+    all_errors = snippet_errors + link_errors + catalog_errors
 
     if all_errors:
         print(f"Found {len(all_errors)} documentation validation error(s):", file=sys.stderr)
