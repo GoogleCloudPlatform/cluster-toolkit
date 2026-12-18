@@ -136,9 +136,9 @@ func TestResolveCurrentContext(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotCtx, gotEntry, gotCluster, gotOK := ResolveCurrentContext(tc.cfg)
+			gotCtx, gotEntry, gotCluster, gotOK := resolveCurrentContext(tc.cfg)
 			if gotOK != tc.wantOK || gotCtx != tc.wantCtx || gotCluster != tc.wantCluster || (tc.wantOK && gotEntry == nil) {
-				t.Fatalf("ResolveCurrentContext() = (%q, %v, %q, %v), want (%q, non-nil=%v, %q, %v)",
+				t.Fatalf("resolveCurrentContext() = (%q, %v, %q, %v), want (%q, non-nil=%v, %q, %v)",
 					gotCtx, gotEntry != nil, gotCluster, gotOK, tc.wantCtx, tc.wantOK, tc.wantCluster, tc.wantOK)
 			}
 		})

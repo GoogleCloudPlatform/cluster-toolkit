@@ -22,6 +22,7 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 
 	"github.com/spf13/cobra"
 )
@@ -64,7 +65,7 @@ Missing add-on downloads auto-detect offline environments via a bounded connecti
 			return err
 		}
 		var det orchestrator.Detection
-		// Cover early-return and flag-validation paths; L89 reports earlier so FatalHook paths observe the resolved project.
+		// Cover early-return and flag-validation paths; the call before initCommandOrchestrator reports earlier so FatalHook paths observe the resolved project.
 		defer func() {
 			reportTelemetryProjectID(resolveTelemetryProjectID(projectID, projectFlagChanged, det))
 		}()
@@ -234,7 +235,7 @@ func initCommandOrchestrator(cmd *cobra.Command, det orchestrator.Detection) err
 }
 
 func applySavedContextDefaults(cmd *cobra.Command) (string, bool, error) {
-	var ctx Context
+	var ctx cliContext
 	if override := strings.TrimSpace(os.Getenv(orchestrator.EnvVar)); override == "" || strings.EqualFold(override, string(orchestrator.TypeGKE)) {
 		var err error
 		ctx, err = loadContext()
@@ -321,6 +322,7 @@ func validateTypeGKEFlags(det orchestrator.Detection, cluster, loc, proj string)
 
 func init() {
 	gke.RegisterProviders()
+	k8s.RegisterProviders()
 
 	JobCmd.PersistentFlags().StringVarP(&clusterName, "cluster", "c", "", "Name of the target GKE cluster or Kubernetes kubeconfig context (optional in Kubernetes mode when current-context is set).")
 	JobCmd.PersistentFlags().StringVarP(&location, "location", "l", "", "Location (region or zone) of the GKE cluster (GKE only).")

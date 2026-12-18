@@ -19,7 +19,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/gke"
@@ -27,32 +26,6 @@ import (
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
-
-type mockLogsExecutor struct{}
-
-func (m *mockLogsExecutor) ExecuteCommand(name string, args ...string) shell.CommandResult {
-	cmdLine := strings.Join(args, " ")
-	if name == "gcloud" && strings.HasPrefix(cmdLine, "container clusters describe") {
-		return shell.CommandResult{ExitCode: 0, Stdout: "{}"}
-	}
-	if name == "kubectl" {
-		if strings.Contains(cmdLine, "get pods") {
-			return shell.CommandResult{ExitCode: 0, Stdout: "main\n"}
-		}
-		if strings.Contains(cmdLine, "logs") {
-			return shell.CommandResult{ExitCode: 0, Stdout: "mock logs output"}
-		}
-	}
-	return shell.CommandResult{ExitCode: 0}
-}
-
-func (m *mockLogsExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
-	return m.ExecuteCommand(name, args...)
-}
-
-func (m *mockLogsExecutor) ExecuteCommandStream(name string, args ...string) error {
-	return nil
-}
 
 func TestLogsCmd_Success(t *testing.T) {
 	setupSubmitTestEnv(t) // Reset shared flags
@@ -77,7 +50,21 @@ func TestLogsCmd_Success(t *testing.T) {
 
 	gkeOrchestratorFactory = func() orchestrator.JobOrchestrator {
 		g := gke.NewGKEOrchestrator()
-		g.SetExecutor(&mockLogsExecutor{})
+		g.SetExecutor(&mockJobExecutor{
+			onCommand: func(name string, args ...string) (shell.CommandResult, bool) {
+				if name != "kubectl" {
+					return shell.CommandResult{}, false
+				}
+				cmdLine := strings.Join(args, " ")
+				if strings.Contains(cmdLine, "get pods") {
+					return shell.CommandResult{ExitCode: 0, Stdout: "main\n"}, true
+				}
+				if strings.Contains(cmdLine, "logs") {
+					return shell.CommandResult{ExitCode: 0, Stdout: "mock logs output"}, true
+				}
+				return shell.CommandResult{}, false
+			},
+		})
 		g.SetKubeClient(&mockKubeClient{namespace: "default"})
 		return g
 	}

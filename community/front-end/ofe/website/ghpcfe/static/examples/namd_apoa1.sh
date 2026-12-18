@@ -24,8 +24,18 @@
 
 # Reference: https://software.intel.com/content/www/us/en/develop/articles/recipe-build-and-run-namd-on-intel-xeon-processors-on-single-node.html
 
-curl -O http://www.ks.uiuc.edu/Research/namd/utilities/apoa1.tar.gz
-tar xfz apoa1.tar.gz
+APOA1_URL="https://www.ks.uiuc.edu/Research/namd/utilities/apoa1.tar.gz"
+APOA1_SHA256="fe30322cc94d93dff6c4e517d28584c48d0d0a1a7b23e2cd74cdb36d03863b22"
+if ! curl -fsSL --proto '=https' --tlsv1.2 -o apoa1.tar.gz "${APOA1_URL}"; then
+	rm -f apoa1.tar.gz
+	exit 1
+fi
+if ! echo "${APOA1_SHA256}  apoa1.tar.gz" | sha256sum --check --status; then
+	rm -f apoa1.tar.gz
+	echo "ERROR: Checksum verification failed for apoa1.tar.gz" >&2
+	exit 1
+fi
+tar xfz apoa1.tar.gz || exit 1
 sed -i -e '/numsteps/s/500/1000/' apoa1/apoa1.namd
 sed -i -e "/outputtiming/a\\outputenergies 600" apoa1/apoa1.namd
 

@@ -1,4 +1,4 @@
-// Copyright 2026 "Google LLC"
+// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package gke
+package k8s
 
 import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
-	"hpc-toolkit/pkg/orchestrator/k8s"
 	"maps"
 	"slices"
 	"strings"
@@ -37,82 +36,92 @@ const (
 
 // storageConsumerGVRs are the kinds that may reference a gateway claim. ReplicaSets are covered by Deployments.
 var storageConsumerGVRs = []schema.GroupVersionResource{
-	k8s.PodGVR, k8s.JobSetGVR, k8s.JobGVR, k8s.CronJobGVR, k8s.DeploymentGVR, k8s.StatefulSetGVR, k8s.DaemonsetGVR,
+	PodGVR, JobSetGVR, JobGVR, cronJobGVR, DeploymentGVR, statefulSetGVR, DaemonsetGVR,
 }
 
-// CancelJob deletes a job from the GKE cluster by name.
-// Jobs are filtered via cluster name and location provided through CancelOptions.
-func (g *GKEOrchestrator) CancelJob(name string, opts orchestrator.CancelOptions) error {
-	g.client.Namespace = opts.GKENamespace
-	if err := g.configureKubectl(opts.ClusterName, opts.ClusterLocation, opts.ProjectID); err != nil {
-		return err
-	}
-
-	if _, err := g.client.RequireKubeClient(); err != nil {
+// CancelJob deletes a JobSet or standalone batch/v1 Job from the cluster, waits for any owned dynamic TPU slices
+// to tear down, and reclaims unused gcluster-managed storage gateways in the namespace.
+// Callers must configure kubectl context before calling CancelJob.
+func (c *Client) CancelJob(name string, opts orchestrator.CancelOptions, extraGatewayClaimPrefixes []string) error {
+	if _, err := c.RequireKubeClient(); err != nil {
 		return fmt.Errorf("failed to initialize k8s client: %w", err)
 	}
 
-	ns, err := g.client.CurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
+	foundNamespace, err := c.CurrentNamespace(opts.ClusterName, opts.ClusterLocation, opts.ProjectID)
 	if err != nil {
 		return err
 	}
-	foundNamespace := ns
 
 	// Read before the delete so this job's gateways skip the grace period and slice teardown polling only runs for dynamic TPU JobSets.
-	actionVerb, ownClaims, mayOwnTPUSlices := g.resolveCancelActionVerb(foundNamespace, name)
+	actionVerb, ownClaims, mayOwnTPUSlices := c.resolveCancelActionVerb(foundNamespace, name)
 	if actionVerb == "Cleanup" {
 		logging.Info("Cleaning up resources for finished job '%s' in cluster '%s'...", name, opts.ClusterName)
 	} else {
 		logging.Info("Canceling job '%s' in cluster '%s'...", name, opts.ClusterName)
 	}
 
-	if !g.client.JobSetEnabled() {
-		return g.cancelFallbackOrReportNotFound(foundNamespace, name, actionVerb, ownClaims, nil, nil, false)
+	if !c.JobSetEnabled() {
+		return c.cancelFallbackOrReportNotFound(cancelFallbackRequest{
+			namespace:     foundNamespace,
+			name:          name,
+			actionVerb:    actionVerb,
+			ownClaims:     ownClaims,
+			extraPrefixes: extraGatewayClaimPrefixes,
+		})
 	}
 
 	// Sweep the whole namespace to also catch gateways of TTL-deleted jobs.
-	if err := g.client.KubeClient.DeleteJobSet(foundNamespace, name); err != nil {
-		return g.handleDeleteJobSetError(foundNamespace, name, actionVerb, ownClaims, err)
+	if err := c.KubeClient.DeleteResource(JobSetGVR, foundNamespace, name, nil); err != nil {
+		return c.handleDeleteJobSetError(foundNamespace, name, actionVerb, ownClaims, err, extraGatewayClaimPrefixes)
 	}
 	logging.Info("%s operation on Job '%s' completed successfully.", actionVerb, name)
 	if mayOwnTPUSlices {
-		g.waitForOwnedSlicesTeardown(foundNamespace, name)
+		c.waitForOwnedSlicesTeardown(foundNamespace, name)
 	}
-	g.reclaimStorageGateways(foundNamespace, name, ownClaims)
+	c.reclaimStorageGatewaysForWorkload(foundNamespace, name, ownClaims, false, extraGatewayClaimPrefixes)
 	return nil
 }
 
-func (g *GKEOrchestrator) resolveCancelActionVerb(namespace, name string) (string, []string, bool) {
-	if !g.client.JobSetEnabled() {
-		verb, claims := g.peekBatchJobActionVerb(namespace, name)
+func (c *Client) resolveCancelActionVerb(namespace, name string) (string, []string, bool) {
+	if !c.JobSetEnabled() {
+		verb, claims := c.peekBatchJobActionVerb(namespace, name)
 		return verb, claims, false
 	}
-	js, err := g.client.KubeClient.GetResource(k8s.JobSetGVR, namespace, name)
+	js, err := c.KubeClient.GetResource(JobSetGVR, namespace, name)
 	if err == nil && js != nil {
 		verb := "Cancel"
 		if isFinished(js) {
 			verb = "Cleanup"
 		}
-		return verb, collectClaimNames(js.Object), k8s.JobSetMayOwnTPUSlices(js)
+		return verb, collectClaimNames(js.Object), jobSetMayOwnTPUSlices(js)
 	}
-	if g.isJobSetAPIAbsent(err) {
-		verb, claims := g.peekBatchJobActionVerb(namespace, name)
+	if c.isJobSetAPIAbsent(err) {
+		verb, claims := c.peekBatchJobActionVerb(namespace, name)
 		return verb, claims, false
 	}
 	return "Cancel", nil, true
 }
 
-func (g *GKEOrchestrator) handleDeleteJobSetError(namespace, name, actionVerb string, ownClaims []string, err error) error {
+func (c *Client) handleDeleteJobSetError(namespace, name, actionVerb string, ownClaims []string, err error, extraPrefixes []string) error {
 	opErr := fmt.Errorf("%s operation failed for %s in namespace %s: %w", strings.ToLower(actionVerb), name, namespace, err)
-	if !g.isJobSetAPIAbsent(err) {
+	if !c.isJobSetAPIAbsent(err) {
 		return opErr
 	}
-	return g.cancelFallbackOrReportNotFound(namespace, name, actionVerb, ownClaims, err, opErr, true)
+	return c.cancelFallbackOrReportNotFound(cancelFallbackRequest{
+		namespace:       namespace,
+		name:            name,
+		actionVerb:      actionVerb,
+		ownClaims:       ownClaims,
+		origErr:         err,
+		opErr:           opErr,
+		jobSetAttempted: true,
+		extraPrefixes:   extraPrefixes,
+	})
 }
 
-func (g *GKEOrchestrator) peekBatchJobActionVerb(namespace, name string) (string, []string) {
-	jobObj, err := g.client.KubeClient.GetResource(k8s.JobGVR, namespace, name)
-	if err != nil || jobObj == nil || jobObj.GetLabels()[k8s.WorkloadLabel] != name {
+func (c *Client) peekBatchJobActionVerb(namespace, name string) (string, []string) {
+	jobObj, err := c.KubeClient.GetResource(JobGVR, namespace, name)
+	if err != nil || jobObj == nil || jobObj.GetLabels()[WorkloadLabel] != name {
 		return "Cancel", nil
 	}
 	verb := "Cancel"
@@ -122,49 +131,53 @@ func (g *GKEOrchestrator) peekBatchJobActionVerb(namespace, name string) (string
 	return verb, collectClaimNames(jobObj.Object)
 }
 
-func (g *GKEOrchestrator) cancelFallbackOrReportNotFound(namespace, name, actionVerb string, ownClaims []string, origErr, opErr error, jobSetAttempted bool) error {
-	deleted, fallbackVerb, fallbackClaims, fallbackErr := g.cancelFallbackBatchJob(namespace, name)
+func (c *Client) cancelFallbackOrReportNotFound(req cancelFallbackRequest) error {
+	deleted, fallbackVerb, fallbackClaims, fallbackErr := c.cancelFallbackBatchJob(req.namespace, req.name)
 	if fallbackErr != nil {
 		return fallbackErr
 	}
 	if deleted {
-		logging.Info("%s operation on Job '%s' completed successfully.", fallbackVerb, name)
-		g.reclaimStorageGatewaysForWorkload(namespace, name, fallbackClaims, true)
+		logging.Info("%s operation on Job '%s' completed successfully.", fallbackVerb, req.name)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, req.name, fallbackClaims, true, req.extraPrefixes)
 		return nil
 	}
-	if jobSetAttempted {
-		logging.Info("Job '%s' was not found in namespace '%s'; it may already have been removed by --gke-ttl-after-finished. Checking for unused storage gateways...", name, namespace)
-		g.reclaimStorageGatewaysForWorkload(namespace, name, ownClaims, false)
+	if req.jobSetAttempted {
+		logging.Info("Job '%s' was not found in namespace '%s'; it may already have been removed by --gke-ttl-after-finished. Checking for unused storage gateways...", req.name, req.namespace)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, req.name, req.ownClaims, false, req.extraPrefixes)
 	} else {
-		logging.Info("Standalone batch/v1 Job '%s' was not found in namespace '%s' (%s is set; JobSets were not considered). Checking for unused storage gateways...", name, namespace, k8s.DisableJobSetEnvVar)
-		// DeleteJobSet was not attempted (e.g. GCLUSTER_DISABLE_JOBSET=1), so a live JobSet
+		logging.Info("Standalone batch/v1 Job '%s' was not found in namespace '%s' (%s is set; JobSets were not considered). Checking for unused storage gateways...", req.name, req.namespace, DisableJobSetEnvVar)
+		// JobSet deletion was not attempted (e.g. GCLUSTER_DISABLE_JOBSET=1), so a live JobSet
 		// with the same name may still exist; do not exempt it from grace-period or consumer checks.
-		g.reclaimStorageGatewaysForWorkload(namespace, "", nil, true)
+		c.reclaimStorageGatewaysForWorkload(req.namespace, "", nil, true, req.extraPrefixes)
 	}
-	if origErr != nil && apierrors.IsNotFound(origErr) && opErr != nil {
-		return opErr
+	if req.origErr != nil && apierrors.IsNotFound(req.origErr) && req.opErr != nil {
+		return req.opErr
 	}
-	if !jobSetAttempted {
+	if !req.jobSetAttempted {
 		return fmt.Errorf("%s operation failed for %s in namespace %s (%s is set; JobSets were not considered): %w",
-			strings.ToLower(actionVerb), name, namespace, k8s.DisableJobSetEnvVar, apierrors.NewNotFound(k8s.JobGVR.GroupResource(), name))
+			strings.ToLower(req.actionVerb), req.name, req.namespace, DisableJobSetEnvVar, apierrors.NewNotFound(JobGVR.GroupResource(), req.name))
 	}
 	return fmt.Errorf("%s operation failed for %s in namespace %s: %w",
-		strings.ToLower(actionVerb), name, namespace, apierrors.NewNotFound(k8s.JobGVR.GroupResource(), name))
+		strings.ToLower(req.actionVerb), req.name, req.namespace, apierrors.NewNotFound(JobGVR.GroupResource(), req.name))
 }
 
 // cancelFallbackBatchJob deletes a standalone batch/v1 Job (and its companion headless Service) when the
 // JobSet API is absent (NoMatch) or the JobSet object is NotFound. It reads each object first and requires
 // label gcluster.google.com/workload=<name> so unrelated same-named objects are never deleted.
-func (g *GKEOrchestrator) cancelFallbackBatchJob(namespace, name string) (bool, string, []string, error) {
-	jobObj, err := g.client.KubeClient.GetResource(k8s.JobGVR, namespace, name)
+func (c *Client) cancelFallbackBatchJob(namespace, name string) (bool, string, []string, error) {
+	kc, err := c.RequireKubeClient()
 	if err != nil {
-		if !k8s.IsNotFoundOrNoMatchError(err) {
+		return false, "", nil, err
+	}
+	jobObj, err := kc.GetResource(JobGVR, namespace, name)
+	if err != nil {
+		if !IsNotFoundOrNoMatchError(err) {
 			return false, "", nil, fmt.Errorf("failed to inspect batch/v1 Job %q in namespace %q before fallback cancel: %w", name, namespace, err)
 		}
 		jobObj = nil
 	}
 	if jobObj == nil {
-		svcDeleted, svcErr := g.deleteOwnedFallbackService(namespace, name)
+		svcDeleted, svcErr := c.deleteOwnedFallbackService(namespace, name)
 		if svcErr != nil {
 			return false, "", nil, svcErr
 		}
@@ -173,9 +186,9 @@ func (g *GKEOrchestrator) cancelFallbackBatchJob(namespace, name string) (bool, 
 		}
 		return false, "", nil, nil
 	}
-	if jobObj.GetLabels()[k8s.WorkloadLabel] != name {
-		logging.Warn("Refusing to delete batch/v1 Job '%s' in namespace '%s': missing label %s=%s.", name, namespace, k8s.WorkloadLabel, name)
-		return false, "", nil, fmt.Errorf("refusing to delete batch/v1 Job %q in namespace %q: missing required label %s=%s", name, namespace, k8s.WorkloadLabel, name)
+	if jobObj.GetLabels()[WorkloadLabel] != name {
+		logging.Warn("Refusing to delete batch/v1 Job '%s' in namespace '%s': missing label %s=%s.", name, namespace, WorkloadLabel, name)
+		return false, "", nil, fmt.Errorf("refusing to delete batch/v1 Job %q in namespace %q: missing required label %s=%s", name, namespace, WorkloadLabel, name)
 	}
 
 	verb := "Cancel"
@@ -183,19 +196,19 @@ func (g *GKEOrchestrator) cancelFallbackBatchJob(namespace, name string) (bool, 
 		verb = "Cleanup"
 	}
 	ownClaims := collectClaimNames(jobObj.Object)
-	if err := g.client.KubeClient.DeleteResource(k8s.JobGVR, namespace, name, preconditionsFor(jobObj, false)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kc.DeleteResource(JobGVR, namespace, name, preconditionsFor(jobObj, false)); err != nil && !apierrors.IsNotFound(err) {
 		return false, "", nil, fmt.Errorf("failed to delete batch/v1 Job %q in namespace %q: %w", name, namespace, err)
 	}
-	if _, svcErr := g.deleteOwnedFallbackService(namespace, name); svcErr != nil {
+	if _, svcErr := c.deleteOwnedFallbackService(namespace, name); svcErr != nil {
 		return false, "", nil, svcErr
 	}
 	return true, verb, ownClaims, nil
 }
 
-func (g *GKEOrchestrator) deleteOwnedFallbackService(namespace, name string) (bool, error) {
-	svcObj, err := g.client.KubeClient.GetResource(k8s.ServiceGVR, namespace, name)
+func (c *Client) deleteOwnedFallbackService(namespace, name string) (bool, error) {
+	svcObj, err := c.KubeClient.GetResource(ServiceGVR, namespace, name)
 	if err != nil {
-		if k8s.IsNotFoundOrNoMatchError(err) {
+		if IsNotFoundOrNoMatchError(err) {
 			return false, nil
 		}
 		logging.Warn("Could not verify ownership of Service '%s' in namespace '%s': %v. Skipping Service cleanup.", name, namespace, err)
@@ -204,33 +217,38 @@ func (g *GKEOrchestrator) deleteOwnedFallbackService(namespace, name string) (bo
 	if svcObj == nil {
 		return false, nil
 	}
-	if svcObj.GetLabels()[k8s.WorkloadLabel] != name || isJobSetOwnedJob(svcObj) {
-		logging.Warn("Refusing to delete Service '%s' in namespace '%s': not a standalone gcluster-managed Service (%s=%s).", name, namespace, k8s.WorkloadLabel, name)
+	if svcObj.GetLabels()[WorkloadLabel] != name || isJobSetOwnedJob(svcObj) {
+		logging.Warn("Refusing to delete Service '%s' in namespace '%s': not a standalone gcluster-managed Service (%s=%s).", name, namespace, WorkloadLabel, name)
 		return false, nil
 	}
-	if err := g.client.KubeClient.DeleteResource(k8s.ServiceGVR, namespace, name, preconditionsFor(svcObj, false)); err != nil && !apierrors.IsNotFound(err) {
+	if err := c.KubeClient.DeleteResource(ServiceGVR, namespace, name, preconditionsFor(svcObj, false)); err != nil && !apierrors.IsNotFound(err) {
 		logging.Warn("Failed to delete headless Service '%s' in namespace '%s': %v", name, namespace, err)
 		return false, fmt.Errorf("failed to delete headless Service %q in namespace %q: %w", name, namespace, err)
 	}
 	return true, nil
 }
 
-// reclaimStorageGateways deletes unused toolkit gateways in the namespace. Failures only warn.
-func (g *GKEOrchestrator) reclaimStorageGateways(namespace, cancelledJobSet string, ownClaims []string) {
-	g.reclaimStorageGatewaysForWorkload(namespace, cancelledJobSet, ownClaims, false)
+// IsGatewayClaimName reports whether claim matches an NFS or extra platform gateway PVC prefix.
+func IsGatewayClaimName(claim string, extraPrefixes []string) bool {
+	if strings.HasPrefix(claim, nfsGatewayPrefix+"-") {
+		return true
+	}
+	return slices.ContainsFunc(extraPrefixes, func(prefix string) bool {
+		return prefix != "" && strings.HasPrefix(claim, prefix)
+	})
 }
 
-func (g *GKEOrchestrator) reclaimStorageGatewaysForWorkload(namespace, cancelledWorkload string, ownClaims []string, batchJobOnly bool) {
-	if g.client.KubeClient == nil {
+func (c *Client) reclaimStorageGatewaysForWorkload(namespace, cancelledWorkload string, ownClaims []string, batchJobOnly bool, extraPrefixes []string) {
+	if c.KubeClient == nil {
 		return
 	}
-	pvcs, err := g.client.KubeClient.ListResources(k8s.PVCGVR, namespace, k8s.ManagedByLabel+"="+k8s.ManagedByValue, "")
+	pvcs, err := c.KubeClient.ListResources(PVCGVR, namespace, ManagedByLabel+"="+ManagedByValue, "")
 	if err != nil {
 		logging.Warn("Could not list managed storage gateways in namespace '%s': %v", namespace, err)
 		return
 	}
 	pvcs = slices.DeleteFunc(pvcs, func(pvc unstructured.Unstructured) bool {
-		return !isToolkitGatewayClaimName(pvc.GetName()) || withinGracePeriod(&pvc, cancelledWorkload, ownClaims)
+		return !IsGatewayClaimName(pvc.GetName(), extraPrefixes) || withinGracePeriod(&pvc, cancelledWorkload, ownClaims)
 	})
 	if len(pvcs) == 0 {
 		return
@@ -238,7 +256,7 @@ func (g *GKEOrchestrator) reclaimStorageGatewaysForWorkload(namespace, cancelled
 
 	// No re-check needed: the PVC delete is conditional on the resourceVersion listed above, and every submit
 	// bumps it by re-stamping last-claimed-at, so a gateway claimed after this scan fails the delete.
-	consumers, err := g.namespaceClaimConsumers(namespace, cancelledWorkload, batchJobOnly)
+	consumers, err := c.namespaceClaimConsumers(namespace, cancelledWorkload, batchJobOnly)
 	if err != nil {
 		logging.Warn("Skipping storage cleanup in namespace '%s': failed to determine active storage consumers: %v", namespace, err)
 		return
@@ -248,7 +266,7 @@ func (g *GKEOrchestrator) reclaimStorageGatewaysForWorkload(namespace, cancelled
 			logging.Info("Storage gateway '%s' is still used by %s in namespace '%s'. Preserving gateway.", pvcs[i].GetName(), user, namespace)
 			continue
 		}
-		g.deleteStorageGateway(namespace, &pvcs[i])
+		c.deleteStorageGateway(namespace, &pvcs[i])
 	}
 }
 
@@ -256,7 +274,7 @@ func (g *GKEOrchestrator) reclaimStorageGatewaysForWorkload(namespace, cancelled
 // claim is exempt, identified by last-claimed-by, or by ownClaims for PVCs rendered without the annotations.
 func withinGracePeriod(pvc *unstructured.Unstructured, cancelledJobSet string, ownClaims []string) bool {
 	annotations := pvc.GetAnnotations()
-	claimedBy, stamped := annotations[k8s.LastClaimedByAnnotation]
+	claimedBy, stamped := annotations[LastClaimedByAnnotation]
 	if stamped && cancelledJobSet != "" && claimedBy == cancelledJobSet {
 		return false
 	}
@@ -264,7 +282,7 @@ func withinGracePeriod(pvc *unstructured.Unstructured, cancelledJobSet string, o
 		return false
 	}
 	claimed := pvc.GetCreationTimestamp().Time
-	if at, err := time.Parse(time.RFC3339Nano, annotations[k8s.LastClaimedAtAnnotation]); err == nil && at.After(claimed) {
+	if at, err := time.Parse(time.RFC3339Nano, annotations[LastClaimedAtAnnotation]); err == nil && at.After(claimed) {
 		claimed = at
 	}
 	return time.Since(claimed) < gatewayGracePeriod
@@ -283,34 +301,34 @@ func preconditionsFor(obj *unstructured.Unstructured, withVersion bool) *metav1.
 }
 
 // gatewayPV returns the PV bound to pvc (nil if none) and whether cleanup may proceed.
-func (g *GKEOrchestrator) gatewayPV(namespace string, pvc *unstructured.Unstructured) (*unstructured.Unstructured, bool) {
+func (c *Client) gatewayPV(namespace string, pvc *unstructured.Unstructured) (*unstructured.Unstructured, bool) {
 	claim := pvc.GetName()
 	pvName, _, _ := unstructured.NestedString(pvc.Object, "spec", "volumeName")
 	if pvName == "" {
 		return nil, true
 	}
-	pv, err := g.client.KubeClient.GetResource(k8s.PVGVR, "", pvName)
+	pv, err := c.KubeClient.GetResource(PVGVR, "", pvName)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, true
 	case err != nil:
 		logging.Warn("Skipping cleanup of storage gateway '%s' in namespace '%s': could not read PersistentVolume '%s' to verify ownership: %v", claim, namespace, pvName, err)
 		return nil, false
-	case pv.GetLabels()[k8s.ManagedByLabel] != k8s.ManagedByValue:
-		logging.Warn("PersistentVolume '%s' bound to gateway '%s' does not carry the '%s: %s' label. Refusing to delete storage gcluster does not own.", pvName, claim, k8s.ManagedByLabel, k8s.ManagedByValue)
+	case pv.GetLabels()[ManagedByLabel] != ManagedByValue:
+		logging.Warn("PersistentVolume '%s' bound to gateway '%s' does not carry the '%s: %s' label. Refusing to delete storage gcluster does not own.", pvName, claim, ManagedByLabel, ManagedByValue)
 		return nil, false
 	}
 	return pv, true
 }
 
-func (g *GKEOrchestrator) deleteStorageGateway(namespace string, pvc *unstructured.Unstructured) {
+func (c *Client) deleteStorageGateway(namespace string, pvc *unstructured.Unstructured) {
 	claim := pvc.GetName()
-	pv, ok := g.gatewayPV(namespace, pvc)
+	pv, ok := c.gatewayPV(namespace, pvc)
 	if !ok {
 		return
 	}
 
-	err := g.client.KubeClient.DeleteResource(k8s.PVCGVR, namespace, claim, preconditionsFor(pvc, true))
+	err := c.KubeClient.DeleteResource(PVCGVR, namespace, claim, preconditionsFor(pvc, true))
 	switch {
 	case apierrors.IsConflict(err):
 		logging.Info("Storage gateway '%s' was claimed by another job during cleanup. Preserving gateway.", claim)
@@ -329,24 +347,24 @@ func (g *GKEOrchestrator) deleteStorageGateway(namespace string, pvc *unstructur
 		logging.Info("Reclaimed storage gateway PVC '%s'; PersistentVolume '%s' is bound to a newer claim and was kept.", claim, pvName)
 		return
 	}
-	if err := g.client.KubeClient.DeleteResource(k8s.PVGVR, "", pvName, preconditionsFor(pv, false)); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	if err := c.KubeClient.DeleteResource(PVGVR, "", pvName, preconditionsFor(pv, false)); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		logging.Error("Failed to delete PersistentVolume '%s': %v\n"+
 			"  The PersistentVolumeClaim was removed, so this volume is now stuck in phase Released with a stale claimRef.\n"+
 			"  The next 'gcluster job submit' using the same storage in namespace '%s' recreates it automatically.\n"+
 			"  To remove it now, run:\n"+
 			"    %s",
-			pvName, err, namespace, k8s.KubectlCommandLine(g.client.KubeContext, "delete", "pv", pvName))
+			pvName, err, namespace, KubectlCommandLine(c.KubeContext, "delete", "pv", pvName))
 		return
 	}
 	logging.Info("Reclaimed storage gateway PVC '%s' and PV '%s'. Bucket and share data are unaffected.", claim, pvName)
 }
 
 // namespaceClaimConsumers maps each claim used by a live workload to "<resource>/<name>".
-func (g *GKEOrchestrator) namespaceClaimConsumers(namespace, cancelledWorkload string, batchJobOnly bool) (map[string]string, error) {
+func (c *Client) namespaceClaimConsumers(namespace, cancelledWorkload string, batchJobOnly bool) (map[string]string, error) {
 	consumers := map[string]string{}
 	for _, gvr := range storageConsumerGVRs {
-		objs, err := g.client.KubeClient.ListResources(gvr, namespace, "", "")
-		if (gvr == k8s.JobSetGVR && g.isJobSetAPIAbsent(err)) || k8s.IsNotFoundOrNoMatchError(err) {
+		objs, err := c.KubeClient.ListResources(gvr, namespace, "", "")
+		if (gvr == JobSetGVR && c.isJobSetAPIAbsent(err)) || IsNotFoundOrNoMatchError(err) {
 			continue
 		}
 		if err != nil {
@@ -396,31 +414,31 @@ func createdByWorkload(obj *unstructured.Unstructured, gvr schema.GroupVersionRe
 		return false
 	}
 	if batchJobOnly {
-		if gvr == k8s.JobSetGVR || isJobSetOwnedJob(obj) {
+		if gvr == JobSetGVR || isJobSetOwnedJob(obj) {
 			return false
 		}
 		labels := obj.GetLabels()
 		switch gvr {
-		case k8s.JobGVR:
-			return obj.GetName() == workloadName && labels[k8s.WorkloadLabel] == workloadName
-		case k8s.PodGVR:
+		case JobGVR:
+			return obj.GetName() == workloadName && labels[WorkloadLabel] == workloadName
+		case PodGVR:
 			return labels["batch.kubernetes.io/job-name"] == workloadName || labels["job-name"] == workloadName
 		default:
 			return false
 		}
 	}
-	if gvr == k8s.JobSetGVR {
+	if gvr == JobSetGVR {
 		return obj.GetName() == workloadName
 	}
 	labels := obj.GetLabels()
-	return labels["jobset.sigs.k8s.io/jobset-name"] == workloadName ||
-		labels["gcluster.google.com/workload"] == workloadName
+	return labels[JobSetNameLabel] == workloadName ||
+		labels[WorkloadLabel] == workloadName
 }
 
 func isFinished(obj *unstructured.Unstructured) bool {
 	if phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
 		return true
 	}
-	status, _ := k8s.ParseJobStatus(obj.Object)
+	status, _ := parseJobStatus(obj.Object)
 	return status == "Succeeded" || status == "Failed"
 }

@@ -20,46 +20,52 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-func contextFilePath() (string, error) {
+func gclusterStateFilePath(fileName string) (string, error) {
+	if fileName == "" || fileName == "." || strings.Contains(fileName, "..") ||
+		strings.ContainsAny(fileName, `/\`) || filepath.Base(fileName) != fileName {
+		return "", fmt.Errorf("invalid state file name %q", fileName)
+	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("could not get user home directory: %w", err)
 	}
 	stateDir := filepath.Join(homeDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return "", fmt.Errorf("could not create state directory %s: %w", stateDir, err)
 	}
-	return filepath.Join(stateDir, contextFileName), nil
+	_ = os.Chmod(stateDir, 0700)
+	return filepath.Join(stateDir, fileName), nil
 }
 
-func loadContext() (Context, error) {
-	filePath, err := contextFilePath()
+func loadContext() (cliContext, error) {
+	filePath, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		logging.Error("Failed to get context file path: %v", err)
-		return Context{}, err
+		return cliContext{}, err
 	}
 
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Context{}, nil
+			return cliContext{}, nil
 		}
 		logging.Error("Failed to read context from %s: %v", filePath, err)
-		return Context{}, err
+		return cliContext{}, err
 	}
 
-	var ctx Context
+	var ctx cliContext
 	if err := json.Unmarshal(data, &ctx); err != nil {
 		logging.Error("Failed to unmarshal context from %s: %v", filePath, err)
-		return Context{}, fmt.Errorf("failed to parse saved job config %s: %w (run 'gcluster job config unset all' to reset)", filePath, err)
+		return cliContext{}, fmt.Errorf("failed to parse saved job config %s: %w (run 'gcluster job config unset all' to reset)", filePath, err)
 	}
 	return ctx, nil
 }
 
-func saveContext(ctx Context) error {
-	filePath, err := contextFilePath()
+func saveContext(ctx cliContext) error {
+	filePath, err := gclusterStateFilePath(contextFileName)
 	if err != nil {
 		return fmt.Errorf("failed to get context file path for saving: %w", err)
 	}
@@ -69,9 +75,10 @@ func saveContext(ctx Context) error {
 		return fmt.Errorf("failed to marshal context: %w", err)
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write context to %s: %w", filePath, err)
 	}
+	_ = os.Chmod(filePath, 0600)
 	logging.Info("CLI context saved to %s", filePath)
 	return nil
 }

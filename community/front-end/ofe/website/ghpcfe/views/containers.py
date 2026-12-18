@@ -18,6 +18,8 @@ from django.shortcuts import get_object_or_404
 from django.views import View
 from django.shortcuts import redirect
 from django.contrib import messages
+from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import PermissionDenied
 from django.urls import reverse
 from google.cloud.devtools import cloudbuild_v1
 from google.cloud import artifactregistry_v1
@@ -26,7 +28,11 @@ from google.api_core import exceptions
 from google.protobuf import duration_pb2
 from ..models import ContainerRegistry
 from ..forms import PullContainerForm
-from ..permissions import LoginRequiredMixin
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    LoginRequiredMixin,
+    filter_registries_for_user,
+)
 from .view_utils import container_images_cache, RegistryDataHelper
 from ..views.asyncview import BackendAsyncView
 from asgiref.sync import sync_to_async
@@ -36,7 +42,7 @@ logger = logging.getLogger(__name__)
 """ containers.py """
 
 
-class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
+class PullToArtifactRegistryView(BackendAsyncView):
     """
     Async view to pull an image from a remote repository into GCP Artifact Registry using Cloud Build.
     """
@@ -67,12 +73,12 @@ class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
         registry_url = registry.get_registry_url().replace("https://", "")
         return f"{registry_url}/{image_name}:{tag}"
 
-    async def dispatch(self, request, *args, **kwargs):
-        await sync_to_async(request.session.load)()
-        _ = await sync_to_async(lambda: request.user.is_authenticated)()
-        return await super().dispatch(request, *args, **kwargs)
-
     async def post(self, request, registry_id):
+        if not await sync_to_async(lambda: request.user.is_authenticated)():
+            return redirect_to_login(
+                reverse("registry-detail", kwargs={"pk": registry_id})
+            )
+        await self.test_user_is_cluster_admin(request.user)
         registry = await sync_to_async(get_object_or_404)(ContainerRegistry, id=registry_id)
         form = PullContainerForm(request.POST)
         if form.is_valid():
@@ -196,7 +202,12 @@ class PullToArtifactRegistryView(LoginRequiredMixin, BackendAsyncView):
 
 class ContainerBuildStatusView(LoginRequiredMixin, View):
     def get(self, request, registry_id):
-        registry = get_object_or_404(ContainerRegistry, id=registry_id)
+        registry = get_object_or_404(
+            filter_registries_for_user(
+                ContainerRegistry.objects.all(), request.user
+            ),
+            id=registry_id,
+        )
         # Build a dict mapping build_id to status
         build_statuses = {}
         for info in registry.build_info:
@@ -211,7 +222,9 @@ class GetContainerImagesView(LoginRequiredMixin, View):
 
     def get(self, request, registry_id, *args, **kwargs):
         try:
-            registry = ContainerRegistry.objects.get(id=registry_id)
+            registry = filter_registries_for_user(
+                ContainerRegistry.objects.all(), request.user
+            ).get(id=registry_id)
         except ContainerRegistry.DoesNotExist:
             return JsonResponse({"error": "Registry not found"}, status=404)
 
@@ -275,7 +288,7 @@ class GetContainerImagesView(LoginRequiredMixin, View):
 #         return redirect("registry-detail", pk=registry_id)
 
 
-class DeleteContainerView(LoginRequiredMixin, View):
+class DeleteContainerView(ClusterAdminRequiredMixin, View):
     """
     Deletes the entire Docker package (all digests) from Artifact Registry,
     and removes the corresponding builds from ContainerRegistry.build_info.
@@ -304,9 +317,20 @@ class DeleteContainerView(LoginRequiredMixin, View):
         no_digest_package = package_resource.split("@", 1)[0]
         logger.info("Final package resource (no digest): %s", no_digest_package)
 
-        # The actual package name portion (the final path component)
-        # e.g. "nvcrio-container-toolkit-v1.17.5-ubuntu20.04"
-        package_name_only = no_digest_package.rsplit("/", 1)[-1]
+        expected_prefix = (
+            f"projects/{registry.get_project_id()}"
+            f"/locations/{registry.cluster.cloud_region}"
+            f"/repositories/{registry.repository_id}/packages/"
+        )
+        if not no_digest_package.startswith(expected_prefix):
+            raise PermissionDenied("Package does not belong to this registry.")
+        package_name_only = no_digest_package[len(expected_prefix):]
+        if (
+            not package_name_only
+            or "/" in package_name_only
+            or package_name_only in (".", "..")
+        ):
+            raise PermissionDenied("Invalid package name.")
         logger.info("Extracted package name only: %s", package_name_only)
 
         # 3) Delete the entire package (removing all versions/digests)

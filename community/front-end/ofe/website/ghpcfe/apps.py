@@ -14,8 +14,13 @@
 
 """Top level Django app definitions"""
 
+import logging
+
 from django.apps import AppConfig
-from .cluster_manager import c2
+from .cluster_manager import c2, utils
+
+logger = logging.getLogger(__name__)
+
 
 class GHPCFEConfig(AppConfig):
     name = "ghpcfe"
@@ -24,6 +29,13 @@ class GHPCFEConfig(AppConfig):
     def ready(self):
         # Has side effect of registering various receiver callbacks
         import ghpcfe.signals # pylint:disable=unused-import,import-outside-toplevel
+
+        try:
+            utils.tighten_existing_private_files(utils.load_config()["baseDir"])
+        except OSError as err:
+            logger.warning(
+                "Skipping startup file permission check: %s", err
+            )
 
         c2.startup()
         c2.start_cloud_build_log_subscriber()

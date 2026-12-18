@@ -33,6 +33,7 @@ import (
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -182,10 +183,6 @@ func isMultiCloudOrAttachedGKEParts(parts []string) bool {
 	}
 }
 
-func isMultiCloudOrAttachedGKEName(s string) bool {
-	return isMultiCloudOrAttachedGKEParts(strings.SplitN(strings.TrimSpace(s), "_", 4))
-}
-
 func parseCanonicalGKEName(s string) (project, location, cluster string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(s), "_", 4)
 	if len(parts) != 4 || parts[0] != "gke" {
@@ -265,7 +262,7 @@ func isNonStandardGKEContext(ctxName string, kubeCtx *clientcmdapi.Context, auth
 	}
 	for _, n := range names {
 		trimmed := strings.TrimSpace(n)
-		if isMultiCloudOrAttachedGKEName(trimmed) ||
+		if isMultiCloudOrAttachedGKEParts(strings.SplitN(trimmed, "_", 4)) ||
 			strings.HasPrefix(trimmed, "connectgateway_") ||
 			strings.HasPrefix(trimmed, "edgecontainer_") {
 			return true
@@ -465,7 +462,7 @@ func validateClusterTLS(cluster *clientcmdapi.Cluster, mode endpointMode, desc g
 		return "cannot verify certificate authority: cluster description carries no CA"
 	}
 	if len(cluster.CertificateAuthorityData) == 0 {
-		return "certificate authority data is missing or file-based in kubeconfig"
+		return "certificate authority data is missing in kubeconfig"
 	}
 	if base64.StdEncoding.EncodeToString(cluster.CertificateAuthorityData) != strings.TrimSpace(desc.MasterAuth.ClusterCaCertificate) {
 		return "certificate authority mismatch (cluster may have been recreated)"
@@ -585,7 +582,7 @@ func (g *GKEOrchestrator) refreshGKEAuth(clusterName, clusterLocation, projectID
 // restoreNamespaceContext re-applies a non-default namespace that gcloud reset.
 func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string) error {
 	namespace = strings.TrimSpace(namespace)
-	if namespace == "" || namespace == "default" {
+	if namespace == "" || namespace == corev1.NamespaceDefault {
 		return nil
 	}
 	logging.Info("Restoring namespace context to '%s'...", namespace)
@@ -599,7 +596,7 @@ func (g *GKEOrchestrator) restoreNamespaceContext(contextName, namespace string)
 // refreshCredentialsPreservingNamespace runs get-credentials and keeps the namespace
 // already stored in the kubeconfig context (not the --gke-namespace flag value).
 func (g *GKEOrchestrator) refreshCredentialsPreservingNamespace(clusterName, clusterLocation, projectID string, mode endpointMode) error {
-	originalNamespace := "default"
+	originalNamespace := corev1.NamespaceDefault
 	if cfg, err := g.client.LoadKubeconfig(); err == nil {
 		if _, kubeCtx, ok := gkeNamedContext(cfg, clusterName, clusterLocation, projectID); ok {
 			originalNamespace = orchestrator.ContextNamespace(kubeCtx)
@@ -690,10 +687,11 @@ func (g *GKEOrchestrator) endpointConnectivityError(clusterName string, attempts
 		clusterName, strings.Join(attempts, "; "))
 }
 
-// configureGKEKubectl reuses a verified GKE context, else fetches credentials.
+// configureKubectl reuses a verified GKE context, else fetches credentials.
 // Reuse never writes to kubeconfig; only get-credentials changes current-context.
 // GCLUSTER_REFRESH_CREDENTIALS=1 skips reuse.
-func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, projectID string) error {
+func (g *GKEOrchestrator) configureKubectl(clusterName, clusterLocation, projectID string) error {
+	g.clearClusterStateIfMismatched(clusterName, clusterLocation, projectID)
 	g.resetClusterContextCaches()
 	g.client.SetContext("")
 	defer func() {
@@ -706,7 +704,7 @@ func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, proj
 	clusterLocation = strings.TrimSpace(clusterLocation)
 	projectID = strings.TrimSpace(projectID)
 
-	if forceCredentialRefreshEnv(os.Getenv) {
+	if forceCredentialRefreshEnv(g.client.Getenv()) {
 		logging.Info("%s is set; refreshing GKE credentials for cluster '%s'...", refreshCredentialsEnv, clusterName)
 		return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
 	}
@@ -740,23 +738,4 @@ func (g *GKEOrchestrator) configureGKEKubectl(clusterName, clusterLocation, proj
 		return fmt.Errorf("failed to verify kubeconfig context %q for cluster %q: %s", check.contextName, clusterName, k8s.FirstLine(stderr))
 	}
 	return g.regenerateKubeContext(clusterName, clusterLocation, projectID, avoid)
-}
-
-// resolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value
-// attaches none), otherwise the dockerconfigjson secrets in the target namespace matching the workload's images
-// (including the ML Diagnostics telemetry sidecar image when sidecar injection is active).
-// An unavailable API client or an RBAC denial degrades to no secrets; a namespace that cannot be resolved is an error.
-func (g *GKEOrchestrator) resolveImagePullSecrets(job orchestrator.JobDefinition, fullImageName, telemetryImage string) (string, error) {
-	if job.ImagePullSecrets != "" || job.ImagePullSecretsSpecified {
-		return job.ImagePullSecrets, nil
-	}
-	kc := g.client.UsableKubeClient()
-	if kc == nil {
-		return "", nil
-	}
-	ns, err := g.client.CurrentNamespace(job.ClusterName, job.ClusterLocation, job.ProjectID)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve the target namespace for imagePullSecrets discovery: %w", err)
-	}
-	return k8s.DiscoverImagePullSecrets(kc, ns, job.ServiceAccountName, activeWorkloadImages(job, fullImageName, telemetryImage)), nil
 }

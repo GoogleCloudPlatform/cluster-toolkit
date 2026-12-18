@@ -59,10 +59,25 @@ locals {
   )
   is_dataplane_v2_enabled = data.google_container_cluster.gke_cluster.datapath_provider == "ADVANCED_DATAPATH"
   enable_dranet_actual    = var.enable_dranet != null ? var.enable_dranet : (local.is_accelerator && local.is_dranet_supported_machine && local.is_dranet_compatible && length(var.additional_networks) == 0 && local.is_dataplane_v2_enabled)
+  # Keep in sync with metadata.yaml and accelerator_network_profile description in variables.tf.
+  is_auto_share_supported_machine = contains([
+    "a3-ultragpu-8g",
+    "a3-ultragpu-8g-nolssd",
+    "a4-highgpu-8g",
+    "a4-highgpu-8g-lowmem",
+    "a4x-highgpu-4g",
+    "a4x-highgpu-4g-nolssd",
+    "ct6e-standard-1t",
+    "ct6e-standard-4t",
+    "ct6e-standard-8t",
+    "tpu7x-standard-4t",
+  ], var.machine_type)
+  accelerator_network_profile_default = local.is_auto_share_supported_machine ? "auto-share" : "auto"
+  accelerator_network_profile_actual  = local.enable_dranet_actual ? coalesce(var.accelerator_network_profile, local.accelerator_network_profile_default) : null
 
   # Keep in sync with isMellanoxRdmaMachine in pkg/config/expand.go.
   is_mellanox_rdma_machine = (
-    var.machine_type == "a3-ultragpu-8g" ||
+    startswith(var.machine_type, "a3-ultragpu-") ||
     startswith(var.machine_type, "a4-") ||
     startswith(var.machine_type, "a4x-") ||
     startswith(var.machine_type, "a5x-")
@@ -110,9 +125,9 @@ locals {
     local.enable_dranet_actual ? {
       "cloud.google.com/gke-networking-dra-driver" = "true"
       # GKE adds this label to the node pool when accelerator_network_profile is
-      # "auto". Declare it so Terraform doesn't try to remove it when labels are
-      # not ignored (reconfigure_ignores "-node_config[0].labels").
-      "gke.networks.io/accelerator-network-profile" = "auto"
+      # set (e.g., "auto" or "auto-share"). Declare it so Terraform doesn't try to
+      # remove it when labels are not ignored (reconfigure_ignores "-node_config[0].labels").
+      "gke.networks.io/accelerator-network-profile" = local.accelerator_network_profile_actual
     } : {}
   )
 }
@@ -373,7 +388,7 @@ resource "google_container_node_pool" "node_pool" {
   }
 
   network_config {
-    accelerator_network_profile = local.enable_dranet_actual ? "auto" : null
+    accelerator_network_profile = local.accelerator_network_profile_actual
     dynamic "additional_node_network_configs" {
       for_each = var.additional_networks
 
@@ -406,6 +421,9 @@ resource "google_container_node_pool" "node_pool" {
       # Best-effort provisioning only applies at creation and forces replacement,
       # so changing it must never recreate an existing node pool.
       best_effort_provisioning,
+      # Accelerator network profile only applies at creation and forces replacement,
+      # so changing the default or overriding it must never recreate an existing node pool.
+      network_config[0].accelerator_network_profile,
     ]
     precondition {
       condition     = !(length(compact(local.input_reservation_suffixes)) > 0 && length((var.zones != null ? var.zones : [])) == 0)
@@ -581,6 +599,11 @@ resource "google_container_node_pool" "node_pool" {
     precondition {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
+    }
+    # Guards direct Terraform callers passing explicit enable_dranet = null when auto-detection resolves to false.
+    precondition {
+      condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
+      error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
     }
   }
 }
@@ -821,7 +844,7 @@ resource "google_container_node_pool" "subblock_node_pool" {
   }
 
   network_config {
-    accelerator_network_profile = local.enable_dranet_actual ? "auto" : null
+    accelerator_network_profile = local.accelerator_network_profile_actual
     dynamic "additional_node_network_configs" {
       for_each = var.additional_networks
 
@@ -854,6 +877,9 @@ resource "google_container_node_pool" "subblock_node_pool" {
       # Best-effort provisioning only applies at creation and forces replacement,
       # so changing it must never recreate an existing node pool.
       best_effort_provisioning,
+      # Accelerator network profile only applies at creation and forces replacement,
+      # so changing the default or overriding it must never recreate an existing node pool.
+      network_config[0].accelerator_network_profile,
     ]
     precondition {
       condition     = !(length(compact(local.input_reservation_suffixes)) > 0 && length((var.zones != null ? var.zones : [])) == 0)
@@ -1029,6 +1055,11 @@ resource "google_container_node_pool" "subblock_node_pool" {
     precondition {
       condition     = !local.best_effort_enabled || local.best_effort_min_nodes <= coalesce(var.static_node_count, var.initial_node_count, 0)
       error_message = "best_effort_provisioning.min_provision_nodes cannot be larger than the per-zone node count the node pool is created with: static_node_count, or initial_node_count for autoscaling node pools (0 if neither is set)."
+    }
+    # Guards direct Terraform callers passing explicit enable_dranet = null when auto-detection resolves to false.
+    precondition {
+      condition     = var.accelerator_network_profile == null || local.enable_dranet_actual
+      error_message = "accelerator_network_profile can only be set when DRANET is enabled (enable_dranet = true)."
     }
     # BEGIN sub-block checks (only in subblock_node_pool)
     # The reservation checks (SPECIFIC_RESERVATION, bare name, paths in that reservation) are

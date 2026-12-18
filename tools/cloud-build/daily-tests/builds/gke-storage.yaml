@@ -145,7 +145,9 @@ steps:
 
               bash tools/get_binary.sh "${_TEST_PREFIX}"
 
-
+              # Pinned to us-central1-b rather than dynamic zone selection so this test
+              # reuses the pre-existing test-pool-balanced and test-pool-throughput
+              # Hyperdisk storage pools instead of creating persistent pools in new zones.
               # adding vm to act as remote node
               echo '  - id: remote-node'                     >> \$$SG_EXAMPLE
               echo '    source: modules/compute/vm-instance' >> \$$SG_EXAMPLE

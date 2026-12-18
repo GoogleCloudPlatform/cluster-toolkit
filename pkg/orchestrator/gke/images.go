@@ -154,33 +154,41 @@ func fillFromPublicSidecarRelease(p *orchestrator.PathwaysJobDefinition, tag str
 	if len(chosen) == 0 {
 		return "", false, nil
 	}
-	msg, warn := formatPublicSidecarNotice(p.ColocatedPythonSidecarImage, p.DeploySPS, chosen, kept, tag, exact, pinnedByDigest)
+	msg, warn := formatPublicSidecarNotice(publicSidecarNotice{
+		sidecar:        p.ColocatedPythonSidecarImage,
+		deploySPS:      p.DeploySPS,
+		chosen:         chosen,
+		kept:           kept,
+		tag:            tag,
+		exact:          exact,
+		pinnedByDigest: pinnedByDigest,
+	})
 	return msg, warn, nil
 }
 
-func formatPublicSidecarNotice(sidecar string, deploySPS bool, chosen, kept []string, tag string, exact, pinnedByDigest bool) (string, bool) {
-	images, flags := pathwaysImageNouns(deploySPS)
+func formatPublicSidecarNotice(n publicSidecarNotice) (string, bool) {
+	images, flags := pathwaysImageNouns(n.deploySPS)
 	msg := fmt.Sprintf("Using the Pathways %s for the public colocated Python sidecar %s: with the public sidecar, gcluster sets every Pathways %s you do not pass to the %s image of the sidecar's release.",
-		strings.Join(chosen, " and "), sidecar, images, publicPathwaysImageRepo)
+		strings.Join(n.chosen, " and "), n.sidecar, images, publicPathwaysImageRepo)
 	var pinNote string
 	switch {
-	case !exact:
+	case !n.exact:
 		pinNote = fmt.Sprintf(" The sidecar reference names no release tag (jax-<version>, <yyyymmdd>-jax_<version> or latest), so gcluster uses the latest release; pass %s to pin the images.", flags)
-	case pinnedByDigest:
-		pinNote = fmt.Sprintf(" The sidecar reference is pinned by digest, so container runtimes pull that digest instead of the %q tag; pass %s to pin matching images.", tag, flags)
+	case n.pinnedByDigest:
+		pinNote = fmt.Sprintf(" The sidecar reference is pinned by digest, so container runtimes pull that digest instead of the %q tag; pass %s to pin matching images.", n.tag, flags)
 	}
-	if len(kept) > 0 {
+	if len(n.kept) > 0 {
 		target := "that image"
-		if len(chosen) > 1 {
+		if len(n.chosen) > 1 {
 			target = "those images"
 		}
 		tail := ""
 		if pinNote == "" {
 			tail = ", or pass " + flags + " yourself"
 		}
-		msg += fmt.Sprintf(" It does not derive %s from the %s you passed, so make sure the images work together%s.", target, strings.Join(kept, " and "), tail)
+		msg += fmt.Sprintf(" It does not derive %s from the %s you passed, so make sure the images work together%s.", target, strings.Join(n.kept, " and "), tail)
 	}
-	warn := len(kept) > 0 || pinNote != ""
+	warn := len(n.kept) > 0 || pinNote != ""
 	if pinNote != "" {
 		msg += pinNote
 	} else if !warn {
@@ -238,11 +246,10 @@ func activeWorkloadImages(job orchestrator.JobDefinition, fullImageName, telemet
 	return images
 }
 
-// ambientTelemetryImage returns GCLUSTER_TELEMETRY_IMAGE unless --ml-diagnostics-image was given explicitly
-// (an explicit empty value opts out of the environment default, mirroring --image-pull-secret="").
-func ambientTelemetryImage(job orchestrator.JobDefinition) string {
-	if job.MLDiagnosticsImageSpecified {
-		return ""
-	}
-	return k8s.TelemetryImageFromEnv()
+// resolveImagePullSecrets returns the user's --image-pull-secret value verbatim when it was given (an empty value
+// attaches none), otherwise the dockerconfigjson secrets in the target namespace matching the workload's images
+// (including the ML Diagnostics telemetry sidecar image when sidecar injection is active).
+// An unavailable API client or an RBAC denial degrades to no secrets; a namespace that cannot be resolved is an error.
+func (g *GKEOrchestrator) resolveImagePullSecrets(job orchestrator.JobDefinition, fullImageName, telemetryImage string) (string, error) {
+	return g.client.ResolveImagePullSecrets(job, activeWorkloadImages(job, fullImageName, telemetryImage))
 }

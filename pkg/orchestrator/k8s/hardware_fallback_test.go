@@ -18,9 +18,8 @@ import (
 	"testing"
 )
 
-func TestGCETPUHardwareResolver(t *testing.T) {
+func TestGCETPUHardwareHelpers(t *testing.T) {
 	t.Parallel()
-	r := gceTPUHardwareResolver{}
 	for _, tc := range [][2]string{
 		{"tpu7", "tpu7x"},
 		{"tpu7-8", "tpu7x"},
@@ -38,8 +37,8 @@ func TestGCETPUHardwareResolver(t *testing.T) {
 		{"TRILLIUM", "v6e"},
 		{"custom_accel", "custom_accel"},
 	} {
-		if got := r.NormalizeTPUType(tc[0]); got != tc[1] {
-			t.Errorf("NormalizeTPUType(%q) = %q, want %q", tc[0], got, tc[1])
+		if got := normalizeTPUType(tc[0]); got != tc[1] {
+			t.Errorf("normalizeTPUType(%q) = %q, want %q", tc[0], got, tc[1])
 		}
 	}
 	for _, tc := range []struct {
@@ -68,14 +67,14 @@ func TestGCETPUHardwareResolver(t *testing.T) {
 		{"tpu7x-login", false},
 		{"ironwood-mgmt", false},
 	} {
-		if got := r.IsTPUMachine(tc.in); got != tc.want {
-			t.Errorf("IsTPUMachine(%q) = %v, want %v", tc.in, got, tc.want)
+		if got := isTPUMachine(tc.in); got != tc.want {
+			t.Errorf("isTPUMachine(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
-	assertGCETPUInferAndChips(t, r)
+	assertGCETPUInferAndChips(t)
 }
 
-func assertGCETPUInferAndChips(t *testing.T, r gceTPUHardwareResolver) {
+func assertGCETPUInferAndChips(t *testing.T) {
 	t.Helper()
 	for _, tc := range []struct {
 		tpuType, rawMachine string
@@ -119,8 +118,8 @@ func assertGCETPUInferAndChips(t *testing.T, r gceTPUHardwareResolver) {
 		{"", "tpu7x-login", 0, "tpu7x-login"},
 		{"", "ironwood-mgmt", 0, "ironwood-mgmt"},
 	} {
-		if got := r.InferTPUMachine(tc.tpuType, tc.rawMachine, tc.chips); got != tc.want {
-			t.Errorf("InferTPUMachine(%q, %q, %d) = %q, want %q", tc.tpuType, tc.rawMachine, tc.chips, got, tc.want)
+		if got := inferTPUMachine(tc.tpuType, tc.rawMachine, tc.chips); got != tc.want {
+			t.Errorf("inferTPUMachine(%q, %q, %d) = %q, want %q", tc.tpuType, tc.rawMachine, tc.chips, got, tc.want)
 		}
 	}
 	for _, tc := range []struct {
@@ -166,8 +165,8 @@ func assertGCETPUInferAndChips(t *testing.T, r gceTPUHardwareResolver) {
 		{"tpu7-podslice", 4},
 		{"tpu7x-podslice", 4},
 	} {
-		if got := r.ChipsPerNode(tc.in); got != tc.want {
-			t.Errorf("ChipsPerNode(%q) = %d, want %d", tc.in, got, tc.want)
+		if got := tpuChipsPerNode(tc.in); got != tc.want {
+			t.Errorf("tpuChipsPerNode(%q) = %d, want %d", tc.in, got, tc.want)
 		}
 	}
 }
