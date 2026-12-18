@@ -544,7 +544,7 @@ deployment_groups:
               DEB_DIR="/home/.ae_debs/${HOSTTYPE:-x86_64}-${OS_ID}-${OS_VER}"
               mkdir -p -m 0755 "${DEB_DIR}"
               if [[ -f "${DEB_DIR}/.done" ]] && compgen -G "${DEB_DIR}/*.deb" >/dev/null; then
-                apt-get "${APT_OPTS[@]}" install -y -qq "${DEB_DIR}"/*.deb || {
+                apt-get "${APT_OPTS[@]}" install -y -qq --no-download "${DEB_DIR}"/*.deb || {
                   apt-get "${APT_OPTS[@]}" update -qq
                   apt-get "${APT_OPTS[@]}" install -y -qq software-properties-common
                   add-apt-repository -y --no-update ppa:apptainer/ppa
@@ -552,26 +552,24 @@ deployment_groups:
                   apt-get "${APT_OPTS[@]}" install -y -qq apptainer
                 }
               else
+                TMP_DEBS="/var/tmp/ae_debs.$$"
+                mkdir -m 0755 "${TMP_DEBS}"
+                mkdir -m 0755 "${TMP_DEBS}/partial"
+                trap 'rm -rf "${TMP_DEBS}"' EXIT
+                cp /var/lib/dpkg/status "${TMP_DEBS}/base_status"
                 apt-get "${APT_OPTS[@]}" update -qq
                 apt-get "${APT_OPTS[@]}" install -y -qq software-properties-common
                 add-apt-repository -y --no-update ppa:apptainer/ppa
                 apt-get "${APT_OPTS[@]}" update -qq
-                TMP_DEBS="/var/tmp/ae_debs.$$"
-                mkdir -m 0700 "${TMP_DEBS}"
-                trap 'rm -rf "${TMP_DEBS}"' EXIT
-                if apt-get "${APT_OPTS[@]}" install -y -qq -d -o "Dir::Cache::Archives=${TMP_DEBS}" apptainer; then
-                  COPIED=0
+                if apt-get "${APT_OPTS[@]}" install -y -qq -d -o "Dir::Cache::Archives=${TMP_DEBS}" -o "Dir::State::status=${TMP_DEBS}/base_status" apptainer \
+                  && compgen -G "${TMP_DEBS}/*.deb" >/dev/null \
+                  && apt-get "${APT_OPTS[@]}" install -y -qq --no-download "${TMP_DEBS}"/*.deb; then
                   for deb_file in "${TMP_DEBS}"/*.deb; do
                     [[ -f "${deb_file}" ]] || continue
                     base="${deb_file##*/}"
                     cp -f "${deb_file}" "${DEB_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" && mv -f "${DEB_DIR}/.${base}.tmp.${HOSTNAME:-node}.$$" "${DEB_DIR}/${base}"
-                    COPIED=1
                   done
-                  if [[ "${COPIED}" -eq 1 ]] && apt-get "${APT_OPTS[@]}" install -y -qq "${TMP_DEBS}"/*.deb; then
-                    touch "${DEB_DIR}/.done"
-                  else
-                    apt-get "${APT_OPTS[@]}" install -y -qq apptainer
-                  fi
+                  touch "${DEB_DIR}/.done"
                 else
                   apt-get "${APT_OPTS[@]}" install -y -qq apptainer
                 fi
