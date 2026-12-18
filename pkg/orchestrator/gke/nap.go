@@ -160,6 +160,9 @@ func (g *GKEOrchestrator) validateNAPReservation(job *orchestrator.JobDefinition
 }
 
 func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expectedMachineType string) error {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return fmt.Errorf("invalid reservation name %q: %s", name, strings.Join(errs, "; "))
+	}
 	resCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "describe", name, "--zone="+zone, "--project="+projectID, "--format=json")
 	if resCmd.ExitCode != 0 || resCmd.Err != nil {
 		stderr := shell.CmdErrorText(resCmd)

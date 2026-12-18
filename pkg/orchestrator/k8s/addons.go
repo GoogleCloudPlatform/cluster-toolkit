@@ -52,10 +52,16 @@ const (
 	maxManifestRedirects        = 10
 )
 
+// DefaultJobSetManifestURL is the pinned release manifest URL for defaultJobSetVersion.
+const DefaultJobSetManifestURL = "https://github.com/kubernetes-sigs/jobset/releases/download/" + defaultJobSetVersion + "/manifests.yaml"
+
+// DefaultKueueManifestURL is the pinned release manifest URL for DefaultKueueVersion.
+const DefaultKueueManifestURL = "https://github.com/kubernetes-sigs/kueue/releases/download/" + DefaultKueueVersion + "/manifests.yaml"
+
 var (
 	pinnedManifestSHA256 = map[string]string{
-		fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion): defaultJobSetManifestSHA256,
-		fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion):   defaultKueueManifestSHA256,
+		DefaultJobSetManifestURL: defaultJobSetManifestSHA256,
+		DefaultKueueManifestURL:  defaultKueueManifestSHA256,
 	}
 	allowedManifestHosts = map[string]bool{
 		"github.com":                           true,
@@ -131,7 +137,7 @@ func (c *Client) InstallJobSet() error {
 		return fmt.Errorf("JobSet is not installed and cannot be downloaded %s; pre-install JobSet %s on the cluster first", c.airGapReason(), defaultJobSetVersion)
 	}
 	logging.Info("Installing JobSet %s cluster-wide in namespace %s...", defaultJobSetVersion, jobSetNamespace)
-	if err := c.installJobSetCRD(fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion)); err != nil {
+	if err := c.installJobSetCRD(DefaultJobSetManifestURL); err != nil {
 		return fmt.Errorf("failed to install JobSet: %w", err)
 	}
 	logging.Info("JobSet %s is installed.", defaultJobSetVersion)

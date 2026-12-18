@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
-	"os"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -303,7 +302,7 @@ func (c *Client) ApplyWorkloadManifestWithTracking(manifestContent, outputManife
 	}
 	if outputManifestPath != "" {
 		logging.Info("Saving %s manifest to %s", manifestLabel, outputManifestPath)
-		if err := os.WriteFile(outputManifestPath, []byte(manifestContent), 0600); err != nil {
+		if err := writePrivateOutputFile(outputManifestPath, []byte(manifestContent)); err != nil {
 			return false, fmt.Errorf("failed to write %s manifest to file %s: %w", manifestLabel, outputManifestPath, err)
 		}
 		logging.Info("%s manifest saved successfully.", manifestLabel)

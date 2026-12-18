@@ -469,4 +469,20 @@ func TestApplyWorkloadManifestWithTracking_DryRunOutPermissions(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0600 {
 		t.Errorf("dry-run manifest mode = %04o, want 0600", got)
 	}
+
+	// Overwriting an existing 0644 regular file must tighten permissions to 0600.
+	if err := os.Chmod(outPath, 0644); err != nil {
+		t.Fatalf("Chmod(%s): %v", outPath, err)
+	}
+	attempted, err = orc.ApplyWorkloadManifestWithTracking(manifest, outPath, "demo", "Kubernetes", nil)
+	if err != nil || attempted {
+		t.Fatalf("ApplyWorkloadManifestWithTracking(dry-run overwrite) = (%v, %v), want (false, nil)", attempted, err)
+	}
+	info, err = os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", outPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("overwritten dry-run manifest mode = %04o, want 0600", got)
+	}
 }

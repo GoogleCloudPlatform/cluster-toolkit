@@ -263,7 +263,7 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 		o.client.Executor = mock
 		o.client.HTTPClient = &k8stest.MockHTTPClient{}
 		o.client.ManifestSHA256 = map[string]string{
-			"https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml": hex.EncodeToString(defaultMockSum[:]),
+			k8s.DefaultKueueManifestURL: hex.EncodeToString(defaultMockSum[:]),
 		}
 		o.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{

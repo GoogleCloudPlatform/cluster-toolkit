@@ -1722,8 +1722,8 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAdd
 	addonSum := sha256.Sum256([]byte(addonBody))
 	addonDigest := hex.EncodeToString(addonSum[:])
 	orc.client.ManifestSHA256 = map[string]string{
-		"https://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml": addonDigest,
-		"https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml":  addonDigest,
+		k8s.DefaultJobSetManifestURL: addonDigest,
+		k8s.DefaultKueueManifestURL:  addonDigest,
 	}
 	orc.client.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {

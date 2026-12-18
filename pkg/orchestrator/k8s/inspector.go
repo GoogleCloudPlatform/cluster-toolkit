@@ -432,6 +432,33 @@ func renderWorkloadsTable(w io.Writer, filtered []kueueWorkload) {
 	_, _ = fmt.Fprintf(w, "\n%s\n\n", InspectSpacer)
 }
 
+func openPrivateOutputFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if info, statErr := file.Stat(); statErr == nil && info.Mode().IsRegular() {
+		if chmodErr := os.Chmod(path, 0600); chmodErr != nil {
+			_ = file.Close()
+			return nil, chmodErr
+		}
+	}
+	return file, nil
+}
+
+func writePrivateOutputFile(path string, data []byte) error {
+	file, err := openPrivateOutputFile(path)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
 func OpenInspectOutput(opts orchestrator.InspectOptions, defaultSuffix string) (*os.File, io.Writer, string, error) {
 	var (
 		file     *os.File
@@ -440,7 +467,7 @@ func OpenInspectOutput(opts orchestrator.InspectOptions, defaultSuffix string) (
 	)
 	if opts.OutputPath != "" {
 		filePath = opts.OutputPath
-		file, err = os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		file, err = openPrivateOutputFile(filePath)
 		if err != nil {
 			return nil, nil, "", fmt.Errorf("failed to create log file %s: %w", filePath, err)
 		}
@@ -474,7 +501,7 @@ func createDefaultInspectFile(clusterName, defaultSuffix string) (*os.File, stri
 	fileName := fmt.Sprintf("gcluster-inspect-%s-%s%s", clusterSegment, timestamp, defaultSuffix)
 
 	cwdPath := filepath.Join(".", fileName)
-	file, cwdErr := os.OpenFile(cwdPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	file, cwdErr := openPrivateOutputFile(cwdPath)
 	if cwdErr == nil {
 		return file, cwdPath, nil
 	}
@@ -486,7 +513,7 @@ func createFallbackInspectFile(clusterSegment, timestamp, defaultSuffix, fileNam
 		logsDir := filepath.Join(homeDir, ".gcluster", "logs")
 		if mkErr := os.MkdirAll(logsDir, 0750); mkErr == nil {
 			homePath := filepath.Join(logsDir, fileName)
-			if file, createErr := os.OpenFile(homePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); createErr == nil {
+			if file, createErr := openPrivateOutputFile(homePath); createErr == nil {
 				logging.Warn("Unable to create inspect log file %s (%v); writing to %s instead.", cwdPath, cwdErr, homePath)
 				return file, homePath, nil
 			}

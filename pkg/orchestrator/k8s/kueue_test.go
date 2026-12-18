@@ -1202,7 +1202,7 @@ func TestAirGapAndSafeReinstall_DownloadBeforeDelete(t *testing.T) {
 				},
 			}
 		})
-		_, err := orc.downloadManifests("https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml")
+		_, err := orc.downloadManifests(DefaultKueueManifestURL)
 		if err == nil || !strings.Contains(err.Error(), shell.AirGappedEnvVar) {
 			t.Fatalf("downloadManifests(air-gapped) error = %v, want %s fast-fail", err, shell.AirGappedEnvVar)
 		}
@@ -1291,7 +1291,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			wantSubstr: "manifest stream is empty",
 		},
 	} {
-		pinTestManifestBody(orc, tc.body, fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion))
+		pinTestManifestBody(orc, tc.body, DefaultKueueManifestURL)
 		orc.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
@@ -1320,7 +1320,7 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 	t.Setenv("HOME", blockedHome)
 	t.Setenv("USERPROFILE", blockedHome)
 	const unwritableBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
-	pinTestManifestBody(orc, unwritableBody, fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion))
+	pinTestManifestBody(orc, unwritableBody, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
@@ -1421,7 +1421,7 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 			},
 		}
 		const happyBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
-		pinTestManifestBody(o, happyBody, fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion))
+		pinTestManifestBody(o, happyBody, DefaultKueueManifestURL)
 		o.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				events = append(events, "download")
@@ -1795,7 +1795,7 @@ func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
 
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.KubeContext = "gke_p_us-central1_c"
-	pinTestManifestBody(orc, raw, fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion))
+	pinTestManifestBody(orc, raw, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,

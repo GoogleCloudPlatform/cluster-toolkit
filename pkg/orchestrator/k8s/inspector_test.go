@@ -707,3 +707,28 @@ func TestOpenInspectOutput_FilePermissions(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenInspectOutput_OverwriteTightensPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode bits are not enforced on Windows")
+	}
+	outPath := filepath.Join(t.TempDir(), "existing-inspect.log")
+	if err := os.WriteFile(outPath, []byte("old"), 0644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", outPath, err)
+	}
+	if err := os.Chmod(outPath, 0644); err != nil {
+		t.Fatalf("Chmod(%s): %v", outPath, err)
+	}
+	f, _, gotPath, err := OpenInspectOutput(orchestrator.InspectOptions{OutputPath: outPath}, ".log")
+	if err != nil {
+		t.Fatalf("OpenInspectOutput(overwrite) err = %v", err)
+	}
+	_ = f.Close()
+	info, err := os.Stat(gotPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", gotPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("overwritten inspect file mode = %04o, want 0600", got)
+	}
+}

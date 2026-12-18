@@ -454,20 +454,15 @@ func isSPSTerminalRun() bool {
 }
 
 func validateWorkloadName(name string, isPathways bool) error {
-	if err := k8s.ValidateWorkloadName(name); err != nil {
-		return err
-	}
 	if isPathways {
 		if len(name) > maxPathwaysWorkloadNameLen {
 			return fmt.Errorf("workload name cannot exceed %d characters for Pathways jobs: JobSet sets the label jobset.sigs.k8s.io/coordinator=%s%s%s (the name twice plus %q), and label values are limited to %d characters. The provided name %q has %d characters",
 				maxPathwaysWorkloadNameLen, name, pathwaysCoordinatorSuffix, name, pathwaysCoordinatorSuffix, maxLabelValueLen, name, len(name))
 		}
-		return nil
-	}
-	if len(name) > maxWorkloadNameLen {
+	} else if len(name) > maxWorkloadNameLen {
 		return fmt.Errorf("workload name cannot exceed %d characters due to Kubernetes/GCE resource name limits. The provided name %q has %d characters", maxWorkloadNameLen, name, len(name))
 	}
-	return nil
+	return k8s.ValidateWorkloadName(name)
 }
 
 func validatePathwaysFlags(cmd *cobra.Command) error {

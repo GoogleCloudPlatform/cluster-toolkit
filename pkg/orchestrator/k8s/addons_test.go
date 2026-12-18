@@ -342,7 +342,7 @@ func pinTestManifestBody(orc *Client, body string, urls ...string) {
 }
 
 func serveJobSetManifest(orc *Client, status int, body string) {
-	pinTestManifestBody(orc, body, fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion))
+	pinTestManifestBody(orc, body, DefaultJobSetManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(url string) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
@@ -2124,8 +2124,8 @@ func TestResolveClusterAddons_InteractiveInstall(t *testing.T) {
 	c.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
 	c.HTTPClient = &k8stest.MockHTTPClient{}
 	pinTestManifestBody(c, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n",
-		fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion),
-		fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion),
+		DefaultJobSetManifestURL,
+		DefaultKueueManifestURL,
 	)
 
 	if err := c.resolveClusterAddons(&orchestrator.JobDefinition{}, false, AddonPolicy{}); err != nil {
@@ -2300,7 +2300,7 @@ func TestDecideMissingAddonActions_OfflineProbeEmitsWarn(t *testing.T) {
 
 func TestDownloadManifests_SecurityHardening(t *testing.T) {
 	t.Parallel()
-	validURL := fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion)
+	validURL := DefaultJobSetManifestURL
 
 	t.Run("rejects SHA-256 mismatch", func(t *testing.T) {
 		c := newTestClient(func(o *Client) {
@@ -2350,10 +2350,45 @@ func TestDownloadManifests_SecurityHardening(t *testing.T) {
 	})
 }
 
+func TestDownloadManifests_DisallowedURLAndDefaultHTTPClient(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects disallowed URL with zero HTTP calls even when pinned", func(t *testing.T) {
+		disallowedURLs := []string{
+			"https://evil.example.com/manifests.yaml",
+			"http://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml",
+		}
+		for _, badURL := range disallowedURLs {
+			c := newTestClient(func(o *Client) {
+				o.Connectivity = &ConnectivityChecker{Getenv: func(string) string { return "" }, Probe: func(context.Context) bool { return true }}
+				o.ManifestSHA256 = map[string]string{badURL: defaultJobSetManifestSHA256}
+				o.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
+					t.Fatalf("unexpected HTTP call for disallowed URL %q", badURL)
+					return nil, nil
+				}}
+			})
+			if _, err := c.downloadManifests(badURL); err == nil || !strings.Contains(err.Error(), "rejected manifest URL") {
+				t.Errorf("downloadManifests(%q) err = %v, want rejected manifest URL error", badURL, err)
+			}
+		}
+	})
+
+	t.Run("default HTTP client sets CheckRedirect", func(t *testing.T) {
+		hc := (&Client{}).getHTTPClient()
+		stdClient, ok := hc.(*http.Client)
+		if !ok || stdClient == nil {
+			t.Fatalf("(&Client{}).getHTTPClient() = %T, want non-nil *http.Client", hc)
+		}
+		if stdClient.CheckRedirect == nil {
+			t.Errorf("default manifest HTTP client CheckRedirect = nil, want non-nil")
+		}
+	})
+}
+
 func TestManifestCheckRedirect(t *testing.T) {
 	t.Parallel()
 	allowed := []string{
-		"https://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml",
+		DefaultJobSetManifestURL,
 		"https://objects.githubusercontent.com/path/to/manifests.yaml",
 		"https://release-assets.githubusercontent.com/path/to/manifests.yaml",
 	}
