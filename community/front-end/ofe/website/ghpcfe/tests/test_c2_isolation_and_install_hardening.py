@@ -1547,6 +1547,52 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][1]["status"], "c")
         self.assertNotIn("leaked", self.sent[-1][1])
 
+    def test_rerun_ansible_omits_boot_restart_flag(self):
+        with mock.patch.object(
+            self.daemon, "_download_gcs_directory"
+        ), mock.patch.object(
+            self.daemon, "_upload_log_files"
+        ), mock.patch.object(
+            self.daemon.subprocess, "run"
+        ) as mock_run, mock.patch.object(
+            self.daemon.subprocess, "STDOUT", -2, create=True
+        ), mock.patch("builtins.open", mock.mock_open()):
+            self.daemon._rerun_ansible()  # pylint: disable=protected-access
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd, ["ansible-playbook", "./controller.yaml"])
+        self.assertNotIn("c2_daemon_restart_on_change", " ".join(cmd))
+
+    def test_read_file_nofollow_size_cap_and_rmtree_dir_fd_symlink_safety(self):
+        big_file = self.sink / "oversized.json"
+        big_file.write_bytes(b"x" * 64)
+        with self.assertRaisesRegex(ValueError, "exceeds maximum allowed size"):
+            self.daemon._read_file_nofollow(  # pylint: disable=protected-access
+                big_file, binary=True, max_bytes=32
+            )
+
+        # _rmtree_dir_fd deletes nested dirs/symlinks without following targets.
+        outside = self.sink / "rmtree_outside"
+        outside.mkdir(parents=True, exist_ok=True)
+        outside_file = outside / "keep.txt"
+        outside_file.write_text("keep", encoding="utf-8")
+        parent = self.sink / "rmtree_parent"
+        target = parent / "job_99"
+        (target / "nested").mkdir(parents=True, exist_ok=True)
+        (target / "nested" / "a.txt").write_text("a", encoding="utf-8")
+        os.symlink(outside, target / "link_out")
+
+        parent_fd = os.open(
+            parent.as_posix(),
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            self.daemon._rmtree_dir_fd(parent_fd, "job_99")  # pylint: disable=protected-access
+        finally:
+            os.close(parent_fd)
+        self.assertFalse(target.exists())
+        self.assertTrue(outside_file.exists())
+
 
 class ServiceAccountSeparationTests(unittest.TestCase):
     """Login nodes use a dedicated minimal SA and read-only GCS bucket access."""
@@ -1991,6 +2037,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("name: ghpcfe-install", common_text)
         self.assertIn("/opt/apps", common_text)
         self.assertIn("mode: '1775'", common_text)
+        self.assertIn("/opt/apps/containers", common_text)
         containers_tasks = (
             OFE_DIR
             / "infrastructure_files"
@@ -2035,6 +2082,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("owner: root", spack_tasks)
         self.assertIn("follow: false", spack_tasks)
         self.assertIn("force: true", spack_tasks)
+        self.assertIn("spack-completion.bash", spack_tasks)
+        self.assertIn("share/spack/templates", spack_tasks)
+        self.assertIn("-ignore_readdir_race", spack_tasks)
         self.assertIn("become_user: ghpcfe-install", spack_tasks)
         self.assertIn('HOME: "{{ spack_dir }}/var/spack/cache"', spack_tasks)
         # Verify no recursive task in spack_install sets a numeric mode (which

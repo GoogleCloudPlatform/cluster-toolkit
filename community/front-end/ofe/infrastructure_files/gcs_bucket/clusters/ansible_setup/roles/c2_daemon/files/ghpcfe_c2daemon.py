@@ -23,7 +23,6 @@ import os
 import pwd
 import re
 import shlex
-import shutil
 import socket
 import stat
 import subprocess
@@ -217,7 +216,7 @@ def _upload_log_blobs(log_dict):
     client.close()
 
 
-def _upload_log_files(log_dict):
+def _upload_log_files(log_dict, dir_fd=None):
     client = gcs.Client()
     gcs_bucket = client.bucket(cluster_bucket)
     try:
@@ -227,8 +226,9 @@ def _upload_log_files(log_dict):
                 | getattr(os, "O_NOFOLLOW", 0)
                 | getattr(os, "O_NONBLOCK", 0)
             )
+            target = Path(filename).name if dir_fd is not None else filename
             try:
-                fd = os.open(filename, flags)
+                fd = os.open(target, flags, dir_fd=dir_fd)
             except OSError as err:
                 logger.warning("Skipping unreadable log file %s: %s", filename, err)
                 continue
@@ -574,26 +574,64 @@ def _write_file_nofollow(
             os.close(fd)
 
 
-def _read_file_nofollow(path: Path, dir_fd=None, binary: bool = False):
-    """Read a regular file without following symlinks."""
+def _read_file_nofollow(
+    path,
+    dir_fd=None,
+    binary: bool = False,
+    max_bytes: int = 10 * 1024 * 1024,
+):
+    """Read a regular file without following symlinks, bounded by max_bytes."""
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
-    target = path.name if dir_fd is not None else path.as_posix()
+    path_str = os.fspath(path)
+    target = os.path.basename(path_str) if dir_fd is not None else path_str
     fd = os.open(target, flags, dir_fd=dir_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Target is not a regular file: {path}")
-        mode = "rb" if binary else "r"
-        kwargs = {} if binary else {"encoding": "utf-8"}
-        with os.fdopen(fd, mode, **kwargs) as fileh:
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise ValueError(
+                f"File {path} exceeds maximum allowed size ({max_bytes} bytes)"
+            )
+        with os.fdopen(fd, "rb") as fileh:
             fd = None
-            return fileh.read()
+            raw = (
+                fileh.read(max_bytes + 1)
+                if max_bytes is not None
+                else fileh.read()
+            )
+        if max_bytes is not None and len(raw) > max_bytes:
+            raise ValueError(
+                f"File {path} exceeds maximum allowed size ({max_bytes} bytes)"
+            )
+        return raw if binary else raw.decode("utf-8")
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def _rmtree_dir_fd(parent_fd: int, name: str) -> None:
+    """Recursively remove directory `name` under `parent_fd` without following symlinks."""
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    child_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    try:
+        with os.scandir(child_fd) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    _rmtree_dir_fd(child_fd, entry.name)
+                else:
+                    os.unlink(entry.name, dir_fd=child_fd)
+    finally:
+        os.close(child_fd)
+    os.rmdir(name, dir_fd=parent_fd)
 
 
 def _open_confined_dir_fd(base_dir: Path, parts, create_missing: bool = False):
@@ -761,7 +799,7 @@ cd {shlex.quote(build_dir.as_posix())}
         return (None, err.stdout, err.stderr)
 
 
-def _spack_confirm_install(app_name, log_file):
+def _spack_confirm_install(app_name, log_file, app_id_str=None):
     """Return status of spack install
 
     Returns dict of 'status': ('r', 'e') (Ready, Error), and other data for
@@ -769,21 +807,17 @@ def _spack_confirm_install(app_name, log_file):
     # Double-check that the install completed correctly
     results = {"status": "e"}
     try:
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
-        )
-        fd = os.open(log_file, flags)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError(f"Refusing non-regular log file: {log_file}")
-            with os.fdopen(fd, "r", encoding="utf-8") as fileh:
-                fd = None
-                lines = fileh.readlines()
-        finally:
-            if fd is not None:
-                os.close(fd)
+        if app_id_str is not None:
+            install_fd = _open_confined_dir_fd(
+                Path("/opt/cluster/installs"), (app_id_str,)
+            )
+            try:
+                content = _read_file_nofollow(log_file, dir_fd=install_fd)
+            finally:
+                os.close(install_fd)
+        else:
+            content = _read_file_nofollow(log_file)
+        lines = content.splitlines(keepends=True)
         if not lines:
             return results
         last_line = lines[-1]
@@ -917,13 +951,23 @@ def cb_spack_install(message):
             "UPDATE",
             {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "i"},
         )
+    def _upload_install_logs():
+        install_fd = _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (appid_str,)
+        )
+        try:
+            _upload_log_files(
+                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr},
+                dir_fd=install_fd,
+            )
+        finally:
+            os.close(install_fd)
+
     while state in ["RUNNING"]:
         time.sleep(30)
         state = _slurm_get_job_state(jobid)
         try:
-            _upload_log_files(
-                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-            )
+            _upload_install_logs()
         except Exception as err:
             logger.error(
                 "Failed to upload log files for %s:%s",
@@ -937,7 +981,9 @@ def cb_spack_install(message):
     status = "r" if state in ["COMPLETED", "COMPLETING"] else "e"
     final_update = {"ackid": ackid, "app_id": appid, "status": status}
     if status == "r":
-        final_update.update(_spack_confirm_install(app_name, spack_stdout))
+        final_update.update(
+            _spack_confirm_install(app_name, spack_stdout, app_id_str=appid_str)
+        )
     logger.info(
         "Uploading log files for %s:%s - (state: %s)",
         appid_str,
@@ -945,9 +991,7 @@ def cb_spack_install(message):
         final_update["status"],
     )
     try:
-        _upload_log_files(
-            {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-        )
+        _upload_install_logs()
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
     send_message("ACK", final_update)
@@ -972,9 +1016,19 @@ def _install_submit_job(app_id, partition, name, **message):
         raw_install_script = message.get("install_script", "")
         if not isinstance(raw_install_script, str) or not raw_install_script:
             return (None, "", "Missing install_script")
-        install_script = _make_run_script(
-            build_dir, install_uid, install_gid, raw_install_script
+        build_dir_fd = _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (app_id_str,)
         )
+        try:
+            install_script = _make_run_script(
+                build_dir,
+                install_uid,
+                install_gid,
+                raw_install_script,
+                dir_fd=build_dir_fd,
+            )
+        finally:
+            os.close(build_dir_fd)
         if not install_script:
             return (None, "", "Job not in recognized format")
 
@@ -1122,12 +1176,19 @@ def cb_install_app(message):
         response["status"],
     )
     try:
-        _upload_log_files(
-            {
-                gcs_tgt_out: outfile.as_posix(),
-                gcs_tgt_err: errfile.as_posix(),
-            }
+        install_fd = _open_confined_dir_fd(
+            Path("/opt/cluster/installs"), (appid_str,)
         )
+        try:
+            _upload_log_files(
+                {
+                    gcs_tgt_out: outfile.as_posix(),
+                    gcs_tgt_err: errfile.as_posix(),
+                },
+                dir_fd=install_fd,
+            )
+        finally:
+            os.close(install_fd)
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
     send_message("ACK", response)
@@ -1211,14 +1272,14 @@ fi"""
     raise NotImplementedError("Unsupported upload script_url scheme")
 
 
-def _make_run_script(job_dir, uid, gid, orig_run_script):
+def _make_run_script(job_dir, uid, gid, orig_run_script, dir_fd=None):
     text = orig_run_script.strip()
     script_url = urlparse(text)
     if text.startswith("#!"):  # Inline script
         text = text.replace("\r\n", "\n")  # Convert to UNIX line endings
         job_file = job_dir / "job.sh"
         _write_file_nofollow(
-            job_file, f"{text}\n", mode=0o755, uid=uid, gid=gid
+            job_file, f"{text}\n", mode=0o755, uid=uid, gid=gid, dir_fd=dir_fd
         )
         # Return just a call to this file to execute it
         return job_file.as_posix()
@@ -1405,19 +1466,30 @@ def _submit_job(
     if kwargs.get("result_data", ""):
         upload_results += _get_upload_command(job_dir, kwargs["result_data"])
 
-    run_script = _make_run_script(job_dir, uid, gid, run_script)
-    if not run_script:
-        return (None, None, run_script, "Job not in recognized format")
-
+    homedir = kwargs.get("homedir")
     script = job_dir / "submit.sh"
-    # Convert numbers into strings for sbatch
-    u_name = pwd.getpwuid(uid).pw_name
-    u_grname = grp.getgrgid(gid).gr_name
-    spack_setup_line = ""
-    if not is_container_job:
-        spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
+    try:
+        if homedir is not None:
+            job_dir_fd = _open_confined_dir_fd(
+                Path(homedir), ("jobs", _validate_app_id(job_id))
+            )
+        else:
+            job_dir_fd = _open_confined_dir_fd(job_dir, ())
+        try:
+            run_script = _make_run_script(
+                job_dir, uid, gid, run_script, dir_fd=job_dir_fd
+            )
+            if not run_script:
+                return (None, None, run_script, "Job not in recognized format")
 
-    script_content = f"""#!/bin/bash
+            # Convert numbers into strings for sbatch
+            u_name = pwd.getpwuid(uid).pw_name
+            u_grname = grp.getgrgid(gid).gr_name
+            spack_setup_line = ""
+            if not is_container_job:
+                spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
+
+            script_content = f"""#!/bin/bash
 #SBATCH --partition={partition}
 #SBATCH --get-user-env
 #SBATCH --uid={u_name}
@@ -1446,9 +1518,6 @@ result=$?
 
 exit $result
 """
-    try:
-        job_dir_fd = _open_confined_dir_fd(job_dir, ())
-        try:
             _write_file_nofollow(
                 script,
                 script_content,
@@ -1540,7 +1609,7 @@ def cb_run_job(message, **kwargs):
         return
 
     (slurm_jobid, script_path, outfile, errfile) = _submit_job(
-        uid=uid, gid=gid, job_dir=job_dir, **message
+        uid=uid, gid=gid, job_dir=job_dir, homedir=homedir, **message
     )
     if not slurm_jobid:
         # There was an error - stdout, stderr in outfile, errfile
@@ -1626,15 +1695,20 @@ def cb_run_job(message, **kwargs):
         except Exception as err:
             logger.warning("Failed to parse kpi.json at %s: %s", kpi, err)
 
-    logger.info("Uploading log files for %s", jobid)
+    logger.info("Uploading log files for %s", jobid_str)
     try:
-        _upload_log_files(
-            {
-                f"jobs/{jobid}/{script_path.name}": script_path.as_posix(),
-                f"jobs/{jobid}/stdout": Path(job_dir / "job.out").as_posix(),
-                f"jobs/{jobid}/stderr": Path(job_dir / "job.err").as_posix(),
-            }
-        )
+        job_fd = _open_confined_dir_fd(Path(homedir), ("jobs", jobid_str))
+        try:
+            _upload_log_files(
+                {
+                    f"jobs/{jobid_str}/{script_path.name}": script_path.as_posix(),
+                    f"jobs/{jobid_str}/stdout": Path(job_dir / "job.out").as_posix(),
+                    f"jobs/{jobid_str}/stderr": Path(job_dir / "job.err").as_posix(),
+                },
+                dir_fd=job_fd,
+            )
+        finally:
+            os.close(job_fd)
     except Exception as err:
         logger.error("Failed to upload log files", exc_info=err)
 
@@ -1645,8 +1719,15 @@ def cb_run_job(message, **kwargs):
         "a",
         "s" if status == "c" else "e",
     ]:
-        # Need to empty the job dir before removing
-        shutil.rmtree(job_dir)
+        # Remove job dir without following any symlinks along ~/jobs/<id>
+        try:
+            jobs_fd = _open_confined_dir_fd(Path(homedir), ("jobs",))
+            try:
+                _rmtree_dir_fd(jobs_fd, jobid_str)
+            finally:
+                os.close(jobs_fd)
+        except (OSError, ValueError) as err:
+            logger.warning("Failed to clean up job dir %s: %s", job_dir, err)
 
 
 @cb_in_thread

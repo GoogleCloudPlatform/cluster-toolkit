@@ -52,6 +52,15 @@
     follow: false
     mode: '1775'
 
+- name: Pre-create root-owned /opt/apps/containers directory
+  ansible.builtin.file:
+    path: /opt/apps/containers
+    state: directory
+    owner: root
+    group: root
+    follow: false
+    mode: '0755'
+
 - name: Create Modules directory
   ansible.builtin.file:
     path: /opt/cluster/modulefiles

@@ -41,6 +41,7 @@
   - bin
   - etc
   - lib
+  - share/spack/templates
   - var/spack/repos
   when: spack_git.stat.exists and spack_git.stat.isdir
 
@@ -66,12 +67,18 @@
   - share
   - share/spack
 
-- name: Keep Spack shell init script root-owned
+- name: Keep Spack shell init and completion scripts root-owned
   ansible.builtin.file:
-    path: "{{ spack_dir }}/share/spack/setup-env.sh"
+    path: "{{ spack_dir }}/{{ item }}"
     owner: root
     group: root
     follow: false
+  loop:
+  - share/spack/setup-env.sh
+  - share/spack/setup-env.csh
+  - share/spack/setup-env.fish
+  - share/spack/spack-completion.bash
+  - share/spack/spack-completion.zsh
 
 - name: Create ghpcfe-install writable Spack runtime directories
   ansible.builtin.file:
@@ -90,13 +97,26 @@
   - share/spack/lmod
 
 - name: Ensure ghpcfe-install ownership on Spack runtime directories
-  ansible.builtin.file:
-    path: "{{ spack_dir }}/{{ item }}"
-    owner: ghpcfe-install
-    group: ghpcfe-install
-    follow: false
-    recurse: true
-    state: directory
+  ansible.builtin.command:
+    argv:
+    - find
+    - "{{ spack_dir }}/{{ item }}"
+    - -ignore_readdir_race
+    - (
+    - '!'
+    - -user
+    - ghpcfe-install
+    - -o
+    - '!'
+    - -group
+    - ghpcfe-install
+    - )
+    - -exec
+    - chown
+    - -h
+    - ghpcfe-install:ghpcfe-install
+    - '{}'
+    - +
   loop:
   - opt
   - var/spack/cache
@@ -104,6 +124,7 @@
   - var/spack/environments
   - share/spack/modules
   - share/spack/lmod
+  changed_when: false
 
 - name: Apply Global Spack configurations
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add config:db_lock_timeout:30"
