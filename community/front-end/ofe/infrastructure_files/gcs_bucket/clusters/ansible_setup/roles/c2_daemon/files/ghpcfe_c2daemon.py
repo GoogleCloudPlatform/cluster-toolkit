@@ -628,8 +628,14 @@ def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
         raise ValueError(f"Path escapes base directory: {relative_path!r}")
     base = base_dir.resolve()
     candidate = (base / rel).resolve()
-    if candidate == base or not candidate.is_relative_to(base):
+    if candidate == base:
         raise ValueError(f"Path escapes base directory: {relative_path!r}")
+    try:
+        candidate.relative_to(base)
+    except ValueError as err:
+        raise ValueError(
+            f"Path escapes base directory: {relative_path!r}"
+        ) from err
     return candidate
 
 
