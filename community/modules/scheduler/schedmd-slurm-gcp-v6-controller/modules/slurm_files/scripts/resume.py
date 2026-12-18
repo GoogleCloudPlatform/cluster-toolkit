@@ -208,9 +208,20 @@ def create_instances_request(nodes: List[str], placement_group: Optional[str], e
         method_args = {"region": lookup().node_region(model)}
 
         # The 'zones' parameter acts as an allow-list, implicitly denying any zones not included.
+        # Compact placement policies are single-zone in GCE and fail HTTP 400 with targetShape=ANY/BALANCED.
+        user_policies = (nodeset.get("instance_properties") or {}).get("resourcePolicies")
+        has_compact_policy = bool(
+            body["instanceProperties"].get("resourcePolicies") and not user_policies
+        )
+        target_shape = "ANY_SINGLE_ZONE" if has_compact_policy else nodeset.zone_target_shape
+        if target_shape != nodeset.zone_target_shape:
+            log.info(
+                f"nodeset {nodeset.nodeset_name}: using targetShape ANY_SINGLE_ZONE instead of "
+                f"{nodeset.zone_target_shape}, a compact placement policy needs a single zone"
+            )
         body["locationPolicy"] = dict(
             zones = [ { "zone": f"zones/{z}" } for z in zone_allow ],
-            targetShape = nodeset.zone_target_shape,
+            targetShape = target_shape,
         )
     
     req = api_method(
@@ -247,6 +258,37 @@ class BulkChunk:
         return f"{self.prefix}:{self.chunk_idx}"
     
 
+def _requires_exclusive_job_group(
+    job: ResumeJobData, job_nodes_in_resume: set[str], lkp: util.Lookup
+) -> bool:
+    """Return True if a job must be provisioned in its own per-job BulkChunk.
+
+    Multi-node jobs (>1 node) stay per-job for atomic minCount=count and job-scoped
+    placement. Single-node jobs on non-exclusive BulkInsert nodesets coalesce into
+    groups[None] (minCount=1); failed nodes still map back to jobs via resume_data.
+    """
+    if len(job.nodes_alloc) > 1:
+        return True
+    part = (lkp.cfg.partitions or {}).get(job.partition)
+    if not part or part.enable_job_exclusive:
+        return True
+    model = next(iter(job_nodes_in_resume))
+    if lkp.is_tpu_node(model) or lkp.is_flex_node(model) or lkp.is_node_mig(model):
+        return True
+    ns = lkp.node_nodeset(model)
+    if ns and (
+        ns.accelerator_topology
+        or (
+            ns.dws_flex
+            and ns.dws_flex.enabled
+            and ns.dws_flex.use_bulk_insert
+            and ns.dws_flex.use_job_duration
+        )
+    ):
+        return True
+    return False
+
+
 def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: util.Lookup):
     """group nodes by nodeset, placement_group, exclusive_job_id if any"""
     if resume_data is None: # all nodes will be considered jobless
@@ -254,6 +296,7 @@ def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: u
         
     nodes_set = set(nodes) # turn into set to simplify intersection
     non_excl = nodes_set.copy()
+    coalesced_single_nodes: set[str] = set()
     groups : Dict[Optional[int], List[PlacementAndNodes]] = {} # excl_job_id|none -> PlacementAndNodes
 
     # expand all job nodelists (both exclusive and non-exclusive)
@@ -263,6 +306,12 @@ def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: u
         # in the new bulkInsert, causing duplicate provisioning and blocking minCount atomic requests.
         job_nodes_in_resume = set(job.nodes_alloc) & non_excl
         if not job_nodes_in_resume:
+            continue
+        if not _requires_exclusive_job_group(job, job_nodes_in_resume, lkp):
+            # Keep coalesced 1-node jobs out of create_placements(..., excl_job_id=None)
+            # so enable_placement=True nodesets do not bind unrelated jobs into a shared policy.
+            coalesced_single_nodes.update(job_nodes_in_resume)
+            non_excl.difference_update(job_nodes_in_resume)
             continue
 
         groups[job.job_id] = []
@@ -276,7 +325,19 @@ def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: u
                 ))
         non_excl.difference_update(job_nodes_in_resume)
 
-    groups[None] = create_placements(sorted(non_excl), excl_job_id=None, lkp=lkp)
+    jobless_placements = create_placements(sorted(non_excl), excl_job_id=None, lkp=lkp)
+    if coalesced_single_nodes:
+        coalesced_by_ns = collections.defaultdict(list)
+        for node in sorted(coalesced_single_nodes):
+            coalesced_by_ns[lkp.node_nodeset_name(node)].append(node)
+        for pn in jobless_placements:
+            if pn.placement is None and pn.nodes:
+                ns_name = lkp.node_nodeset_name(pn.nodes[0])
+                if ns_name in coalesced_by_ns:
+                    pn.nodes = sorted(set(pn.nodes) | set(coalesced_by_ns.pop(ns_name)))
+        for ns_nodes in coalesced_by_ns.values():
+            jobless_placements.append(PlacementAndNodes(placement=None, nodes=ns_nodes))
+    groups[None] = jobless_placements
 
     def chunk_nodes(nodes: List[str]):
         if not nodes:
@@ -1232,6 +1293,13 @@ def resume_nodes(nodes: List[str], resume_data: Optional[ResumeData]):
             err_details = getattr(exc, "error_details", None)
             if err_details:
                 if isinstance(err_details, list):
+                    reasons = [
+                        str(err["reason"])
+                        for err in err_details
+                        if isinstance(err, dict) and err.get("reason")
+                    ]
+                    if reasons:
+                        reason = f"{'+'.join(reasons)}: {reason}"
                     details = "; ".join(
                         err.get("message", str(err)) if isinstance(err, dict) else str(err)
                         for err in err_details
@@ -1250,29 +1318,48 @@ def resume_nodes(nodes: List[str], resume_data: Optional[ResumeData]):
             log.debug(
                 f"new bulkInsert operation started: group={group} nodes={group_nodes} name={name} operationGroupId={gid}"
             )
-    # wait for all bulkInserts to complete and log any errors
-    bulk_operations = {group: wait_for_operation(op) for group, op in started.items()}
+    # wait for all bulkInserts to complete in parallel and log any errors
+    bulk_operations = dict(
+        zip(started.keys(), map_with_futures(wait_for_operation, started.values()))
+    )
 
     for group, op in bulk_operations.items():
-        _handle_bulk_insert_op(op, grouped_nodes[group].nodes, resume_data)
-        
+        if isinstance(op, Exception):
+            started_op = started[group]
+            log.error(
+                f"Failed waiting on bulkInsert operation for {group}: {op} "
+                f"name={started_op.get('name', 'unknown')} "
+                f"operationGroupId={started_op.get('operationGroupId', 'unknown')} "
+                f"nodes={to_hostlist(grouped_nodes[group].nodes)}"
+            )
+            continue
+        try:
+            _handle_bulk_insert_op(op, grouped_nodes[group].nodes, resume_data)
+        except Exception:
+            log.exception(f"Unexpected error handling bulkInsert operation for {group}")
+
 
 def _get_failed_zonal_instance_inserts(bulk_op: Any, zone: str, lkp: util.Lookup) -> list[Any]:
-    group_id = bulk_op["operationGroupId"]
-    user = bulk_op["user"]
-    started = bulk_op["startTime"]
-    ended = bulk_op["endTime"]
-   
-    fltr = f'(user eq "{user}") AND (operationType eq "insert") AND (creationTimestamp > "{started}") AND (creationTimestamp < "{ended}")'
+    group_id = bulk_op.get("operationGroupId")
+    if not group_id:
+        return []
+    # Scope directly to this bulkInsert's inserts to avoid scanning unrelated
+    # zone operations (such as rollback deletes).
+    fltr = f'(operationGroupId = "{group_id}") AND (operationType = "insert")'
     act = lkp.compute.zoneOperations()
-    req = act.list(project=lkp.project, zone=zone, filter=fltr)
     ops = []
-    while req is not None:
-        result = util.ensure_execute(req)
-        for op in result.get("items", []):
-            if op.get("operationGroupId") == group_id and "error" in op:
-                ops.append(op)
-        req = act.list_next(req, result)
+    try:
+        req = act.list(project=lkp.project, zone=zone, filter=fltr)
+        while req is not None:
+            result = util.ensure_execute(req)
+            for op in result.get("items", []):
+                if op.get("operationGroupId") == group_id and "error" in op:
+                    ops.append(op)
+            req = act.list_next(req, result)
+    except Exception:
+        log.exception(
+            f"Failed listing zonal insert operations in {zone} for operationGroupId={group_id}"
+        )
     return ops
 
 
@@ -1297,23 +1384,29 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
     """
     assert op["operationType"] == "bulkInsert" and op["status"] == "DONE", f"unexpected op: {op}"
 
-    group_id = op["operationGroupId"]
+    group_id = op.get("operationGroupId", "unknown")
     if "error" in op:
-        error = op["error"]["errors"][0]
+        errs = op["error"].get("errors") or [{"code": "UNKNOWN"}]
         log.error(
-            f"bulkInsert operation error: {error['code']} name={op['name']} operationGroupId={group_id} nodes={to_hostlist(nodes)}"
+            f"bulkInsert operation error: {errs[0].get('code', 'UNKNOWN')} name={op['name']} operationGroupId={group_id} nodes={to_hostlist(nodes)}"
         )
     
-    created = 0
-    for status in op["instancesBulkInsertOperationMetadata"]["perLocationStatus"].values():
-        created += status.get("createdVmCount", 0)
-    if created == len(nodes):
+    per_loc = op.get("instancesBulkInsertOperationMetadata", {}).get("perLocationStatus", {})
+    surviving = sum(
+        max(0, status.get("createdVmCount", 0) - status.get("deletedVmCount", 0))
+        for status in per_loc.values()
+    )
+    if surviving == len(nodes):
         log.info(f"created {len(nodes)} instances: nodes={to_hostlist(nodes)}")
         return # no need to gather status of insert-operations.
 
     # TODO: don't gather insert-operations per bulkInsert request, instead aggregate it
     #  across all bulkInserts (goes one level above this function) 
     failed = _get_failed_instance_inserts(op, util.lookup())
+    accounted_nodes: set[str] = set()
+    handled_job_ids: set[int] = set()
+    root_cause_action: Optional[error_handler.Action] = None
+    root_cause_comment: Optional[str] = None
     
     # Multiple errors are possible, group by all of them (joined string codes)
     by_error_inserts = util.groupby_unsorted(
@@ -1323,6 +1416,7 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
     for code, failed_ops in by_error_inserts:
         failed_ops = list(failed_ops)
         failed_nodes = [trim_self_link(op["targetLink"]) for op in failed_ops]
+        accounted_nodes.update(failed_nodes)
         hostlist = util.to_hostlist(failed_nodes)
         log.error(
             f"{len(failed_nodes)} instances failed to start: {code} ({hostlist}) operationGroupId={group_id}"
@@ -1334,10 +1428,40 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
         )
         if code != "RESOURCE_ALREADY_EXISTS":
             action, admin_comment = error_handler.classify_gcp_error(code, msg)
+            if root_cause_action is None or (
+                action == error_handler.Action.IGNORE
+                and root_cause_action != error_handler.Action.IGNORE
+            ):
+                root_cause_action = action
+                root_cause_comment = admin_comment
             handle_resume_failure(failed_nodes, f"GCP Error: {msg}", resume_data, action, admin_comment)
+            if resume_data:
+                failed_set = set(failed_nodes)
+                handled_job_ids.update(
+                    job.job_id for job in resume_data.jobs if set(job.nodes_alloc) & failed_set
+                )
         log.error(
             f"errors from insert for node '{failed_nodes[0]}' ({failed_ops[0]['name']}): {msg}"
         )
+
+    # Rolled back (created == deleted) or no per-VM operations: clear remaining nodes now.
+    if "error" in op and surviving == 0:
+        unaccounted = [n for n in nodes if n not in accounted_nodes]
+        if unaccounted:
+            errs = op["error"].get("errors") or [{"code": "UNKNOWN", "message": str(op["error"])}]
+            code = "+".join(err.get("code", "UNKNOWN") for err in errs)
+            msg = "; ".join(
+                f"{err.get('code', 'UNKNOWN')}: {err.get('message', 'no message')}" for err in errs
+            )
+            op_action, op_comment = error_handler.classify_gcp_error(code, msg)
+            action = root_cause_action or op_action
+            admin_comment = root_cause_comment or op_comment
+            rollback_resume_data = (
+                ResumeData(jobs=[j for j in resume_data.jobs if j.job_id not in handled_job_ids])
+                if resume_data and handled_job_ids
+                else resume_data
+            )
+            handle_resume_failure(unaccounted, f"GCP Error: {msg}", rollback_resume_data, action, admin_comment)
 
 
 def down_nodes_notify_jobs(nodes: List[str], reason: str, resume_data: Optional[ResumeData]) -> None:
@@ -1377,14 +1501,18 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
         run(f"{lookup().scontrol} update nodename={nodelist} state=down reason={fallback_reason_quoted}", check=False)
 
     jobs_to_requeue = []
+    affected_job_ids = []
     for job in jobs:
         if not (set(job.nodes_alloc) & nodes_set):
             continue
-            
-        run(f"{lookup().scontrol} update jobid={job.job_id} admincomment={admin_reason_quoted}", check=False)
 
+        affected_job_ids.append(str(job.job_id))
         if action == error_handler.Action.REQUEUE:
             jobs_to_requeue.append(job)
+
+    # One call per 1000 jobs: a coalesced group can cover thousands of single-node jobs.
+    for ids_chunk in util.chunked(affected_job_ids, 1000):
+        run(f"{lookup().scontrol} update jobid={','.join(ids_chunk)} admincomment={admin_reason_quoted}", check=False)
 
     if jobs_to_requeue:
         # Safely extract ID from Slurm JSON dicts or legacy primitives
@@ -1393,8 +1521,10 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
                 return str(val.get("number", "0"))
             return str(val) if val else "0"
 
+        target_job_ids = {str(job.job_id) for job in jobs_to_requeue}
         pending_jobs = set()
         parent_job_ids = {}
+        squeue_bin = Path(lookup().scontrol).with_name("squeue")
         
         # Wait up to 10 seconds for jobs to natively requeue to PENDING
         for _ in range(10):
@@ -1404,9 +1534,11 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
 
             for ids_chunk in util.chunked(remaining_ids, 1000):
                 try:
-                    res = run(f"{lookup().scontrol} show job {','.join(ids_chunk)} --json", check=False)
+                    # One call for all jobs: squeue --jobs takes a comma-separated list,
+                    # scontrol show job takes a single job id.
+                    res = run(f"{squeue_bin} --jobs={','.join(ids_chunk)} --json", check=False)
                     if not (res and res.stdout): 
-                        raise RuntimeError(f"scontrol show job returned empty output. (code={getattr(res, 'returncode', 'None')}, stderr={getattr(res, 'stderr', 'None')})")
+                        raise RuntimeError(f"squeue returned empty output. (code={getattr(res, 'returncode', 'None')}, stderr={getattr(res, 'stderr', 'None')})")
                         
                     data = json.loads(res.stdout)
                     for job_dict in data.get("jobs", []):
@@ -1414,6 +1546,8 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
                         # Unlike sbatch, interactive srun jobs fail immediately and won't be in PENDING state
                         if "PENDING" in state:
                             job_id = extract_json_id(job_dict.get("job_id"))
+                            if job_id not in target_job_ids:
+                                continue
                             pending_jobs.add(job_id)
                             parent_id = job_id
                             arr_id = extract_json_id(job_dict.get("array_job_id"))
@@ -1427,7 +1561,7 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
                 except Exception as e:
                     log.debug(f"Failed to query job states: {e}")
 
-            if len(pending_jobs) == len(jobs_to_requeue):
+            if len(pending_jobs) == len(target_job_ids):
                 break
             time.sleep(1)
 

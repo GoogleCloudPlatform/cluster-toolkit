@@ -19,9 +19,18 @@ class TestErrorHandler:
     @pytest.mark.parametrize("error_code, error_msg, expected_action", [
         # Explicit Quota/Capacity failures -> REQUEUE
         ("quotaExceeded", "Quota PREEMPTIBLE_CPUS exceeded", Action.REQUEUE),
+        ("quotaExceeded: Quota exceeded for quota metric", "Rate limit", Action.REQUEUE),
         ("ZONE_RESOURCE_POOL_EXHAUSTED", "The zone 'abc' does not have enough resources", Action.REQUEUE),
         ("RESOURCE_EXHAUSTED", "Resource exhausted", Action.REQUEUE),
         ("RATE_LIMIT_EXCEEDED", "rateLimitExceeded", Action.REQUEUE),
+        ("rateLimitExceeded: Too many requests", "Too many requests", Action.REQUEUE),
+        ("Too many requests", "<HttpError 403 returned \"Too many requests\". Details: \"[{'reason': 'rateLimitExceeded'}]\">", Action.REQUEUE),
+        ("Rate Limit Exceeded", "HttpError 403 Rate Limit Exceeded", Action.REQUEUE),
+        (
+            "VM_MIN_COUNT_NOT_REACHED+RESOURCE_ALREADY_EXISTS",
+            "VM_MIN_COUNT_NOT_REACHED: min count not reached; RESOURCE_ALREADY_EXISTS: already exists",
+            Action.REQUEUE,
+        ),
         
         # Message fallback match -> REQUEUE
         ("random_code", "we do not have sufficient capacity for this instance type", Action.REQUEUE),
