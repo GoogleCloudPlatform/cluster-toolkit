@@ -138,9 +138,9 @@ func (g *GKEOrchestrator) validateTier3Workload(job *orchestrator.JobDefinition,
 // Initialize records the project and loads GKE cluster metadata, returning the resolved cluster location
 // (handling regional fallback if necessary).
 func (g *GKEOrchestrator) Initialize(clusterName, location, projectID string) (string, error) {
-	g.clusterState = clusterState{projectID: projectID}
+	g.clusterState = clusterState{}
 	logging.Info("Fetching GKE cluster metadata for '%s'...", clusterName)
-	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, g.projectID)
+	rawDesc, resolvedLocation, err := g.describeGKECluster(clusterName, location, projectID)
 	if err != nil {
 		return "", err
 	}

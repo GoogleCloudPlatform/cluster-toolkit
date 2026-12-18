@@ -1085,7 +1085,7 @@ func (c *Client) probeKueueWebhookReadiness() error {
 			logging.Info("Kueue webhook is fully operational.")
 			return nil
 		}
-		lastErr = strings.TrimSpace(shell.CmdErrorText(res))
+		lastErr = strings.TrimSpace(shell.SanitizeErrorText(shell.CmdErrorText(res)))
 	}
 
 	if lastErr != "" {

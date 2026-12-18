@@ -132,8 +132,8 @@ func TestIsGCloudNotFoundAndMetadataAuthError(t *testing.T) {
 		{"unauth with not found phrase", "You do not currently have an active account selected. Token file not found.", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isGCloudUnauthenticated(tc.stderr); got != tc.wantUnauth {
-				t.Errorf("isGCloudUnauthenticated(%q) = %v, want %v", tc.stderr, got, tc.wantUnauth)
+			if got := IsGCloudUnauthenticated(tc.stderr); got != tc.wantUnauth {
+				t.Errorf("IsGCloudUnauthenticated(%q) = %v, want %v", tc.stderr, got, tc.wantUnauth)
 			}
 			if got := isGCloudNotFound(tc.stderr); got != tc.wantNotFound {
 				t.Errorf("isGCloudNotFound(%q) = %v, want %v", tc.stderr, got, tc.wantNotFound)

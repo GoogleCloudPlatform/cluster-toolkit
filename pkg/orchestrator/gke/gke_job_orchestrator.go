@@ -77,7 +77,7 @@ func sameClusterTarget(stored, want string) bool {
 }
 
 func (cs clusterState) matchesClusterTarget(clusterName, location, projectID string) bool {
-	if !sameClusterTarget(cmp.Or(cs.clusterName, cs.clusterDesc.Name), clusterName) ||
+	if !sameClusterTarget(cmp.Or(strings.TrimSpace(cs.clusterName), strings.TrimSpace(cs.clusterDesc.Name)), clusterName) ||
 		!sameClusterTarget(cs.projectID, projectID) {
 		return false
 	}

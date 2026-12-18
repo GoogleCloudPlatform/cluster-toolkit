@@ -30,6 +30,7 @@ import (
 	"strings"
 	"testing/iotest"
 	"time"
+	"unicode/utf8"
 
 	. "gopkg.in/check.v1"
 )
@@ -589,16 +590,19 @@ func (s *MySuite) TestCmdErrorText(c *C) {
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}), Equals, "boom")
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "Authorization: Bearer tok-secret-value-123456 failed"}), Equals, "Authorization: Bearer [REDACTED] failed")
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("token Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 rejected")}), Equals, "token Bearer [REDACTED] rejected")
+	longWithTrailer := strings.Repeat("x", maxSanitizedErrorBytes+64) + " /computemetadata/ invalid_grant"
+	c.Assert(strings.HasSuffix(CmdErrorText(CommandResult{ExitCode: 1, Stderr: longWithTrailer}), "/computemetadata/ invalid_grant"), Equals, true)
 }
 
 func (s *MySuite) TestSanitizeErrorText_TruncatesAtUTF8Boundary(c *C) {
 	c.Assert(SanitizeErrorText("Authorization: bearer shorttok"), Equals, "Authorization: bearer [REDACTED]")
 	c.Assert(SanitizeErrorText("bearer tok-abcdefghijklmnopqrstuvwxyz"), Equals, "bearer [REDACTED]")
-	// 3-byte UTF-8 rune repeated past the 4 KiB cap must trim cleanly on a rune boundary.
-	long := strings.Repeat("é", maxSanitizedErrorBytes)
+	// 3-byte UTF-8 rune ("€", 4096%3 == 1) repeated past the 4 KiB cap forces UTF-8 boundary walk-back.
+	long := strings.Repeat("€", maxSanitizedErrorBytes)
 	got := SanitizeErrorText(long)
 	c.Assert(strings.HasSuffix(got, "... (truncated)"), Equals, true)
 	prefix := strings.TrimSuffix(got, "... (truncated)")
+	c.Assert(utf8.ValidString(prefix), Equals, true)
 	c.Assert(len(prefix) <= maxSanitizedErrorBytes, Equals, true)
-	c.Assert(len(prefix)%len("é"), Equals, 0)
+	c.Assert(len(prefix)%len("€"), Equals, 0)
 }

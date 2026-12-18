@@ -509,22 +509,26 @@ func isGCloudMetadataAuthError(lower string) bool {
 		(gcloudMetadataAuthStatusPattern.MatchString(lower) || k8s.ContainsAnyMarker(lower, gcloudMetadataAuthMarkers))
 }
 
-func isGCloudUnauthenticated(stderr string) bool {
+// IsGCloudUnauthenticated reports whether gcloud stderr indicates missing or expired authentication
+// (including GCE metadata-server auth failures).
+func IsGCloudUnauthenticated(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	return k8s.ContainsAnyMarker(lower, gcloudUnauthMarkers) || isGCloudMetadataAuthError(lower)
 }
 
 func isGCloudNotFound(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
 		return false
 	}
 	return gcloudHTTP404Pattern.MatchString(stderr) || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
 }
 
-func isGCloudForbidden(stderr string) bool {
+// IsGCloudForbidden reports whether gcloud stderr indicates an IAM permission denial (403),
+// excluding GCE metadata-server and unauthenticated responses.
+func IsGCloudForbidden(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
 		return false
 	}
 	return isPermissionDenied(stderr) || gcloudHTTP403Pattern.MatchString(stderr)
@@ -532,7 +536,7 @@ func isGCloudForbidden(stderr string) bool {
 
 func isGCloudAlreadyExists(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
 		return false
 	}
 	return gcloudHTTP409Pattern.MatchString(stderr) || strings.Contains(lower, "already exists") || strings.Contains(lower, "already_exists")

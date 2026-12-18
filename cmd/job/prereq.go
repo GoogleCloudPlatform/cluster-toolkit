@@ -21,11 +21,11 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/gke"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -249,36 +249,23 @@ func checkK8sDependencies(state *prereqState, missing *[]missingPrereq) {
 	}
 }
 
-var (
-	prereqHTTP403Pattern = regexp.MustCompile(`(?:^|[\s(:=])403(?:$|[\s),.:;}])`)
-	prereqUnauthMarkers  = []string{
-		"do not currently have an active account",
-		"not logged in",
-		"no active account",
-		"reauthentication",
-		"invalid_grant",
-		"refreshing your current auth tokens",
-		"no service account scopes",
-		"could not fetch an oauth2 token",
-	}
-)
-
 // isPermissionDeniedError checks if the error indicates a 403 / permission denied response.
 func isPermissionDeniedError(stderr string, projectID string) bool {
+	if strings.Contains(strings.ToLower(stderr), "/computemetadata/") || gke.IsGCloudUnauthenticated(stderr) {
+		return false
+	}
 	safeStderr := stderr
 	if projectID != "" {
 		safeStderr = strings.ReplaceAll(stderr, projectID, "")
 	}
-	lower := strings.ToLower(safeStderr)
-	if strings.Contains(lower, "/computemetadata/") || k8s.ContainsAnyMarker(lower, prereqUnauthMarkers) {
-		return false
+	if gke.IsGCloudForbidden(safeStderr) {
+		return true
 	}
-	return strings.Contains(lower, "permission_denied") ||
-		strings.Contains(lower, "permission") ||
+	lower := strings.ToLower(safeStderr)
+	return strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "forbidden") ||
 		strings.Contains(lower, "not authorized") ||
-		strings.Contains(lower, "access denied") ||
-		prereqHTTP403Pattern.MatchString(lower)
+		strings.Contains(lower, "access denied")
 }
 
 // ensureProjectExists checks if the project exists and is accessible.

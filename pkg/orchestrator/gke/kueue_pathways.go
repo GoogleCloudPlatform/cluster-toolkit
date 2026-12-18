@@ -364,7 +364,7 @@ func hasExtraResourceFlavorLabels(labels map[string]string) bool {
 
 func (g *GKEOrchestrator) replaceNodePoolResourceFlavor(rf map[string]any, flavorName, targetPool, filename string) error {
 	if v, _ := rf["apiVersion"].(string); strings.TrimSpace(v) == "" {
-		rf["apiVersion"] = "kueue.x-k8s.io/" + g.client.ResolvedKueueAPIVersion()
+		rf["apiVersion"] = k8s.KueueAPIGroup + "/" + g.client.ResolvedKueueAPIVersion()
 	}
 	if k, _ := rf["kind"].(string); strings.TrimSpace(k) == "" {
 		rf["kind"] = "ResourceFlavor"

@@ -80,7 +80,7 @@ func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.Lis
 	}
 	region := shell.ExtractRegion(loc)
 	if region == loc {
-		return "", fmt.Errorf("gcloud container clusters describe failed: %s", shell.CmdErrorText(result))
+		return "", fmt.Errorf("gcloud container clusters describe failed: %s", shell.SanitizeErrorText(shell.CmdErrorText(result)))
 	}
 	logging.Info("Failed to find cluster in zone %s. Trying fallback to region %s...", loc, region)
 	fallbackRes := g.runGCloudDescribeClusterYAML(name, region, opts.ProjectID)
@@ -92,7 +92,7 @@ func (g *GKEOrchestrator) DescribeEnvironment(name string, opts orchestrator.Lis
 		if fallbackStderr := strings.TrimSpace(fallbackRes.Stderr); fallbackStderr != "" && !isGCloudNotFound(fallbackStderr) {
 			detail = fallbackStderr
 		}
-		return "", fmt.Errorf("gcloud container clusters describe failed in zone %s and fallback region %s: %s", loc, region, detail)
+		return "", fmt.Errorf("gcloud container clusters describe failed in zone %s and fallback region %s: %s", loc, region, shell.SanitizeErrorText(detail))
 	}
 	return fallbackRes.Stdout, nil
 }

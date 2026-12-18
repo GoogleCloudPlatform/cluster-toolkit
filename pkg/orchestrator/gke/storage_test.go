@@ -2858,6 +2858,21 @@ func TestBucketIAMWarning_ProjectIAMUnreadable(t *testing.T) {
 			t.Errorf("bucketIAMWarning() = %q, want substring %q", msg, want)
 		}
 	}
+
+	t.Run("bucket IAM unreadable surfaces manual verification warning", func(t *testing.T) {
+		bktErrClient := &fakePreflightClient{
+			number:      42,
+			bindingsErr: map[string]error{"bkt": fmt.Errorf("storage 403")},
+		}
+		bktResolve := &roleResolver{client: bktErrClient}
+		got := bucketIAMWarning(context.Background(), bktErrClient, bktResolve, agent, "bkt", requiredProfilePermissions(false),
+			lazyProjectGrants(context.Background(), bktErrClient, bktResolve, "proj", agent))
+		for _, want := range []string{"Could not read the IAM policy of bucket gs://bkt", "storage 403"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("bucketIAMWarning(bucketErr) = %q, want substring %q", got, want)
+			}
+		}
+	})
 }
 
 func TestWarnOnMissingIAMQueriesEachBucketOnce(t *testing.T) {

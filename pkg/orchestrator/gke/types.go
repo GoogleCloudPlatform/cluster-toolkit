@@ -411,7 +411,7 @@ type gceResourcePolicyRaw struct {
 // isPermissionDenied returns true if the error text indicates a GCP IAM permission denial (403).
 func isPermissionDenied(errStr string) bool {
 	lower := strings.ToLower(errStr)
-	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(errStr) {
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(errStr) {
 		return false
 	}
 	return strings.Contains(lower, "permission denied") ||

@@ -195,7 +195,7 @@ func (g *GKEOrchestrator) cacheResourcePolicyDenied(shortPolicyName, detail stri
 }
 
 func (g *GKEOrchestrator) classifyResourcePolicyGCloudErr(shortPolicyName, region, projectID, stderr string, inProcessErr error) (*gceWorkloadPolicy, error) {
-	if isGCloudUnauthenticated(stderr) {
+	if IsGCloudUnauthenticated(stderr) {
 		if isGKEAPIStatus(inProcessErr, http.StatusForbidden) {
 			return g.cacheInProcessForbidden(shortPolicyName, inProcessErr, fmt.Sprintf("gcloud fallback unauthenticated: %s", stderr))
 		}

@@ -193,9 +193,10 @@ func validateAndApplyConfig(tempFileName, targetFile string) error {
 		}
 	}
 
-	if err := os.WriteFile(targetFile, tempFileData, 0644); err != nil {
+	if err := os.WriteFile(targetFile, tempFileData, 0600); err != nil {
 		return fmt.Errorf("failed to save config file: %w", err)
 	}
+	_ = os.Chmod(targetFile, 0600)
 	reportTelemetryProjectID(tempConfig.ProjectID)
 
 	if tempConfig.ProjectID == "" || tempConfig.ClusterName == "" || tempConfig.Location == "" {

@@ -155,13 +155,13 @@ func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, loc
 		return err
 	}
 	if res.ExitCode != 0 {
-		if isGCloudUnauthenticated(res.Stderr) {
+		if IsGCloudUnauthenticated(res.Stderr) {
 			if inProcessForbidden {
 				return clusterDescribePermissionErr(clusterName, projectID)
 			}
 			return formatGCloudUnauthErr(clusterName, res.Stderr, inProcessErr)
 		}
-		if isGCloudForbidden(res.Stderr) {
+		if IsGCloudForbidden(res.Stderr) {
 			return clusterDescribePermissionErr(clusterName, projectID)
 		}
 	}

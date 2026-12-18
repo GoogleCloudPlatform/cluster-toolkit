@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
 	"os"
@@ -201,33 +202,23 @@ func TestLoadPrereqState_CorruptedFile(t *testing.T) {
 
 func TestSavePrereqState_WriteError(t *testing.T) {
 	useFileStore(t)
-	tempDir, err := os.MkdirTemp("", "prereq-write-error-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
 
-	origHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", origHome)
-
-	stateDir := filepath.Join(tempDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
+	// Pre-create the state file path as a directory so os.WriteFile fails even after chmod 0700.
+	statePathAsDir := filepath.Join(tempDir, stateDirName, stateFileName)
+	if err := os.MkdirAll(statePathAsDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 
-	// Make directory read-only to force write error
-	if err := os.Chmod(stateDir, 0555); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(stateDir, 0755) // Restore to allow cleanup
+	snapshot, _ := logging.CaptureForTesting(t)
 
-	state := prereqState{
-		GCloudAuthenticated: true,
+	store.save(prereqState{GCloudAuthenticated: true})
+	_, errOut := snapshot()
+	if !strings.Contains(errOut, "Failed to write prerequisite state") {
+		t.Errorf("expected write-error log, got %q", errOut)
 	}
-
-	// This should log an error but not panic
-	store.save(state)
 }
 
 func TestEnsureGCloudSDKInstalled_Success(t *testing.T) {
@@ -855,6 +846,18 @@ func TestIsPermissionDeniedError_AuthAndBoundaryCases(t *testing.T) {
 			stderr:    "ERROR: (gcloud.projects.describe) ResponseError: code=403, message=The caller does not have permission",
 			projectID: "my-proj",
 			want:      true,
+		},
+		{
+			name:      "metadata 403 stays false even when projectID is compute",
+			stderr:    "ERROR: HTTP 403 from http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+			projectID: "compute",
+			want:      false,
+		},
+		{
+			name:      "oauth2 unauth error stays false even when projectID is oauth2",
+			stderr:    "ERROR: (gcloud.projects.describe) Could not fetch an oauth2 token; 403 Forbidden",
+			projectID: "oauth2",
+			want:      false,
 		},
 		{
 			name:      "status 403 without other keywords returns true",

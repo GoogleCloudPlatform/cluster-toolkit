@@ -384,10 +384,6 @@ func attachedPoolMachineFilter(computeType, machineType string, nodePools []stri
 	return machineType
 }
 
-func shouldReplacePoolAccelerator(bestCount, count int) bool {
-	return bestCount == 0 || count < bestCount
-}
-
 // attachedPoolAccelerator resolves the attached accelerator type, host machine type, and compatible
 // minimum per-node count from cluster node pool metadata when a job targets an attached-GPU pool
 // (e.g. n1-standard-8 + nvidia-tesla-t4). When nodePools is non-empty, only those named pools are
@@ -406,12 +402,12 @@ func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType strin
 			continue
 		}
 		if g.getNodeCount(np) > 0 {
-			if shouldReplacePoolAccelerator(activeCount, count) {
+			if activeCount == 0 || count < activeCount {
 				activeType, activeMachine, activeCount = accType, np.Config.MachineType, count
 			}
 			continue
 		}
-		if shouldReplacePoolAccelerator(fallbackCount, count) {
+		if fallbackCount == 0 || count < fallbackCount {
 			fallbackType, fallbackMachine, fallbackCount = accType, np.Config.MachineType, count
 		}
 	}

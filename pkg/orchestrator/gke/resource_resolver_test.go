@@ -3788,63 +3788,77 @@ func TestAttachedGPU_PipeSeparatedPinnedNodePools(t *testing.T) {
 func TestAttachedGPU_PipePinnedPicksCompatibleMinimumCount(t *testing.T) {
 	t.Parallel()
 	n1MT := &compute.MachineType{Name: "n1-standard-8", GuestCpus: 8, MemoryMb: 30720}
-	// pool-big (4x T4) intentionally precedes pool-small (1x T4) in NodePools.
-	orc := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
+	tests := []struct {
+		name           string
+		pools          []gkeJobNodePool
+		constraint     string
+		machineType    string
+		wantGPU        string
+		wantMachineOut string
+	}{
 		{
-			Name:             "pool-big",
-			InitialNodeCount: 2,
-			Config: gkeNodePoolConfig{
-				MachineType:  "n1-standard-8",
-				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
+			name: "active pools pick compatible minimum even when larger pool is first",
+			pools: []gkeJobNodePool{
+				{Name: "pool-big", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}}}},
+				{Name: "pool-small", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}}}},
 			},
+			constraint:     "pool-big|pool-small",
+			machineType:    "n1-standard-8",
+			wantGPU:        "1",
+			wantMachineOut: "n1-standard-8",
 		},
 		{
-			Name:             "pool-small",
-			InitialNodeCount: 2,
-			Config: gkeNodePoolConfig{
-				MachineType:  "n1-standard-8",
-				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}},
+			name: "zero-node fallback pools pick compatible minimum",
+			pools: []gkeJobNodePool{
+				{Name: "zero-big", InitialNodeCount: 0, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}}}},
+				{Name: "zero-small", InitialNodeCount: 0, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}}}},
 			},
+			constraint:     "zero-big|zero-small",
+			machineType:    "n1-standard-8",
+			wantGPU:        "2",
+			wantMachineOut: "n1-standard-8",
 		},
-	}, n1MT)
-
-	_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
-		ComputeType:     "nvidia-tesla-t4",
-		MachineType:     "n1-standard-8",
-		ClusterLocation: "us-central1-a",
-		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "pool-big|pool-small"},
-	}, k8s.JobProfile{})
-	if err != nil || gpu != "1" {
-		t.Fatalf("pipe-pinned mismatched counts calculateResourceLimits() = (gpu=%q, err=%v), want 1 so pods schedule on both pools", gpu, err)
+		{
+			name: "active 4x pool beats zero-node 1x pool",
+			pools: []gkeJobNodePool{
+				{Name: "zero-small", InitialNodeCount: 0, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}}}},
+				{Name: "active-big", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}}}},
+			},
+			constraint:     "zero-small|active-big",
+			machineType:    "n1-standard-8",
+			wantGPU:        "4",
+			wantMachineOut: "n1-standard-8",
+		},
+		{
+			name: "heterogeneous pipe-pinned machine types pick smaller count and its host machine type",
+			pools: []gkeJobNodePool{
+				{Name: "pool-32-4x", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n1-standard-32", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}}}},
+				{Name: "pool-8-1x", InitialNodeCount: 2, Config: gkeNodePoolConfig{MachineType: "n1-standard-8", Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "1"}}}},
+			},
+			constraint:     "pool-32-4x|pool-8-1x",
+			machineType:    "n1-standard-32",
+			wantGPU:        "1",
+			wantMachineOut: "n1-standard-8",
+		},
 	}
 
-	// Same compatible-minimum behavior across zero-node fallback pools.
-	orcZero := newAttachedGPUTestOrchestrator([]gkeJobNodePool{
-		{
-			Name:             "zero-big",
-			InitialNodeCount: 0,
-			Config: gkeNodePoolConfig{
-				MachineType:  "n1-standard-8",
-				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "4"}},
-			},
-		},
-		{
-			Name:             "zero-small",
-			InitialNodeCount: 0,
-			Config: gkeNodePoolConfig{
-				MachineType:  "n1-standard-8",
-				Accelerators: []gkeAccelerator{{AcceleratorType: "nvidia-tesla-t4", AcceleratorCount: "2"}},
-			},
-		},
-	}, n1MT)
-	_, _, gpuZero, _, err := orcZero.calculateResourceLimits(k8s.ManifestOptions{
-		ComputeType:     "nvidia-tesla-t4",
-		MachineType:     "n1-standard-8",
-		ClusterLocation: "us-central1-a",
-		NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: "zero-big|zero-small"},
-	}, k8s.JobProfile{})
-	if err != nil || gpuZero != "2" {
-		t.Fatalf("zero-node pipe-pinned calculateResourceLimits() = (gpu=%q, err=%v), want 2", gpuZero, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orc := newAttachedGPUTestOrchestrator(tc.pools, n1MT)
+			_, _, gpu, _, err := orc.calculateResourceLimits(k8s.ManifestOptions{
+				ComputeType:     "nvidia-tesla-t4",
+				MachineType:     tc.machineType,
+				ClusterLocation: "us-central1-a",
+				NodeConstraint:  map[string]string{k8s.GKENodePoolLabel: tc.constraint},
+			}, k8s.JobProfile{})
+			if err != nil || gpu != tc.wantGPU {
+				t.Fatalf("calculateResourceLimits() = (gpu=%q, err=%v), want gpu=%q", gpu, err, tc.wantGPU)
+			}
+			_, gotMT, _, ok := orc.attachedPoolAccelerator("nvidia-tesla-t4", tc.machineType, pinnedNodePools(map[string]string{k8s.GKENodePoolLabel: tc.constraint}))
+			if !ok || gotMT != tc.wantMachineOut {
+				t.Fatalf("attachedPoolAccelerator() machineType = (%q, ok=%v), want %q", gotMT, ok, tc.wantMachineOut)
+			}
+		})
 	}
 }
 

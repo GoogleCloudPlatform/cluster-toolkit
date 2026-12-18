@@ -389,11 +389,17 @@ var (
 	bearerTokenPattern      = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}`)
 )
 
-// SanitizeErrorText redacts Bearer tokens and caps overly long error text so subprocess
-// stderr or HTTP error bodies do not leak credentials or flood CLI error output.
-func SanitizeErrorText(s string) string {
+// RedactErrorText redacts Bearer tokens without truncating so callers that classify
+// subprocess stderr never lose trailing error markers.
+func RedactErrorText(s string) string {
 	s = authBearerHeaderPattern.ReplaceAllString(s, "${1}[REDACTED]")
-	s = bearerTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	return bearerTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
+}
+
+// SanitizeErrorText redacts Bearer tokens and caps overly long error text so displayed
+// subprocess stderr or HTTP error bodies do not leak credentials or flood CLI output.
+func SanitizeErrorText(s string) string {
+	s = RedactErrorText(s)
 	if len(s) <= maxSanitizedErrorBytes {
 		return s
 	}
@@ -408,10 +414,10 @@ func SanitizeErrorText(s string) string {
 // preferring stderr over execution error and falling back to the exit code.
 func CmdErrorText(res CommandResult) string {
 	if strings.TrimSpace(res.Stderr) != "" {
-		return SanitizeErrorText(res.Stderr)
+		return RedactErrorText(res.Stderr)
 	}
 	if res.Err != nil {
-		return SanitizeErrorText(res.Err.Error())
+		return RedactErrorText(res.Err.Error())
 	}
 	return fmt.Sprintf("exit code %d", res.ExitCode)
 }
