@@ -59,11 +59,12 @@ Application installs (`INSTALL_APPLICATION` and `SPACK_INSTALL`) execute as the 
 
 ### Upgrading from an Earlier Deployment
 
-Earlier deployments used a single shared Pub/Sub topic (`<deployment>`) or a shared response topic (`<deployment>-c2resp`). Because per-cluster command and response topics replace those layouts, upgrading an existing deployment requires:
+Earlier deployments used a single shared Pub/Sub topic (`<deployment>`) or a shared response topic (`<deployment>-c2resp`) and broader cluster service-account roles. Because per-cluster command and response topics replace those layouts, upgrading an existing deployment requires:
 
-1. Apply the updated Frontend Terraform (`community/front-end/ofe/tf`) **before** starting the updated web application.
-2. Delete any leftover legacy `<deployment>` or `<deployment>-c2resp` topic and its IAM bindings so pre-existing cluster SAs no longer have publisher access to a shared bus.
-3. Recreate existing clusters (or reconfigure and reboot each cluster controller so `bootstrap_controller.sh` refreshes `/usr/local/etc/ghpcfe_c2.yaml` with the per-cluster response topic and command subscription, and compute nodes pick up the updated Enroot credentials and SA roles).
+1. Apply the updated Frontend Terraform (`community/front-end/ofe/tf`) **before** starting the updated web application. Note that because `tf/main.tf` removes `module "pubsub"`, this destroys any Terraform-managed legacy `<deployment>` or `<deployment>-c2resp` topic immediately (disconnecting unmigrated clusters until Step 4).
+2. If upgrading without running Terraform or if an out-of-band legacy `<deployment>` or `<deployment>-c2resp` topic still exists, delete it and its publisher bindings; TKFE logs a `CRITICAL` warning on startup while either legacy topic still exists.
+3. Revoke any legacy unconditional `roles/storage.objectAdmin` / `roles/storage.objectViewer` bindings on the control bucket for pre-existing cluster service accounts and remove legacy project-level `storage.objectAdmin`, `iam.serviceAccountUser`, `compute.securityAdmin`, `compute.networkAdmin`, `artifactregistry.admin`, `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`, and `resourcemanager.projectIamAdmin` grants from old cluster controller service accounts.
+4. Recreate existing clusters (recommended) or reconfigure and reboot each cluster so `bootstrap_controller.sh` refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads `ghpcfe_c2.service` on first boot with the per-cluster response topic and command subscription, and login/compute nodes pick up the updated `hpc_login_service_account`, Enroot credentials, and unprivileged `ghpcfe-install` installs. See [admin_guide.md](admin_guide.md) for details.
 
 Sadly, the Frontend's Service Account must have either the role of `pubsub.admin` or a custom role, set at the project level.  This is because creating subscriptions and setting IAM Policy Bindings are actions done at the project level, rather than attached to the topic.
 

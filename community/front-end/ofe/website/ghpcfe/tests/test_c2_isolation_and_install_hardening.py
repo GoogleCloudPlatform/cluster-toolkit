@@ -15,6 +15,7 @@
 """Tests for OFE C2 Pub/Sub channel isolation, SA separation, and daemon hardening."""
 
 import concurrent.futures
+import copy
 import importlib.util
 import json
 import logging
@@ -85,11 +86,12 @@ class _Aborted(Exception):
 
 
 class _FakeFuture:
-    def __init__(self, result=None, error=None):
+    def __init__(self, result=None, error=None, done=False):
         self._result = result
         self._error = error
+        self._done = done
         self.callbacks = []
-        self.cancelled = False
+        self._cancelled = False
 
     def result(self, timeout=None):
         if self._error is not None:
@@ -98,14 +100,27 @@ class _FakeFuture:
 
     def add_done_callback(self, fn):
         self.callbacks.append(fn)
-        fn(self)
+        if self.done():
+            fn(self)
 
     def cancel(self):
-        self.cancelled = True
+        self._cancelled = True
+        self._done = True
+        for fn in list(self.callbacks):
+            fn(self)
         return True
 
+    def cancelled(self):
+        return self._cancelled
+
+    def finish(self, error=None):
+        self._error = error
+        self._done = True
+        for fn in list(self.callbacks):
+            fn(self)
+
     def done(self):
-        return self.cancelled
+        return self._done or self._cancelled
 
 
 class _SyncExecutor:
@@ -198,13 +213,17 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
             resource = request["resource"]
             if resource not in broker.topics:
                 raise _NotFound(resource)
-            return broker.topic_policies.setdefault(resource, _Policy())
+            return copy.deepcopy(
+                broker.topic_policies.setdefault(resource, _Policy())
+            )
 
         def set_iam_policy(self, request):
             if broker.abort_next_set_iam > 0:
                 broker.abort_next_set_iam -= 1
                 raise _Aborted("etag mismatch")
-            broker.topic_policies[request["resource"]] = request["policy"]
+            broker.topic_policies[request["resource"]] = copy.deepcopy(
+                request["policy"]
+            )
             return request["policy"]
 
         def publish(self, topic, data, **attrs):
@@ -234,7 +253,7 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
                     "delivered": delivered,
                 }
             )
-            return _FakeFuture("msg-1")
+            return _FakeFuture("msg-1", done=True)
 
     class FakeSubscriberClient:
         def subscription_path(self, project, sub):
@@ -265,12 +284,14 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
 
         def get_iam_policy(self, request):
             broker.iam_get_requests.append(dict(request))
-            return broker.sub_policies.setdefault(
-                request["resource"], _Policy()
+            return copy.deepcopy(
+                broker.sub_policies.setdefault(request["resource"], _Policy())
             )
 
         def set_iam_policy(self, request):
-            broker.sub_policies[request["resource"]] = request["policy"]
+            broker.sub_policies[request["resource"]] = copy.deepcopy(
+                request["policy"]
+            )
             return request["policy"]
 
         def list_subscriptions(self, request):
@@ -611,7 +632,7 @@ class C2PubSubIsolationTests(unittest.TestCase):
 
         fut1 = self.c2._C2STATE._resp_futures["cluster_1"]  # pylint: disable=protected-access
         self.c2.delete_cluster_subscription(1, self.sa1)
-        self.assertTrue(fut1.cancelled)
+        self.assertTrue(fut1.cancelled())
         self.assertNotIn(sub1, self.broker.subscriptions)
         self.assertNotIn(cmd1, self.broker.topics)
         self.assertNotIn(resp_sub1, self.broker.subscriptions)
@@ -770,6 +791,7 @@ class C2PubSubIsolationTests(unittest.TestCase):
             self.c2.add_cluster_subscription_service_account(
                 3, "hpc-sa@cluster-3.iam.gserviceaccount.com"
             )
+        self.assertEqual(self.broker.abort_next_set_iam, 0)
         self.assertTrue(
             _has_binding(
                 self.broker.topic_policies[
@@ -779,6 +801,40 @@ class C2PubSubIsolationTests(unittest.TestCase):
                 "serviceAccount:hpc-sa@cluster-3.iam.gserviceaccount.com",
             )
         )
+
+    def test_recreate_mismatched_response_sub_cancels_stale_listener_and_callback_identity(
+        self,
+    ):
+        self.c2.create_cluster_subscription(4)
+        state = self.c2._C2STATE  # pylint: disable=protected-access
+        resp_sub = self.c2.get_cluster_response_subscription_path(4)
+        fut1 = state._resp_futures["cluster_4"]  # pylint: disable=protected-access
+        self.assertFalse(fut1.done())
+        self.assertFalse(fut1.cancelled())
+
+        # Simulate stale subscription pointing to a wrong/legacy topic.
+        self.broker.subscriptions[resp_sub]["topic"] = (
+            "projects/fe-proj/topics/fe-dep-c2resp"
+        )
+        self.c2.create_cluster_subscription(4)
+        fut2 = state._resp_futures["cluster_4"]  # pylint: disable=protected-access
+        self.assertIsNot(fut1, fut2)
+        self.assertTrue(fut1.cancelled())
+        self.assertFalse(fut2.cancelled())
+        self.assertFalse(fut2.done())
+
+        # A delayed callback from fut1 must NOT pop replacement fut2.
+        for cb in list(fut1.callbacks):
+            cb(fut1)
+        self.assertIs(
+            state._resp_futures.get("cluster_4"), fut2  # pylint: disable=protected-access
+        )
+
+        # Unexpected failure on the active listener pops it and logs an error.
+        with mock.patch.object(self.c2.logger, "error") as log_err:
+            fut2.finish(error=RuntimeError("stream broken"))
+        self.assertNotIn("cluster_4", state._resp_futures)  # pylint: disable=protected-access
+        log_err.assert_called_once()
 
     def test_response_callback_acks_malformed_and_non_dict_payloads(self):
         for raw in (b"not-json", b"[]", b"null", b'"hello"'):
@@ -1022,7 +1078,11 @@ class C2DaemonHardeningTests(unittest.TestCase):
             recorded[0][:7],
             ["sudo", "-n", "-u", "ghpcfe-install", "-g", "ghpcfe-install", "--"],
         )
-        self.assertIn("HOME=/opt/cluster/spack/var/spack", recorded[0])
+        self.assertIn("HOME=/opt/cluster/spack/var/spack/cache", recorded[0])
+        self.assertIn(
+            "SPACK_USER_CACHE_PATH=/opt/cluster/spack/var/spack/cache",
+            recorded[0],
+        )
 
     def test_missing_install_user_fails_fast_without_nobody_fallback(self):
         self.daemon.config.pop("install_user", None)
@@ -1336,6 +1396,157 @@ class C2DaemonHardeningTests(unittest.TestCase):
             ("ACK", {"ackid": "job-ack-1", "job_id": 79, "status": "e"}),
         )
 
+    def test_cb_run_job_rejects_traversal_and_planted_symlinks_and_handles_root_jobs(
+        self,
+    ):
+        # Traversal / non-numeric job_id must be rejected with ACK(status="e").
+        for bad_job_id in ("../1", "1/../../x", "abc", "", True):
+            self.sent.clear()
+            self.fake_subprocess.runs.clear()
+            msg = _FakeMessage(
+                json.dumps(
+                    {
+                        "ackid": "job-ack-bad",
+                        "job_id": bad_job_id,
+                        "login_uid": 1001,
+                        "run_script": "#!/bin/bash\necho hi\n",
+                        "num_nodes": 1,
+                        "partition": "batch",
+                    }
+                ).encode("utf-8"),
+                {"command": "RUN_JOB", "target": "cluster_2"},
+            )
+            with mock.patch.object(
+                self.daemon,
+                "_verify_oslogin_user",
+                return_value=("installer", 1001, 1001, "/home/installer"),
+            ):
+                self.daemon.callback_handler(msg)
+            self.assertEqual(self.fake_subprocess.runs, [])
+            self.assertEqual(self.sent[-1][0], "ACK")
+            self.assertEqual(self.sent[-1][1]["status"], "e")
+
+        # Planted symlink on ~/jobs must be rejected without touching outside dir.
+        outside = self.sink / "outside_target"
+        outside.mkdir(parents=True, exist_ok=True)
+        home_sym = self.sandbox_path("/home/symuser")
+        home_sym.mkdir(parents=True, exist_ok=True)
+        os.symlink(outside, home_sym / "jobs")
+        self.sent.clear()
+        self.fake_subprocess.runs.clear()
+        msg = _FakeMessage(
+            json.dumps(
+                {
+                    "ackid": "job-ack-sym-jobs",
+                    "job_id": 81,
+                    "login_uid": 1002,
+                    "run_script": "#!/bin/bash\necho hi\n",
+                    "num_nodes": 1,
+                    "partition": "batch",
+                }
+            ).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon,
+            "_verify_oslogin_user",
+            return_value=("symuser", 1002, 1002, "/home/symuser"),
+        ):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(self.sent[-1][1]["status"], "e")
+        self.assertFalse((outside / "81").exists())
+
+        # Planted symlink on submit.sh must be rejected without overwriting target.
+        home_sub = self.sandbox_path("/home/subuser")
+        job_dir_sub = home_sub / "jobs" / "82"
+        job_dir_sub.mkdir(parents=True, exist_ok=True)
+        victim = outside / "victim.txt"
+        victim.write_text("untouched", encoding="utf-8")
+        os.symlink(victim, job_dir_sub / "submit.sh")
+        self.sent.clear()
+        self.fake_subprocess.runs.clear()
+        msg = _FakeMessage(
+            json.dumps(
+                {
+                    "ackid": "job-ack-sym-submit",
+                    "job_id": 82,
+                    "login_uid": 1003,
+                    "run_script": "#!/bin/bash\necho hi\n",
+                    "num_nodes": 1,
+                    "partition": "batch",
+                }
+            ).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon,
+            "_verify_oslogin_user",
+            return_value=("subuser", 1003, 1003, "/home/subuser"),
+        ), mock.patch.object(
+            self.daemon.pwd,
+            "getpwuid",
+            return_value=types.SimpleNamespace(pw_name="subuser"),
+        ), mock.patch.object(
+            self.daemon.grp,
+            "getgrgid",
+            return_value=types.SimpleNamespace(gr_name="subuser"),
+        ):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(victim.read_text(encoding="utf-8"), "untouched")
+        self.assertEqual(self.sent[-1][1]["status"], "e")
+
+        # Symlinked kpi.json and non-existent /home/root_jobs (login_uid=0):
+        # root_jobs is created cleanly, symlinked kpi.json is skipped without
+        # leaking target contents, and ACK still succeeds.
+        secret_json = outside / "secret.json"
+        secret_json.write_text('{"leaked": "secret"}', encoding="utf-8")
+        root_job_dir = self.sandbox_path("/home/root_jobs/jobs/83")
+        self.sent.clear()
+        self.fake_subprocess.runs.clear()
+
+        def fake_sbatch_and_plant_kpi(*args, **kwargs):
+            os.symlink(secret_json, root_job_dir / "kpi.json")
+            return types.SimpleNamespace(
+                stdout="Submitted batch job 555\n", stderr="", returncode=0
+            )
+
+        msg = _FakeMessage(
+            json.dumps(
+                {
+                    "ackid": "job-ack-root",
+                    "job_id": 83,
+                    "login_uid": 0,
+                    "run_script": "#!/bin/bash\necho hi\n",
+                    "num_nodes": 1,
+                    "partition": "batch",
+                }
+            ).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon.subprocess, "run", side_effect=fake_sbatch_and_plant_kpi
+        ), mock.patch.object(
+            self.daemon.pwd,
+            "getpwuid",
+            return_value=types.SimpleNamespace(pw_name="root"),
+        ), mock.patch.object(
+            self.daemon.grp,
+            "getgrgid",
+            return_value=types.SimpleNamespace(gr_name="root"),
+        ), mock.patch.object(
+            self.daemon, "_slurm_get_job_state", return_value="COMPLETED"
+        ), mock.patch.object(
+            self.daemon,
+            "_slurm_get_job_info",
+            return_value={"start_time": {"number": 1}, "end_time": {"number": 2}},
+        ), mock.patch.object(self.daemon.time, "sleep"):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.sent[-1][0], "ACK")
+        self.assertEqual(self.sent[-1][1]["status"], "c")
+        self.assertNotIn("leaked", self.sent[-1][1])
+
 
 class ServiceAccountSeparationTests(unittest.TestCase):
     """Login nodes use a dedicated minimal SA and read-only GCS bucket access."""
@@ -1484,7 +1695,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
             def fresh_policy(requested_policy_version=1):
                 return types.SimpleNamespace(
-                    version=requested_policy_version,
+                    version=1,
                     bindings=[
                         {
                             "role": b["role"],
@@ -1512,6 +1723,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                     permission="roles/storage.objectViewer",
                 )
             self.assertEqual(set_calls["count"], 2)
+            self.assertEqual(fake_policy.version, 1)
             self.assertGreaterEqual(fake_client.close.call_count, 1)
             fake_bucket.get_iam_policy.side_effect = None
             fake_bucket.set_iam_policy.side_effect = None
@@ -1759,6 +1971,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         tasks_text = C2_DAEMON_TASKS.read_text(encoding="utf-8")
         self.assertIn("dest: /usr/local/etc/ghpcfe_c2.yaml", tasks_text)
         self.assertIn("mode: '0640'", tasks_text)
+        self.assertIn("c2_daemon_restart_on_change", tasks_text)
+        self.assertIn("restarted", tasks_text)
         service_text = (C2_DAEMON_PATH.parent / "ghpcfe_c2.service").read_text(
             encoding="utf-8"
         )
@@ -1776,6 +1990,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("name: ghpcfe-install", common_text)
         self.assertIn("/opt/apps", common_text)
+        self.assertIn("mode: '1775'", common_text)
         containers_tasks = (
             OFE_DIR
             / "infrastructure_files"
@@ -1787,6 +2002,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             / "tasks"
             / "main.yaml"
         ).read_text(encoding="utf-8")
+        self.assertIn("/opt/apps/containers", containers_tasks)
+        self.assertIn("owner: root", containers_tasks)
+        self.assertIn("follow: false", containers_tasks)
         self.assertIn("/etc/enroot/enroot.conf.d/20-credentials.conf", containers_tasks)
         self.assertIn("ENROOT_CONFIG_PATH /etc/enroot/config", containers_tasks)
         self.assertIn("/etc/enroot/config/.credentials", containers_tasks)
@@ -1816,8 +2034,23 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("owner: root", spack_tasks)
         self.assertIn("follow: false", spack_tasks)
+        self.assertIn("force: true", spack_tasks)
         self.assertIn("become_user: ghpcfe-install", spack_tasks)
-        self.assertIn('HOME: "{{ spack_dir }}/var/spack"', spack_tasks)
+        self.assertIn('HOME: "{{ spack_dir }}/var/spack/cache"', spack_tasks)
+        # Verify no recursive task in spack_install sets a numeric mode (which
+        # would dirty git-tracked file modes) and share is never recursively
+        # chowned to root (avoiding flip-flop with share/spack/modules).
+        import yaml as _yaml  # pylint: disable=import-outside-toplevel
+
+        for task in _yaml.safe_load(spack_tasks):
+            file_args = task.get("ansible.builtin.file")
+            if isinstance(file_args, dict) and file_args.get("recurse"):
+                self.assertNotIn("mode", file_args, task.get("name"))
+                if file_args.get("owner") == "root":
+                    self.assertNotIn("share", task.get("loop", []))
+                if file_args.get("owner") == "ghpcfe-install":
+                    for disallowed in ("var", "etc", "var/spack/repos"):
+                        self.assertNotIn(disallowed, task.get("loop", []))
         spack_setup_tasks = (
             OFE_DIR
             / "infrastructure_files"
@@ -1830,8 +2063,15 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             / "main.yaml"
         ).read_text(encoding="utf-8")
         self.assertIn("follow: false", spack_setup_tasks)
-        self.assertIn("become_user: ghpcfe-install", spack_setup_tasks)
-        self.assertIn('HOME: "{{ spack_dir }}/var/spack"', spack_setup_tasks)
+        self.assertIn("owner: root", spack_setup_tasks)
+        self.assertNotIn("become_user: ghpcfe-install", spack_setup_tasks)
+        self.assertIn("HOME: /root", spack_setup_tasks)
+        self.assertIn("SPACK_USER_CACHE_PATH: /root/.spack-cache", spack_setup_tasks)
+        self.assertIn("SPACK_USER_CONFIG_PATH: /root/.spack-config", spack_setup_tasks)
+        for task in _yaml.safe_load(spack_setup_tasks):
+            file_args = task.get("ansible.builtin.file")
+            if isinstance(file_args, dict) and file_args.get("recurse"):
+                self.assertNotIn("mode", file_args, task.get("name"))
         teardown_text = (OFE_DIR / "teardown.sh").read_text(encoding="utf-8")
         self.assertIn("cleanup_c2_pubsub_resources", teardown_text)
         self.assertIn("(cmd|resp)-cluster_", teardown_text)

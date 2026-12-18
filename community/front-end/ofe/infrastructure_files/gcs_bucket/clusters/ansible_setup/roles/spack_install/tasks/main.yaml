@@ -22,14 +22,74 @@
     state: directory
     mode: '0755'
 
+- name: Check for existing Spack git checkout
+  ansible.builtin.stat:
+    path: "{{ spack_dir }}/.git"
+    follow: false
+  register: spack_git
+
+- name: Restore root ownership on Spack repository and config trees before git sync
+  ansible.builtin.file:
+    path: "{{ spack_dir }}/{{ item }}"
+    owner: root
+    group: root
+    follow: false
+    recurse: true
+    state: directory
+  loop:
+  - .git
+  - bin
+  - etc
+  - lib
+  - var/spack/repos
+  when: spack_git.stat.exists and spack_git.stat.isdir
+
 - name: Clone Spack
   ansible.builtin.git:
     repo: https://github.com/spack/spack.git
     dest: "{{ spack_dir }}"
     version: v0.21.0
     depth: 1
+    force: true
 
-- name: Keep Spack code tree root-owned and grant ghpcfe-install writable data dirs
+- name: Keep Spack parent directories root-owned
+  ansible.builtin.file:
+    path: "{{ spack_dir }}/{{ item }}"
+    owner: root
+    group: root
+    follow: false
+    state: directory
+    mode: '0755'
+  loop:
+  - var
+  - var/spack
+  - share
+  - share/spack
+
+- name: Keep Spack shell init script root-owned
+  ansible.builtin.file:
+    path: "{{ spack_dir }}/share/spack/setup-env.sh"
+    owner: root
+    group: root
+    follow: false
+
+- name: Create ghpcfe-install writable Spack runtime directories
+  ansible.builtin.file:
+    path: "{{ spack_dir }}/{{ item }}"
+    owner: ghpcfe-install
+    group: ghpcfe-install
+    follow: false
+    state: directory
+    mode: '0755'
+  loop:
+  - opt
+  - var/spack/cache
+  - var/spack/stage
+  - var/spack/environments
+  - share/spack/modules
+  - share/spack/lmod
+
+- name: Ensure ghpcfe-install ownership on Spack runtime directories
   ansible.builtin.file:
     path: "{{ spack_dir }}/{{ item }}"
     owner: ghpcfe-install
@@ -37,21 +97,19 @@
     follow: false
     recurse: true
     state: directory
-    mode: '0755'
   loop:
   - opt
-  - var
-  - etc
+  - var/spack/cache
+  - var/spack/stage
+  - var/spack/environments
   - share/spack/modules
   - share/spack/lmod
 
 - name: Apply Global Spack configurations
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add config:db_lock_timeout:30"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
   when: True
 
 - name: Init Spack DB
@@ -62,7 +120,8 @@
   become_method: sudo
   become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: "{{ spack_dir }}/var/spack/cache"
+    SPACK_USER_CACHE_PATH: "{{ spack_dir }}/var/spack/cache"
 
 - name: Determine Slurm version
   ansible.builtin.shell:
@@ -86,11 +145,9 @@
           buildable: false
 - name: Spack import Slurm
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add -f /tmp/spack_pkg.yml"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
   when: True
 - name: Remove temporary file
   ansible.builtin.file:
@@ -99,27 +156,21 @@
 
 - name: Set MPI provider preferences
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add 'packages:all:providers:mpi:[intel-mpi,intel-oneapi-mpi,openmpi,mpich]'"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
   when: True
 
 - name: Set OpenMPI default options
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add packages:openmpi:variants:'+pmi +legacylaunchers schedulers=slurm fabrics=auto'"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
   when: True
 
 - name: Set MPICH default options
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add packages:mpich:variants:'+slurm netmod=tcp'"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
   when: True

@@ -57,23 +57,29 @@
     src: ghpcfe_c2daemon.py
     dest: /usr/local/sbin/ghpcfe_c2daemon.py
     mode: 0755
+  register: c2_daemon_script
 
 - name: Install FE C&C Daemon Config
   ansible.builtin.template:
     src: ghpcfe_c2.yaml.j2
     dest: /usr/local/etc/ghpcfe_c2.yaml
     mode: '0640'
+  register: c2_daemon_config
 
 - name: Install FE C&C service file
   ansible.builtin.copy:
     src: ghpcfe_c2.service
     dest: /etc/systemd/system/ghpcfe_c2.service
     mode: 0644
+  register: c2_daemon_unit
 
 - name: Start FE C&C Daemon
   ansible.builtin.systemd:
     daemon_reload: True
-    state: started
+    state: >-
+      {{ 'restarted' if (c2_daemon_restart_on_change | default(false) | bool
+         and (c2_daemon_script.changed or c2_daemon_config.changed or c2_daemon_unit.changed))
+         else 'started' }}
     name: ghpcfe_c2
     enabled: True
     masked: False

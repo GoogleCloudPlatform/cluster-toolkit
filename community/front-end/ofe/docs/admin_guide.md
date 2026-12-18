@@ -793,7 +793,8 @@ Deployments created before per-cluster C2 command topics and IAM-conditioned
 control-bucket access remain on the legacy shared `<deployment>` Pub/Sub topic
 and broad service-account bindings until migrated. Because TKFE has no in-place
 upgrade command, copying only the web application code and bucket files leaves
-existing clusters on the legacy topic and root C2 daemon. To complete the
+existing clusters on the legacy topic, broad service-account roles, and
+root-owned application installs. To complete the
 security upgrade on an existing deployment:
 
 1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
@@ -814,12 +815,13 @@ security upgrade on an existing deployment:
    and `resourcemanager.projectIamAdmin` grants from old cluster controller
    service accounts.
 4. Recreate existing clusters (recommended) or reconfigure and reboot each
-   cluster so the updated `hpc_login_service_account` (`devstorage.read_only`
-   on login and compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
-   control-bucket bindings, compute-node Enroot credentials, unprivileged
-   `ghpcfe-install` application/Spack installs, and per-cluster
-   command/response topics take effect. See
-   [ClusterCommandControl.md](ClusterCommandControl.md) for details.
+   cluster so `bootstrap_controller.sh` refreshes `/usr/local/etc/ghpcfe_c2.yaml`
+   and reloads `ghpcfe_c2.service` on first boot, and the updated
+   `hpc_login_service_account` (`devstorage.read_only` on login and compute
+   nodes), SA-scoped `iam.serviceAccountUser`, conditioned control-bucket
+   bindings, compute-node Enroot credentials, unprivileged `ghpcfe-install`
+   application/Spack installs, and per-cluster command/response topics take
+   effect. See [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
 ### Reverting to an older TKFE release
 

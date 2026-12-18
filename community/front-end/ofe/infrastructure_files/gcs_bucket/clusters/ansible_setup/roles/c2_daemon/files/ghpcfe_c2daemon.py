@@ -548,7 +548,7 @@ def _validate_extra_sbatch(extra_sbatch):
 
 
 def _write_file_nofollow(
-    path: Path, content: str, mode: int = 0o644, uid=None, gid=None
+    path: Path, content: str, mode: int = 0o644, uid=None, gid=None, dir_fd=None
 ) -> None:
     """Write a text file without following symlinks and set mode/ownership on fd."""
     flags = (
@@ -558,7 +558,8 @@ def _write_file_nofollow(
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
-    fd = os.open(path.as_posix(), flags, mode)
+    target = path.name if dir_fd is not None else path.as_posix()
+    fd = os.open(target, flags, mode, dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"Target is not a regular file: {path}")
@@ -571,6 +572,94 @@ def _write_file_nofollow(
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def _read_file_nofollow(path: Path, dir_fd=None, binary: bool = False):
+    """Read a regular file without following symlinks."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    target = path.name if dir_fd is not None else path.as_posix()
+    fd = os.open(target, flags, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"Target is not a regular file: {path}")
+        mode = "rb" if binary else "r"
+        kwargs = {} if binary else {"encoding": "utf-8"}
+        with os.fdopen(fd, mode, **kwargs) as fileh:
+            fd = None
+            return fileh.read()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_confined_dir_fd(base_dir: Path, parts, create_missing: bool = False):
+    """Walk base_dir/parts with O_DIRECTORY|O_NOFOLLOW and return leaf dir_fd."""
+    if base_dir.is_symlink():
+        raise ValueError(f"Refusing symlink base directory: {base_dir}")
+    if create_missing:
+        base_dir.mkdir(parents=True, exist_ok=True)
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    cur_fd = os.open(base_dir.as_posix(), dir_flags)
+    try:
+        for part in parts:
+            if create_missing:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=cur_fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+    except Exception:
+        os.close(cur_fd)
+        raise
+    return cur_fd
+
+
+def _prepare_job_dir(homedir: str, jobid, uid: int, gid: int) -> Path:
+    """Validate, create, and fchown ~/jobs/<jobid> without following symlinks."""
+    jobid_str = _validate_app_id(jobid)
+    home_path = Path(homedir)
+    if home_path.is_symlink():
+        raise ValueError(f"Refusing symlink home directory: {home_path}")
+    home_path.mkdir(parents=True, exist_ok=True)
+    job_dir = _resolve_confined_path(home_path, f"jobs/{jobid_str}")
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    home_fd = os.open(home_path.as_posix(), dir_flags)
+    jobs_fd = None
+    job_fd = None
+    try:
+        try:
+            os.mkdir("jobs", 0o755, dir_fd=home_fd)
+        except FileExistsError:
+            pass
+        jobs_fd = os.open("jobs", dir_flags, dir_fd=home_fd)
+        os.fchown(jobs_fd, uid, gid)
+        try:
+            os.mkdir(jobid_str, 0o755, dir_fd=jobs_fd)
+        except FileExistsError:
+            pass
+        job_fd = os.open(jobid_str, dir_flags, dir_fd=jobs_fd)
+        os.fchown(job_fd, uid, gid)
+    finally:
+        if job_fd is not None:
+            os.close(job_fd)
+        if jobs_fd is not None:
+            os.close(jobs_fd)
+        os.close(home_fd)
+    return job_dir
 
 
 def _prepare_install_dir(app_id_str: str, install_uid: int, install_gid: int) -> Path:
@@ -720,7 +809,8 @@ def _spack_confirm_install(app_name, log_file):
                 install_group,
                 "--",
                 "env",
-                f"HOME={spack_path}/var/spack",
+                f"HOME={spack_path}/var/spack/cache",
+                f"SPACK_USER_CACHE_PATH={spack_path}/var/spack/cache",
                 spack_bin,
                 "find",
                 "--json",
@@ -1320,16 +1410,14 @@ def _submit_job(
         return (None, None, run_script, "Job not in recognized format")
 
     script = job_dir / "submit.sh"
-    with script.open("w") as fileh:
-        # Convert numbers into strings for sbatch
-        u_name = pwd.getpwuid(uid).pw_name
-        u_grname = grp.getgrgid(gid).gr_name
-        spack_setup_line = ""
-        if not is_container_job:
-            spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
+    # Convert numbers into strings for sbatch
+    u_name = pwd.getpwuid(uid).pw_name
+    u_grname = grp.getgrgid(gid).gr_name
+    spack_setup_line = ""
+    if not is_container_job:
+        spack_setup_line = f". {spack_path}/share/spack/setup-env.sh"
 
-        fileh.write(
-            f"""#!/bin/bash
+    script_content = f"""#!/bin/bash
 #SBATCH --partition={partition}
 #SBATCH --get-user-env
 #SBATCH --uid={u_name}
@@ -1358,7 +1446,22 @@ result=$?
 
 exit $result
 """
-        )
+    try:
+        job_dir_fd = _open_confined_dir_fd(job_dir, ())
+        try:
+            _write_file_nofollow(
+                script,
+                script_content,
+                mode=0o644,
+                uid=uid,
+                gid=gid,
+                dir_fd=job_dir_fd,
+            )
+        finally:
+            os.close(job_dir_fd)
+    except (OSError, ValueError) as err:
+        logger.error("Failed to write submit script %s: %s", script, err)
+        return (None, None, "", str(err))
     # Submit job with explicit CLI --uid/--gid so script #SBATCH lines can never
     # override the authenticated submitting user.
     try:
@@ -1426,9 +1529,15 @@ def cb_run_job(message, **kwargs):
             send_message("ACK", response)
             return
 
-    job_dir = Path(homedir) / "jobs" / str(jobid)
-    job_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(job_dir, uid, gid)
+    try:
+        jobid_str = _validate_app_id(jobid)
+        job_dir = _prepare_job_dir(homedir, jobid_str, uid, gid)
+    except (ValueError, OSError) as err:
+        logger.error("Failed to prepare job directory for job %s: %s", jobid, err)
+        response["status"] = "e"
+        response["message"] = str(err)
+        send_message("ACK", response)
+        return
 
     (slurm_jobid, script_path, outfile, errfile) = _submit_job(
         uid=uid, gid=gid, job_dir=job_dir, **message
@@ -1437,11 +1546,24 @@ def cb_run_job(message, **kwargs):
         # There was an error - stdout, stderr in outfile, errfile
         logger.error("Failed to run batch submission")
         blobs = {
-            f"jobs/{jobid}/stdout": outfile,
-            f"jobs/{jobid}/stderr": errfile,
+            f"jobs/{jobid_str}/stdout": outfile,
+            f"jobs/{jobid_str}/stderr": errfile,
         }
         if script_path is not None:
-            blobs[f"jobs/{jobid}/{script_path.name}"] = script_path.read_text()
+            try:
+                job_fd = _open_confined_dir_fd(
+                    Path(homedir), ("jobs", jobid_str)
+                )
+                try:
+                    blobs[f"jobs/{jobid_str}/{script_path.name}"] = (
+                        _read_file_nofollow(script_path, dir_fd=job_fd)
+                    )
+                finally:
+                    os.close(job_fd)
+            except (OSError, ValueError) as err:
+                logger.warning(
+                    "Skipping unreadable submit script %s: %s", script_path, err
+                )
         _upload_log_blobs(blobs)
         response["status"] = "e"
         send_message("ACK", response)
@@ -1485,10 +1607,24 @@ def cb_run_job(message, **kwargs):
         logger.error("Unexpected error: %s", E)
 
     kpi = job_dir / "kpi.json"
-    if kpi.is_file():
-        with kpi.open("rb") as kpi_fh:
-            kpi_info = json.load(kpi_fh)
-            response.update(kpi_info)
+    try:
+        job_fd = _open_confined_dir_fd(Path(homedir), ("jobs", jobid_str))
+        try:
+            kpi_raw = _read_file_nofollow(kpi, dir_fd=job_fd, binary=True)
+        finally:
+            os.close(job_fd)
+    except FileNotFoundError:
+        kpi_raw = None
+    except (OSError, ValueError) as err:
+        logger.warning("Skipping unreadable kpi.json at %s: %s", kpi, err)
+        kpi_raw = None
+    if kpi_raw is not None:
+        try:
+            kpi_info = json.loads(kpi_raw)
+            if isinstance(kpi_info, dict):
+                response.update(kpi_info)
+        except Exception as err:
+            logger.warning("Failed to parse kpi.json at %s: %s", kpi, err)
 
     logger.info("Uploading log files for %s", jobid)
     try:

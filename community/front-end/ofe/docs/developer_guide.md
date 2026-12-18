@@ -109,7 +109,8 @@ Here are some notes from a developer's perspective:
   variables. The bucket name is passed to the service machine in the
   `terraform-state-bucket` instance metadata key and ends up as
   `server.terraform_state_bucket` in `configuration.yaml`.
-- Terraform sets up a Pub/Sub topic for communication between the service
+- The FrontEnd dynamically creates and deletes per-cluster Pub/Sub command and
+  response topics and subscriptions for communication between the service
   machine and clusters.
 - Terraform provisions a compute engine virtual machine to be the service
   machine. A startup script is then executed on the service machine to set up

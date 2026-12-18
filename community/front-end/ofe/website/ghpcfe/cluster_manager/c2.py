@@ -282,17 +282,47 @@ class _C2State:
     def get_response_subscription_path(self, sub_id):
         return self.get_subscription_path(f"c2resp-{sub_id}")
 
+    def _cancel_response_listener(self, sub_id):
+        with self._lock:
+            fut = self._resp_futures.pop(sub_id, None)
+        if fut is not None:
+            try:
+                fut.cancel()
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Error cancelling response pull future for %s: %s",
+                    sub_id,
+                    err,
+                )
+
     def _start_cluster_response_listener(self, sub_id, resp_sub_path):
         with self._lock:
             existing = self._resp_futures.get(sub_id)
             if existing is not None and not existing.done():
                 return
-            self._resp_futures[sub_id] = self.sub_client.subscribe(
+            fut = self.sub_client.subscribe(
                 resp_sub_path,
                 callback=functools.partial(
                     _c2_response_callback, expected_source=sub_id
                 ),
             )
+            self._resp_futures[sub_id] = fut
+
+        def _on_done(done_fut):
+            with self._lock:
+                if self._resp_futures.get(sub_id) is done_fut:
+                    self._resp_futures.pop(sub_id, None)
+            if not done_fut.cancelled():
+                try:
+                    done_fut.result()
+                except Exception as err:  # pylint: disable=broad-except
+                    logger.error(
+                        "C2 response listener for %s stopped unexpectedly: %s",
+                        resp_sub_path,
+                        err,
+                    )
+
+        fut.add_done_callback(_on_done)
 
     def _ensure_cluster_response_channel(self, sub_id):
         if not isinstance(sub_id, str) or not _CLUSTER_SUB_ID_RE.fullmatch(
@@ -425,6 +455,8 @@ class _C2State:
                     existing.topic,
                     topic_path,
                 )
+                if isinstance(sub_id, str) and sub_id.startswith("c2resp-"):
+                    self._cancel_response_listener(sub_id[len("c2resp-") :])
                 self.sub_client.delete_subscription(
                     request={"subscription": sub_path}
                 )
@@ -530,17 +562,7 @@ class _C2State:
         )
 
     def delete_subscription(self, sub_id, service_account):
-        with self._lock:
-            fut = self._resp_futures.pop(sub_id, None)
-        if fut is not None:
-            try:
-                fut.cancel()
-            except Exception as err:  # pylint: disable=broad-except
-                logger.warning(
-                    "Error cancelling response pull future for %s: %s",
-                    sub_id,
-                    err,
-                )
+        self._cancel_response_listener(sub_id)
 
         sub_path = self.get_subscription_path(sub_id)
         try:
