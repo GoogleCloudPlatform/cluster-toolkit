@@ -758,6 +758,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertIn("/install.out", script_text)
         self.assertIn("/install.err", script_text)
         self.assertIn("export HOME=", script_text)
+        self.assertNotIn("\nexec ", script_text)
         # Never chown install artifacts to root (0:0).
         self.assertTrue(self.chown_calls)
         self.assertTrue(

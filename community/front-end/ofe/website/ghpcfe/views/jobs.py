@@ -571,6 +571,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
         job.status = "p"
         job.save()
         cluster_id = job.cluster.id
+        job_id = job.id
 
         try:
             user_uid = job.user.socialaccount_set.first().uid
@@ -598,11 +599,11 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                     message.get("cluster_id"),
                 )
                 return
-            if message.get("job_id") != pk:
+            if message.get("job_id") != job_id:
                 logger.error(
                     "Job ID mismatch versus callback:  expected %s, "
                     "received %s",
-                    pk,
+                    job_id,
                     message.get("job_id"),
                 )
                 return
@@ -610,7 +611,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
             job = Job.objects.get(pk=pk)
             job.status = message["status"]
             logger.info(
-                "Processing job message, id %d, status %s", pk, job.status
+                "Processing job message, id %d, status %s", job_id, job.status
             )
 
             if "slurm_job_id" in message and not job.slurm_jobid:

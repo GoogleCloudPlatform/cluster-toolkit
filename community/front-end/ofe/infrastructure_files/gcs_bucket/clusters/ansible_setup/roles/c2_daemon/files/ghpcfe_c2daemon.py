@@ -883,7 +883,7 @@ def _install_submit_job(app_id, partition, name, **message):
 export HOME={shlex.quote(build_dir.as_posix())}
 cd {shlex.quote(build_dir.as_posix())}
 
-exec {install_script}
+{install_script}
 """
     except Exception as err:
         logger.error("Failed to prepare application install job: %s", err)
