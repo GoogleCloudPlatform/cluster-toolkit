@@ -21,13 +21,13 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"io"
-	"os"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -282,6 +282,17 @@ func (c *Client) applyManifestFile(filePath string) error {
 	return nil
 }
 
+// ValidateWorkloadName verifies that a non-empty workload name is a valid Kubernetes DNS-1123 label.
+func ValidateWorkloadName(name string) error {
+	if name == "" {
+		return nil
+	}
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return fmt.Errorf("invalid workload name %q: must be a valid DNS-1123 label (%s)", name, strings.Join(errs, "; "))
+	}
+	return nil
+}
+
 // ApplyWorkloadManifestWithTracking validates manifestContent and either writes it to outputManifestPath
 // or checks namespace resource policies, persists the generated file, applies it to the cluster in c.Namespace,
 // and verifies toolkit-managed storage gateways.
@@ -291,7 +302,7 @@ func (c *Client) ApplyWorkloadManifestWithTracking(manifestContent, outputManife
 	}
 	if outputManifestPath != "" {
 		logging.Info("Saving %s manifest to %s", manifestLabel, outputManifestPath)
-		if err := os.WriteFile(outputManifestPath, []byte(manifestContent), 0644); err != nil {
+		if err := writePrivateOutputFile(outputManifestPath, []byte(manifestContent)); err != nil {
 			return false, fmt.Errorf("failed to write %s manifest to file %s: %w", manifestLabel, outputManifestPath, err)
 		}
 		logging.Info("%s manifest saved successfully.", manifestLabel)

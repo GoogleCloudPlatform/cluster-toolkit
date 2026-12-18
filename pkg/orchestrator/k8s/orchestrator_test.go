@@ -355,11 +355,16 @@ func runK8sAddonMatrixCase(t *testing.T, tc k8sAddonMatrixCase) {
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 		o.client.KubeContext = "test-ctx"
 		o.client.KubeClient = makeK8sAddonMatrixKubeClient(tc.jsState, tc.kueueState)
+		const addonBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n"
+		pinTestManifestBody(o.client, addonBody,
+			DefaultJobSetManifestURL,
+			DefaultKueueManifestURL,
+		)
 		o.client.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),
+					Body:       io.NopCloser(strings.NewReader(addonBody)),
 				}, nil
 			},
 		}
@@ -3140,6 +3145,25 @@ func TestOrchestrator_SubmitJob_LiveTier3PartialRollback(t *testing.T) {
 	}
 	if !slices.Contains(kc.Deleted["services"], "rollback-t3") {
 		t.Errorf("RollbackPartialBatchJobService did not delete partial headless Service; Deleted=%v", kc.Deleted)
+	}
+}
+
+func TestOrchestrator_SubmitJob_RejectsInvalidWorkloadName(t *testing.T) {
+	t.Parallel()
+	mockExec := k8stest.NewMockExecutor(nil)
+	orc := newTestK8sOrchestrator(mockExec)
+	err := orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName: "Bad_Name",
+		ClusterName:  "live-ctx",
+		GKENamespace: "ml",
+		ImageName:    "registry.local/train:v1",
+		CommandToRun: "echo hi",
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid workload name") {
+		t.Fatalf("SubmitJob(invalid WorkloadName) err = %v, want invalid workload name error", err)
+	}
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("SubmitJob(invalid WorkloadName) executed shell commands: %v, want 0", mockExec.Calls)
 	}
 }
 

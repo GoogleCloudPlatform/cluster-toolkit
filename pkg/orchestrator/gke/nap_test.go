@@ -1625,3 +1625,77 @@ func TestFindPolicyInClusterNodePools_MissingMeta404AndGPU(t *testing.T) {
 		}
 	})
 }
+
+func TestNAPReservationNameValidation(t *testing.T) {
+	t.Parallel()
+	for _, badName := range []string{"foo' OR true", "res name", "res(1)", "UPPER", "-bad", "--flags-file=/tmp/x"} {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		err := orc.validateRegionalReservation(badName, "us-central1", "my-proj", "a3-highgpu-8g")
+		if err == nil || !strings.Contains(err.Error(), "invalid reservation name") {
+			t.Errorf("validateRegionalReservation(%q) err = %v, want invalid reservation name", badName, err)
+		}
+		zErr := orc.validateZonalReservation(badName, "us-central1-a", "my-proj", "a3-highgpu-8g")
+		if zErr == nil || !strings.Contains(zErr.Error(), "invalid reservation name") {
+			t.Errorf("validateZonalReservation(%q) err = %v, want invalid reservation name", badName, zErr)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("reservation validation(%q) made unexpected calls: %v", badName, mockExec.Calls)
+		}
+	}
+	for _, badURI := range []string{"foo' OR true", "res name", "res(1)", "-bad", "projects/my-proj/zones/us-central1-a/reservations/bad'name"} {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		dryRunErr := orc.validateNAPReservation(&orchestrator.JobDefinition{
+			GKENAPProvisioning: "reservation",
+			GKENAPReservation:  badURI,
+			DryRunManifest:     "/tmp/dry-run.yaml",
+		})
+		if dryRunErr == nil || !strings.Contains(dryRunErr.Error(), "invalid reservation name") {
+			t.Errorf("validateNAPReservation(dry-run, %q) err = %v, want invalid reservation name", badURI, dryRunErr)
+		}
+		if len(mockExec.Calls) != 0 {
+			t.Errorf("validateNAPReservation(dry-run, %q) made unexpected calls: %v", badURI, mockExec.Calls)
+		}
+	}
+}
+
+func TestDiscoverRegionalWorkloadPolicy_Validation(t *testing.T) {
+	t.Parallel()
+	badCases := []struct {
+		name     string
+		region   string
+		topology string
+		wantErr  string
+	}{
+		{"injected region", "us-central1 ) OR (", "2x2x4", "invalid GCP region"},
+		{"region with space", "us-central1 ", "2x2x4", "invalid GCP region"},
+		{"injected topology", "us-central1", "2x2x4 OR true", "invalid accelerator topology"},
+		{"topology with whitespace", "us-central1", " 4x4x8 ", "invalid accelerator topology"},
+		{"topology with quotes", "us-central1", "2x2x4'\"", "invalid accelerator topology"},
+	}
+	for _, tc := range badCases {
+		mockExec := k8stest.NewMockExecutor(nil)
+		orc := newTestGKEOrchestrator(mockExec)
+		var describeCalls atomic.Int32
+		orc.resourcePolicyDescriber = unexpectedPolicyDescriber(&describeCalls)
+		_, err := orc.discoverRegionalWorkloadPolicy("pol", tc.region, "my-proj", tc.topology)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: err = %v, want substring %q", tc.name, err, tc.wantErr)
+		}
+		if len(mockExec.Calls) != 0 || describeCalls.Load() != 0 {
+			t.Errorf("%s: made unexpected calls exec=%v describe=%d", tc.name, mockExec.Calls, describeCalls.Load())
+		}
+	}
+
+	// Valid TPU 7x twisted topology must be accepted.
+	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
+		"gcloud compute resource-policies list": {{ExitCode: 0, Stdout: "pol-twisted\n"}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+	orc.setResourcePolicyCache("pol-canon", resourcePolicyCacheEntry{})
+	got, err := orc.discoverRegionalWorkloadPolicy("pol-canon", "us-central1", "my-proj", "4x4x8_twisted")
+	if err != nil || got != "pol-twisted" {
+		t.Fatalf("discoverRegionalWorkloadPolicy(4x4x8_twisted) = (%q, %v), want (pol-twisted, nil)", got, err)
+	}
+}

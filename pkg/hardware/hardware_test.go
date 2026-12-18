@@ -791,3 +791,50 @@ func TestSentinelErrors(t *testing.T) {
 		t.Errorf("ValidateHardwareRequest() err = %v, want ErrUnknownTopologyFamily", err)
 	}
 }
+
+func TestTopologyOverflowGuards(t *testing.T) {
+	overflow3D := []struct {
+		topo         string
+		want3DErr    string
+		wantNodesErr string
+	}{
+		{"40000000x40000000x40000000", "exceeds max cubes limit", "exceeds supported accelerator count"},
+		{"80000000x80000000x80000000", "exceeds max cubes limit", "exceeds supported accelerator count"},
+		{"40000000000x40000000000x4", "exceeds max cubes limit", "exceeds supported accelerator count"},
+		{"4000000000x4000000000x4", "exceeds max cubes limit", "exceeds supported accelerator count"},
+		{"99999999999999999999x4x4", "topology format invalid", "invalid tpu_topology format"},
+		{"4x99999999999999999999x4", "topology format invalid", "invalid tpu_topology format"},
+		{"4x4x99999999999999999999", "topology format invalid", "invalid tpu_topology format"},
+	}
+	for _, tc := range overflow3D {
+		if err := Validate3DTopology(tc.topo, "tpu7x-standard-4t", false); err == nil || !strings.Contains(err.Error(), tc.want3DErr) {
+			t.Errorf("Validate3DTopology(%q, dynamic=false) err = %v, want substring %q", tc.topo, err, tc.want3DErr)
+		}
+		if err := Validate3DTopology(tc.topo, "tpu7x-standard-4t", true); err == nil || !strings.Contains(err.Error(), tc.want3DErr) {
+			t.Errorf("Validate3DTopology(%q, dynamic=true) err = %v, want substring %q", tc.topo, err, tc.want3DErr)
+		}
+		if _, err := CalculateAcceleratorNodes("tpu7x-standard-4t", tc.topo, 4); err == nil || !strings.Contains(err.Error(), tc.wantNodesErr) {
+			t.Errorf("CalculateAcceleratorNodes(%q) err = %v, want substring %q", tc.topo, err, tc.wantNodesErr)
+		}
+	}
+
+	overflow2D := []struct {
+		topo    string
+		wantErr string
+	}{
+		{"10000000000x10000000000", "exceeds supported accelerator count"},
+		{"99999999999999999999x4", "invalid tpu_topology format"},
+	}
+	for _, tc := range overflow2D {
+		if _, err := CalculateAcceleratorNodes("ct6e-standard-4t", tc.topo, 4); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("CalculateAcceleratorNodes(%q) err = %v, want substring %q", tc.topo, err, tc.wantErr)
+		}
+	}
+
+	// Ensure valid dynamic slicing subslices (where a/4 == 0) still pass Validate3DTopology.
+	for _, sub := range []string{"2x2x1", "2x2x2", "2x2x4", "2x4x4"} {
+		if err := Validate3DTopology(sub, "tpu7x-standard-4t", true); err != nil {
+			t.Errorf("Validate3DTopology(%q, dynamic=true) unexpected err = %v", sub, err)
+		}
+	}
+}

@@ -244,7 +244,7 @@ func TestSubmitCmd_LongWorkloadName_Fails(t *testing.T) {
 	}
 }
 
-func TestValidateWorkloadNameLength(t *testing.T) {
+func TestValidateWorkloadName(t *testing.T) {
 	if maxPathwaysWorkloadNameLen != 22 {
 		t.Fatalf("maxPathwaysWorkloadNameLen = %d, want 22", maxPathwaysWorkloadNameLen)
 	}
@@ -252,16 +252,33 @@ func TestValidateWorkloadNameLength(t *testing.T) {
 		name       string
 		isPathways bool
 		wantErr    bool
+		wantSubstr string
 	}{
-		{strings.Repeat("a", 22), true, false},
-		{strings.Repeat("a", 23), true, true},
-		{strings.Repeat("a", 28), false, false},
-		{strings.Repeat("a", 29), false, true},
+		{"", false, false, ""},
+		{"", true, false, ""},
+		{"valid-job-1", false, false, ""},
+		{strings.Repeat("a", 22), true, false, ""},
+		{strings.Repeat("a", 23), true, true, "cannot exceed 22 characters"},
+		{strings.Repeat("a", 64), true, true, "cannot exceed 22 characters"},
+		{strings.Repeat("a", 28), false, false, ""},
+		{strings.Repeat("a", 29), false, true, "cannot exceed 28 characters"},
+		{strings.Repeat("a", 64), false, true, "cannot exceed 28 characters"},
+		{"UpperCase", false, true, "DNS-1123"},
+		{"bad_underscore", false, true, "DNS-1123"},
+		{"-leading-hyphen", false, true, "DNS-1123"},
+		{"trailing-hyphen-", false, true, "DNS-1123"},
+		{"bad\"quote", false, true, "DNS-1123"},
+		{"bad\nnewline", false, true, "DNS-1123"},
+		{"bad space", false, true, "DNS-1123"},
 	}
 	for _, tc := range tests {
-		err := validateWorkloadNameLength(tc.name, tc.isPathways)
+		err := validateWorkloadName(tc.name, tc.isPathways)
 		if (err != nil) != tc.wantErr {
-			t.Errorf("validateWorkloadNameLength(%d chars, pathways=%v) err = %v, wantErr %v", len(tc.name), tc.isPathways, err, tc.wantErr)
+			t.Errorf("validateWorkloadName(%q, pathways=%v) err = %v, wantErr %v", tc.name, tc.isPathways, err, tc.wantErr)
+			continue
+		}
+		if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Errorf("validateWorkloadName(%q, pathways=%v) err = %v, want substring %q", tc.name, tc.isPathways, err, tc.wantSubstr)
 		}
 	}
 }

@@ -15,6 +15,8 @@
 package gke
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -256,9 +258,13 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 		},
 	}
 
+	defaultMockSum := sha256.Sum256([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n"))
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
 		o.client.Executor = mock
 		o.client.HTTPClient = &k8stest.MockHTTPClient{}
+		o.client.ManifestSHA256 = map[string]string{
+			k8s.DefaultKueueManifestURL: hex.EncodeToString(defaultMockSum[:]),
+		}
 		o.client.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"customresourcedefinitions": {testCRDObject("clusterqueues.kueue.x-k8s.io")},
