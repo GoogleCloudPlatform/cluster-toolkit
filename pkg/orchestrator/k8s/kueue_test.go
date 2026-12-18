@@ -2475,8 +2475,12 @@ func TestWaitForKueueWebhookFast_NilRolloutForbiddenFailsOpen(t *testing.T) {
 }
 
 func TestProbeKueueWebhookReadiness_SkipsFinalSleep(t *testing.T) {
+	applyFailures := make([]shell.CommandResult, 20)
+	for i := range applyFailures {
+		applyFailures[i] = shell.CommandResult{ExitCode: 1, Stderr: "connection refused"}
+	}
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"kubectl apply -f":  {{ExitCode: 1, Stderr: "connection refused"}},
+		"kubectl apply -f":  applyFailures,
 		"kubectl delete -f": {{ExitCode: 0}},
 	})
 	c := newMockedTestClient(mockExec)
@@ -2484,10 +2488,18 @@ func TestProbeKueueWebhookReadiness_SkipsFinalSleep(t *testing.T) {
 	c.SleepFunc = func(time.Duration) { sleeps++ }
 
 	err := c.probeKueueWebhookReadiness()
-	if err == nil || !strings.Contains(err.Error(), "timed out waiting for Kueue webhook") {
-		t.Fatalf("probeKueueWebhookReadiness() err = %v, want timeout error", err)
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for Kueue webhook") || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("probeKueueWebhookReadiness() err = %v, want timeout error with last error", err)
 	}
 	if sleeps != 19 {
 		t.Errorf("probeKueueWebhookReadiness() sleeps = %d, want 19 (no sleep after 20th failed attempt)", sleeps)
+	}
+	if len(mockExec.Timeouts) != 21 {
+		t.Errorf("probeKueueWebhookReadiness() timed calls = %d, want 21 (20 applies + 1 cleanup delete)", len(mockExec.Timeouts))
+	}
+	for i, d := range mockExec.Timeouts {
+		if d != 30*time.Second {
+			t.Errorf("probeKueueWebhookReadiness() timeout[%d] = %v, want 30s", i, d)
+		}
 	}
 }

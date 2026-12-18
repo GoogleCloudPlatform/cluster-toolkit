@@ -2713,7 +2713,7 @@ func TestDocumentedIAMSetups(t *testing.T) {
 			}
 			required := requiredProfilePermissions(tt.usesCache)
 			resolve := &roleResolver{client: client}
-			got, err := bucketIAMShortfall(context.Background(), client, resolve, agent, "bkt", required,
+			got, err, _ := bucketIAMShortfall(context.Background(), client, resolve, agent, "bkt", required,
 				lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
 			if err != nil {
 				t.Fatalf("bucketIAMShortfall() unexpected error: %v", err)
@@ -2808,10 +2808,14 @@ func TestProjectLevelGrantSatisfiesBucketCheck(t *testing.T) {
 	}
 
 	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", agent)
-	if missing := missingPermissions(requiredProfilePermissions(true), grants()); len(missing) != 0 {
+	gotGrants, err := grants()
+	if err != nil {
+		t.Fatalf("lazyProjectGrants() unexpected error: %v", err)
+	}
+	if missing := missingPermissions(requiredProfilePermissions(true), gotGrants); len(missing) != 0 {
 		t.Errorf("lazyProjectGrants() left %v missing, want none", missing)
 	}
-	grants()
+	_, _ = grants()
 	if !reflect.DeepEqual(client.projectIAMRequests, []string{"proj"}) {
 		t.Errorf("projectIAMBindings calls = %v, want exactly one memoized call for \"proj\"", client.projectIAMRequests)
 	}
@@ -2823,13 +2827,36 @@ func TestProjectLevelGrantsFailOpen(t *testing.T) {
 
 	client := &fakePreflightClient{projectBindingsErr: fmt.Errorf("permission denied")}
 	grants := lazyProjectGrants(context.Background(), client, &roleResolver{client: client}, "proj", "agent@example.com")
-	if got := grants(); len(got) != 0 {
-		t.Errorf("lazyProjectGrants() = %v, want an empty set when the policy cannot be read", got)
+	if got, err := grants(); len(got) != 0 || err == nil {
+		t.Errorf("lazyProjectGrants() = (%v, %v), want empty map and non-nil error when the policy cannot be read", got, err)
 	}
 	restore()
 	_, warnOut := snap()
 	if !strings.Contains(warnOut, "could not read project IAM policy") {
 		t.Errorf("expected project IAM policy warning, got:\n%s", warnOut)
+	}
+}
+
+func TestBucketIAMWarning_ProjectIAMUnreadable(t *testing.T) {
+	const agent = "service-42@container-engine-robot.iam.gserviceaccount.com"
+	client := &fakePreflightClient{
+		number:             42,
+		bindings:           map[string][]iamBinding{"bkt": nil},
+		projectBindingsErr: fmt.Errorf("resourcemanager 403"),
+	}
+	resolve := &roleResolver{client: client}
+	msg := bucketIAMWarning(context.Background(), client, resolve, agent, "bkt", requiredProfilePermissions(false),
+		lazyProjectGrants(context.Background(), client, resolve, "proj", agent))
+	if msg == "" {
+		t.Fatalf("bucketIAMWarning() stayed silent, want qualified warning")
+	}
+	if strings.Contains(msg, "reads bucket-level and project-level bindings only") {
+		t.Errorf("bucketIAMWarning() falsely claimed project-level bindings were read:\n%s", msg)
+	}
+	for _, want := range []string{"Project-level IAM bindings could not be read", "resourcemanager 403", "bucket-level bindings only"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("bucketIAMWarning() = %q, want substring %q", msg, want)
+		}
 	}
 }
 

@@ -93,7 +93,7 @@ func (g *GKEOrchestrator) executeGKEAddonActions(clusterName string, decision k8
 	plan := decision.Plan
 	if decision.UpgradeKueue {
 		err := g.client.UpgradeKueue(decision)
-		g.resetOwnedClusterAPICaches()
+		g.clusterAPICaches = newClusterAPICaches()
 		if err != nil {
 			return err
 		}
@@ -255,8 +255,8 @@ func tolerationsCoverTaint(rawTolerations []interface{}, taint gkeTaint) bool {
 }
 
 func nodeSelectorMatchesPool(crName string, nodeSelector map[string]string, np *gkeJobNodePool) error {
-	if want := nodeSelector[nodePoolLabel]; want != "" && want != np.Name {
-		return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match the job's node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, nodePoolLabel, want, np.Name)
+	if want := nodeSelector[k8s.GKENodePoolLabel]; want != "" && want != np.Name {
+		return fmt.Errorf("CheckpointConfiguration %q targets %s=%q in spec.nodeSelector, which does not match the job's node pool %q; the multitier-driver DaemonSet will not run on the job's nodes", crName, k8s.GKENodePoolLabel, want, np.Name)
 	}
 	for k, v := range nodeSelector {
 		if actual, ok := np.Config.Labels[k]; ok && actual != v {
@@ -328,7 +328,7 @@ func (g *GKEOrchestrator) validateCheckpointConfigurationCompatibility(client dy
 	}
 
 	// The job can land on any candidate pool, so one pool the driver covers is enough.
-	pools := g.mtcCandidateNodePools(job.NodeConstraint[nodePoolLabel], machineType)
+	pools := g.mtcCandidateNodePools(job.NodeConstraint[k8s.GKENodePoolLabel], machineType)
 	if len(pools) == 0 {
 		if err := g.checkpointConfigCoversPool(crName, nodeSelector, tolerations, nil, machineType, job.ClusterLocation); err != nil {
 			return err

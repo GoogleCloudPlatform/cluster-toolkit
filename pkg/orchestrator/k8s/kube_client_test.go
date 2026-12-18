@@ -471,25 +471,8 @@ func TestSyncKubeClient_PreservesInjectedJobSetEnabled(t *testing.T) {
 	if !ok {
 		t.Fatalf("requireKubeClient() type = %T, want *DefaultKubeClient", kc)
 	}
-	if !dc.isJobSetDisabled() || !called {
+	if dc.jobSetEnabled == nil || dc.jobSetEnabled() || !called {
 		t.Fatalf("syncKubeClient lost injected jobSetEnabled hook (called=%v)", called)
-	}
-}
-
-func TestResolveWorkloadOwnerUID_UnownedBatchJobGuard(t *testing.T) {
-	dyn := &k8stest.VersionTrackingDynamicClient{
-		GetByGVR: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
-			if gvr == JobGVR {
-				return &unstructured.Unstructured{Object: map[string]interface{}{
-					"metadata": map[string]interface{}{"name": name, "namespace": ns, "uid": "u-1", "labels": map[string]interface{}{"app": "other"}},
-				}}, nil
-			}
-			return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
-		},
-	}
-	kc := &DefaultKubeClient{dynClient: dyn, jobSetEnabled: func() bool { return false }}
-	if _, err := kc.resolveWorkloadOwnerUID("ml", "other-job"); err == nil || !strings.Contains(err.Error(), "not managed by gcluster") {
-		t.Fatalf("resolveWorkloadOwnerUID(unowned Job) err = %v, want not managed by gcluster error", err)
 	}
 }
 

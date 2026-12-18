@@ -632,6 +632,12 @@ type Client struct {
 	SleepFunc             func(time.Duration)
 	// CustomTemplatesPath is the --gke-custom-templates-path directory overriding the embedded templates.
 	CustomTemplatesPath string
+	warnedInvalidEnv    sync.Map
+}
+
+type invalidEnvWarningKey struct {
+	key string
+	raw string
 }
 
 // NamespaceGVR defines the GroupVersionResource for core Kubernetes Namespace resources.

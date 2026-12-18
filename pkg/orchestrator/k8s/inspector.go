@@ -261,7 +261,7 @@ func inspectNodeGroup(labels map[string]string) string {
 	for _, key := range []string{
 		GKENodePoolLabel,
 		corev1.LabelInstanceTypeStable,
-		"beta.kubernetes.io/instance-type",
+		corev1.LabelInstanceType,
 	} {
 		if val := strings.TrimSpace(labels[key]); val != "" {
 			return val

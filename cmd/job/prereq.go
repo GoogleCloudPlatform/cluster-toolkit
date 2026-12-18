@@ -25,6 +25,7 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -71,9 +72,11 @@ func (f *filePrereqStore) save(state prereqState) {
 		return
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		logging.Error("Failed to write prerequisite state to %s: %v", filePath, err)
+		return
 	}
+	_ = os.Chmod(filePath, 0600)
 }
 
 var store prereqStore = &filePrereqStore{}
@@ -246,6 +249,20 @@ func checkK8sDependencies(state *prereqState, missing *[]missingPrereq) {
 	}
 }
 
+var (
+	prereqHTTP403Pattern = regexp.MustCompile(`(?:^|[\s(:=])403(?:$|[\s),.:;}])`)
+	prereqUnauthMarkers  = []string{
+		"do not currently have an active account",
+		"not logged in",
+		"no active account",
+		"reauthentication",
+		"invalid_grant",
+		"refreshing your current auth tokens",
+		"no service account scopes",
+		"could not fetch an oauth2 token",
+	}
+)
+
 // isPermissionDeniedError checks if the error indicates a 403 / permission denied response.
 func isPermissionDeniedError(stderr string, projectID string) bool {
 	safeStderr := stderr
@@ -253,12 +270,15 @@ func isPermissionDeniedError(stderr string, projectID string) bool {
 		safeStderr = strings.ReplaceAll(stderr, projectID, "")
 	}
 	lower := strings.ToLower(safeStderr)
+	if strings.Contains(lower, "/computemetadata/") || k8s.ContainsAnyMarker(lower, prereqUnauthMarkers) {
+		return false
+	}
 	return strings.Contains(lower, "permission_denied") ||
 		strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "forbidden") ||
 		strings.Contains(lower, "not authorized") ||
 		strings.Contains(lower, "access denied") ||
-		strings.Contains(lower, "403")
+		prereqHTTP403Pattern.MatchString(lower)
 }
 
 // ensureProjectExists checks if the project exists and is accessible.

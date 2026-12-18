@@ -7015,9 +7015,9 @@ func TestFractionalCPUJobManifest_NodeSelectorPinning(t *testing.T) {
 			machineType:     "n2d-standard-64",
 			cpuReq:          "8",
 			napProvisioning: "spot",
-			constraints:     map[string]string{nodePoolLabel: "cpu-np"},
+			constraints:     map[string]string{k8s.GKENodePoolLabel: "cpu-np"},
 			wantSelector: map[string]string{
-				nodePoolLabel:                       "cpu-np",
+				k8s.GKENodePoolLabel:                "cpu-np",
 				"cloud.google.com/gke-provisioning": "spot",
 			},
 		},
@@ -7443,7 +7443,7 @@ func TestFractionalCPUJobManifest_HeadPoolAvoidance(t *testing.T) {
 			}
 			terms := podSpec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
 			wantExpr := []corev1.NodeSelectorRequirement{
-				{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: tc.wantNotIn},
+				{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: tc.wantNotIn},
 				{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 				{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 			}
@@ -7546,7 +7546,7 @@ func TestFractionalCPUJobManifest_EndToEndPipeline(t *testing.T) {
 	jobAnn, jobPodSpec := parseMainPodSpecForTest(t, jobManifest)
 	assertFractionalCPUPodSpec(t, "Tier-3 Job", jobAnn, jobPodSpec, wantReqs, wantSel)
 	wantExpr := []corev1.NodeSelectorRequirement{
-		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
+		{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
 		{Key: k8s.GKEAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: k8s.GKETPUAcceleratorLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
 	}

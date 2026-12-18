@@ -741,4 +741,14 @@ func TestHandleGCloudDescribeExecOrAuthErr_MetadataServer403(t *testing.T) {
 			t.Fatalf("err = %v, want roles/container.viewer permission error", err)
 		}
 	})
+
+	t.Run("cluster or project named tpu-403 returning 404 is not misclassified as Permission Denied", func(t *testing.T) {
+		notFound403Name := shell.CommandResult{
+			ExitCode: 1,
+			Stderr:   "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/tpu-403/locations/us-central1-a/clusters/tpu-403.",
+		}
+		if err := handleGCloudDescribeExecOrAuthErr(notFound403Name, "tpu-403", "'us-central1-a'", "tpu-403", nil); err != nil {
+			t.Fatalf("handleGCloudDescribeExecOrAuthErr(404 for tpu-403) = %v, want nil (not Permission Denied)", err)
+		}
+	})
 }

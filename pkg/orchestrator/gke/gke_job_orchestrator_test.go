@@ -44,7 +44,7 @@ import (
 
 func (g *GKEOrchestrator) setDynamicClient(c dynamic.Interface) {
 	g.client.SetDynamicClient(c)
-	g.resetOwnedClusterAPICaches()
+	g.clusterAPICaches = newClusterAPICaches()
 }
 
 func setupMockMachineConfig(t *testing.T) {
@@ -272,7 +272,7 @@ func testResourceFlavorObject(name, accelLabel, topology string) unstructured.Un
 		nodeLabels["cloud.google.com/gke-tpu-accelerator"] = accelLabel
 	}
 	if topology != "" {
-		nodeLabels[tpuTopologyLabel] = topology
+		nodeLabels[k8s.GKETPUTopologyLabel] = topology
 	}
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kueue.x-k8s.io/v1beta2",
@@ -288,7 +288,7 @@ func testTPUNodeObject(name, accelLabel, topology string) unstructured.Unstructu
 		lbls["cloud.google.com/gke-tpu-accelerator"] = accelLabel
 	}
 	if topology != "" {
-		lbls[tpuTopologyLabel] = topology
+		lbls[k8s.GKETPUTopologyLabel] = topology
 	}
 	return unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
@@ -3222,6 +3222,9 @@ func TestSubmissionSessionReset_ClearsAllSessionCaches(t *testing.T) {
 	}
 	if orc.client.Addons != (k8s.AddonPlan{}) || orc.client.Inventory != nil {
 		t.Errorf("resetSubmissionSession left Addons = %+v, Inventory = %v, want both cleared", orc.client.Addons, orc.client.Inventory)
+	}
+	if cq, err := orc.client.LookupLocalQueueClusterQueue("lq-1", "default"); err == nil {
+		t.Errorf("resetSubmissionSession left LocalQueueClusterQueue cached = %q, want cleared", cq)
 	}
 }
 

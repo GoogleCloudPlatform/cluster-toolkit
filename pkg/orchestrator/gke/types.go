@@ -35,13 +35,9 @@ import (
 )
 
 const (
-	// tpuTopologyLabel is the GKE label for TPU topology.
-	tpuTopologyLabel = k8s.GKETPUTopologyLabel
 	// tpuSliceLabelPrefix and tpuPartitionLabelPrefix identify GKE TPU slice and TPU 7x partition topology labels.
 	tpuSliceLabelPrefix     = "cloud.google.com/gke-tpu-slice-"
 	tpuPartitionLabelPrefix = "cloud.google.com/gke-tpu-partition-"
-	// nodePoolLabel is the GKE label for the node pool name.
-	nodePoolLabel = k8s.GKENodePoolLabel
 	// placementPolicyNameLabel selects nodes carrying a named GCE compact placement or workload policy.
 	placementPolicyNameLabel = "cloud.google.com/placement-policy-name"
 	// placementGroupLabel is the GKE-managed compact placement group identifier used by NAP.

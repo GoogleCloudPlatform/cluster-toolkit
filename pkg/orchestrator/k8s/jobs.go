@@ -23,6 +23,7 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/shell"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -375,12 +376,9 @@ func isJobSetOwnedJob(obj *unstructured.Unstructured) bool {
 	if _, hasJS := obj.GetLabels()[JobSetNameLabel]; hasJS {
 		return true
 	}
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.Kind == "JobSet" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(obj.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+		return ref.Kind == "JobSet"
+	})
 }
 
 func parseBatchJobStatus(obj map[string]interface{}) (string, string) {
@@ -528,7 +526,7 @@ func parseJobSetInfo(stdout string) jobSetInfo {
 	for line := range strings.SplitSeq(rest, "\n") {
 		countsPart, containersPart, _ := strings.Cut(line, "\t")
 		pods := 1
-		for _, f := range strings.Fields(countsPart) {
+		for f := range strings.FieldsSeq(countsPart) {
 			if n, err := strconv.Atoi(f); err == nil && n >= 0 {
 				pods *= n
 			}

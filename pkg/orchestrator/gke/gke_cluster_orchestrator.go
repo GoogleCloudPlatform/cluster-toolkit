@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"strings"
 
@@ -59,10 +60,12 @@ func (g *GKEOrchestrator) GetClusterInfo(name string, opts orchestrator.ListOpti
 }
 
 func (g *GKEOrchestrator) runGCloudDescribeClusterYAML(clusterName, location, projectID string) shell.CommandResult {
-	return g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe", clusterName,
+	return g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "container", "clusters", "describe",
 		"--location="+location,
-		"--project", projectID,
-		"--format=yaml")
+		"--project="+projectID,
+		"--format=yaml",
+		"--",
+		clusterName)
 }
 
 // DescribeEnvironment details the specific environment exhaustively.
@@ -107,9 +110,9 @@ func (g *GKEOrchestrator) ListVolumes(opts orchestrator.ListOptions) ([]orchestr
 		return nil, err
 	}
 	// Query PVCs with the managed role label
-	result := g.client.Kubectl("get", "pvc", "--all-namespaces", "-l", "ghpc_role=file-system", "-o", "json")
+	result := g.client.KubectlWithTimeout(shell.DefaultCloudAPITimeout, "get", "pvc", "--all-namespaces", "-l", "ghpc_role=file-system", "-o", "json", k8s.KubectlReadTimeout)
 	if result.ExitCode != 0 {
-		return nil, fmt.Errorf("kubectl get pvc failed: %s", result.Stderr)
+		return nil, fmt.Errorf("kubectl get pvc failed: %s", shell.CmdErrorText(result))
 	}
 
 	var pvcList corev1.PersistentVolumeClaimList

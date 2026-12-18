@@ -108,6 +108,7 @@ var (
 		"could not fetch an oauth2 token",
 	}
 
+	gcloudHTTP403Pattern            = regexp.MustCompile(`(?:^|[\s(:=])403(?:$|[\s),.:;}])`)
 	gcloudHTTP404Pattern            = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
 	gcloudHTTP409Pattern            = regexp.MustCompile(`(?:^|[\s(:=])409(?:$|[\s),.:;}])`)
 	gcloudMetadataAuthStatusPattern = regexp.MustCompile(`(?:^|[\s(:=])(?:401|403|404)(?:$|[\s),.:;}])`)
@@ -521,6 +522,14 @@ func isGCloudNotFound(stderr string) bool {
 	return gcloudHTTP404Pattern.MatchString(stderr) || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
 }
 
+func isGCloudForbidden(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+		return false
+	}
+	return isPermissionDenied(stderr) || gcloudHTTP403Pattern.MatchString(stderr)
+}
+
 func isGCloudAlreadyExists(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
@@ -535,7 +544,7 @@ func formatInProcessFallbackCause(err error) string {
 	}
 	var statusErr *gkeAPIStatusError
 	if errors.As(err, &statusErr) {
-		return statusErr.Error()
+		return shell.SanitizeErrorText(statusErr.Error())
 	}
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
@@ -548,12 +557,12 @@ func formatInProcessFallbackCause(err error) string {
 				parts = append(parts, s)
 			}
 		}
-		return strings.Join(parts, "; ")
+		return shell.SanitizeErrorText(strings.Join(parts, "; "))
 	}
 	if errors.Is(err, errGKEAPIFallbackToGCloud) {
 		return ""
 	}
-	return strings.TrimSpace(err.Error())
+	return shell.SanitizeErrorText(strings.TrimSpace(err.Error()))
 }
 
 // isGCloudExecUnavailable reports whether gcloud failed to spawn (excluding timeouts and signal-killed

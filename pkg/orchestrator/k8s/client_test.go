@@ -481,9 +481,13 @@ func TestClient_IsEnvTruthyWarnsOnInvalidValue(t *testing.T) {
 	if c.IsEnvTruthy("TYPO") {
 		t.Errorf("IsEnvTruthy(TYPO) = true, want false")
 	}
+	if c.IsEnvTruthy("TYPO") {
+		t.Errorf("second IsEnvTruthy(TYPO) = true, want false")
+	}
 	restore()
 	_, warnOut = snap()
-	if !strings.Contains(warnOut, `unrecognized boolean value "tru" for TYPO`) {
-		t.Errorf("expected warning for TYPO, got:\n%s", warnOut)
+	const wantWarn = `unrecognized boolean value "tru" for TYPO`
+	if got := strings.Count(warnOut, wantWarn); got != 1 {
+		t.Errorf("expected %q to be logged once, got %d times in:\n%s", wantWarn, got, warnOut)
 	}
 }

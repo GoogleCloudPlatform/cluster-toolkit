@@ -1272,10 +1272,10 @@ func detectMachineCategory(mType string) string {
 		return "GPU"
 	}
 
-	for _, p := range mappings.CpuMachineFamilies {
-		if strings.HasPrefix(mType, p) {
-			return "CPU"
-		}
+	if slices.ContainsFunc(mappings.CpuMachineFamilies, func(p string) bool {
+		return strings.HasPrefix(mType, p)
+	}) {
+		return "CPU"
 	}
 
 	if isCPUFallback(mType) {

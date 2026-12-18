@@ -37,21 +37,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func (g *GKEOrchestrator) fetchMachineCapacity(machineType, zone string) (int, error) {
-	cap, err := g.fetchMachineCapabilities(machineType, zone)
-	if err != nil {
-		return 0, err
-	}
-
-	if len(cap.Accelerators) > 0 {
-		return cap.Accelerators[0].Count, nil
-	}
-	if cap.GuestCpus > 0 {
-		return g.getEffectiveCPUs(machineType, cap.GuestCpus), nil
-	}
-	return 0, fmt.Errorf("no accelerators or guestCpus found for machine type %s in zone %s", machineType, zone)
-}
-
 // getZonesForMachineType finds all candidate zones hosting the specified machineType in the cluster's node pools.
 func (g *GKEOrchestrator) getZonesForMachineType(machineType string) []string {
 	if strings.TrimSpace(machineType) == "" {
@@ -391,18 +376,27 @@ func matchesAnyNodePool(name string, nodePools []string) bool {
 	})
 }
 
-// attachedPoolAccelerator resolves the attached accelerator type and per-node count from
-// cluster node pool metadata when a job targets an attached-GPU pool (e.g. n1-standard-8 + nvidia-tesla-t4).
-// When nodePools is non-empty, only those named pools are considered. Among matching pools, active pools
-// (node count > 0) are preferred over zero-node pools.
-func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string, nodePools []string) (string, int, bool) {
-	filterMachine := machineType
+func attachedPoolMachineFilter(computeType, machineType string, nodePools []string) string {
 	if len(nodePools) > 0 && strings.TrimSpace(computeType) != "" &&
 		!strings.EqualFold(strings.TrimSpace(computeType), strings.TrimSpace(machineType)) {
-		filterMachine = ""
+		return ""
 	}
-	var fallbackType string
-	var fallbackCount int
+	return machineType
+}
+
+func shouldReplacePoolAccelerator(bestCount, count int) bool {
+	return bestCount == 0 || count < bestCount
+}
+
+// attachedPoolAccelerator resolves the attached accelerator type, host machine type, and compatible
+// minimum per-node count from cluster node pool metadata when a job targets an attached-GPU pool
+// (e.g. n1-standard-8 + nvidia-tesla-t4). When nodePools is non-empty, only those named pools are
+// considered. Among matching pools, active pools (node count > 0) are preferred over zero-node pools,
+// and the minimum per-node count is chosen so pods remain schedulable across all matching pools.
+func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType string, nodePools []string) (string, string, int, bool) {
+	filterMachine := attachedPoolMachineFilter(computeType, machineType, nodePools)
+	var activeType, activeMachine, fallbackType, fallbackMachine string
+	var activeCount, fallbackCount int
 	for _, np := range g.clusterDesc.NodePools {
 		if !matchesAnyNodePool(np.Name, nodePools) {
 			continue
@@ -412,16 +406,22 @@ func (g *GKEOrchestrator) attachedPoolAccelerator(computeType, machineType strin
 			continue
 		}
 		if g.getNodeCount(np) > 0 {
-			return accType, count, true
+			if shouldReplacePoolAccelerator(activeCount, count) {
+				activeType, activeMachine, activeCount = accType, np.Config.MachineType, count
+			}
+			continue
 		}
-		if fallbackType == "" {
-			fallbackType, fallbackCount = accType, count
+		if shouldReplacePoolAccelerator(fallbackCount, count) {
+			fallbackType, fallbackMachine, fallbackCount = accType, np.Config.MachineType, count
 		}
 	}
-	if fallbackType != "" {
-		return fallbackType, fallbackCount, true
+	if activeCount > 0 {
+		return activeType, activeMachine, activeCount, true
 	}
-	return "", 0, false
+	if fallbackCount > 0 {
+		return fallbackType, fallbackMachine, fallbackCount, true
+	}
+	return "", "", 0, false
 }
 
 func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions, mapped string) (int, string, error) {
@@ -432,7 +432,7 @@ func (g *GKEOrchestrator) resolveAcceleratorLimitCount(opts k8s.ManifestOptions,
 	if len(cap.Accelerators) > 0 {
 		return cap.Accelerators[0].Count, mapped, nil
 	}
-	if attachedType, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType, pinnedNodePools(opts.NodeConstraint)); ok {
+	if attachedType, _, attachedCount, ok := g.attachedPoolAccelerator(opts.ComputeType, opts.MachineType, pinnedNodePools(opts.NodeConstraint)); ok {
 		lowerMapped := strings.ToLower(mapped)
 		if !strings.Contains(lowerMapped, "nvidia") && !strings.Contains(lowerMapped, "tpu") {
 			mapped = attachedType
@@ -686,13 +686,22 @@ func (g *GKEOrchestrator) resolveGPUPlacementPolicy(job *orchestrator.JobDefinit
 	return nil
 }
 
+func (g *GKEOrchestrator) resolveMachineTypeForJob(job *orchestrator.JobDefinition) (string, error) {
+	if pools := pinnedNodePools(job.NodeConstraint); len(pools) > 0 {
+		if _, pinnedMT, _, ok := g.attachedPoolAccelerator(job.ComputeType, "", pools); ok && pinnedMT != "" {
+			return pinnedMT, nil
+		}
+	}
+	hasComputeClass := strings.TrimSpace(job.NodeConstraint[k8s.ComputeClassLabel]) != ""
+	return g.resolveJobMachineType(job.ComputeType, job.GKENAPProvisioning, job.GKENAPReservation, hasComputeClass)
+}
+
 func (g *GKEOrchestrator) resolveHardwareRequirements(job *orchestrator.JobDefinition) (profile k8s.JobProfile, isDynamicSlicing bool, isStaticSlicing bool, err error) {
 	if job.ComputeType == "" {
 		return k8s.JobProfile{}, false, false, nil
 	}
 
-	hasComputeClass := strings.TrimSpace(job.NodeConstraint[k8s.ComputeClassLabel]) != ""
-	machineName, err := g.resolveJobMachineType(job.ComputeType, job.GKENAPProvisioning, job.GKENAPReservation, hasComputeClass)
+	machineName, err := g.resolveMachineTypeForJob(job)
 	if err != nil {
 		return k8s.JobProfile{}, false, false, err
 	}
@@ -937,10 +946,14 @@ func (g *GKEOrchestrator) dynamicallyCalculateNodesPerSlice(job *orchestrator.Jo
 		return fmt.Errorf("could not resolve TPU topology for the provided machine type: %q", job.MachineType)
 	}
 	machineType := job.MachineType
-	accelsPerVM, err := g.fetchMachineCapacity(machineType, job.ClusterLocation)
+	var accelsPerVM int
+	cap, err := g.fetchMachineCapabilities(machineType, job.ClusterLocation)
 	if err != nil {
 		logging.Warn("Failed to fetch machine capacity for %s: %v. Falling back to static defaults.", machineType, err)
-		accelsPerVM = 0 // Fallback to static logic in CalculateAcceleratorNodes
+	} else if len(cap.Accelerators) > 0 {
+		accelsPerVM = cap.Accelerators[0].Count
+	} else {
+		logging.Warn("Machine capabilities for %s reported no accelerators. Falling back to static defaults.", machineType)
 	}
 	nodes, err := hardware.CalculateAcceleratorNodes(machineType, job.Topology, accelsPerVM)
 	if err != nil {
@@ -1035,7 +1048,7 @@ func calculateChipsFromTopology(topology string) int {
 		return 0
 	}
 	chips := 1
-	for _, p := range strings.Split(base, "x") {
+	for p := range strings.SplitSeq(base, "x") {
 		n, err := strconv.Atoi(p)
 		if err != nil || n <= 0 {
 			return 0
@@ -1175,7 +1188,7 @@ func (g *GKEOrchestrator) queryResourceFlavorTopologies(kc k8s.KubeClient, accel
 		if accelLabel != "" && !strings.EqualFold(strings.TrimSpace(rfAccel), accelLabel) {
 			continue
 		}
-		if topo, _, _ := unstructured.NestedString(item.Object, "spec", "nodeLabels", tpuTopologyLabel); strings.TrimSpace(topo) != "" {
+		if topo, _, _ := unstructured.NestedString(item.Object, "spec", "nodeLabels", k8s.GKETPUTopologyLabel); strings.TrimSpace(topo) != "" {
 			topos = append(topos, strings.TrimSpace(topo))
 		} else {
 			hasUnpinned = true
@@ -1230,7 +1243,7 @@ func (g *GKEOrchestrator) queryDiscoveredTopologies(accelLabel string, machineTy
 			logging.Warn("Insufficient RBAC permissions to query Nodes for topology (403 Forbidden); falling back to node pool metadata topologies.")
 		} else {
 			for _, n := range nodes {
-				if topo := strings.TrimSpace(n.GetLabels()[tpuTopologyLabel]); topo != "" {
+				if topo := strings.TrimSpace(n.GetLabels()[k8s.GKETPUTopologyLabel]); topo != "" {
 					discovered = append(discovered, topo)
 				}
 			}

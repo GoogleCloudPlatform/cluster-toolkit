@@ -587,4 +587,18 @@ func (s *MySuite) TestCmdErrorText(c *C) {
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("boom")}), Equals, "boom")
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "permission denied", Err: errors.New("boom")}), Equals, "permission denied")
 	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "  \n\t ", Err: errors.New("boom")}), Equals, "boom")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Stderr: "Authorization: Bearer tok-secret-value-123456 failed"}), Equals, "Authorization: Bearer [REDACTED] failed")
+	c.Assert(CmdErrorText(CommandResult{ExitCode: 1, Err: errors.New("token Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 rejected")}), Equals, "token Bearer [REDACTED] rejected")
+}
+
+func (s *MySuite) TestSanitizeErrorText_TruncatesAtUTF8Boundary(c *C) {
+	c.Assert(SanitizeErrorText("Authorization: bearer shorttok"), Equals, "Authorization: bearer [REDACTED]")
+	c.Assert(SanitizeErrorText("bearer tok-abcdefghijklmnopqrstuvwxyz"), Equals, "bearer [REDACTED]")
+	// 3-byte UTF-8 rune repeated past the 4 KiB cap must trim cleanly on a rune boundary.
+	long := strings.Repeat("é", maxSanitizedErrorBytes)
+	got := SanitizeErrorText(long)
+	c.Assert(strings.HasSuffix(got, "... (truncated)"), Equals, true)
+	prefix := strings.TrimSuffix(got, "... (truncated)")
+	c.Assert(len(prefix) <= maxSanitizedErrorBytes, Equals, true)
+	c.Assert(len(prefix)%len("é"), Equals, 0)
 }

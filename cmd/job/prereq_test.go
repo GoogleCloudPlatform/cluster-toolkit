@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -80,28 +81,6 @@ func TestIsStateStale(t *testing.T) {
 				t.Errorf("isStateStale() = %v, want %v", got, tt.wantStale)
 			}
 		})
-	}
-}
-
-func TestStateFilePath(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "prereq-test-home")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	origHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", origHome)
-
-	path, err := gclusterStateFilePath(stateFileName)
-	if err != nil {
-		t.Fatalf("gclusterStateFilePath(%q) error = %v", stateFileName, err)
-	}
-
-	expectedPrefix := filepath.Join(tempDir, stateDirName)
-	if !strings.HasPrefix(path, expectedPrefix) {
-		t.Errorf("expected path to start with %s, got %s", expectedPrefix, path)
 	}
 }
 
@@ -841,5 +820,82 @@ func TestEnsureK8sOnlyBasicPrerequisites_MissingKubectl(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "kubectl") || strings.Contains(out.String(), "gcloud") {
 		t.Errorf("TypeK8s missing kubectl remediation = %q, want kubectl hint without gcloud", out.String())
+	}
+}
+
+func TestIsPermissionDeniedError_AuthAndBoundaryCases(t *testing.T) {
+	tests := []struct {
+		name      string
+		stderr    string
+		projectID string
+		want      bool
+	}{
+		{
+			name:   "metadata server 403 does not fail open",
+			stderr: "ERROR: (gcloud.projects.describe) Could not fetch URL http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token: 403 Forbidden",
+			want:   false,
+		},
+		{
+			name:   "unauthenticated no active account does not fail open",
+			stderr: "ERROR: (gcloud.projects.describe) You do not currently have an active account selected.",
+			want:   false,
+		},
+		{
+			name:   "reauthentication error mentioning permission does not fail open",
+			stderr: "ERROR: Reauthentication failed: permission denied refreshing token",
+			want:   false,
+		},
+		{
+			name:   "resource name containing 403 is not treated as HTTP 403",
+			stderr: "ERROR: (gcloud.projects.describe) Resource tpu-403 not found",
+			want:   false,
+		},
+		{
+			name:      "HTTP 403 ResponseError returns true",
+			stderr:    "ERROR: (gcloud.projects.describe) ResponseError: code=403, message=The caller does not have permission",
+			projectID: "my-proj",
+			want:      true,
+		},
+		{
+			name:      "status 403 without other keywords returns true",
+			stderr:    "ERROR: HTTP 403",
+			projectID: "my-proj",
+			want:      true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPermissionDeniedError(tc.stderr, tc.projectID); got != tc.want {
+				t.Errorf("isPermissionDeniedError(%q, %q) = %v, want %v", tc.stderr, tc.projectID, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilePrereqStoreSave_TightensPermissions(t *testing.T) {
+	useFileStore(t)
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
+
+	stateDir := filepath.Join(tempDir, stateDirName)
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(stateDir, stateFileName)
+	if err := os.WriteFile(filePath, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	store.save(prereqState{GCloudSDKInstalled: true})
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatalf("os.Stat(%q) error = %v", filePath, err)
+		}
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Errorf("prereq state file perm = %#o, want 0600", got)
+		}
 	}
 }

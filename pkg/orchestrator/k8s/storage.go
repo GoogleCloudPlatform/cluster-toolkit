@@ -529,14 +529,11 @@ func splitGCSSource(src string) (bucket string, subPath string, err error) {
 	if trimmed == "" {
 		return "", "", fmt.Errorf("invalid GCS mount %q: bucket name is missing. Expected format: gs://<bucket>[/<path>]", src)
 	}
-	parts := strings.SplitN(trimmed, "/", 2)
-	bucket = parts[0]
+	bucket, rest, _ := strings.Cut(trimmed, "/")
 	if !gcsBucketNamePattern.MatchString(bucket) {
 		return "", "", fmt.Errorf("invalid GCS bucket name %q in mount %q", bucket, src)
 	}
-	if len(parts) > 1 {
-		subPath = strings.Trim(parts[1], "/")
-	}
+	subPath = strings.Trim(rest, "/")
 	return bucket, subPath, nil
 }
 

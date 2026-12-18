@@ -271,7 +271,7 @@ func (g *GKEOrchestrator) renderResourceFlavor(name string, nodeLabels map[strin
 		filteredLabels := make(map[string]string)
 		// Omit instance-specific slice and topology labels to keep ResourceFlavor generic across TPU node pools.
 		for k, v := range nodeLabels {
-			if k != tpuTopologyLabel &&
+			if k != k8s.GKETPUTopologyLabel &&
 				!strings.HasPrefix(k, tpuSliceLabelPrefix) &&
 				!strings.HasPrefix(k, tpuPartitionLabelPrefix) {
 				filteredLabels[k] = v
@@ -384,7 +384,7 @@ func (g *GKEOrchestrator) getNAPNominalQuota(resName, fname string) (interface{}
 		return nil, false
 	}
 	lookupKey := resName
-	if resName == k8s.ResourceNVIDIAGPU || resName == k8s.ResourceGoogleTPU {
+	if isAcceleratorResourceName(resName) {
 		specificKey := strings.TrimPrefix(fname, "flavor-")
 		if _, ok := g.napLimits[specificKey]; ok {
 			lookupKey = specificKey
@@ -476,7 +476,7 @@ func (g *GKEOrchestrator) renderClusterQueue(name string) ([]byte, error) {
 	}
 
 	cqMap := map[string]interface{}{
-		"apiVersion": "kueue.x-k8s.io/" + k8s.KueueAPIVersion,
+		"apiVersion": k8s.KueueAPIGroup + "/" + k8s.KueueAPIVersion,
 		"kind":       "ClusterQueue",
 		"metadata": map[string]interface{}{
 			"name": name,

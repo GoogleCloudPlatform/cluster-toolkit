@@ -750,4 +750,14 @@ func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
 	if got := formatInProcessFallbackCause(wrapped); got != "oauth2: token expired" {
 		t.Errorf("wrapped joined = %q, want %q", got, "oauth2: token expired")
 	}
+
+	secretErr := &gkeAPIStatusError{StatusCode: http.StatusUnauthorized, Message: "Authorization: Bearer tok-super-secret-value-123456"}
+	if got := formatInProcessFallbackCause(secretErr); strings.Contains(got, "tok-super-secret") || !strings.Contains(got, "[REDACTED]") {
+		t.Errorf("formatInProcessFallbackCause(bearer) = %q, want redacted token", got)
+	}
+
+	hugeErr := errors.New(strings.Repeat("x", 8192))
+	if got := formatInProcessFallbackCause(hugeErr); !strings.HasSuffix(got, "... (truncated)") || len(got) > 4200 {
+		t.Errorf("formatInProcessFallbackCause(huge) len=%d suffix=%q, want truncated <= 4200 bytes", len(got), got[max(0, len(got)-20):])
+	}
 }

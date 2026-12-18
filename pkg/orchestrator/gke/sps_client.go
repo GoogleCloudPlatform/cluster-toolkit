@@ -90,7 +90,7 @@ func parseSPSClientTarget(name string, data []byte) (spsInstance, error) {
 }
 
 func parseSPSClientTargetHead(name string, pod *spsPodSpecView, inst *spsInstance) error {
-	inst.HeadNodePool = pod.NodeSelector[nodePoolLabel]
+	inst.HeadNodePool = pod.NodeSelector[k8s.GKENodePoolLabel]
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		switch {
 		case c.Name == "pathways-rm":

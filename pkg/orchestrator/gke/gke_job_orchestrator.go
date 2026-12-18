@@ -51,12 +51,12 @@ func (g *GKEOrchestrator) SetExecutor(e k8s.Executor) {
 
 func (g *GKEOrchestrator) SetKubeClient(c k8s.KubeClient) {
 	g.client.SetKubeClient(c)
-	g.resetOwnedClusterAPICaches()
+	g.clusterAPICaches = newClusterAPICaches()
 }
 
 func (g *GKEOrchestrator) resetClusterContextCaches() {
 	g.client.ResetContextCaches()
-	g.resetOwnedClusterAPICaches()
+	g.clusterAPICaches = newClusterAPICaches()
 	g.resourcePolicyCache = make(map[string]resourcePolicyCacheEntry)
 }
 
@@ -69,12 +69,6 @@ func (g *GKEOrchestrator) storageManager() *k8s.StorageManager {
 		return g.sm
 	}
 	return g.newStorageManager()
-}
-
-// resetOwnedClusterAPICaches clears the cluster- and context-scoped API discovery and read caches GKEOrchestrator
-// owns, without disturbing submission-wide add-on plans.
-func (g *GKEOrchestrator) resetOwnedClusterAPICaches() {
-	g.clusterAPICaches = newClusterAPICaches()
 }
 
 func sameClusterTarget(stored, want string) bool {

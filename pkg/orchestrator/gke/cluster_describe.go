@@ -161,7 +161,7 @@ func handleGCloudDescribeExecOrAuthErr(res shell.CommandResult, clusterName, loc
 			}
 			return formatGCloudUnauthErr(clusterName, res.Stderr, inProcessErr)
 		}
-		if isPermissionDenied(res.Stderr) || strings.Contains(res.Stderr, "403") {
+		if isGCloudForbidden(res.Stderr) {
 			return clusterDescribePermissionErr(clusterName, projectID)
 		}
 	}

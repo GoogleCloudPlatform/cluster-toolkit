@@ -565,7 +565,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	}
 	exprs := aff.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
 	wantExprs := []corev1.NodeSelectorRequirement{
-		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool", "cpu-np"}},
+		{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool", "cpu-np"}},
 		{Key: "cloud.google.com/gke-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
@@ -582,7 +582,7 @@ func TestGetNodeSelectorAndAffinity_CPUPinningAndExclusions(t *testing.T) {
 	}
 	gpuExprs := affWithUserGPU.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
 	wantGPUExprs := []corev1.NodeSelectorRequirement{
-		{Key: nodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
+		{Key: k8s.GKENodePoolLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"default-pool"}},
 		{Key: "cloud.google.com/gke-tpu-accelerator", Operator: corev1.NodeSelectorOpDoesNotExist},
 	}
 	if !reflect.DeepEqual(gpuExprs, wantGPUExprs) {

@@ -1759,3 +1759,90 @@ func TestKeepPortForwardAliveWith_InitialHealthyRun(t *testing.T) {
 		t.Errorf("restarts = %d, want 2", restarts)
 	}
 }
+
+func TestKeepPortForwardAliveWith_SleepAndStartNextErrors(t *testing.T) {
+	t.Run("sleepFn error stops loop without calling startNext", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var sleepCalls []time.Duration
+		startCalled := false
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				startCalled = true
+				return nil, nil
+			},
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleepCalls = append(sleepCalls, d)
+				return context.Canceled
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    500 * time.Millisecond,
+			maxBackoff:        10 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		if !slices.Equal(sleepCalls, []time.Duration{500 * time.Millisecond}) {
+			t.Errorf("sleepCalls = %v, want [500ms]", sleepCalls)
+		}
+		if startCalled {
+			t.Errorf("startNext must not be called when sleepFn returns an error")
+		}
+	})
+
+	t.Run("startNext error with active context logs warning and stops", func(t *testing.T) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		var sleepCalls []time.Duration
+		keepPortForwardAliveWith(context.Background(), portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				return nil, errors.New("bind: address already in use")
+			},
+			sleepFn: func(_ context.Context, d time.Duration) error {
+				sleepCalls = append(sleepCalls, d)
+				return nil
+			},
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    250 * time.Millisecond,
+			maxBackoff:        2 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		restore()
+		_, warnOut := snap()
+		if !slices.Equal(sleepCalls, []time.Duration{250 * time.Millisecond}) {
+			t.Errorf("sleepCalls = %v, want [250ms]", sleepCalls)
+		}
+		if !strings.Contains(warnOut, "failed to restart kubectl port-forward: bind: address already in use") {
+			t.Errorf("expected restart failure warning, got:\n%s", warnOut)
+		}
+	})
+
+	t.Run("startNext error with cancelled context exits quietly", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		snap, restore := logging.CaptureForTesting(t)
+		defer restore()
+
+		keepPortForwardAliveWith(ctx, portForwardRestartConfig{
+			waitCurrent: func() error { now = now.Add(10 * time.Millisecond); return errors.New("exit 1") },
+			startNext: func(context.Context) (func() error, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+			sleepFn:           func(context.Context, time.Duration) error { return nil },
+			nowFn:             func() time.Time { return now },
+			initialBackoff:    250 * time.Millisecond,
+			maxBackoff:        2 * time.Second,
+			healthyWindow:     5 * time.Second,
+			maxConsecFailures: 5,
+		})
+		restore()
+		_, warnOut := snap()
+		if strings.Contains(warnOut, "failed to restart kubectl port-forward") {
+			t.Errorf("cancelled context must not log restart failure warning, got:\n%s", warnOut)
+		}
+	})
+}

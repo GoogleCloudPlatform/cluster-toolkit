@@ -19,6 +19,7 @@ import (
 	"errors"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 	"strings"
 	"testing"
@@ -123,7 +124,7 @@ func TestGetClusterInfo_RegionalFallbackAndTimeout(t *testing.T) {
 
 func TestDescribeEnvironment(t *testing.T) {
 	mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-		"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project": {
+		"gcloud container clusters describe --location=us-central1-a --project=test-project --format=yaml -- cluster-1": {
 			{ExitCode: 0, Stdout: "yaml output of describe"},
 		},
 	})
@@ -142,13 +143,32 @@ func TestDescribeEnvironment(t *testing.T) {
 	}
 }
 
+func TestDescribeEnvironment_LeadingDashClusterNamePlacedAfterSeparator(t *testing.T) {
+	const wantCmd = "gcloud container clusters describe --location=us-central1-a --project=test-project --format=yaml -- -weird-cluster"
+	mockExec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{
+		wantCmd: {{ExitCode: 0, Stdout: "name: -weird-cluster"}},
+	})
+	orc := newTestGKEOrchestrator(mockExec)
+
+	desc, err := orc.DescribeEnvironment("-weird-cluster", orchestrator.ListOptions{ClusterLocation: "us-central1-a", ProjectID: "test-project"})
+	if err != nil {
+		t.Fatalf("DescribeEnvironment(-weird-cluster) err = %v", err)
+	}
+	if desc != "name: -weird-cluster" {
+		t.Errorf("DescribeEnvironment() = %q, want %q", desc, "name: -weird-cluster")
+	}
+	if mockExec.Count(wantCmd) != 1 {
+		t.Errorf("expected exact command %q, calls = %v", wantCmd, mockExec.Calls)
+	}
+}
+
 func TestDescribeEnvironment_RegionalFallbackAndTimeout(t *testing.T) {
 	t.Run("zonal 404 falls back to region", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project --format=yaml": {
+			"gcloud container clusters describe --location=us-central1-a --project=test-project --format=yaml -- cluster-1": {
 				{ExitCode: 1, Stderr: "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found"},
 			},
-			"gcloud container clusters describe cluster-1 --location=us-central1 --project test-project --format=yaml": {
+			"gcloud container clusters describe --location=us-central1 --project=test-project --format=yaml -- cluster-1": {
 				{ExitCode: 0, Stdout: "regional yaml output"},
 			},
 		})
@@ -168,7 +188,7 @@ func TestDescribeEnvironment_RegionalFallbackAndTimeout(t *testing.T) {
 
 	t.Run("timeout surfaces DeadlineExceeded", func(t *testing.T) {
 		mockExec := k8stest.NewMockExecutor(map[string][]shell.CommandResult{
-			"gcloud container clusters describe cluster-1 --location=us-central1-a --project test-project --format=yaml": {
+			"gcloud container clusters describe --location=us-central1-a --project=test-project --format=yaml -- cluster-1": {
 				{ExitCode: -1, Err: context.DeadlineExceeded},
 			},
 		})
@@ -237,10 +257,10 @@ func TestDescribeEnvironment_BothZoneAndFallbackFail(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			responses := map[string][]shell.CommandResult{
-				"gcloud container clusters describe cluster-1 --location=us-central1 --project test-project --format=yaml": {tc.regionRes},
+				"gcloud container clusters describe --location=us-central1 --project=test-project --format=yaml -- cluster-1": {tc.regionRes},
 			}
 			if tc.location != "us-central1" {
-				responses["gcloud container clusters describe cluster-1 --location="+tc.location+" --project test-project --format=yaml"] = []shell.CommandResult{tc.zoneRes}
+				responses["gcloud container clusters describe --location="+tc.location+" --project=test-project --format=yaml -- cluster-1"] = []shell.CommandResult{tc.zoneRes}
 			}
 			orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(responses))
 			_, err := orc.DescribeEnvironment("cluster-1", orchestrator.ListOptions{ClusterLocation: tc.location, ProjectID: "test-project"})
@@ -275,7 +295,7 @@ func TestListEnvironments_EmptyStderrUsesErr(t *testing.T) {
 }
 
 func TestListVolumes_PinsNamedCluster(t *testing.T) {
-	const pvcCmd = "kubectl --context " + k8stest.TestContext + " get pvc --all-namespaces -l ghpc_role=file-system -o json"
+	const pvcCmd = "kubectl --context " + k8stest.TestContext + " get pvc --all-namespaces -l ghpc_role=file-system -o json " + k8s.KubectlReadTimeout
 	const describeCmd = "gcloud container clusters describe " + testCluster + " --location " + testLocation + " --project " + testProject + " --format=json"
 	exec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{
 		describeCmd: {{ExitCode: 0, Stdout: `{"controlPlaneEndpointsConfig":{"dnsEndpointConfig":{"allowExternalTraffic":true,"endpoint":"` + testDNSHost + `"}}}`}},
@@ -294,6 +314,9 @@ func TestListVolumes_PinsNamedCluster(t *testing.T) {
 	if exec.Count(pvcCmd) != 1 {
 		t.Errorf("get pvc was not pinned to %q; calls=%v", k8stest.TestContext, exec.Calls)
 	}
+	if len(exec.Timeouts) != 2 || exec.Timeouts[1] != shell.DefaultCloudAPITimeout {
+		t.Errorf("ListVolumes timeouts = %v, want 2 calls ending with %v", exec.Timeouts, shell.DefaultCloudAPITimeout)
+	}
 }
 
 func TestListVolumes_RequiresClusterAndLocation(t *testing.T) {
@@ -308,7 +331,7 @@ func TestListVolumes_RequiresClusterAndLocation(t *testing.T) {
 // A zone given for a regional cluster must be resolved to the region before the context is looked up.
 func TestListVolumes_UsesResolvedLocationForContext(t *testing.T) {
 	const zone = testLocation + "-a"
-	const pvcCmd = "kubectl --context " + k8stest.TestContext + " get pvc --all-namespaces -l ghpc_role=file-system -o json"
+	const pvcCmd = "kubectl --context " + k8stest.TestContext + " get pvc --all-namespaces -l ghpc_role=file-system -o json " + k8s.KubectlReadTimeout
 	const describeZone = "gcloud container clusters describe " + testCluster + " --location " + zone + " --project " + testProject + " --format=json"
 	const describeRegion = "gcloud container clusters describe " + testCluster + " --location " + testLocation + " --project " + testProject + " --format=json"
 	exec := k8stest.NewExactExecutor(map[string][]shell.CommandResult{

@@ -1051,15 +1051,18 @@ func (c *Client) waitForKueueEndpoints() error {
 func (c *Client) probeKueueWebhookReadiness() error {
 	logging.Info("Probing Kueue webhook readiness...")
 	probeName := fmt.Sprintf("gcluster-webhook-probe-%d", time.Now().UnixNano())
-	probeManifest := fmt.Sprintf("apiVersion: kueue.x-k8s.io/%s\nkind: ResourceFlavor\nmetadata:\n  name: %s\n", KueueAPIVersion, probeName)
+	probeManifest := fmt.Sprintf("apiVersion: %s/%s\nkind: ResourceFlavor\nmetadata:\n  name: %s\n", KueueAPIGroup, KueueAPIVersion, probeName)
 	f, err := os.CreateTemp("", "gcluster-webhook-probe-*.yaml")
 	if err != nil {
 		return fmt.Errorf("failed to create probe manifest file: %w", err)
 	}
 	probeFile := f.Name()
+	applied := false
 	defer func() {
 		_ = f.Close()
-		_ = c.Kubectl("delete", "-f", probeFile, "--ignore-not-found")
+		if applied {
+			_ = c.KubectlWithTimeout(30*time.Second, "delete", "-f", probeFile, "--ignore-not-found", "--request-timeout=20s")
+		}
 		_ = os.Remove(probeFile)
 	}()
 
@@ -1071,17 +1074,23 @@ func (c *Client) probeKueueWebhookReadiness() error {
 	}
 
 	const maxWebhookProbes = 20
-	for i := 0; i < maxWebhookProbes; i++ {
+	var lastErr string
+	for i := range maxWebhookProbes {
 		if i > 0 {
 			c.Sleep(5 * time.Second)
 		}
-		res := c.Kubectl("apply", "-f", probeFile)
+		applied = true
+		res := c.KubectlWithTimeout(30*time.Second, "apply", "-f", probeFile, "--request-timeout=20s")
 		if res.ExitCode == 0 {
 			logging.Info("Kueue webhook is fully operational.")
 			return nil
 		}
+		lastErr = strings.TrimSpace(shell.CmdErrorText(res))
 	}
 
+	if lastErr != "" {
+		return fmt.Errorf("timed out waiting for Kueue webhook to become operational (last error: %s)", lastErr)
+	}
 	return fmt.Errorf("timed out waiting for Kueue webhook to become operational")
 }
 
@@ -1333,7 +1342,7 @@ func (c *Client) listKueueWorkloadsForKind(ns, workloadName string, isBatchJob b
 func (c *Client) waitWorkloadFinished(targetWorkloadName, clusterName, ns, timeout, jobConsoleLink, workloadName string) error {
 	logging.Info("Waiting for Kueue workload '%s' to be Finished...", targetWorkloadName)
 	waitRes := c.Kubectl("wait", "--for=condition=Finished",
-		"workloads.kueue.x-k8s.io", targetWorkloadName, "-n", ns, "--timeout="+timeout)
+		"workloads."+KueueAPIGroup, targetWorkloadName, "-n", ns, "--timeout="+timeout)
 
 	if waitRes.ExitCode != 0 {
 		isBatchJob := !c.JobSetEnabled()

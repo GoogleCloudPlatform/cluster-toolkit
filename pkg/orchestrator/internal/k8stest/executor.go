@@ -118,6 +118,7 @@ func (m *MockExecutor) AssertAllKubectlPinned(t *testing.T, ctx string) {
 type ExactExecutor struct {
 	responses map[string][]shell.CommandResult
 	Calls     []string
+	Timeouts  []time.Duration
 	CallCount map[string]int
 }
 
@@ -130,7 +131,8 @@ func (e *ExactExecutor) ExecuteCommand(name string, args ...string) shell.Comman
 	return e.execute(name, args...)
 }
 
-func (e *ExactExecutor) ExecuteCommandWithTimeout(_ time.Duration, name string, args ...string) shell.CommandResult {
+func (e *ExactExecutor) ExecuteCommandWithTimeout(timeout time.Duration, name string, args ...string) shell.CommandResult {
+	e.Timeouts = append(e.Timeouts, timeout)
 	return e.execute(name, args...)
 }
 

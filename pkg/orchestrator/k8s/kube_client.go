@@ -697,12 +697,8 @@ func (d *DefaultKubeClient) listWorkloadsWithUIDResolver(namespace string, resol
 	return matchedWorkloads, nil
 }
 
-func (d *DefaultKubeClient) isJobSetDisabled() bool {
-	return d.jobSetEnabled != nil && !d.jobSetEnabled()
-}
-
 func (d *DefaultKubeClient) resolveWorkloadOwnerUID(namespace, workloadName string) (string, error) {
-	if d.isJobSetDisabled() {
+	if d.jobSetEnabled != nil && !d.jobSetEnabled() {
 		return d.resolveBatchJobOwnerUID(namespace, workloadName, nil)
 	}
 	jobset, err := d.GetResource(JobSetGVR, namespace, workloadName)

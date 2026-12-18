@@ -188,7 +188,9 @@ func (c *Client) IsEnvTruthy(key string) bool {
 	raw := c.Getenv()(key)
 	v, ok := shell.ParseBoolEnv(raw)
 	if !ok && strings.TrimSpace(raw) != "" {
-		logging.Warn("Ignoring unrecognized boolean value %q for %s (expected 1/true/yes/on or 0/false/no/off)", raw, key)
+		if _, loaded := c.warnedInvalidEnv.LoadOrStore(invalidEnvWarningKey{key: key, raw: raw}, struct{}{}); !loaded {
+			logging.Warn("Ignoring unrecognized boolean value %q for %s (expected 1/true/yes/on or 0/false/no/off)", raw, key)
+		}
 	}
 	return v
 }

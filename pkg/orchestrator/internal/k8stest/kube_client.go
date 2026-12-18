@@ -51,7 +51,6 @@ type MockKubeClient struct {
 	Objects            map[string][]unstructured.Unstructured
 	ListErrs           map[string]error
 	ListNamespaces     map[string]string
-	ListFieldSelectors map[string]string
 	ListLabelSelectors map[string]string
 	ListCounts         map[string]int
 	GetErr             error
@@ -121,12 +120,9 @@ func matchesMockLabels(obj unstructured.Unstructured, sel labels.Selector, stric
 	return sel.Matches(labels.Set(objLabels))
 }
 
-func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector, fieldSelector string) {
+func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector string) {
 	if m.ListNamespaces != nil {
 		m.ListNamespaces[resource] = namespace
-	}
-	if m.ListFieldSelectors != nil {
-		m.ListFieldSelectors[resource] = fieldSelector
 	}
 	if m.ListLabelSelectors != nil {
 		m.ListLabelSelectors[resource] = labelSelector
@@ -138,7 +134,7 @@ func (m *MockKubeClient) recordListMeta(resource, namespace, labelSelector, fiel
 
 func (m *MockKubeClient) ListResources(gvr schema.GroupVersionResource, namespace, labelSelector, fieldSelector string) ([]unstructured.Unstructured, error) {
 	m.mu.Lock()
-	m.recordListMeta(gvr.Resource, namespace, labelSelector, fieldSelector)
+	m.recordListMeta(gvr.Resource, namespace, labelSelector)
 	listFn := m.ListFunc
 	if listFn != nil {
 		m.mu.Unlock()

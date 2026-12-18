@@ -346,14 +346,13 @@ func parseNAPLimits(autoscaling gkeClusterAutoscaling) map[string]int64 {
 	for _, rl := range autoscaling.ResourceLimits {
 		resName := rl.ResourceType
 		maxVal := rl.Maximum
+		if maxVal <= 0 {
+			continue
+		}
 		if resName == "gpu" || strings.Contains(resName, "nvidia") {
-			if maxVal > limits[k8s.ResourceNVIDIAGPU] {
-				limits[k8s.ResourceNVIDIAGPU] = maxVal
-			}
+			limits[k8s.ResourceNVIDIAGPU] = max(limits[k8s.ResourceNVIDIAGPU], maxVal)
 		} else if strings.Contains(resName, "tpu") {
-			if maxVal > limits[k8s.ResourceGoogleTPU] {
-				limits[k8s.ResourceGoogleTPU] = maxVal
-			}
+			limits[k8s.ResourceGoogleTPU] = max(limits[k8s.ResourceGoogleTPU], maxVal)
 		}
 	}
 	return limits
@@ -556,7 +555,7 @@ func nodePoolTopology(np gkeJobNodePool) string {
 		}
 	}
 	if np.Config.Labels != nil {
-		return strings.TrimSpace(np.Config.Labels[tpuTopologyLabel])
+		return strings.TrimSpace(np.Config.Labels[k8s.GKETPUTopologyLabel])
 	}
 	return ""
 }

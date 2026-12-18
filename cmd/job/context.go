@@ -20,17 +20,23 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func gclusterStateFilePath(fileName string) (string, error) {
+	if fileName == "" || fileName == "." || strings.Contains(fileName, "..") ||
+		strings.ContainsAny(fileName, `/\`) || filepath.Base(fileName) != fileName {
+		return "", fmt.Errorf("invalid state file name %q", fileName)
+	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("could not get user home directory: %w", err)
 	}
 	stateDir := filepath.Join(homeDir, stateDirName)
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return "", fmt.Errorf("could not create state directory %s: %w", stateDir, err)
 	}
+	_ = os.Chmod(stateDir, 0700)
 	return filepath.Join(stateDir, fileName), nil
 }
 
@@ -69,9 +75,10 @@ func saveContext(ctx cliContext) error {
 		return fmt.Errorf("failed to marshal context: %w", err)
 	}
 
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
+	if err := os.WriteFile(filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write context to %s: %w", filePath, err)
 	}
+	_ = os.Chmod(filePath, 0600)
 	logging.Info("CLI context saved to %s", filePath)
 	return nil
 }

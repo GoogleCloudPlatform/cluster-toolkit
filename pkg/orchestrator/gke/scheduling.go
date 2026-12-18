@@ -328,7 +328,7 @@ func (g *GKEOrchestrator) shouldSkipCPUHeadPoolAvoidance(schedOpts *k8s.Scheduli
 		!g.client.KueueEnabled() ||
 		!schedOpts.PinCPUMachine ||
 		len(g.clusterDesc.NodePools) == 0 ||
-		strings.TrimSpace(schedOpts.NodeAffinityLabels[nodePoolLabel]) != "" ||
+		strings.TrimSpace(schedOpts.NodeAffinityLabels[k8s.GKENodePoolLabel]) != "" ||
 		strings.TrimSpace(schedOpts.NodeAffinityLabels[k8s.ComputeClassLabel]) != ""
 }
 
@@ -432,7 +432,7 @@ func (g *GKEOrchestrator) resolveNodeSelectorAccelerator(job orchestrator.JobDef
 	}
 	if len(cap.Accelerators) > 0 {
 		accelLabel = cap.Accelerators[0].Type
-	} else if attachedType, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType, pinnedNodePools(job.NodeConstraint)); ok {
+	} else if attachedType, _, _, ok := g.attachedPoolAccelerator(job.ComputeType, job.MachineType, pinnedNodePools(job.NodeConstraint)); ok {
 		accelLabel = attachedType
 	}
 	isTPU = hardware.IsTPU(job.MachineType)

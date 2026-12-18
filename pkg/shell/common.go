@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -381,14 +382,36 @@ func HandleExecError(result CommandResult, cmdName string, timeoutMsg string) er
 	return nil
 }
 
+const maxSanitizedErrorBytes = 4096
+
+var (
+	authBearerHeaderPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)\S+`)
+	bearerTokenPattern      = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}`)
+)
+
+// SanitizeErrorText redacts Bearer tokens and caps overly long error text so subprocess
+// stderr or HTTP error bodies do not leak credentials or flood CLI error output.
+func SanitizeErrorText(s string) string {
+	s = authBearerHeaderPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	s = bearerTokenPattern.ReplaceAllString(s, "${1}[REDACTED]")
+	if len(s) <= maxSanitizedErrorBytes {
+		return s
+	}
+	cut := maxSanitizedErrorBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "... (truncated)"
+}
+
 // CmdErrorText returns the most informative failure text from a subprocess result,
 // preferring stderr over execution error and falling back to the exit code.
 func CmdErrorText(res CommandResult) string {
 	if strings.TrimSpace(res.Stderr) != "" {
-		return res.Stderr
+		return SanitizeErrorText(res.Stderr)
 	}
 	if res.Err != nil {
-		return res.Err.Error()
+		return SanitizeErrorText(res.Err.Error())
 	}
 	return fmt.Sprintf("exit code %d", res.ExitCode)
 }

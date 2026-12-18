@@ -27,6 +27,7 @@ import (
 	"hpc-toolkit/pkg/logging"
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
+	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1432,7 +1433,7 @@ func TestParseNAPLimits_LoopOrderPreservesMaxSpecificLimit(t *testing.T) {
 func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 	pools := make([]gkeJobNodePool, 141)
 	for i := range pools {
-		pools[i] = gkeJobNodePool{Name: fmt.Sprintf("np-%03d", i), Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: "projects/p/regions/us-central1/resourcePolicies/ds-pol"}}
+		pools[i] = gkeJobNodePool{Name: fmt.Sprintf("np-%03d", i), Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: "2x2x2"}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: "projects/p/regions/us-central1/resourcePolicies/ds-pol"}}
 	}
 	var apiCalls atomic.Int32
 	cmd := "gcloud compute resource-policies describe ds-pol --region=us-central1 --project=my-proj --format=json"
@@ -1465,7 +1466,7 @@ func TestFindPolicyInClusterNodePools_403Deduplicates141Pools(t *testing.T) {
 
 func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 	pool := func(name, topo, pol string) gkeJobNodePool {
-		return gkeJobNodePool{Name: name, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: topo}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: pol}}
+		return gkeJobNodePool{Name: name, Config: gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: topo}}, PlacementPolicy: &gkePlacementPolicy{PolicyName: pol}}
 	}
 	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
 	orc.sliceAdmissionCheckDetected = true
@@ -1515,7 +1516,7 @@ func TestFindPolicyInClusterNodePools_MixedStaticAndErrors(t *testing.T) {
 func testTPU7xPolicyPool(name, pol, inlineMode string) gkeJobNodePool {
 	return gkeJobNodePool{
 		Name:            name,
-		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{tpuTopologyLabel: "2x2x2"}},
+		Config:          gkeNodePoolConfig{MachineType: "tpu7x-standard-4t", Labels: map[string]string{k8s.GKETPUTopologyLabel: "2x2x2"}},
 		PlacementPolicy: &gkePlacementPolicy{PolicyName: pol, AcceleratorTopologyMode: inlineMode},
 	}
 }
