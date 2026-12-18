@@ -101,7 +101,9 @@ steps:
             - name: CHECK_LUSTRE
               value: "true"
             - name: REQUIRED_LUSTRE_GB
-              value: "36000"
+              value: "18000"
+            - name: DECOUPLE_LUSTRE_ZONE
+              value: "true"
             - name: ANSIBLE_HOST_KEY_CHECKING
               value: "false"
             - name: ANSIBLE_CONFIG
@@ -173,6 +175,8 @@ steps:
               REGION="\$${ZONE%-*}"
               sed -i -e '/deletion_protection:/{n;s/enabled: true/enabled: false/}' \$$BLUEPRINT
               sed -i -e '/reason:/d' \$$BLUEPRINT
+              sed -i 's/^  lustre_size_gib:.*/  lustre_size_gib: 18000/' \$$BLUEPRINT
+              bash tools/cloud-build/inject_lustre_zone.sh "\$$BLUEPRINT" "\$$LUSTRE_ZONE"
 
               ENABLE_SPOT="true"
               SLURM_VARS_FILE="tools/cloud-build/daily-tests/tests/ml-a4-highgpu-onspot-slurm.yml"
