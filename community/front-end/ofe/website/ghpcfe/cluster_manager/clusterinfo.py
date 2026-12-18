@@ -237,8 +237,6 @@ class ClusterInfo:
         has_registries = registries.exists()  # Check if any registries exist
 
         for registry in registries:
-            # logger.info(f"Processing registry ID: {registry.id}, repo_mode: {registry.repo_mode}")
-
             registry.status = "i"
             registry.cloud_state = "nm"
             registry.save(update_fields=["status"])
@@ -254,7 +252,6 @@ class ClusterInfo:
                 "use_upstream_credentials": registry.use_upstream_credentials,
             }
 
-            # logger.info(f"Registry Context: {json.dumps(context, indent=2)}")
             rendered_yaml = template.render(context)
             if not rendered_yaml.strip():
                 logger.warning(f"Rendered YAML for registry {registry.id} (mode: {registry.repo_mode}) is EMPTY!")
@@ -430,8 +427,6 @@ class ClusterInfo:
 
         Returns each match
         """
-        print(state["resources"])
-        print(filters)
 
         def matches(x):
             try:
@@ -446,7 +441,6 @@ class ClusterInfo:
 
     def _create_model_instances_from_tf_state(self, state, filters):
         tf_resources = self._get_tf_state_resource(state, filters)
-        print(tf_resources)
 
         if not tf_resources:
             logger.error(f"No resources found for filters: {filters}")

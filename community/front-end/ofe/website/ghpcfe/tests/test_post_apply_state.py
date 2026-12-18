@@ -23,7 +23,9 @@ Like test_tf_state_backend.py, these tests import no Django: vpc.py and
 clusterinfo.py are loaded by path with their Django-dependent imports stubbed.
 """
 
+import contextlib
 import importlib.util
+import io
 import subprocess
 import sys
 import tempfile
@@ -607,6 +609,28 @@ class ClusterPostApplyTests(unittest.TestCase):
                 info.reconfigure_cluster()
         self.assertEqual(info.cluster.cloud_state, "m")
         self.assertEqual(info.cluster.status, "e")
+
+    def test_tf_state_lookup_does_not_print_resources_to_stdout(self):
+        info = _cluster_info("m")
+        state = {
+            "resources": [
+                {
+                    "type": "google_compute_instance",
+                    "name": "controller",
+                    "instances": [],
+                }
+            ]
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            matches = info._get_tf_state_resource(
+                state, {"type": "google_compute_instance"}
+            )
+            info._create_model_instances_from_tf_state(
+                state, {"type": "google_compute_instance"}
+            )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(buf.getvalue(), "")
 
     def test_successful_start_pings_controller_after_last_save(self):
         # A redeploy of a cluster whose controller is already up gets no new
