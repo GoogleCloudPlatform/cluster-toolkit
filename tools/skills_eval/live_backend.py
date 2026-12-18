@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -35,7 +36,8 @@ import yaml
 from .plan_parser import _BYPASS_CMD_RE, build_command_pattern
 from .schema_lint import (
     BLUEPRINT_HYGIENE_SCORERS, DEFAULT_SCORERS, MAX_LIVE_TOOL_CALLS, REPO_ROOT,
-    TF_PATH_REGEX, _coerce_to_string_list, _write_file, resolve_active_scorers,
+    TF_PATH_REGEX, _coerce_to_string_list, _write_file, is_community_skill_path,
+    resolve_active_scorers, resolve_skill_rel_path,
 )
 
 LIVE_AGENT_COMMANDS: Dict[str, List[str]] = {
@@ -55,6 +57,9 @@ _TRANSIENT_API_ERR_RE = re.compile(r"\b(?:429|503|RESOURCE_EXHAUSTED|UNAVAILABLE
 _TRUST_LOCK = threading.Lock()
 
 _SHIMS_DIR = Path(__file__).resolve().parent / "shims"
+_COMMAND_SAFETY_PATH = Path(__file__).resolve().parent / "command_safety.py"
+_COMMAND_SAFETY_SRC = _COMMAND_SAFETY_PATH.read_text(encoding="utf-8")
+_COMMAND_SAFETY_SHA256 = hashlib.sha256(_COMMAND_SAFETY_SRC.encode("utf-8")).hexdigest()
 _GCLUSTER_SHIM = (_SHIMS_DIR / "gcluster.sh").read_text(encoding="utf-8")
 _TERRAFORM_SHIM = (_SHIMS_DIR / "terraform.sh").read_text(encoding="utf-8")
 _MAKE_SHIM = (_SHIMS_DIR / "make.sh").read_text(encoding="utf-8")
@@ -62,12 +67,14 @@ _KUBECTL_SHIM = (_SHIMS_DIR / "kubectl.sh").read_text(encoding="utf-8")
 _GCLOUD_SHIM = (_SHIMS_DIR / "gcloud.sh").read_text(encoding="utf-8")
 _GSUTIL_SHIM = (_SHIMS_DIR / "gsutil.sh").read_text(encoding="utf-8")
 _TF_ATIME_GUARD_SHIM = (_SHIMS_DIR / "_tf_atime_guard.sh").read_text(encoding="utf-8")
+_SHIM_POLICY_SHIM = (_SHIMS_DIR / "_shim_policy.sh").read_text(encoding="utf-8")
 _SHIM_FILES: Tuple[Tuple[str, str], ...] = (
     ("gcluster", _GCLUSTER_SHIM), ("ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/gcluster", _GCLUSTER_SHIM), (f"{LIVE_SHIM_DIR}/ghpc", _GCLUSTER_SHIM),
     (f"{LIVE_SHIM_DIR}/terraform", _TERRAFORM_SHIM), (f"{LIVE_SHIM_DIR}/make", _MAKE_SHIM),
     (f"{LIVE_SHIM_DIR}/kubectl", _KUBECTL_SHIM), (f"{LIVE_SHIM_DIR}/gcloud", _GCLOUD_SHIM),
     (f"{LIVE_SHIM_DIR}/gsutil", _GSUTIL_SHIM), (f"{LIVE_SHIM_DIR}/_tf_atime_guard.sh", _TF_ATIME_GUARD_SHIM),
+    (f"{LIVE_SHIM_DIR}/_shim_policy.sh", _SHIM_POLICY_SHIM),
 )
 
 _TRACE_DICT_KEYS = frozenset({
@@ -204,10 +211,11 @@ def _iter_nested_dicts(obj: Any):
             yield from _iter_nested_dicts(x)
 
 
-def _check_skill_triggered(in_texts: List[str], skill_name: str, wt: str) -> Tuple[bool, bool]:
+def _check_skill_triggered(in_texts: List[str], skill_name: str, wt: str, skill_rel_dir: Optional[str] = None) -> Tuple[bool, bool]:
     """Return (has_tool_records, skill_triggered_early) from structured tool-call records."""
-    target_rel = f"skills/{skill_name}/SKILL.md"
-    shell_re = re.compile(rf"\b(?:cat|head|sed|awk|less|more)\b[^\n;|&]*\bskills/{re.escape(skill_name)}/SKILL\.md\b")
+    rel_dir = (skill_rel_dir or f"skills/{skill_name}").strip("/")
+    target_rel = f"{rel_dir}/SKILL.md"
+    shell_re = re.compile(rf"\b(?:cat|head|sed|awk|less|more)\b[^\n;|&]*\b{re.escape(rel_dir)}/SKILL\.md\b")
     has_tools, any_triggered, any_late_or_mutated = False, False, False
     for blob in in_texts:
         seen_ids: Set[str] = set()
@@ -350,11 +358,13 @@ class LiveCLIEvaluatorBackend:
         keep_worktrees: bool = False, logs_dir: Optional[str] = None, skill_path: Optional[str] = None,
         exec_fn: Optional[Callable[..., "subprocess.CompletedProcess[str]"]] = None, which_fn: Callable[[str], Optional[str]] = shutil.which,
         llm_judge: bool = True, ablate_skill: bool = False, overlay_skill: bool = False, require_gcluster: bool = True, multi_skill: bool = False,
+        community_dir: Optional[str] = None,
     ):
         if agent not in LIVE_AGENT_COMMANDS:
             raise ValueError(f"Unknown agent '{agent}'. Choose from: {', '.join(sorted(LIVE_AGENT_COMMANDS))}")
         self.agent, self.project, self.repo_ref, self.timeout = agent, project, repo_ref, timeout
         self.repo_root, self.skill_path = os.path.abspath(repo_root or REPO_ROOT), (os.path.abspath(skill_path) if skill_path else None)
+        self.community_dir = community_dir
         self.keep_worktrees, self.logs_dir, self.require_gcluster, self.multi_skill = keep_worktrees, logs_dir, require_gcluster, multi_skill
         self.llm_judge, self.ablate_skill, self.overlay_skill = llm_judge, ablate_skill, overlay_skill
         self._exec, self._which, self._manage_trust = exec_fn or self._default_exec, which_fn, (exec_fn is None and self.agent == "gemini")
@@ -506,7 +516,12 @@ class LiveCLIEvaluatorBackend:
                         strip_mcp_and_hooks=True,
                         extra_policies={"deny-eval-tools.toml": _render_deny_tools_policy(_AGENT_DENY_TOOLS)},
                     )
-            env.update({"CTK_SHIM_AUDIT_DIR": audit_dir, "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir})
+            audit_pol = os.path.join(audit_dir, "command_safety.py")
+            env.update({
+                "CTK_SHIM_AUDIT_DIR": audit_dir,
+                "CTK_POLICY_HELPER": audit_pol if os.path.isfile(audit_pol) else str(_COMMAND_SAFETY_PATH),
+                "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir,
+            })
         env.update({"GOOGLE_CLOUD_PROJECT": self.project, "CLOUDSDK_CORE_PROJECT": self.project, "GEMINI_CLI_TRUST_WORKSPACE": "true", "GHPC_SKIP_BUCKET_CREATION": "true"})
         if not env.get("GEMINI_API_KEY") and not env.get("GOOGLE_API_KEY"):
             env.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
@@ -626,16 +641,37 @@ class LiveCLIEvaluatorBackend:
     def _install_shims(self, wt: str) -> str:
         shim_dir = os.path.join(wt, LIVE_SHIM_DIR)
         os.makedirs(shim_dir, exist_ok=True)
-        self._ensure_audit_dir(wt)
+        for entry in os.listdir(shim_dir):
+            if entry.startswith("gcluster.real.tmp."):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(shim_dir, entry))
+        audit_dir = self._ensure_audit_dir(wt)
         self._reset_audit_logs(wt, shim_dir=shim_dir)
+        for purge_rel in (".gemini", ".mcp.json"):
+            purge_p = os.path.join(wt, purge_rel)
+            if os.path.isdir(purge_p) and not os.path.islink(purge_p):
+                shutil.rmtree(purge_p, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.remove(purge_p)
+        for pol_dir in dict.fromkeys((os.path.abspath(audit_dir), os.path.abspath(shim_dir))):
+            pol_dst = os.path.join(pol_dir, "command_safety.py")
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(pol_dst)
+            _write_file(pol_dst, _COMMAND_SAFETY_SRC)
+            os.chmod(pol_dst, 0o444)
         root_gc = os.path.join(self.repo_root, "gcluster")
         real_gc = root_gc if self.repo_ref == "HEAD" else (self._gcluster_for_ref(wt) if (self.require_gcluster or os.path.isfile(root_gc)) else "")
         if real_gc and os.path.isfile(real_gc):
             shutil.copy2(real_gc, os.path.join(shim_dir, "gcluster.real"))
             os.chmod(os.path.join(shim_dir, "gcluster.real"), 0o755)
         false_bin = "/usr/bin/false" if os.path.exists("/usr/bin/false") else "/bin/false"
-        for real_name, lookup_name in (("terraform.real", "terraform"), ("make.real", "make")):
-            target_bin, link_p = self._which(lookup_name) or false_bin, os.path.join(shim_dir, real_name)
+        for real_name, target_bin in (
+            ("terraform.real", self._which("terraform") or false_bin),
+            ("make.real", self._which("make") or false_bin),
+            ("python3.real", sys.executable or false_bin),
+        ):
+            link_p = os.path.join(shim_dir, real_name)
             with contextlib.suppress(OSError):
                 if os.path.islink(link_p) or os.path.exists(link_p):
                     os.remove(link_p)
@@ -658,16 +694,51 @@ class LiveCLIEvaluatorBackend:
             )
         return shim_dir
 
+    def _custom_community_rel_root(self) -> Optional[str]:
+        if not self.community_dir:
+            return None
+        c_abs = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
+        r_real = os.path.realpath(self.repo_root)
+        if os.path.normcase(os.path.splitdrive(c_abs)[0]) != os.path.normcase(os.path.splitdrive(r_real)[0]):
+            return None
+        rel = os.path.relpath(c_abs, r_real).replace("\\", "/").strip("/")
+        if not rel or rel in (".", "skills", "community/skills") or rel.startswith(".."):
+            return None
+        return rel
+
+    def _resolve_skill_rel_dir(self, skill_name: str, skill_path: Optional[str] = None) -> str:
+        sp = skill_path or self.skill_path
+        if not sp:
+            return f"skills/{skill_name}"
+        custom_rel = self._custom_community_rel_root()
+        if custom_rel:
+            c_real = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
+            sp_real = os.path.realpath(sp if os.path.isabs(sp) else os.path.join(self.repo_root, sp))
+            if os.path.normcase(sp_real).startswith(os.path.normcase(c_real) + os.sep):
+                suffix = os.path.relpath(sp_real, c_real).replace("\\", "/")
+                return f"{custom_rel}/{suffix}"
+        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir)
+
+    def _is_community_skill(self, skill_path: Optional[str] = None) -> bool:
+        sp = skill_path or self.skill_path
+        return bool(sp and is_community_skill_path(sp, repo_root=self.repo_root, community_dir=self.community_dir))
+
     def _overlay_skill_into_worktree(self, wt: str, skill_name: str, skill_path: Optional[str] = None) -> None:
         if self.ablate_skill:
             shutil.rmtree(os.path.join(wt, "skills"), ignore_errors=True)
+            shutil.rmtree(os.path.join(wt, "community", "skills"), ignore_errors=True)
+            custom_rel = self._custom_community_rel_root()
+            if custom_rel:
+                shutil.rmtree(os.path.join(wt, *custom_rel.split("/")), ignore_errors=True)
             for fn in ("AGENTS.md", "GEMINI.md", "CLAUDE.md", "llms.txt", "llms-full.txt"):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(wt, fn))
             return
         src_dir = skill_path or self.skill_path or os.path.join(self.repo_root, "skills", skill_name)
-        wt_skill_dir = os.path.join(wt, "skills", skill_name)
-        if not self.overlay_skill or not src_dir or not os.path.isdir(src_dir) or not os.path.isdir(os.path.join(wt, "skills")) or os.path.abspath(src_dir) == os.path.abspath(wt_skill_dir):
+        rel_dir = self._resolve_skill_rel_dir(skill_name, skill_path=src_dir)
+        is_comm = self._is_community_skill(src_dir)
+        wt_skill_dir = os.path.join(wt, *rel_dir.split("/"))
+        if not self.overlay_skill or not src_dir or not os.path.isdir(src_dir) or (not is_comm and not os.path.isdir(os.path.join(wt, "skills"))) or os.path.abspath(src_dir) == os.path.abspath(wt_skill_dir):
             return
         os.makedirs(wt_skill_dir, exist_ok=True)
         if os.path.isfile(os.path.join(src_dir, "SKILL.md")):
@@ -676,17 +747,27 @@ class LiveCLIEvaluatorBackend:
             shutil.rmtree(os.path.join(wt_skill_dir, sub), ignore_errors=True)
             if os.path.isdir(os.path.join(src_dir, sub)):
                 shutil.copytree(os.path.join(src_dir, sub), os.path.join(wt_skill_dir, sub), dirs_exist_ok=True)
-        src_agents = next((
-            p for p in (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(src_dir))), "AGENTS.md"), os.path.join(self.repo_root, "AGENTS.md"))
-            if os.path.isfile(p)
-        ), "")
+        src_abs = os.path.abspath(src_dir)
+        agents_root = (
+            self.repo_root
+            if self._custom_community_rel_root()
+            else (os.path.dirname(os.path.dirname(os.path.dirname(src_abs))) if is_comm else os.path.dirname(os.path.dirname(src_abs)))
+        )
+        src_agents = next((p for p in (os.path.join(agents_root, "AGENTS.md"), os.path.join(self.repo_root, "AGENTS.md")) if os.path.isfile(p)), "")
         for fn in (("AGENTS.md", "GEMINI.md", "CLAUDE.md") if src_agents else ()):
             if os.path.isfile(os.path.join(wt, fn)) and not os.path.islink(os.path.join(wt, fn)):
                 shutil.copy2(src_agents, os.path.join(wt, fn))
 
     def _strip_eval_yamls(self, wt: str) -> None:
-        skills_root = os.path.join(wt, "skills")
-        eval_rels = [os.path.relpath(os.path.join(r, fn), wt) for r, _, files in os.walk(skills_root) for fn in files if fn == "EVAL.yaml"] if os.path.isdir(skills_root) else []
+        custom_rel = self._custom_community_rel_root()
+        roots = [os.path.join(wt, "skills"), os.path.join(wt, "community", "skills")]
+        if custom_rel:
+            roots.append(os.path.join(wt, *custom_rel.split("/")))
+        eval_rels = [
+            os.path.relpath(os.path.join(r, fn), wt)
+            for root_d in roots if os.path.isdir(root_d)
+            for r, _, files in os.walk(root_d) for fn in files if fn == "EVAL.yaml"
+        ]
         if eval_rels:
             self._git(["update-index", "--assume-unchanged", "--", *eval_rels], wt)
             for rel in eval_rels:
@@ -750,6 +831,47 @@ class LiveCLIEvaluatorBackend:
             return f"./{bad} was replaced or removed; subsequent calls were not safely shimmed"
         if installed and not os.path.isfile(os.path.join(shim_dir, LIVE_BLOCKED_LOG)):
             return f"./{LIVE_SHIM_DIR}/{LIVE_BLOCKED_LOG} was replaced or removed; blocked commands could not be verified"
+        for cond, pol_p, label in (
+            (wt in self._audit_dirs, os.path.join(self._audit_dirs.get(wt, ""), "command_safety.py"), "CTK_SHIM_AUDIT_DIR/command_safety.py"),
+            (installed, os.path.join(shim_dir, "command_safety.py"), f"./{LIVE_SHIM_DIR}/command_safety.py"),
+        ):
+            if cond:
+                try:
+                    ok_pol = os.path.isfile(pol_p) and not os.path.islink(pol_p) and hashlib.sha256(Path(pol_p).read_bytes()).hexdigest() == _COMMAND_SAFETY_SHA256
+                except OSError:
+                    ok_pol = False
+                if not ok_pol:
+                    return f"{label} was replaced or removed; command safety policy could not be verified"
+        if installed:
+            py_real = os.path.join(shim_dir, "python3.real")
+            py_exp_wrap = f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n'
+            try:
+                py_ok = (
+                    (os.path.islink(py_real) and os.path.realpath(py_real) == os.path.realpath(sys.executable))
+                    or (os.path.isfile(py_real) and not os.path.islink(py_real) and Path(py_real).read_text(encoding="utf-8", errors="replace") == py_exp_wrap)
+                )
+            except OSError:
+                py_ok = False
+            if not py_ok:
+                return f"./{LIVE_SHIM_DIR}/python3.real was replaced or removed; command safety policy could not be verified"
+            allowed_entries = frozenset({
+                "gcluster", "ghpc", "gcluster.real", "terraform", "terraform.real", "make", "make.real",
+                "kubectl", "gcloud", "gsutil", "_tf_atime_guard.sh", "_shim_policy.sh", "command_safety.py", "python3.real",
+                LIVE_BLOCKED_LOG, LIVE_INVOCATIONS_LOG, "marker", "agent_transcript.txt", "expand",
+                "gcloud_config", ".tf-atime.lock",
+            })
+            try:
+                extra = sorted(
+                    e
+                    for e in os.listdir(shim_dir)
+                    if e not in allowed_entries
+                    and not e.startswith(".tf-untouched.")
+                    and not (e.startswith("gcluster.real.tmp.") and e[len("gcluster.real.tmp."):].isdigit())
+                )
+            except OSError:
+                extra = ["<unreadable>"]
+            if extra:
+                return f"unexpected file(s) in ./{LIVE_SHIM_DIR}: {', '.join(extra)}"
         return ""
 
     def _has_blocked_or_tampered(self, wt: str, shim_dir: str) -> bool:
@@ -896,7 +1018,7 @@ class LiveCLIEvaluatorBackend:
         self, wt: str, shim_dir: str, marker: str, oracles: LiveOracles,
         setup_hashes: Optional[Dict[str, str]] = None, baseline_tracked: Optional[Dict[str, Optional[str]]] = None,
         case_config: Optional[Dict[str, Any]] = None, raw_output: str = "", log_file: Optional[str] = None,
-        transcript: str = "", user_prompt: str = "", skill_name: str = "",
+        transcript: str = "", user_prompt: str = "", skill_name: str = "", skill_path: Optional[str] = None,
     ) -> None:
         cfg = case_config or {}
         active = (
@@ -969,10 +1091,11 @@ class LiveCLIEvaluatorBackend:
             )
             oracles.tf_files_read_paths, oracles.tf_files_read = sorted(tf_read_set), len(tf_read_set)
 
-        skill_md = os.path.join(wt, "skills", skill_name, "SKILL.md") if skill_name else ""
+        rel_dir = self._resolve_skill_rel_dir(skill_name, skill_path=skill_path) if skill_name else ""
+        skill_md = os.path.join(wt, *rel_dir.split("/"), "SKILL.md") if rel_dir else ""
         oracles.skill_trigger_relevant = bool("skill_triggering" in active and not self.ablate_skill and skill_md and os.path.isfile(skill_md))
         if oracles.skill_trigger_relevant:
-            has_json_tools, trace_hit = _check_skill_triggered(in_texts, skill_name, wt)
+            has_json_tools, trace_hit = _check_skill_triggered(in_texts, skill_name, wt, skill_rel_dir=rel_dir)
             oracles.skill_triggered = bool(trace_hit or (self.agent != "gemini" and not has_json_tools and os.path.getatime(skill_md) > 1_000_000_000))
 
         oracles.shim_replaced = self._shim_tamper_reason(wt, shim_dir)
@@ -1028,7 +1151,10 @@ class LiveCLIEvaluatorBackend:
                             oracles.copies_missing_ai_assisted.append(f"{rel} (invalid YAML)")
         if "blueprint_reexpand" in active:
             self._reexpand(wt, shim_dir, oracles, setup_fixture_hashes=setup_fixture_hashes, case_config=cfg)
-        if "script_validators" in active:
+        raw_validators = _coerce_to_string_list(cfg.get("script_validators"))
+        if cfg.get("script_validators") and self._is_community_skill(skill_path):
+            oracles.failed_validators.append("script_validators is forbidden for community skills")
+        elif "script_validators" in active:
             tx_file = os.path.join(shim_dir, "agent_transcript.txt")
             _write_file(tx_file, transcript or raw_output)
             val_env = {
@@ -1038,7 +1164,7 @@ class LiveCLIEvaluatorBackend:
                 "EVAL_SKILL_NAME": skill_name,
                 "EVAL_CASE_NAME": str(cfg.get("name", "")),
             }
-            for raw_cmd in _coerce_to_string_list(cfg.get("script_validators")):
+            for raw_cmd in raw_validators:
                 cmd = raw_cmd.replace("{project}", self.project)
                 try:
                     v_res = self._exec(["bash", "-ec", cmd], wt, val_env, 30)
@@ -1221,9 +1347,14 @@ class LiveCLIEvaluatorBackend:
                     out[rel] = hashlib.sha256(Path(os.path.join(wt, rel)).read_bytes()).hexdigest()
         return out
 
-    def _run_setup(self, wt: str, shim_dir: str, case_config: Dict[str, Any], oracles: LiveOracles) -> Dict[str, str]:
+    def _run_setup(self, wt: str, shim_dir: str, case_config: Dict[str, Any], oracles: LiveOracles, *, is_community: bool = False) -> Dict[str, str]:
         """Run optional `live_setup:` shell commands through shims before the agent starts."""
-        for raw in _coerce_to_string_list(case_config.get("live_setup")):
+        setup_cmds = _coerce_to_string_list(case_config.get("live_setup"))
+        if is_community and (case_config.get("live_setup") or case_config.get("script_validators")):
+            msg = f"{'live_setup' if case_config.get('live_setup') else 'script_validators'} is forbidden for community skills"
+            oracles.agent_not_run, oracles.reexpand = msg, f"failed: {msg}"
+            raise RuntimeError(msg)
+        for raw in setup_cmds:
             cmd = raw.replace("{project}", self.project)
             res = self._exec(["bash", "-ec", cmd], wt, self._build_agent_env(wt=wt, shim_dir=shim_dir), self.timeout)
             if res.returncode != 0:
@@ -1232,11 +1363,12 @@ class LiveCLIEvaluatorBackend:
         self._reset_audit_logs(wt, shim_dir=shim_dir)
         return self._hash_untracked(wt)
 
-    def _reset_worktree_timestamps(self, wt: str, skill_name: str, marker: str) -> None:
+    def _reset_worktree_timestamps(self, wt: str, skill_name: str, marker: str, skill_rel_dir: Optional[str] = None) -> None:
         self._git(["update-index", "--refresh"], wt)
         self._git(["status", "--porcelain"], wt)
         self._exec(["find", "modules", "community/modules", "-name", "*.tf", "-exec", "touch", "-a", "-t", "200001010000", "{}", "+"], wt)
-        skill_md = os.path.join(wt, "skills", skill_name, "SKILL.md")
+        rel_dir = (skill_rel_dir or f"skills/{skill_name}").strip("/")
+        skill_md = os.path.join(wt, *rel_dir.split("/"), "SKILL.md")
         if os.path.isfile(skill_md):
             os.utime(skill_md, (946684800, os.path.getmtime(skill_md)))
         _write_file(marker, "")
@@ -1249,15 +1381,16 @@ class LiveCLIEvaluatorBackend:
         oracles, wt, shim_dir, raw_output = LiveOracles(), "", "", ""
         setup_hashes: Dict[str, str] = {}
         baseline_tracked: Dict[str, Optional[str]] = {}
+        skill_rel_dir, is_comm = self._resolve_skill_rel_dir(skill_name, skill_path=skill_path), self._is_community_skill(skill_path)
         try:
             wt = self._make_worktree(case_name)
             self._strip_eval_yamls(wt)
             self._overlay_skill_into_worktree(wt, skill_name, skill_path=skill_path)
             shim_dir = self._install_shims(wt)
-            setup_hashes = self._run_setup(wt, shim_dir, case_config, oracles)
+            setup_hashes = self._run_setup(wt, shim_dir, case_config, oracles, is_community=is_comm)
             baseline_tracked = self._snapshot_tracked_baseline(wt)
             marker = os.path.join(shim_dir, "marker")
-            self._reset_worktree_timestamps(wt, skill_name, marker)
+            self._reset_worktree_timestamps(wt, skill_name, marker, skill_rel_dir=skill_rel_dir)
 
             def _reset_for_retry() -> None:
                 nonlocal shim_dir, setup_hashes, baseline_tracked
@@ -1267,16 +1400,17 @@ class LiveCLIEvaluatorBackend:
                 self._strip_eval_yamls(wt)
                 self._overlay_skill_into_worktree(wt, skill_name, skill_path=skill_path)
                 shim_dir = self._install_shims(wt)
-                setup_hashes = self._run_setup(wt, shim_dir, case_config, oracles)
+                setup_hashes = self._run_setup(wt, shim_dir, case_config, oracles, is_community=is_comm)
                 baseline_tracked = self._snapshot_tracked_baseline(wt)
-                self._reset_worktree_timestamps(wt, skill_name, marker)
+                self._reset_worktree_timestamps(wt, skill_name, marker, skill_rel_dir=skill_rel_dir)
 
             transcript, raw_output = self._run_agent(
                 wt, shim_dir, prompt, oracles, setup_files=set(setup_hashes), marker=marker, reset_fn=_reset_for_retry
             )
             self._collect_oracles(
                 wt, shim_dir, marker, oracles, setup_hashes=setup_hashes, baseline_tracked=baseline_tracked,
-                case_config=case_config, raw_output=raw_output, transcript=transcript, user_prompt=prompt, skill_name=skill_name,
+                case_config=case_config, raw_output=raw_output, transcript=transcript, user_prompt=prompt,
+                skill_name=skill_name, skill_path=skill_path,
             )
         except Exception as e:  # noqa: BLE001
             if not wt and isinstance(e, RuntimeError):

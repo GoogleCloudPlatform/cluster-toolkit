@@ -16,12 +16,11 @@
 
 import concurrent.futures
 from dataclasses import asdict
-import html
 import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import yaml
 
 from .discovery import (  # noqa: F401
@@ -48,6 +47,12 @@ from .schema_lint import (
     filter_cases,
     normalize_case,
     resolve_active_scorers,
+)
+from .semantic_audit import (
+    DEFAULT_AUDIT_MODEL,
+    SemanticAuditResult,
+    sanitize_markdown_cell,
+    summarize_semantic_audits,
 )
 
 
@@ -182,12 +187,6 @@ def evaluate_skill(
     )
 
 
-def sanitize_markdown_cell(value: str) -> str:
-    """Sanitize string for safe embedding into a GitHub Markdown table cell."""
-    escaped = html.escape((value or "").replace("\r\n", "\n").replace("\r", "\n"), quote=True)
-    return escaped.replace("\n", "<br>").replace("|", "&#124;").strip() if value else ""
-
-
 def write_markdown_report(summary_rows: List[Dict[str, str]], output_path: str) -> None:
     """Write sanitized GitHub Actions markdown summary table."""
     lines = [
@@ -252,7 +251,14 @@ def _extract_normalized_cases_and_summary(data: Dict[str, Any]) -> Tuple[Dict[st
     return cases_map, summary
 
 
-def report_to_dict(eval_results: List[EvalResult], backend: Optional[EvaluatorBackend] = None, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def report_to_dict(
+    eval_results: List[EvalResult],
+    backend: Optional[EvaluatorBackend] = None,
+    meta: Optional[Dict[str, Any]] = None,
+    *,
+    semantic_audits: Optional[Sequence[Any]] = None,
+    audit_model: str = DEFAULT_AUDIT_MODEL,
+) -> Dict[str, Any]:
     oracles_map = getattr(backend, "oracles", {}) if backend is not None else {}
     full_meta: Dict[str, Any] = {"timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if isinstance(backend, LiveCLIEvaluatorBackend):
@@ -275,12 +281,17 @@ def report_to_dict(eval_results: List[EvalResult], backend: Optional[EvaluatorBa
                 "latency_seconds": tc.latency_seconds,
                 "oracles": asdict(orc) if orc else {},
             }
-    return {
+    payload: Dict[str, Any] = {
         "metadata": full_meta,
         "skills": [{"skill_name": r.skill_name, "passed": r.passed, "message": r.message} for r in eval_results],
         "cases": cases_map,
         "summary": _extract_normalized_cases_and_summary({"cases": cases_map})[1],
     }
+    if semantic_audits is not None:
+        audit_dicts = [a.to_dict() if isinstance(a, SemanticAuditResult) else dict(a) for a in semantic_audits]
+        payload["semantic_audits"] = audit_dicts
+        payload["semantic_audit_summary"] = summarize_semantic_audits(audit_dicts, default_model=audit_model)
+    return payload
 
 
 _SCORECARD_METRICS = (

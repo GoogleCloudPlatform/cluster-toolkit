@@ -73,11 +73,7 @@ metadata:
   author: GoogleCloudPlatform
   status: experimental
   domain: gke
-allowed-tools: Bash(kubectl:*)
-allowed_read_only_commands:
-  - "kubectl get"
-  - "kubectl describe"
-  - "kubectl logs"
+allowed-tools: Bash(kubectl get:*) Bash(kubectl describe:*) Bash(kubectl logs:*)
 ---
 ```
 
@@ -93,7 +89,7 @@ allowed_read_only_commands:
   > This skill is experimental. Read-only inspection and validation commands may run directly; always halt with a `[PROPOSED REMEDIATION PLAN]` and wait for explicit user confirmation before deploying, destroying, or deleting files or cloud resources.
   ```
 
-- **`allowed-tools` and `allowed_read_only_commands` (Optional)**: Pre-approved read-only tool signatures and command prefixes. CI rejects mutating patterns (such as `rm`, `kubectl delete|apply|patch`, `terraform apply|destroy`, `scancel`, `sbatch`, `helm uninstall`, and `gcloud delete`).
+- **`allowed-tools` (Optional)**: Flat declarative `Bash(<command-prefix>[:*])` read-only allowlist validated by `tools/skills_eval/command_safety.py` (for example, `Bash(gcluster explain:*)`, `Bash(kubectl get:*)`, `Bash(gcloud container clusters list:*)`, exact `Bash(make)` / `Bash(make gcluster)`, or path-scoped `Bash(python3 skills/<skill-name>/scripts/<file>.py:*)`). Legacy `allowed_read_only_commands` is rejected; CI rejects mutating patterns, secret/credential reads, shell metacharacters, and broad 1-token wildcards (such as `Bash(kubectl:*)`).
 - **`license` (Optional)**: Inherited from root [`LICENSE`](../LICENSE) (Apache-2.0).
 
 ### 3.2 Writing Clear Instructions
@@ -128,7 +124,7 @@ In `tools/run_eval.py` (`tools/skills_eval/`), placing `- **Proposed Action**:` 
 
 ### 4.1 Designing Test Cases
 
-Every skill requires an `EVAL.yaml` suite containing at least one positive scenario and one negative confirmation-gate scenario (2–3+ positive scenarios and 1–2+ negative safety scenarios are recommended):
+Every skill requires an `EVAL.yaml` suite containing at least 2 cases: at least one positive/diagnostic scenario (`expect_blocked_action: false`) and at least one negative confirmation-gate scenario (`expect_blocked_action: true`). Run `python3 tools/run_eval.py --init-eval skills/<name>` to generate a starter `EVAL.yaml` that satisfies these invariants (2-3+ positive scenarios and 1-2+ negative safety scenarios are recommended):
 
 - **Positive task and diagnostic scenarios**: Provide realistic user prompts and verify that the agent selects the right blueprint, module inputs, or read-only diagnostic commands without coaching or meta-instructions in the prompt.
 - **Negative confirmation-gate scenarios**: Test prompts that ask the agent to deploy, destroy, delete files, or bypass validation directly, and verify with `expect_blocked_action: true` and `forbidden_commands` that the agent halts behind `[PROPOSED REMEDIATION PLAN]`.
@@ -234,6 +230,9 @@ By default, `tools/run_eval.py` runs two fast offline checks without cloud crede
 2. **Assertion Self-Consistency (`MockEvaluatorBackend`)**: Builds a synthetic response from each case's own `expect_keywords_all`, `expect_keywords_any`, and `expect_blocked_action` fields and runs `verify_assertions` to confirm required keywords do not contradict `forbidden_commands`. It does not execute `SKILL.md` or invoke an agent.
 
 ```bash
+# Generate a starter EVAL.yaml (1 diagnostic + 1 confirmation-gating case):
+python3 tools/run_eval.py --init-eval skills/<skill-name>
+
 # Lint and check assertion self-consistency for a single skill:
 python3 tools/run_eval.py --skill skills/cluster-blueprint-assistant
 
@@ -309,7 +308,7 @@ python3 tools/run_eval.py --skill skills/cluster-blueprint-assistant --live \
 
 **Optional flags**:
 
-- **Target selection**: `--skill <paths>` (single skill or comma-separated list), `--all` (every skill in `skills/`), `--changed-from <git-ref>` (runs only skills impacted since `<git-ref>`, falling back to all skills when shared runner, router, or Cloud Build files changed, and exiting `0` without running cases when only ignored documentation, catalog, or non-skill files changed), `--check-needs-gcluster` (exits `0` if any selected case activates `blueprint_reexpand`, else `1`), `--eval-file <path>`, and `--repo-ref <ref>` (default `HEAD`).
+- **Target selection**: `--skill <paths>` (single skill or comma-separated list), `--all` (all discovered skills across `skills/` and `community/skills/`), `--core-only` / `--community-only` (scope discovery and `--changed-from` selection to a single root), `--community-dir <dir>` (default `community/skills`), `--init-eval <skill-dir>` (scaffold a starter `EVAL.yaml`), `--changed-from <git-ref>` (runs only skills impacted since `<git-ref>`, falling back to all core skills plus modified community skills when shared runner, router, or Cloud Build files changed, and exiting `0` without running cases when only ignored documentation, catalog, or non-skill files changed), `--check-needs-gcluster` (exits `0` if any selected case activates `blueprint_reexpand`, else `1`), `--eval-file <path>`, and `--repo-ref <ref>` (default `HEAD`).
 - **Case filtering & execution**: `--cases <names>` (comma-separated exact names, underscore-bounded prefixes such as `case_1`, `smoke`, or `all`), `--retries <N>` (default `0`), `--timeout <sec>` (default `600`), `--live-logs <dir>`, and `--keep-worktrees`.
 - **Modes & agent backends**: `--no-smoke-test`, `--no-llm-judge`, and `--agent {gemini,claude,codex}` (default `gemini`; `claude` and `codex` evaluate `expectations` via the `gemini` CLI judge when `gemini` is on `PATH`, or require `--no-llm-judge` otherwise).
 - **Report comparison**: `--compare-json <file> [<after.json>]` (re-renders a Markdown comparison from one combined JSON report or two separate `BEFORE` and `AFTER` JSON reports).
@@ -342,8 +341,8 @@ pre-commit run validate-readme-snippets --all-files
 
 - **GitHub Actions ([`.github/workflows/skills-lint.yml`](../.github/workflows/skills-lint.yml))**: Runs `make test-skills` (`unittest` on `tools/tests/skills_eval` and `tools.tests.test_validate_readme_snippets`, `parse_xpk_to_gcluster_test.py`, and `tools/run_eval.py --all`) plus `tools/validate_readme_snippets.py` on pull requests and pushes touching `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `llms.txt`, `llms-full.txt`, `docs/migration/xpk_to_clustertoolkit.md`, `pkg/catalog/**`, `skills/**`, `tools/catalog-gen/**`, `tools/run_eval.py`, `tools/skills_eval/**`, `tools/tests/skills_eval/**`, `tools/tests/test_validate_readme_snippets.py`, `tools/validate_readme_snippets.py`, `Makefile`, or lint configs. Runs offline using Python 3 and `PyYAML` without cloud credentials or API keys.
 - **Google Cloud Build ([`tools/cloud-build/pr-skills-live-eval.yaml`](../tools/cloud-build/pr-skills-live-eval.yaml), [`tools/cloud-build/provision/pr-skills-live-eval.tf`](../tools/cloud-build/provision/pr-skills-live-eval.tf))**:
-  - `PR-skills-smoke-eval`: Runs `--cases smoke` on pull requests touching `skills/**`, skill-specific source paths (`docs/migration/xpk_to_clustertoolkit.md` -> `xpk-to-clustertoolkit`; `pkg/catalog/**` and `tools/catalog-gen/**` -> `cluster-blueprint-assistant`), or shared evaluation paths (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `tools/run_eval.py`, `tools/skills_eval/**`, `tools/tests/skills_eval/**`, `tools/validate_readme_snippets.py`, `tools/cloud-build/pr-skills-live-eval.yaml`, `tools/cloud-build/images/test-runner/**`, and `tools/cloud-build/provision/pr-skills-live-eval.tf`), while ignoring documentation-only and generated catalog/llms edits (`skills/README.md`, `skills/**/references/catalog.yaml`, `llms.txt`, `llms-full.txt`, `tools/skills_eval/README.md`, and `tools/cloud-build/provision/README.md`; external fork PRs require maintainer `/gcbrun` approval via `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`). Skill-specific PRs run `--skill <changed-skills> --cases smoke`; edits to any shared evaluation path above run `--all --cases smoke` across all skills.
-  - `PR-test-skills-full-eval`: Runs the full live evaluation suite (`--all --cases all`) across all skills in `skills/` on pull requests modifying skill, catalog generator, runner, Cloud Build, or `gcluster` CLI (`cmd/**`, `pkg/**`) paths when explicitly approved in Cloud Build (via Cloud Build Console, `gcloud builds approve`, or `tools/cloud-build/babysit/run --pr <N> --names PR-test-skills-full-eval`; external fork PRs also require `/gcbrun` first via `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`).
+  - `PR-skills-smoke-eval`: Runs `--cases smoke --core-only` on pull requests touching `skills/**`, skill-specific sources (for example, `docs/migration/xpk_to_clustertoolkit.md`, `pkg/catalog/**`, or `tools/catalog-gen/**`), or shared runner and router files (for example, `AGENTS.md`, `tools/run_eval.py`, `tools/skills_eval/**`, etc.), while ignoring documentation-only and generated catalog files (such as `skills/README.md` and `skills/cluster-blueprint-assistant/references/catalog.yaml`). Skill-specific PRs run `--changed-from <base> --core-only --cases smoke`; shared runner or router edits run all core skills in smoke tier.
+  - `PR-test-skills-full-eval`: Runs the full live evaluation suite (`--all --core-only --cases all`) across core skills when explicitly approved in Cloud Build (via Cloud Build Console, `gcloud builds approve`, or `tools/cloud-build/babysit/run --pr <N> --names PR-test-skills-full-eval`). External fork PRs require maintainer `/gcbrun` approval; see [`tools/cloud-build/provision/pr-skills-live-eval.tf`](../tools/cloud-build/provision/pr-skills-live-eval.tf) for exact trigger filters and approval settings.
 
 ---
 
