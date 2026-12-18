@@ -440,7 +440,7 @@ func OpenInspectOutput(opts orchestrator.InspectOptions, defaultSuffix string) (
 	)
 	if opts.OutputPath != "" {
 		filePath = opts.OutputPath
-		file, err = os.Create(filePath)
+		file, err = os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 		if err != nil {
 			return nil, nil, "", fmt.Errorf("failed to create log file %s: %w", filePath, err)
 		}
@@ -474,7 +474,7 @@ func createDefaultInspectFile(clusterName, defaultSuffix string) (*os.File, stri
 	fileName := fmt.Sprintf("gcluster-inspect-%s-%s%s", clusterSegment, timestamp, defaultSuffix)
 
 	cwdPath := filepath.Join(".", fileName)
-	file, cwdErr := os.Create(cwdPath)
+	file, cwdErr := os.OpenFile(cwdPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if cwdErr == nil {
 		return file, cwdPath, nil
 	}

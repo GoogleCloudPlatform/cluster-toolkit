@@ -26,6 +26,7 @@ import (
 	"math"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -215,7 +216,7 @@ func (g *GKEOrchestrator) applySchedulingGatesAndParallelism(opts *k8s.ManifestO
 	isTPU := isManifestTPU(job.ComputeType, job.MachineType, profile)
 	isGPU := !opts.IsCPUMachine && !isTPU
 	if isGPU && opts.SchedulerName == "gke.io/topology-aware-auto" {
-		opts.SchedulingGates = k8s.IndentYAML("schedulingGates:\n  - name: \"gke.io/topology-aware-auto-"+opts.WorkloadName+"\"", 14)
+		opts.SchedulingGates = k8s.IndentYAML("schedulingGates:\n  - name: "+strconv.Quote("gke.io/topology-aware-auto-"+opts.WorkloadName), 14)
 		opts.SchedulerName = ""
 	}
 	opts.ParallelContainers = g.resolveParallelContainerCount(job)

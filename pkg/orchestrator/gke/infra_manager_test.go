@@ -16,6 +16,8 @@ package gke
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -1716,11 +1718,18 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAdd
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
+	const addonBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n"
+	addonSum := sha256.Sum256([]byte(addonBody))
+	addonDigest := hex.EncodeToString(addonSum[:])
+	orc.client.ManifestSHA256 = map[string]string{
+		"https://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml": addonDigest,
+		"https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml":  addonDigest,
+	}
 	orc.client.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),
+				Body:       io.NopCloser(strings.NewReader(addonBody)),
 			}, nil
 		},
 	}

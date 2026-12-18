@@ -281,6 +281,31 @@ func buildGoogleAPIClientOptions(spec googleRESTSpec, getenv func(string) string
 	return append(opts, extra...)
 }
 
+// validateEndpointOverrideURL enforces HTTPS for CLOUDSDK_API_ENDPOINT_OVERRIDES_* so OAuth2 bearer
+// tokens are never sent over cleartext HTTP to non-loopback hosts.
+func validateEndpointOverrideURL(raw, envVar string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return fmt.Errorf("invalid %s endpoint override %q: must be an https URL", envVar, raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		return fmt.Errorf("insecure %s endpoint override %q: plaintext http is only allowed for loopback hosts (127.0.0.1, ::1, localhost)", envVar, raw)
+	default:
+		return fmt.Errorf("invalid %s endpoint override %q: unsupported scheme %q (must use https)", envVar, raw, u.Scheme)
+	}
+}
+
 // hasIncompatibleEndpointOverridePath returns true when an endpoint override targets a different API
 // version path (e.g., /compute/beta) or includes query/fragment components, forcing gcloud fallback
 // because getREST appends spec.pathPrefix + resourcePath directly.
@@ -305,6 +330,11 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	configDirFn := c.gcloudConfigDir
 	if configDirFn == nil {
 		configDirFn = defaultGCloudConfigDir
+	}
+	if spec.endpointOverrideEnv != "" {
+		if err := validateEndpointOverrideURL(getenv(spec.endpointOverrideEnv), spec.endpointOverrideEnv); err != nil {
+			return nil, "", err
+		}
 	}
 	if shouldBypassInProcessGoogleAPI(getenv) ||
 		hasActiveGCloudConfigOverride(configDirFn(), spec.apiService) ||

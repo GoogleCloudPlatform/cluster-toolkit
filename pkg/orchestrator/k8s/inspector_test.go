@@ -660,3 +660,50 @@ func TestOrchestratorInspectCluster_TPUSliceSectionAndNegativeCache(t *testing.T
 		t.Errorf("negative inventory hasTPUSliceAPI() must return false with 0 calls, got %v", k8sNegExec.Calls)
 	}
 }
+
+func TestOpenInspectOutput_FilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode bits are not enforced on Windows")
+	}
+
+	t.Run("explicit OutputPath uses 0600", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "inspect.log")
+		f, _, gotPath, err := OpenInspectOutput(orchestrator.InspectOptions{OutputPath: outPath}, ".log")
+		if err != nil {
+			t.Fatalf("OpenInspectOutput() err = %v", err)
+		}
+		_ = f.Close()
+		info, err := os.Stat(gotPath)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", gotPath, err)
+		}
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Errorf("explicit inspect file mode = %04o, want 0600", got)
+		}
+	})
+
+	t.Run("default cwd inspect file uses 0600", func(t *testing.T) {
+		dir := t.TempDir()
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("Getwd(): %v", err)
+		}
+		if err := os.Chdir(dir); err != nil {
+			t.Fatalf("Chdir(%s): %v", dir, err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		f, _, gotPath, err := OpenInspectOutput(orchestrator.InspectOptions{ClusterName: "my-cluster"}, ".log")
+		if err != nil {
+			t.Fatalf("OpenInspectOutput() err = %v", err)
+		}
+		_ = f.Close()
+		info, err := os.Stat(gotPath)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", gotPath, err)
+		}
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Errorf("default inspect file mode = %04o, want 0600", got)
+		}
+	})
+}

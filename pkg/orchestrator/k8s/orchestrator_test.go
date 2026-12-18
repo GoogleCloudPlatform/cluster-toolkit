@@ -355,11 +355,16 @@ func runK8sAddonMatrixCase(t *testing.T, tc k8sAddonMatrixCase) {
 	orc := newTestK8sOrchestrator(mockExec, func(o *Orchestrator) {
 		o.client.KubeContext = "test-ctx"
 		o.client.KubeClient = makeK8sAddonMatrixKubeClient(tc.jsState, tc.kueueState)
+		const addonBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n"
+		pinTestManifestBody(o.client, addonBody,
+			fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion),
+			fmt.Sprintf("https://github.com/kubernetes-sigs/kueue/releases/download/%s/manifests.yaml", DefaultKueueVersion),
+		)
 		o.client.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),
+					Body:       io.NopCloser(strings.NewReader(addonBody)),
 				}, nil
 			},
 		}

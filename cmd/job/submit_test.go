@@ -244,7 +244,7 @@ func TestSubmitCmd_LongWorkloadName_Fails(t *testing.T) {
 	}
 }
 
-func TestValidateWorkloadNameLength(t *testing.T) {
+func TestValidateWorkloadName(t *testing.T) {
 	if maxPathwaysWorkloadNameLen != 22 {
 		t.Fatalf("maxPathwaysWorkloadNameLen = %d, want 22", maxPathwaysWorkloadNameLen)
 	}
@@ -253,15 +253,25 @@ func TestValidateWorkloadNameLength(t *testing.T) {
 		isPathways bool
 		wantErr    bool
 	}{
+		{"", false, false},
+		{"", true, false},
+		{"valid-job-1", false, false},
 		{strings.Repeat("a", 22), true, false},
 		{strings.Repeat("a", 23), true, true},
 		{strings.Repeat("a", 28), false, false},
 		{strings.Repeat("a", 29), false, true},
+		{"UpperCase", false, true},
+		{"bad_underscore", false, true},
+		{"-leading-hyphen", false, true},
+		{"trailing-hyphen-", false, true},
+		{"bad\"quote", false, true},
+		{"bad\nnewline", false, true},
+		{"bad space", false, true},
 	}
 	for _, tc := range tests {
-		err := validateWorkloadNameLength(tc.name, tc.isPathways)
+		err := validateWorkloadName(tc.name, tc.isPathways)
 		if (err != nil) != tc.wantErr {
-			t.Errorf("validateWorkloadNameLength(%d chars, pathways=%v) err = %v, wantErr %v", len(tc.name), tc.isPathways, err, tc.wantErr)
+			t.Errorf("validateWorkloadName(%q, pathways=%v) err = %v, wantErr %v", tc.name, tc.isPathways, err, tc.wantErr)
 		}
 	}
 }

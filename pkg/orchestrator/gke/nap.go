@@ -27,6 +27,8 @@ import (
 	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/k8s"
 	"hpc-toolkit/pkg/shell"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 func (g *GKEOrchestrator) isNAPEnabledForMachineType(machineType, zone string) (bool, error) {
@@ -190,6 +192,9 @@ func (g *GKEOrchestrator) validateZonalReservation(name, zone, projectID, expect
 }
 
 func (g *GKEOrchestrator) validateRegionalReservation(name, clusterLocation, projectID, expectedMachineType string) error {
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return fmt.Errorf("invalid reservation name %q: %s", name, strings.Join(errs, "; "))
+	}
 	filter := fmt.Sprintf("name=( '%s' )", name)
 	listCmd := g.client.Executor.ExecuteCommandWithTimeout(shell.DefaultCloudAPITimeout, "gcloud", "compute", "reservations", "list", "--project="+projectID, "--filter="+filter, "--format=json")
 	if listCmd.ExitCode != 0 || listCmd.Err != nil {
@@ -661,6 +666,13 @@ func (g *GKEOrchestrator) resolvePolicyRegionAndProject(clusterLocation, project
 // and if not found or incompatible, falls back to querying regional policies matching the topology.
 // Only policies with static auto-connected topology modes (empty or AUTO_CONNECT) are matched.
 func (g *GKEOrchestrator) discoverRegionalWorkloadPolicy(canonicalPolicyName, region, projectID, topology string) (string, error) {
+	if errs := validation.IsDNS1123Label(region); len(errs) > 0 {
+		return "", fmt.Errorf("invalid GCP region %q: %s", region, strings.Join(errs, "; "))
+	}
+	baseTopology := strings.TrimSuffix(topology, hardware.TwistedTopologySuffix)
+	if !hardware.TopologyRegex.MatchString(baseTopology) {
+		return "", fmt.Errorf("invalid accelerator topology %q", topology)
+	}
 	policy, err := g.describeResourcePolicyCached(canonicalPolicyName, region, projectID)
 	if err != nil {
 		return "", err

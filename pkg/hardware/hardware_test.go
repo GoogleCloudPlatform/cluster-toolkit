@@ -791,3 +791,41 @@ func TestSentinelErrors(t *testing.T) {
 		t.Errorf("ValidateHardwareRequest() err = %v, want ErrUnknownTopologyFamily", err)
 	}
 }
+
+func TestTopologyOverflowGuards(t *testing.T) {
+	overflow3D := []string{
+		"40000000x40000000x40000000",
+		"99999999999999999999x4x4",
+		"4x99999999999999999999x4",
+		"4x4x99999999999999999999",
+		"4000000000x4000000000x4",
+	}
+	for _, topo := range overflow3D {
+		if err := Validate3DTopology(topo, "tpu7x-standard-4t", false); err == nil {
+			t.Errorf("Validate3DTopology(%q, dynamic=false) err = nil, want overflow/parse error", topo)
+		}
+		if err := Validate3DTopology(topo, "tpu7x-standard-4t", true); err == nil {
+			t.Errorf("Validate3DTopology(%q, dynamic=true) err = nil, want overflow/parse error", topo)
+		}
+		if _, err := CalculateAcceleratorNodes("tpu7x-standard-4t", topo, 4); err == nil {
+			t.Errorf("CalculateAcceleratorNodes(%q) err = nil, want overflow/parse error", topo)
+		}
+	}
+
+	overflow2D := []string{
+		"10000000000x10000000000",
+		"99999999999999999999x4",
+	}
+	for _, topo := range overflow2D {
+		if _, err := CalculateAcceleratorNodes("ct6e-standard-4t", topo, 4); err == nil {
+			t.Errorf("CalculateAcceleratorNodes(%q) err = nil, want overflow/parse error", topo)
+		}
+	}
+
+	// Ensure valid dynamic slicing subslices (where a/4 == 0) still pass Validate3DTopology.
+	for _, sub := range []string{"2x2x1", "2x2x2", "2x2x4", "2x4x4"} {
+		if err := Validate3DTopology(sub, "tpu7x-standard-4t", true); err != nil {
+			t.Errorf("Validate3DTopology(%q, dynamic=true) unexpected err = %v", sub, err)
+		}
+	}
+}
