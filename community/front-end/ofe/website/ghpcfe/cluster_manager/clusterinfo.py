@@ -539,12 +539,16 @@ class ClusterInfo:
         }
 
         controller_resources = self._get_tf_state_resource(tf_state, controller_filters)
-        if controller_resources:
-            controller_instance = controller_resources[0]["instances"][0]
+        controller_instances = (
+            controller_resources[0].get("instances") or []
+            if controller_resources
+            else []
+        )
+        if controller_instances:
+            controller_instance = controller_instances[0]
             service_accounts["controller"] = controller_instance["attributes"]["service_account"][0]["email"]
         else:
             logger.error(f"No resources found for controller filters: {controller_filters}")
-
 
         login_filters = {
             "module": 'module.slurm_controller.module.login["slurm-login"].module.instance',
@@ -553,20 +557,36 @@ class ClusterInfo:
         }
 
         login_resources = self._get_tf_state_resource(tf_state, login_filters)
-        if login_resources:
-            login_instance = login_resources[0]["instances"][0]
+        login_instances = (
+            login_resources[0].get("instances") or []
+            if login_resources
+            else []
+        )
+        if login_instances:
+            login_instance = login_instances[0]
             service_accounts["login"] = login_instance["attributes"]["service_account"][0]["email"]
             service_accounts["compute"] = login_instance["attributes"]["service_account"][0]["email"]
         else:
-            login_sa_resources = self._get_tf_state_resource(
-                tf_state,
-                {
-                    "module": "module.hpc_login_service_account",
-                    "type": "google_service_account",
-                },
+            # modules/project/service-account wraps terraform-google-modules/service-accounts
+            # in nested module.service_account (name="service_accounts").
+            login_sa_resources = [
+                res
+                for res in tf_state.get("resources", [])
+                if res.get("type") == "google_service_account"
+                and (
+                    res.get("module") == "module.hpc_login_service_account"
+                    or res.get("module", "").startswith(
+                        "module.hpc_login_service_account."
+                    )
+                )
+            ]
+            login_sa_instances = (
+                login_sa_resources[0].get("instances") or []
+                if login_sa_resources
+                else []
             )
-            if login_sa_resources:
-                sa_email = login_sa_resources[0]["instances"][0]["attributes"]["email"]
+            if login_sa_instances:
+                sa_email = login_sa_instances[0]["attributes"]["email"]
                 service_accounts["login"] = sa_email
                 service_accounts["compute"] = sa_email
             else:
@@ -575,16 +595,34 @@ class ClusterInfo:
         return service_accounts
 
     def _apply_service_account_permissions(self, service_accounts):
-        # Controller needs write access to upload job and install logs; login
-        # and compute nodes only need read-only access to fetch bootstrap and
-        # Ansible setup files from the control bucket.
+        # Controller gets read-only access to the control bucket (for bootstrap
+        # and clusters/ansible_setup/) plus IAM-conditioned write access scoped
+        # strictly to its own clusters/<cluster_id>/ prefix. Login and compute
+        # nodes get read-only access only.
         bucket = self.config["server"]["gcs_bucket"]
         controller_sa = service_accounts.get("controller")
         if controller_sa:
+            controller_member = f"serviceAccount:{controller_sa}"
             cloud_info.gcs_apply_bucket_acl(
                 bucket,
-                f"serviceAccount:{controller_sa}",
+                controller_member,
+                permission="roles/storage.objectViewer",
+            )
+            cluster_prefix_condition = {
+                "title": f"cluster-{self.cluster.id}-prefix-only",
+                "description": (
+                    f"Restrict control-bucket writes to clusters/{self.cluster.id}/"
+                ),
+                "expression": (
+                    f'resource.name.startsWith("projects/_/buckets/{bucket}'
+                    f'/objects/clusters/{self.cluster.id}/")'
+                ),
+            }
+            cloud_info.gcs_apply_bucket_acl(
+                bucket,
+                controller_member,
                 permission="roles/storage.objectAdmin",
+                condition=cluster_prefix_condition,
             )
         applied_sas = {controller_sa} if controller_sa else set()
         for role, sa in service_accounts.items():
@@ -818,9 +856,19 @@ class ClusterInfo:
                 registry.save(update_fields=["status"])
                 registry_count += 1
 
-            controller_sa = self.cluster.controller_node.service_account
+            controller_sa = (
+                self.cluster.controller_node.service_account
+                if self.cluster.controller_node
+                else None
+            )
+            login_sas = [
+                ln.service_account
+                for ln in self.cluster.login_nodes.all()
+                if getattr(ln, "service_account", None)
+            ]
 
-            self.cluster.controller_node.delete()
+            if self.cluster.controller_node:
+                self.cluster.controller_node.delete()
             self.cluster.login_nodes.all().delete()
             # Refresh so our python object gets the SET_NULL's from the above
             # deletes
@@ -829,6 +877,12 @@ class ClusterInfo:
             self.cluster.status = "d"
             self.cluster.cloud_state = "xm"
             self.cluster.save()
+
+            bucket = self.config["server"]["gcs_bucket"]
+            for sa in {sa for sa in [controller_sa, *login_sas] if sa}:
+                cloud_info.gcs_remove_bucket_acl(
+                    bucket, f"serviceAccount:{sa}"
+                )
 
             c2.delete_cluster_subscription(self.cluster.id, controller_sa)
             logger.info("Terraform destroy completed")

@@ -500,9 +500,10 @@ class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
             if message.get("cluster_id") != cluster_id:
                 logger.error(
                     "Cluster ID mismatch to callback: expected %s, received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
+                return
             if message.get("app_id") != pk:
                 logger.error(
                     "Application ID mismatch to callback:  expected %s, "
@@ -510,6 +511,7 @@ class BackendCustomAppInstall(ClusterAdminRequiredMixin, generic.View):
                     pk,
                     message.get("app_id"),
                 )
+                return
 
             if "log_message" in message:
                 logger.info("Install log message:  %s", message["log_message"])

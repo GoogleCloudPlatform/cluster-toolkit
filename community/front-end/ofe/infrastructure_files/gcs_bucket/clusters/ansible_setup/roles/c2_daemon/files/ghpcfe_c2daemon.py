@@ -22,6 +22,7 @@ import logging.handlers
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -406,216 +407,33 @@ def _slurm_get_job_state(jobid):
 
     return None
 
-def _spack_submit_build(app_id, partition, app_name, spec, extra_sbatch=None):
-    build_dir = Path("/opt/cluster/installs") / str(app_id)
-    build_dir.mkdir(parents=True, exist_ok=True)
-
-    full_spec = f"{app_name}{spec}"
-
-    outfile = build_dir / f"{app_name}.out"
-    errfile = build_dir / f"{app_name}.err"
-
-    extra_sbatch = (
-        "\n".join([f"#SBATCH {e}" for e in extra_sbatch])
-        if extra_sbatch
-        else ""
-    )
-
-    script = build_dir / "install.sh"
-    with script.open("w") as fileh:
-        fileh.write(
-            f"""#!/bin/bash
-#SBATCH --partition={partition}
-#SBATCH --nodes=1
-#SBATCH --job-name={app_name}-install
-#SBATCH --output={outfile.as_posix()}
-#SBATCH --error={errfile.as_posix()}
-{extra_sbatch}
-
-cd {build_dir.as_posix()}
-{spack_bin} install -v -y {full_spec}
-"""
-        )
-
-    # Submit job
-    try:
-        proc = subprocess.run(
-            ["sbatch", script.as_posix()],
-            cwd=build_dir,
-            check=True,
-            encoding="utf-8",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if "Submitted batch job" in proc.stdout:
-            jobid = int(proc.stdout.split()[-1])
-            return (jobid, outfile, errfile)
-
-        return (None, proc.stdout, proc.stderr)
-
-    except subprocess.CalledProcessError as err:
-        logger.error("sbatch exception", exc_info=err)
-        return (None, err.stdout, err.stderr)
-
-
-def _spack_confirm_install(app_name, log_file):
-    """Return status of spack install
-
-    Returns dict of 'status': ('r', 'e') (Ready, Error), and other data for
-    database"""
-    # Double-check that the install completed correctly
-    results = {"status": "e"}
-    try:
-        with open(log_file, "r", encoding="utf-8") as fileh:
-            last_line = fileh.readlines()[-1]
-        if last_line.startswith("[+] /") and f"/{app_name}" in last_line:
-            # Success
-            results["status"] = "r"
-            spack_hash = last_line.split("-")[-1].strip()
-            results["spack_hash"] = spack_hash
-            results["load_command"] = f"spack load /{spack_hash}"
-
-        proc = subprocess.run(
-            [spack_bin, "find", "--json", "--deps", f"/{spack_hash}"],
-            check=True,
-            stdout=subprocess.PIPE,
-        )
-        spack_json = json.loads(proc.stdout)
-
-        compiler = spack_json[0]["compiler"]
-        results["compiler"] = f"{compiler['name']} {compiler['version']}"
-
-        arch = spack_json[0]["arch"]
-        results["spack_arch"] = (
-            f"{arch['platform']}-{arch['platform_os']}-{arch['target']['name']}"
-            )
-
-        # Look for MPI
-        for dep in spack_json[1:]:
-            if dep["name"] in [
-                "intel-mpi",
-                "intel-oneapi-mpi",
-                "openmpi",
-                "mpich",
-                "cray-mpich",
-                "fujitsu-mpi",
-                "hpcx-mpi",
-            ]:
-                results["mpi"] = f"{dep['name']} {dep['version']}"
-
-    except Exception as err:
-        logger.error(
-            "Failed to confirm Spack install of {app_name}", exc_info=err
-        )
-
-    return results
-
-
-@cb_in_thread
-def cb_spack_install(message):
-    """Spack application installation handler"""
-
-    ackid = message.get("ackid", None)
-    appid = message.get("app_id", None)
-    app_name = message["name"]
-    logger.info(
-        "Starting Spack Install for %s:%s - Message: %s",
-        appid,
-        app_name,
-        message,
-    )
-
-    spack_stdout = f"/opt/cluster/installs/{appid}/{app_name}.out"
-    spack_stderr = f"/opt/cluster/installs/{appid}/{app_name}.err"
-    gcs_tgt_out = f"installs/{appid}/stdout"
-    gcs_tgt_err = f"installs/{appid}/stderr"
-
-    (jobid, outfile, errfile) = _spack_submit_build(
-        appid,
-        message["partition"],
-        app_name,
-        message["spec"],
-        message["extra_sbatch"],
-    )
-    if not jobid:
-        # There was an error - stdout, stderr in outfile, errfile
-        logger.error(
-            "Failed to run batch submission for %s:%s", appid, app_name
-        )
-        _upload_log_blobs(
-            {
-                gcs_tgt_out: outfile,
-                gcs_tgt_err: errfile,
-            }
-        )
-        send_message(
-            "ACK",
-            {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "e"},
-        )
-        return
-    logger.info("Job Queued")
-    send_message(
-        "UPDATE",
-        {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "q"},
-    )
-
-    state = "PENDING"
-    while state in ["PENDING", "CONFIGURING"]:
-        time.sleep(30)
-        state = _slurm_get_job_state(jobid)
-    if state == "RUNNING":
-        logger.info("Spack build job running for %s:%s", appid, app_name)
-        send_message(
-            "UPDATE",
-            {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "i"},
-        )
-    while state in ["RUNNING"]:
-        time.sleep(30)
-        state = _slurm_get_job_state(jobid)
-        try:
-            _upload_log_files(
-                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-            )
-        except Exception as err:
-            logger.error(
-                "Failed to upload log files for %s:%s",
-                appid,
-                app_name,
-                exc_info=err,
-            )
-    logger.info(
-        "Job for %s:%s completed with result %s", appid, app_name, state
-    )
-    status = "r" if state in ["COMPLETED", "COMPLETING"] else "e"
-    final_update = {"ackid": ackid, "app_id": appid, "status": status}
-    if status == "r":
-        final_update.update(
-            _spack_confirm_install(
-                app_name, f"/opt/cluster/installs/{appid}/{app_name}.out"
-            )
-        )
-    logger.info(
-        "Uploading log files for %s:%s - (state: %s)",
-        appid,
-        app_name,
-        final_update["status"],
-    )
-    try:
-        _upload_log_files(
-            {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
-        )
-    except Exception as err:
-        logger.error("Failed to upload log files", exc_info=err)
-    send_message("ACK", final_update)
-
-
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _APP_ID_RE = re.compile(r"^[0-9]+$")
-_DEFAULT_INSTALL_USER = "nobody"
+_SPACK_HASH_RE = re.compile(r"^[A-Za-z0-9]+$")
+_DEFAULT_INSTALL_USER = "ghpcfe-install"
+_FALLBACK_INSTALL_USER = "nobody"
+_FORBIDDEN_SBATCH_PREFIXES = (
+    "--uid",
+    "-u",
+    "--gid",
+    "--output",
+    "-o",
+    "--error",
+    "-e",
+    "--chdir",
+    "-D",
+    "--get-user-env",
+    "--wrap",
+)
 
 
 def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
-    """Resolve relative_path under base_dir and reject traversal or escapes."""
+    """Validate relative_path under base_dir and return the unresolved path.
+
+    Rejects traversal, absolute paths, escapes outside base_dir, and any
+    symlink component (including in-tree symlinks) so callers opening the
+    returned path with O_NOFOLLOW never follow symlinks.
+    """
     if (
         not isinstance(relative_path, str)
         or not relative_path
@@ -627,7 +445,12 @@ def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
     if rel.is_absolute() or ".." in rel.parts:
         raise ValueError(f"Path escapes base directory: {relative_path!r}")
     base = base_dir.resolve()
-    candidate = (base / rel).resolve()
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink path component: {cur}")
+    candidate = cur.resolve()
     if candidate == base:
         raise ValueError(f"Path escapes base directory: {relative_path!r}")
     try:
@@ -636,25 +459,36 @@ def _resolve_confined_path(base_dir: Path, relative_path: str) -> Path:
         raise ValueError(
             f"Path escapes base directory: {relative_path!r}"
         ) from err
-    return candidate
+    return cur
 
 
 def _resolve_install_identity():
     """Return (uid, gid, user, group) for running application install jobs."""
-    install_user = config.get("install_user", _DEFAULT_INSTALL_USER)
-    if not isinstance(install_user, str) or not install_user:
-        raise ValueError("install_user must be a non-empty username")
-    pw = pwd.getpwnam(install_user)
+    configured_user = config.get("install_user")
+    if configured_user is not None:
+        if not isinstance(configured_user, str) or not configured_user:
+            raise ValueError("install_user must be a non-empty username")
+        pw = pwd.getpwnam(configured_user)
+    else:
+        try:
+            pw = pwd.getpwnam(_DEFAULT_INSTALL_USER)
+        except KeyError:
+            pw = pwd.getpwnam(_FALLBACK_INSTALL_USER)
     if pw.pw_uid == 0 or pw.pw_gid == 0:
         raise ValueError("Refusing to run application installs as root")
     gr = grp.getgrgid(pw.pw_gid)
     return (pw.pw_uid, pw.pw_gid, pw.pw_name, gr.gr_name)
 
 
-def _validate_install_inputs(app_id, partition, name):
-    """Validate application install identifiers before building paths/sbatch."""
+def _validate_app_id(app_id) -> str:
     if isinstance(app_id, bool) or not _APP_ID_RE.fullmatch(str(app_id)):
         raise ValueError(f"Invalid app_id: {app_id!r}")
+    return str(app_id)
+
+
+def _validate_install_inputs(app_id, partition, name):
+    """Validate application install identifiers before building paths/sbatch."""
+    app_id_str = _validate_app_id(app_id)
     if (
         not isinstance(partition, str)
         or not _SAFE_IDENTIFIER_RE.fullmatch(partition)
@@ -662,11 +496,37 @@ def _validate_install_inputs(app_id, partition, name):
         raise ValueError(f"Invalid partition: {partition!r}")
     if (
         not isinstance(name, str)
-        or name in (".", "..")
-        or not _SAFE_IDENTIFIER_RE.fullmatch(name)
+        or not name.strip()
+        or "\x00" in name
+        or "\n" in name
+        or "\r" in name
     ):
         raise ValueError(f"Invalid application name: {name!r}")
-    return str(app_id)
+    return app_id_str
+
+
+def _validate_extra_sbatch(extra_sbatch):
+    """Validate optional extra #SBATCH arguments for SPACK_INSTALL."""
+    if not extra_sbatch:
+        return []
+    if not isinstance(extra_sbatch, list):
+        raise ValueError("extra_sbatch must be a list of strings")
+    sanitized = []
+    for raw in extra_sbatch:
+        if not isinstance(raw, str):
+            raise ValueError(f"Invalid extra_sbatch entry: {raw!r}")
+        entry = raw.strip()
+        if not entry or any(ch in entry for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"Invalid extra_sbatch entry: {raw!r}")
+        tokens = shlex.split(entry)
+        for tok in tokens:
+            for forbidden in _FORBIDDEN_SBATCH_PREFIXES:
+                if tok == forbidden or tok.startswith(f"{forbidden}="):
+                    raise ValueError(
+                        f"Disallowed extra_sbatch option: {entry!r}"
+                    )
+        sanitized.append(entry)
+    return sanitized
 
 
 def _write_file_nofollow(
@@ -695,6 +555,280 @@ def _write_file_nofollow(
             os.close(fd)
 
 
+def _prepare_install_dir(app_id_str: str, install_uid: int, install_gid: int) -> Path:
+    """Create and chown /opt/cluster/installs/<app_id> without following symlinks."""
+    build_dir = _resolve_confined_path(
+        Path("/opt/cluster/installs"), app_id_str
+    )
+    build_dir.mkdir(parents=True, exist_ok=True)
+    dir_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    dir_fd = os.open(build_dir.as_posix(), dir_flags)
+    try:
+        os.fchown(dir_fd, install_uid, install_gid)
+    finally:
+        os.close(dir_fd)
+    return build_dir
+
+
+def _submit_unprivileged_sbatch(
+    script_body: str, build_dir: Path, install_uid: int, install_gid: int
+):
+    """Submit a batch script over stdin with explicit CLI --uid/--gid flags."""
+    return subprocess.run(
+        [
+            "sbatch",
+            f"--uid={install_uid}",
+            f"--gid={install_gid}",
+        ],
+        input=script_body,
+        cwd=build_dir,
+        check=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+def _spack_submit_build(app_id, partition, app_name, spec, extra_sbatch=None):
+    try:
+        app_id_str = _validate_install_inputs(app_id, partition, app_name)
+        if (
+            not isinstance(spec, str)
+            or any(ch in spec for ch in ("\n", "\r", "\x00"))
+        ):
+            raise ValueError(f"Invalid spack spec: {spec!r}")
+        validated_extra = _validate_extra_sbatch(extra_sbatch)
+        (
+            install_uid,
+            install_gid,
+            install_user,
+            install_group,
+        ) = _resolve_install_identity()
+        build_dir = _prepare_install_dir(
+            app_id_str, install_uid, install_gid
+        )
+
+        full_spec = f"{app_name}{spec}"
+        outfile = build_dir / "install.out"
+        errfile = build_dir / "install.err"
+        extra_sbatch_block = (
+            "\n".join(f"#SBATCH {entry}" for entry in validated_extra)
+            if validated_extra
+            else ""
+        )
+        script_body = f"""#!/bin/bash
+#SBATCH --partition={partition}
+#SBATCH --uid={install_user}
+#SBATCH --gid={install_group}
+#SBATCH --nodes=1
+#SBATCH --job-name=spack_{app_id_str}-install
+#SBATCH --output={outfile.as_posix()}
+#SBATCH --error={errfile.as_posix()}
+{extra_sbatch_block}
+
+export HOME={shlex.quote(build_dir.as_posix())}
+cd {shlex.quote(build_dir.as_posix())}
+{shlex.quote(spack_bin)} install -v -y {shlex.quote(full_spec)}
+"""
+    except Exception as err:
+        logger.error("Failed to prepare Spack install job: %s", err)
+        return (None, "", str(err))
+
+    # Submit job via stdin with explicit CLI --uid/--gid to prevent TOCTOU
+    try:
+        proc = _submit_unprivileged_sbatch(
+            script_body, build_dir, install_uid, install_gid
+        )
+        if "Submitted batch job" in proc.stdout:
+            jobid = int(proc.stdout.split()[-1])
+            return (jobid, outfile, errfile)
+
+        return (None, proc.stdout, proc.stderr)
+
+    except subprocess.CalledProcessError as err:
+        logger.error("sbatch exception", exc_info=err)
+        return (None, err.stdout, err.stderr)
+
+
+def _spack_confirm_install(app_name, log_file):
+    """Return status of spack install
+
+    Returns dict of 'status': ('r', 'e') (Ready, Error), and other data for
+    database"""
+    # Double-check that the install completed correctly
+    results = {"status": "e"}
+    try:
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(log_file, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"Refusing non-regular log file: {log_file}")
+            with os.fdopen(fd, "r", encoding="utf-8") as fileh:
+                fd = None
+                lines = fileh.readlines()
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if not lines:
+            return results
+        last_line = lines[-1]
+        spack_hash = None
+        if last_line.startswith("[+] /") and f"/{app_name}" in last_line:
+            candidate_hash = last_line.split("-")[-1].strip()
+            if _SPACK_HASH_RE.fullmatch(candidate_hash):
+                spack_hash = candidate_hash
+                results["status"] = "r"
+                results["spack_hash"] = spack_hash
+                results["load_command"] = f"spack load /{spack_hash}"
+        if not spack_hash:
+            return results
+
+        proc = subprocess.run(
+            [spack_bin, "find", "--json", "--deps", f"/{spack_hash}"],
+            check=True,
+            stdout=subprocess.PIPE,
+        )
+        spack_json = json.loads(proc.stdout)
+
+        compiler = spack_json[0]["compiler"]
+        results["compiler"] = f"{compiler['name']} {compiler['version']}"
+
+        arch = spack_json[0]["arch"]
+        results["spack_arch"] = (
+            f"{arch['platform']}-{arch['platform_os']}-{arch['target']['name']}"
+        )
+
+        # Look for MPI
+        for dep in spack_json[1:]:
+            if dep["name"] in [
+                "intel-mpi",
+                "intel-oneapi-mpi",
+                "openmpi",
+                "mpich",
+                "cray-mpich",
+                "fujitsu-mpi",
+                "hpcx-mpi",
+            ]:
+                results["mpi"] = f"{dep['name']} {dep['version']}"
+
+    except Exception as err:
+        logger.error(
+            "Failed to confirm Spack install of %s", app_name, exc_info=err
+        )
+
+    return results
+
+
+@cb_in_thread
+def cb_spack_install(message):
+    """Spack application installation handler"""
+
+    ackid = message.get("ackid", None)
+    appid = message.get("app_id", None)
+    app_name = message.get("name")
+    partition = message.get("partition")
+    if not ackid:
+        logger.error("Missing ackid in SPACK_INSTALL message")
+        return
+    try:
+        appid_str = _validate_app_id(appid)
+    except ValueError as err:
+        logger.error("Rejected invalid SPACK_INSTALL app_id: %s", err)
+        send_message(
+            "ACK",
+            {"ackid": ackid, "app_id": appid, "jobid": None, "status": "e"},
+        )
+        return
+
+    gcs_tgt_out = f"installs/{appid_str}/stdout"
+    gcs_tgt_err = f"installs/{appid_str}/stderr"
+    logger.info("Starting Spack Install for %s:%s", appid_str, app_name)
+
+    (jobid, outfile, errfile) = _spack_submit_build(
+        appid,
+        partition,
+        app_name,
+        message.get("spec", ""),
+        message.get("extra_sbatch"),
+    )
+    if not jobid:
+        # There was an error - stdout, stderr in outfile, errfile
+        logger.error(
+            "Failed to run batch submission for %s:%s", appid_str, app_name
+        )
+        _upload_log_blobs(
+            {
+                gcs_tgt_out: outfile,
+                gcs_tgt_err: errfile,
+            }
+        )
+        send_message(
+            "ACK",
+            {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "e"},
+        )
+        return
+    spack_stdout = outfile.as_posix()
+    spack_stderr = errfile.as_posix()
+    logger.info("Job Queued")
+    send_message(
+        "UPDATE",
+        {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "q"},
+    )
+
+    state = "PENDING"
+    while state in ["PENDING", "CONFIGURING"]:
+        time.sleep(30)
+        state = _slurm_get_job_state(jobid)
+    if state == "RUNNING":
+        logger.info("Spack build job running for %s:%s", appid_str, app_name)
+        send_message(
+            "UPDATE",
+            {"ackid": ackid, "app_id": appid, "jobid": jobid, "status": "i"},
+        )
+    while state in ["RUNNING"]:
+        time.sleep(30)
+        state = _slurm_get_job_state(jobid)
+        try:
+            _upload_log_files(
+                {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
+            )
+        except Exception as err:
+            logger.error(
+                "Failed to upload log files for %s:%s",
+                appid_str,
+                app_name,
+                exc_info=err,
+            )
+    logger.info(
+        "Job for %s:%s completed with result %s", appid_str, app_name, state
+    )
+    status = "r" if state in ["COMPLETED", "COMPLETING"] else "e"
+    final_update = {"ackid": ackid, "app_id": appid, "status": status}
+    if status == "r":
+        final_update.update(_spack_confirm_install(app_name, spack_stdout))
+    logger.info(
+        "Uploading log files for %s:%s - (state: %s)",
+        appid_str,
+        app_name,
+        final_update["status"],
+    )
+    try:
+        _upload_log_files(
+            {gcs_tgt_out: spack_stdout, gcs_tgt_err: spack_stderr}
+        )
+    except Exception as err:
+        logger.error("Failed to upload log files", exc_info=err)
+    send_message("ACK", final_update)
+
+
 def _install_submit_job(app_id, partition, name, **message):
     try:
         app_id_str = _validate_install_inputs(app_id, partition, name)
@@ -704,25 +838,12 @@ def _install_submit_job(app_id, partition, name, **message):
             install_user,
             install_group,
         ) = _resolve_install_identity()
-        build_dir = _resolve_confined_path(
-            Path("/opt/cluster/installs"), app_id_str
+        build_dir = _prepare_install_dir(
+            app_id_str, install_uid, install_gid
         )
-        if build_dir.is_symlink():
-            raise ValueError(f"Refusing symlink install directory: {build_dir}")
-        build_dir.mkdir(parents=True, exist_ok=True)
-        dir_flags = (
-            os.O_RDONLY
-            | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-        )
-        dir_fd = os.open(build_dir.as_posix(), dir_flags)
-        try:
-            os.fchown(dir_fd, install_uid, install_gid)
-        finally:
-            os.close(dir_fd)
 
-        outfile = build_dir / f"{name}.out"
-        errfile = build_dir / f"{name}.err"
+        outfile = build_dir / "install.out"
+        errfile = build_dir / "install.err"
 
         raw_install_script = message.get("install_script", "")
         if not isinstance(raw_install_script, str) or not raw_install_script:
@@ -733,37 +854,28 @@ def _install_submit_job(app_id, partition, name, **message):
         if not install_script:
             return (None, "", "Job not in recognized format")
 
-        script = build_dir / "install_submit.sh"
         script_body = f"""#!/bin/bash
 #SBATCH --partition={partition}
 #SBATCH --uid={install_user}
 #SBATCH --gid={install_group}
 #SBATCH --nodes=1
-#SBATCH --job-name={name}-install
+#SBATCH --job-name=app_{app_id_str}-install
 #SBATCH --output={outfile.as_posix()}
 #SBATCH --error={errfile.as_posix()}
 
-export HOME={build_dir.as_posix()}
-cd {build_dir.as_posix()}
+export HOME={shlex.quote(build_dir.as_posix())}
+cd {shlex.quote(build_dir.as_posix())}
 
 exec {install_script}
 """
-        _write_file_nofollow(
-            script, script_body, mode=0o755, uid=install_uid, gid=install_gid
-        )
     except Exception as err:
         logger.error("Failed to prepare application install job: %s", err)
         return (None, "", str(err))
 
-    # Submit job
+    # Submit job via stdin with explicit CLI --uid/--gid to prevent TOCTOU
     try:
-        proc = subprocess.run(
-            ["sbatch", script.as_posix()],
-            cwd=build_dir,
-            check=True,
-            encoding="utf-8",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        proc = _submit_unprivileged_sbatch(
+            script_body, build_dir, install_uid, install_gid
         )
         if "Submitted batch job" in proc.stdout:
             jobid = int(proc.stdout.split()[-1])
@@ -789,9 +901,20 @@ def cb_install_app(message):
         logger.error("Missing ackid in INSTALL_APPLICATION message")
         return
     try:
-        appid_str = _validate_install_inputs(appid, partition, app_name)
+        appid_str = _validate_app_id(appid)
+    except ValueError as err:
+        logger.error("Rejected invalid INSTALL_APPLICATION app_id: %s", err)
+        send_message("ACK", response)
+        return
+
+    gcs_tgt_out = f"installs/{appid_str}/stdout"
+    gcs_tgt_err = f"installs/{appid_str}/stderr"
+
+    try:
+        _validate_install_inputs(appid, partition, app_name)
     except ValueError as err:
         logger.error("Rejected invalid INSTALL_APPLICATION inputs: %s", err)
+        _upload_log_blobs({gcs_tgt_err: str(err)})
         send_message("ACK", response)
         return
 
@@ -810,12 +933,10 @@ def cb_install_app(message):
                 raise ValueError("module_script must be a string")
         except ValueError as err:
             logger.error("Rejected unsafe module_name %r: %s", module_name, err)
+            _upload_log_blobs({gcs_tgt_err: str(err)})
             response["status"] = "e"
             send_message("ACK", response)
             return
-
-    gcs_tgt_out = f"installs/{appid_str}/stdout"
-    gcs_tgt_err = f"installs/{appid_str}/stderr"
 
     (jobid, outfile, errfile) = _install_submit_job(**message)
     if not jobid:
@@ -872,7 +993,7 @@ def cb_install_app(message):
 
     logger.info(
         "Uploading install log files for %s:%s (state: %s)",
-        appid,
+        appid_str,
         app_name,
         response["status"],
     )

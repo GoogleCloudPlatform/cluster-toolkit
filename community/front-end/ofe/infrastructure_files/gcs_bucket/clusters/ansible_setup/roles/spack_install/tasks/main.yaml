@@ -76,3 +76,11 @@
 - name: Set MPICH default options
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope site add packages:mpich:variants:'+slurm netmod=tcp'"
   when: True
+
+- name: Grant ghpcfe-install ownership of Spack directory
+  ansible.builtin.file:
+    path: "{{ spack_dir }}"
+    owner: ghpcfe-install
+    group: ghpcfe-install
+    recurse: true
+    state: directory

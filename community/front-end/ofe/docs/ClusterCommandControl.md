@@ -51,7 +51,17 @@ During startup of a cluster, a Daemon is installed which creates a Streaming Pul
 
 The C2 response topic (`<deployment>-c2resp`) and Frontend subscription are created at deployment time, and per-cluster command topics are created and deleted by the Frontend as clusters are provisioned and destroyed.
 
-When a Cluster is created, a dedicated controller Service Account is created for the cluster controller (separate from the minimal-privilege login node Service Account). The controller Service Account is granted `pubsub.publisher` permissions **only** on the C2 response topic and `pubsub.subscriber` permissions **only** on that cluster's own command subscription. No cluster Service Account is granted publish access to any command topic.
+When a Cluster is created, a dedicated controller Service Account is created for the cluster controller (separate from the minimal-privilege login/compute Service Account). The controller Service Account is granted `pubsub.publisher` permissions **only** on the C2 response topic and `pubsub.subscriber` permissions **only** on that cluster's own command subscription. No cluster Service Account is granted publish access to any command topic.
+
+Application installs (`INSTALL_APPLICATION` and `SPACK_INSTALL`) execute as the dedicated unprivileged `ghpcfe-install` user (configurable via `install_user` in `/usr/local/etc/ghpcfe_c2.yaml`, never `root`) with `--uid`/`--gid` passed directly to `sbatch`.
+
+### Upgrading from an Earlier Deployment
+
+Earlier deployments used a single shared Pub/Sub topic (`<deployment>`). Because per-cluster command topics and a dedicated response topic replace that layout, upgrading an existing deployment requires:
+
+1. Apply the updated Frontend Terraform (`community/front-end/ofe/tf`) **before** starting the updated web application so Terraform owns `<deployment>-c2resp` cleanly (avoiding `409 AlreadyExists`).
+2. Delete any leftover legacy `<deployment>` topic and its IAM bindings so pre-existing cluster SAs no longer have publisher access to a shared command bus.
+3. Recreate existing clusters (or reconfigure and reboot each cluster controller so `bootstrap_controller.sh` refreshes `/usr/local/etc/ghpcfe_c2.yaml` with the new response topic and command subscription).
 
 Sadly, the Frontend's Service Account must have either the role of `pubsub.admin` or a custom role, set at the project level.  This is because creating subscriptions and setting IAM Policy Bindings are actions done at the project level, rather than attached to the topic.
 
@@ -61,6 +71,6 @@ For example, if the Frontend is in GCP Project `Alpha`, the C2 Topic will also b
 
 ## Data Storage
 
-Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time.  The Cluster's Service Account is granted ObjectAdmin permissions in order to create and update Log files in the GCS bucket.
+Clusters automatically upload job logs to a GCS bucket, which is specified at cluster creation time. Each cluster controller's Service Account is granted `roles/storage.objectViewer` on the control bucket (to fetch bootstrap and Ansible files) plus an IAM-conditioned `roles/storage.objectAdmin` binding restricted strictly to its own `clusters/<cluster_id>/` prefix. Login and compute Service Accounts receive `roles/storage.objectViewer` only.
 
 The Frontend webserver displays log files from the GCS bucket.

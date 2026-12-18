@@ -15,9 +15,10 @@
 import json
 import logging
 import re
+import time
 import uuid
 
-from google.api_core.exceptions import AlreadyExists, NotFound
+from google.api_core.exceptions import Aborted, AlreadyExists, NotFound
 from google.cloud import pubsub
 
 from . import utils
@@ -351,16 +352,25 @@ class _C2State:
                 return
         policy.bindings.add(role=role, members=[member])
 
-    @staticmethod
-    def _remove_iam_member(policy, role, member):
+    @classmethod
+    def _preserve_policy_version(cls, policy):
+        has_conditions = any(
+            cls._has_iam_condition(b) for b in policy.bindings
+        )
+        if has_conditions or getattr(policy, "version", 0) >= 3:
+            policy.version = 3
+
+    @classmethod
+    def _remove_iam_member(cls, policy, role, member):
         changed = False
-        for binding in policy.bindings:
+        for idx in range(len(policy.bindings) - 1, -1, -1):
+            binding = policy.bindings[idx]
             b_role = (
                 binding["role"]
                 if isinstance(binding, dict)
                 else binding.role
             )
-            if b_role == role:
+            if b_role == role and not cls._has_iam_condition(binding):
                 members = (
                     binding["members"]
                     if isinstance(binding, dict)
@@ -369,7 +379,32 @@ class _C2State:
                 if member in members:
                     members.remove(member)
                     changed = True
+                if not members:
+                    del policy.bindings[idx]
         return changed
+
+    @classmethod
+    def _update_iam_policy(cls, client, resource, mutator, max_retries=5):
+        """Read-modify-write IAM policy with v3 condition support and Aborted retry."""
+        for attempt in range(max_retries):
+            policy = client.get_iam_policy(
+                request={
+                    "resource": resource,
+                    "options": {"requested_policy_version": 3},
+                }
+            )
+            if not mutator(policy):
+                return
+            cls._preserve_policy_version(policy)
+            try:
+                client.set_iam_policy(
+                    request={"resource": resource, "policy": policy}
+                )
+                return
+            except Aborted:
+                if attempt == max_retries - 1:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
     def setup_service_account(self, sub_id, service_account):
         sub_path = self.get_subscription_path(sub_id)
@@ -379,18 +414,17 @@ class _C2State:
         # 2. roles/pubsub.publisher ONLY on the response topic (never on any
         #    command topic, so clusters cannot publish commands to peers).
 
-        policy = self.sub_client.get_iam_policy(request={"resource": sub_path})
-        self._add_iam_member(policy, "roles/pubsub.subscriber", member)
-        self.sub_client.set_iam_policy(
-            request={"resource": sub_path, "policy": policy}
-        )
+        def _grant_sub(policy):
+            self._add_iam_member(policy, "roles/pubsub.subscriber", member)
+            return True
 
-        policy = self.pub_client.get_iam_policy(
-            request={"resource": self._resp_topic_path}
-        )
-        self._add_iam_member(policy, "roles/pubsub.publisher", member)
-        self.pub_client.set_iam_policy(
-            request={"resource": self._resp_topic_path, "policy": policy}
+        def _grant_resp(policy):
+            self._add_iam_member(policy, "roles/pubsub.publisher", member)
+            return True
+
+        self._update_iam_policy(self.sub_client, sub_path, _grant_sub)
+        self._update_iam_policy(
+            self.pub_client, self._resp_topic_path, _grant_resp
         )
 
     def delete_subscription(self, sub_id, service_account):
@@ -411,18 +445,13 @@ class _C2State:
         if service_account:
             member = f"serviceAccount:{service_account}"
             try:
-                policy = self.pub_client.get_iam_policy(
-                    request={"resource": self._resp_topic_path}
+                self._update_iam_policy(
+                    self.pub_client,
+                    self._resp_topic_path,
+                    lambda policy: self._remove_iam_member(
+                        policy, "roles/pubsub.publisher", member
+                    ),
                 )
-                if self._remove_iam_member(
-                    policy, "roles/pubsub.publisher", member
-                ):
-                    self.pub_client.set_iam_policy(
-                        request={
-                            "resource": self._resp_topic_path,
-                            "policy": policy,
-                        }
-                    )
             except NotFound:
                 logger.info(
                     "PubSub Topic %s already deleted", self._resp_topic_path
@@ -435,14 +464,28 @@ class _C2State:
         ):
             raise ValueError(f"Invalid C2 target: {target!r}")
         cmd_topic_path = self.get_command_topic_path(target)
-        # TODO: Consider if we want to keep the futures or not
-        self.pub_client.publish(
+        future = self.pub_client.publish(
             cmd_topic_path,
             bytes(json.dumps(message), "utf-8"),
             target=target,
             command=command,
             **extra_attrs,
         )
+        if hasattr(future, "add_done_callback"):
+
+            def _log_publish_error(fut):
+                try:
+                    fut.result()
+                except Exception as err:  # pylint: disable=broad-except
+                    logger.error(
+                        "Failed to publish C2 command %s to %s: %s",
+                        command,
+                        cmd_topic_path,
+                        err,
+                    )
+
+            future.add_done_callback(_log_publish_error)
+        return future
 
 
 _C2STATE = None

@@ -747,8 +747,21 @@ def get_instance_pricing(
         raise Exception(f'Unsupported Cloud Provider "{cloud_provider}"')
 
 
+def _same_iam_condition(cond_a, cond_b):
+    def _norm(cond):
+        if not cond:
+            return None
+        return (
+            cond.get("title", ""),
+            cond.get("description", ""),
+            cond.get("expression", ""),
+        )
+
+    return _norm(cond_a) == _norm(cond_b)
+
+
 def gcs_apply_bucket_acl(
-    bucket, account, permission="roles/storage.objectViewer"
+    bucket, account, permission="roles/storage.objectViewer", condition=None
 ):
 
     logger.info(
@@ -760,24 +773,62 @@ def gcs_apply_bucket_acl(
     client = gcs.Client()
     try:
         gcs_bucket = client.get_bucket(bucket)
-        policy = gcs_bucket.get_iam_policy()
+        policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
+        has_conditions = bool(condition) or any(
+            b.get("condition") for b in policy.bindings
+        )
+        if has_conditions:
+            policy.version = 3
         for binding in policy.bindings:
-            if (
-                binding["role"] == permission
-                and not binding.get("condition")
+            if binding["role"] == permission and _same_iam_condition(
+                binding.get("condition"), condition
             ):
                 binding["members"].add(account)
                 break
         else:
-            policy.bindings.append(
-                {"role": permission, "members": {account}}
-            )
+            new_binding = {"role": permission, "members": {account}}
+            if condition:
+                new_binding["condition"] = dict(condition)
+            policy.bindings.append(new_binding)
 
         gcs_bucket.set_iam_policy(policy)
 
     # Myriad errors could occur, none of them handleable so just log and move on
     except Exception as err:  # pylint: disable=broad-except
         logger.error("Failed to apply GCS Policy", exc_info=err)
+
+
+def gcs_remove_bucket_acl(bucket, account, permission=None):
+    """Remove account from matching (or all) bucket IAM bindings."""
+    logger.info(
+        "Attempting to revoke %s on gs://%s/ for user %s",
+        permission or "all roles",
+        bucket,
+        account,
+    )
+    client = gcs.Client()
+    try:
+        gcs_bucket = client.get_bucket(bucket)
+        policy = gcs_bucket.get_iam_policy(requested_policy_version=3)
+        has_conditions = any(b.get("condition") for b in policy.bindings)
+        if has_conditions:
+            policy.version = 3
+        changed = False
+        new_bindings = []
+        for binding in policy.bindings:
+            if permission is None or binding["role"] == permission:
+                members = binding["members"]
+                if account in members:
+                    members.remove(account)
+                    changed = True
+                if not members:
+                    continue
+            new_bindings.append(binding)
+        if changed:
+            policy.bindings[:] = new_bindings
+            gcs_bucket.set_iam_policy(policy)
+    except Exception as err:  # pylint: disable=broad-except
+        logger.error("Failed to revoke GCS Policy", exc_info=err)
 
 
 def gcs_upload_file(bucket, path, contents, extra_acl=None):

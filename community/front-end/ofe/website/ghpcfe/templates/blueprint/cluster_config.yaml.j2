@@ -115,6 +115,7 @@ deployment_groups:
         - https://www.googleapis.com/auth/pubsub
       compute_startup_scripts_timeout: 1200
       controller_startup_scripts_timeout: 1200
+      login_startup_scripts_timeout: 1200
       controller_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING CONTROLLER STARTUP"

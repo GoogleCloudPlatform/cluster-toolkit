@@ -594,9 +594,10 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                 logger.error(
                     "Cluster ID mismatch versus callback: expected %s, "
                     "received %s",
-                    pk,
+                    cluster_id,
                     message.get("cluster_id"),
                 )
+                return
             if message.get("job_id") != pk:
                 logger.error(
                     "Job ID mismatch versus callback:  expected %s, "
@@ -604,6 +605,7 @@ class BackendJobRun(LoginRequiredMixin, generic.View):
                     pk,
                     message.get("job_id"),
                 )
+                return
 
             job = Job.objects.get(pk=pk)
             job.status = message["status"]

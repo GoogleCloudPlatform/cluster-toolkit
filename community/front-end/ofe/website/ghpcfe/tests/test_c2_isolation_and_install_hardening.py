@@ -80,12 +80,24 @@ class _NotFound(Exception):
     pass
 
 
+class _Aborted(Exception):
+    pass
+
+
 class _FakeFuture:
-    def __init__(self, result=None):
+    def __init__(self, result=None, error=None):
         self._result = result
+        self._error = error
+        self.callbacks = []
 
     def result(self, timeout=None):
+        if self._error is not None:
+            raise self._error
         return self._result
+
+    def add_done_callback(self, fn):
+        self.callbacks.append(fn)
+        fn(self)
 
     def cancel(self):
         return True
@@ -116,8 +128,9 @@ class _Bindings(list):
 
 
 class _Policy:
-    def __init__(self, bindings=None):
+    def __init__(self, bindings=None, version=1):
         self.bindings = _Bindings(bindings or [])
+        self.version = version
 
 
 def _has_binding(policy, role, member):
@@ -133,6 +146,8 @@ class _FakeBroker:
         self.topic_policies = {}
         self.sub_policies = {}
         self.published = []
+        self.iam_get_requests = []
+        self.abort_next_set_iam = 0
 
     @staticmethod
     def matches(filt, attrs):
@@ -168,12 +183,16 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
             broker.topic_policies.pop(name, None)
 
         def get_iam_policy(self, request):
+            broker.iam_get_requests.append(dict(request))
             resource = request["resource"]
             if resource not in broker.topics:
                 raise _NotFound(resource)
             return broker.topic_policies.setdefault(resource, _Policy())
 
         def set_iam_policy(self, request):
+            if broker.abort_next_set_iam > 0:
+                broker.abort_next_set_iam -= 1
+                raise _Aborted("etag mismatch")
             broker.topic_policies[request["resource"]] = request["policy"]
             return request["policy"]
 
@@ -234,6 +253,7 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
             broker.sub_policies.pop(name, None)
 
         def get_iam_policy(self, request):
+            broker.iam_get_requests.append(dict(request))
             return broker.sub_policies.setdefault(
                 request["resource"], _Policy()
             )
@@ -261,6 +281,7 @@ def _load_c2_module(broker, server_config):
     api_core = types.ModuleType("google.api_core")
     api_core.__path__ = []
     exceptions = types.ModuleType("google.api_core.exceptions")
+    exceptions.Aborted = _Aborted
     exceptions.AlreadyExists = _AlreadyExists
     exceptions.NotFound = _NotFound
     cloud.pubsub = pubsub_mod
@@ -314,6 +335,9 @@ def _load_daemon_module(config_path):
     google.cloud = cloud
 
     pwd_entries = {
+        "ghpcfe-install": types.SimpleNamespace(
+            pw_name="ghpcfe-install", pw_uid=1995, pw_gid=1995
+        ),
         "nobody": types.SimpleNamespace(
             pw_name="nobody", pw_uid=65534, pw_gid=65534
         ),
@@ -323,6 +347,7 @@ def _load_daemon_module(config_path):
         ),
     }
     grp_entries = {
+        1995: types.SimpleNamespace(gr_name="ghpcfe-install"),
         65534: types.SimpleNamespace(gr_name="nogroup"),
         0: types.SimpleNamespace(gr_name="root"),
         1001: types.SimpleNamespace(gr_name="installer"),
@@ -386,14 +411,18 @@ class _FakeSubprocess:
         self.runs = []
 
     def run(self, cmd, **kwargs):
-        script = Path(cmd[-1])
+        if "input" in kwargs and kwargs["input"] is not None:
+            script_text = kwargs["input"]
+        else:
+            script = Path(cmd[-1])
+            script_text = (
+                script.read_text(encoding="utf-8") if script.is_file() else ""
+            )
         self.runs.append(
             {
                 "cmd": list(cmd),
                 "cwd": str(kwargs.get("cwd", "")),
-                "script_text": script.read_text(encoding="utf-8")
-                if script.is_file()
-                else "",
+                "script_text": script_text,
             }
         )
         return types.SimpleNamespace(
@@ -529,7 +558,14 @@ class C2PubSubIsolationTests(unittest.TestCase):
             "projects/fe-proj/topics/fe-dep-c2resp",
         )
 
-    def test_add_iam_member_skips_conditional_bindings(self):
+    def test_add_iam_member_and_remove_handle_conditions_v3_and_retry(self):
+        # Every get_iam_policy call must request policy version 3.
+        self.assertTrue(self.broker.iam_get_requests)
+        for req in self.broker.iam_get_requests:
+            self.assertEqual(
+                req.get("options"), {"requested_policy_version": 3}
+            )
+
         policy = _Policy()
         cond = types.SimpleNamespace(expression="resource.name.startsWith('x')")
         policy.bindings.add(
@@ -550,6 +586,38 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.assertEqual(
             policy.bindings[1].members,
             ["serviceAccount:new@proj.iam.gserviceaccount.com"],
+        )
+        self.c2._C2State._preserve_policy_version(policy)  # pylint: disable=protected-access
+        self.assertEqual(policy.version, 3)
+
+        # _remove_iam_member skips conditional bindings and prunes empty ones.
+        changed = self.c2._C2State._remove_iam_member(  # pylint: disable=protected-access
+            policy,
+            "roles/pubsub.publisher",
+            "serviceAccount:existing@proj.iam.gserviceaccount.com",
+        )
+        self.assertFalse(changed)
+        changed = self.c2._C2State._remove_iam_member(  # pylint: disable=protected-access
+            policy,
+            "roles/pubsub.publisher",
+            "serviceAccount:new@proj.iam.gserviceaccount.com",
+        )
+        self.assertTrue(changed)
+        self.assertEqual(len(policy.bindings), 1)
+
+        # Transient Aborted etag conflict is retried automatically.
+        self.broker.abort_next_set_iam = 2
+        with mock.patch.object(self.c2.time, "sleep"):
+            self.c2.create_cluster_subscription(3)
+            self.c2.add_cluster_subscription_service_account(
+                3, "hpc-sa@cluster-3.iam.gserviceaccount.com"
+            )
+        self.assertTrue(
+            _has_binding(
+                self.broker.topic_policies[self.c2.get_topic_path()],
+                "roles/pubsub.publisher",
+                "serviceAccount:hpc-sa@cluster-3.iam.gserviceaccount.com",
+            )
         )
 
     def test_response_callback_acks_malformed_and_non_dict_payloads(self):
@@ -658,7 +726,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         payload = {
             "ackid": "a1",
             "app_id": 42,
-            "name": "demo_app",
+            "name": "OpenFOAM v10 (g++)",
             "partition": "batch",
             "install_script": "#!/bin/bash\necho hi\n",
             "module_name": "apps/demo/1.0",
@@ -670,18 +738,80 @@ class C2DaemonHardeningTests(unittest.TestCase):
         )
         self.daemon.callback_handler(msg)
         self.assertEqual(len(self.fake_subprocess.runs), 1)
-        script_text = self.fake_subprocess.runs[0]["script_text"]
-        self.assertIn("#SBATCH --uid=nobody", script_text)
-        self.assertIn("#SBATCH --gid=nogroup", script_text)
+        run = self.fake_subprocess.runs[0]
+        # CLI --uid/--gid flags override any #SBATCH directives, and script is
+        # submitted over stdin so no writable install_submit.sh exists on NFS.
+        self.assertEqual(run["cmd"], ["sbatch", "--uid=1995", "--gid=1995"])
+        self.assertFalse(
+            self.sandbox_path("/opt/cluster/installs/42/install_submit.sh").exists()
+        )
+        script_text = run["script_text"]
+        self.assertIn("#SBATCH --uid=ghpcfe-install", script_text)
+        self.assertIn("#SBATCH --gid=ghpcfe-install", script_text)
+        self.assertIn("#SBATCH --job-name=app_42-install", script_text)
+        self.assertIn("/install.out", script_text)
+        self.assertIn("/install.err", script_text)
         self.assertIn("export HOME=", script_text)
         # Never chown install artifacts to root (0:0).
         self.assertTrue(self.chown_calls)
         self.assertTrue(
-            all(uid == 65534 and gid == 65534 for _, uid, gid in self.chown_calls)
+            all(uid == 1995 and gid == 1995 for _, uid, gid in self.chown_calls)
         )
         mod_file = self.sandbox_path("/opt/cluster/modulefiles/apps/demo/1.0")
         self.assertTrue(mod_file.is_file())
         self.assertEqual(mod_file.read_text(encoding="utf-8"), "#%Module1.0\n")
+
+    def test_install_app_rejects_in_tree_symlinks(self):
+        installs = self.sandbox_path("/opt/cluster/installs")
+        (installs / "41").mkdir(parents=True, exist_ok=True)
+        (installs / "42").symlink_to(installs / "41")
+        payload = {
+            "ackid": "a_sym",
+            "app_id": 42,
+            "name": "demo",
+            "partition": "batch",
+            "install_script": "#!/bin/bash\necho hi\n",
+        }
+        msg = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "INSTALL_APPLICATION", "target": "cluster_2"},
+        )
+        self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(self.sent[-1][1]["status"], "e")
+
+    def test_spack_install_hardening_quotes_spec_and_runs_unprivileged(self):
+        payload = {
+            "ackid": "sp1",
+            "app_id": 88,
+            "name": "openmpi",
+            "partition": "batch",
+            "spec": "@4.1.5; touch /tmp/pwned",
+            "extra_sbatch": ["--time=01:00:00"],
+        }
+        msg = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "SPACK_INSTALL", "target": "cluster_2"},
+        )
+        self.daemon.callback_handler(msg)
+        self.assertEqual(len(self.fake_subprocess.runs), 1)
+        run = self.fake_subprocess.runs[0]
+        self.assertEqual(run["cmd"], ["sbatch", "--uid=1995", "--gid=1995"])
+        self.assertIn("'openmpi@4.1.5; touch /tmp/pwned'", run["script_text"])
+        self.assertIn("#SBATCH --time=01:00:00", run["script_text"])
+
+        # Disallowed extra_sbatch flags (--uid/--output/newlines) must be rejected.
+        for bad_extra in (["--uid=0"], ["--output=/etc/cron.d/x"], ["--time=1\n#SBATCH --uid=0"]):
+            self.fake_subprocess.runs.clear()
+            bad_payload = dict(payload, ackid="sp2", extra_sbatch=bad_extra)
+            msg = _FakeMessage(
+                json.dumps(bad_payload).encode("utf-8"),
+                {"command": "SPACK_INSTALL", "target": "cluster_2"},
+            )
+            self.daemon.callback_handler(msg)
+            with self.subTest(extra_sbatch=bad_extra):
+                self.assertEqual(self.fake_subprocess.runs, [])
+                self.assertEqual(self.sent[-1][1]["status"], "e")
 
     def test_install_app_refuses_root_install_user(self):
         self.daemon.config["install_user"] = "root"
@@ -757,11 +887,14 @@ class C2DaemonHardeningTests(unittest.TestCase):
 
     def test_install_submit_rejects_unsafe_app_id_name_and_partition(self):
         bad_cases = [
-            {"app_id": "../1", "name": "ok", "partition": "batch"},
-            {"app_id": 1, "name": "../evil", "partition": "batch"},
-            {"app_id": 1, "name": "ok", "partition": "batch\n#SBATCH --uid=root"},
+            ({"app_id": "../1", "name": "ok", "partition": "batch"}, False),
+            ({"app_id": 1, "name": "ok\nevil", "partition": "batch"}, True),
+            (
+                {"app_id": 1, "name": "ok", "partition": "batch\n#SBATCH --uid=root"},
+                True,
+            ),
         ]
-        for overrides in bad_cases:
+        for overrides, expects_log_blob in bad_cases:
             self.fake_subprocess.runs.clear()
             self.upload_blobs_calls.clear()
             self.sent.clear()
@@ -777,7 +910,10 @@ class C2DaemonHardeningTests(unittest.TestCase):
             self.daemon.callback_handler(msg)
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.fake_subprocess.runs, [])
-                self.assertEqual(self.upload_blobs_calls, [])
+                if expects_log_blob:
+                    self.assertTrue(self.upload_blobs_calls)
+                else:
+                    self.assertEqual(self.upload_blobs_calls, [])
                 self.assertEqual(self.sent[-1][0], "ACK")
                 self.assertEqual(self.sent[-1][1]["status"], "e")
 
@@ -915,6 +1051,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
         # Bootstrap startup scripts must use mktemp -d + gcloud storage cp
         # (avoiding ARG_MAX on shell variables and predictable /tmp paths).
+        self.assertIn("login_startup_scripts_timeout: 1200", text)
         for tpl in (text, part_text):
             self.assertIn("tmp_dir=$(mktemp -d)", tpl)
             self.assertIn("gcloud storage cp", tpl)
@@ -988,18 +1125,59 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 "serviceAccount:login@proj.iam.gserviceaccount.com",
                 permission="roles/storage.objectViewer",
             )
+            cond = {
+                "title": "cluster-5-prefix-only",
+                "description": "Restrict writes to clusters/5/",
+                "expression": 'resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/5/")',
+            }
+            mod.gcs_apply_bucket_acl(
+                "ctrl-bucket",
+                "serviceAccount:ctrl@proj.iam.gserviceaccount.com",
+                permission="roles/storage.objectAdmin",
+                condition=cond,
+            )
 
-        viewer_bindings = [
-            b
-            for b in fake_policy.bindings
-            if b["role"] == "roles/storage.objectViewer"
-        ]
-        self.assertEqual(len(viewer_bindings), 1)
-        self.assertEqual(
-            viewer_bindings[0]["members"],
-            {"serviceAccount:login@proj.iam.gserviceaccount.com"},
-        )
-        fake_bucket.set_iam_policy.assert_called_once_with(fake_policy)
+            fake_bucket.get_iam_policy.assert_called_with(
+                requested_policy_version=3
+            )
+            self.assertEqual(fake_policy.version, 3)
+
+            viewer_bindings = [
+                b
+                for b in fake_policy.bindings
+                if b["role"] == "roles/storage.objectViewer"
+            ]
+            self.assertEqual(len(viewer_bindings), 1)
+            self.assertEqual(
+                viewer_bindings[0]["members"],
+                {"serviceAccount:login@proj.iam.gserviceaccount.com"},
+            )
+            cond_bindings = [
+                b
+                for b in fake_policy.bindings
+                if b["role"] == "roles/storage.objectAdmin"
+                and b.get("condition") == cond
+            ]
+            self.assertEqual(len(cond_bindings), 1)
+            self.assertEqual(
+                cond_bindings[0]["members"],
+                {"serviceAccount:ctrl@proj.iam.gserviceaccount.com"},
+            )
+
+            # Removing revokes both unconditional and conditional bindings and
+            # prunes empty ones.
+            mod.gcs_remove_bucket_acl(
+                "ctrl-bucket",
+                "serviceAccount:ctrl@proj.iam.gserviceaccount.com",
+            )
+            self.assertFalse(
+                any(
+                    "serviceAccount:ctrl@proj.iam.gserviceaccount.com"
+                    in b["members"]
+                    for b in fake_policy.bindings
+                )
+            )
+            self.assertEqual(len(fake_policy.bindings), 2)
 
     def test_apply_service_account_permissions_scopes_and_deduplicates_gcs_and_c2(
         self,
@@ -1024,13 +1202,23 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 }
             )
 
-        # Exactly 2 GCS ACL calls: one objectAdmin for controller, one deduplicated
-        # objectViewer for login/compute.
-        self.assertEqual(cloud_info_mock.gcs_apply_bucket_acl.call_count, 2)
+        # 3 GCS ACL calls: objectViewer + IAM-conditioned objectAdmin for
+        # controller, plus 1 deduplicated objectViewer for login/compute.
+        self.assertEqual(cloud_info_mock.gcs_apply_bucket_acl.call_count, 3)
+        cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
+            "ctrl-bucket",
+            "serviceAccount:ctrl@proj-a.iam.gserviceaccount.com",
+            permission="roles/storage.objectViewer",
+        )
         cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
             "ctrl-bucket",
             "serviceAccount:ctrl@proj-a.iam.gserviceaccount.com",
             permission="roles/storage.objectAdmin",
+            condition={
+                "title": "cluster-5-prefix-only",
+                "description": "Restrict control-bucket writes to clusters/5/",
+                "expression": 'resource.name.startsWith("projects/_/buckets/ctrl-bucket/objects/clusters/5/")',
+            },
         )
         cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
             "ctrl-bucket",
@@ -1041,7 +1229,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             5, "ctrl@proj-a.iam.gserviceaccount.com"
         )
 
-    def test_get_service_accounts_falls_back_to_login_sa_module(self):
+    def test_get_service_accounts_falls_back_to_nested_login_sa_module(self):
         from .test_post_apply_state import clusterinfo
 
         info = object.__new__(clusterinfo.ClusterInfo)
@@ -1062,9 +1250,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                     ],
                 },
                 {
-                    "module": "module.hpc_login_service_account",
+                    "module": "module.hpc_login_service_account.module.service_account",
                     "type": "google_service_account",
-                    "name": "service_account",
+                    "name": "service_accounts",
                     "instances": [
                         {
                             "attributes": {
@@ -1080,7 +1268,22 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertEqual(sas["login"], "lsa@proj.iam.gserviceaccount.com")
         self.assertEqual(sas["compute"], "lsa@proj.iam.gserviceaccount.com")
 
-    def test_tf_main_uses_dedicated_response_topic_and_ansible_config_mode(self):
+        # Empty instances lists must not raise IndexError.
+        empty_state = {
+            "resources": [
+                {
+                    "module": "module.slurm_controller",
+                    "type": "google_compute_instance_from_template",
+                    "name": "controller",
+                    "instances": [],
+                }
+            ]
+        }
+        self.assertEqual(
+            info._get_service_accounts(empty_state), {}  # pylint: disable=protected-access
+        )
+
+    def test_tf_ansible_and_teardown_hardening_configs(self):
         tf_text = TF_MAIN.read_text(encoding="utf-8")
         self.assertIn('topic               = "${var.deployment_name}-c2resp"', tf_text)
         self.assertIn("ghpcfe-c2-topic         = var.deployment_name,", tf_text)
@@ -1088,6 +1291,25 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         tasks_text = C2_DAEMON_TASKS.read_text(encoding="utf-8")
         self.assertIn("dest: /usr/local/etc/ghpcfe_c2.yaml", tasks_text)
         self.assertIn("mode: '0640'", tasks_text)
+        service_text = (C2_DAEMON_PATH.parent / "ghpcfe_c2.service").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Restart=on-failure", service_text)
+        common_text = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "common"
+            / "tasks"
+            / "main.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("name: ghpcfe-install", common_text)
+        self.assertIn("/opt/apps", common_text)
+        teardown_text = (OFE_DIR / "teardown.sh").read_text(encoding="utf-8")
+        self.assertIn("cleanup_c2_pubsub_resources", teardown_text)
 
 
 if __name__ == "__main__":
