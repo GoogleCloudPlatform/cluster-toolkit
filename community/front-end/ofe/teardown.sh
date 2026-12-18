@@ -513,9 +513,33 @@ echo ""
 #       resources attributable to this FE.
 #       This might be needed to remove the PubSub subscriptions.
 
-# TODO: Remove PubSub subscriptions?
+# Best-effort cleanup of dynamically created per-cluster C2 Pub/Sub topics
+# (<deployment>-cmd-cluster_*) and subscriptions (<deployment>-cluster_*).
+cleanup_c2_pubsub_resources() {
+	local project=${1}
+	local dname=${2}
+	local sub topic
+
+	[[ -z ${project} || -z ${dname} ]] && return 0
+
+	while IFS= read -r sub; do
+		[[ -z ${sub} ]] && continue
+		gcloud pubsub subscriptions delete "${sub}" --project="${project}" --quiet >/dev/null 2>&1 || true
+	done < <(gcloud pubsub subscriptions list --project="${project}" \
+		--filter="name~'/subscriptions/${dname}-cluster_[0-9]+$'" \
+		--format='value(name)' 2>/dev/null || true)
+
+	while IFS= read -r topic; do
+		[[ -z ${topic} ]] && continue
+		gcloud pubsub topics delete "${topic}" --project="${project}" --quiet >/dev/null 2>&1 || true
+	done < <(gcloud pubsub topics list --project="${project}" \
+		--filter="name~'/topics/${dname}-cmd-cluster_[0-9]+$'" \
+		--format='value(name)' 2>/dev/null || true)
+}
 
 tfdestroy
+
+cleanup_c2_pubsub_resources "${project}" "${dname}"
 
 # -- Safety net: terraform destroy should have removed the server service
 #    account, but clean up any leftover so a same-name redeploy is not blocked.
