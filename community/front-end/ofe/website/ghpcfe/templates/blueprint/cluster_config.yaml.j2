@@ -118,9 +118,11 @@ deployment_groups:
       controller_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING CONTROLLER STARTUP"
+        tmp_dir=$(mktemp -d)
+        trap 'rm -rf "$tmp_dir"' EXIT
         for i in $(seq 1 30); do
-          if script=$(gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh); then
-            printf '%s\n' "$script" | bash
+          if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh" "${tmp_dir}/bootstrap_controller.sh"; then
+            bash "${tmp_dir}/bootstrap_controller.sh"
             exit $?
           fi
           sleep 5
@@ -129,9 +131,11 @@ deployment_groups:
       login_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING LOGIN STARTUP"
+        tmp_dir=$(mktemp -d)
+        trap 'rm -rf "$tmp_dir"' EXIT
         for i in $(seq 1 30); do
-          if script=$(gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh); then
-            printf '%s\n' "$script" | bash
+          if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh" "${tmp_dir}/bootstrap_login.sh"; then
+            bash "${tmp_dir}/bootstrap_login.sh"
             exit $?
           fi
           sleep 5

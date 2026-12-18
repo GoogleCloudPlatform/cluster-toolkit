@@ -221,7 +221,11 @@ def _upload_log_files(log_dict):
     gcs_bucket = client.bucket(cluster_bucket)
     try:
         for path, filename in log_dict.items():
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
             try:
                 fd = os.open(filename, flags)
             except OSError as err:
@@ -230,7 +234,6 @@ def _upload_log_files(log_dict):
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     logger.warning("Skipping non-regular log file %s", filename)
-                    os.close(fd)
                     continue
                 # cluster_bucket is bucket and path...
                 full_path = f"clusters/{config['cluster_id']}/{path}"
@@ -669,6 +672,7 @@ def _write_file_nofollow(
         | os.O_CREAT
         | os.O_TRUNC
         | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
     )
     fd = os.open(path.as_posix(), flags, mode)
     try:
@@ -700,9 +704,16 @@ def _install_submit_job(app_id, partition, name, **message):
         if build_dir.is_symlink():
             raise ValueError(f"Refusing symlink install directory: {build_dir}")
         build_dir.mkdir(parents=True, exist_ok=True)
-        if build_dir.is_symlink():
-            raise ValueError(f"Refusing symlink install directory: {build_dir}")
-        os.chown(build_dir, install_uid, install_gid)
+        dir_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        dir_fd = os.open(build_dir.as_posix(), dir_flags)
+        try:
+            os.fchown(dir_fd, install_uid, install_gid)
+        finally:
+            os.close(dir_fd)
 
         outfile = build_dir / f"{name}.out"
         errfile = build_dir / f"{name}.err"

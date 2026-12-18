@@ -794,7 +794,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
             {"command": "INSTALL_APPLICATION", "target": "cluster_2"},
         )
         with mock.patch.object(
-            os, "chown", side_effect=OSError("permission denied")
+            os, "fchown", side_effect=OSError("permission denied")
         ):
             self.daemon.callback_handler(msg)
         self.assertEqual(self.fake_subprocess.runs, [])
@@ -835,11 +835,15 @@ class C2DaemonHardeningTests(unittest.TestCase):
             self.assertTrue(msg.acked)
         self.assertEqual(self.fake_subprocess.runs, [])
 
-    def test_upload_log_files_skips_symlinks(self):
+    def test_upload_log_files_skips_symlinks_dirs_and_fifos(self):
         secret = self.sink / "secret.txt"
         secret.write_text("top-secret", encoding="utf-8")
         symlink_log = self.sink / "fake.out"
         symlink_log.symlink_to(secret)
+        dir_log = self.sink / "dir.out"
+        dir_log.mkdir()
+        fifo_log = self.sink / "fifo.out"
+        os.mkfifo(fifo_log)
         real_log = self.sink / "real.out"
         real_log.write_text("real-log", encoding="utf-8")
 
@@ -858,9 +862,16 @@ class C2DaemonHardeningTests(unittest.TestCase):
         daemon_mod = _load_daemon_module(self.cfg_path)
         with mock.patch.object(daemon_mod.gcs, "Client", return_value=fake_client):
             daemon_mod._upload_log_files(  # pylint: disable=protected-access
-                {"installs/1/bad": str(symlink_log), "installs/1/ok": str(real_log)}
+                {
+                    "installs/1/symlink": str(symlink_log),
+                    "installs/1/dir": str(dir_log),
+                    "installs/1/fifo": str(fifo_log),
+                    "installs/1/ok": str(real_log),
+                }
             )
-        self.assertNotIn("clusters/2/installs/1/bad", uploaded)
+        self.assertNotIn("clusters/2/installs/1/symlink", uploaded)
+        self.assertNotIn("clusters/2/installs/1/dir", uploaded)
+        self.assertNotIn("clusters/2/installs/1/fifo", uploaded)
         self.assertEqual(uploaded.get("clusters/2/installs/1/ok"), b"real-log")
 
 
@@ -901,6 +912,14 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         )
         self.assertNotIn("cloud-platform", part_text)
         self.assertIn("devstorage.read_only", part_text)
+
+        # Bootstrap startup scripts must use mktemp -d + gcloud storage cp
+        # (avoiding ARG_MAX on shell variables and predictable /tmp paths).
+        for tpl in (text, part_text):
+            self.assertIn("tmp_dir=$(mktemp -d)", tpl)
+            self.assertIn("gcloud storage cp", tpl)
+            self.assertNotIn("gcloud storage cat", tpl)
+            self.assertNotIn("/tmp/bootstrap_", tpl)
 
     def test_login_sa_suffix_fits_gcp_30_char_limit(self):
         # Cluster.name max_length=17 + '-' + 8 hex chars = 26 chars max cloud_id.
