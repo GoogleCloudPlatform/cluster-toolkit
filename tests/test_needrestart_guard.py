@@ -17,8 +17,10 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -105,6 +107,7 @@ class NeedrestartGuardTests(unittest.TestCase):
             env=env,
             text=True,
             capture_output=True,
+            timeout=30,
             check=False,
         )
 
@@ -139,7 +142,7 @@ stdlib::load_runners() {{
   stdlib::announce_runners_start
   env -i PATH="/usr/bin:/bin" cp "{self.dropin_path}" "{observed_dropin}"
   cp "{self.flag_path}" "{observed_flag}"
-  python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(sys.argv[2]).st_mode)))' "{self.dropin_path}" "{self.flag_path}" > "{observed_modes}"
+  {shlex.quote(sys.executable)} -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(sys.argv[2]).st_mode)))' "{self.dropin_path}" "{self.flag_path}" > "{observed_modes}"
   {perl_check}
   stdlib::announce_runners_end "0"
 }}
@@ -286,7 +289,7 @@ stdlib::load_runners() {{
 stdlib::load_runners() {{
   stdlib::announce_runners_start
   cp "{self.flag_path}" "{observed_flag}"
-  python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode)), os.path.islink(sys.argv[1]))' "{self.dropin_path}" > "{observed_mode}"
+  {shlex.quote(sys.executable)} -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode)), os.path.islink(sys.argv[1]))' "{self.dropin_path}" > "{observed_mode}"
   stdlib::announce_runners_end "0"
 }}
 """,

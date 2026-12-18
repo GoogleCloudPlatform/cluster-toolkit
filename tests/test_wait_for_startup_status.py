@@ -15,7 +15,9 @@
 """Unit tests for wait-for-startup-status.sh."""
 
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -84,6 +86,7 @@ class WaitForStartupStatusTests(unittest.TestCase):
             env=env,
             text=True,
             capture_output=True,
+            timeout=30,
             check=False,
         )
 
@@ -100,9 +103,9 @@ class WaitForStartupStatusTests(unittest.TestCase):
 
     def test_old_instance_skips_wait_with_bsd_date_fallback(self) -> None:
         # Simulate macOS BSD date (reject -d, implement -j -v+<days>d -f).
-        bsd_date = self.mock_bin / "date"
-        bsd_date.write_text(
-            """#!/usr/bin/env python3
+        bsd_date_py = self.tmp / "bsd_date.py"
+        bsd_date_py.write_text(
+            """\
 import datetime
 import sys
 import time
@@ -123,7 +126,11 @@ sys.exit(1)
 """,
             encoding="utf-8",
         )
-        bsd_date.chmod(0o755)
+        bsd_date = self.mock_bin / "date"
+        _write_executable(
+            bsd_date,
+            f'#!/bin/bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(bsd_date_py))} "$@"\n',
+        )
         for ts in ("2020-01-01T00:00:00.123-07:00", "2020-01-01T00:00:00Z"):
             with self.subTest(creation_ts=ts):
                 res = self._run_script("", creation_ts=ts)
