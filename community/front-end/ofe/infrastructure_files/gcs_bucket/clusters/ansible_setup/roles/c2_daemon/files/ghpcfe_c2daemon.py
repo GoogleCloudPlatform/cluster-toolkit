@@ -520,8 +520,25 @@ def _validate_extra_sbatch(extra_sbatch):
             raise ValueError(f"Invalid extra_sbatch entry: {raw!r}")
         tokens = shlex.split(entry)
         for tok in tokens:
+            opt_name = tok.split("=", 1)[0]
             for forbidden in _FORBIDDEN_SBATCH_PREFIXES:
-                if tok == forbidden or tok.startswith(f"{forbidden}="):
+                is_short = (
+                    len(forbidden) == 2
+                    and forbidden.startswith("-")
+                    and not forbidden.startswith("--")
+                )
+                is_abbreviated_long = (
+                    forbidden.startswith("--")
+                    and opt_name.startswith("--")
+                    and len(opt_name) >= 3
+                    and forbidden.startswith(opt_name)
+                )
+                if (
+                    tok == forbidden
+                    or tok.startswith(f"{forbidden}=")
+                    or (is_short and tok.startswith(forbidden))
+                    or is_abbreviated_long
+                ):
                     raise ValueError(
                         f"Disallowed extra_sbatch option: {entry!r}"
                     )

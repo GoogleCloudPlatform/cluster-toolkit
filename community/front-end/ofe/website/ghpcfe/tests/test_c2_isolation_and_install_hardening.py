@@ -590,7 +590,13 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.c2._C2State._preserve_policy_version(policy)  # pylint: disable=protected-access
         self.assertEqual(policy.version, 3)
 
-        # _remove_iam_member skips conditional bindings and prunes empty ones.
+        # _remove_iam_member skips conditional bindings, prunes empty ones via
+        # .pop(idx) (compatible with protobuf RepeatedCompositeFieldContainer).
+        class _ProtobufLikeBindings(list):
+            def __delitem__(self, index):
+                raise TypeError("RepeatedCompositeFieldContainer does not support del")
+
+        policy.bindings = _ProtobufLikeBindings(policy.bindings)
         changed = self.c2._C2State._remove_iam_member(  # pylint: disable=protected-access
             policy,
             "roles/pubsub.publisher",
@@ -787,7 +793,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
             "name": "openmpi",
             "partition": "batch",
             "spec": "@4.1.5; touch /tmp/pwned",
-            "extra_sbatch": ["--time=01:00:00"],
+            "extra_sbatch": ["--time=01:00:00", "--cpus-per-task=4", "-N1"],
         }
         msg = _FakeMessage(
             json.dumps(payload).encode("utf-8"),
@@ -799,9 +805,21 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(run["cmd"], ["sbatch", "--uid=1995", "--gid=1995"])
         self.assertIn("'openmpi@4.1.5; touch /tmp/pwned'", run["script_text"])
         self.assertIn("#SBATCH --time=01:00:00", run["script_text"])
+        self.assertIn("#SBATCH --cpus-per-task=4", run["script_text"])
 
-        # Disallowed extra_sbatch flags (--uid/--output/newlines) must be rejected.
-        for bad_extra in (["--uid=0"], ["--output=/etc/cron.d/x"], ["--time=1\n#SBATCH --uid=0"]):
+        # Disallowed extra_sbatch flags (--uid/--output/short attached/abbreviated
+        # long/newlines) must be rejected.
+        for bad_extra in (
+            ["--uid=0"],
+            ["--ui=0"],
+            ["-u0"],
+            ["--output=/etc/cron.d/x"],
+            ["--out=/etc/cron.d/x"],
+            ["-o/etc/cron.d/x"],
+            ["-e/tmp/err"],
+            ["-D/tmp"],
+            ["--time=1\n#SBATCH --uid=0"],
+        ):
             self.fake_subprocess.runs.clear()
             bad_payload = dict(payload, ackid="sp2", extra_sbatch=bad_extra)
             msg = _FakeMessage(
