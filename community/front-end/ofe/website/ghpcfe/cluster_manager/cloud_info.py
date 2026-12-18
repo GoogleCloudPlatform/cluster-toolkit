@@ -762,12 +762,15 @@ def gcs_apply_bucket_acl(
         gcs_bucket = client.get_bucket(bucket)
         policy = gcs_bucket.get_iam_policy()
         for binding in policy.bindings:
-            if binding["role"] == permission:
+            if (
+                binding["role"] == permission
+                and not binding.get("condition")
+            ):
                 binding["members"].add(account)
                 break
         else:
             policy.bindings.append(
-                {"role": permission, "members": set(account)}
+                {"role": permission, "members": {account}}
             )
 
         gcs_bucket.set_iam_policy(policy)

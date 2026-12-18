@@ -118,11 +118,25 @@ deployment_groups:
       controller_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING CONTROLLER STARTUP"
-        gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh | bash
+        for i in $(seq 1 30); do
+          if script=$(gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_controller.sh); then
+            printf '%s\n' "$script" | bash
+            exit $?
+          fi
+          sleep 5
+        done
+        exit 1
       login_startup_script: |
         #!/bin/bash
         echo "******************************************** CALLING LOGIN STARTUP"
-        gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh | bash
+        for i in $(seq 1 30); do
+          if script=$(gcloud storage cat gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_login.sh); then
+            printf '%s\n' "$script" | bash
+            exit $?
+          fi
+          sleep 5
+        done
+        exit 1
     use:
     - slurm_login
 {{ controller_uses | safe }}

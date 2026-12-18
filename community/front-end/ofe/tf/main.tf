@@ -158,6 +158,7 @@ module "network" {
 
 
 resource "google_compute_instance" "server_vm" {
+  depends_on = [module.pubsub]
 
   name         = "${var.deployment_name}-server"
   machine_type = var.server_instance_type

@@ -50,6 +50,14 @@ CLUSTER_CONFIG_TEMPLATE = (
     / "blueprint"
     / "cluster_config.yaml.j2"
 )
+PARTITION_CONFIG_TEMPLATE = (
+    OFE_DIR
+    / "website"
+    / "ghpcfe"
+    / "templates"
+    / "blueprint"
+    / "partition_config.yaml.j2"
+)
 TF_MAIN = OFE_DIR / "tf" / "main.tf"
 C2_DAEMON_TASKS = (
     OFE_DIR
@@ -93,9 +101,18 @@ class _SyncExecutor:
         return fut
 
 
+class _Binding:
+    """Attribute-based binding matching google.iam.v1.policy_pb2.Binding."""
+
+    def __init__(self, role, members=None, condition=None):
+        self.role = role
+        self.members = list(members or [])
+        self.condition = condition
+
+
 class _Bindings(list):
-    def add(self, role=None, members=None):
-        self.append({"role": role, "members": list(members or [])})
+    def add(self, role=None, members=None, condition=None):
+        self.append(_Binding(role=role, members=members, condition=condition))
 
 
 class _Policy:
@@ -105,7 +122,7 @@ class _Policy:
 
 def _has_binding(policy, role, member):
     return any(
-        b["role"] == role and member in b["members"] for b in policy.bindings
+        b.role == role and member in b.members for b in policy.bindings
     )
 
 
@@ -512,6 +529,48 @@ class C2PubSubIsolationTests(unittest.TestCase):
             "projects/fe-proj/topics/fe-dep-c2resp",
         )
 
+    def test_add_iam_member_skips_conditional_bindings(self):
+        policy = _Policy()
+        cond = types.SimpleNamespace(expression="resource.name.startsWith('x')")
+        policy.bindings.add(
+            role="roles/pubsub.publisher",
+            members=["serviceAccount:existing@proj.iam.gserviceaccount.com"],
+            condition=cond,
+        )
+        self.c2._C2State._add_iam_member(  # pylint: disable=protected-access
+            policy,
+            "roles/pubsub.publisher",
+            "serviceAccount:new@proj.iam.gserviceaccount.com",
+        )
+        self.assertEqual(len(policy.bindings), 2)
+        self.assertEqual(
+            policy.bindings[0].members,
+            ["serviceAccount:existing@proj.iam.gserviceaccount.com"],
+        )
+        self.assertEqual(
+            policy.bindings[1].members,
+            ["serviceAccount:new@proj.iam.gserviceaccount.com"],
+        )
+
+    def test_response_callback_acks_malformed_and_non_dict_payloads(self):
+        for raw in (b"not-json", b"[]", b"null", b'"hello"'):
+            msg = _FakeMessage(raw, {"command": "PING", "source": "cluster_1"})
+            self.c2._c2_response_callback(msg)  # pylint: disable=protected-access
+            self.assertTrue(msg.acked)
+
+        # Invalid UUID in ACK/UPDATE must be discarded without raising.
+        fake_models = types.ModuleType("ofe_c2_test.models")
+        fake_models.C2Callback = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"ofe_c2_test.models": fake_models}):
+            for cmd in ("ACK", "UPDATE"):
+                msg = _FakeMessage(
+                    b'{"ackid": "not-a-uuid"}',
+                    {"command": cmd, "source": "cluster_1"},
+                )
+                self.c2._c2_response_callback(msg)  # pylint: disable=protected-access
+                self.assertTrue(msg.acked)
+                fake_models.C2Callback.objects.get.assert_not_called()
+
 
 class C2DaemonHardeningTests(unittest.TestCase):
     """C2 daemon validates targets, drops root for installs, and confines paths."""
@@ -544,18 +603,34 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.fake_subprocess = _FakeSubprocess()
         self.chown_calls = []
         self.sent = []
+        self.upload_blobs_calls = []
         self.daemon.Path = sandbox_path
         self.daemon.thread_pool = _SyncExecutor()
         self.daemon.time = types.SimpleNamespace(sleep=lambda *a: None)
-        self.daemon.os = types.SimpleNamespace(
-            chown=lambda path, uid, gid: self.chown_calls.append(
+        chown_patch = mock.patch.object(
+            os,
+            "chown",
+            side_effect=lambda path, uid, gid: self.chown_calls.append(
                 (str(path), uid, gid)
-            )
+            ),
         )
+        fchown_patch = mock.patch.object(
+            os,
+            "fchown",
+            side_effect=lambda fd, uid, gid: self.chown_calls.append(
+                (f"fd:{fd}", uid, gid)
+            ),
+        )
+        chown_patch.start()
+        fchown_patch.start()
+        self.addCleanup(chown_patch.stop)
+        self.addCleanup(fchown_patch.stop)
         self.daemon.subprocess = self.fake_subprocess
         self.daemon._slurm_get_job_state = lambda jobid: "COMPLETED"
         self.daemon._upload_log_files = lambda *a, **k: None
-        self.daemon._upload_log_blobs = lambda *a, **k: None
+        self.daemon._upload_log_blobs = lambda blobs: self.upload_blobs_calls.append(
+            dict(blobs)
+        )
         self.daemon.send_message = lambda cmd, msg, **k: self.sent.append(
             (cmd, dict(msg))
         )
@@ -598,6 +673,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         script_text = self.fake_subprocess.runs[0]["script_text"]
         self.assertIn("#SBATCH --uid=nobody", script_text)
         self.assertIn("#SBATCH --gid=nogroup", script_text)
+        self.assertIn("export HOME=", script_text)
         # Never chown install artifacts to root (0:0).
         self.assertTrue(self.chown_calls)
         self.assertTrue(
@@ -687,6 +763,8 @@ class C2DaemonHardeningTests(unittest.TestCase):
         ]
         for overrides in bad_cases:
             self.fake_subprocess.runs.clear()
+            self.upload_blobs_calls.clear()
+            self.sent.clear()
             payload = {
                 "ackid": "a5",
                 "install_script": "#!/bin/bash\necho hi\n",
@@ -699,6 +777,91 @@ class C2DaemonHardeningTests(unittest.TestCase):
             self.daemon.callback_handler(msg)
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.fake_subprocess.runs, [])
+                self.assertEqual(self.upload_blobs_calls, [])
+                self.assertEqual(self.sent[-1][0], "ACK")
+                self.assertEqual(self.sent[-1][1]["status"], "e")
+
+    def test_install_submit_catches_oserror_and_acks_failure(self):
+        payload = {
+            "ackid": "a6",
+            "app_id": 99,
+            "name": "demo",
+            "partition": "batch",
+            "install_script": "#!/bin/bash\necho hi\n",
+        }
+        msg = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "INSTALL_APPLICATION", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            os, "chown", side_effect=OSError("permission denied")
+        ):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(
+            self.sent[-1],
+            ("ACK", {"ackid": "a6", "app_id": 99, "status": "e"}),
+        )
+
+    def test_install_submit_refuses_planted_symlinks(self):
+        build_dir = self.sandbox_path("/opt/cluster/installs/55")
+        build_dir.mkdir(parents=True, exist_ok=True)
+        outside_file = self.sink / "outside_target"
+        outside_file.write_text("original", encoding="utf-8")
+        (build_dir / "job.sh").symlink_to(outside_file)
+
+        payload = {
+            "ackid": "a7",
+            "app_id": 55,
+            "name": "demo",
+            "partition": "batch",
+            "install_script": "#!/bin/bash\necho overwritten\n",
+        }
+        msg = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "INSTALL_APPLICATION", "target": "cluster_2"},
+        )
+        self.daemon.callback_handler(msg)
+        self.assertEqual(self.fake_subprocess.runs, [])
+        self.assertEqual(outside_file.read_text(encoding="utf-8"), "original")
+        self.assertEqual(self.sent[-1][1]["status"], "e")
+
+    def test_callback_handler_rejects_non_dict_json_payloads(self):
+        for raw in (b"[]", b"null", b'"string"', b"123"):
+            msg = _FakeMessage(
+                raw, {"command": "INSTALL_APPLICATION", "target": "cluster_2"}
+            )
+            self.daemon.callback_handler(msg)
+            self.assertTrue(msg.acked)
+        self.assertEqual(self.fake_subprocess.runs, [])
+
+    def test_upload_log_files_skips_symlinks(self):
+        secret = self.sink / "secret.txt"
+        secret.write_text("top-secret", encoding="utf-8")
+        symlink_log = self.sink / "fake.out"
+        symlink_log.symlink_to(secret)
+        real_log = self.sink / "real.out"
+        real_log.write_text("real-log", encoding="utf-8")
+
+        fake_client = mock.MagicMock()
+        fake_bucket = fake_client.bucket.return_value
+        uploaded = {}
+
+        def make_blob(path):
+            blob = mock.MagicMock()
+            blob.upload_from_file.side_effect = lambda fh: uploaded.__setitem__(
+                path, fh.read()
+            )
+            return blob
+
+        fake_bucket.blob.side_effect = make_blob
+        daemon_mod = _load_daemon_module(self.cfg_path)
+        with mock.patch.object(daemon_mod.gcs, "Client", return_value=fake_client):
+            daemon_mod._upload_log_files(  # pylint: disable=protected-access
+                {"installs/1/bad": str(symlink_log), "installs/1/ok": str(real_log)}
+            )
+        self.assertNotIn("clusters/2/installs/1/bad", uploaded)
+        self.assertEqual(uploaded.get("clusters/2/installs/1/ok"), b"real-log")
 
 
 class ServiceAccountSeparationTests(unittest.TestCase):
@@ -729,7 +892,99 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertNotIn("devstorage.read_write", login_section)
         self.assertIn("devstorage.read_only", login_section)
 
-    def test_apply_service_account_permissions_scopes_gcs_and_c2(self):
+        # Compute nodeset must also attach the minimal login/compute SA instead of
+        # falling back to the Compute Engine default service account.
+        part_text = PARTITION_CONFIG_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn(
+            "service_account_email: $(hpc_login_service_account.service_account_email)",
+            part_text,
+        )
+        self.assertNotIn("cloud-platform", part_text)
+        self.assertIn("devstorage.read_only", part_text)
+
+    def test_login_sa_suffix_fits_gcp_30_char_limit(self):
+        # Cluster.name max_length=17 + '-' + 8 hex chars = 26 chars max cloud_id.
+        max_cloud_id = "a" * 17 + "-" + "01234567"
+        clusterinfo_src = (CLUSTER_MANAGER / "clusterinfo.py").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r'"login_sa":\s*"([^"]+)"', clusterinfo_src)
+        self.assertIsNotNone(match)
+        sa_id = f"{max_cloud_id}-{match.group(1)}"
+        self.assertLessEqual(len(sa_id), 30)
+
+    def test_gcs_apply_bucket_acl_adds_new_role_as_single_member_set(self):
+        fake_gcs = types.ModuleType("google.cloud.storage")
+        fake_client = mock.MagicMock()
+        fake_bucket = fake_client.get_bucket.return_value
+        fake_policy = types.SimpleNamespace(
+            bindings=[
+                {
+                    "role": "roles/storage.objectAdmin",
+                    "members": {"serviceAccount:fe@proj.iam.gserviceaccount.com"},
+                }
+            ]
+        )
+        fake_bucket.get_iam_policy.return_value = fake_policy
+        fake_gcs.Client = lambda: fake_client
+
+        google_pkg = types.ModuleType("google")
+        google_pkg.__path__ = []
+        cloud_pkg = types.ModuleType("google.cloud")
+        cloud_pkg.__path__ = []
+        cloud_pkg.storage = fake_gcs
+        google_pkg.cloud = cloud_pkg
+
+        stubs = {
+            "archspec": mock.MagicMock(),
+            "archspec.cpu": mock.MagicMock(),
+            "google": google_pkg,
+            "google.cloud": cloud_pkg,
+            "google.cloud.storage": fake_gcs,
+            "google.cloud.exceptions": mock.MagicMock(),
+            "google.cloud.secretmanager": mock.MagicMock(),
+            "google.cloud.billing_v1": mock.MagicMock(),
+            "google.cloud.billing_v1.services": mock.MagicMock(),
+            "google.cloud.compute_v1": mock.MagicMock(),
+            "google.oauth2": mock.MagicMock(),
+            "google.oauth2.service_account": mock.MagicMock(),
+            "google.api_core": mock.MagicMock(),
+            "google.api_core.exceptions": mock.MagicMock(),
+            "googleapiclient": mock.MagicMock(),
+            "googleapiclient.discovery": mock.MagicMock(),
+            "googleapiclient.errors": mock.MagicMock(),
+            "boto3": mock.MagicMock(),
+            "botocore": mock.MagicMock(),
+            "botocore.exceptions": mock.MagicMock(),
+            "requests": mock.MagicMock(),
+        }
+        with mock.patch.dict(sys.modules, stubs):
+            spec = importlib.util.spec_from_file_location(
+                "ofe_cloud_info_test", CLUSTER_MANAGER / "cloud_info.py"
+            )
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.gcs_apply_bucket_acl(
+                "ctrl-bucket",
+                "serviceAccount:login@proj.iam.gserviceaccount.com",
+                permission="roles/storage.objectViewer",
+            )
+
+        viewer_bindings = [
+            b
+            for b in fake_policy.bindings
+            if b["role"] == "roles/storage.objectViewer"
+        ]
+        self.assertEqual(len(viewer_bindings), 1)
+        self.assertEqual(
+            viewer_bindings[0]["members"],
+            {"serviceAccount:login@proj.iam.gserviceaccount.com"},
+        )
+        fake_bucket.set_iam_policy.assert_called_once_with(fake_policy)
+
+    def test_apply_service_account_permissions_scopes_and_deduplicates_gcs_and_c2(
+        self,
+    ):
         from .test_post_apply_state import clusterinfo
 
         info = object.__new__(clusterinfo.ClusterInfo)
@@ -750,6 +1005,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 }
             )
 
+        # Exactly 2 GCS ACL calls: one objectAdmin for controller, one deduplicated
+        # objectViewer for login/compute.
+        self.assertEqual(cloud_info_mock.gcs_apply_bucket_acl.call_count, 2)
         cloud_info_mock.gcs_apply_bucket_acl.assert_any_call(
             "ctrl-bucket",
             "serviceAccount:ctrl@proj-a.iam.gserviceaccount.com",
@@ -760,23 +1018,57 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "serviceAccount:login@proj-a.iam.gserviceaccount.com",
             permission="roles/storage.objectViewer",
         )
-        # Login SA must never receive objectAdmin or C2 Pub/Sub permissions.
-        for call in cloud_info_mock.gcs_apply_bucket_acl.call_args_list:
-            if "login@" in call.args[1]:
-                self.assertEqual(
-                    call.kwargs["permission"], "roles/storage.objectViewer"
-                )
         c2_mock.add_cluster_subscription_service_account.assert_called_once_with(
             5, "ctrl@proj-a.iam.gserviceaccount.com"
         )
+
+    def test_get_service_accounts_falls_back_to_login_sa_module(self):
+        from .test_post_apply_state import clusterinfo
+
+        info = object.__new__(clusterinfo.ClusterInfo)
+        tf_state = {
+            "resources": [
+                {
+                    "module": "module.slurm_controller",
+                    "type": "google_compute_instance_from_template",
+                    "name": "controller",
+                    "instances": [
+                        {
+                            "attributes": {
+                                "service_account": [
+                                    {"email": "ctrl@proj.iam.gserviceaccount.com"}
+                                ]
+                            }
+                        }
+                    ],
+                },
+                {
+                    "module": "module.hpc_login_service_account",
+                    "type": "google_service_account",
+                    "name": "service_account",
+                    "instances": [
+                        {
+                            "attributes": {
+                                "email": "lsa@proj.iam.gserviceaccount.com"
+                            }
+                        }
+                    ],
+                },
+            ]
+        }
+        sas = info._get_service_accounts(tf_state)  # pylint: disable=protected-access
+        self.assertEqual(sas["controller"], "ctrl@proj.iam.gserviceaccount.com")
+        self.assertEqual(sas["login"], "lsa@proj.iam.gserviceaccount.com")
+        self.assertEqual(sas["compute"], "lsa@proj.iam.gserviceaccount.com")
 
     def test_tf_main_uses_dedicated_response_topic_and_ansible_config_mode(self):
         tf_text = TF_MAIN.read_text(encoding="utf-8")
         self.assertIn('topic               = "${var.deployment_name}-c2resp"', tf_text)
         self.assertIn("ghpcfe-c2-topic         = var.deployment_name,", tf_text)
+        self.assertIn("depends_on = [module.pubsub]", tf_text)
         tasks_text = C2_DAEMON_TASKS.read_text(encoding="utf-8")
         self.assertIn("dest: /usr/local/etc/ghpcfe_c2.yaml", tasks_text)
-        self.assertIn("mode: 0640", tasks_text)
+        self.assertIn("mode: '0640'", tasks_text)
 
 
 if __name__ == "__main__":

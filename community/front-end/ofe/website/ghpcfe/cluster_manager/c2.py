@@ -100,7 +100,12 @@ def cb_ack(message, source_id):
         logger.error("No ackid in ACK.  Ignoring")
         return True
     try:
-        entry = C2Callback.objects.get(ackid=uuid.UUID(ackid))
+        ack_uuid = uuid.UUID(str(ackid))
+    except (ValueError, TypeError):
+        logger.warning("Invalid ackid %r in ACK.  Ignoring", ackid)
+        return True
+    try:
+        entry = C2Callback.objects.get(ackid=ack_uuid)
         logger.info("Calling Callback registered for this ACK")
         cb = entry.callback
         entry.delete()
@@ -123,7 +128,12 @@ def cb_update(message, source_id):
         return True
     logger.info("Received UPDATE to message %s from %s", ackid, source_id)
     try:
-        entry = C2Callback.objects.get(ackid=uuid.UUID(ackid))
+        ack_uuid = uuid.UUID(str(ackid))
+    except (ValueError, TypeError):
+        logger.warning("Invalid ackid %r in UPDATE.  Ignoring", ackid)
+        return True
+    try:
+        entry = C2Callback.objects.get(ackid=ack_uuid)
         logger.info("Calling Callback registered for this UPDATE")
         cb = entry.callback
         cb(message)
@@ -141,7 +151,7 @@ def cb_cluster_status(message, source_id):
         cid = message["cluster_id"]
         if f"cluster_{cid}" != source_id:
             raise ValueError(
-                "Message comes from {source_id}, but claims cluster {cid}. "
+                f"Message comes from {source_id}, but claims cluster {cid}. "
                 "Ignoring."
             )
 
@@ -169,7 +179,21 @@ def _c2_response_callback(message):
             logger.error("Message had no Source ID")
 
         callback = _c2_callbackMap[cmd]
-        if callback(json.loads(message.data), source_id=source):
+        try:
+            payload = json.loads(message.data)
+        except (ValueError, TypeError) as err:
+            logger.warning(
+                "Discarding C2 response with malformed JSON payload: %s", err
+            )
+            message.ack()
+            return
+        if not isinstance(payload, dict):
+            logger.warning(
+                "Discarding C2 response with non-object JSON payload"
+            )
+            message.ack()
+            return
+        if callback(payload, source_id=source):
             message.ack()
         else:
             message.nack()
@@ -298,14 +322,22 @@ class _C2State:
         return sub_path
 
     @staticmethod
-    def _add_iam_member(policy, role, member):
+    def _has_iam_condition(binding):
+        if isinstance(binding, dict):
+            cond = binding.get("condition")
+            return bool(cond and cond.get("expression"))
+        cond = getattr(binding, "condition", None)
+        return bool(cond and getattr(cond, "expression", ""))
+
+    @classmethod
+    def _add_iam_member(cls, policy, role, member):
         for binding in policy.bindings:
             b_role = (
                 binding["role"]
                 if isinstance(binding, dict)
                 else binding.role
             )
-            if b_role == role:
+            if b_role == role and not cls._has_iam_condition(binding):
                 members = (
                     binding["members"]
                     if isinstance(binding, dict)

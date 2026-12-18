@@ -336,7 +336,7 @@ class ClusterInfo:
                 "controller_uses": self._yaml_refs_to_uses(controller_uses_refs, indent_level=2),
                 "login_uses": self._yaml_refs_to_uses(filesystems_refs, indent_level=2),
                 "controller_sa": "sa",
-                "login_sa": "login-sa",
+                "login_sa": "lsa",
                 "startup_bucket": self.config["server"]["gcs_bucket"],
                 "state_bucket": utils.get_terraform_state_bucket(),
                 "state_prefix": utils.terraform_state_prefix(
@@ -558,7 +558,19 @@ class ClusterInfo:
             service_accounts["login"] = login_instance["attributes"]["service_account"][0]["email"]
             service_accounts["compute"] = login_instance["attributes"]["service_account"][0]["email"]
         else:
-            logger.error(f"No resources found for login filters: {login_filters}")
+            login_sa_resources = self._get_tf_state_resource(
+                tf_state,
+                {
+                    "module": "module.hpc_login_service_account",
+                    "type": "google_service_account",
+                },
+            )
+            if login_sa_resources:
+                sa_email = login_sa_resources[0]["instances"][0]["attributes"]["email"]
+                service_accounts["login"] = sa_email
+                service_accounts["compute"] = sa_email
+            else:
+                logger.error(f"No resources found for login filters: {login_filters}")
 
         return service_accounts
 
@@ -574,14 +586,16 @@ class ClusterInfo:
                 f"serviceAccount:{controller_sa}",
                 permission="roles/storage.objectAdmin",
             )
+        applied_sas = {controller_sa} if controller_sa else set()
         for role, sa in service_accounts.items():
-            if role == "controller" or not sa or sa == controller_sa:
+            if role == "controller" or not sa or sa in applied_sas:
                 continue
             cloud_info.gcs_apply_bucket_acl(
                 bucket,
                 f"serviceAccount:{sa}",
                 permission="roles/storage.objectViewer",
             )
+            applied_sas.add(sa)
 
         # Give Command & Control access to the controller service account only
         if not controller_sa:

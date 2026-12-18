@@ -24,6 +24,7 @@ import pwd
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -218,15 +219,30 @@ def _upload_log_blobs(log_dict):
 def _upload_log_files(log_dict):
     client = gcs.Client()
     gcs_bucket = client.bucket(cluster_bucket)
-    for path, filename in log_dict.items():
-        if not Path(filename).exists():
-            continue
-
-        # cluster_bucket is bucket and path...
-        full_path = f"clusters/{config['cluster_id']}/{path}"
-        blob = gcs_bucket.blob(full_path)
-        blob.upload_from_filename(filename)
-    client.close()
+    try:
+        for path, filename in log_dict.items():
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(filename, flags)
+            except OSError as err:
+                logger.warning("Skipping unreadable log file %s: %s", filename, err)
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    logger.warning("Skipping non-regular log file %s", filename)
+                    os.close(fd)
+                    continue
+                # cluster_bucket is bucket and path...
+                full_path = f"clusters/{config['cluster_id']}/{path}"
+                blob = gcs_bucket.blob(full_path)
+                with os.fdopen(fd, "rb") as fileh:
+                    fd = None
+                    blob.upload_from_file(fileh)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+    finally:
+        client.close()
 
 
 def _normalize_slurm_state(state):
@@ -644,6 +660,31 @@ def _validate_install_inputs(app_id, partition, name):
     return str(app_id)
 
 
+def _write_file_nofollow(
+    path: Path, content: str, mode: int = 0o644, uid=None, gid=None
+) -> None:
+    """Write a text file without following symlinks and set mode/ownership on fd."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(path.as_posix(), flags, mode)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"Target is not a regular file: {path}")
+        os.fchmod(fd, mode)
+        if uid is not None and gid is not None:
+            os.fchown(fd, uid, gid)
+        with os.fdopen(fd, "w", encoding="utf-8") as fileh:
+            fd = None
+            fileh.write(content)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def _install_submit_job(app_id, partition, name, **message):
     try:
         app_id_str = _validate_install_inputs(app_id, partition, name)
@@ -656,29 +697,27 @@ def _install_submit_job(app_id, partition, name, **message):
         build_dir = _resolve_confined_path(
             Path("/opt/cluster/installs"), app_id_str
         )
-    except (ValueError, KeyError) as err:
-        logger.error("Invalid application install request: %s", err)
-        return (None, "", str(err))
+        if build_dir.is_symlink():
+            raise ValueError(f"Refusing symlink install directory: {build_dir}")
+        build_dir.mkdir(parents=True, exist_ok=True)
+        if build_dir.is_symlink():
+            raise ValueError(f"Refusing symlink install directory: {build_dir}")
+        os.chown(build_dir, install_uid, install_gid)
 
-    build_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(build_dir, install_uid, install_gid)
+        outfile = build_dir / f"{name}.out"
+        errfile = build_dir / f"{name}.err"
 
-    outfile = build_dir / f"{name}.out"
-    errfile = build_dir / f"{name}.err"
+        raw_install_script = message.get("install_script", "")
+        if not isinstance(raw_install_script, str) or not raw_install_script:
+            return (None, "", "Missing install_script")
+        install_script = _make_run_script(
+            build_dir, install_uid, install_gid, raw_install_script
+        )
+        if not install_script:
+            return (None, "", "Job not in recognized format")
 
-    raw_install_script = message.get("install_script", "")
-    if not isinstance(raw_install_script, str) or not raw_install_script:
-        return (None, "", "Missing install_script")
-    install_script = _make_run_script(
-        build_dir, install_uid, install_gid, raw_install_script
-    )
-    if not install_script:
-        return (None, install_script, "Job not in recognized format")
-
-    script = build_dir / "install_submit.sh"
-    with script.open("w") as fileh:
-        fileh.write(
-            f"""#!/bin/bash
+        script = build_dir / "install_submit.sh"
+        script_body = f"""#!/bin/bash
 #SBATCH --partition={partition}
 #SBATCH --uid={install_user}
 #SBATCH --gid={install_group}
@@ -687,12 +726,17 @@ def _install_submit_job(app_id, partition, name, **message):
 #SBATCH --output={outfile.as_posix()}
 #SBATCH --error={errfile.as_posix()}
 
+export HOME={build_dir.as_posix()}
 cd {build_dir.as_posix()}
 
 exec {install_script}
 """
+        _write_file_nofollow(
+            script, script_body, mode=0o755, uid=install_uid, gid=install_gid
         )
-    os.chown(script, install_uid, install_gid)
+    except Exception as err:
+        logger.error("Failed to prepare application install job: %s", err)
+        return (None, "", str(err))
 
     # Submit job
     try:
@@ -719,11 +763,23 @@ exec {install_script}
 def cb_install_app(message):
     """Custom application installation handler"""
 
-    appid = message["app_id"]
-    app_name = message["name"]
-    response = {"ackid": message["ackid"], "app_id": appid, "status": "e"}
+    ackid = message.get("ackid")
+    appid = message.get("app_id")
+    app_name = message.get("name")
+    partition = message.get("partition")
+    response = {"ackid": ackid, "app_id": appid, "status": "e"}
+    if not ackid:
+        logger.error("Missing ackid in INSTALL_APPLICATION message")
+        return
+    try:
+        appid_str = _validate_install_inputs(appid, partition, app_name)
+    except ValueError as err:
+        logger.error("Rejected invalid INSTALL_APPLICATION inputs: %s", err)
+        send_message("ACK", response)
+        return
+
     logger.info(
-        "Beginning install of custom application %s:%s", appid, app_name
+        "Beginning install of custom application %s:%s", appid_str, app_name
     )
 
     module_name = message.get("module_name", "")
@@ -733,14 +789,16 @@ def cb_install_app(message):
             _resolve_confined_path(
                 Path("/opt/cluster/modulefiles"), module_name
             )
+            if module_script and not isinstance(module_script, str):
+                raise ValueError("module_script must be a string")
         except ValueError as err:
             logger.error("Rejected unsafe module_name %r: %s", module_name, err)
             response["status"] = "e"
             send_message("ACK", response)
             return
 
-    gcs_tgt_out = f"installs/{appid}/stdout"
-    gcs_tgt_err = f"installs/{appid}/stderr"
+    gcs_tgt_out = f"installs/{appid_str}/stdout"
+    gcs_tgt_err = f"installs/{appid_str}/stderr"
 
     (jobid, outfile, errfile) = _install_submit_job(**message)
     if not jobid:
@@ -755,7 +813,7 @@ def cb_install_app(message):
         response["status"] = "e"
         send_message("ACK", response)
         return
-    logger.info("Install job queued for %s:%s", appid, app_name)
+    logger.info("Install job queued for %s:%s", appid_str, app_name)
     response["status"] = "q"
     send_message("UPDATE", response)
 
@@ -764,7 +822,7 @@ def cb_install_app(message):
         time.sleep(30)
         state = _slurm_get_job_state(jobid)
     if state == "RUNNING":
-        logger.info("Install job running for %s:%s", appid, app_name)
+        logger.info("Install job running for %s:%s", appid_str, app_name)
         response["status"] = "i"
         send_message("UPDATE", response)
     while state in ["RUNNING"]:
@@ -772,7 +830,7 @@ def cb_install_app(message):
         state = _slurm_get_job_state(jobid)
     logger.info(
         "Install job for %s:%s completed with result %s",
-        appid,
+        appid_str,
         app_name,
         state,
     )
@@ -782,18 +840,18 @@ def cb_install_app(message):
         # Application installed.  Install Module file if appropriate
         if module_name and module_script:
             try:
+                if not isinstance(module_script, str):
+                    raise ValueError("module_script must be a string")
                 module_path = _resolve_confined_path(
                     Path("/opt/cluster/modulefiles"), module_name
                 )
-            except ValueError as err:
+                module_path.parent.mkdir(parents=True, exist_ok=True)
+                _write_file_nofollow(module_path, module_script, mode=0o644)
+            except (ValueError, OSError) as err:
                 logger.error(
-                    "Rejected unsafe module_name %r: %s", module_name, err
+                    "Failed to write modulefile %r: %s", module_name, err
                 )
                 response["status"] = "e"
-            else:
-                module_path.parent.mkdir(parents=True, exist_ok=True)
-                with module_path.open("w", encoding="utf-8") as fileh:
-                    fileh.write(module_script)
 
     logger.info(
         "Uploading install log files for %s:%s (state: %s)",
@@ -897,11 +955,9 @@ def _make_run_script(job_dir, uid, gid, orig_run_script):
     if text.startswith("#!"):  # Inline script
         text = text.replace("\r\n", "\n")  # Convert to UNIX line endings
         job_file = job_dir / "job.sh"
-        with job_file.open("w", encoding="utf-8") as fileh:
-            fileh.write(text)
-            fileh.write("\n")
-        job_file.chmod(0o755)
-        os.chown(job_file, uid, gid)
+        _write_file_nofollow(
+            job_file, f"{text}\n", mode=0o755, uid=uid, gid=gid
+        )
         # Return just a call to this file to execute it
         return job_file.as_posix()
 
@@ -1453,6 +1509,10 @@ def callback_handler(message):
             payload = json.loads(message.data)
         except (ValueError, TypeError) as err:
             logger.warning("Discarding malformed JSON payload: %s", err)
+            message.ack()
+            return
+        if not isinstance(payload, dict):
+            logger.warning("Discarding non-object JSON payload")
             message.ack()
             return
         callback_map[cmd](payload)
