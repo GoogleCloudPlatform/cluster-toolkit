@@ -888,8 +888,6 @@ def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> li
 
     skill_names: list[str] = []
     for entry in entries:
-        if entry.startswith("."):
-            continue
         entry_path = os.path.join(comm_dir, entry)
         if os.path.islink(entry_path):
             errors.append(f"community/skills/{entry}: symlink is not permitted")

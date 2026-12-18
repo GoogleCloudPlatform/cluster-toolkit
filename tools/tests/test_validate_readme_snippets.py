@@ -346,13 +346,28 @@ class TestValidateReadmeSnippets(unittest.TestCase):
             os.symlink(os.path.join(tmpdir, "does-not-exist.md"), skill_md_link)
             dir_link = os.path.join(comm, "dir-link")
             os.symlink(tmpdir, dir_link)
+            hidden_link = os.path.join(comm, ".shared")
+            os.symlink(tmpdir, hidden_link)
+            dotfile = os.path.join(comm, ".DS_Store")
+            with open(dotfile, "w", encoding="utf-8") as f:
+                f.write("")
+            hidden_skill_md = os.path.join(comm, ".hidden-skill", "SKILL.md")
+            os.makedirs(os.path.dirname(hidden_skill_md), exist_ok=True)
+            with open(hidden_skill_md, "w", encoding="utf-8") as f:
+                f.write("---\nname: hidden-skill\n---\n")
             with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
                 errs = vrs.validate_community_skills_catalog(
-                    {os.path.normpath(readme_link), os.path.normpath(skill_md_link)}
+                    {
+                        os.path.normpath(readme_link),
+                        os.path.normpath(skill_md_link),
+                        os.path.normpath(hidden_skill_md),
+                    }
                 )
-            self.assertEqual(len(errs), 2)
+            self.assertEqual(len(errs), 4)
             self.assertTrue(any("dir-link: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any(".shared: symlink is not permitted" in e for e in errs))
             self.assertTrue(any("sym-skill/SKILL.md: symlink is not permitted" in e for e in errs))
+            self.assertTrue(any("missing catalog entry linking '.hidden-skill/SKILL.md'" in e for e in errs))
 
     def test_validate_markdown_links_ignores_tilde_and_four_backtick_fences(self):
         with tempfile.TemporaryDirectory() as tmpdir:
