@@ -12,7 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Requires Cluster Toolkit (gcluster) v1.109.0 or later.
 blueprint_name: alpha-evolve-platform
+
+validators:
+- validator: test_apis_enabled
+  # service-enablement enables required AlphaEvolve APIs; upstream artifact-registry
+  # and pubsub metadata also declare unused APIs (accesscontextmanager, secretmanager,
+  # bigquery) that would fail test_apis_enabled on fresh projects.
+  skip: true
 
 vars:
   # === GCP Project & Deployment Infrastructure ===
@@ -35,6 +43,13 @@ vars:
   colab_machine_type: n2-standard-4
   colab_mount_path: "/data" # GCS mount path inside the Colab Enterprise runtime
   runtime_user_email: ## SET USER EMAIL (e.g. your-email@example.com) HERE ##
+  # Labels applied to the Colab Enterprise runtime template (note: changing
+  # colab_labels on an existing deployment replaces the Colab runtime VM;
+  # override to {} in a deployment file to avoid replacement on Day-2 updates).
+  colab_labels:
+    goog-packaged-solution: alphaevolve
+    goog-ec-src: alphaevolve-notebook
+    ae_component: notebook
 
 
 terraform_providers:
@@ -99,7 +114,7 @@ deployment_groups:
 
   # Shared Artifact Registry repository for vanilla base images
   - id: artifact-repository
-    source: git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git
+    source: git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git?ref=v0.9.0
     settings:
       project_id: $(vars.project_id)
       location: $(vars.region)
@@ -129,7 +144,7 @@ deployment_groups:
       - logging.logWriter
 
   - id: bucket-iam
-    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/storage_buckets_iam?ref=v8.3.0
     settings:
       storage_buckets:
       - $(vars.existing_bucket_name)
@@ -143,17 +158,18 @@ deployment_groups:
 - group: pubsub-topic
   modules:
   - id: pubsubs
-    source: git::https://github.com/terraform-google-modules/terraform-google-pubsub.git
+    source: git::https://github.com/terraform-google-modules/terraform-google-pubsub.git?ref=v8.9.1
     settings:
       project_id: $(vars.project_id)
       topic: $(vars.pubsub_topic)
       create_topic: true
+      grant_token_creator: false
 
 # Pub/Sub IAM permissions for Batch service agent
 - group: pubsub-iam
   modules:
   - id: pubsub-iam
-    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam
+    source: git::https://github.com/terraform-google-modules/terraform-google-iam.git//modules/pubsub_topics_iam?ref=v8.3.0
     settings:
       project: $(vars.project_id)
       pubsub_topics:
@@ -222,6 +238,7 @@ deployment_groups:
       mount_gcs_bucket: $(vars.existing_bucket_name)
       mount_path: $(vars.colab_mount_path)
       colab_machine_type: $(vars.colab_machine_type)
+      labels: $(vars.colab_labels)
       environment_variables:
         _CLOUD_BUCKET_NAME: $(vars.existing_bucket_name)
         _PROJECT_ID: $(vars.project_id)
