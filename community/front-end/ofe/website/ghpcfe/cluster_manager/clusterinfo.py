@@ -392,7 +392,7 @@ class ClusterInfo:
                         "server_bucket": self.config["server"]["gcs_bucket"],
                         "cluster": self.cluster,
                         "spack_dir": self.cluster.spackdir,
-                        "fec2_topic": c2.get_topic_path(),
+                        "fec2_topic": c2.get_topic_path(self.cluster.id),
                         "use_containers": self.use_containers,
                         "fec2_subscription": c2.get_cluster_subscription_path(
                             self.cluster.id

@@ -89,6 +89,7 @@ class _FakeFuture:
         self._result = result
         self._error = error
         self.callbacks = []
+        self.cancelled = False
 
     def result(self, timeout=None):
         if self._error is not None:
@@ -100,7 +101,11 @@ class _FakeFuture:
         fn(self)
 
     def cancel(self):
+        self.cancelled = True
         return True
+
+    def done(self):
+        return self.cancelled
 
 
 class _SyncExecutor:
@@ -267,6 +272,14 @@ def _make_pubsub_clients(broker, frontend_sa="fe-sa@fe-proj.iam.gserviceaccount.
         def set_iam_policy(self, request):
             broker.sub_policies[request["resource"]] = request["policy"]
             return request["policy"]
+
+        def list_subscriptions(self, request):
+            prefix = f"{request['project']}/subscriptions/"
+            return [
+                types.SimpleNamespace(name=name, topic=sub["topic"])
+                for name, sub in broker.subscriptions.items()
+                if name.startswith(prefix)
+            ]
 
         def subscribe(self, sub_path, callback):
             broker.subscriptions.setdefault(sub_path, {})["callback"] = callback
@@ -456,17 +469,28 @@ class C2PubSubIsolationTests(unittest.TestCase):
     def test_cluster_sa_cannot_publish_to_any_command_topic(self):
         cmd1 = self.c2.get_cluster_command_topic_path(1)
         cmd2 = self.c2.get_cluster_command_topic_path(2)
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp2 = self.c2.get_cluster_response_topic_path(2)
 
-        self.assertEqual(resp, "projects/fe-proj/topics/fe-dep-c2resp")
+        self.assertEqual(resp1, "projects/fe-proj/topics/fe-dep-resp-cluster_1")
+        self.assertEqual(resp2, "projects/fe-proj/topics/fe-dep-resp-cluster_2")
+        self.assertEqual(self.c2.get_topic_path(1), resp1)
         self.assertEqual(cmd1, "projects/fe-proj/topics/fe-dep-cmd-cluster_1")
         self.assertEqual(cmd2, "projects/fe-proj/topics/fe-dep-cmd-cluster_2")
 
-        # Cluster 1 SA has publisher only on the response topic, never on command topics.
+        # Cluster 1 SA has publisher ONLY on its own response topic, never on
+        # any command topic or any peer cluster's response topic.
         member1 = f"serviceAccount:{self.sa1}"
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[resp],
+                self.broker.topic_policies[resp1],
+                "roles/pubsub.publisher",
+                member1,
+            )
+        )
+        self.assertFalse(
+            _has_binding(
+                self.broker.topic_policies[resp2],
                 "roles/pubsub.publisher",
                 member1,
             )
@@ -483,30 +507,75 @@ class C2PubSubIsolationTests(unittest.TestCase):
                 target="cluster_2",
                 command="INSTALL_APPLICATION",
             )
+        with self.assertRaises(PermissionError):
+            attacker.publish(
+                resp2,
+                b'{"cluster_id": 2, "status": "e"}',
+                command="CLUSTER_STATUS",
+                source="cluster_2",
+            )
 
     def test_response_topic_messages_never_reach_cluster_subscriptions(self):
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp_sub1 = self.c2.get_cluster_response_subscription_path(1)
         attacker = self.pub_cls()
         attacker.principal = self.sa1
         attacker.publish(
-            resp,
+            resp1,
             b'{"app_id": 1}',
             target="cluster_2",
             command="INSTALL_APPLICATION",
         )
         self.assertEqual(self.broker.published[-1]["delivered"], [])
 
-        # Normal cluster response without target reaches only the FE subscription.
+        # Normal cluster response without target reaches only this cluster's FE subscription.
         attacker.publish(
-            resp,
+            resp1,
             b'{"cluster_id": 1, "status": "r"}',
             command="CLUSTER_STATUS",
             source="cluster_1",
         )
         self.assertEqual(
             self.broker.published[-1]["delivered"],
-            ["projects/fe-proj/subscriptions/fe-dep-c2resp"],
+            [resp_sub1],
         )
+
+        # Even if a compromised controller publishes on its own response topic
+        # claiming another cluster's source or cluster_id, the FE callback bound
+        # to cluster_1 discards it without invoking the handler.
+        cb = self.broker.subscriptions[resp_sub1]["callback"]
+        called = []
+        with mock.patch.dict(
+            self.c2._c2_callbackMap,  # pylint: disable=protected-access
+            {"CLUSTER_STATUS": lambda payload, source_id: called.append((payload, source_id)) or True},
+        ):
+            for bad_msg in (
+                _FakeMessage(
+                    b'{"cluster_id": 2, "status": "e"}',
+                    {"command": "CLUSTER_STATUS", "source": "cluster_2"},
+                ),
+                _FakeMessage(
+                    b'{"cluster_id": 2, "status": "e"}',
+                    {"command": "CLUSTER_STATUS", "source": "cluster_1"},
+                ),
+                _FakeMessage(
+                    b'{"cluster_id": 1, "status": "r"}',
+                    {"command": "CLUSTER_STATUS"},
+                ),
+            ):
+                cb(bad_msg)
+                self.assertTrue(bad_msg.acked)
+            self.assertEqual(called, [])
+
+            good_msg = _FakeMessage(
+                b'{"cluster_id": 1, "status": "r"}',
+                {"command": "CLUSTER_STATUS", "source": "cluster_1"},
+            )
+            cb(good_msg)
+            self.assertTrue(good_msg.acked)
+            self.assertEqual(
+                called, [({"cluster_id": 1, "status": "r"}, "cluster_1")]
+            )
 
     def test_frontend_send_command_targets_only_cluster_command_topic(self):
         self.c2.send_command(2, "PING", {"ackid": "a1"})
@@ -522,22 +591,22 @@ class C2PubSubIsolationTests(unittest.TestCase):
     def test_delete_cluster_subscription_cleans_up_topic_and_iam(self):
         cmd1 = self.c2.get_cluster_command_topic_path(1)
         sub1 = self.c2.get_cluster_subscription_path(1)
-        resp = self.c2.get_topic_path()
+        resp1 = self.c2.get_cluster_response_topic_path(1)
+        resp_sub1 = self.c2.get_cluster_response_subscription_path(1)
+        resp2 = self.c2.get_cluster_response_topic_path(2)
 
+        fut1 = self.c2._C2STATE._resp_futures["cluster_1"]  # pylint: disable=protected-access
         self.c2.delete_cluster_subscription(1, self.sa1)
+        self.assertTrue(fut1.cancelled)
         self.assertNotIn(sub1, self.broker.subscriptions)
         self.assertNotIn(cmd1, self.broker.topics)
-        self.assertFalse(
-            _has_binding(
-                self.broker.topic_policies[resp],
-                "roles/pubsub.publisher",
-                f"serviceAccount:{self.sa1}",
-            )
-        )
-        # Cluster 2 binding remains intact.
+        self.assertNotIn(resp_sub1, self.broker.subscriptions)
+        self.assertNotIn(resp1, self.broker.topics)
+        # Cluster 2 response topic and binding remain intact.
+        self.assertIn(resp2, self.broker.topics)
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[resp],
+                self.broker.topic_policies[resp2],
                 "roles/pubsub.publisher",
                 f"serviceAccount:{self.sa2}",
             )
@@ -548,26 +617,27 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.c2.c2_ping({"id": 99}, "../invalid")
         self.assertEqual(len(self.broker.published), before)
 
-    def test_startup_migrates_legacy_c2resp_subscription(self):
+    def test_startup_discovers_per_cluster_response_subs_and_warns_legacy(self):
         broker = _FakeBroker()
         broker.topics.add("projects/fe-proj/topics/fe-dep")
-        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp"] = {
-            "topic": "projects/fe-proj/topics/fe-dep",
+        broker.topics.add("projects/fe-proj/topics/fe-dep-c2resp")
+        broker.topics.add("projects/fe-proj/topics/fe-dep-resp-cluster_9")
+        broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_9"] = {
+            "topic": "projects/fe-proj/topics/fe-dep-resp-cluster_9",
             "filter": "NOT attributes:target",
         }
         c2_mod, _ = _load_c2_module(broker, self.config)
-        # Startup must migrate c2resp onto the new response topic and warn
-        # loudly while the legacy shared topic still exists.
         with self.assertLogs(c2_mod.logger, level="CRITICAL") as cm:
             c2_mod.startup()
         self.assertTrue(
-            any("Legacy shared C2 Pub/Sub topic" in msg for msg in cm.output)
+            any("topics/fe-dep " in msg for msg in cm.output)
         )
-        self.assertEqual(
-            broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp"][
-                "topic"
-            ],
-            "projects/fe-proj/topics/fe-dep-c2resp",
+        self.assertTrue(
+            any("topics/fe-dep-c2resp " in msg for msg in cm.output)
+        )
+        self.assertIn(
+            "callback",
+            broker.subscriptions["projects/fe-proj/subscriptions/fe-dep-c2resp-cluster_9"],
         )
 
     def test_add_iam_member_and_remove_handle_conditions_v3_and_retry(self):
@@ -635,7 +705,9 @@ class C2PubSubIsolationTests(unittest.TestCase):
             )
         self.assertTrue(
             _has_binding(
-                self.broker.topic_policies[self.c2.get_topic_path()],
+                self.broker.topic_policies[
+                    self.c2.get_cluster_response_topic_path(3)
+                ],
                 "roles/pubsub.publisher",
                 "serviceAccount:hpc-sa@cluster-3.iam.gserviceaccount.com",
             )
@@ -1044,6 +1116,63 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertNotIn("clusters/2/installs/1/fifo", uploaded)
         self.assertEqual(uploaded.get("clusters/2/installs/1/ok"), b"real-log")
 
+    def test_container_job_never_embeds_controller_token_in_submit_sh(self):
+        job_dir = self.sink / "user_home" / "jobs" / "77"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(
+            self.daemon.subprocess,
+            "check_output",
+            create=True,
+            side_effect=AssertionError("must not mint controller token"),
+        ), mock.patch.object(
+            self.daemon.pwd,
+            "getpwuid",
+            return_value=types.SimpleNamespace(pw_name="alice"),
+        ), mock.patch.object(
+            self.daemon.grp,
+            "getgrgid",
+            return_value=types.SimpleNamespace(gr_name="alice"),
+        ):
+            jobid, script_path, _, _ = self.daemon._submit_job(  # pylint: disable=protected-access
+                uid=1001,
+                gid=1001,
+                job_dir=job_dir,
+                job_id=77,
+                partition="batch",
+                num_nodes=1,
+                run_script="#!/bin/bash\necho hello\n",
+                is_container_job=True,
+                ranksPerNode=1,
+                container_image_uri="us-central1-docker.pkg.dev\\#proj/repo/app:v1",
+                container_mounts="/data:/data",
+            )
+        self.assertEqual(jobid, 1234)
+        submit_text = script_path.read_text(encoding="utf-8")
+        self.assertNotIn("oauth2accesstoken", submit_text)
+        self.assertIn(
+            "#SBATCH --container-image=docker://us-central1-docker.pkg.dev\\#proj/repo/app:v1",
+            submit_text,
+        )
+
+        # Newlines in container fields must be rejected without invoking sbatch.
+        self.fake_subprocess.runs.clear()
+        bad_jobid, bad_script, _, bad_err = self.daemon._submit_job(  # pylint: disable=protected-access
+            uid=1001,
+            gid=1001,
+            job_dir=job_dir,
+            job_id=78,
+            partition="batch",
+            num_nodes=1,
+            run_script="#!/bin/bash\necho hello\n",
+            is_container_job=True,
+            ranksPerNode=1,
+            container_image_uri="us-central1-docker.pkg.dev#p/r/i:v1\n#SBATCH --uid=root",
+        )
+        self.assertIsNone(bad_jobid)
+        self.assertIsNone(bad_script)
+        self.assertIn("Invalid container_image_uri", bad_err)
+        self.assertEqual(self.fake_subprocess.runs, [])
+
 
 class ServiceAccountSeparationTests(unittest.TestCase):
     """Login nodes use a dedicated minimal SA and read-only GCS bucket access."""
@@ -1066,8 +1195,16 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             "- iam.serviceAccountAdmin",
             "- resourcemanager.projectIamAdmin",
             "- storage.objectAdmin",
+            "- iam.serviceAccountUser",
+            "- compute.securityAdmin",
+            "- compute.networkAdmin",
+            "- artifactregistry.admin",
+            "- secretmanager.secretAccessor",
         ):
             self.assertNotIn(forbidden_role, text)
+        self.assertIn("id: hpc_controller_act_as_login_sa", text)
+        self.assertIn("roles/iam.serviceAccountUser:", text)
+        self.assertIn("- artifactregistry.reader", text)
 
         login_section = text.split("id: slurm_login", maxsplit=1)[1]
         self.assertNotIn("cloud-platform", login_section)
@@ -1345,9 +1482,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
     def test_tf_ansible_and_teardown_hardening_configs(self):
         tf_text = TF_MAIN.read_text(encoding="utf-8")
-        self.assertIn('topic               = "${var.deployment_name}-c2resp"', tf_text)
+        self.assertNotIn('module "pubsub"', tf_text)
         self.assertIn("ghpcfe-c2-topic         = var.deployment_name,", tf_text)
-        self.assertIn("depends_on = [module.pubsub]", tf_text)
         tasks_text = C2_DAEMON_TASKS.read_text(encoding="utf-8")
         self.assertIn("dest: /usr/local/etc/ghpcfe_c2.yaml", tasks_text)
         self.assertIn("mode: '0640'", tasks_text)
@@ -1368,8 +1504,36 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("name: ghpcfe-install", common_text)
         self.assertIn("/opt/apps", common_text)
+        containers_tasks = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "containers"
+            / "tasks"
+            / "main.yaml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/etc/enroot/enroot.conf.d/20-credentials.conf", containers_tasks)
+        self.assertIn("ENROOT_CONFIG_PATH /etc/enroot/config", containers_tasks)
+        self.assertIn("/etc/enroot/config/.credentials", containers_tasks)
+        enroot_creds = (
+            OFE_DIR
+            / "infrastructure_files"
+            / "gcs_bucket"
+            / "clusters"
+            / "ansible_setup"
+            / "roles"
+            / "containers"
+            / "templates"
+            / "enroot_credentials.j2"
+        ).read_text(encoding="utf-8")
+        self.assertIn("$(gcloud auth print-access-token)", enroot_creds)
         teardown_text = (OFE_DIR / "teardown.sh").read_text(encoding="utf-8")
         self.assertIn("cleanup_c2_pubsub_resources", teardown_text)
+        self.assertIn("(cmd|resp)-cluster_", teardown_text)
+        self.assertIn("(c2resp-)?cluster_", teardown_text)
 
 
 if __name__ == "__main__":

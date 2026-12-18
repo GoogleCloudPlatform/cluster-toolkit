@@ -1236,9 +1236,27 @@ def _submit_job(
     if is_container_job:
         logger.debug("Applying container SBATCH lines because is_container_job=True")
 
+        for field in (
+            "container_image_uri",
+            "container_mounts",
+            "container_envvars",
+            "container_workdir",
+        ):
+            val = kwargs.get(field)
+            if val is not None and (
+                not isinstance(val, str)
+                or any(ch in val for ch in ("\n", "\r", "\x00"))
+            ):
+                logger.error("Invalid container field %s: %r", field, val)
+                return (None, None, "", f"Invalid {field}")
+
         if "container_image_uri" in kwargs:
-            token = subprocess.check_output(["gcloud", "auth", "print-access-token"]).strip().decode("utf-8")
-            extra_sbatch += f"#SBATCH --container-image=docker://oauth2accesstoken:{token}@{kwargs['container_image_uri']}\n"
+            # Never embed controller service-account tokens into submit.sh.
+            # Compute nodes authenticate to Artifact Registry at pull time via
+            # Enroot's dynamic credentials using the minimal compute SA.
+            extra_sbatch += (
+                f"#SBATCH --container-image=docker://{kwargs['container_image_uri']}\n"
+            )
 
         if "container_mounts" in kwargs:
             extra_sbatch += f"#SBATCH --container-mounts={kwargs['container_mounts']}\n"
@@ -1400,13 +1418,13 @@ def cb_run_job(message, **kwargs):
     if not slurm_jobid:
         # There was an error - stdout, stderr in outfile, errfile
         logger.error("Failed to run batch submission")
-        _upload_log_blobs(
-            {
-                f"jobs/{jobid}/{script_path.name}": script_path.read_text(),
-                f"jobs/{jobid}/stdout": outfile,
-                f"jobs/{jobid}/stderr": errfile,
-            }
-        )
+        blobs = {
+            f"jobs/{jobid}/stdout": outfile,
+            f"jobs/{jobid}/stderr": errfile,
+        }
+        if script_path is not None:
+            blobs[f"jobs/{jobid}/{script_path.name}"] = script_path.read_text()
+        _upload_log_blobs(blobs)
         response["status"] = "e"
         send_message("ACK", response)
         return

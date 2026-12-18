@@ -33,7 +33,7 @@
     group: root
     mode: '0644'
 
-- name: Set /tmp as path to store enroot squashfs imageß
+- name: Set /tmp as path to store enroot squashfs image
   lineinfile:
     path: /etc/slurm/plugstack.conf
     regexp: '^(required\s+/usr/local/lib/slurm/spank_pyxis\.so)(.*)$'
@@ -41,12 +41,48 @@
     backrefs: yes
   become: true
 
-# - name: Generate Enroot credentials from template
-#   template:
-#     src: enroot_credentials.j2
-#     dest: /etc/enroot/config/.credentials
-#     owner: root
-#     group: root
-#     mode: '0600'
-#   vars:
-#     artifact_repos: "{{ artifact_repos_raw.stdout | from_json }}"
+- name: Query node zone from GCE metadata for Artifact Registry endpoint
+  ansible.builtin.uri:
+    url: http://metadata.google.internal/computeMetadata/v1/instance/zone
+    headers:
+      Metadata-Flavor: Google
+    return_content: true
+    timeout: 5
+  register: gce_zone_resp
+  ignore_errors: true
+
+- name: Derive node region from GCE zone
+  ansible.builtin.set_fact:
+    enroot_node_region: >-
+      {{
+        (gce_zone_resp.content | default('') | trim).split('/')[-1].rsplit('-', 1)[0]
+        if (gce_zone_resp is succeeded and (gce_zone_resp.content | default('') | trim) != '')
+        else ''
+      }}
+
+- name: Create Enroot shared configuration directory
+  ansible.builtin.file:
+    path: /etc/enroot/config
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy Enroot credentials path drop-in config
+  ansible.builtin.copy:
+    dest: /etc/enroot/enroot.conf.d/20-credentials.conf
+    content: |
+      # Drop-in config pointing Enroot to dynamic Artifact Registry credentials.
+      # Users can override this per-job via ENROOT_CONFIG_PATH in their environment.
+      ENROOT_CONFIG_PATH /etc/enroot/config
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Generate dynamic Enroot Artifact Registry credentials from template
+  ansible.builtin.template:
+    src: enroot_credentials.j2
+    dest: /etc/enroot/config/.credentials
+    owner: root
+    group: root
+    mode: '0644'
