@@ -90,14 +90,12 @@ class RunGclusterTests(unittest.TestCase):
         # Never waits on a prompt.
         self.assertEqual(self.stdins, [subprocess.DEVNULL])
 
-    def test_deploy_never_creates_a_state_bucket(self):
-        for command, skips in (("deploy", True), ("destroy", False),
-                               ("create", False)):
+    def test_never_creates_or_checks_a_state_bucket(self):
+        for command in ("create", "deploy", "destroy"):
             with self.subTest(command=command):
                 self._run(0, args=(command, "dep"))
                 self.assertEqual(
-                    self.calls[0][2].get("GHPC_SKIP_BUCKET_CREATION"),
-                    "true" if skips else None)
+                    self.calls[0][2].get("GHPC_SKIP_BUCKET_CREATION"), "true")
 
     def test_deployment_folder_must_be_a_plain_name(self):
         for folder in (None, "", "-w", "--force", ".", "..", "../other",
@@ -152,19 +150,26 @@ class RunGclusterTests(unittest.TestCase):
         self.assertEqual(self.calls[0][2]["TF_CLI_ARGS_apply"],
                          "-parallelism=4 -lock-timeout=45m")
 
-    def test_deploy_uses_its_own_gcloud_config_as_the_credential(self):
+    def test_gcluster_uses_its_own_gcloud_config_as_the_credential(self):
+        # create reads the active gcloud account for ghpc_creator; deploy and
+        # destroy run modules' gcloud provisioners.
         (self.dir / "cloud_credentials").write_text(
             json.dumps({"project_id": "p1"}))
-        self._run(0)
-        env = self.calls[0][2]
-        self.assertEqual(env["CLOUDSDK_CONFIG"], str(self.dir / ".gcloud_config"))
-        # gcloud keeps the service account's key there.
-        self.assertEqual((self.dir / ".gcloud_config").stat().st_mode & 0o777,
-                         0o700)
-        (gcloud, gcloud_env), = self.gcloud_calls
-        self.assertIn("activate-service-account", gcloud)
-        self.assertIn("--project=p1", gcloud)
-        self.assertEqual(gcloud_env["CLOUDSDK_CONFIG"], env["CLOUDSDK_CONFIG"])
+        for command in ("create", "deploy", "destroy"):
+            with self.subTest(command=command):
+                self._run(0, args=(command, "dep"))
+                env = self.calls[0][2]
+                self.assertEqual(env["CLOUDSDK_CONFIG"],
+                                 str(self.dir / ".gcloud_config"))
+                # gcloud keeps the service account's key there.
+                self.assertEqual(
+                    (self.dir / ".gcloud_config").stat().st_mode & 0o777,
+                    0o700)
+                (gcloud, gcloud_env), = self.gcloud_calls
+                self.assertIn("activate-service-account", gcloud)
+                self.assertIn("--project=p1", gcloud)
+                self.assertEqual(gcloud_env["CLOUDSDK_CONFIG"],
+                                 env["CLOUDSDK_CONFIG"])
 
     def test_stale_lock_is_checked_for_each_initialised_group(self):
         group = self.dir / "dep" / "primary"
@@ -214,6 +219,37 @@ class RunGclusterTests(unittest.TestCase):
                     else:
                         check()
 
+    def test_stale_lock_error_is_shown_in_the_resource_log(self):
+        # Raised before gcluster runs, so nothing else would reach the log.
+        lock_err = utils.TerraformStateLockError(["gcluster"], "Terraform "
+                                                 "state for x is locked.")
+        with mock.patch.object(utils, "_lock_check_dirs",
+                               return_value=[(self.dir, ())]), \
+                mock.patch.object(utils, "_check_stale_state_lock",
+                                  side_effect=lock_err):
+            with self.assertRaises(utils.TerraformStateLockError):
+                self._run(0)
+        self.assertEqual(self.calls, [])
+        log = (self.dir / "gcluster.log").read_text()
+        self.assertIn("$ gcluster deploy dep --auto-approve", log)
+        self.assertIn("OFE: Terraform state for x is locked.", log)
+
+    def test_terraform_in_a_deleted_folder_still_counts_as_running(self):
+        # `gcluster create -w` deletes .ghpc/previous_deployment_groups, which
+        # may be a running terraform's folder; Linux then reports its cwd as
+        # "<path> (deleted)". Calling that lock stale would advise a
+        # force-unlock while terraform still writes the state.
+        group = self.dir / "dep" / ".ghpc" / "previous_deployment_groups" / "primary"
+        group.mkdir(parents=True)
+        proc = self.dir / "proc" / "123"
+        proc.mkdir(parents=True)
+        (proc / "comm").write_text("terraform\n")
+        (proc / "cwd").symlink_to(f"{group.resolve()} (deleted)")
+        self.assertTrue(utils._terraform_running_in(
+            group, proc_root=self.dir / "proc"))
+        self.assertFalse(utils._terraform_running_in(
+            self.dir / "dep", proc_root=self.dir / "proc"))
+
     def test_failure_reports_only_this_commands_output(self):
         self._run(0, "Error: an older failure\n")
         with self.assertRaises(subprocess.CalledProcessError) as ctx:
@@ -236,6 +272,10 @@ class RunGclusterTests(unittest.TestCase):
             self.assertNotIn("waited", str(ctx.exception))
             self.assertIn("does not wait", str(ctx.exception))
             self.assertIn("1700000000000000", str(ctx.exception))
+            # The resource's log view shows OFE's diagnostic, not only
+            # Terraform's raw lock error.
+            self.assertIn(f"OFE: {ctx.exception.message}",
+                          (self.dir / "gcluster.log").read_text())
             # A later, unrelated failure is not reported as the old lock.
             with self.assertRaises(subprocess.CalledProcessError) as ctx:
                 self._run(1, "Error: quota\n")

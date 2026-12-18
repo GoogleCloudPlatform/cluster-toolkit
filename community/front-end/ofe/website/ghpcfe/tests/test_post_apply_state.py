@@ -689,12 +689,19 @@ class ClusterPostApplyTests(unittest.TestCase):
 
     def test_delete_after_failed_create_skips_gcluster_destroy(self):
         # Otherwise `gcluster destroy` fails on the missing folder forever.
-        with tempfile.TemporaryDirectory() as tmp:
-            info = self._new_cluster_info(
-                tmp, log="\n$ gcluster create cluster.yaml -w\nError: x\n")
-            run_gcluster = self._stop(info)
-        run_gcluster.assert_not_called()
-        self.assertEqual(info.cluster.cloud_state, "xm")
+        # With no deployment name (form never saved) there is no log either.
+        for cloud_id, log in (
+                ("c1-abc", "\n$ gcluster create cluster.yaml -w\nError: x\n"),
+                (None, None),
+                ("", None),
+        ):
+            with self.subTest(cloud_id=cloud_id), \
+                    tempfile.TemporaryDirectory() as tmp:
+                info = self._new_cluster_info(tmp, log=log)
+                info.cluster.cloud_id = cloud_id
+                run_gcluster = self._stop(info)
+                run_gcluster.assert_not_called()
+                self.assertEqual(info.cluster.cloud_state, "xm")
 
     def test_delete_of_new_cluster_destroys_when_it_may_exist(self):
         cases = {
@@ -799,6 +806,16 @@ class ImageBuilderCleanupTests(unittest.TestCase):
         self.assertEqual([c.args[1] for c in run_gcluster.call_args_list],
                          ["deploy", "destroy"])
         self.assertEqual(image.status, "e")
+
+    def test_no_deployment_folder_means_no_builder_to_destroy(self):
+        # `gcluster create` failed, or the folder is gone: a destroy would
+        # fail, and delete_image would then skip deleting the image itself.
+        with tempfile.TemporaryDirectory() as tmp:
+            backend, _, _ = self._backend(tmp)
+            (Path(tmp) / backend.blueprint_name).rmdir()
+            with mock.patch.object(utils, "run_gcluster") as run_gcluster:
+                backend._destroy_builder_env()
+        run_gcluster.assert_not_called()
 
     def test_cleanup_failure_keeps_built_image_ready(self):
         failed = subprocess.CalledProcessError(1, ["gcluster", "destroy"])

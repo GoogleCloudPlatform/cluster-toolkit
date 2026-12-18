@@ -431,7 +431,15 @@ def _terraform_running_in(target_dir, proc_root="/proc"):
         try:
             if (proc / "comm").read_text().strip() != "terraform":
                 continue
-            if (proc / "cwd").resolve(strict=True) == target:
+            try:
+                cwd = (proc / "cwd").resolve(strict=True)
+            except FileNotFoundError:
+                # Its folder was deleted under it (`gcluster create -w`
+                # clears .ghpc/previous_deployment_groups); Linux then
+                # reports "<path> (deleted)". It still holds its lock.
+                cwd = Path(os.readlink(proc / "cwd")
+                           .removesuffix(" (deleted)"))
+            if cwd == target:
                 return True
         except PermissionError:
             # Another user's terraform: its directory can't be read, so it
@@ -715,6 +723,16 @@ def run_gcluster(base_dir, *args, credentials_file):
     )
     env["PATH"] = _hashicorp_packer_first(env.get("PATH", ""))
     cmdline = [GCLUSTER_PATH, "--no-color", *args]
+    log_fn = base_dir / GCLUSTER_LOG
+
+    # OFE's state bucket is created with OFE: deploy never creates one in a
+    # workload project, and create does not check it (that needs
+    # storage.buckets.get, which a resource credential may lack).
+    env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
+    # gcloud as the resource's credential, never the server's ambient
+    # account: create reads it for the ghpc_creator label, and modules'
+    # local-exec provisioners run it during deploy and destroy.
+    _use_isolated_gcloud_config(base_dir, env)
 
     # deploy and destroy run Terraform on the deployment's groups.
     deployment_dir = None
@@ -727,19 +745,20 @@ def run_gcluster(base_dir, *args, credentials_file):
             env.get("TF_CLI_ARGS_apply", "").strip(),
             _GCLUSTER_APPLY_LOCK_ARG,
         )))
-        if args[0] == "deploy":
-            # OFE's state bucket is created with OFE. Never create one in a
-            # workload project because a configured name is wrong.
-            env.setdefault("GHPC_SKIP_BUCKET_CREATION", "true")
-        _use_isolated_gcloud_config(base_dir, env)
         group_dirs = _lock_check_dirs(deployment_dir)
-        for group_dir, running_dirs in group_dirs:
-            _check_stale_state_lock(
-                group_dir, cmdline, env.get("GOOGLE_APPLICATION_CREDENTIALS"),
-                running_dirs,
-            )
+        try:
+            for group_dir, running_dirs in group_dirs:
+                _check_stale_state_lock(
+                    group_dir, cmdline,
+                    env.get("GOOGLE_APPLICATION_CREDENTIALS"), running_dirs,
+                )
+        except TerraformStateLockError as lock_err:
+            _note_in_log(log_fn, (
+                f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n"
+                f"OFE: {lock_err.message}\n"
+            ))
+            raise
 
-    log_fn = base_dir / GCLUSTER_LOG
     with log_fn.open("ab") as log:
         log.write(
             f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n".encode("utf-8")
@@ -772,15 +791,29 @@ def run_gcluster(base_dir, *args, credentials_file):
         if deployment_dir is not None and _LOCK_ERROR in output:
             # The deploy's own `terraform init` has set up its groups now.
             group_dirs = _lock_check_dirs(deployment_dir) or group_dirs
-            _raise_if_lock_timeout_in(
-                err,
-                _locked_group_dir([d for d, _ in group_dirs], output)
-                or deployment_dir,
-                output, env.get("GOOGLE_APPLICATION_CREDENTIALS"),
-                _GCLUSTER_LOCK_REASON,
-            )
+            try:
+                _raise_if_lock_timeout_in(
+                    err,
+                    _locked_group_dir([d for d, _ in group_dirs], output)
+                    or deployment_dir,
+                    output, env.get("GOOGLE_APPLICATION_CREDENTIALS"),
+                    _GCLUSTER_LOCK_REASON,
+                )
+            except TerraformStateLockError as lock_err:
+                _note_in_log(log_fn, f"\nOFE: {lock_err.message}\n")
+                raise
         raise err
     return log_fn
+
+
+def _note_in_log(log_fn, text):
+    """Append OFE's own diagnostic to a resource's gcluster.log, which its
+    page shows; best-effort, as the error is raised anyway."""
+    try:
+        with log_fn.open("a", encoding="utf-8") as log:
+            log.write(text)
+    except OSError:
+        pass
 
 
 def _deployment_folder(args):

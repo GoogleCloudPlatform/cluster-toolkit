@@ -149,7 +149,7 @@ window.onload = function (event) {
     {% if "c" not in object.cloud_state %}
     <a href="{% url 'vpc-update' object.id %}" class="btn btn-primary">Edit</a>
     {% endif %}
-    {% if "nm" == object.cloud_state or "um" == object.cloud_state and not object.cloud_id %}
+    {% if object.is_managed and "c" not in object.cloud_state %}
     <a href="{% url 'vpc-subnets' object.id %}" class="btn btn-primary">Edit Subnets</a>
     {% endif %}
     {% if "m" in object.cloud_state and "c" not in object.cloud_state %}

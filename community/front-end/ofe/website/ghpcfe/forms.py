@@ -1025,6 +1025,16 @@ class VirtualSubnetForm(forms.ModelForm):
             "private_google_access_enabled": forms.CheckboxInput(attrs={"class": "form-control"}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.cloud_id and self.instance.cloud_state == "m":
+            # Apply Cloud Changes is auto-approved, and a new range or region
+            # makes Terraform replace a deployed subnet. Range and region
+            # stay editable after a failed deploy, to fix a rejected one.
+            for field in ("cidr", "cloud_region"):
+                if field in self.fields:
+                    self.fields[field].disabled = True
+
 
 class FilesystemImportForm(forms.ModelForm):
     """Form to import externally managed filesystems"""
@@ -1117,14 +1127,19 @@ class FilestoreForm(forms.ModelForm):
 
         super().__init__(*args, **kwargs)
 
-        # The name is the gcluster deployment name and folder, so must be a
-        # valid GCP label value and resource name.
-        self.fields["name"].validators.append(RFC1035Validator(
-            63,
-            "Name must start with a lowercase letter, contain only lowercase "
-            "letters, digits and hyphens, not end with a hyphen, and be at "
-            "most 63 characters long",
-        ))
+        # The name is the gcluster deployment name and folder and the module
+        # id, so must be a valid GCP label value and resource name (at most
+        # Filesystem.name's 40 characters), and not gcluster's reserved
+        # module id "vars".
+        self.fields["name"].validators.extend([
+            RFC1035Validator(
+                40,
+                "Name must start with a lowercase letter, contain only "
+                "lowercase letters, digits and hyphens, not end with a "
+                "hyphen, and be at most 40 characters long",
+            ),
+            RegexValidator(regex=r"^(?!vars$)", message="Name cannot be 'vars'"),
+        ])
 
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(
@@ -1142,6 +1157,9 @@ class FilestoreForm(forms.ModelForm):
 
         if "n" not in self.instance.cloud_state:
             # Need to disable certain widgets
+            # The deployment folder is named after it, so Destroy would no
+            # longer find a renamed Filestore's.
+            self.fields["name"].disabled = True
             self.fields["vpc"].disabled = True
             self.fields["cloud_zone"].disabled = True
             self.fields["share_name"].disabled = True

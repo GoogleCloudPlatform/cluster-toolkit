@@ -80,7 +80,9 @@
               {% if "c" not in vpc.cloud_state %}
               <a class="dropdown-item" href="{% url 'vpc-update' vpc.id  %}" class="btn btn-sm btn-secondary">Edit</a>  
               {% endif %}
+              {% if vpc.is_managed and "c" not in vpc.cloud_state %}
               <a class="dropdown-item" href="{% url 'vpc-subnets' vpc.id %}" class="btn btn-sm btn-secondary">Edit Subnets</a>
+              {% endif %}
 
               {% if "m" in vpc.cloud_state and "n" not in vpc.cloud_state and "x" not in vpc.cloud_state and "c" not in vpc.cloud_state %}
               <a class="dropdown-item" href="{% url 'vpc-destroy' vpc.id %}" class="btn btn-sm btn-secondary">Destroy</a>

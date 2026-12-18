@@ -422,6 +422,15 @@ class VPCDeleteView(SuperUserRequiredMixin, DeleteView):
                 "see VPC details page for more info",
             )
             return redirect("vpcs")
+        if vpc.cloud_state in ("cm", "dm"):
+            # The running deploy or destroy would save the network again,
+            # without its subnets.
+            messages.add_message(
+                self.request,
+                messages.ERROR,
+                "Cannot delete. An operation on this VPC is currently running.",
+            )
+            return redirect("vpcs")
         try:
             vpc.delete()
         except Exception as err:  # pylint: disable=broad-except
@@ -482,8 +491,23 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
             extra=1,
         )
 
+    def _refuse(self, vpc):
+        """A redirect if the network's subnets cannot be edited now: an
+        imported network is not OFE's to change, and a running deploy or
+        destroy reads them."""
+        if vpc.is_managed and vpc.cloud_state in _IDLE_VPC_STATES:
+            return None
+        messages.error(
+            self.request,
+            "Subnets can only be edited on a VPC managed by OFE while no "
+            "deploy or destroy is running.",
+        )
+        return redirect(reverse_lazy("vpc-detail", kwargs={"pk": vpc.id}))
+
     def get(self, *args, **kwargs):
         vpc = VirtualNetwork.objects.get(pk=kwargs["vpc_id"])
+        if refused := self._refuse(vpc):
+            return refused
         qset = VirtualSubnet.objects.filter(vpc=vpc)
         region_list = list(
             cloud_info.get_region_zone_info(
@@ -505,6 +529,8 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
     def post(self, *args, **kwargs):
 
         vpc = VirtualNetwork.objects.get(pk=kwargs["vpc_id"])
+        if refused := self._refuse(vpc):
+            return refused
         region_list = cloud_info.get_region_zone_info(
             "GCP", vpc.cloud_credential.detail
         ).keys()
@@ -547,21 +573,46 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
 # Other supporting views
 
 
-# States a managed VPC can be deployed or destroyed from: not while another
-# deploy or destroy runs ("cm", "dm"), nor once destroyed ("xm").
+# States a managed VPC can be deployed, destroyed or have its subnets edited
+# in: not while a deploy or destroy runs ("cm", "dm"), nor once destroyed
+# ("xm").
 _IDLE_VPC_STATES = ("nm", "m", "um")
 
 
 def _claim_vpc(vpc, new_state):
-    """Atomically move vpc from an idle state to new_state, so two requests
-    (a double click, or Destroy while a deploy runs) cannot both start. On
-    success vpc is reloaded; False if another operation holds it."""
+    """Atomically move vpc from the idle state it was read in to new_state,
+    so two requests (a double click, or Destroy while a deploy runs) cannot
+    both start, and the state read is the one replaced. On success vpc is
+    reloaded; False if another operation holds it or its state changed."""
+    if vpc.cloud_state not in _IDLE_VPC_STATES:
+        return False
     claimed = VirtualNetwork.objects.filter(
-        pk=vpc.pk, cloud_state__in=_IDLE_VPC_STATES,
+        pk=vpc.pk, cloud_state=vpc.cloud_state,
     ).update(cloud_state=new_state)
     if claimed:
+        # update() skips the post_save signal that mirrors the network's
+        # state onto its subnets, which keeps a network's subnets from being
+        # offered to new clusters and workbenches while it is destroyed.
+        vpc.subnets.update(cloud_state=new_state)
         vpc.refresh_from_db()
     return bool(claimed)
+
+
+def _release_vpc(pk, claimed_state, previous_state):
+    """Undo _claim_vpc when its task could not be started."""
+    vpc = VirtualNetwork.objects.get(pk=pk)
+    if vpc.cloud_state == claimed_state:
+        vpc.cloud_state = previous_state
+        vpc.save()
+
+
+async def _start_vpc_task(view, title, pk, claimed_state, previous_state,
+                          *args):
+    try:
+        await view.create_task(title, *args)
+    except Exception:
+        await sync_to_async(_release_vpc)(pk, claimed_state, previous_state)
+        raise
 
 
 class BackendCreateVPC(BackendAsyncView):
@@ -600,13 +651,14 @@ class BackendStartVPC(BackendAsyncView):
                 "Cannot deploy - this VPC is not managed by OFE",
             )
             return None
+        previous_state = vpc.cloud_state
         if not _claim_vpc(vpc, "cm"):
             messages.add_message(
                 self.request, messages.ERROR,
                 "Cannot deploy - another operation on this VPC is running",
             )
             return None
-        return (vpc,)
+        return vpc, previous_state
 
     def cmd(self, unused_task_id, unused_token, vpc):
         start_vpc(vpc)
@@ -620,9 +672,11 @@ class BackendStartVPC(BackendAsyncView):
             return redirect_to_login(request.get_full_path)
         await self.test_user_is_cluster_admin(request.user)
 
-        args = await self.get_orm(pk)
-        if args is not None:
-            await self.create_task("Start VPC", *args)
+        claim = await self.get_orm(pk)
+        if claim is not None:
+            vpc, previous_state = claim
+            await _start_vpc_task(self, "Start VPC", pk, "cm", previous_state,
+                                  vpc)
         return HttpResponseRedirect(reverse("vpc-detail", kwargs={"pk": pk}))
 
 
@@ -684,7 +738,9 @@ class BackendDestroyVPC(BackendAsyncView):
 
         args = await self.get_orm(pk)
         if args is not None:
-            await self.create_task("Destroy VPC", *args)
+            _, previous_state = args
+            await _start_vpc_task(self, "Destroy VPC", pk, "dm",
+                                  previous_state, *args)
         return HttpResponseRedirect(reverse("vpc-detail", kwargs={"pk": pk}))
 
 
