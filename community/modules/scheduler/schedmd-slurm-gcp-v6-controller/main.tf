@@ -27,6 +27,8 @@ locals {
 
   universe_domain = { "universe_domain" = var.universe_domain }
 
+  # Default compute service account of var.project_id, for login and compute nodes.
+  # local.synth_def_sa_email (controller.tf) is the same for the controller project.
   project_number           = local.controller_project_id == var.project_id ? data.google_project.controller_project.number : data.google_project.project[0].number
   default_compute_sa_email = "${local.project_number}-compute@developer.gserviceaccount.com"
 }

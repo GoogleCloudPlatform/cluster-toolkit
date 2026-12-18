@@ -24,7 +24,7 @@ locals {
     for s in var.instance_flexibility_policy.instance_selections : tolist(s.machine_types)
   ]))
 
-  all_validated_machine_types = local.has_flex_policy ? setunion([var.machine_type], local.flex_machine_types) : toset([var.machine_type])
+  all_validated_machine_types = setunion([var.machine_type], local.flex_machine_types)
 
   instance_flexibility_policy = !local.has_flex_policy ? null : {
     instance_selections = concat(
@@ -287,24 +287,31 @@ check "disk_type_c2_compatibility" {
   }
 }
 
+locals {
+  # Machine types (primary and flex fallbacks) outside the series each disk type supports.
+  pd_extreme_unsupported           = [for mt in local.all_validated_machine_types : mt if !can(regex("^(m1-|m2-|m3-|n2-|n2d-)", mt))]
+  hyperdisk_extreme_unsupported    = [for mt in local.all_validated_machine_types : mt if !can(regex("^(c3-|m1-|m3-|n2-)", mt))]
+  hyperdisk_throughput_unsupported = [for mt in local.all_validated_machine_types : mt if !can(regex("^(c3-|c3d-|n4-|n2-|n2d-|n1-|t2d-|m1-)", mt))]
+}
+
 check "disk_type_pd_extreme_compatibility" {
   assert {
-    condition     = var.disk_type != "pd-extreme" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(m1-|m2-|m3-|n2-|n2d-)", mt))])
-    error_message = "pd-extreme disks are only supported for M1, M2, M3, N2, and N2D machine series."
+    condition     = var.disk_type != "pd-extreme" || length(local.pd_extreme_unsupported) == 0
+    error_message = "pd-extreme disks are only supported for M1, M2, M3, N2, and N2D machine series. Not supported: ${join(", ", local.pd_extreme_unsupported)}."
   }
 }
 
 check "disk_type_hyperdisk_extreme_compatibility" {
   assert {
-    condition     = var.disk_type != "hyperdisk-extreme" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(c3-|m1-|m3-|n2-)", mt))])
-    error_message = "hyperdisk-extreme disks are only supported for C3, M1, M3, and N2 machine series."
+    condition     = var.disk_type != "hyperdisk-extreme" || length(local.hyperdisk_extreme_unsupported) == 0
+    error_message = "hyperdisk-extreme disks are only supported for C3, M1, M3, and N2 machine series. Not supported: ${join(", ", local.hyperdisk_extreme_unsupported)}."
   }
 }
 
 check "disk_type_hyperdisk_throughput_compatibility" {
   assert {
-    condition     = var.disk_type != "hyperdisk-throughput" || alltrue([for mt in local.all_validated_machine_types : can(regex("^(c3-|c3d-|n4-|n2-|n2d-|n1-|t2d-|m1-)", mt))])
-    error_message = "hyperdisk-throughput disks are only supported for C3, C3D, N4, N2, N2D, N1, T2D, and M1 machine series."
+    condition     = var.disk_type != "hyperdisk-throughput" || length(local.hyperdisk_throughput_unsupported) == 0
+    error_message = "hyperdisk-throughput disks are only supported for C3, C3D, N4, N2, N2D, N1, T2D, and M1 machine series. Not supported: ${join(", ", local.hyperdisk_throughput_unsupported)}."
   }
 }
 
