@@ -47,6 +47,7 @@ func TestConfigureClusterEnvironment_AutoCreateQueues(t *testing.T) {
 		ListCounts: map[string]int{},
 	}
 	orc := newTestGKEOrchestrator(mockExec)
+	orc.client.IsInteractiveFunc = func() bool { return true }
 	orc.client.KubeClient = kc
 	orc.capacity = map[string]flavorCapacity{
 		"flavor-default": {CPUs: 30},
@@ -238,9 +239,9 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	origPrompt := shell.PromptYesNo
-	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
-	shell.PromptYesNo = func(prompt string) bool { return true }
+	origPrompt := shell.PromptYesNoDefaultNo
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPrompt })
+	shell.PromptYesNoDefaultNo = func(prompt string) bool { return true }
 
 	deleteCalled := false
 	mock := &k8stest.FuncExecutor{
@@ -257,6 +258,7 @@ func TestCheckAndInstallKueue_ReinstallNeeded_LowVersion(t *testing.T) {
 	}
 
 	orc := newTestOrchestrator(func(o *GKEOrchestrator) {
+		o.client.IsInteractiveFunc = func() bool { return true }
 		o.client.Executor = mock
 		o.client.HTTPClient = &k8stest.MockHTTPClient{}
 		o.client.KubeClient = &k8stest.MockKubeClient{
@@ -902,6 +904,7 @@ func TestConfigureClusterEnvironment_NoQueuesFoundSkipsRedundantGetAndList(t *te
 	}
 
 	orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
+	orc.client.IsInteractiveFunc = func() bool { return true }
 	orc.client.KubeClient = kc
 	job := &orchestrator.JobDefinition{KueueQueueName: ""}
 	err := orc.configureClusterEnvironment(job)
@@ -1194,6 +1197,60 @@ func TestCheckDynamicSlicingBlocksKueue_ReportsObservedReason(t *testing.T) {
 		}
 		if err := orc.checkDynamicSlicingBlocksKueue("static-cluster"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestEnsureLocalQueueExists_NonInteractiveFailsFast(t *testing.T) {
+	origPrompt := shell.PromptYesNo
+	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("PromptYesNo must not be called in non-interactive mode")
+		return false
+	}
+
+	t.Run("missing_default_queue", func(t *testing.T) {
+		kc := &k8stest.MockKubeClient{Namespace: "ml-ns"}
+		orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
+		orc.client.KubeClient = kc
+		orc.client.IsInteractiveFunc = func() bool { return false }
+
+		err := orc.ensureLocalQueueExists("default", "ml-ns", false, false)
+		if err == nil {
+			t.Fatal("ensureLocalQueueExists(non-interactive) = nil, want error")
+		}
+		for _, want := range []string{"non-interactive", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing substring %q", err.Error(), want)
+			}
+		}
+		if len(kc.Applied) != 0 {
+			t.Errorf("non-interactive ensureLocalQueueExists must not apply queues, applied=%d", len(kc.Applied))
+		}
+	})
+
+	t.Run("explicit_missing_queue_includes_available_queues", func(t *testing.T) {
+		kc := &k8stest.MockKubeClient{
+			Namespace: "ml-ns",
+			Objects: map[string][]unstructured.Unstructured{
+				"localqueues": {testLocalQueueObject("ml-ns", "team-a", "cq-a")},
+			},
+		}
+		orc := newTestGKEOrchestrator(&k8stest.FuncExecutor{})
+		orc.client.KubeClient = kc
+		orc.client.IsInteractiveFunc = func() bool { return false }
+
+		err := orc.ensureLocalQueueExists("missing-q", "ml-ns", false, true)
+		if err == nil {
+			t.Fatal("ensureLocalQueueExists(non-interactive explicit) = nil, want error")
+		}
+		for _, want := range []string{"missing-q", "team-a", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing substring %q", err.Error(), want)
+			}
+		}
+		if len(kc.Applied) != 0 {
+			t.Errorf("non-interactive ensureLocalQueueExists must not apply queues, applied=%d", len(kc.Applied))
 		}
 	})
 }
