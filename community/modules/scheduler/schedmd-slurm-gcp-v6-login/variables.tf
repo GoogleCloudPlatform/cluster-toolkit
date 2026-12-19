@@ -368,7 +368,11 @@ variable "instance_metadata" {
     metadata unmanaged and preserves out-of-band keys (such as `ssh-keys`
     added by `gcloud compute ssh`). When non-null (including `{}`), Terraform
     manages instance metadata authoritatively and prunes any out-of-band keys
-    not defined in the template or `instance_metadata`.
+    not defined in the template or `instance_metadata`. Reverting from a
+    non-null value back to `null` (or removing the attribute) is a Terraform
+    no-op on `Optional+Computed` metadata and leaves prior keys on the VM;
+    set `instance_metadata` to `{}` to clear them back to the template
+    baseline.
     EOD
   default     = null
 
