@@ -21,6 +21,9 @@
   file:
     path: /opt/apps/containers
     state: directory
+    owner: root
+    group: root
+    follow: false
     mode: '0755'
 
 - name: Deploy Enroot cache path drop-in config
