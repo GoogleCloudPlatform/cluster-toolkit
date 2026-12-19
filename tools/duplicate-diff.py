@@ -67,9 +67,9 @@ duplicates = [
         "modules/file-system/pre-existing-network-storage/templates/mount-daos.sh.tftpl",
     ],
     [
-        "modules/compute/vm-instance/compute_image.tf"
-        "modules/scheduler/batch-job-template/compute_image.tf"
-        "community/modules/compute/htcondor-execute-point/compute_image.tf"
+        "modules/compute/vm-instance/compute_image.tf",
+        "modules/scheduler/batch-job-template/compute_image.tf",
+        "community/modules/compute/htcondor-execute-point/compute_image.tf",
     ],
     [
         "modules/scheduler/gke-cluster/templates/gke-network-paramset.yaml.tftpl",
