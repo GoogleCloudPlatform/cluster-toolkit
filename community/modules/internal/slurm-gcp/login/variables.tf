@@ -117,6 +117,7 @@ variable "login_nodes" {
       enable_uefi_networking       = optional(bool)
     })
     metadata              = optional(map(string), {})
+    instance_metadata     = optional(map(string))
     min_cpu_platform      = optional(string)
     num_instances         = optional(number, 1)
     on_host_maintenance   = optional(string)
@@ -144,6 +145,21 @@ variable "login_nodes" {
     disk_encryption_key                 = optional(string)
     disk_encryption_key_service_account = optional(string)
   })
+
+  validation {
+    condition = var.login_nodes == null ? true : (
+      var.login_nodes.instance_metadata == null ? true : length(setintersection(keys(var.login_nodes.instance_metadata), [
+        "startup-script",
+        "slurm_bucket_path",
+        "slurm_cluster_name",
+        "slurm_instance_role",
+        "slurm_login_group",
+        "universe_domain",
+        "enable-oslogin",
+      ])) == 0
+    )
+    error_message = "var.login_nodes.instance_metadata cannot contain Slurm-reserved keys: startup-script, slurm_bucket_path, slurm_cluster_name, slurm_instance_role, slurm_login_group, universe_domain, enable-oslogin."
+  }
 }
 
 
