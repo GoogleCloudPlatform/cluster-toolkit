@@ -614,6 +614,17 @@ class _C2State:
             target
         ):
             raise ValueError(f"Invalid C2 target: {target!r}")
+        if command != "PONG":
+            try:
+                self._start_cluster_response_listener(
+                    target, self.get_response_subscription_path(target)
+                )
+            except Exception as err:  # pylint: disable=broad-except
+                logger.warning(
+                    "Could not ensure C2 response listener for %s: %s",
+                    target,
+                    err,
+                )
         cmd_topic_path = self.get_command_topic_path(target)
         future = self.pub_client.publish(
             cmd_topic_path,

@@ -814,14 +814,18 @@ security upgrade on an existing deployment:
    `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`,
    and `resourcemanager.projectIamAdmin` grants from old cluster controller
    service accounts.
-4. Recreate existing clusters (recommended) or reconfigure and reboot each
-   cluster so `bootstrap_controller.sh` refreshes `/usr/local/etc/ghpcfe_c2.yaml`
-   and reloads `ghpcfe_c2.service` on first boot, and the updated
-   `hpc_login_service_account` (`devstorage.read_only` on login and compute
-   nodes), SA-scoped `iam.serviceAccountUser`, conditioned control-bucket
-   bindings, compute-node Enroot credentials, unprivileged `ghpcfe-install`
-   application/Spack installs, and per-cluster command/response topics take
-   effect. See [ClusterCommandControl.md](ClusterCommandControl.md) for details.
+4. Recreate existing clusters (recommended), or reconfigure each cluster, reboot
+   the controller VM so `bootstrap_controller.sh` refreshes
+   `/usr/local/etc/ghpcfe_c2.yaml` and reloads `ghpcfe_c2.service` on first
+   boot, and power down any existing static or running compute nodes on the
+   controller (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
+   so `slurm-gcp` recreates them from the updated instance template. That way
+   the updated `hpc_login_service_account` (`devstorage.read_only` on login and
+   compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
+   control-bucket bindings, compute-node Enroot credentials, unprivileged
+   `ghpcfe-install` application/Spack installs, and per-cluster
+   command/response topics all take effect. See
+   [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
 ### Reverting to an older TKFE release
 

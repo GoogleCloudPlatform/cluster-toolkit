@@ -836,6 +836,13 @@ class C2PubSubIsolationTests(unittest.TestCase):
         self.assertNotIn("cluster_4", state._resp_futures)  # pylint: disable=protected-access
         log_err.assert_called_once()
 
+        # Subsequent non-PONG command dispatch re-ensures the response listener.
+        state.send_message("PING", {"ackid": "a1"}, "cluster_4")
+        fut3 = state._resp_futures.get("cluster_4")  # pylint: disable=protected-access
+        self.assertIsNotNone(fut3)
+        self.assertIsNot(fut3, fut2)
+        self.assertFalse(fut3.done())
+
     def test_response_callback_acks_malformed_and_non_dict_payloads(self):
         for raw in (b"not-json", b"[]", b"null", b'"hello"'):
             msg = _FakeMessage(raw, {"command": "PING", "source": "cluster_1"})
@@ -888,6 +895,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.chown_calls = []
         self.sent = []
         self.upload_blobs_calls = []
+        self.upload_files_calls = []
         self.daemon.Path = sandbox_path
         self.daemon.thread_pool = _SyncExecutor()
         self.daemon.time = types.SimpleNamespace(sleep=lambda *a: None)
@@ -911,7 +919,12 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.addCleanup(fchown_patch.stop)
         self.daemon.subprocess = self.fake_subprocess
         self.daemon._slurm_get_job_state = lambda jobid: "COMPLETED"
-        self.daemon._upload_log_files = lambda *a, **k: None
+
+        def record_upload_logs(log_dict, dir_fd=None):
+            fd_ino = os.fstat(dir_fd).st_ino if dir_fd is not None else None
+            self.upload_files_calls.append((dict(log_dict), fd_ino))
+
+        self.daemon._upload_log_files = record_upload_logs
         self.daemon._upload_log_blobs = lambda blobs: self.upload_blobs_calls.append(
             dict(blobs)
         )
@@ -977,6 +990,11 @@ class C2DaemonHardeningTests(unittest.TestCase):
         mod_file = self.sandbox_path("/opt/cluster/modulefiles/apps/demo/1.0")
         self.assertTrue(mod_file.is_file())
         self.assertEqual(mod_file.read_text(encoding="utf-8"), "#%Module1.0\n")
+        self.assertEqual(len(self.upload_files_calls), 1)
+        self.assertEqual(
+            self.upload_files_calls[0][1],
+            os.stat(self.sandbox_path("/opt/cluster/installs/42")).st_ino,
+        )
 
     def test_install_app_rejects_in_tree_symlinks(self):
         installs = self.sandbox_path("/opt/cluster/installs")
@@ -1010,11 +1028,22 @@ class C2DaemonHardeningTests(unittest.TestCase):
             json.dumps(payload).encode("utf-8"),
             {"command": "SPACK_INSTALL", "target": "cluster_2"},
         )
-        self.daemon.callback_handler(msg)
+        states = iter(["RUNNING", "COMPLETED"])
+        with mock.patch.object(
+            self.daemon, "_slurm_get_job_state", side_effect=lambda _j: next(states)
+        ):
+            self.daemon.callback_handler(msg)
         self.assertEqual(len(self.fake_subprocess.runs), 1)
         run = self.fake_subprocess.runs[0]
         self.assertEqual(run["cmd"], ["sbatch", "--uid=1995", "--gid=1995"])
         self.assertIn("'openmpi@4.1.5; touch /tmp/pwned'", run["script_text"])
+        install_ino = os.stat(
+            self.sandbox_path("/opt/cluster/installs/88")
+        ).st_ino
+        self.assertEqual(
+            [ino for _, ino in self.upload_files_calls],
+            [install_ino, install_ino],
+        )
         self.assertIn("#SBATCH --time=01:00:00", run["script_text"])
         self.assertIn("#SBATCH --cpus-per-task=4", run["script_text"])
 
@@ -1046,7 +1075,9 @@ class C2DaemonHardeningTests(unittest.TestCase):
                 self.assertEqual(self.sent[-1][1]["status"], "e")
 
     def test_spack_confirm_install_runs_spack_as_install_user(self):
-        log_file = self.sink / "spack_install.out"
+        install_dir = self.sandbox_path("/opt/cluster/installs/87")
+        install_dir.mkdir(parents=True, exist_ok=True)
+        log_file = install_dir / "spack_install.out"
         log_file.write_text(
             "[+] /opt/cluster/spack/opt/spack/linux-rocky9-x86_64/gcc-11/openmpi-4.1.5-abc1234\n",
             encoding="utf-8",
@@ -1071,7 +1102,9 @@ class C2DaemonHardeningTests(unittest.TestCase):
             return types.SimpleNamespace(stdout=spack_json, stderr="", returncode=0)
 
         with mock.patch.object(self.daemon.subprocess, "run", side_effect=fake_run):
-            res = self.daemon._spack_confirm_install("openmpi", str(log_file))  # pylint: disable=protected-access
+            res = self.daemon._spack_confirm_install(  # pylint: disable=protected-access
+                "openmpi", str(log_file), app_id_str="87"
+            )
         self.assertEqual(res["status"], "r")
         self.assertEqual(res["spack_hash"], "abc1234")
         self.assertEqual(
@@ -1083,6 +1116,37 @@ class C2DaemonHardeningTests(unittest.TestCase):
             "SPACK_USER_CACHE_PATH=/opt/cluster/spack/var/spack/cache",
             recorded[0],
         )
+
+        # Verbose HPC builds whose install.out exceeds 10 MiB must still confirm
+        # cleanly via _read_tail_nofollow (exercising the confined app_id_str
+        # dir_fd path used by cb_spack_install).
+        large_dir = self.sandbox_path("/opt/cluster/installs/88")
+        large_dir.mkdir(parents=True, exist_ok=True)
+        large_log = large_dir / "install.out"
+        with large_log.open("wb") as fh:
+            fh.seek(11 * 1024 * 1024)
+            fh.write(
+                b"\n[+] /opt/cluster/spack/opt/spack/linux-rocky9-x86_64/gcc-11/openmpi-4.1.5-def5678\n"
+            )
+        with mock.patch.object(self.daemon.subprocess, "run", side_effect=fake_run):
+            large_res = self.daemon._spack_confirm_install(  # pylint: disable=protected-access
+                "openmpi", str(large_log), app_id_str="88"
+            )
+        self.assertEqual(large_res["status"], "r")
+        self.assertEqual(large_res["spack_hash"], "def5678")
+
+        # Symlinked install.out must be rejected without invoking spack find.
+        sym_dir = self.sandbox_path("/opt/cluster/installs/89")
+        sym_dir.mkdir(parents=True, exist_ok=True)
+        sym_log = sym_dir / "install.out"
+        sym_log.symlink_to(log_file)
+        recorded.clear()
+        with mock.patch.object(self.daemon.subprocess, "run", side_effect=fake_run):
+            sym_res = self.daemon._spack_confirm_install(  # pylint: disable=protected-access
+                "openmpi", str(sym_log), app_id_str="89"
+            )
+        self.assertEqual(sym_res, {"status": "e"})
+        self.assertEqual(recorded, [])
 
     def test_missing_install_user_fails_fast_without_nobody_fallback(self):
         self.daemon.config.pop("install_user", None)
@@ -1163,6 +1227,31 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.daemon.callback_handler(msg)
         self.assertEqual(self.fake_subprocess.runs, [])
         self.assertFalse((outside / "pwn").exists())
+
+        # Post-submission TOCTOU: symlink planted while the install job runs
+        # must be rejected at modulefile write time and downgrade ACK to "e".
+        (mod_root / "escape").unlink()
+        self.sent.clear()
+        orig_run = self.fake_subprocess.run
+
+        def plant_mod_symlink(*args, **kwargs):
+            res = orig_run(*args, **kwargs)
+            (mod_root / "escape").symlink_to(outside)
+            return res
+
+        msg2 = _FakeMessage(
+            json.dumps(payload).encode("utf-8"),
+            {"command": "INSTALL_APPLICATION", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon.subprocess, "run", side_effect=plant_mod_symlink
+        ):
+            self.daemon.callback_handler(msg2)
+        self.assertEqual(len(self.fake_subprocess.runs), 1)
+        self.assertFalse((outside / "pwn").exists())
+        self.assertEqual(
+            self.sent[-1], ("ACK", {"ackid": "a4", "app_id": 78, "status": "e"})
+        )
 
     def test_install_submit_rejects_unsafe_app_id_name_and_partition(self):
         bad_cases = [
@@ -1406,6 +1495,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         # Traversal / non-numeric job_id must be rejected with ACK(status="e").
         for bad_job_id in ("../1", "1/../../x", "abc", "", True):
             self.sent.clear()
+            self.upload_blobs_calls.clear()
             self.fake_subprocess.runs.clear()
             msg = _FakeMessage(
                 json.dumps(
@@ -1424,9 +1514,11 @@ class C2DaemonHardeningTests(unittest.TestCase):
                 self.daemon,
                 "_verify_oslogin_user",
                 return_value=("installer", 1001, 1001, "/home/installer"),
-            ):
+            ) as mock_verify:
                 self.daemon.callback_handler(msg)
+            mock_verify.assert_not_called()
             self.assertEqual(self.fake_subprocess.runs, [])
+            self.assertEqual(self.upload_blobs_calls, [])
             self.assertEqual(self.sent[-1][0], "ACK")
             self.assertEqual(self.sent[-1][1]["status"], "e")
 
@@ -1437,6 +1529,7 @@ class C2DaemonHardeningTests(unittest.TestCase):
         home_sym.mkdir(parents=True, exist_ok=True)
         os.symlink(outside, home_sym / "jobs")
         self.sent.clear()
+        self.upload_blobs_calls.clear()
         self.fake_subprocess.runs.clear()
         msg = _FakeMessage(
             json.dumps(
@@ -1460,6 +1553,8 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(self.fake_subprocess.runs, [])
         self.assertEqual(self.sent[-1][1]["status"], "e")
         self.assertFalse((outside / "81").exists())
+        self.assertIn("jobs/81/stderr", self.upload_blobs_calls[-1])
+        self.assertTrue(self.upload_blobs_calls[-1]["jobs/81/stderr"])
 
         # Planted symlink on submit.sh must be rejected without overwriting target.
         home_sub = self.sandbox_path("/home/subuser")
@@ -1551,8 +1646,74 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][1]["status"], "c")
         self.assertNotIn("leaked", self.sent[-1][1])
 
-        # Non-OS-Login user rejection must send ACK(status="e") without raising.
+        # Regular kpi.json merges only whitelisted result_unit/result_value
+        # (never overwriting ackid/job_id/job_runtime); malformed or non-dict
+        # kpi.json is ignored without aborting log upload or ACK.
+        for job_num, kpi_body, expected_unit, expected_val in (
+            (
+                88,
+                '{"result_unit": "ns/day", "result_value": 12.5, "ackid": "spoof", "job_id": 999}',
+                "ns/day",
+                12.5,
+            ),
+            (89, '["not", "a", "dict"]', None, None),
+            (90, "{truncated", None, None),
+        ):
+            self.sent.clear()
+            kpi_dir = self.sandbox_path(f"/home/root_jobs/jobs/{job_num}")
+
+            def fake_sbatch_write_kpi(
+                *args, _kd=kpi_dir, _kb=kpi_body, **kwargs
+            ):
+                (_kd / "kpi.json").write_text(_kb, encoding="utf-8")
+                return types.SimpleNamespace(
+                    stdout="Submitted batch job 557\n", stderr="", returncode=0
+                )
+
+            msg = _FakeMessage(
+                json.dumps(
+                    {
+                        "ackid": f"job-ack-kpi-{job_num}",
+                        "job_id": job_num,
+                        "login_uid": 0,
+                        "run_script": "#!/bin/bash\necho hi\n",
+                        "num_nodes": 1,
+                        "partition": "batch",
+                    }
+                ).encode("utf-8"),
+                {"command": "RUN_JOB", "target": "cluster_2"},
+            )
+            with mock.patch.object(
+                self.daemon.subprocess, "run", side_effect=fake_sbatch_write_kpi
+            ), mock.patch.object(
+                self.daemon.pwd,
+                "getpwuid",
+                return_value=types.SimpleNamespace(pw_name="root"),
+            ), mock.patch.object(
+                self.daemon.grp,
+                "getgrgid",
+                return_value=types.SimpleNamespace(gr_name="root"),
+            ), mock.patch.object(
+                self.daemon, "_slurm_get_job_state", return_value="COMPLETED"
+            ), mock.patch.object(
+                self.daemon,
+                "_slurm_get_job_info",
+                return_value={
+                    "start_time": {"number": 1},
+                    "end_time": {"number": 2},
+                },
+            ), mock.patch.object(self.daemon.time, "sleep"):
+                self.daemon.callback_handler(msg)
+            ack = self.sent[-1][1]
+            self.assertEqual(ack["status"], "c")
+            self.assertEqual(ack["ackid"], f"job-ack-kpi-{job_num}")
+            self.assertEqual(ack["job_id"], job_num)
+            self.assertEqual(ack.get("result_unit"), expected_unit)
+            self.assertEqual(ack.get("result_value"), expected_val)
+
+        # Non-OS-Login user rejection must send ACK(status="e") and upload stderr.
         self.sent.clear()
+        self.upload_blobs_calls.clear()
         msg = _FakeMessage(
             json.dumps(
                 {
@@ -1573,6 +1734,151 @@ class C2DaemonHardeningTests(unittest.TestCase):
         self.assertEqual(self.sent[-1][0], "ACK")
         self.assertEqual(self.sent[-1][1]["status"], "e")
         self.assertIn("9999", self.sent[-1][1]["message"])
+        self.assertIn("jobs/84/stderr", self.upload_blobs_calls[-1])
+        self.assertIn("osLogin", self.upload_blobs_calls[-1]["jobs/84/stderr"])
+
+        # sbatch failure after submit.sh creation: regular submit.sh is uploaded,
+        # while a symlink planted at submit.sh during sbatch is skipped safely.
+        fail_home = self.sandbox_path("/home/failuser")
+        for job_num, plant_symlink in ((85, False), (86, True)):
+            self.sent.clear()
+            self.upload_blobs_calls.clear()
+
+            def fake_sbatch_fail(*args, _jn=job_num, _plant=plant_symlink, **kwargs):
+                if _plant:
+                    sub = fail_home / "jobs" / str(_jn) / "submit.sh"
+                    sub.unlink()
+                    os.symlink(victim, sub)
+                err = self.daemon.subprocess.CalledProcessError("sbatch failed")
+                err.stdout = "sub-out"
+                err.stderr = "sub-err"
+                raise err
+
+            msg = _FakeMessage(
+                json.dumps(
+                    {
+                        "ackid": f"job-ack-fail-{job_num}",
+                        "job_id": job_num,
+                        "login_uid": 1005,
+                        "run_script": "#!/bin/bash\necho hi\n",
+                        "num_nodes": 1,
+                        "partition": "batch",
+                    }
+                ).encode("utf-8"),
+                {"command": "RUN_JOB", "target": "cluster_2"},
+            )
+            with mock.patch.object(
+                self.daemon,
+                "_verify_oslogin_user",
+                return_value=("failuser", 1005, 1005, "/home/failuser"),
+            ), mock.patch.object(
+                self.daemon.pwd,
+                "getpwuid",
+                return_value=types.SimpleNamespace(pw_name="failuser"),
+            ), mock.patch.object(
+                self.daemon.grp,
+                "getgrgid",
+                return_value=types.SimpleNamespace(gr_name="failuser"),
+            ), mock.patch.object(
+                self.daemon.subprocess, "run", side_effect=fake_sbatch_fail
+            ):
+                self.daemon.callback_handler(msg)
+            self.assertEqual(self.sent[-1][1]["status"], "e")
+            blobs = self.upload_blobs_calls[-1]
+            if plant_symlink:
+                self.assertNotIn(f"jobs/{job_num}/submit.sh", blobs)
+            else:
+                self.assertIn(f"jobs/{job_num}/submit.sh", blobs)
+                self.assertIn("#!/bin/bash", blobs[f"jobs/{job_num}/submit.sh"])
+
+        # End-to-end RUN_JOB with cleanup_choice="a" passes dir_fd to
+        # _upload_log_files and removes ~/jobs/<id> without following symlinks.
+        clean_home = self.sandbox_path("/home/cleanuser")
+        self.sent.clear()
+        self.upload_files_calls.clear()
+
+        def fake_sbatch_with_symlink(*args, **kwargs):
+            os.symlink(outside, clean_home / "jobs" / "87" / "ext_link")
+            return types.SimpleNamespace(
+                stdout="Submitted batch job 556\n", stderr="", returncode=0
+            )
+
+        msg = _FakeMessage(
+            json.dumps(
+                {
+                    "ackid": "job-ack-cleanup",
+                    "job_id": 87,
+                    "login_uid": 1006,
+                    "run_script": "#!/bin/bash\necho hi\n",
+                    "num_nodes": 1,
+                    "partition": "batch",
+                    "cleanup_choice": "a",
+                }
+            ).encode("utf-8"),
+            {"command": "RUN_JOB", "target": "cluster_2"},
+        )
+        with mock.patch.object(
+            self.daemon,
+            "_verify_oslogin_user",
+            return_value=("cleanuser", 1006, 1006, "/home/cleanuser"),
+        ), mock.patch.object(
+            self.daemon.pwd,
+            "getpwuid",
+            return_value=types.SimpleNamespace(pw_name="cleanuser"),
+        ), mock.patch.object(
+            self.daemon.grp,
+            "getgrgid",
+            return_value=types.SimpleNamespace(gr_name="cleanuser"),
+        ), mock.patch.object(
+            self.daemon.subprocess, "run", side_effect=fake_sbatch_with_symlink
+        ), mock.patch.object(
+            self.daemon, "_slurm_get_job_state", return_value="COMPLETED"
+        ), mock.patch.object(
+            self.daemon,
+            "_slurm_get_job_info",
+            return_value={"start_time": {"number": 1}, "end_time": {"number": 2}},
+        ), mock.patch.object(self.daemon.time, "sleep"):
+            self.daemon.callback_handler(msg)
+        self.assertEqual(self.sent[-1][1]["status"], "c")
+        self.assertEqual(len(self.upload_files_calls), 1)
+        self.assertIsNotNone(self.upload_files_calls[0][1])
+        self.assertFalse((clean_home / "jobs" / "87").exists())
+        self.assertTrue(victim.exists())
+
+        # Direct test of _upload_log_files(..., dir_fd=...) uploads regular
+        # entries and skips symlinks.
+        log_dir = self.sink / "confined_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "job.out").write_text("ok-out", encoding="utf-8")
+        os.symlink(victim, log_dir / "job.err")
+        uploaded = {}
+        fake_client = mock.MagicMock()
+        fake_client.bucket.return_value.blob.side_effect = (
+            lambda p: mock.MagicMock(
+                upload_from_file=lambda fh, _p=p: uploaded.__setitem__(
+                    _p, fh.read()
+                )
+            )
+        )
+        daemon_mod = _load_daemon_module(self.cfg_path)
+        dir_fd = os.open(
+            log_dir.as_posix(),
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            with mock.patch.object(
+                daemon_mod.gcs, "Client", return_value=fake_client
+            ):
+                daemon_mod._upload_log_files(  # pylint: disable=protected-access
+                    {
+                        "jobs/1/stdout": str(log_dir / "job.out"),
+                        "jobs/1/stderr": str(log_dir / "job.err"),
+                    },
+                    dir_fd=dir_fd,
+                )
+        finally:
+            os.close(dir_fd)
+        self.assertEqual(uploaded, {"clusters/2/jobs/1/stdout": b"ok-out"})
 
     def test_rerun_ansible_omits_boot_restart_flag(self):
         with mock.patch.object(
@@ -1593,10 +1899,19 @@ class C2DaemonHardeningTests(unittest.TestCase):
     def test_read_file_nofollow_size_cap_and_rmtree_dir_fd_symlink_safety(self):
         big_file = self.sink / "oversized.json"
         big_file.write_bytes(b"x" * 64)
-        with self.assertRaisesRegex(ValueError, "exceeds maximum allowed size"):
-            self.daemon._read_file_nofollow(  # pylint: disable=protected-access
-                big_file, binary=True, max_bytes=32
-            )
+        sink_fd = os.open(
+            self.sink.as_posix(),
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            with self.assertRaisesRegex(
+                ValueError, "exceeds maximum allowed size"
+            ):
+                self.daemon._read_file_nofollow(  # pylint: disable=protected-access
+                    big_file, dir_fd=sink_fd, binary=True, max_bytes=32
+                )
+        finally:
+            os.close(sink_fd)
 
         # _rmtree_dir_fd deletes nested dirs/symlinks without following targets.
         outside = self.sink / "rmtree_outside"
@@ -2061,10 +2376,42 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             / "tasks"
             / "main.yaml"
         ).read_text(encoding="utf-8")
+        import yaml as _yaml  # pylint: disable=import-outside-toplevel
+
+        def _file_tasks_by_path(yaml_text):
+            return {
+                args["path"]: args
+                for task in _yaml.safe_load(yaml_text)
+                for args in (
+                    task.get("ansible.builtin.file") or task.get("file"),
+                )
+                if isinstance(args, dict) and "path" in args
+            }
+
         self.assertIn("name: ghpcfe-install", common_text)
-        self.assertIn("/opt/apps", common_text)
-        self.assertIn("mode: '1775'", common_text)
-        self.assertIn("/opt/apps/containers", common_text)
+        common_files = _file_tasks_by_path(common_text)
+        self.assertEqual(
+            common_files["/opt/apps"],
+            {
+                "path": "/opt/apps",
+                "state": "directory",
+                "owner": "root",
+                "group": "ghpcfe-install",
+                "follow": False,
+                "mode": "1775",
+            },
+        )
+        expected_containers_dir = {
+            "path": "/opt/apps/containers",
+            "state": "directory",
+            "owner": "root",
+            "group": "root",
+            "follow": False,
+            "mode": "0755",
+        }
+        self.assertEqual(
+            common_files["/opt/apps/containers"], expected_containers_dir
+        )
         containers_tasks = (
             OFE_DIR
             / "infrastructure_files"
@@ -2076,9 +2423,10 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             / "tasks"
             / "main.yaml"
         ).read_text(encoding="utf-8")
-        self.assertIn("/opt/apps/containers", containers_tasks)
-        self.assertIn("owner: root", containers_tasks)
-        self.assertIn("follow: false", containers_tasks)
+        containers_files = _file_tasks_by_path(containers_tasks)
+        self.assertEqual(
+            containers_files["/opt/apps/containers"], expected_containers_dir
+        )
         self.assertIn("/etc/enroot/enroot.conf.d/20-credentials.conf", containers_tasks)
         self.assertIn("ENROOT_CONFIG_PATH /etc/enroot/config", containers_tasks)
         self.assertIn("/etc/enroot/config/.credentials", containers_tasks)
@@ -2119,17 +2467,27 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         # Verify no recursive task in spack_install sets a numeric mode (which
         # would dirty git-tracked file modes) and share is never recursively
         # chowned to root (avoiding flip-flop with share/spack/modules).
-        import yaml as _yaml  # pylint: disable=import-outside-toplevel
-
+        ghpcfe_loops = []
         for task in _yaml.safe_load(spack_tasks):
-            file_args = task.get("ansible.builtin.file")
-            if isinstance(file_args, dict) and file_args.get("recurse"):
-                self.assertNotIn("mode", file_args, task.get("name"))
-                if file_args.get("owner") == "root":
-                    self.assertNotIn("share", task.get("loop", []))
+            file_args = task.get("ansible.builtin.file") or task.get("file")
+            cmd_args = task.get("ansible.builtin.command") or task.get(
+                "command"
+            )
+            if isinstance(file_args, dict):
+                if file_args.get("recurse"):
+                    self.assertNotIn("mode", file_args, task.get("name"))
+                    if file_args.get("owner") == "root":
+                        self.assertNotIn("share", task.get("loop", []))
                 if file_args.get("owner") == "ghpcfe-install":
-                    for disallowed in ("var", "etc", "var/spack/repos"):
-                        self.assertNotIn(disallowed, task.get("loop", []))
+                    ghpcfe_loops.append(task.get("loop", []))
+            if isinstance(cmd_args, dict) and (
+                "ghpcfe-install:ghpcfe-install" in cmd_args.get("argv", [])
+            ):
+                ghpcfe_loops.append(task.get("loop", []))
+        self.assertEqual(len(ghpcfe_loops), 2)
+        for loop_items in ghpcfe_loops:
+            for disallowed in ("var", "etc", "var/spack/repos"):
+                self.assertNotIn(disallowed, loop_items)
         spack_setup_tasks = (
             OFE_DIR
             / "infrastructure_files"
@@ -2147,10 +2505,13 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("HOME: /root", spack_setup_tasks)
         self.assertIn("SPACK_USER_CACHE_PATH: /root/.spack-cache", spack_setup_tasks)
         self.assertIn("SPACK_USER_CONFIG_PATH: /root/.spack-config", spack_setup_tasks)
+        recursive_setup_tasks = 0
         for task in _yaml.safe_load(spack_setup_tasks):
-            file_args = task.get("ansible.builtin.file")
+            file_args = task.get("ansible.builtin.file") or task.get("file")
             if isinstance(file_args, dict) and file_args.get("recurse"):
+                recursive_setup_tasks += 1
                 self.assertNotIn("mode", file_args, task.get("name"))
+        self.assertGreaterEqual(recursive_setup_tasks, 1)
         teardown_text = (OFE_DIR / "teardown.sh").read_text(encoding="utf-8")
         self.assertIn("cleanup_c2_pubsub_resources", teardown_text)
         self.assertIn("(cmd|resp)-cluster_", teardown_text)
