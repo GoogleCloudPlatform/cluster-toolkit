@@ -781,6 +781,11 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"https://user:pass@compute.googleapis.com/compute/v1/", "userinfo is not allowed"},
 		{"https://user:pass@:443/v1", "userinfo is not allowed"},
 		{"//user:pass@compute.googleapis.com/v1", "userinfo is not allowed"},
+		{"user:pass@compute.googleapis.com/v1", "userinfo is not allowed"},
+		{"https:/user:pass@compute.googleapis.com/v1", "userinfo is not allowed"},
+		{"https://?user:pass@compute.googleapis.com", "missing host"},
+		{"https://user:pass@compute.googleapis.com:badport/v1", "malformed URL"},
+		{"https://user@domain.com:pass@compute.googleapis.com/v1", "userinfo is not allowed"},
 		{"http://user@127.0.0.1:8080/compute/v1/", "userinfo is not allowed"},
 		{"http://compute.example.com/compute/v1/", "plaintext http is only allowed for loopback hosts"},
 		{"http://169.254.169.254/", "plaintext http is only allowed for loopback hosts"},
@@ -788,8 +793,11 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"http://10.0.0.1:8080/", "plaintext http is only allowed for loopback hosts"},
 		{"https://:443/v1", "missing host"},
 		{"compute.googleapis.com/compute/v1/", "missing URL scheme (must use https)"},
+		{"compute.googleapis.com:443/compute/v1/", "missing URL scheme (must use https)"},
+		{"127.0.0.1:8080/v1", "missing URL scheme (must use https)"},
 		{"ftp://compute.example.com/v1", `unsupported scheme "ftp"`},
-		{"://bad", "missing protocol scheme"},
+		{"://bad", "missing URL scheme (must use https)"},
+		{"https://compute.googleapis.com:badport/v1", "invalid port"},
 	}
 	for _, tc := range tests {
 		err := validateEndpointOverrideURL(tc.raw, "CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE")
