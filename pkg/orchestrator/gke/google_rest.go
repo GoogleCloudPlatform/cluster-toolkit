@@ -293,14 +293,14 @@ func validateEndpointOverrideURL(raw, envVar string) error {
 	if err != nil {
 		return fmt.Errorf("invalid %s endpoint override %q: %w", envVar, raw, err)
 	}
+	if u.User != nil {
+		return fmt.Errorf("invalid %s endpoint override %q: userinfo is not allowed", envVar, u.Redacted())
+	}
 	if u.Scheme == "" {
-		return fmt.Errorf("invalid %s endpoint override %q: missing URL scheme (must use https)", envVar, raw)
+		return fmt.Errorf("invalid %s endpoint override %q: missing URL scheme (must use https)", envVar, u.Redacted())
 	}
 	if u.Hostname() == "" {
 		return fmt.Errorf("invalid %s endpoint override %q: missing host", envVar, u.Redacted())
-	}
-	if u.User != nil {
-		return fmt.Errorf("invalid %s endpoint override %q: userinfo is not allowed", envVar, u.Redacted())
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
