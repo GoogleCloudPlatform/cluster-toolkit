@@ -779,6 +779,7 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"http://localhost:8080/compute/v1", ""},
 		{"http://LOCALHOST:8080", ""},
 		{"https://user:pass@compute.googleapis.com/compute/v1/", "userinfo is not allowed"},
+		{"https://user:pass@:443/v1", "missing host"},
 		{"http://user@127.0.0.1:8080/compute/v1/", "userinfo is not allowed"},
 		{"http://compute.example.com/compute/v1/", "plaintext http is only allowed for loopback hosts"},
 		{"http://169.254.169.254/", "plaintext http is only allowed for loopback hosts"},
@@ -799,6 +800,9 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		}
 		if err == nil || !strings.Contains(err.Error(), tc.wantErrSubstr) {
 			t.Errorf("validateEndpointOverrideURL(%q) err = %v, want substring %q", tc.raw, err, tc.wantErrSubstr)
+		}
+		if strings.Contains(tc.raw, ":pass@") && err != nil && strings.Contains(err.Error(), "pass") {
+			t.Errorf("validateEndpointOverrideURL(%q) leaked password in error: %v", tc.raw, err)
 		}
 	}
 }
