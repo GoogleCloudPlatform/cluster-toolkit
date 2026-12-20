@@ -111,12 +111,15 @@
     - -group
     - ghpcfe-install
     - )
-    - -exec
+    - -execdir
     - chown
     - -h
     - ghpcfe-install:ghpcfe-install
+    - --
     - '{}'
     - +
+  environment:
+    PATH: /usr/sbin:/usr/bin:/sbin:/bin
   loop:
   - opt
   - var/spack/cache

@@ -579,17 +579,20 @@ def _write_file_nofollow(
     flags = (
         os.O_WRONLY
         | os.O_CREAT
-        | os.O_TRUNC
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
     fd = os.open(path.name, flags, mode, dir_fd=dir_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"Target is not a regular file: {path}")
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError(
+                f"Refusing non-regular or hardlinked target: {path}"
+            )
         os.fchmod(fd, mode)
         if uid is not None and gid is not None:
             os.fchown(fd, uid, gid)
+        os.ftruncate(fd, 0)
         with os.fdopen(fd, "w", encoding="utf-8") as fileh:
             fd = None
             fileh.write(content)
@@ -625,30 +628,41 @@ def _read_file_nofollow(
 
 
 def _read_tail_nofollow(
-    path, dir_fd: int, tail_bytes: int = 64 * 1024
+    path, dir_fd: int, tail_bytes: int = 64 * 1024, max_scan: int = 1024 * 1024
 ) -> str:
     """Read the trailing tail_bytes of a regular file in dir_fd without following symlinks."""
-    fd, st = _open_reg_nofollow(path, dir_fd=dir_fd)
+    fd, _ = _open_reg_nofollow(path, dir_fd=dir_fd)
     try:
-        if st.st_size > tail_bytes:
-            os.lseek(fd, st.st_size - tail_bytes, os.SEEK_SET)
+        end = os.lseek(fd, 0, os.SEEK_END)
+        os.lseek(fd, max(0, end - tail_bytes), os.SEEK_SET)
+        tail = b""
+        scanned = 0
         with os.fdopen(fd, "rb") as fileh:
             fd = None
-            raw = fileh.read(tail_bytes + 4096)
-        return raw[-tail_bytes:].decode("utf-8", errors="replace")
+            while scanned < max_scan:
+                chunk = fileh.read(min(64 * 1024, max_scan - scanned))
+                if not chunk:
+                    break
+                scanned += len(chunk)
+                tail = (tail + chunk)[-tail_bytes:]
+        return tail.decode("utf-8", errors="replace")
     finally:
         if fd is not None:
             os.close(fd)
 
 
-def _rmtree_dir_fd(parent_fd: int, name: str) -> None:
+def _rmtree_dir_fd(parent_fd: int, name: str, max_depth: int = 128) -> None:
     """Recursively remove directory `name` under `parent_fd` without following symlinks."""
+    if max_depth <= 0:
+        raise ValueError(
+            f"Directory nesting depth exceeded limit while removing {name}"
+        )
     child_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=parent_fd)
     try:
         for entry_name in os.listdir(child_fd):
             st = os.stat(entry_name, dir_fd=child_fd, follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
-                _rmtree_dir_fd(child_fd, entry_name)
+                _rmtree_dir_fd(child_fd, entry_name, max_depth=max_depth - 1)
             else:
                 os.unlink(entry_name, dir_fd=child_fd)
     finally:
@@ -787,6 +801,9 @@ cd {shlex.quote(build_dir.as_posix())}
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, "", str(err))
 
 
 def _spack_confirm_install(app_name, log_file, app_id_str):
@@ -1042,6 +1059,9 @@ cd {shlex.quote(build_dir.as_posix())}
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, "", str(err))
 
 
 @cb_in_thread
@@ -1518,6 +1538,9 @@ exit $result
     except subprocess.CalledProcessError as err:
         logger.error("sbatch exception", exc_info=err)
         return (None, script, err.stdout, err.stderr)
+    except OSError as err:
+        logger.error("sbatch execution failed: %s", err)
+        return (None, script, "", str(err))
 
 
 @cb_in_thread

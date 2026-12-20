@@ -814,12 +814,18 @@ security upgrade on an existing deployment:
    `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`,
    and `resourcemanager.projectIamAdmin` grants from old cluster controller
    service accounts.
-4. Recreate existing clusters (recommended), or reconfigure each cluster, reboot
-   the controller VM so `bootstrap_controller.sh` refreshes
-   `/usr/local/etc/ghpcfe_c2.yaml` and reloads `ghpcfe_c2.service` on first
-   boot, and power down any existing static or running compute nodes on the
-   controller (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
-   so `slurm-gcp` recreates them from the updated instance template. That way
+4. Recreate existing clusters (recommended), or reconfigure each cluster, then
+   refresh the controller and any existing login VMs in place (rebooting alone
+   skips custom startup scripts once `/slurm/slurm_configured_do_not_remove`
+   exists, and in-place updates can preserve existing boot disks):
+   - On the controller VM (refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads
+     `ghpcfe_c2.service`):
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_controller.sh "$d/" && bash "$d/bootstrap_controller.sh"'`
+   - On any existing login VMs:
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_login.sh "$d/" && bash "$d/bootstrap_login.sh"'`
+   - On the controller VM, power down any existing static or running compute
+     nodes (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
+     so `slurm-gcp` recreates them from the updated instance template. That way
    the updated `hpc_login_service_account` (`devstorage.read_only` on login and
    compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
    control-bucket bindings, compute-node Enroot credentials, unprivileged

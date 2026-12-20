@@ -445,7 +445,9 @@ class _FakeMessage:
 
 class _FakeSubprocess:
     PIPE = -1
-    CalledProcessError = Exception
+
+    class CalledProcessError(Exception):
+        pass
 
     def __init__(self):
         self.runs = []
@@ -1119,15 +1121,19 @@ class C2DaemonHardeningTests(unittest.TestCase):
 
         # Verbose HPC builds whose install.out exceeds 10 MiB must still confirm
         # cleanly via _read_tail_nofollow (exercising the confined app_id_str
-        # dir_fd path used by cb_spack_install).
+        # dir_fd path used by cb_spack_install, including a multibyte UTF-8
+        # sequence straddling the end - 65536 boundary).
         large_dir = self.sandbox_path("/opt/cluster/installs/88")
         large_dir.mkdir(parents=True, exist_ok=True)
         large_log = large_dir / "install.out"
+        suffix = (
+            b"\n[+] /opt/cluster/spack/opt/spack/linux-rocky9-x86_64/gcc-11/openmpi-4.1.5-def5678\n"
+        )
         with large_log.open("wb") as fh:
-            fh.seek(11 * 1024 * 1024)
-            fh.write(
-                b"\n[+] /opt/cluster/spack/opt/spack/linux-rocky9-x86_64/gcc-11/openmpi-4.1.5-def5678\n"
-            )
+            prefix_len = 11 * 1024 * 1024
+            fh.seek(prefix_len)
+            # Place a 3-byte UTF-8 character across the (end - 65536) cut point.
+            fh.write(b"\xe2\x9c\x93" + b"x" * (65536 - len(suffix) - 1) + suffix)
         with mock.patch.object(self.daemon.subprocess, "run", side_effect=fake_run):
             large_res = self.daemon._spack_confirm_install(  # pylint: disable=protected-access
                 "openmpi", str(large_log), app_id_str="88"
@@ -1598,9 +1604,12 @@ class C2DaemonHardeningTests(unittest.TestCase):
 
         # Symlinked kpi.json and non-existent /home/root_jobs (login_uid=0):
         # root_jobs is created cleanly, symlinked kpi.json is skipped without
-        # leaking target contents, and ACK still succeeds.
+        # leaking whitelisted target fields, and ACK still succeeds.
         secret_json = outside / "secret.json"
-        secret_json.write_text('{"leaked": "secret"}', encoding="utf-8")
+        secret_json.write_text(
+            '{"result_unit": "leaked-unit", "result_value": 42.0}',
+            encoding="utf-8",
+        )
         root_job_dir = self.sandbox_path("/home/root_jobs/jobs/83")
         self.sent.clear()
         self.fake_subprocess.runs.clear()
@@ -1644,7 +1653,8 @@ class C2DaemonHardeningTests(unittest.TestCase):
             self.daemon.callback_handler(msg)
         self.assertEqual(self.sent[-1][0], "ACK")
         self.assertEqual(self.sent[-1][1]["status"], "c")
-        self.assertNotIn("leaked", self.sent[-1][1])
+        self.assertNotIn("result_unit", self.sent[-1][1])
+        self.assertNotIn("result_value", self.sent[-1][1])
 
         # Regular kpi.json merges only whitelisted result_unit/result_value
         # (never overwriting ackid/job_id/job_runtime); malformed or non-dict
@@ -1929,11 +1939,53 @@ class C2DaemonHardeningTests(unittest.TestCase):
             os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
         )
         try:
+            with self.assertRaisesRegex(ValueError, "nesting depth"):
+                self.daemon._rmtree_dir_fd(  # pylint: disable=protected-access
+                    parent_fd, "job_99", max_depth=1
+                )
             self.daemon._rmtree_dir_fd(parent_fd, "job_99")  # pylint: disable=protected-access
         finally:
             os.close(parent_fd)
         self.assertFalse(target.exists())
         self.assertTrue(outside_file.exists())
+
+        # _write_file_nofollow rejects hardlinks without truncating or overwriting.
+        orig = self.sink / "hardlink_orig.txt"
+        orig.write_text("precious", encoding="utf-8")
+        hlink = self.sink / "hardlink_alias.txt"
+        os.link(orig, hlink)
+        sink_fd = os.open(
+            self.sink.as_posix(),
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            with self.assertRaisesRegex(ValueError, "hardlinked"):
+                self.daemon._write_file_nofollow(  # pylint: disable=protected-access
+                    hlink, "clobbered", dir_fd=sink_fd
+                )
+        finally:
+            os.close(sink_fd)
+        self.assertEqual(orig.read_text(encoding="utf-8"), "precious")
+
+        # OSError from sbatch exec/cwd returns (None, ...) instead of stranding.
+        err_job_dir = self.sandbox_path("/home/root_jobs/jobs/91")
+        err_job_dir.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(
+            self.daemon,
+            "_submit_unprivileged_sbatch",
+            side_effect=OSError("stale NFS file handle"),
+        ):
+            jobid, _, _, stderr = self.daemon._submit_job(  # pylint: disable=protected-access
+                uid=0,
+                gid=0,
+                job_dir=err_job_dir,
+                job_id=91,
+                partition="batch",
+                num_nodes=1,
+                run_script="#!/bin/bash\necho hi\n",
+            )
+        self.assertIsNone(jobid)
+        self.assertIn("stale NFS file handle", stderr)
 
 
 class ServiceAccountSeparationTests(unittest.TestCase):
@@ -2462,6 +2514,8 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertNotIn("spack-completion.zsh", spack_tasks)
         self.assertIn("share/spack/templates", spack_tasks)
         self.assertIn("-ignore_readdir_race", spack_tasks)
+        self.assertIn("-execdir", spack_tasks)
+        self.assertIn("PATH: /usr/sbin:/usr/bin:/sbin:/bin", spack_tasks)
         self.assertIn("become_user: ghpcfe-install", spack_tasks)
         self.assertIn('HOME: "{{ spack_dir }}/var/spack/cache"', spack_tasks)
         # Verify no recursive task in spack_install sets a numeric mode (which

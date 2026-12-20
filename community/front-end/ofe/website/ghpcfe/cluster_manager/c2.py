@@ -455,12 +455,19 @@ class _C2State:
                     existing.topic,
                     topic_path,
                 )
-                if isinstance(sub_id, str) and sub_id.startswith("c2resp-"):
+                is_resp_sub = isinstance(sub_id, str) and sub_id.startswith(
+                    "c2resp-"
+                )
+                if is_resp_sub:
                     self._cancel_response_listener(sub_id[len("c2resp-") :])
                 self.sub_client.delete_subscription(
                     request={"subscription": sub_path}
                 )
                 self.sub_client.create_subscription(request=request)
+                if is_resp_sub:
+                    # Cancel any doomed listener started by a concurrent
+                    # send_message while delete/create RPCs were in flight.
+                    self._cancel_response_listener(sub_id[len("c2resp-") :])
                 if service_account:
                     self.setup_service_account(sub_id, service_account)
             else:
@@ -587,6 +594,9 @@ class _C2State:
             logger.info(
                 "PubSub Subscription %s already deleted", resp_sub_path
             )
+        # Cancel again in case a concurrent send_message re-subscribed before
+        # delete_subscription completed.
+        self._cancel_response_listener(sub_id)
 
         resp_topic_path = self.get_response_topic_path(sub_id)
         try:
