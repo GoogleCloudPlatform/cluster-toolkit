@@ -765,33 +765,40 @@ func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
 func TestValidateEndpointOverrideURL(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		raw     string
-		wantErr bool
+		raw           string
+		wantErrSubstr string
 	}{
-		{"", false},
-		{"   ", false},
-		{"https://compute.googleapis.com/compute/v1/", false},
-		{"HTTPS://container.example.com/v1", false},
-		{"http://127.0.0.1:43210", false},
-		{"http://127.0.0.1:43210/compute/v1/", false},
-		{"http://127.0.0.2:8080/compute/v1/", false},
-		{"http://[::1]:8080/v1", false},
-		{"http://localhost:8080/compute/v1", false},
-		{"http://LOCALHOST:8080", false},
-		{"https://user:pass@compute.googleapis.com/compute/v1/", true},
-		{"http://user@127.0.0.1:8080/compute/v1/", true},
-		{"http://compute.example.com/compute/v1/", true},
-		{"http://169.254.169.254/", true},
-		{"http://127.0.0.1.evil.com/", true},
-		{"http://10.0.0.1:8080/", true},
-		{"https://:443/v1", true},
-		{"ftp://compute.example.com/v1", true},
-		{"://bad", true},
+		{"", ""},
+		{"   ", ""},
+		{"https://compute.googleapis.com/compute/v1/", ""},
+		{"HTTPS://container.example.com/v1", ""},
+		{"http://127.0.0.1:43210", ""},
+		{"http://127.0.0.1:43210/compute/v1/", ""},
+		{"http://127.0.0.2:8080/compute/v1/", ""},
+		{"http://[::1]:8080/v1", ""},
+		{"http://localhost:8080/compute/v1", ""},
+		{"http://LOCALHOST:8080", ""},
+		{"https://user:pass@compute.googleapis.com/compute/v1/", "userinfo is not allowed"},
+		{"http://user@127.0.0.1:8080/compute/v1/", "userinfo is not allowed"},
+		{"http://compute.example.com/compute/v1/", "plaintext http is only allowed for loopback hosts"},
+		{"http://169.254.169.254/", "plaintext http is only allowed for loopback hosts"},
+		{"http://127.0.0.1.evil.com/", "plaintext http is only allowed for loopback hosts"},
+		{"http://10.0.0.1:8080/", "plaintext http is only allowed for loopback hosts"},
+		{"https://:443/v1", "missing host"},
+		{"compute.googleapis.com/compute/v1/", "missing URL scheme (must use https)"},
+		{"ftp://compute.example.com/v1", `unsupported scheme "ftp"`},
+		{"://bad", "missing protocol scheme"},
 	}
 	for _, tc := range tests {
 		err := validateEndpointOverrideURL(tc.raw, "CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE")
-		if (err != nil) != tc.wantErr {
-			t.Errorf("validateEndpointOverrideURL(%q) err = %v, wantErr %v", tc.raw, err, tc.wantErr)
+		if tc.wantErrSubstr == "" {
+			if err != nil {
+				t.Errorf("validateEndpointOverrideURL(%q) err = %v, want nil", tc.raw, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.wantErrSubstr) {
+			t.Errorf("validateEndpointOverrideURL(%q) err = %v, want substring %q", tc.raw, err, tc.wantErrSubstr)
 		}
 	}
 }

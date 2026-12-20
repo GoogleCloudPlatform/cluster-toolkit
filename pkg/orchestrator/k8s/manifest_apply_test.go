@@ -443,9 +443,10 @@ func TestValidateWorkloadName(t *testing.T) {
 			t.Errorf("ValidateWorkloadName(%q) err = %v, want nil", valid, err)
 		}
 	}
-	for _, invalid := range []string{"Upper", "bad_name", "-start", "end-", "bad\"quote", "line\nbreak"} {
-		if err := ValidateWorkloadName(invalid); err == nil {
-			t.Errorf("ValidateWorkloadName(%q) err = nil, want error", invalid)
+	for _, invalid := range []string{"123", "1job", "Upper", "bad_name", "-start", "end-", "bad\"quote", "line\nbreak"} {
+		err := ValidateWorkloadName(invalid)
+		if err == nil || !strings.Contains(err.Error(), "DNS-1035") {
+			t.Errorf("ValidateWorkloadName(%q) err = %v, want DNS-1035 error", invalid, err)
 		}
 	}
 }

@@ -282,13 +282,13 @@ func (c *Client) applyManifestFile(filePath string) error {
 	return nil
 }
 
-// ValidateWorkloadName verifies that a non-empty workload name is a valid Kubernetes DNS-1123 label.
+// ValidateWorkloadName verifies that a non-empty workload name is a valid Kubernetes DNS-1035 label.
 func ValidateWorkloadName(name string) error {
 	if name == "" {
 		return nil
 	}
-	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
-		return fmt.Errorf("invalid workload name %q: must be a valid DNS-1123 label (%s)", name, strings.Join(errs, "; "))
+	if errs := validation.IsDNS1035Label(name); len(errs) > 0 {
+		return fmt.Errorf("invalid workload name %q: must be a valid DNS-1035 label (%s)", name, strings.Join(errs, "; "))
 	}
 	return nil
 }

@@ -454,6 +454,9 @@ func isSPSTerminalRun() bool {
 }
 
 func validateWorkloadName(name string, isPathways bool) error {
+	if name == "" {
+		return fmt.Errorf("--name cannot be empty")
+	}
 	if isPathways {
 		if len(name) > maxPathwaysWorkloadNameLen {
 			return fmt.Errorf("workload name cannot exceed %d characters for Pathways jobs: JobSet sets the label jobset.sigs.k8s.io/coordinator=%s%s%s (the name twice plus %q), and label values are limited to %d characters. The provided name %q has %d characters",

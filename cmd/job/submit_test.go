@@ -254,8 +254,8 @@ func TestValidateWorkloadName(t *testing.T) {
 		wantErr    bool
 		wantSubstr string
 	}{
-		{"", false, false, ""},
-		{"", true, false, ""},
+		{"", false, true, "--name cannot be empty"},
+		{"", true, true, "--name cannot be empty"},
 		{"valid-job-1", false, false, ""},
 		{strings.Repeat("a", 22), true, false, ""},
 		{strings.Repeat("a", 23), true, true, "cannot exceed 22 characters"},
@@ -263,13 +263,15 @@ func TestValidateWorkloadName(t *testing.T) {
 		{strings.Repeat("a", 28), false, false, ""},
 		{strings.Repeat("a", 29), false, true, "cannot exceed 28 characters"},
 		{strings.Repeat("a", 64), false, true, "cannot exceed 28 characters"},
-		{"UpperCase", false, true, "DNS-1123"},
-		{"bad_underscore", false, true, "DNS-1123"},
-		{"-leading-hyphen", false, true, "DNS-1123"},
-		{"trailing-hyphen-", false, true, "DNS-1123"},
-		{"bad\"quote", false, true, "DNS-1123"},
-		{"bad\nnewline", false, true, "DNS-1123"},
-		{"bad space", false, true, "DNS-1123"},
+		{"123", false, true, "DNS-1035"},
+		{"1-leading-digit", false, true, "DNS-1035"},
+		{"UpperCase", false, true, "DNS-1035"},
+		{"bad_underscore", false, true, "DNS-1035"},
+		{"-leading-hyphen", false, true, "DNS-1035"},
+		{"trailing-hyphen-", false, true, "DNS-1035"},
+		{"bad\"quote", false, true, "DNS-1035"},
+		{"bad\nnewline", false, true, "DNS-1035"},
+		{"bad space", false, true, "DNS-1035"},
 	}
 	for _, tc := range tests {
 		err := validateWorkloadName(tc.name, tc.isPathways)
