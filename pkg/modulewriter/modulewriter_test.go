@@ -1982,16 +1982,6 @@ func TestConfinedPath(t *testing.T) {
 		t.Error("ConfinedPath(\".\", \"../my-cluster/sub\") succeeded, want error")
 	}
 
-	// Symlink pointing outside baseDir must be rejected even for a non-existent child file.
-	outside := t.TempDir()
-	linkPath := filepath.Join(base, "linksub")
-	if err := os.Symlink(outside, linkPath); err != nil {
-		t.Fatalf("Symlink failed: %v", err)
-	}
-	if _, err := ConfinedPath(base, "linksub", "defaults.auto.pkrvars.hcl"); err == nil {
-		t.Error("ConfinedPath followed symlink outside baseDir, want error")
-	}
-
 	for _, elems := range [][]string{
 		{"../escape"},
 		{"sub", "../../escape"},
@@ -2006,6 +1996,36 @@ func TestConfinedPath(t *testing.T) {
 		if _, err := ConfinedPath(base, elems...); err == nil {
 			t.Errorf("ConfinedPath(%q, %q) succeeded, want error", base, elems)
 		}
+	}
+}
+
+func TestConfinedPath_Symlinks(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+
+	// Symlink pointing outside baseDir must be rejected even for a non-existent child file.
+	linkPath := filepath.Join(base, "linksub")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	if _, err := ConfinedPath(base, "linksub", "defaults.auto.pkrvars.hcl"); err == nil {
+		t.Error("ConfinedPath followed symlink outside baseDir, want error")
+	}
+
+	// Dangling symlink whose target does not exist yet must also be rejected (direct and intermediate).
+	danglingLink := filepath.Join(base, "dangling.hcl")
+	if err := os.Symlink(filepath.Join(outside, "nonexistent.hcl"), danglingLink); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	if _, err := ConfinedPath(base, "dangling.hcl"); err == nil {
+		t.Error("ConfinedPath accepted dangling symlink pointing outside baseDir, want error")
+	}
+	danglingDir := filepath.Join(base, "dangling_dir")
+	if err := os.Symlink(filepath.Join(outside, "nonexistent_dir"), danglingDir); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	if _, err := ConfinedPath(base, "dangling_dir", "child.hcl"); err == nil {
+		t.Error("ConfinedPath accepted intermediate dangling symlink pointing outside baseDir, want error")
 	}
 }
 

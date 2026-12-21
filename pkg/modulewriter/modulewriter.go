@@ -479,6 +479,9 @@ func resolveDeepestExisting(p string) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
+		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink detected at %q", cur)
+		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return filepath.Clean(p), nil
