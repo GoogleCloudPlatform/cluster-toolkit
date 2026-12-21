@@ -2131,6 +2131,57 @@ func TestListKueueResource_NonFallbackAndExhaustion(t *testing.T) {
 	}
 }
 
+func TestListClusterQueues(t *testing.T) {
+	t.Run("returns_sorted_non_empty_names", func(t *testing.T) {
+		orc := newTestClient(func(o *Client) {
+			o.KubeClient = &k8stest.MockKubeClient{
+				Objects: map[string][]unstructured.Unstructured{
+					"clusterqueues": {
+						testClusterQueueObject("team-b", "cpu"),
+						testClusterQueueObject("   ", "cpu"),
+						testClusterQueueObject("default", "cpu"),
+						testClusterQueueObject("alpha", "cpu"),
+					},
+				},
+			}
+		})
+		got, err := orc.ListClusterQueues()
+		if err != nil {
+			t.Fatalf("ListClusterQueues() error = %v", err)
+		}
+		want := []string{"alpha", "default", "team-b"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("ListClusterQueues() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty_list", func(t *testing.T) {
+		orc := newTestClient(func(o *Client) {
+			o.KubeClient = &k8stest.MockKubeClient{}
+		})
+		got, err := orc.ListClusterQueues()
+		if err != nil {
+			t.Fatalf("ListClusterQueues(empty) error = %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("ListClusterQueues(empty) = %v, want empty", got)
+		}
+	})
+
+	t.Run("propagates_list_error", func(t *testing.T) {
+		orc := newTestClient(func(o *Client) {
+			o.KubeClient = &k8stest.MockKubeClient{
+				ListErrs: map[string]error{
+					"clusterqueues": apierrors.NewForbidden(KueueGVR(KueueAPIVersion, "clusterqueues").GroupResource(), "", errors.New("denied")),
+				},
+			}
+		})
+		if _, err := orc.ListClusterQueues(); !IsForbiddenError(err) {
+			t.Fatalf("ListClusterQueues(403) err = %v, want Forbidden", err)
+		}
+	})
+}
+
 func TestGetKueueResource_NilDetailsFallbackAndStalePin(t *testing.T) {
 	var tried []string
 	kc := &k8stest.MockKubeClient{GetFunc: func(gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {

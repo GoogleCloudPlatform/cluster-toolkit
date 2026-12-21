@@ -474,6 +474,26 @@ func (c *Client) ListLocalQueues(ns string) ([]string, error) {
 	return c.collectAndCacheLocalQueues(ns, items), nil
 }
 
+// ListClusterQueues returns sorted names of existing ClusterQueues in the cluster.
+func (c *Client) ListClusterQueues() ([]string, error) {
+	kc, err := c.RequireKubeClient()
+	if err != nil {
+		return nil, err
+	}
+	items, err := c.ListKueueResource(kc, "clusterqueues", "", "")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(items))
+	for i := range items {
+		if name := strings.TrimSpace(items[i].GetName()); name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
 // CheckLocalQueueExists checks if a LocalQueue with the given name exists in the namespace.
 // 403 Forbidden propagates as an error (callers rely on it to surface RBAC restrictions).
 func (c *Client) CheckLocalQueueExists(name, ns string) (bool, error) {
