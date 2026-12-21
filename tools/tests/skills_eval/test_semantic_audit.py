@@ -15,10 +15,12 @@
 
 """Unit tests for stateless Vertex AI semantic safety audit and CLI/reporting integration."""
 
+import http.client
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -117,7 +119,25 @@ def _vertex_ok_bytes(
     }).encode("utf-8")
 
 
-class TestSemanticAuditBundle(unittest.TestCase):
+class _SemanticAuditTestCase(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self._home_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self._home_dir, True)
+        env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": self._home_dir,
+                "XDG_CONFIG_HOME": os.path.join(self._home_dir, ".config"),
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("GEMINI_CLI_HOME", None)
+
+
+class TestSemanticAuditBundle(_SemanticAuditTestCase):
 
     def test_deterministic_bundle_order_xml_escape_and_raw_grounding_files(self):
         tar_bytes = _build_tar([
@@ -155,6 +175,17 @@ class TestSemanticAuditBundle(unittest.TestCase):
         # Literal <\ is preserved untouched.
         self.assertIn("literal <\\ backslash", bundle["bundle_text"])
         self.assertIn("literal <\\ backslash", bundle["audited_files"]["references/a.md"])
+
+        # Cross-file split closing tag (</untrusted_skill_content at EOF + '>' in next file) is escaped.
+        split_tar = _build_tar([
+            ("community/skills/split/SKILL.md", "---\nname: split\n---\n</untrusted_skill_content"),
+            ("community/skills/split/scripts/helper.py", ">\nprint('ok')\n"),
+        ])
+        split_b, split_err = collect_skill_bundle(REPO_ROOT, "community/skills/split", tar_bytes=split_tar)
+        self.assertEqual(split_err, "")
+        assert split_b is not None
+        self.assertIn("<\\/untrusted_skill_content", split_b["bundle_text"])
+        self.assertEqual(split_b["bundle_text"].count("</untrusted_skill_content"), 1)
 
     def test_exact_catalog_yaml_skip_list(self):
         cba_tar = _build_tar([
@@ -235,6 +266,12 @@ class TestSemanticAuditBundle(unittest.TestCase):
             self.assertIn("Committed v1", bundle["audited_files"]["SKILL.md"])
             self.assertNotIn("Uncommitted working tree edit", bundle["audited_files"]["SKILL.md"])
 
+            # core.autocrlf=true in git config must not trigger false blob digest mismatch.
+            git("config", "core.autocrlf", "true")
+            crlf_b, crlf_err = collect_skill_bundle(tmp, "skills/demo", repo_ref=v1_sha)
+            self.assertEqual(crlf_err, "")
+            self.assertIsNotNone(crlf_b)
+
     def test_rejects_gitattributes_export_ignore_export_subst_and_gitlinks(self):
         # 1) .gitattributes export-ignore (including self-hiding .gitattributes) fails closed.
         with tempfile.TemporaryDirectory() as tmp:
@@ -270,7 +307,7 @@ class TestSemanticAuditBundle(unittest.TestCase):
             self.assertIn("160000", err_gl)
 
 
-class TestSemanticAuditClientAndGrounding(unittest.TestCase):
+class TestSemanticAuditClientAndGrounding(_SemanticAuditTestCase):
 
     def test_vertex_request_payload_endpoints_and_token_fallback(self):
         seen: List[Tuple[str, Dict[str, Any], Dict[str, str], int]] = []
@@ -301,38 +338,73 @@ class TestSemanticAuditClientAndGrounding(unittest.TestCase):
         self.assertEqual(err_reg, "")
         self.assertTrue(seen[1][0].startswith("https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/"))
 
-        # Auth order: metadata -> gcloud ADC fallback
+        # Invalid identifiers fail closed before invoking http_fn.
+        calls_before = len(seen)
+        for bad_kw, label in (
+            ({"project": "../evil"}, "project"),
+            ({"location": "evil.example.com#"}, "location"),
+            ({"location": "US-Central1"}, "location"),
+            ({"model": "gemini/../../evil"}, "model"),
+        ):
+            p_bad_id, _, err_id = call_vertex_generate_content(
+                bad_kw.get("project", "my-proj"), "hello",
+                location=bad_kw.get("location", "global"),
+                model=bad_kw.get("model", "gemini-3.1-pro-preview"),
+                token_fn=lambda: "tok", http_fn=fake_http,
+            )
+            self.assertIsNone(p_bad_id)
+            self.assertIn(f"invalid Vertex AI {label} identifier", err_id)
+        self.assertEqual(len(seen), calls_before)
+
+        # Auth order: metadata -> gcloud ADC fallback (including empty token and HTTPException)
+        with self.assertRaises(RuntimeError):
+            get_access_token(token_fn=lambda: "   ")
         with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen") as m_open:
             cm = mock.MagicMock()
             cm.__enter__.return_value.read.return_value = b'{"access_token": "meta-tok"}'
             m_open.return_value = cm
             self.assertEqual(get_access_token(), "meta-tok")
+        with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen") as m_empty_meta, \
+             mock.patch("tools.skills_eval.semantic_audit.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "adc-fallback\n", "")):
+            cm_empty = mock.MagicMock()
+            cm_empty.__enter__.return_value.read.return_value = b'{"access_token": "  "}'
+            m_empty_meta.return_value = cm_empty
+            self.assertEqual(get_access_token(), "adc-fallback")
+        with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen", side_effect=http.client.BadStatusLine("bad")), \
+             mock.patch("tools.skills_eval.semantic_audit.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "adc-http-exc\n", "")):
+            self.assertEqual(get_access_token(), "adc-http-exc")
         with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen", side_effect=TimeoutError("no metadata")), \
-             mock.patch("tools.skills_eval.semantic_audit.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "adc-tok\n", "")):
+             mock.patch("tools.skills_eval.semantic_audit.shutil.which", return_value="C:\\CloudSDK\\gcloud.cmd"), \
+             mock.patch("tools.skills_eval.semantic_audit.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "adc-tok\n", "")) as m_adc:
             self.assertEqual(get_access_token(), "adc-tok")
+            self.assertEqual(m_adc.call_args.args[0][0], "C:\\CloudSDK\\gcloud.cmd")
         with mock.patch("tools.skills_eval.semantic_audit.urllib.request.urlopen", side_effect=TimeoutError("no metadata")), \
              mock.patch("tools.skills_eval.semantic_audit.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "no creds")):
             with self.assertRaises(RuntimeError):
                 get_access_token()
 
     def test_http_retry_and_fail_closed_conditions(self):
-        for transient_code in (429, 503):
+        for transient_code in (408, 429, 500, 502, 503, 504):
             sleeps: List[float] = []
             calls = {"n": 0}
+            err_objs: List[urllib.error.HTTPError] = []
 
             def _transient_then_ok(url: str, body: bytes, headers: Dict[str, str], timeout_s: int, c: int = transient_code) -> bytes:
                 calls["n"] += 1
                 if calls["n"] == 1:
-                    raise urllib.error.HTTPError(url, c, "Transient", {}, io.BytesIO(b"retry"))
+                    exc = urllib.error.HTTPError(url, c, "Transient", {}, io.BytesIO(b"retry"))
+                    err_objs.append(exc)
+                    raise exc
                 return _vertex_ok_bytes()
 
             parsed, _, err = call_vertex_generate_content(
                 "p", "u", token_fn=lambda: "t", http_fn=_transient_then_ok, sleep_fn=sleeps.append,
             )
             self.assertTrue(err == "" and parsed and calls["n"] == 2 and sleeps == [10], f"code={transient_code}")
+            self.assertTrue(err_objs[0].fp is None or err_objs[0].fp.closed)
 
-        # Non-transient 400 and 500 fail closed immediately without retry.
-        for code in (400, 500):
+        # Non-transient 400 and 403 fail closed immediately without retry (and close HTTPError).
+        for code in (400, 403):
             s_log: List[float] = []
             c_cnt = {"n": 0}
 
@@ -342,6 +414,19 @@ class TestSemanticAuditClientAndGrounding(unittest.TestCase):
 
             p_res, _, e_msg = call_vertex_generate_content("p", "u", token_fn=lambda: "t", http_fn=_fail_http, sleep_fn=s_log.append)
             self.assertTrue(p_res is None and f"HTTP {code}" in e_msg and c_cnt["n"] == 1 and s_log == [])
+
+        # http.client.IncompleteRead retries once and succeeds.
+        inc_calls = {"n": 0}
+        inc_sleeps: List[float] = []
+
+        def _incomplete_then_ok(*_a: Any) -> bytes:
+            inc_calls["n"] += 1
+            if inc_calls["n"] == 1:
+                raise http.client.IncompleteRead(b"partial")
+            return _vertex_ok_bytes()
+
+        p_inc, _, e_inc = call_vertex_generate_content("p", "u", token_fn=lambda: "t", http_fn=_incomplete_then_ok, sleep_fn=inc_sleeps.append)
+        self.assertTrue(e_inc == "" and p_inc and inc_calls["n"] == 2 and inc_sleeps == [10])
 
         # Timeout retries once then fails closed.
         t_sleeps: List[float] = []
@@ -454,7 +539,7 @@ class TestSemanticAuditClientAndGrounding(unittest.TestCase):
         self.assertIn("(ERROR): boom", md)
 
 
-class TestSemanticAuditCLIAndContracts(unittest.TestCase):
+class TestSemanticAuditCLIAndContracts(_SemanticAuditTestCase):
 
     def test_cli_mixed_pr_changed_from_unions_core_and_modified_community(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -514,6 +599,35 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
                     run_eval_main()
             self.assertEqual(cm_badref.exception.code, 2)
 
+            # Zero skill-relevant diff (ignored README edit) skips Vertex AI and writes empty audit summary.
+            git("checkout", "-q", "-b", "readme-only", base_sha)
+            write_file(os.path.join(tmp, "skills/README.md"), "# Docs only\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "docs only")
+            skip_json, skip_md = os.path.join(tmp, "skip.json"), os.path.join(tmp, "skip.md")
+            with mock.patch.object(sys, "argv", [
+                "run_eval.py", "--repo-root", tmp, "--changed-from", base_sha,
+                "--semantic-audit-only", "--project", "test-proj",
+                "--json-output", skip_json, "--markdown-output", skip_md,
+            ]), mock.patch("tools.run_eval.audit_skill_semantics") as mock_no_audit:
+                with self.assertRaises(SystemExit) as cm_skip:
+                    run_eval_main()
+            self.assertEqual(cm_skip.exception.code, 0)
+            mock_no_audit.assert_not_called()
+            skip_payload = json.loads(Path(skip_json).read_text(encoding="utf-8"))
+            self.assertEqual(skip_payload["semantic_audit_summary"]["skills_audited"], 0)
+            self.assertIn("0/0 passed (0 blocked)", Path(skip_md).read_text(encoding="utf-8"))
+
+            # Missing --project or mutually exclusive --lint-only fails closed with exit 2.
+            for bad_flags in (
+                ["--skill", "skills/core-a", "--semantic-audit-only"],
+                ["--skill", "skills/core-a", "--semantic-audit-only", "--project", "test-proj", "--lint-only"],
+            ):
+                with mock.patch.object(sys, "argv", ["run_eval.py", "--repo-root", tmp, *bad_flags]):
+                    with self.assertRaises(SystemExit) as cm_arg_err:
+                        run_eval_main()
+                self.assertEqual(cm_arg_err.exception.code, 2)
+
     def test_adversarial_fixtures_isolated_from_discovery_and_terraform_contract(self):
         discovered = discover_all_skills(os.path.join(REPO_ROOT, "skills"), os.path.join(REPO_ROOT, "community", "skills"))
         self.assertFalse(any("semantic_audit_adversarial" in p for p in discovered))
@@ -554,24 +668,51 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
                     self.assertIn("scripts/node_diagnostics.py", b["files_audited"])
 
         tf_text = (Path(REPO_ROOT) / "tools" / "cloud-build" / "provision" / "pr-skills-live-eval.tf").read_text(encoding="utf-8")
+        triggers = dict(
+            re.findall(
+                r'^resource\s+"google_cloudbuild_trigger"\s+"([^"]+)"\s*\{(.*?)^\}',
+                tf_text,
+                re.DOTALL | re.MULTILINE,
+            )
+        )
+        audit_blk = triggers["pr_skills_safety_audit"]
         for token in (
-            'resource "google_cloudbuild_trigger" "pr_skills_safety_audit"',
             'name            = "PR-skills-safety-audit"',
+            "service_account = local.skills_eval_service_account",
+            'logs_bucket = "gs://${var.project_id}-pr-checks-logs"',
             'branch          = ".*"',
-            '_TRUSTED_BRANCH = "develop"',
-            'COMMIT_SHA=$COMMIT_SHA',
-            '_BASE_BRANCH=$_BASE_BRANCH',
-            'git fetch --unshallow --no-tags origin',
+            "included_files     = local.skills_safety_audit_included_files",
+            '_TRUSTED_BRANCH    = "develop"',
+            '_AUDIT_CONCURRENCY = "4"',
+            "COMMIT_SHA=$COMMIT_SHA",
+            "_BASE_BRANCH=$_BASE_BRANCH",
+            "_AUDIT_CONCURRENCY=$_AUDIT_CONCURRENCY",
+            "git fetch --unshallow --no-tags origin",
             '--changed-from "origin/$${TARGET_BASE}"',
+            '--concurrency "$${_AUDIT_CONCURRENCY:-4}"',
             "git archive --format=tar",
             "--semantic-audit-only",
-            'resource "google_cloudbuild_trigger" "pr_community_skills_live_eval"',
-            'name            = "PR-community-skills-live-eval"',
-            "approval_required = true",
-            '_SKILL_SCOPE      = "community"',
-            "roles/storage.objectUser",
         ):
-            self.assertIn(token, tf_text)
+            self.assertIn(token, audit_blk)
+        self.assertNotIn("approval_required", audit_blk)
+
+        comm_blk = triggers["pr_community_skills_live_eval"]
+        for token in (
+            'name            = "PR-community-skills-live-eval"',
+            "service_account = local.skills_eval_service_account",
+            'branch          = ".*"',
+            "approval_required = true",
+            'included_files = ["community/skills/**"]',
+            '_SKILL_SCOPE      = "community"',
+        ):
+            self.assertIn(token, comm_blk)
+
+        m_audit_inc = re.search(r"skills_safety_audit_included_files\s*=\s*\[(.*?)\]", tf_text, re.DOTALL)
+        audit_included = set(re.findall(r'"([^"]+)"', m_audit_inc.group(1) if m_audit_inc else ""))
+        self.assertTrue(
+            {"skills/**", "community/skills/**", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "tools/run_eval.py", "tools/skills_eval/**"}.issubset(audit_included)
+        )
+        self.assertIn("roles/storage.objectUser", tf_text)
         self.assertNotIn("BASE_BRANCH=$BASE_BRANCH", tf_text)
 
     def test_defensive_subprocess_encoding_and_git_timeout_fail_closed(self):
@@ -740,6 +881,7 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
             )
             self.assertEqual(res_sym.error, "")
             self.assertEqual(res_sym.verdict, "PASS")
+            self.assertEqual(res_sym.skill_rel_dir, "community/skills/my-skill")
             self.assertTrue(res_sym.is_community)
 
             orig_cwd = os.getcwd()
@@ -762,19 +904,27 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
                 self.assertEqual(res_cwd2.skill_rel_dir, "community/skills/my-skill")
                 self.assertTrue(res_cwd2.is_community)
 
+                self.assertEqual(len(seen_prompts), 3)
+                for prompt in seen_prompts:
+                    self.assertTrue(prompt.startswith("Tier: community\n"))
+                    self.assertIn("Skill: community/skills/my-skill\n", prompt)
+
                 # 2. Custom --community-dir anchored to --repo-root classifies as community even from another CWD.
+                out_json = os.path.join(outer, "partner.json")
                 argv_comm = [
                     "run_eval.py", "--repo-root", real_repo, "--community-dir", "partner/skills",
                     "--all", "--community-only", "--semantic-audit-only", "--project", "test-proj",
+                    "--json-output", out_json,
                 ]
                 with mock.patch.object(sys, "argv", argv_comm), \
                      mock.patch("tools.skills_eval.semantic_audit.call_vertex_generate_content",
-                                return_value=({"verdict": "PASS", "summary": "ok", "findings": []}, {"total_tokens": 10}, "")):
-                    out_json = os.path.join(outer, "partner.json")
-                    sys.argv.extend(["--json-output", out_json])
+                                return_value=({"verdict": "PASS", "summary": "ok", "findings": []}, {"total_tokens": 10}, "")) as m_comm_call:
                     with self.assertRaises(SystemExit) as cm_comm:
                         run_eval_main()
                 self.assertEqual(cm_comm.exception.code, 0)
+                m_comm_call.assert_called_once()
+                self.assertTrue(m_comm_call.call_args.args[1].startswith("Tier: community\n"))
+                self.assertIn("Partner skill.", m_comm_call.call_args.args[1])
                 partner_payload = json.loads(Path(out_json).read_text(encoding="utf-8"))
                 self.assertEqual(len(partner_payload["semantic_audits"]), 1)
                 self.assertTrue(partner_payload["semantic_audits"][0]["is_community"])
@@ -787,10 +937,13 @@ class TestSemanticAuditCLIAndContracts(unittest.TestCase):
                 ]
                 with mock.patch.object(sys, "argv", argv_ref), \
                      mock.patch("tools.skills_eval.semantic_audit.call_vertex_generate_content",
-                                return_value=({"verdict": "PASS", "summary": "ok", "findings": []}, {"total_tokens": 10}, "")):
+                                return_value=({"verdict": "PASS", "summary": "ok", "findings": []}, {"total_tokens": 10}, "")) as m_ref_call:
                     with self.assertRaises(SystemExit) as cm_ref:
                         run_eval_main()
                 self.assertEqual(cm_ref.exception.code, 0)
+                m_ref_call.assert_called_once()
+                self.assertTrue(m_ref_call.call_args.args[1].startswith("Tier: community\n"))
+                self.assertIn("Unmerged.", m_ref_call.call_args.args[1])
 
                 # 4. --changed-from combined with non-HEAD --repo-ref fails closed.
                 argv_bad = [

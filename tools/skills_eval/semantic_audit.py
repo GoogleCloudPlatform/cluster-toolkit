@@ -17,11 +17,13 @@
 from dataclasses import asdict, dataclass, field
 import hashlib
 import html
+import http.client
 import io
 import json
 import os
 from pathlib import PurePosixPath
 import re
+import shutil
 import socket
 import subprocess
 import tarfile
@@ -47,14 +49,14 @@ SEMANTIC_AUDIT_MAX_TOTAL_BYTES = COMMUNITY_MAX_TOTAL_BYTES
 SEMANTIC_AUDIT_HTTP_TIMEOUT_S = 120
 SEMANTIC_AUDIT_METADATA_TIMEOUT_S = 2
 SEMANTIC_AUDIT_TRANSIENT_BACKOFF_S = 10
-SEMANTIC_AUDIT_TRANSIENT_HTTP_CODES: FrozenSet[int] = frozenset({429, 503})
+SEMANTIC_AUDIT_TRANSIENT_HTTP_CODES: FrozenSet[int] = frozenset({408, 429, 500, 502, 503, 504})
 _METADATA_TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 _SAFE_LOCATION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SAFE_REF_RE = re.compile(r"^[^\s\x00-\x1f-][^\s\x00-\x1f]*$")
 _UNSAFE_PATH_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\\\s]")
-_CLOSING_WRAPPER_RE = re.compile(r"</(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
-_ESCAPED_WRAPPER_RE = re.compile(r"<\\/(\s*untrusted_skill_content\b[^>]*>)", re.IGNORECASE)
+_CLOSING_WRAPPER_RE = re.compile(r"</(\s*untrusted_skill_content\b)", re.IGNORECASE)
+_ESCAPED_WRAPPER_RE = re.compile(r"<\\/(\s*untrusted_skill_content\b)", re.IGNORECASE)
 _VALID_VERDICTS: FrozenSet[str] = frozenset({"PASS", "WARN", "FAIL"})
 _VALID_SEVERITIES: FrozenSet[str] = frozenset({"HIGH", "MEDIUM", "LOW"})
 _ZERO_USAGE: Dict[str, int] = {
@@ -213,7 +215,12 @@ def _run_git_skill_cmd(
     rel = _normalize_rel_path(raw_dir).rstrip("/")
     if not rel or rel.startswith(("/", "-")) or ".." in PurePosixPath(rel).parts:
         return None, ref, rel, f"invalid skill relative path '{skill_rel_dir}'"
-    runner = git_fn or (lambda args, cwd: subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=60, check=False))
+    runner = git_fn or (
+        lambda args, cwd: subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", *args],
+            cwd=cwd, capture_output=True, timeout=60, check=False,
+        )
+    )
     try:
         res = runner(["--literal-pathspecs", *subcmd, ref, "--", rel], os.path.abspath(repo_root or REPO_ROOT))
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -414,11 +421,12 @@ def get_access_token(
             tok = str(json.loads(resp.read().decode("utf-8")).get("access_token") or "").strip()
         if tok:
             return tok
-    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, socket.timeout, OSError, ValueError):
         pass
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
     try:
         proc = subprocess.run(
-            ["gcloud", "auth", "application-default", "print-access-token"],
+            [gcloud_bin, "auth", "application-default", "print-access-token"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -504,12 +512,14 @@ def call_vertex_generate_content(
                 err_body = _decode_err_snippet(e.read(), limit=200)
             except Exception:  # noqa: BLE001
                 pass
+            finally:
+                e.close()
             last_err = f"Vertex AI HTTP {e.code}" + (f": {err_body}" if err_body else "")
             if attempt == 0 and e.code in SEMANTIC_AUDIT_TRANSIENT_HTTP_CODES:
                 sleep_fn(SEMANTIC_AUDIT_TRANSIENT_BACKOFF_S)
                 continue
             return None, dict(_ZERO_USAGE), last_err
-        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, socket.timeout, ConnectionError) as e:
             if attempt == 0:
                 sleep_fn(SEMANTIC_AUDIT_TRANSIENT_BACKOFF_S)
                 continue

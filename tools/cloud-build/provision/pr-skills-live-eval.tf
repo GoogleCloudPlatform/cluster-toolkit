@@ -142,9 +142,10 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
     timeout     = "900s"
 
     substitutions = {
-      _TRUSTED_BRANCH = "develop"
-      _AUDIT_MODEL    = "gemini-3.1-pro-preview"
-      _AUDIT_LOCATION = "global"
+      _TRUSTED_BRANCH    = "develop"
+      _AUDIT_MODEL       = "gemini-3.1-pro-preview"
+      _AUDIT_LOCATION    = "global"
+      _AUDIT_CONCURRENCY = "4"
     }
 
     options {
@@ -162,6 +163,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
         "_TRUSTED_BRANCH=$_TRUSTED_BRANCH",
         "_AUDIT_MODEL=$_AUDIT_MODEL",
         "_AUDIT_LOCATION=$_AUDIT_LOCATION",
+        "_AUDIT_CONCURRENCY=$_AUDIT_CONCURRENCY",
       ]
       script = <<-EOT
         #!/usr/bin/env bash
@@ -200,6 +202,7 @@ resource "google_cloudbuild_trigger" "pr_skills_safety_audit" {
           --changed-from "origin/$${TARGET_BASE}" \
           --semantic-audit-only \
           --project "$PROJECT_ID" \
+          --concurrency "$${_AUDIT_CONCURRENCY:-4}" \
           --audit-model "$${_AUDIT_MODEL}" \
           --audit-location "$${_AUDIT_LOCATION}"
       EOT
