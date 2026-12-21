@@ -196,6 +196,7 @@ class _Network:
 
     def __init__(self, cloud_state, *subnets, is_managed=True, pk=7):
         self.pk = self.id = pk
+        self.name = "net"
         self.stored = cloud_state
         self.cloud_state = cloud_state
         self.is_managed = is_managed
@@ -332,6 +333,28 @@ class ClaimTests(unittest.TestCase):
                                           return_value="legacy"):
                     self.assertIsNone(asyncio.run(view.get_orm(vpc.pk)))
                 self.assertEqual(vpc.stored, "m")
+
+
+class UpdateViewTests(unittest.TestCase):
+
+    def test_editing_a_managed_network_keeps_its_subnets(self):
+        # The form's subnet choices are an imported network's; a managed
+        # network has none selected, which must not delete its subnets.
+        for state in ("nm", "m", "um"):
+            with self.subTest(state=state):
+                sn = _subnet("sa", "m", "net-sa")
+                sn.delete = mock.MagicMock()
+                vpc = _Network(state, sn)
+                form = types.SimpleNamespace(
+                    save=lambda commit=True, v=vpc: v,
+                    cleaned_data={"subnets": []},
+                )
+                view = vpc_views.VPCUpdateView()
+                view.request = object()
+                view.kwargs = {"pk": vpc.pk}
+                with mock.patch.object(vpc_views, "VirtualNetwork", vpc):
+                    view.form_valid(form)
+                sn.delete.assert_not_called()
 
 
 class DeleteViewTests(unittest.TestCase):

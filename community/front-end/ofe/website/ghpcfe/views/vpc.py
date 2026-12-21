@@ -341,6 +341,11 @@ class VPCUpdateView(SuperUserRequiredMixin, UpdateView):
     def form_valid(self, form):
         self.object = form.save(commit=False)
         self.object.save()
+        if self.object.is_managed:
+            # The subnet choices below are an imported network's. A managed
+            # network's subnets are edited with Edit Subnets; matching them
+            # here would delete every one.
+            return HttpResponseRedirect(self.get_success_url())
 
         form_subnets = form.cleaned_data["subnets"]
 
