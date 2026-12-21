@@ -1127,14 +1127,6 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
-        self.fields["name"].validators = [
-            *self.fields["name"].validators,
-            RFC1035Validator(
-                40,
-                "Filesystem Name must be RFC1035 Compliant (lower case, "
-                "alphanumeric and hyphens only)",
-            ),
-        ]
 
         creds = self._get_creds(kwargs)
         self.fields["vpc"].queryset = VirtualNetwork.objects.filter(
