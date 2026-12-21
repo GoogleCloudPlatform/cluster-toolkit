@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 OFE_DIR = Path(__file__).resolve().parents[3]
 CLUSTER_MANAGER = OFE_DIR / "website" / "ghpcfe" / "cluster_manager"
 C2_DAEMON_PATH = (
@@ -2037,14 +2039,103 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
         # Bootstrap startup scripts must use mktemp -d + gcloud storage cp
         # with generous retry window (seq 1 120 = 10 min) so post-apply IAM
-        # propagation never times out.
+        # propagation never times out, and shell $(...) substitutions must be
+        # escaped as \$(...) so gcluster passes them through literally.
         self.assertIn("login_startup_scripts_timeout: 1200", text)
         for tpl in (text, part_text):
-            self.assertIn("for i in $(seq 1 120); do", tpl)
-            self.assertIn("tmp_dir=$(mktemp -d)", tpl)
+            self.assertIn(r"for _ in \$(seq 1 120); do", tpl)
+            self.assertIn(r"tmp_dir=\$(mktemp -d) || exit 1", tpl)
             self.assertIn("gcloud storage cp", tpl)
             self.assertNotIn("gcloud storage cat", tpl)
             self.assertNotIn("/tmp/bootstrap_", tpl)
+
+    def test_blueprint_templates_escape_shell_substitutions(self):
+        # gcluster treats every unescaped $(...) inside blueprint YAML scalars
+        # as a blueprint reference ($(vars.x) or $(module_id.output)).
+        blueprint_dir = CLUSTER_CONFIG_TEMPLATE.parent
+        template_paths = sorted(blueprint_dir.glob("*.yaml.j2"))
+        template_names = {p.name for p in template_paths}
+        self.assertIn("cluster_config.yaml.j2", template_names)
+        self.assertIn("partition_config.yaml.j2", template_names)
+
+        opener_re = re.compile(r"(\\*)\$\(")
+        valid_ref_re = re.compile(
+            r"^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+\)"
+        )
+
+        def _assert_escaped_scalars(text, source_label):
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                for m in opener_re.finditer(line):
+                    if len(m.group(1)) % 2 != 0:
+                        continue
+                    self.assertRegex(
+                        line[m.end() :],
+                        valid_ref_re,
+                        f"{source_label}:{lineno} has unescaped non-reference $(...): {line.strip()}",
+                    )
+
+        inner_if_re = re.compile(
+            r"\{% if\b(?:(?!\{% if\b).)*?\{% endif %\}", re.DOTALL
+        )
+        inner_for_re = re.compile(
+            r"\{% for\b(?:(?!\{% for\b).)*?\{% endfor %\}", re.DOTALL
+        )
+
+        def _render_for_yaml(tpl_text):
+            rendered = re.sub(
+                r"\{% comment %\}.*?\{% endcomment %\}",
+                "",
+                tpl_text,
+                flags=re.DOTALL,
+            )
+            while inner_if_re.search(rendered) or inner_for_re.search(rendered):
+                rendered = inner_if_re.sub("", rendered)
+                rendered = inner_for_re.sub("", rendered)
+            rendered = re.sub(
+                r"^[ \t]*\{\{[^}]+\}\}[ \t]*$", "", rendered, flags=re.MULTILINE
+            )
+            return re.sub(r"\{\{[^}]+\}\}", "placeholder", rendered)
+
+        def _walk_strings(node):
+            if isinstance(node, str):
+                yield node
+            elif isinstance(node, list):
+                for item in node:
+                    yield from _walk_strings(item)
+            elif isinstance(node, dict):
+                for val in node.values():
+                    yield from _walk_strings(val)
+
+        parsed_docs = {}
+        for path in template_paths:
+            raw_text = path.read_text(encoding="utf-8")
+            _assert_escaped_scalars(raw_text, path.name)
+            doc = yaml.safe_load(_render_for_yaml(raw_text))
+            self.assertIsNotNone(doc, f"{path.name} rendered to empty YAML")
+            for scalar in _walk_strings(doc):
+                _assert_escaped_scalars(scalar, f"{path.name}(yaml)")
+            parsed_docs[path.name] = doc
+
+        nodeset = next(
+            m
+            for m in parsed_docs["partition_config.yaml.j2"]
+            if m["id"].endswith("-nodeset")
+        )
+        compute_script = nodeset["settings"]["startup_script"]
+        self.assertIn(r"tmp_dir=\$(mktemp -d) || exit 1", compute_script)
+        self.assertIn(r"for _ in \$(seq 1 120); do", compute_script)
+
+        controller = next(
+            m
+            for m in parsed_docs["cluster_config.yaml.j2"]["deployment_groups"][
+                0
+            ]["modules"]
+            if m["id"] == "slurm_controller"
+        )
+        for key in ("controller_startup_script", "login_startup_script"):
+            script = controller["settings"][key]
+            self.assertIn(r"tmp_dir=\$(mktemp -d) || exit 1", script)
+            self.assertIn(r"for _ in \$(seq 1 120); do", script)
 
     def test_login_sa_suffix_fits_gcp_30_char_limit(self):
         # Cluster.name max_length=17 + '-' + 8 hex chars = 26 chars max cloud_id.
@@ -2428,12 +2519,10 @@ class ServiceAccountSeparationTests(unittest.TestCase):
             / "tasks"
             / "main.yaml"
         ).read_text(encoding="utf-8")
-        import yaml as _yaml  # pylint: disable=import-outside-toplevel
-
         def _file_tasks_by_path(yaml_text):
             return {
                 args["path"]: args
-                for task in _yaml.safe_load(yaml_text)
+                for task in yaml.safe_load(yaml_text)
                 for args in (
                     task.get("ansible.builtin.file") or task.get("file"),
                 )
@@ -2522,7 +2611,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         # would dirty git-tracked file modes) and share is never recursively
         # chowned to root (avoiding flip-flop with share/spack/modules).
         ghpcfe_loops = []
-        for task in _yaml.safe_load(spack_tasks):
+        for task in yaml.safe_load(spack_tasks):
             file_args = task.get("ansible.builtin.file") or task.get("file")
             cmd_args = task.get("ansible.builtin.command") or task.get(
                 "command"
@@ -2560,7 +2649,7 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("SPACK_USER_CACHE_PATH: /root/.spack-cache", spack_setup_tasks)
         self.assertIn("SPACK_USER_CONFIG_PATH: /root/.spack-config", spack_setup_tasks)
         recursive_setup_tasks = 0
-        for task in _yaml.safe_load(spack_setup_tasks):
+        for task in yaml.safe_load(spack_setup_tasks):
             file_args = task.get("ansible.builtin.file") or task.get("file")
             if isinstance(file_args, dict) and file_args.get("recurse"):
                 recursive_setup_tasks += 1
