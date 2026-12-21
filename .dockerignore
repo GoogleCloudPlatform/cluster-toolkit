@@ -1,0 +1,5 @@
+.git
+**/.terraform
+**/.terraform/**
+gcluster
+ghpc
