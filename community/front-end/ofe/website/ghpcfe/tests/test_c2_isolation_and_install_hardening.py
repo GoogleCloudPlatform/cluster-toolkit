@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 OFE_DIR = Path(__file__).resolve().parents[3]
 CLUSTER_MANAGER = OFE_DIR / "website" / "ghpcfe" / "cluster_manager"
 C2_DAEMON_PATH = (
@@ -2037,14 +2039,95 @@ class ServiceAccountSeparationTests(unittest.TestCase):
 
         # Bootstrap startup scripts must use mktemp -d + gcloud storage cp
         # with generous retry window (seq 1 120 = 10 min) so post-apply IAM
-        # propagation never times out.
+        # propagation never times out, and shell $(...) substitutions must be
+        # escaped as \$(...) so gcluster passes them through literally.
         self.assertIn("login_startup_scripts_timeout: 1200", text)
         for tpl in (text, part_text):
-            self.assertIn("for i in $(seq 1 120); do", tpl)
-            self.assertIn("tmp_dir=$(mktemp -d)", tpl)
+            self.assertIn(r"for i in \$(seq 1 120); do", tpl)
+            self.assertIn(r"tmp_dir=\$(mktemp -d)", tpl)
+            self.assertNotIn("for i in $(seq", tpl)
+            self.assertNotIn("tmp_dir=$(mktemp", tpl)
             self.assertIn("gcloud storage cp", tpl)
             self.assertNotIn("gcloud storage cat", tpl)
             self.assertNotIn("/tmp/bootstrap_", tpl)
+
+    def test_blueprint_templates_escape_shell_substitutions(self):
+        # gcluster treats every unescaped $(...) inside blueprint YAML scalars
+        # as a blueprint reference ($(vars.x) or $(module_id.output)).
+        blueprint_dir = CLUSTER_CONFIG_TEMPLATE.parent
+        template_paths = sorted(blueprint_dir.glob("*.yaml.j2"))
+        template_names = {p.name for p in template_paths}
+        self.assertIn("cluster_config.yaml.j2", template_names)
+        self.assertIn("partition_config.yaml.j2", template_names)
+
+        opener_re = re.compile(r"(\\*)\$\(")
+        valid_ref_re = re.compile(
+            r"^[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]*\)"
+        )
+        for path in template_paths:
+            for lineno, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), start=1
+            ):
+                for m in opener_re.finditer(line):
+                    if len(m.group(1)) % 2 != 0:
+                        continue
+                    self.assertRegex(
+                        line[m.end() :],
+                        valid_ref_re,
+                        f"{path.name}:{lineno} has unescaped non-reference $(...): {line.strip()}",
+                    )
+
+        # Verify YAML decoding of startup script block scalars preserves the
+        # single backslash before $( so gcluster sees \$(...) after YAML load.
+        inner_if_re = re.compile(
+            r"\{% if\b(?:(?!\{% if\b).)*?\{% endif %\}", re.DOTALL
+        )
+
+        def _render_for_yaml(tpl_text, raw_replacements):
+            rendered = re.sub(
+                r"\{% comment %\}.*?\{% endcomment %\}",
+                "",
+                tpl_text,
+                flags=re.DOTALL,
+            )
+            while inner_if_re.search(rendered):
+                rendered = inner_if_re.sub("", rendered)
+            for placeholder, value in raw_replacements.items():
+                rendered = rendered.replace(placeholder, value)
+            return re.sub(r"\{\{[^}]+\}\}", "placeholder", rendered)
+
+        rendered_part = _render_for_yaml(
+            PARTITION_CONFIG_TEMPLATE.read_text(encoding="utf-8"),
+            {"{{ uses_str }}": "  - hpc_network"},
+        )
+        part_modules = yaml.safe_load(rendered_part)
+        nodeset = next(m for m in part_modules if m["id"].endswith("-nodeset"))
+        compute_script = nodeset["settings"]["startup_script"]
+        self.assertIn(r"tmp_dir=\$(mktemp -d)", compute_script)
+        self.assertIn(r"for i in \$(seq 1 120); do", compute_script)
+
+        rendered_cluster = _render_for_yaml(
+            CLUSTER_CONFIG_TEMPLATE.read_text(encoding="utf-8"),
+            {
+                "{{ artifact_registry_yaml | safe }}": "",
+                "{{ filesystems_yaml | safe }}": "",
+                "{{ partitions_yaml | safe }}": "",
+                "{{ cloudsql_yaml | safe }}": "",
+                "{{ controller_image_yaml | safe }}": "",
+                "{{ controller_uses | safe }}": "",
+                "{{ login_image_yaml | safe }}": "",
+            },
+        )
+        cluster_doc = yaml.safe_load(rendered_cluster)
+        controller = next(
+            m
+            for m in cluster_doc["deployment_groups"][0]["modules"]
+            if m["id"] == "slurm_controller"
+        )
+        for key in ("controller_startup_script", "login_startup_script"):
+            script = controller["settings"][key]
+            self.assertIn(r"tmp_dir=\$(mktemp -d)", script)
+            self.assertIn(r"for i in \$(seq 1 120); do", script)
 
     def test_login_sa_suffix_fits_gcp_30_char_limit(self):
         # Cluster.name max_length=17 + '-' + 8 hex chars = 26 chars max cloud_id.
