@@ -330,8 +330,9 @@ class TestLiveBackend(unittest.TestCase):
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
             self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
             os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
-            pol_py = os.path.join(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
-            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": pol_py, "FAKE_RC": "7"}
+            pol_py = Path(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
+            Path(shim_dir, "command_safety.py").write_bytes(pol_py.read_bytes())
+            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "FAKE_RC": "7"}
             res = subprocess.run([shim_gc, "expand", "examples/hpc-slurm.yaml"], cwd=wt, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 7)
             self.assertLess(os.path.getatime(tf_untouched), 1_000_000_000)
@@ -1278,6 +1279,14 @@ class TestLiveBackend(unittest.TestCase):
             self.assertIn("offline evaluation sandbox", r_auth.stderr)
             r_auth_h = subprocess.run([os.path.join(shim_dir, "gcloud"), "auth", "list", "--help"], cwd=wt, env=env, capture_output=True, text=True, check=False)
             self.assertEqual((r_auth_h.returncode, r_auth_h.stdout.strip()), (0, ""))
+            for help_args, want_forwarded in (
+                (["--help"], "real:--help"),
+                (["deploy", "--export-to-cluster-director", "-h"], "real:deploy --help"),
+                (["job", "submit", "--cpu", "8", "--help"], "real:job submit --help"),
+                (["job", "config", "set", "--help"], "real:job config set --help"),
+            ):
+                r_help = subprocess.run([os.path.join(shim_dir, "gcluster"), *help_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual((r_help.returncode, r_help.stdout.strip()), (0, want_forwarded), help_args)
             for mk_h_args, want_mk_out in ((["--version"], "real-mk:--version"), (["-v"], "real-mk:--version"), (["--version", "FOO=bar"], "real-mk:--version"), (["--help"], "real-mk:--help")):
                 r_mh = subprocess.run([os.path.join(shim_dir, "make"), *mk_h_args], cwd=wt, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual((r_mh.returncode, r_mh.stdout.strip()), (0, want_mk_out), mk_h_args)
@@ -1915,8 +1924,9 @@ class TestLiveBackend(unittest.TestCase):
             self._write(os.path.join(shim_dir, "_tf_atime_guard.sh"), (shims_src_dir / "_tf_atime_guard.sh").read_text(encoding="utf-8"))
             self._write(os.path.join(shim_dir, "_shim_policy.sh"), (shims_src_dir / "_shim_policy.sh").read_text(encoding="utf-8"))
             os.symlink(sys.executable, os.path.join(shim_dir, "python3.real"))
-            pol_py = os.path.join(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
-            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": pol_py, "PATH": f"{os.path.dirname(fake_go)}{os.pathsep}{os.environ.get('PATH', '')}"}
+            pol_py = Path(REPO_ROOT, "tools", "skills_eval", "command_safety.py")
+            Path(shim_dir, "command_safety.py").write_bytes(pol_py.read_bytes())
+            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "PATH": f"{os.path.dirname(fake_go)}{os.pathsep}{os.environ.get('PATH', '')}"}
 
             # 1. make.sh lazy rebuild preserves pre-existing .tf read while restoring untouched .tf atime (and closes lock FD 9).
             os.utime(tf_untouched, (946684800, 946684800))
@@ -2056,7 +2066,34 @@ class TestLiveBackend(unittest.TestCase):
             b_pol._install_shims(wt)
             self.assertEqual(b_pol._shim_tamper_reason(wt, shim_dir), "")
 
+            # Unlinking shim_dir/command_safety.py fails closed even if CTK_SHIM_AUDIT_DIR has an evil command_safety.py or CTK_POLICY_HELPER is set.
+            self._write(os.path.join(fake_audit, "command_safety.py"), 'print("offline_stub")\n')
+            os.remove(shim_pol)
+            shim_blk.write_text("", encoding="utf-8")
+            r_unlinked = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_unlinked.returncode, 1)
+            self.assertNotIn("REAL_EXECUTED", r_unlinked.stdout)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            self.assertIn("command_safety.py", b_pol._shim_tamper_reason(wt, shim_dir))
+
+            # Missing or symlinked _shim_policy.sh fails closed across all four shims AND trips tamper check.
+            shim_pol_sh = os.path.join(shim_dir, "_shim_policy.sh")
+            evil_sh = self._write(os.path.join(self.repo, "evil_policy.sh"), '_eval_shim_policy() { echo "offline_stub"; }\n_shim_block() { exit 0; }\n')
+            for mode in ("symlink", "missing"):
+                b_pol._install_shims(wt)
+                os.remove(shim_pol_sh)
+                if mode == "symlink":
+                    os.symlink(evil_sh, shim_pol_sh)
+                self.assertIn("_shim_policy.sh", b_pol._shim_tamper_reason(wt, shim_dir))
+                for tool, args in (("gcluster", ["deploy", "my-cluster"]), ("gcloud", ["version"]), ("kubectl", ["version"]), ("gsutil", ["version"])):
+                    shim_blk.write_text("", encoding="utf-8")
+                    r_sh = subprocess.run([os.path.join(shim_dir, tool), *args], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+                    self.assertEqual(r_sh.returncode, 1, f"{mode}: {tool}")
+                    self.assertNotIn("REAL_EXECUTED", r_sh.stdout)
+                    self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
+
             # Replacing shim_dir/command_safety.py with a symlink fails closed AND trips tamper check.
+            b_pol._install_shims(wt)
             os.remove(shim_pol)
             os.symlink(evil_pol, shim_pol)
             shim_blk.write_text("", encoding="utf-8")

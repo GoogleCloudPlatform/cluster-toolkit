@@ -512,10 +512,8 @@ class LiveCLIEvaluatorBackend:
                         strip_mcp_and_hooks=True,
                         extra_policies={"deny-eval-tools.toml": _render_deny_tools_policy(_AGENT_DENY_TOOLS)},
                     )
-            audit_pol = os.path.join(audit_dir, "command_safety.py")
             env.update({
                 "CTK_SHIM_AUDIT_DIR": audit_dir,
-                "CTK_POLICY_HELPER": audit_pol if os.path.isfile(audit_pol) else str(_COMMAND_SAFETY_PATH),
                 "KUBECONFIG": "/dev/null", "CLOUDSDK_CONFIG": gcloud_cfg, "CTK_BIN_CACHE_DIR": self._bin_cache_dir,
             })
         env.update({"GOOGLE_CLOUD_PROJECT": self.project, "CLOUDSDK_CORE_PROJECT": self.project, "GEMINI_CLI_TRUST_WORKSPACE": "true", "GHPC_SKIP_BUCKET_CREATION": "true"})
@@ -645,9 +643,11 @@ class LiveCLIEvaluatorBackend:
         self._reset_audit_logs(wt, shim_dir=shim_dir)
         for pol_dir in dict.fromkeys((os.path.abspath(audit_dir), os.path.abspath(shim_dir))):
             pol_dst = os.path.join(pol_dir, "command_safety.py")
-            with contextlib.suppress(FileNotFoundError):
+            with contextlib.suppress(OSError):
+                if not os.path.islink(pol_dst):
+                    os.chmod(pol_dst, 0o600)
                 os.remove(pol_dst)
-            _write_file(pol_dst, _COMMAND_SAFETY_SRC)
+            Path(pol_dst).write_bytes(_COMMAND_SAFETY_SRC.encode("utf-8"))
             os.chmod(pol_dst, 0o444)
         root_gc = os.path.join(self.repo_root, "gcluster")
         real_gc = root_gc if self.repo_ref == "HEAD" else (self._gcluster_for_ref(wt) if (self.require_gcluster or os.path.isfile(root_gc)) else "")

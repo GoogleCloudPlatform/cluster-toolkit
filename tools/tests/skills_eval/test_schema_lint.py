@@ -231,11 +231,10 @@ class TestSchemaLint(unittest.TestCase):
         self.assertEqual((len([c for c in self.calls if c[0][0] == "gemini"]), b_ng.hard_failures("c_skip_exp")), (1, []))
 
     def test_allowed_tools_parsing_and_comma_rules(self):
-        # Comma + whitespace splits multi-command Bash(...) cleanly.
-        ok_res = lint_skill(self._create_skill("ok-comma", "name: ok-comma\ndescription: d\nstatus: stable\nallowed-tools: \"Bash(kubectl get pods, sinfo:*)\""))
+        # Space-separated Bash(...) entries pass; commas (inside or between Bash(...)), malformed parens, and non-Bash tools are rejected.
+        ok_res = lint_skill(self._create_skill("ok-space", 'name: ok-space\ndescription: d\nstatus: stable\nallowed-tools: "Bash(kubectl get pods) Bash(sinfo:*)"'))
         self.assertTrue(ok_res.passed, ok_res.message)
 
-        # Bare commas without whitespace, malformed parens, empty segments, and non-Bash tools are rejected.
         for label, fm_tools in (
             ("empty_str", 'allowed-tools: ""'),
             ("empty_list", "allowed-tools: []"),
@@ -246,6 +245,8 @@ class TestSchemaLint(unittest.TestCase):
             ("nested_paren", 'allowed-tools: "Bash(kubectl (get))"'),
             ("trailing_junk", 'allowed-tools: "Bash(kubectl get)foo"'),
             ("leading_paren", 'allowed-tools: "(Bash(kubectl get))"'),
+            ("comma_inside_bash", 'allowed-tools: "Bash(kubectl get pods, sinfo:*)"'),
+            ("top_level_comma", 'allowed-tools: "Bash(kubectl get:*), Bash(kubectl describe:*)"'),
             ("trailing_comma_sp", 'allowed-tools: "Bash(kubectl get pods, )"'),
             ("leading_comma", 'allowed-tools: "Bash(, kubectl get pods)"'),
             ("bare_trailing_comma", 'allowed-tools: "Bash(kubectl get pods,)"'),
@@ -258,6 +259,8 @@ class TestSchemaLint(unittest.TestCase):
             res = lint_skill(self._create_skill(sname, f"name: {sname}\ndescription: d\nstatus: stable\n{fm_tools}"))
             self.assertFalse(res.passed, f"{label} should have failed lint")
             self.assertIn("allowed-tools", res.message, f"{label}: {res.message}")
+            if label == "top_level_comma":
+                self.assertIn("Top-level ','", res.message)
 
 
 if __name__ == "__main__":

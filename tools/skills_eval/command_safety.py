@@ -118,9 +118,9 @@ def _parse_flat_bash_declaration(decl: str) -> Tuple[Optional[List[str]], bool, 
     err = next((msg for cond, msg in (
         (not inner.strip(), "Empty 'Bash()' declaration is not permitted in allowed-tools."),
         ("," in inner, f"Bare ',' is not permitted in allowed-tools declaration '{raw}'; list separate 'Bash(...)' entries instead of comma-joined arguments."),
-        (any(ord(ch) >= 127 for ch in inner), f"Non-ASCII character is not permitted in allowed-tools declaration '{raw}'; use plain ASCII spaces and quotes."),
+        (any(ord(ch) >= 127 for ch in inner), f"Non-ASCII character is not permitted in allowed-tools declaration '{raw}'; use plain unquoted ASCII tokens separated by spaces."),
         (any(ch in _SHELL_META_CHARS or ord(ch) < 32 for ch in inner), f"Disallowed shell metacharacter or control character in allowed-tools declaration '{raw}'."),
-        (bad_wc is not None, f"Wildcard character '{bad_wc}' is only permitted as a trailing ':*' in allowed-tools declaration '{raw}'."),
+        (bad_wc is not None, f"Wildcard character '{bad_wc}' is not permitted in allowed-tools declaration '{raw}'; only a trailing ':*' wildcard is allowed."),
         (not tokens, f"Empty command prefix in allowed-tools declaration '{raw}'."),
         (bool(tokens) and not (tokens[0] in ("./gcluster", "./ghpc") or _SAFE_BINARY_RE.match(tokens[0])), f"Invalid binary or path '{tokens[0] if tokens else ''}' in allowed-tools declaration '{raw}'."),
         (not exact_ver and any(t.startswith("-") for t in tokens), f"Flags are not permitted in allowed-tools declaration '{raw}' (except exact 'gcluster --version')."),
@@ -130,14 +130,16 @@ def _parse_flat_bash_declaration(decl: str) -> Tuple[Optional[List[str]], bool, 
 
 def _validate_core_helper_script(tokens: List[str], skill_path: Optional[str], decl: str) -> Tuple[bool, str]:
     want_ext = ".py" if tokens[0] == "python3" else ".sh"
-    prefix = f"skills/{os.path.basename(os.path.normpath(skill_path))}/scripts/" if skill_path else ""
-    rel = tokens[1][len(prefix):] if len(tokens) == 2 and prefix and tokens[1].startswith(prefix) else ""
+    skill_name = os.path.basename(os.path.abspath(skill_path)) if skill_path else ""
+    prefixes = tuple(f"{root}/{skill_name}/scripts/" for root in ("skills", ".agents/skills", ".claude/skills")) if skill_name else ()
+    matched_prefix = next((p for p in prefixes if len(tokens) == 2 and tokens[1].startswith(p)), "")
+    rel = tokens[1][len(matched_prefix):] if matched_prefix else ""
     parts, scripts_dir = (rel.split("/") if rel else []), os.path.join(skill_path or "", "scripts")
     bad = next((msg for cond, msg in (
         (len(tokens) != 2, f"Disallowed interpreter invocation '{decl}'. Only read-only commands or path-scoped core helper scripts are permitted."),
         (len(tokens) == 2 and not tokens[1].endswith(want_ext), f"Core helper script '{decl}' must point to a '{want_ext}' file under skills/<skill-name>/scripts/."),
         (not skill_path, f"Cannot verify core helper script '{decl}' without skill_path."),
-        (bool(prefix) and len(tokens) == 2 and not tokens[1].startswith(prefix), f"Core helper script '{decl}' must stay inside '{prefix}'."),
+        (bool(prefixes) and len(tokens) == 2 and not matched_prefix, f"Core helper script '{decl}' must stay inside '{prefixes[0]}' (or '.agents/skills/' / '.claude/skills/' equivalents)."),
         (not rel or rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or not _SAFE_RELPATH_RE.match(rel), f"Invalid relative script path in '{decl}'."),
         (not os.path.isdir(scripts_dir) or os.path.islink(scripts_dir), f"Helper scripts directory missing or symlinked for '{decl}'."),
     ) if cond), None)

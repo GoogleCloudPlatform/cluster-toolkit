@@ -291,26 +291,17 @@ def _parse_allowed_tools(raw_tools: Any) -> Tuple[List[str], Optional[str]]:
         while pos < len(s):
             m = _TOOL_TOKEN_RE.match(s, pos)
             if not m:
+                if re.match(r"\s*[^\s()]+(?:\([^()]*\))?\s*,", s[pos:]):
+                    return [], f"Top-level ',' delimiter is not permitted in allowed-tools ('{s[pos:]}'); separate 'Bash(...)' entries with spaces or use a YAML list."
                 return [], f"Malformed entry or unbalanced parentheses in allowed-tools: '{s[pos:]}'."
             entry, pos = m.group(1), m.end()
-            if not (entry.startswith("Bash(") and entry.endswith(")")):
-                decls.append(entry)
-                continue
-            inner = entry[5:-1].strip()
-            if not inner:
-                return [], "Empty 'Bash()' declaration is not permitted in allowed-tools."
-            if inner.startswith(",") or inner.endswith(","):
-                return [], f"Malformed leading or trailing comma in allowed-tools entry '{entry}'."
-            parts = re.split(r",\s+", inner)
-            if any(not p.strip() or p.strip().startswith(",") or p.strip().endswith(",") for p in parts):
-                return [], f"Empty comma-separated segment in allowed-tools entry '{entry}'."
-            decls.extend(f"Bash({p.strip()})" for p in parts)
+            decls.append(entry)
     return decls, None
 
 
 def lint_skill(skill_path: str, eval_file: Optional[str] = None) -> LintResult:
     """Validate skill against Cluster Toolkit specifications and invariants."""
-    skill_name, skill_md_path = os.path.basename(os.path.normpath(skill_path)), os.path.join(skill_path, "SKILL.md")
+    skill_name, skill_md_path = os.path.basename(os.path.abspath(skill_path)), os.path.join(skill_path, "SKILL.md")
     if not os.path.isfile(skill_md_path):
         return LintResult(skill_name, False, f"Missing SKILL.md in {skill_path}. Create {skill_name}/SKILL.md with valid YAML frontmatter on Line 1.")
     try:

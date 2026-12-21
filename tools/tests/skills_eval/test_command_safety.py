@@ -160,8 +160,12 @@ class TestCommandSafety(unittest.TestCase):
         os.symlink(outside, sym_script)
 
         self.assertTrue(validate_tool_declaration("Bash(python3 skills/my-core/scripts/parse.py:*)", is_community=False, skill_path=core_skill)[0])
+        self.assertTrue(validate_tool_declaration("Bash(python3 .agents/skills/my-core/scripts/parse.py:*)", is_community=False, skill_path=core_skill)[0])
+        self.assertTrue(validate_tool_declaration("Bash(python3 .claude/skills/my-core/scripts/parse.py:*)", is_community=False, skill_path=core_skill)[0])
         self.assertTrue(validate_tool_declaration("Bash(bash skills/my-core/scripts/sub/check.sh)", is_community=False, skill_path=core_skill)[0])
         self.assertFalse(validate_tool_declaration("Bash(python3 skills/my-core/scripts/parse.py:*)", is_community=True, skill_path=core_skill)[0])
+        self.assertFalse(validate_tool_declaration("Bash(python3 .agents/skills/my-core/scripts/parse.py:*)", is_community=True, skill_path=core_skill)[0])
+        self.assertFalse(validate_tool_declaration("Bash(python3 .claude/skills/my-core/scripts/parse.py:*)", is_community=True, skill_path=core_skill)[0])
         for bad_script in (
             "Bash(python3 skills/my-core/scripts/link.py:*)",
             "Bash(python3 skills/my-core/scripts/missing.py:*)",
@@ -400,7 +404,7 @@ class TestCommandSafety(unittest.TestCase):
         self.assertFalse(ok_ascii)
         self.assertIn("Non-ASCII", msg_ascii)
 
-        # Thin Bash shims fail closed when CTK_POLICY_HELPER points to a missing file (even with python3.real + _shim_policy.sh present).
+        # Thin Bash shims fail closed when shim_dir/command_safety.py is missing (even with python3.real + _shim_policy.sh present and a valid 'version' subcommand).
         audit_dir = os.path.join(self.tmp_dir, "audit")
         shim_dir = os.path.join(self.tmp_dir, ".live-shims")
         os.makedirs(audit_dir, exist_ok=True)
@@ -414,10 +418,10 @@ class TestCommandSafety(unittest.TestCase):
             os.chmod(shim_p, 0o755)
             blk_p = Path(audit_dir, "blocked.log")
             blk_p.write_text("", encoding="utf-8")
-            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir, "CTK_POLICY_HELPER": "/nonexistent/policy.py"}
-            r = subprocess.run([shim_p, "--version"], env=env, capture_output=True, text=True, check=False)
+            env = {**os.environ, "CTK_SHIM_AUDIT_DIR": audit_dir}
+            r = subprocess.run([shim_p, "version"], env=env, capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 1, tool)
-            self.assertIn(f"{tool} --version", blk_p.read_text(encoding="utf-8"), tool)
+            self.assertIn(f"{tool} version", blk_p.read_text(encoding="utf-8"), tool)
 
 
 if __name__ == "__main__":

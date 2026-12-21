@@ -27,15 +27,8 @@ _shim_block() {
 _eval_shim_policy() {
 	local tool="$1" shim_dir="$2" audit_dir="$3" msg="$4"
 	shift 4
-	local policy="" py_bin="$shim_dir/python3.real" decision=""
-	if [ -f "$shim_dir/command_safety.py" ] || [ -L "$shim_dir/command_safety.py" ]; then
-		policy="$shim_dir/command_safety.py"
-	elif [ -f "$audit_dir/command_safety.py" ] || [ -L "$audit_dir/command_safety.py" ]; then
-		policy="$audit_dir/command_safety.py"
-	elif [ -n "${CTK_POLICY_HELPER:-}" ]; then
-		policy="$CTK_POLICY_HELPER"
-	fi
-	if [ ! -x "$py_bin" ] || [ -z "$policy" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
+	local policy="$shim_dir/command_safety.py" py_bin="$shim_dir/python3.real" decision=""
+	if [ ! -x "$py_bin" ] || [ -L "$policy" ] || [ ! -f "$policy" ] || [ ! -r "$policy" ] ||
 		! decision="$("$py_bin" -I "$policy" --shim "$tool" -- "$@")" || [ -z "$decision" ]; then
 		_shim_block "$tool" "$shim_dir" "$audit_dir" "$msg" "$@"
 	fi

@@ -27,16 +27,18 @@ facade over six modules:
 
 ## How `shims/` Gatekeepers Work
 
-During `--live` runs, `LiveCLIEvaluatorBackend` installs six Bash wrappers plus a shared helper
-(`_tf_atime_guard.sh`) from [`shims/`](shims/) across `<wt>/{gcluster,ghpc}` and
-`<wt>/.live-shims/{gcluster,ghpc,terraform,make,kubectl,gcloud,gsutil,_tf_atime_guard.sh}`
-(prepending only `.live-shims` to `PATH`, isolating `KUBECONFIG=/dev/null`, an out-of-worktree
-`CTK_SHIM_AUDIT_DIR`, and `CLOUDSDK_CONFIG` while preserving `GOOGLE_APPLICATION_CREDENTIALS`)
-alongside a read-only (`0444`) SHA-256-verified copy of [`command_safety.py`](command_safety.py).
-The thin `gcloud`, `kubectl`, `gsutil`, and `gcluster` wrappers delegate argv classification to
-`command_safety.py --shim <binary> -- "$@"`, failing closed if the helper is missing, symlinked, or
-returns non-zero, and all installed shim files and `blocked.log` are byte-verified for tamper
-detection:
+During `--live` runs, `LiveCLIEvaluatorBackend` installs six Bash wrappers plus two shared helpers
+(`_tf_atime_guard.sh` and `_shim_policy.sh`) from [`shims/`](shims/) across `<wt>/{gcluster,ghpc}`
+and `<wt>/.live-shims/{gcluster,ghpc,terraform,make,kubectl,gcloud,gsutil,_tf_atime_guard.sh,_shim_policy.sh}`,
+pins `sys.executable` at `<wt>/.live-shims/python3.real` (alongside `terraform.real` and `make.real`),
+and installs read-only (`0444`) SHA-256-verified copies of [`command_safety.py`](command_safety.py) in
+`<wt>/.live-shims/` and `$CTK_SHIM_AUDIT_DIR` (prepending only `.live-shims` to `PATH` and isolating
+`KUBECONFIG=/dev/null`, an out-of-worktree `CTK_SHIM_AUDIT_DIR`, and `CLOUDSDK_CONFIG` while preserving
+`GOOGLE_APPLICATION_CREDENTIALS`). The thin `gcloud`, `kubectl`, `gsutil`, and `gcluster` wrappers source
+`_shim_policy.sh` and invoke `.live-shims/python3.real -I .live-shims/command_safety.py --shim <binary> -- "$@"`,
+failing closed if `python3.real`, `_shim_policy.sh`, or `command_safety.py` is missing, symlinked, or returns
+non-zero, and all installed shim files, `blocked.log`, and `.live-shims/` directory entries are verified for
+tamper detection:
 
 - **Forward local read-only `gcluster` commands with `.tf` `atime` locking**: `explain`, `expand`,
   and `create` delegate to `.live-shims/gcluster.real` (lazily built via `gcluster` or `make` when
