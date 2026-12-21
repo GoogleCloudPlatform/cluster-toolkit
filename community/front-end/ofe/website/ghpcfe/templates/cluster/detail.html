@@ -288,6 +288,8 @@
 </div>
 {% endif %}
 {% endif %}
+{% load static %}
+<script src="{% static 'js/cookies.js' %}"></script>
 <script>
   function deleteCluster(clusterId) {
       // Confirm the deletion, if needed
@@ -314,13 +316,6 @@
       .catch(error => console.error('Error:', error));
 
       return false; // Prevent the default link behavior
-  }
-
-  // Function to get the CSRF token from cookies
-  function getCookie(name) {
-      const value = `; ${document.cookie}`;
-      const parts = value.split(`; ${name}=`);
-      if (parts.length === 2) return parts.pop().split(';').shift();
   }
 </script>
 
