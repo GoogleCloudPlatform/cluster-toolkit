@@ -15,6 +15,7 @@
 import asyncio
 import functools
 import logging
+import threading
 
 from asgiref.sync import sync_to_async
 from django.core import exceptions
@@ -111,6 +112,42 @@ class BackendAsyncView(generic.View):
 
     async def _cmd(self, *args, **kwargs):
         await sync_to_async(self.cmd, thread_sensitive=False)(*args, **kwargs)
+
+    @staticmethod
+    def start_background_task(user, title, cmd, *args, task_data=None, **kwargs):
+        """Create a Task record and run cmd in a background thread."""
+        logger.info("Creating task %s", title)
+        token = Token.objects.get(user=user).key
+        record = Task.objects.create(
+            owner=user, title=title, data=task_data or {}
+        )
+
+        def _runner():
+            try:
+                cmd(record.pk, token, *args, **kwargs)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception("Task %s failed.", title)
+            finally:
+                try:
+                    record.delete()
+                except Exception:  # pylint: disable=broad-except
+                    logger.exception(
+                        "Failed to delete task record %d-%s.",
+                        record.id,
+                        record.title,
+                    )
+                try:
+                    from django.db import connection  # pylint: disable=import-outside-toplevel
+
+                    connection.close()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+
+        thread = threading.Thread(
+            target=_runner, name=f"ofe-task-{record.pk}", daemon=True
+        )
+        thread.start()
+        return record
 
     async def create_task(self, title, *args, **kwargs):
         logger.info("Creating task %s", title)

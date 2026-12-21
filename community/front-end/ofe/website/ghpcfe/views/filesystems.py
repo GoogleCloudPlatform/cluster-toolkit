@@ -309,7 +309,7 @@ class BackendCreateFilesystem(BackendAsyncView):
         fs.save()
         cm_fs.create_filesystem(fs)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
@@ -332,7 +332,7 @@ class BackendUpdateFilesystem(BackendAsyncView):
     def cmd(self, unused_task_id, unused_token, fs):
         cm_fs.update_filesystem(fs)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
@@ -359,7 +359,7 @@ class BackendStartFilesystem(BackendAsyncView):
         fs.cloud_state = "m"
         fs.save()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():

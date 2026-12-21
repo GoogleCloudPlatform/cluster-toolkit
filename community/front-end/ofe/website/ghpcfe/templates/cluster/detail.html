@@ -256,13 +256,19 @@
 <div class="alert alert-info">This cluster is destroyed and its settings archived. No further change is possible.</div>
 {% endif %}
 {% if cluster.status == "e" %}
-<a href="{% url 'backend-start-cluster' object.id %}" class="btn btn-primary">Retry</a>
+<form method="post" action="{% url 'backend-start-cluster' object.id %}" class="d-inline">
+  {% csrf_token %}
+  <button type="submit" class="btn btn-primary">Retry</button>
+</form>
 {% endif %}
 {% if cluster.status == "r" or cluster.status == "i" or cluster.status == "s" or cluster.status == "e" %}
 <a href="#" class="btn btn-danger" onclick="deleteCluster({{ object.id }})">Delete</a>
 {% endif %}
 {% if object.status == "r" %}
-<a href="{% url 'backend-sync-cluster' object.id %}" class="btn btn-primary">Sync Cluster</a>
+<form method="post" action="{% url 'backend-sync-cluster' object.id %}" class="d-inline">
+  {% csrf_token %}
+  <button type="submit" class="btn btn-primary">Sync Cluster</button>
+</form>
 <a href="{% url 'application-create-spack-cluster' object.id %}" class="btn btn-primary">Install Spack Application</a>
 <a href="{% url 'application-create-install' object.id %}" class="btn btn-primary">Install Custom Application</a>
 <a href="{% url 'application-create' object.id %}" class="btn btn-primary">Add Manually-configured Application</a>

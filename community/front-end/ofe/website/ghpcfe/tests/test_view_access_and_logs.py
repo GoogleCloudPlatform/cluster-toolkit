@@ -485,7 +485,11 @@ class FilestoreAndFilesystemViewsTests(unittest.TestCase):
             f"{pkg}.views": _package(f"{pkg}.views"),
             f"{pkg}.views.asyncview": _module(
                 f"{pkg}.views.asyncview",
-                BackendAsyncView=type("BackendAsyncView", (_StubView,), {}),
+                BackendAsyncView=type(
+                    "BackendAsyncView",
+                    (_StubView,),
+                    {"start_background_task": staticmethod(mock.MagicMock())},
+                ),
             ),
             f"{pkg}.views.view_utils": _module(
                 f"{pkg}.views.view_utils",
@@ -496,6 +500,7 @@ class FilestoreAndFilesystemViewsTests(unittest.TestCase):
         fs_mod = _load_file(
             f"{pkg}.views.filesystems", VIEWS_DIR / "filesystems.py", stubs
         )
+        stubs[f"{pkg}.views.filesystems"] = fs_mod
         filestore_mod = _load_file(
             f"{pkg}.views.gcpfilestore", VIEWS_DIR / "gcpfilestore.py", stubs
         )
@@ -554,6 +559,7 @@ class FilestoreAndFilesystemViewsTests(unittest.TestCase):
             save=lambda commit=True: obj,
         )
         upd = filestore_mod.GCPFilestoreFilesystemUpdateView()
+        upd.request = types.SimpleNamespace(user="admin")
         upd.form_valid(form)
         self.assertEqual(exp.export_name, "/cleaned_share")
         self.assertTrue(exp.saved)
@@ -565,6 +571,7 @@ class FilestoreAndFilesystemViewsTests(unittest.TestCase):
             save=lambda commit=True: obj2,
         )
         create = filestore_mod.GCPFilestoreFilesystemCreateView()
+        create.request = types.SimpleNamespace(user="admin")
         create.form_valid(form2)
         self.assertEqual(self.created_exports[-1].export_name, "/created_share")
 

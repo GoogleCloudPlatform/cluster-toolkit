@@ -43,7 +43,7 @@ from django.urls import reverse
 from django.forms import inlineformset_factory
 from django.views import generic
 from django.views import View
-from django.views.generic.edit import CreateView, UpdateView, DeleteView
+from django.views.generic.edit import UpdateView, DeleteView
 from django.contrib import messages
 from ..models import (
     Application,
@@ -168,10 +168,10 @@ class ClusterDetailView(LoginRequiredMixin, generic.DetailView):
         #     ClusterInstanceType.objects.filter(cluster=self.kwargs['pk'])
         return context
 
-class ClusterCreateView(ClusterAdminRequiredMixin, CreateView):
-    """Custom CreateView for Cluster model"""
+class ClusterCreateView(ClusterAdminRequiredMixin, generic.View):
+    """Custom view to create a new Cluster record."""
 
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
         # Check if there are any credentials available
         credentials = Credential.objects.filter(owner=self.request.user)
 
@@ -179,19 +179,30 @@ class ClusterCreateView(ClusterAdminRequiredMixin, CreateView):
             # Create a new cluster with default values
             cluster = Cluster(
                 cloud_credential=credentials.first(),
-                name="cluster", 
+                name="cluster",
                 owner=request.user,
                 status="n",
                 spackdir="/opt/cluster/spack",
-                num_login_nodes=1)
+                num_login_nodes=1,
+            )
 
             cluster.save()
 
-            return redirect('backend-create-cluster', pk=cluster.pk)
+            BackendAsyncView.start_background_task(
+                request.user,
+                "Create Cluster",
+                BackendCreateCluster().cmd,
+                cluster,
+                cluster.cloud_credential.detail,
+            )
+            return redirect("cluster-update", pk=cluster.pk)
         else:
             # Redirect to the credentials creation page with a message
-            messages.error(self.request, "Please create a credential before creating a cluster.")
-            return redirect('credentials')  # Adjust to your credential creation view name
+            messages.error(
+                self.request,
+                "Please create a credential before creating a cluster.",
+            )
+            return redirect("credentials")  # Adjust to your credential creation view name
 
 class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
     """Custom UpdateView for Cluster model"""
@@ -314,13 +325,7 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
         return FormClass(instance=self.object, **kwargs)
 
     def get_success_url(self):
-        logger.info(f"Current cluster state { self.object.cloud_state }")
-        if self.object.cloud_state == "m":
-            # Perform live cluster reconfiguration
-            return reverse("backend-reconfigure-cluster", kwargs={"pk": self.object.pk})
-        elif self.object.cloud_state == "nm":
-            # Perform live cluster reconfiguration
-            return reverse("backend-start-cluster", kwargs={"pk": self.object.pk})
+        return reverse("cluster-detail", kwargs={"pk": self.object.pk})
 
     def _get_region_info(self):
         if not hasattr(self, "region_info"):
@@ -743,7 +748,24 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
                     f"({mp.export.filesystem.cloud_zone}) than the cluster!",
                 )
 
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        logger.info("Current cluster state %s", self.object.cloud_state)
+        if self.object.cloud_state == "m":
+            BackendAsyncView.start_background_task(
+                self.request.user,
+                "Live Reconfigure the Cluster",
+                BackendReconfigureCluster().cmd,
+                self.object,
+            )
+        elif self.object.cloud_state == "nm":
+            BackendAsyncView.start_background_task(
+                self.request.user,
+                "Start Cluster",
+                BackendStartCluster().cmd,
+                self.object,
+                self.object.cloud_credential.detail,
+            )
+        return response
 
 
 class ClusterDeleteView(ClusterAdminRequiredMixin, DeleteView):
@@ -1130,12 +1152,13 @@ class BackendCreateCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.prepare(creds)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(request.get_full_path)
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Create Cluster", *args)
@@ -1156,12 +1179,13 @@ class BackendReconfigureCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.reconfigure_cluster()
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(request.get_full_path)
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Live Reconfigure the Cluster", *args)
@@ -1183,12 +1207,13 @@ class BackendStartCluster(BackendAsyncView):
         ci = ClusterInfo(cluster)
         ci.start_cluster(creds)
 
-    async def get(self, request, pk):
+    async def post(self, request, pk):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(request.get_full_path)
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Start Cluster", *args)
@@ -1215,6 +1240,7 @@ class BackendDestroyCluster(BackendAsyncView):
         if not await sync_to_async(lambda: request.user.is_authenticated)():
             return redirect_to_login(request.get_full_path)
         await self.test_user_is_cluster_admin(request.user)
+        await self.test_user_access_to_cluster(request.user, pk)
 
         args = await self.get_orm(pk)
         await self.create_task("Destroy Cluster", *args)
@@ -1226,7 +1252,7 @@ class BackendDestroyCluster(BackendAsyncView):
 class BackendSyncCluster(ClusterAdminRequiredMixin, generic.View):
     """Backend handler for cluster syncing"""
 
-    def get(self, request, pk, *args, **kwargs):
+    def post(self, request, pk, *args, **kwargs):
         def response(message):
             logger.info("Received SYNC Complete: %s", message)
             if message.get("cluster_id") != pk:
