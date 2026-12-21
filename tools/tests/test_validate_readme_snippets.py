@@ -300,7 +300,16 @@ class TestValidateReadmeSnippets(unittest.TestCase):
                     "```markdown\n"
                     "```yaml\n"
                     "| [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside fence |\n"
-                    "```\n"
+                    "```\n\n"
+                    "1. Example catalog row inside a list item:\n\n"
+                    "    ```markdown\n"
+                    "    | [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside list fence |\n"
+                    "    ```\n\n"
+                    "> ```markdown\n"
+                    "> | [`gamma-skill`](gamma-skill/SKILL.md) | Spoof inside blockquote fence |\n"
+                    "> ```\n\n"
+                    "``foo`` and `[gamma-skill](gamma-skill/SKILL.md)`\n"
+                    "`prefix [`gamma-skill`](gamma-skill/SKILL.md)\n"
                 )
             non_ignored = {os.path.normpath(p) for p in (readme, skill_a, skill_b, skill_c, skill_d)}
             with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
@@ -374,21 +383,82 @@ class TestValidateReadmeSnippets(unittest.TestCase):
             md_path = os.path.join(tmpdir, "README.md")
             with open(md_path, "w", encoding="utf-8") as f:
                 f.write(
-                    "# Example\n\n"
+                    "# Real Heading\n\n"
                     "~~~markdown\n"
+                    "<a id=\"fake-html-anchor\"></a>\n"
+                    "# Fake Tilde Heading\n"
                     "[fake](does-not-exist.md)\n"
                     "~~~\n\n"
                     "````markdown\n"
                     "```yaml\n"
+                    "# Fake Four-Backtick Heading\n"
                     "[also-fake](missing.md)\n"
                     "```\n"
-                    "````\n"
+                    "````\n\n"
+                    "1. Numbered step with indented fence:\n\n"
+                    "    ```bash\n"
+                    "    # Fake Indented Heading\n"
+                    "    jq '.[0][1]' # [indented-fake](missing.md)\n"
+                    "    ```\n\n"
+                    "> ```markdown\n"
+                    "> # Fake Blockquote Heading\n"
+                    "> [quoted-fake](missing.md)\n"
+                    "> ```\n\n"
+                    "```markdown\n"
+                    "    ```\n"
+                    "[still-inside-outer-fence](missing.md)\n"
+                    "```\n\n"
+                    "``foo`` and `[inline-example](missing.md)` and ``unclosed and `[ok](missing.md)`\n"
                 )
             with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
                 vrs, "_find_markdown_files_under", return_value=[]
             ):
                 errs = vrs.validate_markdown_links_and_cli({os.path.normpath(md_path)})
             self.assertEqual(errs, [])
+            self.assertEqual(vrs.get_markdown_anchors(md_path), {"real-heading"})
+
+            # Valid backticked reference-link definition is preserved (not stripped to []:).
+            exists_md = os.path.join(tmpdir, "exists.md")
+            with open(exists_md, "w", encoding="utf-8") as f:
+                f.write("# Exists\n")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write("See [`exists`][].\n\n[`exists`]: exists.md\n")
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli(
+                    {os.path.normpath(md_path), os.path.normpath(exists_md)}
+                )
+            self.assertEqual(errs, [])
+
+            # Broken links across multi-backtick spans, adjacent code, ref defs, and inner-backtick labels are caught.
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "> ```markdown\n"
+                    "> [quoted-only](ignored.md)\n\n"
+                    "``foo`` [broken-between](still-missing.md) ``bar``\n"
+                    "`prefix`[`adj`](adj-missing.md)\n"
+                    "[``foo `bar` ``](inner-bt-missing.md)\n"
+                    "[`refdef`]: refdef-missing.md\n"
+                )
+            with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir), unittest.mock.patch.object(
+                vrs, "_find_markdown_files_under", return_value=[]
+            ):
+                errs = vrs.validate_markdown_links_and_cli({os.path.normpath(md_path)})
+            joined = "\n".join(errs)
+            for target in ("still-missing.md", "adj-missing.md", "inner-bt-missing.md", "refdef-missing.md"):
+                self.assertIn(target, joined)
+            self.assertEqual(len(errs), 4, errs)
+
+            # Non-exponential ReDoS sanity check on long blockquote and backtick runs.
+            redos_text = ("> " * 500 + "x\n") + (" " * 500 + "x\n") + ("`a" * 500 + "\n")
+            prose, blocks, unclosed = vrs._parse_markdown_fences(redos_text)
+            self.assertFalse(unclosed)
+            self.assertEqual(blocks, [])
+            self.assertEqual(len(prose.splitlines()), 3)
+            self.assertTrue(vrs._strip_inline_code_keep_link_labels("`a" * 500))
+            self.assertEqual(vrs._strip_block_line_prefix(">\t>foo", 2, 0), "foo")
+            self.assertEqual(vrs._strip_block_line_prefix(">\t> foo", 2, 0), "foo")
 
     def test_validate_module_readme_snippets_checks_community_skills(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -397,15 +467,43 @@ class TestValidateReadmeSnippets(unittest.TestCase):
             with open(skill_md, "w", encoding="utf-8") as f:
                 f.write(
                     "---\nname: partner-skill\n---\n\n"
+                    "```inline``` text on a prose line.\n\n"
+                    "````markdown\n"
+                    "```bash\n"
+                    "echo ok\n"
+                    "```\n"
+                    "````\n\n"
                     "```yaml\n"
                     "bad: [unclosed\n"
-                    "```\n"
+                    "```\n\n"
+                    "~~~yaml\n"
+                    "bad_tilde: [unclosed\n"
+                    "~~~\n\n"
+                    "````yaml\n"
+                    "bad_four: [unclosed\n"
+                    "````\n\n"
+                    "1. Indented YAML:\n\n"
+                    "    ```yaml\n"
+                    "    bad_indented: [unclosed\n"
+                    "    ```\n\n"
+                    "> ```yaml\n"
+                    "> bad_quoted: [unclosed\n"
+                    "> ```\n\n"
+                    "```yaml\n"
+                    "vars:\n"
+                    "\tproject_id: tab_indent_is_invalid_yaml\n"
+                    "```\n\n"
+                    "1. Tab-indented YAML inside list fence:\n\n"
+                    "    ```yaml\n"
+                    "    vars:\n"
+                    "    \tproject_id: tab_indent_in_list_fence\n"
+                    "    ```\n"
                 )
             with unittest.mock.patch.object(vrs, "REPO_ROOT", tmpdir):
                 errs = vrs.validate_module_readme_snippets({os.path.normpath(skill_md)})
-            self.assertEqual(len(errs), 1)
-            self.assertIn("community/skills/partner-skill/SKILL.md", errs[0].replace("\\", "/"))
-            self.assertIn("invalid YAML syntax in snippet", errs[0])
+            self.assertEqual(len(errs), 7, errs)
+            self.assertTrue(all("community/skills/partner-skill/SKILL.md" in e.replace("\\", "/") for e in errs))
+            self.assertTrue(all("invalid YAML syntax in snippet" in e for e in errs))
 
 
 if __name__ == "__main__":

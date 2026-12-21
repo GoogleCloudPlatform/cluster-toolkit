@@ -616,19 +616,15 @@ def validate_module_readme_snippets(non_ignored: set[str] | None = None) -> list
             continue
 
         pre_hook = text.split(TF_DOCS_MARKER)[0]
-        fence_lines = [
-            line for line in pre_hook.splitlines() if line.strip().startswith("```")
-        ]
-        if len(fence_lines) % 2 != 0:
-            errors.append(f"{rel_path}: unclosed Markdown code fence (odd number of ``` markers)")
+        _, fenced_blocks, has_unclosed = _parse_markdown_fences(pre_hook)
+        if has_unclosed:
+            errors.append(f"{rel_path}: unclosed Markdown code fence")
             continue
 
-        for match in re.finditer(r"```([^\n]*)\n(.*?)```", pre_hook, re.DOTALL):
-            lang = match.group(1).strip().lower()
-            block = match.group(2)
+        for info, block, line_no in fenced_blocks:
+            lang = info.strip().lower()
             if lang not in ("yaml", "yml", ""):
                 continue
-            line_no = pre_hook.count("\n", 0, match.start(2)) + 1
             snippet_loc = f"{rel_path}:{line_no}"
             if "source:" in block and "id:" in block:
                 errors.extend(
@@ -701,17 +697,12 @@ def get_markdown_anchors(abs_md_path: str) -> set[str]:
     except OSError:
         return anchors
 
-    for m in re.finditer(r'<a\s+(?:name|id)=["\']?([^"\'>\s]+)["\']?', text, re.IGNORECASE):
+    prose, _, _ = _parse_markdown_fences(text)
+    for m in re.finditer(r'<a\s+(?:name|id)=["\']?([^"\'>\s]+)["\']?', prose, re.IGNORECASE):
         anchors.add(m.group(1).replace("\\_", "_").lower())
 
     counts: dict[str, int] = {}
-    in_fence = False
-    for line in text.splitlines():
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    for line in prose.splitlines():
         m = re.match(r"^#{1,6}\s+(.*)$", line)
         if m:
             slug = slugify_github(m.group(1))
@@ -836,34 +827,141 @@ def validate_markdown_links_and_cli(non_ignored: set[str] | None = None) -> list
 
 
 _MD_REF_USE_RE = re.compile(r"(?<![!\w\])])\[([^\][\n]+)\]\[([^\][\n]*)\]")
+_BQ_PREFIX_RE = re.compile(r"^(?:[ ]*>)*")
+_FENCE_LINE_RE = re.compile(r"^((?:[ ]*>)*)([ ]*)(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_OR_LINK_LABEL_RE = re.compile(
+    r"\[(`+)(?!`)([^\n\]]+?)(?<!`)\1(?!`)\](?=\(|\[|:)"
+    r"|(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\3(?!`)"
+)
 
 
 def _strip_inline_code_keep_link_labels(text: str) -> str:
-    """Unwraps backticked link labels (`[`name`](...)`) then removes remaining inline code spans."""
-    unwrapped = re.sub(r"\[`([^`\n\]]+)`\]", r"[\1]", text)
-    return re.sub(r"`[^`\n]+`", "", unwrapped)
+    """Unwraps backticked link labels (`[`name`](...)`) and removes remaining inline code spans in one pass."""
+    return _INLINE_CODE_OR_LINK_LABEL_RE.sub(
+        lambda m: f"[{m.group(2)}]" if m.group(1) else "",
+        text,
+    )
+
+
+def _strip_block_line_prefix(line: str, bq_depth: int, indent: int) -> str:
+    """Strips CommonMark blockquote markers and up to `indent` prefix columns without expanding body tabs."""
+    if bq_depth == 0 and indent == 0:
+        return line
+    i = 0
+    col = 0
+    n = len(line)
+    pending_spaces = 0
+    for _ in range(bq_depth):
+        while i < n and line[i] in (" ", "\t"):
+            col += (4 - (col % 4)) if line[i] == "\t" else 1
+            i += 1
+        if i >= n or line[i] != ">":
+            return (" " * pending_spaces) + line[i:]
+        pending_spaces = 0
+        i += 1
+        col += 1
+        if i < n and line[i] == " ":
+            i += 1
+            col += 1
+        elif i < n and line[i] == "\t":
+            tab_w = 4 - (col % 4)
+            i += 1
+            col += tab_w
+            pending_spaces = tab_w - 1
+    rem = indent
+    if pending_spaces:
+        take = min(rem, pending_spaces)
+        pending_spaces -= take
+        rem -= take
+    while rem > 0 and i < n:
+        if line[i] == " ":
+            i += 1
+            col += 1
+            rem -= 1
+        elif line[i] == "\t":
+            tab_w = 4 - (col % 4)
+            i += 1
+            col += tab_w
+            if tab_w <= rem:
+                rem -= tab_w
+            else:
+                pending_spaces += tab_w - rem
+                rem = 0
+        else:
+            break
+    return (" " * pending_spaces) + line[i:]
+
+
+def _parse_markdown_fences(text: str) -> tuple[str, list[tuple[str, str, int]], bool]:
+    """Parses CommonMark fenced code blocks (including tilde, list-indented, and blockquoted fences).
+
+    Returns (prose_without_fences, [(info_string, body, body_start_line)], has_unclosed_fence).
+    """
+    prose_lines: list[str] = []
+    blocks: list[tuple[str, str, int]] = []
+    fence_marker = ""
+    fence_bq = 0
+    fence_indent = 0
+    fence_info = ""
+    fence_body_start = 0
+    block_lines: list[str] = []
+
+    for idx, line in enumerate(text.splitlines()):
+        expanded = line.expandtabs(4)
+        bq_m = _BQ_PREFIX_RE.match(expanded)
+        line_bq = bq_m.group(0).count(">") if bq_m else 0
+
+        if fence_marker and line_bq < fence_bq:
+            blocks.append((fence_info, "\n".join(block_lines), fence_body_start))
+            fence_marker = ""
+            fence_bq = 0
+            fence_indent = 0
+            block_lines = []
+
+        m_fence = _FENCE_LINE_RE.match(expanded)
+        if m_fence:
+            bq_prefix, indent_str, marker, rest = m_fence.groups()
+            bq_depth = bq_prefix.count(">")
+            # A single optional space after the final '>' belongs to the CommonMark blockquote marker.
+            indent_len = max(0, len(indent_str) - (1 if bq_depth > 0 else 0))
+            if not fence_marker:
+                if marker[0] == "`" and "`" in rest:
+                    prose_lines.append(line)
+                    continue
+                fence_marker = marker
+                fence_bq = bq_depth
+                fence_indent = indent_len
+                fence_info = rest.strip()
+                fence_body_start = idx + 2
+                block_lines = []
+                continue
+            # Allow up to 3 extra spaces relative to the opening fence so indented examples inside
+            # an outer fence do not close it prematurely while list-indented closing fences still match.
+            if (
+                line_bq == fence_bq
+                and marker[0] == fence_marker[0]
+                and len(marker) >= len(fence_marker)
+                and not rest.strip()
+                and indent_len <= fence_indent + 3
+            ):
+                blocks.append((fence_info, "\n".join(block_lines), fence_body_start))
+                fence_marker = ""
+                fence_bq = 0
+                fence_indent = 0
+                block_lines = []
+                continue
+
+        if fence_marker:
+            block_lines.append(_strip_block_line_prefix(line, fence_bq, fence_indent))
+        else:
+            prose_lines.append(line)
+
+    return "\n".join(prose_lines), blocks, bool(fence_marker)
 
 
 def _strip_fenced_code_blocks(text: str) -> str:
-    """Removes CommonMark fenced code blocks (backtick or tilde fences) line by line."""
-    lines: list[str] = []
-    fence_marker = ""
-    for line in text.splitlines():
-        m_fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
-        if m_fence:
-            marker, rest = m_fence.group(1), m_fence.group(2)
-            if not fence_marker:
-                if marker[0] == "`" and "`" in rest:
-                    lines.append(line)
-                    continue
-                fence_marker = marker
-                continue
-            if marker[0] == fence_marker[0] and len(marker) >= len(fence_marker) and not rest.strip():
-                fence_marker = ""
-                continue
-        if not fence_marker:
-            lines.append(line)
-    return "\n".join(lines)
+    """Removes CommonMark fenced code blocks (backtick or tilde, top-level, indented, or blockquoted)."""
+    return _parse_markdown_fences(text)[0]
 
 
 def validate_community_skills_catalog(non_ignored: set[str] | None = None) -> list[str]:
