@@ -131,8 +131,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			continue
 		}
 
-		checkErr(group.Name.Validate(), ctx)
-		groupDir, err := modulewriter.ConfinedPath(deplRoot, string(group.Name))
+		groupDir, err := modulewriter.GroupDir(deplRoot, group.Name)
 		checkErr(err, ctx)
 		checkErr(shell.ImportInputs(groupDir, artDir, bp), ctx)
 
@@ -195,12 +194,9 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 		case config.PackerKind:
 			err = shell.ConfigurePacker()
 		case config.TerraformKind:
-			if err = group.Name.Validate(); err == nil {
-				var groupDir string
-				groupDir, err = modulewriter.ConfinedPath(deplDir, string(group.Name))
-				if err == nil {
-					_, err = shell.ConfigureTerraform(groupDir)
-				}
+			var groupDir string
+			if groupDir, err = modulewriter.GroupDir(deplDir, group.Name); err == nil {
+				_, err = shell.ConfigureTerraform(groupDir)
 			}
 		default:
 			err = config.BpError{

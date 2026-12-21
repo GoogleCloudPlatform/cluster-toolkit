@@ -144,10 +144,7 @@ func RandomString(length int) (string, error) {
 // TODO: verify kind fully by auto-detecting type from group directory
 func ValidateDeploymentDirectory(groups []config.Group, deploymentRoot string) error {
 	for _, group := range groups {
-		if err := group.Name.Validate(); err != nil {
-			return fmt.Errorf("improper deployment: invalid group name %q: %w", group.Name, err)
-		}
-		groupPath, err := modulewriter.ConfinedPath(deploymentRoot, string(group.Name))
+		groupPath, err := modulewriter.GroupDir(deploymentRoot, group.Name)
 		if err != nil {
 			return fmt.Errorf("improper deployment: %w", err)
 		}

@@ -2003,6 +2003,17 @@ func TestConfinedPath_Symlinks(t *testing.T) {
 	base := t.TempDir()
 	outside := t.TempDir()
 
+	// A symlinked baseDir itself must still be allowed when the target stays inside it.
+	baseLink := filepath.Join(t.TempDir(), "base-link")
+	if err := os.Symlink(base, baseLink); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	if got, err := ConfinedPath(baseLink, "sub", "file.tf"); err != nil {
+		t.Fatalf("ConfinedPath rejected valid target under symlinked baseDir: %v", err)
+	} else if want := filepath.Join(baseLink, "sub", "file.tf"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
 	// Symlink pointing outside baseDir must be rejected even for a non-existent child file.
 	linkPath := filepath.Join(base, "linksub")
 	if err := os.Symlink(outside, linkPath); err != nil {
@@ -2162,5 +2173,103 @@ func TestWriters_RejectEscapingPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(stateFile); err != nil {
 		t.Fatalf("existing state file was moved/deleted despite validation failure: %v", err)
+	}
+}
+
+func TestPackerWriter_RejectsAutovarsSymlink(t *testing.T) {
+	outside := t.TempDir()
+	pkrGroupDir := filepath.Join(t.TempDir(), "packer")
+	pkrModDir := filepath.Join(pkrGroupDir, "img")
+	if err := os.MkdirAll(pkrModDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outsideAutovars := filepath.Join(outside, "escaped.pkrvars.hcl")
+	if err := os.WriteFile(outsideAutovars, []byte("sentinel"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideAutovars, filepath.Join(pkrModDir, packerAutoVarFilename)); err != nil {
+		t.Fatal(err)
+	}
+	bpPkr := config.Blueprint{
+		Groups: []config.Group{{
+			Name: "packer",
+			Modules: []config.Module{{
+				Kind:     config.PackerKind,
+				ID:       "img",
+				Source:   "modules/packer/custom-image",
+				Settings: config.NewDict(map[string]cty.Value{"foo": cty.StringVal("bar")}),
+			}},
+		}},
+	}
+	var instructions bytes.Buffer
+	if err := (PackerWriter{}).writeGroup(bpPkr, 0, pkrGroupDir, &instructions); err == nil {
+		t.Fatal("PackerWriter.writeGroup followed symlinked defaults.auto.pkrvars.hcl outside module dir")
+	}
+	got, err := os.ReadFile(outsideAutovars)
+	if err != nil || string(got) != "sentinel" {
+		t.Fatalf("outside autovars target was modified: content=%q err=%v", string(got), err)
+	}
+}
+
+func TestEmbeddedModules_RejectsSymlinkedModulesDir(t *testing.T) {
+	outside := t.TempDir()
+	depDir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(depDir, config.SharedModulesDirName)); err != nil {
+		t.Fatal(err)
+	}
+	bpEmbedded := config.Blueprint{
+		Groups: []config.Group{{
+			Name: "primary",
+			Modules: []config.Module{{
+				Kind:   config.TerraformKind,
+				ID:     "net",
+				Source: "modules/network/vpc",
+			}},
+		}},
+	}
+	if err := validateDeploymentPaths(bpEmbedded, depDir); err == nil {
+		t.Fatal("validateDeploymentPaths accepted symlinked _modules directory")
+	}
+	if err := copySharedEmbeddedModules(bpEmbedded, depDir); err == nil {
+		t.Fatal("copySharedEmbeddedModules accepted symlinked _modules directory")
+	}
+	if err := writeSharedEmbeddedOverrides(bpEmbedded, depDir); err == nil {
+		t.Fatal("writeSharedEmbeddedOverrides accepted symlinked _modules directory")
+	}
+}
+
+func TestReconfigureOverrides_RejectsOverrideSymlink(t *testing.T) {
+	outside := t.TempDir()
+	tfModDir := t.TempDir()
+	tfMain := `resource "google_compute_network" "net" { name = "test" }`
+	if err := os.WriteFile(filepath.Join(tfModDir, "main.tf"), []byte(tfMain), 0644); err != nil {
+		t.Fatal(err)
+	}
+	outsideOverride := filepath.Join(outside, "escaped.tf.json")
+	if err := os.WriteFile(outsideOverride, []byte("sentinel"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideOverride, filepath.Join(tfModDir, "override.tf.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeModuleReconfigureOverrides(tfModDir, map[string][]string{"google_compute_network": {"auto_create_subnetworks"}}); err == nil {
+		t.Fatal("writeModuleReconfigureOverrides followed symlinked override.tf.json outside module dir")
+	}
+	got, err := os.ReadFile(outsideOverride)
+	if err != nil || string(got) != "sentinel" {
+		t.Fatalf("outside override target was modified: content=%q err=%v", string(got), err)
+	}
+}
+
+func TestWriteDestroyInstructions_SkipsInvalidGroup(t *testing.T) {
+	var destroyBuf bytes.Buffer
+	writeDestroyInstructions(&destroyBuf, config.Blueprint{
+		Groups: []config.Group{{
+			Name:    "../escape",
+			Modules: []config.Module{{Kind: config.TerraformKind, ID: "net"}},
+		}},
+	}, t.TempDir())
+	if strings.Contains(destroyBuf.String(), "terraform -chdir=") {
+		t.Fatalf("writeDestroyInstructions emitted command for escaping group: %s", destroyBuf.String())
 	}
 }

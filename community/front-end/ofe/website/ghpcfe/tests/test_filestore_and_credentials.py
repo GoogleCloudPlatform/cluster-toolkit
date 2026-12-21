@@ -579,9 +579,18 @@ class LoadClusterInfoValidationTests(unittest.TestCase):
                     self.utils, "get_terraform_state", return_value=fake_state
                 ),
             ):
-                for cid in (42, 43, 44, 45):
+                for cid, expected_msg in (
+                    (42, "Invalid cluster directory"),
+                    (43, "Invalid terraform directory"),
+                    (44, "Invalid terraform cloud directory for cloud"),
+                    (45, "Invalid terraform.tfvars path"),
+                ):
                     args = _ClusterArgs(access_key=None, cluster_id=cid)
-                    with self.assertRaises(ValueError, msg=f"Should reject symlink in cluster_{cid}"):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        expected_msg,
+                        msg=f"Should reject symlink in cluster_{cid}",
+                    ):
                         self.utils.load_cluster_info(args)
 
     def test_rejects_invalid_cloud_argument(self):

@@ -163,7 +163,10 @@ func copySharedEmbeddedModules(bp config.Blueprint, deploymentDir string) error 
 		return fmt.Errorf("failed to resolve dependencies: %w", err)
 	}
 
-	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
 	for _, dep := range resolvedDeps {
 		if sourcereader.IsEmbeddedPath(dep) {
 			dst, err := ConfinedPath(embeddedRoot, sourcereader.ToSlash(dep))
@@ -254,13 +257,25 @@ func validateModuleIgnores(bp config.Blueprint) error {
 	return nil
 }
 
+func embeddedModulesRoot(deploymentDir string) (string, error) {
+	return ConfinedPath(deploymentDir, config.SharedModulesDirName, "embedded")
+}
+
+// GroupDir validates a deployment group name and returns its confined path under deplRoot.
+func GroupDir(deplRoot string, name config.GroupName) (string, error) {
+	if err := name.Validate(); err != nil {
+		return "", err
+	}
+	return ConfinedPath(deplRoot, string(name))
+}
+
 func validateDeploymentPaths(bp config.Blueprint, deploymentDir string) error {
-	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
 	for _, g := range bp.Groups {
-		if err := g.Name.Validate(); err != nil {
-			return err
-		}
-		gPath, err := ConfinedPath(deploymentDir, string(g.Name))
+		gPath, err := GroupDir(deploymentDir, g.Name)
 		if err != nil {
 			return err
 		}
@@ -293,7 +308,7 @@ func validateModuleDeploymentPath(gPath, embeddedRoot string, mod *config.Module
 	if _, _, err := resolveNonEmbeddedModulePaths(gPath, mod); err != nil {
 		return err
 	}
-	if mod.Kind == config.PackerKind {
+	if mod.Kind == config.PackerKind && sourcereader.IsRemotePath(mod.Source) {
 		ds, err := DeploymentSource(*mod)
 		if err != nil {
 			return err
@@ -306,7 +321,10 @@ func validateModuleDeploymentPath(gPath, embeddedRoot string, mod *config.Module
 }
 
 func writeSharedEmbeddedOverrides(bp config.Blueprint, deploymentDir string) error {
-	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
+	embeddedRoot, err := embeddedModulesRoot(deploymentDir)
+	if err != nil {
+		return err
+	}
 	for _, g := range bp.Groups {
 		for _, mod := range g.Modules {
 			if mod.Kind == config.TerraformKind && sourcereader.IsEmbeddedPath(mod.Source) && len(mod.ReconfigureIgnores) > 0 {
@@ -448,17 +466,14 @@ func hasDrivePrefix(e string) bool {
 func isInvalidPathElem(e string) bool {
 	return strings.ContainsAny(e, "\\\x00") ||
 		filepath.IsAbs(e) ||
-		path.IsAbs(filepath.ToSlash(e)) ||
+		path.IsAbs(e) ||
 		filepath.VolumeName(e) != "" ||
 		hasDrivePrefix(e)
 }
 
 func isStrictlyWithin(base, target string) bool {
 	rel, err := filepath.Rel(base, target)
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
 // resolveDeepestExisting resolves symlinks on the longest existing prefix of p
@@ -498,12 +513,9 @@ func cleanConfinedRelPath(baseDir string, elem []string) (string, error) {
 		}
 	}
 	relSlash := path.Clean(path.Join(elem...))
-	if relSlash == "" || relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") || path.IsAbs(relSlash) {
-		return "", fmt.Errorf("path %q escapes base directory %q", relSlash, baseDir)
-	}
 	relOS := filepath.FromSlash(relSlash)
-	if !filepath.IsLocal(relOS) {
-		return "", fmt.Errorf("path %q escapes base directory %q", relOS, baseDir)
+	if relSlash == "." || !filepath.IsLocal(relOS) {
+		return "", fmt.Errorf("path %q escapes base directory %q", relSlash, baseDir)
 	}
 	return relOS, nil
 }
@@ -535,9 +547,6 @@ func ConfinedPath(baseDir string, elem ...string) (string, error) {
 		return "", fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
 	}
 	absTarget := filepath.Join(absBase, relOS)
-	if !isStrictlyWithin(absBase, absTarget) {
-		return "", fmt.Errorf("path %q escapes base directory %q", absTarget, absBase)
-	}
 	if err := verifyNoSymlinkEscape(baseDir, absBase, absTarget); err != nil {
 		return "", err
 	}
@@ -545,10 +554,7 @@ func ConfinedPath(baseDir string, elem ...string) (string, error) {
 }
 
 func createGroupDir(deplPath string, g config.Group) (string, error) {
-	if err := g.Name.Validate(); err != nil {
-		return "", err
-	}
-	gPath, err := ConfinedPath(deplPath, string(g.Name))
+	gPath, err := GroupDir(deplPath, g.Name)
 	if err != nil {
 		return "", err
 	}
@@ -1117,7 +1123,10 @@ func writeModuleReconfigureOverrides(moduleDir string, reconfigIgnores map[strin
 		return fmt.Errorf("failed to marshal reconfigure_ignores override json: %w", err)
 	}
 
-	overridePath := filepath.Join(moduleDir, "override.tf.json")
+	overridePath, err := ConfinedPath(moduleDir, "override.tf.json")
+	if err != nil {
+		return fmt.Errorf("failed to confine override path in %s: %w", moduleDir, err)
+	}
 	if err := os.WriteFile(overridePath, data, 0644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", overridePath, err)
 	}
@@ -1301,14 +1310,21 @@ func writeDestroyInstructions(w io.Writer, bp config.Blueprint, deploymentDir st
 	fmt.Fprintln(w)
 	for grpIdx := len(bp.Groups) - 1; grpIdx >= 0; grpIdx-- {
 		grp := bp.Groups[grpIdx]
-		grpPath := filepath.Join(deploymentDir, string(grp.Name))
+		grpPath, err := GroupDir(deploymentDir, grp.Name)
+		if err != nil {
+			logging.Warn("skipping destroy instructions for group %q: %v", grp.Name, err)
+			continue
+		}
 		if grp.Kind() == config.TerraformKind {
 			fmt.Fprintf(w, "terraform -chdir=%s destroy\n", grpPath)
 		}
 		if grp.Kind() == config.PackerKind && len(grp.Modules) > 0 {
-			if manifestPath, err := ConfinedPath(grpPath, string(grp.Modules[0].ID), "packer-manifest.json"); err == nil {
-				packerManifests = append(packerManifests, manifestPath)
+			manifestPath, err := ConfinedPath(grpPath, string(grp.Modules[0].ID), "packer-manifest.json")
+			if err != nil {
+				logging.Warn("skipping packer manifest in destroy instructions for group %q: %v", grp.Name, err)
+				continue
 			}
+			packerManifests = append(packerManifests, manifestPath)
 		}
 	}
 

@@ -398,7 +398,7 @@ def load_cluster_info(args):
         raise ValueError(f"Invalid cloud type: {args.cloud!r}")
     raw_tf_dir = raw_tf_root / args.cloud
     if raw_tf_dir.is_symlink() or raw_tf_dir.resolve() != raw_tf_dir:
-        raise ValueError(f"Invalid cloud type: {args.cloud!r}")
+        raise ValueError(f"Invalid terraform cloud directory for cloud: {args.cloud!r}")
 
     # NOTE: this function has no caller, and the layout it expects
     # (<cluster_dir>/terraform/<cloud>) is not the one ClusterInfo produces.

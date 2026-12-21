@@ -225,13 +225,6 @@ func packerManifestPath(groupDir string, mod config.Module) (string, error) {
 	return modulewriter.ConfinedPath(groupDir, string(mod.ID), "packer-manifest.json")
 }
 
-func resolveDestroyGroupDir(deplRoot string, group config.Group) (string, error) {
-	if err := group.Name.Validate(); err != nil {
-		return "", err
-	}
-	return modulewriter.ConfinedPath(deplRoot, string(group.Name))
-}
-
 func executeDestroyGroup(runCtx context.Context, group config.Group, groupDir string) ([]string, error) {
 	switch group.Kind() {
 	case config.PackerKind:
@@ -251,12 +244,13 @@ func executeDestroyGroup(runCtx context.Context, group config.Group, groupDir st
 
 func destroyGroup(runCtx context.Context, group config.Group, deplRoot string, artifactsDir string, bp config.Blueprint, ctx *config.YamlCtx, i int) (destroyGroupResult, error) {
 	var res destroyGroupResult
-	if failed, err := cleanupGroupFirewallsIfNeeded(runCtx, group, bp.Vars); failed {
+	groupDir, err := modulewriter.GroupDir(deplRoot, group.Name)
+	if err != nil {
+		logging.Error("failed to destroy group %q:\n%s", group.Name, renderError(err, *ctx))
 		return destroyGroupResult{failed: true, shouldBreak: true}, err
 	}
 
-	groupDir, err := resolveDestroyGroupDir(deplRoot, group)
-	if err != nil {
+	if failed, err := cleanupGroupFirewallsIfNeeded(runCtx, group, bp.Vars); failed {
 		return destroyGroupResult{failed: true, shouldBreak: true}, err
 	}
 
