@@ -26,7 +26,6 @@ import (
 	"hpc-toolkit/pkg/shell"
 	"hpc-toolkit/pkg/validators"
 	"os"
-	"path/filepath"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -122,8 +121,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 		checkErr(createGcsBucketsIfMissing(runCtx, withSelectedGroups(bp)), ctx)
 	}
 
-	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 	checkErr(shell.ValidateDeploymentDirectory(groups, deplRoot), ctx)
+	checkErr(validateRuntimeDependencies(deplRoot, groups), ctx)
 
 	for ig, group := range groups {
 		checkErr(shell.NormalizeCancelErr(runCtx, nil), ctx)
@@ -132,6 +131,7 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			continue
 		}
 
+		checkErr(group.Name.Validate(), ctx)
 		groupDir, err := modulewriter.ConfinedPath(deplRoot, string(group.Name))
 		checkErr(err, ctx)
 		checkErr(shell.ImportInputs(groupDir, artDir, bp), ctx)
@@ -195,8 +195,13 @@ func validateRuntimeDependencies(deplDir string, groups []config.Group) error {
 		case config.PackerKind:
 			err = shell.ConfigurePacker()
 		case config.TerraformKind:
-			groupDir := filepath.Join(deplDir, string(group.Name))
-			_, err = shell.ConfigureTerraform(groupDir)
+			if err = group.Name.Validate(); err == nil {
+				var groupDir string
+				groupDir, err = modulewriter.ConfinedPath(deplDir, string(group.Name))
+				if err == nil {
+					_, err = shell.ConfigureTerraform(groupDir)
+				}
+			}
 		default:
 			err = config.BpError{
 				Path: config.Root.Groups.At(ig).Name,

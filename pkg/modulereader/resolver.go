@@ -58,7 +58,7 @@ func ResolveDependencies(requestedModules []string) ([]string, error) {
 	for _, mod := range requestedModules {
 		var normalizedMod string
 		if sourcereader.IsEmbeddedPath(mod) {
-			normalizedMod = path.Clean(mod)
+			normalizedMod = path.Clean(sourcereader.ToSlash(mod))
 		} else {
 			normalizedMod = filepath.ToSlash(filepath.Clean(mod))
 		}

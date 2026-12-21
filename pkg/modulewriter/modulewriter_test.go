@@ -1967,6 +1967,31 @@ func TestConfinedPath(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 
+	// Relative baseDir must reject upward traversal even when re-entering via cwd basename.
+	subBase := filepath.Join(base, "my-cluster")
+	if err := os.MkdirAll(subBase, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subBase)
+	if gotRel, err := ConfinedPath(".", "sub/file.tf"); err != nil {
+		t.Fatalf("ConfinedPath(\".\", \"sub/file.tf\") failed: %v", err)
+	} else if gotRel != filepath.Join("sub", "file.tf") {
+		t.Fatalf("ConfinedPath(\".\", \"sub/file.tf\") = %q, want %q", gotRel, filepath.Join("sub", "file.tf"))
+	}
+	if _, err := ConfinedPath(".", "../my-cluster/sub"); err == nil {
+		t.Error("ConfinedPath(\".\", \"../my-cluster/sub\") succeeded, want error")
+	}
+
+	// Symlink pointing outside baseDir must be rejected even for a non-existent child file.
+	outside := t.TempDir()
+	linkPath := filepath.Join(base, "linksub")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+	if _, err := ConfinedPath(base, "linksub", "defaults.auto.pkrvars.hcl"); err == nil {
+		t.Error("ConfinedPath followed symlink outside baseDir, want error")
+	}
+
 	for _, elems := range [][]string{
 		{"../escape"},
 		{"sub", "../../escape"},
@@ -1975,6 +2000,8 @@ func TestConfinedPath(t *testing.T) {
 		{"/abs/path"},
 		{`sub\..\escape`},
 		{"bad\x00name"},
+		{"C:foo"},
+		{"C:/foo"},
 	} {
 		if _, err := ConfinedPath(base, elems...); err == nil {
 			t.Errorf("ConfinedPath(%q, %q) succeeded, want error", base, elems)
@@ -1983,6 +2010,13 @@ func TestConfinedPath(t *testing.T) {
 }
 
 func TestDeploymentSource_RejectsInvalidPaths(t *testing.T) {
+	// Windows backslash-separated embedded module paths must keep working.
+	if got, err := DeploymentSource(config.Module{Kind: config.TerraformKind, Source: `modules\network\vpc`}); err != nil {
+		t.Fatalf("DeploymentSource backslash embedded path failed: %v", err)
+	} else if got != "../"+config.SharedModulesDirName+"/embedded/modules/network/vpc" {
+		t.Fatalf("got %q, want embedded slash path", got)
+	}
+
 	cases := []struct {
 		name string
 		mod  config.Module
@@ -2002,6 +2036,18 @@ func TestDeploymentSource_RejectsInvalidPaths(t *testing.T) {
 		{
 			name: "remote packer nested subdir escapes module dir",
 			mod:  config.Module{Kind: config.PackerKind, ID: "image-id", Source: "github.com/org/repo//sub/../../escape"},
+		},
+		{
+			name: "remote packer subdir with drive prefix",
+			mod:  config.Module{Kind: config.PackerKind, ID: "image-id", Source: "github.com/org/repo//C:foo"},
+		},
+		{
+			name: "embedded terraform source escapes embedded dir",
+			mod:  config.Module{Kind: config.TerraformKind, ID: "net", Source: "modules/../../escape"},
+		},
+		{
+			name: "embedded terraform source escapes modules root",
+			mod:  config.Module{Kind: config.TerraformKind, ID: "net", Source: "modules/../evil"},
 		},
 		{
 			name: "embedded terraform reconfigure_ignores with invalid ID",
@@ -2080,5 +2126,21 @@ func TestWriters_RejectEscapingPaths(t *testing.T) {
 	var instructions bytes.Buffer
 	if err := (PackerWriter{}).writeGroup(bpPacker, 0, gPath, &instructions); err == nil {
 		t.Error("PackerWriter.writeGroup accepted escaping remote packer subdir")
+	}
+
+	// Day-2 WriteDeployment must fail before prepDepDir clobbers existing state.
+	depDir := filepath.Join(t.TempDir(), "existing-dep")
+	stateFile := filepath.Join(depDir, "primary", "terraform.tfstate")
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile, []byte(`{"version":4}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteDeployment(bpPacker, depDir); err == nil {
+		t.Fatal("WriteDeployment accepted escaping remote packer subdir")
+	}
+	if _, err := os.Stat(stateFile); err != nil {
+		t.Fatalf("existing state file was moved/deleted despite validation failure: %v", err)
 	}
 }

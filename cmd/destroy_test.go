@@ -764,3 +764,41 @@ func TestDestroyCancellationPropagatesWithoutPromptsOrRetries(t *testing.T) {
 		}
 	})
 }
+
+func TestDestroyGroup_RejectsEscapingPaths(t *testing.T) {
+	origDestroyTF := destroyTerraformGroupFunc
+	t.Cleanup(func() { destroyTerraformGroupFunc = origDestroyTF })
+
+	tfCalled := false
+	destroyTerraformGroupFunc = func(_ context.Context, _ string) error {
+		tfCalled = true
+		return nil
+	}
+
+	deplRoot := t.TempDir()
+	artDir := t.TempDir()
+
+	badTFGroup := config.Group{
+		Name:    "../escape",
+		Modules: []config.Module{{ID: "net", Kind: config.TerraformKind}},
+	}
+	res, err := destroyGroup(context.Background(), badTFGroup, deplRoot, artDir, config.Blueprint{Groups: []config.Group{badTFGroup}}, &config.YamlCtx{}, 0)
+	if err == nil || !res.failed {
+		t.Fatalf("destroyGroup accepted escaping TF group: res=%+v err=%v", res, err)
+	}
+	if tfCalled {
+		t.Fatal("destroyTerraformGroupFunc was called for escaping group")
+	}
+
+	badPackerGroup := config.Group{
+		Name:    "packer",
+		Modules: []config.Module{{ID: "../escape", Kind: config.PackerKind}},
+	}
+	if err := os.MkdirAll(filepath.Join(deplRoot, "packer"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = destroyGroup(context.Background(), badPackerGroup, deplRoot, artDir, config.Blueprint{Groups: []config.Group{badPackerGroup}}, &config.YamlCtx{}, 0)
+	if !res.failed || len(res.manifests) != 0 {
+		t.Fatalf("destroyGroup accepted escaping Packer module ID: res=%+v", res)
+	}
+}

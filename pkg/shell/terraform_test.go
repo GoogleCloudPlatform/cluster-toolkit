@@ -687,10 +687,71 @@ func mustReadFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+func setupPackerImportFixture(t *testing.T, mod config.Module) (string, string, string, config.Blueprint) {
+	t.Helper()
+	root := t.TempDir()
+	groupDir := filepath.Join(root, "packer")
+	artDir := filepath.Join(root, ".ghpc", "artifacts")
+	for _, d := range []string{groupDir, artDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artPath, err := outputsFile(artDir, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outName := config.AutomaticOutputName("project_id", "net")
+	if err := os.WriteFile(artPath, []byte(fmt.Sprintf("%s = \"my-proj\"\n", outName)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bp := config.Blueprint{
+		Groups: []config.Group{
+			{
+				Name: "primary",
+				Modules: []config.Module{{
+					Kind:    config.TerraformKind,
+					ID:      "net",
+					Outputs: []modulereader.OutputInfo{{Name: "project_id"}},
+				}},
+			},
+			{
+				Name:    "packer",
+				Modules: []config.Module{mod},
+			},
+		},
+	}
+	return root, groupDir, artDir, bp
+}
+
+func TestImportInputs_PackerHappyPath(t *testing.T) {
+	mod := config.Module{
+		Kind:   config.PackerKind,
+		ID:     "img",
+		Source: "github.com/org/repo//modules/packer/custom-image?ref=main",
+		Settings: config.NewDict(map[string]cty.Value{
+			"project_id": config.ModuleRef("net", "project_id").AsValue(),
+		}),
+	}
+	_, groupDir, artDir, bp := setupPackerImportFixture(t, mod)
+	modSubDir := filepath.Join(groupDir, "img", "modules", "packer", "custom-image")
+	if err := os.MkdirAll(modSubDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportInputs(groupDir, artDir, bp); err != nil {
+		t.Fatalf("ImportInputs failed: %v", err)
+	}
+	got := mustReadFile(t, filepath.Join(modSubDir, "img_inputs.auto.pkrvars.hcl"))
+	if !strings.Contains(got, `"my-proj"`) {
+		t.Fatalf("unexpected pkrvars contents: %s", got)
+	}
+}
+
 func TestImportInputs_RejectsInvalidPackerPaths(t *testing.T) {
-	cases := []struct {
-		name string
-		mod  config.Module
+	rejectCases := []struct {
+		name    string
+		mod     config.Module
+		wantErr string
 	}{
 		{
 			name: "invalid packer module ID",
@@ -702,6 +763,7 @@ func TestImportInputs_RejectsInvalidPackerPaths(t *testing.T) {
 					"project_id": config.ModuleRef("net", "project_id").AsValue(),
 				}),
 			},
+			wantErr: "invalid character(s) found in module id",
 		},
 		{
 			name: "remote packer subdir escapes group dir",
@@ -713,47 +775,66 @@ func TestImportInputs_RejectsInvalidPackerPaths(t *testing.T) {
 					"project_id": config.ModuleRef("net", "project_id").AsValue(),
 				}),
 			},
+			wantErr: "escapes module directory",
 		},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			groupDir := filepath.Join(root, "packer")
-			artDir := filepath.Join(root, ".ghpc", "artifacts")
-			if err := os.MkdirAll(groupDir, 0755); err != nil {
+			root, groupDir, artDir, bp := setupPackerImportFixture(t, tc.mod)
+			escapeDir := filepath.Join(root, "escape")
+			// Pre-create escapeDir so an unguarded WriteHclAttributes would succeed instead of ENOENT.
+			if err := os.MkdirAll(escapeDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.MkdirAll(artDir, 0755); err != nil {
-				t.Fatal(err)
+			err := ImportInputs(groupDir, artDir, bp)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ImportInputs(%s) err = %v, want substring %q", tc.name, err, tc.wantErr)
 			}
-			// Provide an upstream artifact so ImportInputs reaches the Packer write path.
-			artPath := outputsFile(artDir, "primary")
-			outName := config.AutomaticOutputName("project_id", "net")
-			if err := os.WriteFile(artPath, []byte(fmt.Sprintf("%s = \"my-proj\"\n", outName)), 0644); err != nil {
-				t.Fatal(err)
-			}
-
-			bp := config.Blueprint{
-				Groups: []config.Group{
-					{
-						Name: "primary",
-						Modules: []config.Module{{
-							Kind:    config.TerraformKind,
-							ID:      "net",
-							Outputs: []modulereader.OutputInfo{{Name: "project_id"}},
-						}},
-					},
-					{
-						Name:    "packer",
-						Modules: []config.Module{tc.mod},
-					},
-				},
-			}
-
-			if err := ImportInputs(groupDir, artDir, bp); err == nil {
-				t.Fatalf("ImportInputs(%s) succeeded, want error", tc.name)
+			if matches, _ := filepath.Glob(filepath.Join(escapeDir, "*.pkrvars.hcl")); len(matches) != 0 {
+				t.Fatalf("unexpected files written outside groupDir: %v", matches)
 			}
 		})
 	}
+}
+
+func TestImportInputs_RejectsSymlinkAndInvalidGroups(t *testing.T) {
+	t.Run("rejects symlinked packer subdir escaping groupDir", func(t *testing.T) {
+		outside := t.TempDir()
+		mod := config.Module{
+			Kind:   config.PackerKind,
+			ID:     "img",
+			Source: "modules/packer/custom-image",
+			Settings: config.NewDict(map[string]cty.Value{
+				"project_id": config.ModuleRef("net", "project_id").AsValue(),
+			}),
+		}
+		_, groupDir, artDir, bp := setupPackerImportFixture(t, mod)
+		if err := os.Symlink(outside, filepath.Join(groupDir, "img")); err != nil {
+			t.Fatal(err)
+		}
+		err := ImportInputs(groupDir, artDir, bp)
+		if err == nil || !strings.Contains(err.Error(), "resolves outside base directory") {
+			t.Fatalf("ImportInputs symlink err = %v, want symlink confinement error", err)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(outside, "*.pkrvars.hcl")); len(matches) != 0 {
+			t.Fatalf("unexpected files written via symlink: %v", matches)
+		}
+	})
+
+	t.Run("rejects invalid upstream group name in outputsFile", func(t *testing.T) {
+		if _, err := outputsFile(t.TempDir(), "../escape"); err == nil {
+			t.Fatal("outputsFile accepted invalid group name")
+		}
+	})
+
+	t.Run("ValidateDeploymentDirectory rejects invalid and escaping group names", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		for _, bad := range []config.GroupName{config.GroupName("../" + filepath.Base(outside)), ".ghpc", "_modules", "a/b"} {
+			if err := ValidateDeploymentDirectory([]config.Group{{Name: bad}}, root); err == nil {
+				t.Errorf("ValidateDeploymentDirectory accepted %q", bad)
+			}
+		}
+	})
 }

@@ -250,8 +250,8 @@ class ValidatorPatternTests(unittest.TestCase):
             if isinstance(n, ast.ClassDef) and n.name == "FilestoreForm"
         )
         cls_src = ast.get_source_segment(forms_src, cls_node)
-        self.assertIn("RFC1035Validator(", cls_src)
-        self.assertIn('self.fields["name"].validators', cls_src)
+        # RFC1035Validator is inherited from Filesystem.name; FilestoreForm must not duplicate it.
+        self.assertNotIn("RFC1035Validator(", cls_src)
         self.assertIn("def clean_cloud_zone", cls_src)
 
     def test_filesystem_model_name_has_rfc1035_validator(self):
@@ -271,9 +271,40 @@ class ValidatorPatternTests(unittest.TestCase):
                 for t in stmt.targets
             )
         )
-        name_src = ast.get_source_segment(src, name_assign)
-        self.assertIn("RFC1035Validator(", name_src)
-        self.assertIn("40", name_src)
+        self.assertIsInstance(name_assign.value, ast.Call)
+        validators_kw = next(
+            (kw for kw in name_assign.value.keywords if kw.arg == "validators"),
+            None,
+        )
+        self.assertIsNotNone(validators_kw, "Filesystem.name missing validators=")
+        self.assertIsInstance(validators_kw.value, (ast.List, ast.Tuple))
+        rfc_calls = [
+            elt
+            for elt in validators_kw.value.elts
+            if isinstance(elt, ast.Call)
+            and isinstance(elt.func, ast.Name)
+            and elt.func.id == "RFC1035Validator"
+        ]
+        self.assertEqual(len(rfc_calls), 1)
+        max_len = ast.literal_eval(rfc_calls[0].args[0])
+        self.assertEqual(max_len, 40)
+
+        # Execute the real RFC1035Validator with the extracted max_len on boundary cases.
+        fn_node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "RFC1035Validator"
+        )
+        ns = {
+            "re": re,
+            "RegexValidator": lambda regex, message=None: re.compile(regex),
+        }
+        exec(compile(ast.get_source_segment(src, fn_node), str(MODELS_PATH), "exec"), ns)
+        pat = ns["RFC1035Validator"](max_len, "invalid")
+        for valid in ("a", "a0", "my-fs-1", "a" * 40):
+            self.assertIsNotNone(pat.search(valid), f"Should accept {valid!r}")
+        for invalid in ("a" * 41, "1fs", "fs-", "My_FS", "my fs", "../escape", "my-fs\n"):
+            self.assertIsNone(pat.search(invalid), f"Should reject {invalid!r}")
 
 
 class FilestoreBlueprintAndPathTests(unittest.TestCase):
@@ -497,12 +528,60 @@ class LoadClusterInfoValidationTests(unittest.TestCase):
                     "",
                     None,
                     True,
+                    False,
+                    -1,
+                    1.5,
                     "-leading-dash",
                     "cluster id",
+                    "42\n",
                     "1\x00",
                 ):
                     args = _ClusterArgs(access_key=None, cluster_id=bad_id)
                     with self.assertRaises(ValueError, msg=f"Should reject {bad_id!r}"):
+                        self.utils.load_cluster_info(args)
+
+    def test_rejects_symlinks_in_cluster_or_terraform_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as outside:
+            base = Path(tmpdir)
+            outside_path = Path(outside)
+            (outside_path / "google").mkdir()
+            (outside_path / "google" / "terraform.tfvars").write_text('k = "v"\n', encoding="utf-8")
+            (outside_path / "secret.tfvars").write_text('secret = "x"\n', encoding="utf-8")
+
+            clusters = base / "clusters"
+            clusters.mkdir()
+            (clusters / "cluster_99" / "terraform" / "google").mkdir(parents=True)
+
+            # 1. Sibling symlink cluster_42 -> cluster_99
+            (clusters / "cluster_42").symlink_to(clusters / "cluster_99")
+            # 2. Cluster with symlinked terraform dir -> outside
+            (clusters / "cluster_43").mkdir()
+            (clusters / "cluster_43" / "terraform").symlink_to(outside_path)
+            # 3. Cluster with symlinked cloud dir -> outside/google
+            (clusters / "cluster_44" / "terraform").mkdir(parents=True)
+            (clusters / "cluster_44" / "terraform" / "google").symlink_to(outside_path / "google")
+            # 4. Cluster with symlinked terraform.tfvars -> outside/secret.tfvars
+            (clusters / "cluster_45" / "terraform" / "google").mkdir(parents=True)
+            (clusters / "cluster_45" / "terraform" / "google" / "terraform.tfvars").symlink_to(
+                outside_path / "secret.tfvars"
+            )
+
+            fake_state = {
+                "outputs": {
+                    "ManagementPublicIP": {"value": "10.0.0.5"},
+                    "cluster_id": {"value": "my-cluster"},
+                }
+            }
+            with (
+                mock.patch.object(self.utils, "g_baseDir", base),
+                mock.patch.object(self.utils, "load_config"),
+                mock.patch.object(
+                    self.utils, "get_terraform_state", return_value=fake_state
+                ),
+            ):
+                for cid in (42, 43, 44, 45):
+                    args = _ClusterArgs(access_key=None, cluster_id=cid)
+                    with self.assertRaises(ValueError, msg=f"Should reject symlink in cluster_{cid}"):
                         self.utils.load_cluster_info(args)
 
     def test_rejects_invalid_cloud_argument(self):
@@ -513,7 +592,7 @@ class LoadClusterInfoValidationTests(unittest.TestCase):
                 mock.patch.object(self.utils, "g_baseDir", base),
                 mock.patch.object(self.utils, "load_config"),
             ):
-                for bad_cloud in ("../escape", "google/../../etc", "google\\sub", ""):
+                for bad_cloud in ("../escape", "google/../../etc", "google\\sub", "google\n", "", None, 42):
                     args = _ClusterArgs(access_key=None, cluster_id=42, cloud=bad_cloud)
                     with self.assertRaises(ValueError, msg=f"Should reject cloud {bad_cloud!r}"):
                         self.utils.load_cluster_info(args)

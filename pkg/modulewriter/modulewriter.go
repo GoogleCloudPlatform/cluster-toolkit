@@ -88,24 +88,28 @@ var kinds = map[config.ModuleKind]ModuleWriter{
 //go:embed *.tmpl
 var templatesFS embed.FS
 
-// WriteDeployment writes a deployment directory using modules defined the environment blueprint.
-func WriteDeployment(bp config.Blueprint, deploymentDir string) error {
-	expanded := bp.Clone() // clone to avoid modifying the original blueprint
-
+func prepareDeploymentInput(bp *config.Blueprint, deploymentDir string) error {
 	// TODO: probably not a right place to do "materialize". Consider bubbling it up.
 	if err := bp.Materialize(); err != nil {
 		return err
 	}
-
-	if err := validateModuleIgnores(bp); err != nil {
+	if err := validateModuleIgnores(*bp); err != nil {
 		return err
 	}
-
+	if err := validateDeploymentPaths(*bp, deploymentDir); err != nil {
+		return err
+	}
 	if err := prepDepDir(deploymentDir); err != nil {
 		return err
 	}
+	return stageFiles(*bp, deploymentDir)
+}
 
-	if err := stageFiles(bp, deploymentDir); err != nil {
+// WriteDeployment writes a deployment directory using modules defined the environment blueprint.
+func WriteDeployment(bp config.Blueprint, deploymentDir string) error {
+	expanded := bp.Clone() // clone to avoid modifying the original blueprint
+
+	if err := prepareDeploymentInput(&bp, deploymentDir); err != nil {
 		return err
 	}
 
@@ -162,7 +166,7 @@ func copySharedEmbeddedModules(bp config.Blueprint, deploymentDir string) error 
 	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
 	for _, dep := range resolvedDeps {
 		if sourcereader.IsEmbeddedPath(dep) {
-			dst, err := ConfinedPath(embeddedRoot, dep)
+			dst, err := ConfinedPath(embeddedRoot, sourcereader.ToSlash(dep))
 			if err != nil {
 				return err
 			}
@@ -250,6 +254,57 @@ func validateModuleIgnores(bp config.Blueprint) error {
 	return nil
 }
 
+func validateDeploymentPaths(bp config.Blueprint, deploymentDir string) error {
+	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
+	for _, g := range bp.Groups {
+		if err := g.Name.Validate(); err != nil {
+			return err
+		}
+		gPath, err := ConfinedPath(deploymentDir, string(g.Name))
+		if err != nil {
+			return err
+		}
+		for i := range g.Modules {
+			if err := validateModuleDeploymentPath(gPath, embeddedRoot, &g.Modules[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateModuleDeploymentPath(gPath, embeddedRoot string, mod *config.Module) error {
+	if mod.Kind == config.TerraformKind && sourcereader.IsEmbeddedPath(mod.Source) {
+		if len(mod.ReconfigureIgnores) > 0 {
+			if err := mod.ID.Validate(); err != nil {
+				return err
+			}
+			instanceSrc := fmt.Sprintf("%s-%s", sourcereader.ToSlash(mod.Source), mod.ID)
+			if _, err := ConfinedPath(embeddedRoot, instanceSrc); err != nil {
+				return err
+			}
+		}
+		_, err := tfDeploymentSource(*mod)
+		return err
+	}
+	if mod.Kind == config.TerraformKind && sourcereader.IsRemotePath(mod.Source) {
+		return nil
+	}
+	if _, _, err := resolveNonEmbeddedModulePaths(gPath, mod); err != nil {
+		return err
+	}
+	if mod.Kind == config.PackerKind {
+		ds, err := DeploymentSource(*mod)
+		if err != nil {
+			return err
+		}
+		if _, err := ConfinedPath(gPath, ds); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writeSharedEmbeddedOverrides(bp config.Blueprint, deploymentDir string) error {
 	embeddedRoot := filepath.Join(deploymentDir, config.SharedModulesDirName, "embedded")
 	for _, g := range bp.Groups {
@@ -258,7 +313,7 @@ func writeSharedEmbeddedOverrides(bp config.Blueprint, deploymentDir string) err
 				if err := mod.ID.Validate(); err != nil {
 					return err
 				}
-				instanceSrc := fmt.Sprintf("%s-%s", mod.Source, mod.ID)
+				instanceSrc := fmt.Sprintf("%s-%s", sourcereader.ToSlash(mod.Source), mod.ID)
 				dst, err := ConfinedPath(embeddedRoot, instanceSrc)
 				if err != nil {
 					return err
@@ -383,31 +438,107 @@ func writeAgentNotice(deploymentDir string) error {
 	return os.WriteFile(AgentNoticePath(deploymentDir), []byte(content), 0644)
 }
 
-func isInvalidPathElem(e string) bool {
-	return strings.ContainsAny(e, "\\\x00") || filepath.IsAbs(e) || path.IsAbs(filepath.ToSlash(e))
+func hasDrivePrefix(e string) bool {
+	if len(e) < 2 || e[1] != ':' {
+		return false
+	}
+	return (e[0] >= 'a' && e[0] <= 'z') || (e[0] >= 'A' && e[0] <= 'Z')
 }
 
-// ConfinedPath joins elem onto baseDir and verifies that the cleaned result
-// stays strictly within baseDir.
-func ConfinedPath(baseDir string, elem ...string) (string, error) {
+func isInvalidPathElem(e string) bool {
+	return strings.ContainsAny(e, "\\\x00") ||
+		filepath.IsAbs(e) ||
+		path.IsAbs(filepath.ToSlash(e)) ||
+		filepath.VolumeName(e) != "" ||
+		hasDrivePrefix(e)
+}
+
+func isStrictlyWithin(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// resolveDeepestExisting resolves symlinks on the longest existing prefix of p
+// and re-attaches any non-existent trailing path segments.
+func resolveDeepestExisting(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func cleanConfinedRelPath(baseDir string, elem []string) (string, error) {
 	for _, e := range elem {
 		if isInvalidPathElem(e) {
 			return "", fmt.Errorf("invalid path element %q", e)
 		}
 	}
+	relSlash := path.Clean(path.Join(elem...))
+	if relSlash == "" || relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") || path.IsAbs(relSlash) {
+		return "", fmt.Errorf("path %q escapes base directory %q", relSlash, baseDir)
+	}
+	relOS := filepath.FromSlash(relSlash)
+	if !filepath.IsLocal(relOS) {
+		return "", fmt.Errorf("path %q escapes base directory %q", relOS, baseDir)
+	}
+	return relOS, nil
+}
+
+func verifyNoSymlinkEscape(baseDir, absBase, absTarget string) error {
+	realBase, err := resolveDeepestExisting(absBase)
+	if err != nil {
+		return fmt.Errorf("failed to resolve symlinks for base directory %q: %w", baseDir, err)
+	}
+	realTarget, err := resolveDeepestExisting(absTarget)
+	if err != nil {
+		return fmt.Errorf("failed to resolve symlinks for target path %q: %w", absTarget, err)
+	}
+	if !isStrictlyWithin(realBase, realTarget) {
+		return fmt.Errorf("path %q resolves outside base directory %q", realTarget, realBase)
+	}
+	return nil
+}
+
+// ConfinedPath joins elem onto baseDir and verifies that the cleaned and
+// symlink-resolved result stays strictly within baseDir.
+func ConfinedPath(baseDir string, elem ...string) (string, error) {
+	relOS, err := cleanConfinedRelPath(baseDir, elem)
+	if err != nil {
+		return "", err
+	}
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
 	}
-	parts := make([]string, 0, len(elem)+1)
-	parts = append(parts, absBase)
-	parts = append(parts, elem...)
-	absTarget := filepath.Clean(filepath.Join(parts...))
-	rel, err := filepath.Rel(absBase, absTarget)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	absTarget := filepath.Join(absBase, relOS)
+	if !isStrictlyWithin(absBase, absTarget) {
 		return "", fmt.Errorf("path %q escapes base directory %q", absTarget, absBase)
 	}
-	return filepath.Join(append([]string{baseDir}, elem...)...), nil
+	if err := verifyNoSymlinkEscape(baseDir, absBase, absTarget); err != nil {
+		return "", err
+	}
+	return filepath.Join(baseDir, relOS), nil
 }
 
 func createGroupDir(deplPath string, g config.Group) (string, error) {
@@ -453,18 +584,21 @@ func DeploymentSource(mod config.Module) (string, error) {
 func tfDeploymentSource(mod config.Module) (string, error) {
 	switch {
 	case sourcereader.IsEmbeddedPath(mod.Source):
-		srcPath := mod.Source
+		srcPath := sourcereader.ToSlash(mod.Source)
 		if len(mod.ReconfigureIgnores) > 0 {
 			if err := mod.ID.Validate(); err != nil {
 				return "", err
 			}
-			srcPath = fmt.Sprintf("%s-%s", mod.Source, mod.ID)
+			srcPath = fmt.Sprintf("%s-%s", srcPath, mod.ID)
 		}
-		relEmbedded, err := ConfinedPath("embedded", srcPath)
-		if err != nil {
-			return "", err
+		if strings.ContainsRune(srcPath, '\x00') {
+			return "", fmt.Errorf("invalid embedded module source %q", mod.Source)
 		}
-		return "../" + config.SharedModulesDirName + "/" + filepath.ToSlash(relEmbedded), nil
+		cleanSrc := path.Clean(srcPath)
+		if path.IsAbs(cleanSrc) || !sourcereader.IsEmbeddedPath(cleanSrc) {
+			return "", fmt.Errorf("embedded module source %q escapes embedded modules directory", mod.Source)
+		}
+		return "../" + config.SharedModulesDirName + "/embedded/" + cleanSrc, nil
 	case sourcereader.IsLocalPath(mod.Source):
 		clean := filepath.Clean(mod.Source)
 		base := filepath.Base(clean)
@@ -495,8 +629,8 @@ func packerDeploymentSource(mod config.Module) (string, error) {
 		if isInvalidPathElem(subDir) {
 			return "", fmt.Errorf("invalid packer module subdirectory %q", subDir)
 		}
-		joined := filepath.Clean(filepath.Join(string(mod.ID), subDir))
-		if joined != string(mod.ID) && !strings.HasPrefix(joined, string(mod.ID)+string(filepath.Separator)) {
+		joined := path.Clean(path.Join(string(mod.ID), subDir))
+		if joined != string(mod.ID) && !strings.HasPrefix(joined, string(mod.ID)+"/") {
 			return "", fmt.Errorf("packer module subdirectory %q escapes module directory %q", subDir, mod.ID)
 		}
 		return joined, nil

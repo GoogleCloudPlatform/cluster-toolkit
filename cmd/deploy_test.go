@@ -370,3 +370,17 @@ func TestCreateGcsBucketsIfMissingStopsOnCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateRuntimeDependencies_RejectsInvalidGroupName(t *testing.T) {
+	deplRoot := t.TempDir()
+	withGroupSelection(t, nil, nil)
+	for _, bad := range []config.GroupName{"../escape", ".ghpc", "a/b"} {
+		groups := []config.Group{{
+			Name:    bad,
+			Modules: []config.Module{{ID: "net", Kind: config.TerraformKind}},
+		}}
+		if err := validateRuntimeDependencies(deplRoot, groups); err == nil {
+			t.Errorf("validateRuntimeDependencies accepted invalid group %q", bad)
+		}
+	}
+}

@@ -372,17 +372,19 @@ def load_cluster_info(args):
     if not _CLUSTER_ID_RE.fullmatch(cluster_id_str):
         raise ValueError(f"Invalid cluster ID: {cluster_id!r}")
     clusters_root = (g_baseDir / "clusters").resolve()
-    cluster_dir = (clusters_root / f"cluster_{cluster_id_str}").resolve()
-    if cluster_dir.parent != clusters_root:
+    raw_cluster_dir = clusters_root / f"cluster_{cluster_id_str}"
+    if raw_cluster_dir.is_symlink() or raw_cluster_dir.resolve() != raw_cluster_dir:
         raise ValueError(f"Invalid cluster directory for ID: {cluster_id!r}")
-    args.cluster_dir = cluster_dir
+    args.cluster_dir = raw_cluster_dir
     if not args.cluster_dir.is_dir():
         raise FileExistsError(f"Cluster ID {args.cluster_id} does not exist")
 
-    tf_root = (args.cluster_dir / "terraform").resolve()
+    raw_tf_root = args.cluster_dir / "terraform"
+    if raw_tf_root.is_symlink() or raw_tf_root.resolve() != raw_tf_root:
+        raise ValueError(f"Invalid terraform directory for cluster ID: {cluster_id!r}")
     if "cloud" not in args:
         for c in ["google"]:
-            d = tf_root / c
+            d = raw_tf_root / c
             if d.is_dir():
                 args.cloud = c
                 break
@@ -392,24 +394,25 @@ def load_cluster_info(args):
                 f"{args.cluster_dir.as_posix()}"
             )
 
-    if (
-        not isinstance(args.cloud, str)
-        or not _CLUSTER_ID_RE.fullmatch(args.cloud)
-        or (tf_root / args.cloud).resolve().parent != tf_root
-    ):
+    if not isinstance(args.cloud, str) or not _CLUSTER_ID_RE.fullmatch(args.cloud):
         raise ValueError(f"Invalid cloud type: {args.cloud!r}")
-    tf_dir = (tf_root / args.cloud).resolve()
+    raw_tf_dir = raw_tf_root / args.cloud
+    if raw_tf_dir.is_symlink() or raw_tf_dir.resolve() != raw_tf_dir:
+        raise ValueError(f"Invalid cloud type: {args.cloud!r}")
 
     # NOTE: this function has no caller, and the layout it expects
     # (<cluster_dir>/terraform/<cloud>) is not the one ClusterInfo produces.
     # It reads state from the backend only because the local state file no
     # longer exists; the layout mismatch is deliberately left alone.
-    state = get_terraform_state(tf_dir)
+    state = get_terraform_state(raw_tf_dir)
     args.cluster_ip = state["outputs"]["ManagementPublicIP"]["value"]
     args.cluster_name = state["outputs"]["cluster_id"]["value"]
     args.tf_state = state
 
-    args.cluster_vars = _parse_tfvars(tf_dir / "terraform.tfvars")
+    tfvars_path = raw_tf_dir / "terraform.tfvars"
+    if tfvars_path.is_symlink() or tfvars_path.resolve().parent != raw_tf_dir:
+        raise ValueError("Invalid terraform.tfvars path")
+    args.cluster_vars = _parse_tfvars(tfvars_path)
 
 
 def rsync_dir(
