@@ -214,6 +214,15 @@ ENV_FILE="${TOKEN_DIR}/controller.env"
 REFRESHER_PID=""
 CHILD_PID=""
 _STAGE_TMP_SIF=""
+APPTAINER_SCRATCH_DIR=""
+
+cleanup_apptainer_scratch() {
+	if [[ -n "${APPTAINER_SCRATCH_DIR:-}" && -d "${APPTAINER_SCRATCH_DIR}" ]]; then
+		chmod -R u+rwX "${APPTAINER_SCRATCH_DIR}" 2>/dev/null || true
+		rm -rf "${APPTAINER_SCRATCH_DIR}" 2>/dev/null || true
+	fi
+	APPTAINER_SCRATCH_DIR=""
+}
 
 cleanup() {
 	if [[ -n "${REFRESHER_PID}" ]]; then
@@ -221,6 +230,7 @@ cleanup() {
 		wait "${REFRESHER_PID}" 2>/dev/null || true
 	fi
 	[[ -n "${_STAGE_TMP_SIF:-}" ]] && rm -f "${_STAGE_TMP_SIF}"
+	cleanup_apptainer_scratch
 	rm -rf "${TOKEN_DIR}"
 }
 trap cleanup EXIT
@@ -272,12 +282,20 @@ mint_jwt
 # Periodically refresh the mounted Slurm JWT so multi-hour runs (up to 24h) never expire.
 (
 	sleep_pid=""
+	next_sleep="${JWT_REFRESH_SECS}"
+	gap_secs=$(((JWT_LIFESPAN_SECS - JWT_REFRESH_SECS) / 2))
+	retry_secs=$((gap_secs < 1 ? 1 : (gap_secs < 60 ? gap_secs : 60)))
 	trap 'kill "${sleep_pid}" 2>/dev/null || true; exit 0' TERM INT
 	while true; do
-		sleep "${JWT_REFRESH_SECS}" &
+		sleep "${next_sleep}" &
 		sleep_pid=$!
 		wait "${sleep_pid}" || break
-		mint_jwt || echo "WARN: Failed to refresh Slurm JWT; will retry next cycle." >&2
+		if mint_jwt; then
+			next_sleep="${JWT_REFRESH_SECS}"
+		else
+			echo "WARN: Failed to refresh Slurm JWT; retrying in ${retry_secs}s." >&2
+			next_sleep="${retry_secs}"
+		fi
 	done
 ) &
 REFRESHER_PID=$!
@@ -358,10 +376,17 @@ stage_sif_image() {
 	img_key="$(resolve_image_key "${image_uri}" "${ar_token}")"
 	sif_path="${cache_dir}/${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif"
 	if [[ ! -f "${sif_path}" ]]; then
+		if [[ -z "${APPTAINER_SCRATCH_DIR}" && (-z "${APPTAINER_TMPDIR:-}" || -z "${APPTAINER_CACHEDIR:-}") ]]; then
+			APPTAINER_SCRATCH_DIR="$(mktemp -d /var/tmp/ae_apptainer.XXXXXX)"
+			chmod 700 "${APPTAINER_SCRATCH_DIR}"
+			mkdir -p "${APPTAINER_SCRATCH_DIR}/tmp" "${APPTAINER_SCRATCH_DIR}/cache"
+		fi
 		tmp_sif="$(mktemp -u "${cache_dir}/.${_USER_EXPERIMENT_NAME}-${role}-${img_key}.sif.tmp.${HOSTNAME:-node}.XXXXXX")"
 		_STAGE_TMP_SIF="${tmp_sif}"
 		echo "Staging ${role} image ${image_uri} -> ${sif_path}..." >&2
 		(
+			export APPTAINER_TMPDIR="${APPTAINER_TMPDIR:-${APPTAINER_SCRATCH_DIR}/tmp}"
+			export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-${APPTAINER_SCRATCH_DIR}/cache}"
 			if [[ -n "${ar_token}" ]] && is_google_registry "${image_uri}"; then
 				export APPTAINER_DOCKER_USERNAME="oauth2accesstoken"
 				export APPTAINER_DOCKER_PASSWORD="${ar_token}"
@@ -417,6 +442,7 @@ if [[ -n "${_EVALUATOR_IMAGE_URI:-}" && -z "${_EVALUATOR_SIF_PATH:-}" ]]; then
 	stage_sif_image "evaluator" "${_EVALUATOR_IMAGE_URI}" "${AR_TOKEN}" _EVALUATOR_SIF_PATH
 	export _EVALUATOR_SIF_PATH
 fi
+cleanup_apptainer_scratch
 write_container_env_file
 
 echo "Launching containerized AlphaEvolve controller via Apptainer (REST URL: ${_SLURM_REST_URL})..."

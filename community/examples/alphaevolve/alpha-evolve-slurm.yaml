@@ -264,6 +264,8 @@ deployment_groups:
       metadata:
       - key: "$(vars.user_experiment_name)_USER_EXPERIMENT_NAME"
         value: $(vars.user_experiment_name)
+      - key: "$(vars.slurm_cluster_name)_SLURM_CLUSTER_NAME"
+        value: $(vars.deployment_name)
 
   - id: experiment-env-file
     source: community/modules/file-system/gcs-objects
