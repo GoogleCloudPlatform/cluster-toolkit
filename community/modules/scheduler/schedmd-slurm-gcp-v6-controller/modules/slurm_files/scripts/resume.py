@@ -1348,18 +1348,13 @@ def _get_failed_zonal_instance_inserts(bulk_op: Any, zone: str, lkp: util.Lookup
     fltr = f'(operationGroupId = "{group_id}") AND (operationType = "insert")'
     act = lkp.compute.zoneOperations()
     ops = []
-    try:
-        req = act.list(project=lkp.project, zone=zone, filter=fltr)
-        while req is not None:
-            result = util.ensure_execute(req)
-            for op in result.get("items", []):
-                if op.get("operationGroupId") == group_id and "error" in op:
-                    ops.append(op)
-            req = act.list_next(req, result)
-    except Exception:
-        log.exception(
-            f"Failed listing zonal insert operations in {zone} for operationGroupId={group_id}"
-        )
+    req = act.list(project=lkp.project, zone=zone, filter=fltr)
+    while req is not None:
+        result = util.ensure_execute(req)
+        for op in result.get("items", []):
+            if op.get("operationGroupId") == group_id and "error" in op:
+                ops.append(op)
+        req = act.list_next(req, result)
     return ops
 
 
@@ -1402,7 +1397,15 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
 
     # TODO: don't gather insert-operations per bulkInsert request, instead aggregate it
     #  across all bulkInserts (goes one level above this function) 
-    failed = _get_failed_instance_inserts(op, util.lookup())
+    try:
+        failed = _get_failed_instance_inserts(op, util.lookup())
+    except Exception:
+        # Without the per-VM errors we cannot tell which nodes already have a VM,
+        # so leave all of them to ResumeTimeout.
+        log.exception(
+            f"Failed listing insert operations for operationGroupId={group_id} nodes={to_hostlist(nodes)}"
+        )
+        return
     accounted_nodes: set[str] = set()
     handled_job_ids: set[int] = set()
     root_cause_action: Optional[error_handler.Action] = None

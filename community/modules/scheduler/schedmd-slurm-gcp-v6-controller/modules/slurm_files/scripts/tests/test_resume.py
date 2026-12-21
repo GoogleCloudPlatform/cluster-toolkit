@@ -3180,6 +3180,14 @@ def test_handle_bulk_insert_op_real_gce_rollback_payload_requeues_rolled_back_no
     assert mock_fail.call_args.args[2] == resume_data
     assert mock_fail.call_args.args[3] == error_handler.Action.REQUEUE
 
+    # When the per-VM operations cannot be listed no node is touched, as c-n-7 already has a VM.
+    with unittest.mock.patch("resume._get_failed_instance_inserts", side_effect=RuntimeError("HTTP 403")), \
+         unittest.mock.patch("resume.util.lookup"), \
+         unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
+        resume._handle_bulk_insert_op(op, nodes, resume_data)
+
+    mock_fail.assert_not_called()
+
 
 def test_handle_bulk_insert_op_partial_failure_preserves_surviving_vms():
     """With minCount=1 and a partial failure (surviving > 0), only the failed node is
@@ -3330,8 +3338,8 @@ def test_handle_bulk_insert_op_rollback_mixed_child_errors_prefer_permanent(firs
     }
 
 
-def test_get_failed_zonal_instance_inserts_returns_empty_when_listing_cannot_run():
-    """No operationGroupId means no API call; a failing list call is logged and gives no entries."""
+def test_get_failed_zonal_instance_inserts_without_group_id_or_on_list_failure():
+    """No operationGroupId means no API call; a failing list call is raised to the caller."""
     cfg = TstCfg(slurm_cluster_name="c", project="proj-1")
     lkp = util.Lookup(cfg)
     mock_compute = unittest.mock.MagicMock()
@@ -3339,15 +3347,14 @@ def test_get_failed_zonal_instance_inserts_returns_empty_when_listing_cannot_run
 
     with unittest.mock.patch.object(
         util.Lookup, "compute", new_callable=unittest.mock.PropertyMock, return_value=mock_compute
-    ), unittest.mock.patch("util.ensure_execute", side_effect=RuntimeError("HTTP 403")) as mock_exec, \
-         unittest.mock.patch.object(resume.log, "exception") as mock_log_exc:
+    ), unittest.mock.patch("util.ensure_execute", side_effect=RuntimeError("HTTP 403")) as mock_exec:
         assert resume._get_failed_zonal_instance_inserts({}, "us-central1-f", lkp) == []
         mock_zops.list.assert_not_called()
         mock_exec.assert_not_called()
 
-        assert resume._get_failed_zonal_instance_inserts({"operationGroupId": "gid-1"}, "us-central1-f", lkp) == []
+        with pytest.raises(RuntimeError, match="HTTP 403"):
+            resume._get_failed_zonal_instance_inserts({"operationGroupId": "gid-1"}, "us-central1-f", lkp)
         mock_exec.assert_called_once()
-        mock_log_exc.assert_called_once()
 
 
 def test_get_failed_zonal_instance_inserts_uses_aip160_operation_group_filter():
