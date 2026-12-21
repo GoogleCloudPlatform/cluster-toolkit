@@ -793,7 +793,8 @@ Deployments created before per-cluster C2 command topics and IAM-conditioned
 control-bucket access remain on the legacy shared `<deployment>` Pub/Sub topic
 and broad service-account bindings until migrated. Because TKFE has no in-place
 upgrade command, copying only the web application code and bucket files leaves
-existing clusters on the legacy topic and root C2 daemon. To complete the
+existing clusters on the legacy topic, broad service-account roles, and
+root-owned application installs. To complete the
 security upgrade on an existing deployment:
 
 1. Apply the updated FrontEnd Terraform (`community/front-end/ofe/tf`)
@@ -813,12 +814,23 @@ security upgrade on an existing deployment:
    `secretmanager.secretAccessor`, `pubsub.admin`, `iam.serviceAccountAdmin`,
    and `resourcemanager.projectIamAdmin` grants from old cluster controller
    service accounts.
-4. Recreate existing clusters (recommended) or reconfigure and reboot each
-   cluster so the updated `hpc_login_service_account` (`devstorage.read_only`
-   on login and compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
+4. Recreate existing clusters (recommended), or reconfigure each cluster, then
+   refresh the controller and any existing login VMs in place (rebooting alone
+   skips custom startup scripts once `/slurm/slurm_configured_do_not_remove`
+   exists, and in-place updates can preserve existing boot disks):
+   - On the controller VM (refreshes `/usr/local/etc/ghpcfe_c2.yaml` and reloads
+     `ghpcfe_c2.service`):
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_controller.sh "$d/" && bash "$d/bootstrap_controller.sh"'`
+   - On any existing login VMs:
+     `sudo bash -c 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && gcloud storage cp gs://<control-bucket>/clusters/<cluster_id>/bootstrap_login.sh "$d/" && bash "$d/bootstrap_login.sh"'`
+   - On the controller VM, power down any existing static or running compute
+     nodes (`sudo scontrol update nodename=<compute-nodes> state=power_down_force`)
+     so `slurm-gcp` recreates them from the updated instance template. That way
+   the updated `hpc_login_service_account` (`devstorage.read_only` on login and
+   compute nodes), SA-scoped `iam.serviceAccountUser`, conditioned
    control-bucket bindings, compute-node Enroot credentials, unprivileged
    `ghpcfe-install` application/Spack installs, and per-cluster
-   command/response topics take effect. See
+   command/response topics all take effect. See
    [ClusterCommandControl.md](ClusterCommandControl.md) for details.
 
 ### Reverting to an older TKFE release

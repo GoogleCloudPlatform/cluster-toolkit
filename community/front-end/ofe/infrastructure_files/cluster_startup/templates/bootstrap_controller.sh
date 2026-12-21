@@ -67,4 +67,4 @@ fec2_topic=${FEC2_TOPIC}
 use_containers=${USE_CONTAINERS}
 EOF
 
-exec ansible-playbook ./controller.yaml
+exec ansible-playbook ./controller.yaml -e c2_daemon_restart_on_change=true

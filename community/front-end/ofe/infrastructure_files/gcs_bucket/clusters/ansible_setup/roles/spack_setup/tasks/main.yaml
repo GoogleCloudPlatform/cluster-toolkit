@@ -27,60 +27,63 @@
   ansible.builtin.shell: ". /usr/share/Modules/init/sh;module load mpi"
   when: ansible_distribution == 'Rocky'
 
-- name: Ensure system Spack config directory is writable by ghpcfe-install
+- name: Ensure system Spack config directory is root-owned
   ansible.builtin.file:
     path: /etc/spack
-    owner: ghpcfe-install
-    group: ghpcfe-install
+    owner: root
+    group: root
     follow: false
-    recurse: true
     state: directory
     mode: '0755'
 
+- name: Restore root ownership on system Spack config files
+  ansible.builtin.file:
+    path: /etc/spack
+    owner: root
+    group: root
+    follow: false
+    recurse: true
+    state: directory
+
 - name: Spack find system modules
   ansible.builtin.command: "{{ spack_dir }}/bin/spack external find --scope=system --not-buildable"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   ignore_errors: true
   when: True
 
 - name: Spack mark cmake as buildable
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope system add packages:cmake:buildable:true"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   when: True
 
 - name: Spack mark python as buildable
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope system add packages:python:buildable:true"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   when: True
 
 - name: Spack mark OpenMPI as buildable
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope system add packages:openmpi:buildable:true"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   when: True
 
 - name: Spack mark GCC as buildable
   ansible.builtin.command: "{{ spack_dir }}/bin/spack config --scope system add packages:gcc:buildable:true"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   when: True
 
 # Register whichever toolsets dev_env installed rather than naming versions.
@@ -94,11 +97,10 @@
 
 - name: Spack Find DevTool compilers
   ansible.builtin.command: "{{ spack_dir }}/bin/spack compiler find --scope system {{ item.path }}/root/usr/bin"
-  become: true
-  become_method: sudo
-  become_user: ghpcfe-install
   environment:
-    HOME: "{{ spack_dir }}/var/spack"
+    HOME: /root
+    SPACK_USER_CACHE_PATH: /root/.spack-cache
+    SPACK_USER_CONFIG_PATH: /root/.spack-config
   loop: "{{ devtoolsets.files | sort(attribute='path') }}"
   loop_control:
     label: "{{ item.path | basename }}"
