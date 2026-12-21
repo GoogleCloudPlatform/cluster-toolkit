@@ -873,6 +873,10 @@ class ClusterInfo:
                     len(login_nodes),
                     self.cluster.num_login_nodes,
                 )
+            # The state lists the login nodes that exist now. A redeploy that
+            # changes their template replaces them, so earlier records would
+            # list VMs that are gone.
+            self.cluster.login_nodes.all().delete()
             for lnode in login_nodes:
                 lnode.cluster_login = self.cluster
                 lnode.save()

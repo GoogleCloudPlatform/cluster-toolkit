@@ -613,6 +613,28 @@ class ClusterPostApplyTests(unittest.TestCase):
         self.assertEqual(info.cluster.cloud_state, "m")
         self.assertEqual(info.cluster.status, "e")
 
+    def test_redeploy_records_only_the_login_nodes_that_exist(self):
+        # A reconfigure that changes the login template replaces the VMs;
+        # the records of the replaced ones must go, not pile up.
+        info = _cluster_info("m")
+        events = mock.MagicMock()
+        info.cluster.login_nodes.all.return_value.delete = events.delete_old
+        new_login = mock.MagicMock(save=events.save_new, public_ip=None)
+        info._create_model_instances_from_tf_state = mock.MagicMock(
+            side_effect=[[mock.MagicMock()], [new_login]])
+        for step in ("get_terraform_dir", "extract_and_update_registry_info",
+                     "_get_service_accounts",
+                     "_apply_service_account_permissions",
+                     "_configure_spack_install_loc"):
+            setattr(info, step, mock.MagicMock())
+        with mock.patch.object(utils, "run_gcluster"), \
+                mock.patch.object(utils, "get_terraform_state"), \
+                mock.patch.object(clusterinfo, "c2"):
+            info._deploy_cluster()
+        self.assertEqual([c[0] for c in events.mock_calls],
+                         ["delete_old", "save_new"])
+        self.assertIs(new_login.cluster_login, info.cluster)
+
     def test_tf_state_lookup_does_not_print_resources_to_stdout(self):
         info = _cluster_info("m")
         state = {
