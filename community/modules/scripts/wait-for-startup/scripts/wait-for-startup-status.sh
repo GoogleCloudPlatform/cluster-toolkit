@@ -80,7 +80,7 @@ SUCCESS_MARKERS=(
 	"Finished running startup scripts|startup script runner finished line detected"
 )
 
-GREP_FILTER_ARGS=(-e "${FINISH_LINE}")
+GREP_FILTER_ARGS=(-e "${FINISH_LINE}" -e "startup-script-url exit status")
 for marker in "${FAILURE_MARKERS[@]}"; do
 	GREP_FILTER_ARGS+=(-e "${marker}")
 done
@@ -123,7 +123,7 @@ while true; do
 done
 
 # Extract the last numeric exit status from legacy startup-script logs portably across GNU and BSD sed.
-LAST_EXIT_STATUS=$(LC_ALL=C sed -nE 's/.*startup-script exit status ([0-9]+).*/\1/p' <<<"${ser_log}" | tail -n 1)
+LAST_EXIT_STATUS=$(LC_ALL=C sed -nE 's/.*startup-script(-url)? exit status ([0-9]+).*/\2/p' <<<"${ser_log}" | tail -n 1)
 
 # This specific text is monitored for in tests, do not change.
 INSPECT_OUTPUT_TEXT="To inspect the startup script output, please run:"

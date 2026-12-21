@@ -188,6 +188,28 @@ sys.exit(1)
         self.assertEqual(res.returncode, 1)
         self.assertIn("startup-script finished with errors", res.stdout)
 
+    def test_legacy_startup_script_url_exit_status_overrides_finished_line(self) -> None:
+        for finished_line in (
+            "Finished running startup scripts\n",
+            "Finished Google Compute Engine Startup Scripts.\n",
+        ):
+            with self.subTest(finished_line=finished_line):
+                serial = (
+                    "google_metadata_script_runner: startup-script-url exit status 1\n"
+                    f"{finished_line}"
+                )
+                res = self._run_script(serial)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("startup-script finished with errors", res.stdout)
+
+        res_ok = self._run_script(
+            "google_metadata_script_runner: startup-script-url exit status 0\n"
+        )
+        self.assertEqual(res_ok.returncode, 0)
+        self.assertEqual(
+            res_ok.stdout.splitlines()[-1], "startup-script finished successfully"
+        )
+
     def test_nul_bytes_do_not_hide_finish_marker(self) -> None:
         serial = "UEFI boot\x00\x00reset\nFinished running startup scripts\n"
         res = self._run_script(serial)

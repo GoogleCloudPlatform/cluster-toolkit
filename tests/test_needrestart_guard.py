@@ -294,7 +294,7 @@ stdlib::load_runners() {{
 }}
 """,
         )
-        res = self._run_stdlib(script, extra_env={"NEEDRESTART_DROPIN_CREATED": "1"})
+        res = self._run_stdlib(script)
         self.assertEqual(res.returncode, 0, msg=res.stderr)
         self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
         self.assertEqual(observed_mode.read_text(encoding="utf-8").strip(), "0o644 False")
@@ -336,6 +336,57 @@ stdlib::load_runners() {
             self.assertEqual(res_ro_run.returncode, 0, msg=res_ro_run.stderr)
             self.assertFalse(self.dropin_path.exists())
             self.assertFalse(self.flag_path.exists())
+
+    def test_inherited_guard_env_does_not_delete_canary_files(self) -> None:
+        canary_dropin = self.tmp / "canary.conf"
+        canary_flag = self.tmp / "canary.flag"
+        canary_dropin.write_text("keep\n", encoding="utf-8")
+        canary_flag.write_text("keep\n", encoding="utf-8")
+        missing_conf = self.tmp / "does-not-exist/conf.d"
+        script = self._build_stdlib_script(
+            "canary.sh",
+            """
+stdlib::load_runners() {
+  stdlib::announce_runners_start
+  stdlib::announce_runners_end "0"
+}
+""",
+        )
+        res = self._run_stdlib(
+            script,
+            conf_dir=missing_conf,
+            extra_env={
+                "NEEDRESTART_DROPIN_CREATED": "1",
+                "NEEDRESTART_DROPIN_FILE": str(canary_dropin),
+                "NEEDRESTART_FLAG_FILE": str(canary_flag),
+            },
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertTrue(canary_dropin.exists())
+        self.assertTrue(canary_flag.exists())
+
+    def test_disable_logs_error_when_rm_fails(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("chmod 0o555 does not block unlink for root")
+        script = self._build_stdlib_script(
+            "rm_fail.sh",
+            f"""
+stdlib::load_runners() {{
+  stdlib::announce_runners_start
+  chmod 0555 "{self.conf_dir}"
+  stdlib::announce_runners_end "0"
+}}
+""",
+        )
+        res = self._run_stdlib(script, quiet=False)
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn(
+            f"Failed to remove temporary needrestart drop-in or flag: {self.dropin_path}",
+            res.stderr,
+        )
+        self.assertNotIn("Removed temporary needrestart list-only drop-in:", res.stderr)
+        self.assertTrue(self.dropin_path.exists())
+        self.assertFalse(self.flag_path.exists())
 
     def test_standalone_guard_functions_without_stdlib_head(self) -> None:
         res = subprocess.run(

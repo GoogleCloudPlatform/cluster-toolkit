@@ -16,6 +16,10 @@
 # Temporarily keep Ubuntu's needrestart in list-only mode while startup scripts
 # are running so apt/dpkg upgrades do not restart services (e.g.
 # google-guest-agent, systemd-journald, rsyslog, or systemd-networkd) mid-boot.
+NEEDRESTART_DROPIN_CREATED=0
+NEEDRESTART_DROPIN_FILE=""
+NEEDRESTART_FLAG_FILE=""
+
 stdlib::enable_needrestart_guard() {
 	local conf_dir="${NEEDRESTART_CONF_DIR:-/etc/needrestart/conf.d}"
 	local run_dir="${NEEDRESTART_RUN_DIR:-/run}"
@@ -87,15 +91,22 @@ stdlib::enable_needrestart_guard() {
 }
 
 stdlib::disable_needrestart_guard() {
+	local rc=0
 	if [[ "${NEEDRESTART_DROPIN_CREATED:-0}" -eq 1 ]]; then
 		if [[ -n "${NEEDRESTART_DROPIN_FILE:-}" ]]; then
-			rm -f "${NEEDRESTART_DROPIN_FILE}"
+			rm -f "${NEEDRESTART_DROPIN_FILE}" || rc=1
 		fi
 		if [[ -n "${NEEDRESTART_FLAG_FILE:-}" ]]; then
-			rm -f "${NEEDRESTART_FLAG_FILE}"
+			rm -f "${NEEDRESTART_FLAG_FILE}" || rc=1
 		fi
-		if declare -F stdlib::info >/dev/null; then
-			stdlib::info "Removed temporary needrestart list-only drop-in: ${NEEDRESTART_DROPIN_FILE}"
+		if [[ "${rc}" -eq 0 ]]; then
+			if declare -F stdlib::info >/dev/null; then
+				stdlib::info "Removed temporary needrestart list-only drop-in: ${NEEDRESTART_DROPIN_FILE}"
+			fi
+		else
+			if declare -F stdlib::error >/dev/null; then
+				stdlib::error "Failed to remove temporary needrestart drop-in or flag: ${NEEDRESTART_DROPIN_FILE}"
+			fi
 		fi
 	fi
 	NEEDRESTART_DROPIN_CREATED=0
