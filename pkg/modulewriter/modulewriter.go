@@ -383,11 +383,15 @@ func writeAgentNotice(deploymentDir string) error {
 	return os.WriteFile(AgentNoticePath(deploymentDir), []byte(content), 0644)
 }
 
+func isInvalidPathElem(e string) bool {
+	return strings.ContainsAny(e, "\\\x00") || filepath.IsAbs(e) || path.IsAbs(filepath.ToSlash(e))
+}
+
 // ConfinedPath joins elem onto baseDir and verifies that the cleaned result
 // stays strictly within baseDir.
 func ConfinedPath(baseDir string, elem ...string) (string, error) {
 	for _, e := range elem {
-		if strings.ContainsAny(e, "\\\x00") || filepath.IsAbs(e) {
+		if isInvalidPathElem(e) {
 			return "", fmt.Errorf("invalid path element %q", e)
 		}
 	}
@@ -488,7 +492,7 @@ func packerDeploymentSource(mod config.Module) (string, error) {
 		if subDir == "" {
 			return string(mod.ID), nil
 		}
-		if strings.ContainsAny(subDir, "\\\x00") || filepath.IsAbs(subDir) {
+		if isInvalidPathElem(subDir) {
 			return "", fmt.Errorf("invalid packer module subdirectory %q", subDir)
 		}
 		joined := filepath.Clean(filepath.Join(string(mod.ID), subDir))
