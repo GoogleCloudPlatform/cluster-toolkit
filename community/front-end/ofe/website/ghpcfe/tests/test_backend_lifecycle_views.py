@@ -952,13 +952,27 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                     "cluster_partitions_formset": part_formset,
                     "container_registry_formset": reg_formset,
                 }
+                # A running cluster whose login desktop is turned on: its
+                # login nodes are recreated, which the admin is warned of.
                 form = types.SimpleNamespace(
                     instance=types.SimpleNamespace(use_containers=False),
                     save=lambda: obj,
                     add_error=mock.MagicMock(),
+                    changed_data=["login_desktop", "name"],
+                    fields={
+                        "login_desktop": types.SimpleNamespace(
+                            label="Login desktop"),
+                        "name": types.SimpleNamespace(label="Name"),
+                    },
                 )
+                mod.messages.warning.reset_mock()
                 resp = view.form_valid(form)
                 self.assertIn("cluster-detail", resp.url)
+                [warning] = [
+                    c.args[1] for c in mod.messages.warning.call_args_list
+                    if "recreates the login nodes" in c.args[1]]
+                self.assertIn("Login desktop", warning)
+                self.assertNotIn("Name", warning)
                 if expected_title is None:
                     async_base.start_background_task.assert_not_called()
                 else:

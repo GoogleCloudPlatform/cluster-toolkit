@@ -370,6 +370,10 @@
       <li>Deployed compute nodes will be destroyed.</li>
       <li>Running workloads will be impacted.</li>
       <li>Jobs will be requeued.</li>
+      <li>Changing the controller or login node settings (machine type, disk or
+        image), or turning the login desktop on or off, recreates the login nodes
+        (and, for controller settings, the controller): sessions and desktops on
+        them end, and they get new IP addresses. Their names stay the same.</li>
     </ul>
     <hr>
     <p><strong>Important Note:</strong> Filesystem changes will not affect static nodes, including the controller, login

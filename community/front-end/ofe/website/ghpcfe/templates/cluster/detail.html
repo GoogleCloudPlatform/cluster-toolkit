@@ -69,12 +69,7 @@
 <p><b>Controller node type:</b> {{object.controller_instance_type }} with {{ object.controller_disk_size }} GB {{ object.controller_disk_type }} boot disk.</p>
 <p><b>Login nodes:</b> {{ object.num_login_nodes }}{% if object.login_nodes.count %}:
   {% for login in object.login_nodes.all %}
-  {% if login.public_ip %}
-  {{ login.public_ip }}
-  {% else %}
-  {{ login.internal_ip }}
-  {% endif %}
-  {% if not forloop.last %}, {% endif %}
+  {{ login.cloud_id }} ({% if login.public_ip %}{{ login.public_ip }}{% else %}{{ login.internal_ip }}{% endif %}){% if not forloop.last %}, {% endif %}
   {% endfor %}
   {% endif %}
 </p>

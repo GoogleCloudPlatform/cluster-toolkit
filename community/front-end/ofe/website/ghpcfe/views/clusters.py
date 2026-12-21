@@ -209,6 +209,17 @@ class ClusterCreateView(ClusterAdminRequiredMixin, generic.View):
             )
             return redirect("credentials")  # Adjust to your credential creation view name
 
+# Settings whose change makes Terraform replace the login nodes of a running
+# cluster: they are created from an instance template, which changes with
+# these, and are also replaced with the controller.
+_LOGIN_REPLACING_FIELDS = {
+    "controller_instance_type", "controller_disk_type",
+    "controller_disk_size", "controller_node_image",
+    "login_node_instance_type", "login_node_disk_type",
+    "login_node_disk_size", "login_node_image", "login_desktop",
+}
+
+
 class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
     """Custom UpdateView for Cluster model"""
 
@@ -740,6 +751,16 @@ class ClusterUpdateView(ClusterAdminRequiredMixin, UpdateView):
             msg = "Reconfiguring running cluster, this may take few minutes."
 
         messages.success(self.request, msg)
+        replacing = sorted(set(form.changed_data) & _LOGIN_REPLACING_FIELDS)
+        if self.object.status == "r" and replacing:
+            labels = ", ".join(
+                str(form.fields[name].label or name) for name in replacing)
+            messages.warning(
+                self.request,
+                f"Changing {labels} recreates the login nodes: sessions and "
+                "desktops on them end, and they get new IP addresses (their "
+                "names stay the same).",
+            )
 
         # Be kind... Check filesystems to verify all in the same zone as us.
         for mp in self.object.mount_points.exclude(
