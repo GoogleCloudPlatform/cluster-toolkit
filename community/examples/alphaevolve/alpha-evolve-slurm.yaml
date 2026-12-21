@@ -125,6 +125,18 @@ deployment_groups:
       poll_interval: $(vars.poll_interval)
       max_duration_seconds: $(vars.max_duration_seconds)
 
+- group: experiment-locks
+  modules:
+  - id: experiment-metadata
+    source: community/modules/project/project-metadata
+    settings:
+      project_id: $(vars.project_id)
+      metadata:
+      - key: "$(vars.user_experiment_name)_USER_EXPERIMENT_NAME"
+        value: $(vars.user_experiment_name)
+      - key: "$(vars.slurm_cluster_name)_SLURM_CLUSTER_NAME"
+        value: $(vars.deployment_name)
+
 - group: experiment-env
   modules:
   - id: artifact-repository
@@ -256,16 +268,6 @@ deployment_groups:
       directories:
       - source_path: "$(vars.cloud_build_dir)/$(vars.example_dir)"
         destination_path: $(vars.user_experiment_name)/source
-
-  - id: experiment-metadata
-    source: community/modules/project/project-metadata
-    settings:
-      project_id: $(vars.project_id)
-      metadata:
-      - key: "$(vars.user_experiment_name)_USER_EXPERIMENT_NAME"
-        value: $(vars.user_experiment_name)
-      - key: "$(vars.slurm_cluster_name)_SLURM_CLUSTER_NAME"
-        value: $(vars.deployment_name)
 
   - id: experiment-env-file
     source: community/modules/file-system/gcs-objects
@@ -428,6 +430,18 @@ deployment_groups:
       bucket_viewers:
       - "serviceAccount:$(vars.controller_service_account)"
       runners:
+      - type: data
+        destination: /etc/alphaevolve/controller.env
+        content: |
+          AE_EXPERIMENT_NAME=$(vars.user_experiment_name)
+          AE_MOUNT_PATH=$(vars.mount_path)
+      - type: shell
+        destination: chmod_controller_env.sh
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          chmod 0755 /etc/alphaevolve
+          chmod 0644 /etc/alphaevolve/controller.env
       - type: shell
         destination: install_apptainer.sh
         source: $(ghpc_stage("./scripts/install_apptainer.sh"))
@@ -472,6 +486,7 @@ deployment_groups:
     settings:
       name: aectrl
       machine_type: n2-standard-4
+      disk_size_gb: $(vars.controller_disk_size_gb)
       instance_image: $(vars.slurm_instance_image)
       enable_placement: false
       on_host_maintenance: MIGRATE
@@ -550,6 +565,7 @@ deployment_groups:
       enable_default_mounts: true
       enable_controller_public_ips: false
       enable_slurm_auth: true
+      compute_startup_scripts_timeout: 900
       service_account_email: $(slurm_mgmt_sa.service_account_email)
       epilog_scripts:
       - filename: epilog_pubsub.sh

@@ -4539,6 +4539,9 @@ blueprints:
   - id: validate-experiment
     source: "git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/validate-experiment"
     settings: [cloud_build_dir, concurrency, evaluation_mode, example_dir, idle_timeout, max_duration, max_duration_seconds, max_programs_evaluated, max_programs_generated, model, num_samplers, poll_interval, repo_ref, repo_url, slurm_cluster_name, slurm_partition, user_experiment_name]
+  - id: experiment-metadata
+    source: community/modules/project/project-metadata
+    settings: [metadata, project_id]
   - id: artifact-repository
     source: "git::https://github.com/GoogleCloudPlatform/terraform-google-artifact-registry.git?ref=v0.9.0"
     settings: [format, location, project_id, repository_id]
@@ -4563,9 +4566,6 @@ blueprints:
   - id: stage-experiment-source
     source: community/modules/file-system/gcs-sync
     settings: [bucket_name, directories, repo_ref, repo_url]
-  - id: experiment-metadata
-    source: community/modules/project/project-metadata
-    settings: [metadata, project_id]
   - id: experiment-env-file
     source: community/modules/file-system/gcs-objects
     settings: [bucket_name, files]
@@ -4615,7 +4615,7 @@ blueprints:
   - id: controller_nodeset
     source: community/modules/compute/schedmd-slurm-gcp-v6-nodeset
     use: [network, controller_startup, shared_bucket_fs]
-    settings: [allow_automatic_updates, enable_placement, instance_image, machine_type, name, node_count_dynamic_max, node_count_static, on_host_maintenance, service_account_email]
+    settings: [allow_automatic_updates, disk_size_gb, enable_placement, instance_image, machine_type, name, node_count_dynamic_max, node_count_static, on_host_maintenance, service_account_email]
   - id: controller_partition
     source: community/modules/compute/schedmd-slurm-gcp-v6-partition
     use: [controller_nodeset]
@@ -4635,7 +4635,7 @@ blueprints:
   - id: slurm_controller
     source: community/modules/scheduler/schedmd-slurm-gcp-v6-controller
     use: [network, controller_partition, eval_partition, slurm_login]
-    settings: [allow_automatic_updates, disk_size_gb, enable_controller_public_ips, enable_default_mounts, enable_slurm_auth, epilog_scripts, instance_image, machine_type, service_account_email, slurm_cluster_name]
+    settings: [allow_automatic_updates, compute_startup_scripts_timeout, disk_size_gb, enable_controller_public_ips, enable_default_mounts, enable_slurm_auth, epilog_scripts, instance_image, machine_type, service_account_email, slurm_cluster_name]
   - id: show-instructions
     source: "git::https://github.com/GoogleCloudPlatform/hpc-solutions.git//solutions/alphaevolve/infrastructure/modules/show-instructions"
     settings: [bucket_name, evaluation_mode, slurm_cluster_name, user_experiment_name, zone]

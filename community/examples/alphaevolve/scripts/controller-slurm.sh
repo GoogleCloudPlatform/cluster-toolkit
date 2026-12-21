@@ -38,16 +38,31 @@ set -euo pipefail
 export PATH="/usr/local/bin:${PATH}"
 export PYTHONUNBUFFERED=1
 
+DEFAULT_EXPERIMENT_NAME=""
+DEFAULT_MOUNT_PATH=""
+if [[ -f /etc/alphaevolve/controller.env && ! -L /etc/alphaevolve/controller.env && -r /etc/alphaevolve/controller.env ]]; then
+	while IFS='=' read -r k v; do
+		case "${k}" in
+		AE_EXPERIMENT_NAME) DEFAULT_EXPERIMENT_NAME="${v}" ;;
+		AE_MOUNT_PATH) DEFAULT_MOUNT_PATH="${v}" ;;
+		esac
+	done </etc/alphaevolve/controller.env
+fi
+
 if [[ $# -ge 1 && -n "$1" ]]; then
 	export _USER_EXPERIMENT_NAME="$1"
+elif [[ -z "${_USER_EXPERIMENT_NAME:-}" && -n "${DEFAULT_EXPERIMENT_NAME}" ]]; then
+	export _USER_EXPERIMENT_NAME="${DEFAULT_EXPERIMENT_NAME}"
 fi
 if [[ $# -ge 2 && -n "$2" ]]; then
 	export _MOUNT_PATH="$2"
+elif [[ -z "${_MOUNT_PATH:-}" && -n "${DEFAULT_MOUNT_PATH}" ]]; then
+	export _MOUNT_PATH="${DEFAULT_MOUNT_PATH}"
 fi
 export _MOUNT_PATH="${_MOUNT_PATH:-/mnt/disks/share}"
 
 if [[ ! "${_USER_EXPERIMENT_NAME:-}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
-	echo "ERROR: _USER_EXPERIMENT_NAME must match ^[a-z0-9][a-z0-9-]{0,62}$." >&2
+	echo "ERROR: _USER_EXPERIMENT_NAME must match ^[a-z0-9][a-z0-9-]{0,62}$ (usage: sbatch $0 <user_experiment_name> [mount_path])." >&2
 	exit 1
 fi
 if [[ "${_MOUNT_PATH}" != /* || "${_MOUNT_PATH}" == *".."* ]]; then
@@ -98,6 +113,16 @@ readonly SHARED_ENV_KEYS=(
 	_SLURM_USER_NAME
 	_SLURM_CONTAINER_RUNTIME
 )
+
+# Record caller-supplied overrides before loading .env files so variables.env
+# overrides variables-infra.env without clobbering `sbatch --export=...` values.
+declare -A CALLER_ENV_SET=()
+for _k in "${SHARED_ENV_KEYS[@]}" _SLURM_JWT_LIFESPAN_SECS _SLURM_JWT_REFRESH_SECS; do
+	if [[ "${_k}" != "PYTHONUNBUFFERED" && -n "${!_k+x}" ]]; then
+		CALLER_ENV_SET["${_k}"]=1
+	fi
+done
+unset _k
 
 # Parse .env files as inert KEY=VALUE pairs using an explicit allowlist instead
 # of sourcing them as executable shell scripts.
@@ -150,7 +175,9 @@ PYEOF
 	)
 	parser_pid=$!
 	while IFS= read -r -d '' key <&3 && IFS= read -r -d '' val <&3; do
-		declare -gx "${key}=${val}"
+		if [[ -z "${CALLER_ENV_SET[${key}]:-}" ]]; then
+			declare -gx "${key}=${val}"
+		fi
 	done
 	exec 3<&-
 	wait "${parser_pid}"
@@ -189,7 +216,10 @@ if [[ -z "${_SLURM_REST_URL:-}" ]]; then
 	export _SLURM_REST_URL="http://${CTRL_HOST}:6842"
 fi
 if [[ "${_SLURM_REST_URL}" == http://* && ! "${_SLURM_REST_URL}" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$) ]]; then
-	echo "WARN: _SLURM_REST_URL (${_SLURM_REST_URL}) uses plaintext HTTP on a non-loopback host; configure https:// with TLS termination or set _SLURM_ALLOW_INSECURE_HTTP=true for private VPC-only slurmrestd." >&2
+	if [[ ! "${_SLURM_ALLOW_INSECURE_HTTP:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss])$ ]]; then
+		echo "ERROR: _SLURM_REST_URL (${_SLURM_REST_URL}) uses plaintext HTTP on a non-loopback host while _SLURM_ALLOW_INSECURE_HTTP='${_SLURM_ALLOW_INSECURE_HTTP:-false}'; configure https:// with TLS termination or set _SLURM_ALLOW_INSECURE_HTTP=true for private VPC-only slurmrestd." >&2
+		exit 1
+	fi
 fi
 
 export _SLURM_USER_NAME="${_SLURM_USER_NAME:-${SLURM_JOB_USER:-$(id -un)}}"

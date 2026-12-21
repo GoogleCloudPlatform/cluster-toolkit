@@ -42,7 +42,7 @@ fi
 SLURM_NUMERIC_JOB_ID="${SLURM_JOB_ID:-}"
 JOB_NAME="${SLURM_JOB_NAME:-}"
 if [[ -z "${JOB_NAME}" && "${SLURM_NUMERIC_JOB_ID}" =~ ^[0-9]+(_[0-9]+)?$ ]] && command -v scontrol >/dev/null 2>&1; then
-	JOB_NAME="$(scontrol show job "${SLURM_NUMERIC_JOB_ID}" -o 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^JobName=/) {sub(/^JobName=/, "", $i); print $i; exit}}' || true)"
+	JOB_NAME="$(timeout 5s scontrol show job "${SLURM_NUMERIC_JOB_ID}" -o 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^JobName=/) {sub(/^JobName=/, "", $i); print $i; exit}}' || true)"
 fi
 if [[ ! "${JOB_NAME}" =~ ^[a-zA-Z0-9._-]+$ || "${JOB_NAME}" == "." || "${JOB_NAME}" == ".." ]]; then
 	exit 0
@@ -50,7 +50,7 @@ fi
 
 SLURM_USER="${SLURM_JOB_USER:-}"
 
-/usr/bin/python3 - "${EPILOG_ENV_FILE}" "${JOB_NAME}" "${SLURM_NUMERIC_JOB_ID}" "${SLURM_USER}" <<'PYEOF' || true
+timeout -k 3s 45s /usr/bin/python3 - "${EPILOG_ENV_FILE}" "${JOB_NAME}" "${SLURM_NUMERIC_JOB_ID}" "${SLURM_USER}" <<'PYEOF' || true
 import base64
 from datetime import datetime, timezone
 import errno
