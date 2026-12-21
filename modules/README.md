@@ -56,6 +56,9 @@ Modules that are still in development and less stable are labeled with the
   Manages a group of execute points for use in an [HTCondor
   pool][htcondor-setup].
 * **[mig]** ![community-badge] ![experimental-badge] : Creates a Managed Instance Group.
+* **[ocs-execd]** ![community-badge] ![experimental-badge] : Creates a group of
+  execution hosts that join an [Open Cluster Scheduler cluster][ocs-qmaster] on
+  their own.
 * **[notebook]** ![community-badge] ![experimental-badge] : Creates a Vertex AI
   Notebook. Primarily used for [FSI - MonteCarlo Tutorial][fsi-montecarlo-on-batch-tutorial].
 * **[gke-nodeset]** ![community-badge] ![experimental-badge] : Create a slinky nodeset to be used by the [gke-partition] module.
@@ -72,6 +75,7 @@ Modules that are still in development and less stable are labeled with the
 [schedmd-slurm-gcp-v6-nodeset]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset/README.md
 [schedmd-slurm-gcp-v6-nodeset-dynamic]: ../community/modules/compute/schedmd-slurm-gcp-v6-nodeset-dynamic/README.md
 [htcondor-execute-point]: ../community/modules/compute/htcondor-execute-point/README.md
+[ocs-execd]: ../community/modules/compute/ocs-execd/README.md
 [mig]: ../community/modules/compute/mig/README.md
 [notebook]: ../community/modules/compute/notebook/README.md
 [gke-nodeset]: ../community/modules/compute/gke-nodeset/README.md
@@ -347,6 +351,9 @@ Pub/Sub subscription. Primarily used for [FSI - MonteCarlo Tutorial][fsi-monteca
   manager.
 * **[htcondor-service-accounts]** ![community-badge] ![experimental-badge] :
   Creates the default service accounts and IAM roles for an HTCondor pool.
+* **[ocs-qmaster]** ![community-badge] ![experimental-badge] : Creates the
+  qmaster host of an Open Cluster Scheduler cluster, which installs the
+  scheduler and lets execution hosts register themselves.
 * **[slinky]** ![community-badge] ![experimental-badge] : Installs the
   [Slinky](https://slinky.ai) Slurm operator and deploys a Slurm cluster with a
   login node on GKE.
@@ -362,6 +369,7 @@ Pub/Sub subscription. Primarily used for [FSI - MonteCarlo Tutorial][fsi-monteca
 [schedmd-slurm-gcp-v6-login]: ../community/modules/scheduler/schedmd-slurm-gcp-v6-login/README.md
 [htcondor-central-manager]: ../community/modules/scheduler/htcondor-central-manager/README.md
 [htcondor-service-accounts]: ../community/modules/scheduler/htcondor-service-accounts/README.md
+[ocs-qmaster]: ../community/modules/scheduler/ocs-qmaster/README.md
 [slinky]: ../community/modules/scheduler/slinky/README.md
 
 ### Scripts

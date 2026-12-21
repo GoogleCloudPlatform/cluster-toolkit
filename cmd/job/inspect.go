@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// InspectCmd represents the command to inspect GKE clusters.
+// InspectCmd represents the command to inspect GKE and Kubernetes clusters.
 var InspectCmd = &cobra.Command{
 	Use:          "inspect",
 	Short:        "Inspect cluster health and workload status.",

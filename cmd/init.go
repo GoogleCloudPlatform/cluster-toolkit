@@ -56,7 +56,6 @@ var (
 	initUserHomeDir = os.UserHomeDir
 	initLookPath    = exec.LookPath
 	initExecPath    = execPath
-	initGOOS        = runtime.GOOS
 
 	ephemeralInstallPathMarkers = []string{
 		"/.cache/uv/",
@@ -286,9 +285,6 @@ func findSkillsRoot(roots []string) (string, []string, error) {
 		skipped = append(skipped, root)
 	}
 	hint := "Upgrade via 'uv tool upgrade google-cloud-cluster-toolkit', 'pipx upgrade google-cloud-cluster-toolkit', or 'pip install --upgrade google-cloud-cluster-toolkit'."
-	if initGOOS == "windows" {
-		hint = "On Windows, uv/pipx copy gcluster.exe instead of symlinking; install with 'pip install google-cloud-cluster-toolkit' inside a venv."
-	}
 	return "", skipped, fmt.Errorf("no packaged agent skills found in gcluster install or checkout roots. %s", hint)
 }
 
@@ -1353,9 +1349,6 @@ func warnIfEphemeralInstall(w io.Writer, binCmd string) {
 		return
 	}
 	installHint := "  uv tool install google-cloud-cluster-toolkit   # or: pipx install google-cloud-cluster-toolkit"
-	if initGOOS == "windows" {
-		installHint = "  pip install google-cloud-cluster-toolkit   # inside a venv on PATH (uv/pipx copy gcluster.exe on Windows)"
-	}
 	fmt.Fprintf(w,
 		"\nWARNING: '%s' does not appear to be persistently installed on PATH (e.g. run via temporary uvx or an unactivated venv).\n"+
 			"Install persistently so coding agents can run gcluster across turns:\n%s\n",

@@ -27,6 +27,7 @@
         - linux-headers-{{ ansible_kernel }}
         grid_fn: NVIDIA-Linux-x86_64-510.85.02-grid.run
         grid_ver: vGPU14.2
+        grid_sha256: "sha256:a4ce224e06e30c512794cd78e6158d9765f9420105d12b6fbc70f033b10bf329"
       bookworm:
         packages:
         - build-essential
@@ -36,6 +37,7 @@
         - linux-headers-{{ ansible_kernel }}
         grid_fn: NVIDIA-Linux-x86_64-550.54.15-grid.run
         grid_ver: vGPU17.1
+        grid_sha256: "sha256:e1998ed28bd2a4785f51c58c1eeb9abed2abf2bf23a92765e1a28f8e133ea15a"
       jammy:
         packages:
         - build-essential
@@ -48,6 +50,7 @@
         - linux-headers-{{ ansible_kernel }}
         grid_fn: NVIDIA-Linux-x86_64-525.125.06-grid.run
         grid_ver: vGPU15.3
+        grid_sha256: "sha256:bfca80c77aa6096f71c91dd329c5942ffa69f55ca6bb9f445a557ddff4de2248"
       noble:
         packages:
         - build-essential
@@ -117,47 +120,65 @@
       mode: "0644"
     register: drm_modules_load_conf
 
-  - name: Install GRID driver if not existing
-    when: nvidiasmi_result is failed
+  - name: Download and install GRID driver and VirtualGL
     block:
-    - name: Download GPU driver
+    - name: Create temporary download directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: grid-download-
+      register: grid_download_dir
+
+    - name: Install GRID driver if not existing
+      when: nvidiasmi_result is failed
+      block:
+      - name: Download GPU driver
+        ansible.builtin.get_url:
+          url: https://storage.googleapis.com/nvidia-drivers-us-public/GRID/{{ dist_settings[ansible_distribution_release]["grid_ver"] }}/{{ dist_settings[ansible_distribution_release]["grid_fn"] }}
+          dest: "{{ grid_download_dir.path }}/{{ dist_settings[ansible_distribution_release]['grid_fn'] }}"
+          checksum: '{{ dist_settings[ansible_distribution_release]["grid_sha256"] }}'
+          force: true
+          mode: "0700"
+          timeout: 60
+
+      - name: Stop gdm service
+        ansible.builtin.systemd:
+          name: gdm
+          state: stopped
+
+      - name: Install GPU driver
+        ansible.builtin.shell: |
+          #jinja2: trim_blocks: True
+          {% if ansible_distribution_release == "jammy" %}
+          CC=gcc-12 "{{ grid_download_dir.path }}/{{ dist_settings[ansible_distribution_release]['grid_fn'] }}" --silent
+          {% elif ansible_distribution_release == "noble" %}
+          "{{ grid_download_dir.path }}/{{ dist_settings[ansible_distribution_release]['grid_fn'] }}" --silent -M=proprietary
+          {% else %}
+          "{{ grid_download_dir.path }}/{{ dist_settings[ansible_distribution_release]['grid_fn'] }}" --silent
+          {% endif %}
+        register: result
+        changed_when: result.rc == 0
+
+    - name: Download VirtualGL driver
       ansible.builtin.get_url:
-        url: https://storage.googleapis.com/nvidia-drivers-us-public/GRID/{{ dist_settings[ansible_distribution_release]["grid_ver"] }}/{{ dist_settings[ansible_distribution_release]["grid_fn"] }}
-        dest: /tmp/{{ dist_settings[ansible_distribution_release]["grid_fn"] }}
-        checksum: '{{ dist_settings[ansible_distribution_release].get("grid_sha256", omit) }}'
-        mode: "0755"
-        timeout: 60
+        url: https://github.com/VirtualGL/virtualgl/releases/download/3.1.1/virtualgl_3.1.1_amd64.deb
+        dest: "{{ grid_download_dir.path }}/virtualgl_3.1.1_amd64.deb"
+        checksum: "sha256:796866b5a84dc47e57e9d45f5ea621c9dbc49a26344b89111a63d39ec8fc2184"
+        force: true
+        mode: "0644"
+        timeout: 30
 
-    - name: Stop gdm service
-      ansible.builtin.systemd:
-        name: gdm
-        state: stopped
-
-    - name: Install GPU driver
-      ansible.builtin.shell: |
-        #jinja2: trim_blocks: True
-        {% if ansible_distribution_release == "jammy" %}
-        CC=gcc-12 /tmp/{{ dist_settings[ansible_distribution_release]["grid_fn"] }} --silent
-        {% elif ansible_distribution_release == "noble" %}
-        /tmp/{{ dist_settings[ansible_distribution_release]["grid_fn"] }} --silent -M=proprietary
-        {% else %}
-        /tmp/{{ dist_settings[ansible_distribution_release]["grid_fn"] }} --silent
-        {% endif %}
+    - name: Install VirtualGL
+      ansible.builtin.command: gdebi "{{ grid_download_dir.path }}/virtualgl_3.1.1_amd64.deb" --non-interactive
       register: result
       changed_when: result.rc == 0
 
-  - name: Download VirtualGL driver
-    ansible.builtin.get_url:
-      url: https://github.com/VirtualGL/virtualgl/releases/download/3.1.1/virtualgl_3.1.1_amd64.deb
-      dest: /tmp/virtualgl_3.1.1_amd64.deb
-      checksum: "sha256:796866b5a84dc47e57e9d45f5ea621c9dbc49a26344b89111a63d39ec8fc2184"
-      mode: "0644"
-      timeout: 30
-
-  - name: Install VirtualGL
-    ansible.builtin.command: gdebi /tmp/virtualgl_3.1.1_amd64.deb --non-interactive
-    register: result
-    changed_when: result.rc == 0
+    always:
+    - name: Remove temporary download directory
+      ansible.builtin.file:
+        path: "{{ grid_download_dir.path }}"
+        state: absent
+      when: grid_download_dir.path is defined
+      failed_when: false
 
   - name: Fix headless Nvidia issue
     block:

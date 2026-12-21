@@ -99,7 +99,7 @@ def _load_workbenchinfo():
     return module
 
 
-def _render_startup_script(tmp_path, social_account):
+def _render_startup_script(tmp_path, social_account, mount_points=None):
     wbinfo = _load_workbenchinfo()
     template_dir = tmp_path / "infrastructure_files" / "gcs_bucket" / "workbench"
     template_dir.mkdir(parents=True)
@@ -107,7 +107,7 @@ def _render_startup_script(tmp_path, social_account):
     user = mock.Mock()
     user.socialaccount_set.first.return_value = social_account
     workbench = mock.Mock(id=1, trusted_user=user, attached_cluster=None)
-    workbench.mount_points.order_by.return_value = []
+    workbench.mount_points.order_by.return_value = mount_points or []
     info = wbinfo.WorkbenchInfo.__new__(wbinfo.WorkbenchInfo)
     info.config = {"baseDir": tmp_path}
     info.workbench = workbench
@@ -127,3 +127,42 @@ def test_startup_script_without_a_linked_google_account(tmp_path):
 def test_startup_script_looks_up_the_linked_google_account(tmp_path):
     script = _render_startup_script(tmp_path, mock.Mock(uid="1234567890"))
     assert 'select ( .name == "1234567890")' in script
+
+
+def test_startup_script_uses_sticky_bit_for_mount_points(tmp_path):
+    mp = mock.Mock()
+    mp.workbench.id = 1
+    mp.mount_path = "/data/shared"
+    mp.export.filesystem.hostname_or_ip = "10.0.0.2"
+    mp.export.export_name = "/export"
+    mp_spaces = mock.Mock()
+    mp_spaces.workbench.id = 1
+    mp_spaces.mount_path = "/data/my shared dir"
+    mp_spaces.export.filesystem.hostname_or_ip = "10.0.0.2"
+    mp_spaces.export.export_name = "/export two"
+    mp_meta = mock.Mock()
+    mp_meta.workbench.id = 1
+    mp_meta.mount_path = '/data/$(id)/`uname`/"quoted"'
+    mp_meta.export.filesystem.hostname_or_ip = "10.0.0.2"
+    mp_meta.export.export_name = "/export/$(whoami)"
+    script = _render_startup_script(
+        tmp_path, None, mount_points=[mp, mp_spaces, mp_meta]
+    )
+    assert "chmod 1777 /data/shared" in script
+    assert "chmod 1777 '/data/my shared dir'" in script
+    assert "mkdir -p '/data/my shared dir'" in script
+    assert "mount '10.0.0.2:/export two' '/data/my shared dir'" in script
+    assert (
+        "printf '%s\\n' '10.0.0.2:/export is mounted at /data/shared' "
+        ">> /home/jupyter/DATA_LOSS_WARNING.txt"
+    ) in script
+    assert (
+        "printf '%s\\n' '10.0.0.2:/export/$(whoami) is mounted at "
+        '/data/$(id)/`uname`/"quoted"\' '
+        ">> /home/jupyter/DATA_LOSS_WARNING.txt"
+    ) in script
+    warning_lines = [
+        line for line in script.splitlines() if "DATA_LOSS_WARNING.txt" in line
+    ]
+    assert not any(line.startswith("echo ") for line in warning_lines)
+    assert "chmod 777 " not in script

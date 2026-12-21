@@ -27,6 +27,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -108,7 +109,9 @@ var (
 		"could not fetch an oauth2 token",
 	}
 
+	gcloudHTTP403Pattern            = regexp.MustCompile(`(?:^|[\s(:=])403(?:$|[\s),.:;}])`)
 	gcloudHTTP404Pattern            = regexp.MustCompile(`(?:^|[\s(:=])404(?:$|[\s),.:;}])`)
+	gcloudHTTP409Pattern            = regexp.MustCompile(`(?:^|[\s(:=])409(?:$|[\s),.:;}])`)
 	gcloudMetadataAuthStatusPattern = regexp.MustCompile(`(?:^|[\s(:=])(?:401|403|404)(?:$|[\s),.:;}])`)
 	gcloudMetadataAuthMarkers       = []string{
 		"not found",
@@ -279,6 +282,37 @@ func buildGoogleAPIClientOptions(spec googleRESTSpec, getenv func(string) string
 	return append(opts, extra...)
 }
 
+// validateEndpointOverrideURL enforces HTTPS for CLOUDSDK_API_ENDPOINT_OVERRIDES_* so OAuth2 bearer
+// tokens are never sent over cleartext HTTP to non-loopback hosts.
+func validateEndpointOverrideURL(raw, envVar string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return fmt.Errorf("invalid %s endpoint override %q: must be an https URL", envVar, raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("invalid %s endpoint override %q: userinfo is not allowed", envVar, raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("insecure %s endpoint override %q: plaintext http is only allowed for loopback hosts (127.0.0.0/8, ::1, localhost)", envVar, raw)
+	default:
+		return fmt.Errorf("invalid %s endpoint override %q: unsupported scheme %q (must use https)", envVar, raw, u.Scheme)
+	}
+}
+
 // hasIncompatibleEndpointOverridePath returns true when an endpoint override targets a different API
 // version path (e.g., /compute/beta) or includes query/fragment components, forcing gcloud fallback
 // because getREST appends spec.pathPrefix + resourcePath directly.
@@ -304,9 +338,17 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	if configDirFn == nil {
 		configDirFn = defaultGCloudConfigDir
 	}
+	var endpointOverride string
+	if spec.endpointOverrideEnv != "" {
+		endpointOverride = getenv(spec.endpointOverrideEnv)
+		// Keep endpoint validation before gcloud fallback checks so insecure overrides fail closed.
+		if err := validateEndpointOverrideURL(endpointOverride, spec.endpointOverrideEnv); err != nil {
+			return nil, "", err
+		}
+	}
 	if shouldBypassInProcessGoogleAPI(getenv) ||
 		hasActiveGCloudConfigOverride(configDirFn(), spec.apiService) ||
-		(spec.endpointOverrideEnv != "" && hasIncompatibleEndpointOverridePath(getenv(spec.endpointOverrideEnv), spec.pathPrefix)) {
+		(spec.endpointOverrideEnv != "" && hasIncompatibleEndpointOverridePath(endpointOverride, spec.pathPrefix)) {
 		return nil, "", errGKEAPIFallbackToGCloud
 	}
 
@@ -319,11 +361,11 @@ func (c *googleRESTClient) clientAndEndpointFor(spec googleRESTSpec) (*http.Clie
 	opts := buildGoogleAPIClientOptions(spec, getenv, c.extraOpts)
 	httpClient, endpoint, err := googlehttp.NewClient(context.Background(), opts...)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+		return nil, "", errors.Join(errGKEAPIFallbackToGCloud, err)
 	}
 	endpoint = normalizeAPIEndpoint(endpoint, spec.pathPrefix)
 	if endpoint == "" {
-		return nil, "", fmt.Errorf("%w: empty %s endpoint", errGKEAPIFallbackToGCloud, spec.apiLabel)
+		return nil, "", errors.Join(errGKEAPIFallbackToGCloud, fmt.Errorf("empty %s endpoint", spec.apiLabel))
 	}
 	httpClient = k8s.HTTPClientWithoutRedirects(httpClient)
 	c.httpClient = httpClient
@@ -443,7 +485,7 @@ func doGoogleRESTGetAttempt(ctx context.Context, httpClient *http.Client, reqURL
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		if isGKEAPIAuthFallbackError(err) {
-			return nil, false, fmt.Errorf("%w: %v", errGKEAPIFallbackToGCloud, err)
+			return nil, false, errors.Join(errGKEAPIFallbackToGCloud, err)
 		}
 		return nil, isRetryableGoogleRESTErr(err), err
 	}
@@ -507,17 +549,37 @@ func isGCloudMetadataAuthError(lower string) bool {
 		(gcloudMetadataAuthStatusPattern.MatchString(lower) || k8s.ContainsAnyMarker(lower, gcloudMetadataAuthMarkers))
 }
 
-func isGCloudUnauthenticated(stderr string) bool {
+// IsGCloudUnauthenticated reports whether gcloud stderr indicates missing or expired authentication
+// (including GCE metadata-server auth failures).
+func IsGCloudUnauthenticated(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	return k8s.ContainsAnyMarker(lower, gcloudUnauthMarkers) || isGCloudMetadataAuthError(lower)
 }
 
 func isGCloudNotFound(stderr string) bool {
 	lower := strings.ToLower(stderr)
-	if strings.Contains(lower, "/computemetadata/") || isGCloudUnauthenticated(stderr) {
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
 		return false
 	}
 	return gcloudHTTP404Pattern.MatchString(stderr) || strings.Contains(lower, "not found") || strings.Contains(lower, "not_found")
+}
+
+// IsGCloudForbidden reports whether gcloud stderr indicates an IAM permission denial (403),
+// excluding GCE metadata-server and unauthenticated responses.
+func IsGCloudForbidden(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
+		return false
+	}
+	return isPermissionDenied(stderr) || gcloudHTTP403Pattern.MatchString(stderr)
+}
+
+func isGCloudAlreadyExists(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "/computemetadata/") || IsGCloudUnauthenticated(stderr) {
+		return false
+	}
+	return gcloudHTTP409Pattern.MatchString(stderr) || strings.Contains(lower, "already exists") || strings.Contains(lower, "already_exists")
 }
 
 func formatInProcessFallbackCause(err error) string {
@@ -526,11 +588,25 @@ func formatInProcessFallbackCause(err error) string {
 	}
 	var statusErr *gkeAPIStatusError
 	if errors.As(err, &statusErr) {
-		return statusErr.Error()
+		return shell.SanitizeErrorText(statusErr.Error())
 	}
-	msg := strings.TrimPrefix(err.Error(), errGKEAPIFallbackToGCloud.Error())
-	msg = strings.TrimLeft(msg, ":\n ")
-	return strings.TrimSpace(msg)
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		var parts []string
+		for _, sub := range joined.Unwrap() {
+			if sub == nil || errors.Is(sub, errGKEAPIFallbackToGCloud) {
+				continue
+			}
+			if s := strings.TrimSpace(sub.Error()); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return shell.SanitizeErrorText(strings.Join(parts, "; "))
+	}
+	if errors.Is(err, errGKEAPIFallbackToGCloud) {
+		return ""
+	}
+	return shell.SanitizeErrorText(strings.TrimSpace(err.Error()))
 }
 
 // isGCloudExecUnavailable reports whether gcloud failed to spawn (excluding timeouts and signal-killed

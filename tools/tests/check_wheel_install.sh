@@ -64,7 +64,8 @@ grep -Fxq "gcluster version v${version}" <<<"$out" ||
 echo "== ${cmd[*]} explain"
 out="$("${cmd[@]}" explain)"
 head -5 <<<"$out"
-grep -qE '^Blueprints from: .*share/cluster-toolkit/?$' <<<"$out" ||
+# Paths use \ on Windows.
+grep -qE '^Blueprints from: .*share[/\\]cluster-toolkit[/\\]?$' <<<"$out" ||
 	fail "explain does not read the examples installed with gcluster (share/cluster-toolkit)"
 grep -q '^Available Blueprints ([1-9][0-9]*):' <<<"$out" ||
 	fail "explain lists no blueprints"
@@ -88,7 +89,7 @@ grep -qx '  project_id: test-project' expanded.yaml ||
 # create stages the template files next to it (ghpc_stage).
 echo "== ${cmd[*]} explain examples/gke-a4/gke-a4.yaml"
 out="$("${cmd[@]}" explain examples/gke-a4/gke-a4.yaml)"
-grep -qE 'First copy .*share/cluster-toolkit/examples/gke-a4/gke-a4-deployment\.yaml ' <<<"$out" ||
+grep -qE 'First copy .*share[/\\]cluster-toolkit[/\\]examples[/\\]gke-a4[/\\]gke-a4-deployment\.yaml ' <<<"$out" ||
 	fail "explain does not point at the installed gke-a4-deployment.yaml"
 
 echo "== ${cmd[*]} create examples/gke-a4/gke-a4.yaml"

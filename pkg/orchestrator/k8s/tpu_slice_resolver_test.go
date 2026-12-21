@@ -59,28 +59,28 @@ func TestK8sResourceResolution_ExplicitSliceBareFamilyAndDerivedTopology(t *test
 	})
 
 	// Bare family "v6e" adopts the targeted 1t slice's machine type instead of defaulting to 4t.
-	job1t := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-v6e-1t"}}
-	prof1t, _, _, err := orc.ResolveK8sHardwareRequirements(&job1t)
+	job1t := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-v6e-1t"}}
+	prof1t, err := orc.resolveK8sHardwareRequirements(&job1t)
 	if err != nil || job1t.MachineType != "ct6e-standard-1t" || prof1t.CapacityCount != 1 || job1t.Topology != "1x1" {
 		t.Fatalf("bare v6e on 1t slice = (mt=%q topo=%q prof=%+v err=%v), want ct6e-standard-1t / 1x1 / 1 chip", job1t.MachineType, job1t.Topology, prof1t, err)
 	}
 
 	// Bare family "v6e" on 8t slice (empty MachineType on CRD) infers ct6e-standard-8t.
-	job8t := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-v6e-8t"}}
-	prof8t, _, _, err := orc.ResolveK8sHardwareRequirements(&job8t)
+	job8t := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-v6e-8t"}}
+	prof8t, err := orc.resolveK8sHardwareRequirements(&job8t)
 	if err != nil || job8t.MachineType != "ct6e-standard-8t" || prof8t.CapacityCount != 8 {
 		t.Fatalf("bare v6e on 8t slice = (mt=%q prof=%+v err=%v), want ct6e-standard-8t / 8 chips", job8t.MachineType, prof8t, err)
 	}
 
 	// Shorthand v6e-16 (4x4) against 2x4 slice must fail with topology mismatch.
-	mismatchJob := orchestrator.JobDefinition{ComputeType: "v6e-16", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-v6e-8t"}}
-	if _, _, _, err := orc.ResolveK8sHardwareRequirements(&mismatchJob); err == nil || !strings.Contains(err.Error(), "does not match slice") {
+	mismatchJob := orchestrator.JobDefinition{ComputeType: "v6e-16", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-v6e-8t"}}
+	if _, err := orc.resolveK8sHardwareRequirements(&mismatchJob); err == nil || !strings.Contains(err.Error(), "does not match slice") {
 		t.Errorf("shorthand v6e-16 vs 2x4 slice err = %v, want mismatch error", err)
 	}
 
 	// Slice with empty Topology + NodesPerSlice=2 derives topology ("2x4") instead of leaving job.Topology empty.
-	derivedJob := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "s-derived"}}
-	if _, _, _, err := orc.ResolveK8sHardwareRequirements(&derivedJob); err != nil || derivedJob.Topology != "2x4" || derivedJob.NodesPerSlice != 2 {
+	derivedJob := orchestrator.JobDefinition{ComputeType: "v6e", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "s-derived"}}
+	if _, err := orc.resolveK8sHardwareRequirements(&derivedJob); err != nil || derivedJob.Topology != "2x4" || derivedJob.NodesPerSlice != 2 {
 		t.Fatalf("derived slice topology = (topo=%q nodes=%d err=%v), want (2x4, 2, nil)", derivedJob.Topology, derivedJob.NodesPerSlice, err)
 	}
 }
@@ -124,19 +124,19 @@ func TestValidateTPUSliceScheduling_DynamicAndStaticRules(t *testing.T) {
 			inv:           readyInv,
 			jobSetEnabled: false,
 			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1},
-			wantErr:       TPUSliceNameLabel,
+			wantErr:       tpuSliceNameLabel,
 		},
 		{
 			name:          "named_ready_slice_passes",
 			inv:           readyInv,
 			jobSetEnabled: true,
-			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "ready-slice"}},
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x1", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "ready-slice"}},
 		},
 		{
 			name:          "named_pending_slice_rejected",
 			inv:           readyInv,
 			jobSetEnabled: true,
-			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{TPUSliceNameLabel: "pending-slice"}},
+			job:           orchestrator.JobDefinition{ComputeType: "tpu7x-standard-4t", Topology: "2x2x2", NumSlices: 1, NodeConstraint: map[string]string{tpuSliceNameLabel: "pending-slice"}},
 			wantErr:       "is not READY",
 		},
 		{
@@ -153,7 +153,7 @@ func TestValidateTPUSliceScheduling_DynamicAndStaticRules(t *testing.T) {
 				o.Addons = AddonPlan{Resolved: true, JobSetEnabled: tc.jobSetEnabled, KueueEnabled: false}
 			})
 			job := tc.job
-			_, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+			_, err := orc.resolveK8sHardwareRequirements(&job)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("resolveK8sHardwareRequirements() unexpected err = %v", err)
@@ -234,7 +234,7 @@ func TestResolveK8sHardwareRequirements_TPUSlicePreflightOrderingWithoutTopology
 			job: orchestrator.JobDefinition{
 				ComputeType:    "tpu7x",
 				NumSlices:      1,
-				NodeConstraint: map[string]string{TPUSliceNameLabel: "creating-slice"},
+				NodeConstraint: map[string]string{tpuSliceNameLabel: "creating-slice"},
 			},
 			wantErr:   `is not READY (state="CREATING")`,
 			forbidErr: "--topology is required",
@@ -246,7 +246,7 @@ func TestResolveK8sHardwareRequirements_TPUSlicePreflightOrderingWithoutTopology
 			job: orchestrator.JobDefinition{
 				ComputeType:    "tpu7x",
 				NumSlices:      1,
-				NodeConstraint: map[string]string{TPUSliceNameLabel: "creating-slice"},
+				NodeConstraint: map[string]string{tpuSliceNameLabel: "creating-slice"},
 			},
 			wantErr:   `is not READY (state="CREATING")`,
 			forbidErr: "--topology is required",
@@ -258,7 +258,7 @@ func TestResolveK8sHardwareRequirements_TPUSlicePreflightOrderingWithoutTopology
 			job: orchestrator.JobDefinition{
 				ComputeType:    "tpu7x",
 				NumSlices:      1,
-				NodeConstraint: map[string]string{TPUSliceNameLabel: "ghost-slice"},
+				NodeConstraint: map[string]string{tpuSliceNameLabel: "ghost-slice"},
 			},
 			wantErr:   `TPU slice "ghost-slice" does not exist`,
 			forbidErr: "--topology is required",
@@ -272,7 +272,7 @@ func TestResolveK8sHardwareRequirements_TPUSlicePreflightOrderingWithoutTopology
 				o.Addons = AddonPlan{Resolved: true, JobSetEnabled: tc.jobSetEnabled}
 			})
 			job := tc.job
-			_, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+			_, err := orc.resolveK8sHardwareRequirements(&job)
 			if err == nil {
 				t.Fatalf("resolveK8sHardwareRequirements() = nil, want error containing %q", tc.wantErr)
 			}
@@ -300,9 +300,9 @@ func TestResolveK8sHardwareRequirements_NonSliceSchemeAllowsSliceConstraint(t *t
 				ComputeType:    "tpu7x",
 				Topology:       "2x2x1",
 				NumSlices:      1,
-				NodeConstraint: map[string]string{TPUSliceNameLabel: "my-slice"},
+				NodeConstraint: map[string]string{tpuSliceNameLabel: "my-slice"},
 			}
-			profile, _, _, err := orc.ResolveK8sHardwareRequirements(&job)
+			profile, err := orc.resolveK8sHardwareRequirements(&job)
 			if err != nil {
 				t.Fatalf("resolveK8sHardwareRequirements(%s) unexpected err = %v", scheme, err)
 			}
@@ -331,9 +331,9 @@ func TestResolveK8sHardwareRequirements_NodeDerivedSliceTypoAndTopologyDerivatio
 		ComputeType:    "tpu7x-standard-4t",
 		Topology:       "2x2x1",
 		NumSlices:      1,
-		NodeConstraint: map[string]string{TPUSliceNameLabel: "reel-slice-typo"},
+		NodeConstraint: map[string]string{tpuSliceNameLabel: "reel-slice-typo"},
 	}
-	if _, _, _, err := typoOrc.ResolveK8sHardwareRequirements(&typoJob); err == nil ||
+	if _, err := typoOrc.resolveK8sHardwareRequirements(&typoJob); err == nil ||
 		!strings.Contains(err.Error(), `TPU slice "reel-slice-typo" does not exist`) ||
 		!strings.Contains(err.Error(), "Slice objects could not be listed") {
 		t.Fatalf("typo slice with nodes-200/slices-403 err = %v, want missing slice with Slice-API note", err)
@@ -356,7 +356,7 @@ func TestResolveK8sHardwareRequirements_NodeDerivedSliceTypoAndTopologyDerivatio
 		{"v6e_4t_2_nodes", "v6e", "ct6e-standard-4t", 4, 2, "2x4"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := DeriveSliceTopologyFromNodes(
+			got := deriveSliceTopologyFromNodes(
 				&orchestrator.JobDefinition{MachineType: tc.mt},
 				SliceInfo{TPUType: tc.tpuType, MachineType: tc.mt, ChipsPerNode: tc.chips, NodesPerSlice: tc.nodes},
 			)
@@ -378,7 +378,7 @@ func TestResolveK8sHardwareRequirements_NodeDerivedSliceTypoAndTopologyDerivatio
 		o.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 	})
 	v5eJob := orchestrator.JobDefinition{ComputeType: "v5e-8", NumSlices: 1}
-	prof, _, _, err := ct5lOrc.ResolveK8sHardwareRequirements(&v5eJob)
+	prof, err := ct5lOrc.resolveK8sHardwareRequirements(&v5eJob)
 	if err != nil {
 		t.Fatalf("resolveK8sHardwareRequirements(v5e-8 on ct5l-hightpu-8t) err = %v", err)
 	}
@@ -396,7 +396,7 @@ func TestResolveK8sHardwareRequirements_NamedSliceTopologyDivisibility(t *testin
 			Slices:      []SliceInfo{{Name: "s1", TPUType: "v6e", MachineType: machineType, ChipsPerNode: chips, NodesPerSlice: 1, Ready: true}},
 		}
 	}
-	s1 := map[string]string{TPUSliceNameLabel: "s1"}
+	s1 := map[string]string{tpuSliceNameLabel: "s1"}
 	for _, tc := range []k8sPoolResolutionCase{
 		{name: "8t_slice_2x2_rejected", inv: sliceInv("ct6e-standard-8t", 8), job: orchestrator.JobDefinition{ComputeType: "ct6e-standard-8t", Topology: "2x2", NumSlices: 1, NodeConstraint: s1}, wantErr: "is invalid for slice"},
 		{name: "4t_slice_1x1_rejected", inv: sliceInv("ct6e-standard-4t", 4), job: orchestrator.JobDefinition{ComputeType: "ct6e-standard-4t", Topology: "1x1", NumSlices: 1, NodeConstraint: s1}, wantErr: "is invalid for slice"},

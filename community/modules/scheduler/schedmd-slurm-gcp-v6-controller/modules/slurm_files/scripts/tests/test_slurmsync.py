@@ -1027,3 +1027,49 @@ def test_slurmsync_preserves_mig_unsupported_reservation_down_reason(
             slurmsync.get_node_action("testcl-ns-0"), slurmsync.NodeActionPowerDown
         )
     mock_get_reason.assert_not_called()
+
+
+def test_slurmsync_allocated_power_down_unbacked_instance(mocker):
+    cfg = TstCfg(
+        slurm_cluster_name="testcl",
+        project="testproj",
+        nodeset={
+            "ns": TstNodeset(
+                nodeset_name="ns", node_count_static=0, node_count_dynamic_max=10
+            )
+        },
+    )
+    lkp = util.Lookup(cfg)
+    mocker.patch("slurmsync.lookup", return_value=lkp)
+    mocker.patch.object(util.Lookup, "instance", return_value=None)
+
+    # NOT_RESPONDING appears once slurmd on the vanished VM stops answering
+    for active_base in ("ALLOCATED", "MIXED"):
+        for extra in ((), ("NOT_RESPONDING",)):
+            mocker.patch.object(
+                util.Lookup,
+                "node_state",
+                return_value=util.NodeState(
+                    base=active_base,
+                    flags=frozenset({"CLOUD", "POWER_DOWN", *extra}),
+                ),
+            )
+            act = slurmsync.get_node_action("testcl-ns-0")
+            assert isinstance(act, slurmsync.NodeActionDown)
+            assert act.reason == "Unbacked instance"
+
+    # IDLE+CLOUD+POWER_DOWN during normal suspend and booting/powered-down ALLOCATED
+    # nodes carrying POWER_DOWN must NOT be marked DOWN
+    for state in (
+        util.NodeState(base="IDLE", flags=frozenset({"CLOUD", "POWER_DOWN"})),
+        util.NodeState(
+            base="ALLOCATED", flags=frozenset({"CLOUD", "POWERED_DOWN", "POWER_DOWN"})
+        ),
+        util.NodeState(
+            base="ALLOCATED", flags=frozenset({"CLOUD", "POWERING_UP", "POWER_DOWN"})
+        ),
+    ):
+        mocker.patch.object(util.Lookup, "node_state", return_value=state)
+        assert isinstance(
+            slurmsync.get_node_action("testcl-ns-0"), slurmsync.NodeActionUnchanged
+        )

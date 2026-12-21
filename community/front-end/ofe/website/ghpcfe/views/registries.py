@@ -23,7 +23,13 @@ from django.views.generic.edit import CreateView, UpdateView, DeleteView
 from django.template.loader import render_to_string
 from ..models import ContainerRegistry, Cluster
 from ..forms import ContainerRegistryForm, PullContainerForm
-from ..permissions import LoginRequiredMixin
+from ..permissions import (
+    ClusterAdminRequiredMixin,
+    LoginRequiredMixin,
+    filter_clusters_for_user,
+    filter_registries_for_user,
+    is_cluster_admin,
+)
 from google.cloud import artifactregistry_v1
 from .view_utils import RegistryDataHelper
 import logging
@@ -41,6 +47,11 @@ class RegistryListView(LoginRequiredMixin, generic.ListView):
     template_name = "registry/list.html"
     context_object_name = "registry_list"
 
+    def get_queryset(self):
+        return filter_registries_for_user(
+            super().get_queryset(), self.request.user
+        )
+
     def get_context_data(self, *args, **kwargs):
         context = super().get_context_data(*args, **kwargs)
         loading = 0
@@ -50,13 +61,20 @@ class RegistryListView(LoginRequiredMixin, generic.ListView):
                 break
         context["loading"] = loading
         context["navtab"] = "registry"
-        context["cluster_list"] = Cluster.objects.all()
+        context["cluster_list"] = filter_clusters_for_user(
+            Cluster.objects.all(), self.request.user
+        )
         return context
 
 
 class RegistryDetailView(LoginRequiredMixin, generic.DetailView):
     model = ContainerRegistry
     template_name = "registry/detail.html"
+
+    def get_queryset(self):
+        return filter_registries_for_user(
+            super().get_queryset(), self.request.user
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -67,9 +85,11 @@ class RegistryDetailView(LoginRequiredMixin, generic.DetailView):
         helper = RegistryDataHelper(self.request, registry)
         container_images, loading = helper.get_data()
 
-        if registry.repo_mode == "STANDARD_REPOSITORY":
+        admin_view = 1 if is_cluster_admin(self.request.user) else 0
+        if admin_view == 1 and registry.repo_mode == "STANDARD_REPOSITORY":
             context["pull_form"] = PullContainerForm()
 
+        context["admin_view"] = admin_view
         context["container_images"] = container_images
         context["loading"] = loading
         context["navtab"] = "registry"
@@ -79,7 +99,12 @@ class RegistryDetailView(LoginRequiredMixin, generic.DetailView):
 
 class RegistryContainersView(LoginRequiredMixin, generic.ListView):
     def get(self, request, registry_id):
-        registry = get_object_or_404(ContainerRegistry, id=registry_id)
+        registry = get_object_or_404(
+            filter_registries_for_user(
+                ContainerRegistry.objects.all(), request.user
+            ),
+            id=registry_id,
+        )
         helper = RegistryDataHelper(request, registry)
         artifacts, _ = helper.get_data()
 
@@ -88,6 +113,7 @@ class RegistryContainersView(LoginRequiredMixin, generic.ListView):
             {
                 "container_images": artifacts,
                 "object": registry,
+                "admin_view": 1 if is_cluster_admin(request.user) else 0,
             }, 
             request=request
         )
@@ -98,7 +124,7 @@ class RegistryContainersView(LoginRequiredMixin, generic.ListView):
 # # # # # # # # 
 
 # Not implemented (yet?):
-class RegistryCreateView(LoginRequiredMixin, CreateView):
+class RegistryCreateView(ClusterAdminRequiredMixin, CreateView):
     """Create view for a new Artifact Registry (not-implemented)"""
 
     model = ContainerRegistry
@@ -114,7 +140,7 @@ class RegistryCreateView(LoginRequiredMixin, CreateView):
 
 
 # Not implemented (yet?):
-class RegistryUpdateView(LoginRequiredMixin, UpdateView):
+class RegistryUpdateView(ClusterAdminRequiredMixin, UpdateView):
     """Update view for an existing Artifact Registry (not-implemented)"""
 
     model = ContainerRegistry
@@ -130,7 +156,7 @@ class RegistryUpdateView(LoginRequiredMixin, UpdateView):
 
 
 # Not implemented (yet?):
-class RegistryDeleteView(LoginRequiredMixin, DeleteView):
+class RegistryDeleteView(ClusterAdminRequiredMixin, DeleteView):
     """Delete view for an Artifact Registry"""
 
     model = ContainerRegistry

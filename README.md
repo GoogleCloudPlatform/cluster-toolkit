@@ -80,7 +80,7 @@ When installed from PyPI, `gcluster` automatically resolves shipped blueprint pa
 
 ### Using the pre-built bundle (recommended)
 
-For a quick Linux or macOS setup without Python tooling, download the appropriate bundle for your operating system and architecture from the [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) page. These bundles include the pre-compiled `gcluster` binary, the `examples` folder, and the `community/examples` folder.
+For a quick Linux or macOS setup without Python tooling, download the appropriate bundle for your operating system and architecture from the [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases) page. These bundles include the pre-compiled `gcluster` binary, the `examples` folder, the `community/examples` folder, the agent `skills` folder, and `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `llms.txt`, and `llms-full.txt`.
 
 #### Bundle compatibility matrix
 
@@ -93,7 +93,7 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
 | **macOS (amd64 / arm64)** | ✅ | Native support via the Mac binary. |
 | **Windows** | ⚠️ | Pre-built bundle and native Windows PyPI wheels are not yet provided; install via WSL2 ([PyPI](#using-uv-pipx-or-pip-pypi) or Linux bundle) or [Build from source](#building-from-source) (`go build -o gcluster.exe .`). WSL2 is recommended for blueprints that run local shell commands during deployment (Terraform `local-exec`). |
 
-1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases):
+1. Download and extract the latest bundle from [Releases](https://github.com/GoogleCloudPlatform/cluster-toolkit/releases). Run this from the folder where you keep tools (for example, your home directory), not from inside your project:
 
     ```shell
     # Set your OS (linux or mac) and architecture (amd64 or arm64)
@@ -110,6 +110,16 @@ The pre-built bundles are compiled for Linux and macOS and support running `gclu
     ./gcluster --help
     ```
 
+3. Set up agent skills for your AI coding agent: add the bundle folder to your `PATH` so you and your agent can run `gcluster` from any directory (add the `export` line to your shell profile, such as `~/.bashrc` or `~/.zshrc`, to keep it, and adjust the path if you extracted the bundle somewhere else). Then go back to your project directory and run `gcluster init`:
+
+    ```shell
+    export PATH="$HOME/cluster-toolkit:$PATH"
+    # Then, from your project directory:
+    gcluster init --append-instructions
+    ```
+
+    Skip this step if you are not using an AI coding agent, or if you will run your coding agent inside the bundle folder itself.
+
 ### Building from source
 
 If you prefer to build the `gcluster` binary from source (requires Go 1.26+, Terraform 1.12.2+, and Packer 1.15.3+), run:
@@ -124,6 +134,8 @@ make
 
 > [!NOTE]
 > You must [install dependencies](https://cloud.google.com/cluster-toolkit/docs/setup/install-dependencies) (such as Go and Terraform) before building, otherwise the `make` command fails. On Windows (PowerShell / Command Prompt), build directly using `go build -o gcluster.exe .`.
+
+To set up agent skills for AI coding agents in another project, run `<path to cluster-toolkit>/gcluster init --append-instructions` from that project directory. Inside the `cluster-toolkit` checkout itself, agents already load `AGENTS.md` and `skills/`, so you do not need to run `gcluster init` there.
 
 ## Use with AI coding agents
 

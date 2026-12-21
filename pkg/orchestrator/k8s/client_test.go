@@ -17,13 +17,19 @@ package k8s
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/orchestrator"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -46,14 +52,15 @@ func newMockedTestClient(executor Executor) *Client {
 		// Never read the developer's real kubeconfig in unit tests.
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return clientcmdapi.NewConfig(), nil }
 		c.ContextProber = func(string) (ProbeOutcome, string) { return ProbeOK, "" }
+		c.LogsRetryInterval = time.Millisecond
 	})
 }
 
 func TestNewClient(t *testing.T) {
 	t.Parallel()
 	c := NewClient(nil)
-	if _, ok := c.Executor.(*DefaultExecutor); !ok {
-		t.Fatalf("NewClient().Executor = %T, want *DefaultExecutor", c.Executor)
+	if _, ok := c.Executor.(*defaultExecutor); !ok {
+		t.Fatalf("NewClient().Executor = %T, want *defaultExecutor", c.Executor)
 	}
 	if c.ContextResolver == nil {
 		t.Fatalf("NewClient(nil).ContextResolver = nil, want defaultContextResolver")
@@ -155,15 +162,15 @@ func TestClient_ResetAPICaches(t *testing.T) {
 		c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
 		c.Addons = AddonPlan{Resolved: true, JobSetEnabled: true}
 	})
-	c.ResetAPICaches()
+	c.resetAPICaches()
 	if c.Inventory != nil {
-		t.Error("ResetAPICaches kept the cached inventory")
+		t.Error("resetAPICaches kept the cached inventory")
 	}
 	if c.tpuSliceAPIChecked || c.tpuSliceAPIPresent || c.tpuSliceAPIContext != "" {
-		t.Error("ResetAPICaches kept the TPU Slice API probe result")
+		t.Error("resetAPICaches kept the TPU Slice API probe result")
 	}
 	if !c.Addons.Resolved {
-		t.Error("ResetAPICaches disturbed submission-wide add-on plan")
+		t.Error("resetAPICaches disturbed submission-wide add-on plan")
 	}
 }
 
@@ -179,11 +186,11 @@ func TestClient_LabelSchemeAndAddonFlags(t *testing.T) {
 			},
 		}
 	})
-	if got := c.LabelScheme(); got != SchemeAuto {
+	if got := c.labelScheme(); got != SchemeAuto {
 		t.Errorf("LabelScheme() without inventory = %v, want %v", got, SchemeAuto)
 	}
 	c.Inventory = &Inventory{LabelScheme: SchemeTPUSlice}
-	if got := c.LabelScheme(); got != SchemeTPUSlice {
+	if got := c.labelScheme(); got != SchemeTPUSlice {
 		t.Errorf("LabelScheme() = %v, want %v", got, SchemeTPUSlice)
 	}
 	if c.KueueEnabled() || !c.JobSetEnabled() {
@@ -204,8 +211,8 @@ func TestConfigureK8sContext(t *testing.T) {
 				Contexts:       map[string]*clientcmdapi.Context{"cur-ctx": {Cluster: "c1"}},
 			}, nil
 		}
-		if err := c.ConfigureK8sContext(""); err != nil || c.KubeContext != "cur-ctx" || c.KubeCluster != "c1" {
-			t.Fatalf("ConfigureK8sContext(\"\") = (ctx=%q, cluster=%q, err=%v), want (cur-ctx, c1, nil)", c.KubeContext, c.KubeCluster, err)
+		if err := c.configureK8sContext(""); err != nil || c.KubeContext != "cur-ctx" || c.KubeCluster != "c1" {
+			t.Fatalf("configureK8sContext(\"\") = (ctx=%q, cluster=%q, err=%v), want (cur-ctx, c1, nil)", c.KubeContext, c.KubeCluster, err)
 		}
 	})
 
@@ -213,15 +220,15 @@ func TestConfigureK8sContext(t *testing.T) {
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return &clientcmdapi.Config{}, nil }
 		c.KubeContext = "pinned-ctx"
-		if err := c.ConfigureK8sContext("missing"); err == nil || !strings.Contains(err.Error(), "missing") || c.KubeContext != "" {
+		if err := c.configureK8sContext("missing"); err == nil || !strings.Contains(err.Error(), "missing") || c.KubeContext != "" {
 			t.Fatalf("expected missing-cluster error and cleared kubeContext, got (%q, %v)", c.KubeContext, err)
 		}
 
 		c.KubeContext = "pinned-ctx"
-		if err := c.ConfigureK8sContext("pinned-ctx"); err != nil || c.KubeContext != "pinned-ctx" {
+		if err := c.configureK8sContext("pinned-ctx"); err != nil || c.KubeContext != "pinned-ctx" {
 			t.Fatalf("expected matching pinned context reuse, got (%q, %v)", c.KubeContext, err)
 		}
-		if err := c.ConfigureK8sContext(""); err != nil || c.KubeContext != "pinned-ctx" {
+		if err := c.configureK8sContext(""); err != nil || c.KubeContext != "pinned-ctx" {
 			t.Fatalf("expected empty cluster to reuse pinned context, got (%q, %v)", c.KubeContext, err)
 		}
 	})
@@ -233,12 +240,12 @@ func TestConfigureK8sContext_ErrorCases(t *testing.T) {
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) {
 			return &clientcmdapi.Config{CurrentContext: "ghost-ctx"}, nil
 		}
-		if err := c.ConfigureK8sContext(""); err == nil || !strings.Contains(err.Error(), "ghost-ctx") {
+		if err := c.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), "ghost-ctx") {
 			t.Fatalf("expected dangling current-context error, got %v", err)
 		}
 
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return &clientcmdapi.Config{}, nil }
-		if err := c.ConfigureK8sContext(""); err == nil || !strings.Contains(err.Error(), "no current-context") {
+		if err := c.configureK8sContext(""); err == nil || !strings.Contains(err.Error(), "no current-context") {
 			t.Fatalf("expected missing current-context error, got %v", err)
 		}
 	})
@@ -246,7 +253,7 @@ func TestConfigureK8sContext_ErrorCases(t *testing.T) {
 	t.Run("propagates kubeconfig load errors", func(t *testing.T) {
 		c := newMockedTestClient(k8stest.NewMockExecutor(nil))
 		c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, os.ErrPermission }
-		if err := c.ConfigureK8sContext("k8s-c"); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
+		if err := c.configureK8sContext("k8s-c"); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
 			t.Fatalf("expected kubeconfig load error to propagate, got %v", err)
 		}
 	})
@@ -271,13 +278,13 @@ func TestConfigureK8sContext_InventoryAndDynClientLifecycle(t *testing.T) {
 			})
 		})
 		dyn := primeInventoryAndDynClient(t, c, "k8s", managed)
-		if err := c.ConfigureK8sContext("cluster-b"); err != nil {
-			t.Fatalf("ConfigureK8sContext(switch ctx-a->ctx-b, managed=%v) error = %v", managed, err)
+		if err := c.configureK8sContext("cluster-b"); err != nil {
+			t.Fatalf("configureK8sContext(switch ctx-a->ctx-b, managed=%v) error = %v", managed, err)
 		}
 		if c.KubeContext != "ctx-b" || c.KubeCluster != "cluster-b" {
-			t.Errorf("ConfigureK8sContext(switch) = (ctx=%q, cluster=%q), want (ctx-b, cluster-b)", c.KubeContext, c.KubeCluster)
+			t.Errorf("configureK8sContext(switch) = (ctx=%q, cluster=%q), want (ctx-b, cluster-b)", c.KubeContext, c.KubeCluster)
 		}
-		label := fmt.Sprintf("ConfigureK8sContext(managed=%v)", managed)
+		label := fmt.Sprintf("configureK8sContext(managed=%v)", managed)
 		if c.Inventory != nil {
 			t.Errorf("%s: must clear cached inventory", label)
 		}
@@ -331,33 +338,156 @@ func TestConfigureK8sContext_ResetsStorageAndAddonCaches(t *testing.T) {
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
-		t.Fatalf("ConfigureK8sContext(cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
+	if err := c.configureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
+		t.Fatalf("configureK8sContext(cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
 	}
 	assertStorageCachesReset(t, c, "context switch")
 	if c.Addons.Resolved {
-		t.Fatal("ConfigureK8sContext(context switch) did not reset Addons")
+		t.Fatal("configureK8sContext(context switch) did not reset Addons")
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
-		t.Fatalf("ConfigureK8sContext(same cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
+	if err := c.configureK8sContext("cluster-b"); err != nil || c.KubeContext != "ctx-b" {
+		t.Fatalf("configureK8sContext(same cluster-b) = (%v, %q), want (nil, ctx-b)", err, c.KubeContext)
 	}
 	assertStorageCachesReset(t, c, "same-context reuse")
 	if c.Addons.Resolved {
-		t.Fatal("ConfigureK8sContext(same-context reuse) did not reset Addons")
+		t.Fatal("configureK8sContext(same-context reuse) did not reset Addons")
 	}
 
 	seedCaches()
-	if err := c.ConfigureK8sContext("unknown-cluster"); err == nil || !strings.Contains(err.Error(), "was not found") {
-		t.Fatalf("ConfigureK8sContext(unknown-cluster) = %v, want error containing \"was not found\"", err)
+	if err := c.configureK8sContext("unknown-cluster"); err == nil || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("configureK8sContext(unknown-cluster) = %v, want error containing \"was not found\"", err)
 	}
 	assertStorageCachesReset(t, c, "failed lookup")
 
 	c.KubeconfigLoader = func() (*clientcmdapi.Config, error) { return nil, errors.New("load fault") }
 	seedCaches()
-	if err := c.ConfigureK8sContext("cluster-a"); err == nil || !strings.Contains(err.Error(), "load fault") {
-		t.Fatalf("ConfigureK8sContext(load fault) = %v, want load fault error", err)
+	if err := c.configureK8sContext("cluster-a"); err == nil || !strings.Contains(err.Error(), "load fault") {
+		t.Fatalf("configureK8sContext(load fault) = %v, want load fault error", err)
 	}
 	assertStorageCachesReset(t, c, "kubeconfig load fault")
+}
+
+func TestClientGuidance_Defaults(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(func(o *Client) { o.KubeContext = "dev-ctx" })
+	opts := orchestrator.LogsOptions{ClusterName: "c1", GKENamespace: "ml"}
+	if got := c.clusterKind(); got != "Kubernetes cluster" {
+		t.Errorf("default ClusterKind() = %q, want Kubernetes cluster", got)
+	}
+	if got := c.FormatCancelCommand("j1", "", "ignored", "ignored", "ml"); got != "gcluster job cancel j1 --cluster dev-ctx --gke-namespace ml" {
+		t.Errorf("default FormatCancelCommand() = %q", got)
+	}
+	if got := c.workloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "" {
+		t.Errorf("default WorkloadConsoleURL() = %q, want empty", got)
+	}
+	if got := c.mainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); !strings.Contains(got, "6 pods") || !strings.Contains(got, "kubectl --context dev-ctx logs") {
+		t.Errorf("default MainOnlyLogsNotice() = %q", got)
+	}
+	if err := c.tooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || !strings.Contains(err.Error(), "exceeds the max fetch limit") {
+		t.Errorf("default TooManyLogStreamsError() = %v", err)
+	}
+}
+
+func TestClientGuidance_Overrides(t *testing.T) {
+	t.Parallel()
+	opts := orchestrator.LogsOptions{ClusterName: "c1", GKENamespace: "ml"}
+	c := newTestClient(func(o *Client) {
+		o.Guidance = Guidance{
+			ClusterKind: "GKE",
+			CancelCommand: func(name, cluster, loc, proj, ns string) string {
+				return "custom cancel " + name + " " + cluster + " " + loc + " " + proj + " " + ns
+			},
+			WorkloadConsoleURL: func(cluster, loc, proj, ns, name string) string {
+				return "https://console.test/" + proj + "/" + loc + "/" + cluster + "/" + ns + "/" + name
+			},
+			MainOnlyLogsNotice: func(name, ns string, _ orchestrator.LogsOptions, _, _ int, _ bool) string {
+				return "custom main-only " + name + " " + ns
+			},
+			TooManyLogStreamsError: func(name, ns string, _ orchestrator.LogsOptions, _, _ int, _ bool) error {
+				return errors.New("custom too many " + name + " " + ns)
+			},
+		}
+	})
+	if got := c.clusterKind(); got != "GKE" {
+		t.Errorf("override ClusterKind() = %q, want GKE", got)
+	}
+	if got := c.FormatCancelCommand("j1", "c1", "us-central1", "p1", "ml"); got != "custom cancel j1 c1 us-central1 p1 ml" {
+		t.Errorf("override FormatCancelCommand() = %q", got)
+	}
+	if got := c.workloadConsoleURL("c1", "us-central1", "p1", "ml", "j1"); got != "https://console.test/p1/us-central1/c1/ml/j1" {
+		t.Errorf("override WorkloadConsoleURL() = %q", got)
+	}
+	if got := c.mainOnlyLogsNotice("j1", "ml", opts, 6, 12, false); got != "custom main-only j1 ml" {
+		t.Errorf("override MainOnlyLogsNotice() = %q", got)
+	}
+	if err := c.tooManyLogStreamsError("j1", "ml", opts, 6, 20, false); err == nil || err.Error() != "custom too many j1 ml" {
+		t.Errorf("override TooManyLogStreamsError() = %v", err)
+	}
+}
+
+func TestConfigureK8sContextClearsProbedClientAndResetSubmissionClearsGVRCache(t *testing.T) {
+	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	c.KubeContext = "ctx-a"
+	c.KubeCluster = "clus-a"
+	c.probedContext = "ctx-a"
+	c.probedRestCfg = &rest.Config{Host: "https://stale.example"}
+	c.probedHTTPClient = &http.Client{}
+	if err := c.configureK8sContext("clus-a"); err != nil {
+		t.Fatalf("configureK8sContext() err = %v", err)
+	}
+	if c.probedContext != "" || c.probedRestCfg != nil || c.probedHTTPClient != nil {
+		t.Errorf("configureK8sContext left stale probed client: ctx=%q cfg=%v http=%v", c.probedContext, c.probedRestCfg, c.probedHTTPClient)
+	}
+
+	c.gvrCache = &gvrDiscoveryCache{}
+	gv := schema.GroupVersion{Group: "jobset.x-k8s.io", Version: "v1alpha2"}
+	gvk := gv.WithKind("JobSet")
+	c.gvrCache.storeGV(gv, nil)
+	if _, _, gvFetched := c.gvrCache.lookup(gvk); !gvFetched {
+		t.Fatalf("expected cached negative GV lookup before reset")
+	}
+	c.ResetSubmissionState()
+	if _, _, gvFetched := c.gvrCache.lookup(gvk); gvFetched {
+		t.Errorf("ResetSubmissionState did not clear gvrCache")
+	}
+}
+
+func TestClient_IsEnvTruthyWarnsOnInvalidValue(t *testing.T) {
+	env := map[string]string{
+		"VALID_TRUE":  "true",
+		"VALID_FALSE": "0",
+		"EMPTY":       "",
+		"TYPO":        "tru",
+	}
+	c := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	c.Connectivity = &ConnectivityChecker{Getenv: func(k string) string { return env[k] }}
+
+	snap, restore := logging.CaptureForTesting(t)
+	defer restore()
+
+	if !c.IsEnvTruthy("VALID_TRUE") {
+		t.Errorf("IsEnvTruthy(VALID_TRUE) = false, want true")
+	}
+	if c.IsEnvTruthy("VALID_FALSE") || c.IsEnvTruthy("EMPTY") {
+		t.Errorf("IsEnvTruthy(VALID_FALSE/EMPTY) = true, want false")
+	}
+	_, warnOut := snap()
+	if warnOut != "" {
+		t.Errorf("unexpected warning on valid/empty values: %q", warnOut)
+	}
+
+	if c.IsEnvTruthy("TYPO") {
+		t.Errorf("IsEnvTruthy(TYPO) = true, want false")
+	}
+	if c.IsEnvTruthy("TYPO") {
+		t.Errorf("second IsEnvTruthy(TYPO) = true, want false")
+	}
+	restore()
+	_, warnOut = snap()
+	const wantWarn = `unrecognized boolean value "tru" for TYPO`
+	if got := strings.Count(warnOut, wantWarn); got != 1 {
+		t.Errorf("expected %q to be logged once, got %d times in:\n%s", wantWarn, got, warnOut)
+	}
 }

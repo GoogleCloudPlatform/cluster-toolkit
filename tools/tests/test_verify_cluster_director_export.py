@@ -685,14 +685,14 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
             }
 
             with mock.patch.object(depl, "create_deployment_directory"), mock.patch.object(
-                deployment, "subprocess"
-            ) as mock_sub, mock.patch.object(
+                depl, "_run_gcluster"
+            ) as mock_run, mock.patch.object(
                 vcd, "verify_exported", return_value=expected_state
             ) as mock_exp, mock.patch.object(
                 vcd, "verify_deleted"
             ) as mock_del:
                 depl.deploy()
-                deploy_cmd = mock_sub.run.call_args_list[0].args[0]
+                deploy_cmd = mock_run.call_args_list[0].args[0]
                 self.assertNotIn("--export-to-cluster-director=false", deploy_cmd)
                 mock_exp.assert_called_once_with(
                     depl_dir, expected_deployment_name="abc123-slurm-simple"
@@ -704,7 +704,7 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
                     region="us-central1",
                     cluster_name="cabc1234",
                 )
-            self.assertEqual(mock_sub.run.call_count, 2)
+            self.assertEqual(mock_run.call_count, 2)
             self.assertFalse(os.path.exists(depl_dir))
             self.assertFalse(os.path.exists(tgz_path))
 
@@ -726,25 +726,25 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
                 f.write(b"")
 
             with mock.patch.object(depl, "create_deployment_directory"), mock.patch.object(
-                deployment, "subprocess"
-            ) as mock_sub, mock.patch.object(
+                depl, "_run_gcluster"
+            ) as mock_run, mock.patch.object(
                 vcd, "verify_exported"
             ) as mock_exp, mock.patch.object(
                 vcd, "verify_deleted"
             ) as mock_del:
                 depl.deploy()
-                deploy_cmd = mock_sub.run.call_args_list[0].args[0]
+                deploy_cmd = mock_run.call_args_list[0].args[0]
                 self.assertIn("--export-to-cluster-director=false", deploy_cmd)
                 depl.destroy()
                 mock_exp.assert_not_called()
                 mock_del.assert_not_called()
-            self.assertEqual(mock_sub.run.call_count, 2)
+            self.assertEqual(mock_run.call_count, 2)
 
     def test_destroy_returns_early_when_uninitialized(self):
         depl = deployment.Deployment("unused.yaml")
-        with mock.patch.object(deployment, "subprocess") as mock_sub:
+        with mock.patch.object(depl, "_run_gcluster") as mock_run:
             depl.destroy()
-        mock_sub.run.assert_not_called()
+        mock_run.assert_not_called()
 
     def test_destroy_reads_pre_destroy_marker_and_preserves_dir_on_verify_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -776,13 +776,13 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
                 f.write(b"")
 
             # Simulate verify_exported() having failed after deploy() so _cd_export_state is None.
-            with mock.patch.object(deployment, "subprocess") as mock_sub, mock.patch.object(
+            with mock.patch.object(depl, "_run_gcluster") as mock_run, mock.patch.object(
                 vcd, "verify_deleted", side_effect=AssertionError("still exists")
             ) as mock_del:
                 with self.assertRaisesRegex(AssertionError, "still exists"):
                     depl.destroy()
 
-            mock_sub.run.assert_called_once()
+            mock_run.assert_called_once()
             mock_del.assert_called_once_with(
                 depl_dir,
                 project_id="my-proj",
@@ -814,13 +814,13 @@ class DeploymentClusterDirectorTest(unittest.TestCase):
                 "cluster_name": "cabc1234",
             }
             with mock.patch.object(depl, "create_deployment_directory") as mock_create, mock.patch.object(
-                deployment, "subprocess"
-            ) as mock_sub, mock.patch.object(
+                depl, "_run_gcluster"
+            ) as mock_run, mock.patch.object(
                 vcd, "verify_exported", return_value=expected_state
             ):
                 depl.deploy(create_directory=False)
             mock_create.assert_not_called()
-            mock_sub.run.assert_called_once()
+            mock_run.assert_called_once()
             self.assertEqual(depl._cd_export_state, expected_state)
 
 

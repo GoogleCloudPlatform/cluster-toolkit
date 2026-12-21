@@ -52,7 +52,7 @@
         <td>{{ script.content }}</td>
         <td>
           <a href="{% url 'startup-script-view' script.id %}" class="action-link btn-primary btn">View</a>
-          {% if admin_view == 1 %}
+          {% if request.user.is_superuser %}
             <button class="action-link script-delete-button btn-danger btn" data-url="{% url 'startup-script-delete' script.id %}">Delete</button>
           {% endif %}
         </td>
@@ -63,11 +63,13 @@
   </table>
   </div>
   {% else %}
-    <p>You have not created a startup script yet. Create one!</p>
+    <p>No startup scripts available.</p>
   {% endif %}
 
+  {% if admin_view == 1 %}
   <br/>
   <a href="{% url 'startup-script-create' %}" class="btn btn-primary">Add startup script</a>
+  {% endif %}
 
   <hr>
 
@@ -106,8 +108,10 @@
         </td>
         <td>
           <a href="{% url 'image-view' image.id %}" class="action-link btn-primary btn">View</a>
-          {% if admin_view == 1 and image.status == "r" or image.status == "e" %}
+          {% if request.user.is_superuser %}
+            {% if image.status == "r" or image.status == "e" %}
             <button class="action-link image-delete-button btn-danger btn" data-url="{% url 'image-delete' image.id %}">Delete</button>
+            {% endif %}
           {% endif %}
         </td>
       </tr>
@@ -116,12 +120,14 @@
   </table>
   </div>
   {% else %}
-    <p>You have not created an image yet. Create or import one!</p>
+    <p>No images available.</p>
   {% endif %}
 
+  {% if admin_view == 1 %}
   <br/>
   <a href="{% url 'image-create' %}" class="btn btn-primary">Create an image</a>
   <a href="{% url 'image-import' %}" class="btn btn-primary">Import an image</a>
+  {% endif %}
 {% endblock %}
 
 
@@ -166,6 +172,8 @@ document.addEventListener("DOMContentLoaded", function() {
               window.alert("Imported image has been deleted from OFE, but not from GCP. Please delete the imported image manually if needed.")
               }
             }
+          } else {
+            window.alert("Failed to delete item (HTTP " + xhr.status + ").");
           }
         };
         xhr.send(formData);

@@ -82,7 +82,7 @@
     </div> 
   {% endif %}
 
-  {% if object.status == "n" %}
+  {% if admin_view == 1 and object.status == "n" %}
     <a href="{% url 'application-update' object.id %}" class="btn btn-primary">Edit</a>
     <a href="{% url 'application-delete' object.id %}" class="btn btn-primary">Delete</a>
     <a href="{% url 'backend-container-install' object.id %}" class="btn btn-primary">Install</a>
