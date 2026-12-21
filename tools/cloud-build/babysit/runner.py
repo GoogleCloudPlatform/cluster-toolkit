@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import re
 from typing import Optional, Collection
 
 import requests
@@ -34,6 +35,7 @@ $ tools/cloud-build/babysit/run --pr #### --auto --project <project id>
 GITHUB_REPO = "GoogleCloudPlatform/cluster-toolkit"
 HOTFIX_TRIGGER_PREFIX = "HOTFIX-test-"
 PR_TRIGGER_PREFIX = "PR-test-"
+SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 
 def is_hotfix_trigger(build) -> bool:
     return trig_name(build).startswith(HOTFIX_TRIGGER_PREFIX)
@@ -91,6 +93,15 @@ class RunnerArgs:
     
     concurrency: int = 1
     retries: int = 1
+    sha: Optional[str] = None
+
+
+def validate_sha(sha: str) -> str:
+    if not SHA_PATTERN.fullmatch(sha):
+        raise ValueError(
+            f"Invalid --sha {sha!r}: expected a 7- to 40-character hexadecimal git commit SHA."
+        )
+    return sha.lower()
 
 
 def validate_hotfix_args(args: RunnerArgs) -> bool:
@@ -139,11 +150,16 @@ def validate_hotfix_pr(pr: dict, pr_num: int) -> None:
 
 def run(args: RunnerArgs, ui: UIProto) -> None:
     uses_hotfix = validate_hotfix_args(args)
+    expected_sha = validate_sha(args.sha) if args.sha is not None else None
     pr = get_pr(args.pr)
     if uses_hotfix:
         validate_hotfix_pr(pr, args.pr)
     print(f"Using PR#{args.pr}: {pr['title']}") # TODO: use UI to log
-    sha = pr["head"]["sha"]
+    sha = validate_sha(pr["head"]["sha"])
+    if expected_sha is not None and not sha.startswith(expected_sha):
+        raise ValueError(
+            f"PR #{args.pr} HEAD commit {sha} does not match requested --sha {expected_sha}."
+        )
     
     selectors = []
     selectors += [selector_by_tag(t, args.hotfix) for t in args.tags or []]
@@ -172,9 +188,10 @@ def run_from_notebook(
         hotfix: bool = False,
         concurrency: int = 1,
         retries: int = 1,
-        project: str = "hpc-toolkit-dev"):
+        project: str = "hpc-toolkit-dev",
+        sha: Optional[str] = None):
     
-    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, hotfix=hotfix, project=project, concurrency=concurrency, retries=retries)
+    args = RunnerArgs(pr, auto=auto, all=all, names=names, tags=tags, hotfix=hotfix, project=project, concurrency=concurrency, retries=retries, sha=sha)
     from .notebook_ui import NotebookUI
     run(args, NotebookUI())
 
@@ -183,6 +200,12 @@ def run_from_cli():
 
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument("--pr", type=int, required=True, help="PR number")
+    parser.add_argument(
+        "--sha",
+        type=str,
+        default=None,
+        help="Optional git commit SHA (7-40 hex chars) to verify against the PR HEAD commit",
+    )
 
     parser.add_argument("--names", nargs="*", type=str, help="Match tests by exact name")
     parser.add_argument("--tags", nargs="*", type=str, help="Filter tests by tags")
@@ -207,6 +230,8 @@ def run_from_cli():
     runner_args = RunnerArgs(**cli_args)
     try:
         validate_hotfix_args(runner_args)
+        if runner_args.sha is not None:
+            validate_sha(runner_args.sha)
     except ValueError as err:
         parser.error(str(err))
 

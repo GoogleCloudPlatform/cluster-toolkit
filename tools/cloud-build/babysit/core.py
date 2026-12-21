@@ -72,15 +72,21 @@ class Babysitter:
         self.concurrency = concurrency
         self.retries = retries
 
+    def _matches_sha(self, build: Build) -> bool:
+        commit_sha = build.substitutions.get("COMMIT_SHA")
+        if not commit_sha:
+            return True
+        return commit_sha.lower().startswith(self.sha.lower())
+
     def _get_builds(self) -> Sequence[Build]:
         req = cloudbuild_v1.ListBuildsRequest(
             project_id=self.project,
             # cloud build only recognizes SHORT_SHA of length 7
-            filter=f"substitutions.SHORT_SHA={self.sha[:7]}",
+            filter=f"substitutions.SHORT_SHA={self.sha[:7].lower()}",
             page_size=1000,
         )
         builds = self.cb.list_builds(req).builds
-        return [b for b in builds if any(s(b) for s in self.selectors)]
+        return [b for b in builds if self._matches_sha(b) and any(s(b) for s in self.selectors)]
 
     def _in_terminal_state(self, bc: BuildAndCount) -> bool:
         if bc.build.status in [Status.STATUS_UNKNOWN, Status.CANCELLED, Status.EXPIRED, Status.SUCCESS]:
