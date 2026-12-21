@@ -210,6 +210,9 @@ class StartBackgroundTaskTests(unittest.TestCase):
                 connection=types.SimpleNamespace(
                     close=lambda: closed.append(True)
                 ),
+                transaction=types.SimpleNamespace(
+                    on_commit=lambda fn: fn()
+                ),
             ),
             "django.utils": _package("django.utils"),
             "django.utils.decorators": _module(

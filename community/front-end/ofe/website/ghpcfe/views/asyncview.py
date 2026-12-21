@@ -147,7 +147,9 @@ class BackendAsyncView(generic.View):
         thread = threading.Thread(
             target=_runner, name=f"ofe-task-{record.pk}", daemon=True
         )
-        thread.start()
+        from django.db import transaction  # pylint: disable=import-outside-toplevel
+
+        transaction.on_commit(thread.start)
         return record
 
     async def create_task(self, title, *args, **kwargs):
