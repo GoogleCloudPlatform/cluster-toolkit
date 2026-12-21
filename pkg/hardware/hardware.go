@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -228,7 +229,11 @@ func CalculateAcceleratorNodes(machineType, topology string, acceleratorsPerVM i
 		if err != nil {
 			return 0, fmt.Errorf("invalid tpu_topology format %q: %w", topology, err)
 		}
-		totalAccelerators *= val
+		var ok bool
+		totalAccelerators, ok = checkedMulPositiveInt(totalAccelerators, val)
+		if !ok {
+			return 0, fmt.Errorf("tpu_topology %q exceeds supported accelerator count", topology)
+		}
 	}
 
 	// 2. Identify Accelerators per VM if not provided
@@ -461,9 +466,10 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 	if len(dims) != 3 {
 		return fmt.Errorf("topology format invalid for 3D family: requested %s, expected AxBxC (3 dimensions)", topology)
 	}
-	a, _ := strconv.Atoi(dims[0])
-	b, _ := strconv.Atoi(dims[1])
-	c, _ := strconv.Atoi(dims[2])
+	a, b, c, err := parse3DDimensions(dims, topology)
+	if err != nil {
+		return err
+	}
 
 	if err := validateDimensions(baseTopology, a, b, c, dynamicSlicingCheck); err != nil {
 		return err
@@ -474,9 +480,8 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 		return err
 	}
 
-	cubes := (a / 4) * (b / 4) * (c / 4)
-	if cubes > maxCubes {
-		return fmt.Errorf("topology %s exceeds max cubes limit of %d (current: %d)", topology, maxCubes, cubes)
+	if err := validate3DCubeLimit(topology, a, b, c, maxCubes); err != nil {
+		return err
 	}
 
 	if (a > b || b > c) && baseTopology != "2x2x1" {
@@ -484,6 +489,40 @@ func Validate3DTopology(topology string, machineType string, dynamicSlicingCheck
 	}
 
 	return nil
+}
+
+func parse3DDimensions(dims []string, topology string) (int, int, int, error) {
+	a, errA := strconv.Atoi(dims[0])
+	b, errB := strconv.Atoi(dims[1])
+	c, errC := strconv.Atoi(dims[2])
+	if errA != nil || errB != nil || errC != nil {
+		return 0, 0, 0, fmt.Errorf("topology format invalid for 3D family: %s", topology)
+	}
+	return a, b, c, nil
+}
+
+func validate3DCubeLimit(topology string, a, b, c, maxCubes int) error {
+	if a < 4 || b < 4 || c < 4 {
+		return nil
+	}
+	cubes, ok := checkedMulPositiveInt(a/4, b/4)
+	if ok {
+		cubes, ok = checkedMulPositiveInt(cubes, c/4)
+	}
+	if !ok {
+		return fmt.Errorf("topology %s exceeds max cubes limit of %d", topology, maxCubes)
+	}
+	if cubes > maxCubes {
+		return fmt.Errorf("topology %s exceeds max cubes limit of %d (current: %d)", topology, maxCubes, cubes)
+	}
+	return nil
+}
+
+func checkedMulPositiveInt(a, b int) (int, bool) {
+	if a <= 0 || b <= 0 || a > math.MaxInt/b {
+		return 0, false
+	}
+	return a * b, true
 }
 
 func validateDimensions(topology string, a, b, c int, dynamicSlicingCheck bool) error {

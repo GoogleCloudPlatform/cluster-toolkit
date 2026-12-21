@@ -617,7 +617,9 @@ type Client struct {
 	Connectivity *ConnectivityChecker
 	// HTTPClient fetches remote add-on release manifests; initialized lazily to a 30s http.Client when nil.
 	HTTPClient HTTPClient
-	httpOnce   sync.Once
+	// ManifestSHA256 optionally overrides the pinned SHA-256 digest table for add-on manifest downloads in tests.
+	ManifestSHA256 map[string]string
+	httpOnce       sync.Once
 	// IsInteractiveFunc and PromptLineFunc allow race-free test injection of TTY detection and 3-way prompt reads.
 	IsInteractiveFunc func() bool
 	PromptLineFunc    func(string) (string, bool)

@@ -55,7 +55,12 @@ import (
 //  2. Raising DefaultKueueVersion raises the needsKueueUpgrade floor, forcing
 //     destructive deleteAllKueueResources() reinstalls (or non-interactive
 //     failures) on existing clusters running v0.15.2+.
-const DefaultKueueVersion = "v0.15.2"
+//
+// Update defaultKueueManifestSHA256 whenever bumping DefaultKueueVersion (unit tests override ManifestSHA256).
+const (
+	DefaultKueueVersion        = "v0.15.2"
+	defaultKueueManifestSHA256 = "156cc9aabcf7e2805c1158b39291f44ca4a32f90ec27451870d618fed0df0120"
+)
 
 const (
 	DefaultLocalQueue    = "default"
@@ -690,36 +695,15 @@ func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb str
 	return c.waitForKueueWebhook()
 }
 
-func formatKueueReinstallPrompt(targetVersion, reason string, kueueInstalled bool) string {
-	if kueueInstalled {
-		return fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (including ClusterQueues, LocalQueues, ResourceFlavors, Topologies, and all queued/suspended workloads) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
-	}
-	return fmt.Sprintf("%s\nKueue requires installation using %s.\nReplying 'no' will cause an immediate exit and you will have to do the installation manually. Proceed?", reason, targetVersion)
-}
-
-func nonInteractiveKueueReinstallError(targetVersion, reason string, kueueInstalled bool) error {
-	if kueueInstalled {
+// reinstallKueue prompts for confirmation, downloads targetVersion, removes existing Kueue resources,
+// and applies/waits for the Kueue controller webhook.
+func (c *Client) reinstallKueue(targetVersion, reason string) error {
+	if !c.IsInteractive() {
 		return fmt.Errorf("%s Re-installing Kueue to %s requires an interactive terminal because it deletes all Kueue CRDs and resources cluster-wide. Upgrade or re-install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, DisableKueueEnvVar)
 	}
-	return fmt.Errorf("%s Installing Kueue %s requires an interactive terminal. Install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, DisableKueueEnvVar)
-}
-
-// reinstallKueue prompts for confirmation, downloads targetVersion, removes existing Kueue resources when
-// kueueInstalled is true, and applies/waits for the Kueue controller webhook.
-func (c *Client) reinstallKueue(targetVersion, reason string, kueueInstalled bool) error {
-	if !c.IsInteractive() {
-		return nonInteractiveKueueReinstallError(targetVersion, reason, kueueInstalled)
-	}
-	promptMsg := formatKueueReinstallPrompt(targetVersion, reason, kueueInstalled)
-	promptFn := shell.PromptYesNo
-	if kueueInstalled {
-		promptFn = shell.PromptYesNoDefaultNo
-	}
-	if !promptFn(promptMsg) {
-		if kueueInstalled {
-			return fmt.Errorf("user declined to re-install Kueue")
-		}
-		return fmt.Errorf("user declined to install Kueue")
+	promptMsg := fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (including ClusterQueues, LocalQueues, ResourceFlavors, Topologies, and all queued/suspended workloads) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
+	if !shell.PromptYesNoDefaultNo(promptMsg) {
+		return fmt.Errorf("user declined to re-install Kueue")
 	}
 
 	manifestPath, err := c.prepareKueueManifest(targetVersion)
@@ -727,22 +711,18 @@ func (c *Client) reinstallKueue(targetVersion, reason string, kueueInstalled boo
 		return err
 	}
 
-	verb := "installing"
-	if kueueInstalled {
-		verb = "reinstalling"
-		logging.Info("Proceeding with clean re-installation of Kueue...")
-		if err := c.deleteAllKueueResources(); err != nil {
-			return fmt.Errorf("failed to delete Kueue resources: %w", err)
-		}
+	logging.Info("Proceeding with clean re-installation of Kueue...")
+	if err := c.deleteAllKueueResources(); err != nil {
+		return fmt.Errorf("failed to delete Kueue resources: %w", err)
 	}
 
-	return c.applyAndWaitKueueManifest(manifestPath, targetVersion, verb)
+	return c.applyAndWaitKueueManifest(manifestPath, targetVersion, "reinstalling")
 }
 
 // UpgradeKueue executes a planned Kueue upgrade from decision.
 func (c *Client) UpgradeKueue(decision AddonDecision) error {
 	reason := fmt.Sprintf("Current Kueue version %s is below target %s.", decision.kueueProbe.currentVersion, DefaultKueueVersion)
-	return c.reinstallKueue(DefaultKueueVersion, reason, decision.kueueProbe.isPresent())
+	return c.reinstallKueue(DefaultKueueVersion, reason)
 }
 
 // InstallKueue downloads, cleans, applies, and waits for Kueue controller manifests on a fresh cluster.
@@ -880,10 +860,6 @@ func (c *Client) buildKueueAddonProbe(crdInstalled, depInstalled, depForbidden b
 			depForbidden: depForbidden,
 		}
 	}
-}
-
-func (p kueueAddonProbe) isPresent() bool {
-	return p.state == addonStateInstalled || p.state == addonStatePartial || p.crdExists || p.dep != nil
 }
 
 func (c *Client) needsKueueUpgrade(probe kueueAddonProbe, policy AddonPolicy) bool {

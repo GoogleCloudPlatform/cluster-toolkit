@@ -18,6 +18,9 @@ import (
 	"errors"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
 	"hpc-toolkit/pkg/shell"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -431,4 +434,55 @@ func TestApplyManifestYAML_LazyPinnedContextReadAndTrimmedNamespace(t *testing.T
 			t.Errorf("cluster-scoped object retained metadata.namespace: %#v", kc.Applied[0].Object.Object["metadata"])
 		}
 	})
+}
+
+func TestValidateWorkloadName(t *testing.T) {
+	t.Parallel()
+	for _, valid := range []string{"", "a", "my-job-1"} {
+		if err := ValidateWorkloadName(valid); err != nil {
+			t.Errorf("ValidateWorkloadName(%q) err = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{"Upper", "bad_name", "-start", "end-", "bad\"quote", "line\nbreak"} {
+		if err := ValidateWorkloadName(invalid); err == nil {
+			t.Errorf("ValidateWorkloadName(%q) err = nil, want error", invalid)
+		}
+	}
+}
+
+func TestApplyWorkloadManifestWithTracking_DryRunOutPermissions(t *testing.T) {
+	t.Parallel()
+	outPath := filepath.Join(t.TempDir(), "dry-run.yaml")
+	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
+	manifest := "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: demo\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: main\n        image: busybox\n"
+	attempted, err := orc.ApplyWorkloadManifestWithTracking(manifest, outPath, "demo", "Kubernetes", nil)
+	if err != nil || attempted {
+		t.Fatalf("ApplyWorkloadManifestWithTracking(dry-run) = (%v, %v), want (false, nil)", attempted, err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", outPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("dry-run manifest mode = %04o, want 0600", got)
+	}
+
+	// Overwriting an existing 0644 regular file must tighten permissions to 0600.
+	if err := os.Chmod(outPath, 0644); err != nil {
+		t.Fatalf("Chmod(%s): %v", outPath, err)
+	}
+	attempted, err = orc.ApplyWorkloadManifestWithTracking(manifest, outPath, "demo", "Kubernetes", nil)
+	if err != nil || attempted {
+		t.Fatalf("ApplyWorkloadManifestWithTracking(dry-run overwrite) = (%v, %v), want (false, nil)", attempted, err)
+	}
+	info, err = os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", outPath, err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("overwritten dry-run manifest mode = %04o, want 0600", got)
+	}
 }

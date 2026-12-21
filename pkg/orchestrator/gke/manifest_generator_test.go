@@ -46,6 +46,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/safetext/yamltemplate"
 	compute "google.golang.org/api/compute/v1"
+	"gopkg.in/yaml.v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -7628,5 +7629,54 @@ func TestDefaultKubeClient_ListResourcesFieldSelectorAndLazySync(t *testing.T) {
 	if _, err := kc.ListResources(k8s.SecretGVR, "lazy-ns", "app=demo", ""); err != nil ||
 		gotGVR != k8s.SecretGVR || gotNS != "lazy-ns" || gotLabelSelector != "app=demo" || gotFieldSelector != "" {
 		t.Errorf("generic ListResources = (gvr=%v ns=%q label=%q field=%q err=%v)", gotGVR, gotNS, gotLabelSelector, gotFieldSelector, err)
+	}
+}
+
+func TestApplySchedulingGatesAndParallelism_QuotesWorkloadName(t *testing.T) {
+	t.Parallel()
+	orc := newTestGKEOrchestrator(k8stest.NewMockExecutor(nil))
+	opts := k8s.ManifestOptions{
+		WorkloadName:  "bad\"\n  hostNetwork: true",
+		SchedulerName: "gke.io/topology-aware-auto",
+	}
+	orc.applySchedulingGatesAndParallelism(&opts, k8s.JobProfile{}, orchestrator.JobDefinition{
+		ComputeType: "a3-highgpu-8g",
+		MachineType: "a3-highgpu-8g",
+	})
+	if opts.SchedulerName != "" {
+		t.Fatalf("SchedulerName = %q, want empty", opts.SchedulerName)
+	}
+	var parsed struct {
+		SchedulingGates []struct {
+			Name string `yaml:"name"`
+		} `yaml:"schedulingGates"`
+		HostNetwork bool `yaml:"hostNetwork"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.TrimSpace(opts.SchedulingGates)), &parsed); err != nil {
+		t.Fatalf("yaml.Unmarshal(%q) err = %v", opts.SchedulingGates, err)
+	}
+	if parsed.HostNetwork {
+		t.Fatalf("YAML injection succeeded: hostNetwork parsed as true from %q", opts.SchedulingGates)
+	}
+	wantGate := "gke.io/topology-aware-auto-" + opts.WorkloadName
+	if len(parsed.SchedulingGates) != 1 || parsed.SchedulingGates[0].Name != wantGate {
+		t.Fatalf("schedulingGates = %+v, want single gate %q", parsed.SchedulingGates, wantGate)
+	}
+}
+
+func TestSubmitJob_RejectsInvalidWorkloadNameBeforeClusterCalls(t *testing.T) {
+	t.Parallel()
+	mockExec := k8stest.NewMockExecutor(nil)
+	orc := newTestGKEOrchestrator(mockExec)
+	err := orc.SubmitJob(orchestrator.JobDefinition{
+		WorkloadName: "bad\"quote",
+		ClusterName:  "test-cluster",
+		ComputeType:  "n2-standard-4",
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid workload name") {
+		t.Fatalf("SubmitJob() err = %v, want invalid workload name error", err)
+	}
+	if len(mockExec.Calls) != 0 {
+		t.Errorf("expected 0 shell calls on invalid workload name, got %v", mockExec.Calls)
 	}
 }

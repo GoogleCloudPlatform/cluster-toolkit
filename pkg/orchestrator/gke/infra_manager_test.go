@@ -16,6 +16,8 @@ package gke
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hpc-toolkit/pkg/orchestrator/internal/k8stest"
@@ -1716,11 +1718,18 @@ func makeInstallReadyAddonOrchestrator(t *testing.T, jsState, kueueState testAdd
 	orc := newTestGKEOrchestrator(mockExec)
 	orc.client.KubeContext = "test-ctx"
 	orc.client.KubeClient = makeAddonMatrixKubeClient(jsState, kueueState)
+	const addonBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n"
+	addonSum := sha256.Sum256([]byte(addonBody))
+	addonDigest := hex.EncodeToString(addonSum[:])
+	orc.client.ManifestSHA256 = map[string]string{
+		k8s.DefaultJobSetManifestURL: addonDigest,
+		k8s.DefaultKueueManifestURL:  addonDigest,
+	}
 	orc.client.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: addon-system\n")),
+				Body:       io.NopCloser(strings.NewReader(addonBody)),
 			}, nil
 		},
 	}
@@ -2112,8 +2121,14 @@ func TestValidateGKETier3Flags_RejectsPathways(t *testing.T) {
 
 func TestExecuteGKEAddonActions_ResetsGKECachesOnUpgradeFailure(t *testing.T) {
 	origPrompt := shell.PromptYesNo
-	shell.PromptYesNo = func(string) bool { return false }
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("expected PromptYesNoDefaultNo, not PromptYesNo, for Kueue upgrade")
+		return false
+	}
 	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
+	origPromptNo := shell.PromptYesNoDefaultNo
+	shell.PromptYesNoDefaultNo = func(string) bool { return false }
+	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
 
 	mockExec := k8stest.NewMockExecutor(makeAddonMatrixResponses(true))
 	orc := newTestGKEOrchestrator(mockExec)

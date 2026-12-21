@@ -548,60 +548,36 @@ func TestHandleKueueReinstallation_UserDeclines(t *testing.T) {
 	origPromptNo := shell.PromptYesNoDefaultNo
 	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
 
-	t.Run("installed_warns_about_deleting_workloads", func(t *testing.T) {
-		var capturedPrompt string
-		shell.PromptYesNo = func(string) bool {
-			t.Fatal("expected PromptYesNoDefaultNo for destructive Kueue reinstall")
-			return false
-		}
-		shell.PromptYesNoDefaultNo = func(prompt string) bool {
-			capturedPrompt = prompt
-			return false
-		}
-		orc := newTestClient(func(o *Client) {
-			o.IsInteractiveFunc = func() bool { return true }
-		})
-		err := orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.", true)
-		if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		for _, want := range []string{
-			"WARNING: This deletes all Kueue CRDs and custom resources across all namespaces",
-			"ClusterQueues",
-			"LocalQueues",
-			"ResourceFlavors",
-			"Topologies",
-			"workloads",
-			"kueue-controller-manager",
-			"pressing Enter",
-		} {
-			if !strings.Contains(capturedPrompt, want) {
-				t.Errorf("expected reinstall prompt to contain %q, got prompt:\n%s", want, capturedPrompt)
-			}
-		}
+	var capturedPrompt string
+	shell.PromptYesNo = func(string) bool {
+		t.Fatal("expected PromptYesNoDefaultNo for destructive Kueue reinstall")
+		return false
+	}
+	shell.PromptYesNoDefaultNo = func(prompt string) bool {
+		capturedPrompt = prompt
+		return false
+	}
+	orc := newTestClient(func(o *Client) {
+		o.IsInteractiveFunc = func() bool { return true }
 	})
-
-	t.Run("not_installed_omits_deletion_warning", func(t *testing.T) {
-		var capturedPrompt string
-		shell.PromptYesNo = func(prompt string) bool {
-			capturedPrompt = prompt
-			return false
+	err := orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.")
+	if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{
+		"WARNING: This deletes all Kueue CRDs and custom resources across all namespaces",
+		"ClusterQueues",
+		"LocalQueues",
+		"ResourceFlavors",
+		"Topologies",
+		"workloads",
+		"kueue-controller-manager",
+		"pressing Enter",
+	} {
+		if !strings.Contains(capturedPrompt, want) {
+			t.Errorf("expected reinstall prompt to contain %q, got prompt:\n%s", want, capturedPrompt)
 		}
-		shell.PromptYesNoDefaultNo = func(string) bool {
-			t.Fatal("expected PromptYesNo for non-destructive fresh install")
-			return false
-		}
-		orc := newTestClient(func(o *Client) {
-			o.IsInteractiveFunc = func() bool { return true }
-		})
-		err := orc.reinstallKueue("v0.15.2", "Kueue is not installed.", false)
-		if err == nil || !strings.Contains(err.Error(), "user declined to install Kueue") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if strings.Contains(capturedPrompt, "deletes all") || strings.Contains(capturedPrompt, "WARNING:") {
-			t.Errorf("fresh install prompt must not warn about deleting Kueue resources, got prompt:\n%s", capturedPrompt)
-		}
-	})
+	}
 }
 
 func TestReinstallKueue_InteractiveEmptyEnterDeclines(t *testing.T) {
@@ -630,7 +606,7 @@ func TestReinstallKueue_InteractiveEmptyEnterDeclines(t *testing.T) {
 			},
 		}
 	})
-	err = orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.", true)
+	err = orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.")
 	if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
 		t.Fatalf("reinstallKueue(empty Enter) = %v, want declined error", err)
 	}
@@ -653,49 +629,27 @@ func TestReinstallKueue_NonInteractiveFailsFast(t *testing.T) {
 		return false
 	}
 
-	for _, tc := range []struct {
-		name           string
-		kueueInstalled bool
-		reason         string
-		wantSubstrs    []string
-	}{
-		{
-			name:           "outdated_kueue_installed",
-			kueueInstalled: true,
-			reason:         "Current Kueue version v0.14.0 is below target v0.15.2.",
-			wantSubstrs:    []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"},
-		},
-		{
-			name:           "kueue_not_installed",
-			kueueInstalled: false,
-			reason:         "Kueue is not installed.",
-			wantSubstrs:    []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			execCalled := false
-			orc := newTestClient(func(o *Client) {
-				o.IsInteractiveFunc = func() bool { return false }
-				o.Executor = &k8stest.FuncExecutor{
-					ExecuteFunc: func(string, ...string) shell.CommandResult {
-						execCalled = true
-						return shell.CommandResult{ExitCode: 0}
-					},
-				}
-			})
-			err := orc.reinstallKueue("v0.15.2", tc.reason, tc.kueueInstalled)
-			if err == nil {
-				t.Fatalf("reinstallKueue(non-interactive) = nil, want error")
-			}
-			for _, want := range tc.wantSubstrs {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error %q missing substring %q", err.Error(), want)
-				}
-			}
-			if execCalled {
-				t.Fatal("non-interactive reinstallKueue must not run kubectl")
-			}
-		})
+	execCalled := false
+	orc := newTestClient(func(o *Client) {
+		o.IsInteractiveFunc = func() bool { return false }
+		o.Executor = &k8stest.FuncExecutor{
+			ExecuteFunc: func(string, ...string) shell.CommandResult {
+				execCalled = true
+				return shell.CommandResult{ExitCode: 0}
+			},
+		}
+	})
+	err := orc.reinstallKueue("v0.15.2", "Current Kueue version v0.14.0 is below target v0.15.2.")
+	if err == nil {
+		t.Fatalf("reinstallKueue(non-interactive) = nil, want error")
+	}
+	for _, want := range []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing substring %q", err.Error(), want)
+		}
+	}
+	if execCalled {
+		t.Fatal("non-interactive reinstallKueue must not run kubectl")
 	}
 }
 
@@ -828,6 +782,8 @@ func TestCheckAndInstallKueue_VersionNormalization(t *testing.T) {
 				}, nil
 			},
 		}
+		pinTestManifestBody(o, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n",
+			"https://github.com/kubernetes-sigs/kueue/releases/download/v0.17.1/manifests.yaml")
 		o.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")},
@@ -1320,7 +1276,7 @@ func TestAirGapAndSafeReinstall_DownloadBeforeDelete(t *testing.T) {
 				},
 			}
 		})
-		_, err := orc.downloadManifests("https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml")
+		_, err := orc.downloadManifests(DefaultKueueManifestURL)
 		if err == nil || !strings.Contains(err.Error(), shell.AirGappedEnvVar) {
 			t.Fatalf("downloadManifests(air-gapped) error = %v, want %s fast-fail", err, shell.AirGappedEnvVar)
 		}
@@ -1371,7 +1327,7 @@ func assertReinstallAbortsBeforeDelete(t *testing.T) {
 			},
 		}
 	})
-	if err := orc.reinstallKueue("v0.15.2", "incomplete", true); err == nil || !strings.Contains(err.Error(), "github unreachable") {
+	if err := orc.reinstallKueue("v0.15.2", "incomplete"); err == nil || !strings.Contains(err.Error(), "github unreachable") {
 		t.Fatalf("handleKueueReinstallation(download error) = %v, want github unreachable", err)
 	}
 	if deleteCalled {
@@ -1410,6 +1366,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			wantSubstr: "manifest stream is empty",
 		},
 	} {
+		pinTestManifestBody(orc, tc.body, DefaultKueueManifestURL)
 		orc.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
@@ -1418,7 +1375,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 				}, nil
 			},
 		}
-		err := orc.reinstallKueue("v0.15.2", "incomplete", true)
+		err := orc.reinstallKueue("v0.15.2", "incomplete")
 		if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
 			t.Fatalf("handleKueueReinstallation(%s) = %v, want substring %q", tc.name, err, tc.wantSubstr)
 		}
@@ -1437,15 +1394,17 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 	}
 	t.Setenv("HOME", blockedHome)
 	t.Setenv("USERPROFILE", blockedHome)
+	const unwritableBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
+	pinTestManifestBody(orc, unwritableBody, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n")),
+				Body:       io.NopCloser(strings.NewReader(unwritableBody)),
 			}, nil
 		},
 	}
-	err := orc.reinstallKueue("v0.15.2", "incomplete", true)
+	err := orc.reinstallKueue("v0.15.2", "incomplete")
 	if err == nil || !strings.Contains(err.Error(), "failed to create directory for generated manifests") {
 		t.Fatalf("handleKueueReinstallation(unwritable HOME) = %v, want directory creation error", err)
 	}
@@ -1502,9 +1461,6 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	origPrompt := shell.PromptYesNo
-	t.Cleanup(func() { shell.PromptYesNo = origPrompt })
-	shell.PromptYesNo = func(string) bool { return true }
 	origPromptNo := shell.PromptYesNoDefaultNo
 	t.Cleanup(func() { shell.PromptYesNoDefaultNo = origPromptNo })
 	shell.PromptYesNoDefaultNo = func(string) bool { return true }
@@ -1540,19 +1496,21 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 				"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")},
 			},
 		}
+		const happyBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
+		pinTestManifestBody(o, happyBody, DefaultKueueManifestURL)
 		o.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				events = append(events, "download")
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n")),
+					Body:       io.NopCloser(strings.NewReader(happyBody)),
 				}, nil
 			},
 		}
 	})
 	snapLogs, restoreLogs := logging.CaptureForTesting(t)
 	defer restoreLogs()
-	if err := orc.reinstallKueue("v0.15.2", "incomplete", true); err != nil {
+	if err := orc.reinstallKueue("v0.15.2", "incomplete"); err != nil {
 		t.Fatalf("handleKueueReinstallation(happy path) error = %v", err)
 	}
 	wantOrder := []string{"download", "delete", "apply"}
@@ -1565,35 +1523,10 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 	}
 
 	applyMustFail = true
-	applyErr := orc.reinstallKueue("v0.15.2", "incomplete", true)
+	applyErr := orc.reinstallKueue("v0.15.2", "incomplete")
 	wantRecovery := "kubectl --context gke-ctx apply -f"
 	if applyErr == nil || !strings.Contains(applyErr.Error(), wantRecovery) {
 		t.Fatalf("handleKueueReinstallation(apply failure) = %v, want recovery hint %q", applyErr, wantRecovery)
-	}
-
-	applyMustFail = false
-	assertFreshKueueInstallSkipsDelete(t, orc, &events)
-}
-
-func assertFreshKueueInstallSkipsDelete(t *testing.T, orc *Client, events *[]string) {
-	t.Helper()
-	*events = nil
-	var freshPrompt string
-	shell.PromptYesNo = func(p string) bool {
-		freshPrompt = p
-		return true
-	}
-	if err := orc.reinstallKueue("v0.15.2", "Kueue is not installed.", false); err != nil {
-		t.Fatalf("handleKueueReinstallation(kueueInstalled=false) error = %v", err)
-	}
-	if strings.Contains(freshPrompt, "deletes all") || strings.Contains(freshPrompt, "WARNING:") {
-		t.Errorf("kueueInstalled=false prompt unexpectedly warned about deleting Kueue resources:\n%s", freshPrompt)
-	}
-	if slices.Contains(*events, "delete") {
-		t.Errorf("kueueInstalled=false must not delete Kueue CRDs, events=%v", *events)
-	}
-	if !slices.Equal(*events, []string{"download", "apply"}) {
-		t.Errorf("kueueInstalled=false events = %v, want [download apply]", *events)
 	}
 }
 
@@ -1913,6 +1846,7 @@ func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
 
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.KubeContext = "gke_p_us-central1_c"
+	pinTestManifestBody(orc, raw, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
