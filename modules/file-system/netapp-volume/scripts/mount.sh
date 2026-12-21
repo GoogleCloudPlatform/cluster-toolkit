@@ -19,20 +19,12 @@ LOCAL_MOUNT=$3
 FS_TYPE=$4
 MOUNT_OPTIONS=$5
 
-validate_no_whitespace() {
-	local name=$1
-	local value=$2
-	if [[ "${value}" == *[[:space:]]* ]]; then
-		echo "Invalid ${name}: must not contain whitespace or newline characters" >&2
+for arg_name in SERVER_IPS REMOTE_MOUNT LOCAL_MOUNT FS_TYPE MOUNT_OPTIONS; do
+	if [[ "${!arg_name}" == *[[:space:]]* ]]; then
+		echo "Invalid ${arg_name}: must not contain whitespace or newline characters" >&2
 		exit 1
 	fi
-}
-
-validate_no_whitespace "SERVER_IPS" "${SERVER_IPS}"
-validate_no_whitespace "REMOTE_MOUNT" "${REMOTE_MOUNT}"
-validate_no_whitespace "LOCAL_MOUNT" "${LOCAL_MOUNT}"
-validate_no_whitespace "FS_TYPE" "${FS_TYPE}"
-validate_no_whitespace "MOUNT_OPTIONS" "${MOUNT_OPTIONS}"
+done
 
 # accept a list of colon-separated IPs and randomly pick one to enable load balancing
 # In recent changes cluster toolkit doesn't seem to use this file anymore,

@@ -83,18 +83,18 @@ class Babysitter:
         self.retries = retries
 
     def _matches_sha(self, build: Build) -> bool:
-        commit_sha = build.substitutions.get("COMMIT_SHA")
-        if not commit_sha:
-            return True
-        c_sha = commit_sha.lower()
-        s_sha = self.sha.lower()
-        return c_sha.startswith(s_sha) or (len(c_sha) >= 7 and s_sha.startswith(c_sha))
+        commit_sha = (build.substitutions or {}).get("COMMIT_SHA")
+        return (
+            isinstance(commit_sha, str)
+            and bool(SHA_PATTERN.fullmatch(commit_sha))
+            and commit_sha.lower().startswith(self.sha)
+        )
 
     def _get_builds(self) -> Sequence[Build]:
         req = cloudbuild_v1.ListBuildsRequest(
             project_id=self.project,
             # cloud build only recognizes SHORT_SHA of length 7
-            filter=f"substitutions.SHORT_SHA={self.sha[:7].lower()}",
+            filter=f"substitutions.SHORT_SHA={self.sha[:7]}",
             page_size=1000,
         )
         builds = self.cb.list_builds(req).builds

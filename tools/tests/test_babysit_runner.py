@@ -292,7 +292,24 @@ class BabysitShaValidationTest(unittest.TestCase):
         self.assertEqual(captured_reqs[0].filter, f"substitutions.SHORT_SHA={self.FULL_SHA[:7]}")
         self.assertEqual(
             [b.substitutions["TRIGGER_NAME"] for b in result],
-            ["PR-test-a", "PR-test-short", "PR-test-c"],
+            ["PR-test-a"],
+        )
+
+        # Short pinned SHA still matches builds whose full COMMIT_SHA starts with it,
+        # while excluding missing/too-short/non-matching COMMIT_SHA builds.
+        bs_short = self.core.Babysitter(
+            ui=object(),
+            cb=FakeCB(),
+            project="hpc-toolkit-dev",
+            sha=self.FULL_SHA[:7].upper(),
+            selectors=[lambda _: True],
+            concurrency=1,
+            retries=1,
+        )
+        result_short = bs_short._get_builds()
+        self.assertEqual(
+            [b.substitutions["TRIGGER_NAME"] for b in result_short],
+            ["PR-test-a", "PR-test-short", "PR-test-b"],
         )
 
 

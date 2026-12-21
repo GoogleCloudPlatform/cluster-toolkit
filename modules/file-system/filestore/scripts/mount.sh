@@ -21,22 +21,12 @@ MOUNT_OPTIONS=$5
 LOCAL_MOUNT_MODE=$6
 LOCAL_MOUNT_OWNER=$7
 
-validate_no_whitespace() {
-	local name=$1
-	local value=$2
-	if [[ "${value}" == *[[:space:]]* ]]; then
-		echo "Invalid ${name}: must not contain whitespace or newline characters" >&2
+for arg_name in SERVER_IP REMOTE_MOUNT LOCAL_MOUNT FS_TYPE MOUNT_OPTIONS LOCAL_MOUNT_MODE LOCAL_MOUNT_OWNER; do
+	if [[ "${!arg_name}" == *[[:space:]]* ]]; then
+		echo "Invalid ${arg_name}: must not contain whitespace or newline characters" >&2
 		exit 1
 	fi
-}
-
-validate_no_whitespace "SERVER_IP" "${SERVER_IP}"
-validate_no_whitespace "REMOTE_MOUNT" "${REMOTE_MOUNT}"
-validate_no_whitespace "LOCAL_MOUNT" "${LOCAL_MOUNT}"
-validate_no_whitespace "FS_TYPE" "${FS_TYPE}"
-validate_no_whitespace "MOUNT_OPTIONS" "${MOUNT_OPTIONS}"
-validate_no_whitespace "LOCAL_MOUNT_MODE" "${LOCAL_MOUNT_MODE}"
-validate_no_whitespace "LOCAL_MOUNT_OWNER" "${LOCAL_MOUNT_OWNER}"
+done
 
 [[ -z "${MOUNT_OPTIONS}" ]] && POPULATED_MOUNT_OPTIONS="defaults" || POPULATED_MOUNT_OPTIONS="${MOUNT_OPTIONS}"
 

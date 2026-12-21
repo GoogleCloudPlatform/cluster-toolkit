@@ -28,6 +28,7 @@ import argparse
 import os
 import shutil
 import tarfile
+import tempfile
 import shlex
 import subprocess
 import sys
@@ -52,37 +53,13 @@ def cp_from_gcs(gcs_source_uri: str, local_destination_path: str, project_id: st
     blob.download_to_filename(destination)
     return destination
 
-def _validate_tar_member(member: tarfile.TarInfo, dest_real: str) -> None:
-    if os.path.isabs(member.name):
-        raise ValueError(f"Absolute path in archive: {member.name}")
-    if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-        raise ValueError(f"Unsupported archive entry type: {member.name}")
-    member_path = os.path.realpath(os.path.join(dest_real, member.name))
-    if os.path.commonpath([dest_real, member_path]) != dest_real:
-        raise ValueError(f"Archive entry escapes destination directory: {member.name}")
-    if member_path == dest_real and not member.isdir():
-        raise ValueError(f"Archive entry targets destination root: {member.name}")
-    if member.issym() or member.islnk():
-        if os.path.isabs(member.linkname):
-            raise ValueError(f"Absolute link target in archive: {member.name}")
-        if member.islnk():
-            raw_target = os.path.normpath(os.path.join(dest_real, member.linkname))
-            if os.path.islink(raw_target):
-                raise ValueError(f"Archive hardlink targets symlink: {member.name}")
-        link_base = dest_real if member.islnk() else os.path.dirname(member_path)
-        link_target = os.path.realpath(os.path.join(link_base, member.linkname))
-        if os.path.commonpath([dest_real, link_target]) != dest_real:
-            raise ValueError(f"Archive link escapes destination directory: {member.name}")
-
 def unpack_tgz(tar_file: str, destination_folder: str) -> None:
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError(
+            "Python tarfile.data_filter (PEP 706) is required for safe archive extraction"
+        )
     with tarfile.open(tar_file, "r:gz") as tar:
-        if hasattr(tarfile, "data_filter"):
-            tar.extractall(destination_folder, filter="data")
-        else:
-            dest_real = os.path.realpath(destination_folder)
-            for member in tar.getmembers():
-                _validate_tar_member(member, dest_real)
-                tar.extract(member, destination_folder)
+        tar.extractall(destination_folder, filter="data")
 
 def gcluster_path() -> str:
     gcluster = "gcluster"
@@ -108,18 +85,18 @@ def destroy(deployment_folder: str) -> bool:
     return True
 
 def main(args: argparse.Namespace) -> None:
+    work_dir = tempfile.mkdtemp(prefix="cleanup-build-")
     print('Downloading tgz file')
-    tgz_file = cp_from_gcs(args.gcs_tar_path, ".", args.project_id)
+    tgz_file = cp_from_gcs(args.gcs_tar_path, work_dir, args.project_id)
 
     print('Extracting tgz file')
     deployment_folder, _ = os.path.splitext(tgz_file)
-    unpack_tgz(tgz_file, os.path.dirname(tgz_file))
+    unpack_tgz(tgz_file, work_dir)
 
     print('Destroying deployment')
     if destroy(deployment_folder):
         print('Cleaning up')
-        os.remove(tgz_file)
-        shutil.rmtree(deployment_folder)
+        shutil.rmtree(work_dir)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

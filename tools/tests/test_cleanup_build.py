@@ -85,18 +85,26 @@ class CleanupBuildTest(unittest.TestCase):
 
     def test_gcluster_path_ignores_cwd_and_uses_path(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cleanup-build-cwd-") as tmpdir:
-            cwd_bin = os.path.join(tmpdir, "gcluster")
-            with open(cwd_bin, "w", encoding="utf-8") as f:
-                f.write("#!/bin/sh\n")
-            os.chmod(cwd_bin, 0o755)
+            cwd_dir = os.path.join(tmpdir, "cwd")
+            bin_dir = os.path.join(tmpdir, "bin")
+            empty_dir = os.path.join(tmpdir, "empty")
+            os.makedirs(cwd_dir)
+            os.makedirs(bin_dir)
+            os.makedirs(empty_dir)
+
+            path_bin = os.path.join(bin_dir, "gcluster")
+            for path in (os.path.join(cwd_dir, "gcluster"), path_bin):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\n")
+                os.chmod(path, 0o755)
 
             old_cwd = os.getcwd()
-            os.chdir(tmpdir)
+            os.chdir(cwd_dir)
             try:
-                with mock.patch.object(self.mod.shutil, "which", return_value="/usr/local/bin/gcluster"):
-                    self.assertEqual(self.mod.gcluster_path(), "/usr/local/bin/gcluster")
+                with mock.patch.dict(os.environ, {"PATH": bin_dir}):
+                    self.assertEqual(self.mod.gcluster_path(), path_bin)
 
-                with mock.patch.object(self.mod.shutil, "which", return_value=None):
+                with mock.patch.dict(os.environ, {"PATH": empty_dir}):
                     with self.assertRaisesRegex(RuntimeError, "Could not find gcluster in PATH"):
                         self.mod.gcluster_path()
             finally:
@@ -141,7 +149,7 @@ class CleanupBuildTest(unittest.TestCase):
             stdout_buf.getvalue(),
         )
 
-    def _assert_safe_extraction(self, use_data_filter: bool) -> None:
+    def test_unpack_tgz_extracts_valid_archive(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cleanup-build-safe-") as tmpdir:
             tar_path = os.path.join(tmpdir, "build.tgz")
             dest_dir = os.path.join(tmpdir, "out")
@@ -157,25 +165,7 @@ class CleanupBuildTest(unittest.TestCase):
                     ("hardlink", "deploy/hard.tf", "deploy/main.tf"),
                 ],
             )
-            if use_data_filter:
-                self.mod.unpack_tgz(tar_path, dest_dir)
-            else:
-                orig_hasattr = hasattr
-                with (
-                    mock.patch(
-                        "builtins.hasattr",
-                        side_effect=lambda obj, name: (
-                            False if name == "data_filter" else orig_hasattr(obj, name)
-                        ),
-                    ),
-                    mock.patch.object(
-                        self.mod,
-                        "_validate_tar_member",
-                        wraps=self.mod._validate_tar_member,
-                    ) as validate_spy,
-                ):
-                    self.mod.unpack_tgz(tar_path, dest_dir)
-                self.assertGreater(validate_spy.call_count, 0)
+            self.mod.unpack_tgz(tar_path, dest_dir)
 
             with open(os.path.join(dest_dir, "deploy/main.tf"), "rb") as f:
                 self.assertEqual(f.read(), b"terraform {}\n")
@@ -183,10 +173,6 @@ class CleanupBuildTest(unittest.TestCase):
             self.assertTrue(bool(run_mode & stat.S_IXUSR))
             self.assertTrue(os.path.islink(os.path.join(dest_dir, "deploy/link.tf")))
             self.assertTrue(os.path.exists(os.path.join(dest_dir, "deploy/hard.tf")))
-
-    def test_unpack_tgz_extracts_valid_archive(self) -> None:
-        self._assert_safe_extraction(use_data_filter=True)
-        self._assert_safe_extraction(use_data_filter=False)
 
     def test_unpack_tgz_rejects_unsafe_archives_with_data_filter(self) -> None:
         if not hasattr(tarfile, "data_filter"):
@@ -218,55 +204,69 @@ class CleanupBuildTest(unittest.TestCase):
             self.mod.unpack_tgz(tar_path, dest_dir)
             self.assertFalse(os.path.exists(outside_path))
 
-    def test_validate_tar_member_fallback_rejects_unsafe_entries(self) -> None:
-        cases = [
-            ("parent_traversal", [("file", "../outside.txt", b"x")], "escapes destination directory"),
-            ("sibling_prefix_traversal", [("file", "../out2/file.txt", b"x")], "escapes destination directory"),
-            ("absolute_path", [("file", "/tmp/outside.txt", b"x")], "Absolute path in archive"),
-            ("root_file", [("file", ".", b"x")], "targets destination root"),
-            ("escaping_symlink", [("symlink", "sub/escape", "../../outside.txt")], "Archive link escapes destination directory"),
-            ("absolute_symlink", [("symlink", "abs_link", "/etc/passwd")], "Absolute link target in archive"),
-            ("escaping_hardlink", [("hardlink", "escape", "../outside.txt")], "Archive link escapes destination directory"),
-            ("absolute_hardlink", [("hardlink", "abs_hard", "/etc/passwd")], "Absolute link target in archive"),
-            ("fifo_entry", [("fifo", "named_pipe")], "Unsupported archive entry type"),
-            (
-                "chained_symlink",
-                [
-                    ("dir", "a"),
-                    ("dir", "a/b"),
-                    ("symlink", "a/b/c", "../.."),
-                    ("symlink", "a/b/c/d", "../.."),
-                    ("file", "a/b/c/d/outside.txt", b"x"),
-                ],
-                "Archive link escapes destination directory",
-            ),
-            (
-                "hardlink_to_symlink",
-                [
-                    ("dir", "a"),
-                    ("dir", "a/b"),
-                    ("symlink", "a/b/s", "../.."),
-                    ("hardlink", "h", "a/b/s"),
-                ],
-                "Archive hardlink targets symlink",
-            ),
-        ]
+    def test_unpack_tgz_fails_fast_without_data_filter(self) -> None:
         orig_hasattr = hasattr
-        for label, entries, expected_regex in cases:
-            with self.subTest(case=label):
-                with tempfile.TemporaryDirectory(prefix="cleanup-build-fallback-") as tmpdir:
-                    tar_path = os.path.join(tmpdir, "bad.tgz")
-                    dest_dir = os.path.join(tmpdir, "out")
-                    os.makedirs(dest_dir)
-                    _create_tar_gz(tar_path, entries)
-                    with mock.patch(
-                        "builtins.hasattr",
-                        side_effect=lambda obj, name: (
-                            False if name == "data_filter" else orig_hasattr(obj, name)
-                        ),
-                    ):
-                        with self.assertRaisesRegex(ValueError, expected_regex):
-                            self.mod.unpack_tgz(tar_path, dest_dir)
+        with tempfile.TemporaryDirectory(prefix="cleanup-build-nofilter-") as tmpdir:
+            tar_path = os.path.join(tmpdir, "build.tgz")
+            dest_dir = os.path.join(tmpdir, "out")
+            os.makedirs(dest_dir)
+            _create_tar_gz(tar_path, [("file", "deploy/main.tf", b"x")])
+            with mock.patch(
+                "builtins.hasattr",
+                side_effect=lambda obj, name: (
+                    False if name == "data_filter" else orig_hasattr(obj, name)
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "tarfile.data_filter"):
+                    self.mod.unpack_tgz(tar_path, dest_dir)
+
+    def test_main_uses_isolated_temp_dir_and_cleans_up_on_success(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cleanup-build-main-") as parent_dir:
+            work_dir = os.path.join(parent_dir, "cleanup-build-work")
+            os.makedirs(work_dir)
+            tar_path = os.path.join(work_dir, "build.tgz")
+
+            def fake_cp(_uri: str, dest: str, _project: str) -> str:
+                self.assertEqual(dest, work_dir)
+                _create_tar_gz(tar_path, [("file", "build/main.tf", b"terraform {}\n")])
+                return tar_path
+
+            args = types.SimpleNamespace(
+                gcs_tar_path="gs://bucket/test/build.tgz",
+                project_id="hpc-toolkit-dev",
+            )
+            with (
+                mock.patch.object(self.mod.tempfile, "mkdtemp", return_value=work_dir),
+                mock.patch.object(self.mod, "cp_from_gcs", side_effect=fake_cp),
+                mock.patch.object(self.mod, "destroy", return_value=True) as destroy_mock,
+            ):
+                self.mod.main(args)
+
+            destroy_mock.assert_called_once_with(os.path.join(work_dir, "build"))
+            self.assertFalse(os.path.exists(work_dir))
+
+    def test_main_preserves_temp_dir_on_destroy_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cleanup-build-main-fail-") as parent_dir:
+            work_dir = os.path.join(parent_dir, "cleanup-build-work")
+            os.makedirs(work_dir)
+            tar_path = os.path.join(work_dir, "build.tgz")
+
+            def fake_cp(_uri: str, dest: str, _project: str) -> str:
+                _create_tar_gz(tar_path, [("file", "build/main.tf", b"terraform {}\n")])
+                return tar_path
+
+            args = types.SimpleNamespace(
+                gcs_tar_path="gs://bucket/test/build.tgz",
+                project_id="hpc-toolkit-dev",
+            )
+            with (
+                mock.patch.object(self.mod.tempfile, "mkdtemp", return_value=work_dir),
+                mock.patch.object(self.mod, "cp_from_gcs", side_effect=fake_cp),
+                mock.patch.object(self.mod, "destroy", return_value=False),
+            ):
+                self.mod.main(args)
+
+            self.assertTrue(os.path.exists(os.path.join(work_dir, "build/main.tf")))
 
 
 if __name__ == "__main__":

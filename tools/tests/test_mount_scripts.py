@@ -40,6 +40,17 @@ def _write_executable(path: str, content: str) -> None:
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def _failing_stub_env(tmpdir: str) -> dict:
+    for tool in ("grep", "findmnt", "mkdir", "mount", "chmod", "chown"):
+        _write_executable(
+            os.path.join(tmpdir, tool),
+            f"#!/bin/bash\necho 'unexpected call to {tool}' >&2\nexit 99\n",
+        )
+    env = os.environ.copy()
+    env["PATH"] = f"{tmpdir}:{env.get('PATH', '')}"
+    return env
+
+
 class MountScriptsValidationTest(unittest.TestCase):
     def test_standard_mount_scripts_are_identical(self) -> None:
         first = os.path.join(REPO_ROOT, STANDARD_MOUNT_SCRIPTS[0])
@@ -76,22 +87,25 @@ class MountScriptsValidationTest(unittest.TestCase):
             "val\rwith\rcr",
         ]
 
-        for rel in STANDARD_MOUNT_SCRIPTS:
-            script_path = os.path.join(REPO_ROOT, rel)
-            for idx, arg_name in enumerate(arg_names):
-                for bad_val in bad_values:
-                    args = list(base_args)
-                    args[idx] = bad_val
-                    with self.subTest(script=rel, arg=arg_name, value=bad_val):
-                        res = subprocess.run(
-                            ["bash", script_path, *args],
-                            capture_output=True,
-                            text=True,
-                            timeout=10,
-                            check=False,
-                        )
-                        self.assertEqual(res.returncode, 1)
-                        self.assertIn(f"Invalid {arg_name}", res.stderr)
+        with tempfile.TemporaryDirectory(prefix="mount-script-neg-") as tmpdir:
+            env = _failing_stub_env(tmpdir)
+            for rel in STANDARD_MOUNT_SCRIPTS:
+                script_path = os.path.join(REPO_ROOT, rel)
+                for idx, arg_name in enumerate(arg_names):
+                    for bad_val in bad_values:
+                        args = list(base_args)
+                        args[idx] = bad_val
+                        with self.subTest(script=rel, arg=arg_name, value=bad_val):
+                            res = subprocess.run(
+                                ["bash", script_path, *args],
+                                capture_output=True,
+                                text=True,
+                                env=env,
+                                timeout=10,
+                                check=False,
+                            )
+                            self.assertEqual(res.returncode, 1)
+                            self.assertIn(f"Invalid {arg_name}", res.stderr)
 
     def test_netapp_mount_script_rejects_whitespace_in_every_arg(self) -> None:
         script_path = os.path.join(REPO_ROOT, NETAPP_MOUNT_SCRIPT)
@@ -116,20 +130,58 @@ class MountScriptsValidationTest(unittest.TestCase):
             "val\rextra",
         ]
 
-        for idx, arg_name in enumerate(arg_names):
-            for bad_val in bad_values:
-                args = list(base_args)
-                args[idx] = bad_val
-                with self.subTest(arg=arg_name, value=bad_val):
+        with tempfile.TemporaryDirectory(prefix="mount-script-netapp-neg-") as tmpdir:
+            env = _failing_stub_env(tmpdir)
+            for idx, arg_name in enumerate(arg_names):
+                for bad_val in bad_values:
+                    args = list(base_args)
+                    args[idx] = bad_val
+                    with self.subTest(arg=arg_name, value=bad_val):
+                        res = subprocess.run(
+                            ["bash", script_path, *args],
+                            capture_output=True,
+                            text=True,
+                            env=env,
+                            timeout=10,
+                            check=False,
+                        )
+                        self.assertEqual(res.returncode, 1)
+                        self.assertIn(f"Invalid {arg_name}", res.stderr)
+
+    def test_notebook_literal_param_substitution_preserves_validation(self) -> None:
+        # community/modules/compute/notebook/main.tf performs global literal
+        # replace() for "$1".."$5" on mount_runner.content.
+        notebook_scripts = [
+            "modules/file-system/cloud-storage-bucket/scripts/mount.sh",
+            "modules/file-system/pre-existing-network-storage/scripts/mount.sh",
+        ]
+        with tempfile.TemporaryDirectory(prefix="mount-script-notebook-") as tmpdir:
+            env = _failing_stub_env(tmpdir)
+            for rel in notebook_scripts:
+                script_path = os.path.join(REPO_ROOT, rel)
+                with open(script_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+                rendered = (
+                    content.replace("$1", "not-used")
+                    .replace("$2", "my-bucket")
+                    .replace("$3", '"/mnt/bad\tmount"')
+                    .replace("$4", "gcsfuse")
+                    .replace("$5", "defaults,_netdev")
+                )
+                rendered_path = os.path.join(tmpdir, "rendered_mount.sh")
+                with open(rendered_path, "w", encoding="utf-8") as f:
+                    f.write(rendered)
+                with self.subTest(script=rel):
                     res = subprocess.run(
-                        ["bash", script_path, *args],
+                        ["bash", rendered_path],
                         capture_output=True,
                         text=True,
+                        env=env,
                         timeout=10,
                         check=False,
                     )
                     self.assertEqual(res.returncode, 1)
-                    self.assertIn(f"Invalid {arg_name}", res.stderr)
+                    self.assertIn("Invalid LOCAL_MOUNT", res.stderr)
 
     def test_empty_optional_args_pass_validation(self) -> None:
         # Use stubbed grep/findmnt so scripts exit 0 cleanly without modifying /etc/fstab.
