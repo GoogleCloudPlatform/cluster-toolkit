@@ -1957,7 +1957,7 @@ class Lookup:
         self.hybrid_setup = False
         # Serializes first-call prefetch across mig_flex.resume_tpu_chunks() worker threads.
         self._prefetch_lock = threading.Lock()
-        self._templates_prefetched = False
+        self._prefetch_attempted = False
         # Retained in memory because file_cache is a no-op when user 'slurm' does not exist.
         self._prefetched_templates: Dict[str, NSDict] = {}
 
@@ -2771,6 +2771,7 @@ class Lookup:
 
     def _hydrate_template_props(self, template_name: str, template_link: str, props: dict) -> NSDict:
         cleaned = dict(props)
+        # metadata is not read by any script, drop it to keep the cached template small
         cleaned.pop("metadata", None)
         template = NSDict(cleaned)
         # name and link are not in properties, so stick them in
@@ -2780,7 +2781,7 @@ class Lookup:
         template.gpu = get_template_gpu(template)
         return template
 
-    def _template_get_req(self, template_link: str, template_name: str):
+    def _template_get_req(self, template_name: str, template_link: str):
         region = get_self_link_component(template_link, "regions")
         if region is None:
             return self.compute.instanceTemplates().get(
@@ -2791,10 +2792,15 @@ class Lookup:
         )
 
     def _prefetch_nodeset_templates(self, cache) -> None:
-        if self._templates_prefetched:
+        """Fetch all uncached nodeset templates in one batch request.
+
+        Runs once per Lookup and is best effort: a template that could not be
+        fetched here is fetched on its own by template_info().
+        """
+        if self._prefetch_attempted:
             return
         with self._prefetch_lock:
-            if self._templates_prefetched:
+            if self._prefetch_attempted:
                 return
             try:
                 nodesets = self.cfg.nodeset or {}
@@ -2814,8 +2820,11 @@ class Lookup:
                         missing[tname] = link
                 if len(missing) <= 1:
                     return
-                reqs = {tname: self._template_get_req(link, tname) for tname, link in missing.items()}
-                done, _ = batch_execute(reqs)
+                # Load the machine type list once here, so that a failing call ends the
+                # prefetch instead of being repeated for every template.
+                self.machine_types()
+                reqs = {tname: self._template_get_req(tname, link) for tname, link in missing.items()}
+                done, _ = batch_execute(reqs, log_err=log.warning)
                 for tname, resp in done.items():
                     props = resp.get("properties") if isinstance(resp, dict) else None
                     if props is not None:
@@ -2828,11 +2837,13 @@ class Lookup:
             except Exception as e:
                 log.warning(f"Failed to prefetch nodeset templates: {e}")
             finally:
-                self._templates_prefetched = True
+                self._prefetch_attempted = True
 
     @lru_cache(maxsize=None)
     def template_info(self, template_link):
         template_name = trim_self_link(template_link)
+        if mem_tpl := self._prefetched_templates.get(template_name):
+            return mem_tpl
         cache = file_cache.cache("template_cache")
 
         if cached := cache.get(template_name):
@@ -2844,7 +2855,7 @@ class Lookup:
         if cached := cache.get(template_name):
             return NSDict(cached)
 
-        props = ensure_execute(self._template_get_req(template_link, template_name)).get("properties") or {}
+        props = ensure_execute(self._template_get_req(template_name, template_link)).get("properties") or {}
         template = self._hydrate_template_props(template_name, template_link, props)
         cache.set(template_name, template.to_dict())
         return template
