@@ -295,6 +295,14 @@ func hasExplicitURLScheme(raw string) bool {
 	return ok && scheme != "" && !strings.ContainsAny(scheme, "/?#@:")
 }
 
+func sanitizeEndpointOverrideForError(raw, trimmed string) (string, bool) {
+	hasAt := strings.Contains(trimmed, "@")
+	if hasAt || strings.ContainsAny(trimmed, "?#") {
+		return "<redacted>", hasAt
+	}
+	return raw, false
+}
+
 // validateEndpointOverrideURL enforces HTTPS for CLOUDSDK_API_ENDPOINT_OVERRIDES_* so OAuth2 bearer
 // tokens are never sent over cleartext HTTP to non-loopback hosts.
 func validateEndpointOverrideURL(raw, envVar string) error {
@@ -302,11 +310,7 @@ func validateEndpointOverrideURL(raw, envVar string) error {
 	if trimmed == "" {
 		return nil
 	}
-	hasAt := strings.Contains(trimmed, "@")
-	safeRaw := raw
-	if hasAt {
-		safeRaw = "<redacted>"
-	}
+	safeRaw, hasAt := sanitizeEndpointOverrideForError(raw, trimmed)
 	if !hasExplicitURLScheme(trimmed) {
 		if hasAt {
 			return fmt.Errorf("invalid %s endpoint override %q: userinfo is not allowed", envVar, safeRaw)
@@ -315,8 +319,12 @@ func validateEndpointOverrideURL(raw, envVar string) error {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		if hasAt {
+		if safeRaw == "<redacted>" {
 			return fmt.Errorf("invalid %s endpoint override %q: malformed URL", envVar, safeRaw)
+		}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
 		}
 		return fmt.Errorf("invalid %s endpoint override %q: %w", envVar, safeRaw, err)
 	}

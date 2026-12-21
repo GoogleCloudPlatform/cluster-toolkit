@@ -120,6 +120,9 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 		if cmd.Flags().Changed("pathways-run-sps-workload") && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("--pathways-run-sps-workload cannot be empty")
 		}
+		if !cmd.Flags().Changed("name") {
+			return fmt.Errorf("required flag(s) \"name\" not set")
+		}
 		if err := validateWorkloadName(workloadName, isPathwaysJob); err != nil {
 			return err
 		}

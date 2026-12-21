@@ -771,6 +771,7 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"", ""},
 		{"   ", ""},
 		{"https://compute.googleapis.com/compute/v1/", ""},
+		{"https://compute.googleapis.com/api@v1", ""},
 		{"HTTPS://container.example.com/v1", ""},
 		{"http://127.0.0.1:43210", ""},
 		{"http://127.0.0.1:43210/compute/v1/", ""},
@@ -787,6 +788,9 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"https://user:pass@compute.googleapis.com:badport/v1", "malformed URL"},
 		{"https://user@domain.com:pass@compute.googleapis.com/v1", "userinfo is not allowed"},
 		{"http://user@127.0.0.1:8080/compute/v1/", "userinfo is not allowed"},
+		{"http://compute.example.com/api@v1", "plaintext http is only allowed for loopback hosts"},
+		{"http://compute.example.com/compute/v1/?key=secret-token", "plaintext http is only allowed for loopback hosts"},
+		{"https://compute.googleapis.com:badport/v1?access_token=secret-token", "malformed URL"},
 		{"http://compute.example.com/compute/v1/", "plaintext http is only allowed for loopback hosts"},
 		{"http://169.254.169.254/", "plaintext http is only allowed for loopback hosts"},
 		{"http://127.0.0.1.evil.com/", "plaintext http is only allowed for loopback hosts"},
@@ -794,8 +798,10 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		{"https://:443/v1", "missing host"},
 		{"compute.googleapis.com/compute/v1/", "missing URL scheme (must use https)"},
 		{"compute.googleapis.com:443/compute/v1/", "missing URL scheme (must use https)"},
+		{"compute.googleapis.com/r?to=https://evil.com", "missing URL scheme (must use https)"},
 		{"127.0.0.1:8080/v1", "missing URL scheme (must use https)"},
 		{"ftp://compute.example.com/v1", `unsupported scheme "ftp"`},
+		{"ftp://compute.example.com/api@v1", `unsupported scheme "ftp"`},
 		{"://bad", "missing URL scheme (must use https)"},
 		{"https://compute.googleapis.com:badport/v1", "invalid port"},
 	}
@@ -809,10 +815,28 @@ func TestValidateEndpointOverrideURL(t *testing.T) {
 		}
 		if err == nil || !strings.Contains(err.Error(), tc.wantErrSubstr) {
 			t.Errorf("validateEndpointOverrideURL(%q) err = %v, want substring %q", tc.raw, err, tc.wantErrSubstr)
+			continue
 		}
-		if strings.Contains(tc.raw, ":pass@") && err != nil && strings.Contains(err.Error(), "pass") {
-			t.Errorf("validateEndpointOverrideURL(%q) leaked password in error: %v", tc.raw, err)
+		assertEndpointOverrideErrFormat(t, tc.raw, err)
+	}
+}
+
+func assertEndpointOverrideErrFormat(t *testing.T, raw string, err error) {
+	t.Helper()
+	msg := err.Error()
+	if strings.ContainsAny(raw, "@?#") {
+		if !strings.Contains(msg, "<redacted>") {
+			t.Errorf("validateEndpointOverrideURL(%q) err = %v, want <redacted>", raw, err)
 		}
+		for _, sensitive := range []string{"pass", "user@", "secret-token", "evil.com"} {
+			if strings.Contains(raw, sensitive) && strings.Contains(msg, sensitive) {
+				t.Errorf("validateEndpointOverrideURL(%q) leaked %q in error: %v", raw, sensitive, err)
+			}
+		}
+		return
+	}
+	if strings.Count(msg, raw) > 1 {
+		t.Errorf("validateEndpointOverrideURL(%q) repeated URL in error: %v", raw, err)
 	}
 }
 
