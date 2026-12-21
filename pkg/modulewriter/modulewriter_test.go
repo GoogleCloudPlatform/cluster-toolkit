@@ -1955,3 +1955,130 @@ func (s *zeroSuite) TestGetUniqueGcsBuckets_SkipsPackerGroups(c *C) {
 	c.Assert(err, IsNil)
 	c.Check(buckets, DeepEquals, []string{"tf-state"})
 }
+
+func TestConfinedPath(t *testing.T) {
+	base := t.TempDir()
+
+	got, err := ConfinedPath(base, "sub", "file.tf")
+	if err != nil {
+		t.Fatalf("expected valid path, got error: %v", err)
+	}
+	if want := filepath.Join(base, "sub", "file.tf"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	for _, elems := range [][]string{
+		{"../escape"},
+		{"sub", "../../escape"},
+		{"."},
+		{""},
+		{"/abs/path"},
+		{`sub\..\escape`},
+		{"bad\x00name"},
+	} {
+		if _, err := ConfinedPath(base, elems...); err == nil {
+			t.Errorf("ConfinedPath(%q, %q) succeeded, want error", base, elems)
+		}
+	}
+}
+
+func TestDeploymentSource_RejectsInvalidPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  config.Module
+	}{
+		{
+			name: "packer invalid module ID with parent ref",
+			mod:  config.Module{Kind: config.PackerKind, ID: "../escape", Source: "modules/packer/custom-image"},
+		},
+		{
+			name: "packer invalid module ID with slash",
+			mod:  config.Module{Kind: config.PackerKind, ID: "a/b", Source: "modules/packer/custom-image"},
+		},
+		{
+			name: "remote packer subdir escapes module dir",
+			mod:  config.Module{Kind: config.PackerKind, ID: "image-id", Source: "github.com/org/repo//../../escape?ref=main"},
+		},
+		{
+			name: "remote packer nested subdir escapes module dir",
+			mod:  config.Module{Kind: config.PackerKind, ID: "image-id", Source: "github.com/org/repo//sub/../../escape"},
+		},
+		{
+			name: "embedded terraform reconfigure_ignores with invalid ID",
+			mod: config.Module{
+				Kind:               config.TerraformKind,
+				ID:                 "../escape",
+				Source:             "modules/x/y",
+				ReconfigureIgnores: map[string][]string{"r": {"a"}},
+			},
+		},
+		{
+			name: "local terraform reconfigure_ignores with invalid ID",
+			mod: config.Module{
+				Kind:               config.TerraformKind,
+				ID:                 "../escape",
+				Source:             "./modules/x/y",
+				ReconfigureIgnores: map[string][]string{"r": {"a"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := DeploymentSource(tc.mod); err == nil {
+				t.Fatalf("DeploymentSource(%+v) = %q, want error", tc.mod, got)
+			}
+		})
+	}
+}
+
+func TestWriters_RejectEscapingPaths(t *testing.T) {
+	base := t.TempDir()
+
+	if _, err := createGroupDir(base, config.Group{Name: "../escape"}); err == nil {
+		t.Error("createGroupDir accepted escaping group name")
+	}
+
+	bpOverrides := config.Blueprint{
+		Groups: []config.Group{{
+			Name: "primary",
+			Modules: []config.Module{{
+				Kind:               config.TerraformKind,
+				ID:                 "../escape",
+				Source:             "modules/network/vpc",
+				ReconfigureIgnores: map[string][]string{"google_compute_network": {"auto_create_subnetworks"}},
+			}},
+		}},
+	}
+	if err := writeSharedEmbeddedOverrides(bpOverrides, base); err == nil {
+		t.Error("writeSharedEmbeddedOverrides accepted escaping module ID")
+	}
+
+	gPath := filepath.Join(base, "packer")
+	if err := os.MkdirAll(gPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	badRemotePacker := config.Module{
+		Kind:   config.PackerKind,
+		ID:     "../escape",
+		Source: "github.com/org/repo//subdir",
+	}
+	if err := copySingleNonEmbeddedModule(gPath, &badRemotePacker); err == nil {
+		t.Error("copySingleNonEmbeddedModule accepted escaping remote packer ID")
+	}
+
+	bpPacker := config.Blueprint{
+		Groups: []config.Group{{
+			Name: "packer",
+			Modules: []config.Module{{
+				Kind:   config.PackerKind,
+				ID:     "img",
+				Source: "github.com/org/repo//../../escape",
+			}},
+		}},
+	}
+	var instructions bytes.Buffer
+	if err := (PackerWriter{}).writeGroup(bpPacker, 0, gPath, &instructions); err == nil {
+		t.Error("PackerWriter.writeGroup accepted escaping remote packer subdir")
+	}
+}

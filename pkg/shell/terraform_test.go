@@ -33,7 +33,11 @@ import (
 
 	"github.com/hashicorp/terraform-exec/tfexec"
 	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/zclconf/go-cty/cty"
 	. "gopkg.in/check.v1"
+
+	"hpc-toolkit/pkg/config"
+	"hpc-toolkit/pkg/modulereader"
 )
 
 func init() {
@@ -681,4 +685,75 @@ func mustReadFile(t *testing.T, path string) string {
 		t.Fatalf("ReadFile(%s): %v", path, err)
 	}
 	return string(data)
+}
+
+func TestImportInputs_RejectsInvalidPackerPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  config.Module
+	}{
+		{
+			name: "invalid packer module ID",
+			mod: config.Module{
+				Kind:   config.PackerKind,
+				ID:     "../escape",
+				Source: "modules/packer/custom-image",
+				Settings: config.NewDict(map[string]cty.Value{
+					"project_id": config.ModuleRef("net", "project_id").AsValue(),
+				}),
+			},
+		},
+		{
+			name: "remote packer subdir escapes group dir",
+			mod: config.Module{
+				Kind:   config.PackerKind,
+				ID:     "img",
+				Source: "github.com/org/repo//../../escape",
+				Settings: config.NewDict(map[string]cty.Value{
+					"project_id": config.ModuleRef("net", "project_id").AsValue(),
+				}),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			groupDir := filepath.Join(root, "packer")
+			artDir := filepath.Join(root, ".ghpc", "artifacts")
+			if err := os.MkdirAll(groupDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(artDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			// Provide an upstream artifact so ImportInputs reaches the Packer write path.
+			artPath := outputsFile(artDir, "primary")
+			outName := config.AutomaticOutputName("project_id", "net")
+			if err := os.WriteFile(artPath, []byte(fmt.Sprintf("%s = \"my-proj\"\n", outName)), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			bp := config.Blueprint{
+				Groups: []config.Group{
+					{
+						Name: "primary",
+						Modules: []config.Module{{
+							Kind:    config.TerraformKind,
+							ID:      "net",
+							Outputs: []modulereader.OutputInfo{{Name: "project_id"}},
+						}},
+					},
+					{
+						Name:    "packer",
+						Modules: []config.Module{tc.mod},
+					},
+				},
+			}
+
+			if err := ImportInputs(groupDir, artDir, bp); err == nil {
+				t.Fatalf("ImportInputs(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
 }

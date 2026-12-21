@@ -132,7 +132,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			continue
 		}
 
-		groupDir := filepath.Join(deplRoot, string(group.Name))
+		groupDir, err := modulewriter.ConfinedPath(deplRoot, string(group.Name))
+		checkErr(err, ctx)
 		checkErr(shell.ImportInputs(groupDir, artDir, bp), ctx)
 
 		switch group.Kind() {
@@ -140,7 +141,8 @@ func doDeploy(cmd *cobra.Command, deplRoot string, skipSecurity bool) {
 			// Packer groups are enforced to have length 1
 			subPath, e := modulewriter.DeploymentSource(group.Modules[0])
 			checkErr(e, ctx)
-			moduleDir := filepath.Join(groupDir, subPath)
+			moduleDir, e := modulewriter.ConfinedPath(groupDir, subPath)
+			checkErr(e, ctx)
 			checkErr(wrapDeployErr(deployPackerGroup(runCtx, moduleDir, getApplyBehavior()), groupDir), ctx)
 		case config.TerraformKind:
 			checkErr(wrapDeployErr(deployTerraformGroupFunc(runCtx, groupDir, artDir, getApplyBehavior(), getOutputFormat()), groupDir), ctx)

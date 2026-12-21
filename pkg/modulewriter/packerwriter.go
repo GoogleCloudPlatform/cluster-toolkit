@@ -75,7 +75,10 @@ func (w PackerWriter) writeGroup(
 	if err != nil {
 		return err
 	}
-	modPath := filepath.Join(groupPath, ds)
+	modPath, err := ConfinedPath(groupPath, ds)
+	if err != nil {
+		return err
+	}
 	if err = writePackerAutovars(av.Items(), modPath); err != nil {
 		return err
 	}

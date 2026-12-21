@@ -254,6 +254,27 @@ class ValidatorPatternTests(unittest.TestCase):
         self.assertIn('self.fields["name"].validators', cls_src)
         self.assertIn("def clean_cloud_zone", cls_src)
 
+    def test_filesystem_model_name_has_rfc1035_validator(self):
+        src = MODELS_PATH.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        cls_node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.ClassDef) and n.name == "Filesystem"
+        )
+        name_assign = next(
+            stmt
+            for stmt in cls_node.body
+            if isinstance(stmt, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "name"
+                for t in stmt.targets
+            )
+        )
+        name_src = ast.get_source_segment(src, name_assign)
+        self.assertIn("RFC1035Validator(", name_src)
+        self.assertIn("40", name_src)
+
 
 class FilestoreBlueprintAndPathTests(unittest.TestCase):
     """Verify safe YAML serialization and directory validation in filesystem.py."""
@@ -439,6 +460,93 @@ class CredentialsFileAndClientTests(unittest.TestCase):
             project="my-proj", image="image-custom-img"
         )
         compute_v1_mock.ImagesClient.return_value.delete.return_value.result.assert_called_once_with()
+
+
+class _ClusterArgs(dict):
+    """Dict/attribute namespace matching load_cluster_info's access pattern."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+
+class LoadClusterInfoValidationTests(unittest.TestCase):
+    """Verify cluster_id and cloud path validation in utils.load_cluster_info."""
+
+    def setUp(self):
+        self.utils = _load_module("ofe_cluster_info_utils", CLUSTER_MANAGER / "utils.py")
+
+    def test_rejects_invalid_cluster_ids(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "clusters").mkdir()
+            with (
+                mock.patch.object(self.utils, "g_baseDir", base),
+                mock.patch.object(self.utils, "load_config"),
+            ):
+                for bad_id in (
+                    "../escape",
+                    "../../etc",
+                    "1/../../other",
+                    r"1\..\other",
+                    "",
+                    None,
+                    True,
+                    "-leading-dash",
+                    "cluster id",
+                    "1\x00",
+                ):
+                    args = _ClusterArgs(access_key=None, cluster_id=bad_id)
+                    with self.assertRaises(ValueError, msg=f"Should reject {bad_id!r}"):
+                        self.utils.load_cluster_info(args)
+
+    def test_rejects_invalid_cloud_argument(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "clusters" / "cluster_42" / "terraform" / "google").mkdir(parents=True)
+            with (
+                mock.patch.object(self.utils, "g_baseDir", base),
+                mock.patch.object(self.utils, "load_config"),
+            ):
+                for bad_cloud in ("../escape", "google/../../etc", "google\\sub", ""):
+                    args = _ClusterArgs(access_key=None, cluster_id=42, cloud=bad_cloud)
+                    with self.assertRaises(ValueError, msg=f"Should reject cloud {bad_cloud!r}"):
+                        self.utils.load_cluster_info(args)
+
+    def test_accepts_valid_cluster_id_and_confines_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            tf_dir = base / "clusters" / "cluster_42" / "terraform" / "google"
+            tf_dir.mkdir(parents=True)
+            (tf_dir / "terraform.tfvars").write_text('foo = "bar"\n', encoding="utf-8")
+            fake_state = {
+                "outputs": {
+                    "ManagementPublicIP": {"value": "10.0.0.5"},
+                    "cluster_id": {"value": "my-cluster"},
+                }
+            }
+            with (
+                mock.patch.object(self.utils, "g_baseDir", base),
+                mock.patch.object(self.utils, "load_config"),
+                mock.patch.object(
+                    self.utils, "get_terraform_state", return_value=fake_state
+                ),
+            ):
+                for valid_id in (42, "42"):
+                    args = _ClusterArgs(access_key=None, cluster_id=valid_id)
+                    self.utils.load_cluster_info(args)
+                    self.assertEqual(
+                        args.cluster_dir,
+                        (base / "clusters" / "cluster_42").resolve(),
+                    )
+                    self.assertEqual(args.cloud, "google")
+                    self.assertEqual(args.cluster_ip, "10.0.0.5")
+                    self.assertEqual(args.cluster_vars, {"foo": "bar"})
 
 
 if __name__ == "__main__":

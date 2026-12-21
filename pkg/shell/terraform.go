@@ -552,6 +552,47 @@ func gatherUpstreamOutputs(deploymentRoot string, artifactsDir string, g config.
 
 }
 
+func packerInputsToImport(g config.Group, bp config.Blueprint, inputs map[string]cty.Value) (string, map[string]cty.Value, error) {
+	// Packer groups are enforced to have length 1
+	mod := g.Modules[0]
+	if err := mod.ID.Validate(); err != nil {
+		return "", nil, err
+	}
+	modPath, err := modulewriter.DeploymentSource(mod)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// evaluate Packer settings that contain intergroup references in the
+	// context of deployment variables and intergroup output values
+	intergroupSettings := map[string]cty.Value{}
+	for setting, value := range mod.Settings.Items() {
+		igcRefs := config.FindIntergroupReferences(value, mod, bp)
+		if len(igcRefs) > 0 {
+			intergroupSettings[setting] = value
+		}
+	}
+
+	igcVars := modulewriter.FindIntergroupVariables(g, bp)
+	newModule, err := modulewriter.SubstituteIgcReferencesInModule(config.Module{Settings: config.NewDict(intergroupSettings)}, igcVars)
+	if err != nil {
+		return "", nil, err
+	}
+
+	if err := mergeMapsWithoutLoss(inputs, bp.Vars.Items()); err != nil {
+		return "", nil, err
+	}
+
+	fakeBP := config.Blueprint{Vars: config.NewDict(inputs)}
+	evaluatedSettings, err := fakeBP.EvalDict(newModule.Settings)
+	if err != nil {
+		return "", nil, err
+	}
+
+	outFile := filepath.Join(modPath, fmt.Sprintf("%s_inputs.auto.pkrvars.hcl", mod.ID))
+	return outFile, evaluatedSettings.Items(), nil
+}
+
 // ImportInputs will search artifactsDir for files produced by ExportOutputs and
 // combine/filter them for the input values needed by the group in the Terraform
 // working directory
@@ -579,46 +620,18 @@ func ImportInputs(groupDir string, artifactsDir string, bp config.Blueprint) err
 		outFile = fmt.Sprintf("%s_inputs.auto.tfvars", g.Name)
 		toImport = inputs // import all
 	case config.PackerKind:
-		// Packer groups are enforced to have length 1
-		mod := g.Modules[0]
-		modPath, err := modulewriter.DeploymentSource(mod)
+		outFile, toImport, err = packerInputsToImport(g, bp, inputs)
 		if err != nil {
 			return err
 		}
-
-		// evaluate Packer settings that contain intergroup references in the
-		// context of deployment variables and intergroup output values
-		intergroupSettings := map[string]cty.Value{}
-		for setting, value := range mod.Settings.Items() {
-			igcRefs := config.FindIntergroupReferences(value, mod, bp)
-			if len(igcRefs) > 0 {
-				intergroupSettings[setting] = value
-			}
-		}
-
-		igcVars := modulewriter.FindIntergroupVariables(g, bp)
-		newModule, err := modulewriter.SubstituteIgcReferencesInModule(config.Module{Settings: config.NewDict(intergroupSettings)}, igcVars)
-		if err != nil {
-			return err
-		}
-
-		if err := mergeMapsWithoutLoss(inputs, bp.Vars.Items()); err != nil {
-			return err
-		}
-
-		fakeBP := config.Blueprint{Vars: config.NewDict(inputs)}
-		evaluatedSettings, err := fakeBP.EvalDict(newModule.Settings)
-		if err != nil {
-			return err
-		}
-
-		outFile = filepath.Join(modPath, fmt.Sprintf("%s_inputs.auto.pkrvars.hcl", mod.ID))
-		toImport = evaluatedSettings.Items()
 	default:
 		return fmt.Errorf("unknown module kind for deployment group %s", g.Name)
 	}
 
-	outPath := filepath.Join(groupDir, outFile)
+	outPath, err := modulewriter.ConfinedPath(groupDir, outFile)
+	if err != nil {
+		return err
+	}
 	logging.Info("Writing outputs for deployment group %s to file %s", g.Name, outPath)
 	return modulewriter.WriteHclAttributes(toImport, outPath)
 }
