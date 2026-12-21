@@ -52,32 +52,33 @@ def cp_from_gcs(gcs_source_uri: str, local_destination_path: str, project_id: st
     blob.download_to_filename(destination)
     return destination
 
-def _validate_tar_members(members: list[tarfile.TarInfo], destination_folder: str) -> None:
-    dest_real = os.path.realpath(destination_folder)
-    for member in members:
-        if os.path.isabs(member.name):
-            raise ValueError(f"Absolute path in archive: {member.name}")
-        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-            raise ValueError(f"Unsupported archive entry type: {member.name}")
-        member_path = os.path.realpath(os.path.join(dest_real, member.name))
-        if os.path.commonpath([dest_real, member_path]) != dest_real:
-            raise ValueError(f"Archive entry escapes destination directory: {member.name}")
-        if member.issym() or member.islnk():
-            if os.path.isabs(member.linkname):
-                raise ValueError(f"Absolute link target in archive: {member.name}")
-            link_base = dest_real if member.islnk() else os.path.dirname(member_path)
-            link_target = os.path.realpath(os.path.join(link_base, member.linkname))
-            if os.path.commonpath([dest_real, link_target]) != dest_real:
-                raise ValueError(f"Archive link escapes destination directory: {member.name}")
+def _validate_tar_member(member: tarfile.TarInfo, dest_real: str) -> None:
+    if os.path.isabs(member.name):
+        raise ValueError(f"Absolute path in archive: {member.name}")
+    if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+        raise ValueError(f"Unsupported archive entry type: {member.name}")
+    member_path = os.path.realpath(os.path.join(dest_real, member.name))
+    if os.path.commonpath([dest_real, member_path]) != dest_real:
+        raise ValueError(f"Archive entry escapes destination directory: {member.name}")
+    if member_path == dest_real and not member.isdir():
+        raise ValueError(f"Archive entry targets destination root: {member.name}")
+    if member.issym() or member.islnk():
+        if os.path.isabs(member.linkname):
+            raise ValueError(f"Absolute link target in archive: {member.name}")
+        link_base = dest_real if member.islnk() else os.path.dirname(member_path)
+        link_target = os.path.realpath(os.path.join(link_base, member.linkname))
+        if os.path.commonpath([dest_real, link_target]) != dest_real:
+            raise ValueError(f"Archive link escapes destination directory: {member.name}")
 
 def unpack_tgz(tar_file: str, destination_folder: str) -> None:
     with tarfile.open(tar_file, "r:gz") as tar:
         if hasattr(tarfile, "data_filter"):
             tar.extractall(destination_folder, filter="data")
         else:
-            members = tar.getmembers()
-            _validate_tar_members(members, destination_folder)
-            tar.extractall(destination_folder, members=members)
+            dest_real = os.path.realpath(destination_folder)
+            for member in tar.getmembers():
+                _validate_tar_member(member, dest_real)
+                tar.extract(member, destination_folder)
 
 def gcluster_path() -> str:
     gcluster = "gcluster"
@@ -88,15 +89,12 @@ def gcluster_path() -> str:
 
 def destroy(deployment_folder: str) -> bool:
     cmd = [gcluster_path(), "destroy", deployment_folder, "--auto-approve"]
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for line in iter(lambda: process.stdout.read(1), b""):
         sys.stdout.buffer.write(line)
     process.wait()
 
     if process.returncode:
-        stdout, stderr = process.communicate()
-        print(f'stdout: {stdout}')
-        print(f'stderr: {stderr}\n\n')
         print(f"Deployment destroy failed. Command to manually destroy:\n{shlex.join(cmd)}")
         return False
 

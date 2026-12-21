@@ -28,8 +28,6 @@ BABYSIT_DIR = os.path.join(REPO_ROOT, "tools/cloud-build/babysit")
 
 def _load_babysit_modules():
     """Load babysit.core and babysit.runner with hermetic stubs for cloudbuild_v1 and requests."""
-    captured = {}
-
     class FakeStatus:
         STATUS_UNKNOWN = 0
         QUEUED = 1
@@ -105,14 +103,14 @@ def _load_babysit_modules():
         sys.modules["babysit.runner"] = runner
         runner_spec.loader.exec_module(runner)
 
-    return core, runner, FakeBuild, captured
+    return core, runner, FakeBuild
 
 
 class BabysitShaValidationTest(unittest.TestCase):
     FULL_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
     def setUp(self) -> None:
-        self.core, self.runner, self.FakeBuild, _ = _load_babysit_modules()
+        self.core, self.runner, self.FakeBuild = _load_babysit_modules()
 
     def _pr_meta(self, head_sha: str) -> dict:
         return {
@@ -208,6 +206,9 @@ class BabysitShaValidationTest(unittest.TestCase):
         matching = self.FakeBuild(
             substitutions={"TRIGGER_NAME": "PR-test-a", "COMMIT_SHA": self.FULL_SHA}
         )
+        short_commit_sha = self.FakeBuild(
+            substitutions={"TRIGGER_NAME": "PR-test-short", "COMMIT_SHA": self.FULL_SHA[:10]}
+        )
         colliding_short_sha = self.FakeBuild(
             substitutions={
                 "TRIGGER_NAME": "PR-test-b",
@@ -220,7 +221,7 @@ class BabysitShaValidationTest(unittest.TestCase):
             def list_builds(self, req):
                 captured_reqs.append(req)
                 return types.SimpleNamespace(
-                    builds=[matching, colliding_short_sha, no_commit_sha]
+                    builds=[matching, short_commit_sha, colliding_short_sha, no_commit_sha]
                 )
 
         bs = self.core.Babysitter(
@@ -238,7 +239,7 @@ class BabysitShaValidationTest(unittest.TestCase):
         self.assertEqual(captured_reqs[0].filter, f"substitutions.SHORT_SHA={self.FULL_SHA[:7]}")
         self.assertEqual(
             [b.substitutions["TRIGGER_NAME"] for b in result],
-            ["PR-test-a", "PR-test-c"],
+            ["PR-test-a", "PR-test-short", "PR-test-c"],
         )
 
 

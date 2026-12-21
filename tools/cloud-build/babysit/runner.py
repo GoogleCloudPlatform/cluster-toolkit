@@ -96,10 +96,10 @@ class RunnerArgs:
     sha: Optional[str] = None
 
 
-def validate_sha(sha: str) -> str:
+def validate_sha(sha: str, label: str = "--sha") -> str:
     if not SHA_PATTERN.fullmatch(sha):
         raise ValueError(
-            f"Invalid --sha {sha!r}: expected a 7- to 40-character hexadecimal git commit SHA."
+            f"Invalid {label} {sha!r}: expected a 7- to 40-character hexadecimal git commit SHA."
         )
     return sha.lower()
 
@@ -155,7 +155,7 @@ def run(args: RunnerArgs, ui: UIProto) -> None:
     if uses_hotfix:
         validate_hotfix_pr(pr, args.pr)
     print(f"Using PR#{args.pr}: {pr['title']}") # TODO: use UI to log
-    sha = validate_sha(pr["head"]["sha"])
+    sha = validate_sha(pr["head"]["sha"], label="PR head SHA")
     if expected_sha is not None and not sha.startswith(expected_sha):
         raise ValueError(
             f"PR #{args.pr} HEAD commit {sha} does not match requested --sha {expected_sha}."

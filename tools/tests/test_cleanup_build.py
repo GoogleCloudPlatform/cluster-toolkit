@@ -116,6 +116,7 @@ class CleanupBuildTest(unittest.TestCase):
         popen_mock.assert_called_once_with(
             ["/opt/bin/gcluster", "destroy", "my deployment/dir", "--auto-approve"],
             stdout=self.mod.subprocess.PIPE,
+            stderr=self.mod.subprocess.STDOUT,
         )
 
     def _assert_safe_extraction(self, use_data_filter: bool) -> None:
@@ -136,8 +137,22 @@ class CleanupBuildTest(unittest.TestCase):
             if use_data_filter:
                 self.mod.unpack_tgz(tar_path, dest_dir)
             else:
-                with mock.patch.object(self.mod, "hasattr", return_value=False, create=True):
+                orig_hasattr = hasattr
+                with (
+                    mock.patch(
+                        "builtins.hasattr",
+                        side_effect=lambda obj, name: (
+                            False if name == "data_filter" else orig_hasattr(obj, name)
+                        ),
+                    ),
+                    mock.patch.object(
+                        self.mod,
+                        "_validate_tar_member",
+                        wraps=self.mod._validate_tar_member,
+                    ) as validate_spy,
+                ):
                     self.mod.unpack_tgz(tar_path, dest_dir)
+                self.assertGreater(validate_spy.call_count, 0)
 
             with open(os.path.join(dest_dir, "deploy/main.tf"), "rb") as f:
                 self.assertEqual(f.read(), b"terraform {}\n")
@@ -180,17 +195,29 @@ class CleanupBuildTest(unittest.TestCase):
             self.mod.unpack_tgz(tar_path, dest_dir)
             self.assertFalse(os.path.exists(outside_path))
 
-    def test_validate_tar_members_fallback_rejects_unsafe_entries(self) -> None:
+    def test_validate_tar_member_fallback_rejects_unsafe_entries(self) -> None:
         cases = [
             ("parent_traversal", [("file", "../outside.txt", b"x")]),
             ("sibling_prefix_traversal", [("file", "../out2/file.txt", b"x")]),
             ("absolute_path", [("file", "/tmp/outside.txt", b"x")]),
+            ("root_file", [("file", ".", b"x")]),
             ("escaping_symlink", [("symlink", "sub/escape", "../../outside.txt")]),
             ("absolute_symlink", [("symlink", "abs_link", "/etc/passwd")]),
             ("escaping_hardlink", [("hardlink", "escape", "../outside.txt")]),
             ("absolute_hardlink", [("hardlink", "abs_hard", "/etc/passwd")]),
             ("fifo_entry", [("fifo", "named_pipe")]),
+            (
+                "chained_symlink",
+                [
+                    ("dir", "a"),
+                    ("dir", "a/b"),
+                    ("symlink", "a/b/c", "../.."),
+                    ("symlink", "a/b/c/d", "../.."),
+                    ("file", "a/b/c/d/outside.txt", b"x"),
+                ],
+            ),
         ]
+        orig_hasattr = hasattr
         for label, entries in cases:
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory(prefix="cleanup-build-fallback-") as tmpdir:
@@ -198,9 +225,14 @@ class CleanupBuildTest(unittest.TestCase):
                     dest_dir = os.path.join(tmpdir, "out")
                     os.makedirs(dest_dir)
                     _create_tar_gz(tar_path, entries)
-                    with tarfile.open(tar_path, "r:gz") as tar:
+                    with mock.patch(
+                        "builtins.hasattr",
+                        side_effect=lambda obj, name: (
+                            False if name == "data_filter" else orig_hasattr(obj, name)
+                        ),
+                    ):
                         with self.assertRaises(ValueError):
-                            self.mod._validate_tar_members(tar.getmembers(), dest_dir)
+                            self.mod.unpack_tgz(tar_path, dest_dir)
 
 
 if __name__ == "__main__":

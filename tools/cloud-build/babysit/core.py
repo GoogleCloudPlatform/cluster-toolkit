@@ -76,7 +76,9 @@ class Babysitter:
         commit_sha = build.substitutions.get("COMMIT_SHA")
         if not commit_sha:
             return True
-        return commit_sha.lower().startswith(self.sha.lower())
+        c_sha = commit_sha.lower()
+        s_sha = self.sha.lower()
+        return c_sha.startswith(s_sha) or (len(c_sha) >= 7 and s_sha.startswith(c_sha))
 
     def _get_builds(self) -> Sequence[Build]:
         req = cloudbuild_v1.ListBuildsRequest(
