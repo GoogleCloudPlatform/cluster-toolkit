@@ -1,0 +1,12 @@
+importlib-metadata>=8.7.0
+kubernetes==32.0.1
+pydantic==2.11.4
+python-dotenv==1.1.0
+PyYAML==6.0.2
+typing-extensions>=4.0.0
+google-cloud-compute>=1.31.0
+google-cloud-pubsub>=2.30.0
+tenacity>=9.1.2
+google-auth>=2.40.3
+python-debouncer>=0.1.5
+pyinstaller

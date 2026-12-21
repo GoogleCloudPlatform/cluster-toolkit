@@ -74,12 +74,12 @@ RUN ln -s /usr/local/bin/pip3.13 /usr/local/bin/pip3 && \
 
 # pip < 26.2 is affected by CVE-2026-3219, CVE-2026-6357, CVE-2026-8643 and
 # CVE-2026-13346; pin the floor so a rebuild cannot silently reintroduce them.
-RUN python3 -m pip install --upgrade 'pip>=26.2' setuptools wheel
+RUN python3 -m pip install --no-cache-dir --require-hashes --upgrade -r build-requirements.txt
 
 # Create a virtual environment.
 RUN python3 -m venv .venv
 
-RUN .venv/bin/pip install --upgrade 'pip>=26.2' setuptools wheel
+RUN .venv/bin/pip install --no-cache-dir --require-hashes --upgrade -r build-requirements.txt
 
 # Install Python dependencies
 RUN .venv/bin/pip install --no-cache-dir --require-hashes -r requirements.txt

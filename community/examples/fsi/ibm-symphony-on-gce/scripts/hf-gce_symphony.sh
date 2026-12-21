@@ -22,16 +22,36 @@ export EGO_TOP=$1
 git clone --branch v1.0.4 --depth 1 https://github.com/google/symphony-gcp.git
 cd symphony-gcp/hf-provider || exit 1
 
-curl -LsSf https://astral.sh/uv/0.11.26/install.sh | sh
+UV_VERSION="0.11.26"
+ARCH="$(uname -m)"
+case "${ARCH}" in
+x86_64)
+	UV_ARCHIVE="uv-x86_64-unknown-linux-gnu.tar.gz"
+	UV_SHA256="6426a73c3837e6e2483ee344cbc00f36394d179afcba6183cb77437e67db4af0"
+	;;
+aarch64)
+	UV_ARCHIVE="uv-aarch64-unknown-linux-gnu.tar.gz"
+	UV_SHA256="befa1a59c91e96eb601b0fd9a97c03dd666f17baba644b2b4db9c59a767e387e"
+	;;
+*)
+	echo "Unsupported architecture: ${ARCH}" >&2
+	exit 1
+	;;
+esac
 
-# shellcheck source=/dev/null
-source /root/.local/bin/env
+UV_TMPDIR="$(mktemp -d)"
+trap 'rm -rf "${UV_TMPDIR}"' EXIT
+curl -fsSL -o "${UV_TMPDIR}/${UV_ARCHIVE}" \
+	"https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${UV_ARCHIVE}"
+echo "${UV_SHA256}  ${UV_TMPDIR}/${UV_ARCHIVE}" | sha256sum --check --status
+tar -xzf "${UV_TMPDIR}/${UV_ARCHIVE}" -C "${UV_TMPDIR}" --strip-components=1
+export PATH="${UV_TMPDIR}:${PATH}"
+
 sed -i 's/requires-python = "==3.9.\*"/requires-python = ">=3.9"/' pyproject.toml
 uv venv --python 3.12
 # shellcheck source=/dev/null
 source .venv/bin/activate
-uv pip install .
-uv pip install pyinstaller
+uv pip install --require-hashes -r /tmp/Symphony/hf-provider-requirements.txt
 PYTHONPATH=src pyinstaller --onefile --python-option "W ignore" src/gce_provider/__main__.py --name hf-gce --paths .venv/lib/python*/site-packages
 PYTHONPATH=src pyinstaller --onefile --python-option "W ignore" src/gce_provider/pubsub.py --name hf-monitor --paths .venv/lib/python*/site-packages
 

@@ -1,0 +1,4 @@
+pip>=26.2
+setuptools
+wheel
+packaging==26.2
