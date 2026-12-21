@@ -127,8 +127,10 @@ access GPU hardware performance counters with tools such as Nsight Systems
   `exclusive: false`), `a4xmax-bm`, `ml-slurm-g4`, and `af3-slurm` do not,
   allowing multiple users to share a GPU node. To opt out directly, set
   `NVreg_RestrictProfilingToAdminUsers=1` in
-  `/etc/modprobe.d/zz-nvidia-profiling.conf` (or remove the file) and rebuild
-  `initramfs` (`update-initramfs -u -k all`). For single-job-per-node
+  `/etc/modprobe.d/zz-nvidia-profiling.conf` (or remove the file), rebuild
+  `initramfs` (`update-initramfs -u -k all` on Ubuntu or
+  `dracut -f --regenerate-all` on Rocky Linux), and rebuild the Packer image
+  (or reboot running GPU nodes) so `nvidia` reloads. For single-job-per-node
   scheduling without tearing down dynamic nodes after every job, set
   `partition_conf: { OverSubscribe: EXCLUSIVE }` (note that `exclusive: true`
   also enables `PowerDownOnIdle=YES` and duplicates `Oversubscribe` when
