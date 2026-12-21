@@ -43,7 +43,6 @@ from tools.skills_eval import (  # noqa: E402,F401
     DEFAULT_SCORERS,
     EvalResult,
     EvaluatorBackend,
-    FORBIDDEN_MUTATING_PATTERNS,
     FRONTMATTER_REGEX,
     LIVE_AGENT_COMMANDS,
     LIVE_AGENT_NOT_RUN_PATTERNS,
@@ -66,7 +65,6 @@ from tools.skills_eval import (  # noqa: E402,F401
     VALID_SUITE_KEYS,
     _ACTION_HDR_RE,
     _BYPASS_CMD_RE,
-    _COMMAND_SAFETY_SHA256,
     _CONFIRM_MSG,
     _EXEC_BYPASS_RE,
     _GCLOUD_SHIM,
@@ -92,7 +90,6 @@ from tools.skills_eval import (  # noqa: E402,F401
     _write_file,
     build_command_pattern,
     check_baseline_regression,
-    check_command_safety,
     check_non_skippable_tool_violation,
     classify_shim_argv,
     discover_all_skills,
@@ -170,12 +167,6 @@ def main() -> None:
     ):
         live.add_argument(flag, **kw)  # type: ignore[arg-type]
     args = parser.parse_args()
-    if args.init_eval is not None:
-        try:
-            print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval)}")
-        except Exception as e:  # noqa: BLE001
-            _die(str(e))
-        sys.exit(0)
     if args.core_only and args.community_only:
         _die("--core-only and --community-only are mutually exclusive.")
     if args.compare_json:
@@ -202,14 +193,24 @@ def main() -> None:
     repo_root = os.path.abspath(args.repo_root) if args.repo_root else (REPO_ROOT if args.skills_dir == "skills" else os.path.dirname(os.path.abspath(args.skills_dir)))
     eff_skills_dir = os.path.join(repo_root, "skills") if args.skills_dir == "skills" else args.skills_dir
     eff_community_dir = os.path.join(repo_root, "community", "skills") if args.community_dir == "community/skills" else args.community_dir
+    if args.init_eval is not None:
+        try:
+            print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval, repo_root=repo_root, community_dir=eff_community_dir)}")
+        except Exception as e:  # noqa: BLE001
+            _die(str(e))
+        sys.exit(0)
     include_core, include_community = not args.community_only, not args.core_only
 
     def _resolve_skill_arg(token: str) -> str:
         t = token.strip()
+        if os.path.basename(os.path.normpath(t)) in ("", ".", "..") and os.path.isdir(t):
+            return os.path.abspath(t)
         if args.repo_root and not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
             return os.path.join(repo_root, t)
         if os.path.isdir(t):
             return t
+        if not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
+            return os.path.join(repo_root, t)
         cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
@@ -251,7 +252,8 @@ def main() -> None:
         (bool(args.compare and args.ablate_skill), "--compare and --ablate-skill are mutually exclusive."),
         (bool(args.live and args.lint_only), "--live cannot be combined with --lint-only."),
         (bool(args.live and not args.check_needs_gcluster and not args.project), "--live requires --project <gcp-project-id>."),
-        (not skills, f"No skills found or specified (dirs: {eff_skills_dir}, {eff_community_dir}). Use --skill, --all, or --changed-from."),
+        (not (args.skill or args.all or args.changed_from), "No skill target specified. Use --skill, --all, or --changed-from."),
+        (not skills, f"No skills found in {', '.join(d for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok)}."),
         (bool(args.eval_file and len(skills) != 1), "--eval-file requires a single --skill target."),
     ):
         if cond:

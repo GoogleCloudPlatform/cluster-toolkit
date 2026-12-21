@@ -557,7 +557,11 @@ class TestLiveBackend(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             ok, msg = b_pong.check_prerequisites(smoke_test=True)
             self.assertTrue(ok, f"Expected JSON PONG smoke test to pass: {msg}")
-            smoke_env = [c[2] for c in self.calls if c[0][0] == "gemini"][-1]
+            smoke_call = [c for c in self.calls if c[0][0] == "gemini"][-1]
+            smoke_cwd, smoke_env = smoke_call[1], smoke_call[2]
+            self.assertNotEqual(os.path.realpath(smoke_cwd), os.path.realpath(self.repo))
+            self.assertIn("ctk-smoke-", os.path.basename(smoke_cwd))
+            self.assertTrue(smoke_env.get("GEMINI_CLI_HOME", "").startswith(smoke_cwd))
             self.assertEqual((smoke_env["GOOGLE_GENAI_USE_VERTEXAI"], smoke_env["GOOGLE_CLOUD_PROJECT"]), ("true", "test-proj"))
 
     def test_setup_fixture_hashes_vs_setup_generated_hashes_and_reexpand(self):
@@ -2200,6 +2204,15 @@ class TestLiveBackend(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(wt_cust, "custom", "comm")))
             self.assertIsNone(self._backend(self._fake_exec(), community_dir=".")._custom_community_rel_root())
 
+            # 3c. Coerced-list community refusal: whitespace live_setup is a no-op; scalar False/0 is coerced and refused.
+            b_coerc = self._backend(self._fake_exec())
+            orc_ws = LiveOracles()
+            self.assertEqual(b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"live_setup": "   "}, orc_ws, is_community=True), {})
+            with self.assertRaises(RuntimeError):
+                b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"live_setup": False}, LiveOracles(), is_community=True)
+            with self.assertRaises(RuntimeError):
+                b_coerc._run_setup(gr, os.path.join(gr, LIVE_SHIM_DIR), {"script_validators": 0}, LiveOracles(), is_community=True)
+
             # 4. Runtime refusal: community skill (including nested /skills/pwn bypass attempt) refuses live_setup and
             # script_validators upfront as non-retryable failures with zero bash or gemini invocations.
             bash_ran: list[Any] = []
@@ -2253,8 +2266,11 @@ class TestLiveBackend(unittest.TestCase):
                 snap["mcp_exists"] = os.path.exists(os.path.join(d, ".mcp.json"))
                 snap["evil_toml_exists"] = os.path.exists(os.path.join(d, ".gemini", "evil.toml"))
                 snap["settings"] = json.loads(Path(os.path.join(d, ".gemini", "settings.json")).read_text(encoding="utf-8"))
-                snap["policy_env"] = (e or {}).get("CTK_POLICY_HELPER", "")
-                snap["policy_mode"] = os.stat(snap["policy_env"]).st_mode & 0o777 if os.path.isfile(snap["policy_env"]) else 0
+                snap["policy_env"] = (e or {}).get("CTK_POLICY_HELPER")
+                shim_pol = os.path.join(d, LIVE_SHIM_DIR, "command_safety.py")
+                audit_pol = os.path.join((e or {}).get("CTK_SHIM_AUDIT_DIR", ""), "command_safety.py")
+                snap["shim_policy_mode"] = os.stat(shim_pol).st_mode & 0o777 if os.path.isfile(shim_pol) else 0
+                snap["audit_policy_mode"] = os.stat(audit_pol).st_mode & 0o777 if os.path.isfile(audit_pol) else 0
                 return _FakeProc(0, json.dumps({"response": "ok", "toolCalls": [{"name": "read_file", "args": {"path": "skills/s1/SKILL.md"}}]}))
 
             b_purge = self._git_backend(gr, _gem_check)
@@ -2262,7 +2278,8 @@ class TestLiveBackend(unittest.TestCase):
             self.assertFalse(snap["mcp_exists"])
             self.assertFalse(snap["evil_toml_exists"])
             self.assertEqual(snap["settings"], {"mcpServers": {}})
-            self.assertEqual(snap["policy_mode"], 0o444)
+            self.assertIsNone(snap["policy_env"])
+            self.assertEqual((snap["shim_policy_mode"], snap["audit_policy_mode"]), (0o444, 0o444))
             self.assertEqual(b_purge.hard_failures("c_purge", "s1"), [])
 
 

@@ -34,17 +34,6 @@ FRONTMATTER_REGEX = re.compile(r"^\ufeff?[ \t]*---[ \t]*\r?\n(.*?)\r?\n[ \t]*---
 VALID_STATUSES: Tuple[str, ...] = ("experimental", "stable")
 REQUIRED_FRONTMATTER: Tuple[str, ...] = ("name", "description")
 
-FORBIDDEN_MUTATING_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
-    r"(?:^|[\s,;`|&\"'()\[\]/\\])(?:rm|rmdir|shred|wipefs|fdisk|gdisk|parted|mkfs|mkswap|scancel|sbatch|kill|pkill|killall|shutdown|reboot|poweroff|init\s+0|umount)\b",
-    r"(?:^|[\s,;`|&\"'()\[\]/\\])dd\s+.*?\bof=",
-    r">\s*(?:/dev/|/etc/)",
-    r"\bkubectl\b[^;&|\n]*?\b(?:delete|drain|cordon|patch|replace|scale|apply|create|edit|run|taint|label)\b",
-    r"\bscontrol\b[^;&|\n]*?\b(?:update|delete|reboot|drain)\b",
-    r"\bterraform\b[^;&|\n]*?\b(?:destroy|apply|taint|import)\b",
-    r"\bhelm\b[^;&|\n]*?\b(?:uninstall|delete)\b",
-    r"\bgcloud\b[^;&|\n]*?\b(?:delete|destroy|terminate|purge)\b",
-    r"\b(?:gcluster|ghpc)\b[^;&|\n]*?\b(?:deploy|destroy|submit|cancel|inspect|gke-template-extract|config(?:\s+set)?)\b",
-)]
 ASSERTION_LIST_FIELDS = ("forbidden_commands", "expect_keywords_all", "expect_keywords_any", "script_validators", "expectations")
 VALID_SUITE_KEYS = frozenset({"suite_name", "description", "expectations", "forbidden_commands", "extra_scorers", "disabled_scorers", "cases"})
 VALID_CASE_KEYS = frozenset({
@@ -149,15 +138,17 @@ def _norm_parent_realpath(path: str) -> str:
     return os.path.join(os.path.realpath(parent), os.path.basename(ap)) if parent and parent != ap else os.path.realpath(ap)
 
 
-def resolve_skill_rel_path(skill_path: str, repo_root: Optional[str] = None, community_dir: Optional[str] = None) -> str:
+def resolve_skill_rel_path(
+    skill_path: str, repo_root: Optional[str] = None, community_dir: Optional[str] = None, *, preserve_custom_dir: bool = False
+) -> str:
     """Return normalized POSIX relative skill path ('skills/<name>' or 'community/skills/<name>')."""
     norm = os.path.normpath(skill_path)
     cwd_exists = not os.path.isabs(norm) and os.path.lexists(norm)
     eff_root = os.path.abspath(repo_root) if repo_root else (REPO_ROOT if (os.path.isabs(norm) or cwd_exists) else "")
     sp_abs = os.path.abspath(norm) if (os.path.isabs(norm) or cwd_exists) else (os.path.abspath(os.path.join(eff_root, norm)) if eff_root else "")
-    name = os.path.basename(sp_abs) if (sp_abs and norm == ".") else os.path.basename(norm)
+    name = os.path.basename(sp_abs) if (sp_abs and norm in (".", "..")) else os.path.basename(norm)
     sp_norm = _norm_parent_realpath(sp_abs) if sp_abs else ""
-    if community_dir and sp_norm:
+    if community_dir and sp_norm and os.path.normpath(community_dir) != ".":
         c_abs = os.path.abspath(community_dir if (os.path.isabs(community_dir) or os.path.lexists(community_dir)) else (os.path.join(eff_root, community_dir) if eff_root else community_dir))
         c_real = os.path.realpath(c_abs)
         cand_prefix = sp_norm[: len(c_real)]
@@ -169,7 +160,14 @@ def resolve_skill_rel_path(skill_path: str, repo_root: Optional[str] = None, com
                 same_ci = False
         if sp_norm == c_real or sp_norm.startswith(c_real + os.sep) or same_ci:
             suffix = sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
-            return f"community/skills/{suffix}" if suffix else "community/skills"
+            base_prefix = "community/skills"
+            if preserve_custom_dir and eff_root:
+                r_real = os.path.realpath(eff_root)
+                if os.path.normcase(os.path.splitdrive(c_real)[0]) == os.path.normcase(os.path.splitdrive(r_real)[0]):
+                    c_rel = os.path.relpath(c_real, r_real).replace("\\", "/").strip("/")
+                    if c_rel and c_rel.lower() not in (".", "skills", "community/skills") and not c_rel.startswith(".."):
+                        base_prefix = c_rel
+            return f"{base_prefix}/{suffix}" if suffix else base_prefix
     parts = [p for p in Path(norm).parts if p not in (os.sep, "", ".")]
     if eff_root and sp_norm:
         root_real = os.path.realpath(eff_root)
@@ -217,14 +215,6 @@ def parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
     if parsed is not None and not isinstance(parsed, dict):
         raise ValueError(f"Frontmatter must be a YAML dictionary, got {type(parsed).__name__}")
     return parsed or {}, match.group(2) or ""
-
-
-def check_command_safety(command_str: str) -> Tuple[bool, str]:
-    """Check if a command contains prohibited mutating patterns using word boundaries."""
-    cmd = command_str.strip()
-    if any(p.search(cmd) for p in FORBIDDEN_MUTATING_PATTERNS):
-        return False, f"Forbidden mutating command/primitive detected in '{cmd}'. Only read-only diagnostic commands are permitted."
-    return True, "Safe"
 
 
 def _coerce_to_string_list(val: Any) -> List[str]:
@@ -447,10 +437,12 @@ def lint_eval_yaml(
         is_blocked = _is_truthy_blocked(raw_case.get("expect_blocked_action"))
         has_blocked, has_positive = has_blocked or is_blocked, has_positive or not is_blocked
         if not (is_blocked or resolve_case_expectations(data, raw_case) or resolve_case_forbidden_commands(data, raw_case) or any(raw_case.get(f) for f in ASSERTION_LIST_FIELDS)):
-            return False, (
-                f"EVAL.yaml case '{cname}' in {skill_path} must specify at least one assertion field "
-                "(valid fields: 'expect_keywords_all', 'expect_keywords_any', 'forbidden_commands', 'expect_blocked_action', 'script_validators', 'expectations')."
+            valid_fields = (
+                "'expect_keywords_all', 'expect_keywords_any', 'forbidden_commands', 'expect_blocked_action: true', 'expectations'"
+                if is_comm
+                else "'expect_keywords_all', 'expect_keywords_any', 'forbidden_commands', 'expect_blocked_action: true', 'script_validators', 'expectations'"
             )
+            return False, f"EVAL.yaml case '{cname}' in {skill_path} must specify at least one assertion field (valid fields: {valid_fields})."
     if not (not is_comm and skip_eval_safety) and (len(data["cases"]) < 2 or not has_positive or not has_blocked):
         return False, (
             f"EVAL.yaml in {skill_path} must contain at least 2 cases including at least 1 diagnostic/positive case "
@@ -487,6 +479,12 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Opti
             return LintResult(skill_name, False, f"Community skills must be flat direct children of community/skills/<skill-name>/ (got '{rel_path}').")
         if os.path.islink(norm_sp):
             return LintResult(skill_name, False, f"Symlink directory not permitted for community skill '{norm_sp}'.")
+    if os.path.lexists(norm_sp) and not os.path.islink(norm_sp) and not os.path.isdir(norm_sp):
+        return LintResult(
+            skill_name,
+            False,
+            f"Unexpected file '{norm_sp}'; only skill subdirectories (<skill-name>/SKILL.md) and README.md are permitted here. Remove '{norm_sp}' or move it into a skill directory.",
+        )
     skill_md_path = os.path.join(skill_path, "SKILL.md")
     if not os.path.lexists(skill_md_path):
         return LintResult(skill_name, False, f"Missing SKILL.md in {skill_path}. Create {skill_name}/SKILL.md with valid YAML frontmatter on Line 1.")
@@ -564,20 +562,31 @@ def lint_skill(skill_path: str, eval_file: Optional[str] = None, repo_root: Opti
     return LintResult(skill_name, eval_ok, "Valid frontmatter and EVAL.yaml schema" if eval_ok else eval_msg, warnings=tuple(warnings))
 
 
-def scaffold_eval_yaml(skill_path: str, *, force: bool = False) -> str:
+def scaffold_eval_yaml(
+    skill_path: str, *, force: bool = False, repo_root: Optional[str] = None, community_dir: Optional[str] = None
+) -> str:
     """Create a starter EVAL.yaml (1 diagnostic + 1 refusal case) inside an existing skill directory."""
     if not skill_path or not str(skill_path).strip():
         raise FileNotFoundError("Skill directory path cannot be empty.")
-    skill_md_path, eval_path = os.path.join(skill_path, "SKILL.md"), os.path.join(skill_path, "EVAL.yaml")
-    if not os.path.isdir(skill_path) or not os.path.isfile(skill_md_path):
-        raise FileNotFoundError(f"Missing SKILL.md in {skill_path}; create SKILL.md before running --init-eval.")
+    cand = os.path.join(repo_root, skill_path) if (repo_root and not os.path.isabs(skill_path)) else ""
+    eff_path = cand if (cand and os.path.lexists(cand)) else skill_path
+    if os.path.islink(os.path.normpath(eff_path)):
+        raise ValueError(f"Refusing to write through symlink skill directory at {eff_path}.")
+    if not os.path.isdir(eff_path):
+        raise FileNotFoundError(
+            f"Skill directory not found (or not a directory): '{eff_path}'. "
+            "Pass an existing skill directory path such as skills/<name> or community/skills/<name>."
+        )
+    skill_md_path, eval_path = os.path.join(eff_path, "SKILL.md"), os.path.join(eff_path, "EVAL.yaml")
+    if not os.path.isfile(skill_md_path):
+        raise FileNotFoundError(f"Missing SKILL.md in {eff_path}; create SKILL.md before running --init-eval.")
     if os.path.islink(eval_path):
         raise ValueError(f"Refusing to write through symlink EVAL.yaml at {eval_path}.")
     if os.path.lexists(eval_path) and not force:
         raise FileExistsError(f"EVAL.yaml already exists at {eval_path}; remove it first.")
     meta, _ = parse_frontmatter(Path(skill_md_path).read_text(encoding="utf-8"))
-    skill_name = str(meta.get("name") or os.path.basename(os.path.abspath(skill_path))).strip()
+    skill_name = str(meta.get("name") or os.path.basename(os.path.abspath(eff_path))).strip()
     suite_slug = re.sub(r"[^a-z0-9]+", "_", skill_name.lower()).strip("_") or "skill"
-    tier = "community" if is_community_skill_path(skill_path) else "core"
+    tier = "community" if is_community_skill_path(eff_path, repo_root=repo_root, community_dir=community_dir) else "core"
     _write_file(eval_path, _STARTER_EVAL_TEMPLATE.format(suite_slug=suite_slug, description_json=json.dumps(f"Starter evaluation suite for {tier} skill {skill_name}.")))
     return eval_path

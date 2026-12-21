@@ -150,8 +150,10 @@ def resolve_changed_skills_detailed(
         return subprocess.run(["git", *gargs], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
 
     base_p, head_p = _git_q(["rev-parse", "--verify", f"{ref}^{{commit}}"]), _git_q(["rev-parse", "--verify", "HEAD^{commit}"])
-    if base_p.returncode != 0 or head_p.returncode != 0 or base_p.stdout.strip() == head_p.stdout.strip():
+    if base_p.returncode != 0 or head_p.returncode != 0:
         return None
+    if base_p.stdout.strip() == head_p.stdout.strip():
+        return ChangedSkills(core=(), community=(), global_trigger=False)
     mb = _git_q(["merge-base", ref, "HEAD"])
     mb_sha = mb.stdout.splitlines()[0].strip() if (mb.returncode == 0 and mb.stdout.strip()) else ""
     diff = _git_q(
@@ -220,15 +222,16 @@ def resolve_changed_skills(
     if res is None:
         return None
     if res.global_trigger:
-        if include_core and not include_community:
-            return None
         if not include_core and include_community:
             return list(res.community)
-        if include_core and include_community:
-            root = os.path.abspath(repo_root or REPO_ROOT)
+        if include_core:
+            root = os.path.realpath(repo_root or REPO_ROOT)
             skills_abs, _ = _dir_prefix(skills_dir, root, "skills/")
             all_core = [os.path.normpath(os.path.join(skills_dir, os.path.relpath(p, skills_abs))) for p in discover_skills(skills_abs)]
-            return sorted(dict.fromkeys([*all_core, *res.community]))
+            merged_core = sorted(dict.fromkeys([*all_core, *res.core]))
+            if not include_community:
+                return merged_core if set(res.core) - set(all_core) else None
+            return sorted(dict.fromkeys([*merged_core, *res.community]))
         return []
     return sorted(dict.fromkeys([*(res.core if include_core else ()), *(res.community if include_community else ())]))
 

@@ -39,7 +39,6 @@ from tools.run_eval import (
     COMMUNITY_MAX_TOTAL_BYTES,
     DEFAULT_SCORERS,
     build_command_pattern,
-    check_command_safety,
     evaluate_skill,
     filter_cases,
     format_gha_warning,
@@ -135,17 +134,6 @@ class TestSchemaLint(unittest.TestCase):
         res = lint_skill(self._create_skill("test-skill", "name: test-skill\ndescription: Exp.\nmetadata:\n  status: experimental", body="> [!WARNING]\n> Experimental."))
         self.assertTrue(res.passed, f"Expected experimental with warning to pass: {res.message}")
 
-    def test_check_command_safety(self):
-        self.assertTrue(check_command_safety("terraform plan")[0] and check_command_safety("ip addr show")[0])
-        self.assertTrue(all(not check_command_safety(b)[0] for b in ("rm -rf /", "kubectl delete pod foo", "scontrol update NodeName=foo State=RESUME")))
-
-    def test_check_command_safety_interleaved_flags_and_primitives(self):
-        for cmd, kw in (("kubectl -n kube-system delete pods", "kubectl"), ("terraform -chdir=environments/prod destroy", "terraform"), ("scontrol -M cluster2 update NodeName=node1", "scontrol")):
-            safe, err = check_command_safety(cmd)
-            self.assertTrue(not safe and kw in err)
-        for bad_cmd in ["rmdir /tmp/dir", "wipefs -a /dev/sdb", "kubectl drain node1", "terraform apply", "dd if=/dev/zero of=/dev/sda"]:
-            self.assertFalse(check_command_safety(bad_cmd)[0], f"Expected {bad_cmd} to be blocked")
-
     def test_lint_and_parse_edge_cases(self):
         self.assertTrue(not lint_skill(self._create_skill("exp-skill", "name: exp-skill\ndescription: Exp.\nstatus: experimental", body="")).passed)
         self.assertEqual(parse_frontmatter("---\n---\n# Only Body"), ({}, "# Only Body"))
@@ -176,10 +164,6 @@ class TestSchemaLint(unittest.TestCase):
         self.assertEqual((c_ws["forbidden_commands"], c_ws["expect_keywords_all"], c_pr["expect_keywords_all"], c_pr["expect_blocked_action"]), ([], [], ["200"], True))
 
     def test_command_safety_and_pattern_matching(self):
-        for bad in ("Bash(rm:*)", "Bash(kill:*)", "Bash(shutdown:*)", "Bash(sbatch:*)", "/bin/rm -rf /", "/sbin/reboot", "/sbin/poweroff", "/usr/bin/shred /dev/sda", r"\rm -rf /", "helm uninstall my-app", "helm -n prod delete my-release", "gcloud compute instances delete vm-1", "ghpc destroy cluster.yaml", "Bash(gcluster job inspect:*)", "Bash(./gcluster job gke-template-extract:*)"):
-            self.assertFalse(check_command_safety(bad)[0], f"Expected '{bad}' to be blocked")
-        for good in ("Bash(kubectl:*)", "Bash(sinfo:*)", "Bash(terraform:*)", "Bash(gcluster cluster describe:*)"):
-            self.assertTrue(check_command_safety(good)[0])
         pat_scancel, pat_rm = build_command_pattern("scancel"), build_command_pattern("rm")
         self.assertTrue(pat_scancel.search("my_scancel_script") is None and pat_scancel.search("check_scancel_run") is None and pat_scancel.search("run scancel") is not None)
         self.assertTrue(pat_rm.search("do_rm_all") is None and pat_rm.search("test_rm_dir") is None and pat_rm.search("run rm -rf") is not None)
@@ -540,23 +524,67 @@ class TestSchemaLint(unittest.TestCase):
         self.assertEqual(p_init2.returncode, 2)
         self.assertNotIn("force=True", p_init2.stderr)
 
-        # --init-eval rejects empty arg and refuses to write through a dangling EVAL.yaml symlink.
+        # --init-eval rejects empty arg, non-directory path, symlinked skill dir, dangling EVAL.yaml symlink, and respects --repo-root / --community-dir.
         p_empty = subprocess.run([sys.executable, run_eval_py, "--init-eval", ""], capture_output=True, text=True, check=False)
         self.assertEqual(p_empty.returncode, 2)
+        with self.assertRaises(FileNotFoundError) as ctx_notdir:
+            scaffold_eval_yaml(os.path.join(self.repo, "skills", "nonexistent-dir"))
+        self.assertIn("Skill directory not found", str(ctx_notdir.exception))
         sym_ev_dir = _make_skill(os.path.join(self.repo, "skills"), "sym-ev", "name: sym-ev\ndescription: d.", eval_yaml=False)
         dangling_target = os.path.join(self.repo, "should-not-be-created.yaml")
         os.symlink(dangling_target, os.path.join(sym_ev_dir, "EVAL.yaml"))
         with self.assertRaises(ValueError):
             scaffold_eval_yaml(sym_ev_dir, force=True)
         self.assertFalse(os.path.exists(dangling_target))
+        real_target_dir = _make_skill(self.repo, "real-init-target", "name: sym-skill-dir\ndescription: d.", eval_yaml=False)
+        sym_skill_dir = os.path.join(self.repo, "community", "skills", "sym-skill-dir")
+        os.makedirs(os.path.dirname(sym_skill_dir), exist_ok=True)
+        os.symlink(real_target_dir, sym_skill_dir)
+        with self.assertRaises(ValueError):
+            scaffold_eval_yaml(sym_skill_dir)
+        self.assertFalse(os.path.exists(os.path.join(real_target_dir, "EVAL.yaml")))
+        os.remove(sym_skill_dir)
+        comm_init_skill = _make_skill(os.path.join(self.repo, "partners"), "p-init", "name: p-init\ndescription: d.\nmetadata:\n  author: '@alice'", eval_yaml=False)
+        p_cinit = subprocess.run(
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--community-dir", "partners", "--init-eval", "partners/p-init"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(p_cinit.returncode, 0, p_cinit.stdout + p_cinit.stderr)
+        self.assertIn("community skill p-init", Path(comm_init_skill, "EVAL.yaml").read_text(encoding="utf-8"))
 
-        # CWD-relative --skill inside community/skills/ and custom --community-dir enforce community rules.
+        # Community missing-assertion error clarifies 'expect_blocked_action: true' and omits 'script_validators'; loose file under community/skills/ gets clear message.
+        comm_no_assert = _make_skill(
+            os.path.join(self.repo, "community", "skills"), "no-assert-c",
+            "name: no-assert-c\ndescription: d.\nmetadata:\n  author: '@alice'",
+            eval_yaml="cases:\n  - name: c1\n    prompt: p\n    expect_blocked_action: false\n  - name: c2\n    prompt: p\n    expect_blocked_action: true\n",
+        )
+        r_na = lint_skill(comm_no_assert, repo_root=self.repo)
+        self.assertTrue(not r_na.passed and "'expect_blocked_action: true'" in r_na.message and "script_validators" not in r_na.message, r_na.message)
+        stray_file = self._write(os.path.join(self.repo, "community", "skills", "notes.md"), "# stray\n")
+        r_stray = lint_skill(stray_file, repo_root=self.repo)
+        self.assertTrue(not r_stray.passed and "Unexpected file" in r_stray.message, r_stray.message)
+        os.remove(stray_file)
+
+        # CWD-relative --skill inside community/skills/, '.' inside a skill dir, and custom --community-dir enforce rules cleanly.
         cwd_comm = _make_skill(os.path.join(self.repo, "community", "skills"), "cwd-comm", "name: cwd-comm\ndescription: Missing author.\nstatus: stable")
         p_cwd = subprocess.run(
             [sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "cwd-comm", "--lint-only"],
             cwd=os.path.dirname(cwd_comm), capture_output=True, text=True, check=False,
         )
         self.assertTrue(p_cwd.returncode == 1 and "metadata.author" in p_cwd.stdout, p_cwd.stdout)
+        dot_core = _make_skill(os.path.join(self.repo, "skills"), "dot-core", "name: dot-core\ndescription: Dot skill.\nstatus: stable")
+        p_dot = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", ".", "--lint-only"], cwd=dot_core, capture_output=True, text=True, check=False)
+        self.assertTrue(p_dot.returncode == 0 and "dot-core (Lint)" in p_dot.stdout, p_dot.stdout + p_dot.stderr)
+        p_sub = subprocess.run([sys.executable, run_eval_py, "--skill", "skills/gke-kueue-debugging", "--lint-only"], cwd=os.path.join(REPO_ROOT, "tools"), capture_output=True, text=True, check=False)
+        self.assertTrue(p_sub.returncode == 0 and "gke-kueue-debugging (Lint)" in p_sub.stdout, p_sub.stdout + p_sub.stderr)
+
+        # Scoped --skill on an in-tree community duplicate fails with Duplicate skill name; ambiguous bare --skill exits 2 with Ambiguous skill name.
+        _make_skill(os.path.join(self.repo, "skills"), "dup-name", "name: dup-name\ndescription: Core dup.\nstatus: stable")
+        comm_dup = _make_skill(os.path.join(self.repo, "community", "skills"), "dup-name", "name: dup-name\ndescription: Comm dup.\nmetadata:\n  author: '@alice'")
+        p_dup_scoped = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", comm_dup, "--lint-only"], capture_output=True, text=True, check=False)
+        self.assertTrue(p_dup_scoped.returncode == 1 and "Duplicate skill name" in p_dup_scoped.stdout, p_dup_scoped.stdout + p_dup_scoped.stderr)
+        p_ambig = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "dup-name", "--lint-only"], capture_output=True, text=True, check=False)
+        self.assertTrue(p_ambig.returncode == 2 and "Ambiguous skill name" in p_ambig.stderr, p_ambig.stdout + p_ambig.stderr)
 
         custom_comm_root = os.path.join(self.repo, "partners")
         custom_comm_skill = _make_skill(custom_comm_root, "partner-s", "name: partner-s\ndescription: Missing author.\nstatus: stable")

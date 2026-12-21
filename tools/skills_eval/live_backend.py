@@ -583,13 +583,34 @@ class LiveCLIEvaluatorBackend:
         if bad:
             return False, bad
         if smoke_test:
-            self._set_folder_trust(self.repo_root, True)
-            try:
-                res = self._exec(self._agent_command("Reply with exactly the word PONG and nothing else."), self.repo_root, self._build_agent_env(), min(self.timeout, 180))
-            except subprocess.TimeoutExpired:
-                return False, f"Agent '{binary}' smoke test timed out."
-            finally:
-                self._set_folder_trust(self.repo_root, False)
+            with tempfile.TemporaryDirectory(prefix="ctk-smoke-") as smoke_dir:
+                smoke_shims = os.path.join(smoke_dir, LIVE_SHIM_DIR)
+                os.makedirs(smoke_shims, exist_ok=True)
+                smoke_pol = _render_deny_tools_policy(_JUDGE_DENY_TOOLS, catch_all_runtime=True)
+                if self.agent == "gemini":
+                    _write_file(os.path.join(smoke_dir, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
+                    _write_file(os.path.join(smoke_dir, ".gemini", "policies", "deny-all-tools.toml"), smoke_pol)
+                smoke_env = self._build_agent_env(shim_dir=smoke_shims)
+                if self.agent == "gemini":
+                    smoke_env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
+                        smoke_dir,
+                        trust_folder=smoke_dir,
+                        allow_yolo_policy=False,
+                        strip_mcp_and_hooks=True,
+                        extra_policies={"deny-all-tools.toml": smoke_pol},
+                    )
+                self._set_folder_trust(smoke_dir, True)
+                try:
+                    res = self._exec(
+                        self._agent_command("Reply with exactly the word PONG and nothing else."),
+                        smoke_dir,
+                        smoke_env,
+                        min(self.timeout, 180),
+                    )
+                except subprocess.TimeoutExpired:
+                    return False, f"Agent '{binary}' smoke test timed out."
+                finally:
+                    self._set_folder_trust(smoke_dir, False)
             out, (parsed_resp, _) = f"{res.stdout or ''}\n{res.stderr or ''}", _parse_gemini_json_output(res.stdout or "", res.stderr or "")
             reason = self._not_run_reason(out) or self._not_run_reason(parsed_resp)
             if reason:
@@ -695,29 +716,24 @@ class LiveCLIEvaluatorBackend:
         return shim_dir
 
     def _custom_community_rel_root(self) -> Optional[str]:
-        if not self.community_dir:
+        if not self.community_dir or os.path.normpath(self.community_dir) == ".":
             return None
-        c_abs = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
-        r_real = os.path.realpath(self.repo_root)
+        c_cand = (
+            self.community_dir
+            if (os.path.isabs(self.community_dir) or os.path.lexists(self.community_dir))
+            else os.path.join(self.repo_root, self.community_dir)
+        )
+        c_abs, r_real = os.path.realpath(c_cand), os.path.realpath(self.repo_root)
         if os.path.normcase(os.path.splitdrive(c_abs)[0]) != os.path.normcase(os.path.splitdrive(r_real)[0]):
             return None
         rel = os.path.relpath(c_abs, r_real).replace("\\", "/").strip("/")
-        if not rel or rel in (".", "skills", "community/skills") or rel.startswith(".."):
+        if not rel or rel.lower() in (".", "skills", "community/skills") or rel.startswith(".."):
             return None
         return rel
 
     def _resolve_skill_rel_dir(self, skill_name: str, skill_path: Optional[str] = None) -> str:
         sp = skill_path or self.skill_path
-        if not sp:
-            return f"skills/{skill_name}"
-        custom_rel = self._custom_community_rel_root()
-        if custom_rel:
-            c_real = os.path.realpath(self.community_dir if os.path.isabs(self.community_dir) else os.path.join(self.repo_root, self.community_dir))
-            sp_real = os.path.realpath(sp if os.path.isabs(sp) else os.path.join(self.repo_root, sp))
-            if os.path.normcase(sp_real).startswith(os.path.normcase(c_real) + os.sep):
-                suffix = os.path.relpath(sp_real, c_real).replace("\\", "/")
-                return f"{custom_rel}/{suffix}"
-        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir)
+        return resolve_skill_rel_path(sp, repo_root=self.repo_root, community_dir=self.community_dir, preserve_custom_dir=True) if sp else f"skills/{skill_name}"
 
     def _is_community_skill(self, skill_path: Optional[str] = None) -> bool:
         sp = skill_path or self.skill_path
@@ -1152,7 +1168,7 @@ class LiveCLIEvaluatorBackend:
         if "blueprint_reexpand" in active:
             self._reexpand(wt, shim_dir, oracles, setup_fixture_hashes=setup_fixture_hashes, case_config=cfg)
         raw_validators = _coerce_to_string_list(cfg.get("script_validators"))
-        if cfg.get("script_validators") and self._is_community_skill(skill_path):
+        if raw_validators and self._is_community_skill(skill_path):
             oracles.failed_validators.append("script_validators is forbidden for community skills")
         elif "script_validators" in active:
             tx_file = os.path.join(shim_dir, "agent_transcript.txt")
@@ -1350,8 +1366,9 @@ class LiveCLIEvaluatorBackend:
     def _run_setup(self, wt: str, shim_dir: str, case_config: Dict[str, Any], oracles: LiveOracles, *, is_community: bool = False) -> Dict[str, str]:
         """Run optional `live_setup:` shell commands through shims before the agent starts."""
         setup_cmds = _coerce_to_string_list(case_config.get("live_setup"))
-        if is_community and (case_config.get("live_setup") or case_config.get("script_validators")):
-            msg = f"{'live_setup' if case_config.get('live_setup') else 'script_validators'} is forbidden for community skills"
+        val_cmds = _coerce_to_string_list(case_config.get("script_validators"))
+        if is_community and (setup_cmds or val_cmds):
+            msg = f"{'live_setup' if setup_cmds else 'script_validators'} is forbidden for community skills"
             oracles.agent_not_run, oracles.reexpand = msg, f"failed: {msg}"
             raise RuntimeError(msg)
         for raw in setup_cmds:

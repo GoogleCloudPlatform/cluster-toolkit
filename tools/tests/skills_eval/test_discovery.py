@@ -274,6 +274,11 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only").returncode, 2)
             self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--lint-only").returncode, 2)
 
+            # HEAD == base_ref returns empty ChangedSkills (exit 0, not exit 2).
+            _g("checkout", "main")
+            self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
+            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only").returncode, 0)
+
             # Reverted commit (zero net diff with HEAD != main) returns empty ChangedSkills and skips cleanly (exit 0).
             _g("checkout", "-B", "zero-diff", "main")
             self._write(os.path.join(gr, "tmp.txt"), "hello\n")
@@ -284,6 +289,21 @@ class TestDiscovery(unittest.TestCase):
             _g("commit", "-m", "revert tmp")
             self.assertEqual(resolve_changed_skills_detailed("main", repo_root=gr), ChangedSkills((), (), False))
             self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only").returncode, 0)
+
+            # Global trigger + core orphan dir keeps the core orphan in resolve_changed_skills for both core-only and combined scopes.
+            _g("checkout", "-B", "global-core-orphan", "main")
+            self._write(os.path.join(gr, "AGENTS.md"), "# Global + orphan\n")
+            self._write(os.path.join(gr, "skills", "core-orphan", "stray.py"), "x = 1\n")
+            _g("add", "-A")
+            _g("commit", "-m", "global trigger plus core orphan")
+            self.assertEqual(
+                resolve_changed_skills("main", repo_root=gr, include_core=True, include_community=False),
+                ["skills/core-a", "skills/core-orphan"],
+            )
+            self.assertEqual(
+                resolve_changed_skills("main", repo_root=gr, include_core=True, include_community=True),
+                ["skills/core-a", "skills/core-orphan"],
+            )
 
             # Mixed PR: global trigger (AGENTS.md) + community skill edit keeps community skill recorded!
             _g("checkout", "-B", "mixed-global", "main")
