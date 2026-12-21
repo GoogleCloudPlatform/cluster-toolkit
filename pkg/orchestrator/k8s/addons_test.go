@@ -2407,20 +2407,23 @@ func TestManifestCheckRedirect(t *testing.T) {
 		}
 	}
 
-	rejected := []string{
-		"http://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml",
-		"https://evil.example.com/manifests.yaml",
-		"https://github.com:8443/manifests.yaml",
-		"https://user:pass@github.com/manifests.yaml",
-		"https://github.com.evil.com/manifests.yaml",
+	rejected := []struct {
+		raw           string
+		wantErrSubstr string
+	}{
+		{"http://github.com/kubernetes-sigs/jobset/releases/download/v0.12.0/manifests.yaml", "must use https without userinfo"},
+		{"https://evil.example.com/manifests.yaml", "not in the allowlist"},
+		{"https://github.com:8443/manifests.yaml", "not in the allowlist"},
+		{"https://user:pass@github.com/manifests.yaml", "must use https without userinfo"},
+		{"https://github.com.evil.com/manifests.yaml", "not in the allowlist"},
 	}
-	for _, raw := range rejected {
-		req, err := http.NewRequest(http.MethodGet, raw, nil)
+	for _, tc := range rejected {
+		req, err := http.NewRequest(http.MethodGet, tc.raw, nil)
 		if err != nil {
-			t.Fatalf("NewRequest(%q): %v", raw, err)
+			t.Fatalf("NewRequest(%q): %v", tc.raw, err)
 		}
-		if err := manifestCheckRedirect(req, []*http.Request{req}); err == nil {
-			t.Errorf("manifestCheckRedirect(%q) err = nil, want rejection", raw)
+		if err := manifestCheckRedirect(req, []*http.Request{req}); err == nil || !strings.Contains(err.Error(), tc.wantErrSubstr) {
+			t.Errorf("manifestCheckRedirect(%q) err = %v, want substring %q", tc.raw, err, tc.wantErrSubstr)
 		}
 	}
 

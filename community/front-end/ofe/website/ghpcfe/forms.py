@@ -1188,18 +1188,11 @@ class FilestoreForm(forms.ModelForm):
             zone_choices = kwargs.pop("zone_choices")
 
         super().__init__(*args, **kwargs)
-        # The name is the gcluster deployment name and folder and the module
-        # id, so must be a valid GCP label value and resource name (at most
-        # Filesystem.name's 40 characters), and not gcluster's reserved
-        # module id "vars". A new list: the model field's is shared.
+        # The name is also the gcluster module id, so cannot be gcluster's
+        # reserved id "vars"; the model checks it is a valid resource name.
+        # A new list: the model field's is shared.
         self.fields["name"].validators = [
             *self.fields["name"].validators,
-            RFC1035Validator(
-                40,
-                "Name must start with a lowercase letter, contain only "
-                "lowercase letters, digits and hyphens, not end with a "
-                "hyphen, and be at most 40 characters long",
-            ),
             RegexValidator(regex=r"^(?!vars\Z)",
                            message="Name cannot be 'vars'"),
         ]

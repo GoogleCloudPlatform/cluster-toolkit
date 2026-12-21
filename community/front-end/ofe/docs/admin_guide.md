@@ -786,7 +786,7 @@ any line shows a directory inside it, an operation is still running: wait for
 it to finish. This includes lines that do not match the message's directory
 exactly. A later operation's `gcluster create` moves a running operation's
 directory to `.ghpc/previous_deployment_groups/<group>` in the deployment
-folder, and may then delete it, which adds ` (deleted)` to the line. If the
+folder, and may then delete it, which adds `(deleted)` to the end of the line. If the
 lock's holder is a different host, check that machine instead.
 
 When nothing is running, clear the lock as the `gcluster` user with the

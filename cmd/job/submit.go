@@ -120,6 +120,9 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 		if cmd.Flags().Changed("pathways-run-sps-workload") && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("--pathways-run-sps-workload cannot be empty")
 		}
+		if !cmd.Flags().Changed("name") {
+			return fmt.Errorf("required flag(s) \"name\" not set")
+		}
 		if err := validateWorkloadName(workloadName, isPathwaysJob); err != nil {
 			return err
 		}
@@ -454,6 +457,9 @@ func isSPSTerminalRun() bool {
 }
 
 func validateWorkloadName(name string, isPathways bool) error {
+	if name == "" {
+		return fmt.Errorf("--name cannot be empty")
+	}
 	if isPathways {
 		if len(name) > maxPathwaysWorkloadNameLen {
 			return fmt.Errorf("workload name cannot exceed %d characters for Pathways jobs: JobSet sets the label jobset.sigs.k8s.io/coordinator=%s%s%s (the name twice plus %q), and label values are limited to %d characters. The provided name %q has %d characters",

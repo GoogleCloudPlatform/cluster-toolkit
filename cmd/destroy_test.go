@@ -764,3 +764,61 @@ func TestDestroyCancellationPropagatesWithoutPromptsOrRetries(t *testing.T) {
 		}
 	})
 }
+
+func TestDestroyGroup_RejectsEscapingPaths(t *testing.T) {
+	origDestroyTF := destroyTerraformGroupFunc
+	origCleanupFW := cleanupFirewallRulesFunc
+	origRobust := robustDestroy
+	t.Cleanup(func() {
+		destroyTerraformGroupFunc = origDestroyTF
+		cleanupFirewallRulesFunc = origCleanupFW
+		robustDestroy = origRobust
+	})
+
+	tfCalled := false
+	destroyTerraformGroupFunc = func(_ context.Context, _ string) error {
+		tfCalled = true
+		return nil
+	}
+	fwCalled := false
+	cleanupFirewallRulesFunc = func(_ context.Context, _, _ string) error {
+		fwCalled = true
+		return nil
+	}
+	robustDestroy = true
+
+	deplRoot := t.TempDir()
+	artDir := t.TempDir()
+
+	badTFGroup := config.Group{
+		Name:    "../escape",
+		Modules: []config.Module{{ID: "net", Kind: config.TerraformKind, Source: "modules/network/vpc"}},
+	}
+	bp := config.Blueprint{
+		Vars:   config.NewDict(map[string]cty.Value{"project_id": cty.StringVal("p"), "deployment_name": cty.StringVal("d")}),
+		Groups: []config.Group{badTFGroup},
+	}
+	res, err := destroyGroup(context.Background(), badTFGroup, deplRoot, artDir, bp, &config.YamlCtx{}, 0)
+	if err == nil || !res.failed {
+		t.Fatalf("destroyGroup accepted escaping TF group: res=%+v err=%v", res, err)
+	}
+	if fwCalled {
+		t.Fatal("cleanupFirewallRulesFunc was called for escaping group")
+	}
+	if tfCalled {
+		t.Fatal("destroyTerraformGroupFunc was called for escaping group")
+	}
+
+	robustDestroy = false
+	badPackerGroup := config.Group{
+		Name:    "packer",
+		Modules: []config.Module{{ID: "../escape", Kind: config.PackerKind}},
+	}
+	if err := os.MkdirAll(filepath.Join(deplRoot, "packer"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = destroyGroup(context.Background(), badPackerGroup, deplRoot, artDir, config.Blueprint{Groups: []config.Group{badPackerGroup}}, &config.YamlCtx{}, 0)
+	if !res.failed || len(res.manifests) != 0 {
+		t.Fatalf("destroyGroup accepted escaping Packer module ID: res=%+v", res)
+	}
+}
