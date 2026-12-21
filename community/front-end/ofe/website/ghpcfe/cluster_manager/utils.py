@@ -233,6 +233,7 @@ TERRAFORM_STATE_PREFIXES = {
     "vpc": "vpcs/vpc_{id}",
     "workbench": "workbenches/workbench_{id}",
     "image": "images/image_{id}",
+    "iap_gateway": "iap_gateways/gateway_{id}",
 }
 
 
@@ -887,7 +888,7 @@ def run_gcluster(base_dir, *args, credentials_file):
                     env.get("GOOGLE_APPLICATION_CREDENTIALS"), running_dirs,
                 )
         except TerraformStateLockError as lock_err:
-            _note_in_log(log_fn, (
+            note_in_log(log_fn, (
                 f"\n$ gcluster {shlex.join(map(os.fspath, args))}\n"
                 f"OFE: {lock_err.message}\n"
             ))
@@ -934,7 +935,7 @@ def run_gcluster(base_dir, *args, credentials_file):
                     _GCLUSTER_LOCK_REASON,
                 )
             except TerraformStateLockError as lock_err:
-                _note_in_log(log_fn, f"\nOFE: {lock_err.message}\n")
+                note_in_log(log_fn, f"\nOFE: {lock_err.message}\n")
                 raise
         raise err
     return log_fn
@@ -954,7 +955,7 @@ def gcluster_log_has_deploy(base_dir):
     return "\n$ gcluster deploy " in log
 
 
-def _note_in_log(log_fn, text):
+def note_in_log(log_fn, text):
     """Append OFE's own diagnostic to a resource's gcluster.log, which its
     page shows; best-effort, as the error is raised anyway."""
     try:

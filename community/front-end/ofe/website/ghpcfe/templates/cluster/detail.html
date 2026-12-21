@@ -79,6 +79,15 @@
   {% endif %}
 </p>
 <p><b>Login node(s) type:</b> {{object.login_node_instance_type }} with {{ object.login_node_disk_size }} GB {{ object.login_node_disk_type }} boot disk.</p>
+{% if object.has_login_desktop %}
+<p><b>Login desktop:</b>
+  {% with url=object.desktop_url %}
+  {% if url %}<a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a>
+  {% else %}not published: the project has no ready <a href="{% url 'iap-gateways' %}">IAP gateway</a>, or the cluster is not deployed yet.
+  {% endif %}
+  {% endwith %}
+</p>
+{% endif %}
 <p id="status-p">
   <b>Status:</b>
   {% if cluster.status == "c" or cluster.status == "i" or cluster.status == "t" or cluster.status == "n" %}

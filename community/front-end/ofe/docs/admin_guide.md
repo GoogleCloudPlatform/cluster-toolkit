@@ -96,6 +96,8 @@ A GCP project is required with the following APIs enabled:
  Cloud Filestore API
  Cloud Billing API
  Vertex AI API
+ Certificate Manager API
+ Cloud Identity-Aware Proxy API
 ```
 
 If these are not enabled, the deployment script will ask to enable them for
@@ -422,6 +424,84 @@ To destroy a cluster, first find the list of clusters in the *Clusters* menu,
 then simply select *Destroy* pop-down *Actions* menu and confirm.
 Any jobs still running on the Cluster will be automatically killed.
 
+## IAP Gateways and Login Desktops
+
+An *IAP gateway* publishes a project's web apps over HTTPS, behind
+[Identity-Aware Proxy](https://cloud.google.com/iap/docs), each at
+`https://<name>.<domain>`. It is one external Application Load Balancer and one
+wildcard certificate per project, deployed with `gcluster` like the other
+resources. The first app it publishes is a cluster's login desktop: a browser
+desktop (noVNC) on the login nodes.
+
+### Add a gateway
+
+Before adding one:
+
+1. Reserve a global external address in the credential's project:
+   `gcloud compute addresses create NAME --global`. It and its DNS record outlive
+   the load balancer, which only exists while some app is published.
+1. Configure the project's
+   [OAuth consent screen](https://console.cloud.google.com/auth/overview), once.
+   The apps use a Google-managed OAuth client, which admits users of the
+   project's organisation.
+1. The credential needs Certificate Manager Editor
+   (`roles/certificatemanager.editor`) for the certificate, and IAP Policy Admin
+   (`roles/iap.admin`) for each app's access policy. The service account
+   `deploy.sh` creates has both; for one created by an earlier release, grant
+   them once:
+
+   ```shell
+   for role in certificatemanager.editor iap.admin; do
+     gcloud projects add-iam-policy-binding <project> \
+       --member=serviceAccount:<deployment>-tkfe-sa@<project>.iam.gserviceaccount.com \
+       --role=roles/${role}
+   done
+   ```
+
+   `deploy.sh` enables the Certificate Manager and IAP APIs; for an earlier
+   deployment, enable `certificatemanager.googleapis.com` and
+   `iap.googleapis.com` in the project.
+
+Then, under *IAP Gateways*, add a gateway: choose the credential, enter the
+domain apps are published under (such as `apps.example.com`) and choose the
+reserved address, then *Deploy*. The gateway's page then lists two DNS records
+to create in the domain's zone: an `A` record for `*.<domain>` and the `CNAME`
+record that authorises the certificate. The certificate becomes active some
+time after both resolve; *Check DNS* looks them up in public DNS.
+
+### Login desktops
+
+Turn on *login desktop* in a cluster's settings (it needs a login node). The
+cluster's page shows the desktop's address once it is deployed and the project
+has a ready gateway; a desktop deployed before the gateway is published when the
+gateway is. Identity-Aware Proxy admits the cluster's owner and authorised users
+who sign in to TKFE with Google. Each also needs OS Login access to the project
+(`roles/compute.osLogin`): the desktop runs as their OS Login account. The
+desktop installs after the login node starts, taking up to 30 minutes; the
+gateway's page shows each app's health meanwhile.
+
+### Publishing other apps
+
+Nothing in the gateway is specific to desktops. An app on Compute Engine VMs is
+published by its own blueprint and lifecycle:
+
+- Create its backend service with `community/modules/network/iap-backend-service`
+  (its endpoints, port and health check path), with `iap_members` from
+  `models.google_iap_members()` for the OFE users it admits.
+- Admit Google's load balancer and health check ranges (`130.211.0.0/22`,
+  `35.191.0.0/16`) to its port in a firewall rule.
+- Verify IAP's signed header (`x-goog-iap-jwt-assertion`) in the app. Its
+  audience names the backend service's ID, which the app's service account reads
+  with `compute.backendServices.get`, as the desktop broker does.
+- Call `iap_gateway.publish()` once deployed, with a hostname label unique in the
+  project, and `iap_gateway.withdraw()` before its backend service is deleted
+  (see `cluster_manager/iap_gateway.py`).
+
+Routes are kept in the database whether or not the project has a gateway. An
+app's health shows on the gateway's page from its backend service's health
+check; `install_seconds` treats a failing check as starting for that long after
+a host starts.
+
 ## User Management
 
 ### SSH access to the service machine
@@ -629,7 +709,9 @@ provider "google" {
 Use the prefix of the resource you want to remove;
 `gcloud storage ls gs://<bucket>/<namespace>/` lists them, and they match the
 run-time directory names (`clusters/cluster_<id>`, `fs/fs_<id>`,
-`vpcs/vpc_<id>`, `images/image_<id>`, `workbenches/workbench_<id>`). Then:
+`vpcs/vpc_<id>`, `images/image_<id>`, `workbenches/workbench_<id>`,
+`iap_gateways/gateway_<id>`). An IAP gateway has one prefix per group,
+`<prefix>/certificate` and `<prefix>/lb`. Then:
 
 ```shell
 terraform init
@@ -698,7 +780,8 @@ for pid in $(pgrep -x terraform); do echo "$pid $(sudo readlink /proc/$pid/cwd)"
 The run-time directory is the part of the message's directory up to the
 resource: for example
 `/opt/gcluster/cluster-toolkit/community/front-end/ofe/clusters/cluster_<id>`,
-or `fs/fs_<id>`, `vpcs/vpc_<id>` or `images/image_<id>` in the same place. If
+or `fs/fs_<id>`, `vpcs/vpc_<id>`, `images/image_<id>` or
+`iap_gateways/gateway_<id>` in the same place. If
 any line shows a directory inside it, an operation is still running: wait for
 it to finish. This includes lines that do not match the message's directory
 exactly. A later operation's `gcluster create` moves a running operation's

@@ -68,6 +68,8 @@ SA_ROLES=('aiplatform.admin'
 	'servicenetworking.networksAdmin'
 	'artifactregistry.admin'
 	'cloudbuild.builds.builder'
+	'certificatemanager.editor'
+	'iap.admin'
 )
 
 #

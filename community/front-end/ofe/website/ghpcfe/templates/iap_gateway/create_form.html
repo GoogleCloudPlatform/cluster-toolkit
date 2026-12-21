@@ -1,0 +1,57 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+{% extends "base_generic.html" %}
+
+{% block content %}
+  <h2>Add an IAP gateway</h2>
+
+  <p>Before saving:</p>
+  <ol>
+    <li>Reserve a global address in the credential's project, if none is listed
+      below, then reload this page: <code>gcloud compute addresses create NAME --global</code>.</li>
+    <li>Configure the project's
+      <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">OAuth consent screen</a>,
+      once, so Identity-Aware Proxy can sign users in.</li>
+  </ol>
+  <p>
+    <b>Domain</b> is the parent of a wildcard: each app gets its own hostname
+    directly under it, such as a cluster's login desktop at
+    <code>&lt;cluster&gt;-login.apps.example.com</code>, covered by one wildcard
+    certificate and one wildcard DNS record, <code>*.apps.example.com</code>.
+    It can be any domain whose DNS you control. After deploying, create the two
+    DNS records shown on the gateway's page.
+  </p>
+
+  {% if form.non_field_errors %}
+  <div class="alert alert-danger" role="alert">{{ form.non_field_errors.as_text }}</div>
+  {% endif %}
+
+  <form action="" method="post">
+    {% csrf_token %}
+    <input type="hidden" name="cloud_credential" id="id_cloud_credential" value="{{ form.cloud_credential.value }}">
+    {% for field in form %}
+    <div class="form-group">
+      {{ field.label_tag }}
+      {{ field.errors }}
+      {{ field }}
+      <small class="form-text text-muted">{{ field.help_text }}</small>
+    </div>
+    {% endfor %}
+    <br/>
+    <input type="submit" value="Save" class="btn btn-primary"/>
+  </form>
+{% endblock %}

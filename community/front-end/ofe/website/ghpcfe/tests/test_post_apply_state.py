@@ -143,7 +143,7 @@ def _load_clusterinfo():
         ComputeInstance=mock.MagicMock(),
         ContainerRegistry=mock.MagicMock(),
     )
-    for name in ("c2", "cloud_info"):
+    for name in ("c2", "cloud_info", "iap_gateway"):
         stubs[f"ofe_stub.cluster_manager.{name}"] = mock.MagicMock()
     stubs["ofe_stub.grafana"] = mock.MagicMock()
     stubs.update(
@@ -155,6 +155,7 @@ def _load_clusterinfo():
             "django.utils": _module(
                 "django.utils", timezone=mock.MagicMock()
             ),
+            "django.urls": _module("django.urls", reverse=mock.MagicMock()),
             "google": _package("google"),
             "google.api_core": _package("google.api_core"),
             "google.api_core.exceptions": _module(

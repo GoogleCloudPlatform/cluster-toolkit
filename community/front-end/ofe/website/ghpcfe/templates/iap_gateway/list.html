@@ -1,0 +1,98 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+{% extends "base_generic.html" %}
+
+{% block meta %}
+  {% if loading %}
+  <meta http-equiv="refresh" content="15" />
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  <h2>IAP Gateways</h2>
+  <p>A gateway publishes its project's web apps, such as cluster login desktops,
+    each at <code>https://&lt;name&gt;.&lt;domain&gt;</code> behind Identity-Aware Proxy.
+    Users sign in with Google; each app decides who IAP admits.</p>
+
+  {% if gateways %}
+  <div class="table-responsive" style="min-height:20em;">
+  <table class="table align-middle">
+    <thead>
+      <tr>
+        <th scope="col">#</th>
+        <th scope="col">Domain</th>
+        <th scope="col">Project</th>
+        <th scope="col">Address</th>
+        <th scope="col">Status</th>
+        <th scope="col">Routes</th>
+        <th scope="col">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for gateway, route_count in gateways %}
+      <tr>
+        <th>{{ gateway.id }}</th>
+        <td><a href="{% url 'iap-gateway-detail' gateway.id %}">{{ gateway.domain }}</a></td>
+        <td>{{ gateway.project_id }}</td>
+        <td>{{ gateway.address }}</td>
+        <td>
+          {% if gateway.status in "cut" %}
+          <img src="/static/img/loading.gif" style="width:32px;height:32px;" alt="">
+          {% elif gateway.status == "r" %}
+          <img src="/static/img/status-ready.png" style="width:32px;height:32px;" alt="">
+          {% elif gateway.status == "n" %}
+          <img src="/static/img/status-configured.png" style="width:30px;height:32px;" alt="">
+          {% elif gateway.status == "d" %}
+          <img src="/static/img/status-deleted.png" style="width:29px;height:32px;" alt="">
+          {% endif %}
+          {{ gateway.get_status_display }}
+        </td>
+        <td>{{ route_count }}</td>
+        <td>
+          <div class="dropdown">
+            <button class="btn btn-outline-secondary dropdown-toggle" type="button" id="dropdownMenuButton{{ gateway.id }}" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+              Actions
+            </button>
+            <div class="dropdown-menu" aria-labelledby="dropdownMenuButton{{ gateway.id }}">
+              <a class="dropdown-item" href="{% url 'iap-gateway-detail' gateway.id %}">Detail</a>
+              {% if gateway.status in "ne" %}
+              <form method="post" action="{% url 'backend-iap-gateway-deploy' gateway.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item">Deploy</button>
+              </form>
+              {% endif %}
+              {% if gateway.status in "re" %}
+              <a class="dropdown-item" href="{% url 'iap-gateway-destroy' gateway.id %}">Destroy</a>
+              {% endif %}
+              {% if gateway.status in "nd" %}
+              <a class="dropdown-item" href="{% url 'iap-gateway-delete' gateway.id %}">Delete</a>
+              {% endif %}
+            </div>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+    <p>There are no IAP gateways yet.</p>
+  {% endif %}
+
+  <br/>
+  <a href="{% url 'iap-gateway-create' %}" class="btn btn-primary">Add IAP gateway</a>
+{% endblock %}

@@ -80,11 +80,13 @@ def _load_clusterinfo():
         "ofe_bootstrap.cluster_manager.utils": utils,
         "ofe_bootstrap.cluster_manager.c2": mock.MagicMock(),
         "ofe_bootstrap.cluster_manager.cloud_info": mock.MagicMock(),
+        "ofe_bootstrap.cluster_manager.iap_gateway": mock.MagicMock(),
         "ofe_bootstrap.grafana": mock.MagicMock(),
         "ofe_bootstrap.models": mock.MagicMock(),
         "django": _package("django"),
         "django.template": _module("django.template", engines={}),
         "django.utils": _module("django.utils", timezone=mock.MagicMock()),
+        "django.urls": _module("django.urls", reverse=mock.MagicMock()),
         "google": _package("google"),
         "google.api_core": _package("google.api_core"),
         "google.api_core.exceptions": _module(

@@ -120,6 +120,23 @@
     </div>
   </div>
 
+  <div class="form-group">
+    {{ form.login_desktop.errors }}
+    <div class="grid-container">
+      <label class="slider-switch-container">
+        <div class="slider-switch">
+          {{ form.login_desktop }}
+          <span class="slider"></span>
+        </div>
+      </label>
+      <div class="help-text">
+        {{ form.login_desktop.help_text }}
+        Needs at least one login node; reached at the address shown on the
+        cluster's page once the project has an IAP gateway.
+      </div>
+    </div>
+  </div>
+
   {% load form_extras %}
   <div class="table-responsive">
     <table class="table align-middle" id="container_registry_table">

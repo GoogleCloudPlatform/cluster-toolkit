@@ -27,12 +27,14 @@ import subprocess
 import re
 
 from django.template import engines as template_engines
+from django.urls import reverse
 from django.utils import timezone
 from google.api_core.exceptions import PermissionDenied as GCPPermissionDenied
 from website.settings import SITE_NAME
 
 from . import c2
 from . import cloud_info
+from . import iap_gateway
 from . import utils
 
 from .. import grafana
@@ -105,7 +107,9 @@ class ClusterInfo:
             self._set_credentials(credentials)
             self.update()
             self._run_ghpc()
+            self._withdraw_desktop(keep_current=True)
             self._deploy_cluster()
+            self._publish_desktop()
 
             dash = grafana.create_cluster_dashboard(self.cluster)
             self.cluster.grafana_dashboard_url = dash.get("url", "")
@@ -132,7 +136,11 @@ class ClusterInfo:
         try:
             self.update()
             self._run_ghpc()
+            # A removed desktop's backend service cannot be deleted while the
+            # gateway routes to it; an added one is routed once it exists.
+            self._withdraw_desktop(keep_current=True)
             self._deploy_cluster()
+            self._publish_desktop()
             self.cluster.status = "r"
             self.cluster.cloud_state = "m"
             self.cluster.save()
@@ -314,6 +322,56 @@ class ClusterInfo:
         use_lines = [f"{indent}- {item}" for item in use_list]
         return "\n".join(use_lines)
 
+    def _desktop_routes(self):
+        """The login desktop's route through the project's IAP gateway."""
+        if not self.cluster.has_login_desktop:
+            return []
+        return [{
+            "name": self.cluster.desktop_route_name,
+            "backend_service": self.cluster.desktop_backend_service,
+            "title": f"Login desktop: {self.cluster.name}",
+            "link": reverse("cluster-detail", kwargs={"pk": self.cluster.pk}),
+            "path": "/vnc.html",
+            # A login node installs its desktop after it boots, failing the
+            # health check until then (login_startup_scripts_timeout).
+            "install_seconds": 1800,
+        }]
+
+    def _withdraw_desktop(self, keep_current):
+        """Stop the gateway routing to desktops about to be deleted: all of
+        them, or (keep_current) those the cluster no longer has. Must
+        succeed, as a routed backend service cannot be deleted."""
+        keep = ([r["name"] for r in self._desktop_routes()]
+                if keep_current else [])
+        try:
+            iap_gateway.withdraw(self.cluster, keep=keep)
+        except Exception as err:
+            utils.note_in_log(
+                self.cluster_dir / utils.GCLUSTER_LOG,
+                f"\nOFE: Could not stop the IAP gateway routing to this "
+                f"cluster's desktop, so it cannot be deleted: {err}\n",
+            )
+            raise
+
+    def _publish_desktop(self):
+        routes = self._desktop_routes()
+        if routes and not iap_gateway.publish(self.cluster, routes):
+            logger.info("Cluster %s's desktop is not routed: the project has "
+                        "no ready IAP gateway", self.cluster.id)
+
+    def _desktop_context(self):
+        """Template context for the login desktop modules."""
+        if not self.cluster.has_login_desktop:
+            return {"login_desktop": False}
+        return {
+            "login_desktop": True,
+            "desktop_tag": f"{self.cluster.cloud_id}-desktop",
+            "login_indexes": range(self.cluster.num_login_nodes),
+            # A JSON list is YAML, quoted whatever the addresses hold.
+            "iap_members_json": json.dumps(
+                [utils.escape_bp_expr(m) for m in self.cluster.iap_members()]),
+        }
+
     def _prepare_ghpc_yaml(self):
         try:
             yaml_file = self.cluster_dir / "cluster.yaml"
@@ -343,6 +401,7 @@ class ClusterInfo:
                 "state_prefix": utils.terraform_state_prefix(
                     "cluster", self.cluster.id
                 ),
+                **self._desktop_context(),
             }
             rendered_yaml = template.render(context)
 
@@ -854,6 +913,7 @@ class ClusterInfo:
                 logger.info("Cluster %s was never deployed; nothing for"
                             " gcluster to destroy", self.cluster.id)
             else:
+                self._withdraw_desktop(keep_current=False)
                 logger.info("Invoking gcluster destroy")
                 utils.run_gcluster(
                     self.cluster_dir, "destroy", self._gcluster_deploy_dir(),

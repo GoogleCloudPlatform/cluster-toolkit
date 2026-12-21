@@ -1,0 +1,183 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+{% extends "base_generic.html" %}
+
+{% block meta %}
+  {% if loading %}
+  <meta http-equiv="refresh" content="15" />
+  {% endif %}
+  {% if object.status != "n" %}
+  <script>
+window.onload = function (event) {
+  var xhr_ = new XMLHttpRequest();
+  xhr_.open("GET", "{% url 'iap-gateway-log' object.id %}", true);
+  // responseText is everything received so far, so replace, not append.
+  function showLog() {
+    if (xhr_.status === 200) {
+      $('#id_log_1').val(xhr_.responseText);
+      $('#id_log_1').scrollTop($('#id_log_1')[0].scrollHeight);
+    }
+  }
+  xhr_.onprogress = showLog;
+  xhr_.onload = showLog;
+  xhr_.send()
+}
+  </script>
+  <style>
+.log-file {
+  white-space: pre;
+  font-family: monospace;
+}
+  </style>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  <h2>IAP Gateway Detail</h2>
+  {% if object.status == "d" %}
+  <div class="alert alert-info">This gateway is destroyed. Delete it, or add a new one for the project.</div>
+  {% endif %}
+  <p><b>Domain:</b> {{ object.domain }}</p>
+  <p><b>Project:</b> {{ object.project_id }}</p>
+  <p><b>Address:</b> {{ object.address }}</p>
+  <p><b>Status:</b>
+    {% if loading %}<img src="/static/img/loading.gif" style="width:32px;height:32px;" alt="">{% endif %}
+    {{ object.get_status_display }}</p>
+  {% if certificate %}
+  <p><b>Certificate:</b> {{ certificate|title }}{% if certificate == "PROVISIONING" %}
+    <small class="text-muted">&mdash; issued once both DNS records resolve, which can take a while.</small>{% endif %}</p>
+  {% endif %}
+
+  {% if object.status != "d" %}
+  <hr>
+  <h5>DNS records</h5>
+  <p>Create these in the domain's DNS zone.
+    {% if object.status in "ru" %}
+    <a href="?check=1" class="btn btn-sm btn-outline-secondary ml-2">{% if dns_checked %}Check again{% else %}Check DNS{% endif %}</a>
+    {% endif %}</p>
+  <table class="table table-sm">
+    <thead><tr><th>Name</th><th>Type</th><th>Data</th>{% if dns_checked %}<th>Public DNS</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for record in records %}
+      <tr><td><code>{{ record.name }}</code></td><td>{{ record.type }}</td><td><code>{{ record.data }}</code></td>
+      {% if dns_checked %}<td>
+        {% if record.state == "ok" %}<span class="badge badge-success">Resolves</span>
+        {% elif record.state == "outdated" %}<span class="badge badge-danger">Outdated</span>
+          <small>currently <code>{{ record.found|join:", " }}</code></small>
+        {% elif record.state == "missing" %}<span class="badge badge-warning">Not found yet</span>
+        {% else %}<span class="badge badge-secondary">Could not check</span>{% endif %}
+      </td>{% endif %}</tr>
+    {% endfor %}
+    {% if not object.certificate_dns_record %}
+      <tr><td colspan="3" class="text-muted">The certificate's record appears here once the gateway is deployed.</td></tr>
+    {% endif %}
+    </tbody>
+  </table>
+
+  <h5>Routes</h5>
+  {% if routes %}
+  <table class="table table-sm">
+    <thead><tr><th>App</th><th>Address</th>{% if object.status in "ru" %}<th>Health</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for route in routes %}
+      <tr><td>{% if route.link %}<a href="{{ route.link }}">{{ route.title }}</a>{% else %}{{ route.title }}{% endif %}</td>
+        <td><a href="{{ route.url }}" target="_blank" rel="noopener">{{ route.host }}</a></td>
+        {% if object.status in "ru" %}
+        <td><span class="badge badge-secondary route-state" data-host="{{ route.host }}">Checking</span></td>
+        {% endif %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if object.status in "ru" %}
+  <p class="text-muted" id="route-state-help" style="display: none;"><small></small></p>
+  <script>
+    // Each route's health from its backend service's health check, polled
+    // while any may still change.
+    (function () {
+      const STATES = {
+        ready: ["Ready", "badge-success"],
+        starting: ["Starting", "badge-warning"],
+        unhealthy: ["Not responding", "badge-danger"],
+        unknown: ["Status unavailable", "badge-secondary"],
+      };
+      const help = document.getElementById("route-state-help");
+
+      // Returns whether anything may still change.
+      function render(data) {
+        const routes = data.routes || {};
+        const certificateActive = data.certificate === "ACTIVE";
+        let pending = !certificateActive;
+        const messages = [];
+        if (!certificateActive) {
+          messages.push("Until the certificate is active, every route fails with a TLS error.");
+        }
+        document.querySelectorAll(".route-state").forEach(function (badge) {
+          const state = STATES[routes[badge.dataset.host]] ? routes[badge.dataset.host] : "unknown";
+          badge.textContent = STATES[state][0];
+          badge.className = "badge route-state " + STATES[state][1];
+          if (state === "starting" || state === "unknown") pending = true;
+          if (state === "starting") {
+            messages.push("Starting: the health check has not passed yet, as the app is still coming up after its host started.");
+          } else if (state === "unhealthy") {
+            messages.push("Not responding: no endpoint passes the health check. Check the host's startup log, and that its firewall admits Google's health-check ranges.");
+          }
+        });
+        help.firstElementChild.textContent = [...new Set(messages)].join(" ");
+        help.style.display = messages.length ? "" : "none";
+        return pending;
+      }
+
+      function poll() {
+        $.ajax({
+          url: "{% url 'iap-gateway-states' object.id %}",
+          type: "GET",
+          dataType: "json",
+          success: function (data) { if (render(data)) setTimeout(poll, 15000); },
+          error: function () { setTimeout(poll, 30000); },
+        });
+      }
+      poll();
+    })();
+  </script>
+  {% endif %}
+  {% else %}
+  <p>None yet. Apps publish themselves here once deployed, such as a cluster with its login desktop turned on.</p>
+  {% endif %}
+  {% endif %}
+
+  <hr>
+  {% if object.status in "ne" %}
+  <form method="post" action="{% url 'backend-iap-gateway-deploy' object.id %}" class="d-inline">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-primary">Deploy</button>
+  </form>
+  {% endif %}
+  {% if object.status in "re" %}
+  <a href="{% url 'iap-gateway-destroy' object.id %}" class="btn btn-outline-danger">Destroy</a>
+  {% endif %}
+  {% if object.status in "nd" %}
+  <a href="{% url 'iap-gateway-delete' object.id %}" class="btn btn-outline-danger">Delete</a>
+  {% endif %}
+  <a href="{% url 'iap-gateways' %}" class="btn btn-outline-secondary">Back to IAP gateways</a>
+
+  {% if object.status != "n" %}
+  <hr>
+  <div><h5>gcluster log...</h5>
+    <textarea class="log-file form-control" id="id_log_1" rows=10 disabled readonly></textarea>
+  </div>
+  {% endif %}
+{% endblock %}

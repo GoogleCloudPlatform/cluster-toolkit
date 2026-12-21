@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """ forms.py """
+import json
 import logging
 
 from django import forms
@@ -186,6 +187,7 @@ class ClusterForm(forms.ModelForm):
             "use_bigquery",
             "use_containers",
             "enable_slurm_auth",
+            "login_desktop",
         )
 
         widgets = {
@@ -231,6 +233,7 @@ class ClusterForm(forms.ModelForm):
             "use_bigquery": forms.CheckboxInput(attrs={"class": "required checkbox"}),
             "use_containers": forms.CheckboxInput(attrs={"class": "required checkbox"}),
             "enable_slurm_auth": forms.CheckboxInput(attrs={"class": "required checkbox"}),
+            "login_desktop": forms.CheckboxInput(attrs={"class": "required checkbox"}),
         }
 
 
@@ -945,6 +948,54 @@ class BenchmarkForm(forms.ModelForm):
             "name": forms.TextInput(attrs={"class": "form-control"}),
             "description": forms.Textarea(attrs={"class": "form-control"}),
         }
+
+
+class IAPGatewayForm(forms.ModelForm):
+    """A project's IAP gateway: one per project."""
+
+    address = forms.ChoiceField(
+        widget=forms.Select(attrs={"class": "form-control"}),
+        help_text=(
+            "A reserved, unused global external IPv4 address in the "
+            "credential's project: gcloud compute addresses create NAME "
+            "--global"
+        ),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only the credential's project's addresses are offered.
+        self.fields["address"].choices = [
+            ("", "Select a reserved global address")
+        ] + [
+            (address, f"{name} - {address}")
+            for address, name in kwargs["initial"]["addresses"]
+        ]
+
+    class Meta:
+        model = IAPGateway
+        fields = ("cloud_credential", "domain", "address")
+        widgets = {
+            "cloud_credential": forms.Select(
+                attrs={"class": "form-control", "disabled": True}
+            ),
+            "domain": forms.TextInput(
+                attrs={"class": "form-control",
+                       "placeholder": "apps.example.com"}
+            ),
+        }
+
+    def clean(self):
+        cleaned_data = super().clean()
+        credential = cleaned_data.get("cloud_credential")
+        if credential:
+            project_id = json.loads(credential.detail).get("project_id")
+            existing = IAPGateway.in_project(project_id)
+            if existing and existing.pk != self.instance.pk:
+                raise ValidationError(
+                    f"Project {project_id} already has an IAP gateway."
+                )
+        return cleaned_data
 
 
 class VPCForm(forms.ModelForm):

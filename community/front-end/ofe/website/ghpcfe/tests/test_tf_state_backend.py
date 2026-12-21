@@ -108,10 +108,11 @@ class TerraformStatePrefixTests(unittest.TestCase):
         self.assertNotEqual(first, second)
 
     def test_every_provisioned_kind_has_a_prefix(self):
-        # All five resource types the front end provisions with Terraform.
+        # Every resource type the front end provisions with Terraform.
         self.assertEqual(
             set(utils.TERRAFORM_STATE_PREFIXES),
-            {"cluster", "filesystem", "vpc", "workbench", "image"},
+            {"cluster", "filesystem", "vpc", "workbench", "image",
+             "iap_gateway"},
         )
 
     def test_prefixes_are_distinct(self):

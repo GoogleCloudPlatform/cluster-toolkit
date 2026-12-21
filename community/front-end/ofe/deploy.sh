@@ -59,6 +59,8 @@ PRJ_API['servicenetworking.googleapis.com']='Service Networking API'
 PRJ_API['secretmanager.googleapis.com']='Secret Manager API'
 PRJ_API['serviceusage.googleapis.com']='Service Usage API'
 PRJ_API['storage.googleapis.com']='Cloud Storage API'
+PRJ_API['certificatemanager.googleapis.com']='Certificate Manager API'
+PRJ_API['iap.googleapis.com']='Cloud Identity-Aware Proxy API'
 
 # Location for output credential file = pwd/credential.json
 #

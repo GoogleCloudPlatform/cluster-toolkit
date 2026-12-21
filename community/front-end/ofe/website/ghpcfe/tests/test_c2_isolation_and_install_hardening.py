@@ -2064,8 +2064,10 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         self.assertIn("partition_config.yaml.j2", template_names)
 
         opener_re = re.compile(r"(\\*)\$\(")
+        # A reference may index a list output: $(module.output[0].name).
         valid_ref_re = re.compile(
-            r"^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+\)"
+            r"^[A-Za-z_][A-Za-z0-9_-]*"
+            r"(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[[^\]]*\])+\)"
         )
 
         def _assert_escaped_scalars(text, source_label):
