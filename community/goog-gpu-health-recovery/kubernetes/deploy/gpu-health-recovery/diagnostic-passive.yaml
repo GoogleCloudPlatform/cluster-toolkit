@@ -13,8 +13,10 @@
 # limitations under the License.
 
 # NVIDIA health-validation + GCE gpu-health-recovery as a Passive DiagnosticJob (DaemonSet) for GKE A4X
-# (nvidia-gb200) and A4X Max (nvidia-gb300) clusters. The check container runs gpu-health-recovery every
-# INTERVAL_SECONDS and hands each result to the node agent sidecar through /var/run/accelhealth.
+# (nvidia-gb200), A4X Max (nvidia-gb300), and A5X (nvidia-vr200) clusters. A same-image sidecar
+# container runs DCGM nv-hostengine on 127.0.0.1:5555 so health-validation v0.4.0's DCGM-backed checks
+# work on COS nodes; the main check container runs gpu-health-recovery every INTERVAL_SECONDS and hands
+# each result to the node agent sidecar through /var/run/accelhealth.
 # The image is built from images/gpu-health-recovery.
 apiVersion: accelhealth.google.com/v1alpha1
 kind: Diagnostic
@@ -33,6 +35,77 @@ spec:
       # read instance/upcoming-maintenance and instance/machine-type from the GCE VM metadata server.
       hostNetwork: true
       containers:
+      # Same-image sidecar container running DCGM 4 nv-hostengine on 127.0.0.1:5555.
+      # Running dcgm as a regular container ensures an unexpected DCGM failure never blocks
+      # health-validation from running the remaining checks, while kubelet still restarts dcgm
+      # independently on crashes. If a compatible DCGM 4 daemon is already listening on 5555, it is
+      # reused; if a non-DCGM service owns 5555 or the host driver is missing, the container degrades
+      # cleanly without disturbing it or causing false quarantine.
+      - name: dcgm
+        image: <YOUR_REGISTRY>/<YOUR_REPO>/gpu-health-recovery:<TAG>
+        imagePullPolicy: Always
+        command:
+        - /bin/bash
+        - -c
+        - |
+          set -u
+          bypass() {
+            touch /tmp/dcgm-bypass
+            exec sleep infinity
+          }
+          rm -f /tmp/dcgm-bypass
+          if [ ! -x /usr/bin/nv-hostengine ]; then
+            echo "[dcgm] nv-hostengine not installed; degrading cleanly" >&2
+            bypass
+          fi
+          # If port 5555 is already open, reuse a compatible DCGM 4 daemon or degrade without disturbing it.
+          if (: </dev/tcp/127.0.0.1/5555) 2>/dev/null; then
+            if timeout 5 dcgmi discovery -l >/dev/null 2>&1; then
+              echo "[dcgm] reusing existing compatible DCGM 4 on 127.0.0.1:5555"
+              bypass
+            fi
+            echo "[dcgm] port 127.0.0.1:5555 is occupied by a non-DCGM service; degrading cleanly" >&2
+            bypass
+          fi
+          # Bounded wait for COS host NVIDIA driver installation after boot.
+          deadline=$(($(date +%s) + ${DCGM_DRIVER_WAIT_SECONDS:-120}))
+          while [ ! -f /usr/local/nvidia/lib64/libnvidia-ml.so.1 ]; do
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "[dcgm] host NVIDIA driver missing after ${DCGM_DRIVER_WAIT_SECONDS:-120}s; degrading cleanly" >&2
+              bypass
+            fi
+            sleep 2
+          done
+          exec /usr/bin/nv-hostengine -n -b 127.0.0.1 -f - --log-level WARN
+        readinessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - "test -f /tmp/dcgm-bypass || (: </dev/tcp/127.0.0.1/5555) 2>/dev/null"
+          periodSeconds: 5
+        env:
+        - name: DCGM_DRIVER_WAIT_SECONDS
+          value: "120"
+        - name: PATH
+          value: "/usr/local/nvidia/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: LD_LIBRARY_PATH
+          value: "/usr/local/nvidia/lib64:/usr/lib/aarch64-linux-gnu:/usr/lib/x86_64-linux-gnu"
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+        volumeMounts:
+        - name: dev
+          mountPath: /dev
+        - name: nvidia-install-dir
+          mountPath: /usr/local/nvidia
+          readOnly: true
       - name: health-validation
         image: <YOUR_REGISTRY>/<YOUR_REPO>/gpu-health-recovery:<TAG>
         imagePullPolicy: Always
@@ -81,10 +154,11 @@ spec:
             if [ -n "${RESUME_ACTION}" ]; then
               run_check --resume-after-recovery="${RESUME_ACTION}"
               rc=$?
-              # Nothing to resume: the journey already passed, was cut short by the reboot, or went
-              # away with the state directory. Start over with a plain run.
+              # Nothing to resume: the journey already passed, was cut short by the reboot, went away
+              # with the state directory, or references a verdict removed/renamed by a spec upgrade.
+              # Start over with a plain run.
               case "${error_member}" in
-                *'no open journey to resume'*)
+                *'no open journey to resume'*|*'no longer in the spec'*)
                   run_check
                   rc=$?
                   ;;
@@ -197,6 +271,7 @@ spec:
         values:
         - "nvidia-gb200"
         - "nvidia-gb300"
+        - "nvidia-vr200"
   diagnostics:
   - name: gpu-health-tests-3m
   remediation:

@@ -54,6 +54,13 @@ const (
 	// containing the resolved plugin executable.
 	pluginConfigName = "dsx-hv-plugin.config.json"
 
+	// checkConfigName is the health-validation configuration file that the
+	// plugin passes with --config, read from the same directory.
+	checkConfigName = "dsx-hv-plugin.health-validation.yaml"
+
+	// checkConfigFile is the check config that make install installs.
+	checkConfigFile = "spec/plugin/dsx_hv/" + checkConfigName
+
 	// hvPathEnv is a legacy env var name used to verify that environment
 	// variables never override dsx-hv-plugin.config.json.
 	hvPathEnv = "NVHV_HEALTH_VALIDATION_PATH"
@@ -79,7 +86,7 @@ const (
 
 	// fakeBinaryVersion is what the fake prints for `version --short` by
 	// default, with a trailing newline that the plugin must trim.
-	fakeBinaryVersion = "health-validation v0.3.2-fake (commit 70d8418)"
+	fakeBinaryVersion = "v0.4.0-fake"
 
 	// backoff is the fixed delay before each retry.
 	backoff = 5 * time.Second
@@ -467,7 +474,8 @@ func (f *fakeHV) wantBackoff(t testing.TB, delays ...time.Duration) {
 
 type runOpts struct {
 	// bin is the plugin executable; when empty, runPlugin stages the plugin
-	// binary in a temporary directory alongside dsx-hv-plugin.config.json.
+	// binary in a temporary directory alongside dsx-hv-plugin.config.json and
+	// the check config.
 	bin   string
 	stdin []byte
 	// hvPath is the health_validation_path written to dsx-hv-plugin.config.json.
@@ -481,6 +489,8 @@ type runOpts struct {
 	unreadableConfig bool
 	// omitConfig skips writing dsx-hv-plugin.config.json when staging the plugin.
 	omitConfig bool
+	// omitCheckConfig skips copying the check config when staging the plugin.
+	omitCheckConfig bool
 	// env is added to the plugin's environment.
 	env []string
 	// args are passed to the plugin (the contract is: none).
@@ -497,7 +507,8 @@ type runOpts struct {
 }
 
 // stagePlugin copies the plugin binary as a regular file into a fresh directory
-// and writes dsx-hv-plugin.config.json next to it according to o.
+// and writes dsx-hv-plugin.config.json and the shipped check config next to
+// it according to o.
 func stagePlugin(t testing.TB, o runOpts) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "plugin")
@@ -532,6 +543,15 @@ func stagePlugin(t testing.TB, o runOpts) string {
 				t.Fatalf("chmod %s: %v", pluginConfigName, err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(cfgPath, 0o644) })
+		}
+	}
+	if !o.omitCheckConfig {
+		data, err := os.ReadFile(repoFile(t, checkConfigFile))
+		if err != nil {
+			t.Fatalf("read %s: %v", checkConfigFile, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, checkConfigName), data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", checkConfigName, err)
 		}
 	}
 	return dst

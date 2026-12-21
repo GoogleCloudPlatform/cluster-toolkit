@@ -45,8 +45,8 @@ func TestRawOutputBaselines(t *testing.T) {
 	t.Parallel()
 	forBaselines(t, func(t *testing.T, b baseline, r *result, resp *response, v verdict) {
 		wantNodeVerdict(t, r, readTestdata(t, b.name))
-		if r.raw.ToolInfo.CatalogVersion != b.catalog {
-			t.Errorf("catalog_version = %q, want %q", r.raw.ToolInfo.CatalogVersion, b.catalog)
+		if r.raw.ToolInfo.CatalogVersion != fixtureCatalogVersion {
+			t.Errorf("catalog_version = %q, want %q", r.raw.ToolInfo.CatalogVersion, fixtureCatalogVersion)
 		}
 		if r.raw.ToolInfo.BinaryVersion != fakeBinaryVersion {
 			t.Errorf("binary_version = %q, want %q", r.raw.ToolInfo.BinaryVersion, fakeBinaryVersion)
@@ -54,8 +54,9 @@ func TestRawOutputBaselines(t *testing.T) {
 		if _, ok := responseFields(t, r)["tool_info"]; ok {
 			t.Errorf("the response body has a tool_info field, want it only inside raw_output")
 		}
-		// Vendor evaluation fields and gpu_compute_apps survive in node_verdict.
-		for _, k := range []string{`"severity_by_domain"`, `"overall_severity"`, `"gpu_compute_apps"`, `"SIGNAL_UNAVAILABLE_DEPLOYMENT_MODEL"`} {
+		// Vendor evaluation fields, gpu_compute_apps and the skip reasons
+		// survive in node_verdict.
+		for _, k := range []string{`"severity_by_domain"`, `"overall_severity"`, `"gpu_compute_apps"`, `"SIGNAL_UNAVAILABLE_ARCHITECTURE"`, `"CHECK_DISABLED"`} {
 			if !bytes.Contains(r.raw.NodeVerdict, []byte(k)) {
 				t.Errorf("%s missing from raw_output.node_verdict", k)
 			}
@@ -72,7 +73,7 @@ func TestPluginVersionNotHVVersion(t *testing.T) {
 	t.Parallel()
 	f := healthyHV(t)
 	resp := wantResponse(t, runPlugin(t, runOpts{stdin: request(), hv: f}))
-	if strings.Contains(resp.PluginVersion, "0.3.2") || strings.Contains(resp.PluginVersion, "70d8418") || strings.Contains(resp.PluginVersion, "health-validation") {
+	if strings.Contains(resp.PluginVersion, "0.4.0") || strings.Contains(resp.PluginVersion, "d2356c2") || strings.Contains(resp.PluginVersion, "health-validation") {
 		t.Errorf("plugin_version = %q, want the plugin's own version, not health-validation's", resp.PluginVersion)
 	}
 }
@@ -114,8 +115,8 @@ func TestHighVolumeOutput(t *testing.T) {
 	r := runPlugin(t, runOpts{stdin: request(), hv: f, limit: 30 * time.Second})
 	resp := wantResponse(t, r)
 	f.wantRuns(t, 1)
-	if len(resp.Measurements) != 70 {
-		t.Errorf("measurements = %d, want 70", len(resp.Measurements))
+	if len(resp.Measurements) != cleanMeasurements {
+		t.Errorf("measurements = %d, want %d", len(resp.Measurements), cleanMeasurements)
 	}
 	wantNodeVerdict(t, r, stdout)
 }
@@ -180,7 +181,7 @@ func snapshot(t *testing.T, dirs ...string) map[string]string {
 func TestStateless(t *testing.T) {
 	t.Parallel()
 	hv := installFakeHV(t, "hv")
-	hv.attempts(hv.out(readTestdata(t, kmsgFixture), 1))
+	hv.attempts(hv.out(readTestdata(t, allFailFixture), 1))
 
 	plugin := stagePlugin(t, runOpts{hv: hv})
 	pluginDir := filepath.Dir(plugin)
@@ -211,9 +212,9 @@ func TestStateless(t *testing.T) {
 	}
 	wantResponse(t, r1)
 	resp := wantResponse(t, r2)
-	// No state from the kmsg run leaks into the clean run.
-	if r2.raw.ToolInfo.CatalogVersion != cleanCatalogVersion {
-		t.Errorf("second run catalog_version = %q, want %q", r2.raw.ToolInfo.CatalogVersion, cleanCatalogVersion)
+	// No state from the all-fail run leaks into the clean run.
+	if r2.raw.ToolInfo.CatalogVersion != fixtureCatalogVersion {
+		t.Errorf("second run catalog_version = %q, want %q", r2.raw.ToolInfo.CatalogVersion, fixtureCatalogVersion)
 	}
 	wantValues(t, one(t, resp, "rdma_linkflap_fatal"), `{"max_outage_seconds": 0}`)
 	for _, m := range resp.Measurements {
@@ -571,7 +572,7 @@ func wantGoldenMeasurementsExcept(t *testing.T, r *result, golden string, skip f
 	}
 }
 
-// TestE2EBaselines compares both baseline fixtures against their checked-in
+// TestE2EBaselines compares the baseline fixtures against their checked-in
 // measurement goldens (including cpu_count offline_cpu_count 0 and 1).
 func TestE2EBaselines(t *testing.T) {
 	t.Parallel()
@@ -581,8 +582,9 @@ func TestE2EBaselines(t *testing.T) {
 		exit    int
 		catalog string
 	}{
-		{"clean_default_run", cleanFixture, 0, cleanCatalogVersion},
-		{"kmsg_all_fail", kmsgFixture, 1, kmsgCatalogVersion},
+		{"clean", cleanFixture, 0, fixtureCatalogVersion},
+		{"all_fail", allFailFixture, 1, fixtureCatalogVersion},
+		{"vr_clean", vrCleanFixture, 0, fixtureCatalogVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
