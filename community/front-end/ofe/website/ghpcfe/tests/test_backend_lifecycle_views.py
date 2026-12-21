@@ -188,7 +188,10 @@ class StartBackgroundTaskTests(unittest.TestCase):
         )
         token_cls = types.SimpleNamespace(
             objects=types.SimpleNamespace(
-                get=lambda user=None: types.SimpleNamespace(key=token_key)
+                get_or_create=lambda user=None: (
+                    types.SimpleNamespace(key=token_key),
+                    False,
+                )
             )
         )
         pkg = "ofe_asyncview_lifecycle_test"

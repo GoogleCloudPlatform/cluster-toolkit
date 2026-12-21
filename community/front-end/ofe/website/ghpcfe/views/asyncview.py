@@ -117,7 +117,8 @@ class BackendAsyncView(generic.View):
     def start_background_task(user, title, cmd, *args, task_data=None, **kwargs):
         """Create a Task record and run cmd in a background thread."""
         logger.info("Creating task %s", title)
-        token = Token.objects.get(user=user).key
+        token_obj, _ = Token.objects.get_or_create(user=user)
+        token = token_obj.key
         record = Task.objects.create(
             owner=user, title=title, data=task_data or {}
         )
