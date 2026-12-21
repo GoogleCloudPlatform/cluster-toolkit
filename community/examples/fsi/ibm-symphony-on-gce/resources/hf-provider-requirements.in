@@ -1,3 +1,5 @@
+# Direct runtime dependencies from google/symphony-gcp@v1.0.4 (hf-provider/pyproject.toml) plus pyinstaller.
+# Keep in sync between ibm-symphony-on-gce and ibm-symphony-on-gke when updating symphony-gcp.
 importlib-metadata>=8.7.0
 kubernetes==32.0.1
 pydantic==2.11.4

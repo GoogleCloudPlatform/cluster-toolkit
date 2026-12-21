@@ -41,14 +41,13 @@ esac
 
 UV_TMPDIR="$(mktemp -d)"
 trap 'rm -rf "${UV_TMPDIR}"' EXIT
-curl -fsSL -o "${UV_TMPDIR}/${UV_ARCHIVE}" \
+curl --proto '=https' --tlsv1.2 -fsSL -o "${UV_TMPDIR}/${UV_ARCHIVE}" \
 	"https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${UV_ARCHIVE}"
-echo "${UV_SHA256}  ${UV_TMPDIR}/${UV_ARCHIVE}" | sha256sum --check --status || exit 1
+echo "${UV_SHA256}  ${UV_TMPDIR}/${UV_ARCHIVE}" | sha256sum --check || exit 1
 tar -xzf "${UV_TMPDIR}/${UV_ARCHIVE}" -C "${UV_TMPDIR}" --strip-components=1
 export PATH="${UV_TMPDIR}:${PATH}"
 
-sed -i 's/requires-python = "==3.9.\*"/requires-python = ">=3.9"/' pyproject.toml
-uv venv --python 3.12
+uv venv --python 3.12 --no-python-downloads
 # shellcheck source=/dev/null
 source .venv/bin/activate
 uv pip install --require-hashes -r /tmp/Symphony/hf-provider-requirements.txt

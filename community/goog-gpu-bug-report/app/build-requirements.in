@@ -1,4 +1,5 @@
 pip>=26.2
 setuptools
 wheel
+# Required by wheel; pinned to match requirements.txt.
 packaging==26.2
