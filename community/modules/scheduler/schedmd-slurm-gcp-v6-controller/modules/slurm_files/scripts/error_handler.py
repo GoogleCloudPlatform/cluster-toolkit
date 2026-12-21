@@ -26,10 +26,12 @@ def extract_gcp_error(exc: Exception) -> tuple[str, str]:
     """
     Returns (reason, details) of an API exception, ready for classify_gcp_error.
     Reasons from the structured error_details of an HttpError are put in front of
-    the reason, e.g. "rateLimitExceeded: Too many requests".
+    the reason, e.g. "rateLimitExceeded: Too many requests". An HTTP 429 without
+    a reason counts as a rate limit.
     """
     reason = exc._get_reason() if hasattr(exc, "_get_reason") else str(exc) # type: ignore
     details = reason
+    reasons: dict[str, None] = {}
     err_details = getattr(exc, "error_details", None)
     if err_details:
         if isinstance(err_details, list):
@@ -38,14 +40,20 @@ def extract_gcp_error(exc: Exception) -> tuple[str, str]:
                 for err in err_details
                 if isinstance(err, dict) and err.get("reason")
             )
-            if reasons:
-                reason = f"{'+'.join(reasons)}: {reason}"
-            details = "; ".join(
-                err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            # entries without a message (e.g. ErrorInfo, Help) are left out
+            messages = dict.fromkeys(
+                str(err["message"]) if isinstance(err, dict) else str(err)
                 for err in err_details
+                if not isinstance(err, dict) or err.get("message")
             )
+            if messages:
+                details = "; ".join(messages)
         else:
             details = str(err_details)
+    if not reasons and getattr(getattr(exc, "resp", None), "status", None) == 429:
+        reasons = {"rate_limit_exceeded": None}
+    if reasons:
+        reason = f"{'+'.join(reasons)}: {reason}"
     return reason, details
 
 def classify_gcp_error(error_code: str, error_message: str) -> tuple[Action, str]:

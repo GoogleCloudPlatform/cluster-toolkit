@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+
 import httplib2
 import pytest
 from googleapiclient.errors import HttpError  # type: ignore
@@ -19,10 +21,10 @@ from googleapiclient.errors import HttpError  # type: ignore
 from error_handler import classify_gcp_error, extract_gcp_error, Action
 
 
-def _http_error(errors: str) -> HttpError:
-    """A 403 HttpError with message "Too many requests" and the given JSON list of errors."""
-    body = '{"error": {"code": 403, "message": "Too many requests", "errors": %s}}' % errors
-    return HttpError(httplib2.Response({"status": "403", "content-type": "application/json"}), body.encode())
+def _http_error(status: int, **error) -> HttpError:
+    """An HttpError with message "Too many requests" and the given extra fields in its JSON error."""
+    body = json.dumps({"error": {"code": status, "message": "Too many requests", **error}})
+    return HttpError(httplib2.Response({"status": str(status), "content-type": "application/json"}), body.encode())
 
 
 @pytest.mark.parametrize("exc, expected", [
@@ -30,11 +32,22 @@ def _http_error(errors: str) -> HttpError:
     (RuntimeError("createInstances operation failed"), ("createInstances operation failed",) * 2),
     # the reasons of error_details go in front, a repeated reason is used once
     (
-        _http_error('[{"reason": "rateLimitExceeded", "message": "a"}, {"reason": "rateLimitExceeded", "message": "b"}]'),
+        _http_error(403, errors=[{"reason": "rateLimitExceeded", "message": "a"}, {"reason": "rateLimitExceeded", "message": "b"}]),
         ("rateLimitExceeded: Too many requests", "a; b"),
     ),
     # no error_details: the message is both reason and details
-    (_http_error("[]"), ("Too many requests", "Too many requests")),
+    (_http_error(403, errors=[]), ("Too many requests", "Too many requests")),
+    # error.details is used when present; its entries without a message are not put in the details
+    (
+        _http_error(
+            403,
+            errors=[{"reason": "rateLimitExceeded", "message": "Too many requests"}],
+            details=[{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED"}, {"@type": "type.googleapis.com/google.rpc.Help"}],
+        ),
+        ("RATE_LIMIT_EXCEEDED: Too many requests", "Too many requests"),
+    ),
+    # HTTP 429 without a reason is a rate limit
+    (_http_error(429), ("rate_limit_exceeded: Too many requests", "Too many requests")),
 ])
 def test_extract_gcp_error(exc, expected):
     assert extract_gcp_error(exc) == expected
