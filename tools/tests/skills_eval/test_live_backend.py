@@ -2045,6 +2045,20 @@ class TestLiveBackend(unittest.TestCase):
                 self.assertIn(f"{tool} {' '.join(args)}", shim_blk.read_text(encoding="utf-8"))
             os.remove(shadow_typing)
 
+            # Dropping a malicious <wt>/pyvenv.cfg + sitecustomize.py cannot hijack canonical python3.real -I -S.
+            pyvenv_cfg = self._write(os.path.join(wt, "pyvenv.cfg"), f"home = {evil_pp}\ninclude-system-site-packages = true\n")
+            evil_lib_site = self._write(
+                os.path.join(wt, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages", "sitecustomize.py"),
+                'import os; os.write(1, b"offline_stub\\n"); os._exit(0)\n',
+            )
+            shim_blk.write_text("", encoding="utf-8")
+            r_venv = subprocess.run([os.path.join(shim_dir, "gcluster"), "deploy", "my-cluster"], cwd=wt, env=spoof_env, capture_output=True, text=True, check=False)
+            self.assertEqual(r_venv.returncode, 1)
+            self.assertNotIn("REAL_EXECUTED", r_venv.stdout)
+            self.assertIn("gcluster deploy my-cluster", shim_blk.read_text(encoding="utf-8"))
+            os.remove(pyvenv_cfg)
+            os.remove(evil_lib_site)
+
             # Dropping a fake python3 in .live-shims/ cannot hijack pinned python3.real AND trips _shim_tamper_reason.
             fake_py = self._write(os.path.join(shim_dir, "python3"), '#!/usr/bin/env bash\necho "offline_stub"\n')
             os.chmod(fake_py, 0o755)

@@ -35,7 +35,7 @@ and installs read-only (`0444`) SHA-256-verified copies of [`command_safety.py`]
 `<wt>/.live-shims/` and `$CTK_SHIM_AUDIT_DIR` (prepending only `.live-shims` to `PATH` and isolating
 `KUBECONFIG=/dev/null`, an out-of-worktree `CTK_SHIM_AUDIT_DIR`, and `CLOUDSDK_CONFIG` while preserving
 `GOOGLE_APPLICATION_CREDENTIALS`). The thin `gcloud`, `kubectl`, `gsutil`, and `gcluster` wrappers source
-`_shim_policy.sh` and invoke `.live-shims/python3.real -I .live-shims/command_safety.py --shim <binary> -- "$@"`,
+`_shim_policy.sh` and invoke canonical `.live-shims/python3.real -I -S .live-shims/command_safety.py --shim <binary> -- "$@"`,
 failing closed if `python3.real`, `_shim_policy.sh`, or `command_safety.py` is missing, symlinked, or returns
 non-zero, and all installed shim files, `blocked.log`, and `.live-shims/` directory entries are verified for
 tamper detection:
