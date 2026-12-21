@@ -611,9 +611,9 @@ python-dateutil==4.0.0 \
 python-debouncer==0.1.5 \
     --hash=sha256:ad4bc0229334f12cf0268a55c76ea98cb89a28f933c12fb556f92623e0c72b04 \
     --hash=sha256:d92bef943f169f93b5be79bc5c71e315f155ec7090e95c02a14c420ebdd4765d
-python-dotenv==1.1.0 \
-    --hash=sha256:41f90bc6f5f177fb41f53e87666db362025010eb28f60a01c9143bfa33a2b2d5 \
-    --hash=sha256:d7c01d9e2293916c18baf562d95698754b0dbbb5e74d457c45d4f6561fb9d55d
+python-dotenv==1.2.4 \
+    --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
+    --hash=sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
 python-immutable==1.2.2 \
     --hash=sha256:33236c8082ee103f43ac3a95842742ae406c5faf3cb0c29ed98b2f34d922318c \
     --hash=sha256:52e701a4c2feb3b9013bcb412a731236fd6e402279de01b4df43ec6cba01815a

@@ -43,7 +43,7 @@ UV_TMPDIR="$(mktemp -d)"
 trap 'rm -rf "${UV_TMPDIR}"' EXIT
 curl -fsSL -o "${UV_TMPDIR}/${UV_ARCHIVE}" \
 	"https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${UV_ARCHIVE}"
-echo "${UV_SHA256}  ${UV_TMPDIR}/${UV_ARCHIVE}" | sha256sum --check --status
+echo "${UV_SHA256}  ${UV_TMPDIR}/${UV_ARCHIVE}" | sha256sum --check --status || exit 1
 tar -xzf "${UV_TMPDIR}/${UV_ARCHIVE}" -C "${UV_TMPDIR}" --strip-components=1
 export PATH="${UV_TMPDIR}:${PATH}"
 
