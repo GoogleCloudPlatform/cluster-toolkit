@@ -120,7 +120,7 @@ and workload scheduling configurations like workload name, queue, nodes, and res
 		if cmd.Flags().Changed("pathways-run-sps-workload") && pathways.RunSPSWorkload == "" {
 			return fmt.Errorf("--pathways-run-sps-workload cannot be empty")
 		}
-		if err := validateWorkloadNameLength(workloadName, isPathwaysJob); err != nil {
+		if err := validateWorkloadName(workloadName, isPathwaysJob); err != nil {
 			return err
 		}
 		if err := validateNonNegativeInt32("--restarts", restarts); err != nil {
@@ -453,18 +453,16 @@ func isSPSTerminalRun() bool {
 	return pathways.RunSPSWorkload != "" && imageName == "" && baseImage == "" && buildContext == ""
 }
 
-func validateWorkloadNameLength(name string, isPathways bool) error {
+func validateWorkloadName(name string, isPathways bool) error {
 	if isPathways {
 		if len(name) > maxPathwaysWorkloadNameLen {
 			return fmt.Errorf("workload name cannot exceed %d characters for Pathways jobs: JobSet sets the label jobset.sigs.k8s.io/coordinator=%s%s%s (the name twice plus %q), and label values are limited to %d characters. The provided name %q has %d characters",
 				maxPathwaysWorkloadNameLen, name, pathwaysCoordinatorSuffix, name, pathwaysCoordinatorSuffix, maxLabelValueLen, name, len(name))
 		}
-		return nil
-	}
-	if len(name) > maxWorkloadNameLen {
+	} else if len(name) > maxWorkloadNameLen {
 		return fmt.Errorf("workload name cannot exceed %d characters due to Kubernetes/GCE resource name limits. The provided name %q has %d characters", maxWorkloadNameLen, name, len(name))
 	}
-	return nil
+	return k8s.ValidateWorkloadName(name)
 }
 
 func validatePathwaysFlags(cmd *cobra.Command) error {

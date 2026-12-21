@@ -668,6 +668,8 @@ class ClusterPostApplyTests(unittest.TestCase):
         # A deploy that failed early never recorded a controller node.
         info = _cluster_info("um")
         info.cluster.controller_node = None
+        # No project to derive the controller's account from.
+        info.cluster.project_id = None
         info._sweep_orphaned_compute_nodes = mock.MagicMock()
         destroyed = mock.MagicMock(status="t", cloud_state="dm")
         with mock.patch.object(utils, "run_gcluster"), \

@@ -708,6 +708,8 @@ func TestCheckAndInstallKueue_VersionNormalization(t *testing.T) {
 				}, nil
 			},
 		}
+		pinTestManifestBody(o, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mock-manifest\n",
+			"https://github.com/kubernetes-sigs/kueue/releases/download/v0.17.1/manifests.yaml")
 		o.KubeClient = &k8stest.MockKubeClient{
 			Objects: map[string][]unstructured.Unstructured{
 				"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")},
@@ -1200,7 +1202,7 @@ func TestAirGapAndSafeReinstall_DownloadBeforeDelete(t *testing.T) {
 				},
 			}
 		})
-		_, err := orc.downloadManifests("https://github.com/kubernetes-sigs/kueue/releases/download/v0.15.2/manifests.yaml")
+		_, err := orc.downloadManifests(DefaultKueueManifestURL)
 		if err == nil || !strings.Contains(err.Error(), shell.AirGappedEnvVar) {
 			t.Fatalf("downloadManifests(air-gapped) error = %v, want %s fast-fail", err, shell.AirGappedEnvVar)
 		}
@@ -1289,6 +1291,7 @@ func assertInvalidManifestBodiesAbortBeforeDelete(t *testing.T, orc *Client, del
 			wantSubstr: "manifest stream is empty",
 		},
 	} {
+		pinTestManifestBody(orc, tc.body, DefaultKueueManifestURL)
 		orc.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				return &http.Response{
@@ -1316,11 +1319,13 @@ func assertUnwritableHomeAbortsBeforeDelete(t *testing.T, orc *Client, deleteCal
 	}
 	t.Setenv("HOME", blockedHome)
 	t.Setenv("USERPROFILE", blockedHome)
+	const unwritableBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
+	pinTestManifestBody(orc, unwritableBody, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{
 		GetFunc: func(string) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n")),
+				Body:       io.NopCloser(strings.NewReader(unwritableBody)),
 			}, nil
 		},
 	}
@@ -1415,12 +1420,14 @@ func assertHappyPathKueueReinstallOrder(t *testing.T) {
 				"endpointslices": {testEndpointSliceObject("kueue-system", "kueue-webhook-service", true, "10.0.0.1")},
 			},
 		}
+		const happyBody = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n"
+		pinTestManifestBody(o, happyBody, DefaultKueueManifestURL)
 		o.HTTPClient = &k8stest.MockHTTPClient{
 			GetFunc: func(string) (*http.Response, error) {
 				events = append(events, "download")
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kueue-system\n")),
+					Body:       io.NopCloser(strings.NewReader(happyBody)),
 				}, nil
 			},
 		}
@@ -1788,6 +1795,7 @@ func TestKueueTolerationsAndWebhookPerms(t *testing.T) {
 
 	orc := newMockedTestClient(k8stest.NewMockExecutor(nil))
 	orc.KubeContext = "gke_p_us-central1_c"
+	pinTestManifestBody(orc, raw, DefaultKueueManifestURL)
 	orc.HTTPClient = &k8stest.MockHTTPClient{GetFunc: func(string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,

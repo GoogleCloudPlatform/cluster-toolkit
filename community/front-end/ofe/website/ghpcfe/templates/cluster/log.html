@@ -66,9 +66,12 @@ window.onload=function(event) {
     {{ object.get_status_display }}
   </p>
 
-  <p>
-    <a href="{% url 'backend-sync-cluster' object.id %}">Sync Cluster</a> to get most recent logs.
-  </p>
+  <div class="mb-3">
+    <form method="post" action="{% url 'backend-sync-cluster' object.id %}" class="d-inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-link p-0 align-baseline">Sync Cluster</button>
+    </form> to get most recent logs.
+  </div>
 
   <hr>
     {% for logfile in log_files %}

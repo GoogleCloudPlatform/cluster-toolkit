@@ -196,6 +196,9 @@ func (o *Orchestrator) resolveWorkloadTemplateName() string {
 }
 
 func (o *Orchestrator) validateSubmitLocalPreflight(sm *StorageManager, job orchestrator.JobDefinition) error {
+	if err := ValidateWorkloadName(job.WorkloadName); err != nil {
+		return err
+	}
 	if err := orchestrator.ValidateK8sSubmitJob(job); err != nil {
 		return err
 	}

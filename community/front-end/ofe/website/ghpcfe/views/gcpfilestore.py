@@ -26,6 +26,8 @@ from ..models import (
 )
 from ..forms import FilestoreForm
 from ..permissions import SuperUserRequiredMixin
+from .asyncview import BackendAsyncView
+from .filesystems import BackendCreateFilesystem, BackendUpdateFilesystem
 
 
 # detail views
@@ -53,9 +55,7 @@ class GCPFilestoreFilesystemUpdateView(SuperUserRequiredMixin, UpdateView):
     form_class = FilestoreForm
 
     def get_success_url(self):
-        return reverse(
-            "backend-filesystem-update-files", kwargs={"pk": self.object.pk}
-        )
+        return reverse("fs-detail", kwargs={"pk": self.object.pk})
 
     def get_initial(self):
         return {"share_name": self.get_object().exports.first().export_name}
@@ -70,6 +70,12 @@ class GCPFilestoreFilesystemUpdateView(SuperUserRequiredMixin, UpdateView):
         export.export_name = form.cleaned_data["share_name"]
         export.save()
 
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Update Filestore TF Vars",
+            BackendUpdateFilesystem().cmd,
+            self.object,
+        )
         return HttpResponseRedirect(self.get_success_url())
 
     def get_context_data(self, **kwargs):
@@ -115,10 +121,13 @@ class GCPFilestoreFilesystemCreateView(SuperUserRequiredMixin, generic.CreateVie
             export_name=form.cleaned_data["share_name"],
         )
         export.save()
+        BackendAsyncView.start_background_task(
+            self.request.user,
+            "Create Filestore",
+            BackendCreateFilesystem().cmd,
+            self.object,
+        )
         return HttpResponseRedirect(self.get_success_url())
 
     def get_success_url(self):
-        # Redirect to backend view that creates cluster files
-        return reverse(
-            "backend-filesystem-create-files", kwargs={"pk": self.object.pk}
-        )
+        return reverse("fs-detail", kwargs={"pk": self.object.pk})

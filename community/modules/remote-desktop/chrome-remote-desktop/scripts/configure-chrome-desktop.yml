@@ -16,6 +16,8 @@
 - name: Ensure Desktop OS and Chrome Remote Desktop is installed
   hosts: localhost
   become: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
   module_defaults:
     ansible.builtin.apt:
       update_cache: true
@@ -54,8 +56,6 @@
         ansible.builtin.apt:
           deb: "{{ crd_download_dir.path }}/chrome-remote-desktop_current_amd64.deb"
           lock_timeout: 300
-        environment:
-          DEBIAN_FRONTEND: noninteractive
         register: apt_result
         retries: 2
         delay: 30
@@ -76,8 +76,6 @@
         ansible.builtin.apt:
           deb: "{{ crd_download_dir.path }}/chrome-remote-desktop_157.0.8103.19_amd64.deb"
           lock_timeout: 300
-        environment:
-          DEBIAN_FRONTEND: noninteractive
         register: apt_fallback_result
         retries: 10
         delay: 30

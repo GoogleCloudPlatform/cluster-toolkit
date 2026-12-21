@@ -514,7 +514,8 @@ echo ""
 #       This might be needed to remove the PubSub subscriptions.
 
 # Best-effort cleanup of dynamically created per-cluster C2 Pub/Sub topics
-# (<deployment>-cmd-cluster_*) and subscriptions (<deployment>-cluster_*).
+# (<deployment>-cmd-cluster_*, <deployment>-resp-cluster_*) and subscriptions
+# (<deployment>-cluster_*, <deployment>-c2resp-cluster_*).
 cleanup_c2_pubsub_resources() {
 	local project=${1}
 	local dname=${2}
@@ -526,14 +527,14 @@ cleanup_c2_pubsub_resources() {
 		[[ -z ${sub} ]] && continue
 		gcloud pubsub subscriptions delete "${sub}" --project="${project}" --quiet >/dev/null 2>&1 || true
 	done < <(gcloud pubsub subscriptions list --project="${project}" \
-		--filter="name~'/subscriptions/${dname}-cluster_[0-9]+$'" \
+		--filter="name~'/subscriptions/${dname}-(c2resp-)?cluster_[0-9]+$'" \
 		--format='value(name)' 2>/dev/null || true)
 
 	while IFS= read -r topic; do
 		[[ -z ${topic} ]] && continue
 		gcloud pubsub topics delete "${topic}" --project="${project}" --quiet >/dev/null 2>&1 || true
 	done < <(gcloud pubsub topics list --project="${project}" \
-		--filter="name~'/topics/${dname}-cmd-cluster_[0-9]+$'" \
+		--filter="name~'/topics/${dname}-(cmd|resp)-cluster_[0-9]+$'" \
 		--format='value(name)' 2>/dev/null || true)
 }
 

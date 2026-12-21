@@ -235,6 +235,9 @@ func (g *GKEOrchestrator) pinTelemetryAndValidate(job *orchestrator.JobDefinitio
 // CPU/memory request bounds, Tier-3 flag compatibility when GCLUSTER_DISABLE_JOBSET is set, mount syntax,
 // ML Diagnostics flags, Pathways image resolution, and custom template parsing.
 func (g *GKEOrchestrator) validateSubmitLocalPreflight(sm *k8s.StorageManager, job orchestrator.JobDefinition) error {
+	if err := k8s.ValidateWorkloadName(job.WorkloadName); err != nil {
+		return err
+	}
 	if err := validateGKETPUNumNodes(job); err != nil {
 		return err
 	}

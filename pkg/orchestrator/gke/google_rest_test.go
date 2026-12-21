@@ -761,3 +761,63 @@ func TestFormatInProcessFallbackCause_TypedUnwrap(t *testing.T) {
 		t.Errorf("formatInProcessFallbackCause(huge) len=%d suffix=%q, want truncated <= 4200 bytes", len(got), got[max(0, len(got)-20):])
 	}
 }
+
+func TestValidateEndpointOverrideURL(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		raw     string
+		wantErr bool
+	}{
+		{"", false},
+		{"   ", false},
+		{"https://compute.googleapis.com/compute/v1/", false},
+		{"HTTPS://container.example.com/v1", false},
+		{"http://127.0.0.1:43210", false},
+		{"http://127.0.0.1:43210/compute/v1/", false},
+		{"http://127.0.0.2:8080/compute/v1/", false},
+		{"http://[::1]:8080/v1", false},
+		{"http://localhost:8080/compute/v1", false},
+		{"http://LOCALHOST:8080", false},
+		{"https://user:pass@compute.googleapis.com/compute/v1/", true},
+		{"http://user@127.0.0.1:8080/compute/v1/", true},
+		{"http://compute.example.com/compute/v1/", true},
+		{"http://169.254.169.254/", true},
+		{"http://127.0.0.1.evil.com/", true},
+		{"http://10.0.0.1:8080/", true},
+		{"https://:443/v1", true},
+		{"ftp://compute.example.com/v1", true},
+		{"://bad", true},
+	}
+	for _, tc := range tests {
+		err := validateEndpointOverrideURL(tc.raw, "CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE")
+		if (err != nil) != tc.wantErr {
+			t.Errorf("validateEndpointOverrideURL(%q) err = %v, wantErr %v", tc.raw, err, tc.wantErr)
+		}
+	}
+}
+
+func TestGoogleRESTClient_RejectsNonLoopbackHTTPFailClosed(t *testing.T) {
+	t.Parallel()
+	cfgDir := t.TempDir()
+	client := &googleRESTClient{
+		getenv: func(k string) string {
+			switch k {
+			case "CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE":
+				return "http://compute.example.com/compute/v1/"
+			case "CLOUDSDK_CORE_ACCOUNT":
+				// Even when a gcloud-fallback bypass env var is set, insecure HTTP must fail closed.
+				return "user@example.com"
+			default:
+				return ""
+			}
+		},
+		gcloudConfigDir: func() string { return cfgDir },
+	}
+	_, _, err := client.clientAndEndpointFor(computeRESTSpec)
+	if err == nil {
+		t.Fatal("clientAndEndpointFor(http://compute.example.com) err = nil, want error")
+	}
+	if errors.Is(err, errGKEAPIFallbackToGCloud) {
+		t.Errorf("insecure HTTP endpoint override must fail closed, not fall back to gcloud: %v", err)
+	}
+}

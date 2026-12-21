@@ -17,6 +17,8 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,7 +45,31 @@ import (
 )
 
 // Keep in sync with the jobset.version default in modules/management/kubectl-apply/variables.tf (no 'v' prefix there).
-const defaultJobSetVersion = "v0.12.0"
+// Update defaultJobSetManifestSHA256 whenever bumping defaultJobSetVersion (unit tests override ManifestSHA256).
+const (
+	defaultJobSetVersion        = "v0.12.0"
+	defaultJobSetManifestSHA256 = "a41aaf12dd0b7b0a3d626b8d6107f32c3dc889d7e7830adc46b8cdb77a8963bb"
+	maxManifestDownloadBytes    = 10 << 20 // 10 MiB
+	maxManifestRedirects        = 10
+)
+
+// DefaultJobSetManifestURL is the pinned release manifest URL for defaultJobSetVersion.
+const DefaultJobSetManifestURL = "https://github.com/kubernetes-sigs/jobset/releases/download/" + defaultJobSetVersion + "/manifests.yaml"
+
+// DefaultKueueManifestURL is the pinned release manifest URL for DefaultKueueVersion.
+const DefaultKueueManifestURL = "https://github.com/kubernetes-sigs/kueue/releases/download/" + DefaultKueueVersion + "/manifests.yaml"
+
+var (
+	pinnedManifestSHA256 = map[string]string{
+		DefaultJobSetManifestURL: defaultJobSetManifestSHA256,
+		DefaultKueueManifestURL:  defaultKueueManifestSHA256,
+	}
+	allowedManifestHosts = map[string]bool{
+		"github.com":                           true,
+		"objects.githubusercontent.com":        true,
+		"release-assets.githubusercontent.com": true,
+	}
+)
 
 const (
 	jobSetNamespace             = "jobset-system"
@@ -112,7 +138,7 @@ func (c *Client) InstallJobSet() error {
 		return fmt.Errorf("JobSet is not installed and cannot be downloaded %s; pre-install JobSet %s on the cluster first", c.airGapReason(), defaultJobSetVersion)
 	}
 	logging.Info("Installing JobSet %s cluster-wide in namespace %s...", defaultJobSetVersion, jobSetNamespace)
-	if err := c.installJobSetCRD(fmt.Sprintf("https://github.com/kubernetes-sigs/jobset/releases/download/%s/manifests.yaml", defaultJobSetVersion)); err != nil {
+	if err := c.installJobSetCRD(DefaultJobSetManifestURL); err != nil {
 		return fmt.Errorf("failed to install JobSet: %w", err)
 	}
 	logging.Info("JobSet %s is installed.", defaultJobSetVersion)
@@ -449,10 +475,42 @@ func (c *Client) missingPermissions(checks []permissionCheck) []string {
 	return missing
 }
 
+func validateManifestDownloadURL(u *url.URL) error {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return fmt.Errorf("manifest download URL must use https without userinfo")
+	}
+	if !allowedManifestHosts[strings.ToLower(u.Host)] {
+		return fmt.Errorf("manifest download host %q is not in the allowlist", u.Host)
+	}
+	return nil
+}
+
+func manifestCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxManifestRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxManifestRedirects)
+	}
+	return validateManifestDownloadURL(req.URL)
+}
+
+func (c *Client) expectedManifestSHA256(rawURL string) (string, error) {
+	raw, ok := c.ManifestSHA256[rawURL]
+	if !ok {
+		raw = pinnedManifestSHA256[rawURL]
+	}
+	expected := strings.ToLower(strings.TrimSpace(raw))
+	if expected == "" {
+		return "", fmt.Errorf("no pinned SHA-256 digest configured for manifest URL %q; pre-install custom controller versions on the cluster", rawURL)
+	}
+	return expected, nil
+}
+
 func (c *Client) getHTTPClient() HTTPClient {
 	c.httpOnce.Do(func() {
 		if c.HTTPClient == nil {
-			c.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+			c.HTTPClient = &http.Client{
+				Timeout:       30 * time.Second,
+				CheckRedirect: manifestCheckRedirect,
+			}
 		}
 	})
 	return c.HTTPClient
@@ -462,6 +520,18 @@ func (c *Client) downloadManifests(rawURL string) ([]byte, error) {
 	if c.isOfflineForAddons() {
 		return nil, fmt.Errorf("cannot download %s %s; pre-install the controller manifests on the cluster first", rawURL, c.airGapReason())
 	}
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid manifest URL %q: %w", rawURL, err)
+	}
+	if err := validateManifestDownloadURL(parsedURL); err != nil {
+		return nil, fmt.Errorf("rejected manifest URL %q: %w", rawURL, err)
+	}
+	expectedSHA256, err := c.expectedManifestSHA256(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
 	logging.Info("Downloading manifests from %s", rawURL)
 	resp, err := c.getHTTPClient().Get(rawURL)
 	if err != nil {
@@ -473,9 +543,16 @@ func (c *Client) downloadManifests(rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to download manifests: received status code %d", resp.StatusCode)
 	}
 
-	manifestBytes, err := io.ReadAll(resp.Body)
+	manifestBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestDownloadBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifests: %w", err)
+	}
+	if int64(len(manifestBytes)) > maxManifestDownloadBytes {
+		return nil, fmt.Errorf("manifest download from %s exceeded maximum allowed size of %d bytes", rawURL, maxManifestDownloadBytes)
+	}
+	sum := sha256.Sum256(manifestBytes)
+	if gotSHA256 := hex.EncodeToString(sum[:]); gotSHA256 != expectedSHA256 {
+		return nil, fmt.Errorf("manifest SHA-256 mismatch for %s: got %s, want %s", rawURL, gotSHA256, expectedSHA256)
 	}
 	return manifestBytes, nil
 }
@@ -681,11 +758,8 @@ func writeGeneratedManifest(manifests []byte, filename string) (string, error) {
 		return "", err
 	}
 	filePath := filepath.Join(stateDir, filename)
-	if err := os.WriteFile(filePath, manifests, 0600); err != nil {
+	if err := writePrivateOutputFile(filePath, manifests); err != nil {
 		return "", fmt.Errorf("failed to write manifests to %s: %w", filePath, err)
-	}
-	if err := os.Chmod(filePath, 0600); err != nil {
-		return "", fmt.Errorf("failed to set permissions on %s: %w", filePath, err)
 	}
 	logging.Info("Manifests saved to %s", filePath)
 	return filePath, nil

@@ -393,7 +393,7 @@ class ClusterInfo:
                         "server_bucket": self.config["server"]["gcs_bucket"],
                         "cluster": self.cluster,
                         "spack_dir": self.cluster.spackdir,
-                        "fec2_topic": c2.get_topic_path(),
+                        "fec2_topic": c2.get_topic_path(self.cluster.id),
                         "use_containers": self.use_containers,
                         "fec2_subscription": c2.get_cluster_subscription_path(
                             self.cluster.id
@@ -496,10 +496,9 @@ class ClusterInfo:
         return [model_from_tf(instance) for instance in tf_nodes]
 
     def _get_service_accounts(self, tf_state):
-        # TODO:  Once we're creating service accounts, can pull them from those
-        # resources At the moment, pull from controller & login instances. This
-        # misses "compute" nodes, but they're going to just be the same as
-        # controller & login until we start setting them.
+        # Extract controller and login/compute service account emails from
+        # Terraform state (falling back to the hpc_login_service_account
+        # resource when num_login_nodes == 0).
         service_accounts = {}
 
         controller_filters = {
@@ -885,6 +884,19 @@ class ClusterInfo:
                 for ln in self.cluster.login_nodes.all()
                 if getattr(ln, "service_account", None)
             ]
+            # Fall back to deterministic SA emails when node rows are absent
+            # (e.g. num_login_nodes == 0 or partial apply).
+            if self.cluster.cloud_id and self.cluster.project_id:
+                if not controller_sa:
+                    controller_sa = (
+                        f"{self.cluster.cloud_id}-sa@"
+                        f"{self.cluster.project_id}.iam.gserviceaccount.com"
+                    )
+                if not login_sas:
+                    login_sas.append(
+                        f"{self.cluster.cloud_id}-lsa@"
+                        f"{self.cluster.project_id}.iam.gserviceaccount.com"
+                    )
 
             if self.cluster.controller_node:
                 self.cluster.controller_node.delete()
@@ -911,9 +923,20 @@ class ClusterInfo:
         # them must not mark the cluster failed again.
         try:
             bucket = self.config["server"]["gcs_bucket"]
-            for sa in {sa for sa in [controller_sa, *login_sas] if sa}:
+            cond_prefix = f"cluster-{self.cluster.id}-"
+            sa_emails = {sa for sa in [controller_sa, *login_sas] if sa}
+            if sa_emails:
+                for sa in sorted(sa_emails):
+                    cloud_info.gcs_remove_bucket_acl(
+                        bucket,
+                        f"serviceAccount:{sa}",
+                        condition_title_prefix=cond_prefix,
+                    )
+            else:
                 cloud_info.gcs_remove_bucket_acl(
-                    bucket, f"serviceAccount:{sa}")
+                    bucket,
+                    condition_title_prefix=cond_prefix,
+                )
         except Exception as err:  # pylint: disable=broad-except
             logger.warning("Could not remove the control bucket access of"
                            " cluster %s: %s", self.cluster.id, err)
