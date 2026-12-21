@@ -1581,8 +1581,6 @@ def retry_exception(exc) -> bool:
     if not isinstance(exc, HttpError) and _is_ephemeral_port_exhaustion(exc):
         return True
     status = _http_status(exc)
-    if status in (400, 404, 409):
-        return False
     msg = str(exc)
     msg_lower = msg.lower()
     # Do not retry GCE capacity stockouts on HTTP 503; let callers handle them

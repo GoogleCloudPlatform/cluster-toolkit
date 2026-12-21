@@ -396,6 +396,7 @@ def test_setup_controller_systemd_and_nfsd_ordering(is_primary, tmp_path):
          patch.object(setup, "setup_key"), \
          patch.object(setup, "run_custom_scripts"), \
          patch.object(setup, "check_slurmdbd_ready"), \
+         patch.object(setup, "widen_event_cluster_nodes"), \
          patch.object(setup, "setup_slurm_health_check_service"), \
          patch.object(setup, "configure_controller_systemd_units", side_effect=lambda: events.append("systemd")), \
          patch.object(setup, "configure_nfs_mountd_port", side_effect=lambda: events.append("mountd")), \
