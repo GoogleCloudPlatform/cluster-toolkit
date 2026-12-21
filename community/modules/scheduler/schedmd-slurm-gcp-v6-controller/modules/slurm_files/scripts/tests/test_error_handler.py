@@ -12,8 +12,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import httplib2
 import pytest
-from error_handler import classify_gcp_error, Action
+from googleapiclient.errors import HttpError  # type: ignore
+
+from error_handler import classify_gcp_error, extract_gcp_error, Action
+
+
+def _http_error(errors: str) -> HttpError:
+    """A 403 HttpError with message "Too many requests" and the given JSON list of errors."""
+    body = '{"error": {"code": 403, "message": "Too many requests", "errors": %s}}' % errors
+    return HttpError(httplib2.Response({"status": "403", "content-type": "application/json"}), body.encode())
+
+
+@pytest.mark.parametrize("exc, expected", [
+    # not an API error: the text is both reason and details
+    (RuntimeError("createInstances operation failed"), ("createInstances operation failed",) * 2),
+    # the reasons of error_details go in front, a repeated reason is used once
+    (
+        _http_error('[{"reason": "rateLimitExceeded", "message": "a"}, {"reason": "rateLimitExceeded", "message": "b"}]'),
+        ("rateLimitExceeded: Too many requests", "a; b"),
+    ),
+    # no error_details: the message is both reason and details
+    (_http_error("[]"), ("Too many requests", "Too many requests")),
+])
+def test_extract_gcp_error(exc, expected):
+    assert extract_gcp_error(exc) == expected
+
+
+@pytest.mark.parametrize("error_code, expected_comment", [
+    ("ZONE_RESOURCE_POOL_EXHAUSTED", "GCP Capacity Exhausted: msg"),
+    ("rateLimitExceeded: Too many requests", "GCP Rate Limit Exceeded: msg"),
+])
+def test_classify_gcp_error_comment(error_code, expected_comment):
+    assert classify_gcp_error(error_code, "msg") == (Action.REQUEUE, expected_comment)
 
 class TestErrorHandler:
     @pytest.mark.parametrize("error_code, error_msg, expected_action", [
@@ -24,7 +56,6 @@ class TestErrorHandler:
         ("RESOURCE_EXHAUSTED", "Resource exhausted", Action.REQUEUE),
         ("RATE_LIMIT_EXCEEDED", "rateLimitExceeded", Action.REQUEUE),
         ("rateLimitExceeded: Too many requests", "Too many requests", Action.REQUEUE),
-        ("Too many requests", "<HttpError 403 returned \"Too many requests\". Details: \"[{'reason': 'rateLimitExceeded'}]\">", Action.REQUEUE),
         ("Rate Limit Exceeded", "HttpError 403 Rate Limit Exceeded", Action.REQUEUE),
         (
             "VM_MIN_COUNT_NOT_REACHED+RESOURCE_ALREADY_EXISTS",
@@ -34,6 +65,7 @@ class TestErrorHandler:
         
         # Message fallback match -> REQUEUE
         ("random_code", "we do not have sufficient capacity for this instance type", Action.REQUEUE),
+        ("The zone does not have sufficient capacity", "", Action.REQUEUE),
 
         # Non-capacity errors -> IGNORE
         ("invalidParameter", "Invalid value for field 'resource.networkInterfaces[0].network'", Action.IGNORE),

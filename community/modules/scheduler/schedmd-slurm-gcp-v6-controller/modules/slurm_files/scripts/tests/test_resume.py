@@ -12,14 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Optional
+from typing import Any, Optional, cast
 
+import json
 import os
 import pytest
 import unittest.mock
 import unittest
 import tempfile
 import uuid
+
+import httplib2
+from googleapiclient.errors import HttpError  # type: ignore
 
 from common import SOME_TS, TstCfg, TstNodeset, TstPartition # needed to import util
 import util
@@ -448,9 +452,6 @@ def test_resume_mig_nodes_exception_handling(mock_compute_prop, mock_handle_fail
 @unittest.mock.patch.object(util.Lookup, "compute", new_callable=unittest.mock.PropertyMock)
 def test_resume_mig_nodes_rate_limit_is_requeued(mock_compute_prop, mock_handle_failure):
   """A structured rateLimitExceeded error on createInstances requeues, like on the bulkInsert path."""
-  import httplib2
-  from googleapiclient.errors import HttpError  # type: ignore
-
   cfg = TstCfg(
       slurm_cluster_name="c",
       provisioning_engine="MIG",
@@ -473,7 +474,9 @@ def test_resume_mig_nodes_rate_limit_is_requeued(mock_compute_prop, mock_handle_
 
   mock_handle_failure.assert_called_once()
   assert mock_handle_failure.call_args.args[0] == ["c-n-0", "c-n-1"]
+  assert mock_handle_failure.call_args.args[1] == "GCP Error: rateLimitExceeded: Too many requests"
   assert mock_handle_failure.call_args.args[3] == error_handler.Action.REQUEUE
+  assert mock_handle_failure.call_args.args[4] == "GCP Rate Limit Exceeded: Too many requests"
 
 
 @unittest.mock.patch("resume.ensure_execute")
@@ -2983,10 +2986,29 @@ def test_group_nodes_bulk_exclusive_guards_prevent_coalescing(guard_kind):
     assert got["c-n:job77:0"].is_job_request is True
 
 
+def test_requires_exclusive_job_group_coalesces_dws_flex_without_job_duration():
+    """A single-node job on a DWS Flex bulkInsert nodeset is coalesced when use_job_duration is off."""
+    ns = TstNodeset(
+        nodeset_name="n",
+        dws_flex=util.NSDict(enabled=True, use_bulk_insert=True, use_job_duration=False),
+    )
+    cfg = TstCfg(
+        slurm_cluster_name="c",
+        nodeset={"n": ns},
+        partitions={"compute": TstPartition(partition_name="compute", partition_nodeset=["n"])},
+    )
+    lkp = util.Lookup(cfg)
+    job = ResumeJobData(job_id=77, partition="compute", nodes_alloc=["c-n-0"])
+
+    with unittest.mock.patch.object(lkp, "is_node_mig", return_value=False), \
+         unittest.mock.patch.object(lkp, "is_tpu_node", return_value=False), \
+         unittest.mock.patch.object(lkp, "is_flex_node", return_value=False):
+        assert resume._requires_exclusive_job_group(job, lkp) is False
+
+
 def test_handle_resume_failure_batches_multi_task_array_backoff_via_squeue():
     """Verifies handle_resume_failure queries comma-separated job IDs via squeue --jobs --json
     (scontrol show job takes a single job id) and assigns identical StartTime backoff across array tasks."""
-    import json
     cfg = TstCfg(slurm_cluster_name="c", slurm_bin_dir="/usr/local/bin")
     lkp = util.Lookup(cfg)
     resume_data = ResumeData(
@@ -3044,8 +3066,6 @@ def test_handle_resume_failure_batches_multi_task_array_backoff_via_squeue():
 def test_handle_resume_failure_filters_expanded_array_siblings():
     """When squeue --jobs expands unallocated sibling tasks while another target job is still
     CONFIGURING, handle_resume_failure ignores siblings and keeps polling until all targets are PENDING."""
-    import json
-
     cfg = TstCfg(slurm_cluster_name="c", slurm_bin_dir="/usr/local/bin")
     lkp = util.Lookup(cfg)
     resume_data = ResumeData(
@@ -3121,52 +3141,68 @@ def test_handle_resume_failure_filters_expanded_array_siblings():
     assert not any("18949" in c for c in backoff_cmds)
 
 
-def test_handle_bulk_insert_op_real_gce_rollback_payload_requeues_rolled_back_nodes():
-    """Payload shape of a GCE bulkInsert rollback: createdVmCount == deletedVmCount == 7
-    with RESOURCE_ALREADY_EXISTS on node -7 must immediately REQUEUE rolled-back nodes 0..6."""
-    op = {
+def test_handle_resume_failure_splits_job_updates_into_batches():
+    """Job ids are passed to scontrol in batches of JOB_BATCH_SIZE."""
+    lkp = util.Lookup(TstCfg(slurm_cluster_name="c", slurm_bin_dir="/usr/local/bin"))
+    nodes = ["c-n-0", "c-n-1", "c-n-2"]
+    resume_data = ResumeData(
+        jobs=[ResumeJobData(job_id=10 + i, partition="compute", nodes_alloc=[n]) for i, n in enumerate(nodes)]
+    )
+
+    with unittest.mock.patch("resume.lookup", return_value=lkp), \
+         unittest.mock.patch("resume.run") as mock_run, \
+         unittest.mock.patch.object(resume, "JOB_BATCH_SIZE", 2):
+        resume.handle_resume_failure(nodes, "bad template", resume_data, error_handler.Action.IGNORE, "bad template")
+
+    comment_cmds = [c.args[0] for c in mock_run.call_args_list if "admincomment=" in c.args[0]]
+    assert len(comment_cmds) == 2
+    assert "update jobid=10,11 admincomment=" in comment_cmds[0]
+    assert "update jobid=12 admincomment=" in comment_cmds[1]
+
+
+def _make_bulk_op(errors: list[tuple[str, str]], target: int, created: int, deleted: int = 0) -> dict:
+    """A DONE bulkInsert operation with the given (code, message) errors and VM counts."""
+    return {
         "name": "op-bulk-1",
         "operationType": "bulkInsert",
         "status": "DONE",
-        "operationGroupId": "gid-rollback",
-        "httpErrorStatusCode": 409,
-        "error": {
-            "errors": [
-                {
-                    "code": "VM_MIN_COUNT_NOT_REACHED",
-                    "message": "Requested minimum count of 8 VMs could not be created.",
-                },
-                {
-                    "code": "RESOURCE_ALREADY_EXISTS",
-                    "message": "The resource 'projects/p/zones/us-central1-a/instances/c-n-7' already exists",
-                },
-            ]
-        },
+        "operationGroupId": "gid-1",
+        "error": {"errors": [{"code": code, "message": msg} for code, msg in errors]},
         "instancesBulkInsertOperationMetadata": {
             "perLocationStatus": {
                 "zones/us-central1-a": {
-                    "createdVmCount": 7,
-                    "deletedVmCount": 7,
-                    "status": "DONE",
-                    "targetVmCount": 8,
+                    "targetVmCount": target,
+                    "createdVmCount": created,
+                    "deletedVmCount": deleted,
                 }
             }
         },
     }
-    zonal_failed = [
-        {
-            "name": "op-ins-7",
-            "targetLink": "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/c-n-7",
-            "error": {
-                "errors": [
-                    {
-                        "code": "RESOURCE_ALREADY_EXISTS",
-                        "message": "The resource 'projects/p/zones/us-central1-a/instances/c-n-7' already exists",
-                    }
-                ]
-            },
-        }
-    ]
+
+
+def _make_failed_insert(node: str, code: str, msg: str) -> dict:
+    """The failed insert operation of one VM of a bulkInsert."""
+    return {
+        "name": f"op-ins-{node}",
+        "targetLink": f"https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/{node}",
+        "error": {"errors": [{"code": code, "message": msg}]},
+    }
+
+
+def test_handle_bulk_insert_op_real_gce_rollback_payload_requeues_rolled_back_nodes():
+    """Payload shape of a GCE bulkInsert rollback: createdVmCount == deletedVmCount == 7
+    with RESOURCE_ALREADY_EXISTS on node -7 must immediately REQUEUE rolled-back nodes 0..6."""
+    exists_msg = "The resource 'projects/p/zones/us-central1-a/instances/c-n-7' already exists"
+    op = _make_bulk_op(
+        [
+            ("VM_MIN_COUNT_NOT_REACHED", "Requested minimum count of 8 VMs could not be created."),
+            ("RESOURCE_ALREADY_EXISTS", exists_msg),
+        ],
+        target=8,
+        created=7,
+        deleted=7,
+    )
+    zonal_failed = [_make_failed_insert("c-n-7", "RESOURCE_ALREADY_EXISTS", exists_msg)]
     nodes = [f"c-n-{i}" for i in range(8)]
     resume_data = ResumeData(jobs=[ResumeJobData(job_id=1, partition="debug", nodes_alloc=nodes)])
 
@@ -3189,30 +3225,31 @@ def test_handle_bulk_insert_op_real_gce_rollback_payload_requeues_rolled_back_no
     mock_fail.assert_not_called()
 
 
+def test_handle_bulk_insert_op_without_per_vm_operations_handles_all_nodes():
+    """A bulkInsert that fails before any VM insert starts has no per-VM operations,
+    so all its nodes are handled with the error of the bulkInsert itself."""
+    op = _make_bulk_op([("QUOTA_EXCEEDED", "Quota 'CPUS' exceeded.")], target=2, created=0)
+    nodes = ["c-n-0", "c-n-1"]
+
+    with unittest.mock.patch("resume._get_failed_instance_inserts", return_value=[]), \
+         unittest.mock.patch("resume.util.lookup"), \
+         unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
+        resume._handle_bulk_insert_op(op, nodes, None)
+
+    mock_fail.assert_called_once_with(
+        nodes,
+        "GCP Error: QUOTA_EXCEEDED: Quota 'CPUS' exceeded.",
+        None,
+        error_handler.Action.REQUEUE,
+        "GCP Quota Exceeded: QUOTA_EXCEEDED: Quota 'CPUS' exceeded.",
+    )
+
+
 def test_handle_bulk_insert_op_partial_failure_preserves_surviving_vms():
     """With minCount=1 and a partial failure (surviving > 0), only the failed node is
     handled; created VMs must not be powered down."""
-    op = {
-        "name": "op-partial-1",
-        "operationType": "bulkInsert",
-        "status": "DONE",
-        "operationGroupId": "gid-partial",
-        "error": {
-            "errors": [{"code": "ZONE_RESOURCE_POOL_EXHAUSTED", "message": "partial stockout"}]
-        },
-        "instancesBulkInsertOperationMetadata": {
-            "perLocationStatus": {
-                "zones/us-central1-a": {"targetVmCount": 4, "createdVmCount": 3, "deletedVmCount": 0}
-            }
-        },
-    }
-    zonal_failed = [
-        {
-            "name": "op-ins-3",
-            "targetLink": "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/c-n-3",
-            "error": {"errors": [{"code": "ZONE_RESOURCE_POOL_EXHAUSTED", "message": "no stock"}]},
-        }
-    ]
+    op = _make_bulk_op([("ZONE_RESOURCE_POOL_EXHAUSTED", "partial stockout")], target=4, created=3)
+    zonal_failed = [_make_failed_insert("c-n-3", "ZONE_RESOURCE_POOL_EXHAUSTED", "no stock")]
     nodes = ["c-n-0", "c-n-1", "c-n-2", "c-n-3"]
     resume_data = ResumeData(
         jobs=[ResumeJobData(job_id=10 + i, partition="compute", nodes_alloc=[nodes[i]]) for i in range(4)]
@@ -3247,82 +3284,51 @@ def test_handle_bulk_insert_op_partial_failure_preserves_surviving_vms():
 def test_handle_bulk_insert_op_vm_min_count_rollback_preserves_root_cause_and_skips_duplicate_job(
     child_code, child_msg, expected_action, expected_comment
 ):
-    """Rollback cleanup propagates both root-cause action (including permanent IGNORE) and comment,
-    and excludes already-handled jobs from the rollback handle_resume_failure call."""
-    op = {
-        "name": "op-bulk-1",
-        "operationType": "bulkInsert",
-        "status": "DONE",
-        "operationGroupId": "gid-1",
-        "error": {
-            "errors": [
-                {
-                    "code": "VM_MIN_COUNT_NOT_REACHED",
-                    "message": "Requested minimum count of 4 VMs could not be created.",
-                }
-            ]
-        },
-        "instancesBulkInsertOperationMetadata": {
-            "perLocationStatus": {
-                "zones/us-central1-a": {"targetVmCount": 4, "createdVmCount": 3, "deletedVmCount": 3}
-            }
-        },
-    }
-    zonal_failed = [
-        {
-            "name": "op-ins-2",
-            "targetLink": "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/c-n-2",
-            "error": {"errors": [{"code": child_code, "message": child_msg}]},
-        }
-    ]
+    """The rolled-back nodes get the action, comment and message of the child error that caused
+    the rollback (including a permanent IGNORE), and only the jobs that are not handled yet."""
+    op = _make_bulk_op(
+        [("VM_MIN_COUNT_NOT_REACHED", "Requested minimum count of 4 VMs could not be created.")],
+        target=4,
+        created=3,
+        deleted=3,
+    )
+    zonal_failed = [_make_failed_insert("c-n-2", child_code, child_msg)]
     nodes = ["c-n-0", "c-n-1", "c-n-2", "c-n-3"]
-    resume_data = ResumeData(jobs=[ResumeJobData(job_id=42, partition="compute", nodes_alloc=nodes)])
+    failed_job = ResumeJobData(job_id=42, partition="compute", nodes_alloc=["c-n-2"])
+    rolled_back_job = ResumeJobData(job_id=43, partition="compute", nodes_alloc=["c-n-0", "c-n-1", "c-n-3"])
+    resume_data = ResumeData(jobs=[failed_job, rolled_back_job])
 
     with unittest.mock.patch("resume._get_failed_instance_inserts", return_value=zonal_failed), \
          unittest.mock.patch("resume.util.lookup"), \
          unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
         resume._handle_bulk_insert_op(op, nodes, resume_data)
 
-    assert mock_fail.call_count == 2
-    assert mock_fail.call_args_list[0].args[0] == ["c-n-2"]
-    assert mock_fail.call_args_list[0].args[2] == resume_data
-    assert mock_fail.call_args_list[0].args[3] == expected_action
-    assert mock_fail.call_args_list[0].args[4] == expected_comment
-
-    assert mock_fail.call_args_list[1].args[0] == ["c-n-0", "c-n-1", "c-n-3"]
-    assert mock_fail.call_args_list[1].args[2] == ResumeData(jobs=[])
-    assert mock_fail.call_args_list[1].args[3] == expected_action
-    assert mock_fail.call_args_list[1].args[4] == expected_comment
+    reason = f"GCP Error: {child_code}: {child_msg}"
+    assert mock_fail.call_args_list == [
+        unittest.mock.call(["c-n-2"], reason, resume_data, expected_action, expected_comment),
+        unittest.mock.call(
+            ["c-n-0", "c-n-1", "c-n-3"],
+            reason,
+            ResumeData(jobs=[rolled_back_job]),
+            expected_action,
+            expected_comment,
+        ),
+    ]
 
 
 @pytest.mark.parametrize("first,second", [("stockout", "invalid"), ("invalid", "stockout")])
 def test_handle_bulk_insert_op_rollback_mixed_child_errors_prefer_permanent(first, second):
     """With a transient and a permanent child error, the rolled-back nodes get the permanent
-    action (IGNORE) whichever child is seen first, so a broken template is not requeued in a loop."""
+    action (IGNORE) and its message whichever child is seen first, so a broken template is not
+    requeued in a loop."""
     children = {
         "stockout": ("c-n-1", "ZONE_RESOURCE_POOL_EXHAUSTED", "zone out of stock"),
         "invalid": ("c-n-2", "INVALID_FIELD_VALUE", "invalid template field"),
     }
-    op = {
-        "name": "op-bulk-1",
-        "operationType": "bulkInsert",
-        "status": "DONE",
-        "operationGroupId": "gid-1",
-        "error": {"errors": [{"code": "VM_MIN_COUNT_NOT_REACHED", "message": "minimum count not reached"}]},
-        "instancesBulkInsertOperationMetadata": {
-            "perLocationStatus": {
-                "zones/us-central1-a": {"targetVmCount": 4, "createdVmCount": 2, "deletedVmCount": 2}
-            }
-        },
-    }
-    zonal_failed = [
-        {
-            "name": f"op-ins-{node}",
-            "targetLink": f"https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/{node}",
-            "error": {"errors": [{"code": code, "message": msg}]},
-        }
-        for node, code, msg in (children[first], children[second])
-    ]
+    op = _make_bulk_op(
+        [("VM_MIN_COUNT_NOT_REACHED", "minimum count not reached")], target=4, created=2, deleted=2
+    )
+    zonal_failed = [_make_failed_insert(*children[name]) for name in (first, second)]
     nodes = ["c-n-0", "c-n-1", "c-n-2", "c-n-3"]
 
     with unittest.mock.patch("resume._get_failed_instance_inserts", return_value=zonal_failed), \
@@ -3330,11 +3336,15 @@ def test_handle_bulk_insert_op_rollback_mixed_child_errors_prefer_permanent(firs
          unittest.mock.patch("resume.handle_resume_failure") as mock_fail:
         resume._handle_bulk_insert_op(op, nodes, None)
 
-    by_nodes = {tuple(c.args[0]): c.args[3] for c in mock_fail.call_args_list}
+    by_nodes = {tuple(c.args[0]): (c.args[3], c.args[1]) for c in mock_fail.call_args_list}
+    permanent = (error_handler.Action.IGNORE, "GCP Error: INVALID_FIELD_VALUE: invalid template field")
     assert by_nodes == {
-        ("c-n-1",): error_handler.Action.REQUEUE,
-        ("c-n-2",): error_handler.Action.IGNORE,
-        ("c-n-0", "c-n-3"): error_handler.Action.IGNORE,
+        ("c-n-1",): (
+            error_handler.Action.REQUEUE,
+            "GCP Error: ZONE_RESOURCE_POOL_EXHAUSTED: zone out of stock",
+        ),
+        ("c-n-2",): permanent,
+        ("c-n-0", "c-n-3"): permanent,
     }
 
 
@@ -3391,16 +3401,16 @@ def test_get_failed_zonal_instance_inserts_uses_aip160_operation_group_filter():
 
 
 def test_resume_nodes_parallel_bulk_insert_poll_exception_logs_and_continues(caplog):
-    """If polling one bulkInsert operation raises an exception, resume_nodes logs the error
-    and continues without powering down nodes while still handling completed chunks."""
+    """If polling one bulkInsert operation raises an exception, or handling a completed one does,
+    resume_nodes logs the error and still handles the other chunks without powering down nodes."""
     cfg = TstCfg(
         slurm_cluster_name="c",
         nodeset={
-            "n1": TstNodeset(nodeset_name="n1", enable_placement=False, node_count_dynamic_max=2),
-            "n2": TstNodeset(nodeset_name="n2", enable_placement=False, node_count_dynamic_max=2),
+            name: TstNodeset(nodeset_name=name, enable_placement=False, node_count_dynamic_max=2)
+            for name in ("n1", "n2", "n3")
         },
         partitions={
-            "compute": TstPartition(partition_name="compute", partition_nodeset=["n1", "n2"]),
+            "compute": TstPartition(partition_name="compute", partition_nodeset=["n1", "n2", "n3"]),
         },
     )
     lkp = util.Lookup(cfg)
@@ -3409,34 +3419,33 @@ def test_resume_nodes_parallel_bulk_insert_poll_exception_logs_and_continues(cap
         if op["name"] == "op-1":
             raise TimeoutError("poll timeout")
         return {
-            "name": "op-2",
+            "name": op["name"],
             "operationType": "bulkInsert",
             "status": "DONE",
-            "operationGroupId": "gid-2",
+            "operationGroupId": op["operationGroupId"],
             "instancesBulkInsertOperationMetadata": {
                 "perLocationStatus": {"zones/us-central1-a": {"createdVmCount": 1}}
             },
         }
 
-    ops_by_req = {
-        "req-1": {"name": "op-1", "operationGroupId": "gid-1"},
-        "req-2": {"name": "op-2", "operationGroupId": "gid-2"},
-    }
+    ops_by_req = {f"req-{i}": {"name": f"op-{i}", "operationGroupId": f"gid-{i}"} for i in (1, 2, 3)}
 
     with unittest.mock.patch("resume.lookup", return_value=lkp), \
-         unittest.mock.patch("resume.create_instances_request", side_effect=["req-1", "req-2"]), \
+         unittest.mock.patch("resume.create_instances_request", side_effect=list(ops_by_req)), \
          unittest.mock.patch("resume.ensure_execute", side_effect=lambda req: ops_by_req[req]), \
          unittest.mock.patch("resume.wait_for_operation", side_effect=fake_wait), \
          unittest.mock.patch("resume.handle_resume_failure") as mock_fail, \
-         unittest.mock.patch("resume._handle_bulk_insert_op") as mock_handle_op:
-        resume.resume_nodes(["c-n1-0", "c-n2-0"], ResumeData(jobs=[]))
+         unittest.mock.patch(
+             "resume._handle_bulk_insert_op", side_effect=[RuntimeError("boom"), None]
+         ) as mock_handle_op:
+        resume.resume_nodes(["c-n1-0", "c-n2-0", "c-n3-0"], ResumeData(jobs=[]))
 
     mock_fail.assert_not_called()
     assert "Failed waiting on bulkInsert operation" in caplog.text
     assert "name=op-1" in caplog.text
     assert "operationGroupId=gid-1" in caplog.text
-    mock_handle_op.assert_called_once()
-    assert mock_handle_op.call_args.args[1] == ["c-n2-0"]
+    assert "Unexpected error handling bulkInsert operation" in caplog.text
+    assert [c.args[1] for c in mock_handle_op.call_args_list] == [["c-n2-0"], ["c-n3-0"]]
 
 
 def test_resume_nodes_propagates_http_error_details_reason_to_classifier():
@@ -3448,9 +3457,6 @@ def test_resume_nodes_propagates_http_error_details_reason_to_classifier():
         partitions={"compute": TstPartition(partition_name="compute", partition_nodeset=["n1"])},
     )
     lkp = util.Lookup(cfg)
-
-    import httplib2
-    from googleapiclient.errors import HttpError  # type: ignore
 
     # The message alone ("Too many requests") is not a known code; only the reason is.
     err = HttpError(
@@ -3469,14 +3475,12 @@ def test_resume_nodes_propagates_http_error_details_reason_to_classifier():
     assert mock_fail.call_args.args[0] == ["c-n1-0"]
     assert mock_fail.call_args.args[1] == "GCP Error: rateLimitExceeded: Too many requests"
     assert mock_fail.call_args.args[3] == error_handler.Action.REQUEUE
-    assert mock_fail.call_args.args[4] == "GCP Capacity Exhausted: Too many requests"
+    assert mock_fail.call_args.args[4] == "GCP Rate Limit Exceeded: Too many requests"
 
 
 def test_create_instances_request_coerces_target_shape_for_placement():
     """Compact placement policies in regional bulkInsert coerce targetShape to ANY_SINGLE_ZONE,
     while non-placement, plain future reservation, and user resourcePolicies preserve ANY."""
-    from typing import Any, cast
-
     cfg = TstCfg(
         slurm_cluster_name="c",
         project="testproj",
@@ -3516,7 +3520,7 @@ def test_create_instances_request_coerces_target_shape_for_placement():
         shape_logs = [c.args[0] for c in mock_info.call_args_list if "targetShape" in c.args[0]]
         assert shape_logs == [
             "nodeset n: using targetShape ANY_SINGLE_ZONE instead of ANY, "
-            "a compact placement policy needs a single zone"
+            "an attached placement policy needs a single zone"
         ]
         mock_info.reset_mock()
 

@@ -59,6 +59,8 @@ BULK_INSERT_LIMIT = 5000
 
 # https://cloud.google.com/compute/docs/instance-groups#types_of_managed_instance_groups
 ZONAL_MIG_SIZE_LIMIT = 1000
+# Job ids per scontrol or squeue call
+JOB_BATCH_SIZE = 1000
 
 
 @dataclass(frozen=True)
@@ -194,8 +196,9 @@ def create_instances_request(nodes: List[str], placement_group: Optional[str], e
         # rather than partially provisioning M nodes which waste budget while waiting for the rest.
         pass
     else:
-        # Static pools and non-job allocations don't require all nodes to boot simultaneously.
-        # minCount=1 allows partial fulfillment so available static nodes can still service smaller jobs.
+        # Static pools, non-job allocations and coalesced single-node jobs don't require all nodes
+        # to boot simultaneously. minCount=1 allows partial fulfillment so the nodes that did start
+        # can still run their jobs.
         body["minCount"] = 1
 
     zone_allow = nodeset.zone_policy_allow or []
@@ -217,7 +220,7 @@ def create_instances_request(nodes: List[str], placement_group: Optional[str], e
         if target_shape != nodeset.zone_target_shape:
             log.info(
                 f"nodeset {nodeset.nodeset_name}: using targetShape ANY_SINGLE_ZONE instead of "
-                f"{nodeset.zone_target_shape}, a compact placement policy needs a single zone"
+                f"{nodeset.zone_target_shape or 'unset'}, an attached placement policy needs a single zone"
             )
         body["locationPolicy"] = dict(
             zones = [ { "zone": f"zones/{z}" } for z in zone_allow ],
@@ -258,9 +261,7 @@ class BulkChunk:
         return f"{self.prefix}:{self.chunk_idx}"
     
 
-def _requires_exclusive_job_group(
-    job: ResumeJobData, job_nodes_in_resume: set[str], lkp: util.Lookup
-) -> bool:
+def _requires_exclusive_job_group(job: ResumeJobData, lkp: util.Lookup) -> bool:
     """Return True if a job must be provisioned in its own per-job BulkChunk.
 
     Multi-node jobs (>1 node) stay per-job for atomic minCount=count and job-scoped
@@ -272,7 +273,7 @@ def _requires_exclusive_job_group(
     part = (lkp.cfg.partitions or {}).get(job.partition)
     if not part or part.enable_job_exclusive:
         return True
-    model = next(iter(job_nodes_in_resume))
+    model = job.nodes_alloc[0]
     if lkp.is_tpu_node(model) or lkp.is_flex_node(model) or lkp.is_node_mig(model):
         return True
     ns = lkp.node_nodeset(model)
@@ -299,7 +300,8 @@ def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: u
     coalesced_single_nodes: set[str] = set()
     groups : Dict[Optional[int], List[PlacementAndNodes]] = {} # excl_job_id|none -> PlacementAndNodes
 
-    # expand all job nodelists (both exclusive and non-exclusive)
+    # expand job nodelists into per-job groups; single-node jobs that do not need their own
+    # group are collected and added to the jobless group below
     for job in resume_data.jobs:
         # Intersect the job's allocated nodes with the nodes currently being resumed.
         # This fixes a bug where partially provisioned nodes in previous resume calls were improperly included
@@ -307,7 +309,7 @@ def group_nodes_bulk(nodes: List[str], resume_data: Optional[ResumeData], lkp: u
         job_nodes_in_resume = set(job.nodes_alloc) & non_excl
         if not job_nodes_in_resume:
             continue
-        if not _requires_exclusive_job_group(job, job_nodes_in_resume, lkp):
+        if not _requires_exclusive_job_group(job, lkp):
             # Keep coalesced 1-node jobs out of create_placements(..., excl_job_id=None)
             # so enable_placement=True nodesets do not bind unrelated jobs into a shared policy.
             coalesced_single_nodes.update(job_nodes_in_resume)
@@ -1098,8 +1100,8 @@ def resume_mig_nodes(nodes: List[str], excl_job_id: Optional[int], lkp: util.Loo
                     skip_chunk_cleanup = True
                 if skip_chunk_cleanup:
                     already_member_nodes.update(chunk_nodes)
-                reason = getattr(e, "_get_reason", lambda: str(e))()
-                action, admin_comment = error_handler.classify_gcp_error(reason, str(e))
+                reason, details = error_handler.extract_gcp_error(e)
+                action, admin_comment = error_handler.classify_gcp_error(reason, details)
                 if skip_chunk_cleanup:
                     nodes_to_cleanup = (
                         list(dict.fromkeys(successful_creates))
@@ -1240,8 +1242,7 @@ def resume_nodes(nodes: List[str], resume_data: Optional[ResumeData]):
     if gce_tpu_chunks:
         for chunk, tpu_exc in mig_flex.resume_tpu_chunks(gce_tpu_chunks, resume_data, lkp):
             err_msg = str(tpu_exc)
-            reason = getattr(tpu_exc, "_get_reason", lambda: err_msg)()
-            _, admin_comment = error_handler.classify_gcp_error(reason, err_msg)
+            _, admin_comment = error_handler.classify_gcp_error(*error_handler.extract_gcp_error(tpu_exc))
             # Notify the job before marking nodes down so srun prints the error
             if chunk.excl_job_id is not None:
                 run(f"{lkp.scontrol} update jobid={chunk.excl_job_id} admincomment={shlex.quote(admin_comment)}", check=False)
@@ -1288,25 +1289,7 @@ def resume_nodes(nodes: List[str], resume_data: Optional[ResumeData]):
         failed_reqs = [str(e) for e in failed.items()]
         log.error("bulkInsert API failures: {}".format("; ".join(failed_reqs)))
         for ident, exc in failed.items():
-            reason = exc._get_reason() if hasattr(exc, "_get_reason") else str(exc) # type: ignore
-            details = reason
-            err_details = getattr(exc, "error_details", None)
-            if err_details:
-                if isinstance(err_details, list):
-                    reasons = [
-                        str(err["reason"])
-                        for err in err_details
-                        if isinstance(err, dict) and err.get("reason")
-                    ]
-                    if reasons:
-                        reason = f"{'+'.join(reasons)}: {reason}"
-                    details = "; ".join(
-                        err.get("message", str(err)) if isinstance(err, dict) else str(err)
-                        for err in err_details
-                    )
-                else:
-                    details = str(err_details)
-            
+            reason, details = error_handler.extract_gcp_error(exc)
             action, admin_comment = error_handler.classify_gcp_error(reason, details)
             handle_resume_failure(grouped_nodes[ident].nodes, f"GCP Error: {reason}", resume_data, action, admin_comment)
 
@@ -1373,6 +1356,13 @@ def _get_failed_instance_inserts(bulk_op: Any, lkp: util.Lookup) -> list[Any]:
         res.extend(_get_failed_zonal_instance_inserts(bulk_op, zone, lkp))
     return res
 
+def _format_op_errors(errs: List[Dict]) -> str:
+    """Return the errors of a GCE operation as "CODE: message; CODE: message"."""
+    return "; ".join(
+        f"{err.get('code', 'UNKNOWN')}: {err.get('message', 'no message')}" for err in errs
+    )
+
+
 def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[ResumeData]) -> None:
     """
     Handles **DONE** BulkInsert operations
@@ -1408,8 +1398,8 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
         return
     accounted_nodes: set[str] = set()
     handled_job_ids: set[int] = set()
-    root_cause_action: Optional[error_handler.Action] = None
-    root_cause_comment: Optional[str] = None
+    # (action, admin comment, message) of the child error that caused a rollback
+    root_cause: Optional[tuple[error_handler.Action, str, str]] = None
     
     # Multiple errors are possible, group by all of them (joined string codes)
     by_error_inserts = util.groupby_unsorted(
@@ -1425,18 +1415,15 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
             f"{len(failed_nodes)} instances failed to start: {code} ({hostlist}) operationGroupId={group_id}"
         )
 
-        msg = "; ".join(
-            f"{err['code']}: {err['message'] if 'message' in err else 'no message'}"
-            for err in failed_ops[0]["error"]["errors"]
-        )
+        msg = _format_op_errors(failed_ops[0]["error"]["errors"])
         if code != "RESOURCE_ALREADY_EXISTS":
             action, admin_comment = error_handler.classify_gcp_error(code, msg)
-            if root_cause_action is None or (
+            # a permanent error wins over a transient one
+            if root_cause is None or (
                 action == error_handler.Action.IGNORE
-                and root_cause_action != error_handler.Action.IGNORE
+                and root_cause[0] != error_handler.Action.IGNORE
             ):
-                root_cause_action = action
-                root_cause_comment = admin_comment
+                root_cause = (action, admin_comment, msg)
             handle_resume_failure(failed_nodes, f"GCP Error: {msg}", resume_data, action, admin_comment)
             if resume_data:
                 failed_set = set(failed_nodes)
@@ -1453,12 +1440,10 @@ def _handle_bulk_insert_op(op: Dict, nodes: List[str], resume_data: Optional[Res
         if unaccounted:
             errs = op["error"].get("errors") or [{"code": "UNKNOWN", "message": str(op["error"])}]
             code = "+".join(err.get("code", "UNKNOWN") for err in errs)
-            msg = "; ".join(
-                f"{err.get('code', 'UNKNOWN')}: {err.get('message', 'no message')}" for err in errs
-            )
-            op_action, op_comment = error_handler.classify_gcp_error(code, msg)
-            action = root_cause_action or op_action
-            admin_comment = root_cause_comment or op_comment
+            msg = _format_op_errors(errs)
+            action, admin_comment = error_handler.classify_gcp_error(code, msg)
+            if root_cause is not None:
+                action, admin_comment, msg = root_cause
             rollback_resume_data = (
                 ResumeData(jobs=[j for j in resume_data.jobs if j.job_id not in handled_job_ids])
                 if resume_data and handled_job_ids
@@ -1513,8 +1498,8 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
         if action == error_handler.Action.REQUEUE:
             jobs_to_requeue.append(job)
 
-    # One call per 1000 jobs: a coalesced group can cover thousands of single-node jobs.
-    for ids_chunk in util.chunked(affected_job_ids, 1000):
+    # One call per batch of jobs: a coalesced group can cover thousands of single-node jobs.
+    for ids_chunk in chunked(affected_job_ids, JOB_BATCH_SIZE):
         run(f"{lookup().scontrol} update jobid={','.join(ids_chunk)} admincomment={admin_reason_quoted}", check=False)
 
     if jobs_to_requeue:
@@ -1535,9 +1520,9 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
             if not remaining_ids:
                 break
 
-            for ids_chunk in util.chunked(remaining_ids, 1000):
+            for ids_chunk in chunked(remaining_ids, JOB_BATCH_SIZE):
                 try:
-                    # One call for all jobs: squeue --jobs takes a comma-separated list,
+                    # One call per batch of jobs: squeue --jobs takes a comma-separated list,
                     # scontrol show job takes a single job id.
                     res = run(f"{squeue_bin} --jobs={','.join(ids_chunk)} --json", check=False)
                     if not (res and res.stdout): 
@@ -1588,11 +1573,11 @@ def handle_resume_failure(nodes: List[str], reason: str, resume_data: Optional[R
 
             backoff_time = (base_timestamp + timedelta(seconds=delay_seconds)).strftime("%Y-%m-%dT%H:%M:%S")
             jobs_by_backoff_time[backoff_time].append(job_id)
-            log.info(f"Setting job {job_id} backoff: {delay_seconds}s (until {backoff_time})")
 
         # Batch execute the StartTime updates to prevent massive subprocess generation
         for backoff_time, job_ids in jobs_by_backoff_time.items():
-            for ids_chunk in util.chunked(job_ids, 1000):
+            log.info(f"Setting backoff until {backoff_time} for {len(job_ids)} jobs: {','.join(job_ids)}")
+            for ids_chunk in chunked(job_ids, JOB_BATCH_SIZE):
                 run(f"{lookup().scontrol} update JobId={','.join(ids_chunk)} StartTime={backoff_time}", check=False)
 
 

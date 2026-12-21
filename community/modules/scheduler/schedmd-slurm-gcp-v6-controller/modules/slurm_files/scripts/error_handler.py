@@ -18,6 +18,36 @@ class Action(enum.Enum):
     REQUEUE = "REQUEUE"
     IGNORE = "IGNORE"
 
+_CAPACITY_CODES = ("zone_resource_pool_exhausted", "vm_min_count_not_reached", "insufficient_resource_capacity", "resource_exhausted")
+_RATE_LIMIT_CODES = ("rate_limit_exceeded", "ratelimitexceeded", "rate limit exceeded")
+
+
+def extract_gcp_error(exc: Exception) -> tuple[str, str]:
+    """
+    Returns (reason, details) of an API exception, ready for classify_gcp_error.
+    Reasons from the structured error_details of an HttpError are put in front of
+    the reason, e.g. "rateLimitExceeded: Too many requests".
+    """
+    reason = exc._get_reason() if hasattr(exc, "_get_reason") else str(exc) # type: ignore
+    details = reason
+    err_details = getattr(exc, "error_details", None)
+    if err_details:
+        if isinstance(err_details, list):
+            reasons = dict.fromkeys(
+                str(err["reason"])
+                for err in err_details
+                if isinstance(err, dict) and err.get("reason")
+            )
+            if reasons:
+                reason = f"{'+'.join(reasons)}: {reason}"
+            details = "; ".join(
+                err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                for err in err_details
+            )
+        else:
+            details = str(err_details)
+    return reason, details
+
 def classify_gcp_error(error_code: str, error_message: str) -> tuple[Action, str]:
     """
     Classifies a GCP API error into an actionable Slurm response.
@@ -32,11 +62,14 @@ def classify_gcp_error(error_code: str, error_message: str) -> tuple[Action, str
         return Action.REQUEUE, f"GCP Quota Exceeded: {error_message}"
         
     # 2. Capacity Errors -> Transient, require REQUEUE
-    capacity_codes = ["zone_resource_pool_exhausted", "vm_min_count_not_reached", "insufficient_resource_capacity", "rate_limit_exceeded", "ratelimitexceeded", "rate limit exceeded", "resource_exhausted"]
-    if (any(code in code_lower for code in capacity_codes)
-            or "sufficient capacity" in msg_lower
-            or "ratelimitexceeded" in msg_lower):
+    if (any(code in code_lower for code in _CAPACITY_CODES)
+            or "sufficient capacity" in code_lower
+            or "sufficient capacity" in msg_lower):
         return Action.REQUEUE, f"GCP Capacity Exhausted: {error_message}"
-        
-    # 3. Default fallback
+
+    # 3. API Rate Limits -> Transient, require REQUEUE
+    if any(code in code_lower for code in _RATE_LIMIT_CODES):
+        return Action.REQUEUE, f"GCP Rate Limit Exceeded: {error_message}"
+
+    # 4. Default fallback
     return Action.IGNORE, f"GCP Error [{error_code}]: {error_message}"
