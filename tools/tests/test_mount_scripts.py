@@ -87,6 +87,7 @@ class MountScriptsValidationTest(unittest.TestCase):
                             ["bash", script_path, *args],
                             capture_output=True,
                             text=True,
+                            timeout=10,
                             check=False,
                         )
                         self.assertEqual(res.returncode, 1)
@@ -124,6 +125,7 @@ class MountScriptsValidationTest(unittest.TestCase):
                         ["bash", script_path, *args],
                         capture_output=True,
                         text=True,
+                        timeout=10,
                         check=False,
                     )
                     self.assertEqual(res.returncode, 1)
@@ -143,10 +145,32 @@ class MountScriptsValidationTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env,
+                timeout=10,
                 check=False,
             )
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertIn("Skipping mounting source: my-bucket", res.stdout)
+
+            res = subprocess.run(
+                [
+                    "bash",
+                    std_script,
+                    "10.0.0.2",
+                    "/vol1",
+                    "/mnt/share",
+                    "nfs",
+                    "defaults,_netdev",
+                    "0755",
+                    "root:root",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("Skipping mounting source: 10.0.0.2:/vol1", res.stdout)
 
             netapp_script = os.path.join(REPO_ROOT, NETAPP_MOUNT_SCRIPT)
             res = subprocess.run(
@@ -154,6 +178,7 @@ class MountScriptsValidationTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env,
+                timeout=10,
                 check=False,
             )
             self.assertEqual(res.returncode, 0, msg=res.stderr)

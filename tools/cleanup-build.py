@@ -65,6 +65,10 @@ def _validate_tar_member(member: tarfile.TarInfo, dest_real: str) -> None:
     if member.issym() or member.islnk():
         if os.path.isabs(member.linkname):
             raise ValueError(f"Absolute link target in archive: {member.name}")
+        if member.islnk():
+            raw_target = os.path.normpath(os.path.join(dest_real, member.linkname))
+            if os.path.islink(raw_target):
+                raise ValueError(f"Archive hardlink targets symlink: {member.name}")
         link_base = dest_real if member.islnk() else os.path.dirname(member_path)
         link_target = os.path.realpath(os.path.join(link_base, member.linkname))
         if os.path.commonpath([dest_real, link_target]) != dest_real:
@@ -89,12 +93,14 @@ def gcluster_path() -> str:
 
 def destroy(deployment_folder: str) -> bool:
     cmd = [gcluster_path(), "destroy", deployment_folder, "--auto-approve"]
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    for line in iter(lambda: process.stdout.read(1), b""):
-        sys.stdout.buffer.write(line)
-    process.wait()
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        if process.stdout is not None:
+            for line in iter(lambda: process.stdout.read(1), b""):
+                sys.stdout.buffer.write(line)
+        process.wait()
+        returncode = process.returncode
 
-    if process.returncode:
+    if returncode:
         print(f"Deployment destroy failed. Command to manually destroy:\n{shlex.join(cmd)}")
         return False
 

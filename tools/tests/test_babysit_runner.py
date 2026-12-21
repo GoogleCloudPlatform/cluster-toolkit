@@ -131,10 +131,38 @@ class BabysitShaValidationTest(unittest.TestCase):
         self.assertEqual(self.runner.validate_sha(self.FULL_SHA.upper()), self.FULL_SHA)
 
     def test_validate_sha_rejects_invalid_inputs(self) -> None:
-        for bad in ["", "abc123", "a" * 41, "zzzzzzz", "a1b2c3d\n", "a1b2c3d "]:
+        for bad in ["", "abc123", "a" * 41, "zzzzzzz", "a1b2c3d\n", "a1b2c3d ", None, 1234567]:
             with self.subTest(sha=bad):
                 with self.assertRaisesRegex(ValueError, "Invalid --sha"):
                     self.runner.validate_sha(bad)
+
+    def test_run_rejects_invalid_pr_head_sha(self) -> None:
+        with mock.patch.object(self.runner, "get_pr", return_value=self._pr_meta("not-a-sha")):
+            with self.assertRaisesRegex(ValueError, "Invalid PR head SHA"):
+                self.runner.run(self.runner.RunnerArgs(pr=123, all=True), object())
+
+    def test_run_from_notebook_forwards_sha(self) -> None:
+        fake_nb_ui_mod = types.ModuleType("babysit.notebook_ui")
+        fake_nb_ui_mod.NotebookUI = lambda: object()
+        with (
+            mock.patch.dict(sys.modules, {"babysit.notebook_ui": fake_nb_ui_mod}),
+            mock.patch.object(self.runner, "run") as run_mock,
+        ):
+            self.runner.run_from_notebook(pr=123, all=True, sha=self.FULL_SHA[:10])
+        run_mock.assert_called_once()
+        self.assertEqual(run_mock.call_args[0][0].sha, self.FULL_SHA[:10])
+
+    def test_babysitter_init_validates_sha(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Invalid sha"):
+            self.core.Babysitter(
+                ui=object(),
+                cb=object(),
+                project="hpc-toolkit-dev",
+                sha="bad OR 1",
+                selectors=[lambda _: True],
+                concurrency=1,
+                retries=1,
+            )
 
     def test_run_uses_pr_head_sha_when_sha_omitted(self) -> None:
         recorded = {}
@@ -201,6 +229,22 @@ class BabysitShaValidationTest(unittest.TestCase):
         self.assertIn("Invalid --sha", stderr.getvalue())
         get_pr_mock.assert_not_called()
 
+    def test_cli_reports_mismatched_sha_via_parser_error(self) -> None:
+        stderr = io.StringIO()
+        fake_cli_ui_mod = types.ModuleType("babysit.cli_ui")
+        fake_cli_ui_mod.CliUI = lambda **_: object()
+        with (
+            mock.patch.dict(sys.modules, {"babysit.cli_ui": fake_cli_ui_mod}),
+            mock.patch.object(sys, "argv", ["run", "--pr", "123", "--all", "--sha", "deadbeef"]),
+            mock.patch.object(sys, "stderr", stderr),
+            mock.patch.object(self.runner, "get_pr", return_value=self._pr_meta(self.FULL_SHA)),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            self.runner.run_from_cli()
+
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("does not match requested --sha", stderr.getvalue())
+
     def test_babysitter_get_builds_normalizes_short_sha_and_filters_commit_sha(self) -> None:
         captured_reqs = []
         matching = self.FakeBuild(
@@ -208,6 +252,9 @@ class BabysitShaValidationTest(unittest.TestCase):
         )
         short_commit_sha = self.FakeBuild(
             substitutions={"TRIGGER_NAME": "PR-test-short", "COMMIT_SHA": self.FULL_SHA[:10]}
+        )
+        too_short_commit_sha = self.FakeBuild(
+            substitutions={"TRIGGER_NAME": "PR-test-too-short", "COMMIT_SHA": self.FULL_SHA[:6]}
         )
         colliding_short_sha = self.FakeBuild(
             substitutions={
@@ -221,7 +268,13 @@ class BabysitShaValidationTest(unittest.TestCase):
             def list_builds(self, req):
                 captured_reqs.append(req)
                 return types.SimpleNamespace(
-                    builds=[matching, short_commit_sha, colliding_short_sha, no_commit_sha]
+                    builds=[
+                        matching,
+                        short_commit_sha,
+                        too_short_commit_sha,
+                        colliding_short_sha,
+                        no_commit_sha,
+                    ]
                 )
 
         bs = self.core.Babysitter(

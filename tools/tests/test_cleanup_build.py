@@ -104,6 +104,7 @@ class CleanupBuildTest(unittest.TestCase):
 
     def test_destroy_passes_list_arguments_to_popen(self) -> None:
         fake_proc = mock.MagicMock()
+        fake_proc.__enter__.return_value = fake_proc
         fake_proc.stdout = io.BytesIO(b"")
         fake_proc.returncode = 0
 
@@ -119,6 +120,27 @@ class CleanupBuildTest(unittest.TestCase):
             stderr=self.mod.subprocess.STDOUT,
         )
 
+    def test_destroy_failure_returns_false_and_prints_quoted_command(self) -> None:
+        fake_proc = mock.MagicMock()
+        fake_proc.__enter__.return_value = fake_proc
+        fake_proc.stdout = io.BytesIO(b"error output\n")
+        fake_proc.returncode = 1
+
+        stdout_buf = io.StringIO()
+        stdout_buf.buffer = io.BytesIO()
+        with (
+            mock.patch.object(self.mod, "gcluster_path", return_value="/opt/bin/gcluster"),
+            mock.patch.object(self.mod.subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(self.mod.sys, "stdout", stdout_buf),
+        ):
+            self.assertFalse(self.mod.destroy("my deployment/dir"))
+
+        self.assertEqual(stdout_buf.buffer.getvalue(), b"error output\n")
+        self.assertIn(
+            "/opt/bin/gcluster destroy 'my deployment/dir' --auto-approve",
+            stdout_buf.getvalue(),
+        )
+
     def _assert_safe_extraction(self, use_data_filter: bool) -> None:
         with tempfile.TemporaryDirectory(prefix="cleanup-build-safe-") as tmpdir:
             tar_path = os.path.join(tmpdir, "build.tgz")
@@ -127,6 +149,7 @@ class CleanupBuildTest(unittest.TestCase):
             _create_tar_gz(
                 tar_path,
                 [
+                    ("dir", "."),
                     ("dir", "deploy"),
                     ("file", "deploy/main.tf", b"terraform {}\n", 0o644),
                     ("file", "deploy/run.sh", b"#!/bin/sh\n", 0o755),
@@ -197,15 +220,15 @@ class CleanupBuildTest(unittest.TestCase):
 
     def test_validate_tar_member_fallback_rejects_unsafe_entries(self) -> None:
         cases = [
-            ("parent_traversal", [("file", "../outside.txt", b"x")]),
-            ("sibling_prefix_traversal", [("file", "../out2/file.txt", b"x")]),
-            ("absolute_path", [("file", "/tmp/outside.txt", b"x")]),
-            ("root_file", [("file", ".", b"x")]),
-            ("escaping_symlink", [("symlink", "sub/escape", "../../outside.txt")]),
-            ("absolute_symlink", [("symlink", "abs_link", "/etc/passwd")]),
-            ("escaping_hardlink", [("hardlink", "escape", "../outside.txt")]),
-            ("absolute_hardlink", [("hardlink", "abs_hard", "/etc/passwd")]),
-            ("fifo_entry", [("fifo", "named_pipe")]),
+            ("parent_traversal", [("file", "../outside.txt", b"x")], "escapes destination directory"),
+            ("sibling_prefix_traversal", [("file", "../out2/file.txt", b"x")], "escapes destination directory"),
+            ("absolute_path", [("file", "/tmp/outside.txt", b"x")], "Absolute path in archive"),
+            ("root_file", [("file", ".", b"x")], "targets destination root"),
+            ("escaping_symlink", [("symlink", "sub/escape", "../../outside.txt")], "Archive link escapes destination directory"),
+            ("absolute_symlink", [("symlink", "abs_link", "/etc/passwd")], "Absolute link target in archive"),
+            ("escaping_hardlink", [("hardlink", "escape", "../outside.txt")], "Archive link escapes destination directory"),
+            ("absolute_hardlink", [("hardlink", "abs_hard", "/etc/passwd")], "Absolute link target in archive"),
+            ("fifo_entry", [("fifo", "named_pipe")], "Unsupported archive entry type"),
             (
                 "chained_symlink",
                 [
@@ -215,10 +238,21 @@ class CleanupBuildTest(unittest.TestCase):
                     ("symlink", "a/b/c/d", "../.."),
                     ("file", "a/b/c/d/outside.txt", b"x"),
                 ],
+                "Archive link escapes destination directory",
+            ),
+            (
+                "hardlink_to_symlink",
+                [
+                    ("dir", "a"),
+                    ("dir", "a/b"),
+                    ("symlink", "a/b/s", "../.."),
+                    ("hardlink", "h", "a/b/s"),
+                ],
+                "Archive hardlink targets symlink",
             ),
         ]
         orig_hasattr = hasattr
-        for label, entries in cases:
+        for label, entries, expected_regex in cases:
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory(prefix="cleanup-build-fallback-") as tmpdir:
                     tar_path = os.path.join(tmpdir, "bad.tgz")
@@ -231,7 +265,7 @@ class CleanupBuildTest(unittest.TestCase):
                             False if name == "data_filter" else orig_hasattr(obj, name)
                         ),
                     ):
-                        with self.assertRaises(ValueError):
+                        with self.assertRaisesRegex(ValueError, expected_regex):
                             self.mod.unpack_tgz(tar_path, dest_dir)
 
 

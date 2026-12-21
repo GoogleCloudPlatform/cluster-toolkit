@@ -13,13 +13,12 @@
 # limitations under the License.
 
 import os
-import re
 from typing import Optional, Collection
 
 import requests
 from dataclasses import dataclass
 
-from .core import Babysitter, Selector, cloudbuild_v1, trig_name, UIProto
+from .core import Babysitter, Selector, cloudbuild_v1, trig_name, UIProto, validate_sha
 
 DESCRIPTION = """
 babysit_tests is a tool to approve & retry CloudBuild tests.
@@ -35,7 +34,6 @@ $ tools/cloud-build/babysit/run --pr #### --auto --project <project id>
 GITHUB_REPO = "GoogleCloudPlatform/cluster-toolkit"
 HOTFIX_TRIGGER_PREFIX = "HOTFIX-test-"
 PR_TRIGGER_PREFIX = "PR-test-"
-SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 
 def is_hotfix_trigger(build) -> bool:
     return trig_name(build).startswith(HOTFIX_TRIGGER_PREFIX)
@@ -94,14 +92,6 @@ class RunnerArgs:
     concurrency: int = 1
     retries: int = 1
     sha: Optional[str] = None
-
-
-def validate_sha(sha: str, label: str = "--sha") -> str:
-    if not SHA_PATTERN.fullmatch(sha):
-        raise ValueError(
-            f"Invalid {label} {sha!r}: expected a 7- to 40-character hexadecimal git commit SHA."
-        )
-    return sha.lower()
 
 
 def validate_hotfix_args(args: RunnerArgs) -> bool:
