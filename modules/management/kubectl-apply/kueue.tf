@@ -495,7 +495,7 @@ resource "terraform_data" "kueue_validations" {
     }
     precondition {
       condition     = !local.kueue_config_uses_removed_v1beta1
-      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. For existing < 0.21.0 clusters, migrate these manifests to 'kueue.x-k8s.io/v1beta2', pin kueue.version = \"0.19.6\", and deploy first so the stored kueue-config Helm release is upgraded before upgrading to Kueue >= 0.21.0."
+      error_message = "kueue.config_path contains manifests using apiVersion 'kueue.x-k8s.io/v1beta1', which was removed in Kueue 0.21.0. Migrate these manifests to 'kueue.x-k8s.io/v1beta2' (and replace ClusterQueue spec.admissionChecks with spec.admissionChecksStrategy.admissionChecks and spec.cohort with spec.cohortName, which Helm otherwise drops silently). On existing < 0.21.0 clusters, pin kueue.version = \"0.19.6\" and deploy the migrated v1beta2 manifests first so the stored kueue-config Helm release is upgraded before upgrading to Kueue >= 0.21.0."
     }
     precondition {
       condition     = !local.install_kueue || local.kueue_helm_values_path == "" || local.kueue_helm_values_file_exists

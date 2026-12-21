@@ -1736,6 +1736,30 @@ metadata:
 spec:
   clusterQueue: cq
 `)
+	stagedTftplUnsetVarV1Beta1Path := writeTempValuesFile(t, "kueue-unset-var.yaml.tftpl_0123456789", `
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: ${unset_queue_name}
+  namespace: default
+spec:
+  clusterQueue: cq
+`)
+	stagedTftplV1Beta2Path := writeTempValuesFile(t, "kueue-v1beta2.yaml.tftpl_0123456789", `
+%{ if namespace == "default" ~}
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: rf
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cq-${namespace}
+spec:
+  namespaceSelector: {}
+%{ endif ~}
+`)
 	v1alpha1Path := writeTempValuesFile(t, "kueue-v1alpha1.yaml", `
 apiVersion: kueue.x-k8s.io/v1alpha1
 kind: CapacityProvider
@@ -1754,7 +1778,7 @@ spec:
 		{
 			name:        "v1beta1_heterogeneous_rejected_on_0.21.0",
 			in:          kueueEvalInput{install: true, version: "0.21.0", configPath: v1beta1Path},
-			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1", `kueue.version = "0.19.6"`},
+			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1", "admissionChecksStrategy.admissionChecks", "spec.cohortName", `kueue.version = "0.19.6"`},
 		},
 		{
 			name: "v1beta1_heterogeneous_allowed_on_0.19.6",
@@ -1767,6 +1791,11 @@ spec:
 		{
 			name:        "staged_tftpl_v1beta1_rejected_on_0.21.0_without_template_vars",
 			in:          kueueEvalInput{install: true, version: "0.21.0", configPath: stagedTftplV1Beta1Path},
+			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1"},
+		},
+		{
+			name:        "staged_tftpl_v1beta1_with_unset_var_falls_back_to_file",
+			in:          kueueEvalInput{install: true, version: "0.21.0", configPath: stagedTftplUnsetVarV1Beta1Path},
 			wantSubstrs: []string{"kueue.x-k8s.io/v1beta1"},
 		},
 		{
@@ -1804,6 +1833,17 @@ spec:
 			}
 		})
 	}
+
+	t.Run("staged_tftpl_v1beta2_renders_final_manifests", func(t *testing.T) {
+		manifests := evalKueueFinalManifests(t, parsed, kueueEvalInput{install: true, configPath: stagedTftplV1Beta2Path})
+		assertRenderedKueueManifests(t, manifests, false, nil)
+	})
+
+	t.Run("test_infra_kueue_setup_yaml_renders_v1beta2", func(t *testing.T) {
+		setupPath := "../tools/cloud-build/daily-tests/blueprints/test-infra-kueue/configs/kueue-setup.yaml"
+		manifests := evalKueueFinalManifests(t, parsed, kueueEvalInput{install: true, configPath: &setupPath})
+		assertRenderedKueueManifests(t, manifests, false, nil)
+	})
 }
 
 func TestKueueDefaultConfigManifestsV021(t *testing.T) {
@@ -1819,6 +1859,7 @@ func TestKueueDefaultConfigManifestsV021(t *testing.T) {
 			name:               "dynamic_slicing",
 			in:                 kueueEvalInput{install: true, version: "0.21.0", enableDynamicSlicing: true},
 			wantDynamicSlicing: true,
+			wantOnFlavors:      []string{"tpu-flavor"},
 		},
 		{
 			name:               "pathways",

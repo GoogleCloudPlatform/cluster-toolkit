@@ -40,6 +40,8 @@ spec:
   admissionChecksStrategy:
     admissionChecks:
     - name: dynamic-slicing-ac
+      onFlavors:
+      - "tpu-flavor"
   resourceGroups:
   - coveredResources: ["google.com/tpu"]
     flavors:
