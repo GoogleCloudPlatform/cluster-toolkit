@@ -184,7 +184,7 @@ class TestDiscovery(unittest.TestCase):
         self.assertIn('[ "${EVAL_CASES}" = "all" ] && [ "${SKILL_SCOPE}" != "community" ]', cb_yaml)
         self.assertIn('_SKILL_SCOPE: "core"', cb_yaml)
         self.assertIn('git fetch --unshallow --no-tags origin', cb_yaml)
-        self.assertIn('elif [ "${SKILL_SCOPE}" = "community" ]; then', cb_yaml)
+        self.assertIn('elif [ "${SKILL_SCOPE}" != "core" ]; then', cb_yaml)
         m_full = re.search(r'resource\s+"google_cloudbuild_trigger"\s+"pr_test_skills_full_eval"\s*\{(.*)\}', tf_text, re.DOTALL)
         full_blk = m_full.group(1) if m_full else ""
         self.assertTrue("approval_required = true" in full_blk and 'comment_control = "COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY"' in full_blk)
@@ -269,6 +269,19 @@ class TestDiscovery(unittest.TestCase):
             )
             p_sdir = _rcli("--repo-root", gr, "--changed-from", "main", "--community-only", "--lint-only")
             self.assertTrue(p_sdir.returncode == 1 and "Symlink directory" in p_sdir.stdout, p_sdir.stdout)
+
+            # Symlinked community/skills root itself is caught by both --changed-from and --all.
+            _g("checkout", "-B", "no-comm-base", "main")
+            shutil.rmtree(os.path.join(gr, "community", "skills"))
+            _g("add", "-A")
+            _g("commit", "-m", "remove community/skills")
+            base_nc = _g("rev-parse", "HEAD").stdout.strip()
+            os.symlink("examples", os.path.join(gr, "community", "skills"))
+            _g("add", "-A")
+            _g("commit", "-m", "symlink community/skills root")
+            self.assertEqual(resolve_changed_skills_detailed(base_nc, repo_root=gr), ChangedSkills((), ("community/skills",), False))
+            self.assertEqual(_rcli("--repo-root", gr, "--changed-from", base_nc, "--community-only", "--lint-only").returncode, 1)
+            self.assertEqual(_rcli("--repo-root", gr, "--all", "--community-only", "--lint-only").returncode, 1)
 
             # --changed-from with community included fails closed on unresolvable git ref (both --community-only and default).
             self.assertEqual(_rcli("--repo-root", gr, "--changed-from", "nonexistent-ref-xyz", "--community-only", "--lint-only").returncode, 2)

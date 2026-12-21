@@ -158,8 +158,8 @@ steps:
       TARGET_BASE="${_BASE_BRANCH:-develop}"
       if git rev-parse --verify "origin/${TARGET_BASE}^{commit}" >/dev/null 2>&1; then
         BASE_REF="origin/${TARGET_BASE}"
-      elif [ "${SKILL_SCOPE}" = "community" ]; then
-        echo "[ERROR] Failed to resolve base ref 'origin/${TARGET_BASE}' for community scope." >&2
+      elif [ "${SKILL_SCOPE}" != "core" ]; then
+        echo "[ERROR] Failed to resolve base ref 'origin/${TARGET_BASE}' for '${SKILL_SCOPE}' scope." >&2
         exit 1
       else
         BASE_REF="origin/main"

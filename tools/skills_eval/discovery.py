@@ -189,22 +189,22 @@ def resolve_changed_skills_detailed(
             else:
                 global_trigger = True
             continue
-        if p.startswith(community_prefix):
+        if p == community_prefix.rstrip("/") or p.startswith(community_prefix):
             found = _find_enclosing_skill(root, p, community_dir, community_root_abs)
             if found:
                 community_impacted.add(found)
             else:
-                rem = [seg for seg in p[len(community_prefix) :].split("/") if seg]
+                rem = [seg for seg in p[len(community_prefix) :].split("/") if seg] if p.startswith(community_prefix) else []
                 cand_abs = os.path.join(community_root_abs, rem[0]) if rem else community_root_abs
                 if os.path.lexists(cand_abs):
                     orphan_target = os.path.join(community_dir, rem[0]) if rem else community_dir
                     community_impacted.add(os.path.normpath(orphan_target))
-        elif p.startswith(skills_prefix):
+        elif p == skills_prefix.rstrip("/") or p.startswith(skills_prefix):
             found = _find_enclosing_skill(root, p, skills_dir, skills_root_abs)
             if found:
                 core_impacted.add(found)
             else:
-                rem = [seg for seg in p[len(skills_prefix) :].split("/") if seg]
+                rem = [seg for seg in p[len(skills_prefix) :].split("/") if seg] if p.startswith(skills_prefix) else []
                 cand_abs = os.path.join(skills_root_abs, rem[0]) if rem else skills_root_abs
                 if os.path.lexists(cand_abs):
                     core_impacted.add(os.path.normpath(os.path.join(skills_dir, rem[0]) if rem else skills_dir))

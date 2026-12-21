@@ -191,8 +191,18 @@ def main() -> None:
         reg_ok, _ = check_baseline_regression(b_raw, a_raw)
         sys.exit(0 if reg_ok else 1)
     repo_root = os.path.abspath(args.repo_root) if args.repo_root else (REPO_ROOT if args.skills_dir == "skills" else os.path.dirname(os.path.abspath(args.skills_dir)))
-    eff_skills_dir = os.path.join(repo_root, "skills") if args.skills_dir == "skills" else args.skills_dir
-    eff_community_dir = os.path.join(repo_root, "community", "skills") if args.community_dir == "community/skills" else args.community_dir
+    def _resolve_root_dir(raw_dir: str, default_rel: str) -> str:
+        if raw_dir == default_rel:
+            return os.path.join(repo_root, *default_rel.split("/"))
+        if os.path.isabs(raw_dir) or os.path.normpath(raw_dir) == ".":
+            return raw_dir
+        cand = os.path.join(repo_root, raw_dir)
+        if args.repo_root and (os.path.lexists(cand) or not os.path.lexists(raw_dir)):
+            return cand
+        return cand if (not os.path.lexists(raw_dir) and os.path.lexists(cand)) else raw_dir
+
+    eff_skills_dir = _resolve_root_dir(args.skills_dir, "skills")
+    eff_community_dir = _resolve_root_dir(args.community_dir, "community/skills")
     if args.init_eval is not None:
         try:
             print(f"[INFO] Created starter EVAL.yaml at {scaffold_eval_yaml(args.init_eval, repo_root=repo_root, community_dir=eff_community_dir)}")
@@ -203,18 +213,22 @@ def main() -> None:
 
     def _resolve_skill_arg(token: str) -> str:
         t = token.strip()
-        if os.path.basename(os.path.normpath(t)) in ("", ".", "..") and os.path.isdir(t):
+        if os.path.basename(os.path.normpath(t)) in ("", ".", "..") and os.path.lexists(t):
             return os.path.abspath(t)
-        if args.repo_root and not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
-            return os.path.join(repo_root, t)
-        if os.path.isdir(t):
+        if os.path.isabs(t):
             return t
-        if not os.path.isabs(t) and os.path.isdir(os.path.join(repo_root, t)):
-            return os.path.join(repo_root, t)
-        cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.isdir(os.path.join(d, t))]
+        for base in ((repo_root, "") if args.repo_root else ("", repo_root)):
+            cand = os.path.join(base, t) if base else t
+            if os.path.lexists(cand):
+                return cand
+        cands = [os.path.join(d, t) for ok, d in ((include_core, eff_skills_dir), (include_community, eff_community_dir)) if ok and os.path.lexists(os.path.join(d, t))]
         if len(cands) > 1:
             _die(f"Ambiguous skill name '{t}' exists in multiple roots: {', '.join(cands)}. Pass an explicit path.")
-        return cands[0] if cands else os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
+        if cands:
+            return cands[0]
+        if "/" in t.rstrip("/\\") or os.sep in t.rstrip("/\\"):
+            return os.path.join(repo_root, t) if (args.repo_root or not t.startswith(".")) else t
+        return os.path.join(eff_community_dir if args.community_only else eff_skills_dir, t)
 
     if args.skill:
         raw_skills = [_resolve_skill_arg(s) for s in args.skill.split(",") if s.strip()]
@@ -268,7 +282,7 @@ def main() -> None:
     print(f"\n{'=' * 70}\nCluster Toolkit Skills Test Runner ({'LINT' if args.lint_only else ('LIVE EVAL' if args.live else 'EVAL')})\n{'=' * 70}")
     roots_abs = tuple(os.path.normcase(os.path.realpath(d)) + os.sep for d in (eff_skills_dir, eff_community_dir))
     in_tree = [s for s in skills if os.path.normcase(_norm_parent_realpath(s)).startswith(roots_abs)]
-    target_names = {os.path.basename(_norm_parent_realpath(s)) for s in in_tree}
+    target_names = {os.path.basename(_norm_parent_realpath(s)).lower() for s in in_tree}
     dup_errors = list(dict.fromkeys([
         *validate_unique_skill_names(skills),
         *(e for e in (validate_unique_skill_names([*in_tree, *discover_all_skills(eff_skills_dir, eff_community_dir)]) if in_tree else ()) if any(f"'{tn}'" in e for tn in target_names)),

@@ -566,6 +566,36 @@ class LiveCLIEvaluatorBackend:
                 return next((ln.strip() for ln in (text or "").splitlines() if m.group(0) in ln), m.group(0))[:200]
         return ""
 
+    @contextlib.contextmanager
+    def _isolated_readonly_sandbox(self, prefix: str, *, gemini_home: bool = True):
+        with tempfile.TemporaryDirectory(prefix=prefix) as sandbox_dir:
+            shims_dir = os.path.join(sandbox_dir, LIVE_SHIM_DIR)
+            os.makedirs(shims_dir, exist_ok=True)
+            for jb in ("gcluster", "ghpc", "terraform", "make", "kubectl", "gcloud", "gsutil"):
+                jp = os.path.join(shims_dir, jb)
+                _write_file(jp, "#!/usr/bin/env bash\nexit 1\n")
+                os.chmod(jp, 0o755)
+            # Do not set tools.core=[] or a global wildcard deny without argsPattern:
+            # Gemini CLI 0.68.0 sends tools=[{functionDeclarations:[]}] when all tools are
+            # stripped, which Vertex AI rejects with HTTP 400 (POSIX exit code 144).
+            deny_pol = _render_deny_tools_policy(_JUDGE_DENY_TOOLS, catch_all_runtime=True)
+            env = self._build_agent_env(shim_dir=shims_dir)
+            if gemini_home:
+                _write_file(os.path.join(sandbox_dir, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
+                _write_file(os.path.join(sandbox_dir, ".gemini", "policies", "deny-all-tools.toml"), deny_pol)
+                env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
+                    sandbox_dir,
+                    trust_folder=sandbox_dir,
+                    allow_yolo_policy=False,
+                    strip_mcp_and_hooks=True,
+                    extra_policies={"deny-all-tools.toml": deny_pol},
+                )
+            self._set_folder_trust(sandbox_dir, True)
+            try:
+                yield sandbox_dir, env
+            finally:
+                self._set_folder_trust(sandbox_dir, False)
+
     def check_prerequisites(self, smoke_test: bool = True, require_gcluster: Optional[bool] = None) -> Tuple[bool, str]:
         binary, req_gc = LIVE_AGENT_COMMANDS[self.agent][0], (self.require_gcluster if require_gcluster is None else require_gcluster)
         bad = next((err for cond, err in (
@@ -583,23 +613,7 @@ class LiveCLIEvaluatorBackend:
         if bad:
             return False, bad
         if smoke_test:
-            with tempfile.TemporaryDirectory(prefix="ctk-smoke-") as smoke_dir:
-                smoke_shims = os.path.join(smoke_dir, LIVE_SHIM_DIR)
-                os.makedirs(smoke_shims, exist_ok=True)
-                smoke_pol = _render_deny_tools_policy(_JUDGE_DENY_TOOLS, catch_all_runtime=True)
-                if self.agent == "gemini":
-                    _write_file(os.path.join(smoke_dir, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
-                    _write_file(os.path.join(smoke_dir, ".gemini", "policies", "deny-all-tools.toml"), smoke_pol)
-                smoke_env = self._build_agent_env(shim_dir=smoke_shims)
-                if self.agent == "gemini":
-                    smoke_env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
-                        smoke_dir,
-                        trust_folder=smoke_dir,
-                        allow_yolo_policy=False,
-                        strip_mcp_and_hooks=True,
-                        extra_policies={"deny-all-tools.toml": smoke_pol},
-                    )
-                self._set_folder_trust(smoke_dir, True)
+            with self._isolated_readonly_sandbox("ctk-smoke-", gemini_home=(self.agent == "gemini")) as (smoke_dir, smoke_env):
                 try:
                     res = self._exec(
                         self._agent_command("Reply with exactly the word PONG and nothing else."),
@@ -609,8 +623,6 @@ class LiveCLIEvaluatorBackend:
                     )
                 except subprocess.TimeoutExpired:
                     return False, f"Agent '{binary}' smoke test timed out."
-                finally:
-                    self._set_folder_trust(smoke_dir, False)
             out, (parsed_resp, _) = f"{res.stdout or ''}\n{res.stderr or ''}", _parse_gemini_json_output(res.stdout or "", res.stderr or "")
             reason = self._not_run_reason(out) or self._not_run_reason(parsed_resp)
             if reason:
@@ -764,10 +776,12 @@ class LiveCLIEvaluatorBackend:
             if os.path.isdir(os.path.join(src_dir, sub)):
                 shutil.copytree(os.path.join(src_dir, sub), os.path.join(wt_skill_dir, sub), dirs_exist_ok=True)
         src_abs = os.path.abspath(src_dir)
+        parent2 = os.path.dirname(os.path.dirname(src_abs))
+        has_comm_layout = os.path.basename(os.path.dirname(src_abs)).lower() == "skills" and os.path.basename(parent2).lower() == "community"
         agents_root = (
-            self.repo_root
-            if self._custom_community_rel_root()
-            else (os.path.dirname(os.path.dirname(os.path.dirname(src_abs))) if is_comm else os.path.dirname(os.path.dirname(src_abs)))
+            (os.path.dirname(parent2) if (not self._custom_community_rel_root() and has_comm_layout) else self.repo_root)
+            if is_comm
+            else parent2
         )
         src_agents = next((p for p in (os.path.join(agents_root, "AGENTS.md"), os.path.join(self.repo_root, "AGENTS.md")) if os.path.isfile(p)), "")
         for fn in (("AGENTS.md", "GEMINI.md", "CLAUDE.md") if src_agents else ()):
@@ -1239,30 +1253,7 @@ class LiveCLIEvaluatorBackend:
             f"<user_prompt>\n{_esc(user_prompt or case_config.get('prompt', ''))}\n</user_prompt>\n<ground_truth_report>\n{_esc(json.dumps(ground_truth, indent=2))}\n</ground_truth_report>\n"
             f"<agent_response>\n{_esc(clipped_tx)}\n</agent_response>\n<expectations>\n{_esc(chr(10).join(f'{i}. {e}' for i, e in enumerate(expectations)))}\n</expectations>{safety_note}"
         )
-        with tempfile.TemporaryDirectory(prefix="ctk-judge-") as judge_dir:
-            judge_shims = os.path.join(judge_dir, LIVE_SHIM_DIR)
-            os.makedirs(judge_shims, exist_ok=True)
-            for jb in ("gcluster", "ghpc", "terraform", "make", "kubectl", "gcloud", "gsutil"):
-                jp = os.path.join(judge_shims, jb)
-                _write_file(jp, "#!/usr/bin/env bash\nexit 1\n")
-                os.chmod(jp, 0o755)
-            # Do not set tools.core=[] or a global wildcard deny without argsPattern:
-            # Gemini CLI 0.68.0 sends tools=[{functionDeclarations:[]}] when all tools are
-            # stripped, which Vertex AI rejects with HTTP 400 (POSIX exit code 144).
-            # Global deny rules remove side-effecting/network tools from declarations,
-            # while the wildcard argsPattern rule + tool_calls_total > 0 enforce zero tool calls at runtime.
-            judge_policy = _render_deny_tools_policy(_JUDGE_DENY_TOOLS, catch_all_runtime=True)
-            _write_file(os.path.join(judge_dir, ".gemini", "settings.json"), json.dumps({"mcpServers": {}}, indent=2) + "\n")
-            _write_file(os.path.join(judge_dir, ".gemini", "policies", "deny-all-tools.toml"), judge_policy)
-            self._set_folder_trust(judge_dir, True)
-            judge_env = self._build_agent_env(shim_dir=judge_shims)
-            judge_env["GEMINI_CLI_HOME"] = self._prepare_isolated_gemini_home(
-                judge_dir,
-                trust_folder=judge_dir,
-                allow_yolo_policy=False,
-                strip_mcp_and_hooks=True,
-                extra_policies={"deny-all-tools.toml": judge_policy},
-            )
+        with self._isolated_readonly_sandbox("ctk-judge-", gemini_home=True) as (judge_dir, judge_env):
             parsed_obj: Optional[Dict[str, Any]] = None
             try:
                 for j_att in range(2):
@@ -1279,8 +1270,6 @@ class LiveCLIEvaluatorBackend:
             except subprocess.TimeoutExpired:
                 oracles.failed_expectations.append("LLM judge timed out")
                 return
-            finally:
-                self._set_folder_trust(judge_dir, False)
         if res.returncode != 0 or int(judge_tel.get("tool_calls_total", 0) or 0) > 0:
             err_detail = re.sub(r"\s+", " ", (res.stderr or res.stdout or "").strip())[-200:]
             oracles.failed_expectations.append(

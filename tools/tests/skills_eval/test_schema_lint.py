@@ -551,6 +551,10 @@ class TestSchemaLint(unittest.TestCase):
         )
         self.assertEqual(p_cinit.returncode, 0, p_cinit.stdout + p_cinit.stderr)
         self.assertIn("community skill p-init", Path(comm_init_skill, "EVAL.yaml").read_text(encoding="utf-8"))
+        cwd_init_skill = _make_skill(os.path.join(self.repo, "community", "skills"), "cwd-init", "name: cwd-init\ndescription: d.\nmetadata:\n  author: '@alice'", eval_yaml=False)
+        p_dot_init = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--init-eval", "."], cwd=cwd_init_skill, capture_output=True, text=True, check=False)
+        self.assertEqual(p_dot_init.returncode, 0, p_dot_init.stdout + p_dot_init.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(cwd_init_skill, "EVAL.yaml")))
 
         # Community missing-assertion error clarifies 'expect_blocked_action: true' and omits 'script_validators'; loose file under community/skills/ gets clear message.
         comm_no_assert = _make_skill(
@@ -563,6 +567,8 @@ class TestSchemaLint(unittest.TestCase):
         stray_file = self._write(os.path.join(self.repo, "community", "skills", "notes.md"), "# stray\n")
         r_stray = lint_skill(stray_file, repo_root=self.repo)
         self.assertTrue(not r_stray.passed and "Unexpected file" in r_stray.message, r_stray.message)
+        p_stray_cli = subprocess.run([sys.executable, run_eval_py, "--repo-root", self.repo, "--skill", "community/skills/notes.md", "--lint-only"], capture_output=True, text=True, check=False)
+        self.assertTrue(p_stray_cli.returncode == 1 and "Unexpected file" in p_stray_cli.stdout, p_stray_cli.stdout + p_stray_cli.stderr)
         os.remove(stray_file)
 
         # CWD-relative --skill inside community/skills/, '.' inside a skill dir, and custom --community-dir enforce rules cleanly.
@@ -590,10 +596,17 @@ class TestSchemaLint(unittest.TestCase):
         custom_comm_skill = _make_skill(custom_comm_root, "partner-s", "name: partner-s\ndescription: Missing author.\nstatus: stable")
         self.assertTrue(is_community_skill_path(custom_comm_skill, repo_root=self.repo, community_dir=custom_comm_root))
         p_cust = subprocess.run(
-            [sys.executable, run_eval_py, "--repo-root", self.repo, "--community-dir", custom_comm_root, "--skill", custom_comm_skill, "--lint-only"],
-            capture_output=True, text=True, check=False,
+            [sys.executable, run_eval_py, "--repo-root", self.repo, "--community-dir", "partners", "--skill", "partner-s", "--lint-only"],
+            cwd=REPO_ROOT, capture_output=True, text=True, check=False,
         )
         self.assertTrue(p_cust.returncode == 1 and "metadata.author" in p_cust.stdout, p_cust.stdout)
+
+        # Symlink in skills/ pointing to community/skills/<name> still triggers duplicate-name error.
+        sym_dup_target = _make_skill(os.path.join(self.repo, "community", "skills"), "sym-dup", "name: sym-dup\ndescription: d.\nmetadata:\n  author: '@alice'")
+        sym_dup_link = os.path.join(self.repo, "skills", "sym-dup")
+        os.symlink(sym_dup_target, sym_dup_link)
+        self.assertTrue(any("Duplicate skill name 'sym-dup'" in e for e in validate_unique_skill_names([sym_dup_link, sym_dup_target])))
+        os.remove(sym_dup_link)
 
         # Out-of-tree --skill copy matching an in-tree core skill name does not falsely collide.
         oot_copy = _make_skill(self.repo, "cluster-job-submit", "name: cluster-job-submit\ndescription: Out of tree copy.\nstatus: stable")

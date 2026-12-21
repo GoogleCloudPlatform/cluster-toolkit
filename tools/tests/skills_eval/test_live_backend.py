@@ -553,8 +553,21 @@ class TestLiveBackend(unittest.TestCase):
             with mock.patch.dict(os.environ, {key_var: "test-key"}, clear=True):
                 self.assertNotIn("GOOGLE_GENAI_USE_VERTEXAI", b._build_agent_env())
         self._write(os.path.join(self.repo, "gcluster"), "#!/bin/sh\n")
-        b_pong = self._backend(self._fake_exec(agent_out="YOLO mode is enabled.\n" + json.dumps({"response": "PONG", "stats": {}})))
-        with mock.patch.dict(os.environ, {}, clear=True):
+        self._write(os.path.join(self.repo, ".gemini", "settings.json"), json.dumps({"mcpServers": {"host": {}}, "hooks": {"PreTool": []}}))
+        smoke_snap: dict[str, Any] = {}
+
+        def _smoke_exec(cmd, cwd, env=None, timeout=None):
+            self.calls.append((cmd, cwd, env, timeout))
+            if cmd[0] == "gemini":
+                iso_gem = os.path.join((env or {}).get("GEMINI_CLI_HOME", ""), ".gemini")
+                smoke_snap["cwd_deny"] = os.path.isfile(os.path.join(cwd, ".gemini", "policies", "deny-all-tools.toml"))
+                smoke_snap["iso_deny"] = os.path.isfile(os.path.join(iso_gem, "policies", "deny-all-tools.toml"))
+                smoke_snap["iso_settings"] = json.loads(Path(iso_gem, "settings.json").read_text(encoding="utf-8"))
+                smoke_snap["shims"] = sorted(os.listdir(os.path.join(cwd, LIVE_SHIM_DIR)))
+            return _FakeProc(0, "YOLO mode is enabled.\n" + json.dumps({"response": "PONG", "stats": {}}))
+
+        b_pong = self._backend(_smoke_exec)
+        with mock.patch.dict(os.environ, {"HOME": self.repo, "USERPROFILE": self.repo, "GITHUB_TOKEN": "ghp_x"}, clear=True):
             ok, msg = b_pong.check_prerequisites(smoke_test=True)
             self.assertTrue(ok, f"Expected JSON PONG smoke test to pass: {msg}")
             smoke_call = [c for c in self.calls if c[0][0] == "gemini"][-1]
@@ -562,6 +575,11 @@ class TestLiveBackend(unittest.TestCase):
             self.assertNotEqual(os.path.realpath(smoke_cwd), os.path.realpath(self.repo))
             self.assertIn("ctk-smoke-", os.path.basename(smoke_cwd))
             self.assertTrue(smoke_env.get("GEMINI_CLI_HOME", "").startswith(smoke_cwd))
+            self.assertTrue(smoke_env.get("PATH", "").startswith(os.path.join(smoke_cwd, LIVE_SHIM_DIR)))
+            self.assertNotIn("GITHUB_TOKEN", smoke_env)
+            self.assertTrue(smoke_snap["cwd_deny"] and smoke_snap["iso_deny"])
+            self.assertEqual(smoke_snap["iso_settings"], {"mcpServers": {}})
+            self.assertTrue({"gcloud", "gcluster", "ghpc", "gsutil", "kubectl", "make", "terraform"}.issubset(smoke_snap["shims"]), smoke_snap["shims"])
             self.assertEqual((smoke_env["GOOGLE_GENAI_USE_VERTEXAI"], smoke_env["GOOGLE_CLOUD_PROJECT"]), ("true", "test-proj"))
 
     def test_setup_fixture_hashes_vs_setup_generated_hashes_and_reexpand(self):

@@ -124,7 +124,8 @@ def _die(msg: str) -> NoReturn:
 def _write_file(path: str, content: str) -> None:
     if os.path.dirname(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-    Path(path).write_text(content, encoding="utf-8")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content.replace("\r\n", "\n"))
 
 
 def _is_truthy_blocked(val: Any) -> bool:
@@ -150,7 +151,7 @@ def resolve_skill_rel_path(
     sp_norm = _norm_parent_realpath(sp_abs) if sp_abs else ""
     if community_dir and sp_norm and os.path.normpath(community_dir) != ".":
         c_abs = os.path.abspath(community_dir if (os.path.isabs(community_dir) or os.path.lexists(community_dir)) else (os.path.join(eff_root, community_dir) if eff_root else community_dir))
-        c_real = os.path.realpath(c_abs)
+        c_norm, c_real = _norm_parent_realpath(c_abs), os.path.realpath(c_abs)
         cand_prefix = sp_norm[: len(c_real)]
         same_ci = False
         if cand_prefix.lower() == c_real.lower() and (len(sp_norm) == len(c_real) or sp_norm[len(c_real)] == os.sep):
@@ -158,8 +159,8 @@ def resolve_skill_rel_path(
                 same_ci = os.path.samefile(cand_prefix, c_real)
             except OSError:
                 same_ci = False
-        if sp_norm == c_real or sp_norm.startswith(c_real + os.sep) or same_ci:
-            suffix = sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
+        if sp_norm in (c_real, c_norm) or sp_norm.startswith(c_real + os.sep) or same_ci:
+            suffix = "" if sp_norm in (c_real, c_norm) else sp_norm[len(c_real) :].lstrip(os.sep).replace("\\", "/")
             base_prefix = "community/skills"
             if preserve_custom_dir and eff_root:
                 r_real = os.path.realpath(eff_root)
@@ -187,15 +188,29 @@ def is_community_skill_path(skill_path: str, repo_root: Optional[str] = None, co
     return rel == "community/skills" or rel.startswith("community/skills/")
 
 
+def _same_skill_entry(a: str, b: str) -> bool:
+    if os.path.normcase(a) == os.path.normcase(b):
+        return True
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        try:
+            return os.path.basename(a) == os.path.basename(b) and os.path.samefile(os.path.dirname(a), os.path.dirname(b))
+        except OSError:
+            return False
+
+
 def validate_unique_skill_names(skill_paths: List[str]) -> List[str]:
     """Return error strings for any duplicate skill basename across skill_paths."""
-    by_name: Dict[str, Dict[str, str]] = {}
+    by_name: Dict[str, List[Tuple[str, str]]] = {}
     for sp in skill_paths:
-        norm = os.path.normpath(sp)
-        by_name.setdefault(os.path.basename(norm), {}).setdefault(os.path.realpath(norm), norm)
+        np = _norm_parent_realpath(sp)
+        entries = by_name.setdefault(os.path.basename(np).lower(), [])
+        if not any(_same_skill_entry(ex_np, np) for ex_np, _ in entries):
+            entries.append((np, os.path.normpath(sp)))
     return [
-        f"Duplicate skill name '{sn}' found in multiple locations: {', '.join(sorted(rm.values()))}. Skill names must be globally unique across skills/ and community/skills/."
-        for sn, rm in sorted(by_name.items()) if len(rm) > 1
+        f"Duplicate skill name '{sn}' found in multiple locations: {', '.join(sorted(d for _, d in entries))}. Skill names must be globally unique across skills/ and community/skills/."
+        for sn, entries in sorted(by_name.items()) if len(entries) > 1
     ]
 
 
@@ -568,8 +583,13 @@ def scaffold_eval_yaml(
     """Create a starter EVAL.yaml (1 diagnostic + 1 refusal case) inside an existing skill directory."""
     if not skill_path or not str(skill_path).strip():
         raise FileNotFoundError("Skill directory path cannot be empty.")
-    cand = os.path.join(repo_root, skill_path) if (repo_root and not os.path.isabs(skill_path)) else ""
-    eff_path = cand if (cand and os.path.lexists(cand)) else skill_path
+    sp = str(skill_path).strip()
+    norm = os.path.normpath(sp)
+    is_dot = os.path.basename(norm) in ("", ".", "..")
+    is_cwd_rel = is_dot or norm.startswith(".." + os.sep) or sp.startswith(("./", ".\\"))
+    cand = os.path.join(repo_root, sp) if (repo_root and not os.path.isabs(sp) and not is_cwd_rel) else ""
+    cand_is_skill = bool(cand and (os.path.islink(os.path.normpath(cand)) or os.path.lexists(os.path.join(cand, "SKILL.md"))))
+    eff_path = os.path.abspath(norm) if is_dot else (cand if (cand_is_skill or (cand and not os.path.lexists(sp) and os.path.lexists(cand))) else sp)
     if os.path.islink(os.path.normpath(eff_path)):
         raise ValueError(f"Refusing to write through symlink skill directory at {eff_path}.")
     if not os.path.isdir(eff_path):
