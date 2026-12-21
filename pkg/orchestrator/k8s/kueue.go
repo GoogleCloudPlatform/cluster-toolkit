@@ -699,9 +699,13 @@ func (c *Client) applyAndWaitKueueManifest(manifestPath, targetVersion, verb str
 // and applies/waits for the Kueue controller webhook.
 func (c *Client) reinstallKueue(targetVersion, reason string) error {
 	if !c.IsInteractive() {
-		return fmt.Errorf("%s Re-installing Kueue to %s requires an interactive terminal because it deletes all Kueue CRDs and resources cluster-wide. Upgrade or re-install Kueue manually, or set %s=1 to submit without Kueue", reason, targetVersion, DisableKueueEnvVar)
+		return fmt.Errorf("%s Re-installing Kueue to %s deletes all Kueue CRDs and resources cluster-wide, so it requires an interactive terminal (stdin and stdout must both be TTYs). Upgrade Kueue to %s manually first, or set %s=1 to submit without Kueue (the job is then not queued and Kueue quotas are not enforced)", reason, targetVersion, targetVersion, DisableKueueEnvVar)
 	}
-	promptMsg := fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (including ClusterQueues, LocalQueues, ResourceFlavors, Topologies, and all queued/suspended workloads) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion)
+	resources := make([]string, len(kueueCRDs))
+	for i, crd := range kueueCRDs {
+		resources[i] = strings.TrimSuffix(crd, "."+KueueAPIGroup)
+	}
+	promptMsg := fmt.Sprintf("%s\nKueue requires re-installation using %s.\nWARNING: This deletes all Kueue CRDs and custom resources across all namespaces (%s) as well as the kueue-controller-manager deployment before proceeding.\nReplying 'no' (or pressing Enter) will cause an immediate exit and you will have to do the re-installation manually. Proceed?", reason, targetVersion, strings.Join(resources, ", "))
 	if !shell.PromptYesNoDefaultNo(promptMsg) {
 		return fmt.Errorf("user declined to re-install Kueue")
 	}

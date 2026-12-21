@@ -564,16 +564,15 @@ func TestHandleKueueReinstallation_UserDeclines(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "user declined to re-install Kueue") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, want := range []string{
+	wantParts := []string{
 		"WARNING: This deletes all Kueue CRDs and custom resources across all namespaces",
-		"ClusterQueues",
-		"LocalQueues",
-		"ResourceFlavors",
-		"Topologies",
-		"workloads",
 		"kueue-controller-manager",
 		"pressing Enter",
-	} {
+	}
+	for _, crd := range kueueCRDs {
+		wantParts = append(wantParts, strings.TrimSuffix(crd, "."+KueueAPIGroup))
+	}
+	for _, want := range wantParts {
 		if !strings.Contains(capturedPrompt, want) {
 			t.Errorf("expected reinstall prompt to contain %q, got prompt:\n%s", want, capturedPrompt)
 		}
@@ -643,7 +642,7 @@ func TestReinstallKueue_NonInteractiveFailsFast(t *testing.T) {
 	if err == nil {
 		t.Fatalf("reinstallKueue(non-interactive) = nil, want error")
 	}
-	for _, want := range []string{"interactive terminal", "manually", DisableKueueEnvVar + "=1"} {
+	for _, want := range []string{"interactive terminal", "stdin and stdout must both be TTYs", "manually", DisableKueueEnvVar + "=1", "quotas are not enforced"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q missing substring %q", err.Error(), want)
 		}

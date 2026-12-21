@@ -1225,7 +1225,7 @@ func TestEnsureLocalQueueExists_NonInteractiveFailsFast(t *testing.T) {
 		if err == nil {
 			t.Fatal("ensureLocalQueueExists(non-interactive) = nil, want error")
 		}
-		for _, want := range []string{"non-interactive", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
+		for _, want := range []string{"non-interactive mode (stdin and stdout must both be terminals)", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q missing substring %q", err.Error(), want)
 			}
@@ -1250,7 +1250,7 @@ func TestEnsureLocalQueueExists_NonInteractiveFailsFast(t *testing.T) {
 		if err == nil {
 			t.Fatal("ensureLocalQueueExists(non-interactive explicit) = nil, want error")
 		}
-		for _, want := range []string{"missing-q", "team-a", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
+		for _, want := range []string{"missing-q", "team-a", "stdin and stdout must both be terminals", "--queue <name>", k8s.DisableKueueEnvVar + "=1"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q missing substring %q", err.Error(), want)
 			}

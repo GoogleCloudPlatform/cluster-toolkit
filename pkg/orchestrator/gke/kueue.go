@@ -100,7 +100,7 @@ func (g *GKEOrchestrator) ensureLocalQueueExists(localQueue, ns string, discover
 		availableStr = g.formatAvailableLocalQueues(ns)
 	}
 	if !g.client.IsInteractive() {
-		return fmt.Errorf("LocalQueue %q does not exist in namespace %q and cannot prompt to create default queues in non-interactive mode.%s Specify an existing queue with --queue <name>, create the LocalQueue manually, or set %s=1 to submit without Kueue", localQueue, ns, availableStr, k8s.DisableKueueEnvVar)
+		return fmt.Errorf("LocalQueue %q does not exist in namespace %q and cannot prompt to create default queues in non-interactive mode (stdin and stdout must both be terminals).%s Specify an existing queue with --queue <name>, create the LocalQueue manually, or set %s=1 to submit without Kueue", localQueue, ns, availableStr, k8s.DisableKueueEnvVar)
 	}
 	promptMsg := fmt.Sprintf("LocalQueue '%s' does not exist in namespace '%s'.%s Do you want gcluster to create default Kueue resources (ClusterQueue and LocalQueue) with calculated cluster capacity?", localQueue, ns, availableStr)
 	if !shell.PromptYesNo(promptMsg) {
