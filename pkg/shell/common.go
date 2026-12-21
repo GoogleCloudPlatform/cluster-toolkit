@@ -25,10 +25,10 @@ import (
 	"fmt"
 	"hpc-toolkit/pkg/config"
 	"hpc-toolkit/pkg/logging"
+	"hpc-toolkit/pkg/modulewriter"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -144,7 +144,10 @@ func RandomString(length int) (string, error) {
 // TODO: verify kind fully by auto-detecting type from group directory
 func ValidateDeploymentDirectory(groups []config.Group, deploymentRoot string) error {
 	for _, group := range groups {
-		groupPath := filepath.Join(deploymentRoot, string(group.Name))
+		groupPath, err := modulewriter.GroupDir(deploymentRoot, group.Name)
+		if err != nil {
+			return fmt.Errorf("improper deployment: %w", err)
+		}
 		if isDir, _ := DirInfo(groupPath); !isDir {
 			return fmt.Errorf("improper deployment: %s is not a directory for group %s", groupPath, group.Name)
 		}

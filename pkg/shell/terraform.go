@@ -492,15 +492,21 @@ func getOutputs(ctx context.Context, tf *tfexec.Terraform, b ApplyBehavior, o Ou
 	return outputValues, nil
 }
 
-func outputsFile(artifactsDir string, group config.GroupName) string {
-	return filepath.Join(artifactsDir, fmt.Sprintf("%s_outputs.tfvars", string(group)))
+func outputsFile(artifactsDir string, group config.GroupName) (string, error) {
+	if err := group.Validate(); err != nil {
+		return "", err
+	}
+	return modulewriter.ConfinedPath(artifactsDir, fmt.Sprintf("%s_outputs.tfvars", string(group)))
 }
 
 // ExportOutputs will run terraform output and capture data needed for
 // subsequent deployment groups
 func ExportOutputs(ctx context.Context, tf *tfexec.Terraform, artifactsDir string, applyBehavior ApplyBehavior, o OutputFormat) error {
 	thisGroup := config.GroupName(filepath.Base(tf.WorkingDir()))
-	filepath := outputsFile(artifactsDir, thisGroup)
+	outPath, err := outputsFile(artifactsDir, thisGroup)
+	if err != nil {
+		return err
+	}
 
 	outputValues, err := getOutputs(ctx, tf, applyBehavior, o)
 	if err != nil {
@@ -515,8 +521,8 @@ func ExportOutputs(ctx context.Context, tf *tfexec.Terraform, artifactsDir strin
 		return nil
 	}
 
-	logging.Info("Writing outputs artifact from deployment group %s to file %s", thisGroup, filepath)
-	if err := modulewriter.WriteHclAttributes(outputValues, filepath); err != nil {
+	logging.Info("Writing outputs artifact from deployment group %s to file %s", thisGroup, outPath)
+	if err := modulewriter.WriteHclAttributes(outputValues, outPath); err != nil {
 		return err
 	}
 
@@ -536,8 +542,11 @@ func gatherUpstreamOutputs(deploymentRoot string, artifactsDir string, g config.
 			continue
 		}
 		logging.Info("collecting outputs for group %q from group %q", g.Name, pg)
-		filepath := outputsFile(artifactsDir, pg)
-		gVals, err := modulereader.ReadHclAttributes(filepath)
+		outPath, err := outputsFile(artifactsDir, pg)
+		if err != nil {
+			return nil, err
+		}
+		gVals, err := modulereader.ReadHclAttributes(outPath)
 		if err != nil {
 			return nil, config.HintError{
 				Hint: fmt.Sprintf("consider running \"gcluster export-outputs %s/%s\"", deploymentRoot, pg),
@@ -552,6 +561,44 @@ func gatherUpstreamOutputs(deploymentRoot string, artifactsDir string, g config.
 
 }
 
+func packerInputsToImport(g config.Group, bp config.Blueprint, inputs map[string]cty.Value) ([]string, map[string]cty.Value, error) {
+	// Packer groups are enforced to have length 1
+	mod := g.Modules[0]
+	modPath, err := modulewriter.DeploymentSource(mod)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// evaluate Packer settings that contain intergroup references in the
+	// context of deployment variables and intergroup output values
+	intergroupSettings := map[string]cty.Value{}
+	for setting, value := range mod.Settings.Items() {
+		igcRefs := config.FindIntergroupReferences(value, mod, bp)
+		if len(igcRefs) > 0 {
+			intergroupSettings[setting] = value
+		}
+	}
+
+	igcVars := modulewriter.FindIntergroupVariables(g, bp)
+	newModule, err := modulewriter.SubstituteIgcReferencesInModule(config.Module{Settings: config.NewDict(intergroupSettings)}, igcVars)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := mergeMapsWithoutLoss(inputs, bp.Vars.Items()); err != nil {
+		return nil, nil, err
+	}
+
+	fakeBP := config.Blueprint{Vars: config.NewDict(inputs)}
+	evaluatedSettings, err := fakeBP.EvalDict(newModule.Settings)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	outElems := []string{modPath, fmt.Sprintf("%s_inputs.auto.pkrvars.hcl", mod.ID)}
+	return outElems, evaluatedSettings.Items(), nil
+}
+
 // ImportInputs will search artifactsDir for files produced by ExportOutputs and
 // combine/filter them for the input values needed by the group in the Terraform
 // working directory
@@ -560,6 +607,9 @@ func ImportInputs(groupDir string, artifactsDir string, bp config.Blueprint) err
 
 	g, err := bp.Group(config.GroupName(filepath.Base(groupDir)))
 	if err != nil {
+		return err
+	}
+	if err := g.Name.Validate(); err != nil {
 		return err
 	}
 
@@ -571,54 +621,26 @@ func ImportInputs(groupDir string, artifactsDir string, bp config.Blueprint) err
 		return nil
 	}
 
-	var outFile string
+	var outElems []string
 	var toImport map[string]cty.Value // input values to be imported
 
 	switch g.Kind() {
 	case config.TerraformKind:
-		outFile = fmt.Sprintf("%s_inputs.auto.tfvars", g.Name)
+		outElems = []string{fmt.Sprintf("%s_inputs.auto.tfvars", g.Name)}
 		toImport = inputs // import all
 	case config.PackerKind:
-		// Packer groups are enforced to have length 1
-		mod := g.Modules[0]
-		modPath, err := modulewriter.DeploymentSource(mod)
+		outElems, toImport, err = packerInputsToImport(g, bp, inputs)
 		if err != nil {
 			return err
 		}
-
-		// evaluate Packer settings that contain intergroup references in the
-		// context of deployment variables and intergroup output values
-		intergroupSettings := map[string]cty.Value{}
-		for setting, value := range mod.Settings.Items() {
-			igcRefs := config.FindIntergroupReferences(value, mod, bp)
-			if len(igcRefs) > 0 {
-				intergroupSettings[setting] = value
-			}
-		}
-
-		igcVars := modulewriter.FindIntergroupVariables(g, bp)
-		newModule, err := modulewriter.SubstituteIgcReferencesInModule(config.Module{Settings: config.NewDict(intergroupSettings)}, igcVars)
-		if err != nil {
-			return err
-		}
-
-		if err := mergeMapsWithoutLoss(inputs, bp.Vars.Items()); err != nil {
-			return err
-		}
-
-		fakeBP := config.Blueprint{Vars: config.NewDict(inputs)}
-		evaluatedSettings, err := fakeBP.EvalDict(newModule.Settings)
-		if err != nil {
-			return err
-		}
-
-		outFile = filepath.Join(modPath, fmt.Sprintf("%s_inputs.auto.pkrvars.hcl", mod.ID))
-		toImport = evaluatedSettings.Items()
 	default:
 		return fmt.Errorf("unknown module kind for deployment group %s", g.Name)
 	}
 
-	outPath := filepath.Join(groupDir, outFile)
+	outPath, err := modulewriter.ConfinedPath(groupDir, outElems...)
+	if err != nil {
+		return err
+	}
 	logging.Info("Writing outputs for deployment group %s to file %s", g.Name, outPath)
 	return modulewriter.WriteHclAttributes(toImport, outPath)
 }
