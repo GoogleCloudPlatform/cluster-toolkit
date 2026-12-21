@@ -94,7 +94,7 @@ class BackendAsyncView(generic.View):
 
     @sync_to_async
     def get_user_token(self, user):
-        token = Token.objects.get(user=user)
+        token, _ = Token.objects.get_or_create(user=user)
         return token.key
 
     @sync_to_async
@@ -130,6 +130,14 @@ class BackendAsyncView(generic.View):
                 logger.exception("Task %s failed.", title)
             finally:
                 try:
+                    from django.db import close_old_connections  # pylint: disable=import-outside-toplevel
+
+                    close_old_connections()
+                except Exception:  # pylint: disable=broad-except
+                    logger.debug(
+                        "Failed to close old DB connections.", exc_info=True
+                    )
+                try:
                     record.delete()
                 except Exception:  # pylint: disable=broad-except
                     logger.exception(
@@ -142,7 +150,9 @@ class BackendAsyncView(generic.View):
 
                     connection.close()
                 except Exception:  # pylint: disable=broad-except
-                    pass
+                    logger.debug(
+                        "Failed to close DB connection.", exc_info=True
+                    )
 
         thread = threading.Thread(
             target=_runner, name=f"ofe-task-{record.pk}", daemon=True

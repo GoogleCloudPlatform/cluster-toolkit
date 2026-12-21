@@ -90,7 +90,8 @@ class _StubSuperUserRequiredMixin(
 class _StubClusterAdminRequiredMixin(
     _StubLoginRequiredMixin, _StubUserPassesTestMixin
 ):
-    pass
+    def handle_no_permission(self):
+        raise _PermissionDenied()
 
 
 class _StubFormView(_StubView):
@@ -161,11 +162,20 @@ def _load_permissions():
 class StartBackgroundTaskTests(unittest.TestCase):
     """Verify BackendAsyncView.start_background_task lifecycle and cleanup."""
 
-    def _load_asyncview(self, token_key="tok-123"):
+    def _load_asyncview(
+        self,
+        token_key="tok-123",
+        token_created=False,
+        delete_raises=False,
+        cluster_exists=False,
+    ):
         perms = _load_permissions()
         deleted = []
         created = []
         closed = []
+        events = []
+        token_calls = []
+        on_commit_cbs = []
 
         class _FakeTaskRecord:
             def __init__(self, pk, owner, title, data):
@@ -176,6 +186,9 @@ class StartBackgroundTaskTests(unittest.TestCase):
                 self.data = data
 
             def delete(self):
+                events.append("delete")
+                if delete_raises:
+                    raise RuntimeError("delete boom")
                 deleted.append(self.pk)
 
         def _create_task(owner, title, data):
@@ -183,17 +196,24 @@ class StartBackgroundTaskTests(unittest.TestCase):
             created.append(rec)
             return rec
 
+        def _get_or_create_token(user=None):
+            token_calls.append(user)
+            return (types.SimpleNamespace(key=token_key), token_created)
+
+        def _close_old():
+            events.append("close_old")
+
+        def _close_conn():
+            events.append("close_conn")
+            closed.append(True)
+
         task_cls = types.SimpleNamespace(
             objects=types.SimpleNamespace(create=_create_task)
         )
         token_cls = types.SimpleNamespace(
-            objects=types.SimpleNamespace(
-                get_or_create=lambda user=None: (
-                    types.SimpleNamespace(key=token_key),
-                    False,
-                )
-            )
+            objects=types.SimpleNamespace(get_or_create=_get_or_create_token)
         )
+        cluster_qs = _StubQuerySet([object()] if cluster_exists else [])
         pkg = "ofe_asyncview_lifecycle_test"
         stubs = {
             "asgiref": _package("asgiref"),
@@ -207,11 +227,10 @@ class StartBackgroundTaskTests(unittest.TestCase):
             ),
             "django.db": _module(
                 "django.db",
-                connection=types.SimpleNamespace(
-                    close=lambda: closed.append(True)
-                ),
+                close_old_connections=_close_old,
+                connection=types.SimpleNamespace(close=_close_conn),
                 transaction=types.SimpleNamespace(
-                    on_commit=lambda fn: fn()
+                    on_commit=on_commit_cbs.append
                 ),
             ),
             "django.utils": _package("django.utils"),
@@ -245,7 +264,9 @@ class StartBackgroundTaskTests(unittest.TestCase):
             pkg: _package(pkg),
             f"{pkg}.models": _module(
                 f"{pkg}.models",
-                Cluster=types.SimpleNamespace(objects=mock.MagicMock()),
+                Cluster=types.SimpleNamespace(
+                    objects=types.SimpleNamespace(filter=cluster_qs.filter)
+                ),
                 Task=task_cls,
             ),
             f"{pkg}.permissions": _module(
@@ -260,15 +281,34 @@ class StartBackgroundTaskTests(unittest.TestCase):
         mod = _load_file(
             f"{pkg}.views.asyncview", VIEWS_DIR / "asyncview.py", stubs
         )
-        return mod, created, deleted, closed, stubs
+        return (
+            mod,
+            created,
+            deleted,
+            closed,
+            events,
+            token_calls,
+            on_commit_cbs,
+            stubs,
+        )
 
-    def test_start_background_task_runs_cmd_and_cleans_up_record(self):
-        mod, created, deleted, closed, stubs = self._load_asyncview()
+    def test_start_background_task_defers_until_commit_and_cleans_up(self):
+        (
+            mod,
+            created,
+            deleted,
+            closed,
+            events,
+            token_calls,
+            on_commit_cbs,
+            stubs,
+        ) = self._load_asyncview(token_created=True)
         done = threading.Event()
         seen = []
+        alice = _StubUser("alice")
 
-        def _cmd(task_id, token, arg1):
-            seen.append((task_id, token, arg1))
+        def _cmd(task_id, token, arg1, extra=None):
+            seen.append((task_id, token, arg1, extra))
             done.set()
 
         orig_thread = threading.Thread
@@ -283,19 +323,35 @@ class StartBackgroundTaskTests(unittest.TestCase):
             mod.threading, "Thread", side_effect=_capture_thread
         ):
             rec = mod.BackendAsyncView.start_background_task(
-                _StubUser("alice"), "Test Task", _cmd, "payload"
+                alice,
+                "Test Task",
+                _cmd,
+                "payload",
+                task_data={"step": 1},
+                extra="kw",
             )
+            self.assertEqual(len(on_commit_cbs), 1)
+            self.assertEqual(len(threads), 1)
+            self.assertFalse(threads[0].is_alive())
+            self.assertEqual(seen, [])
+
+            on_commit_cbs[0]()
             self.assertTrue(done.wait(timeout=5))
             for t in threads:
                 t.join(timeout=5)
 
         self.assertEqual(len(created), 1)
-        self.assertEqual(seen, [(rec.pk, "tok-123", "payload")])
+        self.assertEqual(created[0].data, {"step": 1})
+        self.assertEqual(token_calls, [alice])
+        self.assertEqual(seen, [(rec.pk, "tok-123", "payload", "kw")])
         self.assertEqual(deleted, [rec.pk])
         self.assertEqual(closed, [True])
+        self.assertEqual(events, ["close_old", "delete", "close_conn"])
 
     def test_start_background_task_deletes_record_when_cmd_raises(self):
-        mod, _, deleted, closed, stubs = self._load_asyncview()
+        mod, _, deleted, closed, _, _, on_commit_cbs, stubs = (
+            self._load_asyncview()
+        )
 
         def _failing_cmd(task_id, token):
             raise RuntimeError("boom")
@@ -314,11 +370,60 @@ class StartBackgroundTaskTests(unittest.TestCase):
             rec = mod.BackendAsyncView.start_background_task(
                 _StubUser("alice"), "Failing Task", _failing_cmd
             )
+            on_commit_cbs[0]()
             for t in threads:
                 t.join(timeout=5)
 
         self.assertEqual(deleted, [rec.pk])
         self.assertEqual(closed, [True])
+
+    def test_start_background_task_closes_connection_when_delete_raises(self):
+        mod, _, deleted, closed, _, _, on_commit_cbs, stubs = (
+            self._load_asyncview(delete_raises=True)
+        )
+
+        orig_thread = threading.Thread
+        threads = []
+
+        def _capture_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+
+        with mock.patch.dict(sys.modules, stubs), mock.patch.object(
+            mod.threading, "Thread", side_effect=_capture_thread
+        ):
+            mod.BackendAsyncView.start_background_task(
+                _StubUser("alice"), "Delete Fail", lambda tid, tok: None
+            )
+            on_commit_cbs[0]()
+            for t in threads:
+                t.join(timeout=5)
+
+        self.assertEqual(deleted, [])
+        self.assertEqual(closed, [True])
+
+    def test_backend_async_view_access_and_token_helpers(self):
+        mod, _, _, _, _, token_calls, _, _ = self._load_asyncview(
+            cluster_exists=False
+        )
+        view = mod.BackendAsyncView()
+        anon = _StubUser("anon", is_authenticated=False)
+        normal = _StubUser("normal", is_authenticated=True, admin_role=False)
+        admin = _StubUser("admin", is_authenticated=True, admin_role=True)
+
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(view.test_user_access_to_cluster(anon, 42))
+        with self.assertRaises(_PermissionDenied):
+            asyncio.run(view.test_user_access_to_cluster(normal, 42))
+        asyncio.run(view.test_user_access_to_cluster(admin, 42))
+        self.assertEqual(asyncio.run(view.get_user_token(admin)), "tok-123")
+        self.assertEqual(token_calls, [admin])
+
+        mod_auth, *_ = self._load_asyncview(cluster_exists=True)
+        asyncio.run(
+            mod_auth.BackendAsyncView().test_user_access_to_cluster(normal, 42)
+        )
 
 
 class ClusterBackendLifecycleTests(unittest.TestCase):
@@ -337,6 +442,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
             [cluster_obj] if cluster_items is None else cluster_items
         )
         cred_qs = _StubQuerySet(cred_items or [])
+        cred_filter_calls = []
         saved_clusters = []
 
         class _FakeCluster:
@@ -502,7 +608,9 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 Cluster=_FakeCluster,
                 Credential=types.SimpleNamespace(
                     objects=types.SimpleNamespace(
-                        filter=lambda **kw: cred_qs
+                        filter=lambda **kw: (
+                            cred_filter_calls.append(kw) or cred_qs
+                        )
                     )
                 ),
                 Job=type("Job", (), {}),
@@ -569,6 +677,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
             messages_mod,
             redirect_to_login_mock,
             _FakeBackendAsyncView,
+            cred_filter_calls,
         )
 
     def test_cluster_backend_lifecycle_views_are_post_only(self):
@@ -594,29 +703,47 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
     def test_async_cluster_lifecycle_views_enforce_admin_and_object_access(
         self,
     ):
-        mod, _, _, _, _, redirect_to_login_mock, _ = self._load_clusters()
+        mod, _, _, _, _, redirect_to_login_mock, _, _ = self._load_clusters()
         anon = _StubUser("anon", is_authenticated=False)
         normal = _StubUser("normal", is_authenticated=True, admin_role=False)
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
 
         cases = [
-            (mod.BackendCreateCluster, "Create Cluster", "/cluster-update/"),
+            (
+                mod.BackendCreateCluster,
+                "Create Cluster",
+                "/cluster-update/",
+                "/cluster-update/",
+            ),
             (
                 mod.BackendReconfigureCluster,
                 "Live Reconfigure the Cluster",
                 "/cluster-detail/",
+                "/cluster-detail/",
             ),
-            (mod.BackendStartCluster, "Start Cluster", "/cluster-detail/"),
-            (mod.BackendDestroyCluster, "Destroy Cluster", "/cluster-detail/"),
+            (
+                mod.BackendStartCluster,
+                "Start Cluster",
+                "/cluster-detail/",
+                "/cluster-detail/",
+            ),
+            (
+                mod.BackendDestroyCluster,
+                "Destroy Cluster",
+                "/cluster-detail/",
+                "/cluster-destroy/",
+            ),
         ]
-        for cls, expected_title, expected_prefix in cases:
+        for cls, expected_title, expected_prefix, expected_login in cases:
             with self.subTest(view=cls.__name__):
                 view = cls()
                 anon_req = types.SimpleNamespace(
                     user=anon, get_full_path=lambda: "/backend/x"
                 )
                 resp = asyncio.run(view.post(anon_req, pk=42))
-                self.assertTrue(hasattr(resp, "login_next"))
+                self.assertIsInstance(resp.login_next, str)
+                self.assertTrue(resp.login_next.startswith(expected_login))
+                self.assertNotIn("backend-", resp.login_next)
                 self.assertEqual(view.created_tasks, [])
 
                 normal_req = types.SimpleNamespace(
@@ -640,10 +767,36 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 self.assertTrue(resp.url.startswith(expected_prefix))
                 self.assertEqual(len(view.created_tasks), 1)
                 self.assertEqual(view.created_tasks[0][0], expected_title)
-        self.assertGreaterEqual(redirect_to_login_mock.call_count, len(cases))
+        self.assertEqual(redirect_to_login_mock.call_count, len(cases))
+
+    def test_post_only_mixin_views_redirect_unauthenticated_to_get_pages(self):
+        mod, *_ = self._load_clusters()
+        anon = _StubUser("anon", is_authenticated=False)
+        normal = _StubUser("normal", is_authenticated=True, admin_role=False)
+
+        create_view = mod.ClusterCreateView()
+        create_view.request = types.SimpleNamespace(user=anon)
+        resp = create_view.handle_no_permission()
+        self.assertIsInstance(resp.login_next, str)
+        self.assertTrue(resp.login_next.startswith("/clusters/"))
+
+        create_view.request = types.SimpleNamespace(user=normal)
+        with self.assertRaises(_PermissionDenied):
+            create_view.handle_no_permission()
+
+        sync_view = mod.BackendSyncCluster()
+        sync_view.kwargs = {"pk": 42}
+        sync_view.request = types.SimpleNamespace(user=anon)
+        resp = sync_view.handle_no_permission()
+        self.assertIsInstance(resp.login_next, str)
+        self.assertTrue(resp.login_next.startswith("/cluster-detail/"))
+
+        sync_view.request = types.SimpleNamespace(user=normal)
+        with self.assertRaises(_PermissionDenied):
+            sync_view.handle_no_permission()
 
     def test_backend_sync_cluster_requires_admin_and_uses_post(self):
-        mod, cluster_obj, _, c2_mod, _, _, _ = self._load_clusters()
+        mod, cluster_obj, _, c2_mod, _, _, _, _ = self._load_clusters()
         self.assertTrue(
             issubclass(mod.BackendSyncCluster, _StubClusterAdminRequiredMixin)
         )
@@ -657,7 +810,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
         self.assertIn("cluster-detail", resp.url)
 
     def test_backend_sync_cluster_raises_404_when_cluster_inaccessible(self):
-        mod, _, _, c2_mod, _, _, _ = self._load_clusters(cluster_items=[])
+        mod, _, _, c2_mod, _, _, _, _ = self._load_clusters(cluster_items=[])
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
         req = types.SimpleNamespace(user=admin)
         with self.assertRaises(_Http404):
@@ -665,7 +818,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
         c2_mod.send_command.assert_not_called()
 
     def test_cluster_create_view_redirects_when_no_credentials(self):
-        mod, _, saved_clusters, _, messages_mod, _, async_base = (
+        mod, _, saved_clusters, _, messages_mod, _, async_base, cred_filters = (
             self._load_clusters(cred_items=[])
         )
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
@@ -673,6 +826,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
         view.request = types.SimpleNamespace(user=admin)
         resp = view.post(view.request)
 
+        self.assertEqual(cred_filters, [{"owner": admin}])
         self.assertEqual(saved_clusters, [])
         async_base.start_background_task.assert_not_called()
         messages_mod.error.assert_called_once()
@@ -680,21 +834,25 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
 
     def test_cluster_create_view_posts_and_starts_background_task(self):
         cred = types.SimpleNamespace(detail='{"project_id": "p"}')
-        mod, _, saved_clusters, _, _, _, async_base = self._load_clusters(
-            cred_items=[cred]
+        mod, _, saved_clusters, _, _, _, async_base, cred_filters = (
+            self._load_clusters(cred_items=[cred])
         )
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
         view = mod.ClusterCreateView()
         view.request = types.SimpleNamespace(user=admin)
         resp = view.post(view.request)
 
+        self.assertEqual(cred_filters, [{"owner": admin}])
         self.assertEqual(len(saved_clusters), 1)
         self.assertEqual(resp.redirect_name, "cluster-update")
         self.assertEqual(resp.redirect_kwargs, {"pk": 99})
         async_base.start_background_task.assert_called_once()
         args = async_base.start_background_task.call_args.args
+        self.assertEqual(len(args), 5)
         self.assertEqual(args[0], admin)
         self.assertEqual(args[1], "Create Cluster")
+        self.assertIsInstance(args[2].__self__, mod.BackendCreateCluster)
+        self.assertIs(args[2].__func__, mod.BackendCreateCluster.cmd)
         self.assertEqual(args[3], saved_clusters[0])
         self.assertEqual(args[4], cred.detail)
 
@@ -706,7 +864,7 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
         self.assertNotIn("backend-", view.get_success_url())
 
     def test_cluster_update_form_valid_starts_background_task_by_state(self):
-        mod, _, _, _, _, _, async_base = self._load_clusters()
+        mod, _, _, _, _, _, async_base, _ = self._load_clusters()
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
         mod.cloud_info.get_machine_types = mock.MagicMock(
             return_value={"n2-standard-4": {"memory": 16384}}
@@ -755,10 +913,15 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 mount_points=types.SimpleNamespace(exclude=lambda **kw: []),
             )
 
-        for cloud_state, expected_title, expect_creds in (
-            ("m", "Live Reconfigure the Cluster", False),
-            ("nm", "Start Cluster", True),
-            ("xm", None, False),
+        for cloud_state, expected_title, expected_cls, expect_creds in (
+            (
+                "m",
+                "Live Reconfigure the Cluster",
+                mod.BackendReconfigureCluster,
+                False,
+            ),
+            ("nm", "Start Cluster", mod.BackendStartCluster, True),
+            ("xm", None, None, False),
         ):
             with self.subTest(cloud_state=cloud_state):
                 async_base.start_background_task.reset_mock()
@@ -801,8 +964,11 @@ class ClusterBackendLifecycleTests(unittest.TestCase):
                 else:
                     async_base.start_background_task.assert_called_once()
                     args = async_base.start_background_task.call_args.args
+                    self.assertEqual(len(args), 5 if expect_creds else 4)
                     self.assertEqual(args[0], admin)
                     self.assertEqual(args[1], expected_title)
+                    self.assertIsInstance(args[2].__self__, expected_cls)
+                    self.assertIs(args[2].__func__, expected_cls.cmd)
                     self.assertIs(args[3], obj)
                     if expect_creds:
                         self.assertEqual(args[4], obj.cloud_credential.detail)
@@ -971,18 +1137,29 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
         admin = _StubUser("admin", is_authenticated=True, admin_role=True)
 
         cases = [
-            (fs_mod.BackendCreateFilesystem, "Create Filestore"),
-            (fs_mod.BackendUpdateFilesystem, "Update Filestore TF Vars"),
-            (fs_mod.BackendStartFilesystem, "Start Filestore"),
+            (fs_mod.BackendCreateFilesystem, "Create Filestore", "/fs-detail/"),
+            (
+                fs_mod.BackendUpdateFilesystem,
+                "Update Filestore TF Vars",
+                "/fs-detail/",
+            ),
+            (fs_mod.BackendStartFilesystem, "Start Filestore", "/fs-detail/"),
+            (
+                fs_mod.BackendDestroyFilesystem,
+                "Destroy Filesystem",
+                "/fs-destroy/",
+            ),
         ]
-        for cls, expected_title in cases:
+        for cls, expected_title, expected_login in cases:
             with self.subTest(view=cls.__name__):
                 view = cls()
                 anon_req = types.SimpleNamespace(
                     user=anon, get_full_path=lambda: "/backend/fs"
                 )
                 resp = asyncio.run(view.post(anon_req, pk=11))
-                self.assertTrue(hasattr(resp, "login_next"))
+                self.assertIsInstance(resp.login_next, str)
+                self.assertTrue(resp.login_next.startswith(expected_login))
+                self.assertNotIn("backend-", resp.login_next)
                 self.assertEqual(view.created_tasks, [])
 
                 normal_req = types.SimpleNamespace(
@@ -1003,7 +1180,9 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
     def test_filestore_create_and_update_start_background_task_and_redirect_to_detail(
         self,
     ):
-        _, filestore_mod, fs_obj, async_base = self._load_filesystem_views()
+        fs_mod, filestore_mod, fs_obj, async_base = (
+            self._load_filesystem_views()
+        )
         admin = _StubUser("admin", is_authenticated=True, is_superuser=True)
         form = types.SimpleNamespace(
             cleaned_data={"share_name": "/data"},
@@ -1015,11 +1194,14 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
         resp = create_view.form_valid(form)
         self.assertIn("fs-detail", resp.url)
         self.assertNotIn("backend-", resp.url)
-        self.assertEqual(
-            async_base.start_background_task.call_args.args[:2],
-            (admin, "Create Filestore"),
+        create_args = async_base.start_background_task.call_args.args
+        self.assertEqual(len(create_args), 4)
+        self.assertEqual(create_args[:2], (admin, "Create Filestore"))
+        self.assertIsInstance(
+            create_args[2].__self__, fs_mod.BackendCreateFilesystem
         )
-        self.assertIs(async_base.start_background_task.call_args.args[3], fs_obj)
+        self.assertIs(create_args[2].__func__, fs_mod.BackendCreateFilesystem.cmd)
+        self.assertIs(create_args[3], fs_obj)
 
         async_base.start_background_task.reset_mock()
         update_view = filestore_mod.GCPFilestoreFilesystemUpdateView()
@@ -1027,11 +1209,14 @@ class FilesystemBackendLifecycleTests(unittest.TestCase):
         resp = update_view.form_valid(form)
         self.assertIn("fs-detail", resp.url)
         self.assertNotIn("backend-", resp.url)
-        self.assertEqual(
-            async_base.start_background_task.call_args.args[:2],
-            (admin, "Update Filestore TF Vars"),
+        update_args = async_base.start_background_task.call_args.args
+        self.assertEqual(len(update_args), 4)
+        self.assertEqual(update_args[:2], (admin, "Update Filestore TF Vars"))
+        self.assertIsInstance(
+            update_args[2].__self__, fs_mod.BackendUpdateFilesystem
         )
-        self.assertIs(async_base.start_background_task.call_args.args[3], fs_obj)
+        self.assertIs(update_args[2].__func__, fs_mod.BackendUpdateFilesystem.cmd)
+        self.assertIs(update_args[3], fs_obj)
 
 
 class BackendActionTemplateTests(unittest.TestCase):
@@ -1070,14 +1255,42 @@ class BackendActionTemplateTests(unittest.TestCase):
                 with self.subTest(template=str(path), url_name=url_name):
                     self.assertNotRegex(
                         html,
-                        rf'<a\b[^>]*href="{{%\s*url\s+[\'"]{re.escape(url_name)}[\'"]',
+                        re.compile(
+                            rf'<a\b[^>]*href=[\'"]{{%\s*url\s+[\'"]{re.escape(url_name)}[\'"]',
+                            re.IGNORECASE,
+                        ),
                         f"{path.name} must not link to {url_name} with <a>",
                     )
                     self.assertRegex(
                         html,
-                        rf'<form\b[^>]*method="post"[^>]*action="{{%\s*url\s+[\'"]{re.escape(url_name)}[\'"][^>]*>(?:(?!</form>)[\s\S])*?{{%\s*csrf_token\s*%}}',
+                        re.compile(
+                            rf'<form\b[^>]*method=[\'"]post[\'"][^>]*action=[\'"]{{%\s*url\s+[\'"]{re.escape(url_name)}[\'"][^>]*>(?:(?!</form>)[\s\S])*?{{%\s*csrf_token\s*%}}',
+                            re.IGNORECASE,
+                        ),
                         f"{path.name} must submit {url_name} via POST form",
                     )
+
+    def test_no_template_links_to_post_only_lifecycle_urls(self):
+        post_only_urls = (
+            "cluster-create",
+            "backend-create-cluster",
+            "backend-reconfigure-cluster",
+            "backend-start-cluster",
+            "backend-destroy-cluster",
+            "backend-sync-cluster",
+            "backend-filesystem-create-files",
+            "backend-filesystem-update-files",
+            "backend-filesystem-start",
+            "backend-filesystem-destroy",
+        )
+        pattern = re.compile(
+            rf'<a\b[^>]*href=[\'"]{{%\s*url\s+[\'"](?:{"|".join(re.escape(u) for u in post_only_urls)})[\'"]',
+            re.IGNORECASE,
+        )
+        for path in sorted(TEMPLATES_DIR.rglob("*.html")):
+            html = path.read_text(encoding="utf-8")
+            with self.subTest(template=str(path.relative_to(TEMPLATES_DIR))):
+                self.assertNotRegex(html, pattern)
 
 
 if __name__ == "__main__":

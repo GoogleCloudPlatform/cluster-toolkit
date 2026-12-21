@@ -171,14 +171,19 @@ class ClusterDetailView(LoginRequiredMixin, generic.DetailView):
 class ClusterCreateView(ClusterAdminRequiredMixin, generic.View):
     """Custom view to create a new Cluster record."""
 
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(reverse("clusters"))
+        return super().handle_no_permission()
+
     def post(self, request, *args, **kwargs):
         # Check if there are any credentials available
-        credentials = Credential.objects.filter(owner=self.request.user)
+        credential = Credential.objects.filter(owner=request.user).first()
 
-        if credentials.exists():
+        if credential is not None:
             # Create a new cluster with default values
             cluster = Cluster(
-                cloud_credential=credentials.first(),
+                cloud_credential=credential,
                 name="cluster",
                 owner=request.user,
                 status="n",
@@ -1156,7 +1161,9 @@ class BackendCreateCluster(BackendAsyncView):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-update", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
         await self.test_user_access_to_cluster(request.user, pk)
 
@@ -1183,7 +1190,9 @@ class BackendReconfigureCluster(BackendAsyncView):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
         await self.test_user_access_to_cluster(request.user, pk)
 
@@ -1211,7 +1220,9 @@ class BackendStartCluster(BackendAsyncView):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
         await self.test_user_access_to_cluster(request.user, pk)
 
@@ -1238,7 +1249,9 @@ class BackendDestroyCluster(BackendAsyncView):
         """this will invoke the background tasks and return immediately"""
         # Mixins don't yet work with Async views
         if not await sync_to_async(lambda: request.user.is_authenticated)():
-            return redirect_to_login(request.get_full_path)
+            return redirect_to_login(
+                reverse("cluster-destroy", kwargs={"pk": pk})
+            )
         await self.test_user_is_cluster_admin(request.user)
         await self.test_user_access_to_cluster(request.user, pk)
 
@@ -1251,6 +1264,13 @@ class BackendDestroyCluster(BackendAsyncView):
 
 class BackendSyncCluster(ClusterAdminRequiredMixin, generic.View):
     """Backend handler for cluster syncing"""
+
+    def handle_no_permission(self):
+        if not self.request.user.is_authenticated:
+            return redirect_to_login(
+                reverse("cluster-detail", kwargs={"pk": self.kwargs["pk"]})
+            )
+        return super().handle_no_permission()
 
     def post(self, request, pk, *args, **kwargs):
         def response(message):
