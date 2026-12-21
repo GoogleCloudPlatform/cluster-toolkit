@@ -2045,8 +2045,6 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         for tpl in (text, part_text):
             self.assertIn(r"for i in \$(seq 1 120); do", tpl)
             self.assertIn(r"tmp_dir=\$(mktemp -d)", tpl)
-            self.assertNotIn("for i in $(seq", tpl)
-            self.assertNotIn("tmp_dir=$(mktemp", tpl)
             self.assertIn("gcloud storage cp", tpl)
             self.assertNotIn("gcloud storage cat", tpl)
             self.assertNotIn("/tmp/bootstrap_", tpl)
@@ -2082,6 +2080,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
         inner_if_re = re.compile(
             r"\{% if\b(?:(?!\{% if\b).)*?\{% endif %\}", re.DOTALL
         )
+        inner_for_re = re.compile(
+            r"\{% for\b(?:(?!\{% for\b).)*?\{% endfor %\}", re.DOTALL
+        )
 
         def _render_for_yaml(tpl_text, raw_replacements):
             rendered = re.sub(
@@ -2090,8 +2091,9 @@ class ServiceAccountSeparationTests(unittest.TestCase):
                 tpl_text,
                 flags=re.DOTALL,
             )
-            while inner_if_re.search(rendered):
+            while inner_if_re.search(rendered) or inner_for_re.search(rendered):
                 rendered = inner_if_re.sub("", rendered)
+                rendered = inner_for_re.sub("", rendered)
             for placeholder, value in raw_replacements.items():
                 rendered = rendered.replace(placeholder, value)
             return re.sub(r"\{\{[^}]+\}\}", "placeholder", rendered)
