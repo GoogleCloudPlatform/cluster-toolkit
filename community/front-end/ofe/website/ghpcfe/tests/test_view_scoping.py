@@ -1236,7 +1236,10 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
             "django.db": _package(
                 "django.db", transaction=_module("django.db.transaction")
             ),
-            "django.db.models": _module("django.db.models", Q=_StubQ),
+            "django.db.models": _module(
+                "django.db.models", Q=_StubQ,
+                RestrictedError=type("RestrictedError", (Exception,), {}),
+            ),
             "django.forms": _module(
                 "django.forms", inlineformset_factory=lambda *a, **kw: None
             ),
@@ -1350,6 +1353,10 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
                 destroy_vpc=lambda *a: None,
                 destroy_blocked_by_psa=lambda *a: False,
                 get_log_file=lambda *a: None,
+                refuse_unmanageable=lambda *a: None,
+            ),
+            f"{pkg}.signals": _module(
+                f"{pkg}.signals", sync_subnet_states=lambda *a: None
             ),
             f"{pkg}.views": _package(f"{pkg}.views"),
             f"{pkg}.views.asyncview": _module(
@@ -1477,6 +1484,11 @@ class RegistriesContainersWorkbenchImagesVpcUsersTests(unittest.TestCase):
         self.assertEqual(
             tuple(vpc_mod.VirtualSubnetViewSet.permission_classes),
             (_StubIsAuthenticated, _StubClusterAdminPermission),
+        )
+        # A network's gcluster log can hold its credential's project and
+        # account details: superusers only, like its other pages.
+        self.assertTrue(
+            issubclass(vpc_mod.VPCLogView, _StubSuperUserRequiredMixin)
         )
 
         # UserViewSet scopes non-admins to self and rejects anonymous

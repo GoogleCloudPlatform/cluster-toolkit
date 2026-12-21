@@ -19,7 +19,9 @@ Importable without Django so root pytest/unittest runs these tests directly.
 
 import ast
 import importlib.util
+import re
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -1229,8 +1231,8 @@ class ClusterViewsAccessTests(unittest.TestCase):
 class StreamingFileAndLogTemplatesTests(unittest.TestCase):
     """Verify StreamingFileView response headers and log viewer templates."""
 
-    def test_streaming_file_view_sets_utf8_and_nosniff(self):
-        pkg = "ofe_view_utils_test"
+    @staticmethod
+    def _load_view_utils(pkg="ofe_view_utils_test"):
 
         class _FakeFileResponse:
             def __init__(self, streaming_content, **kwargs):
@@ -1305,9 +1307,30 @@ class StreamingFileAndLogTemplatesTests(unittest.TestCase):
             ),
             f"{pkg}.views": _package(f"{pkg}.views"),
         }
-        mod = _load_file(
+        return _load_file(
             f"{pkg}.views.view_utils", VIEWS_DIR / "view_utils.py", stubs
         )
+
+    def test_deployment_log_is_gcluster_log_else_earlier_terraform_logs(self):
+        # Resources deployed before gcluster have only Terraform's logs.
+        mod = self._load_view_utils()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            group = base / "dep-abc" / "primary"
+            group.mkdir(parents=True)
+            (group / "terraform_apply_log.stderr").write_text("")
+            (group / "terraform_apply_log.stdout").write_text("applied\n")
+            log = mod.TerraformLogFile(group, base_dir=base)
+            self.assertEqual(log.get_file(),
+                             group / "terraform_apply_log.stdout")
+            self.assertEqual(log.get_filename(), "terraform.log")
+
+            (base / "gcluster.log").write_text("$ gcluster deploy\n")
+            self.assertEqual(log.get_file(), base / "gcluster.log")
+            self.assertEqual(log.get_filename(), "gcluster.log")
+
+    def test_streaming_file_view_sets_utf8_and_nosniff(self):
+        mod = self._load_view_utils()
 
         class _TestStreamView(mod.StreamingFileView):
             def get_file_info(self):
@@ -1328,6 +1351,7 @@ class StreamingFileAndLogTemplatesTests(unittest.TestCase):
             TEMPLATES_DIR / "cluster" / "detail.html",
             TEMPLATES_DIR / "cluster" / "log.html",
             TEMPLATES_DIR / "filesystem" / "filestore_detail.html",
+            TEMPLATES_DIR / "vpc" / "detail.html",
         ]
         for tmpl in templates:
             text = tmpl.read_text(encoding="utf-8")
@@ -1339,11 +1363,21 @@ class StreamingFileAndLogTemplatesTests(unittest.TestCase):
             self.assertIn(".onprogress", text, f"{tmpl.name} missing onprogress")
             self.assertIn(".onload", text, f"{tmpl.name} missing onload")
             self.assertIn(".val(", text, f"{tmpl.name} should use .val()")
-            self.assertGreaterEqual(
-                text.count(".status === 200"),
-                2,
-                f"{tmpl.name} should check xhr.status === 200 in onprogress and onload",
+            # Checked in both callbacks, or in one shared by both.
+            shared = re.search(
+                r"function (\w+)\(\)\s*\{\s*if \(\w+\.status === 200\)",
+                text,
             )
+            if shared:
+                for event in ("onprogress", "onload"):
+                    self.assertIn(f".{event} = {shared.group(1)};", text)
+            else:
+                self.assertGreaterEqual(
+                    text.count(".status === 200"),
+                    2,
+                    f"{tmpl.name} should check xhr.status === 200 in "
+                    "onprogress and onload",
+                )
 
         cluster_detail = (TEMPLATES_DIR / "cluster" / "detail.html").read_text(
             encoding="utf-8"

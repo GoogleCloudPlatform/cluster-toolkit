@@ -928,8 +928,8 @@ class ClusterInfo:
         """Whether a cluster that is "New" ("nm") never got as far as
         `gcluster deploy`: start_cluster failed before or during `gcluster
         create`, so there is no deployment folder and its gcluster.log
-        records no deploy. Without that log (a rebuilt server) there is no
-        telling, so it is not assumed."""
+        records no deploy. A rebuilt server has neither the folder nor the
+        log, so there is no telling and it is not assumed."""
         if self.cluster.cloud_state != "nm":
             return False
         deploy_dir = self._gcluster_deploy_dir()
@@ -939,12 +939,14 @@ class ClusterInfo:
             return True
         if (self.cluster_dir / deploy_dir).exists():
             return False
-        try:
-            log = (self.cluster_dir / utils.GCLUSTER_LOG).read_text(
-                encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return "\n$ gcluster deploy " not in log
+        deployed = utils.gcluster_log_has_deploy(self.cluster_dir)
+        if deployed is None:
+            # No log: start_cluster failed before running gcluster (writing
+            # the blueprint or uploading its scripts) if it got as far as
+            # writing the credential, its first step; otherwise the server
+            # may have been rebuilt.
+            return self._get_credentials_file().exists()
+        return not deployed
 
     def _sweep_orphaned_compute_nodes(self):
         """Delete any leftover compute instances still labelled for this cluster.

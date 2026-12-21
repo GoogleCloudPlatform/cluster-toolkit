@@ -940,6 +940,20 @@ def run_gcluster(base_dir, *args, credentials_file):
     return log_fn
 
 
+def gcluster_log_has_deploy(base_dir):
+    """Whether run_gcluster ran `gcluster deploy` in base_dir, from its
+    gcluster.log; None if there is no log. A log that cannot be read counts
+    as a deploy, which is the safe guess."""
+    try:
+        log = (Path(base_dir) / GCLUSTER_LOG).read_text(
+            encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return True
+    return "\n$ gcluster deploy " in log
+
+
 def _note_in_log(log_fn, text):
     """Append OFE's own diagnostic to a resource's gcluster.log, which its
     page shows; best-effort, as the error is raised anyway."""

@@ -170,11 +170,14 @@ The directory contains the following:
   - `\<cluster_name>_\<random_id>/` - the deployment folder written by
     `gcluster create`. OFE runs `gcluster deploy` and `gcluster destroy` on
     it, never `terraform apply` or `terraform destroy` directly. Should there
-    be a need to manually clean up the associated cloud resources, run
-    `GOOGLE_APPLICATION_CREDENTIALS="$PWD/cloud_credentials" gcluster destroy
-    <deployment folder>` from `clusters/cluster_\<id>`, so that it runs as
-    the cluster's credential. The path must be absolute: `gcluster` runs
-    Terraform inside the deployment folder.
+    be a need to manually clean up the associated cloud resources, run as
+    the `gcluster` user:
+    `sudo -u gcluster bash -c 'cd /opt/gcluster/cluster-toolkit/community/front-end/ofe/clusters/cluster_<id> && GOOGLE_APPLICATION_CREDENTIALS="$PWD/cloud_credentials" CLOUDSDK_CONFIG="$PWD/.gcloud_config" /opt/gcluster/cluster-toolkit/gcluster destroy <deployment folder>'`.
+    Terraform then runs as the cluster's credential, and so do the `gcloud`
+    commands some modules run during destroy (such as removing Slurm
+    compute nodes), since `gcloud` does not read
+    `GOOGLE_APPLICATION_CREDENTIALS`. The paths must be absolute: `gcluster`
+    runs Terraform inside the deployment folder.
   - `gcluster.log` - output of every `gcluster` command run for the cluster,
     shown as the cluster's deployment log.
 - `vpcs/vpc_\<id>` - similar to above but holding run-time data for a virtual

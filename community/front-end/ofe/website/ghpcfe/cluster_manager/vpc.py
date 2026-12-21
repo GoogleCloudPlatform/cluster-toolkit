@@ -95,7 +95,7 @@ def start_vpc(vpc: VirtualNetwork) -> None:
 
 def _start_vpc(vpc: VirtualNetwork) -> None:
     base_dir = _base_dir(vpc)
-    _refuse_legacy_deployment(vpc, base_dir)
+    _refuse_legacy_deployment(vpc)
     if not _credentials_file(vpc).exists():
         create_vpc(vpc)
     subnets = [s for s in vpc.subnets.all() if s.is_managed]
@@ -167,7 +167,7 @@ def destroy_vpc(vpc: VirtualNetwork) -> None:
 
 def _destroy_vpc(vpc: VirtualNetwork) -> None:
     base_dir = _base_dir(vpc)
-    _refuse_legacy_deployment(vpc, base_dir)
+    _refuse_legacy_deployment(vpc)
     if not vpc.cloud_id:
         # Never deployed: start_vpc saves the name only once `gcluster
         # create` has succeeded, just before `gcluster deploy`.
@@ -186,18 +186,23 @@ def _destroy_vpc(vpc: VirtualNetwork) -> None:
                        credentials_file=_credentials_file(vpc))
 
 
-def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
-    """Networks created by OFE before gcluster were a Terraform template in
-    base_dir with the same GCS state prefix as vpc.yaml uses now. Deploying
-    vpc.yaml over that state would replace the live network and subnets, so
-    OFE leaves such networks alone. The same goes for a deployed network
-    whose vpc.yaml is gone (a rebuilt server): a blueprint written afresh
-    could differ from the deployed one and recreate the network."""
+def unmanageable_reason(vpc: VirtualNetwork):
+    """Why OFE cannot deploy, destroy or change the network's subnets, or
+    None.
+
+    Networks created by OFE before gcluster were a Terraform template in
+    its folder with the same GCS state prefix as vpc.yaml uses now.
+    Deploying vpc.yaml over that state would replace the live network and
+    subnets, so OFE leaves such networks alone. The same goes for a deployed
+    network whose vpc.yaml is gone (a rebuilt server): a blueprint written
+    afresh could differ from the deployed one and recreate the network.
+    Either network still exists and can still be used."""
+    base_dir = _base_dir(vpc)
     blueprint_file = base_dir / _BLUEPRINT
     if blueprint_file.exists():
-        return
+        return None
     if (base_dir / "main.tf").exists():
-        raise _note_error(vpc, (
+        return (
             f"VPC {vpc.id} was created by an earlier OFE release from a "
             f"Terraform template ({base_dir / 'main.tf'}). This release "
             f"deploys networks with gcluster and cannot take that network "
@@ -205,14 +210,32 @@ def _refuse_legacy_deployment(vpc: VirtualNetwork, base_dir: Path) -> None:
             f"`GOOGLE_APPLICATION_CREDENTIALS=\"$PWD/cloud_credentials\" "
             f"terraform destroy` in {base_dir} (see \"Networks created by an "
             f"earlier release\" in docs/admin_guide.md)."
-        ))
+        )
     if vpc.cloud_id:
-        raise _note_error(vpc, (
+        return (
             f"VPC {vpc.id} ({vpc.cloud_id}) was deployed, but its blueprint "
             f"{blueprint_file} is missing (for example after the OFE server "
             f"was rebuilt), so OFE cannot manage it without risking "
             f"recreating it. {_recovery_hint(vpc)}"
-        ))
+        )
+    return None
+
+
+def refuse_unmanageable(vpc: VirtualNetwork):
+    """unmanageable_reason, also added to the network's log; checked before
+    an operation claims the network, so it keeps its state."""
+    reason = unmanageable_reason(vpc)
+    if reason:
+        _note_error(vpc, reason)
+    return reason
+
+
+def _refuse_legacy_deployment(vpc: VirtualNetwork) -> None:
+    """The views refuse such networks before claiming them; this keeps
+    gcluster away from one however it is reached."""
+    reason = unmanageable_reason(vpc)
+    if reason:
+        raise _note_error(vpc, reason)
 
 
 def _recovery_hint(vpc: VirtualNetwork) -> str:

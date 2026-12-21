@@ -221,7 +221,8 @@ class StartVpcTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _start(self, vpc, deploy_error=None):
-        def run(base_dir, *args, credentials_file=None):
+        def run(base_dir, *args, credentials_file):
+            self.assertEqual(credentials_file, self.dir / "cloud_credentials")
             if args[0] == "deploy" and deploy_error:
                 raise deploy_error
 
@@ -545,6 +546,7 @@ def _cluster_info(cloud_state):
     info.cluster.cloud_state = cloud_state
     info.cluster.name = "c1"
     info.cluster_dir = Path("/x")
+    info.config = {"server": {"gcs_bucket": "ctrl-bucket"}}
     for step in (
         "_create_cluster_dir",
         "_set_credentials",
@@ -694,7 +696,56 @@ class ClusterPostApplyTests(unittest.TestCase):
         self.assertEqual((destroyed.status, destroyed.cloud_state),
                          ("d", "xm"))
 
-    def _new_cluster_info(self, tmp, log=None, folder=False):
+    def test_bucket_access_is_revoked_and_its_failure_does_not_undo_a_destroy(
+            self):
+        info = _cluster_info("m")
+        info.cluster.controller_node.service_account = "ctrl@p.iam"
+        info.cluster.login_nodes.all.return_value.__iter__.return_value = [
+            mock.MagicMock(service_account="login@p.iam"),
+        ]
+        info._sweep_orphaned_compute_nodes = mock.MagicMock()
+        destroyed = mock.MagicMock(status="t", cloud_state="dm")
+        with mock.patch.object(utils, "run_gcluster"), \
+                mock.patch.object(clusterinfo, "cloud_info") as cloud_info, \
+                mock.patch.object(clusterinfo, "c2") as c2, \
+                mock.patch.object(clusterinfo, "ContainerRegistry"), \
+                mock.patch.object(clusterinfo, "Cluster") as cluster_model:
+            cluster_model.objects.get.return_value = destroyed
+            cloud_info.gcs_remove_bucket_acl.side_effect = RuntimeError("403")
+            info.stop_cluster()
+        # The accounts were read before their node records were deleted.
+        self.assertIn(
+            cloud_info.gcs_remove_bucket_acl.call_args_list[0].args,
+            [("ctrl-bucket", "serviceAccount:ctrl@p.iam"),
+             ("ctrl-bucket", "serviceAccount:login@p.iam")],
+        )
+        c2.delete_cluster_subscription.assert_called_once_with(
+            info.cluster.id, "ctrl@p.iam")
+        self.assertEqual((destroyed.status, destroyed.cloud_state),
+                         ("d", "xm"))
+
+    def test_bucket_access_of_every_node_account_is_revoked(self):
+        info = _cluster_info("m")
+        info.cluster.controller_node.service_account = "ctrl@p.iam"
+        info.cluster.login_nodes.all.return_value.__iter__.return_value = [
+            mock.MagicMock(service_account="login@p.iam"),
+            mock.MagicMock(service_account="ctrl@p.iam"),
+        ]
+        info._sweep_orphaned_compute_nodes = mock.MagicMock()
+        with mock.patch.object(utils, "run_gcluster"), \
+                mock.patch.object(clusterinfo, "cloud_info") as cloud_info, \
+                mock.patch.object(clusterinfo, "c2"), \
+                mock.patch.object(clusterinfo, "ContainerRegistry"), \
+                mock.patch.object(clusterinfo, "Cluster"):
+            info.stop_cluster()
+        self.assertCountEqual(
+            [c.args for c in cloud_info.gcs_remove_bucket_acl.call_args_list],
+            [("ctrl-bucket", "serviceAccount:ctrl@p.iam"),
+             ("ctrl-bucket", "serviceAccount:login@p.iam")],
+        )
+
+    def _new_cluster_info(self, tmp, log=None, folder=False,
+                          credentials=False):
         info = _cluster_info("nm")
         info.cluster.status = "e"
         info.cluster.cloud_id = "c1-abc"
@@ -702,6 +753,8 @@ class ClusterPostApplyTests(unittest.TestCase):
         info._sweep_orphaned_compute_nodes = mock.MagicMock()
         if log is not None:
             (Path(tmp) / "gcluster.log").write_text(log)
+        if credentials:
+            (Path(tmp) / "cloud_credentials").write_text("{}")
         if folder:
             (Path(tmp) / "c1-abc").mkdir()
         return info
@@ -713,19 +766,28 @@ class ClusterPostApplyTests(unittest.TestCase):
                 mock.patch.object(clusterinfo, "Cluster") as cluster_model:
             cluster_model.objects.get.return_value = info.cluster
             info.stop_cluster()
+        for call in run_gcluster.call_args_list:
+            self.assertEqual(call.kwargs["credentials_file"],
+                             info.cluster_dir / "cloud_credentials")
         return run_gcluster
 
     def test_delete_after_failed_create_skips_gcluster_destroy(self):
         # Otherwise `gcluster destroy` fails on the missing folder forever.
-        # With no deployment name (form never saved) there is no log either.
-        for cloud_id, log in (
-                ("c1-abc", "\n$ gcluster create cluster.yaml -w\nError: x\n"),
-                (None, None),
-                ("", None),
+        # With no deployment name (form never saved) there is no log either,
+        # nor when start_cluster failed before running gcluster (writing
+        # the blueprint or uploading its scripts) after writing the
+        # credential, its first step.
+        for cloud_id, log, credentials in (
+                ("c1-abc", "\n$ gcluster create cluster.yaml -w\nError: x\n",
+                 True),
+                ("c1-abc", None, True),
+                (None, None, False),
+                ("", None, False),
         ):
-            with self.subTest(cloud_id=cloud_id), \
+            with self.subTest(cloud_id=cloud_id, log=log), \
                     tempfile.TemporaryDirectory() as tmp:
-                info = self._new_cluster_info(tmp, log=log)
+                info = self._new_cluster_info(tmp, log=log,
+                                              credentials=credentials)
                 info.cluster.cloud_id = cloud_id
                 run_gcluster = self._stop(info)
                 run_gcluster.assert_not_called()
@@ -735,7 +797,7 @@ class ClusterPostApplyTests(unittest.TestCase):
         cases = {
             "folder written": dict(log="", folder=True),
             "deploy logged": dict(log="\n$ gcluster deploy c1-abc\n"),
-            "no log (rebuilt server)": dict(log=None),
+            "no log or credential (rebuilt server)": dict(log=None),
         }
         for name, kwargs in cases.items():
             with self.subTest(case=name), \
@@ -816,7 +878,8 @@ class ImageBuilderCleanupTests(unittest.TestCase):
         for step in ("_create_image_dir", "_create_blueprint", "_run_ghpc"):
             setattr(backend, step, mock.MagicMock())
 
-        def run(base_dir, *args, credentials_file=None):
+        def run(base_dir, *args, credentials_file):
+            self.assertEqual(credentials_file, backend.credentials_file)
             if args[0] == "deploy" and deploy_error:
                 raise deploy_error
             if args[0] == "destroy" and destroy_error:
@@ -876,7 +939,8 @@ class FilesystemStateTests(unittest.TestCase):
         return fs
 
     def _start(self, fs, fail=None, state=None):
-        def run(base_dir, *args, credentials_file=None):
+        def run(base_dir, *args, credentials_file):
+            self.assertEqual(credentials_file, self.dir / "cloud_credentials")
             if args[0] == fail:
                 raise subprocess.CalledProcessError(1, ["gcluster", fail])
 

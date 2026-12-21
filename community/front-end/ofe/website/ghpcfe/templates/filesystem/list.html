@@ -79,6 +79,12 @@
               {% if fs.cloud_state == "xm" or fs.cloud_state == "i" or fs.cloud_state == "nm" %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'fs-delete' fs.id  %}">Delete</a>
               {% endif %}
+              {% if fs.cloud_state == "um" %}
+              <form method="post" action="{% url 'backend-filesystem-start' fs.id %}">
+                {% csrf_token %}
+                <button type="submit" class="dropdown-item btn btn-sm btn-secondary">Retry</button>
+              </form>
+              {% endif %}
               {% if fs.cloud_state == "m" or fs.cloud_state == "um" %}
               <a class="dropdown-item btn btn-sm btn-secondary" href="{% url 'fs-destroy' fs.id  %}">Destroy</a>
               {% endif %}

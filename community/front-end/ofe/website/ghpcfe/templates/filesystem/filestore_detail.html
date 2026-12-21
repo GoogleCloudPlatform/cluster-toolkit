@@ -92,6 +92,11 @@ window.onload=function(event) {
     {% endif %}
     {% if "nm" == object.cloud_state %}
     <a href="{% url 'backend-filesystem-start' object.id %}" class="btn btn-primary">Start Filestore</a>
+    {% elif "um" == object.cloud_state %}
+    <form method="post" action="{% url 'backend-filesystem-start' object.id %}" class="d-inline">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">Retry Filestore</button>
+    </form>
     {% endif %}
     {% if "m" == object.cloud_state or "um" == object.cloud_state %}
     <a href="{% url 'fs-destroy' object.id %}" class="btn btn-primary">Destroy Filestore</a>

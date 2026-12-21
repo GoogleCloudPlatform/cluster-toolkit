@@ -688,16 +688,23 @@ An operation that finds the lock held by a running operation reports the same
 message.
 
 Before clearing the lock, confirm on the service machine that no Terraform
-process is working in that resource's directory (with `sudo`, so processes run
-by any user are shown):
+process is working anywhere in that resource's run-time directory (with
+`sudo`, so processes run by any user are shown):
 
 ```shell
 for pid in $(pgrep -x terraform); do echo "$pid $(sudo readlink /proc/$pid/cwd)"; done
 ```
 
-If any line shows the directory from the message, an operation is still
-running: wait for it to finish. If the lock's holder is a different host,
-check that machine instead.
+The run-time directory is the part of the message's directory up to the
+resource: for example
+`/opt/gcluster/cluster-toolkit/community/front-end/ofe/clusters/cluster_<id>`,
+or `fs/fs_<id>`, `vpcs/vpc_<id>` or `images/image_<id>` in the same place. If
+any line shows a directory inside it, an operation is still running: wait for
+it to finish. This includes lines that do not match the message's directory
+exactly. A later operation's `gcluster create` moves a running operation's
+directory to `.ghpc/previous_deployment_groups/<group>` in the deployment
+folder, and may then delete it, which adds ` (deleted)` to the line. If the
+lock's holder is a different host, check that machine instead.
 
 When nothing is running, clear the lock as the `gcluster` user with the
 command from the message:

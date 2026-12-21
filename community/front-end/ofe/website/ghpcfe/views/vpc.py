@@ -20,6 +20,8 @@ from django.shortcuts import redirect, get_object_or_404
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpResponseRedirect
 from django.urls import reverse, reverse_lazy
+from django.db import transaction
+from django.db.models import RestrictedError
 from django.forms import inlineformset_factory
 from django.views import generic
 from django.views.generic.edit import CreateView, UpdateView, DeleteView
@@ -40,7 +42,9 @@ from ..cluster_manager.vpc import (
     destroy_vpc,
     destroy_blocked_by_psa,
     get_log_file,
+    refuse_unmanageable,
 )
+from ..signals import sync_subnet_states
 from .view_utils import LocalFile, StreamingFileView
 from ..views.asyncview import BackendAsyncView
 from ..serializers import VirtualNetworkSerializer, VirtualSubnetSerializer
@@ -493,15 +497,18 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
 
     def _refuse(self, vpc):
         """A redirect if the network's subnets cannot be edited now: an
-        imported network is not OFE's to change, and a running deploy or
-        destroy reads them."""
-        if vpc.is_managed and vpc.cloud_state in _IDLE_VPC_STATES:
+        imported network is not OFE's to change, a running deploy or destroy
+        reads them, and changes to one OFE cannot deploy would never be
+        applied."""
+        if not (vpc.is_managed and vpc.cloud_state in _IDLE_VPC_STATES):
+            message = ("Subnets can only be edited on a VPC managed by OFE "
+                       "while no deploy or destroy is running.")
+        elif refuse_unmanageable(vpc):
+            message = ("OFE cannot apply changes to this VPC, so its subnets "
+                       "cannot be edited. See the VPC log for why.")
+        else:
             return None
-        messages.error(
-            self.request,
-            "Subnets can only be edited on a VPC managed by OFE while no "
-            "deploy or destroy is running.",
-        )
+        messages.error(self.request, message)
         return redirect(reverse_lazy("vpc-detail", kwargs={"pk": vpc.id}))
 
     def get(self, *args, **kwargs):
@@ -539,15 +546,44 @@ class VirtualSubnetView(SuperUserRequiredMixin, generic.TemplateView):
         )
         if formset.is_valid():
             formset.save(commit=False)
-            for obj in formset.new_objects:
-                obj.cloud_credential = vpc.cloud_credential
-                obj.save()
-            # The network's blueprint is written from the saved subnets when
-            # its cloud changes are applied (cluster_manager.vpc.start_vpc).
-            for obj, _ in formset.changed_objects:
-                obj.save()
-            for obj in formset.deleted_objects:
-                obj.delete()
+            deleted = {obj.pk for obj in formset.deleted_objects}
+            remaining = (
+                VirtualSubnet.objects.filter(vpc=vpc)
+                .exclude(pk__in=deleted).count()
+                + len(formset.new_objects)
+            )
+            if vpc.cloud_id and not remaining:
+                # Apply Cloud Changes needs a subnet, so the deployed ones
+                # would stay in the cloud with no record of them.
+                messages.error(
+                    self.request,
+                    "A deployed VPC needs at least one subnet. Add another "
+                    "first, or Destroy the VPC.",
+                )
+                return self.render_to_response(
+                    {"virtual_subnets_formset": formset, "vpc": vpc}
+                )
+            try:
+                with transaction.atomic():
+                    for obj in formset.new_objects:
+                        obj.cloud_credential = vpc.cloud_credential
+                        obj.save()
+                    # The network's blueprint is written from the saved
+                    # subnets when its cloud changes are applied
+                    # (cluster_manager.vpc.start_vpc).
+                    for obj, _ in formset.changed_objects:
+                        obj.save()
+                    for obj in formset.deleted_objects:
+                        obj.delete()
+            except RestrictedError:
+                messages.error(
+                    self.request,
+                    "Cannot delete a subnet that a cluster, filesystem or "
+                    "workbench still uses. No changes were saved.",
+                )
+                return self.render_to_response(
+                    {"virtual_subnets_formset": formset, "vpc": vpc}
+                )
 
             messages.success(
                 self.request,
@@ -590,11 +626,11 @@ def _claim_vpc(vpc, new_state):
         pk=vpc.pk, cloud_state=vpc.cloud_state,
     ).update(cloud_state=new_state)
     if claimed:
+        vpc.refresh_from_db()
         # update() skips the post_save signal that mirrors the network's
         # state onto its subnets, which keeps a network's subnets from being
         # offered to new clusters and workbenches while it is destroyed.
-        vpc.subnets.update(cloud_state=new_state)
-        vpc.refresh_from_db()
+        sync_subnet_states(vpc)
     return bool(claimed)
 
 
@@ -651,6 +687,14 @@ class BackendStartVPC(BackendAsyncView):
                 "Cannot deploy - this VPC is not managed by OFE",
             )
             return None
+        if refuse_unmanageable(vpc):
+            # Before the claim, so the network keeps its state and stays
+            # usable by clusters and filesystems.
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot deploy - OFE cannot manage this VPC; see its log",
+            )
+            return None
         previous_state = vpc.cloud_state
         if not _claim_vpc(vpc, "cm"):
             messages.add_message(
@@ -691,6 +735,12 @@ class BackendDestroyVPC(BackendAsyncView):
             messages.add_message(
                 self.request, messages.ERROR,
                 "Cannot destroy - this VPC is not managed by OFE",
+            )
+            return None
+        if refuse_unmanageable(vpc):
+            messages.add_message(
+                self.request, messages.ERROR,
+                "Cannot destroy - OFE cannot manage this VPC; see its log",
             )
             return None
         if vpc.in_use():
