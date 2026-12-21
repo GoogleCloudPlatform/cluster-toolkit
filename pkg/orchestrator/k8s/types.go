@@ -908,16 +908,17 @@ type StorageManager struct {
 	Now func() time.Time
 }
 
-// CloudMounts serves the cloud storage mounts (filestore:// and gs:// with a storage profile) of one
-// StorageManager.
+// CloudMounts serves the cloud storage mounts of one StorageManager.
 type CloudMounts interface {
+	// CloudMountSchemes returns the URI scheme prefixes served by this cloud backend (for example, "gs://", "filestore://").
+	CloudMountSchemes() []string
 	// CloudMountResources builds the volume and gateway PV/PVC manifest for a cloud mount.
 	CloudMountResources(sm *StorageManager, pm ParsedMount, idx int, job orchestrator.JobDefinition, state *MountBuildState) (MountInfo, string, error)
 	// PVCNeedsGCSFuseSidecar reports whether an existing PVC is backed by the Cloud Storage FUSE CSI driver, so the
 	// pod needs the sidecar.
 	PVCNeedsGCSFuseSidecar(sm *StorageManager, pvcName, ns string) bool
-	// ValidateCloudMounts checks that the cluster and project can serve gs:// or filestore:// mounts.
-	ValidateCloudMounts(sm *StorageManager, projectID, firstGCSMount, firstFilestoreMount string) error
+	// ValidateCloudMounts checks that the cluster and project can serve the matched cloud mount sources.
+	ValidateCloudMounts(sm *StorageManager, projectID string, cloudMounts []string) error
 	// StorageProfilePreflight checks that profile= mounts can be satisfied by the cluster and bucket.
 	StorageProfilePreflight(sm *StorageManager, rawMounts []string, projectID, clusterLocation string, dryRun bool) error
 }

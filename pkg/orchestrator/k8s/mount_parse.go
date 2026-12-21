@@ -38,12 +38,51 @@ func hasControlChar(s string) bool {
 	return false
 }
 
-func hasSupportedMountScheme(src string) bool {
-	return strings.HasPrefix(src, GCSPrefix) || strings.HasPrefix(src, "filestore://") || strings.HasPrefix(src, "nfs://")
+var defaultCloudMountSchemes = []string{GCSPrefix, "filestore://"}
+
+func (sm *StorageManager) cloudMountSchemes() []string {
+	raw := defaultCloudMountSchemes
+	if sm != nil && sm.cloud != nil {
+		raw = sm.cloud.CloudMountSchemes()
+	}
+	schemes := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" || s == "nfs://" || slices.Contains(schemes, s) {
+			continue
+		}
+		schemes = append(schemes, s)
+	}
+	return schemes
 }
 
-func missingDestOrFormatErr(vStr string) error {
-	if hasSupportedMountScheme(vStr) {
+func (sm *StorageManager) isCloudMountSource(src string) bool {
+	return slices.ContainsFunc(sm.cloudMountSchemes(), func(scheme string) bool {
+		return strings.HasPrefix(src, scheme)
+	})
+}
+
+func (sm *StorageManager) supportedMountSchemes() []string {
+	return append(sm.cloudMountSchemes(), "nfs://")
+}
+
+func formatSchemeList(schemes []string) string {
+	switch len(schemes) {
+	case 1:
+		return schemes[0]
+	case 2:
+		return schemes[0] + " and " + schemes[1]
+	default:
+		return strings.Join(schemes[:len(schemes)-1], ", ") + ", and " + schemes[len(schemes)-1]
+	}
+}
+
+func (sm *StorageManager) hasSupportedMountScheme(src string) bool {
+	return strings.HasPrefix(src, "nfs://") || sm.isCloudMountSource(src)
+}
+
+func (sm *StorageManager) missingDestOrFormatErr(vStr string) error {
+	if sm.hasSupportedMountScheme(vStr) {
 		return fmt.Errorf("invalid volume format: %s. Missing destination.", vStr) //nolint:staticcheck // user-facing text kept unchanged
 	}
 	return fmt.Errorf("invalid volume format: %s. Expected format: <src>;<dest>[;<mode>][;profile=<profile>][;options=<options>][;attributes=<k=v,...>]", vStr)
@@ -420,7 +459,7 @@ func HasImplicitDirsOption(options string) bool {
 func (sm *StorageManager) ParseSingleVolume(vStr string) (ParsedMount, error) {
 	parts := strings.Split(vStr, ";")
 	if len(parts) < 2 {
-		return ParsedMount{}, missingDestOrFormatErr(vStr)
+		return ParsedMount{}, sm.missingDestOrFormatErr(vStr)
 	}
 
 	pm := ParsedMount{
@@ -434,7 +473,7 @@ func (sm *StorageManager) ParseSingleVolume(vStr string) (ParsedMount, error) {
 		return ParsedMount{}, err
 	}
 
-	if err := validateMountDest(vStr, pm.Src, pm.Dest); err != nil {
+	if err := sm.validateMountDest(vStr, pm.Src, pm.Dest); err != nil {
 		return ParsedMount{}, err
 	}
 
@@ -458,7 +497,7 @@ func (sm *StorageManager) ParseSingleVolume(vStr string) (ParsedMount, error) {
 		pm.Profile = sc
 	}
 
-	if err := validateSrcScheme(pm.Src, vStr); err != nil {
+	if err := sm.validateSrcScheme(pm.Src, vStr); err != nil {
 		return ParsedMount{}, err
 	}
 
@@ -473,9 +512,9 @@ func (sm *StorageManager) ParseSingleVolume(vStr string) (ParsedMount, error) {
 	return pm, nil
 }
 
-func validateMountDest(vStr, src, dest string) error {
+func (sm *StorageManager) validateMountDest(vStr, src, dest string) error {
 	if src == "" || dest == "" || dest == "ro" || dest == "rw" {
-		return missingDestOrFormatErr(vStr)
+		return sm.missingDestOrFormatErr(vStr)
 	}
 	if !strings.HasPrefix(dest, "/") {
 		return fmt.Errorf("invalid volume format: %s. Mount destination %q must be an absolute path starting with '/'", vStr, dest)
@@ -667,7 +706,7 @@ func extractHost(hostStr string) string {
 	return h
 }
 
-func validateSrcScheme(src string, vStr string) error {
+func (sm *StorageManager) validateSrcScheme(src string, vStr string) error {
 	first, _, _ := strings.Cut(src, "/")
 	if !strings.Contains(first, ":") {
 		return nil
@@ -675,7 +714,7 @@ func validateSrcScheme(src string, vStr string) error {
 	if strings.HasPrefix(src, "nfs://") {
 		return nil
 	}
-	if hasSupportedMountScheme(src) {
+	if sm.isCloudMountSource(src) {
 		_, remaining, _ := strings.Cut(src, "://")
 		// If the source contains a colon after the scheme (e.g., in IPv6 addresses or port),
 		// verify that the host part is a valid IP address if it is IPv6.
@@ -691,5 +730,10 @@ func validateSrcScheme(src string, vStr string) error {
 		return nil
 	}
 	scheme, _, _ := strings.Cut(src, ":")
-	return fmt.Errorf("invalid volume format: %s. unsupported scheme: %s. Only gs://, filestore://, and nfs:// schemes are supported. To mount an existing PVC (including for other storage types), specify the volume claim name directly without a URI scheme prefix (e.g. '<pvc-name>;<destination>')", vStr, scheme)
+	supported := sm.supportedMountSchemes()
+	noun := "schemes are"
+	if len(supported) == 1 {
+		noun = "scheme is"
+	}
+	return fmt.Errorf("invalid volume format: %s. unsupported scheme: %s. Only %s %s supported. To mount an existing PVC (including for other storage types), specify the volume claim name directly without a URI scheme prefix (e.g. '<pvc-name>;<destination>')", vStr, scheme, formatSchemeList(supported), noun)
 }

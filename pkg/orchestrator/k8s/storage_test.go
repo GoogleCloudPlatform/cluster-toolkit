@@ -681,8 +681,8 @@ func TestStorageManagerWithoutCloudMountsRejectsThem(t *testing.T) {
 	}
 	job := orchestrator.JobDefinition{WorkloadName: "w1", GKENamespace: "default"}
 	for _, mount := range []string{"filestore://inst/share;/data", "gs://bkt;/data;profile=training"} {
-		if _, _, err := sm.ProcessMounts([]string{mount}, job); err == nil || !strings.Contains(err.Error(), "is only supported on GKE clusters") {
-			t.Errorf("ProcessMounts(%q) err = %v, want the GKE-only cloud mount error", mount, err)
+		if _, _, err := sm.ProcessMounts([]string{mount}, job); err == nil || !strings.Contains(err.Error(), "is not supported by this cluster's orchestrator") {
+			t.Errorf("ProcessMounts(%q) err = %v, want unsupported cloud mount error", mount, err)
 		}
 	}
 	if err := sm.RunStorageProfilePreflight([]string{"gs://bkt;/data;profile=training"}, "proj", "us-central1", false); err != nil {
@@ -866,19 +866,26 @@ func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T
 		mockExec := k8stest.NewMockExecutor(nil)
 		orc := newTestK8sOrchestrator(mockExec)
 		sm := orc.client.NewStorageManager(nil)
-		for _, m := range []string{"gs://my-bkt;/data", "gs://my-bkt;/data;profile=training", "filestore://my-inst/share;/data"} {
+		for _, tc := range []struct {
+			mount      string
+			wantScheme string
+		}{
+			{"gs://my-bkt;/data", "(gs://)"},
+			{"gs://my-bkt;/data;profile=training", "(gs://)"},
+			{"filestore://my-inst/share;/data", "(filestore://)"},
+		} {
 			err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
 				ProjectID: proj,
-				RawMounts: []string{m},
+				RawMounts: []string{tc.mount},
 			})
-			if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI") || !strings.Contains(err.Error(), "is only supported on GKE clusters") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
-				t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI GKE-only error naming nfs://", m, proj, err)
+			if err == nil || !strings.Contains(err.Error(), "uses a Cloud URI "+tc.wantScheme) || !strings.Contains(err.Error(), "is not supported by this cluster's orchestrator") || !strings.Contains(err.Error(), `"nfs://<server>/<export>;<dest>"`) {
+				t.Fatalf("ValidateClusterMounts(%q, proj=%q) on TypeK8s = %v, want Cloud URI %s unsupported error naming nfs://", tc.mount, proj, err, tc.wantScheme)
 			}
 			if strings.Contains(err.Error(), "requires a GCP project") {
-				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", m, proj, err)
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s emitted --project error: %v", tc.mount, proj, err)
 			}
 			if len(mockExec.Calls) != 0 {
-				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", m, proj, mockExec.Calls)
+				t.Errorf("ValidateClusterMounts(%q, proj=%q) on TypeK8s spawned subprocesses %v, want 0", tc.mount, proj, mockExec.Calls)
 			}
 		}
 	}
@@ -897,6 +904,63 @@ func TestValidateClusterMounts_TypeK8sRejectsCloudURIsWithProjectID(t *testing.T
 	}
 	if len(nfsExec.Calls) != 1 {
 		t.Errorf("ValidateClusterMounts(nfs://) on TypeK8s calls = %v, want 1 auth can-i check", nfsExec.Calls)
+	}
+}
+
+type stubCustomCloudMounts struct {
+	schemes    []string
+	validated  []string
+	dispatched []string
+}
+
+func (s *stubCustomCloudMounts) CloudMountSchemes() []string { return s.schemes }
+
+func (s *stubCustomCloudMounts) CloudMountResources(_ *StorageManager, pm ParsedMount, idx int, _ orchestrator.JobDefinition, _ *MountBuildState) (MountInfo, string, error) {
+	s.dispatched = append(s.dispatched, pm.Src)
+	return MountInfo{Name: fmt.Sprintf("vol-%d", idx), Source: pm.Src, MountPath: pm.Dest, Type: "s3"}, "", nil
+}
+
+func (s *stubCustomCloudMounts) PVCNeedsGCSFuseSidecar(_ *StorageManager, _, _ string) bool {
+	return false
+}
+
+func (s *stubCustomCloudMounts) ValidateCloudMounts(_ *StorageManager, _ string, cloudMounts []string) error {
+	s.validated = append(s.validated, cloudMounts...)
+	return nil
+}
+
+func (s *stubCustomCloudMounts) StorageProfilePreflight(_ *StorageManager, _ []string, _, _ string, _ bool) error {
+	return nil
+}
+
+func TestStorageManager_CustomCloudMountsValidateAndDispatch(t *testing.T) {
+	mockExec := k8stest.NewMockExecutor(nil)
+	cloud := &stubCustomCloudMounts{schemes: []string{"s3://"}}
+	sm := newMockedTestClient(mockExec).NewStorageManager(cloud)
+
+	if err := sm.ValidateClusterMounts(orchestrator.JobDefinition{
+		ProjectID: "proj",
+		RawMounts: []string{"s3://my-bucket;/data"},
+	}); err != nil {
+		t.Fatalf("ValidateClusterMounts(s3://) err = %v", err)
+	}
+	if !reflect.DeepEqual(cloud.validated, []string{"s3://my-bucket"}) || len(mockExec.Calls) != 0 {
+		t.Errorf("ValidateClusterMounts(s3://) validated=%v calls=%v, want [s3://my-bucket] and 0 calls", cloud.validated, mockExec.Calls)
+	}
+
+	infos, _, err := sm.ProcessMounts([]string{"s3://my-bucket;/data"}, orchestrator.JobDefinition{})
+	if err != nil || len(infos) != 1 || infos[0].Type != "s3" {
+		t.Fatalf("ProcessMounts(s3://) = (%+v, %v), want single s3 mount", infos, err)
+	}
+	if !reflect.DeepEqual(cloud.dispatched, []string{"s3://my-bucket"}) {
+		t.Errorf("CloudMountResources received %v, want [s3://my-bucket]", cloud.dispatched)
+	}
+
+	for _, raw := range []string{"plain-mount", "://empty-scheme"} {
+		err := CloudMountUnsupportedError(raw, "is unsupported")
+		if strings.Contains(err.Error(), "()") || !strings.Contains(err.Error(), "uses a Cloud URI, which is unsupported") {
+			t.Errorf("CloudMountUnsupportedError(%q) = %v, want clean message without empty scheme parens", raw, err)
+		}
 	}
 }
 
