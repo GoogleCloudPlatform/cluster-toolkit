@@ -1900,17 +1900,17 @@ func assertClusterQueueAdmissionChecksStrategy(t *testing.T, spec map[string]any
 	if _, hasLegacy := spec["admissionChecks"]; hasLegacy {
 		t.Fatalf("ClusterQueue.spec must not use removed v1beta1 admissionChecks field: %#v", spec)
 	}
-	strat, hasStrat := spec["admissionChecksStrategy"].(map[string]any)
+	strategy, hasStrategy := spec["admissionChecksStrategy"].(map[string]any)
 	if !wantDynamicSlicing {
-		if hasStrat {
-			t.Fatalf("unexpected admissionChecksStrategy on non-dynamic-slicing ClusterQueue: %#v", strat)
+		if hasStrategy {
+			t.Fatalf("unexpected admissionChecksStrategy on non-dynamic-slicing ClusterQueue: %#v", strategy)
 		}
 		return
 	}
-	if !hasStrat {
+	if !hasStrategy {
 		t.Fatalf("expected ClusterQueue.spec.admissionChecksStrategy to be preserved, got spec=%#v", spec)
 	}
-	checks, _ := strat["admissionChecks"].([]any)
+	checks, _ := strategy["admissionChecks"].([]any)
 	if len(checks) != 1 {
 		t.Fatalf("expected 1 admissionCheck in admissionChecksStrategy, got %#v", checks)
 	}
