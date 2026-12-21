@@ -177,12 +177,12 @@ func TestVersionCall(t *testing.T) {
 		version hvscenario.Behavior
 		want    string
 	}{
-		{"trailing newline trimmed", hvscenario.Behavior{Stdout: "health-validation v0.3.2\n"}, "health-validation v0.3.2"},
-		{"no trailing newline", hvscenario.Behavior{Stdout: "v0.3.2"}, "v0.3.2"},
-		{"surrounding whitespace trimmed", hvscenario.Behavior{Stdout: "  v0.3.2 \r\n"}, "v0.3.2"},
-		{"non-zero exit", hvscenario.Behavior{Stdout: "v0.3.2\n", ExitCode: 3}, ""},
+		{"trailing newline trimmed", hvscenario.Behavior{Stdout: "health-validation v0.4.0\n"}, "health-validation v0.4.0"},
+		{"no trailing newline", hvscenario.Behavior{Stdout: "v0.4.0"}, "v0.4.0"},
+		{"surrounding whitespace trimmed", hvscenario.Behavior{Stdout: "  v0.4.0 \r\n"}, "v0.4.0"},
+		{"non-zero exit", hvscenario.Behavior{Stdout: "v0.4.0\n", ExitCode: 3}, ""},
 		{"empty output", hvscenario.Behavior{Stdout: ""}, ""},
-		{"killed by signal", hvscenario.Behavior{Stdout: "v0.3.2\n", Signal: "SIGKILL"}, ""},
+		{"killed by signal", hvscenario.Behavior{Stdout: "v0.4.0\n", Signal: "SIGKILL"}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

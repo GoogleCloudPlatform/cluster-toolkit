@@ -52,8 +52,9 @@ const (
 	// The goldens: each plugin on a healthy node, and with faults.
 	shippedEMClean   = "spec/plugin/gce_emergent_maintenance/testdata/golden/e2e03_no_notifications_mds.response.json"
 	shippedEMPending = "spec/plugin/gce_emergent_maintenance/testdata/golden/e2e01_emergent_pending_mds.response.json"
-	shippedHVClean   = "spec/plugin/dsx_hv/testdata/golden/v032_clean_default_run.measurements.json"
-	shippedHVAllFail = "spec/plugin/dsx_hv/testdata/golden/v032_kmsg_all_fail.measurements.json"
+	shippedHVClean   = "spec/plugin/dsx_hv/testdata/golden/v040_gb300_clean.measurements.json"
+	shippedHVVRClean = "spec/plugin/dsx_hv/testdata/golden/v040_vr_clean.measurements.json"
+	shippedHVAllFail = "spec/plugin/dsx_hv/testdata/golden/v040_gb300_all_fail.measurements.json"
 
 	// shippedReplayScript saves its args and stdin next to itself, then prints
 	// the response file staged next to it.
@@ -264,10 +265,29 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 	for _, c := range shippedHVTest(t, spec).Checks {
 		hvChecks = append(hvChecks, c.ID)
 	}
-	// Each NV-HV golden holds 70 measurements: 30 node checks, and 10 per-GPU
-	// checks on 4 GPUs. The spec lists 37 of those 40 checks (27 node, 10
-	// per-GPU), so 67 count, plus 1 from gce-emergent-maintenance-plugin.
-	const wantResults = 68
+	// The spec lists 58 NV-HV checks: 4 node checks, 10 per-GPU checks and 44
+	// XID checks. Each golden also holds measurements of checks the spec does
+	// not list, which Detection ignores.
+	//
+	// The clean golden has 4 GPUs and reports each XID check once for the
+	// node: 4 + 10*4 + 44 = 88 results, plus 1 from
+	// gce-emergent-maintenance-plugin.
+	const wantCleanResults = 89
+	// The all-fail golden has 3 GPUs and reports each XID check once, for the
+	// GPU that logged the XIDs: 4 + 10*3 + 44 = 78 results, plus 1 from
+	// gce-emergent-maintenance-plugin.
+	const wantAllFailResults = 79
+	// The all-fail golden logged no Xid 151, 154 or 159, and of the Xid 149
+	// subtypes only 149.4, so 20 of the 44 XID checks pass in it. Every
+	// other NV-HV check fails.
+	hvAllFailPassing := []string{"gpu_xid_151", "gpu_xid_154", "gpu_xid_159"}
+	for _, sub := range []string{"1", "2", "a", "f", "10", "11", "12", "15", "16", "20", "21", "22", "23", "24", "25", "2a", "2b"} {
+		hvAllFailPassing = append(hvAllFailPassing, "gpu_xid_149_"+sub)
+	}
+	hvAllFailFailing := slices.DeleteFunc(slices.Clone(hvChecks), func(c string) bool { return slices.Contains(hvAllFailPassing, c) })
+	if listed := len(hvChecks) - len(hvAllFailFailing); listed != len(hvAllFailPassing) {
+		t.Fatalf("the shipped spec lists %d of the %d checks that pass in the all-fail golden, want all of them", listed, len(hvAllFailPassing))
+	}
 	tests := []struct {
 		name     string
 		platform string
@@ -276,6 +296,7 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 		// failing lists the checks that fail, on every entity that reports
 		// them. Every other check passes.
 		failing     []string
+		wantResults int
 		wantFailing int
 		// toolFlagged means the tool's own rules flagged every failure: it
 		// writes a message only on a measurement it finds unhealthy, and
@@ -286,11 +307,20 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 		wantAction  string // what Recovery plans, or empty on a healthy node
 	}{
 		{
-			name:       "healthy_node",
-			platform:   "gb300",
-			emGolden:   shippedEMClean,
-			hvGolden:   shippedHVClean,
-			wantStatus: engine.Healthy,
+			name:        "healthy_node",
+			platform:    "gb300",
+			emGolden:    shippedEMClean,
+			hvGolden:    shippedHVClean,
+			wantResults: wantCleanResults,
+			wantStatus:  engine.Healthy,
+		},
+		{
+			name:        "healthy_vr_node",
+			platform:    "vr",
+			emGolden:    shippedEMClean,
+			hvGolden:    shippedHVVRClean,
+			wantResults: wantCleanResults,
+			wantStatus:  engine.Healthy,
 		},
 		{
 			// The node reports the gb300 power limit of 1400 W, and the
@@ -300,17 +330,36 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 			emGolden:    shippedEMClean,
 			hvGolden:    shippedHVClean,
 			failing:     []string{"gpu_power_limit"},
+			wantResults: wantCleanResults,
 			wantFailing: 4,
 			wantStatus:  engine.Unhealthy,
 			wantAction:  "reboot-os",
 		},
 		{
-			name:        "every_nvhv_check_fails",
+			// The node is a gb300. vr expects 36 NUMA nodes where it has 34,
+			// a 2300 W power limit where it has 1400 W, and 36 NVLinks where it
+			// has 18: one node check and two checks on each of the 4 GPUs fail.
+			// The vr limits on power draw, P-state and NVLink speed (at least
+			// 41000 MB/s, where it has 53125 MB/s) are wider than gb300's, so
+			// those criteria pass.
+			name:        "thresholds_of_vr_on_a_gb300_node",
+			platform:    "vr",
+			emGolden:    shippedEMClean,
+			hvGolden:    shippedHVClean,
+			failing:     []string{"numa_node_count", "gpu_power_limit", "nvlink_bandwidth_count_speed"},
+			wantResults: wantCleanResults,
+			wantFailing: 9,
+			wantStatus:  engine.Unhealthy,
+			wantAction:  "reboot-os",
+		},
+		{
+			name:        "every_nvhv_check_with_a_logged_fault_fails",
 			platform:    "gb300",
 			emGolden:    shippedEMClean,
 			hvGolden:    shippedHVAllFail,
-			failing:     hvChecks,
-			wantFailing: 67,
+			failing:     hvAllFailFailing,
+			wantResults: wantAllFailResults,
+			wantFailing: 58,
 			toolFlagged: true,
 			wantStatus:  engine.Unhealthy,
 			wantAction:  "report-faulty-host",
@@ -321,6 +370,7 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 			emGolden:    shippedEMPending,
 			hvGolden:    shippedHVClean,
 			failing:     []string{"emergent_maintenance_pending"},
+			wantResults: wantCleanResults,
 			wantFailing: 1,
 			wantStatus:  engine.Unhealthy,
 			wantAction:  "approve-emergent-maintenance",
@@ -335,8 +385,8 @@ func TestShippedE2E_GoldensThroughDetectionToRecoveryPlan(t *testing.T) {
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("RunTestSuite(%s) on %s check results (-want +got):\n%s", shippedSuite, tc.platform, diff)
 			}
-			if len(got) != wantResults || gotFailing != tc.wantFailing {
-				t.Errorf("RunTestSuite(%s) on %s gave %d check results with %d failing, want %d with %d failing", shippedSuite, tc.platform, len(got), gotFailing, wantResults, tc.wantFailing)
+			if len(got) != tc.wantResults || gotFailing != tc.wantFailing {
+				t.Errorf("RunTestSuite(%s) on %s gave %d check results with %d failing, want %d with %d failing", shippedSuite, tc.platform, len(got), gotFailing, tc.wantResults, tc.wantFailing)
 			}
 			if res.Status != tc.wantStatus {
 				t.Errorf("RunTestSuite(%s) on %s status = %s, want %s", shippedSuite, tc.platform, res.Status, tc.wantStatus)
