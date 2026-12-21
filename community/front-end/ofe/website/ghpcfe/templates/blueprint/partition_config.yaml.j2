@@ -80,9 +80,9 @@ limitations under the License.
     startup_script: |
       #!/bin/bash
       echo "******************************************** CALLING COMPUTE STARTUP"
-      tmp_dir=$(mktemp -d)
+      tmp_dir=\$(mktemp -d) || exit 1
       trap 'rm -rf "$tmp_dir"' EXIT
-      for i in $(seq 1 120); do
+      for _ in \$(seq 1 120); do
         if gcloud storage cp "gs://{{ startup_bucket }}/clusters/{{ cluster.id }}/bootstrap_compute.sh" "${tmp_dir}/bootstrap_compute.sh"; then
           bash "${tmp_dir}/bootstrap_compute.sh"
           exit $?
