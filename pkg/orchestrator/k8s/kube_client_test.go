@@ -1457,6 +1457,45 @@ func TestDefaultKubeClient_HasAPIGroupVersion_Errors(t *testing.T) {
 	}
 }
 
+func TestRestGVRDiscoverer_HasAPIGroupVersion_ContextGuard(t *testing.T) {
+	t.Parallel()
+	var gotDeadline time.Time
+	var hasDeadline bool
+	rc, err := newUnversionedRESTClient(&rest.Config{Host: "https://example.invalid"}, &http.Client{
+		Transport: k8stest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotDeadline, hasDeadline = r.Context().Deadline()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("newUnversionedRESTClient() err = %v", err)
+	}
+	disc := &restGVRDiscoverer{restClient: rc}
+
+	for _, tc := range []struct {
+		name  string
+		ctxFn func() context.Context
+	}{
+		{name: "nil context", ctxFn: func() context.Context { return nil }},
+		{name: "unbounded context", ctxFn: context.Background},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasDeadline = false
+			ok, err := disc.HasAPIGroupVersion(tc.ctxFn(), "kueue.x-k8s.io")
+			if err != nil || !ok {
+				t.Fatalf("HasAPIGroupVersion() = (%v, %v), want (true, nil)", ok, err)
+			}
+			if rem := time.Until(gotDeadline); !hasDeadline || rem <= 0 || rem > defaultKubeClientTimeout+time.Second {
+				t.Errorf("deadline = (%v, ok=%v), want within (0, %v]", gotDeadline, hasDeadline, defaultKubeClientTimeout)
+			}
+		})
+	}
+}
+
 func newSSARTestClient(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, req authorizationv1.SelfSubjectAccessReview)) KubeClient {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

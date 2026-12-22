@@ -240,6 +240,14 @@ func (r *restGVRDiscoverer) HasAPIGroupVersion(ctx context.Context, groupVersion
 	if gv == "" {
 		return false, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultKubeClientTimeout)
+		defer cancel()
+	}
 	raw, err := r.restClient.Get().AbsPath("/apis/" + gv).Do(ctx).Raw()
 	if err == nil {
 		if isJSONObject(string(raw)) {
